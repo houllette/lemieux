@@ -331,15 +331,16 @@ still ran.
 ### 7. Run commands in a container
 
 Each command runs in a process group of its own, so a timeout or a
-cancellation stops everything it started. Starting the group needs `setsid`
-or `perl`; signalling it needs a `kill` executable or a POSIX `sh`, whose
-builtin `kill` Lemieux uses on images that ship no `procps`, such as the
-Debian slim image Phoenix's generated release Dockerfile runs on.
+cancellation stops everything it started. On macOS each command inherits
+the session of its dedicated ExCmd port helper. Other platforms use
+`setsid` or `perl` to start the group. Signalling it needs a `kill` executable
+or a POSIX `sh`, whose builtin `kill` Lemieux uses on images that ship no
+`procps`, such as the Debian slim image Phoenix's generated release Dockerfile runs on.
 `Lemieux.Environment.Local.ExCmd.process_groups?/0` says whether a machine
 has what it needs. If the VM stops while a command is running (a deploy's
 SIGTERM, a crash, `kill -9`), a small watchdog process kills that command's
-group. A SIGKILL sent to the VM's whole process group takes the watchdog
-with it.
+group. If a supervisor sends SIGKILL to both the VM and the watchdog, the
+command can survive them.
 
 ## Starting a session
 

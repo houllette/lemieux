@@ -7,6 +7,11 @@ Before 1.0, a minor release may change public APIs; each such change is listed
 with migration notes. [Support](docs/support.md) says what counts as public
 API.
 
+## Unreleased
+
+- On macOS, local commands use the isolated session of their ExCmd helper.
+  Starting a shell no longer runs an inline Perl program.
+
 ## 1.2.2 — 2026-11-24
 
 Restart `lmx` after updating from 1.2.1 on every platform, then resume with
