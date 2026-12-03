@@ -7,6 +7,25 @@ defmodule Lemieux.Environment.LocalTest do
 
   @moduletag :tmp_dir
 
+  if :os.type() == {:unix, :darwin} do
+    test "the macOS command inherits its dedicated helper's session and process group",
+         %{tmp_dir: dir} do
+      # Exec in place so the probe measures the command and its actual parent.
+      File.write!(Path.join(dir, "session.py"), """
+      import os
+      print(os.getppid(), os.getsid(0), os.getpgrp())
+      """)
+
+      {:ok, events} = Local.run(nil, "exec python3 session.py", cwd: dir, timeout_ms: 10_000)
+
+      assert [{:data, output}, {:exit_status, 0}] = Enum.to_list(events)
+      assert [helper, session, group] = String.split(output)
+      assert session == helper
+      assert group == helper
+      refute group == System.pid()
+    end
+  end
+
   test "does not read command output before the stream consumer asks for it", %{tmp_dir: tmp_dir} do
     assert ExCmd.available?()
     {:message_queue_len, before_run} = Process.info(self(), :message_queue_len)
@@ -62,12 +81,10 @@ defmodule Lemieux.Environment.LocalTest do
   # output cap above. The command still has to be killed to pass; it is only
   # given room to start first.
   #
-  # Process-group teardown needs a new session for the command: `setsid` on
-  # Linux, `perl`'s `POSIX::setsid` on macOS, which ships perl but not setsid.
-  # Where neither exists ExCmd can only stop the direct shell, and demanding
+  # Where the command runner can only stop the direct shell, demanding
   # descendant cleanup would assert a guarantee the runtime does not make.
   unless ExCmd.process_groups?() do
-    @tag skip: "requires setsid or perl for process-group isolation"
+    @tag skip: "requires command process-group isolation and signalling"
   end
 
   test "a timeout stops the shell and its child process", %{tmp_dir: tmp_dir} do

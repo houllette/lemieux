@@ -14,13 +14,13 @@ defmodule Lemieux.Environment.LocalKillFallbackTest do
   @moduletag :tmp_dir
 
   unless match?({:unix, _}, :os.type()) and ExCmd.process_groups?() do
-    @moduletag skip: "needs process groups: setsid or perl, and kill or sh"
+    @moduletag skip: "requires command process-group isolation and signalling"
   end
 
   # What a command needs from PATH here, less `kill`: the shells, what starts
-  # a session (setsid on Linux, perl on macOS), `ps` where there is no /proc,
+  # a session on platforms that need a wrapper, `ps` where there is no /proc,
   # and the command's own `sleep`.
-  @tools ~w(sh bash setsid perl ps sleep)
+  @tools ~w(sh bash ps sleep) ++ if(:os.type() == {:unix, :darwin}, do: [], else: ~w(setsid perl))
 
   setup %{tmp_dir: tmp_dir} do
     path = System.get_env("PATH")
