@@ -53,29 +53,7 @@ defmodule Lemieux.RequestSnapshot do
       "harness_snapshot_sha256" => Keyword.get(opts, :harness_snapshot_sha256)
     }
 
-    # A host can prepare a request-local message and keep its source separately.
-    # Hash its final role and payload at dispatch: another hook can redact it
-    # while preserving the ID. Existing requests keep their historical digest.
-    payload =
-      case Map.get(request.context, :audit_entry_ids, []) do
-        [] ->
-          payload
-
-        ids when is_list(ids) ->
-          selected = MapSet.new(ids)
-
-          digests =
-            for entry <- request.entries,
-                conversation_entry?(entry),
-                MapSet.member?(selected, entry.id),
-                into: %{},
-                do: {entry.id, entry_digest(entry)}
-
-          Map.put(payload, "audited_entry_sha256", digests)
-
-        _other ->
-          payload
-      end
+    payload = audit_entries(payload, request)
 
     # Only a request that *is* a retry says so, so every other snapshot keeps
     # the digest it had before the field existed. The record is here rather
@@ -106,6 +84,23 @@ defmodule Lemieux.RequestSnapshot do
 
     Map.put(payload, "sha256", payload |> Map.delete("id") |> JSON.encode!() |> digest())
   end
+
+  # A later hook can redact a request-local message while preserving its ID.
+  # Hash the final role and payload at dispatch only for IDs the host requested.
+  defp audit_entries(payload, %{context: %{audit_entry_ids: [_ | _] = ids}, entries: entries}) do
+    selected = MapSet.new(ids)
+
+    digests =
+      for entry <- entries,
+          conversation_entry?(entry),
+          MapSet.member?(selected, entry.id),
+          into: %{},
+          do: {entry.id, entry_digest(entry)}
+
+    Map.put(payload, "audited_entry_sha256", digests)
+  end
+
+  defp audit_entries(payload, _request), do: payload
 
   # How much of the request is written. `:full` is the whole account.
   # `:digests` keeps what identifies and measures a request — its digests,
