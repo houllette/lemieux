@@ -1,32 +1,31 @@
-# Lemieux 1.2.2
+# Lemieux 1.3.0
 
-Lemieux 1.2.2 fixes switching to Anthropic with diagram previews enabled,
-adds terminal pickers for sessions and service tiers, and improves recovery
-when long-running turns hit a limit or need a retry.
+Rex can reopen a saved conversation after a terminal restart. Embedding hosts
+can experiment with automatic, cited recall across sessions through Relations.
 
 ## What changed
 
-- **Providers and terminal UI.** Switch to Anthropic with `diagram_preview`
-  enabled. Use `/priority` to select a supported service tier and `/model`
-  to select Standard access for eligible OpenAI Responses models. The header
-  shows the requested access program and provider confirmation when available.
-- **Sessions.** Search this folder's sessions or all sessions with `/resume`.
-  Retries, cancellation, and replay preserve transcript order and account for
-  provider usage. Compaction retries use a smaller reasoning budget where
-  supported, and turn-limit messages explain how to continue.
-- **Tools.** The MCP panel shows pending stdio requests, progress, and the
-  silence budget. Post-answer verification keeps diagnostic detail in Tasks.
+- On Unix, `lmx` can report the active transcript to a terminal that supports
+  OSC 7577. Rex users can enable restoration with a trust rule. Rex also shows
+  when a repository's MCP servers need approval.
+- `lmx run` emits valid UTF-8 in both JSON modes when the shell has no locale.
+  A missing `--resume` target exits with status 2 before opening the TUI.
+  The FAST badge stays in place when the rest of the header scrolls.
+- The optional Relations example captures approved messages and tool observations.
+  A later session can receive cited evidence from its authorized graph. The host
+  controls capture and redaction. The example runs independently of the CLI.
+- ACP terminal setup works for fresh installs and reports rejected provider
+  credentials. macOS shell commands now use the session provided by ExCmd.
 
-See the [full changelog](https://github.com/houllette/lemieux/blob/v1.2.2/CHANGELOG.md).
+See the [full changelog](https://github.com/houllette/lemieux/blob/v1.3.0/CHANGELOG.md).
 
-## Update from 1.2.1
+## Update from 1.2.2
 
-**Restart on every platform.** The release updates runtime dependencies and
-changes session and terminal state. Save unsent drafts, stage the signed
-update with `lmx update` or `/update`, then restart and resume with `lmx -c`
-or `lmx --resume SESSION`. The installer-managed TUI restart preserves its
-exact session. You can resume existing transcripts and continue using personal
-config version 1 and extension API 1.
+**Restart on every platform.** The terminal initializes a new resume reporter,
+and the standalone runtime includes updated dependencies. Save unsent drafts,
+stage the update with `lmx update` or `/update`, then restart and resume with
+`lmx -c` or `lmx --resume SESSION`. Existing transcripts, personal config
+version 1 and extension API 1 remain compatible.
 
 ## Install
 
@@ -47,12 +46,12 @@ checksums, and installs per user under `~/.local`. Add `~/.local/bin` to PATH.
 | Linux arm64 or musl | Use a source checkout. |
 
 The release-signing public key is `X7aGNLOgOV+bz13CuG4x4AVnhKmsPIH8eYvBrajsiG8=`.
-[Verification and installation details](https://github.com/houllette/lemieux/blob/v1.2.2/docs/releases.md)
+[Verification and installation details](https://github.com/houllette/lemieux/blob/v1.3.0/docs/releases.md)
 explain the signature and checksum chain and platform limits.
 
-For an embedding application, use `{:lemieux, "~> 1.2"}`. The library requires
+For an embedding application, use `{:lemieux, "~> 1.3"}`. The library requires
 Elixir 1.19 or newer and OTP 27 or newer. The host owns credentials, storage
-and policy. See [First embedded agent](https://hexdocs.pm/lemieux/1.2.2/first-embedded-agent.html).
+and policy. See [First embedded agent](https://hexdocs.pm/lemieux/1.3.0/first-embedded-agent.html).
 
 ## Trust and experimental scope
 
@@ -60,7 +59,7 @@ and policy. See [First embedded agent](https://hexdocs.pm/lemieux/1.2.2/first-em
 automatically inside an available OS sandbox and ask for approval otherwise.
 MCP, web and eval tools ask either way. The installed binary ignores a working
 directory's `.env`.
-See [the trust model](https://github.com/houllette/lemieux/blob/v1.2.2/SECURITY.md#what-lmx-trusts-by-default).
+See [the trust model](https://github.com/houllette/lemieux/blob/v1.3.0/SECURITY.md#what-lmx-trusts-by-default).
 
 Windows, browser automation, ACP draft v2 and learning and benchmark APIs
 remain experimental.

@@ -282,8 +282,8 @@ existing workflows and saved sessions.
 Ixway uses its advertised `ixway_priority_tiers` or legacy `ixway_fast_modes`.
 Catalog availability describes request compatibility. The provider determines
 regional availability, account access, and the tier actually served. The
-pinned model catalog lacks Flex wire mappings for Bedrock and Groq models, so
-those choices appear when corresponding capability data is available.
+pinned catalog enables Flex for GPT-6.1 Sol and Groq GPT-OSS 120B. GPT-6.2 Sol,
+GPT-6.2 Astra and Bedrock models have no Flex mapping in this catalog.
 [OpenAI Flex](https://developers.openai.com/api/docs/guides/flex-processing) ·
 [Bedrock service tiers](https://docs.aws.amazon.com/bedrock/latest/userguide/service-tiers-inference.html) ·
 [Groq Flex](https://console.groq.com/docs/flex-processing)
