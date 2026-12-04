@@ -9,6 +9,10 @@ API.
 
 ## Unreleased
 
+- Fix the hidden provider-key prompt in ACP terminal setup for fresh installs.
+  ACP v1 also reports when a provider rejects the configured credential.
+- Advertise terminal setup to draft ACP v2 clients using the object
+  capability shape.
 - On macOS, local commands use the isolated session of their ExCmd helper.
   Starting a shell no longer runs an inline Perl program.
 
