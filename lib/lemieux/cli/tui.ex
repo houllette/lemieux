@@ -53,6 +53,7 @@ defmodule Lemieux.CLI.TUI do
          :ok <- no_stray_words(options.argv, argv, opts),
          :ok <- prompt(options),
          :ok <- one_of_continue_or_resume(options),
+         {:ok, options} <- stored_resume(options, opts),
          :ok <- early_model_spec(options, opts),
          :ok <- available(),
          {:ok, permissions} <- Runtime.permissions(options, opts) do
@@ -165,6 +166,21 @@ defmodule Lemieux.CLI.TUI do
 
   defp one_of_continue_or_resume(_options), do: :ok
 
+  # A missing transcript cannot be repaired by picking another model in the
+  # startup screen. Resolve explicit requests before taking over the terminal.
+  defp stored_resume(%Options{resume: nil} = options, _opts), do: {:ok, options}
+
+  defp stored_resume(%Options{resume: reference} = options, opts) do
+    context = [resume: reference, program: CLI.program(opts)]
+
+    case Shorthand.resolve_stored(Runtime.store(options, opts), reference) do
+      {:ok, id} -> {:ok, %{options | resume: id}}
+      {:error, :not_found} -> {:error, :usage, Errors.describe(:not_found, context)}
+      {:error, {:ambiguous, _} = reason} -> {:error, :usage, Errors.describe(reason, context)}
+      {:error, reason} -> {:error, Errors.describe(reason, context)}
+    end
+  end
+
   @doc """
   Whether the terminal UI can run here, and a sentence when it cannot.
   """
@@ -202,6 +218,8 @@ defmodule Lemieux.CLI.TUI do
       end
 
     opts = Keyword.put(opts, :updates, updates)
+    {factory, opts} = Keyword.pop(opts, :resume_reporter)
+    reporter = if factory && not Keyword.has_key?(opts, :store), do: factory.(options)
     opts = Keyword.put(opts, :interactive?, true)
     # A person answers approvals and `ask_user` questions here, and a person
     # who stepped away for coffee should come back to the question, not to a
@@ -227,6 +245,8 @@ defmodule Lemieux.CLI.TUI do
                do: prepare_start(options, opts, app, tasks)
         end,
         task_supervisor: tasks,
+        program_resume: reporter,
+        focus_events: not is_nil(reporter),
         size: size(),
         title: title(),
         on_exit: fn receipt -> send(owner, {:tui_closed, exit_token, receipt}) end

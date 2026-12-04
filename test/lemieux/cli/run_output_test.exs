@@ -146,6 +146,25 @@ defmodule Lemieux.CLI.RunOutputTest do
   end
 
   describe "the JSON formats" do
+    test "write UTF-8 bytes on both Unicode and Latin-1 output devices", %{tmp_dir: dir} do
+      model = "synthetic-é—"
+
+      for format <- ["json", "stream-json"], encoding <- [:latin1, :unicode] do
+        argv = ["run", "--config", "none", "--model", model, "--output-format", format, "fixture"]
+
+        output =
+          capture_io([encoding: encoding], fn ->
+            capture_io(:stderr, fn ->
+              assert CLI.run(argv, cwd: dir, stdin_terminal?: true) == {:error, 2}
+            end)
+          end)
+
+        assert String.valid?(output)
+        assert %{"error" => %{"message" => message}} = JSON.decode!(output)
+        assert message =~ model
+      end
+    end
+
     test "keep the exact text, and name the model the session ran on", context do
       result =
         lmx(

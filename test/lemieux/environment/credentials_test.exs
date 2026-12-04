@@ -57,6 +57,13 @@ defmodule Lemieux.Environment.CredentialsTest do
   end
 
   describe "overrides/2" do
+    test "the terminal resume token stays private even when credential scrubbing is disabled or allows it" do
+      for policy <- [:inherit, {:scrub, ["*_TOKEN"]}] do
+        env = %{"OSC7577_TOKEN" => "example", "PERSON_TOKEN" => "allowed"}
+        assert Credentials.overrides(policy, env) == [{"OSC7577_TOKEN", false}]
+      end
+    end
+
     test "unsets every sensitive variable, in a stable order" do
       env = %{
         "PATH" => "/bin",

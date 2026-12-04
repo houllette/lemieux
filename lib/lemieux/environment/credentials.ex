@@ -11,7 +11,11 @@ defmodule Lemieux.Environment.Credentials do
   unchanged, a single injected `curl -d "$OPENAI_API_KEY" …` in a README the
   model was asked to read spends somebody else's money.
 
-  A policy says what to withhold:
+  The terminal's OSC 7577 resume token is withheld under every policy. A
+  restricted child with that token could register a command for the terminal
+  to start later outside its restrictions.
+
+  A policy says which other names to withhold:
 
     * `:inherit` — pass the environment through untouched. The library's
       default, because a host that embeds Lemieux in a CI job which *means* to
@@ -94,6 +98,7 @@ defmodule Lemieux.Environment.Credentials do
   `PASSWORD` or `PASSWD` in any case, and no allow entry matches it.
   """
   @spec sensitive?(name :: String.t(), policy :: policy()) :: boolean()
+  def sensitive?("OSC7577_TOKEN", _policy), do: true
   def sensitive?(name, :inherit) when is_binary(name), do: false
 
   def sensitive?(name, {:scrub, allow}) when is_binary(name) and is_list(allow),
@@ -111,6 +116,7 @@ defmodule Lemieux.Environment.Credentials do
           [{String.t(), false}]
   def overrides(policy, env \\ System.get_env())
 
+  def overrides(:inherit, %{"OSC7577_TOKEN" => _}), do: [{"OSC7577_TOKEN", false}]
   def overrides(:inherit, env) when is_map(env), do: []
 
   def overrides({:scrub, _allow} = policy, env) when is_map(env) do

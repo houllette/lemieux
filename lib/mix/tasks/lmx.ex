@@ -38,13 +38,22 @@ defmodule Mix.Tasks.Lmx do
 
   use Mix.Task
 
+  alias Lemieux.CLI.ProgramResume
+
   @requirements ["app.start"]
 
   # What hints call the command when it was started through Mix.
   @program "mix lmx"
 
   @impl Mix.Task
-  def run(argv), do: run_with(argv, &Lemieux.CLI.run/2)
+  def run(argv) do
+    launch =
+      if Mix.Project.get() in [Lemieux.MixProject, Lmx.MixProject],
+        do: {:mix, Mix.Project.project_file() |> Path.expand() |> Path.dirname()}
+
+    resume = ProgramResume.claim(launch, System.pid())
+    run_with(argv, fn args, opts -> Lemieux.CLI.run(args, resume ++ opts) end)
+  end
 
   @doc """
   Runs `argv` through `runner` with the source host's options, as `run/1`

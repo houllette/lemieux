@@ -35,6 +35,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       report(state, current(state, fallback))
     end
 
+    defp current(%{modal: %{kind: :trust}}, _fallback), do: {:blocked, :permission}
     defp current(%{modal: %{kind: :first_run}}, _fallback), do: {:blocked, :auth}
     defp current(%{resume: %{startup_status: :failed}}, _fallback), do: :error
     defp current(%{resume: %{down: reason}}, _fallback) when not is_nil(reason), do: :error

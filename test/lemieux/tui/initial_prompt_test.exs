@@ -141,38 +141,65 @@ defmodule Lemieux.TUI.InitialPromptTest do
       %{store: Path.join(dir, "trust"), cwd: repo}
     end
 
+    defp starting_with_status(ready, prompt) do
+      owner = self()
+
+      starting(ready,
+        prompt: prompt,
+        program_status: fn status, metadata -> send(owner, {:status, status, metadata}) end
+      )
+    end
+
     test "trusted, they start before it is sent", %{tmp_dir: dir} do
-      screen = starting([mcp_trust: repository(dir)], prompt: "use the docs")
+      screen = starting_with_status([mcp_trust: repository(dir)], "use the docs")
 
       up(screen)
-      :ok = LemieuxTest.Sync.state(screen.app, &match?(%{kind: :trust}, &1.user_state.modal))
+      assert_receive {:status, {:blocked, :permission}, []}
+      assert :sys.get_state(screen.app).user_state.modal.kind == :trust
       refute_receive {:prompted, _text}, 100
 
+      send(screen.app, :unrelated)
+      :sys.get_state(screen.app)
+      refute_received {:status, {:blocked, :permission}, _}
       inject(screen.app, ["1"])
 
       assert {:added_mcp, [%{"name" => "docs"}]} = first_of(:added_mcp, :prompted)
       assert_receive {:prompted, "use the docs"}
+      assert :sys.get_state(screen.app).user_state.terminal.last_program_status == :working
     end
 
     test "put off with Not now, it is sent at once", %{tmp_dir: dir} do
-      screen = starting([mcp_trust: repository(dir)], prompt: "use the docs")
+      screen = starting_with_status([mcp_trust: repository(dir)], "use the docs")
 
       up(screen)
-      :ok = LemieuxTest.Sync.state(screen.app, &match?(%{kind: :trust}, &1.user_state.modal))
+      assert_receive {:status, {:blocked, :permission}, []}
+      assert :sys.get_state(screen.app).user_state.modal.kind == :trust
       refute_receive {:prompted, _text}, 100
 
       inject(screen.app, ["3"])
       assert_receive {:prompted, "use the docs"}
+      assert :sys.get_state(screen.app).user_state.terminal.last_program_status == :working
       refute_received {:added_mcp, _servers}
+    end
+
+    test "declining an idle session's trust panel restores idle", %{tmp_dir: dir} do
+      screen = starting_with_status([mcp_trust: repository(dir)], nil)
+      up(screen)
+      assert_receive {:status, {:blocked, :permission}, []}
+      inject(screen.app, ["2"])
+      assert_receive {:status, :idle, []}
+      assert :sys.get_state(screen.app).user_state.modal == nil
     end
 
     test "with nothing to ask about, it waits only for the check", %{tmp_dir: dir} do
       empty = Path.join(dir, "empty")
       File.mkdir_p!(Path.join(empty, ".git"))
-      screen = starting([mcp_trust: %{store: dir, cwd: empty}], prompt: "hello")
+      screen = starting_with_status([mcp_trust: %{store: dir, cwd: empty}], "hello")
 
       up(screen)
       assert_receive {:prompted, "hello"}
+      assert :sys.get_state(screen.app).user_state.terminal.last_program_status == :working
+      refute_received {:status, {:blocked, :permission}, _}
     end
   end
 

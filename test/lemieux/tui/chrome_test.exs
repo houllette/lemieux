@@ -1,6 +1,7 @@
 defmodule Lemieux.TUI.ChromeTest do
   use ExUnit.Case, async: true
 
+  alias ExRatatui.CellSession
   alias ExRatatui.Event.Resize
   alias ExRatatui.Frame
   alias ExRatatui.Widgets.Paragraph
@@ -43,7 +44,7 @@ defmodule Lemieux.TUI.ChromeTest do
   end
 
   test "ticker moves one terminal column at a time without cutting wide graphemes" do
-    assert Responsive.scroll("中🙂abc", 3, 0) == "中"
+    assert Responsive.scroll("中🙂abc", 3, 0) == "中 "
     assert Responsive.scroll("中🙂abc", 3, 1) == " 🙂"
     assert Responsive.scroll("中🙂abc", 3, 2) == "🙂a"
     assert Responsive.scroll("中🙂abc", 3, 3) == " ab"
@@ -146,6 +147,23 @@ defmodule Lemieux.TUI.ChromeTest do
 
     assert is_binary(header(state))
     assert header(state, 2) == ""
+  end
+
+  test "the fast badge stays in its column throughout a narrow ticker cycle" do
+    model = "long-模型-🙂-model-for-the-header"
+    state = TUI.new(id: "fast", model: "test:" <> model, test_mode: {40, 24}, clock: fn -> 0 end)
+    state = put_in(state.conversation.fast_mode, "fast")
+    cycle = Width.of("test · #{model} · effort default   ·   ")
+
+    screen = CellSession.new(40, 24)
+    on_exit(fn -> CellSession.close(screen) end)
+
+    for frame <- 0..(cycle - 1) do
+      timed = %{state | clock: fn -> frame * 250 end}
+      :ok = CellSession.draw(screen, TUI.render(timed, %Frame{width: 40, height: 24}))
+      cells = CellSession.take_cells(screen).cells
+      assert %{col: 33} = Enum.find(cells, &(&1.row == 0 and &1.symbol == "F"))
+    end
   end
 
   test "fast badge joins fitting metadata with one space and disappears cleanly" do

@@ -7,12 +7,16 @@ defmodule Lemieux.TUI.Responsive do
           identity :: String.t(),
           metadata :: String.t(),
           width :: non_neg_integer(),
-          frame :: non_neg_integer()
+          frame :: non_neg_integer(),
+          trailing :: String.t()
         ) :: String.t()
-  def header(identity, _metadata, width, _frame) when width < 8, do: fit(identity, width)
+  def header(identity, metadata, width, frame, trailing \\ " ")
 
-  def header(identity, metadata, width, frame) do
-    text = identity <> " · " <> metadata <> " "
+  def header(identity, _metadata, width, _frame, _trailing) when width < 8,
+    do: fit(identity, width)
+
+  def header(identity, metadata, width, frame, trailing) do
+    text = identity <> " · " <> metadata <> trailing
 
     if Width.of(text) <= width do
       text
@@ -92,7 +96,12 @@ defmodule Lemieux.TUI.Responsive do
       offset = rem(frame, Width.of(loop))
       window = window(String.graphemes(loop <> loop), offset)
       {visible, _rest} = Width.split(window, width)
-      if Width.of(visible) <= width, do: visible, else: String.duplicate(" ", width)
+      # A double-width grapheme clipped at the right edge leaves a blank cell.
+      # Keep that cell in the window so a badge beside it stays stationary.
+      case width - Width.of(visible) do
+        padding when padding >= 0 -> visible <> String.duplicate(" ", padding)
+        _too_wide -> String.duplicate(" ", width)
+      end
     end
   end
 

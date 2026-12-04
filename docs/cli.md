@@ -819,8 +819,8 @@ events follow it. A refusal before a session exists has no `session` record.
 | `error` | `category`, `message` |
 | `result` | as in `json` |
 
-Both JSON formats keep the model's text exactly; DEL and C1 control
-characters are escaped as `\u00XX`. In `stream-json`, standard error carries
+Both JSON formats write UTF-8 in every locale and preserve the model's text.
+DEL and C1 control characters are escaped as `\u00XX`. In `stream-json`, standard error carries
 nothing for the run itself, though a failure before a session exists still
 writes its sentence there.
 
@@ -1222,6 +1222,10 @@ lmx --resume SESSION
 lmx run --resume SESSION "Continue with the next failing test"
 lmx run -c "Now fix the next one"
 ```
+
+If an explicit session ID or name is missing or ambiguous, `lmx --resume`
+reports the problem on standard error and exits with status 2 before opening
+the terminal UI.
 
 A resumed session is given the conversation itself: the model sees every
 earlier prompt, answer and tool result, rebuilt from the transcript, and the

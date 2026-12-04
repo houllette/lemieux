@@ -432,6 +432,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               program_status_title?: boolean(),
               last_program_status: Lemieux.Terminal.program_status() | nil,
               last_program_status_title: String.t() | nil,
+              program_resume: (:clear | {String.t(), Path.t() | nil} -> term()) | nil,
               editor: (String.t() -> {:ok, String.t()} | {:error, term()}) | nil,
               paste_image: (-> {:ok, binary()} | {:error, term()}) | nil,
               repaint: non_neg_integer()
@@ -757,6 +758,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp route_event(event, state)
 
+    defp route_event(%ExRatatui.Event.FocusGained{}, state),
+      do: {:noreply, Lifecycle.report_resume(state)}
+
     defp route_event(event, %{terminal: %{scroll_pending: %{}}} = state)
          when not is_struct(event, ExRatatui.Event.Mouse),
          do: handle_event(event, Pointer.flush_scroll(state))
@@ -933,7 +937,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp route_info(message, %{terminal: %{scroll_pending: %{}}} = state),
       do: handle_info(message, Pointer.flush_scroll(state))
 
-    defp route_info(:external_edit, state), do: {:noreply, Composer.external_edit(state)}
+    defp route_info(:terminal_continued, state), do: {:noreply, Lifecycle.report_resume(state)}
+
+    defp route_info(:external_edit, state),
+      do: {:noreply, state |> Composer.external_edit() |> Lifecycle.report_resume()}
 
     defp route_info(
            {ref, {:ok, details, ready_opts}},
@@ -1005,7 +1012,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp route_info({:update_check, token}, state), do: {:noreply, Updates.poll(state, token)}
 
     defp route_info(:restart_update, %{status: %{update: %{phase: :restarting}}} = state),
-      do: Lifecycle.stopping(state)
+      do: Lifecycle.stopping(state, :restart)
 
     defp route_info(:update_idle, state), do: {:noreply, Updates.tick(state)}
 

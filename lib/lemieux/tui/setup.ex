@@ -112,6 +112,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           program_status_title?: Keyword.get(opts, :program_status_title, false) == true,
           last_program_status: nil,
           last_program_status_title: nil,
+          program_resume: Keyword.get(opts, :program_resume),
           # Handing the terminal to `$EDITOR` and back, and reading an image off
           # the clipboard, are effects on the local machine only; a transport
           # showing this screen elsewhere gets neither unless its host supplies
