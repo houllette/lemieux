@@ -7,7 +7,12 @@ Before 1.0, a minor release may change public APIs; each such change is listed
 with migration notes. [Support](docs/support.md) says what counts as public
 API.
 
-## Unreleased
+## 1.3.0 — 2026-12-03
+
+Restart `lmx` after updating from 1.2.2 on every platform. Resume with
+`lmx -c` or `lmx --resume SESSION`. The new terminal reporter and updated
+runtime dependencies require a fresh process. Existing transcripts, personal
+config version 1 and extension API 1 remain compatible.
 
 - `lmx run` writes UTF-8 JSON and JSON Lines when the shell has no locale.
   Interactive `--resume` names a missing transcript and exits with status 2
@@ -23,12 +28,19 @@ API.
   It captures host-approved transcript evidence and adds cited context to
   requests within a host-selected graph. (#236)
 
+- Request-preparation hooks can nominate message IDs through
+  `request.context[:audit_entry_ids]`. The dispatch snapshot records the final
+  role and content digest for each surviving message. Older snapshots and
+  requests that omit the option retain their existing format.
 - Fix the hidden provider-key prompt in ACP terminal setup for fresh installs.
   ACP v1 also reports when a provider rejects the configured credential.
 - Advertise terminal setup to draft ACP v2 clients using the object
   capability shape.
 - On macOS, local commands use the isolated session of their ExCmd helper.
   Starting a shell no longer runs an inline Perl program.
+- Update JSV to 0.28.3, LLMDB to 2026.11.6 and YamlElixir to 2.13.0.
+  The catalog adds Flex support for GPT-6.1 Sol and Groq GPT-OSS 120B.
+  Refresh the bundled System One dependencies and example lockfiles.
 
 ## 1.2.2 — 2026-11-24
 

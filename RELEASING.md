@@ -710,10 +710,10 @@ that a version can only be retired (`mix hex.retire lemieux X.Y.Z REASON
 - **Third-party notices.** An `ex_ratatui` or `Cargo.lock` change needs
   `cd dist/lmx && mise exec -- elixir notices/generate_crates.exs` (it needs
   `cargo` and network access) and a review of the diff; the build and the
-  notices test refuse a mismatch, so Dependabot's bumps fail until then. A
-  `yaml_elixir` bump needs `notices/hex/yaml_elixir-VERSION.txt`. A new Hex
-  dependency without a license file (unless it is Apache-2.0) or with an
-  unknown license name stops the build.
+  notices test refuse a mismatch, so Dependabot's bumps fail until then.
+  YamlElixir 2.13.0 ships its MIT license. A new Hex dependency without a
+  license file (unless it is Apache-2.0) or with an unknown license name
+  stops the build.
 - **Archive checks.** The build fails when an archive lacks `LICENSE`,
   `NOTICE` or `THIRD_PARTY_NOTICES`, ships `releases/COOKIE` or
   `releases/RELEASES`, or carries anything but exactly one process-helper

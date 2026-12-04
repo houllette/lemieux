@@ -14,17 +14,18 @@ defmodule Lemieux.Providers.ReqLLMTest do
   alias ReqLLM.Message
   alias ReqLLM.Message.ContentPart
   alias ReqLLM.Provider.Defaults
-  alias ReqLLM.Providers.OpenAI
 
   defp request(entries, opts \\ []) do
     Request.new("anthropic:claude-haiku-4-5", Keyword.put(opts, :entries, entries))
   end
 
-  test "priority uses affirmative capabilities and encodes each advertised OpenAI tier" do
+  test "priority uses affirmative capabilities and encodes the advertised provider tier" do
     provider = ReqLLMProvider.new(api_key: "fake")
 
     for {spec, requested, wire} <- [
           {"openai:gpt-5", "flex", "flex"},
+          {"openai:gpt-6.1-sol", "flex", "flex"},
+          {"groq:openai/gpt-oss-120b", "flex", "flex"},
           {"openai:gpt-5", "standard", "default"},
           {"openai:gpt-5", "fast", "priority"},
           {"openai:gpt-6-astra", "ultrafast", "ultrafast"}
@@ -36,22 +37,23 @@ defmodule Lemieux.Providers.ReqLLMTest do
 
       refute Keyword.has_key?(options, :priority)
       assert {:ok, model} = ReqLLM.model(target)
+      assert {:ok, adapter} = ReqLLM.provider(model.provider)
 
       assert {:ok, req} =
-               OpenAI.prepare_request(
+               adapter.prepare_request(
                  :chat,
                  model,
                  Context.new([Context.user("hello")]),
                  options
                )
 
-      assert Jason.decode!(OpenAI.encode_body(req).body)["service_tier"] == wire
+      encoded = req |> adapter.encode_body() |> Req.Steps.encode_body()
+      assert Jason.decode!(encoded.body)["service_tier"] == wire
     end
 
     for spec <- [
-          "openai:gpt-6.1-sol",
+          "openai:gpt-6.2-astra",
           "openai:gpt-6.2-sol",
-          "groq:openai/gpt-oss-120b",
           "amazon_bedrock:amazon.nova-2-lite-v1:0"
         ] do
       refute List.keymember?(Provider.priority_tiers(provider, spec), "flex", 0)
