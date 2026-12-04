@@ -17,7 +17,7 @@ defmodule Lemieux.Environment.Credentials do
 
   A policy says which other names to withhold:
 
-    * `:inherit` — pass the environment through untouched. The library's
+    * `:inherit` — pass the remaining environment through untouched. The library's
       default, because a host that embeds Lemieux in a CI job which *means* to
       hand `GITHUB_TOKEN` to its commands must not find it silently missing.
     * `{:scrub, allow}` — withhold every variable whose name contains `KEY`,
@@ -54,7 +54,7 @@ defmodule Lemieux.Environment.Credentials do
   """
 
   @typedoc """
-  What a spawned command may inherit: `:inherit` passes everything,
+  After the terminal resume token is withheld, `:inherit` passes all other names, and
   `{:scrub, allow}` withholds credential-shaped names not in `allow`.
   """
   @type policy :: :inherit | {:scrub, allow :: [String.t()]}
@@ -94,8 +94,9 @@ defmodule Lemieux.Environment.Credentials do
   @doc """
   Whether `policy` withholds a variable called `name`.
 
-  True when the policy scrubs, the name contains `KEY`, `TOKEN`, `SECRET`,
-  `PASSWORD` or `PASSWD` in any case, and no allow entry matches it.
+  True for the terminal resume token. For other names, true when the policy
+  scrubs, the name contains `KEY`, `TOKEN`, `SECRET`, `PASSWORD` or `PASSWD`
+  in any case, and no allow entry matches it.
   """
   @spec sensitive?(name :: String.t(), policy :: policy()) :: boolean()
   def sensitive?("OSC7577_TOKEN", _policy), do: true

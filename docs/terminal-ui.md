@@ -109,26 +109,31 @@ permission modes, sandbox settings and budget limits. Launches that require
 other settings that cannot be represented safely, such as custom hook files
 or a gateway URL, clear the record.
 
-Rex requires a trust rule in its `init.lua`. For an installation under
-`~/.local`, this example permits the default invocation and explicit config
-and session-store paths for workspaces under `~/code`. Replace the executable
-and workspace paths with the canonical paths for your installation.
+Rex requires a trust rule in its `init.lua`. This rule fixes the executable,
+configuration and session store for projects under `~/code`. It works even
+when the original shell selected the config or store through an environment
+variable. Replace the example paths with the canonical paths for your
+installation. For a hermetic configuration, replace the config path with
+`"none"`.
 
 ```lua
 rex.set("resume.trust.lmx", {
-  command = { "/Users/you/.local/bin/lmx", "--resume", rex.match.id },
-  flags = {
-    ["--config"] = { "keep", values = 1 },
-    ["--sessions-dir"] = { "keep", values = 1 },
+  command = {
+    "/Users/you/.local/bin/lmx", "--resume", rex.match.id,
+    "--config", "/Users/you/.lmx/config.json",
+    "--sessions-dir", "/Users/you/.lmx/sessions",
   },
   dir = "~/code",
 })
 ```
 
-Rex checks the launching process and its original flags. To restore additional
-restrictions, include their flags in the rule, for example
-`["--no-project-mcp"] = "keep"`. Check the rule with `rex config check`. Inspect the
-reported command, workspace and trust decision with
+To support several stores with a single rule, end `command` after
+`rex.match.id`, list `--config` and `--sessions-dir` in the rule's `flags`
+table as `{ "keep", values = 1 }`, and pass both flags explicitly whenever you
+launch `lmx`. Rex reconstructs those flags from the original invocation.
+Include any additional restrictions in the rule, for example
+`["--no-project-mcp"] = "keep"`. Check the rule with `rex config check` and
+inspect the effective command with
 `rex block call -b "$REX_BLOCK" program_resume_records`.
 [Rex resume rules](https://www.superlogical.com/rex/docs/customize/resume-rules)
 
