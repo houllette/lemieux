@@ -13,6 +13,24 @@ API.
   ACP v1 also reports when a provider rejects the configured credential.
 - Advertise terminal setup to draft ACP v2 clients using the object
   capability shape.
+- On macOS, local commands use the isolated session of their ExCmd helper.
+  Starting a shell no longer runs an inline Perl program.
+
+## 1.2.2 — 2026-11-24
+
+Restart `lmx` after updating from 1.2.1 on every platform, then resume with
+`lmx -c` or `lmx --resume SESSION`. The terminal state and runtime dependency
+changes require fresh initialization. Existing transcripts, personal config
+version 1, and extension API 1 remain compatible.
+
+- Search and switch sessions with `/resume`, scoped to this folder or all
+  sessions. Select a supported service tier with `/priority`. (#226)
+- Select Standard access for eligible OpenAI Responses models. The header
+  shows requested access and the provider's confirmation when available. (#227)
+- Use smaller automatic compaction retries and clearer turn-limit recovery.
+  See pending stdio requests in `/mcp` and verification details in Tasks. (#225)
+- Update JSV to 0.28.0 and IDNA to 8.0.0 across the library and release host. (#224)
+
 - Preserve provider spend and transcript order across retries, cancellation
   and resume. A synchronous prompt now receives the outcome of its own turn.
 - Reject duplicate tool call IDs before dispatch. Ignore expired timers from
@@ -23,6 +41,7 @@ API.
   identity. Rollback receipts apply only to the latest activation of the asset.
 - Reject invalid discovery charges, retries of terminal discovery records and
   invalid experiment clarification counts.
+- Allow switching to Anthropic while the A2UI `diagram_preview` tool is enabled.
 
 ## 1.2.1 — 2026-11-18
 

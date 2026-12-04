@@ -13,14 +13,15 @@ defmodule Lemieux.Environment.Local.ExCmd do
   lets the executor terminate the command without turning expected
   cancellation into a GenServer crash.
 
-  Commands start in a new session so their process group is separate from
-  the BEAM: through `setsid` where it exists (Linux), and otherwise through the
-  same system call made by `perl`, which macOS ships and `setsid` it does not.
-  That group is signalled at teardown, and only when the command leads it —
-  any other group is one the command merely inherited on its way to being
-  started, and signalling that reaches processes belonging to this VM. Without
-  either, ExCmd kills only the direct shell, which orphans an ordinary child:
-  a timed-out `npm run dev` kept serving after Lemieux reported it stopped.
+  On macOS, Erlang starts each ExCmd port helper in its own session.
+  The command inherits that session. The helper's OS pid identifies the
+  process group for cancellation, so launching a second session through
+  a Perl interpreter before the sandbox is unnecessary. Elsewhere `setsid`
+  or Perl's POSIX binding makes the command the session leader. Teardown
+  signals only the group identified by its expected leader's pid. Without
+  process-group support, ExCmd kills only the direct shell, which orphans an
+  ordinary child. A timed-out `npm run dev` kept serving after Lemieux
+  reported it stopped.
   Platforms without `/proc` or `ps` retain ExCmd's direct-process fallback.
 
   Signalling the group is `kill -KILL -- -PGID`. Debian-based images —
@@ -86,9 +87,8 @@ defmodule Lemieux.Environment.Local.ExCmd do
   once its own teardown has killed the group. Any other way the pipe
   closes — the owner killed, the VM halted, the VM killed — ends the read
   without it, and the watchdog sends KILL to the command's group. It ignores
-  HUP, INT and TERM, because a closing terminal signals the VM's whole
-  process group and the watchdog is in it. The cost is one `sh` per command,
-  blocked in a read.
+  HUP, INT and TERM so it can finish that cleanup if it receives a shutdown
+  signal itself. The cost is one `sh` per command, blocked in a read.
 
   The watchdog is started, and has said it is ready — its signals already
   ignored — before the command is opened, and learns the group's number on
@@ -138,12 +138,11 @@ defmodule Lemieux.Environment.Local.ExCmd do
       shell ->
         deadline = now() + timeout
         caller = self()
-        session = session_prefix()
+        session = session_launcher()
         launch = launch(session, shell, command, env)
-        grouped? = session != []
 
         {owner, monitor_ref} =
-          spawn_monitor(fn -> start_owner(caller, launch, cwd, deadline, grouped?) end)
+          spawn_monitor(fn -> start_owner(caller, launch, cwd, deadline, session) end)
 
         await_start(owner, monitor_ref, deadline, timeout, max_output_bytes)
     end
@@ -153,13 +152,13 @@ defmodule Lemieux.Environment.Local.ExCmd do
   Whether commands here get a process group of their own, and can be stopped
   with everything they started.
 
-  True where `setsid` or `perl` exists to start the group and a `kill`
+  True where the macOS port, `setsid` or `perl` supplies the group and a `kill`
   executable or a POSIX `sh` exists to signal it. Where either is missing, a
   timeout stops the shell but not what it started, and a caller that
   promises otherwise — a test, a doctor report — should say so.
   """
   @spec process_groups?() :: boolean()
-  def process_groups?, do: session_prefix() != [] and signaller() != nil
+  def process_groups?, do: session_launcher() != [] and signaller() != nil
 
   # The shell every command runs under (`Lemieux.Environment.Local.find_bash/0`).
   # There is no hard-coded `/bin/sh` fallback: on Windows without Git Bash that
@@ -219,7 +218,7 @@ defmodule Lemieux.Environment.Local.ExCmd do
     end
   end
 
-  defp start_owner(parent, {args, env}, cwd, deadline, grouped?) do
+  defp start_owner(parent, {args, env}, cwd, deadline, session) do
     Process.flag(:trap_exit, true)
     parent_ref = Process.monitor(parent)
 
@@ -230,10 +229,10 @@ defmodule Lemieux.Environment.Local.ExCmd do
     start_deadline(self(), deadline)
 
     # See "When the VM goes first": ready before there is a command to guard.
-    watchdog = if grouped?, do: open_watchdog()
+    watchdog = if session != [], do: open_watchdog()
 
-    case start_process(args, env, cwd) do
-      {:ok, process, os_pid} ->
+    case start_process(args, env, cwd, session) do
+      {:ok, process, group_pid} ->
         owner = self()
         # Nothing here writes to the command, and an open stdin it will never
         # receive is not neutral: ExCmd's helper keeps offering input to a
@@ -246,13 +245,13 @@ defmodule Lemieux.Environment.Local.ExCmd do
         :ok = Elixir.ExCmd.Process.change_pipe_owner(process, :stdout, reader)
         # Before the caller hears the command started, so a caller that gives
         # up at once still leaves a guard behind. See "When the VM goes first".
-        watchdog = arm(watchdog, os_pid)
+        watchdog = arm(watchdog, group_pid)
         send(parent, {:local_command_started, self()})
 
         owner_loop(%{
           process: process,
           reader: reader,
-          os_pid: os_pid,
+          group_pid: group_pid,
           parent: parent,
           parent_ref: parent_ref,
           watchdog: watchdog
@@ -269,8 +268,7 @@ defmodule Lemieux.Environment.Local.ExCmd do
   # and one more line, whatever happens to the owner. `done` means the
   # command ended by itself; end-of-file without it means the owner never got
   # to say so. End-of-file before a group means there was never a command to
-  # guard. HUP, INT and TERM are ignored because a closing terminal or a
-  # Ctrl-C signals the VM's whole process group, which this shell belongs to.
+  # guard. The watchdog stays alive to read that pipe through HUP, INT or TERM.
   @watchdog "trap '' HUP INT TERM; echo ready; IFS= read -r group || exit 0; " <>
               "IFS= read -r line; " <>
               "[ \"$line\" = done ] || kill -s KILL -- \"-$group\" 2>/dev/null"
@@ -333,7 +331,7 @@ defmodule Lemieux.Environment.Local.ExCmd do
     ArgumentError -> :ok
   end
 
-  defp start_process(args, env, cwd) do
+  defp start_process(args, env, cwd, session) do
     with {:ok, process} <-
            Elixir.ExCmd.Process.start_link(args,
              cd: cwd,
@@ -346,7 +344,7 @@ defmodule Lemieux.Environment.Local.ExCmd do
       # currently returns `{:ok, pid}`, and the wrapper's spec makes Dialyzer erase the
       # real tuple branch below.
       os_pid = GenServer.call(process.pid, :os_pid, :infinity)
-      {:ok, process, normalize_os_pid(os_pid)}
+      {:ok, process, group_pid(session, process, os_pid)}
     end
   rescue
     error -> {:error, Exception.message(error)}
@@ -354,12 +352,30 @@ defmodule Lemieux.Environment.Local.ExCmd do
     kind, reason -> {:error, Exception.format(kind, reason, __STACKTRACE__)}
   end
 
-  defp normalize_os_pid({:ok, os_pid}) when is_integer(os_pid), do: os_pid
-  defp normalize_os_pid(os_pid) when is_integer(os_pid), do: os_pid
+  # ExCmd reports the command's pid. Its per-command GenServer owns the one
+  # executable port that spawned it. Take the helper's pid from that live
+  # port before requesting any output (even a fast command's helper waits
+  # for read demand). A group reported by the user command is never a signal
+  # target. An unexpected port topology fails startup before arming the guard.
+  defp group_pid(:port_session, %{pid: owner}, _command_pid) do
+    with {:links, links} <- Process.info(owner, :links),
+         [port] <- Enum.filter(links, &is_port/1),
+         {:connected, ^owner} <- Port.info(port, :connected),
+         {:os_pid, pid} when is_integer(pid) and pid > 1 <- Port.info(port, :os_pid) do
+      pid
+    else
+      _unavailable -> raise "cannot identify the macOS ExCmd helper's process group"
+    end
+  end
+
+  defp group_pid(_prefix, _process, {:ok, os_pid}) when is_integer(os_pid), do: os_pid
+  defp group_pid(_prefix, _process, os_pid) when is_integer(os_pid), do: os_pid
 
   # `{argv, env}` for ExCmd: the session prefix, the environment prefix, then
   # the shell. Unsets go to `env -u`; everything ExCmd's own `:env` can carry
   # goes there.
+  defp launch(:port_session, shell, command, env), do: launch([], shell, command, env)
+
   defp launch(session, shell, command, env) do
     {prefix, env} = environment_prefix(env)
     {session ++ prefix ++ [shell, "-c", command], env}
@@ -372,6 +388,10 @@ defmodule Lemieux.Environment.Local.ExCmd do
   # command's own and falls back to stopping the shell.
   @perl_setsid "use POSIX (); POSIX::setsid(); exec { $ARGV[0] } @ARGV; " <>
                  "die \"exec $ARGV[0]: $!\\n\";"
+
+  defp session_launcher do
+    if :os.type() == {:unix, :darwin}, do: :port_session, else: session_prefix()
+  end
 
   defp session_prefix do
     case {System.find_executable("setsid"), System.find_executable("perl")} do
@@ -498,7 +518,7 @@ defmodule Lemieux.Environment.Local.ExCmd do
   # check `kill_target/1` makes first (found in review, 2026-10). Where this
   # could name no group, or not signal it, the watchdog stays: its signal,
   # when the owner exits, is then the only one.
-  defp shutdown(%{process: process, reader: reader, parent: parent, os_pid: os_pid} = run) do
+  defp shutdown(%{process: process, reader: reader, parent: parent, group_pid: group_pid} = run) do
     # Say that teardown has begun, so a caller counting out the grace it allows
     # measures this work rather than however long the command took to start.
     # See `await_stop/3`.
@@ -506,9 +526,9 @@ defmodule Lemieux.Environment.Local.ExCmd do
 
     # Keep the reader alive while awaiting: if a read is pending, closing its
     # pipe first can block ExCmd's helper before it receives the kill command.
-    # Once the helper reports the command exit, closing the pipe owner lets the
-    # ExCmd GenServer finish normally.
-    if kill_process_group(kill_target(os_pid)) == :killed, do: release(run.watchdog)
+    # On macOS the group signal also ends the helper. ExCmd observes its port
+    # closing and the stream owner supplies the timeout or cancellation result.
+    if kill_process_group(kill_target(group_pid)) == :killed, do: release(run.watchdog)
     _result = await_shutdown(process)
     if Process.alive?(reader), do: Process.exit(reader, :kill)
     :ok
@@ -522,8 +542,8 @@ defmodule Lemieux.Environment.Local.ExCmd do
 
   # Which process group to signal, and the check that it is ours to signal.
   #
-  # `setsid` puts the command in a session of its own, so the only safe group is
-  # the one the command itself leads: any other is a group it merely inherited on
+  # The only safe group is the one the expected leader (the ExCmd helper on
+  # macOS, the command elsewhere) leads: any other is a group it merely inherited on
   # its way to being started, and signalling that reaches processes belonging to
   # this VM. Immediately after startup `/proc` reports exactly that inherited group
   # about forty-five percent of the time and settles within milliseconds, which is

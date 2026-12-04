@@ -449,11 +449,11 @@ Declare the arms and decision thresholds before representative runs. See
 for a person fails at once instead of timing out; terminal escape sequences
 are stripped from its output (`Lemieux.Tool.Escapes`). A `null` or empty
 optional argument counts as absent. The local environment starts each command
-in a session of its own — `setsid` on Linux, `perl`'s `POSIX::setsid` on
-macOS — so nothing it runs can read the controlling terminal, and a timeout
-or cancellation kills its whole process group, with the `kill` program or,
-on images that ship none, the shell's own `kill`. A small watchdog per
-command kills the group if the VM itself dies first.
+in a session of its own, created by `setsid` on Linux or inherited from
+the command's dedicated ExCmd helper on macOS. This keeps the controlling
+terminal out of reach. A timeout or cancellation kills the whole process
+group with the `kill` program or, on images that ship none, the shell's own
+`kill`. A small watchdog per command kills the group if the VM itself dies first.
 
 The shell is `bash`, else `sh`. On Windows it is Git for Windows' bash
 (`Lemieux.Environment.Local.find_bash/0`), found at Git's standard install
