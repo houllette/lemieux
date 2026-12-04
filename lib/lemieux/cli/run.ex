@@ -115,11 +115,11 @@ defmodule Lemieux.CLI.Run do
   """
   @spec main(argv :: [String.t()], opts :: keyword()) :: :ok | {:error, pos_integer()}
   def main(argv, opts \\ []) do
-    out = %{format: :text, opts: opts, model: nil}
+    out = %{format: :text, opts: opts, model: nil, write_json: nil}
 
     with {:ok, options} <- Options.parse(argv, command: :run),
          {:ok, format} <- output_format(options.given) do
-      checked(options, %{out | format: format}, opts)
+      checked(options, %{out | format: format, write_json: json_writer(format)}, opts)
     else
       {:error, message} -> fail(out, :usage, message)
     end
@@ -894,7 +894,16 @@ defmodule Lemieux.CLI.Run do
 
   # JSON keeps the text exactly; `Sanitize.json/1` only escapes the C1
   # controls its encoder leaves raw, which a decoder reads back unchanged.
-  defp emit(_out, object), do: IO.puts(object |> JSON.encode!() |> Sanitize.json())
+  defp emit(out, object), do: out.write_json.([object |> JSON.encode!() |> Sanitize.json(), "\n"])
+
+  # A pipe without a UTF-8 locale uses a Latin-1 device. Hand it the encoded
+  # bytes directly. A Unicode device transcodes a binary write from Latin-1,
+  # so it must receive the same JSON as Unicode text.
+  defp json_writer(:text), do: nil
+
+  defp json_writer(_format) do
+    if {:encoding, :latin1} in List.wrap(:io.getopts()), do: &IO.binwrite/1, else: &IO.write/1
+  end
 
   # One line on stderr, through the sanitiser when stderr is a terminal: the
   # lines name tools, arguments and errors the model's output chose.

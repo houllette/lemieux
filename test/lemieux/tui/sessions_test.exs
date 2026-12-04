@@ -1263,6 +1263,38 @@ defmodule Lemieux.TUI.SessionsTest do
       assert state |> type("/mcp") |> press("enter") |> screen() =~ "tidewave"
     end
 
+    test "terminal resume follows the displayed session, survives signals, and clears on quit" do
+      first = fake_session(%{snapshot("01FIRST") | cwd: "/one"})
+      second = fake_session(%{snapshot("02SECOND") | cwd: "/two"})
+      owner = self()
+
+      assert {:ok, state} =
+               TUI.mount(
+                 start: fn -> {:ok, first} end,
+                 resume_session: fn "02SECOND", _ -> {:ok, second} end,
+                 program_resume: fn record -> send(owner, {:resume, record}) end,
+                 test_mode: {80, 24}
+               )
+
+      assert_received {:resume, {"01FIRST", "/one"}}
+      state = command(state, "/resume 02SECOND")
+      assert_receive {:resume_result, "02SECOND", result}
+      assert {:noreply, switched} = TUI.handle_info({:resume_result, "02SECOND", result}, state)
+      assert_received {:resume, {"02SECOND", "/two"}}
+
+      assert {:noreply, _} = TUI.handle_event(%ExRatatui.Event.FocusGained{}, switched)
+      assert_received {:resume, {"02SECOND", "/two"}}
+      assert {:noreply, _} = TUI.handle_info(:terminal_continued, switched)
+      assert_received {:resume, {"02SECOND", "/two"}}
+
+      assert {:stop, stopped} = TUI.handle_info({:terminal_signal, :sigterm}, switched)
+      assert :ok = TUI.terminate(:normal, stopped)
+      refute_received {:resume, :clear}
+
+      assert {:stop, _} = TUI.handle_event(key("enter"), type(switched, "/quit"))
+      assert_received {:resume, :clear}
+    end
+
     test "mount hydrates messages and compact exploration groups" do
       entries = [
         Entry.new(:user, %{"text" => "please inspect it"}),

@@ -358,6 +358,9 @@ jobs:
         env:
           EXAMPLE: ${{ matrix.example }}
         run: scripts/check_example.sh "$EXAMPLE"
+      - name: Check passive recall against its embedded graph
+        if: matrix.example == 'capture'
+        run: scripts/check_example.sh relations_memory
 
   release-host:
     name: Standalone release host

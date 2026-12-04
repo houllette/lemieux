@@ -47,8 +47,9 @@ notice box. Esc dismisses the whole box; expiry during preparation stays dismiss
 The screen reports its state through the
 [Program Status Protocol (OSC 7501)](https://www.superlogical.com/rex/docs/build/program-status),
 using one root record with `app=lemieux`. Starting or running a turn reports
-`working`; pending approvals report `blocked` with `kind=permission`, questions
-use `kind=question`, and the credential setup panel uses `kind=auth`. A finished
+`working`. Tool approvals and the repository MCP trust panel report `blocked`
+with `kind=permission`. Questions use `kind=question`, and the credential
+setup panel uses `kind=auth`. A finished
 turn reports `done`, a failed turn reports `error`, and cancellation reports
 `idle`. Input acknowledges completion; new work replaces it. Quitting clears
 the record, including when SIGTERM is handled by the host. Abrupt process death
@@ -92,6 +93,49 @@ already contains the session name and directory. The program identity stays
 `idle` state when stderr is a terminal. A completed one-shot run leaves its
 record for the terminal to display. Redirected stderr receives no status
 sequences; stdout's answer and JSON formats remain unchanged.
+
+### Restore the conversation after a terminal restart
+
+On a local Unix terminal that supplies an `OSC7577_TOKEN`, interactive `lmx`
+reports how to reopen the displayed transcript. An installed build names the
+launcher, session ID, absolute workspace, session store and configuration.
+A source run names the Mix project directory and passes the workspace with
+`-C`. Switching sessions or returning to the terminal refreshes the record.
+Quitting clears it. A hangup, SIGTERM or terminal loss preserves it.
+[Program Resume Protocol (OSC 7577)](https://www.superlogical.com/rex/docs/build/program-resume)
+
+Resume commands omit prompts and credentials. The CLI carries explicit
+permission modes, sandbox settings and budget limits. Launches that require
+other settings that cannot be represented safely, such as custom hook files
+or a gateway URL, clear the record.
+
+Rex requires a trust rule in its `init.lua`. This rule fixes the executable,
+configuration and session store for projects under `~/code`. It works even
+when the original shell selected the config or store through an environment
+variable. Replace the example paths with the canonical paths for your
+installation. For a hermetic configuration, replace the config path with
+`"none"`.
+
+```lua
+rex.set("resume.trust.lmx", {
+  command = {
+    "/Users/you/.local/bin/lmx", "--resume", rex.match.id,
+    "--config", "/Users/you/.lmx/config.json",
+    "--sessions-dir", "/Users/you/.lmx/sessions",
+  },
+  dir = "~/code",
+})
+```
+
+To support several stores with a single rule, end `command` after
+`rex.match.id`, list `--config` and `--sessions-dir` in the rule's `flags`
+table as `{ "keep", values = 1 }`, and pass both flags explicitly whenever you
+launch `lmx`. Rex reconstructs those flags from the original invocation.
+Include any additional restrictions in the rule, for example
+`["--no-project-mcp"] = "keep"`. Check the rule with `rex config check` and
+inspect the effective command with
+`rex block call -b "$REX_BLOCK" program_resume_records`.
+[Rex resume rules](https://www.superlogical.com/rex/docs/customize/resume-rules)
 
 ### Hover pointers and transport capability
 

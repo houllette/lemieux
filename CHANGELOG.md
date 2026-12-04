@@ -9,6 +9,20 @@ API.
 
 ## Unreleased
 
+- `lmx run` writes UTF-8 JSON and JSON Lines when the shell has no locale.
+  Interactive `--resume` names a missing transcript and exits with status 2
+  before opening the screen. (#233, #234)
+- The FAST badge stays in the same terminal column while a long model name
+  scrolls. Rex reports a permission wait while the MCP trust panel is open.
+  (#235, #239)
+- Interactive Unix sessions can report their resume command to terminals that
+  support OSC 7577. A compatible Rex trust rule can reopen the displayed
+  transcript after a terminal restart. (#238)
+- Embedding hosts can try opt-in cross-session recall with the
+  [Relations memory example](examples/extensions/relations_memory/README.md).
+  It captures host-approved transcript evidence and adds cited context to
+  requests within a host-selected graph. (#236)
+
 - Fix the hidden provider-key prompt in ACP terminal setup for fresh installs.
   ACP v1 also reports when a provider rejects the configured credential.
 - Advertise terminal setup to draft ACP v2 clients using the object

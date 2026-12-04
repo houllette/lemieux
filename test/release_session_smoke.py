@@ -17,6 +17,7 @@ its VM, sent SIGTERM, exits 143. No model is called; the terminal UI is
 opened with no configuration and sent no prompt.
 """
 import json
+import secrets
 import os
 from pathlib import Path
 import re
@@ -110,6 +111,7 @@ end
 # What the probe prints: the PATH it got, every variable the release, erlexec
 # or the launcher sets that it inherited, and whether `erl` runs.
 ENV_PROBE = r'''printf 'PATH=%s\n' "$PATH"
+test -z "${OSC7577_TOKEN+x}" || echo inherited-resume-token
 env | grep -E '^(BINDIR|ROOTDIR|EMU|PROGNAME|ERL_CRASH_DUMP|RELEASE_[A-Za-z0-9_]*|LMX_[A-Za-z0-9_]*)=' | sed 's/^/inherited /'
 if command -v erl >/dev/null 2>&1; then
   printf 'erl=%s\n' "$(command -v erl)"
@@ -243,11 +245,12 @@ def check_child_environment(binary, env, scratch, versions):
         "script": "environment.exs", "versions": versions,
         "options": {"root": str(root), "probe": ENV_PROBE}}))
     result = lmx(binary, ["explain", "--config", "none", "--no-delegate", "--no-project-mcp",
-                          "--extension-dir", str(extension)], env, root)
+                          "--extension-dir", str(extension)], dict(env, OSC7577_TOKEN=secrets.token_urlsafe(24)), root)
     if result.returncode:
         raise RuntimeError("the environment probe failed: " + result.stderr)
     seen = (root / "child-environment.txt").read_text()
     lines = seen.splitlines()
+    assert "inherited-resume-token" not in lines, "a tool inherited the terminal resume token"
     assert f"PATH={env['PATH']}" in lines, "a command did not get the person's PATH:\n" + seen
     installed = release_root(binary)
     if installed is not None:
@@ -415,6 +418,7 @@ def run_terminal_ui(binary, env, root, stop):
     work.mkdir()
     tui_env = dict(env, HOME=str(home), TERM="xterm-256color", LMX_CHECK_UPDATES="0")
     tui_env.pop("LMX_HOME", None)
+    tui_env["OSC7577_TOKEN"] = secrets.token_urlsafe(24)
     shell, fd = pty.fork()
     if shell == 0:
         os.chdir(work)
@@ -442,7 +446,12 @@ def run_terminal_ui(binary, env, root, stop):
             raise RuntimeError("the terminal UI never opened: " + bytes(output[-2000:]).decode(errors="replace"))
         launcher = child_of(shell, 10, "the launcher")
         vm = child_of(launcher, 10, "the VM")
-        # The screen registers its SIGTERM trap once it is up.
+        # The VM reports on behalf of the supervising launcher, after it has
+        # a durable transcript to reopen. Wait for that event before stopping it.
+        owner = f"\x1b]7577;pid={launcher}:".encode()
+        assert read(60, lambda seen: re.search(re.escape(owner) + rb"time=[0-9]+:argv=", seen)), \
+            "the installed terminal UI did not report a resume command for its launcher"
+        # The host registers its SIGTERM trap independently of async hydration.
         read(3)
         opened = len(output)
         stop(launcher, vm)
@@ -451,6 +460,8 @@ def run_terminal_ui(binary, env, root, stop):
         # What the VM wrote as it stopped may still be waiting to be read.
         read(1)
         read(10, lambda seen: b"[lmx exited " in seen[opened:])
+        assert not re.search(re.escape(owner) + rb"time=[0-9]+:clear=1", output[opened:]), \
+            "terminal loss cleared the last resume command"
         exited = re.search(rb"\[lmx exited (\d+)\]", bytes(output[opened:]))
         return output, opened, int(exited.group(1)) if exited else None
     finally:

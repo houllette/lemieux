@@ -9,6 +9,7 @@ defmodule Lemieux.CLI.RunResumeMissingTest do
   import ExUnit.CaptureIO
 
   alias Lemieux.CLI
+  alias Lemieux.ID.Shorthand
   alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
@@ -28,6 +29,22 @@ defmodule Lemieux.CLI.RunResumeMissingTest do
 
     assert_received {:status, status}
     {status, stdout}
+  end
+
+  test "interactive --resume refuses an unknown id or shorthand before opening the screen", %{
+    tmp_dir: dir
+  } do
+    for reference <- ["missing-session-example", Shorthand.of("absent")] do
+      argv = ["--config", "none", "--sessions-dir", dir, "--resume", reference]
+
+      stderr =
+        capture_io(:stderr, fn ->
+          assert CLI.run(argv, updates: fn _ -> flunk("screen startup reached") end) ==
+                   {:error, 2}
+        end)
+
+      assert stderr =~ "no stored session has the id or name #{reference}"
+    end
   end
 
   test "is a usage error, with no model in the JSON result", context do

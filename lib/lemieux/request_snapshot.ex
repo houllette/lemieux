@@ -53,6 +53,8 @@ defmodule Lemieux.RequestSnapshot do
       "harness_snapshot_sha256" => Keyword.get(opts, :harness_snapshot_sha256)
     }
 
+    payload = audit_entries(payload, request)
+
     # Only a request that *is* a retry says so, so every other snapshot keeps
     # the digest it had before the field existed. The record is here rather
     # than in an error entry because an error entry means the turn ended,
@@ -83,6 +85,23 @@ defmodule Lemieux.RequestSnapshot do
     Map.put(payload, "sha256", payload |> Map.delete("id") |> JSON.encode!() |> digest())
   end
 
+  # A later hook can redact a request-local message while preserving its ID.
+  # Hash the final role and payload at dispatch only for IDs the host requested.
+  defp audit_entries(payload, %{context: %{audit_entry_ids: [_ | _] = ids}, entries: entries}) do
+    selected = MapSet.new(ids)
+
+    digests =
+      for entry <- entries,
+          conversation_entry?(entry),
+          MapSet.member?(selected, entry.id),
+          into: %{},
+          do: {entry.id, entry_digest(entry)}
+
+    Map.put(payload, "audited_entry_sha256", digests)
+  end
+
+  defp audit_entries(payload, _request), do: payload
+
   # How much of the request is written. `:full` is the whole account.
   # `:digests` keeps what identifies and measures a request — its digests,
   # sizes, entry ids and parameters — and drops the prompt text and schemas,
@@ -106,6 +125,10 @@ defmodule Lemieux.RequestSnapshot do
 
   defp identified(tool),
     do: Map.update!(tool, "descriptor", &Map.take(&1, ["identity", "digest"]))
+
+  @doc "Identifies the final message role and payload selected by a host in request.context.audit_entry_ids."
+  @spec entry_digest(entry :: Entry.t()) :: String.t()
+  def entry_digest(%Entry{} = entry), do: digest(JSON.encode!([entry.type, entry.payload]))
 
   @doc "Returns a snapshot's stable request identifier."
   @spec id(map()) :: String.t()

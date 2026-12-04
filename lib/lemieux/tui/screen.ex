@@ -541,14 +541,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
           identity,
           metadata,
           max(width - Width.of(badge), 0),
-          Chrome.frame(state)
+          Chrome.frame(state),
+          if(badge == "", do: " ", else: "")
         )
 
       if badge == "" do
         text
       else
         Line.new([
-          Span.new(String.trim_trailing(text)),
+          Span.new(text),
           Span.new(badge, style: %Style{fg: theme(state).children.fail, modifiers: [:bold]})
         ])
       end

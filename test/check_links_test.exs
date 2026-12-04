@@ -47,7 +47,8 @@ defmodule CheckLinksTest do
       Map.merge(@files, %{
         "docs/broken.md" =>
           "[gone](missing.md) [anchor](guide.md#no-such-part) [self](#nowhere)\n[up](../../outside.md)\n[main](https://github.com/houllette/lemieux/blob/main/docs/absent.md)\n[pinned](https://github.com/houllette/lemieux/tree/0123abc/docs)\n",
-        "lib/thing.ex" => "@url \"#{private}/issues\"\n"
+        "lib/thing.ex" => "@url \"#{private}/issues\"\n",
+        "mix.lock" => ~s({"relations", "https://github.com/houllette/relations.git"})
       })
 
     repository(root, files)

@@ -16,6 +16,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Choices
     alias Lemieux.TUI.Colour
     alias Lemieux.TUI.Composer
+    alias Lemieux.TUI.ContinueSignal
     alias Lemieux.TUI.Events
     alias Lemieux.TUI.FirstRun
     alias Lemieux.TUI.Flash
@@ -164,6 +165,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # outright — a background, a colour depth — and never a trap.
     defp equipped(state, opts) do
       local? = local_terminal?(opts)
+
+      if local? and is_function(state.terminal.program_resume, 1) and
+           match?({:unix, _}, :os.type()),
+         do: ContinueSignal.watch()
 
       terminal =
         state.terminal
@@ -740,7 +745,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         end
 
       state = restore_verification_phase(state, details.snapshot.entries)
-      restore_approval_cards(state, state.conversation.approvals)
+      state |> restore_approval_cards(state.conversation.approvals) |> report_resume()
     end
 
     defp restore_verification_phase(%{conversation: %{busy?: true}} = state, entries) do
@@ -843,8 +848,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # before this process started is the shell's business, and it puts its own
     # back on the next prompt.
     @doc false
-    @spec stopping(TUI.t()) :: {:stop, TUI.t()}
-    def stopping(state) do
+    @spec stopping(TUI.t(), :quit | :sigterm | :restart) :: {:stop, TUI.t()}
+    def stopping(state, reason \\ :quit) do
+      if reason == :quit and state.terminal.program_resume,
+        do: state.terminal.program_resume.(:clear)
+
       state.terminal.title.("")
 
       {:stop, state}
@@ -858,7 +866,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
     process of its own rather than here.
     """
     @spec signalled(state :: TUI.t(), signal :: :sigterm) :: {:stop, TUI.t()}
-    def signalled(state, _signal), do: stopping(state)
+    def signalled(state, signal), do: stopping(state, signal)
+
+    @doc false
+    @spec report_resume(TUI.t()) :: TUI.t()
+    def report_resume(%{terminal: %{program_resume: report}, id: id} = state)
+        when is_function(report, 1) and is_binary(id) do
+      report.({id, state.references.cwd})
+      state
+    end
+
+    def report_resume(state), do: state
 
     @doc false
     @spec terminate(term(), TUI.t()) :: :ok
