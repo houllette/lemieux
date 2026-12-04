@@ -64,24 +64,15 @@ defmodule Lemieux.CLI.TUIStartupTest do
 
     send(assert_initializing(app, id), :continue)
     task = assert_initializing(app, id)
-    ref = :sys.get_state(app).user_state.resume.initial_task.ref
-    handler = {__MODULE__, ref}
-
-    # Observe the app handling this startup task's reply. The floor runner
-    # reached :ready without notifying a :sys state observer about that transition.
-    :ok =
-      :telemetry.attach(
-        handler,
-        [:ex_ratatui, :runtime, :update, :stop],
-        &__MODULE__.startup_reply/4,
-        {owner, app, ref}
-      )
-
-    on_exit(fn -> :telemetry.detach(handler) end)
+    startup = :sys.get_state(app).user_state.resume.initial_task.pid
+    monitor = Process.monitor(startup)
     send(task, :continue)
-    assert_receive {:startup_reply, ^ref}
 
-    # This call runs after the app has applied the update.
+    # The local task has sent its result to the app before it exits. Read
+    # the applied state after that handoff, including when the app has
+    # already handled the reply before the test process runs again.
+    assert_receive {:DOWN, ^monitor, :process, ^startup, :normal}
+    :ok = LemieuxTest.Sync.state(app, &(&1.user_state.resume.startup_status == :ready))
     ready = :sys.get_state(app).user_state
     assert ready.resume.startup_status == :ready
     assert ready.overlay == nil
@@ -108,18 +99,4 @@ defmodule Lemieux.CLI.TUIStartupTest do
     assert Enum.any?(state.terminal.boot.steps, &(&1.id == :screen and &1.status == "busy"))
     task
   end
-
-  @doc false
-  @spec startup_reply(
-          event :: [atom()],
-          measurements :: map(),
-          metadata :: map(),
-          config :: tuple()
-        ) ::
-          :ok | {:startup_reply, reference()}
-  def startup_reply(_event, _measurements, %{msg: {ref, {:ok, _, _}}}, {owner, app, ref})
-      when self() == app,
-      do: send(owner, {:startup_reply, ref})
-
-  def startup_reply(_event, _measurements, _metadata, _config), do: :ok
 end
