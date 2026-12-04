@@ -629,6 +629,13 @@ digest changed — or to the one that was applied in a different order.
 Start with [Your first extension](first-extension.md). These recipes use the
 same composition contract, without requiring the tuning/evaluation lane.
 
+### Recall a cited decision in a fresh session
+
+An embedding host can mount the [Relations memory experiment](../examples/extensions/relations_memory/README.md)
+to capture approved transcript entries and retrieve current, cited decisions
+from its authorized project graph. The example exercises corrections, forks,
+provider retries and revocation with a tool-free scripted provider.
+
 ### Deny a tool call
 
 Use a hook for execution policy. A library host can pass:
