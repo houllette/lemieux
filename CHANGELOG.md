@@ -7,6 +7,14 @@ Before 1.0, a minor release may change public APIs; each such change is listed
 with migration notes. [Support](docs/support.md) says what counts as public
 API.
 
+## Unreleased
+
+- ACP terminal setup accepts the arguments Zed appends to the configured
+  launcher. Packaged Unix agents also offer setup through the ACP Registry
+  verifier's legacy v1 terminal capability.
+- Preparing an ACP Registry entry now requires one `--platform` per qualified
+  target. Pass the original signed checksum manifest to the generator.
+
 ## 1.3.0 — 2026-12-03
 
 Restart `lmx` after updating from 1.2.2 on every platform. Resume with

@@ -13,11 +13,9 @@ defmodule Lemieux.CLI.ACP.Setup do
   alias Lemieux.CLI.Options
   alias Lemieux.ModelSpec
 
-  @spec main(argv :: [String.t()], opts :: keyword()) :: :ok | {:error, integer()}
-  def main(argv, opts) do
-    with {:ok, options} <- Options.parse(argv, command: :acp),
-         true <- options.argv == [],
-         path when is_binary(path) <- Config.path(options.config),
+  @spec run(options :: Options.t(), opts :: keyword()) :: :ok | {:error, integer()}
+  def run(options, opts) do
+    with path when is_binary(path) <- Config.path(options.config),
          {:ok, model} <- input(opts, "Model (provider:model) [#{options.model}]: "),
          model = if(model == "", do: options.model, else: model),
          {:ok, {provider, _id}} <- model(model),
@@ -27,7 +25,6 @@ defmodule Lemieux.CLI.ACP.Setup do
       :ok
     else
       nil -> error("Setup needs a configuration file; remove --config none.")
-      false -> error("acp setup takes no positional arguments")
       {:error, reason} -> error(reason)
     end
   end
@@ -91,24 +88,50 @@ defmodule Lemieux.CLI.ACP.Setup do
     end)
   end
 
-  @spec methods(version :: 1 | 2, argv :: [String.t()], capabilities :: map()) :: [map()]
-  def methods(version, argv, capabilities) do
+  @name "Configure Lemieux"
+  @description "Choose a model and configure provider credentials in a terminal."
+
+  @spec methods(
+          version :: 1 | 2,
+          argv :: [String.t()],
+          capabilities :: map(),
+          launcher :: {:release, Path.t()} | nil
+        ) :: [map()]
+  def methods(version, argv, capabilities, launcher \\ nil) do
     if terminal_auth?(version, capabilities) do
       id = if version == 1, do: "id", else: "methodId"
 
+      # Zed appends these to the configured invocation, including any --config.
       [
         %{
           "type" => "terminal",
           id => "setup",
-          "name" => "Configure Lemieux",
-          "description" => "Choose a model and configure provider credentials in a terminal.",
-          "args" => ["acp", "setup" | argv]
+          "name" => @name,
+          "description" => @description,
+          "args" => ["setup"]
         }
       ]
     else
-      []
+      legacy_methods(version, argv, capabilities, launcher)
     end
   end
+
+  # The registry verifier still speaks the earlier v1 extension. It needs a
+  # complete terminal task, which only the release host can supply.
+  defp legacy_methods(1, argv, %{"_meta" => %{"terminal-auth" => true}}, {:release, command}) do
+    task = %{"command" => command, "args" => ["acp", "setup" | argv], "label" => @name}
+
+    [
+      %{
+        "id" => "setup",
+        "name" => @name,
+        "description" => @description,
+        "_meta" => %{"terminal-auth" => task}
+      }
+    ]
+  end
+
+  defp legacy_methods(_version, _argv, _capabilities, _launcher), do: []
 
   defp terminal_auth?(2, %{"auth" => %{"terminal" => capability}}) when is_map(capability),
     do: true

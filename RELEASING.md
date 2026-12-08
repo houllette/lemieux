@@ -628,6 +628,10 @@ qualification report, the final archive SHA-256 from the draft, and the
 SHA-256 of the archive you tested; the CI runs; the tester and date; and the
 test account or model, never credentials.
 
+The release maintainer also owns the [ACP Registry entry](docs/acp.md#acp-registry-distribution).
+Qualify the editor flow on each listed platform and verify the registry update
+against the signed archives.
+
 ## Operating-system code signing
 
 The macOS archives are not signed or notarized by Apple, and the Windows
