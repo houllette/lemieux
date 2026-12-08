@@ -28,6 +28,7 @@ defmodule Lemieux.CLI.TUI do
   alias Lemieux.CLI.Mtplx
   alias Lemieux.CLI.Ollama
   alias Lemieux.CLI.Options
+  alias Lemieux.CLI.RexTab
   alias Lemieux.CLI.Runtime
   alias Lemieux.CLI.SessionIndex
   alias Lemieux.CLI.State
@@ -257,12 +258,19 @@ defmodule Lemieux.CLI.TUI do
     tui = Module.concat([Lemieux, TUI])
     _ = crash_dump(options.host.state_dir)
 
-    screen =
-      quiet_stderr(fn ->
-        with {:ok, pid} <- start_screen(tui, app, CLI.program(opts)) do
-          left(pid, options, opts, exit_token)
-        end
-      end)
+    block =
+      if Config.get(options.config, "rex_tab_name", true),
+        do: RexTab.block(Keyword.get_lazy(opts, :env, &System.get_env/0))
+
+    open = fn reporter ->
+      app = Keyword.put(app, :on_session_title, reporter)
+
+      with {:ok, pid} <- start_screen(tui, app, CLI.program(opts)) do
+        left(pid, options, opts, exit_token)
+      end
+    end
+
+    screen = quiet_stderr(fn -> RexTab.with_reporter(tasks, block, open) end)
 
     case screen do
       {:left, outcome, receipt} ->

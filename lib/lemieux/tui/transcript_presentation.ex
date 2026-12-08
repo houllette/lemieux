@@ -241,7 +241,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
            {lines, calls},
            _view
          ),
-         do: {lines ++ verification_rows(entry, lines), calls}
+         do: {lines ++ verification_rows(entry, Enum.reverse(lines)), calls}
 
     defp transcript_entry(entry, {lines, calls}, _view), do: {lines ++ entry_lines(entry), calls}
 
@@ -358,6 +358,22 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
 
     @doc "A compact check status shared by live and reopened transcripts."
     @spec verification_rows(Lemieux.Entry.t(), list()) :: [{:verification, term(), String.t()}]
+    # Live rows arrive newest first. Replay reverses its chronological accumulator
+    # so a check that actually ran breaks a run of identical unavailable notices.
+    def verification_rows(
+          %{
+            payload: %{
+              "value" => %{"last" => %{"status" => "unavailable", "reason" => reason} = last}
+            }
+          },
+          newest_first
+        )
+        when is_binary(reason) do
+      row = {:verification, last["task_id"] || {:unavailable, reason}, verification_text(last)}
+      previous = Enum.find(newest_first, &match?({:verification, _, _}, &1))
+      if previous == row, do: [], else: [row]
+    end
+
     def verification_rows(
           %{payload: %{"value" => %{"last" => %{"status" => status} = last}}},
           lines

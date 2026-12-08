@@ -235,6 +235,99 @@ defmodule Lemieux.TUI.VerificationTest do
     refute state.conversation.busy?
   end
 
+  test "missing verification is shown once across edits, skipped turns and replay", ctx do
+    {:ok, harness} = Harness.assemble(Harness.new(), [Verify])
+    write = fn path -> Scripted.tool_call(path, "write", %{"path" => path, "content" => path}) end
+
+    provider =
+      Scripted.new([
+        write.("one.txt"),
+        Scripted.complete("One."),
+        write.("two.txt"),
+        Scripted.complete("Two."),
+        Scripted.complete("Text only.")
+      ])
+
+    {:ok, session} =
+      Lemieux.start_session(
+        supervisor: ctx.runtime,
+        provider: provider,
+        model: "test:model",
+        cwd: ctx.dir,
+        store: JSONL.new(Path.join(ctx.dir, "sessions")),
+        harness: harness,
+        subscriber: self()
+      )
+
+    mount = fn ->
+      {:ok, state} =
+        TUI.mount(
+          test_mode: {80, 24},
+          start: fn -> {:ok, session} end,
+          commands: [Lemieux.Conversation.Command.Verify]
+        )
+
+      state
+    end
+
+    id = Session.id(session)
+
+    Enum.reduce(["edit one", "edit two", "answer"], mount.(), fn prompt, state ->
+      assert :ok = Session.prompt(session, prompt)
+      live = fold_to_finish(id, state)
+
+      for view <- [live, mount.()] do
+        assert [
+                 {:verification, _,
+                  "Verification unavailable · no verification command configured or discovered"}
+               ] =
+                 Enum.filter(view.lines, &match?({:verification, _, _}, &1))
+      end
+
+      live
+    end)
+
+    command(mount.(), "/verify status")
+    assert_receive {:said, status}
+    assert status =~ "no verification command configured or discovered"
+  end
+
+  test "unavailability is reported again after a different verification outcome" do
+    receipt = fn seq, last ->
+      Lemieux.Entry.new(:extension_state, %{
+        "namespace" => "lemieux.verify",
+        "value" => %{"last" => Map.put(last, "through_seq", seq)}
+      })
+    end
+
+    missing = %{
+      "status" => "unavailable",
+      "reason" => "no verification command configured or discovered"
+    }
+
+    failed = %{"status" => "failed", "command" => "make test", "exit_status" => 1}
+
+    entries = [
+      receipt.(2, missing),
+      receipt.(5, failed),
+      receipt.(9, failed),
+      receipt.(11, missing),
+      receipt.(15, missing)
+    ]
+
+    view = %{width: 80, theme: TUI.Theme.dark(), renderers: %{}}
+    saved = TUI.TranscriptPresentation.lines(entries, view)
+    live = Enum.reduce(entries, tui(), fn entry, state -> info(state, {:entry, entry}) end)
+
+    for lines <- [saved, Enum.reverse(live.lines)] do
+      assert [unavailable, failure, failure, unavailable] =
+               for({:verification, _, text} <- lines, do: text)
+
+      assert unavailable =~ "Verification unavailable"
+      assert failure =~ "Verification failed (exit 1)"
+    end
+  end
+
   defp fold_to_finish(id, state) do
     assert_receive {:lemieux, ^id, event}
     assert {:noreply, state} = TUI.handle_info({:lemieux, id, event}, state)

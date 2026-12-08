@@ -326,8 +326,10 @@ tracks the remaining work.
 
 Apply `Lemieux.Extensions.MCPDiscovery` to a harness to keep large remote schemas
 out of the initial model request. `mcp_discover` searches the current authorized
-catalog, then enables a bounded list of exact qualified names for subsequent
-requests. Ordinary calls retain their remote descriptors, approval policy,
+catalog. Each whitespace-separated search term must occur somewhere in the
+qualified name or description, in any order and case. A search for `echo text`
+can find `fixture__echo` by its description, “Echoes the text it is given.”
+Enable a bounded list of exact qualified names for subsequent requests. Ordinary calls retain their remote descriptors, approval policy,
 deadlines, budget admission and transcript receipts. Undiscovered calls are
 denied even if the model guesses their names.
 

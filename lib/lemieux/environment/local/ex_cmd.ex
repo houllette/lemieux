@@ -123,29 +123,31 @@ defmodule Lemieux.Environment.Local.ExCmd do
   end
 
   @doc false
-  @spec run(command :: String.t(), opts :: keyword()) ::
+  @spec run(command :: String.t() | [String.t(), ...], opts :: keyword()) ::
           {:ok, Enumerable.t()} | {:error, term()}
-  def run(command, opts) do
+  def run(command, opts) when is_binary(command) do
+    case shell() do
+      nil -> {:error, {:command_start_failed, no_shell()}}
+      shell -> run([shell, "-c", command], opts)
+    end
+  end
+
+  # Hosts with literal argv use the same deadline and process-group cleanup.
+  def run([_program | _args] = argv, opts) do
     cwd = Keyword.fetch!(opts, :cwd)
     timeout = Keyword.fetch!(opts, :timeout_ms)
     max_output_bytes = Keyword.fetch!(opts, :max_output_bytes)
     env = Keyword.get(opts, :env, [])
 
-    case shell() do
-      nil ->
-        {:error, {:command_start_failed, no_shell()}}
+    deadline = now() + timeout
+    caller = self()
+    session = session_launcher()
+    launch = launch(session, argv, env)
 
-      shell ->
-        deadline = now() + timeout
-        caller = self()
-        session = session_launcher()
-        launch = launch(session, shell, command, env)
+    {owner, monitor_ref} =
+      spawn_monitor(fn -> start_owner(caller, launch, cwd, deadline, session) end)
 
-        {owner, monitor_ref} =
-          spawn_monitor(fn -> start_owner(caller, launch, cwd, deadline, session) end)
-
-        await_start(owner, monitor_ref, deadline, timeout, max_output_bytes)
-    end
+    await_start(owner, monitor_ref, deadline, timeout, max_output_bytes)
   end
 
   @doc """
@@ -372,13 +374,13 @@ defmodule Lemieux.Environment.Local.ExCmd do
   defp group_pid(_prefix, _process, os_pid) when is_integer(os_pid), do: os_pid
 
   # `{argv, env}` for ExCmd: the session prefix, the environment prefix, then
-  # the shell. Unsets go to `env -u`; everything ExCmd's own `:env` can carry
+  # the command. Unsets go to `env -u`; everything ExCmd's own `:env` can carry
   # goes there.
-  defp launch(:port_session, shell, command, env), do: launch([], shell, command, env)
+  defp launch(:port_session, argv, env), do: launch([], argv, env)
 
-  defp launch(session, shell, command, env) do
+  defp launch(session, argv, env) do
     {prefix, env} = environment_prefix(env)
-    {session ++ prefix ++ [shell, "-c", command], env}
+    {session ++ prefix ++ argv, env}
   end
 
   # `setsid(2)` and then exec, with no shell in between to reinterpret the

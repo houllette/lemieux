@@ -42,6 +42,25 @@ completed response. When the values match, the header uses `REQ/CONF`.
 Update announcements arriving during session preparation share the setup
 notice box. Esc dismisses the whole box; expiry during preparation stays dismissed.
 
+After an edit in a workspace without a verification command, the transcript
+shows the reason once while that condition persists. `/verify status` shows
+the reason again on request. A check that runs has its own result.
+
+### Tab names in Rex
+
+When a conversation is ready, the local interactive CLI names its Rex tab
+with the project directory's basename and displayed session name. `/name TEXT`
+uses the caption on its own. `/name default`, `/new` and `/resume` follow the
+displayed session. The conversation keeps its original resume handle.
+
+The CLI uses the pane ID in `REX_BLOCK` and checks the tab's saved label and
+layout before each rename. It adopts only a single-pane tab with its original
+generated label. A manual rename, a split or a moved pane ends management
+when observed. Rex's inspect and rename operations are separate, so a change
+between them can race. Rex must already be running with `rex` on the user's
+PATH. Set `"rex_tab_name": false` in the lmx configuration and restart to opt
+out. The portable terminal title (OSC 0) continues to follow the session.
+
 ### Program status for terminals and multiplexers
 
 The screen reports its state through the
