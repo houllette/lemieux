@@ -54,7 +54,7 @@ defmodule Lemieux.Conversation.Command.Verify do
 
     Dispatch.run(acc, host, fn ->
       {:said,
-       if applied?(session) do
+       if applied?(Session.snapshot(session, 10_000)) do
          case Verify.set_enabled(session, enabled?) do
            {:ok, _document} -> switched(enabled?)
            {:error, reason} -> "could not change verify: #{inspect(reason)}"
@@ -69,10 +69,16 @@ defmodule Lemieux.Conversation.Command.Verify do
   defp switched(false), do: "verify off · the agent's edits are not checked automatically"
 
   defp status(session) do
-    if applied?(session) do
+    snapshot = Session.snapshot(session, 10_000)
+
+    if applied?(snapshot) do
       case Verify.status(session) do
-        {:ok, %{enabled: enabled, last: last}} -> "verify: #{state(enabled)}" <> last_check(last)
-        {:error, reason} -> "could not read verify: #{inspect(reason)}"
+        {:ok, %{enabled: enabled, last: last}} ->
+          "verify: #{state(enabled)}" <>
+            last_check(last) <> previous_unavailable(last, snapshot.entries)
+
+        {:error, reason} ->
+          "could not read verify: #{inspect(reason)}"
       end
     else
       not_applied()
@@ -92,6 +98,35 @@ defmodule Lemieux.Conversation.Command.Verify do
       if(is_binary(last["reason"]), do: " · " <> last["reason"], else: "")
   end
 
+  # A text-only turn records its own skipped receipt. Keep the reason the
+  # workspace could not be checked available to someone asking for status.
+  defp previous_unavailable(%{"status" => "skipped"}, entries) do
+    last =
+      entries
+      |> Enum.reverse()
+      |> Enum.find_value(fn
+        %{
+          type: :extension_state,
+          payload: %{
+            "namespace" => "lemieux.verify",
+            "value" => %{"last" => %{"status" => status} = result}
+          }
+        }
+        when status != "skipped" ->
+          result
+
+        _other ->
+          nil
+      end)
+
+    case last do
+      %{"status" => "unavailable", "reason" => reason} -> " · last unavailable: " <> reason
+      _other -> ""
+    end
+  end
+
+  defp previous_unavailable(_last, _entries), do: ""
+
   defp duration(ms) when is_integer(ms), do: " (#{Float.round(ms / 1000, 1)}s)"
   defp duration(_ms), do: ""
 
@@ -104,9 +139,8 @@ defmodule Lemieux.Conversation.Command.Verify do
   # account of which extensions shaped it, there from the first moment (the
   # per-request harness snapshot is not written until a request is). Reading
   # it copies the transcript, which is why this runs off the host's draw loop.
-  defp applied?(session) do
-    session
-    |> Session.snapshot(10_000)
+  defp applied?(snapshot) do
+    snapshot
     |> Map.get(:harness_context, %{})
     |> get_in(["extensions", "applied"])
     |> List.wrap()

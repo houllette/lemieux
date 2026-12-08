@@ -102,6 +102,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           # sequence is an effect on a stream this module does not own.
           # `Lemieux.CLI.TUI` is the host that wants it.
           title: Keyword.get(opts, :title, &Callbacks.title/1),
+          on_session_title: Keyword.get(opts, :on_session_title),
           on_exit: Keyword.get(opts, :on_exit, fn _session -> :ok end),
           # The same rule for a notification: the terminal showing the screen
           # is the transport's, so the default speaks through it.

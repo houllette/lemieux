@@ -159,6 +159,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
         title ->
           state.terminal.title.(title)
 
+          if is_pid(state.session) and state.terminal.on_session_title do
+            state.terminal.on_session_title.(
+              state.appearance.name,
+              Screen.name(state),
+              state.references.cwd
+            )
+          end
+
           state
       end
     end

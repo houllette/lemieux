@@ -256,6 +256,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     (`Lemieux.TUI.History.hold/2`). It is how `lmx --prompt TEXT` opens an
     interactive session with a task.
 
+    `:on_session_title` is an optional callback for a ready session's caption
+    (or `nil`), displayed name and working directory. It must return promptly.
+
     `:program_status_title`, off by default, includes the displayed session
     label in OSC 7501 reports. `:program_status` can replace the transport's
     writer: a one-argument function receives state changes, and a two-argument
@@ -423,6 +426,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               clipboard: (String.t() -> :ok | {:error, term()}),
               open_link: (String.t() -> :ok | {:error, term()}),
               title: (String.t() -> :ok | {:error, term()}),
+              on_session_title: (String.t() | nil, String.t(), Path.t() | nil -> term()) | nil,
               on_exit: (map() -> term()),
               notify: (String.t() -> :ok | {:error, term()}),
               notifications?: boolean(),
