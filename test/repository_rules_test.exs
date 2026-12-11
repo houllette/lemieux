@@ -1,7 +1,7 @@
 defmodule RepositoryRulesTest do
   use ExUnit.Case, async: true
 
-  @observations %{"ci" => ~w(source-receipt observe-source-reuse)}
+  @observations %{"ci" => ~w(observe-source-reuse)}
 
   test "the protected branch requires the terminal gates for CI and public readiness" do
     policy = read_json(".github/rulesets/main.json")

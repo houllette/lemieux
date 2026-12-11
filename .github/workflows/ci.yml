@@ -300,6 +300,22 @@ jobs:
         run: |
           python3 scripts/test_shards.py verify ordinary 1 serial-shard unused --inventory serial-tests.json
           diff -q serial-tests.json partitioned-tests.json
+      # This receipt is an observation. A later main run checks the full
+      # workflow conclusion as well as the source identity before using it.
+      - name: Record the validated PR tree
+        if: github.event_name == 'pull_request'
+        id: source-receipt
+        continue-on-error: true
+        run: python3 scripts/ci_source_receipt.py --publish source-receipt.json
+      - uses: actions/upload-artifact@v7
+        if: steps.source-receipt.outcome == 'success'
+        continue-on-error: true
+        with:
+          name: source-receipt
+          path: source-receipt.json
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
 
   # Learning replay uses its own fresh, networkless container.
   learning-replay:
@@ -628,33 +644,6 @@ jobs:
             1) echo "No workflow uses a secret or a privileged trigger." ;;
             *) exit "$status" ;;
           esac
-
-  source-receipt:
-    name: Record validated PR tree
-    # A skipped serial comparison is an ancestor of the aggregate gates.
-    # Check the required results directly so that optional skip cannot
-    # suppress the receipt on an otherwise successful ordinary PR.
-    if: >-
-      ${{ !cancelled()
-          && !contains(needs.*.result, 'failure')
-          && !contains(needs.*.result, 'skipped')
-          && !contains(needs.*.result, 'cancelled')
-          && github.event_name == 'pull_request'
-          && github.event.pull_request.head.repo.id == github.event.repository.id }}
-    needs: [test, coverage, floor, security, dialyzer, learning-replay, package, examples, release-host, docs-links, public-text, workflows]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - run: python3 scripts/ci_source_receipt.py --publish source-receipt.json
-      - uses: actions/upload-artifact@v7
-        with:
-          name: source-receipt
-          path: source-receipt.json
-          retention-days: 7
-          if-no-files-found: error
 
   observe-source-reuse:
     name: Observe matching PR validation
