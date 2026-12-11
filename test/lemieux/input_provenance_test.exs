@@ -103,6 +103,40 @@ defmodule Lemieux.InputProvenanceTest do
     finish(session)
   end
 
+  test "await verifies the caller even for literal prompts and rejects invalid input before dispatch",
+       ctx do
+    owner = self()
+
+    hook = fn _, context ->
+      send(owner, {:admitted, context.current_input})
+      :allow
+    end
+
+    {session, provider} =
+      start(ctx, [Scripted.complete("done")],
+        ingress: {Attestor, {owner, ctx.token}},
+        hooks: [user_prompt: hook]
+      )
+
+    assert {:error, :invalid_input_options} = Session.prompt(session, "bad", literal: nil)
+    assert {:error, :invalid_input_options} = Session.await(session, "bad", literal: "true")
+
+    assert {:error, :unattested} =
+             Session.await(session, "forged", literal: true, attestation: make_ref())
+
+    opts = [literal: true, attestation: ctx.token]
+    other = Task.async(fn -> Session.await(session, "wrong caller", opts) end)
+    assert {:error, :unattested} = Task.await(other)
+    assert Scripted.requests(provider) == []
+
+    assert {:ok, %{text: "done"}} = Session.await(session, "accepted", opts)
+    assert_receive {:admitted, %{actor: "operator", attested?: true}}
+    assert [request] = Scripted.requests(provider)
+
+    assert [%{"text" => "accepted"}] =
+             for(entry <- request.entries, entry.type == :user, do: entry.payload)
+  end
+
   test "rewrites keep original provenance and optional original bytes expire with the run", ctx do
     owner = self()
 

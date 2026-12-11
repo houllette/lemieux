@@ -8,6 +8,7 @@ defmodule Lemieux.PRReviewHandoffTest do
   alias Lemieux.Store.JSONL
 
   @example Path.expand("../../examples/agents/pr-review", __DIR__)
+  @request %{id: "delivery-1", repo: "example/project", number: 12, head: "head-1"}
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
@@ -30,8 +31,8 @@ defmodule Lemieux.PRReviewHandoffTest do
       ]
     }
 
-    {provider, {:ok, result}} = save(ctx, review)
-    job = job(result.session_id)
+    {provider, {:ok, job}} = save(ctx, review)
+    assert {:ok, ^review} = PullRequestReview.review(ctx.definition, ctx.store, job)
     approved = %{status: :approved, job: job}
 
     body =
@@ -54,9 +55,58 @@ defmodule Lemieux.PRReviewHandoffTest do
     assert length(Scripted.requests(provider)) == 1
   end
 
+  test "even a matching approval cannot attach another job's review to this PR", ctx do
+    {_provider, {:ok, original}} = save(ctx, %{"summary" => "Reviewed", "findings" => []})
+
+    for other <- [
+          %{original | id: "another-delivery"},
+          %{original | repo: "another/repo"},
+          %{original | number: 13},
+          %{original | revision: PullRequestReview.revision("head-1", "different diff")},
+          put_in(original.revision.head, "head-2")
+        ] do
+      approved = %{status: :approved, job: other}
+
+      assert {:error, :no_validated_result} =
+               PullRequestReview.review(ctx.definition, ctx.store, other)
+
+      assert {:error, :no_validated_result} =
+               PullRequestReview.actions(
+                 ctx.definition,
+                 ctx.store,
+                 other,
+                 approved,
+                 other.revision
+               )
+    end
+  end
+
+  test "jobs with identical redacted prompts keep their own results after shutdown", ctx do
+    hooks = [user_prompt: fn _, _ -> {:rewrite, "redacted"} end]
+    review = %{"summary" => "Reviewed", "findings" => []}
+    {_, {:ok, first}} = save(ctx, review, "sample.diff", hooks)
+    {_, {:ok, second}} = save(ctx, %{review | "summary" => "Clean"}, "clean.diff", hooks)
+    stop_supervised!(Lemieux.Supervisor)
+
+    assert {:ok, ^review} = PullRequestReview.review(ctx.definition, ctx.store, first)
+
+    assert {:ok, %{"summary" => "Clean"}} =
+             PullRequestReview.review(ctx.definition, ctx.store, second)
+
+    swapped = %{first | session_id: second.session_id}
+
+    assert {:error, :no_validated_result} =
+             PullRequestReview.actions(
+               ctx.definition,
+               ctx.store,
+               swapped,
+               %{status: :approved, job: swapped},
+               first.revision
+             )
+  end
+
   test "pending, rejected, stale and mismatched approvals produce no actions", ctx do
-    {_provider, {:ok, result}} = save(ctx, %{"summary" => "Reviewed", "findings" => []})
-    job = job(result.session_id)
+    {_provider, {:ok, job}} = save(ctx, %{"summary" => "Reviewed", "findings" => []})
 
     for {decision, head} <- [
           {%{status: :pending}, job.revision},
@@ -111,13 +161,14 @@ defmodule Lemieux.PRReviewHandoffTest do
              )
   end
 
-  defp save(ctx, value) do
+  defp save(ctx, value, file \\ "sample.diff", hooks \\ []) do
     provider = Scripted.new([Scripted.complete(JSON.encode!(value))])
 
     result =
-      Definition.run(ctx.definition, File.read!(Path.join(@example, "sample.diff")),
+      PullRequestReview.run(ctx.definition, @request, File.read!(Path.join(@example, file)),
         provider: provider,
         store: ctx.store,
+        hooks: hooks,
         supervisor: __MODULE__,
         cwd: ctx.cwd
       )
@@ -127,11 +178,11 @@ defmodule Lemieux.PRReviewHandoffTest do
 
   defp job(session_id),
     do: %{
-      id: "delivery-1",
-      repo: "example/project",
-      number: 12,
+      id: @request.id,
+      repo: @request.repo,
+      number: @request.number,
       revision:
-        PullRequestReview.revision("head-1", File.read!(Path.join(@example, "sample.diff"))),
+        PullRequestReview.revision(@request.head, File.read!(Path.join(@example, "sample.diff"))),
       session_id: session_id
     }
 end

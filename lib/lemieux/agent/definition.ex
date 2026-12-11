@@ -18,6 +18,7 @@ defmodule Lemieux.Agent.Definition do
   alias Lemieux.Extension.Profile
   alias Lemieux.Extensions.FinalResult
   alias Lemieux.Harness
+  alias Lemieux.Harness.Snapshot
   alias Lemieux.ID
   alias Lemieux.Session
   alias Lemieux.Session.Document
@@ -144,6 +145,12 @@ defmodule Lemieux.Agent.Definition do
   `:disabled_tools` and `:tool_registry` have their ordinary embedding
   meanings. `:max_requests` may further restrict the profile's budget.
 
+  To associate the run with a host job, pass `:correlation_ids`, a nonempty
+  map of opaque, nonblank string keys and values. The session records them
+  in its harness snapshots and run evidence. Keep secrets and raw input out
+  of these identifiers. The runtime owns `session_id`, `root_session_id`
+  and `run_id`. Pass the expected identifiers to `read_result/4` at delivery.
+
   `:run_deadline_ms` bounds the wait for the turn, defaults to one minute and
   includes session startup. Synchronous startup and cleanup may add time.
   On expiry the session is cancelled. Caller loss ends its owned session.
@@ -167,6 +174,7 @@ defmodule Lemieux.Agent.Definition do
         :environment,
         :hooks,
         :disabled_tools,
+        :correlation_ids,
         :max_requests,
         :run_deadline_ms
       ])
@@ -174,6 +182,7 @@ defmodule Lemieux.Agent.Definition do
     provider = Keyword.fetch!(opts, :provider)
     supervisor = Keyword.fetch!(opts, :supervisor)
     store = Keyword.fetch!(opts, :store)
+    correlations = correlation_ids!(opts)
     duration = positive!(Keyword.get(opts, :run_deadline_ms, :timer.minutes(1)), :run_deadline_ms)
     deadline = System.monotonic_time(:millisecond) + duration
 
@@ -188,6 +197,7 @@ defmodule Lemieux.Agent.Definition do
           supervisor: supervisor,
           provider: provider,
           store: store,
+          correlation_ids: correlations,
           harness: harness,
           model: Profile.model(definition.profile),
           lifetime_owner: self()
@@ -198,28 +208,63 @@ defmodule Lemieux.Agent.Definition do
   end
 
   @doc """
-  Reads the effective prompt and validated result of a completed one-shot run
+  Reads the saved prompt and validated result of a completed one-shot run
   from the host's store. This works after shutdown and needs no provider.
 
-  The returned `:prompt` includes any host rewrites. Keep original routing
-  metadata with the host job so a policy can redact or replace input safely.
+  The returned `:prompt` is the user entry after `:user_prompt` hooks.
+  Later `:prepare_next_turn` changes apply to individual provider requests
+  and leave that entry intact.
+
+  Pass `correlation_ids: %{"job_id" => job_id}` to require every supplied
+  identifier to match the saved snapshot. Without this option the read
+  makes no claim about which host job submitted the input.
   The profile and schema must match the loaded definition. Forks, later turns,
-  revised checkpoints and unvalidated results return `{:error, :no_validated_result}`.
+  missing or mismatched identifiers, revised checkpoints and unvalidated
+  results return `{:error, :no_validated_result}`.
   Store read errors pass through. The host authorizes the session ID and its
   intended destination before delivering the result.
   """
-  @spec read_result(definition :: t(), store :: Store.t(), session_id :: String.t()) ::
+  @spec read_result(
+          definition :: t(),
+          store :: Store.t(),
+          session_id :: String.t(),
+          opts :: keyword()
+        ) ::
           {:ok, %{session_id: String.t(), prompt: String.t(), structured_result: map()}}
           | {:error, term()}
-  def read_result(%__MODULE__{contract: nil}, _store, _id), do: {:error, :result_schema_required}
+  def read_result(definition, store, session_id, opts \\ [])
 
-  def read_result(%__MODULE__{} = definition, store, session_id) do
+  def read_result(%__MODULE__{contract: nil}, _store, _id, _opts),
+    do: {:error, :result_schema_required}
+
+  def read_result(%__MODULE__{} = definition, store, session_id, opts) do
+    expected = opts |> Keyword.validate!([:correlation_ids]) |> correlation_ids!()
+
     with {:ok, entries} <- Store.read(store, session_id) do
-      stored_result(definition, session_id, Enum.reverse(entries))
+      stored_result(definition, session_id, Enum.reverse(entries), expected)
     end
   end
 
-  defp stored_result(definition, id, history) do
+  # An explicitly empty filter would silently turn a checked delivery into
+  # an ordinary lookup when a worker loses its job metadata.
+  defp correlation_ids!(opts) do
+    case Keyword.fetch(opts, :correlation_ids) do
+      :error ->
+        %{}
+
+      {:ok, ids} ->
+        if is_non_struct_map(ids) and map_size(ids) > 0 and Enum.all?(ids, &host_id?/1),
+          do: ids,
+          else: raise(ArgumentError, ":correlation_ids requires nonblank host string identifiers")
+    end
+  end
+
+  defp host_id?({key, value}) do
+    key not in ~w(session_id root_session_id run_id) and
+      Enum.all?([key, value], &(is_binary(&1) and String.valid?(&1) and String.trim(&1) != ""))
+  end
+
+  defp stored_result(definition, id, history, expected) do
     profile_digest = Contract.digest(definition.profile)
     schema_digest = definition.contract.digest
     prompts = Enum.filter(history, &(&1.type in [:user, :fork] and not Transcript.stop_hook?(&1)))
@@ -235,10 +280,12 @@ defmodule Lemieux.Agent.Definition do
     with [%{type: :user, payload: %{"text" => prompt}}] when is_binary(prompt) <- prompts,
          %{
            payload: %{
-             "correlations" => %{"session_id" => ^id},
+             "correlations" => %{"session_id" => ^id} = correlations,
              "extensions" => %{"session_profile" => %{"profile_sha256" => ^profile_digest}}
            }
          } <- snapshot,
+         ^expected <- Map.take(correlations, Map.keys(expected)),
+         true <- map_size(expected) == 0 or verified_snapshot?(snapshot.payload),
          {:ok, %{revision: 1, value: report}} <-
            Document.read(checkpoints, "lemieux.structured_result"),
          %{"status" => "validated", "schema_sha256" => ^schema_digest, "value" => value} <- report,
@@ -248,6 +295,11 @@ defmodule Lemieux.Agent.Definition do
       _other -> {:error, :no_validated_result}
     end
   end
+
+  defp verified_snapshot?(%{"semantic_sha256" => digest} = snapshot) when is_binary(digest),
+    do: Snapshot.verify(snapshot) == :ok
+
+  defp verified_snapshot?(_invalid), do: false
 
   defp validate_prompt(prompt) do
     if String.trim(prompt) == "", do: {:error, :empty_prompt}, else: :ok

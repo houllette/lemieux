@@ -158,6 +158,24 @@ defmodule Lemieux.Agent.ChannelTest do
     assert Lemieux.sessions(ctx.runtime) == []
   end
 
+  test "redaction leaves references literal and retries compare the submitted event", ctx do
+    File.write!(Path.join(ctx.tmp_dir, "notes.md"), "local fixture")
+    redact = fn _, _ -> {:rewrite, "Review @notes.md"} end
+    {binding, provider} = bind(ctx, [Scripted.complete("done")], hooks: [user_prompt: redact])
+
+    assert {:ok, reply} = Channel.handle(binding, @event, ctx.maya)
+    assert {:ok, ^reply} = Channel.handle(binding, @event, ctx.maya)
+
+    assert {:error, :event_conflict} =
+             Channel.handle(binding, %{@event | text: "different input"}, ctx.maya)
+
+    assert [request] = Scripted.requests(provider)
+
+    assert Enum.find(request.entries, &(&1.type == :user)).payload == %{
+             "text" => "Review @notes.md"
+           }
+  end
+
   test "active approvals bypass queued messages and bind to one challenge", ctx do
     owner = self()
 

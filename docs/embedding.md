@@ -41,9 +41,10 @@ Load a definition once in your application and pass it one input per run:
 alias Lemieux.Agent.Definition
 
 {:ok, reviewer} = Definition.load("agents/pr-review")
+ids = %{"job_id" => job.id, "tenant_id" => job.tenant_id}
 {:ok, %{session_id: id, structured_result: %{"value" => findings}}} =
   Definition.run(reviewer, saved_diff,
-    supervisor: MyApp.Agents, provider: provider, store: store)
+    supervisor: MyApp.Agents, provider: provider, store: store, correlation_ids: ids)
 ```
 
 Each run uses a fresh session under the mounted supervisor and returns a
@@ -53,21 +54,30 @@ job deadline. Check the return value before publishing. A schema
 mismatch or an incomplete turn returns an error and the session records the
 invalid result. Reload the directory to pick up a revised definition.
 
-For a delayed approval or a delivery retry, keep the session ID and the
-definition revision with the host's work item. Even after a host restart,
-you can read from the same store without a provider or a running session:
+For a delayed approval or a delivery retry, save the session ID and
+definition revision with the work item. Rebuild the expected identifiers
+from that trusted record. Even after a restart, the host can check the
+result without a provider or a running session.
 
 ```elixir
-{:ok, %{prompt: reviewed_diff, structured_result: %{"value" => review}}} =
-  Definition.read_result(reviewer, store, id)
+ids = %{"job_id" => job.id, "tenant_id" => job.tenant_id}
+{:ok, %{prompt: saved_prompt, structured_result: %{"value" => review}}} =
+  Definition.read_result(reviewer, store, id, correlation_ids: ids)
 ```
 
 The read checks the saved profile and schema against the definition and
 requires a validated answer from a single external input. Stop hook feedback
-belongs to the same run. `prompt` is the effective text after host hooks.
-File and resource references stay literal. Keep the original input's revision
-and delivery metadata on the host's work item, even if a hook redacts the prompt.
-The host decides who may see and approve that answer.
+belongs to the same run. With `correlation_ids`, the read also verifies the
+harness snapshot and requires every supplied identifier to match. A missing
+or different identifier returns `{:error, :no_validated_result}`. Use a
+nonempty map of opaque string identifiers. These are stored in the transcript,
+so keep credentials out. The three-argument read skips the job check.
+
+The saved prompt is the user entry after `:user_prompt` hooks. File and
+resource references stay literal. A `:prepare_next_turn` hook can still
+change the provider request without changing that entry. Redact in
+`:user_prompt` to keep sensitive text out of the saved prompt. Keep routing,
+authorization and the original input revision in the host.
 
 The CLI can send the same input from standard input:
 
@@ -83,9 +93,10 @@ where the output goes. The
 shows how to publish a saved result after the session has ended. Both
 examples have offline tests using `Lemieux.Providers.Scripted`.
 
-For a GitHub review, the host can keep the repository, PR number and head
-commit plus a digest of the submitted diff with the session ID. Give the reviewer the diff for that commit.
-Present its validated findings to the human reviewer. When they approve,
+The [PR reviewer](https://github.com/houllette/lemieux/tree/main/examples/agents/pr-review)
+derives an identifier from the job ID, repository, PR number, head commit and
+digest of the submitted diff. It checks that identifier before displaying
+findings and again before preparing actions. When someone approves,
 the host can check that the head and diff still match, post
 the approved comment, and apply a label from its own configuration. Keep
 the delivery record in the host so a retry can finish applying the label
