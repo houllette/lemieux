@@ -43,8 +43,26 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec loaded(TUI.t(), reference(), term()) :: TUI.t()
-    def loaded(%{modal: %{kind: :resume_picker, pending: ref}} = state, ref, {:ok, sessions}),
-      do: state |> put_in([Access.key!(:modal), :pending], nil) |> load_entries(sessions)
+    def loaded(
+          %{modal: %{kind: :resume_picker, pending: ref} = picker} = state,
+          ref,
+          {:ok, sessions}
+        ) do
+      refreshed = state |> put_in([Access.key!(:modal), :pending], nil) |> load_entries(sessions)
+
+      # Refresh can finish between Down and Enter. Keep the durable ID,
+      # even if its position changed. A vanished choice leaves no cursor.
+      case Enum.at(picker.matches, picker.index) do
+        nil ->
+          refreshed
+
+        row ->
+          put_in(
+            refreshed.modal.index,
+            Enum.find_index(refreshed.modal.matches, &(&1.id == row.id))
+          )
+      end
+    end
 
     def loaded(%{modal: %{kind: :resume_picker, pending: ref}} = state, ref, {:error, reason}) do
       put_in(state.modal, %{state.modal | pending: nil, error: Conversation.describe(reason)})
@@ -95,7 +113,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       }
 
       shown = max(body.height - 3, 0)
-      offset = max(picker.index - shown + 1, 0)
+      offset = max((picker.index || 0) - shown + 1, 0)
       rows = picker.matches |> Enum.slice(offset, shown) |> Enum.with_index(offset)
 
       choices =
@@ -119,6 +137,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp footer(%{pending: ref}) when is_reference(ref), do: "Loading session index… · Esc close"
     defp footer(%{error: error}) when is_binary(error), do: "Session index unavailable · #{error}"
+    defp footer(%{index: nil}), do: "Selection no longer available · ↑↓ choose again · Esc close"
     defp footer(%{matches: []}), do: "Tab switch scope · Esc close"
 
     defp footer(picker),
@@ -197,6 +216,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       put_in(state.modal, %{picker | query: query, index: 0, matches: matches})
     end
 
+    defp move(%{modal: %{index: nil}} = state, _by), do: put_in(state.modal.index, 0)
+
     defp move(state, by),
       do:
         put_in(
@@ -209,6 +230,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
         do: filter(state, state.modal.query <> character),
         else: state
     end
+
+    defp choose(%{modal: %{index: nil}} = state), do: state
 
     defp choose(state) do
       case Enum.at(state.modal.matches, state.modal.index) do

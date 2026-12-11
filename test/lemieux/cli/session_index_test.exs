@@ -145,6 +145,34 @@ defmodule Lemieux.CLI.SessionIndexTest do
     assert {:ok, [_older, %{id: "02NEWER", preview: "second"}]} = SessionIndex.recent(store)
   end
 
+  test "a missing store is empty but enumeration and read failures reach callers", %{tmp_dir: dir} do
+    path = Path.join(dir, "sessions")
+    missing = JSONL.new(path)
+    assert {:ok, []} = SessionIndex.recent(missing)
+    File.write!(path, "")
+    assert {:error, :enotdir} = SessionIndex.recent(missing)
+    assert {:error, :enotdir} = SessionIndex.latest(missing, dir)
+
+    File.mkdir!(Path.join(dir, "BROKEN.jsonl"))
+    assert {:error, :eisdir} = SessionIndex.latest(JSONL.new(dir), dir)
+  end
+
+  test "a complete enumeration prunes deleted previews even on a cache hit with a limit", %{
+    tmp_dir: dir
+  } do
+    store = JSONL.new(dir)
+
+    for id <- ~w(01KEEP 02DELETE 03KEEP) do
+      :ok = Store.append(store, id, [Entry.new(:user, %{"text" => id})])
+    end
+
+    assert {:ok, [_a, _b, _c]} = SessionIndex.recent(store)
+    File.rm!(Path.join(dir, "02DELETE.jsonl"))
+    assert {:ok, [_]} = SessionIndex.recent(store, limit: 1)
+    index = Path.join(dir, "index.json") |> File.read!() |> JSON.decode!()
+    assert Enum.sort(Map.keys(index["sessions"])) == ~w(01KEEP 03KEEP)
+  end
+
   test "an initialized but unused session does not displace real history", %{tmp_dir: tmp_dir} do
     store = JSONL.new(tmp_dir)
     :ok = Store.append(store, "01USED", [Entry.new(:user, %{"text" => "fix the test"})])

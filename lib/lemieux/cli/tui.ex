@@ -499,11 +499,11 @@ defmodule Lemieux.CLI.TUI do
 
   defp resume_hint(store, cwd, here, opts) do
     case SessionIndex.latest(store, cwd) do
-      nil ->
-        nil
-
-      id ->
+      id when is_binary(id) ->
         hint(Shorthand.of(id), "-c", cwd, here, opts)
+
+      _no_hint ->
+        nil
     end
   end
 
@@ -647,10 +647,16 @@ defmodule Lemieux.CLI.TUI do
       end)
 
     store = Runtime.store(options, opts)
-    list_sessions = fn -> SessionIndex.recent(store) end
     cwd = Keyword.get_lazy(opts, :cwd, &File.cwd!/0)
-    {options, continued} = continue(options, store, cwd)
-    opts = Keyword.update(opts, :notices, continued, &(&1 ++ continued))
+
+    with {:ok, options, continued} <- SessionIndex.continuation(options, store, cwd) do
+      opts = Keyword.update(opts, :notices, continued, &(&1 ++ continued))
+      prepare_resolved(options, opts, app, tasks, store)
+    end
+  end
+
+  defp prepare_resolved(options, opts, app, tasks, store) do
+    list_sessions = fn -> SessionIndex.recent(store) end
 
     options =
       boot_step(app, :model, "Resolve startup model", fn -> resolve_model(options, opts) end)
@@ -791,17 +797,6 @@ defmodule Lemieux.CLI.TUI do
     do: {:error, Errors.describe(reason)}
 
   defp started(error), do: error
-
-  # `--continue` resumes the newest session that ran in this directory, or
-  # opens a new one saying so.
-  defp continue(%Options{host: %{continue: true}, resume: nil} = options, store, cwd) do
-    case SessionIndex.latest(store, cwd) do
-      nil -> {options, ["No earlier session ran in #{cwd}; this is a new one."]}
-      id -> {%{options | resume: id}, []}
-    end
-  end
-
-  defp continue(options, _store, _cwd), do: {options, []}
 
   # A model nobody chose follows `Lemieux.CLI.Models`, including a model the
   # local Ollama daemon serves when no provider has a key. A host that

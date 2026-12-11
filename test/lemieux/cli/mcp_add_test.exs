@@ -85,6 +85,27 @@ defmodule Lemieux.CLI.MCPAddTest do
     assert File.read!(ctx.config) == original
   end
 
+  test "server arguments after -- cannot redirect a local save", ctx do
+    server = Path.join(ctx.tmp_dir, "server")
+    File.mkdir_p!(Path.join(server, ".git"))
+
+    for {name, args} <- [
+          {"long", ["--cwd", server, "--stdio"]},
+          {"short", ["-C", server]},
+          {"equals", ["--cwd=#{server}"]},
+          {"nested", ["--", "-C", Path.join(server, "missing"), "--help", "--config", "none"]}
+        ] do
+      capture_io(fn ->
+        assert :ok =
+                 run(ctx, ["-C", ctx.cwd, "--local", name, "--", "fixture" | args])
+      end)
+
+      refute File.exists?(Path.join(server, ".mcp.json"))
+      document = JSON.decode!(File.read!(Path.join(ctx.root, ".mcp.json")))
+      assert document["mcpServers"][name]["args"] == args
+    end
+  end
+
   test "duplicate names require explicit replacement", ctx do
     capture_io(fn -> assert :ok = run(ctx, ["--global", "docs", "https://one.test/mcp"]) end)
     before = File.read!(ctx.config)

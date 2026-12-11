@@ -27,6 +27,20 @@ defmodule Lemieux.CLI.TUIStartupTest do
     def apply(harness, _opts), do: harness
   end
 
+  test "--continue distinguishes failed history from a new workspace", %{tmp_dir: dir} do
+    {:ok, options} = Options.parse(["--config", "none", "-c"], command: :tui)
+    provider = Scripted.new([])
+    File.mkdir!(Path.join(dir, "BAD.jsonl"))
+    runtime = :"lmx_continue_#{System.unique_integer([:positive])}"
+    start_supervised!({Lemieux.Supervisor, name: runtime})
+    tasks = Lemieux.Supervisor.task_supervisor(runtime)
+    opts = [provider: provider, cwd: dir, store: JSONL.new(dir), supervisor: runtime]
+    assert {:error, message} = Host.prepare_start(options, opts, self(), tasks)
+    assert message =~ "could not read session history"
+    assert Scripted.requests(provider) == []
+    refute_received {:startup_step, :provider, _, _}
+  end
+
   test "the real host surfaces each extension initialization and opens immediately when done", %{
     tmp_dir: dir
   } do

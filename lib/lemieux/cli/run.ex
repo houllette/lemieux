@@ -238,7 +238,7 @@ defmodule Lemieux.CLI.Run do
         else
           _error ->
             {:error,
-             "--output-schema requires a valid local JSON object schema (at most 48 KiB); external references are unsupported"}
+             "--output-schema requires a valid local JSON object schema (at most 48,000 bytes); external references are unsupported"}
         end
     end
   end
@@ -331,7 +331,14 @@ defmodule Lemieux.CLI.Run do
   defp start(options, prompt, out, opts) do
     store = Runtime.store(options, opts)
     cwd = Keyword.get_lazy(opts, :cwd, &File.cwd!/0)
-    {options, continued} = continue(options, store, cwd)
+
+    case SessionIndex.continuation(options, store, cwd) do
+      {:ok, options, continued} -> start_resolved(options, prompt, out, opts, continued)
+      {:error, message} -> refused(out, options, :other, message)
+    end
+  end
+
+  defp start_resolved(options, prompt, out, opts, continued) do
     options = resolve_model(options, opts)
     out = %{out | model: reported_model(options)}
     context = error_context(options, opts)
@@ -387,18 +394,6 @@ defmodule Lemieux.CLI.Run do
       program: CLI.program(opts)
     ]
   end
-
-  # `--continue` resumes the newest session that ran in this directory, or
-  # starts a new one saying so — the terminal UI's rule, so the two flags
-  # cannot mean different things.
-  defp continue(%Options{host: %{continue: true}, resume: nil} = options, store, cwd) do
-    case SessionIndex.latest(store, cwd) do
-      nil -> {options, ["no earlier session ran in #{cwd}; this is a new one"]}
-      id -> {%{options | resume: id}, []}
-    end
-  end
-
-  defp continue(options, _store, _cwd), do: {options, []}
 
   @doc """
   `options` with the model a new `lmx run` session starts on.
