@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "channels": {
+    "review-chat": {
+      "adapter": "slack",
+      "start_on": ["mention"],
+      "continue_on": ["mention", "thread_reply"]
+    },
+    "inbox": {
+      "adapter": "inbox",
+      "start_on": ["message"],
+      "continue_on": ["message"]
+    }
+  }
+}

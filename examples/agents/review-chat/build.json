@@ -1,0 +1,1 @@
+{"build":42,"status":"failed","check":"inventory_test.exs","detail":"Expected zero stock to be unavailable"}
