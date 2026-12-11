@@ -10,6 +10,21 @@ defmodule Lemieux.CLI.StructuredResultTest do
   alias Lemieux.StructuredResult
 
   @moduletag :tmp_dir
+
+  test "schema and final result limits use exactly 48,000 encoded bytes" do
+    schema = %{"type" => "object", "description" => ""}
+    fill = String.duplicate("x", 48_000 - byte_size(JSON.encode!(schema)))
+    assert {:ok, contract} = StructuredResult.new(%{schema | "description" => fill})
+
+    assert {:error, :invalid_schema} =
+             StructuredResult.new(%{schema | "description" => fill <> "x"})
+
+    answer = JSON.encode!(%{"v" => String.duplicate("x", 47_992)})
+    assert byte_size(answer) == 48_000
+    assert {:ok, %{"v" => _}} = StructuredResult.validate(contract, answer)
+    assert {:error, :output_too_large} = StructuredResult.validate(contract, answer <> " ")
+  end
+
   @schema %{
     "type" => "object",
     "additionalProperties" => false,

@@ -35,6 +35,8 @@ Every key `~/.lmx/config.json` accepts, and what applies when it is absent.
 | `max_turns` | `400` | Model turns per prompt |
 | `max_requests` | none | Provider requests per session, retries and compaction included |
 | `max_cost_usd` | none | A dollar ceiling; an unknown cost stops the session rather than counting as zero |
+| `max_total_requests` | none | Shared request limit for the entire job, including delegated work |
+| `max_total_cost_usd` | none | Shared dollar ceiling for the job, including delegated work and priced tools |
 
 **Context and compaction**
 
@@ -64,6 +66,8 @@ preflight](compaction.md) for the options and an Ixway timing-signal example.
 | `credential_allowlist` | none | Variable names, or `NAME_*` patterns, passed through anyway |
 | `hooks` | none | Command hooks, in `lmx`'s format or Claude Code's ([Hooks](#hooks-and-approval-policy)) |
 | `capture` | on with personal state | Provider-free failure/recovery drafts; `false`, or bounded options ([Ordinary-session capture](harness-learning.md#ordinary-session-capture)) |
+| `learning` | `true` | Set to `false` to turn off [harness learning](harness-learning.md) while keeping capture available |
+| `watches` | `true` | Set to `false` to disable [watches](watches.md), or configure `follow_up` and `sources` |
 | `verify` | on | The project's check after a turn that edited files: `false`, or `{"command", "max_continuations", "timeout_ms"}` ([Checks after edits](#checks-after-edits)) |
 | `continuation` | on | Send the model back to its unfinished plan, or past an answer cut off at the output limit: `false`, or `{"max_continuations", "max_output_continuations", "completion_check"}` ([Continuing unfinished work](#continuing-unfinished-work)) |
 | `delegate` | `true` | `false` withholds the repository scout |
