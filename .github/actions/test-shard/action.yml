@@ -1,0 +1,41 @@
+name: Run an ExUnit shard
+description: Run one partition and retain its test and coverage receipts
+inputs:
+  mode:
+    description: ordinary or coverage
+    required: true
+  count:
+    description: Total partitions
+    required: true
+  index:
+    description: Partition number
+    required: true
+  artifact:
+    description: Output artifact name
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/temper
+      with:
+        phase: restore
+        lane: ${{ inputs.artifact }}
+    - name: Run assigned test files
+      id: tests
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        COUNT: ${{ inputs.count }}
+        INDEX: ${{ inputs.index }}
+      run: python3 scripts/test_shards.py run "$MODE" "$COUNT" "$INDEX" shard
+    - uses: ./.github/actions/temper
+      if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+      with:
+        phase: report
+        lane: ${{ inputs.artifact }}
+    - uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.artifact }}
+        path: shard/
+        if-no-files-found: error
+        retention-days: 7

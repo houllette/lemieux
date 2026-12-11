@@ -53,7 +53,8 @@ The driver:
    match to the committed public key before creating a tag.
 2. Waits for the source's CI and Public readiness runs. It reuses or starts a
    matching manual release rehearsal, downloads and validates its complete
-   artifact, then pushes an annotated tag at that exact source commit.
+   artifact, then pushes an annotated tag at that exact source commit naming
+   the tested rehearsal run and attempt.
 3. Waits for the tag workflow, verifies its candidate inventory, checksums,
    archive/manifest identities, upgrade reports, signed predecessor metadata
    and macOS deployment minimum. It compares the draft with those exact bytes,
@@ -305,15 +306,22 @@ minimum macOS version belongs to each release: check it again every time
 ### 2. Rehearse with a manual run
 
 ```sh
-gh workflow run release.yml --repo houllette/lemieux --ref main
+gh workflow run release.yml --repo houllette/lemieux --ref main -f promotion_candidate=true
 gh run watch --repo houllette/lemieux "$(gh run list --repo houllette/lemieux --workflow release.yml --limit 1 --json databaseId -q '.[0].databaseId')"
 ```
 
 A manual run builds and qualifies every archive and uploads the
-`complete-release-candidate` artifact. It creates no release and attests
-nothing, and its link and wording checks only report. Check the minimum macOS
-version in the macOS jobs' summaries against the release notes, and fix the
-notes before tagging if they differ.
+`complete-release-candidate` artifact. A promotion rehearsal on `main` builds
+static OTP from verified inputs, requires clean links and wording, and writes
+a separate promotion receipt. The receipt binds the artifact inventory to
+the run attempt, source, toolchain, reviewed plan and predecessor archives.
+Check the minimum macOS version in the installed-smoke job summaries against
+the release notes, and fix the notes before tagging if they differ.
+
+To rehearse changes to the pipeline for a version that has already shipped,
+dispatch the workflow on the working branch with `historical_predecessor`
+set to the version in its reviewed plan. That rehearsal uses the named
+stable release for upgrade checks and cannot produce a promotion receipt.
 
 Then run the human checks in [Qualification](#qualification) on this run's
 archives, on each platform you can. Download the artifact (`RUN_ID` is the
@@ -340,13 +348,16 @@ contents of `VERSION`:
 ```sh
 git switch main && git pull --ff-only
 git rev-parse HEAD    # the commit the rehearsal run built
-git tag -a vX.Y.Z -m "Lemieux X.Y.Z"
+git tag -a vX.Y.Z -m "Lemieux X.Y.Z" -m "Release-Candidate: RUN_ID/RUN_ATTEMPT"
 git push origin vX.Y.Z
 ```
 
-The tag run builds a draft pre-release and, at the end, prints the check,
-sign, verify and publish steps below in its summary, with the run's id
-filled in.
+Use the run id and attempt whose archives passed the human checks. The tag
+workflow verifies the pinned protected-main run and its receipt against the
+source and current stable predecessor. It builds a fresh candidate if the
+matching receipt is unavailable or stale. A valid receipt promotes the
+qualified archive bytes into the tag run. The tag run attests the candidate
+and creates a draft. Its summary identifies the run to check before signing.
 
 ### 4. Check the draft and record the qualification
 
@@ -483,13 +494,15 @@ within the hour.
 
 | Job | What it does |
 | --- | --- |
-| Validate release candidate | Requires the signing key (tags only), the tag to match `VERSION`, clean links and wording (blocking on tags), `mix ci`, a reviewed upgrade decision against GitHub's latest stable release, the distributed suite, the recorded evaluation, and the Hex package compiled as a dependency. Nothing is published |
+| Release preflight | Checks the signing key and version, validates the reviewed upgrade decision against GitHub's latest stable release, and verifies a pinned promotion receipt on tags |
+| Validate release candidate | Runs source validation, distributed tests, recorded evaluation and the Hex consumer in parallel with the platform builds |
 | Previous stable release | Downloads the latest stable release's archives and checksums, which upgrade paths start from |
-| linux (static OTP, ubuntu:22.04) | Builds Erlang/OTP with a static OpenSSL in an `ubuntu:22.04` image pinned by digest (tag builds compile it from checksum-verified sources; manual runs may reuse a cache), tests the release host, builds the archive |
+| linux (static OTP, ubuntu:22.04) | Builds Erlang/OTP with static OpenSSL in a pinned `ubuntu:22.04` image, tests the host and builds the archive. Ordinary rehearsals can reuse static OTP. Tag builds and promotion rehearsals compile it from verified sources |
 | linux (qualify the archive) | Runs the release smoke tests on the archive as an ordinary user |
 | linux on IMAGE | Runs `lmx --version` (nothing on stderr) and `lmx help models` in clean Fedora, Rocky Linux 9, Amazon Linux 2023, openSUSE Tumbleweed, Debian 12 slim and Ubuntu 24.04 images, without network |
-| macOS arm64, macOS x86-64, Windows x86-64 | Build, test and qualify each archive on its own runner (`macos-15`, `macos-15-intel`, `windows-2025`); macOS jobs record the minimum macOS version, the Windows job starts `bin\lmx.cmd` from `cmd.exe` |
-| Assemble complete candidate | Collects the archives and their qualification reports with `LICENSE`, `NOTICE`, `.github/release-notes.md`, the installer and the upgrade plan; `scripts/release_checksums.py` writes `update.json` and `SHA256SUMS` and refuses a missing archive or an entry the updater would reject |
+| macOS arm64, macOS x86-64, Windows x86-64 | Build each native archive, then run installed smoke and exact predecessor qualification in independent native jobs. The smoke jobs record macOS deployment minimums and start the Windows launcher from `cmd.exe` |
+| Unix synthetic upgrades | Build and exercise fresh upgrade fixtures on Linux and both macOS architectures in parallel with native candidate builds |
+| Assemble complete candidate | Joins all source and platform results, then checks the archive and report inventory and writes `update.json` and `SHA256SUMS`. A promotion takes the exact inventory already verified in preflight |
 | Attest build provenance | Tag builds of the public repository only: provenance attestations for the archives, `SHA256SUMS` and `update.json` |
 | Draft release | Tag builds only: creates or refreshes a draft pre-release, refuses a published one, and prints the maintainer's next steps |
 

@@ -46,6 +46,14 @@ running tasks. A synthetic plan needs no Docker daemon; executing it still
 requires the pinned image. Imported repository plans validate their local source,
 grader and cached-image prerequisites through the existing importer.
 
+Run `mise exec -- sh scripts/check_qualification.sh tmp/qualification-preflight`
+for the recorded smoke corpus, grader controls, and a sample frozen plan in
+one offline check. The stock replay check in CI adds real container execution.
+Study executions retain `timings.json` alongside the scoring report. It binds
+setup, physical provider, grading, evidence writing, and verification time to
+the exact plan and report. Phase totals measure work and can overlap in time.
+The original ordering and shared allowance govern hosted execution.
+
 For example, this **makes no hosted request**:
 
 ```sh

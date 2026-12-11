@@ -14,8 +14,8 @@ defmodule PortableAssetDemo do
   alias Lemieux.Learning.Extension.Export
   alias Lemieux.Learning.Extension.Tree
 
-  @spec run(output :: Path.t()) :: :ok
-  def run(output) do
+  @spec run(output :: Path.t(), reuse_dependencies? :: boolean()) :: :ok
+  def run(output, reuse_dependencies?) do
     root = Path.expand(output)
     File.mkdir_p!(Path.dirname(root))
     File.mkdir!(root)
@@ -78,7 +78,7 @@ defmodule PortableAssetDemo do
     [%{"id" => id, "sha256" => digest}] = applied["assets"]
     true = id == version.id and digest == version.digest
     [2, 3, 2] = Enum.map([before, applied, after_undo], & &1["requests"])
-    installed = install(root, template, package, inventory, version)
+    installed = install(root, template, package, inventory, version, reuse_dependencies?)
     true = installed["records"] == applied["records"]
     true = installed["resolved_assets"] == applied["assets"]
     true = installed["rolled_back"]
@@ -116,7 +116,7 @@ defmodule PortableAssetDemo do
     )
   end
 
-  defp install(root, template, package, inventory, version) do
+  defp install(root, template, package, inventory, version, reuse_dependencies?) do
     consumer = Path.join(root, "consumer")
     File.mkdir!(consumer)
     File.cp!(Path.join(template, "consumer.exs"), Path.join(consumer, "consumer.exs"))
@@ -146,27 +146,75 @@ defmodule PortableAssetDemo do
       }
     ]
 
-    for {name, args} <- [
-          {"deps", ["mix", "deps.get"]},
-          {"run", ["mix", "run", "consumer.exs", version.digest, inventory["sha256"], package]}
-        ] do
-      {:ok, result} = Command.run(args, options)
-      File.write!(Path.join(consumer, name <> ".log"), result["output"])
+    deps_ms = consumer_step!(consumer, "deps", ["mix", "deps.get"], options)
+    started = System.monotonic_time(:millisecond)
 
-      if result["exit_status"] != 0 or result["timed_out"] do
-        raise(
-          "consumer #{name} failed (exit #{inspect(result["exit_status"])}, " <>
-            "timed_out=#{result["timed_out"]}); inspect #{consumer}\n" <>
-            String.slice(result["output"], -8000, 8000)
-        )
-      end
-    end
+    warmed = if reuse_dependencies?, do: warm_dependencies(consumer), else: []
+    warm_ms = System.monotonic_time(:millisecond) - started
+
+    compile_ms =
+      consumer_step!(consumer, "compile", ["mix", "compile", "--warnings-as-errors"], options)
+
+    run_ms =
+      consumer_step!(
+        consumer,
+        "run",
+        ["mix", "run", "consumer.exs", version.digest, inventory["sha256"], package],
+        options
+      )
+
+    :ok =
+      Tree.write(Path.join(consumer, "timings.json"), %{
+        "resolve_ms" => deps_ms,
+        "warm_ms" => warm_ms,
+        "compile_ms" => compile_ms,
+        "run_ms" => run_ms,
+        "warmed_hex_apps" => warmed
+      })
 
     consumer
     |> Path.join("installed.json")
     |> File.read!()
     |> JSON.decode!()
     |> Map.put("mix_lock_sha256", Contract.sha256(File.read!(Path.join(consumer, "mix.lock"))))
+  end
+
+  defp consumer_step!(consumer, name, args, options) do
+    started = System.monotonic_time(:millisecond)
+    {:ok, result} = Command.run(args, options)
+    File.write!(Path.join(consumer, name <> ".log"), result["output"])
+
+    if result["exit_status"] != 0 or result["timed_out"] do
+      raise(
+        "consumer #{name} failed (exit #{inspect(result["exit_status"])}, " <>
+          "timed_out=#{result["timed_out"]}); inspect #{consumer}\n" <>
+          String.slice(result["output"], -8000, 8000)
+      )
+    end
+
+    System.monotonic_time(:millisecond) - started
+  end
+
+  # The consumer has its own build directory, declaration and resolved lock.
+  # Seed third-party Hex builds from this VM's test build only when the exact
+  # locked input matches. Mix still validates its build manifests and compiles
+  # the checkout and exported extension through the consumer's actual graph.
+  defp warm_dependencies(consumer) do
+    if Mix.env() != :test, do: raise("Dependency warming requires MIX_ENV=test")
+    locked = Mix.Dep.Lock.read()
+    resolved = Mix.Dep.Lock.read(Path.join(consumer, "mix.lock"))
+    library = Path.join(Mix.Project.build_path(), "lib")
+
+    for {app, entry} <- resolved,
+        elem(entry, 0) == :hex,
+        locked[app] == entry,
+        source = Path.join(library, Atom.to_string(app)),
+        File.dir?(Path.join(source, "ebin")) do
+      destination = Path.join([consumer, "_build", "lib", Atom.to_string(app)])
+      File.mkdir_p!(Path.dirname(destination))
+      File.cp_r!(source, destination)
+      Atom.to_string(app)
+    end
   end
 
   defp episode(root, name, build) do
@@ -193,10 +241,11 @@ defmodule PortableAssetDemo do
   end
 end
 
-case OptionParser.parse(System.argv(), strict: [output: :string]) do
-  {[output: output], [], []} ->
-    PortableAssetDemo.run(output)
+case OptionParser.parse(System.argv(), strict: [output: :string, reuse_dependencies: :boolean]) do
+  {options, [], []} ->
+    PortableAssetDemo.run(Keyword.fetch!(options, :output), options[:reuse_dependencies] == true)
 
   _invalid ->
-    raise ArgumentError, "usage: mix run examples/portable_asset.exs --output NEW_DIRECTORY"
+    raise ArgumentError,
+          "usage: mix run examples/portable_asset.exs --output NEW_DIRECTORY [--reuse-dependencies]"
 end

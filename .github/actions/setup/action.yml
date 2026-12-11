@@ -74,9 +74,9 @@ runs:
           ${{ inputs.project }}/deps
           ${{ inputs.project }}/_build
         # Examples without a lockfile resolve from mix.exs, so it is hashed too.
-        key: mix-${{ inputs.cache-key }}-${{ runner.os }}-${{ steps.pinned.outputs.otp-version || steps.explicit.outputs.otp-version }}-${{ steps.pinned.outputs.elixir-version || steps.explicit.outputs.elixir-version }}-${{ hashFiles(format('{0}/mix.lock', inputs.project), format('{0}/mix.exs', inputs.project)) }}
+        key: mix-v2-${{ inputs.cache-key }}-${{ runner.os }}-${{ runner.arch }}-${{ env.MIX_ENV || 'dev' }}-${{ steps.pinned.outputs.otp-version || steps.explicit.outputs.otp-version }}-${{ steps.pinned.outputs.elixir-version || steps.explicit.outputs.elixir-version }}-${{ hashFiles('mix.lock', format('{0}/mix.lock', inputs.project), format('{0}/mix.exs', inputs.project)) }}
         restore-keys: |
-          mix-${{ inputs.cache-key }}-${{ runner.os }}-${{ steps.pinned.outputs.otp-version || steps.explicit.outputs.otp-version }}-${{ steps.pinned.outputs.elixir-version || steps.explicit.outputs.elixir-version }}-
+          mix-v2-${{ inputs.cache-key }}-${{ runner.os }}-${{ runner.arch }}-${{ env.MIX_ENV || 'dev' }}-${{ steps.pinned.outputs.otp-version || steps.explicit.outputs.otp-version }}-${{ steps.pinned.outputs.elixir-version || steps.explicit.outputs.elixir-version }}-
 
     - name: Install dependencies
       if: inputs.deps == 'true'

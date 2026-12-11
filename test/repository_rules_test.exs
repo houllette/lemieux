@@ -1,14 +1,16 @@
 defmodule RepositoryRulesTest do
   use ExUnit.Case, async: true
 
-  test "the protected branch requires every CI and public-readiness check from GitHub Actions" do
+  @observations %{"ci" => ~w(observe-source-reuse)}
+
+  test "the protected branch requires the terminal gates for CI and public readiness" do
     policy = read_json(".github/rulesets/main.json")
     rule = Enum.find(policy["rules"], &(&1["type"] == "required_status_checks"))
     checks = rule["parameters"]["required_status_checks"]
 
     expected =
       for file <- ~w(ci public-readiness),
-          {_, job} <- workflow(file)["jobs"],
+          job <- required_jobs(file),
           name <- names(job),
           do: name
 
@@ -49,6 +51,14 @@ defmodule RepositoryRulesTest do
   defp workflow(name) do
     {:ok, data} = YamlElixir.read_from_string(File.read!(".github/workflows/#{name}.yml"))
     data
+  end
+
+  # A required aggregator owns its prerequisite lanes. Observation-only jobs
+  # may consume the results but never replace the required contexts.
+  defp required_jobs(file) do
+    jobs = file |> workflow() |> Map.fetch!("jobs") |> Map.drop(Map.get(@observations, file, []))
+    prerequisites = for {_id, job} <- jobs, dependency <- List.wrap(job["needs"]), do: dependency
+    jobs |> Map.drop(prerequisites) |> Map.values()
   end
 
   defp names(%{"name" => name, "strategy" => %{"matrix" => %{"include" => rows}}}) do

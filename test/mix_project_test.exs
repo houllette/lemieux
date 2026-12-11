@@ -35,7 +35,8 @@ defmodule Lemieux.MixProjectTest do
 
     assert Lemieux.MixProject.cli()[:preferred_envs][:"test.cover"] == :test
 
-    assert File.read!(".github/workflows/ci.yml") =~ "run: mix test.cover"
+    assert File.read!("scripts/test_shards.py") =~ ~s("test.cover" if args.mode == "coverage")
+    assert File.read!(".github/workflows/ci.yml") =~ "run: mix test.coverage"
   end
 
   test "a coverage failure stops the gate even when every test passes", %{tmp_dir: tmp_dir} do

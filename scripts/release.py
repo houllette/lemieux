@@ -291,7 +291,10 @@ class Release:
                     require(current["object"]["sha"] == sha,
                             "origin/main moved before rehearsal dispatch; qualify the pinned source before proceeding")
                     self.checkpoint("dispatch-rehearsal")
-                    self.command("gh", "workflow", "run", workflow, "--repo", REPO, "--ref", "main")
+                    promote = "promotion_candidate:" in (self.source / ".github/workflows/release.yml").read_text() \
+                        if (self.source / ".github/workflows/release.yml").exists() else False
+                    self.command("gh", "workflow", "run", workflow, "--repo", REPO, "--ref", "main",
+                                 *(["-f", "promotion_candidate=true"] if promote else []))
                     dispatched = True
             else:
                 run = max(runs, key=lambda run: run["id"])
@@ -396,7 +399,8 @@ class Release:
                 self.validate_candidate(candidate)
                 self.checkpoint("rehearsal-passed", rehearsal_run=rehearsal["id"], rehearsal_attempt=rehearsal["run_attempt"])
             if not self.command("git", "tag", "--list", self.tag, capture=True):
-                self.command("git", "tag", "-a", "--no-sign", self.tag, "-m", "Lemieux " + self.version)
+                self.command("git", "tag", "-a", "--no-sign", self.tag, "-m", "Lemieux " + self.version,
+                             "-m", f"Release-Candidate: {rehearsal['id']}/{rehearsal['run_attempt']}")
             self.checkpoint("push-tag")
             self.command("git", "push", "origin", "refs/tags/" + self.tag)
         run = self.await_run("release.yml", "push", sha, self.tag)

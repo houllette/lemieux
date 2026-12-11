@@ -95,7 +95,24 @@ Review looks for:
 full list. It is written so that coding agents follow it, and it is the style
 guide for people too.
 
-### 5. Run the gate once the focused tests pass
+### 5. Validate the change before opening the PR
+
+Run a test file or a single test while editing. For example, with the pinned
+toolchain installed:
+
+```sh
+mise exec -- mix format lib/lemieux/turn.ex test/lemieux/turn_test.exs
+mise exec -- mix test.fast test/lemieux/turn_test.exs
+```
+
+After a failure use `mix test --failed`. In a worktree with a stale-test
+manifest, use `mix test --stale` to expand the selection to changed modules.
+The first stale run loads the whole suite. Run the relevant native checks on
+macOS for terminal or process-control changes. For ordinary source changes,
+report the focused local checks and wait for the full required PR checks
+before merging.
+
+For a full local check, use:
 
 ```sh
 mise exec -- mix precommit    # includes the ordinary suite; it must exit 0
@@ -116,12 +133,9 @@ release workflow does. Two things to know:
   block at the end of `AGENTS.md`. Commit what it changed.
 - It **stops at the first failing step**, and its exit status is the result.
 
-There is no need to run a separate whole ordinary suite immediately before
-this gate. Use `mix test --stale` during iteration when you want Mix to expand
-the selection beyond the files you chose; it is a feedback tool, and the
-gate still runs everything. Changes to examples, the package boundary or
-release scripts, and release preparation, need `mix precommit.full` instead.
-That alias includes `precommit`, so run just the full alias in those cases.
+Run the full gate once after narrow checks pass. Changes to examples, the
+package boundary or release scripts, and release preparation, use
+`mix precommit.full`. It includes `precommit`.
 
 If a step cannot run on your machine, open the pull request anyway and say
 which steps you skipped; CI runs all of them. The audits come first, so
@@ -396,11 +410,11 @@ git push --force-with-lease
 
 | Check | What it runs |
 | --- | --- |
-| Lint & test | unused dependencies, compilation with warnings as errors, the format check, xref, Credo, the usage-rules check, the docs build, `mix test` and `mix test.distributed` |
+| Lint & test | static checks, both ordinary test shards, the multi-node suite and real Linux bubblewrap tests |
 | Elixir floor (1.19 / OTP 28) | compilation and the suite on the oldest Elixir minor that `mix.exs` accepts |
 | Security | `mix hex.audit` and `mix deps.audit` for the library and for `dist/lmx`, and lockfile drift between the two |
 | Dialyzer | `mix dialyzer` |
-| Coverage threshold | the ordinary suite with coverage and module preloading; fails below the 85% floor in `mix.exs` |
+| Coverage threshold | three serial-per-runner shards, verified receipts and one combined report enforcing the 85% floor in `mix.exs` |
 | Hex package (pinned) and Hex package (floor Elixir 1.19.0 / OTP 27.0) | builds the package and compiles it as a dependency (`scripts/check_package.sh`) |
 | Example NAME | each example project, and the bundled System One compaction extension, against this checkout (`scripts/check_example.sh NAME`) |
 | Standalone release host | compilation, the format check and the tests of `dist/lmx` |
@@ -410,6 +424,20 @@ git push --force-with-lease
 | Tutorial and release helpers | the hello-extension tutorial and the Python release-helper tests |
 | Commit identities | a noreply address on every new commit |
 | Secret scan (full history) | gitleaks over every reachable commit, pull-request heads included |
+
+The shard planner assigns every test file once and balances the assignments
+using per-file Temper timings. The scheduled CI comparison also runs the
+unpartitioned suite and serial coverage from the same source and seed. The
+serial coverage lane builds the portable extension's consumer cold. Its case
+inventory and instrumented lines must match the combined shard results.
+The comparison reports hits unique to either run and fails if the shards lose
+a hit outside the source-anchored variance recorded in
+[`test/coverage-variance.json`](test/coverage-variance.json). The 85% floor
+still counts every instrumented line.
+Choose `serial_comparison` on a manual CI run, or include `[serial CI]` in a
+PR's title when starting a PR run, to request the same comparison on demand.
+The matching-PR observation on `main` records when the validated tree and
+base match the merge. The current main run continues to execute its checks.
 
 Pull requests from forks get a read-only token and no secrets. The scheduled
 `eval.yml` workflow runs the recorded offline evaluation; it does not run on
@@ -427,6 +455,18 @@ elixir scripts/check_links.exs                        # Docs links
 scripts/check_public_text.sh                          # Public wording
 python3 -m unittest discover -s test -p 'test_*.py'   # the release helpers
 mise exec -- scripts/check_example.sh hello           # one example
+mise exec -- python3 scripts/check_examples.py --jobs 2 capture relations_memory
+mise exec -- python3 scripts/profile_tests.py --output tmp/test-profile --cases 4 8
+```
+
+The concurrency profiler records seed, scheduler count, workstation load,
+wall time and each failure log. Use an idle machine and a representative
+loaded session to compare the profiles. Record the source and test selection
+when reporting results. To refresh the shard weights, select a completed
+serial coverage run from Temper:
+
+```sh
+python3 scripts/test_shards.py profile RUN_ID .temper/history-0.jsonl > test/shard-timings.json
 ```
 
 ## When a local check fails

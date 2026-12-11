@@ -596,7 +596,7 @@ defmodule Lemieux.MixProject do
         # `precommit` has already run `test`.
         "cmd mix test.distributed",
         "cmd scripts/check_package.sh",
-        "cmd scripts/check_example.sh builder capture computer_use hello learned_skill_witness portable_procedure relations_memory research review security systemone_compaction verifier",
+        "cmd python3 scripts/check_examples.py builder capture computer_use hello learned_skill_witness portable_procedure relations_memory research review security systemone_compaction verifier",
         "cmd python3 -m unittest discover -s test -p 'test_*.py'"
       ],
       # The release host is a separate Mix project with its own lock, so a

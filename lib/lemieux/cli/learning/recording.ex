@@ -1,6 +1,7 @@
 defmodule Lemieux.CLI.Learning.Recording do
   @moduledoc false
   @behaviour Lemieux.Provider
+  alias Lemieux.CLI.Learning.RunTiming
   alias Lemieux.Contract
   alias Lemieux.Provider
   alias Lemieux.Provider.Error
@@ -17,7 +18,8 @@ defmodule Lemieux.CLI.Learning.Recording do
          role: opts[:role],
          cost_mode: opts[:cost_mode],
          authorized?: opts[:authorized?],
-         admission: opts[:admission]
+         admission: opts[:admission],
+         timings: opts[:timings]
        }}
 
   @impl true
@@ -58,10 +60,12 @@ defmodule Lemieux.CLI.Learning.Recording do
       )
 
     result =
-      Provider.run(state.provider, request, fn event ->
-        record(state.meter, id, event)
+      RunTiming.measure(state[:timings], "provider_us", fn ->
+        Provider.run(state.provider, request, fn event ->
+          record(state.meter, id, event)
 
-        emit.(event)
+          emit.(event)
+        end)
       end)
 
     if match?({:error, _}, result), do: record(state.meter, id, result)

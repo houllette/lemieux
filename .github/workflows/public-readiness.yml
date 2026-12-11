@@ -26,6 +26,8 @@ jobs:
     name: Tutorial and release helpers
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      MIX_ENV: test
     steps:
       - uses: actions/checkout@v7
         with:

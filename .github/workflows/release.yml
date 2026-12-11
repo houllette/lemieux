@@ -4,6 +4,15 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      promotion_candidate:
+        description: Produce a promotion receipt from a clean build on main
+        type: boolean
+        default: false
+      historical_predecessor:
+        description: Rehearse against this earlier stable version without promotion
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -19,7 +28,7 @@ env:
 # ci.yml. Release jobs set up the toolchain without restoring Mix caches, so
 # an artifact is never built from a cache another branch could have written.
 # The one cache here holds the static OTP build, and only manual runs
-# (workflow_dispatch) restore it: any workflow on main can write a cache
+# (workflow_dispatch) without a promotion receipt restore it: any workflow on main can write a cache
 # entry a tag build is allowed to read, and that entry would ship inside the
 # binary. A tag build compiles OTP from checksum-verified sources instead.
 #
@@ -35,16 +44,22 @@ env:
 # archive yet: build from source there.
 
 jobs:
-  validate:
-    name: Validate release candidate
+  preflight:
+    name: Release preflight
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     outputs:
       previous: ${{ steps.upgrade.outputs.previous }}
+      promote: ${{ steps.promote.outputs.promote }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # The tag annotation selects the rehearsal run and attempt.
+          fetch-tags: true
       # A tag builds the draft that gets signed and published. Without a
       # committed signing key, the installer and lmx's updater would refuse
       # every update from it, so a tag stops here rather than after an hour
@@ -72,36 +87,31 @@ jobs:
             echo "::error file=scripts/install.py::RELEASE_PUBLIC_KEY differs from $pub, so the installer would reject what this key signs. Run mix lmx.release.keygen again (see RELEASING.md)."
             exit 1
           fi
+      - name: Check release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
+      - name: Check promotion source
+        if: inputs.promotion_candidate == true
+        run: test "$GITHUB_REF" = refs/heads/main
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           version-file: .tool-versions
           version-type: strict
-      # `mix ci` runs the suite, whose MCP and process fixtures are Python.
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
-      - run: mix deps.get
-      - name: Check release tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
-      # CI runs these on every push; a tag cut from a commit CI never passed
-      # still cannot publish a dead link or a private name. A manual run only
-      # reports them, so the platform builds can be qualified meanwhile.
-      - name: Check links and public wording
-        continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-        run: |
-          elixir scripts/check_links.exs
-          scripts/check_public_text.sh
-      # `ci` is the precommit gate in check mode. `precommit` itself formats
-      # and regenerates usage rules, so it would validate a tree it had just
-      # rewritten and pass a tag that was never formatted.
-      - run: mix ci
       - name: Require reviewed release decision
         id: upgrade
         env:
           GH_TOKEN: ${{ github.token }}
+          HISTORICAL: ${{ inputs.historical_predecessor }}
+          PROMOTION: ${{ inputs.promotion_candidate }}
         run: |
-          if gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/latest.json" 2> "$RUNNER_TEMP/latest-error"; then
+          if [ -n "$HISTORICAL" ]; then
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            test "$PROMOTION" != true
+            [[ "$HISTORICAL" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            gh release view "v$HISTORICAL" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease |
+              jq -e '.isDraft == false and .isPrerelease == false'
+            latest=$HISTORICAL
+          elif gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/latest.json" 2> "$RUNNER_TEMP/latest-error"; then
             latest=$(jq -r .tag_name "$RUNNER_TEMP/latest.json")
             latest=${latest#v}
           elif [[ $(cat "$RUNNER_TEMP/latest-error") == *"HTTP 404"* ]]; then
@@ -111,7 +121,53 @@ jobs:
             exit 1
           fi
           cd dist/lmx
+          mix deps.get
           mix lmx.upgrade.check --latest "$latest" --github-output "$GITHUB_OUTPUT"
+      - name: Select an exact qualified rehearsal
+        if: github.ref_type == 'tag'
+        id: promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ steps.upgrade.outputs.previous }}
+        run: python3 scripts/release_promotion.py select "$PREVIOUS" prepared-release
+      - uses: actions/upload-artifact@v7
+        if: steps.promote.outputs.promote == 'true'
+        with:
+          name: promoted-release
+          path: prepared-release/
+          if-no-files-found: error
+
+  validate:
+    name: Validate release candidate
+    needs: preflight
+    if: needs.preflight.outputs.promote != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          version-file: .tool-versions
+          version-type: strict
+      # `mix ci` runs the suite, whose MCP and process fixtures are Python.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: mix deps.get
+      # CI runs these on every push; a tag cut from a commit CI never passed
+      # still cannot publish a dead link or a private name. A manual run only
+      # reports them, so the platform builds can be qualified meanwhile.
+      - name: Check links and public wording
+        continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') && inputs.promotion_candidate != true }}
+        run: |
+          elixir scripts/check_links.exs
+          scripts/check_public_text.sh
+      # `ci` is the precommit gate in check mode. `precommit` itself formats
+      # and regenerates usage rules, so it would validate a tree it had just
+      # rewritten and pass a tag that was never formatted.
+      - run: mix ci
       - run: mix test.distributed
       - name: Recorded cutoff evaluation
         env:
@@ -136,15 +192,16 @@ jobs:
   # container without the GitHub CLI.
   previous:
     name: Previous stable release
-    needs: validate
+    needs: preflight
+    if: needs.preflight.outputs.promote != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Download the previous stable archives and checksums
-        if: needs.validate.outputs.previous != ''
+        if: needs.preflight.outputs.previous != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          PREVIOUS_VERSION: ${{ needs.validate.outputs.previous }}
+          PREVIOUS_VERSION: ${{ needs.preflight.outputs.previous }}
         run: |
           gh release download "v$PREVIOUS_VERSION" --repo "$GITHUB_REPOSITORY" \
             --pattern 'lmx_*.tar.gz' --pattern 'SHA256SUMS*' --dir previous-download
@@ -156,10 +213,10 @@ jobs:
             "repos/$GITHUB_REPOSITORY/contents/dist/lmx/release-signing.pub?ref=v$PREVIOUS_VERSION" \
             > previous-download/release-signing.pub
       - name: First stable release
-        if: needs.validate.outputs.previous == ''
+        if: needs.preflight.outputs.previous == ''
         run: echo "No stable release precedes this candidate; every platform builds an initial, restart-only release."
       - uses: actions/upload-artifact@v7
-        if: needs.validate.outputs.previous != ''
+        if: needs.preflight.outputs.previous != ''
         with:
           name: previous-release
           path: previous-download/
@@ -174,7 +231,8 @@ jobs:
   # current digest.
   linux:
     name: linux (static OTP, ubuntu:22.04)
-    needs: [validate, previous]
+    needs: [preflight, previous]
+    if: needs.preflight.outputs.promote != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     container:
@@ -185,7 +243,7 @@ jobs:
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
       STATIC_OTP: /opt/lmx-static-otp
-      PREVIOUS_VERSION: ${{ needs.validate.outputs.previous }}
+      PREVIOUS_VERSION: ${{ needs.preflight.outputs.previous }}
     defaults:
       run:
         shell: bash
@@ -203,7 +261,7 @@ jobs:
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Restore the static OTP build
         id: otp-cache
-        if: github.ref_type != 'tag'
+        if: github.ref_type != 'tag' && inputs.promotion_candidate != true
         uses: actions/cache/restore@v6
         with:
           path: ${{ env.STATIC_OTP }}
@@ -225,7 +283,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Save the static OTP build
-        if: github.ref_type != 'tag' && steps.otp-cache.outputs.cache-hit != 'true'
+        if: github.ref_type != 'tag' && inputs.promotion_candidate != true && steps.otp-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ env.STATIC_OTP }}
@@ -251,12 +309,12 @@ jobs:
         working-directory: dist/lmx
         run: mix lmx.upgrade.check --latest "${PREVIOUS_VERSION:-none}" --target linux --github-output "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v8
-        if: needs.validate.outputs.previous != ''
+        if: needs.preflight.outputs.previous != ''
         with:
           name: previous-release
           path: dist/lmx/previous-download
       - name: Verify and unpack the exact previous stable archive
-        if: needs.validate.outputs.previous != ''
+        if: needs.preflight.outputs.previous != ''
         working-directory: dist/lmx
         run: |
           # With the key pinned at the previous release's tag (the previous job says why).
@@ -307,7 +365,7 @@ jobs:
   # previous and candidate archives.
   linux-qualify:
     name: linux (qualify the archive)
-    needs: [validate, previous, linux]
+    needs: [preflight, previous, linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     defaults:
@@ -325,7 +383,6 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-      - run: mix deps.get
       - uses: actions/download-artifact@v8
         with:
           name: native-linux
@@ -337,15 +394,13 @@ jobs:
           python ../../test/release_extension_smoke.py smoke-release/bin/lmx
           python ../../test/release_session_smoke.py smoke-release/bin/lmx
           python ../../test/release_stdin_smoke.py smoke-release/bin/lmx
-      - name: Exercise live upgrade and restart fallback
-        run: python ../../test/release_upgrade_smoke.py
       - uses: actions/download-artifact@v8
-        if: needs.validate.outputs.previous != ''
+        if: needs.preflight.outputs.previous != ''
         with:
           name: previous-release
           path: dist/lmx/previous-download
       - name: Qualify actual previous and candidate archives
-        if: needs.validate.outputs.previous != ''
+        if: needs.preflight.outputs.previous != ''
         env:
           UPGRADE_MODE: ${{ needs.linux.outputs.mode }}
         run: |
@@ -353,7 +408,7 @@ jobs:
           if [ "$UPGRADE_MODE" = hot ]; then extra+=(--expect-hot); fi
           python ../../test/release_upgrade_smoke.py --from previous-download/lmx_linux.tar.gz --to lmx_linux.tar.gz "${extra[@]}" --report upgrade-report-linux.json
       - uses: actions/upload-artifact@v7
-        if: needs.validate.outputs.previous != ''
+        if: needs.preflight.outputs.previous != ''
         with:
           name: native-linux-qualification
           path: dist/lmx/upgrade-report-linux.json
@@ -429,7 +484,8 @@ jobs:
 
   build:
     name: ${{ matrix.name }}
-    needs: [validate, previous]
+    needs: [preflight, previous]
+    if: needs.preflight.outputs.promote != 'true'
     runs-on: ${{ matrix.os }}
     # The x86-64 macOS runner builds a release several times slower than the
     # arm64 one, and the upgrade smoke builds five; 60 minutes left no margin
@@ -454,7 +510,7 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       ARTIFACT: ${{ matrix.artifact }}
-      PREVIOUS_VERSION: ${{ needs.validate.outputs.previous }}
+      PREVIOUS_VERSION: ${{ needs.preflight.outputs.previous }}
       # Python on Windows reads files and command output in the ANSI code page
       # unless told otherwise, and the smoke scripts read UTF-8: the notices,
       # transcripts, release metadata. cp1252 failed on THIRD_PARTY_NOTICES in
@@ -484,12 +540,12 @@ jobs:
         id: decision
         run: mix lmx.upgrade.check --latest "${PREVIOUS_VERSION:-none}" --target "$TARGET" --github-output "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v8
-        if: needs.validate.outputs.previous != ''
+        if: needs.preflight.outputs.previous != ''
         with:
           name: previous-release
           path: dist/lmx/previous-download
       - name: Verify and unpack the exact previous stable archive
-        if: needs.validate.outputs.previous != ''
+        if: needs.preflight.outputs.previous != ''
         run: |
           # With the key pinned at the previous release's tag (the previous job says why).
           key=$(tr -d '[:space:]' < previous-download/release-signing.pub)
@@ -508,6 +564,61 @@ jobs:
           if [ -n "$PREVIOUS_VERSION" ]; then export LMX_UPGRADE_FROM="$PWD/previous-release"; fi
           mix release --overwrite
           cp "_build/prod/lmx-$(cat ../../VERSION).tar.gz" "$ARTIFACT"
+      - name: Record the checked platform decision
+        env:
+          MODE: ${{ steps.decision.outputs.mode }}
+        run: printf '%s\n' "$MODE" > "upgrade-mode-$TARGET.txt"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.target }}
+          path: dist/lmx/${{ matrix.artifact }}
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: upgrade-mode-${{ matrix.target }}
+          path: dist/lmx/upgrade-mode-${{ matrix.target }}.txt
+          if-no-files-found: error
+
+  platform-installed:
+    name: ${{ matrix.name }} installed smoke
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: dist/lmx
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Apple silicon. State the archive's minimum macOS version in the
+          # release notes; the job summary records it.
+          - {name: macOS arm64 (unsigned), os: macos-15, target: macos_silicon, artifact: lmx_macos_silicon.tar.gz}
+          # GitHub-hosted x86-64 macOS, on the same macOS release as the arm64 build.
+          - {name: macOS x86-64 (unsigned), os: macos-15-intel, target: macos, artifact: lmx_macos.tar.gz}
+          # Experimental: lmx's bash tool needs Git for Windows' bash, and
+          # WSL2 users should run the Linux archive instead.
+          - {name: Windows x86-64 (experimental), os: windows-2025, target: windows, artifact: lmx_windows.tar.gz}
+    env:
+      TARGET: ${{ matrix.target }}
+      ARTIFACT: ${{ matrix.artifact }}
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          version-file: .tool-versions
+          version-type: strict
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-${{ matrix.target }}
+          path: dist/lmx
       - name: Load native runtime and test installed behavior
         run: |
           mkdir smoke-release
@@ -552,31 +663,120 @@ jobs:
               echo "- ${binary#smoke-release/}: ${minos:-unknown}"
             done < <(find smoke-release \( -path '*/erts-*/bin/beam.smp' -o -name '*.so' \) -type f -print0)
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Exercise live upgrade and restart fallback
-        if: runner.os != 'Windows'
-        run: python ../../test/release_upgrade_smoke.py
+
+  platform-upgrade:
+    name: ${{ matrix.name }} exact archive qualification
+    needs: [preflight, previous, build]
+    if: needs.preflight.outputs.previous != ''
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: dist/lmx
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Apple silicon. State the archive's minimum macOS version in the
+          # release notes; the job summary records it.
+          - {name: macOS arm64 (unsigned), os: macos-15, target: macos_silicon, artifact: lmx_macos_silicon.tar.gz}
+          # GitHub-hosted x86-64 macOS, on the same macOS release as the arm64 build.
+          - {name: macOS x86-64 (unsigned), os: macos-15-intel, target: macos, artifact: lmx_macos.tar.gz}
+          # Experimental: lmx's bash tool needs Git for Windows' bash, and
+          # WSL2 users should run the Linux archive instead.
+          - {name: Windows x86-64 (experimental), os: windows-2025, target: windows, artifact: lmx_windows.tar.gz}
+    env:
+      TARGET: ${{ matrix.target }}
+      ARTIFACT: ${{ matrix.artifact }}
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          version-file: .tool-versions
+          version-type: strict
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-${{ matrix.target }}
+          path: dist/lmx
+      - uses: actions/download-artifact@v8
+        with:
+          name: previous-release
+          path: dist/lmx/previous-download
+      - uses: actions/download-artifact@v8
+        with:
+          name: upgrade-mode-${{ matrix.target }}
+          path: dist/lmx
       - name: Qualify actual previous and candidate archives
-        if: needs.validate.outputs.previous != ''
-        env:
-          UPGRADE_MODE: ${{ steps.decision.outputs.mode }}
+        if: needs.preflight.outputs.previous != ''
         run: |
+          UPGRADE_MODE=$(cat "upgrade-mode-$TARGET.txt")
+          test "$UPGRADE_MODE" = hot || test "$UPGRADE_MODE" = restart
           extra=()
           if [ "$UPGRADE_MODE" = hot ]; then extra+=(--expect-hot); fi
           python ../../test/release_upgrade_smoke.py --from "previous-download/$ARTIFACT" --to "$ARTIFACT" "${extra[@]}" --report "upgrade-report-$TARGET.json"
       - uses: actions/upload-artifact@v7
         with:
-          name: native-${{ matrix.target }}
-          path: |
-            dist/lmx/${{ matrix.artifact }}
-            dist/lmx/upgrade-report-${{ matrix.target }}.json
+          name: native-${{ matrix.target }}-qualification
+          path: dist/lmx/upgrade-report-${{ matrix.target }}.json
           if-no-files-found: error
+
+  synthetic-upgrades:
+    name: ${{ matrix.os }} synthetic upgrades
+    needs: preflight
+    if: needs.preflight.outputs.promote != 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, macos-15-intel]
+    defaults:
+      run:
+        shell: bash
+        working-directory: dist/lmx
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          version-file: .tool-versions
+          version-type: strict
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: mix deps.get
+      - name: Exercise live upgrade and restart fallback
+        run: python ../../test/release_upgrade_smoke.py
 
   assemble:
     name: Assemble complete candidate
-    needs: [validate, linux, linux-qualify, linux-distros, build]
+    needs: [preflight, validate, previous, linux, linux-qualify, linux-distros, build, platform-installed, platform-upgrade, synthetic-upgrades]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
+      - name: Require all candidate lanes
+        env:
+          PROMOTE: ${{ needs.preflight.outputs.promote }}
+          PREVIOUS: ${{ needs.preflight.outputs.previous }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          UPGRADE: ${{ needs.platform-upgrade.result }}
+        run: |
+          if [ "$PROMOTE" = true ]; then exit 0; fi
+          expected="success success success success success success success success success success"
+          if [ -z "$PREVIOUS" ]; then
+            test "$UPGRADE" = skipped
+            RESULTS=${RESULTS/skipped/success}
+          fi
+          test "$RESULTS" = "$expected"
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -584,13 +784,20 @@ jobs:
         with:
           python-version: "3.13"
       - uses: actions/download-artifact@v8
+        if: needs.preflight.outputs.promote == 'true'
+        with:
+          name: promoted-release
+          path: release
+      - uses: actions/download-artifact@v8
+        if: needs.preflight.outputs.promote != 'true'
         with:
           pattern: native-*
           merge-multiple: true
           path: release
       - name: Add license, release notes and checksums
+        if: needs.preflight.outputs.promote != 'true'
         env:
-          LMX_PREVIOUS_RELEASE: ${{ needs.validate.outputs.previous }}
+          LMX_PREVIOUS_RELEASE: ${{ needs.preflight.outputs.previous }}
         run: |
           # .github/release-notes.md is this release's body, rewritten for
           # every version (RELEASING.md).
@@ -603,6 +810,17 @@ jobs:
         with:
           name: complete-release-candidate
           path: release/
+          if-no-files-found: error
+      - name: Bind the protected rehearsal to its exact artifacts
+        if: inputs.promotion_candidate == true && needs.preflight.outputs.previous != ''
+        env:
+          PREVIOUS: ${{ needs.preflight.outputs.previous }}
+        run: python scripts/release_promotion.py seal "$PREVIOUS" release promotion.json
+      - uses: actions/upload-artifact@v7
+        if: inputs.promotion_candidate == true && needs.preflight.outputs.previous != ''
+        with:
+          name: promotion-receipt
+          path: promotion.json
           if-no-files-found: error
       - name: Summarize a manual run
         if: github.ref_type != 'tag'
@@ -620,15 +838,9 @@ jobs:
   # at this tag, so a download can be checked against the source:
   #   gh attestation verify FILE --repo OWNER/REPO --source-ref refs/tags/vX.Y.Z \
   #     --signer-workflow OWNER/REPO/.github/workflows/release.yml
-  # Tag builds only. A manual run can start from any branch, and its Linux
-  # archive may come from the static OTP cache, which is exactly what a tag
-  # build refuses to trust; attesting it would give such a build the same
-  # provenance as a release, and a check without --source-ref would accept
-  # it. So the first tag is where this job first runs; if it fails there,
-  # re-run the failed jobs. GitHub offers attestations to public
-  # repositories only, hence the visibility check. The action is pinned by
-  # commit although it is GitHub's own: it runs with a token that can mint
-  # signing certificates for this repository.
+  # Tag attestations bind the exact checked bytes delivered by this
+  # workflow. A protected rehearsal must meet the same no-cache policy
+  # before its qualified bytes are eligible for promotion.
   attest:
     name: Attest build provenance
     needs: assemble
