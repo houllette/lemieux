@@ -102,6 +102,13 @@ not qualify another model, account, runtime or deployment.
 | V8 | Keep the test suite fast and race-free as coverage grows. | Measure the current revision, platform and toolchain; fix bottlenecks and reproducible races without weakening assertions or masking failures with retries. |
 | V9 | Confirm a learned harness candidate on fresh external tasks before recommending scheduled self-improvement cycles. | Keep the campaign archives and the cycle ledger. Confirm on unseen cases on every served model; cases the search inspected are development evidence. |
 
+The [November 6 feedback provenance audit](https://github.com/houllette/lemieux/blob/83236206769dd0e70689b5ab89d239eb53f05032/docs/qualification/2026-11-06-rsi-provenance/README.md)
+found missing citations in two mined records and permissive legacy answer
+graders. The first 20 retained records were reviewed retrospectively, with no
+new case approvals or curation timings. The Requests development calibration
+admitted no mechanism trial. V2's ordinary-use curation and V9's independent
+confirmation remain open.
+
 A provider listing a model in its catalog proves neither account entitlement
 nor remaining subscription quota. Live work needs explicitly selected
 provider, model and effort candidates and an explicit request or dollar
