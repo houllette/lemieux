@@ -1,0 +1,28 @@
+{
+  "Lemieux.Hooks": [
+    {
+      "file": "lib/lemieux/hooks.ex",
+      "source": "defp describe(reason), do: inspect(reason)",
+      "reason": "a structured termination reason reaches this fallback in one teardown order"
+    }
+  ],
+  "Lemieux.Learning.Extension.Build": [
+    {
+      "file": "lib/lemieux/learning/extension/build.ex",
+      "source": "_earlier -> name <> \"-\" <> short_digest(path)",
+      "reason": "the frozen runtime picks a distinct name when two active code paths share a directory name"
+    },
+    {
+      "file": "lib/lemieux/learning/extension/build.ex",
+      "source": "do: :sha256 |> :crypto.hash(path) |> Base.encode16(case: :lower) |> binary_part(0, 8)",
+      "reason": "the digest is part of the duplicate-code-path fallback"
+    }
+  ],
+  "Lemieux.Writers.Custody": [
+    {
+      "file": "lib/lemieux/writers/custody.ex",
+      "source": ":exit, _gone -> :ok",
+      "reason": "the session can exit before the cleanup status query returns"
+    }
+  ]
+}

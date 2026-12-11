@@ -1,0 +1,22 @@
+#!/bin/sh
+# Scripted qualification preflight. The supplied directory retains all evidence.
+set -eu
+if [ "$#" -ne 1 ] || [ -e "$1" ]; then
+  echo 'usage: scripts/check_qualification.sh NEW_EVIDENCE_DIRECTORY' >&2
+  exit 2
+fi
+
+root=$(CDPATH='' cd "$(dirname "$0")/.." && pwd -P)
+umask 077
+mkdir -p "$(dirname "$1")"
+mkdir "$1"
+output=$(CDPATH='' cd "$1" && pwd -P)
+cd "$root"
+export MIX_ENV=test LMX_CONFIG=none
+
+mix lemieux.eval --suite eval/corpus/v1/manifest.json --fixture-set eval/fixture_sets/v1.json \
+  --baseline eval/baselines/v1-smoke.json --tag smoke --format console --output "$output/eval.json"
+mix test.fast test/lemieux/learning/qualification_test.exs test/lemieux/learning/qualification \
+  test/lemieux/cli/learning/projects_test.exs test/lemieux/cli/learning/study_planning_test.exs
+mix run scripts/qualify_learning_study.exs --research --stage mechanism --plan-only \
+  --output "$output/registration"

@@ -66,7 +66,10 @@ same conventions, written so that coding agents follow them too.
 
 ## Commands
 
-**Run `mix precommit` when you think you're done.** One alias runs what CI's
+For routine changes, run the affected files locally and use the full required
+PR checks before merging. Run the appropriate native checks on macOS for
+terminal or process-control changes. Use **`mix precommit`** for the full
+local source gate. One alias runs what CI's
 Lint & test, Coverage threshold, Security, Dialyzer and Standalone release host
 jobs check, except the multi-node suite: the dependency audits (for the library
 and the `dist/lmx` release host), warnings-as-errors compilation, Credo, xref, the
@@ -187,7 +190,7 @@ Release signing keys:
 
 ## Conventions
 
-- **Run `mix precommit` before declaring work finished.** Fix what it reports
+- **Run the applicable final gate once focused checks pass.** Fix what it reports
   rather than narrowing the check or adding a suppression. If a check is
   genuinely wrong for this project, change the config in a separate commit and
   say why.

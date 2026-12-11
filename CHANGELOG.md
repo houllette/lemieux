@@ -9,6 +9,8 @@ API.
 
 ## Unreleased
 
+- Update `hpax` to 1.1.1 for HTTP/2 security fixes in the packaged client.
+
 - ACP terminal setup accepts the arguments Zed appends to the configured
   launcher. Packaged Unix agents also offer setup through the ACP Registry
   verifier's legacy v1 terminal capability.

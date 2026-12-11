@@ -4,6 +4,9 @@ inputs:
   phase:
     description: restore before tests, report after tests
     required: true
+  lane:
+    description: Distinguishes independent shards of the same job
+    default: single
 runs:
   using: composite
   steps:
@@ -14,9 +17,9 @@ runs:
       uses: actions/cache/restore@v6
       with:
         path: .temper/history-*.jsonl
-        key: temper-v1-${{ github.workflow }}-${{ github.job }}-${{ runner.os }}-${{ hashFiles('.tool-versions', 'mix.lock', '.github/workflows/*.yml') }}-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
+        key: temper-v1-${{ github.workflow }}-${{ github.job }}-${{ inputs.lane }}-${{ runner.os }}-${{ hashFiles('.tool-versions', 'mix.lock', '.github/workflows/*.yml') }}-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
         restore-keys: |
-          temper-v1-${{ github.workflow }}-${{ github.job }}-${{ runner.os }}-${{ hashFiles('.tool-versions', 'mix.lock', '.github/workflows/*.yml') }}-${{ github.ref }}-
+          temper-v1-${{ github.workflow }}-${{ github.job }}-${{ inputs.lane }}-${{ runner.os }}-${{ hashFiles('.tool-versions', 'mix.lock', '.github/workflows/*.yml') }}-${{ github.ref }}-
 
     - name: Bound history retention
       if: ${{ always() && inputs.phase == 'report' }}
@@ -52,13 +55,13 @@ runs:
       uses: actions/cache/save@v6
       with:
         path: .temper/history-*.jsonl
-        key: temper-v1-${{ github.workflow }}-${{ github.job }}-${{ runner.os }}-${{ hashFiles('.tool-versions', 'mix.lock', '.github/workflows/*.yml') }}-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
+        key: temper-v1-${{ github.workflow }}-${{ github.job }}-${{ inputs.lane }}-${{ runner.os }}-${{ hashFiles('.tool-versions', 'mix.lock', '.github/workflows/*.yml') }}-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
 
     - name: Upload history and reports
       if: ${{ always() && inputs.phase == 'report' }}
       uses: actions/upload-artifact@v7
       with:
-        name: temper-${{ github.workflow }}-${{ github.job }}-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+        name: temper-${{ github.workflow }}-${{ github.job }}-${{ inputs.lane }}-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
         path: .temper/
         include-hidden-files: true
         retention-days: 14

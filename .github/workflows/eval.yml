@@ -24,19 +24,16 @@ jobs:
     name: Recorded ${{ inputs.subset || 'full' }} corpus
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      MIX_ENV: test
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Set up BEAM
-        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+      - uses: ./.github/actions/setup
         with:
-          version-file: .tool-versions
-          version-type: strict
-
-      - name: Install dependencies
-        run: mix deps.get
+          cache-key: offline-eval
 
       - name: Run deterministic evaluation
         env:
