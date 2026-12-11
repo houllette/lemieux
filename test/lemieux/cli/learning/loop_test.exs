@@ -26,7 +26,9 @@ defmodule Lemieux.CLI.Learning.LoopTest do
         "off"
       ])
 
-    options = %{options | config: %Config{settings: %{}}}
+    # The assertions depend on captured evidence. Keep the disk-backed test
+    # within the supported budget under concurrent tests on a busy machine.
+    options = %{options | config: %Config{settings: %{"capture" => %{"timeout_ms" => 2_000}}}}
     options = put_in(options.host.state_dir, Path.join(dir, "personal"))
     supervisor = :"learning_loop_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: supervisor})
@@ -183,7 +185,7 @@ defmodule Lemieux.CLI.Learning.LoopTest do
 
     for options <- [
           %{ctx.options | model: "test:changed"},
-          %{ctx.options | config: %Config{settings: %{"learning" => false}}}
+          put_in(ctx.options.config.settings["learning"], false)
         ] do
       provider = Scripted.new([Scripted.complete("ordinary")])
       run(%{ctx | options: options}, provider, "Investigate the next failing test", false)
