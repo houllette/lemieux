@@ -839,6 +839,10 @@ defmodule Lemieux.CLI.Runtime do
       :compact_at,
       if(Config.get(options.config, "auto_compaction", true), do: :default, else: nil)
     )
+    |> Keyword.put_new(
+      :compaction_window_cap,
+      Config.get(options.config, "compaction_window_cap", :default)
+    )
     |> Keyword.put_new(:compaction_price_tiers, price_tiers(options.config))
     |> Keyword.put_new(:keep_recent_tokens, Config.get(options.config, "keep_recent_tokens"))
     |> Keyword.put_new(:summary_model, Config.get(options.config, "summary_model"))

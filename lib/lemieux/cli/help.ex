@@ -286,6 +286,8 @@ defmodule Lemieux.CLI.Help do
       input_modalities      ["text", "image", "pdf"] for a model the catalog
                             does not know, so tools can show it attachments
       auto_compaction       false: a session never compacts on its own
+      compaction_window_cap positive token count (default 200000), or null
+                            to plan compaction against the full model window
       theme, themes, keys   the terminal UI's colours and key bindings
       mouse                 false gives the mouse back to the terminal
       notifications         false stops the terminal UI ringing when a turn
