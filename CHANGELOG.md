@@ -9,6 +9,14 @@ API.
 
 ## Unreleased
 
+- ACP terminal setup accepts the arguments Zed appends to the configured
+  launcher. Packaged Unix agents also offer setup through the ACP Registry
+  verifier's legacy v1 terminal capability.
+- Preparing an ACP Registry entry now requires one `--platform` per qualified
+  target. Pass the original signed checksum manifest to the generator.
+- Add provider-free `lmx corpus review` and matched failure/repair controls for
+  `corpus promote --reference`. Compare file contents and permissions and keep
+  excluded workspace directories out of the review copies. (#124)
 - Run a reusable agent directory from Elixir with `Lemieux.Agent.Definition`
   or from the terminal with `lmx run --agent DIR`. The
   [reviewer](examples/agents/pr-review/README.md) and
@@ -16,9 +24,6 @@ API.
   receives a validated result and owns its delivery.
 - Portable profiles accept `--no-delegate` to withhold the CLI scout and pass
   whole-number temperatures to the provider as floats.
-- Add provider-free `lmx corpus review` and matched failure/repair controls for
-  `corpus promote --reference`. Compare file contents and permissions and keep
-  excluded workspace directories out of the review copies. (#124)
 
 ## 1.3.0 — 2026-12-03
 

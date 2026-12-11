@@ -30,6 +30,10 @@ defmodule Lemieux.CLI.TUIStartupTest do
   test "the real host surfaces each extension initialization and opens immediately when done", %{
     tmp_dir: dir
   } do
+    # Validate the held extension handoff separately from the first lazy load
+    # of the bundled model catalog during screen hydration.
+    _ = LLMDB.models()
+
     File.mkdir_p!(Path.join(dir, ".git"))
     {:ok, options} = Options.parse(["--config", "none", "--model", "test:model", "--no-delegate"])
     runtime = :"lmx_startup_#{System.unique_integer([:positive])}"
@@ -66,13 +70,16 @@ defmodule Lemieux.CLI.TUIStartupTest do
     task = assert_initializing(app, id)
     startup = :sys.get_state(app).user_state.resume.initial_task.pid
     monitor = Process.monitor(startup)
-    send(task, :continue)
 
-    # The local task has sent its result to the app before it exits. Read
-    # the applied state after that handoff, including when the app has
-    # already handled the reply before the test process runs again.
+    # Install the observer while the app is still responsive. If the startup
+    # task is released first, the app can enter hydration and leave the
+    # system message that installs the observer waiting behind it.
+    :ok =
+      LemieuxTest.Sync.state(app, &(&1.user_state.resume.startup_status == :ready), fn ->
+        send(task, :continue)
+      end)
+
     assert_receive {:DOWN, ^monitor, :process, ^startup, :normal}
-    :ok = LemieuxTest.Sync.state(app, &(&1.user_state.resume.startup_status == :ready))
     ready = :sys.get_state(app).user_state
     assert ready.resume.startup_status == :ready
     assert ready.overlay == nil

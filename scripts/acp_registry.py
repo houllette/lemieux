@@ -19,7 +19,7 @@ PLATFORMS = {
 }
 
 
-def build_entry(version, checksums):
+def build_entry(version, checksums, platforms):
     if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
         raise ValueError("version must be X.Y.Z for an existing stable release")
     digests = {}
@@ -33,18 +33,21 @@ def build_entry(version, checksums):
         if name in digests:
             raise ValueError(f"duplicate checksum for {name}")
         digests[name] = parts[0].lower()
-    binary = {
-        platform: {
+    binary = {}
+    for platform in platforms:
+        if platform not in PLATFORMS:
+            raise ValueError(f"unsupported platform: {platform}")
+        archive, command = PLATFORMS[platform]
+        if archive not in digests:
+            raise ValueError(f"SHA256SUMS is missing {archive} for {platform}")
+        binary[platform] = {
             "archive": f"{REPOSITORY}/releases/download/v{version}/{archive}",
             "sha256": digests[archive],
             "cmd": command,
             "args": ["acp"],
         }
-        for platform, (archive, command) in PLATFORMS.items()
-        if archive in digests
-    }
     if not binary:
-        raise ValueError("SHA256SUMS contains no supported lmx release archives")
+        raise ValueError("select at least one platform")
     return {
         "id": "lemieux",
         "name": "Lemieux",
@@ -53,7 +56,7 @@ def build_entry(version, checksums):
         "repository": REPOSITORY,
         "website": "https://hexdocs.pm/lemieux/acp.html",
         "license": "Apache-2.0",
-        "license_url": f"{REPOSITORY}/blob/v{version}/LICENSE",
+        "license_url": f"{REPOSITORY}/blob/main/LICENSE",
         "distribution": {"binary": binary},
     }
 
@@ -62,10 +65,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True)
     parser.add_argument("--checksums", required=True, type=Path)
+    parser.add_argument("--platform", action="append", choices=PLATFORMS, required=True,
+                        help="platform to include (repeat for each qualified platform)")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     try:
-        entry = build_entry(args.version, args.checksums.read_text())
+        entry = build_entry(args.version, args.checksums.read_text(), args.platform)
     except ValueError as error:
         parser.error(str(error))
     destination = args.output / entry["id"]

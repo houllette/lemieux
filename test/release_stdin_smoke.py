@@ -34,6 +34,32 @@ end
 EXPECTED = "piped prompt\nsecond line\n"
 
 
+def check_registry_auth(binary, scratch, env):
+    config = scratch / "registry config.json"
+    config.write_text(json.dumps({"providers": {"anthropic": {"api_key": "offline-fixture"}}}))
+    config.chmod(0o600)
+    args = ["acp", "--config", str(config)]
+    packet = {
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": 1, "clientCapabilities": {"_meta": {"terminal-auth": True}}},
+    }
+    output = subprocess.check_output([str(binary), *args], input=json.dumps(packet) + "\n",
+                                     env=env, cwd=scratch, text=True, timeout=120)
+    methods = json.loads(output)["result"]["authMethods"]
+    if os.name == "nt":
+        assert methods == [], "legacy terminal setup requires a Unix executable"
+    else:
+        method, = methods
+        task = method["_meta"]["terminal-auth"]
+        assert method["id"] == "setup" and task["args"] == ["acp", "setup", *args[1:]]
+        launcher = Path(task["command"])
+        assert launcher.is_absolute() and os.access(launcher, os.X_OK)
+        model = "anthropic:claude-sonnet-5"
+        subprocess.run([str(launcher), *task["args"]], input=model + "\n", cwd=scratch,
+                       env=env, capture_output=True, check=True, text=True, timeout=120)
+        assert json.loads(config.read_text())["model"] == model
+
+
 def main():
     binary = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix="lmx-stdin-smoke-") as scratch:
@@ -81,6 +107,7 @@ def main():
             assert len(replies) == 2, "ACP stdout contains unexpected output"
             assert replies[0]["id"] == 1 and replies[0]["result"]["protocolVersion"] == version
             assert replies[1]["id"] == 2 and replies[1]["error"]["code"] == -32601
+        check_registry_auth(binary, scratch, env)
         print("verified packaged ACP framing, version negotiation and EOF without a model request")
 
 
