@@ -16,18 +16,20 @@ defmodule Lemieux.Benchmark.WorkspaceSnapshot do
   def copy_review_fixture(source, destination) do
     with {:ok, names} <- File.ls(source),
          :ok <- File.mkdir(destination) do
-      names
-      |> Enum.reject(&ignored?("", &1))
-      |> Enum.reduce_while(:ok, fn name, :ok ->
-        case File.cp_r(Path.join(source, name), Path.join(destination, name)) do
-          {:ok, _paths} ->
-            {:cont, :ok}
+      result =
+        names
+        |> Enum.reject(&ignored?("", &1))
+        |> Enum.reduce_while(:ok, fn name, :ok -> copy_entry(source, destination, name) end)
 
-          {:error, reason, path} ->
-            File.rm_rf!(destination)
-            {:halt, {:error, {:copy_fixture, path, reason}}}
-        end
-      end)
+      if result != :ok, do: File.rm_rf!(destination)
+      result
+    end
+  end
+
+  defp copy_entry(source, destination, name) do
+    case File.cp_r(Path.join(source, name), Path.join(destination, name)) do
+      {:ok, _paths} -> {:cont, :ok}
+      {:error, reason, path} -> {:halt, {:error, {:copy_fixture, path, reason}}}
     end
   end
 
