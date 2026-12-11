@@ -23,11 +23,15 @@ defmodule Lemieux.Extensions.MCPDiscoveryTest do
       :allow
     end
 
-    harness = MCPDiscovery.apply(%Harness{tools: [], hooks: [before_tool_call: audit]}, [])
+    harness =
+      MCPDiscovery.apply(%Harness{tools: [], hooks: [before_tool_call: audit]},
+        mode: :auto,
+        threshold_bytes: 10
+      )
 
     provider =
       Scripted.new([
-        call("mcp_discover", %{"action" => "search", "query" => "echo"}),
+        call("mcp_discover", %{"action" => "search", "query" => "  TEXT  echo "}),
         call("fixture__echo", %{"text" => "not enabled"}),
         call("mcp_discover", %{"action" => "enable", "names" => ["fixture__echo"]}),
         call("fixture__echo", %{"text" => "hello"}),
@@ -65,12 +69,31 @@ defmodule Lemieux.Extensions.MCPDiscoveryTest do
              &(&1.payload["name"] == "fixture__echo" and &1.payload["error"] == true)
            )
 
+    [search | _] = results
+
+    assert %{"matches" => [%{"name" => "fixture__echo"}], "more" => false} =
+             JSON.decode!(search.payload["output"])
+
     successful = List.last(results)
     assert successful.payload["name"] == "fixture__echo"
     assert successful.payload["output"] =~ "hello"
     assert successful.payload["descriptor_digest"]
     assert_receive {:policy, "fixture__echo", "mcp"}
     [discovery] = harness.tools
+
+    for {query, expected} <- [
+          {"echo text", ["fixture__echo"]},
+          {"given fixture__", ["fixture__echo"]},
+          {"echo nonexistent", []}
+        ] do
+      assert {:ok, found} =
+               MCPDiscovery.run(discovery, %{"action" => "search", "query" => query}, %{
+                 session: session
+               })
+
+      assert Enum.map(JSON.decode!(found.model_text)["matches"], & &1["name"]) == expected
+    end
+
     request = %{selected | tools: Session.catalog(session)}
 
     assert {:ok, stale} =

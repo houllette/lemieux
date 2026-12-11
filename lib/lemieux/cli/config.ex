@@ -132,10 +132,10 @@ defmodule Lemieux.CLI.Config do
 
   @fields ~w(version model providers base_url ixway system sessions_dir context_window web_search
              web_search_providers web_fetch mouse project_mcp delegate a2a_peers theme themes keys processing startup_animation extensions disabled_extensions
-             auto_compaction compaction_price_tiers keep_recent_tokens summary_model systemone_compaction
+             auto_compaction compaction_window_cap compaction_price_tiers keep_recent_tokens summary_model systemone_compaction
              systemone_providers max_turns max_requests max_cost_usd max_total_requests max_total_cost_usd scrub_credentials credential_allowlist hooks
              permissions sandbox mcp_servers mcp_discovery plugin_dirs marketplaces plugins
-             extension_options scout_model verify continuation input_modalities notifications
+             extension_options scout_model verify continuation input_modalities notifications program_status_title rex_tab_name
              skills capture watches learning)
   # A misspelling of one of these is refused rather than ignored: ignoring it
   # could send a request somewhere other than where the file meant, or
@@ -164,7 +164,7 @@ defmodule Lemieux.CLI.Config do
   @modalities %{"text" => :text, "image" => :image, "pdf" => :pdf}
   @price_fields ~w(up_to input_per_million output_per_million cached_input_per_million)
   @ixway_fields ~w(enabled endpoint api_key model effort headers)
-  @provider_fields ~w(api_key model effort)
+  @provider_fields ~w(api_key base_url model effort usage_api_key usage_api_key_env usage_project_id)
   @systemone_fields ~w(mode provider max_evaluations max_cost_usd reservation_per_call_usd)
   @systemone_builtin ~w(typesafe ixway)
   @systemone_provider_fields ~w(type base_url api_key api_key_env api_key_header headers model
@@ -484,6 +484,14 @@ defmodule Lemieux.CLI.Config do
         do: {provider, key}
   end
 
+  @doc "Returns API base URLs saved in direct-provider sections."
+  @spec provider_base_urls(t() | nil) :: %{optional(String.t()) => String.t()}
+  def provider_base_urls(config) do
+    for {provider, %{"base_url" => url}} <- get(config, "providers", %{}),
+        into: %{},
+        do: {provider, url}
+  end
+
   @doc "Returns the private saved key for one search provider, without enabling search."
   @spec web_search_api_key(config :: t() | nil, provider :: String.t()) :: String.t() | nil
   def web_search_api_key(config, provider) do
@@ -732,9 +740,11 @@ defmodule Lemieux.CLI.Config do
       {section, providers}
       when section in ~w(providers web_search_providers systemone_providers) and
              is_map(providers) ->
-        for {name, %{"api_key" => key}} <- providers,
+        for {name, fields} <- providers,
+            key_name <- ["api_key", "usage_api_key"],
+            is_map(fields) and Map.has_key?(fields, key_name),
             not (section == "systemone_providers" and name == "ixway"),
-            do: {[section, name, "api_key"], key}
+            do: {[section, name, key_name], fields[key_name]}
 
       _other ->
         []
@@ -941,7 +951,7 @@ defmodule Lemieux.CLI.Config do
   end
 
   defp valid_server_name?(name),
-    do: is_binary(name) and Regex.match?(~r/^[A-Za-z0-9][A-Za-z0-9_-]*$/, name)
+    do: is_binary(name) and Regex.match?(~r/^[A-Za-z0-9][A-Za-z0-9_.-]*$/, name)
 
   defp validate_extension_options(options) do
     if Enum.all?(options, fn {name, value} -> Extensions.valid_name?(name) and is_map(value) end),
@@ -1057,6 +1067,10 @@ defmodule Lemieux.CLI.Config do
   defp valid_field?("model", value), do: valid_model?(value)
   defp valid_field?("context_window", value), do: is_integer(value) and value > 0
   defp valid_field?("auto_compaction", value), do: is_boolean(value)
+
+  defp valid_field?("compaction_window_cap", value),
+    do: is_nil(value) or (is_integer(value) and value > 0)
+
   defp valid_field?("keep_recent_tokens", value), do: is_integer(value) and value > 0
   defp valid_field?("summary_model", value), do: valid_model?(value)
   defp valid_field?("compaction_price_tiers", value), do: valid_price_tiers?(value)
@@ -1082,6 +1096,8 @@ defmodule Lemieux.CLI.Config do
   defp valid_field?("disabled_extensions", value), do: is_list(value)
   defp valid_field?("scrub_credentials", value), do: is_boolean(value)
   defp valid_field?("notifications", value), do: is_boolean(value)
+  defp valid_field?("rex_tab_name", value), do: is_boolean(value)
+  defp valid_field?("program_status_title", value), do: is_boolean(value)
   # What the object holds is checked after the field pass: `validate_skills/1`.
   defp valid_field?("skills", value), do: is_map(value)
 
@@ -1214,6 +1230,29 @@ defmodule Lemieux.CLI.Config do
     do: is_binary(name) and name != "ixway" and Regex.match?(~r/^[a-z][a-z0-9_]*$/, name)
 
   defp provider_field(_provider, "api_key", key), do: expect(key_text?(key), @key_expectation)
+
+  defp provider_field(_provider, "base_url", url),
+    do: expect(valid_base_url?(url), "It must be an absolute http(s) URL.")
+
+  defp provider_field(_provider, "usage_api_key", key),
+    do: expect(key_text?(key), @key_expectation)
+
+  defp provider_field(_provider, "usage_api_key_env", name),
+    do:
+      expect(
+        is_binary(name) and Regex.match?(~r/^[A-Za-z_][A-Za-z0-9_]*$/, name),
+        "It must name an environment variable holding an authorized reporting key."
+      )
+
+  defp provider_field("openai", "usage_project_id", id),
+    do:
+      expect(
+        is_binary(id) and Regex.match?(~r/^[A-Za-z0-9_-]{1,128}$/, id),
+        "It must be a reporting project identifier."
+      )
+
+  defp provider_field(_provider, "usage_project_id", _id),
+    do: {:error, "Project-scoped usage reporting is currently supported only for OpenAI."}
 
   defp provider_field(provider, "model", model),
     do:
@@ -1573,7 +1612,7 @@ defmodule Lemieux.CLI.Config do
 
   defp section_has_keys?(settings, section) do
     Enum.any?(Map.get(settings, section, %{}), fn {_name, fields} ->
-      Map.has_key?(fields, "api_key")
+      Map.has_key?(fields, "api_key") or Map.has_key?(fields, "usage_api_key")
     end)
   end
 

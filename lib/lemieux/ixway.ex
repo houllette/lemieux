@@ -48,9 +48,11 @@ defmodule Lemieux.Ixway do
   never an authorization grant.
   """
 
+  alias Lemieux.Ixway.Capacity
   alias Lemieux.Ixway.LogFilter
   alias Lemieux.Ixway.Receipt
   alias Lemieux.ModelSpec
+  alias Lemieux.Provider.Priority
   alias Lemieux.Provider.Route
   alias Lemieux.Providers.ReqLLM, as: Adapter
   alias Lemieux.Request
@@ -60,18 +62,16 @@ defmodule Lemieux.Ixway do
 
   defmodule Error do
     @moduledoc """
-    A failure on the gateway side of a request — discovery, credentials,
-    selection or capability — never inference itself, which arrives as
-    `req_llm`'s own typed exceptions.
+    A failure on the gateway side of a request, such as discovery, credentials,
+    selection or capability. Inference failures arrive as `req_llm`'s typed
+    exceptions, or as `Lemieux.Ixway.Capacity` for quota admission refusals.
 
     Typed, so policy matches on `reason`; an exception, so the sentence a
     person reads comes from `message/1`. These sentences lived in
     `Lemieux.Provider.Error` before, one clause per reason, which made the
     module that is meant to know no vendor the one every new gateway reason
     had to edit. `Lemieux.Provider.Error.message/1` now renders this like any
-    other exception and classifies it as `:other`: none of these carry an
-    HTTP status or a retry-after, and a discovery request that failed is not
-    one a session would send again.
+    other exception and classifies it as `:other`.
     """
 
     defexception [:reason]
@@ -337,6 +337,66 @@ defmodule Lemieux.Ixway do
     end
   end
 
+  @doc "Faster-service modes explicitly advertised for every target of this entry."
+  @impl Lemieux.Provider.Route
+  @spec fast_modes(connection :: t(), spec :: String.t()) :: [String.t()]
+  def fast_modes(connection, spec) do
+    tiers = fast_tiers(connection, spec)
+    Enum.filter(["fast", "ultrafast"], &Map.has_key?(tiers, &1))
+  end
+
+  @impl Lemieux.Provider.Route
+  def priority_tiers(connection, spec) do
+    for {mode, _wire} <- fast_tiers(connection, spec),
+        do: {mode, "Request the tier advertised by this Ixway route"}
+  end
+
+  defp fast_tiers(connection, spec) do
+    with {:ok, entry} <- entry(connection, spec),
+         modes when is_map(modes) <- entry["ixway_priority_tiers"] || entry["ixway_fast_modes"] do
+      Map.filter(modes, fn
+        {"standard", tier} -> tier in ["default", "standard", "on_demand"]
+        {"flex", "flex"} -> true
+        {"fast", tier} -> tier in ["priority", "fast"]
+        {"ultrafast", "ultrafast"} -> true
+        _ -> false
+      end)
+    else
+      _ -> %{}
+    end
+  end
+
+  defp fast_options(connection, request, options) do
+    options = Keyword.delete(options, :service_tier)
+
+    case Priority.requested(options) do
+      nil ->
+        {:ok, options}
+
+      "standard" ->
+        tier = Map.get(fast_tiers(connection, request.model), "standard", "default")
+        {:ok, Keyword.put(options, :service_tier, tier)}
+
+      mode ->
+        case Map.fetch(fast_tiers(connection, request.model), mode) do
+          {:ok, tier} ->
+            {:ok, Keyword.put(options, :service_tier, tier)}
+
+          :error ->
+            unsupported_tier(connection, request.model, mode, options)
+        end
+    end
+  end
+
+  defp unsupported_tier(connection, model, mode, options) do
+    if Keyword.has_key?(options, :priority),
+      do:
+        {:error,
+         {:priority_unsupported, model, mode,
+          ["standard" | Map.keys(fast_tiers(connection, model))]}},
+      else: {:error, {:fast_mode_unsupported, model, mode, fast_modes(connection, model)}}
+  end
+
   # Prices cannot be inferred from an alias or the requested concrete model,
   # because policy can route elsewhere. `nil` is the honest answer, and a local
   # cost cap fails closed on it rather than counting the request as free.
@@ -349,6 +409,7 @@ defmodule Lemieux.Ixway do
           {:ok, {LLMDB.Model.t(), keyword()}} | {:error, term()}
   def target(connection, request, options) do
     with :ok <- validate_model(connection, request.model, request.tools),
+         {:ok, options} <- fast_options(connection, request, options),
          :ok <- protect_logs(),
          {:ok, model} <-
            ReqLLM.model(%{
@@ -361,6 +422,7 @@ defmodule Lemieux.Ixway do
       options =
         Keyword.take(options, [
           :temperature,
+          :service_tier,
           :max_tokens,
           :top_p,
           :reasoning_effort,
@@ -468,7 +530,19 @@ defmodule Lemieux.Ixway do
         0 -> %{}
       end
 
-    result |> sanitize_stream_error(connection) |> attach_disclosure(disclosure)
+    result
+    |> sanitize_stream_error(connection)
+    |> Capacity.normalize()
+    |> attach_disclosure(disclosure)
+  end
+
+  @impl Lemieux.Provider.Route
+  @spec request_error(t(), term()) :: term()
+  def request_error(connection, reason) do
+    {:error, normalized} =
+      {:error, reason} |> sanitize_stream_error(connection) |> Capacity.normalize()
+
+    normalized
   end
 
   defp sanitize_stream_error(

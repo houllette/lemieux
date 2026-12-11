@@ -5,7 +5,8 @@ defmodule Lemieux.Scripts.CheckLinks do
   Synthetic repositories under eval/corpus and test/fixtures are inputs, not
   documentation. Dependencies linked by generated usage rules exist only after
   deps.get. Other relative paths must be tracked, Markdown fragments must name
-  a heading, and URLs into the owner's other repositories are refused. A ref
+  a heading, and owner repositories must be known public dependencies or this
+  project. A ref
   other than main warns because rewriting history can orphan that link.
   """
 
@@ -461,7 +462,7 @@ defmodule Lemieux.Scripts.CheckLinks do
         |> String.replace_suffix(".git", "")
         |> String.downcase()
 
-      if name == "lemieux",
+      if name in ~w(lemieux relations),
         do: acc,
         else:
           finding(

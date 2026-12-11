@@ -10,7 +10,6 @@ defmodule Lemieux.Conversation.Command.Fast do
   @behaviour Lemieux.Conversation.Command
 
   alias Lemieux.Conversation
-  alias Lemieux.Conversation.Command
   alias Lemieux.Conversation.Dispatch
   alias Lemieux.Session
 
@@ -18,7 +17,7 @@ defmodule Lemieux.Conversation.Command.Fast do
   def spec do
     %{
       name: "fast",
-      description: "toggle faster service (may cost more)",
+      description: "compatibility shortcut for faster service (see /priority)",
       accepts_arguments?: true,
       action: {:set_fast_mode, "MODE"},
       actions: [{:set_fast_mode, "MODE"}]
@@ -26,8 +25,6 @@ defmodule Lemieux.Conversation.Command.Fast do
   end
 
   @impl Lemieux.Conversation.Command
-  def parse(_mode, %Conversation{busy?: true}), do: Command.wait()
-
   def parse(mode, _conversation) do
     mode = String.trim(mode)
     [{:set_fast_mode, if(mode == "", do: "toggle", else: mode)}]
@@ -37,10 +34,13 @@ defmodule Lemieux.Conversation.Command.Fast do
   def perform(acc, host, {:set_fast_mode, mode}) do
     case Session.set_fast_mode(host.session, mode) do
       {:ok, mode} ->
+        acc = Dispatch.react(acc, host, {:fast_mode_set, mode})
+
         Dispatch.say(
           acc,
           host,
-          "fast: #{mode}" <> if(mode == "off", do: "", else: " · faster service may cost more")
+          "fast: #{mode} · applies to the next model request" <>
+            if(mode == "off", do: "", else: " · faster service may cost more")
         )
 
       {:error, {:fast_mode_unsupported, model, _mode, supported}} ->

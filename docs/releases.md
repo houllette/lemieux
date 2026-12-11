@@ -39,6 +39,156 @@ An installation belongs to the user who installs it. Nothing is installed
 system-wide, and the installer refuses to run as root unless you choose the
 prefix yourself.
 
+## Upgrading from 1.0 to 1.1
+
+This update requires restarting the complete runtime on every platform. It
+changes session/TUI state, retained callbacks, dependencies and native code;
+no hot update or live downgrade is declared.
+
+1. Save unsent drafts outside the terminal UI and keep a private copy of the
+   session directory before trying a new reader.
+2. Stage the signed release with `lmx update`, or use `/update` in an
+   installer-managed TUI. The explicit TUI restart resumes its exact session;
+   automatic restart is limited to a pristine, idle screen. Otherwise quit,
+   restart and use `lmx -c` or `lmx --resume SESSION`.
+3. Check `lmx --version` and `lmx explain --no-user-extensions`, then
+   `lmx extension list`. Review patch-line version constraints and rebuild
+   extensions only when the loader requires it.
+4. Resume under the current host's permissions and budgets. Consumed request
+   and dollar accounting is retained; an upgrade does not reset allowances.
+
+Personal config version 1, `openai_codex:MODEL` names and provider model/effort
+preferences remain compatible. Explicit ReqLLM OAuth-file overrides keep
+precedence over native Codex borrowing; remove one only when you intend to
+change credential source. Codex retains refresh ownership. Existing launcher
+shims for older binaries should be retired only alongside upgrading those
+binaries, not as a model-discovery workaround.
+
+The default stdio MCP launcher now uses Bash for its separate diagnostic
+pipe. Install Bash where it is absent; Windows uses Git Bash. Custom host
+launchers continue to own their diagnostic policy.
+
+Windows uses a fresh unpacked archive and manual restart/resume. Source
+checkouts update through Git, fetch dependencies and restart. Library hosts
+update their dependency locks and start a fresh supervised runtime; see
+[embedding](embedding.md#1-add-the-dependency) and
+[support](support.md#upgrading-lemieux-and-extensions).
+
+## Upgrading from 1.1.0 to 1.1.1
+
+This patch requires restarting `lmx` on every platform. Context and cost
+reporting, retained conversation/TUI state and hover handling changed; no hot
+update or live downgrade is declared.
+
+Save unsent drafts, stage the signed update with `lmx update` or `/update`,
+then restart and resume with `lmx -c` or `lmx --resume SESSION`. The explicit
+installer-managed TUI restart preserves its exact session. Personal config
+version 1, extension API 1 and the supported 1.x contracts remain compatible;
+no config or transcript migration is required. Consumed request and spending
+accounting stays attached to the resumed session.
+
+Subscription cost labels now identify API-equivalent comparisons, and absent
+cache/context measurements stay unknown. Native local-pointer support remains
+pending upstream terminal-runtime support; opted-in cell transports own pointer
+restoration and disconnect cleanup.
+
+## Upgrading from 1.1.1 to 1.1.2
+
+This patch requires restarting `lmx` on every platform. The sandbox's
+activation state, retained TUI callbacks and new snippet, cost and responsive
+display modules have no supported live migration. No hot update or live
+downgrade is declared.
+
+Save unsent drafts, stage the signed update with `lmx update` or `/update`,
+then restart and resume with `lmx -c` or `lmx --resume SESSION`. The explicit
+installer-managed TUI restart preserves its exact session. Personal config
+version 1, extension API 1 and the supported 1.x contracts remain compatible.
+Consumed request and spending accounting stays attached to the resumed session.
+
+After the restart, `/permissions full-auto` disables the CLI's implicit
+sandbox for subsequent operations; changing back restores it. An explicit
+`--sandbox`, configured sandbox or host-required boundary keeps its authority.
+The mode-change message reports the effective sandbox state. Commands already
+started keep their original policy.
+
+Existing flat plans restore through the same version-1 document format.
+Optional subtasks add `parent_id` and weighted progress; see
+[Session plans](workflows.md#session-plans). Code snippets now copy their source
+without frame decorations, and turn summaries show measured average throughput
+and compact cost labels. Accounting and budget precision are unchanged.
+
+## Upgrading from 1.1.2 to 1.1.3
+
+This patch requires restarting `lmx` on every platform. The independent chrome
+clock, paged status stats, Todo inspector, terminal status reporting and retained
+conversation/TUI callbacks have no supported live migration. No hot update or
+live downgrade is declared.
+
+Save unsent drafts, stage the signed update with `lmx update` or `/update`,
+then restart and resume with `lmx -c` or `lmx --resume SESSION`. The explicit
+installer-managed TUI restart preserves its exact session. Personal config
+version 1, extension API 1, existing plans and supported 1.x contracts remain
+compatible. Consumed request and spending accounting stays attached to the
+resumed session.
+
+F5 or a click on the Todo List title opens its scrollable inspector; Alt-M
+minimizes the pinned preview. F6 opens Tasks, Shift-Down or Esc closes it, and
+Shift-Up/Down selects across multiline drafts. Header metadata keeps scrolling
+across transcript updates while overflowing status stats rotate in complete
+pages every five seconds.
+
+OSC 7501 reports agent activity automatically to supporting terminals and
+multiplexers. Session labels are optional: set `"program_status_title": true`
+in your [personal configuration](configuration.md#personal-configuration). The ordinary
+window title remains available. `/fast` requires a model and route that
+advertise faster service; a gateway must expose that capability. Active fast
+or ultrafast service appears in red in the header. See
+[the terminal UI](terminal-ui.md) and
+[providers](providers.md#faster-service-through-a-route).
+
+## Upgrading from 1.1.3 to 1.2.0
+
+This minor release requires restarting `lmx` on every platform. New ACP and
+verification modules, retained server/TUI state, local callbacks and the
+ExRatatui native update have no supported live migration. No hot update or
+live downgrade is declared.
+
+Save unsent drafts, stage the signed update with `lmx update` or `/update`,
+then restart and resume with `lmx -c` or `lmx --resume SESSION`. The explicit
+installer-managed TUI restart preserves its exact session. Personal config
+version 1, extension API 1, existing transcripts and supported 1.x contracts
+remain compatible; no config or transcript migration is required. Consumed
+request and spending accounting stays attached to the resumed session.
+
+Use `lmx acp setup` before connecting an editor; see [ACP](acp.md) for Zed
+configuration, selectors, unsaved-buffer access and permission boundaries.
+Experimental draft v2 clients must adopt the updated configuration shapes and
+`_meta["com.github.houllette.lemieux/capabilities"]` namespace. ACP v1 keeps
+`_meta.lemieux`. Registry metadata preparation does not mean registry publication.
+
+Direct Ghostty and Kitty sessions show native hover pointers by default.
+`LMX_HOVER_POINTER=0` disables them; `LMX_HOVER_POINTER=1` explicitly declares
+support in another terminal. Detected multiplexers and unknown terminals do
+not enable pointers automatically. See [the terminal UI](terminal-ui.md).
+
+Post-answer verification appears in Tasks with output and Stop task. `/fast`
+can change during a turn; the next undispatched model request uses the new
+setting, while in-flight requests retain theirs. Faster service still needs
+model/route support and may cost more. `/usage` and highlighted completions
+work with one Enter while work is active.
+
+## Upgrading from 1.2.0 to 1.2.1
+
+Restart `lmx` after the update on every platform. Turn recovery and queued
+steering change session and TUI state, and the release updates runtime
+dependencies. This version applies on the next launch.
+
+Save unsent drafts, stage the signed update with `lmx update` or `/update`,
+then restart and resume with `lmx -c` or `lmx --resume SESSION`. The explicit
+installer-managed TUI restart preserves its exact session. Existing transcripts,
+personal config version 1, and extension API 1 remain compatible. Consumed
+request and spending accounting stays attached to the resumed session.
+
 ## Install a release
 
 On macOS and Linux:

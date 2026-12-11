@@ -97,7 +97,7 @@ defmodule Lemieux.TUI.TaskPanelTest do
     state = state |> click("[s Pause tracking]") |> updated()
     assert hd(TaskPanel.cache(state).rows).running?
     refute hd(TaskPanel.cache(state).rows).watching?
-    state = state |> click("[c Cancel command]") |> click("[y Confirm]") |> updated()
+    state = state |> click("[c Stop task]") |> click("[y Confirm]") |> updated()
     assert hd(TaskPanel.cache(state).rows).status == "cancelled"
   end
 
@@ -145,6 +145,101 @@ defmodule Lemieux.TUI.TaskPanelTest do
     assert length(Scripted.requests(provider)) == 1
   end
 
+  test "Stop task stays first and clickable in a compact viewport", ctx do
+    [task] = Lemieux.Background.list(ctx.runtime, Session.id(ctx.session))
+
+    [{pid, _}] =
+      Registry.lookup(
+        Lemieux.Supervisor.background_registry(ctx.runtime),
+        {Session.id(ctx.session), task.id}
+      )
+
+    assert :ok = LemieuxTest.Sync.state(pid, &(&1.output_bytes > 0))
+    state = ctx.state |> press("f6") |> loaded()
+    state = %{state | terminal: %{state.terminal | width: 24, height: 10}}
+
+    [{%ExRatatui.Widgets.Paragraph{text: "[c Stop task]"}, rect} | _] =
+      Enum.filter(TaskPanel.render(state, TUI.Screen.panes(state)), fn
+        {%ExRatatui.Widgets.Paragraph{text: "[" <> _}, _} -> true
+        _ -> false
+      end)
+
+    assert rect.height == 1
+    assert rect.y < 10
+    confirming = click(state, "[c Stop task]")
+    assert confirming.modal.confirm.id == TaskPanel.cache(state).selected
+    assert confirming.modal.confirm.prompt =~ "Stop task"
+    stopping = confirming |> press("y")
+    assert screen(stopping) =~ "Stopping task"
+    stopped = updated(stopping)
+    assert stopped.modal.notice =~ "Stop requested"
+    assert hd(TaskPanel.cache(stopped).rows).status == "cancelled"
+    assert TaskPanel.cache(stopped).detail.logs =~ "READY"
+    assert length(Scripted.requests(ctx.provider)) == 2
+  end
+
+  test "a task settled during confirmation keeps its terminal state and explains the race", ctx do
+    state = ctx.state |> press("f6") |> loaded() |> press("c")
+    id = state.modal.confirm.id
+    assert :ok = Tasks.action(ctx.session, id, :cancel)
+    state = press(state, "y")
+    token = state.modal.operation
+    session = ctx.session
+    assert_receive {:tasks_result, ^session, ^token, :action, {:error, :already_finished}} = reply
+    assert {:noreply, state} = TUI.handle_info(reply, state)
+    state = loaded(state)
+    assert state.modal.notice =~ "already finished"
+    assert hd(TaskPanel.cache(state).rows).status == "cancelled"
+  end
+
+  test "quiet agents and delegated commands expose Stop task and writer batch scope", ctx do
+    state = ctx.state |> press("f6") |> loaded()
+    original = TaskPanel.cache(state).detail
+
+    for changes <- [
+          %{kind: :agent, agent_type: :delegate, name: "quiet-agent", logs: ""},
+          %{kind: :agent, agent_type: :writer, name: "quiet-writer", logs: ""},
+          %{kind: :command, managed?: true, logs: ""}
+        ] do
+      row = Map.merge(original, changes)
+      selected = put_in(state.session_view.tasks.rows, [row])
+      selected = put_in(selected.session_view.tasks.detail, row)
+      assert screen(selected) =~ "[c Stop task]"
+      refute screen(selected) =~ "Pause tracking"
+      confirming = press(selected, "c")
+      assert confirming.modal.confirm.id == row.id
+      assert confirming.modal.confirm.prompt =~ row.name
+
+      if changes[:agent_type] == :writer,
+        do: assert(confirming.modal.confirm.prompt =~ "all writers in this batch")
+    end
+
+    row = Map.merge(original, %{kind: :external, running?: false})
+    state = put_in(state.session_view.tasks.rows, [row])
+    state = put_in(state.session_view.tasks.detail, row)
+    assert screen(press(state, "c")) =~ "only supports observation"
+    assert press(state, "c").modal.confirm == nil
+  end
+
+  test "a compact writer confirmation reserves enough rows to show the whole scope", ctx do
+    state = ctx.state |> press("f6") |> loaded()
+    row = Map.merge(TaskPanel.cache(state).detail, %{kind: :agent, agent_type: :writer})
+    state = put_in(state.session_view.tasks.rows, [row])
+    state = put_in(state.session_view.tasks.detail, row)
+    state = %{state | terminal: %{state.terminal | width: 24, height: 12}} |> press("c")
+    prompt = state.modal.confirm.prompt <> "  Y confirm · Esc back"
+    assert prompt =~ "all writers in this batch"
+
+    assert {%ExRatatui.Widgets.Paragraph{wrap: true}, area} =
+             Enum.find(TaskPanel.render(state, TUI.Screen.panes(state)), fn
+               {%ExRatatui.Widgets.Paragraph{text: ^prompt}, _} -> true
+               _ -> false
+             end)
+
+    assert area.height >= length(TUI.Window.wrap(prompt, area.width))
+    assert area.y + area.height <= 12
+  end
+
   defp loaded(state) do
     session = state.session
     token = TaskPanel.cache(state).token
@@ -188,7 +283,7 @@ defmodule Lemieux.TUI.TaskPanelTest do
     assert screen(state) =~ "printf READY; sleep 60"
     assert screen(state) =~ "Command · full shell source"
     state = press(state, "l")
-    assert screen(state) =~ "Cancel command"
+    assert screen(state) =~ "Stop task"
     assert typed(state) == "keep this draft"
     state = press(state, "up", ["shift"])
     assert state.modal == nil
@@ -251,6 +346,38 @@ defmodule Lemieux.TUI.TaskPanelTest do
     assert :ok = Tasks.action(ctx.session, fixture.id, :cancel)
   end
 
+  test "Shift+Down and Esc close either pane and preserve the draft selection with custom bindings",
+       ctx do
+    for focus <- [:list, :logs],
+        keys <- [nil, %{"shift-up" => "scroll_up", "f7" => "tasks"}],
+        close <- [{"down", ["shift"]}, {"esc", []}] do
+      state = tui(session: ctx.session, id: Session.id(ctx.session), keys: keys)
+      state = state |> type("keep this draft") |> press("left", ["shift"])
+      cursor = ExRatatui.textarea_cursor(state.input)
+      state = state |> press(if(keys, do: "f7", else: "f6")) |> loaded()
+      state = put_in(state.modal.focus, focus)
+      assert screen(state) =~ "Esc close"
+      {code, modifiers} = close
+      state = press(state, code, modifiers)
+      assert state.modal == nil
+      assert typed(state) == "keep this draft"
+      assert ExRatatui.textarea_cursor(state.input) == cursor
+      assert typed(type(state, "X")) == "keep this drafX"
+      assert {:ok, %{rows: [%{running?: true}]}} = Tasks.snapshot(ctx.session)
+    end
+
+    form = ctx.state |> press("f6") |> loaded() |> press("a")
+    assert form.modal.form != nil
+    assert press(form, "down", ["shift"]).modal.form != nil
+    inspector = press(form, "esc")
+    assert inspector.modal.form == nil
+    assert press(inspector, "down", ["shift"]).modal == nil
+
+    assert length(Scripted.requests(ctx.provider)) == 2
+    {:ok, %{rows: [fixture]}} = Tasks.snapshot(ctx.session)
+    assert :ok = Tasks.action(ctx.session, fixture.id, :cancel)
+  end
+
   test "human stop, resume and cancellation controls do not invoke the model", ctx do
     state = ctx.state |> press("f6") |> loaded()
     state = state |> press("s") |> updated()
@@ -262,7 +389,7 @@ defmodule Lemieux.TUI.TaskPanelTest do
     state = state |> press("f") |> updated()
     refute hd(TaskPanel.cache(state).rows).follow_up?
     state = press(state, "c")
-    assert screen(state) =~ "Cancel command"
+    assert screen(state) =~ "Stop task"
     assert {:ok, %{rows: [%{running?: true}]}} = Tasks.snapshot(ctx.session)
     state = state |> press("y") |> updated()
     assert hd(TaskPanel.cache(state).rows).status == "cancelled"
@@ -445,6 +572,66 @@ defmodule Lemieux.TUI.TaskPanelTest do
     assert :ok = Tasks.action(ctx.session, TaskPanel.cache(state).detail.id, :cancel)
   end
 
+  test "only task-list descriptions gain italics and all output text is muted", ctx do
+    state = ctx.state |> press("f6") |> loaded()
+    state = %{state | terminal: %{state.terminal | width: 120, height: 45}}
+    state = put_in(state.session_view.tasks.detail.logs, "READY\nWARNING: slow")
+    row = hd(TaskPanel.cache(state).rows)
+    second = %{row | id: "second-task", name: "second-task", description: "Second description"}
+    state = put_in(state.session_view.tasks.rows, [row, second])
+
+    for theme <- [Theme.dark(), Theme.light(), Theme.mono()],
+        view <- [:active, :history] do
+      rows =
+        if view == :active,
+          do: [row, second],
+          else:
+            Enum.map(
+              [row, second],
+              &Map.merge(&1, %{active?: false, running?: false, watching?: false})
+            )
+
+      themed = state |> put_in([Access.key!(:appearance), :theme], theme)
+      themed = put_in(themed.session_view.tasks.rows, rows)
+      themed = put_in(themed.modal.view, view)
+      themed = put_in(themed.session_view.tasks.detail.active?, view == :active)
+      widgets = TaskPanel.render(themed, TUI.Screen.panes(themed))
+
+      [list] =
+        for {%ExRatatui.Widgets.Paragraph{block: %{title: " Task list" <> _}} = list, _} <-
+              widgets,
+            do: list
+
+      assert length(list.text) == 2
+
+      for {line, task} <- Enum.zip(list.text, rows) do
+        [description] = Enum.filter(line.spans, &(&1.content == task.description))
+        assert description.style.fg == theme.text.muted
+        assert :italic in description.style.modifiers
+
+        for span <- Enum.reject(line.spans, &(&1 == description)) do
+          refute :italic in span.style.modifiers
+        end
+      end
+
+      [output] =
+        for {%ExRatatui.Widgets.Paragraph{block: %{title: title}} = output, _} <- widgets,
+            String.starts_with?(title, [" Output", " Result"]),
+            do: output
+
+      assert Enum.any?(output.text, fn line ->
+               Enum.any?(line.spans, &String.contains?(&1.content, "READY"))
+             end)
+
+      for line <- output.text, span <- line.spans do
+        assert span.style.fg == theme.text.muted
+        assert :italic in span.style.modifiers
+      end
+    end
+
+    assert :ok = Tasks.action(ctx.session, row.id, :cancel)
+  end
+
   test "expanded details adapt between commands and agents without blanking cached output", ctx do
     state = ctx.state |> press("f6") |> loaded() |> press("v") |> press("tab")
     command = TaskPanel.cache(state).detail
@@ -620,7 +807,7 @@ defmodule Lemieux.TUI.TaskPanelTest do
              TaskPanel.cache(state).rows
 
     assert screen(state) =~ "Unavailable"
-    refute screen(state) =~ "Cancel command"
+    refute screen(state) =~ "Stop task"
     assert TaskPanel.cache(state).token == nil
     assert TaskPanel.cache(state).timer == nil
   end

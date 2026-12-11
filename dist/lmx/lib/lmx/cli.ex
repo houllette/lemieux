@@ -71,7 +71,19 @@ defmodule Lmx.CLI do
 
   defp run_cli(argv) do
     updates = &update_host(&1, argv)
-    Lemieux.CLI.run(argv, updates: updates)
+    # The Unix launcher stays alive across VM restarts, forwards terminal
+    # signals, and is the foreground job Rex originally launched. The stable
+    # installer wrapper restores LMX_INSTALL_HOME for updates on a fresh shell.
+    executable =
+      case {System.get_env("LMX_INSTALL_HOME"), System.get_env("LMX_RELEASE_ROOT")} do
+        {home, _root} when is_binary(home) -> Path.expand("../../bin/lmx", home)
+        {nil, root} when is_binary(root) -> Path.join(root, "bin/lmx")
+        _other -> nil
+      end
+
+    launch = if executable && File.regular?(executable), do: {:release, executable}
+    resume = Lemieux.CLI.ProgramResume.claim(launch, System.get_env("LMX_LAUNCHER_PID"))
+    Lemieux.CLI.run(argv, [updates: updates] ++ resume)
   end
 
   defp update_host(options, argv) do

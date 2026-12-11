@@ -91,13 +91,13 @@ numbers in it were measured, and each says where.
 
 ```elixir
 # mix.exs
-{:lemieux, "~> 0.12.0"}
+{:lemieux, "~> 1.3"}
 ```
 
 Lemieux needs Elixir 1.19 or later and recent releases of its provider stack:
-`req_llm` 1.29 or later, `req` 0.7 or later, `finch` 0.22 or later, `splode`
-0.3, and `llm_db` 2026.10.2 or later in the 2026.10.x series (which is what
-`req_llm` 1.29.0 accepts; the current lock resolves 2026.10.6).
+`req_llm ~> 1.31`, `req ~> 0.7`, `finch ~> 0.24`, and Splode 0.3.3 or later.
+ReqLLM 1.31 uses `llm_db ~> 2026.11.4`. The repository locks ReqLLM 1.31.0,
+LLMDB 2026.11.4 and the patched JSV 0.27.0 validator.
 A newly generated Phoenix 1.8 or Ash 3
 application resolves them without edits. An older `mix.lock` stops
 `mix deps.get` with a message like this:
@@ -114,7 +114,7 @@ help, because the conflict is in your lock, not in Lemieux:
 ```sh
 mix deps.update req finch        # locks older than Req 0.7.0 (28 July 2026)
 mix deps.update splode           # Ash apps locked before splode 0.3.0 (16 January 2026)
-mix deps.update req_llm llm_db   # apps already on a ReqLLM older than 1.29
+mix deps.update req_llm llm_db finch jsv  # provider stack older than ReqLLM 1.30
 ```
 
 Req 0.7 changes Req itself. Its Finch and Plug adapters replace the
@@ -154,7 +154,7 @@ control should never load it; the installed `lmx` turns it off for that
 reason. In Livebook or a script, pass the same setting to `Mix.install/2`:
 
 ```elixir
-Mix.install([{:lemieux, "~> 0.12.0"}], config: [req_llm: [load_dotenv: false]])
+Mix.install([{:lemieux, "~> 1.3"}], config: [req_llm: [load_dotenv: false]])
 ```
 
 With the default subagent admission, a runtime can run 8 delegated children
@@ -331,15 +331,16 @@ still ran.
 ### 7. Run commands in a container
 
 Each command runs in a process group of its own, so a timeout or a
-cancellation stops everything it started. Starting the group needs `setsid`
-or `perl`; signalling it needs a `kill` executable or a POSIX `sh`, whose
-builtin `kill` Lemieux uses on images that ship no `procps`, such as the
-Debian slim image Phoenix's generated release Dockerfile runs on.
+cancellation stops everything it started. On macOS each command inherits
+the session of its dedicated ExCmd port helper. Other platforms use
+`setsid` or `perl` to start the group. Signalling it needs a `kill` executable
+or a POSIX `sh`, whose builtin `kill` Lemieux uses on images that ship no
+`procps`, such as the Debian slim image Phoenix's generated release Dockerfile runs on.
 `Lemieux.Environment.Local.ExCmd.process_groups?/0` says whether a machine
 has what it needs. If the VM stops while a command is running (a deploy's
 SIGTERM, a crash, `kill -9`), a small watchdog process kills that command's
-group. A SIGKILL sent to the VM's whole process group takes the watchdog
-with it.
+group. If a supervisor sends SIGKILL to both the VM and the watchdog, the
+command can survive them.
 
 ## Starting a session
 
@@ -747,8 +748,9 @@ caller's mailbox, and returns when the prompt's work is finished:
 ```
 
 `text` is the last answer's text, `usage` is the prompt's own and `entries`
-are the ones it wrote. `:timeout` defaults to `:infinity` (a session is
-bounded by its own budgets), and a timed-out wait leaves the session working.
+are the ones it wrote. `:timeout` is an inactivity wait that defaults to
+`:infinity`. Each event renews the wait. If the wait times out, the session
+keeps working.
 The session is monitored for the whole wait: one that goes down before the
 prompt finishes, or was already gone, answers
 `{:error, {:session_down, reason}}` with its exit reason instead of a wait
@@ -764,9 +766,18 @@ one, given `:resume`), awaits one prompt, and stops the session again.
     provider: Lemieux.Providers.ReqLLM.new(),
     store: Lemieux.Store.JSONL.new("sessions"),
     model: "anthropic:claude-sonnet-5",
-    max_requests: 20
+    max_requests: 20,
+    run_deadline_ms: :timer.minutes(10)
   )
 ```
+
+The optional `:run_deadline_ms` sets an elapsed-time allowance independent
+of request and spend budgets. On expiry `run/2` returns
+`{:error, :deadline_exceeded}` and cancels and stops its session, including
+when `:keep_session` is enabled. Entries already written stay in the store.
+Synchronous host callbacks and cleanup can add time to the call. On a
+successful run or an inactivity timeout, `:keep_session` still retains the
+session as requested.
 
 ## Where policy attaches
 
@@ -953,8 +964,9 @@ and hears the same answer until it finishes; that is not a loop.
 
 A request that fails in a way the provider may not repeat (a 5xx, an
 overload, a rate limit, a stream that went quiet or broke off) is sent
-again, up to six attempts with a doubling backoff (2, 4, 8, 16, 32 seconds,
-or the provider's `retry-after`). That holds after the model had started
+again, up to six attempts with a doubling backoff capped at one minute.
+A provider's Retry-After takes precedence within `max_delay_ms`. A longer hint
+ends the turn with the original error and the requested wait. That holds after the model had started
 answering too: tool calls run only once a response is complete, so nothing a
 partial answer contained has taken effect. What it had said is kept as an
 assistant entry marked `"partial" => true`, never sent again, and
@@ -1047,7 +1059,7 @@ discovered models.
 The host must depend on the optional `ex_ratatui` itself:
 
 ```elixir
-{:ex_ratatui, "~> 0.17"}
+{:ex_ratatui, "~> 0.21"}
 ```
 
 Lemieux compiles its terminal UI only when `ex_ratatui` is present at compile
@@ -1072,13 +1084,37 @@ A store is a `{module, state}` pair implementing three callbacks. `lmx` uses
 host with a database implements the behaviour over its own tables and gets
 transcripts inside its own transactions and its own retention policy.
 
-The contract is small: appends are ordered and durable, `read/2` returns
-exactly what `append/3` was given, in order, and `list_sessions/1` lists ids
-oldest first. `read/2` must not raise: a transcript it cannot understand is an
+For the lifetime of the backing data, `read/2` returns exactly what
+`append/3` was given, in order, and `list_sessions/1` lists ids oldest
+first. `read/2` must not raise: a transcript it cannot understand is an
 `{:error, reason}`, never an exception and never a conversation with a part
 missing. A store is not asked to be a queue or to notify anybody. A session has
 exactly one writer, its own process, and that is where the ordering guarantee
 comes from.
+
+### An in-memory store
+
+For a short-lived assignment, create a `Lemieux.Store.Memory` in the
+process that owns the attempt and pass it as `store:` to `Lemieux.run/2`
+or `Lemieux.start_session/1`.
+
+```elixir
+{:ok, store} = Lemieux.Store.Memory.new(max_bytes: 2 * 1024 * 1024)
+
+try do
+  {:ok, result} = Lemieux.run(prompt, Keyword.put(session_opts, :store, store))
+  {:ok, entries} = Lemieux.Store.read(store, result.session_id)
+  MyApp.Audit.record(result, entries)
+after
+  Lemieux.Store.Memory.close(store)
+end
+```
+
+The session can stop and its transcript remains readable and resumable as
+long as the store is open. Stop any retained sessions before closing the
+store. When the owner exits, its store releases all entries automatically.
+The default limit is 8 MiB across the store. A batch over the limit returns
+`{:error, :limit_exceeded}` and leaves the existing entries intact.
 
 ### A database-backed store
 

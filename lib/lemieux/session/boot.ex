@@ -16,6 +16,7 @@ defmodule Lemieux.Session.Boot do
   alias Lemieux.Session.Catalog
   alias Lemieux.Session.MCPServers
   alias Lemieux.Session.Prompts
+  alias Lemieux.Session.Questions
   alias Lemieux.Session.Recovery
   alias Lemieux.Session.Setup
   alias Lemieux.Session.State
@@ -95,7 +96,7 @@ defmodule Lemieux.Session.Boot do
     params =
       opts
       |> Setup.resolve_params(recorded)
-      |> Catalog.compatible_fast_params(Keyword.fetch!(opts, :provider), model)
+      |> Catalog.compatible_priority_params(Keyword.fetch!(opts, :provider), model)
 
     supervisor = Keyword.fetch!(opts, :supervisor)
     hooks = Keyword.get(opts, :hooks, [])
@@ -240,11 +241,6 @@ defmodule Lemieux.Session.Boot do
              # length of it: it is one more request in front of the turn somebody is
              # waiting for, not a background job.
              compacting: nil,
-             # Set when a summarising request fails. Threshold compaction stops being
-             # attempted after that, because the alternative is paying for a doomed
-             # request in front of every turn for the rest of the session. `compact/1`
-             # still works, and clears it.
-             compaction_failed?: false,
              # A typed context overflow before any provider progress may force one
              # compaction and retry. This is per prompt so a still-oversized tail
              # cannot create an unbounded series of paid requests.
@@ -358,7 +354,11 @@ defmodule Lemieux.Session.Boot do
   # No window notice here: one sent at start reaches nobody who would show it.
   # `Lemieux.Session.Window` sends it before the first request instead.
   def continue_with(:record_config, state) do
-    state = state |> Setup.answer_lost_calls() |> Setup.record_config()
+    state =
+      state
+      |> Setup.answer_lost_calls()
+      |> Setup.record_config()
+      |> Questions.restore()
 
     source = if state.next_seq == 1, do: :startup, else: :resume
     hooks = state.hooks

@@ -11,8 +11,11 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
     alias ExRatatui.Widgets.Tabs
     alias ExRatatui.Widgets.Textarea
     alias Lemieux.TUI.QuestionFlow
+    alias Lemieux.TUI.QuestionSelection
     alias Lemieux.TUI.Takeover
     alias Lemieux.TUI.Theme
+    alias Lemieux.TUI.Width
+    alias Lemieux.TUI.Window
 
     @doc """
     Widgets for the question panel over the transcript and input.
@@ -28,16 +31,25 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
             panes :: map(),
             editor :: term(),
             accent :: Theme.colour(),
-            theme :: Theme.t()
+            theme :: Theme.t(),
+            cursor_style :: Style.t()
           ) :: [{term(), Rect.t()}]
-    def render(flow, panes, editor, accent, theme \\ Theme.default()) do
+    def render(
+          flow,
+          panes,
+          editor,
+          accent,
+          theme \\ Theme.default(),
+          cursor_style \\ %Style{modifiers: [:reversed]}
+        ) do
       bottom = panes.input.y + panes.input.height
       inner_width = max(panes.input.width - 4, 1)
       visual = visual(flow)
       side? = has_visual?(flow) and inner_width >= 58
       left_width = if side?, do: div(inner_width - 2, 2), else: inner_width
       look = %{accent: accent, answer: answer_style(theme, accent)}
-      lines = body_lines(flow, look, left_width, side?)
+      views = selection_views(flow, panes, look)
+      lines = QuestionSelection.highlight(flow, views.body)
       area = area(flow, panes)
       tab_area = %Rect{x: area.x + 2, y: area.y + 1, width: inner_width, height: 1}
 
@@ -61,8 +73,8 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
         Takeover.frame(area, title(flow)) ++
           [
             {tabs, tab_area},
-            {%Paragraph{text: lines}, body},
-            {footer(flow, editor), input_area}
+            {%Paragraph{text: lines, scroll: {views.body.scroll, 0}}, body},
+            {footer(flow, editor, cursor_style), input_area}
           ]
 
       if side? and visual do
@@ -76,13 +88,172 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
         base ++
           [
             {%Paragraph{
-               text: visual.lines,
+               text: QuestionSelection.highlight(flow, views.visual),
+               scroll: {views.visual.scroll, 0},
                block: %Block{title: visual.title, borders: [:all], border_type: :rounded}
              }, side}
           ]
       else
         base
       end
+    end
+
+    @doc false
+    @spec selection_views(flow :: map(), panes :: map(), look :: map()) :: map()
+    def selection_views(flow, panes, look \\ %{accent: :white, answer: %Style{}}) do
+      area = area(flow, panes)
+      inner_width = max(panes.input.width - 4, 1)
+      side? = has_visual?(flow) and inner_width >= 58
+      width = if side?, do: div(inner_width - 2, 2), else: inner_width
+
+      body_area = %Rect{
+        x: area.x + 2,
+        y: area.y + 3,
+        width: width,
+        height: max(area.height - 8, 1)
+      }
+
+      rows = body_lines(flow, look, width, side?)
+
+      body = %{
+        region: :body,
+        area: body_area,
+        rows: rows,
+        meta: body_meta(flow, rows, look, width, side?),
+        scroll: body_scroll(flow, rows, body_area.height),
+        signature: {width, side?, flow.index, flow.review?, flow.selected}
+      }
+
+      visual = visual(flow)
+
+      side =
+        if side? and visual do
+          visual_area = %Rect{
+            x: body_area.x + width + 3,
+            y: body_area.y + 1,
+            width: max(inner_width - width - 4, 1),
+            height: max(body_area.height - 2, 1)
+          }
+
+          meta = Enum.flat_map(visual.lines, &glyph_rows(plain(&1), visual_area.width))
+
+          %{
+            region: :visual,
+            area: visual_area,
+            rows: Enum.map(meta, &line(&1.text)),
+            meta: meta,
+            scroll:
+              min(Map.get(flow, :visual_scroll, 0), max(length(meta) - visual_area.height, 0)),
+            signature: {visual_area.width, flow.index, flow.review?, flow.selected}
+          }
+        end
+
+      %{body: body, visual: side}
+    end
+
+    defp body_meta(%{review?: true}, rows, _look, _width, _side?), do: default_meta(rows)
+
+    defp body_meta(flow, rows, look, width, side?) do
+      question = QuestionFlow.current(flow)
+      prompt = glyph_rows(question.text, width)
+      meta = replace_meta(default_meta(rows), 0, prompt)
+
+      {meta, start} =
+        if not side? and visual(flow) do
+          visual_meta = Enum.flat_map(visual(flow).lines, &glyph_rows(plain(&1), width))
+          {replace_meta(meta, length(prompt), visual_meta), length(prompt) + length(visual_meta)}
+        else
+          {meta, length(prompt)}
+        end
+
+      if question.type in ~w(text number),
+        do: meta,
+        else: choice_meta(flow, question, rows, meta, start, look, width)
+    end
+
+    defp choice_meta(flow, question, rows, meta, start, look, width) do
+      texts = Enum.map(rows, &plain/1)
+
+      {meta, _next} =
+        question.options
+        |> Enum.with_index()
+        |> Enum.reduce({meta, start}, fn {option, index}, {meta, start} ->
+          raw = option_line(flow, question, option, index, look, width) |> Enum.map(&plain/1)
+
+          offset =
+            Enum.find(
+              start..max(length(rows) - 1, start),
+              start,
+              &(Enum.slice(texts, &1, length(raw)) == raw)
+            )
+
+          parts = option_meta(option, raw)
+          {replace_meta(meta, offset, parts), offset + length(parts)}
+        end)
+
+      meta
+    end
+
+    defp option_meta(option, raw) do
+      prefix =
+        String.length(hd(raw)) -
+          String.length(
+            hd(raw)
+            |> String.replace(~r/^[› ] (?:\[[^]]*\]|✓| ) /u, "")
+            |> String.trim_leading()
+          )
+
+      source =
+        (option.label <> if(option.description, do: " — #{option.description}", else: ""))
+        |> String.replace(~r/\s+/u, " ")
+        |> String.trim()
+
+      {parts, _remaining} =
+        raw
+        |> Enum.with_index()
+        |> Enum.map_reduce(source, fn {text, row}, source ->
+          content = text |> String.slice(prefix..-1//1) |> String.trim_leading()
+
+          remaining =
+            source |> String.trim_leading() |> String.slice(String.length(content)..-1//1)
+
+          {%{text: text, prefix: prefix, join: source_join(row, source)}, remaining}
+        end)
+
+      parts
+    end
+
+    defp source_join(0, _source), do: "\n"
+    defp source_join(_row, " " <> _rest), do: " "
+    defp source_join(_row, _source), do: ""
+
+    defp default_meta(rows),
+      do:
+        Enum.map(rows, fn row ->
+          text = plain(row)
+          %{text: text, prefix: if(String.starts_with?(text, "› "), do: 2, else: 0), join: "\n"}
+        end)
+
+    defp replace_meta(rows, offset, replacements),
+      do:
+        Enum.take(rows, offset) ++ replacements ++ Enum.drop(rows, offset + length(replacements))
+
+    defp plain(row), do: Enum.map_join(row.spans, & &1.content)
+
+    @doc false
+    @spec copy_text(flow :: map()) :: String.t()
+    def copy_text(flow) do
+      question = QuestionFlow.current(flow)
+
+      [
+        question.text,
+        question.diagram
+        | Enum.flat_map(question.options, fn option ->
+            [option.label, option.description, option.diagram, option.preview]
+          end)
+      ]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join("\n")
     end
 
     @doc "The stationary takeover rect used to reserve transcript viewport space."
@@ -106,6 +277,19 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
 
       height = min(max(body_rows, visual_rows) + 8, bottom - panes.transcript.y)
       Takeover.area(panes, height)
+    end
+
+    @doc "Scrolls the question body, clamping repeated paging at either end."
+    @spec scroll(flow :: map(), panes :: map(), by :: integer()) :: map()
+    def scroll(flow, panes, by) do
+      width = max(panes.input.width - 4, 1)
+      side? = has_visual?(flow) and width >= 58
+      width = if side?, do: div(width - 2, 2), else: width
+      lines = body_lines(flow, %{accent: :white, answer: %Style{}}, width, side?)
+      height = max(area(flow, panes).height - 8, 1)
+      base = body_scroll(Map.put(flow, :body_scroll, 0), lines, height)
+      offset = min(max(body_scroll(flow, lines, height) + by, 0), max(length(lines) - height, 0))
+      Map.put(flow, :body_scroll, offset - base)
     end
 
     defp has_visual?(flow), do: Enum.any?(flow.questions, &(visual_rows(&1) > 0))
@@ -134,7 +318,10 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
       else
         other = if question.allow_other?, do: 1, else: 0
         extra = 1
-        prompt + length(question.options) + other + extra + inline_diagram
+
+        prompt +
+          Enum.sum(Enum.map(question.options, &length(wrapped_option(&1, width, "  [ ] ")))) +
+          other + extra + inline_diagram
       end
     end
 
@@ -144,15 +331,15 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
       |> Enum.max(fn -> length(diagram_lines(question.diagram)) end)
     end
 
-    defp footer(%{note_option: :question}, editor),
-      do: editor_footer(editor, " Note for this question · Enter saves · Esc returns ")
+    defp footer(%{note_option: :question}, editor, cursor),
+      do: editor_footer(editor, " Note for this question · Enter saves · Esc returns ", cursor)
 
-    defp footer(%{note_option: id} = flow, editor) when is_binary(id) do
+    defp footer(%{note_option: id} = flow, editor, cursor) when is_binary(id) do
       option = Enum.find(QuestionFlow.current(flow).options, &(&1.id == id))
-      editor_footer(editor, " Note for #{option.label} · Enter saves · Esc returns ")
+      editor_footer(editor, " Note for #{option.label} · Enter saves · Esc returns ", cursor)
     end
 
-    defp footer(%{other?: true} = flow, editor) do
+    defp footer(%{other?: true} = flow, editor, cursor) do
       title =
         case QuestionFlow.current(flow).type do
           "number" -> " Number · Enter saves "
@@ -160,20 +347,21 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
           _choice -> " Other answer · Enter saves "
         end
 
-      editor_footer(editor, title)
+      editor_footer(editor, title, cursor)
     end
 
-    defp footer(flow, _editor),
+    defp footer(flow, _editor, _cursor),
       do: %Paragraph{
         text: footer_text(flow),
         block: %Block{title: " Answer ", borders: [:all], border_type: :rounded}
       }
 
-    defp editor_footer(editor, title),
+    defp editor_footer(editor, title, cursor),
       do: %Textarea{
         state: editor,
         wrap_mode: :word_or_glyph,
-        block: %Block{title: title, borders: [:all], border_type: :rounded}
+        cursor_style: cursor,
+        block: %Block{title: title <> "· Tab questions ", borders: [:all], border_type: :rounded}
       }
 
     defp tab_labels(flow) do
@@ -219,7 +407,12 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
       question = QuestionFlow.current(flow)
 
       inline_diagram =
-        if side?, do: [], else: diagram_lines(question.diagram || selected_diagram(flow))
+        if side? or is_nil(visual(flow)),
+          do: [],
+          else:
+            Enum.flat_map(visual(flow).lines, fn row ->
+              row |> plain() |> glyph_rows(width) |> Enum.map(&line(&1.text))
+            end)
 
       prompt_lines(question.text, width) ++
         inline_diagram ++
@@ -251,25 +444,33 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
       end
     end
 
-    defp selected_diagram(flow) do
-      option = Enum.at(QuestionFlow.current(flow).options, flow.selected)
-      option && option.diagram
+    defp prompt_lines(text, width),
+      do: Enum.map(glyph_rows(text, width), &line(&1.text, bold()))
+
+    defp glyph_rows(text, width) do
+      text
+      |> String.split("\n")
+      |> Enum.flat_map(fn logical ->
+        logical
+        |> chunks(width)
+        |> Enum.with_index()
+        |> Enum.map(fn {text, index} ->
+          %{text: text, prefix: 0, join: if(index == 0, do: "\n", else: "")}
+        end)
+      end)
     end
 
-    defp prompt_lines(text, width) do
-      text
-      |> String.replace(~r/\s+/, " ")
-      |> String.slice(0, width * 2)
-      |> String.graphemes()
-      |> Enum.chunk_every(max(width, 1))
-      |> Enum.take(2)
-      |> Enum.map(&line(Enum.join(&1), bold()))
+    defp chunks("", _width), do: [""]
+
+    defp chunks(text, width) do
+      {head, tail} = Width.split(text, max(width, 1))
+      if tail == "", do: [head], else: [head | chunks(tail, width)]
     end
 
     defp diagram_lines(nil), do: []
     defp diagram_lines(diagram), do: diagram |> String.split("\n") |> Enum.map(&line/1)
     defp preview_lines(nil), do: []
-    defp preview_lines(preview), do: [line(""), line(preview)]
+    defp preview_lines(preview), do: [line("")] ++ Enum.map(String.split(preview, "\n"), &line/1)
 
     defp option_lines(flow, question, look, width) do
       question.options
@@ -283,8 +484,8 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
             else: ""
 
         if note == "" or flow.selected != index,
-          do: [row],
-          else: [row, line(trim("      ↳ #{note}", width), look.answer)]
+          do: row,
+          else: row ++ [line(trim("      ↳ #{note}", width), look.answer)]
       end)
     end
 
@@ -302,12 +503,30 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
 
       checked = option_marker(flow, question, option)
 
-      detail = if option.description, do: " — #{option.description}", else: ""
+      option
+      |> wrapped_option(width, "#{marker} #{checked} ")
+      |> Enum.map(&line(&1, selected_style(selected?, look)))
+    end
 
-      line(
-        trim("#{marker} #{checked} #{option.label}#{detail}", width),
-        selected_style(selected?, look)
-      )
+    # Render and measure the same rows. Keep every continuation under the
+    # label, including when a preview halves the available column width.
+    defp wrapped_option(option, width, prefix) do
+      detail = if option.description, do: " — #{option.description}", else: ""
+      padding = String.duplicate(" ", min(Width.of(prefix), max(width - 1, 0)))
+      prefix = if Width.of(prefix) < width, do: prefix, else: ""
+      padding = if prefix == "", do: "", else: padding
+      [first | rest] = Window.wrap(option.label <> detail, max(width - Width.of(prefix), 1))
+      [prefix <> first | Enum.map(rest, &(padding <> &1))]
+    end
+
+    defp body_scroll(flow, lines, height) do
+      selected =
+        Enum.find_index(lines, fn row ->
+          Enum.any?(row.spans, &String.starts_with?(&1.content, "›"))
+        end) || 0
+
+      max_scroll = max(length(lines) - height, 0)
+      min(max(max(selected - div(height, 2), 0) + Map.get(flow, :body_scroll, 0), 0), max_scroll)
     end
 
     defp option_marker(flow, %{type: "ranking"} = question, option) do
@@ -371,7 +590,7 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
           _choice -> "Enter selects"
         end
 
-      "↑↓ choose · #{action} · n adds note · ←→ questions · #{length(questions)} total · Esc cancels"
+      "Ctrl+Shift+C copy · ↑↓ choose · #{action} · PgUp/PgDn scroll · n adds note · ←→ questions · #{length(questions)} total · Esc cancels"
     end
 
     defp trim(text, width), do: String.slice(text, 0, max(width, 1))

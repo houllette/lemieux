@@ -3,6 +3,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @moduledoc """
     Native session task list and live log inspector, opened by Shift+Up or its composer badge.
 
+    Shift+Down closes either inspector pane; Esc remains available. Nested
+    forms retain their own editing keys and Esc returns to the inspector,
+    so extending a selection there cannot accidentally dismiss the tray.
+
     Rendering reads only cached state. Metadata, logs and human controls run in
     host tasks, with session and request tokens fencing late replies. Monitoring
     is independent of whether this panel is open, and opening it never invokes a
@@ -16,6 +20,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.CLI.Tasks
     alias Lemieux.Conversation
     alias Lemieux.TUI
+    alias Lemieux.TUI.Activity
+    alias Lemieux.TUI.Composer
 
     alias Lemieux.TUI.{
       Choices,
@@ -28,7 +34,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       TaskSteer,
       TaskText,
       Transcript,
-      Width
+      Width,
+      Window
     }
 
     @doc false
@@ -246,23 +253,49 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec title(state :: TUI.t(), width :: non_neg_integer()) :: [
             ExRatatui.Widgets.Block.Title.t()
           ]
-    def title(state, width) when width >= 28 do
+    def title(state, width) when width >= 20 do
       running = Enum.count(cache(state).rows, &active?/1)
       count = if running > 0, do: " #{running}", else: ""
 
-      shortcut =
-        if Keys.action(state.status.keys, %{code: "up", modifiers: ["shift"]}) == :tasks,
-          do: " · Shift+Up",
+      shortcut = shortcut(state, width)
+
+      spinner =
+        if running > 0,
+          do: Activity.spinner(Map.get(state.terminal.cursor_blink, :frame, 0)) <> " ",
           else: ""
 
-      label = " Tasks#{count}#{shortcut} "
+      label = " #{spinner}Tasks#{count}#{shortcut} "
+      style = if running > 0, do: %Style{fg: :light_yellow}, else: %Style{}
 
       if decision(state, :open) == :allow,
-        do: [%ExRatatui.Widgets.Block.Title{content: label, alignment: :right, position: :top}],
+        do: [
+          %ExRatatui.Widgets.Block.Title{
+            content: label,
+            alignment: :right,
+            position: :top,
+            style: style
+          }
+        ],
         else: []
     end
 
     def title(_state, _width), do: []
+
+    defp shortcut(_state, width) when width < 40, do: ""
+
+    defp shortcut(state, _width) do
+      cond do
+        Keys.action(state.status.keys, %{code: "up", modifiers: ["shift"]}) == :tasks and
+            not Composer.multiline_draft?(state) ->
+          " · Shift+Up"
+
+        Keys.action(state.status.keys, %{code: "f6", modifiers: []}) == :tasks ->
+          " · F6"
+
+        true ->
+          ""
+      end
+    end
 
     @doc false
     @spec badge_at?(state :: TUI.t(), event :: Mouse.t()) :: boolean()
@@ -294,6 +327,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp panel_key(event, %{modal: %{form: form}} = state) when not is_nil(form),
       do: TaskForm.key(event, state)
+
+    defp panel_key(%Key{code: "down", modifiers: ["shift"]}, state),
+      do: {:noreply, Modal.close(state)}
 
     defp panel_key(
            %Key{code: code, modifiers: []},
@@ -413,6 +449,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
              "Agent assignments expose instructions, output, steering and cancellation."
            )
 
+    defp choose_row(state, action, %{kind: :verification})
+         when action in [:watch, :stop, :follow_up, :clear],
+         do:
+           put_in(
+             state.modal.notice,
+             "Verification belongs to this turn. Stop task cancels the check; tracking cannot be paused."
+           )
+
     defp choose_row(state, action, %{managed?: true})
          when action in [:watch, :stop, :follow_up, :clear],
          do:
@@ -421,8 +465,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
              "This agent manages completion. You can inspect or cancel its command."
            )
 
+    defp choose_row(state, :cancel, %{kind: :external}),
+      do: put_in(state.modal.notice, "Stop unavailable: this source only supports observation.")
+
     defp choose_row(state, :cancel, %{running?: false}),
-      do: put_in(state.modal.notice, "Only running local commands can be cancelled here.")
+      do: put_in(state.modal.notice, "Stop unavailable: this task has already finished.")
 
     defp choose_row(state, :follow_up, row) when not row.watching? or row.delivered?,
       do: put_in(state.modal.notice, "Auto-resume can be changed while tracking is active.")
@@ -444,15 +491,22 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp choose_row(state, action, row), do: act(state, action, row.id)
 
-    defp cancel_prompt(%{agent_type: :writer}), do: "Cancel all writers in this batch?"
+    defp cancel_prompt(%{agent_type: :writer} = row),
+      do: "Stop task #{row.name}? This cancels all writers in this batch."
+
+    defp cancel_prompt(%{kind: :verification}),
+      do: "Stop task Post-answer verification? The answer is kept and no repair request starts."
 
     defp cancel_prompt(row),
-      do: "#{Map.get(row, :cancel_label, "Cancel command")} #{Map.get(row, :name, "")}?"
+      do: "Stop task #{Map.get(row, :name, row.id)}? Its retained output is kept."
 
     defp act(state, action, id) do
       case decision(state, action) do
         :allow ->
-          operation(state, action_work(state, action, id))
+          notice =
+            if action == :cancel, do: "Stop requested; refreshing task status.", else: "Updated."
+
+          operation(state, action_work(state, action, id), notice)
 
         {:deny, reason} ->
           put_in(state.modal.notice, reason)
@@ -725,7 +779,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           g.logs
         ) ++
         draw(
-          %Paragraph{text: notice, wrap: false, style: %Style{fg: theme.voices.activity}},
+          %Paragraph{text: notice, wrap: true, style: %Style{fg: theme.voices.activity}},
           g.notice
         ) ++
         Enum.flat_map(g.buttons, fn {_action, label, rect} ->
@@ -770,8 +824,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
             style: %Style{fg: TaskText.colour(row, theme)}
           },
           %Span{
-            content: " · #{Map.get(row, :elapsed, "")} · #{Map.get(row, :description, "")}",
+            content: " · #{Map.get(row, :elapsed, "")} · ",
             style: %Style{fg: theme.text.muted}
+          },
+          %Span{
+            content: Map.get(row, :description, ""),
+            style: %Style{fg: theme.text.muted, modifiers: [:italic]}
           }
         ]
       }
@@ -835,17 +893,30 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp notice(%{modal: %{confirm: %{prompt: prompt}}}), do: "#{prompt}  Y confirm · Esc back"
 
+    defp notice(%{modal: %{operation: operation, operation_notice: "Stop requested" <> _}})
+         when not is_nil(operation),
+         do: "Stopping task…"
+
     defp notice(%{modal: %{operation: operation}}) when not is_nil(operation),
       do: "Updating task…"
 
     defp notice(%{modal: %{notice: notice}}) when is_binary(notice), do: notice
 
-    defp notice(state),
-      do:
+    defp notice(state) do
+      unavailable =
+        case selected(state) do
+          %{kind: :external} -> "Stop unavailable: observation only · "
+          %{running?: false} -> "Stop unavailable: task finished · "
+          _row -> ""
+        end
+
+      unavailable <>
         if(state.modal.focus == :logs,
-          do: "Output focused · ↑↓ scroll · Home/End · Tab task list",
-          else: "Task list focused · ↑↓ select · v toggle details · Tab output"
+          do: "Output focused · ↑↓ scroll · Home/End · Tab task list · Shift+↓ / Esc close",
+          else:
+            "Task list focused · ↑↓ select · v toggle details · Tab output · Shift+↓ / Esc close"
         )
+    end
 
     defp geometry(state, panes) do
       data = cache(state)
@@ -867,11 +938,16 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       log_height = log_height(empty?, log_lines, state.modal.content)
 
-      notice_height = if empty?, do: 0, else: 1
+      notice_height = notice_height(state, width, empty?)
+
       gap = if empty?, do: 0, else: 2
 
+      # A confirmation must show its scope before accepting Y, even when a
+      # compact tray has no room left beside its footer.
+      takeover = if state.modal.confirm, do: &Takeover.area/2, else: &Takeover.tray/2
+
       area =
-        Takeover.tray(
+        takeover.(
           panes,
           2 + list_height + gap + detail_height + command_height + log_height + notice_height +
             footer
@@ -925,6 +1001,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
         preview_rows: preview
       }
     end
+
+    defp notice_height(_state, _width, true), do: 0
+    defp notice_height(%{modal: %{confirm: nil}}, _width, false), do: 1
+    defp notice_height(state, width, false), do: length(Window.wrap(notice(state), width))
 
     defp body_layout(height, _rows, _details, _preview, _logs, true),
       do: %{
@@ -1014,12 +1094,21 @@ if Code.ensure_loaded?(ExRatatui.App) do
       active = Enum.count(cache(state).rows, &active?/1)
       history = length(cache(state).rows) - active
 
-      ([{:active, "[1 Active #{active}]"}, {:history, "[2 History #{history}]"}] ++
+      (stop_button(selected(state)) ++
+         [{:active, "[1 Active #{active}]"}, {:history, "[2 History #{history}]"}] ++
          inspector_button(selected(state), state.modal.content) ++
          row_controls(selected(state), cache(state).monitoring?))
       |> maybe(cache(state).sources != [], {:add, "[a Add watch]"})
       |> Kernel.++([{:close, "[Esc Close]"}])
     end
+
+    # First in the footer so narrow/short trays cannot clip the human stop
+    # control behind navigation and observation controls.
+    defp stop_button(%{running?: true, kind: kind})
+         when kind in [:command, :agent, :verification],
+         do: [{:cancel, "[c Stop task]"}]
+
+    defp stop_button(_row), do: []
 
     defp inspector_button(%{command: command}, :output) when is_binary(command),
       do: [{:inspect, "[v Expand command]"}]
@@ -1037,14 +1126,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
       do:
         []
         |> maybe(row[:steerable?], {:steer, "[t Steer agent]"})
-        |> maybe(row.running?, {:cancel, "[c #{row.cancel_label}]"})
 
-    defp row_controls(%{managed?: true} = row, _monitoring?),
-      do: maybe([], row.running?, {:cancel, "[c Cancel command]"})
+    defp row_controls(%{managed?: true}, _monitoring?), do: []
 
     defp row_controls(row, monitoring?) do
       []
-      |> maybe(row.running?, {:cancel, "[c Cancel command]"})
       |> maybe(row.watching?, {:stop, "[s Pause tracking]"})
       |> maybe(
         resumable?(row, monitoring?),
@@ -1100,6 +1186,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       do: "External jobs expose observation controls only."
 
     defp describe(:session_disconnected), do: "This session is disconnected."
+    defp describe(:already_finished), do: "This task has already finished; its output is kept."
+    defp describe(:not_running), do: "This task is no longer running; its output is kept."
     defp describe(:native_tasks_unavailable), do: "This host does not expose native tasks."
     defp describe(reason), do: "Could not update task: #{inspect(reason)}"
   end

@@ -63,6 +63,16 @@ defmodule Lemieux.MCP.Client do
 
       {:mcp_list_changed, %{server: name, client: pid, kind: :prompts | :resources}}
 
+  A closed duplex transport also sends
+  `{:mcp_connection_closed, %{server: name, client: pid}}` to `:notify`.
+  This contains no transport error payload; sessions retain cached descriptors
+  for inspection while removing that connection's tools from future requests.
+
+  For stdio connections, `info/1` reports active request timing, silence
+  budgets, numeric framing counters and a bounded list of recent outcomes.
+  Debug logs correlate request ids with the client PID and record send, first
+  progress, and terminal outcomes without including server payloads.
+
   A `ping` is answered; any other request a server sends gets "method not
   found", because lemieux declares no capability a server may call back into,
   and a server waiting on an answer that never comes is a server that hangs.
@@ -83,10 +93,12 @@ defmodule Lemieux.MCP.Client do
 
   alias Lemieux.MCP.Protocol
   alias Lemieux.MCP.RemoteTool
+  alias Lemieux.MCP.Transport.Stdio
 
   @timeout :timer.seconds(30)
   @startup_timeout :timer.seconds(60)
   @tool_timeout :timer.minutes(10)
+  @stdio_recent_limit 12
 
   # JSON-RPC's "method not found", for the requests a server may not send us.
   @method_not_found -32_601
@@ -200,8 +212,12 @@ defmodule Lemieux.MCP.Client do
   capabilities it declared, and the notices from its last tool listing —
   tools renamed to fit a provider, or left out.
   """
-  @spec info(client :: client()) :: map()
-  def info(client), do: GenServer.call(client, :info, :infinity)
+  @spec info(client :: client(), timeout :: timeout()) :: map()
+  def info(client, timeout \\ :infinity), do: GenServer.call(client, :info, timeout)
+
+  @doc false
+  @spec finish_startup(client :: client()) :: :ok | {:error, String.t()}
+  def finish_startup(client), do: GenServer.call(client, :finish_startup, :infinity)
 
   @impl GenServer
   def init(opts) do
@@ -233,8 +249,12 @@ defmodule Lemieux.MCP.Client do
       failure: nil,
       needs_auth: nil,
       owner_ref: owner && Process.monitor(owner),
+      startup_guard: startup_guard(Keyword.get(opts, :startup_owner)),
+      startup_notify: Keyword.get(opts, :startup_notify),
       notify: Keyword.get(opts, :notify, owner),
       pending: %{},
+      unmatched_responses: 0,
+      stdio_recent: [],
       monitors: %{},
       listed?: false,
       notices: [],
@@ -249,6 +269,28 @@ defmodule Lemieux.MCP.Client do
     end
   end
 
+  # Startup can block inside a browser callback. A monitor handled in this
+  # GenServer's mailbox cannot stop that wait when its connection task is
+  # cancelled. This short-lived guard follows both processes independently;
+  # until discovery hands ownership back, cancellation kills the client and
+  # closes its sockets/Ports. Transport pipe managers also monitor the client.
+  defp startup_guard(nil), do: nil
+
+  defp startup_guard(owner) do
+    client = self()
+
+    spawn(fn ->
+      owner_ref = Process.monitor(owner)
+      client_ref = Process.monitor(client)
+
+      receive do
+        {:startup_finished, ^client, ref} -> send(client, {:startup_released, ref})
+        {:DOWN, ^client_ref, :process, ^client, _reason} -> :ok
+        {:DOWN, ^owner_ref, :process, ^owner, _reason} -> Process.exit(client, :kill)
+      end
+    end)
+  end
+
   @impl GenServer
   def handle_continue(:probe, state) do
     state = probe(state)
@@ -261,6 +303,22 @@ defmodule Lemieux.MCP.Client do
         else: state
 
     {:noreply, state}
+  end
+
+  defp release_startup_guard(nil), do: :ok
+
+  defp release_startup_guard(guard) do
+    ref = Process.monitor(guard)
+    send(guard, {:startup_finished, self(), ref})
+
+    receive do
+      {:startup_released, ^ref} ->
+        Process.demonitor(ref, [:flush])
+        :ok
+
+      {:DOWN, ^ref, :process, ^guard, _reason} ->
+        exit(:startup_guard_stopped)
+    end
   end
 
   # Anything a transport says other than the three modes is read as serial,
@@ -374,10 +432,28 @@ defmodule Lemieux.MCP.Client do
       failure: state.failure,
       needs_auth: state.needs_auth,
       notices: state.notices,
-      mode: state.mode
+      mode: state.mode,
+      stdio: stdio_status(state)
     }
 
     {:reply, info, state}
+  end
+
+  def handle_call(:finish_startup, {connector, _ref}, state) do
+    # The receipt precedes guard release. If a completed connection task's
+    # result is discarded by cancellation, the session still learns which
+    # client to close. Sending only the task result leaked that client until
+    # the whole session stopped.
+    if state.startup_notify && is_nil(state.failure),
+      do:
+        send(
+          state.startup_notify,
+          {:mcp_client_started, %{server: state.server, client: self(), connector: connector}}
+        )
+
+    release_startup_guard(state.startup_guard)
+    result = if state.failure, do: {:error, state.failure}, else: :ok
+    {:reply, result, %{state | startup_guard: nil}}
   end
 
   def handle_call(_request, _from, %{failure: failure} = state) when is_binary(failure),
@@ -561,8 +637,11 @@ defmodule Lemieux.MCP.Client do
       :duplex ->
         case state.module.notify(state.transport, request) do
           {:ok, transport} ->
+            entry = entry(continue, timeout, nil, method)
+            trace_stdio(state, id, entry, :sent)
+
             %{state | transport: transport}
-            |> track(id, entry(continue, timeout, nil), Keyword.get(opts, :from))
+            |> track(id, entry, Keyword.get(opts, :from))
             |> arm(id)
 
           {:error, reason, transport} ->
@@ -574,12 +653,98 @@ defmodule Lemieux.MCP.Client do
       # progress keep a long call alive, and an abandoned call is killed.
       :independent ->
         task = spawn_call(state, id, request, timeout)
-        track(state, id, entry(continue, timeout, task), Keyword.get(opts, :from))
+        track(state, id, entry(continue, timeout, task, method), Keyword.get(opts, :from))
     end
   end
 
-  defp entry(continue, timeout, task),
-    do: %{continue: continue, timeout: timeout, timer: nil, token: nil, task: task, caller: nil}
+  defp entry(continue, timeout, task, method),
+    do: %{
+      continue: continue,
+      timeout: timeout,
+      timer: nil,
+      token: nil,
+      task: task,
+      caller: nil,
+      tool?: method == "tools/call",
+      sent_at: System.monotonic_time(:millisecond),
+      last_progress_at: nil,
+      progress_count: 0
+    }
+
+  defp stdio_status(%{module: Stdio, transport: %{buffer: _buffer}} = state) do
+    now = System.monotonic_time(:millisecond)
+
+    pending =
+      state.pending
+      |> Enum.take(20)
+      |> Enum.map(fn {id, entry} -> request_status(id, entry, now) end)
+
+    %{
+      pending: pending,
+      pending_count: map_size(state.pending),
+      recent: state.stdio_recent,
+      unmatched_responses: state.unmatched_responses,
+      stdout_bytes: state.transport.total_bytes,
+      unframed_bytes: byte_size(state.transport.buffer),
+      diagnostic_bytes: state.transport.diagnostic_bytes
+    }
+  end
+
+  defp stdio_status(_state), do: nil
+
+  defp request_status(id, entry, now) do
+    %{
+      request_id: id,
+      tool?: entry.tool?,
+      elapsed_ms: now - entry.sent_at,
+      silence_ms: now - (entry.last_progress_at || entry.sent_at),
+      timeout_ms: entry.timeout,
+      progress_count: entry.progress_count
+    }
+  end
+
+  defp settle_stdio(%{module: Stdio} = state, id, entry, phase) do
+    trace_stdio(state, id, entry, phase)
+
+    status =
+      id
+      |> request_status(entry, System.monotonic_time(:millisecond))
+      |> Map.merge(%{phase: phase, late_response?: false})
+
+    %{state | stdio_recent: Enum.take([status | state.stdio_recent], @stdio_recent_limit)}
+  end
+
+  defp settle_stdio(state, _id, _entry, _phase), do: state
+
+  defp note_unmatched_response(state, id) do
+    recent =
+      Enum.map(state.stdio_recent, fn
+        %{request_id: ^id, phase: phase, late_response?: false} = request
+        when phase in [:timed_out, :cancelled] ->
+          Logger.debug(fn -> "MCP stdio #{inspect(self())} request #{id} late_response" end)
+          %{request | late_response?: true}
+
+        request ->
+          request
+      end)
+
+    %{state | unmatched_responses: state.unmatched_responses + 1, stdio_recent: recent}
+  end
+
+  defp trace_stdio(%{module: Stdio} = state, id, entry, phase) do
+    Logger.debug(fn ->
+      now = System.monotonic_time(:millisecond)
+
+      "MCP stdio #{inspect(self())} request #{id} #{phase} " <>
+        "elapsed_ms=#{now - entry.sent_at} timeout_ms=#{entry.timeout} " <>
+        "progress_count=#{entry.progress_count} unmatched_responses=#{state.unmatched_responses} " <>
+        "stdout_bytes=#{state.transport.total_bytes} " <>
+        "unframed_bytes=#{byte_size(state.transport.buffer)} " <>
+        "diagnostic_bytes=#{state.transport.diagnostic_bytes}"
+    end)
+  end
+
+  defp trace_stdio(_state, _id, _entry, _phase), do: :ok
 
   defp progress(params, id) do
     Map.update(params, "_meta", %{"progressToken" => id}, &Map.put(&1, "progressToken", id))
@@ -688,7 +853,10 @@ defmodule Lemieux.MCP.Client do
 
       {entry, state} ->
         with {pid, _ref} <- entry.task, do: Process.exit(pid, :kill)
-        cancel_on_wire(state, id, reason)
+
+        state
+        |> settle_stdio(id, entry, :cancelled)
+        |> cancel_on_wire(id, reason)
     end
   end
 
@@ -717,9 +885,13 @@ defmodule Lemieux.MCP.Client do
   @impl GenServer
   def handle_info({:mcp_deadline, id, token}, state) do
     case Map.fetch(state.pending, id) do
-      {:ok, %{token: ^token, timeout: timeout}} ->
-        state = cancel_on_wire(state, id, "timed out")
-        message = "the MCP server #{state.server} did not answer within #{seconds(timeout)}"
+      {:ok, %{token: ^token, timeout: timeout} = entry} ->
+        state = state |> settle_stdio(id, entry, :timed_out) |> cancel_on_wire(id, "timed out")
+
+        message =
+          "the MCP server #{state.server} did not answer within #{duration(timeout)} " <>
+            "of silence (request #{id})" <> stdio_timeout_hint(state, entry)
+
         {:noreply, complete(state, id, {:error, message})}
 
       _stale ->
@@ -773,10 +945,21 @@ defmodule Lemieux.MCP.Client do
 
   def handle_info(message, state), do: other(message, state)
 
+  defp stdio_timeout_hint(%{module: Stdio}, %{tool?: true, progress_count: count}) do
+    ". Progress notifications received: #{count}. Check the remote state before retrying."
+  end
+
+  defp stdio_timeout_hint(_state, _entry), do: ""
+
   defp other({:EXIT, port, reason}, %{transport: %{port: port}} = state) when is_port(port) do
     {:noreply, closed(state, "the MCP server #{state.server} stopped: #{inspect(reason)}")}
   end
 
+  # A platform browser opener uses System.cmd while this client traps exits.
+  # Its successfully closed Port leaves a normal EXIT in our mailbox; stopping
+  # here killed the client after OAuth stored its token, before tools/list.
+  # Transport exits are handled above, and OTP handles the supervisor's exit.
+  defp other({:EXIT, _helper, :normal}, state), do: {:noreply, state}
   defp other({:EXIT, _linked, reason}, state), do: {:stop, reason, state}
   defp other(_message, state), do: {:noreply, state}
 
@@ -802,8 +985,15 @@ defmodule Lemieux.MCP.Client do
 
   # A reply to something we asked.
   defp incoming(state, %{"id" => id} = message)
-       when is_map_key(message, "result") or is_map_key(message, "error"),
-       do: complete(state, id, {:ok, message})
+       when is_map_key(message, "result") or is_map_key(message, "error") do
+    case Map.fetch(state.pending, id) do
+      {:ok, entry} ->
+        state |> settle_stdio(id, entry, :response) |> complete(id, {:ok, message})
+
+      :error ->
+        note_unmatched_response(state, id)
+    end
+  end
 
   # A request the server is making of us.
   defp incoming(state, %{"id" => id, "method" => "ping"}),
@@ -819,8 +1009,22 @@ defmodule Lemieux.MCP.Client do
   defp incoming(state, %{
          "method" => "notifications/progress",
          "params" => %{"progressToken" => id}
-       }),
-       do: arm(state, id)
+       }) do
+    case Map.fetch(state.pending, id) do
+      {:ok, entry} ->
+        entry = %{
+          entry
+          | last_progress_at: System.monotonic_time(:millisecond),
+            progress_count: entry.progress_count + 1
+        }
+
+        if entry.progress_count == 1, do: trace_stdio(state, id, entry, :progress)
+        arm(%{state | pending: Map.put(state.pending, id, entry)}, id)
+
+      :error ->
+        state
+    end
+  end
 
   defp incoming(state, %{"method" => "notifications/tools/list_changed"}), do: refresh(state)
 
@@ -886,11 +1090,18 @@ defmodule Lemieux.MCP.Client do
   # The server has gone. Everything in flight fails with the reason, and
   # everything after it answers the same.
   defp closed(state, reason) do
+    if is_nil(state.failure) and state.notify,
+      do: send(state.notify, {:mcp_connection_closed, %{server: state.server, client: self()}})
+
     state = fail(state, reason)
 
     state.pending
     |> Map.keys()
-    |> Enum.reduce(state, &complete(&2, &1, {:error, state.failure}))
+    |> Enum.reduce(state, fn id, state ->
+      state
+      |> settle_stdio(id, Map.fetch!(state.pending, id), :closed)
+      |> complete(id, {:error, state.failure})
+    end)
   end
 
   # ---------------------------------------------------------------------------
@@ -945,8 +1156,8 @@ defmodule Lemieux.MCP.Client do
     get_in(result, ["_meta", "io.modelcontextprotocol/serverInfo"])
   end
 
-  defp seconds(timeout) when is_integer(timeout), do: "#{div(timeout, 1000)}s"
-  defp seconds(timeout), do: inspect(timeout)
+  defp duration(timeout) when rem(timeout, 1000) == 0, do: "#{div(timeout, 1000)}s"
+  defp duration(timeout), do: "#{timeout}ms"
 
   defp message(%{"message" => message}), do: message
   defp message(error), do: inspect(error)

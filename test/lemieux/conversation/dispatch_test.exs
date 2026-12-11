@@ -805,7 +805,7 @@ defmodule Lemieux.Conversation.DispatchTest do
       {:ok, handle} = Permissions.new(mode: :ask, store: store)
       host = host(session, permissions: handle)
 
-      assert ["permissions: accept edits, from the next tool call"] =
+      assert ["permissions: accept edits, from the next tool call · commands are not sandboxed"] =
                said(Dispatch.perform(acc(), host, {:set_permission_mode, "accept_edits"}))
 
       assert Permissions.mode(handle) == :accept_edits
@@ -955,6 +955,9 @@ defmodule Lemieux.Conversation.DispatchTest do
       assert Enum.any?(said(acc), &(&1 =~ "asking the agent to write"))
       assert {:react, :turn_started} in calls(acc)
       assert acc.conversation.busy?
+
+      id = Session.id(session)
+      assert_receive {:lemieux, ^id, {:finished, :stop}}
     end
 
     test "/memory appends to the personal file and tells this session now", context do

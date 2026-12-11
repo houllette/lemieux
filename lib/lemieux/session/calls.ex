@@ -8,6 +8,7 @@ defmodule Lemieux.Session.Calls do
   alias Lemieux.ModelSpec
   alias Lemieux.OpenTelemetry
   alias Lemieux.Provider
+  alias Lemieux.Provider.Priority
   alias Lemieux.Session.Accounting
   alias Lemieux.Session.Approvals
   alias Lemieux.Session.Aside
@@ -15,12 +16,14 @@ defmodule Lemieux.Session.Calls do
   alias Lemieux.Session.Catalog
   alias Lemieux.Session.Compacting
   alias Lemieux.Session.Core
+  alias Lemieux.Session.Diagnostics
   alias Lemieux.Session.Document
   alias Lemieux.Session.DocumentRequest
   alias Lemieux.Session.Instrumentation
   alias Lemieux.Session.MCPServers
   alias Lemieux.Session.Notification
   alias Lemieux.Session.Prompts
+  alias Lemieux.Session.Questions
   alias Lemieux.Session.Recovery
   alias Lemieux.Session.Setup
   alias Lemieux.Session.Subscribers
@@ -35,7 +38,7 @@ defmodule Lemieux.Session.Calls do
   # stays responsive while it waits.
   def call(request, from, %{mcp_pending: pending} = state)
       when map_size(pending) > 0 and
-             (request in [:mcp_status, :tool_status, :tool_catalog] or
+             (request in [:mcp_status, :tool_status, :tool_catalog, :mcp_operation_complete] or
                 (is_tuple(request) and elem(request, 0) == :set_tool_access)),
       do: {:noreply, %{state | mcp_waiters: [{request, from} | state.mcp_waiters]}}
 
@@ -102,13 +105,31 @@ defmodule Lemieux.Session.Calls do
   def call(:fast_modes, _from, state),
     do: {:reply, Provider.fast_modes(state.provider, state.model), state}
 
-  def call({:set_fast_mode, _mode}, _from, state) when not is_nil(state.turn),
-    do: {:reply, {:error, :busy}, state}
+  def call({:set_fast_mode, mode}, _from, state), do: Catalog.change_fast_mode(state, mode)
 
-  def call({:set_fast_mode, mode}, _from, state) do
-    if Core.busy?(state),
-      do: {:reply, {:error, :busy}, state},
-      else: Catalog.change_fast_mode(state, mode)
+  def call(:priority_tiers, _from, state),
+    do: {:reply, Provider.priority_tiers(state.provider, state.model), state}
+
+  def call({:set_priority, tier}, _from, state), do: Catalog.change_priority(state, tier)
+
+  def call(:request_hooks, _from, state),
+    do: {:reply, Keyword.get_values(state.hooks, :prepare_next_turn), state}
+
+  def call({:set_request_hooks, hooks}, _from, state) do
+    cond do
+      Core.busy?(state) ->
+        {:reply, {:error, :busy}, state}
+
+      not is_list(hooks) or not Enum.all?(hooks, &is_function(&1, 2)) ->
+        {:reply, {:error, :invalid_hooks}, state}
+
+      true ->
+        updated =
+          Keyword.delete(state.hooks, :prepare_next_turn) ++
+            Enum.map(hooks, &{:prepare_next_turn, &1})
+
+        {:reply, :ok, %{state | hooks: updated}}
+    end
   end
 
   def call(:reasoning_efforts, _from, state),
@@ -127,6 +148,19 @@ defmodule Lemieux.Session.Calls do
 
       true ->
         Catalog.change_model(state, model)
+    end
+  end
+
+  def call({:set_standard_model, model}, _from, state) do
+    cond do
+      Core.busy?(state) ->
+        {:reply, {:error, :busy}, state}
+
+      not Provider.standard_access?(state.provider, model) ->
+        {:reply, {:error, {:standard_access_unsupported, model}}, state}
+
+      true ->
+        Catalog.select_standard_model(state, model)
     end
   end
 
@@ -275,12 +309,14 @@ defmodule Lemieux.Session.Calls do
       provider: ModelSpec.provider(state.model),
       reasoning_effort: Catalog.reasoning_effort(state) || "default",
       reasoning_efforts: Provider.reasoning_efforts(state.provider, state.model),
-      fast_mode: Keyword.get(state.params, :fast_mode, "off"),
+      fast_mode: Priority.fast_mode(state.params),
       fast_modes: Provider.fast_modes(state.provider, state.model),
+      priority: Priority.requested(state.params),
+      priority_tiers: Provider.priority_tiers(state.provider, state.model),
       tools: Catalog.local_tool_names(state),
       cwd: state.cwd,
       pending: Core.pending(state),
-      queued_steers: Enum.reverse(state.reversed_steers),
+      queued_steers: Recovery.queued_steers(state),
       queued_follow_ups: Enum.map(Enum.reverse(state.reversed_follow_ups), &Input.queued_text/1),
       request_id: state.current_request_id,
       spent_usd: state.spent_usd,
@@ -315,14 +351,18 @@ defmodule Lemieux.Session.Calls do
       provider: ModelSpec.provider(state.model),
       reasoning_effort: Catalog.reasoning_effort(state) || "default",
       reasoning_efforts: Provider.reasoning_efforts(state.provider, state.model),
-      fast_mode: Keyword.get(state.params, :fast_mode, "off"),
+      fast_mode: Priority.fast_mode(state.params),
       fast_modes: Provider.fast_modes(state.provider, state.model),
+      priority: Priority.requested(state.params),
+      priority_tiers: Provider.priority_tiers(state.provider, state.model),
       tools: Catalog.local_tool_names(state),
       cwd: state.cwd,
       pending: Core.pending(state),
-      queued_steers: Enum.reverse(state.reversed_steers),
+      queued_steers: Recovery.queued_steers(state),
       queued_follow_ups: Enum.map(Enum.reverse(state.reversed_follow_ups), &Input.queued_text/1),
       request_id: state.current_request_id,
+      turns_taken: state.turns_taken,
+      max_turns: state.max_turns,
       requests: state.request_count,
       max_requests: state.max_requests,
       job: Lemieux.JobBudget.snapshot(state.job_budget),
@@ -491,6 +531,9 @@ defmodule Lemieux.Session.Calls do
     {:reply, :ok, %{state | subagent_groups: Map.delete(state.subagent_groups, group_id)}}
   end
 
+  def call({:inspect_mcp, name}, _from, state),
+    do: {:reply, MCPServers.inspect_server(state, name), state}
+
   def call(:mcp_clients, _from, state),
     do: {:reply, MCPServers.connected_clients(state), state}
 
@@ -512,25 +555,29 @@ defmodule Lemieux.Session.Calls do
     end
   end
 
-  def call({:add_mcp_servers, servers}, _from, state) do
+  def call(:mcp_operation_complete, _from, state), do: {:reply, :ok, state}
+
+  def call({:add_mcp_servers, servers}, from, state),
+    do: call({:add_mcp_servers, servers, []}, from, state)
+
+  def call({:add_mcp_servers, servers, opts}, from, state) do
     if Core.busy?(state) do
       {:reply, {:error, :busy}, state}
     else
       configs = servers |> Enum.map(&MCP.config/1) |> Setup.merge_mcp_servers([])
       names = MapSet.new(configs, &Map.fetch!(&1, "name"))
       state = MCPServers.forget_mcp_connecting(state, MapSet.to_list(names))
-      {state, connections, errors} = MCPServers.connect_mcp_servers(state, configs)
 
       state =
         state
         |> MCPServers.disconnect_mcp_connections(names)
-        |> Map.update!(:mcp_connections, &Map.merge(&1, connections))
-        |> Map.update!(:mcp_errors, &(&1 |> Map.drop(MapSet.to_list(names)) |> Map.merge(errors)))
+        |> Map.update!(:mcp_errors, &Map.drop(&1, MapSet.to_list(names)))
         |> Map.put(:mcp_servers, Setup.merge_mcp_servers(configs, state.mcp_servers))
         |> MCPServers.refresh_mcp_tools()
         |> Setup.record_config()
+        |> MCPServers.start_mcp_connections(configs, opts)
 
-      {:reply, :ok, state}
+      await_mcp_change(state, from)
     end
   end
 
@@ -557,7 +604,7 @@ defmodule Lemieux.Session.Calls do
     end
   end
 
-  def call({:reconnect_mcp, name}, _from, state) when is_binary(name) do
+  def call({:reconnect_mcp, name}, from, state) when is_binary(name) do
     config = Enum.find(state.mcp_servers, &(Map.fetch!(&1, "name") == name))
 
     cond do
@@ -573,38 +620,32 @@ defmodule Lemieux.Session.Calls do
       true ->
         state = MCPServers.forget_mcp_connecting(state, [name])
 
-        {state, connections, errors} =
-          MCPServers.connect_mcp_servers(state, [config], interactive_auth: true)
-
         state =
           state
           |> MCPServers.disconnect_mcp_connections(MapSet.new([name]))
-          |> Map.update!(:mcp_connections, &Map.merge(&1, connections))
-          |> Map.update!(:mcp_errors, &(&1 |> Map.delete(name) |> Map.merge(errors)))
+          |> Map.update!(:mcp_errors, &Map.delete(&1, name))
           |> MCPServers.refresh_mcp_tools()
+          |> MCPServers.start_mcp_connections([config], interactive_auth: true)
 
-        {:reply, :ok, state}
+        await_mcp_change(state, from)
     end
   end
 
-  def call({:reconnect_mcp, :all}, _from, state) do
+  def call({:reconnect_mcp, :all}, from, state) do
     if Core.busy?(state) do
       {:reply, {:error, :busy}, state}
     else
       names = MapSet.new(state.mcp_servers, &Map.fetch!(&1, "name"))
       state = MCPServers.forget_mcp_connecting(state, MapSet.to_list(names))
 
-      {state, connections, errors} =
-        MCPServers.connect_mcp_servers(state, state.mcp_servers, interactive_auth: true)
-
       state =
         state
         |> MCPServers.disconnect_mcp_connections(names)
-        |> Map.put(:mcp_connections, connections)
-        |> Map.put(:mcp_errors, errors)
+        |> Map.put(:mcp_errors, %{})
         |> MCPServers.refresh_mcp_tools()
+        |> MCPServers.start_mcp_connections(state.mcp_servers, interactive_auth: true)
 
-      {:reply, :ok, state}
+      await_mcp_change(state, from)
     end
   end
 
@@ -614,18 +655,22 @@ defmodule Lemieux.Session.Calls do
   def call({:input_original, id, token}, _from, state),
     do: {:reply, Input.read(state, id, token), state}
 
-  def call({:prompt, text, contexts, opts}, from, state) do
-    if Core.busy?(state) do
-      {:reply, {:error, :busy}, state}
-    else
-      case Input.attest(state, from, :prompt, opts) do
-        {:ok, attestation} ->
-          OpenTelemetry.bind_prompt_parent(state.id, contexts)
-          Prompts.start_prompt_hook(state, from, text, attestation)
+  def call({:prompt, text, contexts, opts}, from, state),
+    do: call({:prompt, text, contexts, opts, nil}, from, state)
 
-        {:error, _reason} = error ->
-          {:reply, error, state}
-      end
+  def call({:prompt, text, contexts, opts, relay}, from, state) do
+    with false <- Core.busy?(state),
+         {:ok, attestation} <- Input.attest(state, from, :prompt, opts) do
+      state =
+        if is_pid(relay),
+          do: %{state | subscribers: Subscribers.add(state.subscribers, relay)},
+          else: state
+
+      OpenTelemetry.bind_prompt_parent(state.id, contexts)
+      Prompts.start_prompt_hook(state, from, text, attestation)
+    else
+      true -> {:reply, {:error, :busy}, state}
+      {:error, _reason} = error -> {:reply, error, state}
     end
   end
 
@@ -691,12 +736,24 @@ defmodule Lemieux.Session.Calls do
   def call({:resolve, call_id, resolution}, _from, state),
     do: Approvals.resolve_legacy(state, call_id, resolution)
 
+  def call({:answer_deferred, call_id, answer}, _from, state),
+    do: Questions.answer(state, call_id, answer, :continue)
+
   def call({:steer, text}, _from, state) do
     {:reply, :ok, %{state | reversed_steers: [text | state.reversed_steers]}}
   end
 
-  def call({:revoke_steer, text}, _from, state) do
-    case List.delete(state.reversed_steers, text) do
+  def call({:steer_running, text}, _from, state) do
+    if Core.busy?(state) do
+      id = Lemieux.ID.generate()
+      {:reply, {:ok, id}, %{state | reversed_steers: [{id, text} | state.reversed_steers]}}
+    else
+      {:reply, {:error, :idle}, state}
+    end
+  end
+
+  def call({:revoke_steer, steer}, _from, state) do
+    case Recovery.remove_steer(state.reversed_steers, steer) do
       same when same == state.reversed_steers -> {:reply, {:error, :already_sent}, state}
       remaining -> {:reply, :ok, %{state | reversed_steers: remaining}}
     end
@@ -731,7 +788,7 @@ defmodule Lemieux.Session.Calls do
   def call({:cancel, reason}, _from, state) do
     if Core.busy?(state),
       do: {:reply, :ok, Prompts.do_cancel(state, reason)},
-      else: {:reply, :ok, state}
+      else: {:reply, :ok, Questions.cancel(state)}
   end
 
   def call(:retry, _from, state) do
@@ -755,7 +812,7 @@ defmodule Lemieux.Session.Calls do
   end
 
   def cast({:publish_subagent_event, event}, state),
-    do: {:noreply, Core.emit(state, event)}
+    do: {:noreply, Diagnostics.child(state, event)}
 
   defp work_entry?(%{type: type}, _namespaces) when type in [:subagent_spawn, :subagent_result],
     do: true
@@ -774,4 +831,9 @@ defmodule Lemieux.Session.Calls do
 
   defp continue_restored(state, []), do: Compacting.continue(state)
   defp continue_restored(state, calls), do: ToolWave.apply_effect(state, {:run_tools, calls})
+
+  defp await_mcp_change(%{mcp_pending: pending} = state, from) when map_size(pending) > 0,
+    do: {:noreply, %{state | mcp_waiters: [{:mcp_operation_complete, from} | state.mcp_waiters]}}
+
+  defp await_mcp_change(state, _from), do: {:reply, :ok, state}
 end

@@ -82,7 +82,7 @@ defmodule Lemieux.TUI.TerminalCompatTest do
       state
     end
 
-    defp pending?(state), do: Enum.any?(state.lines, &match?({:steer, :pending, _text}, &1))
+    defp pending?(state), do: state.tools.pending_steer != nil
 
     test "the waiting steer says how to take it back, and a second one points at /unsteer" do
       pending = steered(working(), "do this first")
@@ -104,7 +104,7 @@ defmodule Lemieux.TUI.TerminalCompatTest do
       assert screen(revoked) =~ "steer revoked before the next model request"
 
       sent = steered(revoked, "do this instead")
-      assert Enum.any?(sent.lines, &(&1 == {:steer, :pending, "do this instead"}))
+      assert %{text: "do this instead"} = sent.tools.pending_steer
     end
 
     test "/unsteer with nothing waiting says so" do
@@ -143,7 +143,9 @@ defmodule Lemieux.TUI.TerminalCompatTest do
       {gone, ref} = spawn_monitor(fn -> :ok end)
       assert_receive {:DOWN, ^ref, :process, ^gone, :normal}
 
-      raced = tui(session: gone, lines: [{:steer, :pending, "do this first"}])
+      raced =
+        put_in(tui(session: gone).tools.pending_steer, %{id: "steer", text: "do this first"})
+
       unsteered = command(raced, "/unsteer")
       refute pending?(unsteered)
       assert screen(unsteered) =~ "the session stopped before the steer was sent"
@@ -168,6 +170,12 @@ defmodule Lemieux.TUI.TerminalCompatTest do
     test "the header names the working directory after the version" do
       state = tui(cwd: Path.join(System.user_home(), "code/project"))
 
+      assert screen(state) =~ "#{app_label()} · ~/code/project · "
+    end
+
+    test "the header uses the home directory supplied when the screen was prepared" do
+      state = TUI.new(test_mode: {80, 24}, cwd: "/host/home/code/project", home: "/host/home")
+      assert Screen.place(state) == "~/code/project"
       assert screen(state) =~ "#{app_label()} · ~/code/project · "
     end
 
@@ -349,6 +357,8 @@ defmodule Lemieux.TUI.TerminalCompatTest do
     test "the draft is left in the box and the reason flashed" do
       editor = fn text -> ExternalEditor.edit(text, sh: nil) end
       state = tui(editor: editor) |> type("keep this") |> press("g", ["ctrl"])
+      assert_receive :external_edit
+      assert {:noreply, state} = TUI.handle_info(:external_edit, state)
 
       # The frame after a handoff is the full repaint; the one after that is
       # the screen again.

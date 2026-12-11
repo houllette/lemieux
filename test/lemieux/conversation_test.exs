@@ -654,6 +654,12 @@ defmodule Lemieux.ConversationTest do
       assert {_conversation, [{:set_model, "test:qwen:tag"}]} =
                Conversation.input(conversation(), "/model qwen:tag")
 
+      assert {_conversation, [{:set_standard_model, "test:gpt-6-sol"}]} =
+               Conversation.input(conversation(), "/model gpt-6-sol --standard-access")
+
+      assert said(effects(conversation(busy?: true), "/model gpt-6-sol --standard-access")) =~
+               "wait"
+
       effects = effects(conversation(busy?: true), "/model gpt-5")
       refute Enum.any?(effects, &match?({:set_model, _model}, &1))
       assert said(effects) =~ "wait"
@@ -1082,15 +1088,38 @@ defmodule Lemieux.ConversationTest do
     end
 
     test "a turn the session stopped on its own says which bound it hit" do
-      assert conversation(busy?: true)
-             |> Conversation.event({:finished, :max_turns})
-             |> elem(1)
-             |> said() =~ "turns"
+      entry = %{
+        type: :error,
+        payload: %{
+          "stop_reason" => "max_turns",
+          "turns_taken" => 400,
+          "max_turns" => 400,
+          "follow_up_saved" => true
+        }
+      }
 
-      assert conversation(busy?: true)
-             |> Conversation.event({:finished, :no_progress})
-             |> elem(1)
-             |> said() =~ "same answer"
+      {busy, effects} = Conversation.event(conversation(busy?: true), {:entry, entry})
+      assert said(effects) =~ "Turn limit reached (400/400 model requests)"
+      assert said(effects) =~ "Follow-up results are saved"
+      assert said(effects) =~ "--max-turns"
+      {done, effects} = Conversation.event(busy, {:finished, :max_turns})
+      refute done.busy?
+      refute said(effects) =~ "too many turns"
+
+      cycle = %{
+        entry
+        | payload: %{
+            "stop_reason" => "no_progress",
+            "turns_taken" => 6,
+            "max_turns" => 20,
+            "reason" => "most of the last 6 calls repeated an earlier call"
+          }
+      }
+
+      {_busy, effects} = Conversation.event(conversation(busy?: true), {:entry, cycle})
+      assert said(effects) =~ "Progress guard stopped the turn (6/20 model requests)"
+      assert said(effects) =~ "most of the last 6 calls repeated"
+      refute said(effects) =~ "--max-turns"
     end
 
     test "an ordinary end of turn says nothing about why" do
@@ -1109,6 +1138,35 @@ defmodule Lemieux.ConversationTest do
   end
 
   describe "the context window" do
+    test "subscription comparisons remain labelled live, delegated and after restoration" do
+      usage = %{
+        "input_tokens" => 100_000,
+        "output_tokens" => 1_000,
+        "cache_read_tokens" => 90_000,
+        "cost_usd" => 0.01,
+        "cost_basis" => "api_equivalent",
+        "cost_reference" => "openai_codex:gpt-5.6"
+      }
+
+      {live, []} = Conversation.event(conversation(), {:usage, usage})
+      assert Conversation.cost(live) == "API-equivalent estimate: $0.0100"
+      assert Conversation.context_report(live) =~ "subscription fees and quota are separate"
+      assert Conversation.context_report(live) =~ "openai_codex:gpt-5.6"
+      {delegated, []} = Conversation.event(live, {:subagent, ["root", "child"], {:usage, usage}})
+      assert Conversation.cost(delegated) == "API-equivalent estimate: $0.0200"
+
+      restored =
+        Conversation.restore_usage(conversation(), [Entry.new(:assistant, %{}, usage: usage)])
+
+      assert restored.cost_bases == live.cost_bases
+
+      {unknown, []} = Conversation.event(conversation(), {:usage, %{usage | "cost_usd" => nil}})
+      assert Conversation.cost(unknown) == "API-equivalent estimate: unknown"
+      refute Conversation.cost(unknown) =~ "$0"
+      {mixed, []} = Conversation.event(live, {:usage, %{"cost_usd" => 0.02}})
+      assert Conversation.cost(mixed) == "cost + API-equivalent estimate: $0.0300"
+    end
+
     defp context(fields), do: struct!(%Context{measured?: true}, fields)
 
     test "is reported by /context whenever it is asked for" do

@@ -21,6 +21,14 @@ defmodule Lemieux.SessionCompactionTest do
 
   @moduletag :tmp_dir
 
+  defmodule ReasoningProvider do
+    @behaviour Lemieux.Provider
+    @impl true
+    defdelegate run(state, request, emit), to: Scripted
+    @impl true
+    def reasoning_efforts(_state, _model), do: ~w(none minimal low high)
+  end
+
   setup %{tmp_dir: tmp_dir} do
     runtime = :"lemieux_compaction_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: runtime})
@@ -29,14 +37,15 @@ defmodule Lemieux.SessionCompactionTest do
   end
 
   defp start_session(context, script, opts \\ []) do
-    provider = Scripted.new(script)
+    {Scripted, script_state} = provider = Scripted.new(script)
+    {provider_module, opts} = Keyword.pop(opts, :scripted_provider, Scripted)
 
     {:ok, session} =
       Lemieux.start_session(
         Keyword.merge(
           [
             supervisor: context.runtime,
-            provider: provider,
+            provider: {provider_module, script_state},
             store: context.store,
             model: "test:model",
             subscriber: self(),
@@ -573,6 +582,165 @@ defmodule Lemieux.SessionCompactionTest do
   end
 
   describe "when summarising fails" do
+    test "repeated recovery shrinks bulky tool output without changing the cut or the transcript",
+         %{tmp_dir: dir} = context do
+      fixture = String.duplicate("reproducible fixture line\n", 700)
+      File.write!(Path.join(dir, "fixture.txt"), fixture)
+
+      phases = ["one", "two"]
+
+      script =
+        Enum.flat_map(phases, fn phase ->
+          reads =
+            Enum.flat_map(1..3, fn index ->
+              call = "#{phase}-#{index}"
+              [Scripted.tool_call(call, "read", %{"path" => "fixture.txt"}), answer(call, 5_000)]
+            end)
+
+          reads ++
+            [
+              [
+                {:text_delta, "truncated #{phase}"},
+                {:usage, %{"input_tokens" => 60_000, "output_tokens" => 2_048}},
+                {:done, :length}
+              ],
+              answer("Summary for phase #{phase}", 10_000),
+              answer("continued #{phase}", 5_000)
+            ]
+        end)
+
+      counter = fn request ->
+        latest = request.entries |> Enum.reverse() |> Enum.find(&(&1.type == :user))
+
+        cliff? =
+          Enum.any?(phases, fn phase ->
+            latest.payload["text"] == "continue #{phase}" and
+              not String.contains?(request.system, "Summary for phase #{phase}")
+          end)
+
+        {:ok, if(cliff?, do: 95_000, else: 5_000)}
+      end
+
+      {session, provider} =
+        start_session(context, script,
+          cwd: dir,
+          tools: [Lemieux.Tools.Read],
+          context_window: 100_000,
+          compact_at: 0.8,
+          keep: 0.25,
+          input_token_counter: counter,
+          summary_params: [max_tokens: 2_048]
+        )
+
+      for phase <- phases do
+        for index <- 1..3 do
+          assert {:ok, %{stop_reason: :stop}} = Session.await(session, "read #{phase} #{index}")
+        end
+
+        assert {:ok, %{text: "continued " <> ^phase}} =
+                 Session.await(session, "continue #{phase}")
+      end
+
+      [first, retry, second, second_retry] =
+        Enum.filter(Scripted.requests(provider), &(&1.tools == []))
+
+      for {original, recovered} <- [{first, retry}, {second, second_retry}] do
+        assert Request.input_bytes(recovered) < Request.input_bytes(original) / 2
+        assert Enum.map(recovered.entries, & &1.id) == Enum.map(original.entries, & &1.id)
+        assert recovered.params[:max_tokens] == 2_048
+
+        assert Enum.any?(recovered.entries, fn entry ->
+                 entry.type == :tool_result and
+                   entry.payload["output"] =~ "bytes cut from the middle"
+               end)
+      end
+
+      assert second_retry.system =~ "Summary for phase one"
+      assert List.last(Scripted.requests(provider)).system =~ "Summary for phase two"
+
+      entries = Session.snapshot(session).entries
+      assert Enum.count(entries, &(&1.type == :compaction)) == 2
+      results = Enum.filter(entries, &(&1.type == :tool_result))
+      assert length(results) == 6
+      assert Enum.all?(results, &(byte_size(&1.payload["output"]) > 10_000))
+    end
+
+    test "a length-limited summary retries once with a smaller writing target", context do
+      usage = %{"input_tokens" => 9_000, "output_tokens" => 8_192, "reasoning_tokens" => 8_190}
+
+      truncated = [
+        {:thinking_delta, "reasoning used most of the allowance"},
+        {:text_delta, "discard this partial summary"},
+        {:usage, usage},
+        {:done, :length}
+      ]
+
+      script =
+        four_roomy_turns() ++
+          [truncated, answer("Complete compact summary", 6_000), answer("resumed", 1_000)]
+
+      {session, provider} =
+        start_session(context, script,
+          context_window: 10_000,
+          compact_at: 0.8,
+          scripted_provider: ReasoningProvider,
+          params: [reasoning_effort: "high"],
+          summary_params: [max_tokens: 8_192]
+        )
+
+      for n <- 1..4, do: say(session, "before #{n} " <> String.duplicate("history ", 500))
+
+      assert {:ok, %{text: "resumed", stop_reason: :stop}} =
+               Session.await(session, "keep working")
+
+      [first, retry, resumed] = Scripted.requests(provider) |> Enum.drop(4)
+      assert first.entries == retry.entries
+      assert retry.params[:max_tokens] == first.params[:max_tokens]
+      assert first.params[:reasoning_effort] == "low"
+      assert retry.params[:reasoning_effort] == "none"
+      assert retry.system =~ "Finish within"
+      refute first.system =~ "Finish within"
+      assert resumed.system =~ "Complete compact summary"
+      refute resumed.system =~ "discard this partial summary"
+      assert Enum.any?(resumed.entries, &(&1.payload["text"] == "keep working"))
+
+      assert [failure] = Enum.filter(Session.snapshot(session).entries, &(&1.type == :error))
+
+      assert %{"summary_finish_reason" => "length", "recovery" => "shorter_summary"} =
+               failure.payload
+
+      assert failure.payload["summary_request"]["input_bytes"] > 1_000
+      assert failure.usage["output_tokens"] == 8_192
+    end
+
+    test "a second truncated summary stops a prompt forecast above the known window", context do
+      script =
+        Enum.take(four_roomy_turns(), 3) ++
+          [answer("filled window", 10_500)] ++
+          List.duplicate([{:text_delta, "partial"}, {:done, :length}], 2) ++
+          [answer("manual recovery summary", 1_000), answer("back to work", 1_000)]
+
+      {session, provider} =
+        start_session(context, script, context_window: 10_000, compact_at: 0.8)
+
+      for n <- 1..4, do: say(session, "prompt #{n}")
+      assert {:ok, %{stop_reason: :compaction_failed}} = Session.await(session, "keep working")
+
+      assert {:ok, %{stop_reason: :compaction_failed}} =
+               Session.await(session, "try again before compaction")
+
+      assert length(Scripted.requests(provider)) == 6
+      entries = Session.snapshot(session).entries
+      refute Enum.any?(entries, &(&1.type == :compaction))
+      assert Enum.any?(entries, &(&1.type == :user and &1.payload["text"] == "keep working"))
+      assert Enum.any?(entries, &(&1.type == :error and &1.payload["recovery"] == "exhausted"))
+
+      assert {:ok, %{summary: "manual recovery summary"}} = Session.compact(session)
+
+      assert {:ok, %{stop_reason: :stop, text: "back to work"}} =
+               Session.await(session, "continue after compaction")
+    end
+
     test "a paid failed summary remains in transcript spend", context do
       script =
         four_roomy_turns() ++
@@ -586,7 +754,11 @@ defmodule Lemieux.SessionCompactionTest do
           ]
 
       {session, _provider} =
-        start_session(context, script, context_window: 10_000, compact_at: 0.8)
+        start_session(context, script,
+          context_window: 10_000,
+          compact_at: 0.8,
+          provider_retry: false
+        )
 
       for n <- 1..4, do: say(session, "prompt #{n}")
       say(session, "prompt 5")
@@ -613,7 +785,11 @@ defmodule Lemieux.SessionCompactionTest do
           [[{:text_delta, "partial"}, {:done, :length}], priced_answer]
 
       {session, _provider} =
-        start_session(context, script, context_window: 10_000, compact_at: 0.8)
+        start_session(context, script,
+          context_window: 10_000,
+          compact_at: 0.8,
+          provider_retry: false
+        )
 
       for n <- 1..4, do: say(session, "prompt #{n}")
       assert_in_delta Session.snapshot(session).spent_usd, 0.04, 0.000001
@@ -631,7 +807,8 @@ defmodule Lemieux.SessionCompactionTest do
       for suffix <- [[{:done, :length}], []] do
         script =
           four_roomy_turns() ++
-            [[{:text_delta, "partial"} | suffix], answer("carrying on", 1_000)]
+            List.duplicate([{:text_delta, "partial"} | suffix], if(suffix == [], do: 1, else: 2)) ++
+            [answer("carrying on", 1_000)]
 
         {session, provider} =
           start_session(context, script, context_window: 10_000, compact_at: 0.8)
@@ -639,7 +816,7 @@ defmodule Lemieux.SessionCompactionTest do
         for n <- 1..4, do: say(session, "prompt #{n}")
         say(session, "prompt 5")
 
-        assert length(Scripted.requests(provider)) == 6
+        assert length(Scripted.requests(provider)) == if(suffix == [], do: 6, else: 7)
         refute Enum.any?(Session.snapshot(session).entries, &(&1.type == :compaction))
       end
     end

@@ -77,7 +77,10 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
     alias ExRatatui.Widgets.Paragraph
     alias Lemieux.Conversation
     alias Lemieux.TUI.Activity
+    alias Lemieux.TUI.Cost
+    alias Lemieux.TUI.Responsive
     alias Lemieux.TUI.Theme
+    alias Lemieux.TUI.Width
 
     @typedoc """
     What the session is doing right now, and for how long.
@@ -128,6 +131,10 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
         permissions and every tool call runs unasked.
       * `:requests` and `:request_cap` — direct provider requests so far and
         the `max_requests` bounding them; the cap is `nil` when there is none.
+      * `:throughput` — measured session-average output tokens per second, or `nil`.
+      * `:page_anchor` — a stable stat identity on the current overflow page.
+        The screen advances it every five seconds; changing values does not
+        restart the reading interval.
       * `:mcp_connecting` — the MCP servers still connecting, by name.
     """
     @type t :: %__MODULE__{
@@ -154,6 +161,9 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
             permission: String.t() | nil,
             requests: non_neg_integer(),
             request_cap: pos_integer() | nil,
+            throughput: String.t() | nil,
+            scroll_frame: non_neg_integer(),
+            page_anchor: atom() | nil,
             mcp_connecting: [String.t()]
           }
 
@@ -183,6 +193,9 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
               permission: nil,
               requests: 0,
               request_cap: nil,
+              throughput: nil,
+              scroll_frame: 0,
+              page_anchor: nil,
               mcp_connecting: []
 
     @doc """
@@ -276,8 +289,10 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
     Where the session stands, and before it the screen's own work when there is
     any. `Lemieux.Conversation.status/1` says why the context position leads:
     a bare ratio behind three labelled numbers read as the window to nobody.
-    An illustrative cost estimate leads while present so its label remains
-    visible on narrower terminals.
+    Costs keep compact measured, estimated and unknown labels. On narrow
+    terminals, complete stats rotate in stationary pages every five seconds,
+    beside the fixed permission mode. An individually over-wide stat uses an
+    explicit ellipsis; clipping arbitrary character windows hid labels/values.
     """
     @spec render(status :: t(), area :: Rect.t()) :: [{term(), Rect.t()}]
     def render(%__MODULE__{} = status, %Rect{} = area) do
@@ -286,11 +301,42 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
       # could change: on a light terminal the status row was white on white
       # under `/theme light` too.
       paragraph = %Paragraph{
-        text: " " <> Enum.join(segments(status), " · "),
+        text: responsive_text(status, area.width),
         style: %Style{fg: plain(status.theme), modifiers: [:dim]}
       }
 
       [{paragraph, area}]
+    end
+
+    defp responsive_text(status, width) do
+      pages = pages(status, width)
+      pages |> Enum.at(page_index(pages, status.page_anchor)) |> elem(1)
+    end
+
+    @doc false
+    @spec page_index(pages :: [{[atom()], String.t()}], anchor :: atom() | nil) ::
+            non_neg_integer()
+    def page_index(pages, anchor),
+      do: Enum.find_index(pages, fn {keys, _text} -> anchor in keys end) || 0
+
+    @doc false
+    @spec pages(status :: t(), width :: non_neg_integer()) :: [{[atom()], String.t()}]
+    def pages(status, width) do
+      items = items(status)
+      text = " " <> Enum.map_join(items, " · ", &elem(&1, 1))
+
+      if Width.of(text) <= width do
+        [{Keyword.keys(items), text}]
+      else
+        metrics = Keyword.delete(items, :permission)
+        budget = max(width - min(12, div(width, 2)) - 3, 0)
+        fixed = if status.permission, do: Responsive.fit(permission(status), budget), else: ""
+        fixed = if fixed == "", do: "", else: fixed <> " · "
+
+        metrics
+        |> Responsive.pages(max(width - Width.of(fixed), 0))
+        |> Enum.map(fn {keys, text} -> {keys, fixed <> text} end)
+      end
     end
 
     defp plain(%{text: %{plain: colour}}), do: colour
@@ -303,17 +349,20 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
     to put one more thing on the end of it, should not have to reassemble it.
     """
     @spec segments(status :: t()) :: [String.t()]
-    def segments(%__MODULE__{} = status) do
+    def segments(%__MODULE__{} = status), do: Enum.map(items(status), &elem(&1, 1))
+
+    defp items(status) do
       Enum.reject(
         [
-          screen(status),
-          mcp(status),
-          permission(status),
-          requests(status),
-          compaction_warning(status),
-          conversation_status(status)
+          {:screen, screen(status)},
+          {:mcp, mcp(status)},
+          {:permission, permission(status)},
+          {:requests, requests(status)},
+          {:throughput, status.throughput},
+          {:compaction, compaction_warning(status)}
+          | conversation_items(status)
         ],
-        &is_nil/1
+        fn {_key, text} -> is_nil(text) end
       )
     end
 
@@ -344,26 +393,44 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
     @spec compaction_warning(status :: t()) :: String.t() | nil
     def compaction_warning(%__MODULE__{
           compact_at: at,
-          conversation: %{context: %{measured?: true, fraction: fraction}}
+          conversation: %{context: %{measured?: true} = context}
         })
-        when is_number(at) and is_number(fraction) and fraction >= at,
-        do: "auto-compact due on next request"
+        when is_number(at) do
+      # Compaction may plan against a cap smaller than the displayed model
+      # window. Comparing its threshold to the display fraction hid warnings
+      # on large-window models until long after the trigger (#158).
+      fraction =
+        case context.planning_window do
+          window when is_integer(window) and window > 0 -> context.tokens / window
+          _unknown -> context.fraction
+        end
 
-    def compaction_warning(%__MODULE__{
-          compact_at: at,
-          conversation: %{context: %{measured?: true, fraction: fraction}}
-        })
-        when is_number(at) and is_number(fraction) and fraction >= at - 0.1 do
-      remaining = Float.round((at - fraction) * 100, 1)
-      "auto-compact in #{remaining}pp of context"
+      cond do
+        not is_number(fraction) ->
+          nil
+
+        fraction >= at ->
+          "auto-compact due on next request"
+
+        fraction >= at - 0.1 ->
+          remaining = Float.round((at - fraction) * 100, 1)
+          "auto-compact in #{remaining}pp of planning window"
+
+        true ->
+          nil
+      end
     end
 
     def compaction_warning(_status), do: nil
 
-    defp conversation_status(%__MODULE__{conversation: nil}), do: nil
+    defp conversation_items(%__MODULE__{conversation: nil}), do: []
 
-    defp conversation_status(%__MODULE__{conversation: conversation}),
-      do: Conversation.status(conversation)
+    defp conversation_items(%__MODULE__{conversation: conversation}) do
+      # This producer emits exactly two stats. Split its known format here,
+      # rather than splitting arbitrary activity text or a host's labels.
+      [context, session] = String.split(Conversation.status(conversation.context), " · ")
+      [context: context, session: session, cost: Cost.format(conversation)]
+    end
 
     @doc """
     What the *screen* is doing, which is the only activity the shipped row says.

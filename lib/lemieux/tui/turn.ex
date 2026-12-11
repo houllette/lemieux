@@ -5,15 +5,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     alias Lemieux.TUI
     alias Lemieux.TUI.Activity
+    alias Lemieux.TUI.Cost
     alias Lemieux.TUI.Followup
     alias Lemieux.TUI.Processing
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.Transcript
 
     @tick_ms 250
-    @doc false
-    @spec tick_ms() :: pos_integer()
-    def tick_ms, do: @tick_ms
 
     @doc false
     @spec start_processing(TUI.t()) :: TUI.t()
@@ -55,8 +53,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
           Activity.duration(elapsed),
           plural(usage.requests, "req"),
           processing_tokens(usage),
-          plural(usage.tool_calls, "tool call")
+          plural(usage.tool_calls, "tool call"),
+          turn_rate(usage),
+          Cost.format(state.conversation)
         ]
+        |> Enum.reject(&is_nil/1)
         |> Enum.join(" · ")
 
       state
@@ -111,11 +112,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
         input: 0,
         cache_read: 0,
         cache_write: 0,
+        cache_reporting: %{"read" => true, "write" => true},
         output: 0,
         tokens: 0,
         requests: 0,
         tool_calls: 0,
         cost_usd: nil,
+        rate: {0, 0},
         measured?: false
       }
     end
@@ -140,13 +143,53 @@ if Code.ensure_loaded?(ExRatatui.App) do
         input: current.input + input,
         cache_read: current.cache_read + cached,
         cache_write: current.cache_write + cache_write,
+        cache_reporting: %{
+          "read" => cache_known?(current, usage, "read", cached),
+          "write" => cache_known?(current, usage, "write", cache_write)
+        },
         output: current.output + output,
         tokens: current.tokens + tokens,
         requests: current.requests + 1,
         tool_calls: current.tool_calls,
         cost_usd: add_cost(current, cost),
+        rate: Map.get(current, :rate, {0, 0}),
         measured?: true
       }
+    end
+
+    @doc false
+    @spec rate_sample(map() | nil) :: {non_neg_integer(), non_neg_integer()}
+    def rate_sample(%{"output_tokens" => tokens, "request_duration_us" => duration} = usage)
+        when is_integer(tokens) and tokens >= 0 and is_integer(duration) and duration > 0 do
+      case usage["usage_reported"] do
+        false -> {0, 0}
+        %{"output" => false} -> {0, 0}
+        _reported -> {tokens, duration}
+      end
+    end
+
+    def rate_sample(_usage), do: {0, 0}
+
+    @doc false
+    @spec add_sample({non_neg_integer(), non_neg_integer()}, map() | nil) ::
+            {non_neg_integer(), non_neg_integer()}
+    def add_sample({tokens, duration}, usage) do
+      {next_tokens, next_duration} = rate_sample(usage)
+      {tokens + next_tokens, duration + next_duration}
+    end
+
+    @doc false
+    @spec rate({non_neg_integer(), non_neg_integer()}) :: String.t() | nil
+    def rate({_tokens, 0}), do: nil
+
+    def rate({tokens, duration}),
+      do: :erlang.float_to_binary(tokens * 1_000_000 / duration, decimals: 1) <> " tok/s"
+
+    defp turn_rate(usage) do
+      case rate(Map.get(usage, :rate, {0, 0})) do
+        nil -> nil
+        measured -> "avg " <> measured
+      end
     end
 
     defp usage_count(usage, key) do
@@ -171,9 +214,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp processing_tokens(usage) do
       "#{compact_number(usage.tokens)} tokens this turn " <>
         "(#{compact_number(usage.input)} in · " <>
-        "#{compact_number(usage.cache_read)}/#{compact_number(usage.cache_write)} cache · " <>
+        "cache read #{cache_total(usage.cache_read, usage.cache_reporting["read"])}, " <>
+        "write #{cache_total(usage.cache_write, usage.cache_reporting["write"])} · " <>
         "#{compact_number(usage.output)} out)"
     end
+
+    defp cache_known?(current, usage, key, count),
+      do:
+        current.cache_reporting[key] and
+          (count > 0 or get_in(usage, ["cache_reporting", key]) == true)
+
+    defp cache_total(tokens, true), do: compact_number(tokens)
+    defp cache_total(0, false), do: "unavailable"
+    defp cache_total(tokens, false), do: ">=" <> compact_number(tokens)
 
     defp plural(1, noun), do: "1 #{noun}"
     defp plural(amount, noun), do: "#{amount} #{noun}s"

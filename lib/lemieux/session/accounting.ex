@@ -168,7 +168,7 @@ defmodule Lemieux.Session.Accounting do
       result =
         Lemieux.Execution.run_provider(provider, request, fn event ->
           if match?({:error, _reason}, event), do: send(self(), {terminal_ref, event})
-          emit.(event)
+          emit.(timed_usage(event, started_at, metadata))
         end)
 
       outcome = terminal_error(terminal_ref) || result
@@ -186,6 +186,20 @@ defmodule Lemieux.Session.Accounting do
         :erlang.raise(kind, reason, __STACKTRACE__)
     end
   end
+
+  defp timed_usage({:usage, usage}, started_at, %{kind: :turn}) when is_map(usage) do
+    case Map.get(usage, :output_tokens) || Map.get(usage, "output_tokens") do
+      count when is_integer(count) and count >= 0 ->
+        duration = System.monotonic_time() - started_at
+        micros = System.convert_time_unit(duration, :native, :microsecond)
+        {:usage, Map.put(usage, "request_duration_us", micros)}
+
+      _unmeasured ->
+        {:usage, usage}
+    end
+  end
+
+  defp timed_usage(event, _started_at, _metadata), do: event
 
   defp provider_outcome(:ok), do: %{outcome: :ok}
 
@@ -240,12 +254,26 @@ defmodule Lemieux.Session.Accounting do
     do: {elem(provider, 0), ModelSpec.provider(model), model}
 
   def measured_spend(entries) do
-    accounted = MapSet.new(entries, fn entry -> entry.usage && entry.usage["request_id"] end)
+    # Every dispatched request can incur cost even if the stream ended before
+    # its first word. Older assistant/summary usage may only identify the
+    # preceding request by position.
+    {_last_id, missing} =
+      Enum.reduce(entries, {nil, MapSet.new()}, fn
+        %Entry{type: :request, payload: %{"id" => id}}, {_last_id, missing} ->
+          {id, MapSet.put(missing, id)}
 
-    if Enum.any?(entries, fn entry ->
-         entry.type == :request and entry.payload["auxiliary"] == true and
-           not MapSet.member?(accounted, entry.payload["id"])
-       end) do
+        %Entry{usage: %{"request_id" => id}}, {last_id, missing} when is_binary(id) ->
+          {last_id, MapSet.delete(missing, id)}
+
+        %Entry{type: type, usage: usage, payload: payload}, {last_id, missing}
+        when type in [:assistant, :compaction] and is_map(usage) ->
+          {last_id, MapSet.delete(missing, payload["request_id"] || last_id)}
+
+        _, acc ->
+          acc
+      end)
+
+    if MapSet.size(missing) > 0 do
       nil
     else
       known_spend(entries)
@@ -260,6 +288,9 @@ defmodule Lemieux.Session.Accounting do
           nil -> {:cont, total}
           _invalid -> {:halt, nil}
         end
+
+      %Entry{type: :compaction, payload: %{"summary" => nil, "request_id" => nil}}, total ->
+        {:cont, total}
 
       %Entry{type: type, usage: nil}, _total when type in [:assistant, :compaction] ->
         {:halt, nil}

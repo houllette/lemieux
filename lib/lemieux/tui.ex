@@ -139,21 +139,28 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Appearance
     alias Lemieux.TUI.Background
     alias Lemieux.TUI.Boot
+    alias Lemieux.TUI.CatalogState
     alias Lemieux.TUI.Choices
+    alias Lemieux.TUI.Chrome
     alias Lemieux.TUI.Composer
     alias Lemieux.TUI.DiffPanel
     alias Lemieux.TUI.Effects
     alias Lemieux.TUI.Events
     alias Lemieux.TUI.Flash
+    alias Lemieux.TUI.Hover
     alias Lemieux.TUI.Keys
     alias Lemieux.TUI.Lifecycle
     alias Lemieux.TUI.MCPInteraction
     alias Lemieux.TUI.Modal
     alias Lemieux.TUI.Notices
+    alias Lemieux.TUI.PlanInspector
     alias Lemieux.TUI.Pointer
+    alias Lemieux.TUI.ProgramStatus
     alias Lemieux.TUI.QuestionInteraction
+    alias Lemieux.TUI.QuestionSelection
     alias Lemieux.TUI.Renderer
     alias Lemieux.TUI.Replies
+    alias Lemieux.TUI.ResumePicker
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.Selection
     alias Lemieux.TUI.Setup
@@ -178,6 +185,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
     commands are omitted from help and completion and checked again when the
     parsed action is dispatched. The action is an effect such as
     `{:mcp_add, path}` or `{:attach, target}`, never terminal text.
+
+    `:hover_pointer`, off by default for embedders, declares OSC 22 pointer
+    support on a local terminal. The CLI selects it automatically for direct
+    Ghostty/Kitty terminal identities, with `LMX_HOVER_POINTER=0` as its opt-out.
+    ExRatatui owns pointer writes and resets the default arrow
+    on cleanup; it does not restore a prior override. Cell hosts receive
+    pointer/restore intents instead. Remote and unknown transports remain
+    inert. See `Lemieux.TUI.Hover` for the capability and lifecycle contract.
 
     `:theme` names the `Lemieux.TUI.Theme` a sitting starts in — `"dark"`,
     `"light"` or `"mono"`, a name from `:themes`, or a theme struct — and
@@ -216,6 +231,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     explicitly still wins, which is what lets a test pin one thing without
     building a harness around it.
 
+    `:home` optionally supplies the home directory used to abbreviate the
+    header's working directory. It defaults to the local home at setup, then
+    stays cached so rendering never makes a synchronous VM lookup for it.
+
     On the local terminal the screen also adapts to the terminal it is on.
     With no theme chosen it asks the terminal whether its background is
     light, before taking it over, and starts in the light palette if so
@@ -237,12 +256,25 @@ if Code.ensure_loaded?(ExRatatui.App) do
     (`Lemieux.TUI.History.hold/2`). It is how `lmx --prompt TEXT` opens an
     interactive session with a task.
 
+    `:on_session_title` is an optional callback for a ready session's caption
+    (or `nil`), displayed name and working directory. It must return promptly.
+
+    `:program_status_title`, off by default, includes the displayed session
+    label in OSC 7501 reports. `:program_status` can replace the transport's
+    writer: a one-argument function receives state changes, and a two-argument
+    function receives the state and `[]` or `[title: label]` when either
+    changes. Headless test screens default to an inert callback.
+
     `:on_exit` is an optional host callback taking the final screen's
     `%{id: session_id, name: local_caption, cwd: directory, restart?: boolean}`
     when the app terminates. `restart?` is true only after the host prepared an
     update restart. The CLI uses the receipt to print a resume hint for that
     exact session; scanning recent history can instead choose another session,
     since the picker omits idle new sessions. The callback must return promptly.
+
+    Local terminals negotiate the enhanced keyboard protocol by default so
+    Shift+Enter reaches the composer with its modifier. Hosts can override
+    this with `:keyboard_enhancement`.
 
     All options are also passed to `mount/1`; pass `:size` so paging is correct
     before the first resize event.
@@ -253,7 +285,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       case Keyword.get(opts, :transport, :local) do
         :local ->
-          opts |> with_background() |> ExRatatui.App.dispatch_start()
+          opts
+          |> Keyword.put_new(:keyboard_enhancement, true)
+          |> with_background()
+          |> ExRatatui.App.dispatch_start()
 
         transport when transport in [:ssh, :distributed] ->
           ExRatatui.App.dispatch_start(opts)
@@ -371,7 +406,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
               width: pos_integer(),
               height: non_neg_integer(),
               cursor_blink: %{visible?: boolean(), tick: reference() | nil},
+              chrome_since: integer(),
+              chrome_timer: %{timer: reference(), token: reference(), deadline: integer()} | nil,
+              status_rotation: %{anchor: atom() | nil, next_at: integer() | nil},
               link_press: {String.t(), {non_neg_integer(), non_neg_integer()}} | nil,
+              hover: %{
+                enabled?: boolean(),
+                native?: boolean(),
+                suspended?: boolean(),
+                shape: :pointer | :restore,
+                event: term()
+              },
               feedback: %{text: String.t(), token: reference()} | nil,
               notices: Lemieux.TUI.Notices.t(),
               row_cache: %{width: pos_integer(), theme: Theme.t(), rows: map()} | nil,
@@ -381,9 +426,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
               clipboard: (String.t() -> :ok | {:error, term()}),
               open_link: (String.t() -> :ok | {:error, term()}),
               title: (String.t() -> :ok | {:error, term()}),
+              on_session_title: (String.t() | nil, String.t(), Path.t() | nil -> term()) | nil,
               on_exit: (map() -> term()),
               notify: (String.t() -> :ok | {:error, term()}),
               notifications?: boolean(),
+              program_status:
+                (Lemieux.Terminal.program_status() -> term())
+                | (Lemieux.Terminal.program_status(), keyword() -> term()),
+              program_status_title?: boolean(),
+              last_program_status: Lemieux.Terminal.program_status() | nil,
+              last_program_status_title: String.t() | nil,
+              program_resume: (:clear | {String.t(), Path.t() | nil} -> term()) | nil,
               editor: (String.t() -> {:ok, String.t()} | {:error, term()}) | nil,
               paste_image: (-> {:ok, binary()} | {:error, term()}) | nil,
               repaint: non_neg_integer()
@@ -406,6 +459,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
             turn: turn(),
             overlay:
               %{
+                optional(:boot?) => boolean(),
                 frame: non_neg_integer(),
                 tick: reference(),
                 frames: pos_integer(),
@@ -420,6 +474,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
             tools: in_flight(),
             references: %{
               cwd: Path.t() | nil,
+              home: Path.t() | nil,
               mcp_config: Path.t() | nil,
               environment: Environment.t() | nil,
               directory: String.t() | nil,
@@ -428,6 +483,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               index: %{files: [String.t()], at: integer()} | :loading | nil,
               fuzzy: %{query: String.t(), matches: [String.t()]} | nil,
               config_path: Path.t() | nil,
+              before_prompt: (pid() -> :ok) | nil,
               skill_load: %{task: Task.t(), session: Session.session()} | nil
             },
             status: %{
@@ -510,6 +566,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               resume: %{
                 sessions: [],
                 list: nil,
+                list_all: nil,
                 start: nil,
                 new: nil,
                 busy?: false,
@@ -544,8 +601,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
                 permissions: %{},
                 question_flow: nil,
                 mcp_flow: nil,
-                deferred_steer: nil,
-                sent_steers: [],
+                pending_steer: nil,
                 systemone: nil
               },
               # The `@` picker's state in one field, because its parts are read
@@ -557,6 +613,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               # `render/2` runs at frame rate and must not touch a filesystem.
               references: %{
                 cwd: nil,
+                home: nil,
                 mcp_config: nil,
                 environment: nil,
                 directory: nil,
@@ -567,6 +624,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
                 index: nil,
                 fuzzy: nil,
                 config_path: nil,
+                before_prompt: nil,
                 skill_load: nil
               },
               # The things a host can replace in what the screen does on its
@@ -624,6 +682,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
               # What the session has reported about itself. See
               # `t:session_view/0`.
               session_view: %{
+                requested_access_program: nil,
+                confirmed_access_program: nil,
+                access_request_id: nil,
+                standard_access?: false,
                 mcp: %{},
                 mcp_ready?: true,
                 mcp_announced?: false,
@@ -631,6 +693,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
                 plan_revision: 0,
                 plan_progress: nil,
                 requests: 0,
+                throughput: {0, 0},
                 request_cap: nil,
                 sandbox: nil,
                 mcp_trust: nil,
@@ -657,7 +720,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def new(opts \\ []), do: Setup.new(opts)
 
     @impl ExRatatui.App
-    def mount(opts), do: Lifecycle.mount(opts)
+    def mount(opts), do: opts |> Lifecycle.mount() |> ProgramStatus.mounted()
 
     # Three panes: transcript, status, input. Where each goes is
     # `Lemieux.TUI.Layout`'s answer, computed once here and threaded to every
@@ -685,11 +748,22 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @impl ExRatatui.App
     def handle_event(event, %{status: %{update: %{phase: phase}}} = state)
         when phase in [:apply, :restarting] and not is_struct(event, ExRatatui.Event.Resize),
-        do: {:noreply, Updates.interact(state, event)}
+        do:
+          Hover.transition(Chrome.transition({:noreply, Updates.interact(state, event)}), event)
+          |> ProgramStatus.transition(state, event)
 
-    def handle_event(event, state), do: route_event(event, Updates.interact(state, event))
+    def handle_event(event, state),
+      do:
+        Hover.transition(
+          Chrome.transition(route_event(event, Updates.interact(state, event))),
+          event
+        )
+        |> ProgramStatus.transition(state, event)
 
     defp route_event(event, state)
+
+    defp route_event(%ExRatatui.Event.FocusGained{}, state),
+      do: {:noreply, Lifecycle.report_resume(state)}
 
     defp route_event(event, %{terminal: %{scroll_pending: %{}}} = state)
          when not is_struct(event, ExRatatui.Event.Mouse),
@@ -772,11 +846,23 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp route_event(%ExRatatui.Event.Key{code: code} = event, state) when is_binary(code),
       do: Composer.key(event, state)
 
+    defp route_event(%ExRatatui.Event.Mouse{} = event, %{tools: %{question_flow: flow}} = state)
+         when not is_nil(flow), do: QuestionSelection.mouse(event, state)
+
     defp route_event(%ExRatatui.Event.Mouse{} = event, %{modal: %{kind: :tasks}} = state),
       do: TaskPanel.mouse(event, state)
 
     defp route_event(%ExRatatui.Event.Mouse{} = event, %{modal: %{kind: :tools}} = state),
       do: ToolsPanel.mouse(event, state)
+
+    defp route_event(
+           %ExRatatui.Event.Mouse{} = event,
+           %{tools: %{mcp_flow: %{mode: mode}}} = state
+         )
+         when mode in [:tools, :tool], do: MCPInteraction.mouse(event, state)
+
+    defp route_event(%ExRatatui.Event.Mouse{} = event, %{modal: %{kind: :plan}} = state),
+      do: PlanInspector.mouse(event, state)
 
     defp route_event(%ExRatatui.Event.Mouse{} = event, state), do: Pointer.mouse(event, state)
 
@@ -843,106 +929,116 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # handled, and the startup task's reply is recognised by its reference
     # before a later clause could mistake it for another task's.
     @impl ExRatatui.App
-    def handle_info(message, state)
+    def handle_info(message, state),
+      do:
+        Hover.transition(Chrome.transition(route_info(message, state)))
+        |> ProgramStatus.transition(state, message)
 
-    def handle_info({:scroll_flush, token}, state), do: Pointer.scroll_flush(state, token)
+    defp route_info(message, state)
 
-    def handle_info(message, %{terminal: %{scroll_pending: %{}}} = state),
+    defp route_info({:scroll_flush, token}, state), do: Pointer.scroll_flush(state, token)
+
+    defp route_info(message, %{terminal: %{scroll_pending: %{}}} = state),
       do: handle_info(message, Pointer.flush_scroll(state))
 
-    def handle_info(
-          {ref, {:ok, details, ready_opts}},
-          %__MODULE__{resume: %{initial_task: %Task{ref: ref}}} = state
-        ),
-        do: Lifecycle.started(state, ref, details, ready_opts)
+    defp route_info(:terminal_continued, state), do: {:noreply, Lifecycle.report_resume(state)}
 
-    def handle_info(
-          {ref, {:error, reason}},
-          %__MODULE__{resume: %{initial_task: %Task{ref: ref}}} = state
-        ),
-        do: Lifecycle.start_failed(state, ref, reason)
+    defp route_info(:external_edit, state),
+      do: {:noreply, state |> Composer.external_edit() |> Lifecycle.report_resume()}
 
-    def handle_info(
-          {:DOWN, ref, :process, _pid, reason},
-          %__MODULE__{resume: %{initial_task: %Task{ref: ref}}} = state
-        ),
-        do: {:noreply, Lifecycle.startup_failed(state, reason)}
+    defp route_info(
+           {ref, {:ok, details, ready_opts}},
+           %__MODULE__{resume: %{initial_task: %Task{ref: ref}}} = state
+         ),
+         do: Lifecycle.started(state, ref, details, ready_opts)
 
-    def handle_info(
-          {:DOWN, ref, :process, _pid, reason},
-          %__MODULE__{resume: %{monitor: ref}} = state
-        ),
-        do: {:noreply, Lifecycle.session_down(state, reason)}
+    defp route_info(
+           {ref, {:error, reason}},
+           %__MODULE__{resume: %{initial_task: %Task{ref: ref}}} = state
+         ),
+         do: Lifecycle.start_failed(state, ref, reason)
 
-    def handle_info(
-          {ref, result},
-          %__MODULE__{references: %{skill_load: %{task: %Task{ref: ref}}}} = state
-        ),
-        do: {:noreply, SkillLoading.answer(state, result)}
+    defp route_info(
+           {:DOWN, ref, :process, _pid, reason},
+           %__MODULE__{resume: %{initial_task: %Task{ref: ref}}} = state
+         ),
+         do: {:noreply, Lifecycle.startup_failed(state, reason)}
 
-    def handle_info(
-          {:DOWN, ref, :process, _pid, _reason},
-          %__MODULE__{references: %{skill_load: %{task: %Task{ref: ref}}}} = state
-        ),
-        do: {:noreply, SkillLoading.failed(state)}
+    defp route_info(
+           {:DOWN, ref, :process, _pid, reason},
+           %__MODULE__{resume: %{monitor: ref}} = state
+         ),
+         do: {:noreply, Lifecycle.session_down(state, reason)}
+
+    defp route_info(
+           {ref, result},
+           %__MODULE__{references: %{skill_load: %{task: %Task{ref: ref}}}} = state
+         ),
+         do: {:noreply, SkillLoading.answer(state, result)}
+
+    defp route_info(
+           {:DOWN, ref, :process, _pid, _reason},
+           %__MODULE__{references: %{skill_load: %{task: %Task{ref: ref}}}} = state
+         ),
+         do: {:noreply, SkillLoading.failed(state)}
 
     # Replies from the tasks the screen sends off so it never waits.
-    def handle_info(message, state)
-        when is_tuple(message) and elem(message, 0) in @replies,
-        do: {:noreply, Replies.handle(message, state)}
+    defp route_info(message, state)
+         when is_tuple(message) and elem(message, 0) in @replies,
+         do: {:noreply, Replies.handle(message, state)}
 
-    def handle_info({:tasks_result, session, token, kind, result}, state),
+    defp route_info({:tasks_result, session, token, kind, result}, state),
       do: {:noreply, TaskPanel.answer(state, session, token, kind, result)}
 
-    def handle_info({:tasks_tick, session, token}, state),
+    defp route_info({:tasks_tick, session, token}, state),
       do: {:noreply, TaskPanel.tick(state, session, token)}
 
-    def handle_info({:tools_panel_result, session, token, result}, state),
+    defp route_info({:tools_panel_result, session, token, result}, state),
       do: {:noreply, ToolsPanel.answer(state, session, token, result)}
 
-    def handle_info(:repaint_done, state), do: {:noreply, put_in(state.terminal.repaint, 0)}
+    defp route_info(:repaint_done, state), do: {:noreply, put_in(state.terminal.repaint, 0)}
 
     # The last opening question was answered with something staged, or a
     # session started before the screen left a `:prompt` to send; see
     # `Lemieux.TUI.History.answered/2`.
-    def handle_info(:continue_queued, state), do: Submission.continue_queued(state)
+    defp route_info(:continue_queued, state), do: Submission.continue_queued(state)
 
     # SIGTERM, through the trap a host asked `mount/1` to set: leave as
     # Ctrl-C twice does, so the terminal is restored. See
     # `Lemieux.TUI.Signals`.
-    def handle_info({:terminal_signal, signal}, state), do: Lifecycle.signalled(state, signal)
+    defp route_info({:terminal_signal, signal}, state), do: Lifecycle.signalled(state, signal)
 
     # The CLI checks Hex after the screen opens; only its result reaches the UI.
-    def handle_info({:version_notice, notice}, state) when is_binary(notice),
+    defp route_info({:version_notice, notice}, state) when is_binary(notice),
       do: {:noreply, Notices.say(state, :info, notice)}
 
-    def handle_info(:check_update, state), do: {:noreply, Updates.check(state)}
-    def handle_info({:update_check, token}, state), do: {:noreply, Updates.poll(state, token)}
+    defp route_info(:check_update, state), do: {:noreply, Updates.check(state)}
+    defp route_info({:update_check, token}, state), do: {:noreply, Updates.poll(state, token)}
 
-    def handle_info(:restart_update, %{status: %{update: %{phase: :restarting}}} = state),
-      do: Lifecycle.stopping(state)
+    defp route_info(:restart_update, %{status: %{update: %{phase: :restarting}}} = state),
+      do: Lifecycle.stopping(state, :restart)
 
-    def handle_info(:update_idle, state), do: {:noreply, Updates.tick(state)}
+    defp route_info(:update_idle, state), do: {:noreply, Updates.tick(state)}
 
-    def handle_info({ref, result}, %{status: %{update: %{task: %Task{ref: ref}}}} = state) do
+    defp route_info({ref, result}, %{status: %{update: %{task: %Task{ref: ref}}}} = state) do
       Process.demonitor(ref, [:flush])
       {:noreply, Updates.result(state, result)}
     end
 
-    def handle_info(
-          {:DOWN, ref, :process, _pid, reason},
-          %{status: %{update: %{task: %Task{ref: ref}}}} = state
-        ),
-        do: {:noreply, Updates.result(state, {:error, reason})}
+    defp route_info(
+           {:DOWN, ref, :process, _pid, reason},
+           %{status: %{update: %{task: %Task{ref: ref}}}} = state
+         ),
+         do: {:noreply, Updates.result(state, {:error, reason})}
 
-    def handle_info({:open_link_result, result}, state),
+    defp route_info({:open_link_result, result}, state),
       do: Pointer.open_link_result(state, result)
 
-    def handle_info({:feedback_expired, token}, state), do: Flash.expire(state, token)
-    def handle_info({:notices_expired, token}, state), do: Notices.expire(state, token)
-    def handle_info({:compact_tick, tick}, state), do: Events.compact_tick(state, tick)
+    defp route_info({:feedback_expired, token}, state), do: Flash.expire(state, token)
+    defp route_info({:notices_expired, token}, state), do: Notices.expire(state, token)
+    defp route_info({:compact_tick, tick}, state), do: Events.compact_tick(state, tick)
 
-    def handle_info({:lemieux, id, event}, %__MODULE__{id: id} = state),
+    defp route_info({:lemieux, id, event}, %__MODULE__{id: id} = state),
       do: Events.handle(state, event)
 
     # The answers to work `Lemieux.Conversation.Dispatch` sent off to a task so
@@ -950,72 +1046,112 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # feedback write. What each answer means — that an accepted retry is a
     # turn starting, that an MCP change is followed by a fresh listing — is
     # that module's to say, whichever host receives the answer.
-    def handle_info({:compaction_result, {:error, _reason}} = message, state) do
+    defp route_info({:compaction_result, {:error, _reason}} = message, state) do
       state
       |> Events.remove_compact_row()
       |> Effects.answer(message)
       |> Submission.continue_queued()
     end
 
-    def handle_info({:compaction_result, _result} = message, state),
+    defp route_info({:compaction_result, _result} = message, state),
       do: state |> Effects.answer(message) |> Submission.continue_queued()
 
-    def handle_info({tag, _result} = message, state) when tag in @answers,
+    defp route_info({tag, _result} = message, state) when tag in @answers,
       do: {:noreply, Effects.answer(state, message)}
 
     # The answers that carry what was asked beside the result: a `!cmd` and
     # the command line it ran, an MCP prompt and the server it came from, and
     # the models `/provider NAME` found for the provider it named.
-    def handle_info({tag, _first, _second} = message, state)
-        when tag in [:shell_result, :mcp_prompt_result, :provider_discovered],
-        do: {:noreply, Effects.answer(state, message)}
+    defp route_info({tag, _first, _second} = message, state)
+         when tag in [
+                :shell_result,
+                :mcp_prompt_result,
+                :provider_discovered,
+                :account_usage_result
+              ],
+         do: {:noreply, Effects.answer(state, message)}
 
-    def handle_info({:mcp_result, _action, _result, _statuses} = message, state),
+    defp route_info({:mcp_result, _action, _result, _statuses} = message, state),
       do: {:noreply, Effects.answer(state, message)}
 
-    def handle_info({:mcp_ui_result, action, result, statuses}, state),
+    defp route_info({:mcp_inspection, session, name, result}, state),
+      do: MCPInteraction.inspection_result(state, session, name, result)
+
+    defp route_info({:mcp_authorize, url}, %{tools: %{mcp_flow: flow}} = state)
+         when not is_nil(flow),
+         do:
+           {:noreply,
+            put_in(state.tools.mcp_flow.notice, "Finish sign-in in your browser: " <> url)}
+
+    defp route_info({:mcp_authorize, _url}, state), do: {:noreply, state}
+
+    defp route_info({:mcp_ui_result, action, result, statuses}, state),
       do: MCPInteraction.ui_result(state, action, result, statuses)
 
     # The automatic refresh speaks only when it re-attached something: nobody asked
     # for it, so "every attached file is current" is a line about nothing, and a
     # failure is not news either. The typed `/refresh` still reports all three
     # outcomes, through the answer clause above.
-    def handle_info({:refresh_result, :automatic, {:ok, count}}, state) when count > 0,
+    defp route_info({:refresh_result, :automatic, {:ok, count}}, state) when count > 0,
       do: {:noreply, Effects.fold(state, {:refresh_result, {:ok, count}})}
 
-    def handle_info({:refresh_result, :automatic, _result}, state), do: {:noreply, state}
+    defp route_info({:refresh_result, :automatic, _result}, state), do: {:noreply, state}
 
-    def handle_info({:models_discovered, models}, state) when is_list(models),
+    defp route_info({:models_discovered, models}, state) when is_list(models),
       do: {:noreply, Choices.discovered(state, models)}
 
-    def handle_info({:resume_result, _reference, {:ok, details, sessions}}, state),
+    defp route_info({:model_catalog, provider, models, notice}, state) when is_list(models) do
+      catalog =
+        CatalogState.replace(
+          state.catalog,
+          provider,
+          models,
+          state.conversation.model
+        )
+
+      state = %{state | catalog: catalog}
+      texts = if is_binary(notice), do: [notice], else: []
+      {:noreply, Notices.replace(state, {:model_catalog, provider}, :warning, texts)}
+    end
+
+    defp route_info({:resume_result, _reference, {:ok, details, sessions}}, state),
       do: {:noreply, Lifecycle.switched(state, details, sessions, "resumed")}
 
-    def handle_info({:new_result, {:ok, details, sessions}}, state),
+    defp route_info({:resume_picker_index, ref, result}, state),
+      do: {:noreply, ResumePicker.loaded(state, ref, result)}
+
+    defp route_info({:new_result, {:ok, details, sessions}}, state),
       do: {:noreply, Lifecycle.switched(state, details, sessions, nil)}
 
-    def handle_info({:resume_result, _id, {:error, reason}}, state),
+    defp route_info({:resume_result, _id, {:error, reason}}, state),
       do: {:noreply, Lifecycle.resume_failed(state, reason)}
 
-    def handle_info({:new_result, {:error, reason}}, state),
+    defp route_info({:new_result, {:error, reason}}, state),
       do: {:noreply, Lifecycle.new_failed(state, reason)}
 
-    def handle_info({:ctrl_c_expired, token}, state), do: Composer.exit_expired(state, token)
-    def handle_info({:cursor_blink, tick}, state), do: Composer.blink(state, tick)
-    def handle_info({:habs_tick, token}, state), do: Lifecycle.habs_tick(state, token)
+    defp route_info({:ctrl_c_expired, token}, state), do: Composer.exit_expired(state, token)
+    defp route_info({:cursor_blink, tick}, state), do: Composer.blink(state, tick)
+    defp route_info({:chrome_tick, token}, state), do: Chrome.tick(state, token)
+    defp route_info({:habs_tick, token}, state), do: Lifecycle.habs_tick(state, token)
 
-    def handle_info({:startup_step, id, text, status}, state),
+    defp route_info({:startup_step, id, text, status}, state),
       do: {:noreply, Boot.observe(state, id, text, status)}
 
-    def handle_info({kind, _token, _result} = message, state)
-        when kind in [:diff_files, :diff_preview],
-        do: {:noreply, DiffPanel.answer(state, message)}
+    defp route_info({kind, _token, _result} = message, state)
+         when kind in [:diff_files, :diff_preview],
+         do: {:noreply, DiffPanel.answer(state, message)}
 
-    def handle_info({:activity_tick, token}, state), do: Turn.tick(state, token)
+    defp route_info({:activity_tick, token}, state), do: Turn.tick(state, token)
 
-    def handle_info(_message, state), do: {:noreply, state}
+    defp route_info({:config_reload_notice, session, kind, texts}, %{session: session} = state),
+      do: {:noreply, Notices.replace(state, :config_reload, kind, texts)}
+
+    defp route_info(_message, state), do: {:noreply, state}
 
     @impl ExRatatui.App
-    def terminate(reason, state), do: Lifecycle.terminate(reason, state)
+    def terminate(reason, state) do
+      ProgramStatus.terminate(reason, state)
+      Lifecycle.terminate(reason, state)
+    end
   end
 end

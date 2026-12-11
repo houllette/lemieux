@@ -14,6 +14,9 @@ defmodule Lemieux.TUI.QuestionFlowTest do
   alias Lemieux.Store.JSONL
   alias Lemieux.Tools.AskUser
   alias Lemieux.TUI
+  alias Lemieux.TUI.QuestionPanel
+  alias Lemieux.TUI.Screen
+  alias Lemieux.TUI.Width
 
   @frame %Frame{width: 80, height: 24}
   @moduletag :tmp_dir
@@ -49,6 +52,313 @@ defmodule Lemieux.TUI.QuestionFlowTest do
         }
       ]
     }
+  end
+
+  defp screen_at(state, frame) do
+    session = CellSession.new(frame.width, frame.height)
+
+    try do
+      :ok = CellSession.draw(session, TUI.render(state, frame))
+      session |> CellSession.take_cells() |> Map.fetch!(:cells) |> Enum.map_join(& &1.symbol)
+    after
+      CellSession.close(session)
+    end
+  end
+
+  defp answer_cursor(state) do
+    {editor, area} =
+      Enum.find(TUI.render(state, @frame), fn
+        {%ExRatatui.Widgets.Textarea{block: %{title: title}}, _area} ->
+          title =~ "saves"
+
+        _other ->
+          false
+      end)
+
+    canvas = CellSession.new(@frame.width, @frame.height)
+
+    try do
+      :ok = CellSession.draw(canvas, [{editor, area}])
+
+      CellSession.take_cells(canvas).cells
+      |> Enum.filter(
+        &(&1.row == area.y + 1 and &1.col > area.x and &1.col < area.x + area.width - 1 and
+            (&1.bg != :reset or :reversed in &1.modifiers))
+      )
+    after
+      CellSession.close(canvas)
+    end
+  end
+
+  test "answer cursors paint the insertion cell in every theme, including after wrapping" do
+    payload = %{
+      batch()
+      | questions: [%{question_id: "why", question: "Why?", type: "text", options: []}]
+    }
+
+    for theme <- ["dark", "light", "mono"] do
+      state = tui(theme: theme) |> info({:question, payload})
+      assert [empty] = answer_cursor(state)
+      assert empty.symbol == " "
+
+      state = state |> type("abc") |> press("left")
+      assert [middle] = answer_cursor(state)
+      assert middle.symbol == "c"
+      assert middle.col == empty.col + 2
+
+      state = type(state, String.duplicate("word ", 50))
+      assert [_wrapped] = answer_cursor(state)
+      hidden = put_in(state.terminal.cursor_blink.visible?, false)
+      assert answer_cursor(hidden) == []
+      assert [_revealed] = answer_cursor(press(hidden, "home"))
+    end
+  end
+
+  test "Other and note editors paint a cursor and restore drafts across question tabs" do
+    state =
+      tui() |> info({:question, batch()}) |> press("down") |> press("down") |> press("enter")
+
+    assert [_empty] = answer_cursor(state)
+    state = type(state, "custom") |> press("tab") |> press("back_tab")
+    assert typed(state) == "custom"
+    assert [_restored] = answer_cursor(state)
+
+    # A note editor uses the same footer as a free-form answer.
+    note = tui() |> info({:question, batch()}) |> press("n")
+    assert [_note] = answer_cursor(note)
+  end
+
+  test "long labels and descriptions wrap completely and remain scrollable" do
+    label = "Choose the existing database with all its historical records preserved"
+
+    description =
+      String.duplicate("Consider the migration consequences carefully. ", 12) <> "TAIL_SENTINEL"
+
+    payload = %{
+      call_id: "long",
+      ask_user: true,
+      question: "Choose?",
+      options: [%{label: label, description: description}, %{label: "Second choice"}]
+    }
+
+    state = tui() |> info({:question, payload})
+    frame = %Frame{width: 44, height: 24}
+
+    assert {:noreply, state} =
+             TUI.handle_event(%ExRatatui.Event.Resize{width: 44, height: 24}, state)
+
+    widgets = TUI.render(state, frame)
+
+    {body, _} =
+      Enum.find(widgets, fn
+        {%Paragraph{text: rows}, _} when is_list(rows) ->
+          Enum.any?(rows, fn row ->
+            Enum.any?(row.spans, &String.starts_with?(&1.content, "›"))
+          end)
+
+        _ ->
+          false
+      end)
+
+    rows = Enum.map(body.text, fn row -> Enum.map_join(row.spans, & &1.content) end)
+    assert Enum.any?(rows, &String.contains?(&1, "TAIL_SENTINEL"))
+    assert Enum.all?(rows, &(Width.of(&1) <= 40))
+    assert length(rows) > 20
+    state = Enum.reduce(1..30, state, fn _, state -> press(state, "page_down") end)
+    assert screen_at(state, frame) =~ "TAIL_SENTINEL"
+    scrolled_back = press(state, "page_up")
+    assert scrolled_back.tools.question_flow.body_scroll < state.tools.question_flow.body_scroll
+    state = press(state, "down")
+    assert screen_at(state, frame) =~ "Second choice"
+    assert state.tools.question_flow.selected == 1
+  end
+
+  defp question_view(state, region \\ :body),
+    do:
+      QuestionPanel.selection_views(
+        state.tools.question_flow,
+        Screen.panes(state)
+      )[region]
+
+  defp mouse(state, kind, x, y) do
+    assert {:noreply, next} =
+             TUI.handle_event(
+               %ExRatatui.Event.Mouse{kind: kind, button: "left", x: x, y: y},
+               state
+             )
+
+    next
+  end
+
+  test "question text copies across soft wraps without changing the answer or draft" do
+    test = self()
+    value = "https://example.test/" <> String.duplicate("abcdef", 12)
+
+    state =
+      tui(
+        clipboard: fn text ->
+          send(test, {:copied, text})
+          :ok
+        end
+      )
+      |> info({:question, %{single() | question: value}})
+
+    assert {:noreply, state} =
+             TUI.handle_event(%ExRatatui.Event.Resize{width: 44, height: 24}, state)
+
+    before = state.tools.question_flow
+    view = question_view(state)
+    rows = Enum.take_while(view.meta, &(&1.text != ""))
+    state = mouse(state, "down", view.area.x, view.area.y - view.scroll)
+
+    state =
+      mouse(
+        state,
+        "drag",
+        view.area.x + view.area.width - 1,
+        view.area.y + length(rows) - 1 - view.scroll
+      )
+
+    state = mouse(state, "up", view.area.x, view.area.y)
+    assert_receive {:copied, ^value}
+    assert Map.drop(state.tools.question_flow, [:selection]) == before
+    assert typed(state) == ""
+    assert screen_at(state, %Frame{width: 44, height: 24}) =~ "https://example.test/"
+  end
+
+  test "a scrolled option description copies without markers and preserves a note draft" do
+    test = self()
+    description = String.duplicate("examine the consequences carefully ", 10) |> String.trim()
+
+    payload = %{
+      single()
+      | options: [%{label: "First", description: description}, %{label: "Second"}]
+    }
+
+    state =
+      tui(
+        clipboard: fn text ->
+          send(test, {:copied, text})
+          :ok
+        end
+      )
+      |> info({:question, payload})
+
+    state = state |> press("n") |> type("keep this note")
+    before = state.tools.question_flow
+    view = question_view(state)
+    index = Enum.find_index(view.meta, &String.contains?(&1.text, "First"))
+    # Start on the option, then scroll while dragging to the final continuation.
+    state = mouse(state, "down", view.area.x, view.area.y + index - view.scroll)
+    state = Enum.reduce(1..30, state, fn _, acc -> press(acc, "page_down") end)
+    view = question_view(state)
+    last = Enum.find_index(view.meta, &String.contains?(&1.text, "Second")) - 1
+
+    state =
+      mouse(state, "drag", view.area.x + view.area.width - 1, view.area.y + last - view.scroll)
+
+    state = mouse(state, "up", view.area.x, view.area.y)
+    assert_receive {:copied, copied}
+    assert copied == "First — " <> description
+    assert typed(state) == "keep this note"
+    assert state.tools.question_flow.selected == before.selected
+    assert state.tools.question_flow.note_option == before.note_option
+    refute copied =~ "›"
+    refute copied =~ "[ ]"
+  end
+
+  test "preview mouse selection respects the side panel borders and wide characters" do
+    test = self()
+    payload = %{single() | options: [%{label: "First", preview: "界界 sample"}]}
+
+    state =
+      tui(
+        clipboard: fn text ->
+          send(test, {:copied, text})
+          :ok
+        end
+      )
+      |> info({:question, payload})
+
+    view = question_view(state, :visual)
+    row = Enum.find_index(view.meta, &String.contains?(&1.text, "sample"))
+    state = mouse(state, "down", view.area.x, view.area.y + row - view.scroll)
+    state = mouse(state, "drag", view.area.x + 12, view.area.y + row - view.scroll)
+    state = mouse(state, "up", view.area.x, view.area.y)
+    assert_receive {:copied, "界界 sample"}
+    assert state.tools.question_flow.selected == 0
+  end
+
+  test "transcript selection remains available above an open question" do
+    test = self()
+
+    state =
+      tui(
+        lines: [{:lmx, "transcript value"}],
+        clipboard: fn text ->
+          send(test, {:copied, text})
+          :ok
+        end
+      )
+      |> info({:question, single()})
+
+    pane = Screen.transcript_pane(state)
+    state = mouse(state, "down", pane.x + 1, pane.y + 1)
+    state = mouse(state, "drag", pane.x + 30, pane.y + 1)
+    state = mouse(state, "up", pane.x + 30, pane.y + 1)
+    assert_receive {:copied, text}
+    assert text =~ "transcript value"
+    assert state.tools.question_flow.call_id == "ask-1"
+  end
+
+  test "resizing between inline and side previews invalidates old selection coordinates" do
+    test = self()
+    payload = %{single() | options: [%{label: "First", preview: "sample value"}]}
+
+    state =
+      tui(
+        clipboard: fn text ->
+          send(test, {:copied, text})
+          :ok
+        end
+      )
+      |> info({:question, payload})
+
+    assert {:noreply, state} =
+             TUI.handle_event(%ExRatatui.Event.Resize{width: 53, height: 24}, state)
+
+    view = question_view(state)
+    state = mouse(state, "down", view.area.x, view.area.y)
+    state = mouse(state, "drag", view.area.x + 4, view.area.y)
+
+    assert {:noreply, state} =
+             TUI.handle_event(%ExRatatui.Event.Resize{width: 104, height: 24}, state)
+
+    expected = QuestionPanel.copy_text(state.tools.question_flow)
+    _state = press(state, "c", ["ctrl", "shift"])
+    assert_receive {:copied, ^expected}
+  end
+
+  test "keyboard copy includes previews and preserves an open question" do
+    test = self()
+    payload = %{single() | options: [%{label: "First", preview: "sample value"}]}
+
+    state =
+      tui(
+        clipboard: fn text ->
+          send(test, {:copied, text})
+          :ok
+        end
+      )
+      |> info({:question, payload})
+
+    flow = state.tools.question_flow
+    state = press(state, "c", ["ctrl", "shift"])
+    assert_receive {:copied, copied}
+    assert copied =~ "Which database?"
+    assert copied =~ "sample value"
+    assert state.tools.question_flow == flow
+    assert typed(state) == ""
   end
 
   test "single question takes over the input and waits for explicit review submission" do
@@ -95,17 +405,17 @@ defmodule Lemieux.TUI.QuestionFlowTest do
                     %{"answers" => [%{"selected" => ["pg"]}, %{"selected" => ["west"]}]}}
   end
 
-  test "left and right arrows cycle questions and retain a typed Other draft" do
+  test "Tab cycles questions while arrows edit a typed Other draft" do
     state = tui(session: fake_session(snapshot("01SESSION"))) |> info({:question, batch()})
     state = state |> press("down") |> press("down") |> press("enter") |> type("Central")
-    state = press(state, "right")
+    state = press(state, "tab")
     assert state.tools.question_flow.index == 1
     state = state |> press("right") |> press("right")
     assert state.tools.question_flow.index == 0
     assert state.tools.question_flow.other?
     assert typed(state) == "Central"
     assert screen(state) =~ "Central"
-    state = press(state, "left")
+    state = press(state, "back_tab")
     assert state.tools.question_flow.review?
   end
 

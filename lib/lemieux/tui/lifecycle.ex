@@ -16,6 +16,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Choices
     alias Lemieux.TUI.Colour
     alias Lemieux.TUI.Composer
+    alias Lemieux.TUI.ContinueSignal
     alias Lemieux.TUI.Events
     alias Lemieux.TUI.FirstRun
     alias Lemieux.TUI.Flash
@@ -165,6 +166,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp equipped(state, opts) do
       local? = local_terminal?(opts)
 
+      if local? and is_function(state.terminal.program_resume, 1) and
+           match?({:unix, _}, :os.type()),
+         do: ContinueSignal.watch()
+
       terminal =
         state.terminal
         |> Map.put(:background, Keyword.get(opts, :background, :unknown))
@@ -193,7 +198,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       # Preparation can finish after a resize, version notice, or local-model
       # discovery. Keep those while installing the resolved harness and session.
       previous_lines = state.lines
-      opts = Setup.with_harness(ready_opts)
+      opts = ready_opts |> Setup.with_harness() |> Keyword.put_new(:home, state.references.home)
 
       ready =
         opts
@@ -229,7 +234,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       ready =
         %{
           ready
-          | lines: previous_lines ++ ready.lines,
+          | lines: startup_lines(previous_lines, ready.lines),
             resume: %{ready.resume | startup_status: :ready}
         }
         |> Boot.observe(:screen, "Screen ready", "ok")
@@ -241,6 +246,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
       # `:prompt`, and what was typed and queued — goes now, unless an
       # opening question holds it (`Lemieux.TUI.History.hold/2`).
       Submission.continue_queued(ready)
+    end
+
+    # Hydration can republish a carried notice with new setup/MCP items under
+    # the same ID. Keep that newer row instead of restoring its loading copy.
+    defp startup_lines(previous, ready) do
+      republished = for {:notice_box, id, _items} <- ready, into: MapSet.new(), do: id
+
+      Enum.reject(previous, fn
+        {:notice_box, id, _items} -> MapSet.member?(republished, id)
+        _row -> false
+      end) ++ ready
     end
 
     # The queue staged before there was a session, which hydrating drops.
@@ -367,7 +383,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       state
       |> put_in([Access.key!(:resume), :monitor], nil)
       |> put_in([Access.key!(:resume), :down], reason)
-      |> Submission.mark_steers(:not_sent)
+      |> Submission.settle_steer(:not_sent)
       |> Turn.stop_processing()
       |> put_in([Access.key!(:conversation), Access.key!(:busy?)], false)
       |> TaskPanel.disconnected()
@@ -419,12 +435,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # Frames are computed on ticks, outside Screen.render/3.
     @doc false
     @spec start_habs(TUI.t()) :: TUI.t()
-    def start_habs(state), do: start_animation(state, StartupAnimation.default())
+    def start_habs(state), do: start_animation(state, StartupAnimation.default(), false)
 
     defp start_startup(%TUI{status: %{startup_animation: false}} = state), do: state
     defp start_startup(state), do: start_animation(state, state.status.startup_animation)
 
-    defp start_animation(state, settings) do
+    defp start_animation(state, settings, boot? \\ true) do
       token = make_ref()
       Process.send_after(self(), {:habs_tick, token}, @habs_frame_ms)
       animation = Art.new(settings["piece"], settings["options"], settings["parts"])
@@ -434,6 +450,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         state
         | overlay: %{
             frame: 0,
+            boot?: boot?,
             tick: token,
             animation: animation,
             art: art,
@@ -492,6 +509,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec resume_session(TUI.t(), String.t()) :: TUI.t()
     def resume_session(%TUI{resume: %{busy?: true}} = state, _id),
       do: Transcript.say(state, :lmx, "already resuming a session")
+
+    def resume_session(%TUI{conversation: %{busy?: true}} = state, _id),
+      do:
+        Transcript.say(
+          state,
+          :lmx,
+          "cancel or wait for this turn before resuming another session"
+        )
 
     def resume_session(%TUI{resume: %{start: nil}} = state, _id),
       do: Transcript.say(state, :lmx, "session resume is not available in this host")
@@ -661,6 +686,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         model_metadata: Session.model_metadata(session),
         efforts: Session.reasoning_efforts(session),
         fast_modes: Session.fast_modes(session),
+        priority_tiers: Session.priority_tiers(session),
         tool_statuses: tool_statuses(session, info),
         mcp: mcp_statuses(session, info),
         # Asked once, because a host profile is fixed for the life of a
@@ -718,8 +744,28 @@ if Code.ensure_loaded?(ExRatatui.App) do
           _other -> state
         end
 
-      restore_approval_cards(state, state.conversation.approvals)
+      state = restore_verification_phase(state, details.snapshot.entries)
+      state |> restore_approval_cards(state.conversation.approvals) |> report_resume()
     end
+
+    defp restore_verification_phase(%{conversation: %{busy?: true}} = state, entries) do
+      latest =
+        entries
+        |> Enum.reverse()
+        |> Enum.find(fn entry ->
+          entry.type == :extension_state and entry.payload["namespace"] == "lemieux.verify"
+        end)
+
+      case latest do
+        %{payload: %{"value" => %{"last" => %{"status" => "running", "command" => command}}}} ->
+          Events.phase(state, :verification, %{command: command})
+
+        _other ->
+          state
+      end
+    end
+
+    defp restore_verification_phase(state, _entries), do: state
 
     # What the session has already said about itself: its MCP servers and
     # request count (from `info/2`, when it answered), its plan, and the full
@@ -802,8 +848,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # before this process started is the shell's business, and it puts its own
     # back on the next prompt.
     @doc false
-    @spec stopping(TUI.t()) :: {:stop, TUI.t()}
-    def stopping(state) do
+    @spec stopping(TUI.t(), :quit | :sigterm | :restart) :: {:stop, TUI.t()}
+    def stopping(state, reason \\ :quit) do
+      if reason == :quit and state.terminal.program_resume,
+        do: state.terminal.program_resume.(:clear)
+
       state.terminal.title.("")
 
       {:stop, state}
@@ -817,7 +866,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
     process of its own rather than here.
     """
     @spec signalled(state :: TUI.t(), signal :: :sigterm) :: {:stop, TUI.t()}
-    def signalled(state, _signal), do: stopping(state)
+    def signalled(state, signal), do: stopping(state, signal)
+
+    @doc false
+    @spec report_resume(TUI.t()) :: TUI.t()
+    def report_resume(%{terminal: %{program_resume: report}, id: id} = state)
+        when is_function(report, 1) and is_binary(id) do
+      report.({id, state.references.cwd})
+      state
+    end
+
+    def report_resume(state), do: state
 
     @doc false
     @spec terminate(term(), TUI.t()) :: :ok

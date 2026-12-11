@@ -62,53 +62,41 @@ defmodule Lemieux.CLI.TUIStartupTest do
 
     id = "extension:#{inspect(HeldExtension)}"
 
-    for _pass <- 1..2 do
-      assert_receive {:initializing, task}
+    send(assert_initializing(app, id), :continue)
+    task = assert_initializing(app, id)
+    startup = :sys.get_state(app).user_state.resume.initial_task.pid
+    monitor = Process.monitor(startup)
+    send(task, :continue)
 
-      assert :ok =
-               LemieuxTest.Sync.state(app, fn state ->
-                 Enum.any?(
-                   state.user_state.terminal.boot.steps,
-                   &(&1.id == id and &1.status == "busy")
-                 )
-               end)
-
-      state = :sys.get_state(app).user_state
-      assert state.resume.startup_status == :loading
-      assert screen(state) =~ "Initialize #{inspect(HeldExtension)}"
-      assert Enum.any?(state.terminal.boot.steps, &(&1.id == :screen and &1.status == "busy"))
-      send(task, :continue)
-    end
-
-    try do
-      assert :ok = LemieuxTest.Sync.state(app, &(&1.user_state.resume.startup_status == :ready))
-    rescue
-      error in ExUnit.AssertionError ->
-        # Preserve the ordinary event deadline and include where startup stopped.
-        # A coverage-only failure otherwise reports just the observer's mailbox.
-        state = :sys.get_state(app).user_state
-
-        workers =
-          tasks
-          |> Task.Supervisor.children()
-          |> Enum.map(&Process.info(&1, [:current_stacktrace, :status, :message_queue_len]))
-
-        reraise %{
-                  error
-                  | message:
-                      error.message <>
-                        "\nStartup status: #{inspect(state.resume.startup_status)}" <>
-                        "\nBoot steps: #{inspect(state.terminal.boot.steps)}" <>
-                        "\nStartup workers: #{inspect(workers, limit: :infinity)}"
-                },
-                __STACKTRACE__
-    end
-
+    # The local task has sent its result to the app before it exits. Read
+    # the applied state after that handoff, including when the app has
+    # already handled the reply before the test process runs again.
+    assert_receive {:DOWN, ^monitor, :process, ^startup, :normal}
+    :ok = LemieuxTest.Sync.state(app, &(&1.user_state.resume.startup_status == :ready))
     ready = :sys.get_state(app).user_state
+    assert ready.resume.startup_status == :ready
     assert ready.overlay == nil
     assert Enum.find(ready.terminal.boot.steps, &(&1.id == id)).status == "ok"
     assert Enum.find(ready.terminal.boot.steps, &(&1.id == :screen)).status == "ok"
     GenServer.stop(app)
     Runtime.stop_sessions(runtime)
+  end
+
+  defp assert_initializing(app, id) do
+    assert_receive {:initializing, task}
+
+    assert :ok =
+             LemieuxTest.Sync.state(app, fn state ->
+               Enum.any?(
+                 state.user_state.terminal.boot.steps,
+                 &(&1.id == id and &1.status == "busy")
+               )
+             end)
+
+    state = :sys.get_state(app).user_state
+    assert state.resume.startup_status == :loading
+    assert screen(state) =~ "Initialize #{inspect(HeldExtension)}"
+    assert Enum.any?(state.terminal.boot.steps, &(&1.id == :screen and &1.status == "busy"))
+    task
   end
 end

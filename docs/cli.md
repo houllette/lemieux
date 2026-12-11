@@ -32,7 +32,7 @@ harness-learning commands) and `desktop` (`lmx desktop`).
 | `lmx fork SESSION [CUT]` | Copy a conversation so you can branch from it |
 | `lmx request SESSION ID` | Print the canonical request behind one recorded model call |
 | `lmx explain` | Print, as JSON, what a new session would start with, without calling a model |
-| `lmx mcp list\|trust\|untrust\|import` | Manage MCP servers ([plugins, extensions and MCP](#plugins-extensions-and-mcp-servers)) |
+| `lmx mcp add\|list\|trust\|untrust\|import` | Manage MCP servers ([plugins, extensions and MCP](#plugins-extensions-and-mcp-servers)) |
 | `lmx plugin install\|list\|remove` | Save or forget Claude Code-compatible plugins |
 | `lmx extension new\|list` | Write or list your own Elixir extensions |
 | `lmx skills` | List the Agent Skills a session finds, where each came from, and whether it is enabled |
@@ -182,6 +182,15 @@ are on, and `req N/M` when a request cap is set. A live row at the foot of
 the transcript says what the turn is doing right now: `thinking (40s)`,
 `running bash (2m)`, `waiting for your approval of bash`.
 
+In a narrow window, the version, directory and session name stay fixed while
+metadata to their right scrolls one terminal column every 250 ms. A very long
+identity is shortened with an ellipsis. The status line uses stationary groups
+of complete stats: each group stays for five seconds, then the next group
+appears, repeating after every stat has been shown. A stat too wide for its
+own page is explicitly shortened with an ellipsis. The permission mode stays
+fixed, incoming transcript additions preserve progress, and a wide enough
+window shows everything statically.
+
 **When it ends.** On a clean exit, `lmx` prints where the conversation went:
 ``lmx: session NAME is saved · `lmx --resume NAME` resumes it`` (with `-C DIR`
 when the session worked in another directory). This names the session you just
@@ -200,7 +209,10 @@ Besides the conversation, the terminal UI gives you:
   preferred and recent models first, then the rest by release date, with
   deprecated models marked near the end;
 - a Todo List above the input while a task is open, with its revision and
-  completion count; `todo` receipts use colored Completed, In progress and
+  completion count; F5 or its title opens the full wrapped list, and Alt-M
+  minimizes or expands the pinned view. The inspector scrolls with arrows,
+  PgUp/PgDn and Home/End; M toggles the pinned view and Esc returns to the
+  draft. Completed lists stay available through F5. `todo` receipts use colored Completed, In progress and
   Pending labels, and separate tool groups have a blank row between them;
 - edits, writes and patches drawn as numbered diffs, and the full output of
   any recent tool call a Ctrl-O away;
@@ -211,6 +223,11 @@ Besides the conversation, the terminal UI gives you:
 - a desktop notification (OSC 9 and the bell) when a long turn ends or a turn
   waits for you; Alt-N turns it off until you quit, `"notifications": false`
   for good;
+- program status ([OSC 7501](https://www.superlogical.com/rex/docs/build/program-status))
+  for terminals and multiplexers that display agent activity: working, waiting
+  for permission or an answer, finished, or failed. Reports use `app=lemieux`
+  and stay enabled when desktop notifications are off. Cancellation reports
+  idle; quitting clears the screen's status. Unsupported terminals ignore it;
 - a follow-up hint in the empty input box after a turn, taken with Tab. It is
   guessed from what the turn's tools did, never by a model call;
 - the repository's instructions, skills and legacy slash commands, and the
@@ -253,21 +270,43 @@ build show notices only. A source checkout checks nothing on its own:
 `mix deps.get` and restart `mix lmx`. `lmx run` and embedded hosts never
 check. See [Updates from the TUI](releases.md#updates-from-the-tui).
 
-**Fast service.** `/fast` toggles fast mode; `/fast on` and `/fast off` select
-it explicitly. `/fast ultrafast` is offered only when the model catalog and
-active transport support that tier. The choice is saved with the session and
-cleared when switching to an unsupported model or connection. Capability is
-not subscription entitlement: the provider still authorizes each request.
-With the pinned provider library, supported direct OpenAI and Codex models
-expose service tiers; Anthropic and gateways without a declared transport
-contract do not.
+**Request priority.** `/priority` opens the active model's service-tier picker.
+Standard uses the connection's baseline and appears selected for sessions
+using its implicit default. Flex, Fast, and Ultrafast appear when the catalog
+or route advertises a wire mapping. The saved selection applies from the next
+request, including another request in the same turn. The header shows the
+requested nonstandard tier. Reasoning effort remains a separate setting.
+`/fast`, `/fast on`, `/fast off`, and `/fast ultrafast` continue to work for
+existing workflows and saved sessions.
+
+Ixway uses its advertised `ixway_priority_tiers` or legacy `ixway_fast_modes`.
+Catalog availability describes request compatibility. The provider determines
+regional availability, account access, and the tier actually served. The
+pinned catalog enables Flex for GPT-6.1 Sol and Groq GPT-OSS 120B. GPT-6.2 Sol,
+GPT-6.2 Astra and Bedrock models have no Flex mapping in this catalog.
+[OpenAI Flex](https://developers.openai.com/api/docs/guides/flex-processing) ·
+[Bedrock service tiers](https://docs.aws.amazon.com/bedrock/latest/userguide/service-tiers-inference.html) ·
+[Groq Flex](https://console.groq.com/docs/flex-processing)
+
+**Codex account models.** The Codex subscription picker fetches visible models
+for the same account and access credential used by the existing ReqLLM Codex
+transport. Discovery runs in the background, caches successful results for five
+minutes, and checks for changed sign-ins every 30 seconds. Explicit ReqLLM OAuth
+file overrides take precedence over native Codex borrowing. Discovery reads no
+refresh tokens and never refreshes credentials or runs inference. `--config none`
+skips native sign-in discovery. Custom inference endpoints are not guessed.
+Failures show a notice and preserve the selected model, recent choices, and
+provider-scoped model/effort preferences; newly returned IDs remain selectable
+even before bundled metadata knows about them. Account changes discard the
+previous catalog. This uses the existing Codex backend route, whose token and
+endpoint contract differs from the public [Sign in with ChatGPT catalog](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference).
 
 ### Keys
 
 | Key | What it does |
 | --- | --- |
-| Enter | Send the input, or take the highlighted suggestion. A suggestion that needs an argument opens its next menu. While the agent works, Enter sends a [steer](#steering-and-the-queue) |
-| Tab | Fill the highlighted suggestion; in an empty box, take the follow-up hint; while the agent works, queue the draft |
+| Enter | Take the highlighted suggestion, including while the agent works. A suggestion that needs an argument opens its next menu. With no menu, send the input, or a [steer](#steering-and-the-queue) during a turn |
+| Tab | Fill the highlighted suggestion, including while the agent works; with no menu, take the follow-up hint in an empty idle box, or queue the draft during a turn |
 | Shift-Enter | New line, where the terminal reports Shift with Enter |
 | Ctrl-J, or `\` at the end of a line then Enter | New line, in any terminal |
 | Up / Down | Move through suggestions or the lines of a draft; Up at the first line browses history, Down on the current draft moves to its end |
@@ -275,7 +314,11 @@ contract do not.
 | Ctrl-R | Search input history across sessions; Enter or Tab takes an entry, Esc restores the draft |
 | Ctrl-G | Edit the draft in `$VISUAL` or `$EDITOR` (`vi` when neither is set); not on native Windows yet |
 | Ctrl-V | Attach the image on the clipboard as an `@path` reference |
-| Shift-Up, or click Tasks | Open native background tasks: status, live logs, cancellation and observation controls |
+| Shift-Up, F6, or click Tasks | Open native background tasks: status, live logs, cancellation and observation controls; in a multiline draft use F6 or the badge |
+| Shift-Up / Shift-Down in a multiline draft | Extend or shrink the text selection across visible lines, including soft-wrapped lines |
+| Shift-Down / Esc in Tasks | Close the task list or output inspector and return to the draft; nested forms keep their editing keys, with Esc going back |
+| F5 or click Todo List | Inspect all Todo items, including wrapped titles and subtasks; Esc closes |
+| Alt-M | Minimize or expand the pinned Todo List to a one-row summary |
 | Ctrl-O | Page through the full output of recent tool calls (less-style keys, ←/→ between outputs, q or Esc to close) |
 | Page Up / Page Down | Scroll the transcript a page |
 | Ctrl-Shift-Up / Ctrl-Shift-Down | Scroll the transcript three rows |
@@ -316,17 +359,35 @@ the mouse wheel to scroll the conversation. Terminal.app also sends
 Shift-Up / Shift-Down as plain arrows, which browse history there. Use the
 clickable Tasks badge or F6 to open Tasks when Shift-Up is not reported.
 
+In Tasks, each list row's descriptive summary and the Result/Output body use
+muted grey italics. Task names, states, elapsed times, headings and controls
+keep their existing appearance; expanded shell source keeps its code styling.
+
+Select a running command or agent and click **[c Stop task]**, or press **c**
+then **y** to confirm. The confirmation names the selected task and says when
+the action stops an entire writer batch. The control stays first in compact
+menus. Cancellation shows progress, refreshes the task state and keeps retained
+output. Completed tasks cannot be stopped; external sources support observation
+only. **[s Pause tracking]** pauses observation while the underlying work continues.
+
+An answer can be followed by automatic verification. The activity row says
+`verifying COMMAND`; the turn stays busy and queued questions wait until the
+check and any bounded repair turn finish. **Post-answer verification** in Tasks
+shows elapsed time and bounded output. **Stop task** cancels that check, keeps
+the answer and ends verification without requesting a repair. Cancelling the
+whole turn also stops the check and records its cancellation. Required delegate
+results are collected before their tool returns; intentional later background
+results are labeled **Follow-up · new results** when they start a fresh response.
+
 ### Steering and the queue
 
 While a turn runs, typing in the input box shows `Enter steer · Tab queue`
 below it.
 
-- **Enter sends a steer.** It reaches the model with its next request; the
-  steer box reads `queued for next model request · /unsteer takes it back`.
-  Only one steer waits at a time. `/unsteer` or Alt-Z takes it back until the
-  next request starts, and answers `steer revoked before the next model
-  request`, `steer already sent`, `no steer is waiting` or `the session
-  stopped before the steer was sent`. Cmd-Z does the
+- **Enter sends a steer.** The text stays visible while it waits for the
+  parent's next model request. To direct a specific child, use **Steer agent**
+  in Tasks. Only one parent steer waits at a time. `/unsteer` or Alt-Z takes it
+  back until the next request is assembled. Cmd-Z does the
   same only in a terminal that reports the Command key (the kitty keyboard
   protocol); Terminal.app, iTerm2 and VS Code keep Cmd-Z for their own Undo.
   A steer whose turn stopped first is marked `turn stopped before delivery`.
@@ -347,6 +408,10 @@ reads as history.
   text as the transcript scrolls or streams, and is copied when you release
   (the status line shows how many characters). Dragging past the top or
   bottom edge scrolls and keeps selecting. A click or Esc clears it.
+- **Click a code snippet** to copy the whole source block on release, even
+  while it is still streaming. Frames and fence labels are omitted; source
+  whitespace is retained and visual wraps are rejoined. Drag to copy part
+  of a block. A link inside the snippet keeps its click-to-open action.
 - **Click a link** to open it. An http(s) address opens in the browser. A
   local file that is text opens in a text editor; a file whose type can
   launch or run code (`.app`, `.command`, `.sh`, `.exe`, `.bat`, `.ps1`,
@@ -374,11 +439,13 @@ links to the docs, issues and questions at the end.
 | `/model [SPEC]` | Show or select a model within the current provider |
 | `/provider [NAME]` | Show or select a provider; switching provider is how you reach another provider's models |
 | `/effort [LEVEL]` | Show or select a reasoning effort the model supports |
-| `/fast [on \| off \| ultrafast]` | Toggle faster service for subsequent requests; shown only for supported models and connections. May cost more and requires provider account access |
+| `/priority [TIER]` | Choose Flex, Standard, Fast, or Ultrafast where supported |
+| `/fast [on \| off \| ultrafast]` | Compatibility shortcut for faster service |
 | `/new` | Start a new session: fresh name, transcript and usage totals |
-| `/resume [SESSION \| all]` | List this directory's sessions, most recently active first, or switch to one; `all` lists every directory's |
+| `/resume [SESSION \| all]` | Open the **This folder** picker or resume a specific session. `all` opens **All sessions** |
 | `/compact` | Summarize the earlier conversation now |
 | `/context` | Draw what is filling the context window |
+| `/usage [refresh]` | Fetch provider account spend or subscription quota; reuse a report for up to one minute |
 | `/cancel` | Stop the running turn (Ctrl-C does the same) |
 | `/unsteer` | Take back the steer waiting for the next model request |
 | `/retry` | Send the request that failed again, keeping everything before it |
@@ -409,6 +476,8 @@ links to the docs, issues and questions at the end.
 | `/reflect` | Review the session and suggest prompt, skill, extension or harness improvements (experimental) |
 | `/reflect opportunities` | The same review, as records written to the feedback ledger |
 | `/feedback [TEXT]` | Record what should have gone differently, anchored to a moment in this session |
+| `/feedback bug [TEXT]` | Prepare a sanitized report of the latest turn's internal errors for review |
+| `/feedback bug submit` | Explicitly submit the reviewed draft to the repository; edits require a new preview |
 
 With the Elixir extension (`--elixir`, or in an Elixir project) there are
 three more: `/elixir` toggles the Elixir-only tool profile, `/attach [NODE]`
@@ -448,6 +517,18 @@ extension parked it, the card also shows the mode, why it asked and numbered
 `/deny` answer by call id when several wait. The screen waits as long as it
 takes, and the call's own deadline is paused meanwhile. An `ask_user`
 question opens a panel with suggestions, an Other answer and a review step.
+
+`ask_user` blocks by default. The agent may opt an optional question into
+`mode: "deferred"` and continue independent work while the panel remains
+answerable. A pending receipt completes the tool call; the later answer is
+identified and delivered once at the next request boundary. Required decisions
+keep blocking, and an unanswered question grants no approval. Only one batch
+can await an answer. If independent work finishes first, the panel stays open
+and lmx continues the task when you submit the batch, within the original turn
+budget. Embedded hosts can opt into that behavior with `Session.answer/4`.
+Timeouts and cancellation never start a request. Pending attention survives
+resume until its original deadline, while forks inherit neither pending
+questions nor undelivered answers.
 
 **`/resume`** skips sessions that were opened and left without a prompt. A
 session already open in another `lmx` cannot be resumed; the message names
@@ -545,6 +626,51 @@ the conversation, so only the newest three prompts that carried attachments
 keep them; older ones carry a note naming the file, and the model reads it
 again with `read` if it still needs it. `/context` draws what is filling the
 window; see [Terminal UI](terminal-ui.md#context-draws-the-window).
+
+### Provider account usage
+
+`/usage` fetches account reports without calling a model, including while the
+agent is working. `/context` shows this session's context and token accounting;
+run spending caps are local policy. Neither is a provider account balance.
+Reports show their scope, units, reporting window and fetch time. Missing
+amounts and reset times stay `unknown`. A failed refresh affects that account
+only; prior successful data may remain visible with a `STALE` label. Results
+are cached for up to one minute; `/usage refresh` fetches again. There is no
+background polling.
+
+Enter on the highlighted `/usage` runs it immediately. A fetching acknowledgement
+appears while the report runs; failures and timeouts appear in the transcript,
+and `/usage refresh` can retry them without interrupting the active turn.
+
+- OpenRouter reports spend for the configured API key's daily, weekly and
+  monthly windows, plus its reported remaining key allowance. Other keys in
+  the account are outside that scope.
+- OpenAI and Anthropic organization cost reports require an already-authorized
+  admin reporting key. Point `providers.openai.usage_api_key_env` or
+  `providers.anthropic.usage_api_key_env` at its environment variable; the
+  defaults are `OPENAI_ADMIN_KEY` and `ANTHROPIC_ADMIN_KEY`. A private
+  `usage_api_key` value is also supported. OpenAI's optional `usage_project_id`
+  narrows the report to one project. Reports cover month to date in UTC;
+  Anthropic's endpoint excludes Priority Tier costs. Missing authorization or
+  incomplete reports are explained rather than replaced with session estimates.
+- Codex subscription quotas use the installed Codex app-server's read-only
+  account methods. The helper uses an isolated temporary home and only the
+  existing access token from the configured Codex sign-in. It never starts a
+  model turn, opens a browser, consumes a quota reset, takes refresh ownership
+  or rewrites the original sign-in. Every reported quota window is shown with
+  its actual duration and reset time. An unavailable or older incompatible
+  app-server leaves the quota unknown.
+- Other providers, registered routes and custom inference endpoints are
+  listed as unsupported until they have an account-reporting capability.
+  Credentials are never sent to an inferred reporting URL or an unconfigured
+  provider. Embedded hosts can supply an `account_usage:` reporting callback
+  to their dispatcher/TUI, keeping reporting policy outside the library loop.
+
+The reporting contracts are documented by
+[OpenRouter](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-api-key),
+[OpenAI organization costs](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/costs),
+[Anthropic](https://platform.claude.com/docs/en/manage-claude/usage-cost-api), and
+[Codex account RPC](https://learn.chatgpt.com/docs/app-server).
 
 ## One-shot command
 
@@ -693,8 +819,8 @@ events follow it. A refusal before a session exists has no `session` record.
 | `error` | `category`, `message` |
 | `result` | as in `json` |
 
-Both JSON formats keep the model's text exactly; DEL and C1 control
-characters are escaped as `\u00XX`. In `stream-json`, standard error carries
+Both JSON formats write UTF-8 in every locale and preserve the model's text.
+DEL and C1 control characters are escaped as `\u00XX`. In `stream-json`, standard error carries
 nothing for the run itself, though a failure before a session exists still
 writes its sentence there.
 
@@ -746,7 +872,9 @@ model, `lmx` tries, in order:
   `--continue`. Other paths on the command line are still read from where you
   ran `lmx`.
 - `-c` / `--continue` (terminal UI and `lmx run`) resumes the newest session
-  that ran in this directory. `/resume` lists sessions by last activity.
+  that ran in this directory. `/resume` opens a searchable picker ordered by
+  last activity. Tab and Shift+Tab switch between **This folder** and **All
+  sessions**. Use the arrow keys and Enter to resume, or Esc to dismiss.
 - A flag that belongs to another command is named as such (`--model does not
   apply to lmx log`), and a missing or mistyped value says so.
 - A prompt goes to `lmx run`, to the terminal UI with `--prompt`, or into
@@ -865,7 +993,12 @@ variable; an empty or blank variable counts as unset, so the config file's
 value applies.
 `lmx explain` shows the limits in effect under `settings`.
 
-- `max_turns` (default 400) bounds one prompt.
+- `max_turns` (default 400) bounds one prompt's model requests, including its
+  in-turn provider retries. The repeat and cycle guard is independent. A
+  turn that reaches the ceiling reports the used and allowed request counts.
+  A late result whose continuation shares a spent allowance stays in the
+  session for your next prompt. For a larger task, reopen with
+  `lmx --resume SESSION --max-turns N` and ask to continue.
 - `max_requests` counts the session's own provider requests, retries and
   compaction included. The repository scout's requests have their own caps
   ([below](#delegated-repository-investigation)); use `--no-delegate` when
@@ -1090,6 +1223,10 @@ lmx run --resume SESSION "Continue with the next failing test"
 lmx run -c "Now fix the next one"
 ```
 
+If an explicit session ID or name is missing or ambiguous, `lmx --resume`
+reports the problem on standard error and exits with status 2 before opening
+the terminal UI.
+
 A resumed session is given the conversation itself: the model sees every
 earlier prompt, answer and tool result, rebuilt from the transcript, and the
 terminal UI redraws it and refills its input history. The transcript restores
@@ -1153,6 +1290,7 @@ recovery work, but the result may not be a conversation a provider accepts.
 | `lmx plugin list` / `remove NAME\|PATH` | Lists or forgets saved plugins; cloned files stay |
 | `lmx extension new NAME [--dir D]` | Writes a one-file script extension under `~/.lmx/extensions/NAME` |
 | `lmx extension list` | Says, for each installed extension, whether this `lmx` would load it |
+| `lmx mcp add --local\|--global [NAME]` | Add an HTTP or stdio server with explicit scope; [MCP setup](mcp.md#add-a-server-to-lmx) covers descriptors, secrets and interactive OAuth |
 | `lmx mcp list` | Your servers, and whether the repository's `.mcp.json` is trusted |
 | `lmx mcp trust [--yes]` / `untrust` | Shows what the repository's servers would run; records trust only with `--yes` |
 | `lmx mcp import claude\|codex` | Copies servers into `"mcp_servers"`: from Claude Code, the user-scope servers in `~/.claude.json`; from Codex, `~/.codex/config.toml`. Servers you already have keep what you wrote |
@@ -1396,6 +1534,29 @@ answered with a number, a word or a blank line for the default. It writes to
 the same ledger as `lmx feedback`, in the same shape, and never touches the
 transcript. While it is open, every typed line is an answer; `/cancel`
 discards it. It is refused mid-turn, when a typed line is a steer.
+
+#### Sanitized bug reports
+
+Unexpected failures inside Lemieux show a muted reporting hint immediately
+after the error, and a red error count when the turn ends, including after
+successful recovery. Command exit codes, project test failures, provider
+errors, budget refusals and cancellations do not by themselves count as bugs.
+
+`/feedback bug [TEXT]` prepares the latest errored turn as a private Markdown
+draft under `~/.lmx/bug-reports` (beside a relocated sessions directory).
+`/feedback bug turn SEQ [TEXT]` selects an older error-summary entry by its
+transcript sequence. The report uses the same anchored feedback ledger, with
+type `bug`. It includes the version and bounded internal stack locations;
+the full diagnostic remains in the local transcript. No conversation, tool
+input/output or exception message is attached by default.
+
+Read the preview and edit the exported file to add reproduction steps and
+remove anything private. `/feedback bug submit` uses an already-authenticated
+GitHub CLI to submit to `houllette/lemieux`. If the file changed, the command
+sanitizes it and shows another preview; submit again after reviewing it.
+Preparation never publishes or calls a model. Without GitHub authentication,
+the file remains available to copy into an issue yourself. Failed submission
+preserves the draft; check the repository before retrying an ambiguous result.
 
 ## Validated final JSON
 

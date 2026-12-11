@@ -117,7 +117,7 @@ defmodule Lemieux.CLI.Help do
       lmx status [options]          Inspect local extension readiness
       lmx learning [COMMAND]        Inspect, undo or opt out of scoped experience
       lmx explain [options]         Show what a session would start with (JSON)
-      lmx mcp list|trust|import     Manage MCP servers (lmx help mcp)
+      lmx mcp add|list|trust|import     Manage MCP servers (lmx help mcp)
       lmx plugin install|list|remove Manage Claude Code-compatible plugins
       lmx extension new|list        Write or list your own Elixir extensions
       lmx skills [--json]           List the skills a session finds, and from where
@@ -286,10 +286,15 @@ defmodule Lemieux.CLI.Help do
       input_modalities      ["text", "image", "pdf"] for a model the catalog
                             does not know, so tools can show it attachments
       auto_compaction       false: a session never compacts on its own
+      compaction_window_cap positive token count (default 200000), or null
+                            to plan compaction against the full model window
       theme, themes, keys   the terminal UI's colours and key bindings
       mouse                 false gives the mouse back to the terminal
       notifications         false stops the terminal UI ringing when a turn
                             ends or needs you (default true)
+      rex_tab_name          false disables automatic naming of single-pane Rex tabs
+      program_status_title  true adds the session label to OSC 7501 reports
+                            (default false)
       watches               false, or {follow_up, sources}: observe existing
                             jobs; notification only unless authorized
       disabled_extensions   shipped extensions to leave out: planning, verify,
@@ -344,6 +349,10 @@ defmodule Lemieux.CLI.Help do
     "allow", "deny" and "ask" take Claude Code-style rules: "Bash(npm test:*)",
     "Edit(src/**)", "Read", "mcp__server__tool". Deny always wins. "Always
     allow" answers are remembered per repository under ~/.lmx/permissions.
+    An explicitly enabled OS sandbox denies access to ~/.lmx and known credential
+    locations even in full_auto. Switching to full-auto in-session disables the
+    implicit sandbox for subsequent operations. Edit explicitly protected config
+    from your own terminal; see lmx help sandbox.
     In lmx run nobody can answer, so a call that would ask is refused
     ("non_interactive": "allow" changes that). In the terminal UI, Shift-Tab
     steps through the modes once permissions are on.
@@ -359,7 +368,7 @@ defmodule Lemieux.CLI.Help do
 
     Runs commands inside macOS Seatbelt or Linux bubblewrap: writes only to
     the working directory, temporary directories and tool caches, and no
-    network beyond loopback. Hidden from commands and file tools alike,
+    network beyond loopback. Access denied to commands and file tools alike,
     if they exist when the sandbox starts:
 
     #{hidden_paths()}
@@ -371,7 +380,9 @@ defmodule Lemieux.CLI.Help do
     Keys: backend (auto|seatbelt|bubblewrap), network, localhost, writable,
     hidden. A sandbox that was asked for and cannot start stops lmx rather
     than running without it. The eval node, MCP servers, hooks and web
-    tools run outside it.
+    tools run outside it. Denials may appear as Operation not permitted
+    (EPERM) or permission denied. This list protects known credential and
+    harness locations; it does not cover every secret on the machine.
     """
   end
 
@@ -379,6 +390,20 @@ defmodule Lemieux.CLI.Help do
     """
     Usage: lmx mcp list | lmx mcp trust [--yes] | lmx mcp untrust
            lmx mcp import claude|codex
+           lmx mcp add --global|--local [--transport http] NAME URL
+           lmx mcp add --global|--local NAME -- COMMAND [ARGS]
+
+    Add requires an explicit scope: --global uses the active personal config
+    (--config, LMX_CONFIG or ~/.lmx/config.json); --local uses the repository
+    root's .mcp.json. --replace permits replacing an existing name. Headers
+    and environment entries use repeated --header NAME=VALUE and --env NAME=VALUE
+    before --. Secret values are saved as ${NAME} references. Saving starts
+    no server when piped or with --non-interactive. Interactive add connects,
+    signs in through the browser when needed, and reports the discovered tools.
+    Failed sign-in keeps the configuration; /mcp, select it and r retries.
+    list accepts --local or --global too.
+
+    Example: lmx mcp add --global --transport http linear https://mcp.linear.app/mcp
 
     MCP servers come from four places:
 
@@ -530,6 +555,7 @@ defmodule Lemieux.CLI.Help do
   defp text("acp") do
     """
     Usage: lmx acp [agent options]
+           lmx acp setup [agent options]
 
     Serves ACP versions 1 and 2 over newline-delimited JSON-RPC on stdio.
     Configure your editor to launch lmx with args ["acp"]. Credentials,
@@ -537,10 +563,12 @@ defmodule Lemieux.CLI.Help do
     Standard output is reserved for protocol packets. Disconnecting cancels
     active work and releases session locks.
 
-    Supports text/resource links, streaming, tool approval, session list,
-    load/resume/close and cancellation. Images, audio, additional workspace
-    roots and client file/terminal delegation are unsupported. See docs/acp.md
-    for the versioned contract and optional question/steering extensions.
+    Setup saves model/provider configuration in a terminal without a model
+    request. Editors supporting terminal authentication can offer it directly.
+    Supports streaming, approvals, session history, cancellation, standard
+    model/reasoning controls, forms and v1 editor text access. Images, audio,
+    additional roots and client terminal delegation are unsupported.
+    See docs/acp.md for Zed setup and the versioned capability contract.
     """
   end
 

@@ -28,6 +28,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Notices
     alias Lemieux.TUI.Notify
     alias Lemieux.TUI.Pager
+    alias Lemieux.TUI.PlanPanel
     alias Lemieux.TUI.Pointer
     alias Lemieux.TUI.Policy
     alias Lemieux.TUI.ResourceIndex
@@ -56,8 +57,33 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec key(ExRatatui.Event.Key.t(), TUI.t()) :: reply()
-    def key(event, state),
-      do: act(Keys.action(state.status.keys, event), event, reveal_cursor(state))
+    def key(event, state) do
+      action = Keys.action(state.status.keys, event)
+      state = reveal_cursor(state)
+
+      if draft_selection?(event, state, action),
+        do: edit(event, state),
+        else: act(action, event, state)
+    end
+
+    # Shift+Up opens Tasks only outside multiline editing. At the draft's
+    # boundaries it remains an editing key too, rather than falling through
+    # to a panel or transcript action when the caret cannot move farther.
+    # Rebound actions and other Tasks bindings retain their host meaning.
+    defp draft_selection?(
+           %ExRatatui.Event.Key{code: code, modifiers: ["shift"]} = event,
+           state,
+           action
+         )
+         when code in ["up", "down"],
+         do: action == Keys.action(event) and multiline_draft?(state)
+
+    defp draft_selection?(_event, _state, _action), do: false
+
+    @doc false
+    @spec multiline_draft?(state :: TUI.t()) :: boolean()
+    def multiline_draft?(state),
+      do: Layout.input_height(typed_value(state), Screen.panes(state).input.width) > 3
 
     @doc false
     @spec reveal_cursor(TUI.t()) :: TUI.t()
@@ -75,6 +101,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec blink(TUI.t(), reference()) :: {:noreply, TUI.t()}
     def blink(%TUI{terminal: %{cursor_blink: %{tick: tick}}} = state, tick) do
       Process.send_after(self(), {:cursor_blink, tick}, @cursor_blink_ms)
+
+      state =
+        update_in(
+          state.terminal.cursor_blink,
+          &Map.update(&1, :frame, 1, fn frame -> frame + 1 end)
+        )
+
       {:noreply, update_in(state.terminal.cursor_blink.visible?, &(!&1))}
     end
 
@@ -140,11 +173,28 @@ if Code.ensure_loaded?(ExRatatui.App) do
       {:noreply, edited(state)}
     end
 
+    defp act(:todos, _event, state), do: {:noreply, PlanPanel.open(state)}
+    defp act(:toggle_todos, _event, state), do: {:noreply, PlanPanel.toggle(state)}
+
     defp act(:tasks, _event, state), do: {:noreply, TaskPanel.open(state)}
 
     defp act(:pager, _event, state), do: {:noreply, Pager.open(state)}
     defp act(:history_search, _event, state), do: {:noreply, HistorySearch.open(state)}
-    defp act(:external_editor, _event, state), do: {:noreply, external_edit(state)}
+
+    defp act(:external_editor, _event, %TUI{terminal: %{editor: nil}} = state),
+      do: {:noreply, external_edit(state)}
+
+    defp act(:external_editor, _event, %{terminal: %{hover: %{suspended?: true}}} = state),
+      do: {:noreply, state}
+
+    defp act(:external_editor, _event, state) do
+      # The runtime must apply Hover's reset before the blocking handoff.
+      # A self-message keeps terminal polling in this process paused while
+      # the editor runs, but lets this transition finish first.
+      send(self(), :external_edit)
+      {:noreply, put_in(state.terminal.hover.suspended?, true)}
+    end
+
     defp act(:paste_image, _event, state), do: {:noreply, ImageAttachment.request(state)}
     defp act(:cycle_mode, _event, state), do: {:noreply, Policy.cycle(state)}
     defp act(:toggle_notifications, _event, state), do: {:noreply, Notify.toggle(state)}
@@ -267,7 +317,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       if state.tools.question_flow.other? or not is_nil(state.tools.question_flow.note_option),
         do: :ok = ExRatatui.textarea_insert_str(state.input, line_endings(content))
 
-      {:noreply, state}
+      {:noreply, reveal_cursor(state)}
     end
 
     def paste(
@@ -335,23 +385,23 @@ if Code.ensure_loaded?(ExRatatui.App) do
          when not is_nil(number),
          do: History.queue_draft(state)
 
-    defp complete_or_edit(_event, %{conversation: %{busy?: true}} = state) do
-      if String.trim(typed_value(state)) == "",
-        do: {:noreply, state},
-        else: History.queue_draft(state)
-    end
-
-    defp complete_or_edit(event, state), do: complete_or_edit_regular(event, state)
-
-    defp complete_or_edit_regular(event, state) do
+    defp complete_or_edit(event, state) do
       case completions(state) do
         [] ->
-          accept_followup(event, state)
+          complete_without_menu(event, state)
 
         matches ->
           complete(state, matches)
       end
     end
+
+    defp complete_without_menu(_event, %{conversation: %{busy?: true}} = state) do
+      if String.trim(typed_value(state)) == "",
+        do: {:noreply, state},
+        else: History.queue_draft(state)
+    end
+
+    defp complete_without_menu(event, state), do: accept_followup(event, state)
 
     # Tab means "take what is being offered". With nothing in the box that is
     # the follow-up hint, which is the only thing on screen it could mean —
@@ -372,8 +422,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
          when not is_nil(number),
          do: History.queue_draft(state)
 
-    defp complete_or_submit(%{conversation: %{busy?: true}} = state), do: Submission.submit(state)
-
+    # Visible choices have the same meaning while working. The command's
+    # own policy decides whether its completed value may run during a turn.
     defp complete_or_submit(state) do
       case completions(state) do
         [] -> continue_or_submit(state)
@@ -384,6 +434,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # A line ending in a backslash continues on the next one, as it does in a
     # shell: the fallback for a terminal that sends Shift+Enter as a plain
     # Enter, where the key table's `ctrl-j` is the other way to a newline.
+    defp continue_or_submit(%{conversation: %{busy?: true}} = state),
+      do: Submission.submit(state)
+
     defp continue_or_submit(state) do
       typed = typed_value(state)
 
@@ -399,10 +452,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # exits, deliberately: the terminal is the editor's until then, and this
     # process is also the one that would otherwise be reading its keys. See
     # `Lemieux.TUI.ExternalEditor`.
-    defp external_edit(%TUI{terminal: %{editor: nil}} = state),
+    @doc false
+    @spec external_edit(state :: TUI.t()) :: TUI.t()
+    def external_edit(%TUI{terminal: %{editor: nil}} = state),
       do: Flash.show(state, "an external editor needs a local terminal")
 
-    defp external_edit(state) do
+    def external_edit(state) do
+      state = edit_externally(state)
+      put_in(state.terminal.hover, %{state.terminal.hover | suspended?: false, event: nil})
+    end
+
+    defp edit_externally(state) do
       case state.terminal.editor.(typed_value(state)) do
         # An editor saves whatever encoding it was set to, and the input box
         # raises on bytes that are not UTF-8 — after `Editor.replace/2` has
@@ -723,6 +783,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       %{
         catalog: state.catalog,
         model_tab: state.model_tab,
+        requested_access_program: state.session_view.requested_access_program,
         command_tab: state.command_tab,
         conversation: state.conversation,
         skills: state.skills,

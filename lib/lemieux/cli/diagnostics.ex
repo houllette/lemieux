@@ -114,8 +114,9 @@ defmodule Lemieux.CLI.Diagnostics do
   defp route(%{ixway: endpoint}, _prepared) when is_binary(endpoint), do: "ixway"
   defp route(%{host: %{route: name}}, _prepared) when is_binary(name), do: name
 
-  defp route(%{base_url: url}, %{model: model} = prepared) do
+  defp route(options, %{model: model} = prepared) do
     name = ModelSpec.provider(model)
+    url = options.base_url || Config.provider_base_urls(options.config)[name]
 
     cond do
       name in Map.get(prepared, :routes, []) -> name
@@ -195,6 +196,8 @@ defmodule Lemieux.CLI.Diagnostics do
 
   defp connection({ProviderMux, _state} = provider, model), do: ProviderMux.child(provider, model)
   defp connection(provider, _model), do: provider
+
+  defp provider_credentials(_options, "mtplx"), do: %{"status" => "not_required"}
 
   defp provider_credentials(options, name) do
     # Transport aliases use the same credential identity as the provider path.

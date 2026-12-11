@@ -30,7 +30,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @type line ::
             {:lmx | :you | :space | :summary | :notice | :interrupted | :verify | :hook,
              String.t()}
-            | {:steer, :pending | :sent | :not_sent, String.t()}
+            | {:steer, :pending | :sent | :not_sent | :revoked, String.t()}
             | {:compacting, reference(), String.t()}
             | {:compact_space, reference()}
             | {:compact_result, String.t()}
@@ -45,11 +45,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
             input: non_neg_integer(),
             cache_read: non_neg_integer(),
             cache_write: non_neg_integer(),
+            cache_reporting: map(),
             output: non_neg_integer(),
             tokens: non_neg_integer(),
             requests: non_neg_integer(),
             tool_calls: non_neg_integer(),
             cost_usd: number() | nil,
+            rate: {non_neg_integer(), non_neg_integer()},
             measured?: boolean()
           }
 
@@ -132,6 +134,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               | :approval
               | :delegating
               | :retrying
+              | :verification
               | :connecting,
             detail: term(),
             since: integer()
@@ -186,6 +189,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
             discover: %{optional(String.t()) => (-> [CatalogState.discovery()])},
             efforts: [String.t()],
             fast_modes: [String.t()],
+            priority_tiers: [Lemieux.Provider.Priority.choice()],
             mcp: [String.t()]
           }
 
@@ -236,6 +240,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       * `:sessions` — what `/resume` completes against.
       * `:list` — refreshes that, after resuming changes which is current.
+      * `:list_all` — loads the full index when the resume picker opens.
       * `:start` — starts the resumed session. `nil` in a host without one.
       * `:new` — starts a fresh session. `nil` in a host without one.
       * `:busy?` — a switch is in flight, so another is refused rather than raced.
@@ -243,6 +248,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @type resume :: %{
             sessions: [SessionIndex.t()],
             list: (-> {:ok, [SessionIndex.t()]} | {:error, term()}) | nil,
+            list_all: (-> {:ok, [SessionIndex.t()]} | {:error, term()}) | nil,
             start: (String.t(), pid() -> {:ok, pid()} | {:error, term()}) | nil,
             new: (pid() -> {:ok, pid()} | {:error, term()}) | nil,
             busy?: boolean(),
@@ -266,13 +272,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
     """
     @type session_view :: %{
             optional(:tasks) => map(),
+            requested_access_program: String.t() | nil,
+            confirmed_access_program: String.t() | nil,
+            access_request_id: String.t() | nil,
+            standard_access?: boolean(),
             mcp: %{optional(String.t()) => map()},
             mcp_ready?: boolean(),
             mcp_announced?: boolean(),
             plan: [map()] | nil,
+            plan_collapsed?: boolean(),
             plan_progress: {:model_art, term(), String.t()} | nil,
             requests: non_neg_integer(),
             request_cap: pos_integer() | nil,
+            throughput: {non_neg_integer(), non_neg_integer()},
             sandbox: map() | nil,
             mcp_trust: map() | nil,
             first_run: map() | nil,
@@ -295,10 +307,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     and splitting state that is only ever written as a unit was what had put
     it there. `approvals` is the card drawn for each parked call, by call
     id: the exact rows, so the decision can take exactly them down again
-    and leave the call's own announcement where it was. `sent_steers` is
-    the text the session was handed for each steer still drawn as waiting,
-    beside the text its row shows, which is what `/unsteer` revokes with
-    (`Lemieux.TUI.Submission`).
+    and leave the call's own announcement where it was. A pending steer carries the ID of the user entry
+    that will appear in a parent request when the session consumes it.
     """
     @type in_flight :: %{
             calls: %{optional(String.t()) => map()},
@@ -307,8 +317,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
             permissions: %{optional(String.t()) => map() | nil},
             question_flow: QuestionFlow.t() | nil,
             mcp_flow: map() | nil,
-            deferred_steer: {:pending | :sent | :not_sent, String.t()} | nil,
-            sent_steers: [{shown :: String.t(), sent :: String.t()}],
+            pending_steer: %{id: String.t(), text: String.t()} | nil,
             systemone:
               %{mode: String.t(), saved: non_neg_integer() | nil, outcome: String.t() | nil} | nil
           }

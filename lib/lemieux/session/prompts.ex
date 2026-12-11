@@ -5,11 +5,13 @@ defmodule Lemieux.Session.Prompts do
 
   alias Lemieux.Attribution
   alias Lemieux.Clock
+  alias Lemieux.Diagnostic
   alias Lemieux.Hooks
   alias Lemieux.Ingress
   alias Lemieux.Input
   alias Lemieux.MCP
   alias Lemieux.Messages
+  alias Lemieux.Provider.Priority
   alias Lemieux.Reference
   alias Lemieux.Request
   alias Lemieux.Session.Accounting
@@ -18,9 +20,11 @@ defmodule Lemieux.Session.Prompts do
   alias Lemieux.Session.Audit
   alias Lemieux.Session.Compacting
   alias Lemieux.Session.Core
+  alias Lemieux.Session.Diagnostics
   alias Lemieux.Session.DocumentRequest
   alias Lemieux.Session.Instrumentation
   alias Lemieux.Session.MCPServers
+  alias Lemieux.Session.Questions
   alias Lemieux.Session.Recovery
   alias Lemieux.Session.Requests
   alias Lemieux.Session.State
@@ -83,13 +87,28 @@ defmodule Lemieux.Session.Prompts do
     end
   end
 
-  defp accept_notification(state, _id, _text, turns) when turns >= state.max_turns,
-    do:
-      ToolWave.stop(
-        state,
-        :max_turns,
-        Messages.render(state.messages, :turn_budget_spent, [state.max_turns])
-      )
+  defp accept_notification(state, id, text, turns) when turns >= state.max_turns do
+    # The receipt prevents a second delivery. Keep the policy-approved text
+    # in model-visible history so a later, explicit prompt can use it.
+    payload = %{
+      "text" => text,
+      "source" => "notification",
+      "notification_id" => id,
+      "continuation" => "deferred_turn_limit"
+    }
+
+    reason = Messages.render(state.messages, :turn_budget_spent, [state.max_turns])
+
+    state
+    |> begin_run()
+    |> Core.append({:user, payload, nil})
+    |> ToolWave.stop(
+      :max_turns,
+      reason <>
+        ". Follow-up results were saved. Send a new prompt to continue with a fresh allowance.",
+      %{"follow_up_saved" => true}
+    )
+  end
 
   defp accept_notification(state, id, text, turns),
     do:
@@ -138,7 +157,8 @@ defmodule Lemieux.Session.Prompts do
 
     %{
       state
-      | evidence: %{
+      | internal_errors: %{},
+        evidence: %{
           state.evidence
           | current_run: %{
               id: run_id,
@@ -325,7 +345,21 @@ defmodule Lemieux.Session.Prompts do
     |> Recovery.maybe_follow_up()
   end
 
-  def finish_hook(state, {:prepare_next_turn, _original}, {:ok, %Request{} = request}) do
+  def finish_hook(state, {:prepare_next_turn, original}, {:ok, %Request{} = request}) do
+    # A held preparation hook owns its request copy. A service-mode change
+    # accepted while it ran must reach this not-yet-dispatched request too.
+    current = Priority.explicit(state.params)
+
+    request =
+      if current != Priority.explicit(original.params),
+        do: %{request | params: Keyword.merge(Priority.clear(request.params), current)},
+        else: request
+
+    request =
+      if original.params[:standard_access] == true,
+        do: %{request | params: Keyword.put(request.params, :standard_access, true)},
+        else: request
+
     case Tool.validate_all(request.tools) do
       :ok -> Requests.dispatch_request(state, request)
       {:error, reason} -> Requests.request_hook_failed(state, {:invalid_tool_catalog, reason})
@@ -371,20 +405,60 @@ defmodule Lemieux.Session.Prompts do
     end
   end
 
-  def finish_stop(state, stop_reason) do
+  def resume_question_answer(state) do
     state
+    |> begin_run()
+    |> Instrumentation.start_prompt_telemetry()
+    |> Core.emit({:question_continuation, :started})
+    |> Compacting.continue()
+  end
+
+  def finish_stop(state, stop_reason) do
+    if Questions.continue_at_stop?(state, stop_reason) do
+      Compacting.continue(state)
+    else
+      finalize_stop(state, stop_reason)
+    end
+  end
+
+  defp finalize_stop(state, stop_reason) do
+    state
+    |> Questions.stopped(stop_reason)
     |> Core.put_compaction(:preflight_attempted?, false)
     |> Core.put_compaction(:trigger, nil)
     |> Core.put_compaction(:forecast, nil)
-    |> Map.merge(%{stop_hook_active: false, retry_note: nil, retry_failure: nil})
+    |> Map.merge(%{
+      stop_hook_active: false,
+      retry_note: nil,
+      retry_failure: nil,
+      current_request_id: nil
+    })
     |> Instrumentation.finish_prompt_telemetry(stop_reason)
+    |> Diagnostics.finish()
     |> Audit.finalize_run(stop_reason)
     |> Core.emit({:context, Compacting.context(state)})
     |> Core.emit({:finished, stop_reason})
     |> Recovery.maybe_follow_up()
   end
 
-  def hook_crashed(state, {:refresh, from}, reason) do
+  def hook_crashed(state, action, reason) do
+    state =
+      if Diagnostic.internal_crash?(reason) do
+        diagnostic =
+          Diagnostic.new("hook", "A Lemieux lifecycle hook failed unexpectedly.", reason)
+
+        Core.append(
+          state,
+          {:error, %{"reason" => diagnostic["message"], "diagnostic" => diagnostic}, nil}
+        )
+      else
+        state
+      end
+
+    finish_crashed_hook(state, action, reason)
+  end
+
+  defp finish_crashed_hook(state, {:refresh, from}, reason) do
     Logger.warning("lemieux: refreshing attachments failed: #{Exception.format_exit(reason)}")
     GenServer.reply(from, {:error, {:refresh_failed, reason}})
 
@@ -393,7 +467,7 @@ defmodule Lemieux.Session.Prompts do
 
   # A prompt whose references could not be read is still a prompt. Losing it
   # would be a worse answer than sending it without the files.
-  def hook_crashed(state, {:expand, resume, text}, reason) do
+  defp finish_crashed_hook(state, {:expand, resume, text}, reason) do
     Logger.warning(
       "lemieux: expanding prompt references failed: #{Exception.format_exit(reason)}"
     )
@@ -401,12 +475,12 @@ defmodule Lemieux.Session.Prompts do
     resume(state, resume, text, [])
   end
 
-  def hook_crashed(state, {:prompt, from, _text}, reason) do
+  defp finish_crashed_hook(state, {:prompt, from, _text}, reason) do
     GenServer.reply(from, {:error, {:hook_failed, reason}})
     Input.clear(%{state | aside: nil})
   end
 
-  def hook_crashed(state, {:follow_up, _text}, reason) do
+  defp finish_crashed_hook(state, {:follow_up, _text}, reason) do
     Logger.warning("lemieux: follow-up hook failed: #{Exception.format_exit(reason)}")
 
     state
@@ -415,14 +489,14 @@ defmodule Lemieux.Session.Prompts do
     |> Recovery.maybe_follow_up()
   end
 
-  def hook_crashed(state, {:notification, _id, _text, _turns}, reason),
-    do: hook_crashed(state, {:follow_up, ""}, reason)
+  defp finish_crashed_hook(state, {:notification, _id, _text, _turns}, reason),
+    do: finish_crashed_hook(state, {:follow_up, ""}, reason)
 
-  def hook_crashed(state, {:prepare_next_turn, _request}, reason) do
+  defp finish_crashed_hook(state, {:prepare_next_turn, _request}, reason) do
     Requests.request_hook_failed(state, {:crashed, reason})
   end
 
-  def hook_crashed(state, {:stop, stop_reason}, reason) do
+  defp finish_crashed_hook(state, {:stop, stop_reason}, reason) do
     Logger.warning("lemieux: stop hook failed: #{Exception.format_exit(reason)}")
     finish_stop(state, stop_reason)
   end
@@ -522,7 +596,8 @@ defmodule Lemieux.Session.Prompts do
   defp aside_kind(%Aside{kind: kind}), do: kind
   defp aside_kind(nil), do: nil
 
-  defp drop_provider_retry(%{provider_retry: nil} = state), do: state
+  defp drop_provider_retry(%{provider_retry: nil} = state),
+    do: %{state | retry_note: nil, retry_failure: nil}
 
   defp drop_provider_retry(%{provider_retry: retry} = state) do
     Clock.cancel(state.clock, retry.timer)
@@ -535,38 +610,28 @@ defmodule Lemieux.Session.Prompts do
   defp drop_parked(%{parked: parked} = state) when map_size(parked) == 0, do: state
 
   defp drop_parked(state) do
-    state =
-      Enum.reduce(state.parked, state, fn {call_id, waiting}, state ->
-        Approvals.cancel_timer(state, waiting.timer)
-
-        if Map.get(waiting, :request),
-          do:
-            Core.append(
-              state,
-              {:approval, Approvals.record(call_id, waiting, :cancelled, %{}), nil}
-            ),
-          else: state
-      end)
-
-    %{state | parked: %{}} |> observe_working()
+    Enum.reduce(state.parked, state, &cancel_park/2)
   end
 
-  # A call that ended while parked — it crashed, or its deadline had already
-  # fired when it parked — takes its waiting entry with it. Left behind, a later
-  # answer would be recorded as approving a call that never ran.
-  def drop_parked_call(state, call_id) do
-    case Map.pop(state.parked, call_id) do
-      {nil, _parked} ->
-        state
+  # Elicitation can name a question inside a call. Worker identity still
+  # identifies its waiting entry when the question and tool IDs differ.
+  def drop_parked_worker(state, pid) do
+    Enum.reduce(state.parked, state, fn
+      {_id, %{from: {^pid, _tag}}} = park, acc -> cancel_park(park, acc)
+      _other, acc -> acc
+    end)
+  end
 
-      {waiting, parked} ->
-        Approvals.cancel_timer(state, waiting.timer)
-        observe_working(%{state | parked: parked})
-    end
+  defp cancel_park({id, waiting}, state) do
+    Approvals.cancel_timer(state, waiting.timer)
+
+    %{state | parked: Map.delete(state.parked, id)}
+    |> Core.append({:approval, Approvals.record(id, waiting, :cancelled, %{}), nil})
+    |> observe_working()
   end
 
   def do_cancel(state, reason) do
-    state = DocumentRequest.cancel(state, :cancelled)
+    state = state |> DocumentRequest.cancel(:cancelled) |> Questions.cancel()
 
     Telemetry.event(
       [:session, :cancel],
@@ -626,6 +691,7 @@ defmodule Lemieux.Session.Prompts do
       state
       | turn: nil,
         turn_ref: nil,
+        current_request_id: nil,
         task: nil,
         hook_task: nil,
         compaction: %{state.compaction | compacting: nil},
@@ -650,6 +716,7 @@ defmodule Lemieux.Session.Prompts do
     }
     |> Audit.ensure_harness_snapshot()
     |> Core.append({:cancelled, %{"reason" => Atom.to_string(reason)}, nil})
+    |> Diagnostics.finish()
     |> Audit.finalize_run(:cancelled)
     # Every other way a prompt ends publishes the position; this one did not,
     # so a cancelled turn's own spend never reached a status line. The

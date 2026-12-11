@@ -42,6 +42,7 @@ Every key `~/.lmx/config.json` accepts, and what applies when it is absent.
 | --- | --- | --- |
 | `context_window` | none | The model's window in tokens, for a model nothing knows about; without it, compaction plans against 128,000 tokens |
 | `auto_compaction` | `true` | `false`: the session never compacts on its own; `/compact` still works |
+| `compaction_window_cap` | `200000` | Maximum planning window in tokens for threshold compaction. Set a positive integer or `null` to use the full window. |
 | `keep_recent_tokens` | none | About how many tokens of recent conversation a compaction keeps ([Choosing a cut](compaction.md#choosing-a-cut)) |
 | `summary_model` | the session's model | A different model for compaction summaries |
 | `compaction_price_tiers` | none | Price bands per model, so compaction happens before a price cliff ([A price cliff](compaction.md#a-price-cliff)) |
@@ -96,6 +97,8 @@ preflight](compaction.md) for the options and an Ixway timing-signal example.
 | `startup_animation` | Habs marquee | `false` disables the decoration; a data object customizes the piece, text, speed, colours and duration ([Startup animation](terminal-ui.md#startup-animation)) |
 | `mouse` | `true` | `false` gives the mouse back to the terminal |
 | `notifications` | `true` | `false` stops the notification when a turn ends or needs you |
+| `rex_tab_name` | `true` | The local interactive CLI names its owning single-pane Rex tab when it still has its generated label. Set to `false` to opt out |
+| `program_status_title` | `false` | `true` includes the displayed session name in OSC 7501 status reports for terminals and other consumers. Follows `/name`, `/new` and `/resume`; does not change session identity |
 
 ## Personal configuration
 
@@ -514,6 +517,12 @@ or, for every session:
 | `full_auto` | Everything except what a deny rule names |
 | `read_only` | Reading only; anything that changes things is refused unless a rule names it |
 
+Changing to `full-auto` with `/permissions full-auto` also disables the CLI's
+implicit sandbox for subsequent operations; changing back restores it. Commands
+already started keep their original execution policy. An explicit `--sandbox`,
+config-file sandbox, or host-supplied environment retains its own authority;
+the mode-change message says when the OS sandbox remains active.
+
 Claude Code's mode names (`default`, `acceptEdits`, `bypassPermissions`,
 `plan`) are accepted too. Rules use Claude Code's syntax (`Bash(npm test:*)`,
 `Edit(src/**)`, `Read`, `mcp__server__tool`), and deny always wins. On an
@@ -699,7 +708,10 @@ When no `--model`, `LMX_MODEL`, `"model"` or Ixway route names a model,
    Ollama server, or long sessions silently lose their task · --model or
    /model chooses another`. Read [Use a local
    model](providers.md#use-a-local-model) first.
-4. **Nothing usable.** The terminal UI opens its *Choose a model provider*
+4. **A local MTPLX model.** When Ollama has no candidate, `lmx` checks
+   `http://127.0.0.1:8000/v1/models` for models advertised by MTPLX. The TUI
+   model picker also lists those models when another provider is selected.
+5. **Nothing usable.** The terminal UI opens its *Choose a model provider*
    panel with no provider selected, and `lmx run` exits 3 with a sentence
    listing your choices.
 
@@ -777,6 +789,16 @@ does not fit, your task first. [Use a local
 model](providers.md#use-a-local-model) has the recipe, how `lmx` picks and
 switches to a local model, and what it does with one.
 
+### MTPLX
+
+Start [MTPLX](https://mtplx.ai/docs/quickstart/) with `mtplx serve` on its
+default port 8000. The model picker lists the served models as
+`mtplx:MODEL_ID`. To choose one directly, pass
+`--model mtplx:MODEL_ID` with the ID from `/v1/models`.
+For a different port, pass both the model and
+`--base-url http://127.0.0.1:PORT/v1`. If your daemon requires a token, set
+`MTPLX_API_KEY` or save it under `providers.mtplx.api_key`.
+
 ### Ollama Cloud
 
 Direct Ollama Cloud access uses its own provider name and Ollama's standard
@@ -796,7 +818,18 @@ To use a cloud model through a locally signed-in daemon instead, run
 `ollama signin`, pull the `:cloud` tag and select its exact local tag as an
 `ollama:` model; the daemon handles authentication then.
 
-### API gateways
+### Local Codex sign-in
+
+On first-run setup, a usable local Codex sign-in is offered alongside other
+providers, including when Ollama is available. Choosing Codex remembers an
+`openai_codex:` model; skipping keeps the existing selection. Lemieux reads
+`$CODEX_HOME/auth.json` or `~/.codex/auth.json` before each subscription request.
+It borrows only the access token and leaves refresh ownership with Codex.
+Credentials are never saved in the Lemieux config or transcript. If the sign-in
+expires, run `codex login` in your own terminal and retry. Explicit ReqLLM OAuth
+credentials retain precedence. `--config none` does not discover local sign-ins.
+
+## API gateways
 
 ```sh
 lmx --base-url https://llm-gateway.example --model anthropic:MODEL
@@ -809,6 +842,26 @@ transcripts or request snapshots, because it belongs to the current host.
 `--base-url` is not an HTTP proxy, and `lmx` does not read `HTTP_PROXY`,
 `HTTPS_PROXY` or `SSL_CERT_FILE` today; see [Proxies and private certificate
 authorities](troubleshooting.md#proxies-and-private-certificate-authorities).
+
+To set the API base for one direct provider, add an absolute HTTP or HTTPS
+URL to `providers.<name>.base_url`. It stays scoped to that provider when you
+use `/provider` or `/model`. For example, a [US-region OpenAI
+project](https://developers.openai.com/api/docs/guides/data-residency) can use
+the regional address while the startup model stays on Codex:
+
+```json
+{
+  "model": "openai_codex:gpt-6-sol",
+  "providers": {
+    "openai": {"base_url": "https://us.api.openai.com/v1"}
+  }
+}
+```
+
+Configure the OpenAI API key as usual. Direct API base precedence is
+`--base-url`, `LMX_BASE_URL`, the top-level `base_url`, the selected
+provider's `base_url`, then its normal endpoint. A scoped URL by itself
+does not select a routing mode.
 
 ## Workspace discovery
 
@@ -1327,6 +1380,30 @@ inherit](#what-commands-inherit)), with the [credential
 scrub](#credential-scrubbing) applied, and get `CLAUDE_PROJECT_DIR` unless
 their configuration sets it.
 
+Add servers from a normal terminal with an explicit scope:
+
+```sh
+lmx mcp add --global --transport http linear https://mcp.linear.app/mcp
+lmx mcp add --local --transport http docs https://mcp.example.com/mcp
+lmx mcp add --local tracker -- '/path with spaces/tracker-mcp' --stdio
+lmx mcp add --global --header 'Authorization=Bearer ${DOCS_TOKEN}' docs https://mcp.example.com/mcp
+```
+
+`--global` uses the active personal config (`--config`, `LMX_CONFIG`, then
+`~/.lmx/config.json`); `--local` uses the repository root's `.mcp.json`, even
+from a subdirectory. Neither scope changes the other. Existing names require
+`--replace`. Repeat `--header NAME=VALUE` for HTTP or `--env NAME=VALUE` for
+stdio before `--`; everything after `--` belongs to the server, including
+flags and arguments with spaces. Secret-looking values become `${NAME}`
+references; export the named variables before connecting. Output names the
+scope and file without printing values. Interactive add connects and, when
+needed, continues directly into browser sign-in and tool discovery. Piped
+invocations and `--non-interactive` only save: they open no browser and start
+no server. Failed or cancelled sign-in keeps the saved configuration; open
+`/mcp`, select it and press `r` to retry. Repository trust
+still applies, and personal names override repository names. `lmx mcp list`
+accepts `--local` or `--global` to show one scope.
+
 `lmx mcp import claude` copies only Claude Code's user-scope servers, the
 top-level `mcpServers` of `~/.claude.json`. Local-scope servers, which
 `claude mcp add` creates per project by default, often with that project's
@@ -1335,10 +1412,20 @@ or pass `--mcp-config` to use it there. `lmx mcp import codex` copies the
 servers in `~/.codex/config.toml`. Servers already in your file keep what you
 wrote.
 
-In the terminal UI, `/mcp` opens a server panel. `a` adds a server through a
+In the terminal UI, `/mcp` opens a server panel. Enter opens the selected
+server's cached tool list; Enter on a tool shows its original and model-facing
+names, description, input schema and availability. Arrow keys and PgUp/PgDn
+scroll details; Esc returns through tools to servers while keeping selection.
+Connection states and discovery exclusions explain unavailable tools. Inspecting
+reads the session's catalog without invoking tools or refreshing discovery;
+`r` explicitly reconnects. `a` adds a server through a
 short questionnaire, saved to your `"mcp_servers"` by default or to the
 repository's `.mcp.json`; a header or environment value that looks secret is
-saved as a `${NAME}` reference, never as written. `r` reconnects the selected
+saved as a `${NAME}` reference, never as written. Saving continues into
+connection, browser authorization when required, and tool discovery without
+a separate reconnect. Existing credentials are reused. The screen remains
+responsive during sign-in, and failed sign-in keeps the saved configuration.
+Background startup never opens a browser. `r` reconnects the selected
 server, `o` turns it on or off for the session, `d` twice removes it from the
 session, and Shift-D twice deletes it from its file.
 
@@ -1771,3 +1858,15 @@ Other frontmatter fields are reported as ignored; rule `@imports` are not
 expanded. Repository rules cannot read external or credential files. Explicit
 portable instructions and trusted host configuration remain available for
 features another client's runtime implements differently.
+
+## Changes during a terminal session
+
+The terminal UI checks the active config file once per second and again before
+sending a prompt. Atomic saves are supported. System One compaction settings
+and provider definitions reload together while the session is idle. Existing
+compaction decisions and budget history remain in place. A running turn keeps
+its original settings through all tool calls.
+
+Other settings require a restart; a notice names the pending fields. Reverting
+those edits clears the notice. Invalid, unreadable or unsupported-version files
+leave the last working settings active. `--config none` disables monitoring.

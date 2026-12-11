@@ -1,7 +1,9 @@
 # Roadmap
 
-Lemieux is at 1.0.0 in this release candidate. This page lists the work that is still open, so that a
-contributor can see where help is useful and what "done" means for each item.
+Lemieux is at 1.3.0. Its changes are listed in the
+[changelog](../CHANGELOG.md). This page lists the work that is
+still open, so that a contributor can see where help is useful and what
+"done" means for each item.
 It is not a promise of dates. Before you begin a large change, start a
 conversation in
 [Discussions → Ideas](https://github.com/houllette/lemieux/discussions/categories/ideas),
@@ -11,17 +13,17 @@ describes.
 What already works is described in the guides and module documentation; this
 page holds only what remains.
 
-## The 1.0 scope
+## Release scope and qualification
 
-The release stabilizes the supported loop, sessions, tools, CLI and extension
-contracts. Before the cut, align the public guides with actual defaults,
-enforce the repository's required checks, and qualify the exact candidate's
+The 1.0 release established the supported loop, sessions, tools, CLI and extension
+contracts. Each release retains those contracts, aligns the guides with actual defaults,
+enforces the repository's required checks, and qualifies the exact candidate's
 installation, terminal, provider and embedding paths. The maintainer's
 [release qualification](https://github.com/houllette/lemieux/blob/main/RELEASING.md#qualification) records the source,
 archive hashes, model/transport and observed results. A passing offline gate
 does not fill an unrun live or human check.
 
-The remaining feature issues are post-1.0 work:
+These broader feature issues remain open after the 1.1 implementation work:
 
 | Work | Remaining scope |
 | --- | --- |
@@ -147,9 +149,10 @@ These proposals wait on evidence and have no scheduled implementation:
   explicitly selected host; the library starts no coordination daemon.
 - Structured compaction sections remain opt-in until a paired workload
   demonstrates better obligation retention without unacceptable overhead.
-- Remote receipt reconciliation, hermetic builds, subscription remaining/reset
-  displays and automatic activation require a host with the relevant service,
-  data or isolation. Code release remains human-owned.
+- Remote receipt reconciliation, hermetic builds and automatic activation require
+  a host with the relevant service, data or isolation. `/usage` now reports
+  supported account windows; additional provider capabilities still need their
+  own authorized reporting seam. Code release remains human-owned.
 
 ## Not planned
 

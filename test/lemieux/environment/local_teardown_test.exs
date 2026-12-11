@@ -11,7 +11,7 @@ defmodule Lemieux.Environment.LocalTeardownTest do
   @moduletag :tmp_dir
 
   unless match?({:unix, _}, :os.type()) and ExCmd.process_groups?() do
-    @moduletag skip: "needs process groups: setsid or perl, and kill or sh"
+    @moduletag skip: "requires command process-group isolation and signalling"
   end
 
   # The child is short-lived on purpose: if teardown fails, the orphan goes
@@ -35,7 +35,7 @@ defmodule Lemieux.Environment.LocalTeardownTest do
   """
 
   test "SIGTERM to the VM stops the command it was running", %{tmp_dir: dir} do
-    {port, vm} = start_vm(dir, own_group?: false)
+    {port, vm} = start_vm(dir)
     child = await_started(dir)
 
     signal("TERM", vm)
@@ -45,9 +45,13 @@ defmodule Lemieux.Environment.LocalTeardownTest do
   end
 
   test "a closed terminal — SIGHUP to the VM's process group — stops it too", %{tmp_dir: dir} do
-    {port, vm} = start_vm(dir, own_group?: true)
+    {port, vm} = start_vm(dir)
     child = await_started(dir)
 
+    # The executable port starts a process group. Check that its leader
+    # exec'd the VM before addressing that group by the VM's pid.
+    assert {:os_pid, leader} = Port.info(port, :os_pid)
+    assert Integer.to_string(leader) == vm
     signal("HUP", "-" <> vm)
 
     assert_vm_exited(port)
@@ -55,7 +59,7 @@ defmodule Lemieux.Environment.LocalTeardownTest do
   end
 
   test "so does kill -9 of the VM", %{tmp_dir: dir} do
-    {port, vm} = start_vm(dir, own_group?: false)
+    {port, vm} = start_vm(dir)
     child = await_started(dir)
 
     signal("KILL", vm)
@@ -128,17 +132,16 @@ defmodule Lemieux.Environment.LocalTeardownTest do
     signal("KILL", child)
   end
 
-  defp start_vm(dir, own_group?: own_group?) do
+  defp start_vm(dir) do
     elixir = System.find_executable("elixir")
     libraries = :lemieux |> :code.lib_dir() |> to_string() |> Path.dirname()
-    {executable, args} = command(elixir, ["-e", @script], own_group?)
 
     port =
-      Port.open({:spawn_executable, executable}, [
+      Port.open({:spawn_executable, elixir}, [
         :binary,
         :exit_status,
         :stderr_to_stdout,
-        args: args,
+        args: ["-e", @script],
         env: [
           {~c"ERL_LIBS", String.to_charlist(libraries)},
           {~c"LMX_TEARDOWN_DIR", String.to_charlist(dir)}
@@ -146,23 +149,6 @@ defmodule Lemieux.Environment.LocalTeardownTest do
       ])
 
     {port, await_file(Path.join(dir, "vm.pid"))}
-  end
-
-  # A VM leading a process group of its own, as one started from a terminal
-  # does, so the whole group can be signalled without signalling this one.
-  defp command(executable, args, false), do: {executable, args}
-
-  defp command(executable, args, true) do
-    case System.find_executable("setsid") do
-      nil ->
-        perl = System.find_executable("perl")
-
-        {perl,
-         ["-e", "use POSIX (); POSIX::setsid(); exec { $ARGV[0] } @ARGV", "--", executable | args]}
-
-      setsid ->
-        {setsid, [executable | args]}
-    end
   end
 
   # The command's child is running, and `run/2` has returned. The command

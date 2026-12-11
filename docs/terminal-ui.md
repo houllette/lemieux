@@ -18,6 +18,217 @@ a terminal](#testing-it-without-a-terminal) covers how to check those changes.
 
 ## What it is
 
+The CLI mutes standard console log handlers while the screen owns the terminal,
+including handlers a host installed after CLI logging setup. Captured MCP
+stderr remains in the bounded file log at debug level. Console levels return
+when the screen closes; redirected stderr keeps its logging behavior.
+
+`/priority` opens the service-tier picker with the current choice highlighted.
+The `FLEX`, `FAST`, and `ULTRAFAST` badges stay visible while model metadata
+scrolls. Choose Standard to return to the connection’s baseline.
+
+On supported OpenAI Responses models, choose the **Standard access** row in
+the model picker or enter `/model MODEL --standard-access`. The choice applies
+to subsequent requests, persists when you resume or fork, and carries over
+when you select another compatible model. The ordinary model row keeps the
+session's existing choice. Switching to an incompatible model clears the
+explicit setting.
+
+The header shows `STANDARD NEXT` when Standard is selected and the latest
+request has yet to use it. `REQ` shows the program in the latest prepared
+request. `CONF` shows a program explicitly reported by that request's
+completed response. When the values match, the header uses `REQ/CONF`.
+
+Update announcements arriving during session preparation share the setup
+notice box. Esc dismisses the whole box; expiry during preparation stays dismissed.
+
+After an edit in a workspace without a verification command, the transcript
+shows the reason once while that condition persists. `/verify status` shows
+the reason again on request. A check that runs has its own result.
+
+### Tab names in Rex
+
+When a conversation is ready, the local interactive CLI names its Rex tab
+with the project directory's basename and displayed session name. `/name TEXT`
+uses the caption on its own. `/name default`, `/new` and `/resume` follow the
+displayed session. The conversation keeps its original resume handle.
+
+The CLI uses the pane ID in `REX_BLOCK` and checks the tab's saved label and
+layout before each rename. It adopts only a single-pane tab with its original
+generated label. A manual rename, a split or a moved pane ends management
+when observed. Rex's inspect and rename operations are separate, so a change
+between them can race. Rex must already be running with `rex` on the user's
+PATH. Set `"rex_tab_name": false` in the lmx configuration and restart to opt
+out. The portable terminal title (OSC 0) continues to follow the session.
+
+### Program status for terminals and multiplexers
+
+The screen reports its state through the
+[Program Status Protocol (OSC 7501)](https://www.superlogical.com/rex/docs/build/program-status),
+using one root record with `app=lemieux`. Starting or running a turn reports
+`working`. Tool approvals and the repository MCP trust panel report `blocked`
+with `kind=permission`. Questions use `kind=question`, and the credential
+setup panel uses `kind=auth`. A finished
+turn reports `done`, a failed turn reports `error`, and cancellation reports
+`idle`. Input acknowledges completion; new work replaces it. Quitting clears
+the record, including when SIGTERM is handled by the host. Abrupt process death
+cannot run cleanup; terminals expire active records according to the protocol.
+
+Reports are sent only when state or enabled title metadata changes, never from
+rendering or spinner ticks.
+By default they contain no session text. There is no
+capability query or startup wait: the protocol allows unsolicited reports, and
+terminals that do not implement it ignore the sequence. Existing notification
+bells and their settings remain independent.
+
+The default writes through the screen's byte-stream transport. Cell and other
+transports without a writer emit nothing. A host may supply
+`program_status: fn status -> ... end` to handle the state itself, or
+`program_status: fn _ -> :ok end` to disable reporting. The callback receives
+`:idle`, `:working`, `:done`, `:error`, `:clear`, or
+`{:blocked, :permission | :question | :auth}`. Importing the library or starting
+an embedded session alone does not report terminal state.
+
+To include the displayed session name as structured metadata, add
+`"program_status_title": true` to your `lmx` configuration and restart the TUI.
+An embedding host uses `program_status_title: true`. This opt-in publishes only
+the label shown in the header: the derived session name or the current `/name`
+caption. It follows renames and session switches, repeats on each status
+report, and is omitted when clearing. It does not include the directory,
+prompts, answers, tool arguments or credentials. The label is sanitized,
+limited to 192 UTF-8 bytes and base64 encoded as OSC 7501 `title`.
+
+Hosts that want metadata can pass a two-argument callback,
+`program_status: fn status, metadata -> ... end`, where `metadata` is `[]` or
+`[title: label]`. It is called when either the status or label changes.
+Existing one-argument callbacks keep receiving state changes only.
+
+This is portable terminal metadata. Herdr Core exposes it as `status.title`;
+its desktop sidebar currently uses the existing OSC 0 terminal title, which
+already contains the session name and directory. The program identity stays
+`app=lemieux`, and the root record keeps its existing lifecycle.
+
+`lmx run` also reports `working` and its final `done`, `error`, or cancelled
+`idle` state when stderr is a terminal. A completed one-shot run leaves its
+record for the terminal to display. Redirected stderr receives no status
+sequences; stdout's answer and JSON formats remain unchanged.
+
+### Restore the conversation after a terminal restart
+
+On a local Unix terminal that supplies an `OSC7577_TOKEN`, interactive `lmx`
+reports how to reopen the displayed transcript. An installed build names the
+launcher, session ID, absolute workspace, session store and configuration.
+A source run names the Mix project directory and passes the workspace with
+`-C`. Switching sessions or returning to the terminal refreshes the record.
+Quitting clears it. A hangup, SIGTERM or terminal loss preserves it.
+[Program Resume Protocol (OSC 7577)](https://www.superlogical.com/rex/docs/build/program-resume)
+
+Resume commands omit prompts and credentials. The CLI carries explicit
+permission modes, sandbox settings and budget limits. Launches that require
+other settings that cannot be represented safely, such as custom hook files
+or a gateway URL, clear the record.
+
+Rex requires a trust rule in its `init.lua`. This rule fixes the executable,
+configuration and session store for projects under `~/code`. It works even
+when the original shell selected the config or store through an environment
+variable. Replace the example paths with the canonical paths for your
+installation. For a hermetic configuration, replace the config path with
+`"none"`.
+
+```lua
+rex.set("resume.trust.lmx", {
+  command = {
+    "/Users/you/.local/bin/lmx", "--resume", rex.match.id,
+    "--config", "/Users/you/.lmx/config.json",
+    "--sessions-dir", "/Users/you/.lmx/sessions",
+  },
+  dir = "~/code",
+})
+```
+
+To support several stores with a single rule, end `command` after
+`rex.match.id`, list `--config` and `--sessions-dir` in the rule's `flags`
+table as `{ "keep", values = 1 }`, and pass both flags explicitly whenever you
+launch `lmx`. Rex reconstructs those flags from the original invocation.
+Include any additional restrictions in the rule, for example
+`["--no-project-mcp"] = "keep"`. Check the rule with `rex config check` and
+inspect the effective command with
+`rex block call -b "$REX_BLOCK" program_resume_records`.
+[Rex resume rules](https://www.superlogical.com/rex/docs/customize/resume-rules)
+
+### Hover pointers and transport capability
+
+Hover pointers are enabled by default in direct Ghostty and Kitty sessions
+using their standard `TERM` values, `xterm-ghostty` and `xterm-kitty`. Start
+`lmx` normally; source runs use `mise exec -- mix lmx`, including from
+`dist/lmx`.
+
+To disable hover pointers:
+
+```sh
+LMX_HOVER_POINTER=0 lmx
+# From a source checkout:
+LMX_HOVER_POINTER=0 mise exec -- mix lmx
+```
+
+Unknown terminals and detected tmux, screen or Zellij sessions receive no
+pointer controls by default. Automatic selection uses the dedicated `TERM`
+names and checks `TMUX`, `STY` and `ZELLIJ`; inherited `TERM_PROGRAM` or window
+IDs alone do not establish support for the immediate terminal. This is an
+allowlist, without capability probes or protocol version detection. The OSC 22
+CSS pointer names are documented by
+[Ghostty](https://ghostty.org/docs/vt/osc/22) and
+[Kitty](https://sw.kovidgoyal.net/kitty/pointer-shapes/).
+
+`LMX_HOVER_POINTER=1` explicitly declares support when using a custom terminal
+name or another verified terminal/transport path. `--no-mouse` disables hover
+along with click capture, including when forced on. `dist/lmx` and the installed
+binary read the variable from the environment, not a checkout's `.env`.
+
+An embedding local host still opts in with `hover_pointer: true`; the CLI's
+automatic selection is its own host policy. SSH, distributed and unknown
+transports remain inert in Lemieux even though upstream supports remote pointer
+delivery. Headless local tests record the shape without writing controls.
+
+Visible links, snippet copy regions, tabs, panel controls and the scrollback
+“click for latest” marker use the same hit-testing as clicking. Leaving a
+target, covering it, dragging to select text or returning to the latest
+transcript resets the pointer. Hover alone performs no click action. Repeated
+motion over one target requests no frame or duplicate pointer change. Links
+retain their existing release-to-open gesture; no Super mouse event is assumed,
+and terminals may handle their own modified link hover. A link inside a snippet
+retains precedence over copying the block.
+
+The runtime applies pointer changes independently of redraws and resets the
+arrow on cleanup, including a local runtime crash. Ctrl-G completes a reset
+transition before handing the terminal to the external editor; a fresh mouse
+event establishes hover when editing ends. ExRatatui 0.21 resets to `default`:
+it does **not** query capabilities or restore a previously stacked override.
+[Kitty's protocol](https://sw.kovidgoyal.net/kitty/pointer-shapes/) supports
+queries and a pointer stack; [Ghostty's OSC 22 support](https://ghostty.org/docs/vt/osc/22)
+has different guarantees. The upstream
+[0.21 release](https://github.com/mcass19/ex_ratatui/releases/tag/v0.21.0)
+and [pointer API discussion](https://github.com/mcass19/ex_ratatui/issues/120)
+describe that scope.
+
+A host using ExRatatui's four-tuple `:cell_session` transport can also opt in
+with `hover_pointer: true`. Its intent writer receives
+`{:mouse_pointer, :pointer}` over a clickable region and
+`{:mouse_pointer, :restore}` when leaving it or stopping. The host applies
+these through its own surface API, preserving and restoring the prior pointer,
+and owns cleanup on suspension and abrupt disconnection.
+
+Before closing [issue #148](https://github.com/houllette/lemieux/issues/148),
+visually confirm the actual OS pointer in a supporting terminal: enter and
+leave a link, snippet and scrollback marker; cover a target with a modal;
+drag to select; use Ctrl-G; and exit while hovering. The arrow should return
+at each handoff or exit. Repeat with `LMX_HOVER_POINTER=0` and an unknown
+terminal identity to check the harmless fallback. Runtime snapshots and PTY
+escape capture verify delivery and ordering, but cannot establish the pointer's
+visible appearance.
+
+### Runtime
+
 The screen is built on [`ex_ratatui`](https://hexdocs.pm/ex_ratatui): Elixir
 bindings to [ratatui](https://ratatui.rs), the Rust terminal-UI library, over
 a Rustler NIF. `ex_ratatui` is not a line editor or a curses wrapper: it is
@@ -169,6 +380,12 @@ very large windows (the session's `compaction_window_cap`). Within ten
 percentage points of that mark, the row shows the remaining distance.
 `"auto_compaction": false` in `~/.lmx/config.json` turns automatic compaction
 and its warning off.
+
+The status line shows the session's average output tokens per second once
+a provider reports output usage. Each measured request also gets its own
+`tok/s` row in the transcript. The rate includes provider latency from
+request start through usage reporting. The session average divides total
+measured output tokens by total measured request time.
 
 For an Ixway subscription route, a later receipt may update the **estimated
 cost** in the status line. `/context` shows its reference provider, source,
@@ -629,7 +846,11 @@ highlighted completion, the follow-up hint, or a queued message while busy),
 take back the waiting steer, as `/unsteer` does), `dismiss`, `newline`,
 `pager` (Ctrl-O), `history_search` (Ctrl-R), `external_editor` (Ctrl-G),
 `paste_image` (Ctrl-V), `cycle_mode` (Shift-Tab: the permission mode) and
-`toggle_notifications` (Alt-N), and `tasks` (Shift-Up, with F6 as an alternate).
+`toggle_notifications` (Alt-N), `todos` (F5), `toggle_todos` (Alt-M), and `tasks` (Shift-Up outside multiline draft
+editing, with F6 available while editing). In a multiline draft the default
+Shift-Up/Down bindings extend the textarea selection, including at its first
+and last line. An explicitly different action in a custom key map keeps its
+meaning. The Tasks badge shows F6 while multiline editing owns Shift-Up.
 `forward` is the one other word a map may use: it releases a key to the input
 box, which is what every key the table
 does not claim already gets, so the editing vocabulary (cursor, word motion,
@@ -688,11 +909,12 @@ the edit reaches a terminal editor only when it redraws.
 
 **Steering and the queue.** While the agent is working, a drafted message
 shows `Enter steer · Tab queue`. Enter sends it into the current turn as a
-steer: the steer box, with a muted border, appears after any running tool's
-result and reads `queued for next model request · /unsteer takes it back`.
+steer. The text stays visible under the transcript while it waits for the
+parent's next model request, including while tools and delegates are running.
+Use **Steer agent** in Tasks to send an instruction to an individual child.
 Only one steer waits at a time (a second gets `one steer is already waiting ·
 /unsteer takes it back`); `/unsteer` or Alt-Z takes it back until the next
-model request starts. A turn that stops first marks the steer `turn stopped
+model request is assembled. A turn that stops first marks the steer `turn stopped
 before delivery`. Tab stages up to nine prompts or slash commands (for
 example `/compact`), shown as numbered previews above the input and run in
 order after successful turns. Alt-1 to Alt-9 choose one; Alt-E returns it to
@@ -710,6 +932,12 @@ it; dragging past the top or bottom edge scrolls and keeps selecting, and
 releasing copies the whole range, including the part no longer visible. It is
 linear, not rectangular. The one edit that clears it is a tool result
 replacing the rows its own progress line held.
+
+Clicking and releasing a code snippet copies its source, including an
+unfinished block. Frames and fence labels stay out of the clipboard; tabs,
+blank lines and source spacing are retained, and visual wraps are rejoined.
+Dragging selects a partial range instead. A link inside the snippet opens
+the link rather than copying the block.
 
 Clicking a styled Markdown link, an http(s) URL or an existing local file path
 in the transcript opens it:
@@ -1117,6 +1345,13 @@ use up to five lines of 72 columns. The panel keeps the height its largest tab
 needs, and the transcript viewport ends at its top so recent lines stay
 visible.
 
+Drag question text, option labels/descriptions, or examples to select and
+copy them on release. Selection follows scrolling, rejoins wrapped text and
+omits answer markers and borders. It keeps the question, highlighted choice
+and draft answer open. Ctrl+Shift+C copies the selection, or the full current
+question with its options and examples when nothing is selected. PgUp/PgDn
+scroll the question; the mouse wheel scrolls the region under the pointer.
+
 Up and Down highlight a choice, Enter selects it, and Left and Right (or Tab
 and Shift-Tab) cycle through questions and Review. For checkbox selection,
 Space toggles suggestions and Enter continues. For ranking, highlight each
@@ -1274,9 +1509,10 @@ wiring and cannot assert on the picture; asserting on the picture is what
 calling `render/2` directly is for.
 
 A screen started with `test_mode` has no person looking at it, so its local
-effects default to inert: the desktop notification, the clipboard write, the
-external editor and the clipboard image read do nothing unless the test passes
-its own callback (`:notify`, `:clipboard`, `:editor`, `:paste_image`). Without
+effects default to inert: program status, the desktop notification, the clipboard
+write, the external editor and the clipboard image read do nothing unless the
+test passes its own callback (`:program_status`, `:notify`, `:clipboard`,
+`:editor`, `:paste_image`). Without
 that, a test that reached an approval would print an OSC 9 notification into
 the test run, and a copy would overwrite the developer's clipboard.
 

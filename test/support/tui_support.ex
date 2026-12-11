@@ -12,6 +12,7 @@ defmodule Lemieux.TUI.TestSupport do
   alias ExRatatui.Widgets.Paragraph
   alias ExRatatui.Widgets.Textarea
   alias Lemieux.Context
+  alias Lemieux.Provider.Priority
   alias Lemieux.TUI
   alias Lemieux.TUI.Theme
 
@@ -100,7 +101,14 @@ defmodule Lemieux.TUI.TestSupport do
 
   defp titles(block),
     do:
-      Enum.map_join([block.title | Enum.map(block.titles || [], & &1.content)], " ", &to_string/1)
+      Enum.map_join(
+        [block.title | Enum.map(block.titles || [], & &1.content)],
+        " ",
+        &title_text/1
+      )
+
+  defp title_text(%ExRatatui.Text.Line{spans: spans}), do: Enum.map_join(spans, & &1.content)
+  defp title_text(value), do: to_string(value)
 
   defp rendered_text(text) when is_binary(text), do: text
 
@@ -238,6 +246,7 @@ defmodule Lemieux.TUI.TestSupport do
         :discovered_models,
         :efforts,
         :fast_modes,
+        :priority_tiers,
         :mcp_servers,
         :sessions,
         :list_sessions,
@@ -368,12 +377,14 @@ defmodule Lemieux.TUI.TestSupport do
           model_metadata: Keyword.get(choices, :model_metadata, %{}),
           efforts: Keyword.get(choices, :efforts, ["default", "high"]),
           fast_modes: Keyword.get(choices, :fast_modes, []),
+          priorities: Priority.choices(Keyword.get(choices, :priority_tiers, [])),
           tool_statuses:
             Keyword.get(choices, :tool_statuses, [
               %{name: "read", source: :local, enabled?: true},
               %{name: "bash", source: :local, enabled?: true}
             ]),
           mcp_statuses: Keyword.get(choices, :mcp_statuses, []),
+          mcp_inspections: Keyword.get(choices, :mcp_inspections, %{}),
           refresh: Keyword.get(choices, :refresh, {:ok, 0}),
           compact_result: Keyword.get(choices, :compact_result, {:error, :nothing_to_do}),
           steers: [],
@@ -447,6 +458,18 @@ defmodule Lemieux.TUI.TestSupport do
         GenServer.reply(from, :ok)
         fake_session_loop(%{state | steers: [text | state.steers]})
 
+      {:"$gen_call", from, {:steer_running, text}} ->
+        id = Lemieux.ID.generate()
+        send(state.owner, {:steered, text})
+        GenServer.reply(from, {:ok, id})
+        fake_session_loop(%{state | steers: [{id, text} | state.steers]})
+
+      {:"$gen_call", from, {:revoke_steer, {:id, id}}} ->
+        remaining = Elixir.List.keydelete(state.steers, id, 0)
+        result = if remaining == state.steers, do: {:error, :already_sent}, else: :ok
+        GenServer.reply(from, result)
+        fake_session_loop(%{state | steers: remaining})
+
       {:"$gen_call", from, {:revoke_steer, text}} ->
         remaining = Elixir.List.delete(state.steers, text)
         result = if remaining == state.steers, do: {:error, :already_sent}, else: :ok
@@ -472,6 +495,15 @@ defmodule Lemieux.TUI.TestSupport do
       {:"$gen_call", from, :fast_modes} ->
         GenServer.reply(from, state.fast_modes)
         fake_session_loop(state)
+
+      {:"$gen_call", from, :priority_tiers} ->
+        GenServer.reply(from, state.priorities)
+        fake_session_loop(state)
+
+      {:"$gen_call", from, {:set_priority, tier}} ->
+        send(state.owner, {:set_priority, tier})
+        GenServer.reply(from, {:ok, tier})
+        fake_session_loop(%{state | snapshot: Map.put(state.snapshot, :priority, tier)})
 
       {:"$gen_call", from, {:set_fast_mode, mode}} ->
         send(state.owner, {:set_fast_mode, mode})
@@ -537,6 +569,10 @@ defmodule Lemieux.TUI.TestSupport do
         GenServer.reply(from, state.mcp_statuses)
         fake_session_loop(state)
 
+      {:"$gen_call", from, {:inspect_mcp, name}} ->
+        GenServer.reply(from, Map.get(state.mcp_inspections, name, {:error, :unknown_server}))
+        fake_session_loop(state)
+
       {:"$gen_call", from, {:reconnect_mcp, name}} ->
         send(state.owner, {:reconnected_mcp, name})
         GenServer.reply(from, :ok)
@@ -554,7 +590,8 @@ defmodule Lemieux.TUI.TestSupport do
         GenServer.reply(from, :ok)
         fake_session_loop(%{state | mcp_statuses: statuses})
 
-      {:"$gen_call", from, {:add_mcp_servers, servers}} ->
+      {:"$gen_call", from, {:add_mcp_servers, servers, options}} ->
+        send(state.owner, {:mcp_add_options, options})
         send(state.owner, {:added_mcp, servers})
 
         statuses =

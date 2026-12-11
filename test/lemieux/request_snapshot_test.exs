@@ -5,6 +5,27 @@ defmodule Lemieux.RequestSnapshotTest do
   alias Lemieux.Request
   alias Lemieux.RequestSnapshot
 
+  test "the dispatch snapshot identifies the final content of marked messages at every evidence level" do
+    excerpt = Entry.new(:user, %{"text" => "mounted evidence"})
+    transformed = %{excerpt | payload: %{"text" => "withheld by the host"}}
+    prompt = Entry.new(:user, %{"text" => "task"})
+    request = Request.new("test:model", entries: [prompt, transformed])
+
+    refute Map.has_key?(RequestSnapshot.build(request), "audited_entry_sha256")
+
+    for level <- [:full, :digests, :off] do
+      marked = %{request | context: %{audit_entry_ids: [excerpt.id, "removed-message"]}}
+      snapshot = RequestSnapshot.build(marked, evidence: level)
+
+      assert snapshot["audited_entry_sha256"] == %{
+               excerpt.id => RequestSnapshot.entry_digest(transformed)
+             }
+
+      refute snapshot["audited_entry_sha256"][excerpt.id] == RequestSnapshot.entry_digest(excerpt)
+      assert :ok = RequestSnapshot.verify(snapshot)
+    end
+  end
+
   test "document inputs are auditable inline and omitted at digests level" do
     user = Entry.new(:user, %{"text" => "bounded private excerpt"})
     request = Request.new("test:model", entries: [user])

@@ -25,13 +25,13 @@ defmodule Lemieux.Providers.ReqLLM do
   rewrite the schema, so providers that accept the full JSON Schema continue
   to receive it unchanged.
 
-  ## The key is checked before the request is built
+  ## API key preflight
 
-  A missing key is by far the most common way a first run fails, and it is
-  not worth a network round trip to discover. `run/3` resolves it up front and
-  returns `{:error, {:missing_api_key, provider, hint}}`, which a host can put
-  in front of a person as a sentence about their environment rather than an
-  HTTP 401.
+  For providers that require an API key, `run/3` and `validate_model/3`
+  resolve it up front and return `{:error, {:missing_api_key, provider, hint}}`
+  when it is absent. Google Vertex uses ReqLLM's OAuth flow, which resolves
+  Application Default Credentials or explicit OAuth credentials when the
+  request runs.
 
   ## Gateways use the API base URL
 
@@ -145,6 +145,7 @@ defmodule Lemieux.Providers.ReqLLM do
   alias Lemieux.OpenTelemetry
   alias Lemieux.Provider.Error, as: ProviderError
   alias Lemieux.Provider.Interrupted
+  alias Lemieux.Provider.Priority
   alias Lemieux.Provider.Route
   alias Lemieux.Providers.OllamaWindow
   alias Lemieux.Providers.ReqLLM.CodexObject
@@ -206,6 +207,7 @@ defmodule Lemieux.Providers.ReqLLM do
               api_keys: nil,
               api_key_defaults: nil,
               api_key_provider: nil,
+              base_urls: %{},
               route: nil,
               response_metadata: %{headers: [], model_header: nil},
               local_max_tokens: nil,
@@ -219,6 +221,7 @@ defmodule Lemieux.Providers.ReqLLM do
             api_keys: %{String.t() => String.t()} | nil,
             api_key_defaults: %{String.t() => String.t()} | nil,
             api_key_provider: String.t() | nil,
+            base_urls: %{String.t() => String.t()},
             local_max_tokens: pos_integer() | nil,
             local_idle_timeout: pos_integer() | nil,
             ollama_window: boolean()
@@ -249,6 +252,8 @@ defmodule Lemieux.Providers.ReqLLM do
     * `:base_url` — replaces the selected provider's API base URL. Use this for
       an API-compatible gateway or model proxy; `req_llm` appends the
       provider-specific request path.
+    * `:base_urls` — a map of logical provider names to API bases. A global
+      `:base_url` takes precedence. Omitted providers use their usual defaults.
     * `:transport_routes` — maps a logical provider name to a keyword list
       containing the API-compatible `:provider`, default `:base_url` and an
       optional `:credential_provider`. The logical provider still owns model
@@ -256,6 +261,9 @@ defmodule Lemieux.Providers.ReqLLM do
       may pin `:wire_protocol` to `"openai_chat"` or `"openai_responses"` so
       catalog changes cannot select a different endpoint or encoding. The
       pin retains catalog capabilities; unknown models remain unqualified.
+      A route with a `:model_provider` atom accepts IDs outside the catalog
+      under that logical identity. `:default_api_key` supplies a route-specific
+      fallback value for a transport that requires one on a keyless server.
     * `:response_metadata` — host-only keyword options: `headers: []` selects
       response headers to disclose, and `model_header: nil` optionally names
       the gateway's resolved-model header. The adapter emits an ephemeral
@@ -362,11 +370,47 @@ defmodule Lemieux.Providers.ReqLLM do
     discovered ++ fallbacks
   end
 
+  # General-purpose models whose Responses API accepts explicit Standard.
+  # The picker uses the catalog's Responses capability and accepts the
+  # connection's configured API base URL.
+  @standard_access_models ~w(gpt-6-sol gpt-6-luna gpt-6.2-astra gpt-6.2-sol gpt-6.1-sol gpt-6.1-terra gpt-6-astra)
+
   @impl Lemieux.Provider
   def model_metadata(%State{route: route}) when not is_nil(route),
     do: Route.model_metadata(route)
 
-  def model_metadata(_state), do: %{}
+  def model_metadata(provider_state) do
+    state = normalize_state(provider_state)
+
+    for id <- @standard_access_models,
+        spec = "openai:" <> id,
+        advertise_standard_access?(spec, state),
+        into: %{},
+        do: {spec, %{standard_access?: true}}
+  end
+
+  defp advertise_standard_access?(spec, state) do
+    with {:ok, model} <- standard_access_model(spec, state.options),
+         {:ok, options} <- options_for_model(state, model),
+         :ok <- check_key(model, options) do
+      true
+    else
+      _other -> false
+    end
+  end
+
+  defp standard_access_model("openai:" <> id = spec, options)
+       when id in @standard_access_models do
+    with nil <- get_in(options, [:transport_routes, "openai"]),
+         {:ok, %{id: ^id} = resolved} <- model(spec, options),
+         {:ok, :openai_responses, _, _} <- ReqLLM.RequestPlan.openai_surface(resolved) do
+      {:ok, resolved}
+    else
+      _other -> :unsupported
+    end
+  end
+
+  defp standard_access_model(_spec, _options), do: :unsupported
 
   @impl Lemieux.Provider
   def validate_model(%State{route: route}, spec, tools) when not is_nil(route),
@@ -375,7 +419,7 @@ defmodule Lemieux.Providers.ReqLLM do
   def validate_model(provider_state, spec, tools) do
     state = normalize_state(provider_state)
 
-    with {:ok, model} <- model(spec),
+    with {:ok, model} <- model(spec, state.options),
          {:ok, options} <- options_for_model(state, model),
          :ok <- check_key(model, options),
          :ok <- check_route_key(model, options) do
@@ -401,16 +445,14 @@ defmodule Lemieux.Providers.ReqLLM do
   @impl Lemieux.Provider
   def run(%State{route: route, options: options} = state, %Request{} = request, emit)
       when not is_nil(route) do
-    with {:ok, {target, options}} <-
-           Route.target(
-             route,
-             %{request | params: Keyword.delete(request.params, :fast_mode)},
-             options |> Keyword.merge(request.params) |> Keyword.delete(:fast_mode)
-           ) do
+    with :ok <- routed_access(request),
+         :ok <- routed_fast_mode(route, request),
+         {:ok, {target, options}} <-
+           Route.target(route, request, Keyword.merge(options, request.params)) do
       stream_at(
         request,
         target,
-        put_tools(options |> Keyword.delete(:fast_mode) |> request_options(), request.tools),
+        put_tools(options |> Priority.clear() |> request_options(), request.tools),
         emit,
         route,
         state.response_metadata
@@ -421,7 +463,7 @@ defmodule Lemieux.Providers.ReqLLM do
   def run(provider_state, %Request{} = request, emit) do
     state = normalize_state(provider_state)
 
-    with {:ok, model} <- model(request.model),
+    with {:ok, model} <- model(request.model, state.options),
          {:ok, options} <- options_for_model(state, model),
          :ok <- check_key(model, options),
          :ok <- check_route_key(model, options),
@@ -430,18 +472,107 @@ defmodule Lemieux.Providers.ReqLLM do
     end
   end
 
+  defp routed_access(request) do
+    if request.params[:standard_access] == true,
+      do: {:error, {:standard_access_unsupported, request.model}},
+      else: :ok
+  end
+
   # Catalog modes carry the actual wire value. Do not infer support from a
   # model name, or offer tiers on gateways whose transport contract is unknown.
   @impl Lemieux.Provider
   def fast_modes(state, spec) do
     case normalize_state(state) do
-      %State{route: nil, options: options} ->
+      %State{route: nil} = direct ->
+        options = endpoint_options(direct, ModelSpec.provider(spec))
+
         if fast_transport?(options, spec),
           do: Enum.filter(["fast", "ultrafast"], &(not is_nil(fast_tier(spec, &1)))),
           else: []
 
-      _routed ->
-        []
+      %State{route: route} ->
+        Route.fast_modes(route, spec)
+    end
+  end
+
+  @impl Lemieux.Provider
+  def priority_tiers(state, spec) do
+    case normalize_state(state) do
+      %State{route: nil} = direct ->
+        options = endpoint_options(direct, ModelSpec.provider(spec))
+
+        for {mode, _wire} <- direct_priorities(spec, options),
+            do: {mode, priority_description(ModelSpec.provider(spec), mode)}
+
+      %State{route: route} ->
+        Route.priority_tiers(route, spec)
+    end
+  end
+
+  # Require an affirmative wire mapping for an optional tier. Billing data
+  # may list a Flex rate for models whose API rejects Flex requests.
+  defp direct_priorities(spec, options) do
+    with true <- fast_transport?(options, spec),
+         {:ok, %{provider: provider, extra: extra}} <- model(spec),
+         true <- provider in [:openai, :openai_codex, :amazon_bedrock, :groq] do
+      standard = if provider == :groq, do: "on_demand", else: "default"
+
+      for mode <- ~w(flex fast ultrafast),
+          tier =
+            get_in(extra || %{}, [
+              "experimental",
+              "modes",
+              mode,
+              "provider",
+              "body",
+              "service_tier"
+            ]),
+          tier in priority_wires(mode, provider),
+          into: %{"standard" => standard},
+          do: {mode, tier}
+    else
+      _unknown -> %{"standard" => nil}
+    end
+  end
+
+  defp priority_wires("flex", provider) when provider in [:openai, :amazon_bedrock, :groq],
+    do: ["flex"]
+
+  defp priority_wires("fast", :groq), do: ["performance"]
+  defp priority_wires("fast", _provider), do: ["fast", "priority"]
+  defp priority_wires("ultrafast", _provider), do: ["ultrafast"]
+  defp priority_wires(_mode, _provider), do: []
+
+  defp priority_description("openai", "flex"),
+    do: "OpenAI Flex · slower processing and variable availability"
+
+  defp priority_description("amazon_bedrock", "flex"),
+    do: "Bedrock Flex · for latency-tolerant workloads"
+
+  defp priority_description("groq", "flex"),
+    do: "Groq Flex · dynamic capacity with immediate rejection when busy"
+
+  defp priority_description(_provider, "standard"), do: "Use the connection's standard service"
+  defp priority_description(_provider, _mode), do: "Request this connection's service tier"
+
+  defp routed_fast_mode(route, request) do
+    mode = Keyword.get(request.params, :fast_mode, "off")
+    supported = Route.fast_modes(route, request.model)
+    priorities = Enum.map(Route.priority_tiers(route, request.model), &elem(&1, 0))
+
+    case Keyword.get(request.params, :priority) do
+      nil when mode == "off" ->
+        :ok
+
+      nil ->
+        if mode in supported,
+          do: :ok,
+          else: {:error, {:fast_mode_unsupported, request.model, mode, supported}}
+
+      priority ->
+        if priority in priorities,
+          do: :ok,
+          else: {:error, {:priority_unsupported, request.model, priority, priorities}}
     end
   end
 
@@ -487,18 +618,68 @@ defmodule Lemieux.Providers.ReqLLM do
   defp put_fast_tier(options, tier), do: Keyword.put(options, :service_tier, tier)
 
   @doc false
-  @spec request_target(spec :: String.t(), options :: keyword()) ::
+  @spec request_target(spec :: String.t(), options :: keyword() | {module(), State.t()}) ::
           {:ok, {ReqLLM.model_input(), keyword()}} | {:error, term()}
+  def request_target(spec, {__MODULE__, %State{route: nil} = state}) do
+    request_target(spec, endpoint_options(state, ModelSpec.provider(spec)))
+  end
+
   def request_target(spec, options) when is_binary(spec) and is_list(options) do
     routes = Keyword.get(options, :transport_routes, %{})
-    options = options |> fast_options(spec) |> request_options()
 
-    case ModelSpec.split(spec) do
-      {:ok, {provider, model_id}} ->
-        request_target(spec, model_id, Map.get(routes, provider), options)
+    with {:ok, {provider, model_id}} <- ModelSpec.split(spec),
+         {:ok, options} <- standard_access_options(spec, options),
+         {:ok, options} <- priority_options(options, spec) do
+      request_target(spec, model_id, Map.get(routes, provider), request_options(options))
+    else
+      :error -> {:error, {:invalid_model_spec, spec}}
+      {:error, _reason} = error -> error
+    end
+  end
 
+  defp standard_access_options(spec, options) do
+    case Keyword.pop(options, :standard_access) do
+      {true, options} ->
+        if match?({:ok, _model}, standard_access_model(spec, options)) do
+          nested = Keyword.get(options, :provider_options, [])
+          params = Keyword.put(nested, :access_programs, %{"cyber" => "standard"})
+
+          {:ok,
+           options |> Keyword.delete(:access_programs) |> Keyword.put(:provider_options, params)}
+        else
+          {:error, {:standard_access_unsupported, spec}}
+        end
+
+      {_unset, options} ->
+        {:ok, options}
+    end
+  end
+
+  defp priority_options(options, spec) do
+    case Keyword.fetch(options, :priority) do
       :error ->
-        {:error, {:invalid_model_spec, spec}}
+        {:ok, fast_options(options, spec)}
+
+      {:ok, priority} ->
+        tiers = direct_priorities(spec, options)
+
+        case Map.fetch(tiers, priority) do
+          {:ok, wire} ->
+            {:ok, options |> Priority.clear() |> clear_nested_tier() |> put_fast_tier(wire)}
+
+          :error ->
+            {:error, {:priority_unsupported, spec, priority, Map.keys(tiers)}}
+        end
+    end
+  end
+
+  defp clear_nested_tier(options) do
+    case Keyword.fetch(options, :provider_options) do
+      {:ok, nested} when is_list(nested) ->
+        Keyword.put(options, :provider_options, Keyword.delete(nested, :service_tier))
+
+      _other ->
+        options
     end
   end
 
@@ -506,12 +687,18 @@ defmodule Lemieux.Providers.ReqLLM do
 
   defp request_target(spec, model_id, route, options) when is_list(route) do
     with target_provider when is_binary(target_provider) <- Keyword.get(route, :provider),
-         {:ok, logical_model} <- ReqLLM.model(spec),
+         {:ok, logical_model} <- routed_model(spec, model_id, route),
          {:ok, key} <- route_api_key(logical_model, route, options),
          {:ok, target} <- transport_target(target_provider, model_id, route) do
       routed_options =
         route
-        |> Keyword.drop([:provider, :credential_provider, :wire_protocol])
+        |> Keyword.drop([
+          :provider,
+          :credential_provider,
+          :wire_protocol,
+          :default_api_key,
+          :model_provider
+        ])
         |> Keyword.merge(options)
         |> Keyword.put(:api_key, key)
 
@@ -564,7 +751,7 @@ defmodule Lemieux.Providers.ReqLLM do
       |> Keyword.merge(request.params)
       |> fast_options(request.model)
 
-    with {:ok, model} <- model(request.model),
+    with {:ok, model} <- model(request.model, options),
          output when is_integer(output) and output >= 0 <- output_reservation(request, model) do
       {input, cached} = input_estimate(request)
 
@@ -591,8 +778,17 @@ defmodule Lemieux.Providers.ReqLLM do
   defp fallback_estimate(options, model, input, cached, output) do
     if Keyword.has_key?(options, :service_tier),
       do: nil,
-      else: list_rate_estimate(model, input, cached, output)
+      else: list_rate_estimate(comparison_catalog(model), input, cached, output)
   end
+
+  defp comparison_catalog(%{provider: :openai_codex, id: id} = model) do
+    case ReqLLM.model("openai:" <> id) do
+      {:ok, reference} -> reference
+      _unknown -> model
+    end
+  end
+
+  defp comparison_catalog(model), do: model
 
   # A budget reservation uses the requested tier, never claims that it was the
   # tier actually billed. Actual usage keeps ReqLLM's returned-tier accounting.
@@ -708,12 +904,67 @@ defmodule Lemieux.Providers.ReqLLM do
   # tariff.
   defp price_usage(emit, request, nil) do
     fn
-      {:usage, usage} -> emit.({:usage, price_at_list_rates(usage, request.model)})
+      {:usage, usage} -> emit.({:usage, account_usage(usage, request.model)})
       event -> emit.(event)
     end
   end
 
   defp price_usage(emit, _request, _route), do: emit
+
+  @doc """
+  Adds direct-route pricing and reporting provenance without changing token counts.
+
+  Subscription catalog prices are API-equivalent comparisons, never evidence
+  of an incremental cash charge or remaining quota. A missing USD tariff
+  stays unknown (in particular Z.AI credits are not dollars). Numeric costs
+  remain available to existing budget guards, with their basis retained in
+  the transcript and interactive display. Routed hosts own their own pricing.
+
+  ReqLLM synthesizes canonical cache zeroes even when a provider omitted the
+  counters. Only positive counts, explicit reporting metadata, or retained
+  native details establish availability; a synthetic zero is not a zero hit.
+  """
+  @spec account_usage(usage :: map(), model :: String.t()) :: map()
+  def account_usage(usage, model) do
+    usage = usage |> json() |> price_at_list_rates(model)
+
+    usage =
+      Map.put_new(usage, "cache_reporting", %{
+        "read" => cache_reported?(usage, "cache_read_tokens", "cached_tokens"),
+        "write" => cache_reported?(usage, "cache_write_tokens", "cache_creation_tokens")
+      })
+
+    if ModelSpec.provider(model) in ~w(openai_codex ollama_cloud zai_coder zai_coding_plan) do
+      # A zero in a credits/subscription catalog is not a free USD tariff.
+      comparison =
+        with true <- whole_usage?(usage),
+             {:ok, catalog} <- ReqLLM.model(comparison_reference(model)),
+             rates when is_map(rates) <- list_rates(catalog) do
+          list_rate_cost(rates, measured_tokens(usage))
+        else
+          _unknown -> nil
+        end
+
+      usage
+      |> Map.drop(["cost", "total_cost"])
+      |> Map.put("cost_basis", "api_equivalent")
+      |> Map.put("cost_reference", comparison_reference(model))
+      |> Map.put("cost_usd", comparison)
+    else
+      usage
+    end
+  end
+
+  defp comparison_reference("openai_codex:" <> id), do: "openai:" <> id
+  defp comparison_reference(model), do: model
+
+  defp cache_reported?(usage, key, alias_key) do
+    usage_count(usage, [key, alias_key]) > 0 or
+      Enum.any?(["input_tokens_details", "prompt_tokens_details"], fn field ->
+        details = Map.get(usage, field) || %{}
+        Enum.any?([key, alias_key], &is_number(Map.get(details, &1)))
+      end)
+  end
 
   @doc """
   Prices reported usage at the model's list rates when `req_llm` left it
@@ -755,9 +1006,22 @@ defmodule Lemieux.Providers.ReqLLM do
   end
 
   defp whole_usage?(usage) do
-    reported = Map.get(usage, "usage_reported") || %{}
+    reported? =
+      case Map.get(usage, "usage_reported") do
+        nil ->
+          true
 
-    Map.get(reported, "input") != false and Map.get(reported, "output") != false and
+        true ->
+          true
+
+        %{} = reported ->
+          Map.get(reported, "input") != false and Map.get(reported, "output") != false
+
+        _unreported ->
+          false
+      end
+
+    reported? and is_number(usage["input_tokens"]) and is_number(usage["output_tokens"]) and
       Map.get(usage, "billing_usage_complete") != false
   end
 
@@ -902,7 +1166,8 @@ defmodule Lemieux.Providers.ReqLLM do
     _error -> nil
   end
 
-  defp daemon_window(%State{ollama_window: true, options: options}, model) do
+  defp daemon_window(%State{ollama_window: true} = state, model) do
+    options = endpoint_options(state, "ollama")
     if local_daemon?(options), do: OllamaWindow.window(daemon_url(model, options), wire_id(model))
   end
 
@@ -1409,8 +1674,25 @@ defmodule Lemieux.Providers.ReqLLM do
     ArgumentError -> nil
   end
 
-  defp model(spec) do
-    case ReqLLM.model(spec) do
+  @doc false
+  @spec resolve_model(String.t(), keyword()) :: {:ok, LLMDB.Model.t()} | {:error, term()}
+  def resolve_model(spec, options) do
+    routes = Keyword.get(options, :transport_routes, %{})
+    route = Map.get(routes, ModelSpec.provider(spec), [])
+    routed_model(spec, ModelSpec.model_id(spec), route)
+  end
+
+  defp routed_model(spec, model_id, route) when is_binary(model_id) and is_list(route) do
+    case Keyword.get(route, :model_provider) do
+      nil -> ReqLLM.model(spec)
+      provider -> ReqLLM.model(%{provider: provider, id: model_id})
+    end
+  end
+
+  defp routed_model(spec, _model_id, _route), do: ReqLLM.model(spec)
+
+  defp model(spec, options \\ []) do
+    case resolve_model(spec, options) do
       {:ok, model} -> {:ok, model}
       {:error, error} -> {:error, {:unknown_model, spec, error}}
     end
@@ -1436,11 +1718,13 @@ defmodule Lemieux.Providers.ReqLLM do
           :api_keys,
           :api_key_defaults,
           :api_key_provider,
+          :base_urls,
           :route,
           :response_metadata
           | @adapter_options
         ])
         |> default_timeouts(),
+      base_urls: Keyword.get(opts, :base_urls, %{}),
       api_key_defaults: normalize_api_keys(Keyword.get(opts, :api_key_defaults)),
       api_keys: normalize_api_keys(Keyword.get(opts, :api_keys)),
       api_key_provider: normalize_provider_name(Keyword.get(opts, :api_key_provider)),
@@ -1463,6 +1747,7 @@ defmodule Lemieux.Providers.ReqLLM do
 
   @direct_only [
     :base_url,
+    :base_urls,
     :api_key,
     :api_keys,
     :api_key_defaults,
@@ -1628,7 +1913,8 @@ defmodule Lemieux.Providers.ReqLLM do
         []
 
       provider_atom ->
-        state.options
+        state
+        |> endpoint_options(provider)
         |> Keyword.merge(opts)
         |> Keyword.merge(extra)
         |> Keyword.put(:scope, provider_atom)
@@ -1646,7 +1932,20 @@ defmodule Lemieux.Providers.ReqLLM do
     end
   end
 
-  defp options_for_model(%State{api_keys: keys} = state, model) when is_map(keys) do
+  defp endpoint_options(%State{options: options, base_urls: urls}, provider) do
+    case Map.fetch(urls, provider) do
+      {:ok, url} -> Keyword.put_new(options, :base_url, url)
+      :error -> options
+    end
+  end
+
+  defp options_for_model(state, model) do
+    with {:ok, options} <- credential_options(state, model) do
+      {:ok, endpoint_options(%{state | options: options}, Atom.to_string(model.provider))}
+    end
+  end
+
+  defp credential_options(%State{api_keys: keys} = state, model) when is_map(keys) do
     provider = Atom.to_string(model.provider)
 
     case Map.fetch(keys, provider) do
@@ -1658,7 +1957,7 @@ defmodule Lemieux.Providers.ReqLLM do
     end
   end
 
-  defp options_for_model(%State{api_key_provider: provider} = state, model)
+  defp credential_options(%State{api_key_provider: provider} = state, model)
        when is_binary(provider) do
     if Atom.to_string(model.provider) == provider do
       {:ok, state.options}
@@ -1671,7 +1970,7 @@ defmodule Lemieux.Providers.ReqLLM do
     end
   end
 
-  defp options_for_model(%State{api_key_defaults: defaults} = state, model)
+  defp credential_options(%State{api_key_defaults: defaults} = state, model)
        when is_map(defaults) do
     case ReqLLM.Keys.get(model, state.options) do
       {:ok, _key, _source} ->
@@ -1682,7 +1981,7 @@ defmodule Lemieux.Providers.ReqLLM do
     end
   end
 
-  defp options_for_model(%State{} = state, _model), do: {:ok, state.options}
+  defp credential_options(%State{} = state, _model), do: {:ok, state.options}
 
   defp default_key_options(options, defaults, provider) do
     # An explicitly empty ambient credential disables access; it must not
@@ -1696,7 +1995,7 @@ defmodule Lemieux.Providers.ReqLLM do
   end
 
   defp missing_scoped_key(options, model, hint) do
-    if credential_required?(model.provider) do
+    if provider_has_key_setting?(model.provider) do
       {:error, {:missing_api_key, model.provider, hint}}
     else
       # Local and other credential-free providers remain usable alongside a
@@ -1705,20 +2004,26 @@ defmodule Lemieux.Providers.ReqLLM do
     end
   end
 
-  defp credential_required?(provider) do
+  defp provider_has_key_setting?(provider) do
     case ReqLLM.provider(provider) do
-      {:ok, module} -> function_exported?(module, :default_env_key, 0)
-      {:error, _reason} -> false
+      {:ok, module} ->
+        Code.ensure_loaded?(module) and function_exported?(module, :default_env_key, 0)
+
+      {:error, _reason} ->
+        false
     end
   end
 
-  # A missing key is the most common way a first run fails, and not worth a round
-  # trip to discover — but only for a provider that wants one. Ollama runs on the
-  # machine and has nothing to authenticate to, and `req_llm` says so by declaring
-  # no environment variable for it.
+  # Vertex's key setting points to an optional ADC file. ReqLLM also resolves
+  # metadata credentials at request time, so preflight cannot decide access
+  # from this setting. An explicit host scope is checked independently.
+  @doc false
+  @spec api_key_preflight?(provider :: atom()) :: boolean()
+  def api_key_preflight?(:google_vertex), do: false
+  def api_key_preflight?(provider), do: provider_has_key_setting?(provider)
+
   defp check_key(model, opts) do
-    with {:ok, provider} <- ReqLLM.provider(model.provider),
-         true <- function_exported?(provider, :default_env_key, 0),
+    with true <- api_key_preflight?(model.provider),
          {:error, hint} <- ReqLLM.Keys.get(model, opts) do
       {:error, {:missing_api_key, model.provider, hint}}
     else
@@ -1749,11 +2054,24 @@ defmodule Lemieux.Providers.ReqLLM do
     logical_provider = logical_provider(logical_provider_or_model)
 
     with {:ok, credential_provider} <- credential_provider(logical_provider_or_model, route),
-         {:ok, key, _source} <- ReqLLM.Keys.get(credential_provider, options) do
+         {:ok, key, _source} <- transport_key(credential_provider, route, options) do
       {:ok, key}
     else
       {:error, {:invalid_transport_route, _spec}} = error -> error
       {:error, hint} -> {:error, {:missing_api_key, logical_provider, hint}}
+    end
+  end
+
+  defp transport_key(provider, route, options) do
+    case ReqLLM.Keys.get(provider, options) do
+      {:error, _reason} = missing ->
+        case Keyword.fetch(route, :default_api_key) do
+          {:ok, key} -> {:ok, key, :option}
+          :error -> missing
+        end
+
+      found ->
+        found
     end
   end
 
@@ -1942,8 +2260,8 @@ defmodule Lemieux.Providers.ReqLLM do
 
           {result, metadata, reference}
 
-        {:error, _reason} = error ->
-          {error, %{}, nil}
+        {:error, reason} ->
+          {{:error, Route.request_error(route, reason)}, %{}, nil}
       end
 
     # Drained either way, so nothing is left in a caller's mailbox. A route owns
@@ -1958,7 +2276,12 @@ defmodule Lemieux.Providers.ReqLLM do
          {:ok, result} <- structured_response(request, result, emit),
          :ok <- check_answered(result, request.model) do
       Enum.each(calls(result.message, request.tools), &emit.({:tool_call, &1}))
-      message = Route.annotate_message(route, payload(result.message), result)
+
+      message =
+        route
+        |> Route.annotate_message(payload(result.message), result)
+        |> confirm_access(result, target, route)
+
       emit.({:message, message})
       if result.usage, do: emit.({:usage, json(result.usage)})
       report_served_window(served, emit)
@@ -1973,6 +2296,21 @@ defmodule Lemieux.Providers.ReqLLM do
          |> ProviderError.recognize_overflow(wire_provider(target))}
     end
   end
+
+  defp confirm_access(message, result, target, nil) do
+    # Only the final Responses object supplies explicit confirmation.
+    with "completed" <- get_in(result.provider_meta || %{}, ["status"]),
+         program when program in ["standard", "daybreak_blue", "daybreak_red"] <-
+           get_in(result.provider_meta, ["access_programs", "cyber"]),
+         {:ok, %{provider: :openai} = model} <- ReqLLM.model(target),
+         {:ok, :openai_responses, _, _} <- ReqLLM.RequestPlan.openai_surface(model) do
+      Map.put(message, "confirmed_access_program", program)
+    else
+      _other -> message
+    end
+  end
+
+  defp confirm_access(message, _result, _target, _route), do: message
 
   # ReqLLM reports an OpenAI-compatible server's error event — sent inside a
   # `200` stream, mid-answer — as the bare sentence, which classified as
