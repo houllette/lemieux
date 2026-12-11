@@ -112,6 +112,46 @@ class CoverageComparisonTest(unittest.TestCase):
 
 
 class ReuseEvidenceTest(unittest.TestCase):
+    def test_main_observation_matches_a_receipt_from_a_shallow_checkout(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            upstream, checkout = (Path(scratch) / name for name in ("upstream", "checkout"))
+
+            def git(path, *args):
+                return subprocess.check_output(["git", "-C", path, *args], text=True).strip()
+
+            upstream.mkdir()
+            git(upstream, "init", "--quiet")
+            git(upstream, "config", "user.name", "Validation Test")
+            git(upstream, "config", "user.email", "validation@example.invalid")
+            git(upstream, "config", "commit.gpgsign", "false")
+            git(upstream, "commit", "--quiet", "--allow-empty", "-m", "Base")
+            base = git(upstream, "rev-parse", "HEAD")
+            git(upstream, "commit", "--quiet", "--allow-empty", "-m", "Squash merge")
+            git(upstream, "clone", "--quiet", "--depth=1", upstream.as_uri(), checkout)
+            self.assertEqual(git(checkout, "rev-parse", "--is-shallow-repository"), "true")
+            source = {"commit": git(checkout, "rev-parse", "HEAD"),
+                      "tree": git(checkout, "rev-parse", "HEAD^{tree}")}
+            repo = "owner/repo"
+            pr = {"number": 4, "merge_commit_sha": source["commit"], "merged_at": "merged",
+                  "base": {"ref": "main"}, "head": {"sha": "head", "repo": {"full_name": repo}}}
+            run = {"id": 12, "run_attempt": 2, "head_sha": "head", "path": ci_source_receipt.WORKFLOW,
+                   "event": "pull_request", "status": "completed", "conclusion": "success",
+                   "head_repository": {"full_name": repo}, "html_url": "https://example.invalid/run"}
+            receipt = {"schema_version": 1, "tree": source["tree"], "pr": 4, "head": "head",
+                       "base": base, "repository": repo, "run": 12, "attempt": 2}
+
+            def download(*args):
+                (Path(args[-1]) / "source-receipt.json").write_text(json.dumps(receipt))
+
+            responses = [[pr], {"workflow_runs": [run]},
+                         {"artifacts": [{"name": "source-receipt", "expired": False}]}]
+            with (patch.dict("os.environ", {"GITHUB_REPOSITORY": repo}),
+                  patch.object(ci_source_receipt, "identity", return_value=source),
+                  patch.object(ci_source_receipt, "git", side_effect=lambda *args: git(checkout, *args)),
+                  patch.object(ci_source_receipt, "api", side_effect=responses),
+                  patch.object(ci_source_receipt, "gh", side_effect=download)):
+                self.assertEqual(ci_source_receipt.observe(), (run["html_url"], 2))
+
     def test_main_observation_requires_exact_tree_base_and_attempt(self):
         run = {"id": 12, "run_attempt": 2}
         pr = {"number": 4, "head": {"sha": "head"}}
