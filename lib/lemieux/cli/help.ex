@@ -110,7 +110,7 @@ defmodule Lemieux.CLI.Help do
 
     Usage:
       lmx [options]                 Open the full-screen agent (also: lmx tui)
-      lmx run PROMPT [options]      Answer one prompt and exit (stdin: lmx run -)
+      lmx run PROMPT [--agent DIR]  Answer one prompt and exit (stdin: lmx run -)
       lmx jobs COMMAND             Submit, watch and recover bounded background work
       lmx log SESSION               Print a stored conversation
       lmx fork SESSION [CUT]        Copy a conversation to branch from it
@@ -137,7 +137,6 @@ defmodule Lemieux.CLI.Help do
           --max-total-requests N    Whole-job request ceiling (children included)
           --max-total-cost-usd N    Whole-job dollar ceiling, including paid tools
           --max-turns N             Model turns per prompt (default 400)
-          --agent DIR               lmx run only: use a reusable agent directory
           --output-format F         lmx run only: text | json | stream-json
           --config PATH|none        Settings file (default ~/.lmx/config.json)
           --router MODE             Routing: direct, ixway or a route (LMX_ROUTER)

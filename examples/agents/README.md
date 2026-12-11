@@ -54,6 +54,12 @@ Use the session ID to look up the transcript under `$trial/sessions`.
 | Populated window | The digest reports 62 inventory records synced. Both maintenance events fall outside this window. |
 | Empty window | The digest reports no activity and returns an empty highlights list. |
 
+In a local `gemma4:12b` trial with only the model changed, both digests
+passed. The reviewer reached its 2,048-token limit on the regression. On
+the clean diff it returned an empty findings list inside Markdown fences,
+which failed JSON validation. Both review runs exited with an error. Those
+are useful failure cases to keep when changing the reviewer.
+
 Keep the inputs, profile, schema and grading criteria fixed when comparing
 models. When iterating on instructions, keep the model fixed and save each
 revision in a fresh trial directory.

@@ -48,7 +48,9 @@ alias Lemieux.Agent.Definition
 ```
 
 Each run uses a fresh session under the mounted supervisor and returns a
-transcript reference. Check the return value before publishing. A schema
+transcript reference. The embedded runner gives the turn one minute by
+default. A worker can pass `run_deadline_ms:` to fit the model and its own
+job deadline. Check the return value before publishing. A schema
 mismatch or an incomplete turn returns an error and the session records the
 invalid result. Reload the directory to pick up a revised definition.
 
