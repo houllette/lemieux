@@ -59,6 +59,10 @@ defmodule LemieuxTest.QualificationHostCase do
       # fixtures exercise learning/accounting; resource timeout behavior has
       # its own tests and must not decide an ordinary episode's outcome here.
       acquisition_timeout_ms: 60_000,
+      # Exercise capture evidence through real disk storage without depending
+      # on the production deadline under a concurrent suite. The capture
+      # extension tests exercise expiration and worker cleanup directly.
+      capture_timeout_ms: 2_000,
       supervisor: supervisor,
       scope: %{"id" => "qualification/test"},
       environment: {Confined, fixture.cases},
