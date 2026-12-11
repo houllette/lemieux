@@ -69,6 +69,11 @@ research acceptance items below retain their own completion criteria.
   adds provider-free registration review, complete execution binding, actual
   per-kind usage evidence and embedded export dependency checks. These checks
   prepare the remaining work in #79–#81; they do not supply hosted confirmation.
+  The [selective follow-up](qualification/2026-11-06-rsi-selective/README.md)
+  records complete synthetic and Pint calibration, public/private verification
+  disagreement and no eligible mechanism trial. Stronger observable feedback
+  and reviewed case curation (V2) precede the next mechanism campaign; fresh,
+  adequately powered independent confirmation remains V9 work.
   The [hosted pilot](qualification/2026-10-20-default-learning/README.md) records
   stock-path reuse and the unresolved efficacy and recovery work for V2/V9.
   The [staged study](qualification/2026-10-20-learning-study/README.md) adds
@@ -82,13 +87,23 @@ research acceptance items below retain their own completion criteria.
   The [repository qualification](qualification/2026-10-23-repository-learning/README.md)
   adds complete learned-skill export, a fresh native consumer and rollback,
   measured v5 text-skill use, and an interrupted Pint calibration. Its expanded
-  accumulated allowance preserves an unknown charge that still blocks live
-  dispatch. Capability improvement and independent confirmation remain pending.
+  accumulated allowance and interrupted attempts remain historical evidence.
+  The later selective follow-up uses its own bounded allowance. Capability
+  improvement and independent confirmation remain pending.
 
 ## Acceptance and experiments still to run
 
 Each item needs new evidence. A previous run or a passing offline test does
 not qualify another model, account, runtime or deployment.
+
+The [public-feedback follow-up](qualification/2026-11-06-rsi-feedback/README.md)
+adds matched failure/repair controls to case curation. Additive public checks
+detect an arithmetic regression in a retained Pint artifact, with a passing
+reviewed reference. Its capped hosted calibration completed both arms, which
+both passed public verification; the frozen selector admitted no mechanism
+target. This is one exposed development case, with no demonstrated learning
+benefit. V2's consecutive-item review and V9's independent confirmation remain
+open, as do #47, #79, #80 and #81.
 
 | ID | What remains | What counts as done |
 | --- | --- | --- |
@@ -101,6 +116,13 @@ not qualify another model, account, runtime or deployment.
 | V7 | Run the assembled hosted-learning staging proof: Lemieux, an orchestrating host and Ixway analytics together. | Retain the evidence package [cross-system acceptance](acceptance.md) requires: restart, isolation, accounting and exact rollback. Separate repository CI is insufficient. |
 | V8 | Keep the test suite fast and race-free as coverage grows. | Measure the current revision, platform and toolchain; fix bottlenecks and reproducible races without weakening assertions or masking failures with retries. |
 | V9 | Confirm a learned harness candidate on fresh external tasks before recommending scheduled self-improvement cycles. | Keep the campaign archives and the cycle ledger. Confirm on unseen cases on every served model; cases the search inspected are development evidence. |
+
+The [November 6 feedback provenance audit](https://github.com/houllette/lemieux/blob/83236206769dd0e70689b5ab89d239eb53f05032/docs/qualification/2026-11-06-rsi-provenance/README.md)
+found missing citations in two mined records and permissive legacy answer
+graders. The first 20 retained records were reviewed retrospectively, with no
+new case approvals or curation timings. The Requests development calibration
+admitted no mechanism trial. V2's ordinary-use curation and V9's independent
+confirmation remain open.
 
 A provider listing a model in its catalog proves neither account entitlement
 nor remaining subscription quota. Live work needs explicitly selected

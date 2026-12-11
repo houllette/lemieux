@@ -16,6 +16,9 @@ API.
   receives a validated result and owns its delivery.
 - Portable profiles accept `--no-delegate` to withhold the CLI scout and pass
   whole-number temperatures to the provider as floats.
+- Add provider-free `lmx corpus review` and matched failure/repair controls for
+  `corpus promote --reference`. Compare file contents and permissions and keep
+  excluded workspace directories out of the review copies. (#124)
 
 ## 1.3.0 — 2026-12-03
 
