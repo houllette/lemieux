@@ -30,6 +30,10 @@ defmodule Lemieux.CLI.TUIStartupTest do
   test "the real host surfaces each extension initialization and opens immediately when done", %{
     tmp_dir: dir
   } do
+    # Validate the held extension handoff separately from the first lazy load
+    # of the bundled model catalog during screen hydration.
+    _ = LLMDB.models()
+
     File.mkdir_p!(Path.join(dir, ".git"))
     {:ok, options} = Options.parse(["--config", "none", "--model", "test:model", "--no-delegate"])
     runtime = :"lmx_startup_#{System.unique_integer([:positive])}"
