@@ -5,6 +5,14 @@ defmodule Lemieux.CLI.CodexModelsWatcherTest do
   alias Lemieux.Clock.Manual
   @moduletag :tmp_dir
 
+  setup_all do
+    # ReqLLM resolves the route before the watcher publishes its first event.
+    # A cold catalog load can outlast assert_receive and get torn down with
+    # the watcher, leaving the next test to start the same load all over.
+    _ = LLMDB.models()
+    :ok
+  end
+
   setup %{tmp_dir: dir} do
     runtime = :"codex_models_#{System.unique_integer([:positive])}"
     clock = start_supervised!({Manual, now: -1_000_000})
