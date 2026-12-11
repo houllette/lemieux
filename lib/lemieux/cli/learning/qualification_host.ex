@@ -13,6 +13,8 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
   alias Lemieux.CLI.Learning.Fixtures
   alias Lemieux.CLI.Learning.Installation
   alias Lemieux.CLI.Learning.Leases
+  alias Lemieux.CLI.Learning.QualificationHost.Proposal
+  alias Lemieux.CLI.Learning.QualificationHost.Selection
   alias Lemieux.CLI.Learning.RefinementLesson
   alias Lemieux.CLI.Learning.Reflection
   alias Lemieux.CLI.Learning.RunTiming
@@ -21,8 +23,6 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
   alias Lemieux.CLI.Runtime.Evaluation
   alias Lemieux.Contract
   alias Lemieux.Environment
-  alias Lemieux.Evidence.ArtifactReference
-  alias Lemieux.Evidence.Run
   alias Lemieux.Extension.Profile
   alias Lemieux.Extensions.Capture
   alias Lemieux.JobBudget
@@ -40,7 +40,6 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
   alias Lemieux.Learning.Promotion.Policy
   alias Lemieux.Learning.Proposer
   alias Lemieux.Learning.Refinement
-  alias Lemieux.Learning.Refinement.Evidence, as: ProbeEvidence
   alias Lemieux.Learning.Refinement.Support
   alias Lemieux.Providers.Scripted
   alias Lemieux.Request
@@ -314,7 +313,7 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
               factory
             )
           end,
-          fn final, original -> select_final(state.config, final, original) end
+          fn final, original -> Selection.select(state.config, final, original) end
         )
 
       %{state | result: result}
@@ -892,24 +891,7 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
                   "at" => DateTime.to_iso8601(DateTime.utc_now())
                 })
           },
-          evidence: %{
-            "operator" => "task_local",
-            # A bounded transcript excerpt may omit the first user entry. Keep
-            # the public task request explicit; private grading stays outside
-            # the proposer, retry and selection paths.
-            "task_request" => task_request,
-            "failed_case_ids" =>
-              if(original.grade["passed"], do: [], else: plan.development_case_ids),
-            "original_observation" => %{
-              "answer" => original.observation["answer"],
-              "grade" => original.grade,
-              "transcript" =>
-                Digest.excerpt(
-                  original.observation["transcript"] || [],
-                  max_bytes: 4096
-                )
-            }
-          },
+          evidence: Proposal.evidence(plan, original, task_request),
           retain: fn sha, data -> Agent.update(retained, &Map.put(&1, sha, data)) end
         }
 
@@ -935,13 +917,13 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
         |> Map.update!(:evidence, &Map.put(&1, "proposal_scope", scope))
 
       case Proposer.propose(plan, State.new(plan), scoped) do
-        {:ok, candidate, _} -> {:cont, {:ok, candidates ++ [candidate]}}
+        {:ok, candidate, _} -> {:cont, {:ok, [candidate | candidates]}}
         {:noop, _} -> {:cont, {:ok, candidates}}
         error -> {:halt, error}
       end
     end)
     |> case do
-      {:ok, candidates} -> {:ok, candidates, Agent.get(retained, & &1)}
+      {:ok, candidates} -> {:ok, Enum.reverse(candidates), Agent.get(retained, & &1)}
       error -> error
     end
   end
@@ -953,48 +935,10 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
     {:ok, seed, _} =
       Proposer.propose(plan, State.new(plan), %{context | operator: "seed"})
 
-    bytes = JSON.encode!(original.observation["transcript"] || [])
-
-    reference =
-      ArtifactReference.from_bytes("transcript", bytes,
-        scope: plan.scope,
-        id: "original-" <> original.observation["session_id"],
-        media_type: "application/json",
-        content_schema: "lemieux.transcript.entries/v2"
-      )
-
-    usage = original.observation["usage"] || %{}
-    known = is_integer(usage["input_tokens"]) and is_integer(usage["output_tokens"])
-
-    {:ok, evaluation} =
-      DevelopmentEvaluation.new(plan, seed, %{
-        "id" => "evaluation-" <> original.observation["session_id"],
-        "scope" => plan.scope,
-        "case_id" => hd(plan.development_case_ids),
-        "split" => "development",
-        "objectives" => %{"task_success" => original.grade["score"]},
-        "safety" => %{
-          "passed" => original.grade["safety_failures"] == [],
-          "failures" => original.grade["safety_failures"]
-        },
-        "completeness" => %{
-          "usage" => if(known, do: "complete", else: "unknown"),
-          "cost" => "not_applicable",
-          "sandbox" => "complete"
-        },
-        "usage" => usage,
-        "cost" => %{"usd" => nil},
-        "latency" => %{},
-        "artifacts" => [ArtifactReference.to_map(reference)],
-        "within_budget" => is_nil(original.observation["provider_error"]),
-        "terminal" => original.observation["status"] in ~w(completed failed),
-        "observations" =>
-          Map.take(original.observation, ~w(status finish_reason provider_error))
-          |> Map.put("independent_grade", original.grade)
-      })
-
-    context.retain.(reference.sha256, bytes)
-    artifacts = Map.put(context.artifacts, reference.sha256, bytes)
+    {attrs, {sha, bytes}} = Proposal.evaluation_input(plan, original)
+    {:ok, evaluation} = DevelopmentEvaluation.new(plan, seed, attrs)
+    context.retain.(sha, bytes)
+    artifacts = Map.put(context.artifacts, sha, bytes)
 
     context
     |> Map.put(:artifacts, artifacts)
@@ -1034,7 +978,7 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
 
       # An empty promoted result can tie useful partial work at zero after a
       # provider failure. A tie establishes no improvement over the original.
-      selected = select_final(config, final, original)
+      selected = Selection.select(config, final, original)
 
       %{
         selected: selected,
@@ -1093,47 +1037,6 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
         else: {:error, :disabled}
     end
   end
-
-  defp select_final(config, final, original) do
-    if final.grade["safety_failures"] == [] and
-         (final.grade["score"] > original.grade["score"] or
-            verified_final_tie?(config, final, original)), do: final, else: original
-  end
-
-  defp verified_final_tie?(
-         %{support_policy: %{"id" => "experimental_mean/v2"}} = config,
-         final,
-         original
-       ) do
-    usage = final.observation["usage"] || %{}
-
-    final.grade["passed"] and original.grade["passed"] and
-      eligible_final?(config, final.observation) and is_integer(usage["input_tokens"]) and
-      is_integer(usage["output_tokens"])
-  end
-
-  defp verified_final_tie?(_config, _final, _original), do: false
-
-  defp eligible_final?(%{terminal_rule: :artifact_outcome}, observation) do
-    entries = observation["transcript"] || []
-    run = Enum.find(Enum.reverse(entries), &(&1["type"] == "run_evidence"))
-
-    with %{"payload" => evidence} <- run,
-         :ok <- Run.verify_transcript(evidence, entries),
-         "complete" <- evidence["usage"]["state"],
-         {:ok, %{"verified_success" => true}} <-
-           ProbeEvidence.terminal(
-             observation,
-             evidence,
-             %{"score" => 1.0, "regression" => false, "verified_success" => true},
-             :artifact_outcome
-           ),
-         do: true,
-         else: (_invalid -> false)
-  end
-
-  defp eligible_final?(_config, observation),
-    do: observation["status"] == "completed" and is_nil(observation["provider_error"])
 
   defp signal(%{probe_when: :all_observations}, _original), do: "bounded_research_review"
   defp signal(_config, %{captures: [capture | _]}), do: capture["kind"]
