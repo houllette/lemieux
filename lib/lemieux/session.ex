@@ -777,7 +777,11 @@ defmodule Lemieux.Session do
   def prompt(session, text) when is_binary(text),
     do: submit_prompt(session, text, :infinity)
 
-  @doc "Submits an untrusted `:attestation` claim for the runtime host ingress to verify."
+  @doc """
+  Submits an untrusted `:attestation` claim for the runtime host ingress to verify.
+  Set `literal: true` for external data to skip file and resource reference
+  expansion after prompt hooks. The default is `false`.
+  """
   @spec prompt(session :: session(), text :: String.t(), opts :: keyword()) ::
           :ok | {:error, term()}
   def prompt(session, text, opts) when is_binary(text) and is_list(opts) do
@@ -1252,6 +1256,7 @@ defmodule Lemieux.Session do
 
   ## Options
 
+    * `:literal` and `:attestation` — the input options from `prompt/3`.
     * `:timeout` — how long to wait for the next event, `:infinity` by
       default. Each event renews the wait. On timeout the session keeps
       working and `{:error, :timeout}` is returned. Use `cancel/1` to stop it.

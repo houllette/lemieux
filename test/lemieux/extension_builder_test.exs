@@ -107,6 +107,37 @@ defmodule Lemieux.ExtensionBuilderTest do
     assert cli_request.params == request.params
   end
 
+  test "a headless profile can exclude the CLI scout", context do
+    profile = Builder.profile("test:model", quota: true) |> Map.put("tools", [])
+    path = Path.join(context.tmp_dir, "reviewer.json")
+    File.write!(path, JSON.encode!(profile))
+    provider = Scripted.new([Scripted.complete("reviewed")])
+    runtime = Keyword.put(context.runtime, :provider, provider)
+
+    capture_io(fn ->
+      capture_io(:stderr, fn ->
+        assert :ok =
+                 Lemieux.CLI.run(
+                   [
+                     "run",
+                     "--config",
+                     "none",
+                     "--extension-profile",
+                     path,
+                     "--no-delegate",
+                     "review"
+                   ],
+                   runtime
+                 )
+      end)
+    end)
+
+    assert [%{tools: []}] = Scripted.requests(provider)
+
+    {:ok, options} = Options.parse(["--extension-profile", path, "--delegate"])
+    assert {:error, _reason} = ExtensionExperience.prepare(options, runtime)
+  end
+
   test "builder acceptance reads project-local notes and rejects altered tuning", context do
     profile = %{
       "execution" => "live",
@@ -349,6 +380,7 @@ defmodule Lemieux.ExtensionBuilderTest do
     for argv <- [
           ["--build-ext", "--system", "replace"],
           ["--build-ext", "--elixir"],
+          ["--build-ext", "--no-delegate"],
           ["--build-ext", "--resume", "old"],
           ["--build-ext", "--extension-profile", "file"]
         ] do

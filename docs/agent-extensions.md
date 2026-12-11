@@ -182,6 +182,10 @@ an improved model score cannot conceal a changed tool implementation.
 
 ## One profile across interfaces
 
+For a headless agent with a JSON result contract, put the profile and schema
+in one directory. Both `Lemieux.Agent.Definition` and `lmx run --agent DIR`
+load it. See [Reusable agent definitions](embedding.md#reusable-agent-definitions).
+
 `Lemieux.Extension.Profile` records the model, instructions, tools, generation
 settings and bounds for a session-based extension. Generated agents expose
 `profile/0`, implement `configure/1`, and run through `Lemieux.Agent.Session`.
@@ -194,6 +198,7 @@ lmx run "TASK" --extension-profile priv/profile.json
 
 Interactive hosts add the human-question channel. Explicit profiles do not
 silently acquire workspace instructions or conflicting model/tool flags.
+Pass `--no-delegate` to omit the CLI's built-in scout when running a profile.
 Profile flags cannot be combined with `--resume`; ordinary resume restores
 conversation configuration, while the host resupplies dynamic tools and policy.
 Runtime changes to tuning do not inherit an earlier qualification.
