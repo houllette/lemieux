@@ -6,6 +6,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     alias Lemieux.Conversation
     alias Lemieux.ModelSpec
+    alias Lemieux.Provider.Priority
     alias Lemieux.Session
     alias Lemieux.Tools
     alias Lemieux.TUI
@@ -30,6 +31,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       transport = Keyword.get(opts, :transport, :local)
       # ExRatatui's headless test terminal: see `effect/4`.
       headless? = Keyword.has_key?(opts, :test_mode)
+      clock = Keyword.get(opts, :clock, &Callbacks.clock/0)
       # Both raise: a theme or a renderer that cannot be used came from a
       # host's code, and a screen that quietly started without it would hide
       # the mistake. The config file is checked before it gets this far.
@@ -41,6 +43,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         id: Keyword.get(opts, :id),
         references: %{
           cwd: Keyword.get(opts, :cwd),
+          home: Keyword.get_lazy(opts, :home, &System.user_home/0),
           mcp_config: Keyword.get(opts, :mcp_config),
           environment: Keyword.get(opts, :environment),
           directory: nil,
@@ -51,6 +54,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           # The person's own settings file, where `/mcp add` saves a server
           # they keep for themselves. See `Lemieux.TUI.MCPInteraction`.
           config_path: Keyword.get(opts, :config_path),
+          before_prompt: Keyword.get(opts, :before_prompt),
           skill_load: nil
         },
         conversation:
@@ -71,7 +75,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
           width: 80,
           height: 20,
           cursor_blink: %{visible?: true, tick: nil},
+          chrome_since: clock.(),
+          chrome_timer: nil,
+          status_rotation: %{anchor: nil, next_at: nil},
           link_press: nil,
+          hover: %{
+            enabled?:
+              transport in [:local, :cell_session] and
+                Keyword.get(opts, :hover_pointer, false) == true and
+                Keyword.get(opts, :mouse_capture, true) == true,
+            native?: transport == :local,
+            suspended?: false,
+            shape: :restore,
+            event: nil
+          },
           feedback: nil,
           notices: Notices.new(),
           row_cache: nil,
@@ -85,11 +102,18 @@ if Code.ensure_loaded?(ExRatatui.App) do
           # sequence is an effect on a stream this module does not own.
           # `Lemieux.CLI.TUI` is the host that wants it.
           title: Keyword.get(opts, :title, &Callbacks.title/1),
+          on_session_title: Keyword.get(opts, :on_session_title),
           on_exit: Keyword.get(opts, :on_exit, fn _session -> :ok end),
           # The same rule for a notification: the terminal showing the screen
           # is the transport's, so the default speaks through it.
           notify: effect(opts, :notify, headless?, fn -> Callbacks.notify(transport) end),
           notifications?: Keyword.get(opts, :notifications, true) != false,
+          program_status:
+            effect(opts, :program_status, headless?, fn -> Callbacks.program_status(transport) end),
+          program_status_title?: Keyword.get(opts, :program_status_title, false) == true,
+          last_program_status: nil,
+          last_program_status_title: nil,
+          program_resume: Keyword.get(opts, :program_resume),
           # Handing the terminal to `$EDITOR` and back, and reading an image off
           # the clipboard, are effects on the local machine only; a transport
           # showing this screen elsewhere gets neither unless its host supplies
@@ -100,6 +124,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           repaint: 0
         },
         catalog: %{
+          account_usage: Keyword.get(opts, :account_usage),
           providers: Keyword.get(opts, :providers, []),
           models: Keyword.get(opts, :models, []),
           model_choices: [],
@@ -120,6 +145,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           discover: Keyword.get(opts, :discover, %{}),
           efforts: Keyword.get(opts, :efforts, []),
           fast_modes: Keyword.get(opts, :fast_modes, []),
+          priority_tiers: Priority.choices(Keyword.get(opts, :priority_tiers, [])),
           mcp: Keyword.get(opts, :mcp_servers, [])
         },
         skills: Keyword.get(opts, :skills, []),
@@ -147,6 +173,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         resume: %{
           sessions: Keyword.get(opts, :sessions, []),
           list: Keyword.get(opts, :list_sessions),
+          list_all: Keyword.get(opts, :list_resume_sessions),
           start: Keyword.get(opts, :resume_session),
           new: Keyword.get(opts, :new_session),
           busy?: false,
@@ -165,19 +192,25 @@ if Code.ensure_loaded?(ExRatatui.App) do
           |> Enum.reject(fn {_key, value} -> is_nil(value) end),
         elixir_mode?: Keyword.get(opts, :elixir_mode?, false),
         turn: Turn.idle_turn(),
-        clock: Keyword.get(opts, :clock, &Callbacks.clock/0),
+        clock: clock,
         history:
           opts
           |> Keyword.get(:history_file)
           |> History.loaded()
           |> History.staged(Keyword.get(opts, :prompt)),
         session_view: %{
+          requested_access_program: nil,
+          confirmed_access_program: nil,
+          access_request_id: nil,
+          standard_access?: false,
           mcp: %{},
           mcp_ready?: true,
           mcp_announced?: false,
           plan: nil,
+          plan_collapsed?: false,
           plan_progress: nil,
           requests: 0,
+          throughput: {0, 0},
           request_cap: Keyword.get(opts, :request_cap),
           sandbox: Keyword.get(opts, :sandbox),
           mcp_trust: Keyword.get(opts, :mcp_trust),
@@ -291,8 +324,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         permissions: %{},
         question_flow: nil,
         mcp_flow: nil,
-        deferred_steer: nil,
-        sent_steers: [],
+        pending_steer: nil,
         systemone: systemone
       }
 

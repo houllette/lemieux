@@ -49,6 +49,7 @@ defmodule Lemieux.TUI.Activity do
             | :approval
             | :delegating
             | :retrying
+            | :verification
             | :connecting,
           detail: term(),
           for: non_neg_integer(),
@@ -129,6 +130,9 @@ defmodule Lemieux.TUI.Activity do
   defp wording(%{kind: :thinking}, for, _activity), do: "thinking (#{for})"
   defp wording(%{kind: :answering}, _for, _activity), do: "answering"
 
+  defp wording(%{kind: :verification, detail: %{command: command}}, for, _activity),
+    do: "verifying #{command} (#{for}) · F6 Tasks to inspect or stop"
+
   defp wording(%{kind: :composing, detail: %{name: name, target: target, bytes: bytes}}, _f, _a),
     do: "composing #{name}#{target(target)} (#{bytes(bytes)})"
 
@@ -151,7 +155,7 @@ defmodule Lemieux.TUI.Activity do
     kept =
       if Map.get(detail, :after_output, false), do: " · the partial answer was kept", else: ""
 
-    "#{kind}, retrying in #{div(remaining + 999, 1_000)}s (#{attempt}/#{max})#{kept}"
+    "#{kind}, retrying in #{div(remaining + 999, 1_000)}s (#{attempt}/#{max})#{kept} · /cancel stops retries"
   end
 
   # A prompt waits a bounded moment for MCP servers still connecting, so the

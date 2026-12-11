@@ -377,7 +377,7 @@ reasoning; this is the shape.
   "name": "audit",
   "module": "MyApp.Audit",
   "ebin": ["lib/my_app/ebin", "lib/jason/ebin"],
-  "versions": {"lemieux": "0.9.0", "elixir": "1.20.4", "otp": "29"},
+  "versions": {"lemieux": "1.2.0", "elixir": "1.20.4", "otp": "29"},
   "extension_api": 1,
   "options": {"log": "/var/log/agents.log"}
 }
@@ -397,7 +397,7 @@ reasoning; this is the shape.
   sides. A bundle without `extension_api` predates it and must match
   Lemieux, Elixir and OTP exactly.
   A script's `versions` names only Lemieux, as a version (its release line) or
-  a requirement such as `"~> 0.9"`, since the script is compiled by the
+  a requirement such as `"~> 1.3"`, since the script is compiled by the
   running binary.
 - `options`, if present, is a JSON object passed to the module's `init/1` as
   `[config: map]`, string keys and all. Personal config's
@@ -628,6 +628,13 @@ digest changed — or to the one that was applied in a different order.
 
 Start with [Your first extension](first-extension.md). These recipes use the
 same composition contract, without requiring the tuning/evaluation lane.
+
+### Recall a cited decision in a fresh session
+
+An embedding host can mount the [Relations memory experiment](../examples/extensions/relations_memory/README.md)
+to capture approved transcript entries and retrieve current, cited decisions
+from its authorized project graph. The example exercises corrections, forks,
+provider retries and revocation with a tool-free scripted provider.
 
 ### Deny a tool call
 

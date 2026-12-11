@@ -185,7 +185,40 @@ defmodule Lemieux.TUI.CommandsTest do
     end
   end
 
+  describe "/priority" do
+    test "highlights the current tier and applies the next selection without changing effort" do
+      tiers = [{"flex", "Provider Flex description"}, {"fast", "Priority service"}]
+      session = fake_session(snapshot("01SESSION"), priority_tiers: tiers)
+      state = tui(session: session, priority_tiers: tiers) |> command("/priority")
+      assert screen(state) =~ "› Standard"
+      assert screen(state) =~ "Provider Flex description"
+      refute screen(state) =~ "Ultrafast"
+
+      chosen = state |> press("up") |> press("enter")
+      assert_receive {:set_priority, "flex"}
+      assert chosen.conversation.priority == "flex"
+      assert chosen.conversation.reasoning_effort == state.conversation.reasoning_effort
+      assert screen(chosen) =~ "FLEX"
+
+      reopened = command(chosen, "/priority")
+      assert screen(reopened) =~ "› Flex"
+      assert press(reopened, "esc").modal == nil
+      refute_received {:set_priority, _}
+    end
+  end
+
   describe "/fast" do
+    test "a highlighted fast command updates requested mode during work" do
+      session = fake_session(snapshot("01SESSION"), fast_modes: ["fast", "ultrafast"])
+      state = tui(session: session, fast_modes: ["fast", "ultrafast"])
+      state = put_in(state.conversation.busy?, true)
+      enabled = state |> type("/fas") |> press("enter")
+      assert_receive {:set_fast_mode, "toggle"}
+      assert enabled.conversation.fast_mode == "fast"
+      assert enabled.conversation.busy?
+      assert screen(enabled) =~ "next model request"
+    end
+
     test "unsupported models hide the command and deny explicit invocation" do
       state = tui()
       refute Enum.any?(command(state, "/help").lines, &(inspect(&1) =~ "/fast"))
@@ -205,9 +238,12 @@ defmodule Lemieux.TUI.CommandsTest do
       enabled = command(state, "/fast")
       assert_receive {:set_fast_mode, "toggle"}
       assert screen(enabled) =~ "fast: fast"
+      assert enabled.conversation.fast_mode == "fast"
       assert screen(command(enabled, "/fast ultrafast")) =~ "fast: ultrafast"
       assert_receive {:set_fast_mode, "ultrafast"}
-      assert screen(command(enabled, "/fast off")) =~ "fast: off"
+      disabled = command(enabled, "/fast off")
+      assert screen(disabled) =~ "fast: off"
+      assert disabled.conversation.fast_mode == "off"
       assert_receive {:set_fast_mode, "off"}
     end
   end

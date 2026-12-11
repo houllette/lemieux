@@ -16,9 +16,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.ID.Shorthand
     alias Lemieux.ModelSpec
     alias Lemieux.TUI
+    alias Lemieux.TUI.AccessProgram
     alias Lemieux.TUI.Activity
     alias Lemieux.TUI.Art
     alias Lemieux.TUI.Boot
+    alias Lemieux.TUI.Chrome
     alias Lemieux.TUI.Colour
     alias Lemieux.TUI.Followup
     alias Lemieux.TUI.Layout
@@ -29,11 +31,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Policy
     alias Lemieux.TUI.QuestionPanel
     alias Lemieux.TUI.Renderer
+    alias Lemieux.TUI.Responsive
     alias Lemieux.TUI.RichText
     alias Lemieux.TUI.Selection
     alias Lemieux.TUI.Status
     alias Lemieux.TUI.TaskPanel
     alias Lemieux.TUI.Theme
+    alias Lemieux.TUI.Turn
     alias Lemieux.TUI.Width
     alias Lemieux.TUI.Window
 
@@ -101,7 +105,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # The theme as well as the accent: what a person answered is drawn from
     # the theme's slots, which a pale page re-picks (`Lemieux.TUI.QuestionPanel`).
     defp question_panel(flow, panes, state),
-      do: QuestionPanel.render(flow, panes, state.input, accent(state), theme(state))
+      do:
+        QuestionPanel.render(
+          flow,
+          panes,
+          state.input,
+          accent(state),
+          theme(state),
+          cursor_style(state)
+        )
 
     # What this terminal can show, applied to the finished frame so it reaches
     # every colour on it — the theme's, the syntax highlighter's, `/color`'s,
@@ -204,15 +216,16 @@ if Code.ensure_loaded?(ExRatatui.App) do
           end
 
         boot =
-          if state.resume.startup_status in [:loading, :ready] and state.terminal.boot.steps != [],
-            do:
-              Boot.render(state, %Rect{
-                x: 0,
-                y: min(banner_bottom, area.height),
-                width: area.width,
-                height: max(area.height - banner_bottom - 1, 0)
-              }),
-            else: []
+          if Map.get(overlay, :boot?, true) and state.resume.startup_status in [:loading, :ready] and
+               state.terminal.boot.steps != [],
+             do:
+               Boot.render(state, %Rect{
+                 x: 0,
+                 y: min(banner_bottom, area.height),
+                 width: area.width,
+                 height: max(area.height - banner_bottom - 1, 0)
+               }),
+             else: []
 
         [{%Clear{}, area}] ++ banner ++ boot
       end
@@ -345,10 +358,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
-    defp plan_area(%{tools: %{question_flow: flow}}, _panes) when not is_nil(flow), do: nil
-    defp plan_area(%{modal: modal}, _panes) when not is_nil(modal), do: nil
+    @doc false
+    @spec plan_area(state :: TUI.t(), panes :: map()) :: Rect.t() | nil
+    def plan_area(%{tools: %{question_flow: flow}}, _panes) when not is_nil(flow), do: nil
+    def plan_area(%{modal: modal}, _panes) when not is_nil(modal), do: nil
 
-    defp plan_area(state, panes) do
+    def plan_area(state, panes) do
       bottom =
         case queued_area(state, panes) do
           nil -> panes.input.y
@@ -357,7 +372,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       rows = PlanPanel.rows(state, bottom - panes.transcript.y)
 
-      if rows >= 3 and bottom - rows - panes.transcript.y >= 3,
+      if rows > 0 and bottom - rows - panes.transcript.y >= 3,
         do: %Rect{x: panes.input.x, y: bottom - rows, width: panes.input.width, height: rows}
     end
 
@@ -500,7 +515,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         # ever saying so.
         wrap: false,
         block: %Block{
-          title: header(state),
+          title: header(state, pane.width - 2),
           # A pane that is not showing the newest line has to say so, or it
           # looks like an agent that stopped talking. A layout that could not
           # be drawn says so here too, on every frame until it is fixed.
@@ -517,7 +532,97 @@ if Code.ensure_loaded?(ExRatatui.App) do
       }
     end
 
-    defp header(state) do
+    defp header(state, width) do
+      {identity, metadata} = header_parts(state)
+      badge = header_badges(state, width)
+
+      text =
+        Responsive.header(
+          identity,
+          metadata,
+          max(width - Width.of(badge), 0),
+          Chrome.frame(state),
+          if(badge == "", do: " ", else: "")
+        )
+
+      if badge == "" do
+        text
+      else
+        Line.new([
+          Span.new(text),
+          Span.new(badge, style: %Style{fg: theme(state).children.fail, modifiers: [:bold]})
+        ])
+      end
+    end
+
+    # Reserve the qualifier before the ticker's viewport is measured: otherwise
+    # the service setting disappears while the metadata scrolls past it.
+    defp header_badges(state, width) do
+      access = state.session_view
+      tier = priority_label(state.conversation.priority || state.conversation.fast_mode)
+
+      case join_badges(access_badges(access, &String.upcase/1) ++ [tier]) do
+        "" ->
+          ""
+
+        label ->
+          text = " · #{label} "
+
+          if Width.of(text) <= width do
+            text
+          else
+            compact = access |> access_badges(&AccessProgram.compact_label/1) |> join_badges()
+            fit_badges(compact, tier, width)
+          end
+      end
+    end
+
+    defp fit_badges(access, nil, width), do: Responsive.fit(access, width)
+    defp fit_badges("", tier, width), do: Responsive.fit(tier, width)
+
+    defp fit_badges(access, tier, width) do
+      case width - Width.of(" · " <> tier) do
+        remaining when remaining > 0 -> Responsive.fit(access, remaining) <> " · " <> tier
+        _narrow -> Responsive.fit(tier, width)
+      end
+    end
+
+    defp access_badges(view, label) do
+      requested = view.requested_access_program
+      confirmed = view.confirmed_access_program
+
+      next =
+        if view.standard_access? and requested != "Standard", do: label.("Standard") <> " NEXT"
+
+      if requested && requested == confirmed do
+        [next, label.(requested) <> " REQ/CONF"]
+      else
+        [
+          next,
+          if(requested, do: label.(requested) <> " REQ"),
+          if(confirmed, do: label.(confirmed) <> " CONF")
+        ]
+      end
+    end
+
+    defp join_badges(labels), do: labels |> Enum.reject(&is_nil/1) |> Enum.join(" · ")
+
+    defp priority_label(mode) when mode in ["flex", "fast", "ultrafast"], do: String.upcase(mode)
+    defp priority_label(_mode), do: nil
+
+    @doc false
+    @spec chrome_interval(state :: TUI.t()) :: pos_integer() | nil
+    def chrome_interval(%TUI{overlay: overlay}) when not is_nil(overlay), do: nil
+
+    def chrome_interval(state) do
+      {identity, metadata} = header_parts(state)
+      area = panes(state).transcript
+      width = max(area.width - 2, 0)
+      width = max(width - Width.of(header_badges(state, width)), 0)
+      if area.height > 0 and Responsive.header_scrolling?(identity, metadata, width), do: 250
+    end
+
+    defp header_parts(state) do
       provider = ModelSpec.provider(state.conversation.model) || "unknown"
 
       model =
@@ -525,23 +630,32 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       effort = state.conversation.reasoning_effort
 
-      # The session's name goes here now, where its id deliberately did not.
-      # An opaque ULID in a permanently visible header was noise nobody could
-      # act on; a shorthand is the argument you give `--resume` tomorrow, so
-      # it earns the space that the id did not.
-      #
-      # The working directory goes first after the version, because it is the
-      # one thing here that says what the agent can change: it edits and runs
-      # commands there without asking unless permissions are on, and nothing
-      # on the screen used to say where "there" was — `-C DIR` and the
-      # directory lmx was started in were indistinguishable once it was open.
-      # A header too long for the terminal loses its end, so the effort goes
-      # before the directory does.
-      [place(state), name(state), provider, model, "effort #{effort}"]
-      |> Enum.reject(&is_nil/1)
-      # `Lemieux.version/0` comes from mix.exs but still works in a release
-      # where Mix itself is absent.
-      |> then(&(" " <> Enum.join(["lemieux (v#{Lemieux.version()})" | &1], " · ") <> " "))
+      # Identity answers where the agent can act and which session to resume.
+      # Keep it stationary: sending it through the metadata ticker hid that
+      # context precisely when the terminal had the least room for it.
+      identity =
+        ["lemieux (v#{Lemieux.version()})", place(state), name(state)]
+        |> Enum.reject(&is_nil/1)
+        |> Enum.join(" · ")
+
+      metadata = Enum.join([provider, model, "effort #{effort}"], " · ")
+      {" " <> identity, metadata}
+    end
+
+    @doc false
+    @spec status_pages(state :: TUI.t()) :: [{[atom()], String.t()}]
+    def status_pages(%TUI{overlay: overlay}) when not is_nil(overlay), do: []
+
+    def status_pages(state) do
+      if status_line(state) == Status do
+        area = panes(state).status
+
+        if area.height > 0 and area.width > 0,
+          do: Status.pages(status_snapshot(state, area), area.width),
+          else: []
+      else
+        []
+      end
     end
 
     # Short enough to leave the header room for the session and the model,
@@ -554,8 +668,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     and `printable/1` for what happens to a control character in it.
     """
     @spec place(state :: TUI.t()) :: String.t() | nil
-    def place(%TUI{references: %{cwd: cwd}}) when is_binary(cwd) and cwd != "" do
-      home = System.user_home()
+    def place(%TUI{references: %{cwd: cwd} = references}) when is_binary(cwd) and cwd != "" do
+      # System.user_home/0 synchronizes with the VM's shared :init process.
+      # Asking on every frame stalled rendering under CI load; setup reads it
+      # once, and hydration preserves that screen-local value.
+      home = Map.get(references, :home)
       directory(printable(cwd), home && printable(home), @place_columns)
     end
 
@@ -709,6 +826,18 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # than them, and a row appearing and vanishing at the newest end would move
     # every selection and every scroll position with it.
     defp live_rows(state, width) do
+      activity_rows(state, width) ++ steer_rows(state, width)
+    end
+
+    defp steer_rows(%{tools: %{pending_steer: nil}}, _width), do: []
+
+    defp steer_rows(%{tools: %{pending_steer: %{text: text}}} = state, width) do
+      [{:steer, :pending, text}]
+      |> RichText.lines(width, theme(state))
+      |> Enum.take(3)
+    end
+
+    defp activity_rows(state, width) do
       case Activity.line(activity(state)) do
         nil ->
           []
@@ -875,6 +1004,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
         Map.to_list(activity(state)) ++
           [
             width: area.width,
+            scroll_frame: Chrome.frame(state),
+            page_anchor: state.terminal.status_rotation.anchor,
             height: area.height,
             theme: theme(state),
             accent: accent(state),
@@ -891,6 +1022,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
             permission: Policy.label(state),
             requests: state.session_view.requests,
             request_cap: state.session_view.request_cap,
+            throughput: Turn.rate(state.session_view.throughput),
             mcp_connecting: MCPStatus.connecting(state)
           ]
       )

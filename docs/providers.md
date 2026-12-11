@@ -73,11 +73,14 @@ When nothing above names a model, `lmx` tries these in order:
    prefers the local model it used most recently, then the most recently
    pulled or updated one, and says which it chose in a startup notice. See
    [Use a local model](#use-a-local-model).
-4. **The placeholder `anthropic:claude-sonnet-5`.** The terminal UI opens
+4. **A local MTPLX model.** If Ollama has no candidate, `lmx` checks its
+   default loopback endpoint for models advertised by MTPLX. See
+   [MTPLX configuration](configuration.md#mtplx).
+5. **The placeholder `anthropic:claude-sonnet-5`.** The terminal UI opens
    its provider panel so you can paste a key; `lmx run` exits with status 3
    and a sentence listing your choices.
 
-A model `lmx` picked in steps 2 to 4 is recorded as used, never as your
+A model `lmx` picked in steps 2 to 5 is recorded as used, never as your
 choice, so a key you set later still wins. If a remembered local model is no
 longer served, or Ollama does not answer, that start moves to the next step
 and a notice says so; your choice stays remembered for when Ollama is back.
@@ -86,7 +89,7 @@ and a notice says so; your choice stays remembered for when Ollama is back.
 this: it starts on `anthropic:claude-sonnet-5` unless `--model`, `LMX_MODEL`
 or an Ixway route names another, and never picks a model from your keys or a
 local Ollama. If the default config file cannot be created, as on a
-read-only home directory in CI, steps 2 to 4 still apply. Set `LMX_HOME` to
+read-only home directory in CI, steps 2 to 5 still apply. Set `LMX_HOME` to
 give `lmx` a writable state directory.
 
 ### Starting without a key
@@ -114,6 +117,50 @@ to look around first.`
 `lmx run` never asks. Without a usable key it exits with status 3 before any
 session or transcript exists, and its message names what to set. [Your first
 session](getting-started.md) walks through the first run.
+
+## Use an existing Codex sign-in
+
+`lmx` can borrow a usable local Codex sign-in for the `openai_codex` provider.
+The first-run provider panel offers it even when an automatic local-model
+fallback was selected. Choose it there, or select a Codex model with `/model`
+or the existing `openai_codex:MODEL` syntax. Provider-scoped model and effort
+preferences keep their normal precedence.
+
+Borrowing reads only the access credential and account from Codex's existing
+auth file (`$CODEX_HOME/auth.json`, otherwise `~/.codex/auth.json`). It never
+copies or refreshes Codex's refresh token. Renew an expired sign-in with
+`codex login` in your own terminal. `--config none` skips native borrowing;
+explicit ReqLLM access credentials and OAuth-file overrides, including
+`REQ_LLM_OAUTH_FILE` and `REQ_LLM_AUTH_FILE`, take precedence over it.
+
+The picker fetches the account's visible model catalog in the background,
+using the same access credential, account and existing ReqLLM Codex route as
+inference. Bundled metadata can enrich a model, but cannot add account choices.
+Server-returned IDs remain selectable when metadata is missing. Successful
+catalogs are cached for five minutes; credential checks every 30 seconds
+discard changed accounts and stale in-flight results. Discovery failures
+show a notice and preserve the selected model. A valid model can still be
+entered manually. Custom inference routes are not guessed.
+
+This retains ReqLLM's Codex transport and credential lifecycle. It does not
+introduce the public Sign in with ChatGPT flow or change its endpoint/token
+contract. The installed 1.0 binary needs an updated build to gain discovery;
+changing its config or removing a credential shim does not add that capability.
+
+### Account usage and run accounting
+
+`/usage [refresh]` reports supported account spend and subscription windows
+with the available reporting credentials. It runs asynchronously, caches a
+report for up to one minute and labels unknown, unsupported and stale values.
+OpenAI/Anthropic organization reporting needs authorized reporting credentials;
+Codex quota reporting uses the installed Codex app-server's account surface.
+Neither a catalog listing nor a usage report guarantees a successful model
+request. See [account usage](cli.md#provider-account-usage) for supported scopes
+and permissions.
+
+`/context` reports the session's own accounting, and configured request/tree
+budgets remain run limits. They are separate from provider-reported account
+balances and subscription allowances.
 
 ## Use a local model
 
@@ -293,6 +340,11 @@ A host can send every model request through an API-compatible gateway with
 the provider's own path, so this is a provider API base, not an HTTP proxy.
 Base URLs and credentials are runtime configuration: they are never written
 into transcripts or benchmark artifacts.
+
+For one direct provider, set `providers.<name>.base_url` in lmx or use
+`Lemieux.Providers.ReqLLM.new(base_urls: %{"openai" => "https://us.api.openai.com/v1"})`
+in an embedder. The global override takes precedence. Omitted providers keep
+their usual endpoints. See the [regional OpenAI configuration example](configuration.md#api-gateways).
 
 [Ixway](ixway.md) is an optional gateway that owns all inference for a
 session. Enable it with `--ixway`/`LMX_IXWAY_URL` or
@@ -646,8 +698,10 @@ line and go idle), and `Lemieux.Provider.Error` classifies it `:server`, so
 the session's bounded retry asks again — unless the session is under
 `:max_cost_usd` and the failed attempt left spend unknown, which a stream
 that reported no usage does: the dollar gate refuses to retry on unknown
-spend, and a host's category-based retry is what applies there. OpenAI
-refuses a request on an
+spend, and a host's category-based retry is what applies there. On resume,
+an attempt with missing usage still has unknown spend. If the provider
+reported usage without returning any text, the transcript preserves that
+usage, including a reported zero. OpenAI refuses a request on an
 account with no credit in exactly this shape; that refusal repeats, and
 after the retries the failure's sentence still says to check credit, quota
 and request validity. An empty stream that ends `:length` or
@@ -716,7 +770,7 @@ target the adapter sends directly — `anthropic:`, and Claude models on
 `anthropic_prompt_cache` with a rolling `anthropic_cache_messages: -1`
 breakpoint: the tools, the system prompt and the last message each carry
 `cache_control`, so every request reads the prefix the previous one wrote,
-at a tenth of the input price. Cache reads and writes appear in usage as
+when the provider admits and retains that prefix. Cache reads and writes appear in usage as
 `cache_read_tokens` and `cache_write_tokens`. Pass
 `anthropic_prompt_cache: false` in provider options or request params to turn
 it off. Routed requests are left as the route shapes them, and no other
@@ -732,7 +786,25 @@ the session and across a resume, and its own for each subagent. Pass your own
 none. A transport route that speaks OpenAI's wire for another provider is not
 sent one.
 
+`/context` and the turn summary distinguish reported cache counts from
+unavailable reporting. A canonical zero synthesized by ReqLLM does not prove
+zero hits; positive counts and retained native reporting details establish
+availability. Cache totals sum reported counts, and caching changes the price
+and latency of input, not how much context it occupies. Offline wire fixtures
+check stable Codex prefixes, session keys, overrides and cache-adjusted
+accounting. They do not measure a hosted provider's hit rate or retention.
+
 ## Cost estimates
+
+Direct Codex, Ollama Cloud and Z.AI coding-plan usage is labelled as an
+**API-equivalent estimate**, with its catalog reference in `/context`.
+Codex uses the exact same model ID in the OpenAI API catalog when it has a
+USD tariff; no nearby-model substitution is made. Missing tariffs stay
+unknown, and Z.AI credit rates are not converted to dollars. A mixed total
+explicitly includes API equivalents. These figures exclude subscription fees
+and do not describe remaining quota or a per-token cash charge. Existing USD
+run budgets can still bound the illustrative comparison; `/usage` is the
+separate account-level report.
 
 The adapter's cost estimate (`Lemieux.Provider.estimate_cost/2`), which a
 session's `:max_cost_usd` gate uses, is a realistic upper estimate rather than
@@ -781,3 +853,17 @@ counts that do not add up, which ReqLLM records as `usage_reported` and
 and a capped session stops rather than spending against a wrong total
 (`Lemieux.Providers.ReqLLM.price_at_list_rates/2` is the rule). Routed
 requests are left as the route priced them.
+
+### Faster service through a route
+
+Routes may implement the optional `c:Lemieux.Provider.Route.fast_modes/2`
+callback to advertise logical modes. Existing implementations need no change
+and continue to offer none. For an advertised mode, `target/3` now receives
+`:fast_mode` in the request parameters and merged options; translate it to a
+wire setting and consume it before returning options. Unsupported selections
+fail before transport. `"off"` requests ordinary service. Never infer gateway
+support or account entitlement from a model name.
+
+`Lemieux.Ixway` uses `ixway_fast_modes`, a map from `fast`/`ultrafast` to the
+gateway's corresponding `service_tier`. It sends explicit `default` for off
+and keeps credentials, destination and headers under the host's control.

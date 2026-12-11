@@ -366,8 +366,8 @@ and `--config none` without `LMX_HOME` does not run it.
   stopped `lmx` kills the whole group, children included, and a watchdog kills
   it when the VM dies first. Two gaps remain: a command that finishes by
   itself can leave behind processes it started in the background, and a
-  `SIGKILL` sent to `lmx`'s own process group (`kill -9 -PGID`) kills the
-  watchdog too, so the command runs on.
+  supervisor that sends `SIGKILL` to both `lmx` and its watchdog can leave
+  the command running.
 - **Clicking a file in the transcript never runs it.** Links open in your
   browser. A local file of a type that launches, installs or runs code
   (`.app`, `.command`, `.sh`, `.exe`, `.bat`, `.ps1`, `.jar`, `.pkg`, `.dmg`

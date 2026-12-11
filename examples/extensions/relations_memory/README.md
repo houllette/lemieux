@@ -1,0 +1,154 @@
+# Passive project memory with Relations
+
+An Elixir host can mount `RelationsMemory` to carry a source-backed decision
+into a fresh Lemieux session. A request about an old term can retrieve the
+correction and its current citation. The agent needs only its task. The host
+chooses the project, the graph and which evidence may leave the transcript.
+
+## Run the experiment
+
+From the Lemieux checkout, run `scripts/check_example.sh relations_memory`.
+The example uses an embedded Relate database and a scripted provider on macOS
+or glibc Linux (arm64 or x86-64). The initial build downloads dependencies and
+the checksum-pinned native library. The experiment runs locally with tools
+disabled for the recall task. Print its comparison with:
+
+```sh
+cd examples/extensions/relations_memory
+mix deps.get
+RELATIONS_MEMORY_REPORT=1 mix test --seed 101
+```
+
+The fixture stores an original queue setting, a later correction and an
+unrelated garden observation in separate sessions. Two fresh sessions receive
+the same backoff task, scripted response function and request limits. The
+provider's output depends on the text it actually received. A third session
+gets an unrelated task with recall enabled. The tests resolve the correction's
+citation to the exact entry and verify the digest.
+
+In one macOS arm64 run, the enabled task returned `profile=quartz`, added
+385 canonical input bytes and took 4,742 µs end to end, including 1,341 µs
+of capture, lookup and private evidence storage. The disabled task returned `profile=unset` in 2,945 µs.
+The unrelated control received zero additional input. Neither enabled request
+selected the obsolete setting. The byte count is also Lemieux's conservative
+token estimate. Timing varies by machine and these scripted results measure
+request preparation and fixture behavior. Provider-billed tokens and live-model
+efficacy require a separate experiment.
+
+## Mount it in a host
+
+This project pins the Relations revision that implements source-backed
+decisions. It is a separate Mix application. In a host that selects it, start
+a store manager in your supervision tree and install the lexical search schema
+when provisioning each project graph:
+
+```elixir
+children = [
+  {Relations.Stores, name: MyApp.Graphs, root: graph_dir, max_open: 4,
+   relatex_options: [statement_timeout: 500, max_in_flight: 8]},
+  {Lemieux.Supervisor, name: MyApp.Agents}
+]
+
+# After the supervisor starts, provision the host-authorized project.
+{:ok, graph} = Relations.Stores.open(MyApp.Graphs, project_id)
+:ok = Relations.Recall.install(graph)
+```
+
+On each request, the host's authorization callback must authorize reading
+this session's transcript, writing its approved entries to the project and
+reading **all** retained decisions in the returned graph. Use a distinct store
+for each authorization boundary. Return a project ID and a policy revision
+that changes whenever access, redaction or retention changes. Both are public
+identifiers that can be recorded in the transcript. For example:
+
+```elixir
+authorize = fn context ->
+  with {:ok, project_id, policy_revision} <- MyApp.Access.recall_scope(context.session_id),
+       {:ok, graph} <- Relations.Stores.open(MyApp.Graphs, project_id) do
+    {:ok, project_id, policy_revision, graph}
+  end
+end
+
+store = Lemieux.Store.JSONL.new(sessions_dir)
+receipts = Lemieux.Store.JSONL.new(private_receipt_dir)
+{:ok, harness} =
+  Lemieux.Harness.assemble(Lemieux.Harness.new(), [
+    {RelationsMemory, store: store, receipts: receipts, authorize: authorize, capture: &MyApp.Capture.approve/2,
+     timeout_ms: 1000, token_budget: 1024}
+  ])
+
+{:ok, session} =
+  Lemieux.start_session(supervisor: MyApp.Agents, store: store, harness: harness,
+    model: model, provider: provider)
+```
+
+The application supplies `MyApp.Access` and `MyApp.Capture`. The capture
+callback receives the originating session ID and a committed user or
+tool-result entry. Return `:skip` for ineligible material (including outputs
+of any host-supplied recall tools). To keep an approved passage, return
+`{:keep, redacted_text, nil}`. To make a passage support a searchable
+decision, return `{:keep, redacted_text, %{id: revision_id, subject: subject}}`.
+A correction adds `supersedes: old_revision_id`. IDs and redaction must be
+stable on redelivery. The callback can limit tool names, source age and fields.
+Only its returned text and the stable evidence metadata enter the graph. The
+example uses deterministic local rules for capture and lexical retrieval.
+The host can run its own extraction separately and record decisions through
+the same Relations recipes. Personal and project memory files continue to be
+managed by the workspace extension.
+
+Each prepare hook catches up its own transcript from its last acknowledged
+sequence. It checkpoints each eligible entry independently so a timeout midway
+through a backlog preserves earlier progress. An interrupted session can also be caught up by a host-owned
+subscriber or recovery job. After authorizing the source and graph, call
+`RelationsMemory.Capture.catch_up(store, session_id, graph, cursor, policy)`
+with `-1` initially, and persist the returned cursor after success. If the
+worker dies after the graph commit but before acknowledgement, replay writes
+the same immutable evidence. A fork processes entries after its fork marker.
+The original transcript is caught up under its own grant. Original session
+IDs, entry IDs, content revision hashes and available fork lineage remain
+resolvable. Supply a separate host-private store for receipt bytes. Each host owns retention
+and deletion for its graphs, transcripts, private evidence and subscriber checkpoints. When expiring source data, expire its graph and
+receipt copies as well and change the policy revision before admitting
+another request.
+
+## Selection and receipts
+
+By default the newest eligible user task or tool observation supplies a lexical
+query (up to 512 characters). A host can pass `query: fn entry -> ... end` to
+extract a search phrase or return `nil` to skip lookup. The search considers
+up to five current decisions and bounded excerpts, excludes the triggering
+entry and fits whole citations within the configured byte-based token budget.
+It adds the selected material as a labeled, request-local user message before
+the conversation. The system prompt and stored user messages retain their
+original text. Request snapshots, derived excerpts and receipt documents
+never enter the capture callback.
+
+A `relations.memory` extension document in the conversation records the
+trigger, outcome, scope and policy revision, lookup latency, conservative
+input cost and an opaque reference to the private evidence. The separate
+receipt store holds selected decision IDs, source revisions and the exact
+rendered text. It also holds the evidence for digest-only sessions. Inspect
+these two pieces from trusted host code:
+
+```elixir
+{:ok, %{value: prepared}} = Lemieux.Session.document(session, "relations.memory")
+{:ok, evidence} = RelationsMemory.Receipts.read(receipts, prepared)
+```
+
+Each dispatch snapshot hashes the final role and payload of the marked
+request-local entry after all request transforms. Pair the preceding receipt
+with the request snapshot and call
+`RelationsMemory.Receipts.delivered?(prepared, snapshot.payload)` to establish
+that those exact bytes reached the provider. A later hook can drop, rewrite
+or deny a proposed selection. A receipt alone establishes preparation.
+Retries reauthorize, match the prior dispatch to its prepared receipt, and
+reload the original bytes under the same grant and current budget. Past
+excerpts reside outside the conversation transcript, so compaction, a resumed
+session and a custom provider cannot redispatch them through old receipts.
+Cancellation stops the pending worker. Capacity, timeout and an unavailable
+graph leave an outcome and an ordinary request with no recalled context.
+
+The pinned Relations revision supplies single-store lexical/hybrid search,
+source revisions, corrections and bounded workspace owners. Cross-store
+catalog routing over closed stores is pending upstream. This example opens
+only the project supplied by the host. [Relations recipes and ownership](https://github.com/houllette/relations/tree/2a54f6518c8512ed82484d557ebd806abca99358)

@@ -67,6 +67,35 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
+    @doc "Replaces a host's current notices, clearing them when texts is empty."
+    @spec replace(state :: TUI.t(), key :: term(), kind :: kind(), texts :: [String.t()]) ::
+            TUI.t()
+    def replace(state, key, kind, texts) do
+      notices = state.terminal.notices
+
+      items =
+        Enum.reject(notices.items, &(Map.get(&1, :key) == key)) ++
+          Enum.map(texts, &%{key: key, kind: kind, text: &1})
+
+      cond do
+        items == notices.items ->
+          state
+
+        items == [] ->
+          cancel_timer(notices.timer)
+          state |> remove_box(notices.id) |> put_in([Access.key!(:terminal), :notices], new())
+
+        true ->
+          updated = %{
+            notices
+            | items: Enum.take(items, -@max_items),
+              id: notices.id || make_ref()
+          }
+
+          state |> publish(updated) |> restart_clock(updated)
+      end
+    end
+
     @doc "Adds each text as `say/3` does."
     @spec say_all(state :: TUI.t(), kind :: kind(), texts :: [String.t()] | nil) :: TUI.t()
     def say_all(state, kind, texts) when is_list(texts),
@@ -130,7 +159,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       {newer, rest} = Enum.split_while(state.lines, &(not match?({:notice_box, ^id, _items}, &1)))
 
       case rest do
-        [row | older] -> Transcript.splice(state, newer, [row], [], older)
+        [row | older] -> state |> Transcript.splice(newer, [row], [], older) |> remove_box(id)
         [] -> state
       end
     end

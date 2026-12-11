@@ -88,8 +88,8 @@ defmodule Lemieux.TUI.ViewTest do
       |> info({:usage, %{"input_tokens" => 10, "output_tokens" => 2, "cost_usd" => nil}})
       |> info({:route_observation, observation})
 
-    assert status_row(state) =~ "estimated cost: $0.0011273"
-    assert String.starts_with?(status_row(state), " estimated cost:")
+    assert status_row(state) =~ "cost: ~$0.01"
+    assert status_row(state) =~ "cost: ~$0.01"
     refute Enum.any?(state.lines, &(inspect(&1) =~ "API equivalent estimate"))
   end
 
@@ -341,9 +341,9 @@ defmodule Lemieux.TUI.ViewTest do
     test "is present and zeroed before the first response" do
       rendered = screen(tui())
 
-      assert rendered =~ "context 0"
+      assert rendered =~ "context ?"
       assert rendered =~ "session 0 tok"
-      assert rendered =~ "$0.0000"
+      assert rendered =~ "cost: $0.00"
       refute rendered =~ "cache 0/0"
     end
 
@@ -427,7 +427,7 @@ defmodule Lemieux.TUI.ViewTest do
         )
 
       assert unwrapped(%{retrying | clock: fn -> 14_000 end}) =~
-               "provider error, retrying in 6s (2/2)"
+               "provider error, retrying in 6s (2/2) · /cancel stops retries"
 
       delegating =
         fed.(state, {:subagent, ["01SESSION"], {:child_started, %{"child_id" => "01C1"}}})
@@ -615,12 +615,43 @@ defmodule Lemieux.TUI.ViewTest do
       rendered = screen(state)
 
       assert rendered =~ "── 12s · 2 reqs · 1.5k tokens this turn"
-      assert rendered =~ "1.2k in · 100/20 cache · 220 out"
-      assert unwrapped(state) =~ "2 tool calls ─"
-      assert rendered =~ "$0.0130"
+      assert unwrapped(state) =~ "1.2k in cache read >=100, write"
+      assert unwrapped(state) =~ ">=20 · 220 out"
+      assert unwrapped(state) =~ "2 tool calls"
+      assert rendered =~ "cost: $0.02"
       assert rendered =~ "── 12s"
       refute state.conversation.busy?
       assert is_nil(state.turn.started_at)
+    end
+
+    test "omits request throughput decorations and retains the weighted session rate on resume" do
+      payload = %{"content" => [%{"type" => "text", "text" => "Done"}]}
+      first = %{"output_tokens" => 100, "request_duration_us" => 1_000_000}
+      second = %{"output_tokens" => 100, "request_duration_us" => 3_000_000}
+
+      unknown = %{
+        "output_tokens" => 0,
+        "request_duration_us" => 10_000_000,
+        "usage_reported" => %{"output" => false}
+      }
+
+      entries = Enum.map([first, second, unknown], &Entry.new(:assistant, payload, usage: &1))
+      session = fake_session(snapshot("01THROUGHPUT", entries))
+
+      assert {:ok, resumed} = TUI.mount(test_mode: {80, 24}, start: fn -> {:ok, session} end)
+      assert resumed.session_view.throughput == {200, 4_000_000}
+      refute {:summary, "Request · 100.0 tok/s"} in resumed.lines
+      refute {:summary, "Request · 33.3 tok/s"} in resumed.lines
+      refute {:summary, "Request · 0.0 tok/s"} in resumed.lines
+      assert screen(sized(resumed)) =~ "50.0 tok/s"
+
+      live =
+        tui()
+        |> info({:usage, first})
+        |> info({:entry, hd(entries)})
+
+      refute {:summary, "Request · 100.0 tok/s"} in live.lines
+      assert screen(sized(live)) =~ "100.0 tok/s"
     end
 
     test "per-prompt summary includes delegated work while cost stays in the status line" do
@@ -721,7 +752,7 @@ defmodule Lemieux.TUI.ViewTest do
 
       assert {:summary, summary} = Elixir.List.first(state.lines)
 
-      assert summary == "0s · 0 reqs · tokens unmeasured · 0 tool calls"
+      assert summary == "0s · 0 reqs · tokens unmeasured · 0 tool calls · cost: $0.00"
 
       refute summary =~ "$0.0000"
     end

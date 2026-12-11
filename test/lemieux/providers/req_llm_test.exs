@@ -19,6 +19,58 @@ defmodule Lemieux.Providers.ReqLLMTest do
     Request.new("anthropic:claude-haiku-4-5", Keyword.put(opts, :entries, entries))
   end
 
+  test "priority uses affirmative capabilities and encodes the advertised provider tier" do
+    provider = ReqLLMProvider.new(api_key: "fake")
+
+    for {spec, requested, wire} <- [
+          {"openai:gpt-5", "flex", "flex"},
+          {"openai:gpt-6.1-sol", "flex", "flex"},
+          {"groq:openai/gpt-oss-120b", "flex", "flex"},
+          {"openai:gpt-5", "standard", "default"},
+          {"openai:gpt-5", "fast", "priority"},
+          {"openai:gpt-6-astra", "ultrafast", "ultrafast"}
+        ] do
+      assert List.keymember?(Provider.priority_tiers(provider, spec), requested, 0)
+
+      assert {:ok, {target, options}} =
+               ReqLLMProvider.request_target(spec, api_key: "fake", priority: requested)
+
+      refute Keyword.has_key?(options, :priority)
+      assert {:ok, model} = ReqLLM.model(target)
+      assert {:ok, adapter} = ReqLLM.provider(model.provider)
+
+      assert {:ok, req} =
+               adapter.prepare_request(
+                 :chat,
+                 model,
+                 Context.new([Context.user("hello")]),
+                 options
+               )
+
+      encoded = req |> adapter.encode_body() |> Req.Steps.encode_body()
+      assert Jason.decode!(encoded.body)["service_tier"] == wire
+    end
+
+    for spec <- [
+          "openai:gpt-6.2-astra",
+          "openai:gpt-6.2-sol",
+          "amazon_bedrock:amazon.nova-2-lite-v1:0"
+        ] do
+      refute List.keymember?(Provider.priority_tiers(provider, spec), "flex", 0)
+
+      assert {:error, {:priority_unsupported, ^spec, "flex", _}} =
+               ReqLLMProvider.request_target(spec, priority: "flex")
+    end
+
+    assert {:ok, {_, default}} = ReqLLMProvider.request_target("openai:gpt-5", api_key: "fake")
+    refute Keyword.has_key?(default, :service_tier)
+
+    assert {:ok, {_, groq}} =
+             ReqLLMProvider.request_target("groq:openai/gpt-oss-120b", priority: "standard")
+
+    assert groq[:service_tier] == "on_demand"
+  end
+
   describe "fast modes" do
     @describetag :capture_log
     test "only known modes on supported direct transports are advertised" do
@@ -1209,6 +1261,31 @@ defmodule Lemieux.Providers.ReqLLMTest do
       assert Enum.all?(models, &String.starts_with?(&1, "anthropic:"))
     end
 
+    test "Vertex model validation lets ReqLLM resolve OAuth credentials" do
+      provider =
+        ReqLLMProvider.new(
+          api_key: "",
+          provider_options: [project_id: "fixture-project", region: "us"]
+        )
+
+      assert :ok =
+               Provider.validate_model(provider, "google_vertex:claude-haiku-4-5@20251001", [])
+
+      assert {:error, {:missing_api_key, :google, hint}} =
+               Provider.validate_model(provider, "google:gemini-2.5-flash", [])
+
+      assert hint =~ "GOOGLE_API_KEY"
+    end
+
+    test "Vertex OAuth does not bypass a host's explicit provider key scope" do
+      provider = ReqLLMProvider.new(api_keys: %{anthropic: "test-key"})
+
+      assert {:error, {:missing_api_key, :google_vertex, hint}} =
+               Provider.validate_model(provider, "google_vertex:claude-haiku-4-5@20251001", [])
+
+      assert hint =~ ":api_keys"
+    end
+
     test "provider-scoped credentials reject a model belonging to another provider" do
       assert {:error, {:missing_api_key, :openai, hint}} =
                Provider.validate_model(
@@ -1349,6 +1426,90 @@ defmodule Lemieux.Providers.ReqLLMTest do
   end
 
   describe "price_at_list_rates/2" do
+    test "Codex next-request estimates use the exact API tariff and its observed cache share" do
+      provider = ReqLLMProvider.new()
+      question = Entry.new(:user, %{"text" => "go on"})
+
+      estimate = fn cached ->
+        usage = %{
+          "input_tokens" => 100_000,
+          "output_tokens" => 1_000,
+          "cache_read_tokens" => cached,
+          "input_includes_cached" => true
+        }
+
+        Provider.estimate_cost(
+          provider,
+          Request.new("openai_codex:gpt-5.6",
+            entries: [question, Entry.new(:assistant, %{"content" => []}, usage: usage), question],
+            params: [max_tokens: 100]
+          )
+        )
+      end
+
+      cold = estimate.(0)
+      warm = estimate.(90_000)
+      assert is_number(cold)
+      assert is_number(warm)
+      assert warm < cold / 2
+    end
+
+    test "subscription prices carry an illustrative basis and credits stay unknown" do
+      for model <- [
+            "openai_codex:gpt-5.6",
+            "ollama_cloud:deepseek-v4-pro",
+            "zai_coding_plan:glm-5.3"
+          ] do
+        priced =
+          ReqLLMProvider.account_usage(
+            %{
+              "input_tokens" => 100_000,
+              "output_tokens" => 1_000,
+              "cache_read_tokens" => 90_000,
+              "input_includes_cached" => true
+            },
+            model
+          )
+
+        assert priced["cost_basis"] == "api_equivalent"
+
+        assert priced["cost_reference"] ==
+                 String.replace_prefix(model, "openai_codex:", "openai:")
+
+        assert priced["cache_reporting"]["read"] == true
+        assert priced["cache_reporting"]["write"] == false
+        if String.starts_with?(model, "zai_"), do: assert(priced["cost_usd"] == nil)
+      end
+    end
+
+    test "synthetic canonical cache zeroes are unavailable unless native details report zero" do
+      unreported =
+        ReqLLMProvider.account_usage(
+          %{"input_tokens" => 0, "output_tokens" => 5, "usage_reported" => false},
+          "openai_codex:gpt-5.6"
+        )
+
+      assert unreported["cost_usd"] == nil
+
+      usage = %{
+        "input_tokens" => 100,
+        "output_tokens" => 1,
+        "cached_tokens" => 0,
+        "cache_creation_tokens" => 0
+      }
+
+      unknown = ReqLLMProvider.account_usage(usage, "openai:gpt-4o-mini")
+      refute unknown["cache_reporting"]["read"]
+
+      reported =
+        ReqLLMProvider.account_usage(
+          Map.put(usage, "input_tokens_details", %{"cached_tokens" => 0}),
+          "openai:gpt-4o-mini"
+        )
+
+      assert reported["cache_reporting"]["read"]
+    end
+
     # A usage map as req_llm normalises it and the adapter's json/1 leaves it:
     # string keys, both counts reported, consistent cache counts, unpriced.
     defp unpriced(fields) do

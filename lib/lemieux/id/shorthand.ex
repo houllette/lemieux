@@ -439,13 +439,16 @@ defmodule Lemieux.ID.Shorthand do
           {:ok, String.t()} | {:error, :not_found | {:ambiguous, [String.t()]} | term()}
   def resolve(store, reference) when is_binary(reference) do
     if shorthand?(reference) do
-      resolve_shorthand(store, reference)
+      resolve_stored(store, reference)
     else
       {:ok, reference}
     end
   end
 
-  defp resolve_shorthand(store, reference) do
+  @doc "Resolves an id or shorthand against the store, including checking that a literal id exists."
+  @spec resolve_stored(store :: Store.t(), reference :: String.t()) ::
+          {:ok, String.t()} | {:error, term()}
+  def resolve_stored(store, reference) when is_binary(reference) do
     with {:ok, ids} <- Store.list_sessions(store) do
       # An id that happens to be spelled like a name is still that id. A store's
       # keys are only strings to it, and an embedder is free to write `orr-howe-

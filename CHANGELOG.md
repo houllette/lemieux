@@ -7,16 +7,402 @@ Before 1.0, a minor release may change public APIs; each such change is listed
 with migration notes. [Support](docs/support.md) says what counts as public
 API.
 
-## Unreleased
+## 1.3.0 — 2026-12-03
+
+Restart `lmx` after updating from 1.2.2 on every platform. Resume with
+`lmx -c` or `lmx --resume SESSION`. The new terminal reporter and updated
+runtime dependencies require a fresh process. Existing transcripts, personal
+config version 1 and extension API 1 remain compatible.
+
+- `lmx run` writes UTF-8 JSON and JSON Lines when the shell has no locale.
+  Interactive `--resume` names a missing transcript and exits with status 2
+  before opening the screen. (#233, #234)
+- The FAST badge stays in the same terminal column while a long model name
+  scrolls. Rex reports a permission wait while the MCP trust panel is open.
+  (#235, #239)
+- Interactive Unix sessions can report their resume command to terminals that
+  support OSC 7577. A compatible Rex trust rule can reopen the displayed
+  transcript after a terminal restart. (#238)
+- Embedding hosts can try opt-in cross-session recall with the
+  [Relations memory example](examples/extensions/relations_memory/README.md).
+  It captures host-approved transcript evidence and adds cited context to
+  requests within a host-selected graph. (#236)
+
+- Request-preparation hooks can nominate message IDs through
+  `request.context[:audit_entry_ids]`. The dispatch snapshot records the final
+  role and content digest for each surviving message. Older snapshots and
+  requests that omit the option retain their existing format.
+- Fix the hidden provider-key prompt in ACP terminal setup for fresh installs.
+  ACP v1 also reports when a provider rejects the configured credential.
+- Advertise terminal setup to draft ACP v2 clients using the object
+  capability shape.
+- On macOS, local commands use the isolated session of their ExCmd helper.
+  Starting a shell no longer runs an inline Perl program.
+- Update JSV to 0.28.3, LLMDB to 2026.11.6 and YamlElixir to 2.13.0.
+  The catalog adds Flex support for GPT-6.1 Sol and Groq GPT-OSS 120B.
+  Refresh the bundled System One dependencies and example lockfiles.
+
+## 1.2.2 — 2026-11-24
+
+Restart `lmx` after updating from 1.2.1 on every platform, then resume with
+`lmx -c` or `lmx --resume SESSION`. The terminal state and runtime dependency
+changes require fresh initialization. Existing transcripts, personal config
+version 1, and extension API 1 remain compatible.
+
+- Search and switch sessions with `/resume`, scoped to this folder or all
+  sessions. Select a supported service tier with `/priority`. (#226)
+- Select Standard access for eligible OpenAI Responses models. The header
+  shows requested access and the provider's confirmation when available. (#227)
+- Use smaller automatic compaction retries and clearer turn-limit recovery.
+  See pending stdio requests in `/mcp` and verification details in Tasks. (#225)
+- Update JSV to 0.28.0 and IDNA to 8.0.0 across the library and release host. (#224)
+
+- Preserve provider spend and transcript order across retries, cancellation
+  and resume. A synchronous prompt now receives the outcome of its own turn.
+- Reject duplicate tool call IDs before dispatch. Ignore expired timers from
+  earlier waits and close pending questions when their worker exits.
+- Preserve a writer group's integration result when cancellation arrives late.
+- Asset approval now requires a nonblank string under `"id"` or `:id` in the
+  actor map. Hosts that passed an empty map must supply the approving actor's
+  identity. Rollback receipts apply only to the latest activation of the asset.
+- Reject invalid discovery charges, retries of terminal discovery records and
+  invalid experiment clarification counts.
+- Allow switching to Anthropic while the A2UI `diagram_preview` tool is enabled.
+
+## 1.2.1 — 2026-11-18
+
+Restart `lmx` after updating from 1.2.0 on every platform, then resume with
+`lmx -c` or `lmx --resume SESSION`. Session and TUI state, retained callbacks,
+and runtime dependency changes require fresh initialization. Existing
+transcripts, personal config version 1, and extension API 1 remain compatible.
+
+### Terminal and session fixes
+
+- Keep parent steering visible and revocable during delegate and tool work.
+  Preserve draft text when Enter races with turn completion. (#205)
+- Continue a paused task when deferred answers are submitted, preserving
+  durable question identities, the original budget, and the host's
+  continuation policy. (#206)
+- Give automatic compaction one shorter retry when a summary hits its output
+  limit. Record failure and sizing evidence, and check prepared requests
+  against the known context window during backoff. (#209)
+- Preserve approved background results that arrive at the turn limit so an
+  explicit continuation can use them once. Record the limit and actual
+  iteration count. (#210)
+
+### Providers and MCP
+
+- Accept `providers.<name>.base_url` for direct providers. An explicit global
+  override takes precedence. (#207)
+- Stop automatic retries for known Ixway quota exhaustion or a retry hint
+  beyond the automatic wait limit. Keep temporary overloads retryable and
+  retain completed tool results for a manual retry. (#208)
+- Send the modern protocol version in the first HTTP MCP discovery request
+  body and header. Record bounded stdio framing and request lifecycle
+  diagnostics. (#212, #215)
+- Use ReqLLM for Vertex OAuth and Application Default Credentials in the
+  library and CLI, while preserving API-key and explicit scope checks. (#217)
+- Update ReqLLM to 1.31.0 and LLMDB to 2026.11.4, and refresh the library,
+  standalone host, and example dependency locks.
+
+### Embedding
+
+- Add `run_deadline_ms:` to one-shot runs. A monotonic deadline cancels and
+  stops the owned session, including with `keep_session:`. The `timeout:`
+  option continues to measure event inactivity. (#213)
+- Add `Lemieux.Store.Memory`, an owner-bound, byte-limited transcript store
+  that supports resume and rejects oversized appends atomically. (#214)
+
+## 1.2.0 — 2026-11-16
+
+Restart `lmx` after updating from 1.1.3 on every platform, then resume with
+`lmx -c` or `lmx --resume SESSION`. New ACP and verification modules, retained
+TUI/server state and the ExRatatui native update require fresh initialization;
+no hot update or live downgrade is declared. Supported 1.x contracts,
+personal config version 1, extension API 1 and existing transcripts remain
+compatible. Experimental ACP draft v2 clients must use the updated capability
+namespace and configuration shapes below; ACP v1 retains its existing namespace.
+
+### Terminal and session fixes
+
+- Mute every installed standard console logger while the TUI owns the terminal,
+  so a second handler cannot print captured MCP timeout diagnostics over it.
+  Keep file diagnostics and restore console levels after closing. (#190)
+
+- Show post-answer verification as an explicit phase and Tasks entry with bounded
+  output, elapsed time and Stop task. Persist cancellation evidence, preserve
+  queued follow-ups and label later authorized results as new follow-ups. (#195)
+
+- Put `[c Stop task]` first in Tasks for running commands and agents, retain
+  confirmation and logs, and distinguish stopping work from pausing tracking. (#194)
+
+- Allow `/fast` and `Session.set_fast_mode/2` during active turns. Apply changes
+  to the next model request, including same-turn tool continuations, while
+  preserving in-flight requests and capability validation. (#201)
+
+- Run highlighted `/usage` with one Enter, acknowledge fetching, and display
+  asynchronous reports or failures while clearing pending requests for retries. (#192)
+
+- Honor highlighted autocomplete choices on Enter and Tab during active turns;
+  ordinary drafts retain Enter-to-steer and Tab-to-queue behavior. (#202)
+
+- Keep early update and setup notices in one temporary box across asynchronous
+  startup; Esc and expiry remove the complete box. (#191)
+
+- Display the fast-service header badge as `FAST` or `ULTRAFAST`, with a single
+  space before its separator in wide headers and uppercase narrow fallbacks. (#193)
+
+### Native terminal pointers
+
+- Update ExRatatui to 0.21.0 in the library and standalone host. Native hover
+  pointers follow visible click targets by default in direct Ghostty and Kitty
+  sessions; `LMX_HOVER_POINTER=0` disables them. Unknown terminals and detected
+  multiplexers receive no pointer controls unless support is explicitly declared
+  with `LMX_HOVER_POINTER=1`. Embedders opt in with `hover_pointer: true`. Editor
+  handoff and runtime cleanup reset the default arrow. Cell hosts keep their
+  existing pointer/restore intents.
+
+### Editor integration through ACP
+
+- Add Zed setup instructions, standard ACP model/reasoning selectors, form
+  questions, tool locations and file diffs. V1 editor text access includes
+  unsaved buffers while preserving host filesystem policy and approvals.
+- Add `lmx acp setup` for bounded terminal credential/model configuration,
+  offline editor/TCK fixtures, packaged-launcher ACP smoke checks, and registry
+  metadata preparation. Registry publication follows release qualification.
+- Correct ACP load/resume reuse, idempotent close, error codes and draft v2
+  configuration/capability shapes. Draft v2 holds busy prompts until insertion;
+  cancellation rejects uninserted prompts. Its extension advertisement now uses
+  `_meta["com.github.houllette.lemieux/capabilities"]`; v1 retains `_meta.lemieux`.
+
+### Dependency maintenance
+
+- Update NimblePool to 1.2.0 and Telemetry to 1.4.3 across the library,
+  release host and bundled extension. Refresh the hello and research example
+  locks to the published Lemieux 1.1.3 package and refresh the computer-use
+  example's compatible dependency resolutions.
+
+## 1.1.3 — 2026-11-15
+
+Restart `lmx` after updating from 1.1.2 on every platform, then resume with
+`lmx -c` or `lmx --resume SESSION`. TUI and conversation state, retained
+callbacks and new presentation/status modules require fresh initialization;
+no hot update or live downgrade is declared. Supported 1.x contracts,
+personal config version 1, extension API 1 and existing plans remain compatible.
+
+### Fixes and workflow improvements
+
+- Add opt-in OSC 7501 session-title metadata with `"program_status_title": true`.
+  Follow the displayed session name and `/name` caption without changing session
+  identity, default status reports or existing host callbacks.
+- Report agent activity to terminals and multiplexers with OSC 7501: working,
+  waiting for permission, answers or credentials, completed, failed and
+  cancelled states. Keep reports independent of desktop notifications and
+  keep redirected CLI output free of status sequences.
+- Show active fast or ultrafast service in red in the TUI header, retain it
+  during metadata scrolling and restore it with the session.
+- Enable `/fast` on routes that explicitly advertise it, including Ixway, and
+  preserve the selected service tier through gateway requests. Existing routes
+  without the optional capability callback remain unchanged.
+- Add F5 and title-click access to a full, scrollable Todo List; Alt-M minimizes
+  its pinned preview to one summary row without losing the draft.
+- Keep header scrolling progress tied to screen time across transcript additions. (#178)
+- Keep the version, working directory and session name fixed beside scrolling header metadata. (#179)
+- Move overflowing header metadata one terminal column every 250 ms on an independent clock; stop its timer when it fits. (#180)
+- Rotate complete status stats in viewport-sized pages every five seconds, preserving the current stat and reading interval across live updates. (#181)
+- Allow Shift-Down to close either Tasks inspector pane while retaining Esc and the draft selection. (#182)
+- Distinguish task-list descriptions and Result/Output text with muted grey italics while retaining names, states and controls. (#183)
+- Let Shift-Up/Down select across multiline drafts, including soft-wrapped rows; retain F6 and the Tasks badge while editing. (#184)
+- Refresh committed example locks to the published Lemieux 1.1.2 package.
+  Library, release-host and bundled-extension dependency versions remain
+  unchanged after resolving current upstream constraints.
+
+## 1.1.2 — 2026-11-14
+
+Restart `lmx` after updating from 1.1.1 on every platform, then resume with
+`lmx -c` or `lmx --resume SESSION`. Sandbox and TUI state, retained callbacks
+and new TUI modules require fresh initialization; no hot update or live
+downgrade is declared. Supported 1.x contracts, personal config version 1,
+extension API 1 and existing flat plan documents remain compatible.
+
+### Fixes and workflow improvements
+
+- Remove unused internal turn/research accessors, obsolete per-request row
+  formatting and a redundant recovery binding after a Reacher audit. Refresh
+  the guides for current permissions, snippet copying and turn summaries,
+  and remove completed UI work from the roadmap.
+- Keep transcript group gaps consistent when an answer already ends in a blank
+  row; retain intentional source whitespace. (#145)
+- Add optional todo subtasks with stable identities, derived parent statuses,
+  weighted progress and durable hierarchy. (#146)
+- Copy snippet source without frame decorations, including click-to-copy of
+  complete or unfinished blocks and source-aware drag selections. (#147)
+- Size the composer for retained boundary spaces, keep startup milestones out
+  of `/habs` replays, and scroll overflowing header/status information slowly
+  while keeping the permission mode stationary. (#168, #169, #170)
+- Let in-session full-auto disable the CLI's implicit sandbox for subsequent
+  operations and restore it when leaving that mode; explicit host sandboxes
+  remain authoritative. Recognize lowercase command-denial diagnostics. (#171)
+- Display costs rounded up to cents with compact estimated/unknown labels,
+  move measured request throughput into one weighted turn-average summary,
+  and animate the pale-yellow running Tasks badge even between turns.
+  Accounting and budget precision stay unchanged. (#172, #173, #174)
+- Refresh committed example locks to the published Lemieux 1.1.1 package.
+  The library, release host and bundled extension retain their dependency
+  versions after resolving the current upstream constraint bounds.
+
+## 1.1.1 — 2026-11-13
+
+Restart `lmx` after updating from 1.1.0 on every platform, then resume with
+`lmx -c` or `lmx --resume SESSION`. Context/conversation and TUI state changed,
+and a new hover module has no supported live migration. The supported 1.x
+contracts, personal config version 1 and extension API 1 remain compatible.
+
+### Fixes
+
+- Complete submitted `@` file references at their actual opening boundary,
+  preserving punctuation and quoted paths while excluding emails and escaped
+  references. (#157)
+- Show unknown context utilization when the latest measurement is missing or
+  explicitly unreported. Explain the actual context window, planning cap,
+  compaction forecast and measurement freshness without reusing stale values.
+  (#158)
+- Preserve whether cache counters were reported. Label subscription/catalog
+  comparisons as API-equivalent estimates, retain unknown USD values, and use
+  OpenAI reference tariffs for Codex comparisons. These estimates do not prove
+  a cash charge, remaining quota or hosted cache hit rate. (#159)
+- Request provisional plans with task-driven granularity, and retain expanded
+  or renamed plans after substantive discovery. A new unrelated task still
+  starts its own plan. (#160)
+- Retry typed network-down and network-unreachable failures through the
+  existing backoff and budget policy, including interrupted streams. (#162)
+- Show a theme-aware blinking cursor in free-form, Other and note editors.
+  Arrow keys edit the focused answer; Tab changes questions and preserves
+  drafts. (#163)
+
+### Host integration and regression coverage
+
+- Share visible click-target hit testing with hover, exclude covered targets,
+  avoid redraws for motion alone, and send deduplicated pointer/restore intents
+  through opted-in cell-session transports. Native local-pointer support in
+  #148 remains open pending an upstream ExRatatui capability/lifecycle API.
+- Add offline coverage for delayed SSH-like MCP stderr, descriptor isolation,
+  reconnect cleanup and draft/cursor preservation. The bounded default stderr
+  capture first shipped in 1.1.0; no real SSH disconnect is claimed. (#161)
+- Refresh the hello and research example locks to the newly published
+  Lemieux 1.1.0 package. The library, release host and bundled extension retain
+  their existing dependency versions and upstream constraint bounds.
+
+## 1.1.0 — 2026-11-13
+
+Restart `lmx` after updating from 1.0.0 on every platform, then resume with
+`lmx -c` or `lmx --resume SESSION`. Session/TUI state, retained callbacks,
+new modules and dependency/native code have changed; no hot path is declared.
+The supported 1.x contracts and extension API 1 remain in place.
+
+### Features
+
+- Discover the active Codex account's visible models in the background,
+  including IDs absent from bundled metadata. Keep explicit ReqLLM OAuth-file
+  authentication ahead of native access-token borrowing, invalidate changed
+  accounts, and preserve the selected model and effort. Codex keeps refresh
+  ownership. (#131, #154)
+- Add `/usage [refresh]` for configured provider accounts: OpenRouter key
+  spend, authorized OpenAI/Anthropic organization cost reports, and Codex
+  subscription windows. Reporting is asynchronous, bounded and cached;
+  missing permissions, unsupported routes and unknown or stale values stay
+  explicit. It makes no inference request. (#151)
+- Add optional deferred `ask_user` questions so independent work can continue.
+  Blocking remains the default. Answers are correlated and delivered once at
+  a request boundary; an idle answer waits for the next explicit prompt.
+  Timeouts, cancellation, resume and fork preserve their defined ownership.
+  An unanswered question grants no approval. (#152)
+- Add internal-error hints, deduplicated turn summaries and `/feedback bug`
+  report drafts. Users inspect/edit a bounded, sanitized report before
+  `/feedback bug submit` explicitly sends it through an authenticated GitHub
+  CLI. Ordinary command/provider failures and budget refusals are not counted
+  as Lemieux bugs; ordinary anchored feedback remains available. (#149, #150)
+- Inspect a server's cached MCP tools, descriptions and schemas from `/mcp`,
+  or through `Session.inspect_mcp/2`, without invoking tools or connecting.
+  (#139)
+- Add terminal-native `lmx mcp add --local|--global` with HTTP/stdio
+  descriptors, explicit replacement and secret references. Interactive adds
+  can complete OAuth and discovery; background and non-interactive adds do
+  not open browsers. `Session.add_mcp_servers/3` adds an optional
+  `interactive_auth` override while `/2` retains the host policy. (#140, #143)
+- Discover local MTPLX models and show model-output token throughput in the
+  TUI. Preserve provider-scoped model/effort preferences and shared-key
+  provider selection. (#128, #129)
+- Reload supported System One settings at an idle request boundary. Validate
+  the complete config first; routing, credentials and other settings still
+  require a restart. (#132)
+
+### Fixes
+
+- Make wrapped/scrolled `ask_user` question text, options and previews
+  selectable and copyable, including Ctrl+Shift+C, while preserving staged
+  answers and drafts. Keep long questions and narrow previews readable. (#138)
+- Place the editing cursor when the prompt is clicked, wrap long question
+  options, and keep selection and preview scrolling usable. (#133, #136)
+- Explain sandbox denials for protected paths with a policy hint instead of
+  an unexplained permission error. (#130)
+- Drain default stdio MCP stderr through a bounded diagnostic pipe instead
+  of inheriting the terminal. Debug logs are sanitized and server-attributed;
+  custom launchers retain their diagnostic policy. The default separate-pipe
+  launcher requires Bash (Git Bash on Windows). (#142)
+- Keep MCP discovery alive when a client exits and ignore successful
+  browser-helper exits after OAuth. Failed login remains retryable and
+  retains configuration and stored credentials. (#141)
+- Render subagent admission failures with labeled budget amounts and a next
+  step while keeping the exact structured diagnostic in the saved transcript.
+  Budget refusals remain distinct from unexpected runtime faults. (#149)
+- Keep transient tool receipt bodies scoped to the request that owns them,
+  with complete persistent receipt evidence and request-lifetime documentation.
+  (#120)
+- Cache the header's home directory outside rendering to avoid synchronous
+  VM lookups stalling startup and redraws under load.
 
 ### Dependencies
 
-- Update the library and standalone host to ExRatatui 0.18.0 and patched
-  JSV 0.26.2, fixing CVE-2026-117680 in both dependency graphs. Override the
-  bundled compaction SDK's older validator constraint with compatibility
-  coverage until its upstream dependency permits the patched version.
+- Update ReqLLM to 1.30.0, LLMDB to 2026.11.2, Finch to the 0.24 series,
+  ExRatatui to 0.20.0 and JSV to 0.27.0. Both library and standalone host
+  use the patched validator; compatibility coverage protects the bundled
+  compaction extension. The earlier JSV 0.26.2 update addressed
+  CVE-2026-117680. (#118, #127, #135)
+- Refresh all resolvable dependency locks across the library, release host,
+  bundled extension and examples. This includes Dialyxir 1.4.9 and HTTPoison
+  3.0.1; ReqLLM 1.30.0 is the current stable release. Upstream bounds still
+  constrain some transitive packages; no unsupported version override is added.
 
-### Release readiness
+### Experimental learning
+
+- Add provider-free study planning, complete execution bindings, actual
+  per-kind asset-use evidence, and embedded export dependency checks. The
+  selective asset lane abstains on passing baselines, loads reviewed
+  procedures through the real loader and reuses exact single-component
+  probes. New registrations require fresh mechanism receipts. (#121, #122)
+- These changes do not establish independent hosted efficacy or enable new
+  asset kinds for automatic persistent selection. The earlier pilot's
+  mechanism was not demonstrated and its efficacy was inconclusive; see
+  [qualification](docs/learning-qualification.md).
+
+### Upgrade notes
+
+- No personal-config migration is required. Existing `openai_codex:MODEL`
+  names and provider model/effort settings remain valid; retain an explicit
+  ReqLLM OAuth override when it is the credential source you intend to use.
+- The release requires a complete runtime restart on all four archive
+  targets. Save drafts before restarting; resumes keep consumed request and
+  spending accounting and use current host authorization.
+- Update constrained provider-stack locks together (`req_llm`, `llm_db`,
+  `finch` and `jsv`); see [embedding requirements](docs/embedding.md#1-add-the-dependency).
+  Review extensions pinned to the 1.0 patch line and rebuild only those the
+  loader refuses. Historical qualification receipts do not grant approval
+  to a changed runtime or experimental asset registration.
+
+## 1.0.0 — 2026-10-31
+
+### Compatibility and controls
 
 - Record bounded selective-RSI calibration and portable export checks. Preserve
   public/private verification disagreement and the lack of an eligible mechanism trial;
@@ -47,17 +433,6 @@ API.
 
 ### Features
 
-- Add a selective experimental asset policy: abstain on verified passing
-  baselines, invoke matching reviewed procedures through the actual loader,
-  reject unused candidates early and reuse exact single-component probe results.
-  New v8 registrations require a fresh v3 mechanism receipt; the prior pilot's
-  failed mechanism and inconclusive efficacy remain unchanged. (#47, #79, #80)
-- Add provider-free planning for learning studies and a v7 protocol binding
-  mechanism receipts to the full execution configuration. Require observed use
-  of every enabled typed asset kind, add explicit tool-description experiments,
-  and validate embedded procedure bytes and dependency closure before export.
-  These experimental checks prepare the 1.1 learning work; hosted efficacy and
-  automatic persistent selection remain separately gated. (#47, #79, #80, #81)
 - Start an independent todo list with `action: "new"` or `Planning.new/2`,
   retaining earlier plans in the transcript and keeping task ids monotonic.
   `set` still continues the current work; completed plans no longer appear as

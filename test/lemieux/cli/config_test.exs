@@ -1,9 +1,11 @@
 defmodule Lemieux.CLI.ConfigTest do
   use ExUnit.Case, async: true
 
+  alias Lemieux.CLI.CodexProvider
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
+  alias Lemieux.Providers.ReqLLM, as: ReqLLMProvider
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
@@ -32,6 +34,57 @@ defmodule Lemieux.CLI.ConfigTest do
     assert {:ok, config} = Config.load_default(path, Options.default_model())
     assert Config.get(config, "model") == "ixway:my-choice"
     assert File.read!(path) == ~s({"model":"ixway:my-choice"})
+  end
+
+  test "a regional endpoint follows the selected provider and keeps the startup model", %{
+    tmp_dir: dir
+  } do
+    path =
+      write_config(dir, %{
+        "model" => "openai_codex:gpt-6-sol",
+        "providers" => %{"openai" => %{"base_url" => "https://us.api.openai.com/v1"}}
+      })
+
+    assert {:ok, options} = Options.parse(["--config", path])
+    assert options.model == "openai_codex:gpt-6-sol"
+    {CodexProvider, {provider, _opts}} = Runtime.provider(options, [])
+
+    for {spec, endpoint} <- [
+          {"openai:gpt-6-sol", "https://us.api.openai.com/v1"},
+          {"openai:gpt-4o", "https://us.api.openai.com/v1"},
+          {"openai_codex:gpt-6-sol", "https://chatgpt.com/backend-api"},
+          {"ollama:gemma4:12b", "http://localhost:11434/v1"}
+        ] do
+      assert {:ok, {^spec, params}} = ReqLLMProvider.request_target(spec, provider)
+      assert {:ok, model} = ReqLLM.model(spec)
+      assert {:ok, module} = ReqLLM.provider(model.provider)
+      assert ReqLLM.Provider.Options.effective_base_url(module, model, params) == endpoint
+    end
+
+    assert {:ok, global} =
+             Options.parse(["--config", path, "--base-url", "https://gateway.example/v1"])
+
+    {CodexProvider, {provider, _opts}} = Runtime.provider(global, [])
+    assert {:ok, {_, params}} = ReqLLMProvider.request_target("openai:gpt-6-sol", provider)
+
+    assert params[:base_url] == "https://gateway.example/v1"
+
+    plain_path = write_config(dir, %{"model" => "openai:gpt-6-sol"})
+    assert {:ok, plain} = Options.parse(["--config", plain_path])
+
+    {CodexProvider, {provider, _opts}} = Runtime.provider(plain, [])
+    assert {:ok, {_, params}} = ReqLLMProvider.request_target(plain.model, provider)
+
+    assert params[:base_url] == nil
+  end
+
+  test "invalid scoped base URLs report the configuration field", %{tmp_dir: dir} do
+    for invalid <- ["/v1", "ftp://provider.example/v1", "https://", 123] do
+      path = write_config(dir, %{"providers" => %{"openai" => %{"base_url" => invalid}}})
+      assert {:error, message} = Options.parse(["--config", path])
+      assert message =~ "providers.openai.base_url"
+      assert message =~ "absolute http(s) URL"
+    end
   end
 
   test "concurrent first startups share one complete config", %{tmp_dir: dir} do
@@ -82,6 +135,42 @@ defmodule Lemieux.CLI.ConfigTest do
     File.write!(disabled_path, ~s({"auto_compaction":"false"}))
     assert {:error, reason} = Config.load(disabled_path)
     assert reason =~ "auto_compaction"
+  end
+
+  test "the compaction cap sets the planning window and forecast trigger", %{tmp_dir: dir} do
+    supervisor = :"lmx_config_compaction_#{System.unique_integer([:positive])}"
+
+    for {settings, planning_window, trigger} <- [
+          {%{}, 200_000, 160_000},
+          {%{"compaction_window_cap" => 300_000}, 300_000, 240_000},
+          {%{"compaction_window_cap" => nil}, 392_192, 313_754}
+        ] do
+      path = write_config(dir, Map.put(settings, "context_window", 392_192))
+      assert {:ok, options} = Options.parse(["--config", path])
+
+      assert {:ok, session} =
+               Runtime.start_session(options,
+                 store: JSONL.new(dir),
+                 supervisor: supervisor,
+                 provider: Scripted.new([]),
+                 tools: []
+               )
+
+      assert %{context: %{window: 392_192, planning_window: ^planning_window, compact_at: at}} =
+               Session.info(session)
+
+      assert ceil(planning_window * at) == trigger
+    end
+
+    Supervisor.stop(supervisor)
+  end
+
+  test "the compaction cap must be a positive integer or null", %{tmp_dir: dir} do
+    for value <- [0, -1, 1.5, "300000", false, %{}] do
+      path = write_config(dir, %{"compaction_window_cap" => value})
+      assert {:error, reason} = Config.load(path)
+      assert reason =~ "compaction_window_cap"
+    end
   end
 
   test "provider models are scoped and validated", %{tmp_dir: dir} do
@@ -898,7 +987,7 @@ defmodule Lemieux.CLI.ConfigTest do
     assert options.model == "openai:gpt-5"
     refute Keyword.has_key?(options.given, :model)
     refute inspect(options) =~ "private-key"
-    assert {_, state} = Runtime.provider(options)
+    assert {Lemieux.CLI.CodexProvider, {{_, state}, []}} = Runtime.provider(options)
     assert state.api_key_defaults == %{"openai" => "private-key"}
     refute inspect(state) =~ "private-key"
   end
@@ -1009,6 +1098,38 @@ defmodule Lemieux.CLI.ConfigTest do
     assert {:error, message} = Options.parse(["--config", path])
     assert message =~ "600"
     refute message =~ "private-key"
+  end
+
+  test "reporting credentials are validated and require private config permissions", %{
+    tmp_dir: dir
+  } do
+    path =
+      write_config(dir, %{
+        "providers" => %{
+          "openai" => %{
+            "usage_api_key_env" => "OPENAI_ADMIN_KEY",
+            "usage_project_id" => "proj-test"
+          }
+        }
+      })
+
+    assert {:ok, _config} = Config.load(path)
+
+    path =
+      write_config(dir, %{"providers" => %{"openai" => %{"usage_api_key" => "private-admin"}}})
+
+    File.chmod!(path, 0o644)
+    assert {:error, message} = Config.load(path)
+    assert message =~ "600"
+    refute message =~ "private-admin"
+
+    path =
+      write_config(dir, %{
+        "providers" => %{"anthropic" => %{"usage_project_id" => "ignored-project"}}
+      })
+
+    assert {:error, message} = Config.load(path)
+    assert message =~ "only for OpenAI"
   end
 
   test "resume preserves the recorded model and system while credentials stay out of transcripts",

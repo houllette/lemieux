@@ -124,6 +124,8 @@ defmodule Lemieux.Session do
       `current` is the local catalog's names after the change.
     * `{:model_changed, previous, current}` — `set_model/2` or
       `set_provider/2` took effect for future requests.
+    * `{:fast_mode_changed, previous, current}` — requested service mode,
+      including `"off"` when a model switch clears an unsupported selection.
     * `{:reasoning_effort_changed, previous, current}` — as strings, with
       `"default"` standing for none.
     * `{:mcp_error, {:invalid_tool_catalog, reason}}` — an MCP server offered
@@ -298,6 +300,8 @@ defmodule Lemieux.Session do
           reasoning_efforts: [String.t()],
           fast_mode: String.t(),
           fast_modes: [String.t()],
+          priority: String.t() | nil,
+          priority_tiers: [Lemieux.Provider.Priority.choice()],
           tools: [String.t()],
           cwd: Path.t(),
           pending: [%{call_id: String.t(), kind: atom(), payload: term()}],
@@ -367,12 +371,16 @@ defmodule Lemieux.Session do
           reasoning_efforts: [String.t()],
           fast_mode: String.t(),
           fast_modes: [String.t()],
+          priority: String.t() | nil,
+          priority_tiers: [Lemieux.Provider.Priority.choice()],
           tools: [String.t()],
           cwd: Path.t(),
           pending: [%{call_id: String.t(), kind: atom(), payload: term()}],
           queued_steers: [String.t()],
           queued_follow_ups: [String.t()],
           request_id: String.t() | nil,
+          turns_taken: non_neg_integer(),
+          max_turns: pos_integer(),
           requests: non_neg_integer(),
           max_requests: pos_integer() | nil,
           spent_usd: number() | nil,
@@ -458,8 +466,9 @@ defmodule Lemieux.Session do
       one the provider may not repeat: an HTTP 5xx, an overload, a rate limit,
       or a stream that went quiet. A keyword list with `:max_attempts` (6),
       `:base_delay_ms` (2,000, doubling per attempt), `:max_delay_ms`
-      (60,000) and `:after_output` (true); a `retry-after` the provider sends
-      wins over the backoff. `false` turns it off. A request that had already
+      (60,000) and `:after_output` (true). A provider's Retry-After takes
+      precedence over backoff. If it exceeds `:max_delay_ms`, the turn ends
+      with the provider's wait hint. `false` turns automatic retry off. A request that had already
       produced output is retried too, because nothing it produced has run:
       tool calls only run once a response is complete, so the partial answer
       is kept on the transcript as a record, marked partial and never sent,
@@ -671,7 +680,9 @@ defmodule Lemieux.Session do
       what the option is for and why it is off.
     * `:summary_model` and `:summary_params` — optional model and generation
       parameters for the summarizing request, using the same provider route.
-      The request remains subject to the session's request and cost budgets.
+      If an automatic summary hits its length limit, it can retry once with
+      a shorter writing target when provider retries are enabled. Both
+      attempts count against request and cost budgets.
     * `:summary_max_bytes` — maximum accepted summary size. Defaults to 32768;
       an overlong answer leaves the full transcript intact.
     * `:compaction_price_tiers` — a map from resolved model name to price
@@ -764,7 +775,7 @@ defmodule Lemieux.Session do
           | {:error, :busy | :cancelled}
           | {:error, {:hook_denied, String.t()} | {:hook_failed, term()}}
   def prompt(session, text) when is_binary(text),
-    do: GenServer.call(session, {:prompt, text, OpenTelemetry.capture_contexts()}, :infinity)
+    do: submit_prompt(session, text, :infinity)
 
   @doc "Submits an untrusted `:attestation` claim for the runtime host ingress to verify."
   @spec prompt(session :: session(), text :: String.t(), opts :: keyword()) ::
@@ -772,6 +783,12 @@ defmodule Lemieux.Session do
   def prompt(session, text, opts) when is_binary(text) and is_list(opts) do
     GenServer.call(session, {:prompt, text, OpenTelemetry.capture_contexts(), opts}, :infinity)
   end
+
+  @doc false
+  @spec submit_prompt(session :: session(), text :: String.t(), timeout :: timeout()) ::
+          :ok | {:error, term()}
+  def submit_prompt(session, text, timeout) when is_binary(text),
+    do: GenServer.call(session, {:prompt, text, OpenTelemetry.capture_contexts()}, timeout)
 
   @doc """
   Explicitly continues a restored prompt, with current tools and hooks.
@@ -848,6 +865,20 @@ defmodule Lemieux.Session do
   @spec available_models(session :: session()) :: [String.t()]
   def available_models(session), do: GenServer.call(session, :available_models)
 
+  @doc "Returns trusted host request hooks, without serializing their executable state."
+  @spec request_hooks(session :: session()) :: [function()]
+  def request_hooks(session), do: GenServer.call(session, :request_hooks)
+
+  @doc """
+  Replaces trusted host request hooks while idle. An active prompt and all
+  its tool followups retain their original hooks. Other hook stages, session
+  documents, transcript and accounting are preserved. Hosts must reattach
+  executable hooks when resuming; they are never loaded from transcript data.
+  """
+  @spec set_request_hooks(session :: session(), hooks :: [function()]) ::
+          :ok | {:error, :busy | :invalid_hooks}
+  def set_request_hooks(session, hooks), do: GenServer.call(session, {:set_request_hooks, hooks})
+
   @doc "Lists compatible models belonging to one provider."
   @spec available_models(session :: session(), provider :: String.t()) :: [String.t()]
   def available_models(session, provider) when is_binary(provider),
@@ -874,6 +905,12 @@ defmodule Lemieux.Session do
   def set_model(session, model) when is_binary(model),
     do: GenServer.call(session, {:set_model, model})
 
+  @doc "Selects a compatible model with explicit Standard access for subsequent requests."
+  @spec set_standard_model(session :: session(), model :: String.t()) ::
+          {:ok, String.t()} | {:error, term()}
+  def set_standard_model(session, model) when is_binary(model),
+    do: GenServer.call(session, {:set_standard_model, model})
+
   @doc """
   Changes provider by selecting its first compatible catalog model.
 
@@ -892,13 +929,26 @@ defmodule Lemieux.Session do
 
   @doc """
   Sets `"fast"`, `"ultrafast"` or `"off"` for future requests. `"on"` selects
-  fast, and `"toggle"` switches fast on or any enabled mode off. Refused during
-  a turn; persisted for resume. Faster modes may cost more and require account access.
+  fast, and `"toggle"` switches fast on or any enabled mode off. Accepted during
+  a turn and persisted for resume. The next not-yet-dispatched model request,
+  including a continuation in this turn, uses the selection; an in-flight
+  request keeps its original parameters. Changing the setting starts no request.
+  Faster modes may cost more and require account access.
   """
   @spec set_fast_mode(session :: session(), mode :: String.t()) ::
           {:ok, String.t()} | {:error, term()}
   def set_fast_mode(session, mode) when is_binary(mode),
     do: GenServer.call(session, {:set_fast_mode, mode})
+
+  @doc "The current connection's offered service tiers and descriptions."
+  @spec priority_tiers(session :: session()) :: [Lemieux.Provider.Priority.choice()]
+  def priority_tiers(session), do: GenServer.call(session, :priority_tiers)
+
+  @doc "Requests a service tier for subsequent model calls and saves the choice with the session."
+  @spec set_priority(session :: session(), tier :: String.t()) ::
+          {:ok, String.t()} | {:error, term()}
+  def set_priority(session, tier) when is_binary(tier),
+    do: GenServer.call(session, {:set_priority, tier})
 
   @doc "Lists the reasoning-effort choices for the current model."
   @spec reasoning_efforts(session :: session()) :: [String.t()]
@@ -996,10 +1046,15 @@ defmodule Lemieux.Session do
   @spec steer(session :: session(), text :: String.t()) :: :ok
   def steer(session, text) when is_binary(text), do: GenServer.call(session, {:steer, text})
 
-  @doc "Revokes a matching steer only while it is still waiting for the next request."
-  @spec revoke_steer(session :: session(), text :: String.t()) :: :ok | {:error, :already_sent}
-  def revoke_steer(session, text) when is_binary(text),
-    do: GenServer.call(session, {:revoke_steer, text})
+  @doc "Queues a steer for active work and returns the ID of its future transcript entry."
+  @spec steer(session(), String.t(), :while_running) :: {:ok, String.t()} | {:error, :idle}
+  def steer(session, text, :while_running) when is_binary(text),
+    do: GenServer.call(session, {:steer_running, text})
+
+  @doc "Revokes a matching steer by text or receipt ID while it is still waiting."
+  @spec revoke_steer(session :: session(), steer :: String.t() | {:id, String.t()}) ::
+          :ok | {:error, :already_sent}
+  def revoke_steer(session, steer), do: GenServer.call(session, {:revoke_steer, steer})
 
   @doc "Queues a fresh prompt after current work; starts immediately when idle."
   @spec follow_up(session(), String.t()) :: :ok | {:error, term()}
@@ -1057,9 +1112,25 @@ defmodule Lemieux.Session do
   def answer(session, call_id, text) when is_binary(call_id) and is_binary(text),
     do: GenServer.call(session, {:resolve, call_id, {:answer, text}})
 
-  def answer(session, call_id, %{} = answer) when is_binary(call_id) do
+  def answer(session, call_id, %{} = answer) when is_binary(call_id),
+    do: submit_question_answer(session, {:resolve, call_id, {:answer, answer}}, answer)
+
+  @doc """
+  Answers a deferred question with host authorization to continue its task.
+
+  If work is active, the answer joins the next request. A successful idle
+  task may continue within its existing budget. The authorization applies
+  only to this submission and is never replayed from the transcript.
+  """
+  @spec answer(session(), String.t(), String.t() | map(), :continue) ::
+          {:ok, :queued | :continuing | :saved} | {:error, :unknown_call | :invalid_answer}
+  def answer(session, call_id, answer, :continue)
+      when is_binary(call_id) and (is_binary(answer) or is_map(answer)),
+      do: submit_question_answer(session, {:answer_deferred, call_id, answer}, answer)
+
+  defp submit_question_answer(session, message, answer) do
     Entry.new(:approval, %{"answer" => answer})
-    GenServer.call(session, {:resolve, call_id, {:answer, answer}})
+    GenServer.call(session, message)
   rescue
     ArgumentError -> {:error, :invalid_answer}
   end
@@ -1075,6 +1146,15 @@ defmodule Lemieux.Session do
   `kind` is `:approval` or `:question`; `payload` is what the waiting party is
   shown. `:timeout_reply` optionally supplies a typed timeout result to the
   parked tool. No result is interpreted as user authorization by this seam.
+
+  For questions, `deferred: true` returns `{:deferred, question_id}` immediately
+  and keeps one optional question answerable while the agent works. The answer
+  is recorded as separate identified human input at the next request boundary.
+  An idle answer submitted through `answer/3` waits for the next prompt.
+  A host can authorize continuation for that submission with `answer/4`.
+  Pending questions survive resume of the same session until their original
+  deadline, but forks do not inherit the source session's attention. Cancellation
+  closes outstanding questions; late and duplicate answers are refused.
   """
   @spec park(session :: session(), call_id :: String.t(), kind :: atom(), payload :: term()) ::
           term()
@@ -1148,9 +1228,9 @@ defmodule Lemieux.Session do
   read — out of the session on each call, and a status line that asked for it
   after every event was copying the whole session to learn its model name.
   This answers the same questions a screen asks, plus the ones a snapshot
-  cannot: how many requests have been made against `max_requests`, whether
-  startup MCP connections have settled, and whether the context window is
-  known. See `t:info/0`.
+  cannot: request and turn counts against their limits, whether startup MCP
+  connections have settled, and whether the context window is known. See
+  `t:info/0`.
   """
   @spec info(session :: session(), timeout :: timeout()) :: info()
   def info(session, timeout \\ 5_000), do: GenServer.call(session, :info, timeout)
@@ -1172,10 +1252,9 @@ defmodule Lemieux.Session do
 
   ## Options
 
-    * `:timeout` — how long to wait, `:infinity` by default: a session is
-      bounded by its own budgets, and an arbitrary clock here would abandon
-      work a model was legitimately doing. On timeout the session keeps
-      working and `{:error, :timeout}` is returned; `cancel/1` stops it.
+    * `:timeout` — how long to wait for the next event, `:infinity` by
+      default. Each event renews the wait. On timeout the session keeps
+      working and `{:error, :timeout}` is returned. Use `cancel/1` to stop it.
     * `:on_event` — a one-argument function called in the caller's process
       with every event, in order, as it arrives.
     * `:background` — `true` holds a bounded assignment open after an
@@ -1457,6 +1536,37 @@ defmodule Lemieux.Session do
     :exit, _reason -> :gone
   end
 
+  @doc """
+  Inspects one server's cached discovery catalog without connecting or invoking it.
+
+  Returns the connection status, discovery notices and tools, including tools
+  disabled by the session or excluded by its profile. Each tool has its MCP
+  name, model-facing name, description, input schema and availability reason.
+  A connected stdio server can also report bounded request diagnostics from
+  the local client. A connecting server answers immediately with its state.
+  """
+  @spec inspect_mcp(session :: session(), name :: String.t()) ::
+          {:ok, map()} | {:error, :unknown_server}
+  def inspect_mcp(session, name) do
+    case GenServer.call(session, {:inspect_mcp, name}) do
+      {:ok, %{stdio_client: client} = view} ->
+        {:ok, view |> Map.delete(:stdio_client) |> Map.put(:stdio, mcp_stdio_status(client))}
+
+      result ->
+        result
+    end
+  end
+
+  defp mcp_stdio_status(nil), do: nil
+
+  # Read diagnostics in the caller. The session stays responsive to steers
+  # and cancellation even when a client goes away during inspection.
+  defp mcp_stdio_status(client) do
+    MCP.Client.info(client, 500).stdio
+  catch
+    :exit, _reason -> nil
+  end
+
   @doc "Enables or disables a configured MCP server for this session only."
   @spec set_mcp_enabled(session :: session(), name :: String.t(), enabled? :: boolean()) ::
           :ok | {:error, :busy | :unknown_server}
@@ -1467,11 +1577,20 @@ defmodule Lemieux.Session do
   Adds or replaces MCP server configurations, matching them by server name.
 
   The session must be idle so its tool set cannot change underneath work that
-  is already in flight.
+  is already in flight. Connection runs outside the session process, so info
+  and cancellation remain responsive while this call waits for discovery.
+  Pass `interactive_auth: true` for an explicit interactive setup; otherwise
+  the host's connection options apply, including its background auth policy.
   """
-  @spec add_mcp_servers(session :: session(), servers :: [map()]) :: :ok | {:error, :busy}
-  def add_mcp_servers(session, servers) when is_list(servers),
-    do: GenServer.call(session, {:add_mcp_servers, servers}, :infinity)
+  @spec add_mcp_servers(session :: session(), servers :: [map()], opts :: keyword()) ::
+          :ok | {:error, :busy}
+  def add_mcp_servers(session, servers, opts \\ []) when is_list(servers),
+    do:
+      GenServer.call(
+        session,
+        {:add_mcp_servers, servers, Keyword.take(opts, [:interactive_auth])},
+        :infinity
+      )
 
   @doc """
   Removes one configured MCP server by name while the session is idle.
@@ -1589,7 +1708,9 @@ defmodule Lemieux.Session do
   already delivered in this session returns `:duplicate` on resume as well.
   Loading receipts or recording a notification alone starts no model request.
   Bounded hosts set `preserve_turns: true` so a completion continues the same
-  task allowance. A batch may supply `receipt_ids`, a nonempty list of at most
+  task allowance. If that allowance is spent, policy-approved follow-up text
+  stays in the transcript for an explicit new prompt, and the continuation
+  ends with `:max_turns`. A batch may supply `receipt_ids`, a nonempty list of at most
   256 component identities. The single transcript receipt deduplicates each
   component across recovery; a mixture of seen and new identities returns
   `{:error, :partial_duplicate}` for the host to reconcile before dispatch.

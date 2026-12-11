@@ -11,16 +11,15 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
     alias Lemieux.Conversation
     alias Lemieux.Conversation.Command, as: ConversationCommand
     alias Lemieux.Extensions.Workspace.Skill
+    alias Lemieux.ModelSpec
     alias Lemieux.Reference
     alias Lemieux.TUI.ModelChoices
     alias Lemieux.TUI.Theme
 
-    # An `@` at a word boundary opens the file picker, and the reference runs to the
-    # end of the line — what is completed is always what the caret sits in. The word
-    # boundary stops a menu opening over `someone@example.com`, the same rule
-    # `Lemieux.Reference` parses a submitted prompt with. The quoted alternative is
-    # what lets the picker descend into a directory whose name has a space in it.
-    @path_reference ~r/(?:^|\s)(@(?:"[^"\n]*"?|\S*))$/
+    # Match Reference's opening boundary without consuming it: completing inside
+    # `(@lib/` must keep the parenthesis, while emails and escaped @ stay prose.
+    # The path may still be incomplete (including an unclosed quoted path).
+    @path_reference ~r/(?<![^\s(\[{<'"`])(@(?:"[^"\n]*"?|\S*))$/
 
     # A directory of five thousand generated files should not become a list
     # rebuilt behind the bounded menu on every keystroke.
@@ -44,8 +43,11 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
     defp argument_completions(state, "/provider " <> _rest = value),
       do: value_completions(state.catalog.providers, value, "/provider ")
 
-    defp argument_completions(state, "/model " <> _rest = value),
-      do: ModelChoices.completions(state.catalog.model_choices, value, state.model_tab)
+    defp argument_completions(state, "/model " <> _rest = value) do
+      choices = ModelChoices.completions(state.catalog.model_choices, value, state.model_tab)
+      access = Map.get(state, :requested_access_program)
+      if access, do: annotate_access(choices, state.conversation.model, access), else: choices
+    end
 
     defp argument_completions(state, "/fast " <> _rest = value) do
       choices =
@@ -87,6 +89,18 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
       end
     end
 
+    defp annotate_access(choices, model, access) do
+      current = "/model " <> ModelSpec.model_id(model)
+
+      Enum.map(choices, fn
+        %{value: ^current, label: label} = choice ->
+          %{choice | label: "#{label} · last requested #{access}"}
+
+        choice ->
+          choice
+      end)
+    end
+
     defp command_completions_for(state, "/" <> rest = value) do
       with [name, typed] <- String.split(rest, ~r/\s+/, parts: 2),
            module when not is_nil(module) <-
@@ -119,7 +133,7 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
         # These bare commands act immediately; their arguments are optional.
         accepts_arguments? =
           Map.fetch!(by_name, command.name).accepts_arguments? and
-            command.name not in ~w(mcp copy tools fast)
+            command.name not in ~w(mcp copy tools fast priority usage resume)
 
         suffix = if accepts_arguments?, do: " ", else: ""
 
@@ -313,6 +327,9 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
         end
       end)
     end
+
+    defp resume_completions(_state, command) when command in ["/resume all", "/resume --all"],
+      do: []
 
     defp resume_completions(state, "/resume " <> query) do
       query = query |> String.downcase() |> String.trim()

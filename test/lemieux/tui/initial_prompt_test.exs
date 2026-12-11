@@ -32,17 +32,21 @@ defmodule Lemieux.TUI.InitialPromptTest do
   end
 
   defp up(%{app: app, task: task, session: session}) do
-    send(task, :go)
-
     try do
-      :ok = LemieuxTest.Sync.state(app, &(&1.user_state.id == "02FIRSTPROMPT"))
+      # Register the observer before releasing startup. Releasing first made
+      # :sys.install race hydration/rendering on a loaded floor runner, so the
+      # observer could time out before it had even begun watching the transition.
+      :ok =
+        LemieuxTest.Sync.state(app, &(&1.user_state.id == "02FIRSTPROMPT"), fn ->
+          send(task, :go)
+        end)
     rescue
       error in ExUnit.AssertionError ->
         # Preserve the failing wait while retaining the blocked startup phase
         # and stand-in requests; CI alone has observed this under Linux load.
         details =
-          {Process.info(task, :current_stacktrace), Process.info(session, :messages),
-           :sys.get_state(app).user_state.id}
+          {Process.info(app, :current_stacktrace), Process.info(task, :current_stacktrace),
+           Process.info(session, :messages)}
 
         reraise %{error | message: error.message <> "\nStartup diagnostics: #{inspect(details)}"},
                 __STACKTRACE__
@@ -63,7 +67,7 @@ defmodule Lemieux.TUI.InitialPromptTest do
   end
 
   test "is staged while the session starts, and sent, echoed, once it is up" do
-    screen = starting([], prompt: "fix the failing test")
+    screen = starting([], prompt: "fix the failing test", home: "/host/home")
 
     assert screen.loading.history.queued == ["fix the failing test"]
     refute_receive {:prompted, _text}, 100
@@ -74,6 +78,7 @@ defmodule Lemieux.TUI.InitialPromptTest do
     state = :sys.get_state(screen.app).user_state
     assert state.history.queued == []
     assert ready.id == "02FIRSTPROMPT"
+    assert ready.references.home == "/host/home"
     # The Go Habs Go banner is still playing out over the ready screen
     # (`Lemieux.TUI.Lifecycle.start_habs/1`); the echo is underneath it.
     assert screen(%{state | overlay: nil}) =~ "fix the failing test"
@@ -136,38 +141,65 @@ defmodule Lemieux.TUI.InitialPromptTest do
       %{store: Path.join(dir, "trust"), cwd: repo}
     end
 
+    defp starting_with_status(ready, prompt) do
+      owner = self()
+
+      starting(ready,
+        prompt: prompt,
+        program_status: fn status, metadata -> send(owner, {:status, status, metadata}) end
+      )
+    end
+
     test "trusted, they start before it is sent", %{tmp_dir: dir} do
-      screen = starting([mcp_trust: repository(dir)], prompt: "use the docs")
+      screen = starting_with_status([mcp_trust: repository(dir)], "use the docs")
 
       up(screen)
-      :ok = LemieuxTest.Sync.state(screen.app, &match?(%{kind: :trust}, &1.user_state.modal))
+      assert_receive {:status, {:blocked, :permission}, []}
+      assert :sys.get_state(screen.app).user_state.modal.kind == :trust
       refute_receive {:prompted, _text}, 100
 
+      send(screen.app, :unrelated)
+      :sys.get_state(screen.app)
+      refute_received {:status, {:blocked, :permission}, _}
       inject(screen.app, ["1"])
 
       assert {:added_mcp, [%{"name" => "docs"}]} = first_of(:added_mcp, :prompted)
       assert_receive {:prompted, "use the docs"}
+      assert :sys.get_state(screen.app).user_state.terminal.last_program_status == :working
     end
 
     test "put off with Not now, it is sent at once", %{tmp_dir: dir} do
-      screen = starting([mcp_trust: repository(dir)], prompt: "use the docs")
+      screen = starting_with_status([mcp_trust: repository(dir)], "use the docs")
 
       up(screen)
-      :ok = LemieuxTest.Sync.state(screen.app, &match?(%{kind: :trust}, &1.user_state.modal))
+      assert_receive {:status, {:blocked, :permission}, []}
+      assert :sys.get_state(screen.app).user_state.modal.kind == :trust
       refute_receive {:prompted, _text}, 100
 
       inject(screen.app, ["3"])
       assert_receive {:prompted, "use the docs"}
+      assert :sys.get_state(screen.app).user_state.terminal.last_program_status == :working
       refute_received {:added_mcp, _servers}
+    end
+
+    test "declining an idle session's trust panel restores idle", %{tmp_dir: dir} do
+      screen = starting_with_status([mcp_trust: repository(dir)], nil)
+      up(screen)
+      assert_receive {:status, {:blocked, :permission}, []}
+      inject(screen.app, ["2"])
+      assert_receive {:status, :idle, []}
+      assert :sys.get_state(screen.app).user_state.modal == nil
     end
 
     test "with nothing to ask about, it waits only for the check", %{tmp_dir: dir} do
       empty = Path.join(dir, "empty")
       File.mkdir_p!(Path.join(empty, ".git"))
-      screen = starting([mcp_trust: %{store: dir, cwd: empty}], prompt: "hello")
+      screen = starting_with_status([mcp_trust: %{store: dir, cwd: empty}], "hello")
 
       up(screen)
       assert_receive {:prompted, "hello"}
+      assert :sys.get_state(screen.app).user_state.terminal.last_program_status == :working
+      refute_received {:status, {:blocked, :permission}, _}
     end
   end
 

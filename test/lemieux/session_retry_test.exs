@@ -48,7 +48,147 @@ defmodule Lemieux.SessionRetryTest do
 
   defp gateway_down, do: Scripted.http_error(503, reason: "gateway is restarting")
 
+  test "network restoration retries the original work before and after partial output", context do
+    for reason <- [:enetdown, :enetunreach, :ehostunreach], partial? <- [false, true] do
+      error =
+        ReqLLM.Error.API.Stream.exception(
+          reason: "Stream failed",
+          cause: %Finch.TransportError{reason: reason}
+        )
+
+      failed =
+        if partial?, do: [{:text_delta, "partial"}, {:error, error}], else: [{:error, error}]
+
+      {session, provider} = start_session(context, [failed, Scripted.complete("recovered")])
+      id = Session.id(session)
+      :ok = Session.prompt(session, "keep the original work")
+
+      assert_receive {:lemieux, ^id,
+                      {:provider_retry, %{attempt: 1, after_output: ^partial?, category: :server}}}
+
+      assert_receive {:lemieux, ^id, {:finished, :stop}}
+      assert [first, second] = Scripted.requests(provider)
+
+      assert Enum.filter(first.entries, &(&1.type == :user)) ==
+               Enum.filter(second.entries, &(&1.type == :user))
+
+      refute Enum.any?(second.entries, &(&1.type == :assistant))
+      assert Session.snapshot(session).status == :idle
+      :ok = GenServer.stop(session)
+    end
+  end
+
   describe "retry admission and host accounting" do
+    test "settling a failed attempt keeps the persisted transcript in lockstep with the session",
+         context do
+      for limits <- [[max_requests: 1], [max_requests: 2]] do
+        {session, _} =
+          start_session(context, [gateway_down(), Scripted.complete("ok")], job_limits: limits)
+
+        id = Session.id(session)
+        :ok = Session.prompt(session, "continue")
+        assert_receive {:lemieux, ^id, {:finished, reason}}
+        assert reason == if(limits[:max_requests] == 1, do: :error, else: :stop)
+        assert {:ok, entries} = Store.read(context.store, id)
+        assert Enum.map(entries, & &1.seq) == Enum.to_list(0..(length(entries) - 1))
+        assert Enum.map(entries, & &1.id) == Enum.map(Session.snapshot(session).entries, & &1.id)
+      end
+    end
+
+    test "cancelling retry preparation clears the failed request before the next prompt",
+         context do
+      owner = self()
+
+      hook = fn request, context ->
+        if context.retry do
+          send(owner, :preparing_retry)
+          Process.sleep(:timer.minutes(1))
+        end
+
+        {:ok, request}
+      end
+
+      [{:error, reason}] = gateway_down()
+
+      provider =
+        Scripted.new([[{:usage, %{"cost_usd" => 0.0}}, {:error, reason}]],
+          estimated_cost_usd: fn request ->
+            if Enum.count(request.entries, &(&1.type == :user)) > 1, do: 2.0, else: 0.1
+          end
+        )
+
+      {session, _} =
+        start_session(context, [],
+          provider: provider,
+          max_cost_usd: 1.0,
+          hooks: [prepare_next_turn: hook]
+        )
+
+      id = Session.id(session)
+      :ok = Session.prompt(session, "first")
+      assert_receive :preparing_retry
+      assert :ok = Session.cancel(session)
+      assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+      assert %{request_id: nil, status: :idle} = Session.snapshot(session)
+      :ok = Session.prompt(session, "second")
+      assert_receive {:lemieux, ^id, {:finished, {:budget, _}}}
+      assert length(Scripted.requests(provider)) == 1
+    end
+
+    test "a denied retry preparation leaves no current request when the session returns to idle",
+         context do
+      hook = fn request, ctx -> if ctx.retry, do: {:deny, :policy}, else: {:ok, request} end
+
+      {session, provider} =
+        start_session(context, [gateway_down()], hooks: [prepare_next_turn: hook])
+
+      id = Session.id(session)
+      :ok = Session.prompt(session, "first")
+      assert_receive {:lemieux, ^id, {:finished, :hook_failed}}
+      assert %{request_id: nil, status: :idle} = Session.snapshot(session)
+      assert length(Scripted.requests(provider)) == 1
+    end
+
+    test "resume preserves the cost of attempts with no assistant text", context do
+      for usage <- [nil, %{"cost_usd" => 0.4}], ending <- [hd(gateway_down()), {:done, :stop}] do
+        events = if usage, do: [{:usage, usage}, ending], else: [ending]
+
+        {session, provider} =
+          start_session(context, [events, Scripted.complete("second")],
+            provider_retry: false,
+            max_cost_usd: 1.0
+          )
+
+        id = Session.id(session)
+        :ok = Session.prompt(session, "first")
+        assert_receive {:lemieux, ^id, {:finished, _}}
+        expected = usage && usage["cost_usd"]
+        assert Session.snapshot(session).spent_usd == expected
+        assert {:ok, _} = Session.clear(session)
+        :ok = GenServer.stop(session)
+
+        {:ok, resumed} =
+          Lemieux.resume_session(
+            resume: id,
+            supervisor: context.runtime,
+            store: context.store,
+            provider: provider,
+            subscriber: self(),
+            max_cost_usd: 1.0
+          )
+
+        assert Session.snapshot(resumed).spent_usd == expected
+
+        if is_nil(expected) do
+          :ok = Session.prompt(resumed, "second")
+          assert_receive {:lemieux, ^id, {:finished, {:budget, %{spent: nil}}}}
+          assert length(Scripted.requests(provider)) == 1
+        end
+
+        :ok = GenServer.stop(resumed)
+      end
+    end
+
     for status <- [429, 503] do
       @status status
       test "a request cap preserves HTTP #{status} without waiting or scheduling a retry",
@@ -470,6 +610,67 @@ defmodule Lemieux.SessionRetryTest do
       assert_receive {:lemieux, ^id, {:finished, :error}}
       assert length(Scripted.requests(provider)) == 1
     end
+  end
+
+  test "a distant Retry-After returns to idle and manual retry retains completed tool results",
+       context do
+    import Lemieux.TUI.TestSupport
+
+    script = [
+      Scripted.tool_call("c1", "echo", %{"say" => "already done"}),
+      Scripted.http_error(503, headers: %{"retry-after" => "3600"}),
+      Scripted.complete("Recovered")
+    ]
+
+    clock = Manual.new()
+    limiter = start_supervised!({Lemieux.ProviderLimiter, clock: clock})
+
+    {session, provider} =
+      start_session(context, script,
+        tools: [Lemieux.SessionRetryTest.Echo],
+        provider_limiter: limiter
+      )
+
+    id = Session.id(session)
+    working = command(tui(session: session, id: id), "Do the task")
+    settled = settle(working)
+
+    refute settled.conversation.busy?
+    assert Session.snapshot(session).status == :idle
+    assert screen(settled) =~ "automatic retry deferred"
+    assert screen(settled) =~ "change route with /provider"
+    assert length(Scripted.requests(provider)) == 2
+    refute_received {:lemieux, ^id, {:provider_retry, _}}
+
+    assert [_timer | _rest] = Manual.advance(clock, :timer.hours(1), settle: limiter)
+    assert :ok = Session.retry(session)
+    assert_receive {:lemieux, ^id, {:finished, :stop}}
+    assert [_first, _failed, resumed] = Scripted.requests(provider)
+
+    assert Enum.any?(
+             resumed.entries,
+             &(&1.type == :tool_result and &1.payload["call_id"] == "c1")
+           )
+  end
+
+  test "known exhausted capacity ends immediately with the reset and route actions", context do
+    import Lemieux.TUI.TestSupport
+
+    reason = %Lemieux.Ixway.Capacity{
+      status: 503,
+      reset_at: ~U[2026-11-19 19:22:00Z]
+    }
+
+    {session, provider} = start_session(context, [[{:error, reason}]])
+    id = Session.id(session)
+    settled = tui(session: session, id: id) |> command("Do the task") |> settle()
+
+    assert Session.snapshot(session).status == :idle
+    refute settled.conversation.busy?
+    assert screen(settled) =~ ~r/Resets 2026-11-19 19:22\s+UTC/
+    assert screen(settled) =~ "/retry after the reset"
+    assert length(Scripted.requests(provider)) == 1
+    refute_received {:lemieux, ^id, {:provider_retry, _}}
   end
 
   test "cancelling during the backoff stops the retry", context do

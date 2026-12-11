@@ -16,13 +16,16 @@ defmodule Lemieux.Session.Compacting do
   alias Lemieux.RequestSnapshot
   alias Lemieux.Session.Accounting
   alias Lemieux.Session.Audit
+  alias Lemieux.Session.Catalog
   alias Lemieux.Session.Core
   alias Lemieux.Session.Instrumentation
   alias Lemieux.Session.Recovery
   alias Lemieux.Session.Requests
+  alias Lemieux.Session.ToolWave
   alias Lemieux.Session.Window
   alias Lemieux.Supervisor, as: Sup
   alias Lemieux.Telemetry
+  alias Lemieux.Tool
   alias Lemieux.Usage
 
   # A summary's output budget. It was 4,096, which a reasoning model at high
@@ -32,6 +35,7 @@ defmodule Lemieux.Session.Compacting do
   @summary_max_tokens 8_192
   @summary_max_tokens_cap 16_384
   @summary_retry_delay_ms 2_000
+  @summary_retry_tool_bytes 2_048
 
   # The prepared request, including host hook changes, is the only truthful
   # input to an admission decision. Compaction still runs between turns.
@@ -42,9 +46,9 @@ defmodule Lemieux.Session.Compacting do
   # requests. It used to stop for the rest of the session, so one gateway
   # hiccup during a summary left a long session to run into the provider's
   # own limit with nothing standing in the way.
-  def due?(%{compaction: %{retry_at: at}, request_count: count}, _request)
+  def due?(%{compaction: %{retry_at: at}, request_count: count} = state, request)
       when is_integer(at) and count < at,
-      do: false
+      do: if(length_limited?(state, request), do: :length_limited, else: false)
 
   def due?(%{compaction: %{preflight_attempted?: true}}, _request), do: false
 
@@ -64,6 +68,29 @@ defmodule Lemieux.Session.Compacting do
       true ->
         false
     end
+  end
+
+  # The forecast belongs to the prepared turn. During backoff, recheck it
+  # for each prompt because its input and the host's request hooks can change.
+  defp length_limited?(
+         %{compaction: %{last_failure: :length}, context_window: window} = state,
+         request
+       )
+       when is_integer(window),
+       do: forecast(state, request).input_tokens >= window
+
+  defp length_limited?(_state, _request), do: false
+
+  @spec stop_at_context_limit(state :: map()) :: map()
+  def stop_at_context_limit(state) do
+    state
+    |> Core.put_compaction(:preflight_attempted?, false)
+    |> ToolWave.stop(
+      :compaction_failed,
+      "The summary hit its length limit and the next request is forecast to exceed the " <>
+        "context window. The transcript is intact. Use /compact after selecting a model " <>
+        "with a larger window, or resume with a different summary model."
+    )
   end
 
   def valid_compaction_advice?(
@@ -212,7 +239,15 @@ defmodule Lemieux.Session.Compacting do
 
   defp price_due?(_state, _request, _tokens), do: false
 
-  def context(state), do: Context.position(Core.entries(state), window: Window.known(state))
+  def context(state) do
+    Context.position(Core.entries(state),
+      window: Window.known(state),
+      planning_window: Window.planning(state),
+      compact_at: if(state.compaction.auto_compaction?, do: state.compaction.compact_at),
+      price_compaction?:
+        state.compaction.auto_compaction? and map_size(state.compaction.price_tiers) > 0
+    )
+  end
 
   # Returns the state with a summarising task running, or `nil` when there is
   # nothing worth cutting — which lets `continue/1` fall through to the turn
@@ -328,7 +363,6 @@ defmodule Lemieux.Session.Compacting do
     }
 
     state
-    |> Core.put_compaction(:compaction_failed?, false)
     |> Core.forget_compaction_failures()
     |> Core.append({:compaction, payload, nil})
     |> Core.emit({:cleared, %{entries: length(sendable)}})
@@ -347,8 +381,8 @@ defmodule Lemieux.Session.Compacting do
     {:noreply, state}
   end
 
-  defp start_compaction(state, plan, from, recovery_reason, attempt \\ 1) do
-    request = %Request{
+  defp start_compaction(state, plan, from, recovery_reason, retry \\ nil) do
+    %Request{
       model: state.compaction.summary_model || state.model,
       system:
         compaction_instructions(state, compaction_summary(state, Core.behavior_entries(state))),
@@ -359,7 +393,11 @@ defmodule Lemieux.Session.Compacting do
       params: summary_params(state),
       output_schema: nil
     }
+    |> summary_retry_request(state, retry)
+    |> dispatch_summary(state, plan, from, recovery_reason, retry)
+  end
 
+  defp dispatch_summary(request, state, plan, from, recovery_reason, retry) do
     state = state |> Core.put_compaction(:advice, nil) |> Audit.prepare_harness_snapshot(request)
 
     case Accounting.reserve_request(state, request) do
@@ -415,8 +453,10 @@ defmodule Lemieux.Session.Compacting do
           request_id: request_id,
           recovery_reason: recovery_reason,
           trigger: state.compaction.trigger || compaction_trigger(from, recovery_reason),
+          forecast: state.compaction.forecast,
           started_at: compaction_started_at,
-          attempt: attempt,
+          retry_strategy: retry,
+          diagnostics: summary_diagnostics(state, request),
           retry: nil
         }
 
@@ -436,6 +476,70 @@ defmodule Lemieux.Session.Compacting do
         GenServer.reply(from, {:error, {:budget, payload}})
         {:noreply, state}
     end
+  end
+
+  defp summary_retry_request(request, state, :shorter_summary) do
+    target = request.params[:max_tokens] |> div(3) |> max(1) |> min(1_500)
+
+    %{
+      request
+      | params: summary_retry_params(request, state),
+        entries: Enum.map(request.entries, &trim_summary_result/1),
+        system:
+          request.system <>
+            "\n\nFinish within #{target} tokens. Prioritize the user's " <>
+            "constraints, completed work and next steps. Condense older details and keep any required headings."
+    }
+  end
+
+  defp summary_retry_request(request, _state, _retry), do: request
+
+  defp summary_retry_params(request, state) do
+    explicit = state.compaction.summary_params
+    efforts = Provider.reasoning_efforts(state.provider, request.model)
+
+    with false <- Keyword.has_key?(explicit, :reasoning_effort),
+         effort when is_binary(effort) <- Enum.find(~w(none minimal low), &(&1 in efforts)) do
+      Keyword.put(request.params, :reasoning_effort, effort)
+    else
+      _unchanged -> request.params
+    end
+  end
+
+  # Keep the safe cut and tool call/result identities. The retry only clips
+  # reproducible lookup output in its own request, retaining both ends for
+  # evidence such as the file path and the final matching lines.
+  defp trim_summary_result(%{type: :tool_result, payload: payload} = entry) do
+    case payload do
+      %{"name" => name, "output" => output, "error" => false}
+      when name in ~w(read glob grep) and is_binary(output) and
+             byte_size(output) > @summary_retry_tool_bytes ->
+        %{
+          entry
+          | payload: %{payload | "output" => Tool.truncate(output, @summary_retry_tool_bytes)}
+        }
+
+      _other ->
+        entry
+    end
+  end
+
+  defp trim_summary_result(entry), do: entry
+
+  defp summary_diagnostics(state, request) do
+    {strategy, _config} = state.compaction.strategy
+    effort = request.params[:reasoning_effort]
+    input_bytes = Request.input_bytes(request)
+
+    %{
+      "strategy" => inspect(strategy),
+      "model" => request.model,
+      "input_bytes" => input_bytes,
+      "input_tokens_estimate" => div(input_bytes + 3, 4),
+      "forecast_tokens" => (state.compaction.forecast || %{})[:input_tokens],
+      "max_tokens" => request.params[:max_tokens],
+      "reasoning_effort" => if(effort in ~w(none minimal low medium high xhigh max), do: effort)
+    }
   end
 
   defp compaction_trigger(from, _recovery_reason) when not is_nil(from), do: :manual
@@ -481,20 +585,32 @@ defmodule Lemieux.Session.Compacting do
     end
   end
 
-  # One more attempt, for a failure the provider may not repeat, when the host
-  # has not turned retries off. A summariser that stopped at its length limit
-  # or wrote nothing would do the same again, so those are not retried.
+  # Both recovery paths share one retry. Length exhaustion gets a different
+  # writing target and smaller input over the same safe cut, within the
+  # original output cap.
   defp summary_retry(
-         %{provider_retry_policy: policy, compaction: %{compacting: %{attempt: 1} = compacting}} =
-           state,
+         %{
+           provider_retry_policy: policy,
+           compaction: %{compacting: %{retry_strategy: nil} = compacting}
+         } = state,
          {_outcome, _events} = result
        )
        when is_map(policy) do
     reason = summary_failure(result)
 
-    if not is_nil(reason) and ProviderError.transient?(reason, policy.classify),
-      do: {:retry, schedule_summary_retry(state, compacting, result, reason)},
-      else: :no_retry
+    cond do
+      not is_nil(reason) and ProviderError.transient?(reason, policy.classify) ->
+        delay =
+          min(ProviderError.retry_after_ms(reason) || @summary_retry_delay_ms, :timer.minutes(1))
+
+        {:retry, schedule_summary_retry(state, compacting, result, :transient, delay)}
+
+      is_nil(reason) and is_nil(compacting.from) and summary_finish_reason(result) == "length" ->
+        {:retry, schedule_summary_retry(state, compacting, result, :shorter_summary, 0)}
+
+      true ->
+        :no_retry
+    end
   end
 
   defp summary_retry(_state, _result), do: :no_retry
@@ -508,29 +624,22 @@ defmodule Lemieux.Session.Compacting do
     end
   end
 
-  defp schedule_summary_retry(state, compacting, result, reason) do
+  defp schedule_summary_retry(state, compacting, result, strategy, delay) do
     request_id = compacting.request_id
 
-    delay =
-      min(ProviderError.retry_after_ms(reason) || @summary_retry_delay_ms, :timer.minutes(1))
-
     Logger.warning(
-      "lemieux: summarising session #{state.id} failed (#{ProviderError.category(reason)}); " <>
-        "retrying in #{delay}ms: " <> ProviderError.message(reason)
+      "lemieux: summarising session #{state.id} failed; retrying in #{delay}ms (#{strategy})"
     )
+
+    payload = failure_payload(compacting, result, Atom.to_string(strategy))
 
     state =
       state
       |> emit_compaction_metadata(result, request_id)
       |> Accounting.account_compaction(result)
       |> Core.append(
-        {:error,
-         %{
-           "reason" => "compaction failed",
-           "request_id" => request_id,
-           "trigger" => Atom.to_string(compacting.trigger),
-           "retrying" => true
-         }, summary_error_usage(state, result, request_id)}
+        {:error, Map.put(payload, "retrying", true),
+         summary_error_usage(state, result, request_id)}
       )
 
     Telemetry.stop(
@@ -549,17 +658,22 @@ defmodule Lemieux.Session.Compacting do
     Core.put_compaction(state, :compacting, %{
       compacting
       | task: nil,
-        retry: %{ref: ref, timer: timer}
+        retry: %{ref: ref, timer: timer, strategy: strategy}
     })
   end
 
   def resume_compaction(state, compacting) do
+    state =
+      state
+      |> Core.put_compaction(:trigger, compacting.trigger)
+      |> Core.put_compaction(:forecast, compacting.forecast)
+
     case start_compaction(
            state,
            compacting.plan,
            compacting.from,
            compacting.recovery_reason,
-           compacting.attempt + 1
+           compacting.retry.strategy
          ) do
       {:noreply, state} -> state
       state -> state
@@ -578,10 +692,20 @@ defmodule Lemieux.Session.Compacting do
 
     state.params
     |> Keyword.merge(explicit)
+    |> summary_access(state, model)
     |> summary_effort(explicit, Provider.reasoning_efforts(state.provider, model))
     |> Keyword.put(:max_tokens, summary_max_tokens(state.params, explicit))
+    |> Catalog.compatible_priority_params(state.provider, model)
     |> summary_cache(model)
   end
+
+  defp summary_access(params, state, "openai:" <> _id) do
+    if state.params[:standard_access] == true,
+      do: Keyword.put(params, :standard_access, true),
+      else: params
+  end
+
+  defp summary_access(params, _state, _model), do: Keyword.delete(params, :standard_access)
 
   # A summary's system prompt is not the turn's, so the prefix it would cache
   # is one no later request reads, and Anthropic bills the write at a quarter
@@ -674,7 +798,7 @@ defmodule Lemieux.Session.Compacting do
       recovery_reason: recovery_reason,
       trigger: trigger,
       started_at: started_at
-    } = state.compaction.compacting
+    } = compacting = state.compaction.compacting
 
     state =
       state
@@ -685,7 +809,7 @@ defmodule Lemieux.Session.Compacting do
     state =
       case summary_outcome(state, result) do
         {:ok, summary, usage} -> compacted(state, plan, summary, usage, from, request_id, trigger)
-        {:error, reason} -> compaction_failed(state, reason, from, result, request_id, trigger)
+        {:error, reason} -> compaction_failed(state, reason, result, compacting)
       end
 
     Telemetry.stop(
@@ -694,7 +818,7 @@ defmodule Lemieux.Session.Compacting do
       Instrumentation.telemetry_metadata(state, %{
         request_id: request_id,
         kind: Instrumentation.recovery_kind(recovery_reason),
-        outcome: if(state.compaction.compaction_failed?, do: :error, else: :ok)
+        outcome: if(state.compaction.last_failure, do: :error, else: :ok)
       })
     )
 
@@ -781,7 +905,8 @@ defmodule Lemieux.Session.Compacting do
   # so the turn goes ahead.
   def after_compaction({state, nil, nil}), do: Requests.start_turn(state)
 
-  def after_compaction({%{compaction: %{compaction_failed?: true}} = state, nil, recovery_reason}) do
+  def after_compaction({%{compaction: %{last_failure: failure}} = state, nil, recovery_reason})
+      when not is_nil(failure) do
     state
     |> Core.put_compaction(:context_recovery_reason, nil)
     |> Recovery.fold({:error, recovery_reason})
@@ -823,7 +948,6 @@ defmodule Lemieux.Session.Compacting do
 
     state =
       state
-      |> Core.put_compaction(:compaction_failed?, false)
       |> Core.forget_compaction_failures()
       # Only one the loop started itself is checked: a request follows it
       # at once. After an explicit `compact/2` the session goes idle.
@@ -850,31 +974,60 @@ defmodule Lemieux.Session.Compacting do
   # failed must not cost anybody their history. The turn goes ahead with the
   # full conversation, and will usually work — the threshold fires well before
   # the window is actually full.
-  defp compaction_failed(state, reason, from, result, request_id, trigger) do
+  defp compaction_failed(state, reason, result, compacting) do
     Logger.warning("lemieux: could not summarise session #{state.id}: #{reason}")
 
-    usage = summary_error_usage(state, result, request_id)
+    usage = summary_error_usage(state, result, compacting.request_id)
+    recovery = if compacting.retry_strategy, do: "exhausted", else: "unavailable"
+    failure = if summary_finish_reason(result) == "length", do: :length, else: :other
 
     state =
-      Core.append(
-        state,
-        {:error,
-         %{
-           "reason" => "compaction failed",
-           "request_id" => request_id,
-           "trigger" => Atom.to_string(trigger)
-         }, usage}
-      )
+      Core.append(state, {:error, failure_payload(compacting, result, recovery), usage})
 
     state =
       state
-      |> Core.put_compaction(:compaction_failed?, true)
+      |> Core.put_compaction(:last_failure, failure)
       |> Core.back_off_compaction()
       |> Core.emit({:compaction_failed, reason})
 
-    if from, do: GenServer.reply(from, {:error, reason})
+    if compacting.from, do: GenServer.reply(compacting.from, {:error, reason})
 
-    state
+    if failure == :length do
+      # The provider's overflow path otherwise immediately repeats the same
+      # cut on the same prompt, despite the summary already using its retry.
+      Core.put_compaction(state, :context_recovery_attempted?, true)
+    else
+      state
+    end
+  end
+
+  defp failure_payload(compacting, result, recovery) do
+    %{
+      "reason" => "compaction failed",
+      "request_id" => compacting.request_id,
+      "trigger" => Atom.to_string(compacting.trigger),
+      "summary_request" => compacting.diagnostics,
+      "summary_finish_reason" => summary_finish_reason(result),
+      "recovery" => recovery
+    }
+  end
+
+  defp summary_finish_reason({:crashed, _reason}), do: "crashed"
+
+  defp summary_finish_reason({outcome, events} = result) do
+    case {summary_failure(result), outcome, List.last(events)} do
+      {nil, :ok, {:done, reason}} when reason in [:length, :stop, :tool_calls, :content_filter] ->
+        Atom.to_string(reason)
+
+      {nil, :ok, {:done, _reason}} ->
+        "other_terminal_reason"
+
+      {nil, :ok, _event} ->
+        "incomplete"
+
+      {reason, _, _event} ->
+        reason |> ProviderError.category() |> Atom.to_string()
+    end
   end
 
   defp summary_error_usage(_state, {:crashed, _reason}, _request_id), do: nil

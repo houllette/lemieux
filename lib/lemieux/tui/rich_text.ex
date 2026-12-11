@@ -45,6 +45,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
     alias Lemieux.TUI.Blocks
     alias Lemieux.TUI.Diagrams
     alias Lemieux.TUI.Notices
+    alias Lemieux.TUI.Snippets
     alias Lemieux.TUI.Theme
     alias Lemieux.TUI.TodoText
     alias Lemieux.TUI.Width
@@ -81,9 +82,17 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
 
     @typedoc "A row selected for the visible transcript window."
     @type row ::
-            {:lmx | :you | :space | :summary | :notice | :interrupted | :verify | :hook,
-             String.t()}
+            {:lmx
+             | :you
+             | :space
+             | :summary
+             | :notice
+             | :interrupted
+             | :hook, String.t()}
+            | {:verification, term(), String.t()}
+            | {:bug_hint | :bug_summary, String.t(), String.t()}
             | {:activity, String.t(), String.t()}
+            | {:steer, :pending | :sent | :not_sent | :revoked, String.t()}
             | Blocks.row()
             | {:subagent_child, child()}
             | {:subagent_summary, String.t(), String.t()}
@@ -207,10 +216,10 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
           item(indent, marker, text, width, theme)
 
         {:model_fence, edge, language, _fence} ->
-          [fence(edge, language, width, theme)]
+          [Map.put(fence(edge, language, width, theme), :copy, :decoration)]
 
         {:model_code, _language, text, spans} ->
-          code(text, spans, width, theme)
+          Snippets.render(text, spans, width, theme.blocks.code_bg)
 
         {:model_table, table} ->
           table(table, width, theme)
@@ -256,6 +265,12 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
 
     defp styled({:lmx, text}, theme), do: [{text, lmx_style(text, theme)}]
 
+    defp styled({:bug_hint, _id, text}, theme),
+      do: [{text, %Style{fg: theme.text.muted, modifiers: [:italic]}}]
+
+    defp styled({:bug_summary, _id, text}, theme),
+      do: [{text, %Style{fg: theme.text.error, modifiers: [:bold]}}]
+
     # What the model had said when its stream broke off: on the record, dimmed
     # and marked, so it is not read as the answer that follows it.
     defp styled({:interrupted, text}, theme),
@@ -264,14 +279,8 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
         {text, %Style{fg: theme.text.muted, modifiers: [:italic, :dim]}}
       ]
 
-    # A check the verify extension ran and reported to the model: said by the
-    # harness, not by the person, so it is drawn in the harness's voice with
-    # its marker, not as a `›` line somebody typed.
-    defp styled({:verify, text}, theme),
-      do: [
-        {"✓ ", %Style{fg: theme.voices.activity, modifiers: [:bold]}},
-        {text, %Style{fg: theme.voices.activity}}
-      ]
+    defp styled({:verification, _id, text}, theme),
+      do: [{text, %Style{fg: theme.voices.activity}}]
 
     # Any other stop hook sending the model back to work — an unfinished plan,
     # an answer cut off, a host's own rule — in the same voice, with a mark
@@ -398,8 +407,9 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
 
     # Says how to take it back while that is still possible: the key that
     # used to be the only way (Cmd+Z) never reaches most terminals.
-    defp steer_status(:pending), do: "queued for next model request · /unsteer takes it back"
-    defp steer_status(:sent), do: "included in model request"
+    defp steer_status(:pending), do: "queued for parent’s next request · /unsteer takes it back"
+    defp steer_status(:sent), do: "included in parent model request"
+    defp steer_status(:revoked), do: "revoked before delivery"
     defp steer_status(:not_sent), do: "turn stopped before delivery"
 
     # The live row, drawn under everything the turn has said so far — see
@@ -450,13 +460,23 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
     end
 
     defp summary(text, width, theme) do
-      prefix = "── #{text} "
       style = output_style(:ok, theme)
-
-      prefix
-      |> then(&[{&1, style}])
-      |> wrap(width)
+      # Keep each statistic's label and value together where it fits. The
+      # fallback still wraps a genuinely wider statistic on very small panes.
+      text
+      |> String.split(" · ")
+      |> Enum.reduce([], &summary_segment(&1, &2, width))
+      |> Enum.reverse()
+      |> Enum.flat_map(&wrap([{&1, style}], width))
       |> close_rule(width, style)
+    end
+
+    defp summary_segment(segment, [], _width), do: ["── " <> segment]
+
+    defp summary_segment(segment, [last | rest] = rows, width) do
+      if Width.of(last <> " · " <> segment) <= width - 4,
+        do: [last <> " · " <> segment | rest],
+        else: [segment | rows]
     end
 
     # A heading is its text in the heading colour and bold; the top level is
@@ -522,15 +542,6 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
     # than marked, so a copied block is the block. The tint replaces whatever
     # background the highlighter's own theme painted, so a line still being
     # written, an empty line and a highlighted one are one colour.
-    defp code(text, nil, width, theme),
-      do: preserve([{text, %Style{bg: theme.blocks.code_bg}}], width)
-
-    defp code(_text, spans, width, theme) do
-      spans
-      |> Enum.map(&{&1.content, %{&1.style | bg: theme.blocks.code_bg}})
-      |> preserve(width)
-    end
-
     # One screen row per table row, always: columns take their natural width when it
     # fits and are squeezed from the widest down when it does not, with a truncated
     # cell ending in an ellipsis. That is what lets a table sit in a viewport that

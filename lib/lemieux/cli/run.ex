@@ -85,6 +85,7 @@ defmodule Lemieux.CLI.Run do
   alias Lemieux.Provider.Error, as: ProviderError
   alias Lemieux.Session
   alias Lemieux.StructuredResult
+  alias Lemieux.Terminal
   alias Lemieux.Usage
 
   @formats %{"text" => :text, "json" => :json, "stream-json" => :stream_json}
@@ -114,11 +115,11 @@ defmodule Lemieux.CLI.Run do
   """
   @spec main(argv :: [String.t()], opts :: keyword()) :: :ok | {:error, pos_integer()}
   def main(argv, opts \\ []) do
-    out = %{format: :text, opts: opts, model: nil}
+    out = %{format: :text, opts: opts, model: nil, write_json: nil}
 
     with {:ok, options} <- Options.parse(argv, command: :run),
          {:ok, format} <- output_format(options.given) do
-      checked(options, %{out | format: format}, opts)
+      checked(options, %{out | format: format, write_json: json_writer(format)}, opts)
     else
       {:error, message} -> fail(out, :usage, message)
     end
@@ -300,7 +301,9 @@ defmodule Lemieux.CLI.Run do
   defp error_context(options, opts) do
     [
       model: if(is_nil(options.ixway), do: options.model),
-      base_url: options.base_url,
+      base_url:
+        options.base_url ||
+          Config.provider_base_urls(options.config)[ModelSpec.provider(options.model)],
       resume: options.resume,
       program: CLI.program(opts)
     ]
@@ -354,7 +357,7 @@ defmodule Lemieux.CLI.Run do
          ModelSpec.provider(options.model) == "ixway" or Runtime.route?(opts, options.model) do
       :ok
     else
-      case ReqLLM.model(options.model) do
+      case Lemieux.ModelCatalog.resolve(options.model) do
         {:ok, _model} ->
           :ok
 
@@ -426,6 +429,7 @@ defmodule Lemieux.CLI.Run do
     announce(out, info, id, startup_notices)
     out = Map.put(out, :undo, undo_watch(out.checkpoints, info))
 
+    program_status(out, :working)
     result = Session.await(session, prompt, on_event: &progress(out, &1))
     outcome = Map.put(outcome(id, result), :verification, verification(session))
     outcome = validate_result(outcome, session, Map.get(out, :contract))
@@ -436,7 +440,23 @@ defmodule Lemieux.CLI.Run do
     # `terminate/2`. See `Runtime.stop_session/1`.
     Runtime.stop_session(session)
 
+    program_status(out, completed_status(outcome.category))
     status(outcome.category)
+  end
+
+  defp completed_status(:ok), do: :done
+  defp completed_status(:cancelled), do: :idle
+  defp completed_status(_category), do: :error
+
+  # Keep stdout's answer/JSON contract exact, including when only stdout is
+  # redirected. A terminal on stderr can still observe the run. A pipe or
+  # file on stderr receives no terminal protocol bytes.
+  defp program_status(out, state) do
+    if Sanitize.terminal?(:stderr, out.opts[:terminal?]) do
+      Terminal.program_status(state, {:session, nil, &IO.binwrite(:stderr, &1)})
+    end
+
+    :ok
   end
 
   defp validate_result(outcome, _session, nil), do: outcome
@@ -708,12 +728,31 @@ defmodule Lemieux.CLI.Run do
       stop_reason: result.stop_reason,
       error: result.error,
       usage: result.usage,
-      category: category
+      category: category,
+      loop_stop: loop_stop(result)
     }
   end
 
   defp outcome(id, {:error, reason}),
     do: %{session_id: id, text: "", stop_reason: nil, error: reason, usage: nil, category: :other}
+
+  defp loop_stop(%{stop_reason: reason, entries: entries})
+       when reason in [:max_turns, :no_progress] do
+    reason = Atom.to_string(reason)
+
+    Enum.find_value(Enum.reverse(entries), fn
+      %{
+        type: :error,
+        payload: %{"stop_reason" => ^reason, "max_turns" => _, "turns_taken" => _} = payload
+      } ->
+        Map.take(payload, ~w(stop_reason reason turns_taken max_turns follow_up_saved))
+
+      _entry ->
+        nil
+    end)
+  end
+
+  defp loop_stop(_result), do: nil
 
   # The answer the prompt ended on. A run that failed before finishing one
   # keeps the last text the model produced — an interrupted stream's partial
@@ -793,6 +832,14 @@ defmodule Lemieux.CLI.Run do
       "the answer did not complete: it was cut off at the model's output limit; " <>
         "#{CLI.program(out.opts)} run --resume #{id} continue picks up where it stopped"
 
+  defp message(out, %{loop_stop: %{"stop_reason" => "max_turns"} = limit, session_id: id}) do
+    Conversation.loop_stop_message(limit) <>
+      " To continue with a chosen allowance, use #{CLI.program(out.opts)} " <>
+      "run --resume #{id} --max-turns N 'continue the unfinished task'."
+  end
+
+  defp message(_out, %{loop_stop: %{} = limit}), do: Conversation.loop_stop_message(limit)
+
   defp message(_out, %{error: nil, stop_reason: reason}),
     do: "session did not complete: #{inspect(reason)}"
 
@@ -828,8 +875,14 @@ defmodule Lemieux.CLI.Run do
 
   defp error_object(_out, %{category: :ok}), do: nil
 
-  defp error_object(out, outcome),
-    do: %{"category" => Atom.to_string(outcome.category), "message" => message(out, outcome)}
+  defp error_object(out, outcome) do
+    fields = %{"category" => Atom.to_string(outcome.category), "message" => message(out, outcome)}
+
+    counts =
+      Map.take(Map.get(outcome, :loop_stop) || %{}, ~w(turns_taken max_turns follow_up_saved))
+
+    Map.merge(fields, counts)
+  end
 
   defp stop_reason_text(nil), do: nil
   defp stop_reason_text(reason) when is_atom(reason), do: Atom.to_string(reason)
@@ -841,7 +894,16 @@ defmodule Lemieux.CLI.Run do
 
   # JSON keeps the text exactly; `Sanitize.json/1` only escapes the C1
   # controls its encoder leaves raw, which a decoder reads back unchanged.
-  defp emit(_out, object), do: IO.puts(object |> JSON.encode!() |> Sanitize.json())
+  defp emit(out, object), do: out.write_json.([object |> JSON.encode!() |> Sanitize.json(), "\n"])
+
+  # A pipe without a UTF-8 locale uses a Latin-1 device. Hand it the encoded
+  # bytes directly. A Unicode device transcodes a binary write from Latin-1,
+  # so it must receive the same JSON as Unicode text.
+  defp json_writer(:text), do: nil
+
+  defp json_writer(_format) do
+    if {:encoding, :latin1} in List.wrap(:io.getopts()), do: &IO.binwrite/1, else: &IO.write/1
+  end
 
   # One line on stderr, through the sanitiser when stderr is a terminal: the
   # lines name tools, arguments and errors the model's output chose.
@@ -852,6 +914,7 @@ defmodule Lemieux.CLI.Run do
   # JSON formats, the same result object a finished run ends with — so a
   # script reads one shape whichever way the command stopped.
   defp fail(out, category, message) do
+    program_status(out, :error)
     say(out, message)
 
     if out.format in [:json, :stream_json] do

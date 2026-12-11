@@ -138,7 +138,10 @@ defmodule Lemieux.Extensions.MCPDiscovery do
       "additionalProperties" => false,
       "properties" => %{
         "action" => %{"type" => "string", "enum" => ["search", "enable"]},
-        "query" => %{"type" => "string"},
+        "query" => %{
+          "type" => "string",
+          "description" => "Words to match across tool name and description, in any order."
+        },
         "names" => %{"type" => "array", "items" => %{"type" => "string"}}
       }
     }
@@ -148,16 +151,12 @@ defmodule Lemieux.Extensions.MCPDiscovery do
     query = Map.get(args, "query", "")
 
     if is_binary(query) do
+      terms = query |> String.downcase() |> String.split()
+
       matches =
         context.session
         |> Session.catalog()
-        |> Enum.filter(
-          &(remote?(&1) and
-              String.contains?(
-                String.downcase(Tool.name(&1) <> " " <> Tool.description(&1)),
-                String.downcase(query)
-              ))
-        )
+        |> Enum.filter(&(remote?(&1) and matches?(&1, terms)))
 
       results =
         matches
@@ -241,6 +240,11 @@ defmodule Lemieux.Extensions.MCPDiscovery do
   end
 
   def authorize(_tool, _call, _context), do: :allow
+
+  defp matches?(tool, terms) do
+    text = String.downcase(Tool.name(tool) <> " " <> Tool.description(tool))
+    Enum.all?(terms, &String.contains?(text, &1))
+  end
 
   defp discovery?(tool), do: Tool.name(tool) == "mcp_discover"
 

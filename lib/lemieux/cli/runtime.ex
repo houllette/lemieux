@@ -138,6 +138,7 @@ defmodule Lemieux.CLI.Runtime do
   loaded because a transcript names them.
   """
 
+  alias Lemieux.CLI.CodexProvider
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Extensions, as: LoadedExtensions
   alias Lemieux.CLI.Limits
@@ -385,7 +386,8 @@ defmodule Lemieux.CLI.Runtime do
     with :ok <- experience_boundary(options, opts),
          {:ok, resume} <- resolved_resume(store, options.resume),
          {:ok, permissions} <- permissions(options, opts),
-         {:ok, environment} <- environment(options, opts, store),
+         {:ok, environment} <-
+           environment(options, Keyword.put(opts, :permissions, permissions), store),
          recorded = recorded_config(store, resume),
          # Current host ceilings override history; omitted ceilings retain it.
          # Reapplying these after extensions prevents a profile relaxing a CLI cap.
@@ -836,6 +838,10 @@ defmodule Lemieux.CLI.Runtime do
     |> Keyword.put_new(
       :compact_at,
       if(Config.get(options.config, "auto_compaction", true), do: :default, else: nil)
+    )
+    |> Keyword.put_new(
+      :compaction_window_cap,
+      Config.get(options.config, "compaction_window_cap", :default)
     )
     |> Keyword.put_new(:compaction_price_tiers, price_tiers(options.config))
     |> Keyword.put_new(:keep_recent_tokens, Config.get(options.config, "keep_recent_tokens"))
@@ -1518,13 +1524,22 @@ defmodule Lemieux.CLI.Runtime do
         {:ok, local}
 
       :auto ->
-        case sandbox_environment(options, opts, store, local, []) do
+        case sandbox_environment(options, opts, store, local, implicit_activation(opts)) do
           {:ok, sandbox} -> {:ok, sandbox}
           {:error, _unavailable} -> {:ok, local}
         end
 
       settings ->
         sandbox_environment(options, opts, store, local, settings)
+    end
+  end
+
+  # Only the CLI's implicit sandbox follows its shared permission handle.
+  # An explicit sandbox or caller-supplied environment retains host authority.
+  defp implicit_activation(opts) do
+    case opts[:permissions] do
+      %Permissions.Handle{} = handle -> [active: fn -> Permissions.mode(handle) != :full_auto end]
+      _none -> []
     end
   end
 
@@ -1741,12 +1756,12 @@ defmodule Lemieux.CLI.Runtime do
   used (see `Lemieux.CLI.OAuth`); a file somebody named is theirs and nothing
   is moved into it.
   """
-  @spec auth(options :: Options.t()) :: Auth.t()
-  def auth(%Options{} = options) do
+  @spec auth(options :: Options.t(), redirect_opts :: keyword()) :: Auth.t()
+  def auth(%Options{} = options, redirect_opts \\ []) do
     Auth.new(
       store: credential_store(options.credentials),
       redirect_uri: "http://127.0.0.1:#{options.oauth_callback_port}/callback",
-      redirect: &OAuth.redirect/2,
+      redirect: fn url, uri -> OAuth.redirect(url, uri, redirect_opts) end,
       clients: options.oauth_clients,
       # What a person reads on the consent screen. No `client_id_metadata_url` yet:
       # CIMD needs a JSON document hosted at a stable HTTPS URL somebody owns, which is
@@ -1965,11 +1980,17 @@ defmodule Lemieux.CLI.Runtime do
 
     []
     |> maybe_put(:base_url, options.base_url)
+    |> Keyword.put(:base_urls, Config.provider_base_urls(options.config))
     |> maybe_put(:api_key_defaults, if(map_size(keys) == 0, do: nil, else: keys))
     |> Keyword.merge(
       ModelCatalog.provider_options() ++
         [receive_timeout: :infinity, stream_idle_timeout: :timer.minutes(5)]
     )
     |> ReqLLMProvider.new()
+    |> then(fn provider ->
+      if Config.personal?(options.config),
+        do: CodexProvider.wrap(provider),
+        else: provider
+    end)
   end
 end

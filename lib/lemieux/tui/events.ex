@@ -6,8 +6,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @moduledoc "Applies a session's `{:lemieux, id, event}` messages to a `Lemieux.TUI`."
 
     alias Lemieux.Conversation
+    alias Lemieux.Diagnostic
     alias Lemieux.Session
     alias Lemieux.TUI
+    alias Lemieux.TUI.AccessProgram
     alias Lemieux.TUI.Choices
     alias Lemieux.TUI.Composer
     alias Lemieux.TUI.Editor
@@ -39,12 +41,31 @@ if Code.ensure_loaded?(ExRatatui.App) do
       {conversation, effects} = Conversation.event(state.conversation, event)
       state = sync_event(%{state | conversation: conversation}, event)
       {state, effects} = present_event(state, event, effects)
+      state = diagnostic_hint(state, event)
       state = resolved_question_flow(state, event)
 
       state
       |> Effects.run(effects)
       |> finish_event(event)
     end
+
+    defp diagnostic_hint(state, {:entry, %{payload: payload}}) do
+      case Diagnostic.from_payload(payload) do
+        nil ->
+          state
+
+        diagnostic ->
+          row = {:bug_hint, diagnostic["id"], Diagnostic.hint()}
+          if row in state.lines, do: state, else: Transcript.append_rows(state, [row])
+      end
+    end
+
+    defp diagnostic_hint(state, _event), do: state
+
+    defp error_summary(id, %{"namespace" => "lemieux.errors", "value" => %{"count" => count}})
+         when is_integer(count) and count > 0, do: [{:bug_summary, id, Diagnostic.summary(count)}]
+
+    defp error_summary(_id, _payload), do: []
 
     @doc false
     @spec phase(TUI.t(), atom(), term()) :: TUI.t()
@@ -60,13 +81,36 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
-    defp sync_event(state, {:model_changed, _old, model}),
-      do: state |> Choices.remember_model(model) |> Choices.refresh_choices()
+    defp sync_event(state, {:model_changed, _old, model}) do
+      state
+      |> reset_access_program()
+      |> Choices.remember_model(model)
+      |> Choices.refresh_choices()
+    end
 
     defp sync_event(state, {:reasoning_effort_changed, _old, _effort}),
       do: Choices.refresh_choices(state)
 
     defp sync_event(state, {:tools_changed, _old, names}), do: Choices.elixir_mode(state, names)
+
+    defp sync_event(
+           state,
+           {:entry,
+            %{
+              type: :extension_state,
+              payload: %{
+                "namespace" => "lemieux.verify",
+                "value" => %{"last" => %{"status" => "running", "command" => command}}
+              }
+            }}
+         ),
+         do: phase(state, :verification, %{command: command})
+
+    defp sync_event(state, {:question_continuation, :started}),
+      do:
+        state
+        |> put_in([Access.key!(:conversation), Access.key!(:busy?)], true)
+        |> Turn.start_processing()
 
     defp sync_event(state, {:entry, %{type: :user, payload: %{"source" => "notification"}}}),
       do: Turn.start_processing(state)
@@ -80,6 +124,22 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp sync_event(%TUI{turn: %{started_at: started}} = state, {:usage, usage})
          when is_integer(started) and is_map(usage),
          do: put_in(state.turn.usage, Turn.add_usage(state.turn.usage, usage))
+
+    defp sync_event(state, {:entry, %{type: :session, payload: payload}}) do
+      put_in(
+        state.session_view.standard_access?,
+        get_in(payload, ["params", "standard_access"]) == true
+      )
+    end
+
+    defp sync_event(state, {:entry, %{type: :assistant, usage: usage} = entry}) do
+      state = update_in(state.session_view.throughput, &Turn.add_sample(&1, usage))
+      state = observe_confirmed_access(state, Map.get(entry, :payload, %{}))
+
+      if is_integer(state.turn.started_at),
+        do: update_in(state.turn.usage.rate, &Turn.add_sample(&1, usage)),
+        else: state
+    end
 
     defp sync_event(
            %TUI{turn: %{started_at: started}} = state,
@@ -123,13 +183,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # the live row's clause; events that say nothing about that leave it.
     defp sync_event(
            %TUI{turn: %{started_at: started}} = state,
-           {:entry, %{type: :request}}
+           {:entry, %{type: :request, payload: payload}}
          )
          when is_integer(started),
-         do: state |> counted() |> Submission.mark_steers(:sent) |> phase(:waiting)
+         do: state |> request_seen(payload) |> phase(:waiting)
 
-    defp sync_event(state, {:entry, %{type: :request}}),
-      do: state |> counted() |> Submission.mark_steers(:sent)
+    defp sync_event(state, {:entry, %{type: :request} = entry}),
+      do: request_seen(state, Map.get(entry, :payload, %{}))
+
+    defp sync_event(%{tools: %{pending_steer: %{id: id}}} = state, {:steers_discarded, ids}) do
+      if id in ids, do: Submission.settle_steer(state, :not_sent), else: state
+    end
 
     # The prompt is waiting a bounded moment for MCP servers still
     # connecting; the live row says which, so the pause is not a mystery.
@@ -259,24 +323,59 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp finish_event({:noreply, state}, {:finished, reason}) do
       # An aside can finish normally with a steer still queued for the next
       # prompt. Cancellation and other stops discard it at the session layer.
-      state = if reason in [:stop, :ok], do: state, else: Submission.mark_steers(state, :not_sent)
+      state =
+        if reason in [:stop, :ok], do: state, else: Submission.settle_steer(state, :not_sent)
+
       elapsed = Screen.elapsed(state)
 
-      state =
-        state
-        |> Submission.flush_deferred_steer()
-        |> Turn.finish_processing()
-        |> Notify.finished(elapsed)
-
-      if reason in [:stop, :ok], do: Submission.continue_queued(state), else: {:noreply, state}
+      state = Turn.finish_processing(state)
+      finish_attention(state, reason, elapsed)
     end
 
     defp finish_event(result, _event), do: result
+
+    defp finish_attention(
+           %{tools: %{question_flow: %{deferred?: true}}} = state,
+           reason,
+           _elapsed
+         )
+         when reason in [:stop, :ok] do
+      state = Transcript.say(state, :lmx, "Independent work finished · awaiting your answers")
+      {:noreply, Notify.waiting(state, "your answers")}
+    end
+
+    defp finish_attention(state, reason, elapsed) do
+      state = Notify.finished(state, elapsed)
+      if reason in [:stop, :ok], do: Submission.continue_queued(state), else: {:noreply, state}
+    end
 
     # A call is announced once. The event can arrive twice — a host that
     # attaches mid-turn is sent the pending call and then the live one — and
     # for `ask_user` a second announcement is a second copy of the question,
     # which is what the duplicate-question bug looked like from the outside.
+    defp present_event(
+           state,
+           {:entry,
+            %{
+              id: id,
+              type: :extension_state,
+              payload: %{"namespace" => "lemieux.errors"} = payload
+            }},
+           effects
+         ),
+         do:
+           {Transcript.append_rows(
+              state,
+              Enum.reject(error_summary(id, payload), &(&1 in state.lines))
+            ), effects}
+
+    defp present_event(
+           state,
+           {:entry, %{type: :error, payload: %{"diagnostic" => diagnostic}}},
+           effects
+         ),
+         do: {Transcript.say(state, :lmx, "error: " <> Diagnostic.message(diagnostic)), effects}
+
     defp present_event(%{turn: %{compacting: %{}}} = state, {:compacted, _data}, effects) do
       report =
         Enum.find_value(effects, fn
@@ -358,11 +457,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
         |> Pager.remember(id, field(call, :name, "name", "tool"), output_text(payload["output"]))
         |> WriteDiff.request(id, call, payload)
 
-      state =
-        if map_size(state.tools.calls) == 0,
-          do: Submission.flush_deferred_steer(state),
-          else: state
-
       state = clear_question_flow(state, id)
       {state, without(effects, :say)}
     end
@@ -375,6 +469,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       {state, without(effects, :say)}
     end
+
+    defp present_event(
+           state,
+           {:entry, %{type: :user, payload: %{"source" => "question_answer"} = payload}},
+           effects
+         ),
+         do:
+           {Transcript.say(state, :lmx, TranscriptPresentation.question_answer(payload)), effects}
 
     defp present_event(state, {:question, question}, effects) do
       id = Map.get(question, :call_id) || Map.get(question, "call_id") || "question"
@@ -482,18 +584,27 @@ if Code.ensure_loaded?(ExRatatui.App) do
       {state, effects}
     end
 
+    defp present_event(
+           state,
+           {:entry,
+            %{
+              type: :extension_state,
+              payload: %{"namespace" => "lemieux.verify"}
+            } = entry},
+           effects
+         ) do
+      rows = TranscriptPresentation.verification_rows(entry, state.lines)
+      {Transcript.append_rows(state, rows), effects}
+    end
+
     defp present_event(state, {:entry, %{type: :extension_state} = entry}, effects),
       do: {PlanPanel.observe(state, entry), effects}
 
-    # A stop hook's message to the model — verify's report, continuation's
-    # nudge, a command hook's feedback — arrives as a user message the person
-    # did not type, so nothing else draws it. What the person typed was drawn
-    # when it was submitted.
+    # Stop-hook feedback arrives as a user entry. The person's own message
+    # was already drawn at submission.
     defp present_event(state, {:entry, %{type: :user} = entry}, effects) do
-      case TranscriptPresentation.harness_lines(entry) do
-        [] -> {state, effects}
-        rows -> {Transcript.append_rows(state, rows), effects}
-      end
+      rows = TranscriptPresentation.harness_lines(entry) || []
+      {Transcript.append_rows(state, rows), effects}
     end
 
     # An attempt the stream broke off in the middle of: kept on the record,
@@ -503,11 +614,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
            state,
            {:entry, %{type: :assistant, payload: %{"partial" => true}}},
            effects
-         ),
-         do:
-           {Transcript.append_rows(state, [
-              {:interrupted, "interrupted · this partial answer was kept, and is not sent back"}
-            ]), effects}
+         ) do
+      {Transcript.say(
+         state,
+         :interrupted,
+         "interrupted · this partial answer was kept, and is not sent back"
+       ), effects}
+    end
 
     defp present_event(state, _event, effects), do: {state, effects}
 
@@ -549,6 +662,46 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp counted(state), do: update_in(state, [Access.key!(:session_view), :requests], &(&1 + 1))
+
+    defp request_seen(state, payload) do
+      state
+      |> observe_access_program(payload)
+      |> counted()
+      |> Submission.deliver_steer(payload)
+    end
+
+    defp observe_access_program(state, %{"kind" => "turn", "model" => model} = payload)
+         when model == state.conversation.model do
+      state
+      |> reset_access_program()
+      |> put_in([Access.key!(:session_view), :access_request_id], payload["id"])
+      |> put_in(
+        [Access.key!(:session_view), :requested_access_program],
+        AccessProgram.requested(payload)
+      )
+    end
+
+    defp observe_access_program(state, %{"kind" => "turn"}), do: reset_access_program(state)
+
+    defp observe_access_program(state, _payload), do: state
+
+    defp reset_access_program(state) do
+      update_in(state.session_view, fn view ->
+        %{
+          view
+          | requested_access_program: nil,
+            access_request_id: nil,
+            confirmed_access_program: nil
+        }
+      end)
+    end
+
+    defp observe_confirmed_access(state, payload) do
+      case AccessProgram.confirmed(payload, state.session_view.access_request_id) do
+        nil -> state
+        program -> put_in(state.session_view.confirmed_access_program, program)
+      end
+    end
 
     @doc false
     @spec present_approval(TUI.t(), map()) :: TUI.t()
@@ -785,11 +938,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
               payload: %{"kind" => "question", "call_id" => id, "status" => status}
             }}
          )
-         when status in ~w(answered timed_out),
+         when status in ~w(answered timed_out cancelled),
          do: clear_question_flow(state, id)
 
     defp resolved_question_flow(state, {:finished, _reason}) do
       case state.tools.question_flow do
+        %{deferred?: true} -> state
         %{call_id: id} -> clear_question_flow(state, id)
         nil -> state
       end

@@ -49,7 +49,7 @@ defmodule Lemieux.Conversation do
       `:provider_status`, `{:set_provider, provider}`
     * `{:reflect, :assessment | :opportunities}`, `:mine_opportunities`
     * `:feedback`, `{:feedback, submission}`
-    * `:model_status`, `{:set_model, spec}`, `:reasoning_effort_status`,
+    * `:model_status`, `{:set_model, spec}`, `{:set_standard_model, spec}`, `:reasoning_effort_status`,
       `{:set_reasoning_effort, effort}`
     * `:name_status`, `{:set_name, text}`, `:colour_status`,
       `{:set_colour, text}` — what this sitting calls the session and what
@@ -229,15 +229,21 @@ defmodule Lemieux.Conversation do
           | :mine_opportunities
           | :feedback
           | {:feedback, Dialogue.submission()}
+          | {:bug_report, String.t(), non_neg_integer() | nil}
+          | {:bug_submit, map()}
+          | {:account_usage, String.t(), map() | nil}
           | :new
           | :refresh
           | :provider_status
           | {:set_provider, String.t()}
           | :model_status
           | {:set_model, String.t()}
+          | {:set_standard_model, String.t()}
           | :reasoning_effort_status
           | {:set_reasoning_effort, String.t()}
           | {:set_fast_mode, String.t()}
+          | :priority_status
+          | {:set_priority, String.t()}
           | :name_status
           | {:set_name, String.t()}
           | :colour_status
@@ -286,6 +292,8 @@ defmodule Lemieux.Conversation do
           model: String.t() | nil,
           model_chosen?: boolean(),
           reasoning_effort: String.t(),
+          fast_mode: String.t(),
+          priority: String.t() | nil,
           context: Context.t(),
           spent_usd: number() | nil,
           measured_spent_usd: number(),
@@ -305,6 +313,11 @@ defmodule Lemieux.Conversation do
           commands: [module()],
           reflecting: :assessment | :opportunities | nil,
           feedback: Dialogue.t() | {:pending, String.t()} | nil,
+          bug_report: map() | nil,
+          account_usage: map() | nil,
+          usage_request_id: String.t() | nil,
+          cost_bases: [String.t()],
+          cost_references: [String.t()],
           noted_window?: boolean(),
           pending_context: [String.t()]
         }
@@ -321,6 +334,8 @@ defmodule Lemieux.Conversation do
             # model change makes it somebody's choice again.
             model_chosen?: true,
             reasoning_effort: "default",
+            fast_mode: "off",
+            priority: nil,
             # Where the session stands in its context window, as of the last
             # turn. Kept rather than asked for, because a snapshot copies the
             # whole transcript and a status line wants a number.
@@ -369,7 +384,12 @@ defmodule Lemieux.Conversation do
             # What the next prompt or steer carries ahead of what is typed:
             # a `!command`'s output, a note that `/undo` put files back.
             # Newest first; see "A person's own commands".
-            pending_context: []
+            pending_context: [],
+            bug_report: nil,
+            account_usage: nil,
+            cost_bases: [],
+            cost_references: [],
+            usage_request_id: nil
 
   @doc """
   A conversation with nothing said yet.
@@ -382,6 +402,7 @@ defmodule Lemieux.Conversation do
       `unchosen/1`. Defaults to `true`, the case for a host that named the
       model it starts on.
     * `:reasoning_effort` — the model's selected effort, or `"default"`.
+    * `:fast_mode` — requested faster service, or `"off"`.
     * `:commands` — `Lemieux.Conversation.Command` modules of the host's own,
       put ahead of the built-ins. A module whose name or alias is a
       built-in's replaces that built-in — see that behaviour's documentation
@@ -395,6 +416,8 @@ defmodule Lemieux.Conversation do
       model: Keyword.get(opts, :model),
       model_chosen?: Keyword.get(opts, :model_chosen?, true) != false,
       reasoning_effort: Keyword.get(opts, :reasoning_effort, "default"),
+      fast_mode: Keyword.get(opts, :fast_mode, "off"),
+      priority: Keyword.get(opts, :priority),
       context: %Context{},
       observed_request_ids: MapSet.new(),
       commands: Command.registry!(Keyword.get(opts, :commands) || [])
@@ -437,6 +460,7 @@ defmodule Lemieux.Conversation do
         | measured_spent_usd: add_measured(conversation.measured_spent_usd, cost),
           unmeasured_requests: unmeasured_requests(conversation.unmeasured_requests, cost)
       }
+      |> note_cost_basis(usage)
     end)
   end
 
@@ -709,7 +733,8 @@ defmodule Lemieux.Conversation do
          spent_usd: spent,
          measured_spent_usd: add_measured(conversation.measured_spent_usd, cost),
          unmeasured_requests: unmeasured_requests(conversation.unmeasured_requests, cost)
-     }, []}
+     }
+     |> note_cost_basis(usage), []}
   end
 
   # Child usage belongs in the bill a person sees for the root run but not in the
@@ -729,7 +754,8 @@ defmodule Lemieux.Conversation do
          unmeasured_requests: unmeasured_requests(conversation.unmeasured_requests, cost),
          delegated_spent_usd: add_cost(conversation.delegated_spent_usd, cost),
          delegated_usage?: true
-     }, []}
+     }
+     |> note_cost_basis(usage), []}
   end
 
   def event(conversation, {:tool_call, call}),
@@ -781,7 +807,7 @@ defmodule Lemieux.Conversation do
         {:entry,
          %{type: :approval, payload: %{"kind" => "question", "call_id" => id, "status" => status}}}
       )
-      when status in ~w(answered timed_out),
+      when status in ~w(answered timed_out cancelled),
       do: {%{conversation | asking: nil, question: nil}, []}
 
   # What `Lemieux.Session.resolve_tool/3` said. The entry above clears the
@@ -852,6 +878,7 @@ defmodule Lemieux.Conversation do
             measured_spent_usd: add_measured(conversation.measured_spent_usd, cost),
             unmeasured_requests: unmeasured_requests(conversation.unmeasured_requests, cost)
         }
+        |> note_cost_basis(usage)
       else
         %{conversation | context: context}
       end
@@ -884,6 +911,18 @@ defmodule Lemieux.Conversation do
   def event(conversation, {:model_changed, _old, model}) do
     {%{conversation | model: model, model_chosen?: true, noted_window?: false},
      [{:say, "switched to #{model}"}]}
+  end
+
+  def event(conversation, {:fast_mode_changed, _old, mode}),
+    do: {%{conversation | fast_mode: mode}, []}
+
+  def event(conversation, {:priority_changed, old, tier}) do
+    effects =
+      if tier == nil and old != "standard",
+        do: [{:say, "Requested priority is unavailable here · using the connection default"}],
+        else: []
+
+    {%{conversation | priority: tier}, effects}
   end
 
   def event(conversation, {:reasoning_effort_changed, _old, effort}) do
@@ -921,6 +960,17 @@ defmodule Lemieux.Conversation do
   def event(conversation, {:entry, %{type: :user, payload: %{"source" => "notification"}}}),
     do: {%{conversation | busy?: true}, []}
 
+  def event(
+        conversation,
+        {:entry,
+         %{
+           type: :error,
+           payload: %{"stop_reason" => reason, "max_turns" => _, "turns_taken" => _} = limit
+         }}
+      )
+      when reason in ["max_turns", "no_progress"],
+      do: {conversation, [{:say, loop_stop_message(limit) <> turn_limit_hint(limit)}]}
+
   def event(conversation, {:reflection_result, :ok}), do: {conversation, []}
 
   def event(conversation, {:reflection_result, {:error, reason}}),
@@ -943,6 +993,21 @@ defmodule Lemieux.Conversation do
   end
 
   def event(conversation, {:feedback_anchors, _anchors}), do: {conversation, []}
+
+  def event(conversation, {:bug_report_result, {:ok, report}}),
+    do: bug_preview(conversation, report)
+
+  def event(conversation, {:bug_submit_result, {:preview, report}}),
+    do: bug_preview(conversation, report)
+
+  def event(conversation, {:bug_submit_result, {:ok, url}}),
+    do: {%{conversation | bug_report: nil}, [{:say, "bug report submitted: " <> url}]}
+
+  def event(conversation, {kind, {:error, reason}})
+      when kind in [:bug_report_result, :bug_submit_result],
+      do:
+        {%{conversation | bug_report: report_failed(conversation.bug_report)},
+         [{:say, "could not report bug: " <> describe(reason)}]}
 
   def event(conversation, {:feedback_result, {:ok, id}}),
     do:
@@ -1078,6 +1143,20 @@ defmodule Lemieux.Conversation do
   def event(conversation, {:export_result, {:error, reason}}),
     do: ready_unless_busy(conversation, [{:say, "could not export: #{describe(reason)}"}])
 
+  def event(
+        %{usage_request_id: id} = conversation,
+        {:account_usage_result, id, {:ok, report, text}}
+      ),
+      do: {%{conversation | account_usage: report, usage_request_id: nil}, [{:say, text}]}
+
+  def event(
+        %{usage_request_id: id} = conversation,
+        {:account_usage_result, id, {:error, message}}
+      ),
+      do: {%{conversation | usage_request_id: nil}, [{:say, message}]}
+
+  def event(conversation, {:account_usage_result, _stale_id, _result}), do: {conversation, []}
+
   def event(conversation, {:extension_result, report}) when is_binary(report),
     do: ready_unless_busy(conversation, [{:say, report}])
 
@@ -1166,21 +1245,6 @@ defmodule Lemieux.Conversation do
   def event(conversation, {:finished, :cancelled}),
     do: finished(conversation, [{:say, "cancelled"}], :cancelled)
 
-  # A session that stopped itself has to say so. The transcript gets an error entry
-  # either way, but nobody is reading the transcript at the moment the prompt comes
-  # back — and a turn that ends early without a word is indistinguishable from one
-  # that finished.
-  def event(conversation, {:finished, :max_turns}),
-    do: finished(conversation, [{:say, "stopped: too many turns without finishing"}], :max_turns)
-
-  def event(conversation, {:finished, :no_progress}),
-    do:
-      finished(
-        conversation,
-        [{:say, "stopped: the last rounds asked the same thing and got the same answer"}],
-        :no_progress
-      )
-
   def event(conversation, {:finished, {:budget, %{spent: spent, estimate: estimate, cap: cap}}}),
     do:
       finished(
@@ -1196,6 +1260,29 @@ defmodule Lemieux.Conversation do
   def event(conversation, {:finished, stop_reason}), do: finished(conversation, [], stop_reason)
 
   def event(conversation, _other), do: {conversation, []}
+
+  @doc "Describes a stop by the progress guard or turn limit using the recorded counts."
+  @spec loop_stop_message(limit :: map()) :: String.t()
+  def loop_stop_message(%{
+        "stop_reason" => "no_progress",
+        "reason" => reason,
+        "turns_taken" => used,
+        "max_turns" => max
+      }),
+      do: "Progress guard stopped the turn (#{used}/#{max} model requests) · #{reason}"
+
+  def loop_stop_message(%{"turns_taken" => used, "max_turns" => max} = limit) do
+    message = "Turn limit reached (#{used}/#{max} model requests)."
+    if limit["follow_up_saved"], do: message <> " Follow-up results are saved.", else: message
+  end
+
+  @doc false
+  @spec turn_limit_hint(limit :: map()) :: String.t()
+  def turn_limit_hint(%{"stop_reason" => "no_progress"}), do: ""
+
+  def turn_limit_hint(%{}) do
+    " Send a new prompt for a fresh allowance, or reopen this session with --max-turns N."
+  end
 
   defp compaction_window(%{tokens: %{before: before, after: _remaining}}),
     do: ["last request #{tokens(before)} tok"]
@@ -1234,8 +1321,19 @@ defmodule Lemieux.Conversation do
   end
 
   defp finished(conversation, said, stop_reason) do
-    {%{conversation | busy?: false, asking: nil, question: nil, approvals: [], reflecting: nil},
-     said ++ cut_off(stop_reason) ++ announce(conversation.context) ++ [:ready, :idle]}
+    {asking, question} =
+      if match?(%{deferred: true}, conversation.question),
+        do: {conversation.asking, conversation.question},
+        else: {nil, nil}
+
+    {%{
+       conversation
+       | busy?: false,
+         asking: asking,
+         question: question,
+         approvals: [],
+         reflecting: nil
+     }, said ++ cut_off(stop_reason) ++ announce(conversation.context) ++ [:ready, :idle]}
   end
 
   # A turn the output cap ended stops mid-answer, and it used to stop without
@@ -1543,6 +1641,9 @@ defmodule Lemieux.Conversation do
   def status(%__MODULE__{estimate_unknown_reasons: [_ | _]} = conversation),
     do: [cost(conversation), status(conversation.context)] |> Enum.join(" · ")
 
+  def status(%__MODULE__{cost_bases: ["api_equivalent" | _]} = conversation),
+    do: [cost(conversation), status(conversation.context)] |> Enum.join(" · ")
+
   def status(%__MODULE__{context: context} = conversation) do
     [status(context), cost(conversation)]
     |> Enum.reject(&is_nil/1)
@@ -1558,8 +1659,8 @@ defmodule Lemieux.Conversation do
   # only says the word itself for the unmeasured case.
   defp position(%Context{compacted?: true, window: nil}), do: "context ?"
   defp position(%Context{compacted?: true, window: window}), do: "context ?/#{tokens(window)}"
-  defp position(%Context{measured?: false, window: nil}), do: "context 0"
-  defp position(%Context{measured?: false, window: window}), do: "context 0/#{tokens(window)}"
+  defp position(%Context{measured?: false, window: nil}), do: "context ?"
+  defp position(%Context{measured?: false, window: window}), do: "context ?/#{tokens(window)}"
   defp position(%Context{} = context), do: "context " <> Context.describe(context)
 
   @doc "Formats the current context and cost for an interactive front end."
@@ -1570,6 +1671,12 @@ defmodule Lemieux.Conversation do
       context_cost(conversation) <>
       estimate_details(conversation)
   end
+
+  defp context_cost(%__MODULE__{cost_bases: ["api_equivalent" | _]} = conversation),
+    do:
+      "  Reference total  #{cost(conversation)}\n" <>
+        "  Basis            illustrative catalog USD; subscription fees and quota are separate\n" <>
+        "  Tariffs          #{Enum.join(conversation.cost_references, ", ")}"
 
   defp context_cost(%__MODULE__{spent_usd: spent, delegated_spent_usd: delegated})
        when is_number(spent) and is_number(delegated) and delegated > 0,
@@ -1605,6 +1712,11 @@ defmodule Lemieux.Conversation do
       else: unknown
   end
 
+  def cost(%__MODULE__{cost_bases: ["api_equivalent" | rest], spent_usd: spent}) do
+    label = if rest == [], do: "API-equivalent estimate", else: "cost + API-equivalent estimate"
+    label <> ": " <> if(is_number(spent), do: usd(spent), else: "unknown")
+  end
+
   def cost(%__MODULE__{spent_usd: spent, delegated_spent_usd: delegated})
       when is_number(spent) and is_number(delegated) and delegated > 0,
       do: "#{usd(spent)} incl. #{usd(delegated)} delegated"
@@ -1623,6 +1735,27 @@ defmodule Lemieux.Conversation do
 
   defp unmeasured_requests(count, cost) when is_number(cost), do: count
   defp unmeasured_requests(count, _cost), do: count + 1
+
+  defp note_cost_basis(conversation, usage) do
+    bases =
+      case usage["cost_basis"] do
+        "api_equivalent" -> ["api_equivalent"]
+        "mixed" -> ["api_equivalent", "metered"]
+        _other -> ["metered"]
+      end
+
+    references =
+      case usage["cost_reference"] do
+        value when is_binary(value) -> [value]
+        _none -> []
+      end
+
+    %{
+      conversation
+      | cost_bases: Enum.sort(Enum.uniq(conversation.cost_bases ++ bases)),
+        cost_references: Enum.uniq(conversation.cost_references ++ references)
+    }
+  end
 
   defp note_estimate(conversation, %{"request_id" => id, "data" => data})
        when is_binary(id) and is_map(data) do
@@ -1981,6 +2114,18 @@ defmodule Lemieux.Conversation do
   # capture clears the field before the write is asked for, so a front end
   # that fails to write cannot leave a dialogue half-open waiting on lines
   # nobody is going to type.
+  defp bug_preview(conversation, report) do
+    {%{conversation | bug_report: Map.put(report, :phase, :reviewed)},
+     [
+       {:say, "Sanitized bug report preview (nothing submitted):\n\n" <> report.body},
+       {:say,
+        "Draft: #{report.path}\nReview/edit that file. /feedback bug submit explicitly submits the reviewed bytes to houllette/lemieux. Changes require another preview before submission. Keep the file to export without GitHub authentication."}
+     ]}
+  end
+
+  defp report_failed(%{phase: :submitting} = report), do: %{report | phase: :reviewed}
+  defp report_failed(_report), do: nil
+
   defp capture(conversation, {:ask, dialogue}),
     do: {%{conversation | feedback: dialogue}, [{:say, Dialogue.question(dialogue)}, :ready]}
 
@@ -2109,8 +2254,21 @@ defmodule Lemieux.Conversation do
   somebody to retry a missing key.
   """
   @spec error_line(conversation :: t(), reason :: term()) :: String.t()
-  def error_line(%__MODULE__{} = conversation, reason) do
-    case error_kind(reason) do
+  def error_line(%__MODULE__{} = conversation, reason),
+    do: error_line(conversation, reason, error_kind(reason))
+
+  defp error_line(conversation, reason, :quota_exhausted) do
+    "#{error_description(conversation, reason)} · #{quota_retry_hint(reason)} " <>
+      "or change route with /provider or /model"
+  end
+
+  defp error_line(conversation, reason, :retry_deferred) do
+    "#{error_description(conversation, reason)} · automatic retry deferred · " <>
+      "#{wait_hint(ProviderError.retry_after_ms(reason))} or change route with /provider or /model"
+  end
+
+  defp error_line(conversation, reason, kind) do
+    case kind do
       :missing_key ->
         missing_key(conversation, reason)
 
@@ -2195,9 +2353,10 @@ defmodule Lemieux.Conversation do
   defp error_kind({:unknown_model, _spec, _hint}), do: :unknown_model
 
   defp error_kind(reason) do
-    case account_problem(reason) do
-      nil -> category_kind(ProviderError.category(reason))
-      problem -> problem
+    cond do
+      ProviderError.quota_exhausted?(reason) -> :quota_exhausted
+      ProviderError.retry_deferred?(reason) -> :retry_deferred
+      true -> account_problem(reason) || category_kind(ProviderError.category(reason))
     end
   end
 
@@ -2225,6 +2384,12 @@ defmodule Lemieux.Conversation do
   end
 
   defp provider_name(conversation), do: ModelSpec.provider(conversation.model) || "the provider"
+
+  defp quota_retry_hint(reason) do
+    if ProviderError.reset_at(reason),
+      do: "/retry after the reset",
+      else: wait_hint(ProviderError.retry_after_ms(reason))
+  end
 
   defp wait_hint(ms) when is_integer(ms) and ms > 0, do: "/retry after #{retry_delay(ms)}"
   defp wait_hint(_unknown), do: "wait a moment, then /retry"

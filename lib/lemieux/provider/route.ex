@@ -79,6 +79,7 @@ defmodule Lemieux.Provider.Route do
   """
 
   alias Lemieux.ModelSpec
+  alias Lemieux.Provider.Priority
   alias Lemieux.Request
 
   @typedoc "An implementation module paired with its own state."
@@ -119,6 +120,22 @@ defmodule Lemieux.Provider.Route do
   at all and is the adapter's idea, not the route's, so the adapter adds it.
   """
   @callback reasoning_efforts(state :: term(), model :: String.t()) :: [String.t()]
+
+  @doc """
+  Faster-service modes accepted by this model through this route.
+
+  Optional; absent means none. Return logical names such as `"fast"` and
+  `"ultrafast"` only when the route can translate them to a supported wire
+  setting. `c:target/3` receives `:fast_mode` in the request and options and
+  owns that translation; `"off"` means ordinary service. Model names alone
+  cannot establish a gateway's capabilities or the caller's entitlement.
+  """
+  @callback fast_modes(state :: term(), model :: String.t()) :: [String.t()]
+
+  @doc "Advertises tiers the route can encode from the request's `:priority` parameter."
+  @callback priority_tiers(state :: term(), model :: String.t()) :: [
+              Priority.choice()
+            ]
 
   @doc """
   Readies the route to answer: discovery, a catalogue refresh, a policy read.
@@ -182,6 +199,9 @@ defmodule Lemieux.Provider.Route do
               reference :: reference()
             ) :: ReqLLM.StreamResponse.t()
 
+  @doc "Normalizes an error returned before a streaming response opens."
+  @callback request_error(state :: term(), reason :: term()) :: term()
+
   @doc "Sees the consumed result; may attach what the stream disclosed."
   @callback finish_stream(state :: term(), result :: result(), reference :: reference()) ::
               result()
@@ -194,13 +214,16 @@ defmodule Lemieux.Provider.Route do
   @callback annotate_message(state :: term(), message :: map(), response :: ReqLLM.Response.t()) ::
               map()
 
-  @optional_callbacks model_metadata: 1,
+  @optional_callbacks fast_modes: 2,
+                      priority_tiers: 2,
+                      model_metadata: 1,
                       ready: 1,
                       default_model: 1,
                       prompt_cache_key?: 2,
                       estimate_cost: 2,
                       observe_stream: 3,
                       finish_stream: 3,
+                      request_error: 2,
                       after_stream: 3,
                       annotate_message: 3
 
@@ -231,12 +254,41 @@ defmodule Lemieux.Provider.Route do
   def reasoning_efforts({module, state}, model) when is_atom(module) and is_binary(model),
     do: module.reasoning_efforts(state, model)
 
+  @doc "The route's optional faster-service vocabulary; empty when absent."
+  @spec fast_modes(route :: t(), model :: String.t()) :: [String.t()]
+  def fast_modes({module, state}, model) when is_atom(module) and is_binary(model) do
+    if implements?(module, :fast_modes, 2), do: module.fast_modes(state, model), else: []
+  end
+
+  @doc "The service tiers advertised by the route, including Standard."
+  @spec priority_tiers(t(), String.t()) :: [Priority.choice()]
+  def priority_tiers({module, state} = route, model) do
+    choices =
+      if implements?(module, :priority_tiers, 2),
+        do: module.priority_tiers(state, model),
+        else: Priority.legacy_choices(fast_modes(route, model))
+
+    Priority.choices(choices)
+  end
+
   @doc "Resolves the wire target for `request` through `route`; see `c:target/3`."
   @spec target(route :: t(), request :: Request.t(), options :: keyword()) ::
           {:ok, target()} | {:error, term()}
   def target({module, state}, %Request{} = request, options)
-      when is_atom(module) and is_list(options),
-      do: module.target(state, request, options)
+      when is_atom(module) and is_list(options) do
+    request = %{request | params: service_params(module, request.params)}
+    module.target(state, request, service_params(module, options))
+  end
+
+  # Old routes understand the fast-mode vocabulary. Routes that never opted
+  # into service selection receive only their original generation parameters.
+  defp service_params(module, params) do
+    cond do
+      implements?(module, :priority_tiers, 2) -> params
+      implements?(module, :fast_modes, 2) -> Priority.legacy_params(params, true)
+      true -> Priority.clear(params)
+    end
+  end
 
   @doc "Whether the route opts this request into session-derived cache keys; false when absent."
   @spec prompt_cache_key?(route :: t(), request :: Request.t()) :: boolean()
@@ -323,6 +375,16 @@ defmodule Lemieux.Provider.Route do
   end
 
   def observe_stream(nil, response, reference) when is_reference(reference), do: response
+
+  @doc "Interprets a request-opening error according to its route, when implemented."
+  @spec request_error(t() | nil, term()) :: term()
+  def request_error(nil, reason), do: reason
+
+  def request_error({module, state}, reason) do
+    if implements?(module, :request_error, 2),
+      do: module.request_error(state, reason),
+      else: reason
+  end
 
   @doc "Lets `route` finish a consumed result; identity without one."
   @spec finish_stream(route :: t() | nil, result :: term(), reference :: reference()) :: term()

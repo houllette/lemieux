@@ -460,7 +460,13 @@ defmodule Lemieux.TUI.SessionsTest do
           :finish_preparing -> :ok
         end
 
-        {:ok, session, [status_line: HostStatus, processing: ["Deking"], welcome: "ready"]}
+        {:ok, session,
+         [
+           status_line: HostStatus,
+           processing: ["Deking"],
+           welcome: "ready",
+           notices: ["resolved workspace notice"]
+         ]}
       end
 
       {:ok, app} =
@@ -558,9 +564,54 @@ defmodule Lemieux.TUI.SessionsTest do
       assert ready.overlay == nil
       assert screen(ready) =~ "ready"
       assert screen(ready) =~ "version 0.2.0 available"
+      assert screen(ready) =~ "resolved workspace notice"
+
+      assert [{:notice_box, notice_id, items}] =
+               Enum.filter(ready.lines, &match?({:notice_box, _, _}, &1))
+
+      assert notice_id == ready.terminal.notices.id
+      assert items == Notices.items(ready)
+      assert Enum.filter(press(ready, "esc").lines, &match?({:notice_box, _, _}, &1)) == []
+
+      assert {:noreply, expired} =
+               TUI.handle_info({:notices_expired, ready.terminal.notices.token}, ready)
+
+      refute Enum.any?(expired.lines, &match?({:notice_box, _, _}, &1))
       assert "ollama:local" in ready.catalog.discovered
       refute screen(ready) =~ "Starting session"
       assert {:noreply, ^ready} = TUI.handle_info({:habs_tick, loading.overlay.tick}, ready)
+    end
+
+    test "an update notice expired during preparation is not restored on hydration" do
+      tasks = start_supervised!({Task.Supervisor, []})
+      owner = self()
+      session = fake_session(snapshot("02EXPIREDSTART"))
+
+      {:ok, app} =
+        TUI.start_link(
+          test_mode: {80, 24},
+          name: nil,
+          task_supervisor: tasks,
+          start_async: fn _app ->
+            send(owner, {:preparing, self()})
+            receive do: (:ready -> :ok)
+            {:ok, session, [notices: ["workspace ready"]]}
+          end
+        )
+
+      assert_receive {:preparing, starter}
+      send(app, {:version_notice, "early update"})
+      assert :ok = LemieuxTest.Sync.state(app, &(&1.user_state.terminal.notices.id != nil))
+      token = :sys.get_state(app).user_state.terminal.notices.token
+      send(app, {:notices_expired, token})
+      assert :ok = LemieuxTest.Sync.state(app, &(&1.user_state.terminal.notices.id == nil))
+      send(starter, :ready)
+      assert :ok = LemieuxTest.Sync.state(app, &(&1.user_state.id == "02EXPIREDSTART"))
+      ready = :sys.get_state(app).user_state
+      assert [%{text: "workspace ready"}] = Notices.items(ready)
+      refute screen(ready) =~ "early update"
+      assert [{:notice_box, _, _}] = ready.lines
+      GenServer.stop(app)
     end
 
     test "shows preparation errors without accepting a prompt into a missing session" do
@@ -1212,6 +1263,38 @@ defmodule Lemieux.TUI.SessionsTest do
       assert state |> type("/mcp") |> press("enter") |> screen() =~ "tidewave"
     end
 
+    test "terminal resume follows the displayed session, survives signals, and clears on quit" do
+      first = fake_session(%{snapshot("01FIRST") | cwd: "/one"})
+      second = fake_session(%{snapshot("02SECOND") | cwd: "/two"})
+      owner = self()
+
+      assert {:ok, state} =
+               TUI.mount(
+                 start: fn -> {:ok, first} end,
+                 resume_session: fn "02SECOND", _ -> {:ok, second} end,
+                 program_resume: fn record -> send(owner, {:resume, record}) end,
+                 test_mode: {80, 24}
+               )
+
+      assert_received {:resume, {"01FIRST", "/one"}}
+      state = command(state, "/resume 02SECOND")
+      assert_receive {:resume_result, "02SECOND", result}
+      assert {:noreply, switched} = TUI.handle_info({:resume_result, "02SECOND", result}, state)
+      assert_received {:resume, {"02SECOND", "/two"}}
+
+      assert {:noreply, _} = TUI.handle_event(%ExRatatui.Event.FocusGained{}, switched)
+      assert_received {:resume, {"02SECOND", "/two"}}
+      assert {:noreply, _} = TUI.handle_info(:terminal_continued, switched)
+      assert_received {:resume, {"02SECOND", "/two"}}
+
+      assert {:stop, stopped} = TUI.handle_info({:terminal_signal, :sigterm}, switched)
+      assert :ok = TUI.terminate(:normal, stopped)
+      refute_received {:resume, :clear}
+
+      assert {:stop, _} = TUI.handle_event(key("enter"), type(switched, "/quit"))
+      assert_received {:resume, :clear}
+    end
+
     test "mount hydrates messages and compact exploration groups" do
       entries = [
         Entry.new(:user, %{"text" => "please inspect it"}),
@@ -1497,8 +1580,7 @@ defmodule Lemieux.TUI.SessionsTest do
                permissions: %{},
                question_flow: nil,
                mcp_flow: nil,
-               deferred_steer: nil,
-               sent_steers: [],
+               pending_steer: nil,
                systemone: nil
              }
 

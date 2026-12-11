@@ -49,7 +49,64 @@ defmodule Lemieux.CLI.RunOutputTest do
   # lines, a compiler warning in colour. A refutation reads only the lines
   # this command could have written.
   defp lmx_lines(stderr) do
-    stderr |> String.split("\n") |> Enum.filter(&String.starts_with?(&1, "lmx: "))
+    stderr
+    |> String.replace(~r/\e\]7501;[^\e]*\e\\/, "")
+    |> String.split("\n")
+    |> Enum.filter(&String.starts_with?(&1, "lmx: "))
+  end
+
+  test "terminal stderr reports work and completion without altering stdout", context do
+    result =
+      lmx(
+        ["run", "go"],
+        context,
+        scripted([[{:text_delta, "answer"}, {:done, :stop}]]) ++ [terminal?: true]
+      )
+
+    assert result.status == :ok
+    assert result.stdout == "answer\n"
+    assert result.stderr =~ "\e]7501;state=working:app=lemieux\e\\"
+    assert result.stderr =~ "\e]7501;state=done:app=lemieux\e\\"
+  end
+
+  test "redirected stderr receives no program status bytes", context do
+    result =
+      lmx(
+        ["run", "go"],
+        context,
+        scripted([[{:text_delta, "answer"}, {:done, :stop}]]) ++ [terminal?: false]
+      )
+
+    assert result.status == :ok
+    assert result.stdout == "answer\n"
+    refute result.stderr =~ "\e]7501;"
+  end
+
+  test "a failed terminal run leaves an error record", context do
+    result =
+      lmx(
+        ["run", "go"],
+        context,
+        scripted([[{:error, :provider_unavailable}]]) ++ [terminal?: true]
+      )
+
+    assert {:error, _} = result.status
+    assert result.stderr =~ "\e]7501;state=error:app=lemieux\e\\"
+    refute result.stderr =~ "\e]7501;state=done:"
+  end
+
+  test "a spent prompt reports its request count and how to resume with a chosen allowance",
+       context do
+    provider = scripted([Scripted.tool_call("check", "read", %{"path" => "fixture.txt"})])
+
+    result = lmx(["run", "--max-turns", "1", "--output-format", "json", "go"], context, provider)
+    assert result.status == {:error, 4}
+    summary = JSON.decode!(result.stdout)
+    assert summary["stop_reason"] == "max_turns"
+    assert summary["error"]["turns_taken"] == 1
+    assert summary["error"]["max_turns"] == 1
+    assert summary["error"]["message"] =~ "Turn limit reached (1/1 model requests)"
+    assert summary["error"]["message"] =~ "run --resume #{summary["session_id"]} --max-turns N"
   end
 
   describe "text mode on a terminal" do
@@ -89,6 +146,25 @@ defmodule Lemieux.CLI.RunOutputTest do
   end
 
   describe "the JSON formats" do
+    test "write UTF-8 bytes on both Unicode and Latin-1 output devices", %{tmp_dir: dir} do
+      model = "synthetic-é—"
+
+      for format <- ["json", "stream-json"], encoding <- [:latin1, :unicode] do
+        argv = ["run", "--config", "none", "--model", model, "--output-format", format, "fixture"]
+
+        output =
+          capture_io([encoding: encoding], fn ->
+            capture_io(:stderr, fn ->
+              assert CLI.run(argv, cwd: dir, stdin_terminal?: true) == {:error, 2}
+            end)
+          end)
+
+        assert String.valid?(output)
+        assert %{"error" => %{"message" => message}} = JSON.decode!(output)
+        assert message =~ model
+      end
+    end
+
     test "keep the exact text, and name the model the session ran on", context do
       result =
         lmx(

@@ -352,16 +352,17 @@ issuer for `--oauth-client-id ISSUER=ID`.
 A turn ends with an error row when the provider answered with a failure and
 the session's own retries did not get past it. The row says what to do for
 that kind of failure: a missing key names the variable to set; an
-authentication, billing or quota failure says retrying will not help; a rate
-limit gives the provider's wait; a context overflow suggests `/compact` then
+authentication or billing failure points to the key or account; an exhausted
+quota or rate limit gives the provider's wait when available; a context overflow suggests `/compact` then
 `/retry`; anything else offers `/retry`. What happened first depends on the
 failure:
 
 - An HTTP 5xx, a rate limit (429), an overloaded provider, a dropped
   connection or a stream that broke off is retried automatically, up to six
-  attempts, waiting two seconds and doubling each time, or whatever
-  `retry-after` the provider sent. The live row says `retrying in 8s (3/6)`
-  while it waits, and `lmx run` writes a line on standard error such as
+  attempts, starting at two seconds and doubling to a maximum of one minute.
+  When the provider sends Retry-After, lmx honors the hint within that limit.
+  A longer hint ends the turn and tells you how long to wait. The live row
+  says `retrying in 8s (3/6)` while it waits, and `lmx run` writes a line on standard error such as
   `provider request failed (…); retrying in 8000ms (3/6)`.
 - That includes a stream that broke off after output arrived. Tools run only
   once a response is complete, so nothing acted on the partial answer; it is
@@ -381,6 +382,34 @@ retry would change. An HTML error page (a gateway's debug page, say) is
 reduced to its title and first lines. Embedding hosts turn the automatic
 retries off with `provider_retry: false`, or tune them with `max_attempts:`,
 `base_delay_ms:` and `max_delay_ms:`.
+
+### `stopped after … turns`
+
+A prompt gets up to 400 model turns by default. The turn ceiling also
+applies to productive work and to late background follow-ups. When a
+follow-up reaches the ceiling, its approved results stay in the conversation
+for the next prompt. The agent makes no additional request for that
+follow-up.
+
+Send a new prompt to continue with a fresh allowance. To choose a larger
+allowance, reopen the conversation with
+`lmx --resume SESSION --max-turns 800` and ask it to finish using the recorded
+results. Request and spend budgets still apply. A `no_progress` stop comes
+from the repetition or cycle detector, which also applies with a larger
+turn allowance.
+
+### Automatic compaction hits a length limit
+
+Automatic compaction can try one shorter summary within the original
+output allowance when provider retries are enabled. The transcript records
+the failed request's terminal reason, summary sizing, usage when available,
+and whether recovery was attempted. A partial summary never replaces the
+original entries.
+
+After a length-limited summary fails, prompts whose prepared requests are
+forecast to exceed the known window stop during compaction backoff. Change
+`summary_model` and retry `/compact`, or resume with a model that has a
+larger context window.
 
 ## Local models
 
@@ -635,12 +664,33 @@ They wait for you to trust them. The terminal UI asks. From a shell, run
 Under `--config none` without `LMX_HOME` there is nowhere to remember
 trust, so only `--project-mcp` starts them.
 
+### An MCP stdio tool is waiting for a response
+
+The stdio client waits for a matching JSON-RPC response. Matching progress
+notifications renew the silence timeout, which defaults to ten minutes and
+can be set with the server's `tool_timeout` in milliseconds. Ctrl-C or
+`/cancel` withdraws the request. A timed-out call can still have completed
+work on the remote service, so check that service before repeating a mutation.
+
+With `LMX_LOG_LEVEL=debug`, the log records the client PID and local request
+ID, the silence budget, first matching progress and the final local outcome.
+Numeric stdout and framing counters help distinguish a partial frame or
+an unmatched reply from no response. Embedders can inspect active requests
+via `Lemieux.MCP.Client.info/1`. These observations describe what reached
+the client. Server-side logs are needed to establish what was emitted.
+
 ### The agent appears stuck on a question
 
-An `ask_user` question waits for you. In the terminal UI, choose an answer (or
+An `ask_user` question blocks by default. In the terminal UI, choose an answer (or
 Other), review the set and choose Submit answers. An embedding host receives
 `{:question, question}` and must answer through the session's API. `lmx run`
 offers no `ask_user` tool, because nobody may be there to answer.
+
+An optional deferred question can remain visible while independent work
+continues. Its answer is delivered once at a request boundary. If that work
+has already ended, answering does not start another model request: send the
+next prompt to continue. Required decisions still block, and a pending question
+does not grant approval. See [question behavior](cli.md#terminal-ui).
 
 ### `Invalid lmx config field: …` or `Unknown field … in lmx … section`
 

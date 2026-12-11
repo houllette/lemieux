@@ -36,7 +36,7 @@ defmodule Mix.Tasks.Lmx.Tui do
   @requirements ["app.start"]
 
   @impl Mix.Task
-  def run(argv), do: run_with(argv, &Lemieux.CLI.run/2)
+  def run(argv), do: Lmx.run(["tui" | argv])
 
   @doc false
   @spec run_with(

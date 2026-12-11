@@ -18,12 +18,17 @@ defmodule Lemieux.CLI.TUI do
   """
 
   alias Lemieux.CLI
+  alias Lemieux.CLI.AccountUsage
+  alias Lemieux.CLI.CodexModels.Watcher
   alias Lemieux.CLI.Config
+  alias Lemieux.CLI.ConfigReload
   alias Lemieux.CLI.Errors
   alias Lemieux.CLI.ExtensionExperience
   alias Lemieux.CLI.Models
+  alias Lemieux.CLI.Mtplx
   alias Lemieux.CLI.Ollama
   alias Lemieux.CLI.Options
+  alias Lemieux.CLI.RexTab
   alias Lemieux.CLI.Runtime
   alias Lemieux.CLI.SessionIndex
   alias Lemieux.CLI.State
@@ -49,6 +54,7 @@ defmodule Lemieux.CLI.TUI do
          :ok <- no_stray_words(options.argv, argv, opts),
          :ok <- prompt(options),
          :ok <- one_of_continue_or_resume(options),
+         {:ok, options} <- stored_resume(options, opts),
          :ok <- early_model_spec(options, opts),
          :ok <- available(),
          {:ok, permissions} <- Runtime.permissions(options, opts) do
@@ -80,7 +86,7 @@ defmodule Lemieux.CLI.TUI do
          ModelSpec.provider(options.model) == "ixway" or Runtime.route?(opts, options.model) do
       :ok
     else
-      case ReqLLM.model(options.model) do
+      case Lemieux.ModelCatalog.resolve(options.model) do
         {:ok, _model} ->
           :ok
 
@@ -161,6 +167,21 @@ defmodule Lemieux.CLI.TUI do
 
   defp one_of_continue_or_resume(_options), do: :ok
 
+  # A missing transcript cannot be repaired by picking another model in the
+  # startup screen. Resolve explicit requests before taking over the terminal.
+  defp stored_resume(%Options{resume: nil} = options, _opts), do: {:ok, options}
+
+  defp stored_resume(%Options{resume: reference} = options, opts) do
+    context = [resume: reference, program: CLI.program(opts)]
+
+    case Shorthand.resolve_stored(Runtime.store(options, opts), reference) do
+      {:ok, id} -> {:ok, %{options | resume: id}}
+      {:error, :not_found} -> {:error, :usage, Errors.describe(:not_found, context)}
+      {:error, {:ambiguous, _} = reason} -> {:error, :usage, Errors.describe(reason, context)}
+      {:error, reason} -> {:error, Errors.describe(reason, context)}
+    end
+  end
+
   @doc """
   Whether the terminal UI can run here, and a sentence when it cannot.
   """
@@ -198,6 +219,8 @@ defmodule Lemieux.CLI.TUI do
       end
 
     opts = Keyword.put(opts, :updates, updates)
+    {factory, opts} = Keyword.pop(opts, :resume_reporter)
+    reporter = if factory && not Keyword.has_key?(opts, :store), do: factory.(options)
     opts = Keyword.put(opts, :interactive?, true)
     # A person answers approvals and `ask_user` questions here, and a person
     # who stepped away for coffee should come back to the question, not to a
@@ -223,6 +246,8 @@ defmodule Lemieux.CLI.TUI do
                do: prepare_start(options, opts, app, tasks)
         end,
         task_supervisor: tasks,
+        program_resume: reporter,
+        focus_events: not is_nil(reporter),
         size: size(),
         title: title(),
         on_exit: fn receipt -> send(owner, {:tui_closed, exit_token, receipt}) end
@@ -233,12 +258,19 @@ defmodule Lemieux.CLI.TUI do
     tui = Module.concat([Lemieux, TUI])
     _ = crash_dump(options.host.state_dir)
 
-    screen =
-      quiet_stderr(fn ->
-        with {:ok, pid} <- start_screen(tui, app, CLI.program(opts)) do
-          left(pid, options, opts, exit_token)
-        end
-      end)
+    block =
+      if Config.get(options.config, "rex_tab_name", true),
+        do: RexTab.block(Keyword.get_lazy(opts, :env, &System.get_env/0))
+
+    open = fn reporter ->
+      app = Keyword.put(app, :on_session_title, reporter)
+
+      with {:ok, pid} <- start_screen(tui, app, CLI.program(opts)) do
+        left(pid, options, opts, exit_token)
+      end
+    end
+
+    screen = quiet_stderr(fn -> RexTab.with_reporter(tasks, block, open) end)
 
     case screen do
       {:left, outcome, receipt} ->
@@ -253,6 +285,7 @@ defmodule Lemieux.CLI.TUI do
   defp left(pid, options, opts, exit_token) do
     announce_update(pid, options)
     discover_models(pid, options, opts)
+    Watcher.start(pid, options, opts)
     outcome = leaving_on_sigterm(pid, fn -> await(pid) end)
     # terminate/2 sends this before DOWN. Failed mounts have no receipt.
     receipt =
@@ -265,12 +298,9 @@ defmodule Lemieux.CLI.TUI do
     {:left, outcome, receipt}
   end
 
-  # The handler `Lemieux.CLI.Logs` adds when `LMX_LOG_LEVEL` is set.
-  @stderr_handler :lmx_stderr
-
   @doc """
-  Runs `fun` with `lmx`'s standard-error log handler muted while standard
-  error is the terminal, and gives the handler its level back afterwards,
+  Runs `fun` with console log handlers muted while standard error is the
+  terminal, and gives each handler its level back afterwards,
   however `fun` ends.
 
   `LMX_LOG_LEVEL` also prints log lines on standard error
@@ -286,6 +316,10 @@ defmodule Lemieux.CLI.TUI do
   or a pipe; taken to be one where there is no `/dev/stderr` to ask
   (Windows), since muting a redirected one there loses only lines the log
   file records too, and not muting a terminal draws them over the frame.
+  All standard console handlers present when the screen opens are muted:
+  a dependency or host can add one after CLI logging was configured, and a
+  captured MCP diagnostic logged at debug level must not be printed back over
+  the screen by that second handler. File handlers keep recording it.
   `lmx help environment` says so. Public, and `terminal?` an argument, so
   a test can choose either way without a terminal.
   """
@@ -295,18 +329,18 @@ defmodule Lemieux.CLI.TUI do
   def quiet_stderr(fun, false = _redirected) when is_function(fun, 0), do: fun.()
 
   def quiet_stderr(fun, true = _terminal) when is_function(fun, 0) do
-    case :logger.get_handler_config(@stderr_handler) do
-      {:ok, %{level: level}} ->
-        :ok = :logger.update_handler_config(@stderr_handler, :level, :none)
+    consoles =
+      for %{id: id, module: :logger_std_h, config: %{type: type}, level: level} <-
+            :logger.get_handler_config(),
+          type in [:standard_io, :standard_error],
+          do: {id, level}
 
-        try do
-          fun.()
-        after
-          _ = :logger.update_handler_config(@stderr_handler, :level, level)
-        end
+    for {id, _level} <- consoles, do: :logger.update_handler_config(id, :level, :none)
 
-      {:error, _no_handler} ->
-        fun.()
+    try do
+      fun.()
+    after
+      for {id, level} <- consoles, do: :logger.update_handler_config(id, :level, level)
     end
   end
 
@@ -606,6 +640,12 @@ defmodule Lemieux.CLI.TUI do
 
   defp prepare_session(options, opts, app, tasks) do
     opts = Keyword.put_new(opts, :a2ui, true)
+
+    opts =
+      Keyword.put_new_lazy(opts, :mcp_auth, fn ->
+        Runtime.auth(options, announce: fn url -> send(app, {:mcp_authorize, url}) end)
+      end)
+
     store = Runtime.store(options, opts)
     list_sessions = fn -> SessionIndex.recent(store) end
     cwd = Keyword.get_lazy(opts, :cwd, &File.cwd!/0)
@@ -655,6 +695,7 @@ defmodule Lemieux.CLI.TUI do
              boot_step(app, :session, "Start session", fn ->
                started(Runtime.start(prepared, subscriber: subscribers(app, opts)))
              end) do
+        ConfigReload.start(session, app, options, opts)
         Models.remember(options, prepared.model)
         options = %{options | model: prepared.model}
         first_run = first_run(options, opts)
@@ -666,6 +707,7 @@ defmodule Lemieux.CLI.TUI do
             harness: prepared.harness,
             sessions: sessions,
             list_sessions: list_sessions,
+            list_resume_sessions: fn -> SessionIndex.recent(store, limit: :infinity) end,
             resume_session: resume_session(options, opts, prepared),
             new_session: new_session(options, opts, prepared),
             standard_tools: standard_tools,
@@ -708,7 +750,8 @@ defmodule Lemieux.CLI.TUI do
         |> Keyword.put(:provider, prepared.options[:provider])
         |> Keyword.put(:subscriber, subscribers(subscriber, opts))
 
-      resumed |> Runtime.start_session(resume_opts) |> started()
+      result = resumed |> Runtime.start_session(resume_opts) |> started()
+      watch_config(result, subscriber, resumed, resume_opts)
     end
   end
 
@@ -727,9 +770,18 @@ defmodule Lemieux.CLI.TUI do
         |> Keyword.put(:provider, prepared.options[:provider])
         |> Keyword.put(:subscriber, subscribers(subscriber, opts))
 
-      %{options | resume: nil} |> Runtime.start_session(new_opts) |> started()
+      options = %{options | resume: nil}
+      result = options |> Runtime.start_session(new_opts) |> started()
+      watch_config(result, subscriber, options, new_opts)
     end
   end
+
+  defp watch_config({:ok, session} = result, app, options, opts) do
+    ConfigReload.start(session, app, options, opts)
+    result
+  end
+
+  defp watch_config(result, _app, _options, _opts), do: result
 
   # A transcript another `lmx` holds is refused by the session with the
   # holder's details; the screen gets the sentence saying whose it is.
@@ -783,8 +835,10 @@ defmodule Lemieux.CLI.TUI do
       permissions: Keyword.get(opts, :permissions),
       request_cap: request_cap(options),
       config_path: Config.path(options.config),
+      before_prompt: &ConfigReload.before_prompt/1,
       history_file: options.host.state_dir && Path.join(options.host.state_dir, "history.jsonl"),
       notifications: Config.get(options.config, "notifications", true),
+      program_status_title: Config.get(options.config, "program_status_title", false),
       discover: rediscovery(options, opts)
     ]
   end
@@ -933,10 +987,17 @@ defmodule Lemieux.CLI.TUI do
       [
         welcome: Keyword.get(opts, :welcome),
         updates: Keyword.get(opts, :updates),
+        account_usage:
+          Keyword.get_lazy(opts, :account_usage, fn ->
+            fn -> AccountUsage.fetch(options, opts) end
+          end),
         command_policy: Keyword.get(opts, :command_policy),
         # The CLI captures by default for wheel scrolling, link clicks and
         # drag selection; --no-mouse returns selection to the terminal.
         mouse_capture: options.host.mouse,
+        hover_pointer:
+          Keyword.get(runtime, :transport, :local) == :local and
+            hover_pointer?(Keyword.get_lazy(opts, :env, &System.get_env/0)),
         mcp_config: options.mcp_config,
         # The feedback ledger sits beside the sessions directory, so the flag
         # that moved one moves the other.
@@ -953,6 +1014,21 @@ defmodule Lemieux.CLI.TUI do
         feedback_dir: Keyword.get(opts, :feedback_dir)
       ]
   end
+
+  # These terminals document the CSS `pointer` and `default` names used by
+  # ExRatatui's OSC 22 API. The dedicated TERM names identify the immediate
+  # terminal more narrowly than inherited TERM_PROGRAM or window IDs. A
+  # multiplexer can still retain the outer TERM, so its own markers veto the
+  # automatic path. No capability query consumes input or delays startup.
+  # https://ghostty.org/docs/vt/osc/22
+  # https://sw.kovidgoyal.net/kitty/pointer-shapes/
+  defp hover_pointer?(%{"LMX_HOVER_POINTER" => "1"}), do: true
+  defp hover_pointer?(%{"LMX_HOVER_POINTER" => value}) when not is_nil(value), do: false
+
+  defp hover_pointer?(%{"TERM" => term} = env) when term in ["xterm-ghostty", "xterm-kitty"],
+    do: Enum.all?(~w(TMUX STY ZELLIJ), &(Map.get(env, &1) in [nil, ""]))
+
+  defp hover_pointer?(_env), do: false
 
   # Discovered once, here, and handed to every session this screen starts
   # (`Lemieux.CLI.Runtime.discover_workspace/2`).
@@ -1041,6 +1117,11 @@ defmodule Lemieux.CLI.TUI do
     ollama = Keyword.put(ollama, :served, served)
     offered = Ollama.models(options, ollama)
 
+    discovered_ollama(options, served, offered, ollama) ++
+      Mtplx.models(options, Keyword.get(opts, :mtplx, []))
+  end
+
+  defp discovered_ollama(options, served, offered, ollama) do
     case served do
       {:ok, tags} ->
         without_tools =
@@ -1219,7 +1300,7 @@ defmodule Lemieux.CLI.TUI do
     default because it is a Rust NIF and not something to impose on a project
     that only wanted the library. Add it:
 
-        {:ex_ratatui, "~> 0.17"}
+        {:ex_ratatui, "~> 0.21"}
 
     then `mix deps.get`. A path dependency on lemieux was compiled without
     it, so compile it again: `mix deps.compile lemieux --force`.

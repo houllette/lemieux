@@ -2,8 +2,10 @@ defmodule Lemieux.SessionConfigTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.Entry
+  alias Lemieux.Extensions.A2UI.DiagramPreview
   alias Lemieux.Extensions.Workspace.Skill
   alias Lemieux.Extensions.Workspace.SkillTool
+  alias Lemieux.Provider.Priority
   alias Lemieux.Providers.ReqLLM
   alias Lemieux.Providers.Scripted
   alias Lemieux.Request
@@ -18,7 +20,7 @@ defmodule Lemieux.SessionConfigTest do
     @behaviour Lemieux.Provider
 
     @impl Lemieux.Provider
-    def run(scripted, request, emit), do: Lemieux.Provider.run(scripted, request, emit)
+    def run({Scripted, scripted}, request, emit), do: Scripted.run(scripted, request, emit)
 
     @impl Lemieux.Provider
     def available_models(_scripted, require: [chat: true, tools: true]),
@@ -39,6 +41,15 @@ defmodule Lemieux.SessionConfigTest do
     @impl Lemieux.Provider
     def fast_modes(_scripted, "test:model"), do: ["fast", "ultrafast"]
     def fast_modes(_scripted, _model), do: []
+
+    @impl Lemieux.Provider
+    def priority_tiers(scripted, "test:model" = model),
+      do: [
+        {"flex", "Fixture flex"}
+        | Priority.legacy_choices(fast_modes(scripted, model))
+      ]
+
+    def priority_tiers(_scripted, _model), do: []
 
     @impl Lemieux.Provider
     def reasoning_efforts(_scripted, "test:model"), do: ["default", "low", "high"]
@@ -254,6 +265,18 @@ defmodule Lemieux.SessionConfigTest do
       assert Session.snapshot(session).provider == "other"
     end
 
+    test "switches to Anthropic with the built-in diagram preview tool", context do
+      {session, _provider} =
+        start(context,
+          provider: ReqLLM.new(api_keys: %{"openai" => "test-key", "anthropic" => "test-key"}),
+          model: "openai:gpt-4o-mini",
+          tools: [DiagramPreview]
+        )
+
+      assert {:ok, "anthropic:" <> _} = Session.set_provider(session, "anthropic")
+      assert Session.snapshot(session).provider == "anthropic"
+    end
+
     test "refuses a provider with no compatible models", context do
       {session, _scripted} = start(context, provider: model_provider([]))
 
@@ -333,7 +356,6 @@ defmodule Lemieux.SessionConfigTest do
       assert_receive {:provider_started, provider_task}
 
       assert {:error, :busy} = Session.set_model(session, "test:other")
-      assert {:error, :busy} = Session.set_fast_mode(session, "on")
       assert Session.snapshot(session).model == "test:model"
 
       send(provider_task, :finish)
@@ -355,6 +377,7 @@ defmodule Lemieux.SessionConfigTest do
       id = Session.id(session)
       assert Session.fast_modes(session) == ["fast", "ultrafast"]
       assert {:ok, "fast"} = Session.set_fast_mode(session, "toggle")
+      assert_receive {:lemieux, ^id, {:fast_mode_changed, "off", "fast"}}
       assert {:ok, "ultrafast"} = Session.set_fast_mode(session, "ultrafast")
       assert Session.snapshot(session).fast_mode == "ultrafast"
       assert :ok = Session.prompt(session, "hello")
@@ -367,10 +390,79 @@ defmodule Lemieux.SessionConfigTest do
       assert {:ok, "off"} = Session.set_fast_mode(resumed, "toggle")
       assert {:ok, "fast"} = Session.set_fast_mode(resumed, "on")
       assert {:ok, "test:other"} = Session.set_model(resumed, "test:other")
+      assert_receive {:lemieux, ^id, {:fast_mode_changed, "fast", "off"}}
       assert Session.snapshot(resumed).fast_mode == "off"
 
       assert {:error, {:fast_mode_unsupported, "test:other", "fast", []}} =
                Session.set_fast_mode(resumed, "on")
+    end
+
+    test "fast changes during a request and tool wave apply to the same turn's next request",
+         context do
+      owner = self()
+
+      held = fn request ->
+        send(owner, {:provider_started, self(), request.params[:fast_mode]})
+        receive do: (:finish -> Scripted.tool_call("read", "read", %{"path" => "file.txt"}))
+      end
+
+      File.write!(Path.join(context.tmp_dir, "file.txt"), "fixture")
+
+      {session, scripted} =
+        start(context,
+          provider: model_provider([held, Scripted.complete("done")]),
+          cwd: context.tmp_dir,
+          tools: [Tools.Read],
+          hooks: [
+            before_tool_call: fn _call, _context ->
+              send(owner, {:tool_waiting, self()})
+              receive do: (:finish -> :allow)
+            end
+          ]
+        )
+
+      id = Session.id(session)
+      assert :ok = Session.prompt(session, "read")
+      assert_receive {:provider_started, provider_task, mode}
+      assert mode in [nil, "off"]
+      assert {:ok, "fast"} = Session.set_fast_mode(session, "on")
+      assert {:ok, "off"} = Session.set_fast_mode(session, "off")
+      assert {:ok, "fast"} = Session.set_fast_mode(session, "toggle")
+      assert {:ok, "off"} = Session.set_fast_mode(session, "toggle")
+      send(provider_task, :finish)
+      assert_receive {:tool_waiting, tool_task}
+      assert {:ok, "ultrafast"} = Session.set_fast_mode(session, "ultrafast")
+      assert Session.snapshot(session).fast_mode == "ultrafast"
+      send(tool_task, :finish)
+      assert_receive {:lemieux, ^id, {:finished, :stop}}
+      assert [first, second] = Scripted.requests(scripted)
+      assert first.params[:fast_mode] == mode
+      assert second.params[:fast_mode] == "ultrafast"
+    end
+
+    test "fast changes while request preparation is held reach the pending dispatch", context do
+      owner = self()
+
+      {session, scripted} =
+        start(context,
+          provider: model_provider([Scripted.complete("done")]),
+          hooks: [
+            prepare_next_turn: fn request, _context ->
+              send(owner, {:preparing_request, self()})
+              receive do: (:finish -> {:ok, request})
+            end
+          ]
+        )
+
+      id = Session.id(session)
+      assert :ok = Session.prompt(session, "hello")
+      assert_receive {:preparing_request, hook}
+      assert {:ok, "fast"} = Session.set_fast_mode(session, "on")
+      assert Scripted.requests(scripted) == []
+      send(hook, :finish)
+      assert_receive {:lemieux, ^id, {:finished, :stop}}
+      assert [request] = Scripted.requests(scripted)
+      assert request.params[:fast_mode] == "fast"
     end
 
     test "invalid fast modes do not mutate configuration", context do
@@ -391,6 +483,43 @@ defmodule Lemieux.SessionConfigTest do
       {resumed, _} = resume(context, id, [])
       assert Session.fast_modes(resumed) == []
       assert Session.snapshot(resumed).fast_mode == "off"
+    end
+
+    test "priority leaves an in-flight request unchanged and survives resume", context do
+      owner = self()
+
+      held = fn request ->
+        send(owner, {:original_priority, self(), request.params[:priority]})
+        receive do: (:finish -> Scripted.tool_call("read", "read", %{"path" => "file.txt"}))
+      end
+
+      File.write!(Path.join(context.tmp_dir, "file.txt"), "fixture")
+      provider = model_provider([held, Scripted.complete("done")])
+
+      {session, scripted} =
+        start(context, provider: provider, cwd: context.tmp_dir, tools: [Tools.Read])
+
+      id = Session.id(session)
+      assert :ok = Session.prompt(session, "read")
+      assert_receive {:original_priority, task, nil}
+      assert {:ok, "flex"} = Session.set_priority(session, "flex")
+      send(task, :finish)
+      assert_receive {:lemieux, ^id, {:finished, :stop}}
+      assert [first, second] = Scripted.requests(scripted)
+      assert first.params[:priority] == nil
+      assert second.params[:priority] == "flex"
+
+      stop(context, session)
+      {resumed, _} = resume(context, id, provider: provider)
+      assert Session.snapshot(resumed).priority == "flex"
+      assert {:ok, "test:other"} = Session.set_model(resumed, "test:other")
+      assert Session.snapshot(resumed).priority == nil
+
+      assert {:error, {:priority_unsupported, "test:other", "flex", ["standard"]}} =
+               Session.set_priority(resumed, "flex")
+
+      assert {:ok, "standard"} = Session.set_priority(resumed, "standard")
+      assert Session.snapshot(resumed).priority == "standard"
     end
 
     test "reasoning effort is persisted, sent, and restored", context do

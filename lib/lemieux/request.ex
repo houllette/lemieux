@@ -31,7 +31,10 @@ defmodule Lemieux.Request do
     * `entries` — the transcript to send, oldest first. Entries that carry no
       message (a cancellation, say) are dropped by the provider.
     * `tools` — the tools the model may call.
-    * `context` — ephemeral host correlation identifiers, kept out of generation params.
+    * `context` — ephemeral host metadata, kept out of generation params.
+      A host can set `:audit_entry_ids` to a list of request-local message IDs.
+      The dispatch snapshot hashes the final role and payload of each such
+      message that survived all request transforms.
     * `params` — provider-neutral generation parameters (`:temperature`,
       `:max_tokens`, …) passed through to `req_llm`.
     * `output_schema` — an optional req_llm structured-output schema. It uses
