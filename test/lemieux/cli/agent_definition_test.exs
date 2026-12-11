@@ -112,8 +112,8 @@ defmodule Lemieux.CLI.AgentDefinitionTest do
     assert session.payload["harness_assembly"]["limits"]["max_requests"] == 1
   end
 
-  test "--agent is a one-shot run switch" do
-    for command <- [:jobs, :tui, :acp, :explain] do
+  test "--agent applies only to run and explain" do
+    for command <- [:jobs, :tui, :acp] do
       assert {:error, message} = CLI.Options.parse(["--agent", @reviewer], command: command)
       assert message =~ "--agent does not apply"
     end

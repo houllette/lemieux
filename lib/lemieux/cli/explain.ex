@@ -21,6 +21,7 @@ defmodule Lemieux.CLI.Explain do
   validate_all/1`). The planning example's second `todo` stopped every
   session it was loaded into while `lmx explain` reported nothing wrong.
   """
+  alias Lemieux.Agent.Definition
   alias Lemieux.CLI
   alias Lemieux.CLI.Diagnostics
   alias Lemieux.CLI.Errors
@@ -33,8 +34,32 @@ defmodule Lemieux.CLI.Explain do
 
   @spec run(argv :: [String.t()], opts :: keyword()) :: :ok | {:error, pos_integer()}
   def run(argv, opts) do
-    with {:ok, options} <- Options.parse(argv, command: :explain),
-         {:ok, opts} <- Runtime.with_routes(options, opts),
+    case Options.parse(argv, command: :explain) do
+      {:ok, options} -> explain(options, opts, Keyword.get_values(options.given, :agent))
+      {:error, reason} -> fail(Errors.describe(reason, program: CLI.program(opts)), opts)
+    end
+  end
+
+  # A declaration is meaningful even on a machine missing the host. Avoid
+  # provider discovery, workspace code and extension initialization here.
+  defp explain(options, opts, [dir]) do
+    if options.argv == [] and Keyword.drop(options.given, [:agent, :config]) == [] do
+      case Definition.describe(dir, Keyword.get(opts, :channel_bindings, [])) do
+        {:ok, report} ->
+          IO.puts(Sanitize.json(JSON.encode!(report)))
+
+        {:error, {path, reason}} ->
+          fail("Cannot load --agent file #{inspect(path)}: #{inspect(reason)}", opts)
+      end
+    else
+      fail("--agent accepts only a directory and optional --config", opts)
+    end
+  end
+
+  defp explain(_options, opts, [_first | _more]), do: fail("Choose one --agent directory", opts)
+
+  defp explain(options, opts, []) do
+    with {:ok, opts} <- Runtime.with_routes(options, opts),
          {:ok, options, opts} <- ExtensionExperience.prepare(options, opts),
          options = Runtime.project_mcp(options, opts),
          options = Run.resolve_model(options, opts),

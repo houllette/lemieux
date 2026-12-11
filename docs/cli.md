@@ -1567,12 +1567,20 @@ preserves the draft; check the repository before retrying an ambiguous result.
 runs the model, prompt and tools declared in `DIR/profile.json`, and validates
 the answer against `DIR/result.schema.json`. The same input can be passed as a
 prompt argument. File and resource references in agent input stay literal,
-even after prompt hooks rewrite the text. Use `stream-json` to follow progress and read the terminal
-result. The CLI loads only the two data files from the agent directory.
+even after prompt hooks rewrite the text. Use `stream-json` to follow progress
+and read the terminal result. The CLI loads only the definition's JSON data.
 Personal extensions, repository instructions, MCP servers and the scout stay
 outside this tool catalog. The host supplies credentials, permissions, hooks
 and budget ceilings. Conflicting flags such as `--output-schema`, `--model`
 and `--delegate` fail with exit status 2 before the run starts.
+
+`lmx explain --agent DIR` inspects the directory offline. It reports the model,
+whether a one-shot result contract exists, tool names and each channel's
+adapter, start and continuation events. The standalone CLI reports custom
+tools as unbound. A host can pass its actual bindings to
+`Lemieux.Agent.Definition.describe/2` for the same report. This inspection
+does not initialize extensions, read tool implementations or start a session.
+Only `--config` can accompany this form of `explain`.
 
 To create a directory for your own task, follow [Define a reusable agent](reusable-agents.md).
 

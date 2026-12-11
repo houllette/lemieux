@@ -169,6 +169,36 @@ host = Keyword.put(host, :hooks, hooks ++ [prepare_next_turn: enforce_schema])
 
 Lemieux still validates the final answer before returning success.
 
+## Add a conversation
+
+When people need to ask follow-up questions, add `channels.json` next to
+`profile.json`. A channel-only directory can omit `result.schema.json`.
+With both files present, `Definition.run/3` still requires validated JSON
+and a channel turn returns visible assistant text. Write the profile's
+instructions so they work for both uses.
+
+```json
+{
+  "version": 1,
+  "channels": {
+    "review-chat": {
+      "adapter": "slack",
+      "start_on": ["mention"],
+      "continue_on": ["mention", "thread_reply"]
+    }
+  }
+}
+```
+
+An initial thread reply is ignored. A mention opens the conversation.
+Subsequent mentions and replies share the same history. These names come
+from the host adapter. The directory contains no credentials or executable
+adapter code. Run `mix lmx explain --agent examples/agents/review-chat`
+to see the declarations without a Slack account.
+
+See [Agent channels](embedding.md#agent-channels) to bind an adapter,
+authorize a pending action and deliver a reply after a retry.
+
 ## Adapt the definition
 
 To add a category such as `documentation`, update both the instructions in
