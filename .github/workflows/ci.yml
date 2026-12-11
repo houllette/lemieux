@@ -631,7 +631,16 @@ jobs:
 
   source-receipt:
     name: Record validated PR tree
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    # A skipped serial comparison is an ancestor of the aggregate gates.
+    # Check the required results directly so that optional skip cannot
+    # suppress the receipt on an otherwise successful ordinary PR.
+    if: >-
+      ${{ !cancelled()
+          && !contains(needs.*.result, 'failure')
+          && !contains(needs.*.result, 'skipped')
+          && !contains(needs.*.result, 'cancelled')
+          && github.event_name == 'pull_request'
+          && github.event.pull_request.head.repo.id == github.event.repository.id }}
     needs: [test, coverage, floor, security, dialyzer, learning-replay, package, examples, release-host, docs-links, public-text, workflows]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
