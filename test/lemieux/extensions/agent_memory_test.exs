@@ -207,11 +207,12 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
 
   test "guidance follows the grant, tool availability and current input provenance", c do
     {_result, [project]} = run(c, "Set a policy", [done()])
-    assert project.system =~ "record it in project memory"
+    assert project.system =~ "action=record and lifetime=project"
+    assert project.system =~ "Use a supplied cited decision directly"
     assert project.system =~ "successful record call"
     {_result, [local]} = run(c, "Set a policy", [done()], mode: :session)
-    assert local.system =~ "session memory"
-    refute local.system =~ "project memory"
+    assert local.system =~ "lifetime=session"
+    refute local.system =~ "lifetime=project"
 
     provider = Scripted.new([done()])
     {:ok, session} = Lemieux.start_session(opts(c, provider, []))

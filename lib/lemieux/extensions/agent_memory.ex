@@ -106,9 +106,9 @@ defmodule Lemieux.Extensions.AgentMemory do
 
   defp guide(request, mode) do
     instruction =
-      "Before answering, consider recording a useful current-task constraint in session memory. " <>
+      "Consider calling agent_memory with lifetime=session for a useful current-task constraint. " <>
         project_instruction(mode) <>
-        "If the task depends on a past agreement, consult agent_memory before guessing. " <>
+        "Use a supplied cited decision directly. If a past agreement is missing, use agent_memory to look it up. " <>
         "Only say something was saved after a successful record call. Skip trivial or sensitive information."
 
     %{request | system: Enum.join(Enum.reject([request.system, instruction], &is_nil/1), "\n\n")}
@@ -116,7 +116,8 @@ defmodule Lemieux.Extensions.AgentMemory do
 
   defp project_instruction(:project),
     do:
-      "When the user establishes a lasting project convention or preference, record it in project memory. "
+      "When the user establishes a lasting project convention or preference, call agent_memory " <>
+        "with action=record and lifetime=project before acknowledging it. "
 
   defp project_instruction(:session), do: ""
 
