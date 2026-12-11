@@ -203,8 +203,15 @@ recovery request instead.
 non-expiring owner locks. A database host can implement indexed scans and
 transactions without adding a database dependency to the core. The filesystem
 adapter scans job records at startup; an indexed host can implement the optional
-`pending` callback to restore only nonterminal jobs as history grows. The filesystem
-adapter syncs record contents and atomically replaces snapshots; its power-loss
+`pending` callback to restore only nonterminal jobs as history grows.
+
+On `main`, the optional `reduce/4` callback lets an adapter process every
+matching receipt in key order using one listing or database cursor. Call
+`reducer.(record, acc)` for each match and return `{:ok, acc}` or
+`{:error, reason}`. Existing adapters can keep `scan/4` alone. The journal
+then reads bounded pages and folds them in the same order.
+
+The filesystem adapter syncs record contents and atomically replaces snapshots. Its power-loss
 guarantees depend on the filesystem's treatment of directory entries. Foreign
 or unreachable lock owners are refused, rather than expired into split ownership.
 
