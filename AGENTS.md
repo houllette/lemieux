@@ -69,39 +69,35 @@ same conventions, written so that coding agents follow them too.
 For routine changes, run the affected files locally and use the full required
 PR checks before merging. Run the appropriate native checks on macOS for
 terminal or process-control changes. Use **`mix precommit`** for the full
-local source gate. One alias runs what CI's
-Lint & test, Coverage threshold, Security, Dialyzer and Standalone release host
-jobs check, except the multi-node suite: the dependency audits (for the library
-and the `dist/lmx` release host), warnings-as-errors compilation, Credo, xref, the
-docs build, the ordinary suite, a separate coverage run with the 85% floor,
-Dialyzer and the release host's own gate. Coverage runs in a fresh VM so the
-ordinary suite retains its timing and flake evidence. It formats rather than
-checks formatting, and it regenerates the usage-rules
-block below, so commit what it rewrote. It stops at the first failing step,
-and its exit status is the result. It needs network access for the audits
-and `python3` for the suite.
+local source gate. It audits both dependency locks, compiles with warnings
+as errors, formats, runs Credo, regenerates usage rules, checks xref, builds
+docs, runs ordinary tests and Temper, runs coverage in a fresh VM with the
+85% floor, checks Dialyzer and validates the standalone host. Inspect and
+commit relevant formatting and usage rule changes. `mix ci` checks formatting
+and generated rules without rewriting them. Both stop at the first failure.
 
-CI runs more than that: the multi-node suite, the suite on the oldest
-supported Elixir minor, the Hex package compiled as a dependency (also on the
-oldest supported toolchain), every example project and the bundled System
-One compaction extension, the Python release-helper tests, and the link, wording, workflow,
-commit-identity and secret-scan checks. **Run `mix precommit.full` before a
-release or when a change reaches the examples, the package boundary or the
-release scripts.** It adds the multi-node suite, the package check, every
-example and the Python tests, and needs network access and `python3`.
-`mix ci` is the `precommit` gate in check mode, rewriting nothing; the release
-pipeline runs it.
+**Run `mix precommit.full` before a release or when a change reaches the
+examples, the package boundary or the release scripts.** It adds multi-node
+tests, the local Hex consumer, examples, the bundled System One compaction
+extension and Python release-helper tests. The gates need network access for
+audits and dependency resolution.
+
+The [CI workflow](.github/workflows/ci.yml) also checks the oldest supported
+toolchain, Linux bubblewrap, containerized learning replay, documentation
+links, public wording and workflows. It partitions tests and coverage across
+runners. See [public readiness](.github/workflows/public-readiness.yml) for
+commit identity and secret scanning. Packaging and qualifying platform
+archives is a separate release step.
 
 The suite needs `python3` (its MCP and process fixtures are Python), `git`
 2.28 or newer, `make` and a `kill` executable, and it must not run as root;
-`mix test.distributed` also needs `epmd`. It runs one test case per scheduler
-and takes under a minute on a fast machine; under heavy outside load (a
-language server, Docker, another build), pass `--max-cases 4`.
+`mix test.distributed` also needs `epmd`. The ordinary suite runs one case per scheduler. Under heavy
+outside load, pass `--max-cases 4` to `mix test`.
 
 | Task | Command |
 | --- | --- |
-| Everything (run this before you're done) | `mix precommit` |
-| Everything CI runs, including examples and package checks | `mix precommit.full` |
+| Local source gate (run this before you're done) | `mix precommit` |
+| Extended local gate with distributed tests, package checks, examples and Python tests | `mix precommit.full` |
 | The precommit gate without rewriting files | `mix ci` |
 | Run any `lmx` command from this checkout (bare, it opens the terminal UI) | `mix lmx ARGS` |
 | Check one example project, or the bundled compaction extension | `scripts/check_example.sh NAME` |

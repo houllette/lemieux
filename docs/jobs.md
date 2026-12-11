@@ -25,7 +25,10 @@ It does not cancel the job. `lmx jobs cancel JOB_ID` does.
 Commands return JSON. `get JOB_ID` shows status, inclusive accounting,
 pending decisions and the result. `effects JOB_ID [--cursor KEY]` shows
 dispatch records and receipts. `list [--cursor JOB_ID]` and `effects` are
-paged. Results name the job, root and child transcripts, verification
+paged. Pass the last visible job ID to `list --cursor`. A page can contain
+fewer than 100 jobs. Keep paging until the result is empty. The manager
+skips fully hidden batches and checks permissions again as it reads.
+Results name the job, root and child transcripts, verification
 document, evidence entry IDs and receipt prefix. Answer previews and evidence
 reference lists have explicit truncation flags; full evidence remains in the
 transcripts and journal.
@@ -44,6 +47,18 @@ and declared paid tools reserve from the same allowance. Consumed requests
 are never refunded. Unknown prices or usage close dollar admission rather
 than becoming zero. An actual provider charge above its estimate is recorded
 and stops further admission; estimates are not provider billing guarantees.
+
+The worker can also set a ceiling **per job**. For example, a worker
+started with `lmx jobs serve --max-total-cost-usd 2` applies a $2 limit
+even to a submission that specifies only `--max-total-requests 20`.
+A submission with a $1 limit keeps the lower ceiling. The worker applies
+the strictest request and dollar limits independently. Jobs have separate
+ledgers.
+
+Once the worker has prepared the job, `get JOB_ID` reports `limits.submitted`,
+`limits.worker`, `limits.previous` and `limits.effective`. Recovery keeps
+usage already incurred and can tighten the earlier effective limits.
+Restarting with higher worker limits cannot raise an existing job's ceiling.
 
 Jobs have a one-hour elapsed deadline by default. `--timeout-ms N` changes
 it, measured from the first preparation attempt, including approval waits
@@ -129,6 +144,11 @@ adding a duplicate tool response, including when an unknown result was already
 recorded before interruption.
 
 ## Embed a job host
+
+If the manager cannot read a job's budget or a session's pending approvals,
+`get` and `attach` return an error for that job. Handle
+`{:budget_unavailable, reason}` and `{:pending_unavailable, session_id, reason}`
+as unavailable information. Other jobs remain accessible.
 
 Mount both components explicitly. Storage and authorization belong to your
 application. This example uses private files and an offline provider:

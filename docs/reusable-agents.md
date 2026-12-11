@@ -1,5 +1,7 @@
 # Define a reusable agent
 
+> **Unreleased.** Use the library and `mix lmx` from a source checkout for this guide. These features are absent from 1.3.0.
+
 Build an issue-triage agent that reads one issue and returns a category and a
 one-sentence summary. You'll run it offline first, then give the same
 definition to `lmx`. A Phoenix worker can use the result to suggest a label

@@ -354,8 +354,9 @@ model's price is unknown. All three apply to the session's own work only.
 `lmx` can also hand read-only questions to up to three helper sessions
 at once, the repository scout, and their spending does not count toward
 `--max-requests` or `--max-cost-usd`: together they spend at most $9 per
-session (or 2,880 requests where a price is unknown). `--no-delegate` turns
-the scout off when one number must bound everything. See
+session (or 2,880 requests where a price is unknown). To keep the scout and
+bound their combined work, use `--max-total-requests 20` or
+`--max-total-cost-usd 2`. To turn the scout off, use `--no-delegate`. See
 [session limits](cli.md#session-limits).
 
 ## Ask one useful question

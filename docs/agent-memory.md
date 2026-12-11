@@ -1,5 +1,7 @@
 # Agent-selected memory
 
+> **Unreleased.** Use `mix lmx` from a source checkout to try these commands. These features are absent from 1.3.0.
+
 An `lmx` agent can decide during its ordinary tool loop that a fact is worth
 keeping. You choose the longest lifetime it may use. The default is `off`.
 The TUI and `lmx run` share the same extension. Try it for one conversation

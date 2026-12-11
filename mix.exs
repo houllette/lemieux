@@ -543,13 +543,10 @@ defmodule Lemieux.MixProject do
         # Keep both observations: a fresh VM avoids instrumenting this run, and
         # a child process propagates coverage's exit-time failure to the gate.
         "cmd mix test.cover",
-        # The first run builds a PLT cache under _build/plts and is slow; with
-        # the cache in place the check is fast enough for the edit loop, and
-        # keeping it here keeps "green precommit means green CI" true.
+        # Cache the PLT across local runs.
         "dialyzer",
-        # The installed executable is a deliberately separate Mix project so
-        # the library can remain mod-free. Keep its small gate inside the root
-        # precommit so "green here means green in CI" remains true.
+        # The installed executable has its own application callback and
+        # dependency lock, so validate it as a separate Mix project.
         "cmd --cd dist/lmx mix deps.get",
         "cmd --cd dist/lmx mix deps.unlock --check-unused",
         "cmd --cd dist/lmx mix hex.audit",
@@ -585,7 +582,7 @@ defmodule Lemieux.MixProject do
         "cmd --cd dist/lmx mix format --check-formatted",
         "cmd --cd dist/lmx mix test --warnings-as-errors"
       ],
-      # Everything CI runs beyond `precommit`: the multi-node suite, the Hex
+      # Extend the local gate with the multi-node suite, the Hex
       # package consumer, every example project CI checks, and the Python
       # release helpers. It needs network access (audits and each example's
       # own deps.get) and python3, and it is slow; run it before a release or

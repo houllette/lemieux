@@ -41,9 +41,9 @@ from:
   append-only record on your disk. Resume it (`lmx -c`, or by name:
   `lmx --resume wayne-gretzky`), fork it from an earlier turn
   (`lmx fork SESSION --at-turn 2`), switch models halfway through (`/model`),
-  or print the exact request `lmx` sent for any model call, with its system
-  prompt, tool schemas and the transcript entries it carried
-  (`lmx request`).
+  or inspect the [provider-neutral request snapshot](docs/cli.md#inspect-a-canonical-request)
+  for a model call (`lmx request SESSION REQUEST_ID`). It identifies which
+  entries contributed to the request and records the model and safe parameters.
 - **Its behaviour is code you can replace.** Tools, compaction, the
   stop-when-stuck rule, the sentences the model reads on a denial and the
   status line are Elixir behaviours with shipped defaults, not prompts you
@@ -304,9 +304,9 @@ Lemieux is free and Apache-2.0 licensed. You pay your model provider for API
 use, or nothing for a local model. The status line shows tokens and, when the
 model's price is known, cost. `--max-cost-usd 2` stops a session before a
 request that could take it past $2 (and outright when the price is unknown),
-and `--max-requests 20` caps its requests. The read-only repository scout, on
-by default, spends from its own cap of $9 per session; `--no-delegate` turns
-it off when one number must bound everything.
+and `--max-requests 20` caps its requests. To share one allowance with the
+repository scout and other delegated work, use `--max-total-cost-usd 2` or
+`--max-total-requests 20`. See [session limits](docs/cli.md#session-limits).
 
 ### Why "Lemieux"?
 
@@ -322,6 +322,11 @@ crude out of context are never generated. Lemieux is not affiliated with or
 endorsed by the NHL, the PWHL or the Hockey Hall of Fame.
 
 ## Documentation
+
+These guides follow `main`. Agent-selected memory, reusable agent definitions
+and agent channels are [unreleased](CHANGELOG.md#unreleased). Use a source
+checkout for those features. For the published release, see the
+[1.3.0 guides](https://hexdocs.pm/lemieux/1.3.0/).
 
 | Start here | Then |
 | --- | --- |
