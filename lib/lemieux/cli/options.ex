@@ -294,7 +294,7 @@ defmodule Lemieux.CLI.Options do
     jobs: @run_switches,
     acp: @common ++ @agent,
     status: @common ++ @agent,
-    explain: @common ++ @agent ++ [explain_against: :string],
+    explain: @common ++ @agent ++ [agent: [:string, :keep], explain_against: :string],
     log: @common ++ [jsonl: :boolean],
     request: @common,
     fork: @common ++ [at: :string, at_seq: :integer, at_turn: :integer, unsafe: :boolean]

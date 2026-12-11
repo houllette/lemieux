@@ -3,15 +3,17 @@ defmodule Lemieux.Agent.Definition do
   **Experimental.** Not part of the stable public API.
 
   An explicitly selected directory containing a portable session profile
-  (`profile.json`) and its final answer contract (`result.schema.json`).
+  (`profile.json`), a final answer contract (`result.schema.json`) for
+  one-shot work and/or named conversation bindings (`channels.json`).
 
-  Load once to pin both documents for subsequent runs. Loading reads two JSON
+  Load once to pin a revision for subsequent runs. Loading reads only JSON
   files. The calling host mounts the runtime and supplies credentials, storage,
   tool implementations and policy for each execution. A validated value and
   its session ID are available after the session has ended, so a host can
   independently approve or deliver the result.
   """
 
+  alias Lemieux.Agent.Channel.Declaration
   alias Lemieux.Contract
   alias Lemieux.Extension.Profile
   alias Lemieux.Extensions.FinalResult
@@ -25,14 +27,14 @@ defmodule Lemieux.Agent.Definition do
   alias Lemieux.Transcript
 
   @enforce_keys [:profile, :contract]
-  defstruct @enforce_keys
+  defstruct @enforce_keys ++ [channels: %{}]
 
-  @type t :: %__MODULE__{profile: map(), contract: StructuredResult.t()}
+  @type t :: %__MODULE__{profile: map(), contract: StructuredResult.t() | nil, channels: map()}
   @type result :: %{session_id: String.t(), structured_result: map()}
 
   @doc """
-  Reads and validates the two files without starting a session. A file error
-  names the path and reason. The profile is limited to 64 KiB and the schema
+  Reads and validates the assets without starting a session. A file error
+  names the path and reason. The profile and channels are limited to 64 KiB each and the schema
   to 48,000 bytes, the same limit as `lmx run --output-schema`.
 
   Provide `:tool_registry` to resolve custom tool names. Only the validated
@@ -43,17 +45,75 @@ defmodule Lemieux.Agent.Definition do
   def load(directory, opts \\ []) when is_binary(directory) do
     opts = Keyword.validate!(opts, [:tool_registry])
 
-    with {:ok, profile} <-
-           read_asset(Path.join(directory, "profile.json"), 65_536, &validate_profile(&1, opts)),
-         {:ok, contract} <-
-           read_asset(Path.join(directory, "result.schema.json"), 48_000, &StructuredResult.new/1) do
-      {:ok, %__MODULE__{profile: profile, contract: contract}}
+    read(directory, &Profile.validate(&1, opts))
+  end
+
+  @doc """
+  Describes a directory without resolving or starting its tools. A host can
+  pass its current channel bindings to distinguish available integrations
+  from declarations. No implementation, runtime option or secret is returned.
+  """
+  @spec describe(directory :: Path.t(), bindings :: [Lemieux.Agent.Channel.t()]) ::
+          {:ok, map()} | {:error, {Path.t(), term()}}
+  def describe(directory, bindings \\ []) do
+    with {:ok, agent} <- read(directory, &Profile.validate_declaration/1) do
+      bound =
+        for %{definition: ^agent, name: name} = binding <- bindings,
+            is_struct(binding, Lemieux.Agent.Channel),
+            do: name
+
+      channels =
+        Map.new(agent.channels, fn {name, spec} ->
+          {name, Map.put(spec, "bound", name in bound)}
+        end)
+
+      tools =
+        for name <- agent.profile["tools"] do
+          %{"name" => name, "status" => tool_status(name, bound)}
+        end
+
+      {:ok,
+       %{
+         "model" => Profile.model(agent.profile),
+         "one_shot" => agent.contract != nil,
+         "tools" => tools,
+         "channels" => channels
+       }}
     end
   end
 
-  defp validate_profile(data, opts) do
-    with :ok <- Profile.validate(data, opts), do: {:ok, data}
+  defp tool_status(name, bound) do
+    cond do
+      name in Profile.tool_names() -> "builtin"
+      bound != [] -> "bound"
+      true -> "unbound"
+    end
   end
+
+  defp validate_profile(data, validate) do
+    with :ok <- validate.(data), do: {:ok, data}
+  end
+
+  defp read(directory, validate) do
+    profile_path = Path.join(directory, "profile.json")
+    channels_path = Path.join(directory, "channels.json")
+    schema_path = Path.join(directory, "result.schema.json")
+
+    with {:ok, profile} <-
+           read_asset(profile_path, 65_536, &validate_profile(&1, validate)),
+         {:ok, channels} <- optional(read_asset(channels_path, 65_536, &Declaration.parse/1), %{}),
+         {:ok, contract} <- schema(schema_path, channels) do
+      {:ok, %__MODULE__{profile: profile, contract: contract, channels: channels}}
+    end
+  end
+
+  defp schema(path, channels) do
+    result = read_asset(path, 48_000, &StructuredResult.new/1)
+    if map_size(channels) > 0, do: optional(result, nil), else: result
+  end
+
+  defp optional({:error, {_path, :enoent}}, default), do: {:ok, default}
+  defp optional(result, _default), do: result
 
   defp read_asset(path, limit, validate) do
     with {:ok, %{type: :regular}} <- File.stat(path),
@@ -94,6 +154,8 @@ defmodule Lemieux.Agent.Definition do
   """
   @spec run(definition :: t(), prompt :: String.t(), opts :: keyword()) ::
           {:ok, result()} | {:error, term()}
+  def run(%__MODULE__{contract: nil}, _prompt, _opts), do: {:error, :result_schema_required}
+
   def run(%__MODULE__{} = definition, prompt, opts) when is_binary(prompt) do
     opts =
       Keyword.validate!(opts, [
@@ -118,25 +180,20 @@ defmodule Lemieux.Agent.Definition do
     id = ID.generate()
 
     with :ok <- validate_prompt(prompt),
-         {:ok, harness} <- assemble(definition, provider, opts) do
+         {:ok, harness} <-
+           assemble(definition, opts, [{FinalResult, schema: definition.contract.schema}]) do
       session_opts =
         [
           id: id,
           supervisor: supervisor,
           provider: provider,
           store: store,
-          harness: restrict(harness, opts),
+          harness: harness,
           model: Profile.model(definition.profile),
           lifetime_owner: self()
         ] ++ Keyword.take(opts, [:cwd, :environment])
 
-      with {:ok, session} <- Lemieux.start_session(session_opts) do
-        try do
-          run_session(session, id, prompt, definition.contract, deadline)
-        after
-          stop(supervisor, session)
-        end
-      end
+      with_session(session_opts, &run_session(&1, id, prompt, definition.contract, deadline))
     end
   end
 
@@ -154,6 +211,8 @@ defmodule Lemieux.Agent.Definition do
   @spec read_result(definition :: t(), store :: Store.t(), session_id :: String.t()) ::
           {:ok, %{session_id: String.t(), prompt: String.t(), structured_result: map()}}
           | {:error, term()}
+  def read_result(%__MODULE__{contract: nil}, _store, _id), do: {:error, :result_schema_required}
+
   def read_result(%__MODULE__{} = definition, store, session_id) do
     with {:ok, entries} <- Store.read(store, session_id) do
       stored_result(definition, session_id, Enum.reverse(entries))
@@ -194,13 +253,33 @@ defmodule Lemieux.Agent.Definition do
     if String.trim(prompt) == "", do: {:error, :empty_prompt}, else: :ok
   end
 
-  defp assemble(definition, provider, opts) do
+  @doc false
+  @spec conversation_harness(definition :: t(), opts :: keyword()) ::
+          {:ok, Harness.t()} | {:error, term()}
+  def conversation_harness(definition, opts), do: assemble(definition, opts, [])
+
+  defp assemble(definition, opts, extra) do
+    provider = Keyword.fetch!(opts, :provider)
+
     profile_opts =
       [profile: definition.profile, provider: provider] ++ Keyword.take(opts, [:tool_registry])
 
-    extensions = [{Profile, profile_opts}, {FinalResult, schema: definition.contract.schema}]
     base = Harness.new(Keyword.take(opts, [:hooks, :disabled_tools]))
-    Harness.assemble(base, extensions)
+
+    with {:ok, harness} <- Harness.assemble(base, [{Profile, profile_opts} | extra]),
+         do: {:ok, restrict(harness, opts)}
+  end
+
+  @doc false
+  @spec with_session(opts :: keyword(), fun :: (pid() -> term())) :: term()
+  def with_session(opts, fun) do
+    with {:ok, session} <- Lemieux.start_session(opts) do
+      try do
+        fun.(session)
+      after
+        stop(Keyword.fetch!(opts, :supervisor), session)
+      end
+    end
   end
 
   defp stop(supervisor, session) do

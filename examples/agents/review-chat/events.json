@@ -1,0 +1,27 @@
+[
+  {
+    "type": "event_callback",
+    "team_id": "T1",
+    "event_id": "Ev1",
+    "event": {
+      "type": "app_mention",
+      "user": "U1",
+      "channel": "C1",
+      "ts": "1728000000.000001",
+      "text": "<@BOT> Did the inventory build pass?"
+    }
+  },
+  {
+    "type": "event_callback",
+    "team_id": "T1",
+    "event_id": "Ev2",
+    "event": {
+      "type": "message",
+      "user": "U2",
+      "channel": "C1",
+      "ts": "1728000000.000002",
+      "thread_ts": "1728000000.000001",
+      "text": "Which check was it?"
+    }
+  }
+]

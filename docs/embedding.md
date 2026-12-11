@@ -29,11 +29,11 @@ show up.
 
 ## Reusable agent definitions
 
-An agent directory holds two files. `profile.json` selects its instructions,
-model, tools and limits. `result.schema.json` defines the JSON object the
-host expects when the run completes. The definition format and its convenience
-entry points are [experimental](support.md#what-is-supported). To write the
-two files and try them together, follow [Define a reusable agent](reusable-agents.md).
+An agent directory starts with `profile.json` for instructions, model, tools
+and limits. Add `result.schema.json` for a one-shot job, `channels.json` for
+[conversations](#agent-channels), or both. The definition format and its
+entry points are [experimental](support.md#what-is-supported).
+[Define a reusable agent](reusable-agents.md) walks through a one-shot job.
 
 Load a definition once in your application and pass it one input per run:
 
@@ -90,6 +90,81 @@ the host can check that the head and diff still match, post
 the approved comment, and apply a label from its own configuration. Keep
 the delivery record in the host so a retry can finish applying the label
 without running the agent or posting the comment again.
+
+## Agent channels
+
+Use a channel when a second message should continue the first conversation.
+A host can bind the same profile to several integrations. The
+[review chat example](https://github.com/houllette/lemieux/tree/main/examples/agents/review-chat)
+binds a Slack thread and an application's task inbox with independent access
+checks. Both can call a native `read_build` tool. Neither can send arbitrary
+messages.
+
+```elixir
+alias Lemieux.Agent.{Channel, Definition}
+
+registry = [MyApp.ReadBuild]
+{:ok, agent} = Definition.load("agents/reviewer", tool_registry: registry)
+
+{:ok, chat} =
+  Channel.bind(agent, "review-chat",
+    scope: tenant_id, agent: "reviewer", installation: team_id,
+    adapter: {MyApp.Slack, access}, supervisor: MyApp.Agents,
+    store: store, provider: provider,
+    allow_tools: ["read_build"], tool_registry: registry
+  )
+
+# In a worker, after the host has authenticated and recorded the event
+case Channel.handle(chat, event, job_id) do
+  {:ok, reply} -> MyApp.Outbox.enqueue_once(reply.id, reply.address, reply.text)
+  :ignore -> :ok
+  {:error, reason} -> MyApp.Jobs.record_failure(job_id, reason)
+end
+```
+
+Implement `Lemieux.Agent.Channel.Adapter` in the application. Its `name/0`
+must match the declaration. `decode/2` maps transport data to a message.
+`authorize/4` checks the address, message and host evidence and returns an
+opaque actor reference. Use current authorization even for redeliveries.
+Choose a conversation path whose participants may share all context in that
+session. A shared room and a private inbox need separate addresses.
+
+The session ID is derived from scope, stable agent name, binding name,
+adapter, installation and conversation path. The actor and event ID vary
+inside a conversation. A worker waits for the previous turn at that address
+to finish, then rechecks authorization. Each turn resumes the transcript,
+including its session budget. A changed profile or binding declaration
+returns `:binding_changed`. Keep the original definition for existing
+threads or choose a new agent identifier to start fresh. Route each address
+to one runtime. The registry lock is local and the application owns durable
+ordering, retries and admission limits.
+
+### Human decisions and delivery
+
+To pause a tool, return `:pending` from a `before_tool_call` hook. Pass an
+`on_approval: fn request, call -> ... end` callback to `Channel.bind/3`.
+Keep the challenge server-side and show an authorized person the action to
+review. Return promptly from the callback. When the person decides, call
+`Channel.resolve(chat, path, request, :allow_once, proof)` from another
+process. This goes straight to the live session. The adapter checks
+`:approval` independently against the request and decision. The request
+expires and cannot be reconstructed from a saved transcript. A normal chat
+reply waits its turn and grants no approval.
+
+Within a conversation, repeat delivery of the same event returns the
+original reply. A changed actor, text or trigger under the same event ID
+returns `:event_conflict`. An interrupted attempt can leave a reservation
+with no final receipt. Treat `:outcome_unknown` as a reason to inspect the
+job and any tool effects before doing more work. A failed or incomplete
+turn produces no public reply.
+
+The reply references one committed assistant entry. Its text can still
+contain sensitive information. Apply publication policy before sending,
+use the stable reply ID in a host outbox, and reconcile uncertain writes
+with the destination. The address is fixed by the binding. If a build event
+should publish to a different channel, have the application choose and
+authorize that destination explicitly. Tool access and publication rights
+are separate decisions.
 
 ## Nothing starts on its own
 

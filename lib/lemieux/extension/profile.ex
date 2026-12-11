@@ -112,20 +112,24 @@ defmodule Lemieux.Extension.Profile do
 
   @doc "Validates the complete portable session profile."
   @spec validate(profile :: term(), opts :: keyword()) :: :ok | {:error, term()}
-  def validate(profile, opts \\ [])
-
-  def validate(
-        %{"execution" => "live", "model" => model, "tools" => tools, "options" => options} =
-          profile,
-        opts
-      )
-      when is_binary(model) and model != "" and is_list(tools) and is_map(options) do
-    with {:ok, registry} <- registry(opts) do
-      if valid_profile?(profile, registry), do: :ok, else: {:error, :invalid_session_profile}
-    end
+  def validate(profile, opts \\ []) do
+    with {:ok, registry} <- registry(opts), do: validate_with(profile, registry)
   end
 
-  def validate(_profile, _opts), do: {:error, :invalid_session_profile}
+  @doc false
+  @spec validate_declaration(profile :: term()) :: :ok | {:error, :invalid_session_profile}
+  def validate_declaration(profile), do: validate_with(profile, :declaration)
+
+  defp validate_with(
+         %{"execution" => "live", "model" => model, "tools" => tools, "options" => options} =
+           profile,
+         registry
+       )
+       when is_binary(model) and model != "" and is_list(tools) and is_map(options) do
+    if valid_profile?(profile, registry), do: :ok, else: {:error, :invalid_session_profile}
+  end
+
+  defp validate_with(_profile, _registry), do: {:error, :invalid_session_profile}
 
   @doc """
   Validates the profile and resolves its tools against the registry, without
@@ -354,6 +358,13 @@ defmodule Lemieux.Extension.Profile do
     options
     |> Map.drop(~w(usage_mode max_requests max_cost_usd) ++ @optional_options)
     |> Enum.all?(&option?/1)
+  end
+
+  # Offline inspection can report names even when the host that implements
+  # them is absent. Assembly always goes through validate/2 with real tools.
+  defp valid_tools?(tools, :declaration) do
+    Enum.uniq(tools) == tools and
+      Enum.all?(tools, &(is_binary(&1) and &1 != "ask_user" and String.trim(&1) != ""))
   end
 
   defp valid_tools?(tools, registry) do
