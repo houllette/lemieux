@@ -7,7 +7,7 @@ defmodule Lemieux.CLI.Learning.ContainerTest do
   alias Lemieux.Environment
   @moduletag :tmp_dir
   @moduletag skip: System.get_env("LEMIEUX_TEST_CONTAINERS") != "1"
-  @image "python@sha256:2dd78ad5cf13a0b68f5134dc49aa9950203a8cf4b7463431b9f3b398287c5059"
+  @image "python:3.13-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5"
 
   test "workspace writes work; home, network, root and host credentials are unavailable", %{
     tmp_dir: dir
