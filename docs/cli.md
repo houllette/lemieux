@@ -1412,8 +1412,11 @@ lmx corpus promote DRAFT_DIR MANIFEST --cluster ID [--tag T]... \
 `review` runs the same public verifier on separate scratch copies of the
 frozen draft and a repaired reference. Supply exact implementation paths with
 repeated `--allow`; wildcards are refused for this review. Every other captured
-file must match, including public tests. The draft must be unchanged since it
-was created. Exit 1 on the untouched copy and exit 0 on the reference, without
+file must match in contents and permissions, including public tests. The
+copies omit root `.git`, `.elixir_ls`, `_build` and `deps`. New drafts bind
+permissions when frozen. Older drafts bind contents at freeze time and the
+review compares their current permissions. Exit 1 on the untouched copy and
+exit 0 on the reference, without
 timeouts or verifier writes, produce a passing review. The command prints a
 sealed JSON report and exits nonzero when discrimination is not demonstrated.
 It changes neither the draft nor the corpus and makes no model request.

@@ -78,8 +78,7 @@ defmodule Lemieux.Benchmark.Corpus.Promote do
          destination = Path.join(repos_dir, draft["id"]),
          :ok <- unused(destination),
          :ok <- File.mkdir_p(repos_dir),
-         {:ok, _} <- File.cp_r(fixture, destination),
-         :ok <- reviewed_copy(destination, review),
+         :ok <- copy_fixture(fixture, destination, review),
          :ok <-
            write_manifest(
              manifest_path,
@@ -121,24 +120,34 @@ defmodule Lemieux.Benchmark.Corpus.Promote do
   defp reviewed_report(%{"status" => "passed"} = report), do: {:ok, report}
   defp reviewed_report(report), do: {:error, {:verification_not_demonstrated, report}}
 
-  defp reviewed_copy(destination, %{"status" => "passed", "fixture_digest" => expected}) do
-    with {:ok, snapshot} <- WorkspaceSnapshot.capture(destination) do
-      if WorkspaceSnapshot.digest(snapshot) == expected do
-        :ok
-      else
+  defp copy_fixture(fixture, destination, %{"status" => "passed", "fixture_digest" => expected}) do
+    with :ok <- WorkspaceSnapshot.copy_review_fixture(fixture, destination) do
+      result = verify_snapshot(destination, :file_modes, expected, :reviewed_copy_changed)
+
+      if result != :ok do
         File.rm_rf!(destination)
-        {:error, :reviewed_copy_changed}
       end
+
+      result
     end
   end
 
-  defp reviewed_copy(_destination, _unassessed), do: :ok
+  defp copy_fixture(fixture, destination, _unassessed) do
+    with {:ok, _paths} <- File.cp_r(fixture, destination), do: :ok
+  end
 
   defp frozen_fixture(task, draft) do
-    with {:ok, snapshot} <- WorkspaceSnapshot.capture(task.cwd) do
-      if WorkspaceSnapshot.digest(snapshot) == draft["fixture_digest"],
+    # Version 1 drafts already exist with digests over file bytes alone. Their
+    # matched review still compares current modes and produces a v2 receipt.
+    format = if draft["schema_version"] == 2, do: :file_modes, else: :contents
+    verify_snapshot(task.cwd, format, draft["fixture_digest"], :draft_fixture_changed)
+  end
+
+  defp verify_snapshot(path, format, expected, mismatch) do
+    with {:ok, snapshot} <- WorkspaceSnapshot.capture(path, format) do
+      if WorkspaceSnapshot.digest(snapshot) == expected,
         do: :ok,
-        else: {:error, :draft_fixture_changed}
+        else: {:error, mismatch}
     end
   end
 

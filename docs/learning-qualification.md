@@ -25,6 +25,10 @@ or feed independent confirmation into development. If exposed development
 controls inform later curation, create a new case version, make its requirements
 public, record that exposure and retain the original outcomes. Its source cases
 remain ineligible for independent confirmation.
+The packet's verifier binds the November source files. Run it at the
+[recorded revision](https://github.com/houllette/lemieux/tree/76cea618f84c05e95404d030592b5290760d3128/docs/qualification/2026-11-06-rsi-feedback).
+Current reviews also bind file permissions and omit excluded workspace
+directories from the verifier copies.
 
 Use `--plan-only` to review the existing runner's registration before authorizing
 requests. It writes `registration.json` and a digest-bound `planning.json`, then

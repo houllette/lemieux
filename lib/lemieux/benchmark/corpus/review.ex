@@ -6,7 +6,8 @@ defmodule Lemieux.Benchmark.Corpus.Review do
   A failing check alone admits broken environments and always-failing graders.
   `review/3` runs the same grader on separate scratch copies of an untouched
   fixture and a repaired reference. Only explicitly named implementation paths
-  may differ. Every other captured file, including public checks, must match.
+  may differ. Every other captured file, including public checks, must match in
+  contents and permissions.
   The declared failure status (exit 1 by default), a passing reference and
   unchanged grader inputs are required. Unexpected exit codes, timeouts and
   verifier writes cannot qualify a case. Owners of other verifier protocols
@@ -18,8 +19,9 @@ defmodule Lemieux.Benchmark.Corpus.Review do
   efficacy, reviewer authentication or permission to activate an improvement.
   Like command graders, it executes trusted owner-supplied code with the host's
   authority. A container-backed grader can supply its own isolation.
-  Snapshots exclude Git metadata, editor state, build output and dependencies;
-  installed tooling and environment identity still need separate qualification.
+  Snapshots and scratch copies exclude root Git metadata, editor state, build
+  output and dependencies. Installed tooling and environment identity still
+  need separate qualification.
   """
 
   alias Lemieux.Benchmark.Grader.Command, as: CommandGrader
@@ -47,14 +49,15 @@ defmodule Lemieux.Benchmark.Corpus.Review do
          :ok <- unchanged_input(task.cwd, original),
          :ok <- unchanged_input(reference, repaired) do
       report = %{
-        "schema_version" => 1,
-        "kind" => "public_verification_review/v1",
+        "schema_version" => 2,
+        "kind" => "public_verification_review/v2",
         "status" => status(untouched, positive, failure_status),
         "expected_failure_exit_status" => failure_status,
         "case_id" => task.id,
         "exposure" => "developer_exposed",
         "independent_confirmation" => false,
-        "snapshot_scope" => "benchmark_workspace_excludes_git_editor_build_dependencies",
+        "snapshot_scope" =>
+          "benchmark_file_contents_and_modes_excluding_git_editor_build_dependencies",
         "fixture_digest" => WorkspaceSnapshot.digest(original),
         "reference_digest" => WorkspaceSnapshot.digest(repaired),
         "task_sha256" => task_digest(task),
@@ -77,7 +80,7 @@ defmodule Lemieux.Benchmark.Corpus.Review do
 
   defp snapshot(path) do
     with {:ok, %{type: :directory}} <- File.lstat(path),
-         {:ok, snapshot} <- WorkspaceSnapshot.capture(path) do
+         {:ok, snapshot} <- WorkspaceSnapshot.capture(path, :file_modes) do
       regular_snapshot(path, snapshot)
     else
       {:ok, _other} -> {:error, :review_requires_directory}
@@ -96,7 +99,7 @@ defmodule Lemieux.Benchmark.Corpus.Review do
     do: match?({:ok, %{type: :regular}}, File.lstat(Path.join(path, name)))
 
   defp unchanged_input(path, expected) do
-    with {:ok, current} <- WorkspaceSnapshot.capture(path) do
+    with {:ok, current} <- WorkspaceSnapshot.capture(path, :file_modes) do
       if current == expected, do: :ok, else: {:error, :review_inputs_changed}
     end
   end
@@ -146,11 +149,11 @@ defmodule Lemieux.Benchmark.Corpus.Review do
     scratch = Path.join(System.tmp_dir!(), "lemieux-case-review-" <> Lemieux.ID.generate())
 
     try do
-      with {:ok, _paths} <- File.cp_r(source, scratch),
-           {:ok, copied} <- WorkspaceSnapshot.capture(scratch),
+      with :ok <- WorkspaceSnapshot.copy_review_fixture(source, scratch),
+           {:ok, copied} <- WorkspaceSnapshot.capture(scratch, :file_modes),
            true <- copied == snapshot,
            {:ok, result} <- CommandGrader.grade(task.grader, %{task | cwd: scratch}, ""),
-           {:ok, after_run} <- WorkspaceSnapshot.capture(scratch) do
+           {:ok, after_run} <- WorkspaceSnapshot.capture(scratch, :file_modes) do
         {:ok,
          result
          |> Map.take(~w(exit_status timed_out duration_ms))

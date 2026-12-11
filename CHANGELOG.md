@@ -7,6 +7,12 @@ Before 1.0, a minor release may change public APIs; each such change is listed
 with migration notes. [Support](docs/support.md) says what counts as public
 API.
 
+## Unreleased
+
+- Add provider-free `lmx corpus review` and matched failure/repair controls for
+  `corpus promote --reference`. Compare file contents and permissions and keep
+  excluded workspace directories out of the review copies. (#124)
+
 ## 1.3.0 — 2026-12-03
 
 Restart `lmx` after updating from 1.2.2 on every platform. Resume with
@@ -361,17 +367,6 @@ The supported 1.x contracts and extension API 1 remain in place.
   (#120)
 - Cache the header's home directory outside rendering to avoid synchronous
   VM lookups stalling startup and redraws under load.
-
-### Learning
-
-- Add provider-free `lmx corpus review` and matched public failure/repair controls
-  for `corpus promote --reference`. Bind the controls to frozen draft bytes and
-  exact source changes; reject mismatched checks, stale fixtures and grader
-  writes. Retain unsuccessful controls and distinguish unassessed promotion
-  from development discrimination and independent efficacy.
-- Record the public-feedback calibration: both arms pass all frozen checks,
-  with 27 requests and 395,616 tokens accounted. The public-only selector admits
-  no mechanism target; learning benefit and qualified exports remain unproven.
 
 ### Dependencies
 

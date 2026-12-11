@@ -24,7 +24,7 @@ defmodule Lemieux.Feedback.CaseDraft do
   alias Lemieux.Benchmark.WorkspaceSnapshot
   alias Lemieux.Feedback
 
-  @version 1
+  @version 2
 
   @type t :: %__MODULE__{
           schema_version: pos_integer(),
@@ -89,7 +89,7 @@ defmodule Lemieux.Feedback.CaseDraft do
       with :ok <- unused(root),
            :ok <- File.mkdir_p(root),
            {:ok, skipped} <- SecretFiles.copy(source_dir, fixture),
-           {:ok, snapshot} <- WorkspaceSnapshot.capture(fixture),
+           {:ok, snapshot} <- WorkspaceSnapshot.capture(fixture, :file_modes),
            {:ok, task} <- task(id, feedback.id, prompt, fixture, verifier, opts) do
         finalize(feedback, id, root, task, snapshot, skipped)
       end

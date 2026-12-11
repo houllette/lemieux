@@ -6,6 +6,7 @@ defmodule Lemieux.Benchmark.CorpusPromoteTest do
   alias Lemieux.Benchmark.Corpus.Promote
   alias Lemieux.Benchmark.Corpus.Review
   alias Lemieux.Benchmark.Manifest
+  alias Lemieux.Benchmark.WorkspaceSnapshot
   alias Lemieux.CLI.Corpus, as: CorpusCLI
   alias Lemieux.Contract
   alias Lemieux.Feedback
@@ -141,6 +142,76 @@ defmodule Lemieux.Benchmark.CorpusPromoteTest do
              )
 
     refute File.exists?(Path.join(ctx.manifest_dir, "repos"))
+  end
+
+  test "an executable bit outside the allowed paths cannot account for a passing control", ctx do
+    reference = reference(ctx)
+    File.chmod!(Path.join(ctx.draft.task.cwd, "check.sh"), 0o644)
+    File.chmod!(Path.join(reference, "check.sh"), 0o755)
+
+    task = %{
+      ctx.draft.task
+      | grader: %{ctx.draft.task.grader | command: ["test", "-x", "check.sh"]}
+    }
+
+    assert {:error, {:reference_changed_unapproved_paths, ["check.sh"]}} =
+             Review.review(task, reference, allowed_changed_paths: ["value.txt"])
+  end
+
+  test "controls and reviewed copies exclude unchecked workspace directories", ctx do
+    reference = reference(ctx)
+
+    for root <- [ctx.draft.task.cwd, reference] do
+      deps = Path.join(root, "deps")
+      File.mkdir!(deps)
+      File.write!(Path.join(deps, "local.txt"), root)
+    end
+
+    task = %{
+      ctx.draft.task
+      | grader: %{ctx.draft.task.grader | command: ["sh", "-c", "test ! -e deps && sh check.sh"]}
+    }
+
+    assert {:ok, %{"status" => "passed"}} =
+             Review.review(task, reference, allowed_changed_paths: ["value.txt"])
+
+    assert {:ok, id} =
+             Promote.promote(ctx.draft_dir, ctx.manifest,
+               cluster_id: "value-repair",
+               allowed_changed_paths: ["value.txt"],
+               reference_dir: reference
+             )
+
+    refute File.exists?(Path.join([ctx.manifest_dir, "repos", id, "deps"]))
+  end
+
+  test "a newly frozen draft binds verifier permissions", ctx do
+    reference = reference(ctx)
+
+    for root <- [ctx.draft.task.cwd, reference],
+        do: File.chmod!(Path.join(root, "check.sh"), 0o744)
+
+    assert {:error, :draft_fixture_changed} =
+             Promote.review(ctx.draft_dir, reference, allowed_changed_paths: ["value.txt"])
+  end
+
+  test "a version 1 draft can still produce a permission-aware review", ctx do
+    {:ok, snapshot} = WorkspaceSnapshot.capture(ctx.draft.task.cwd)
+    path = ctx.draft.record_path
+
+    contents =
+      path
+      |> File.read!()
+      |> JSON.decode!()
+      |> Map.merge(%{
+        "schema_version" => 1,
+        "fixture_digest" => WorkspaceSnapshot.digest(snapshot)
+      })
+
+    File.write!(path, JSON.encode!(contents))
+
+    assert {:ok, %{"status" => "passed", "kind" => "public_verification_review/v2"}} =
+             Promote.review(ctx.draft_dir, reference(ctx), allowed_changed_paths: ["value.txt"])
   end
 
   test "review refuses a draft changed after feedback was frozen", ctx do
