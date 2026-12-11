@@ -2,13 +2,11 @@ defmodule Lemieux.Providers.ReqLLM do
   @moduledoc """
   The `Lemieux.Provider` that actually talks to a model, through `req_llm`.
 
-  This is the only implementation in the library that sends model requests,
-  and it is deliberately thin: translate a `Lemieux.Request` into a
-  `ReqLLM.Context`, stream it, translate the events back. Everything
-  provider-shaped — authentication, retries, SSE framing, the differences
-  between Anthropic's and OpenAI's wire formats — is `req_llm`'s problem, and
-  the reason this module stays small is that keeping it that way is the whole
-  point of depending on `req_llm` at all.
+  This adapter translates a `Lemieux.Request` into a `ReqLLM.Context`,
+  streams the answer, and translates the events back. It owns preflight
+  checks and the direct pricing policy used by Lemieux budgets. The
+  `req_llm` library owns authentication, retries, SSE framing and provider
+  wire formats.
 
   ## Provider encoding stays in req_llm
 
@@ -149,10 +147,10 @@ defmodule Lemieux.Providers.ReqLLM do
   alias Lemieux.Provider.Route
   alias Lemieux.Providers.OllamaWindow
   alias Lemieux.Providers.ReqLLM.CodexObject
+  alias Lemieux.Providers.ReqLLM.Pricing
   alias Lemieux.Providers.ReqLLM.ResponseMetadata
   alias Lemieux.Request
   alias Lemieux.Tool
-  alias Lemieux.Usage
   alias ReqLLM.Context
   alias ReqLLM.Message
   alias ReqLLM.Message.ContentPart
@@ -732,17 +730,6 @@ defmodule Lemieux.Providers.ReqLLM do
   def estimate_cost(%State{route: route}, %Request{} = request) when not is_nil(route),
     do: Route.estimate_cost(route, request)
 
-  # If LLMDB gains complete conditional tariffs, adapt them at this provider
-  # boundary for direct, resolved requests. The same validated price curve
-  # should inform both this budget estimate and Session's price preflight;
-  # otherwise a long-context request could trigger compaction at one rate but
-  # be admitted against a different one. Gateway routes keep their own tariff.
-  #
-  # A realistic upper estimate, not a worst case. The old one priced every
-  # encoded byte as a token and reserved the model's whole output limit — 64K
-  # tokens for a Sonnet-class model, about a dollar a request — so
-  # `--max-cost-usd 5` stopped a session after two or three turns that had
-  # cost cents. Unknown pricing still answers `nil`, and the gate still refuses.
   def estimate_cost(state, %Request{} = request) do
     options =
       state
@@ -751,148 +738,10 @@ defmodule Lemieux.Providers.ReqLLM do
       |> Keyword.merge(request.params)
       |> fast_options(request.model)
 
-    with {:ok, model} <- model(request.model, options),
-         output when is_integer(output) and output >= 0 <- output_reservation(request, model) do
-      {input, cached} = input_estimate(request)
-
-      usage = %{
-        input_tokens: input,
-        output_tokens: output,
-        cached_tokens: cached,
-        cache_creation_tokens: 0,
-        input_includes_cached: true
-      }
-
-      case ReqLLM.Billing.calculate(usage, model, estimate_pricing_context(options)) do
-        {:ok, %{total: total}} ->
-          total
-
-        {:ok, nil} ->
-          fallback_estimate(options, model, input, cached, output)
-      end
-    else
+    case model(request.model, options) do
+      {:ok, model} -> Pricing.estimate(request, model, options)
       _unknown -> nil
     end
-  end
-
-  defp fallback_estimate(options, model, input, cached, output) do
-    if Keyword.has_key?(options, :service_tier),
-      do: nil,
-      else: list_rate_estimate(comparison_catalog(model), input, cached, output)
-  end
-
-  defp comparison_catalog(%{provider: :openai_codex, id: id} = model) do
-    case ReqLLM.model("openai:" <> id) do
-      {:ok, reference} -> reference
-      _unknown -> model
-    end
-  end
-
-  defp comparison_catalog(model), do: model
-
-  # A budget reservation uses the requested tier, never claims that it was the
-  # tier actually billed. Actual usage keeps ReqLLM's returned-tier accounting.
-  defp estimate_pricing_context(options) do
-    context = pricing_context(options)
-
-    case Keyword.get(options, :service_tier) do
-      nil ->
-        context
-
-      tier ->
-        context
-        |> Map.new()
-        |> Map.drop([:service_tier, "service_tier"])
-        |> Map.put(:service_tier, tier)
-    end
-  end
-
-  # The estimate's shape of a usage: the cached share of the input read at the
-  # cache-read rate, no writes, nothing reasoned yet.
-  defp list_rate_estimate(model, input, cached, output) do
-    case list_rates(model) do
-      nil ->
-        nil
-
-      rates ->
-        list_rate_cost(rates, %{
-          input: input - cached,
-          cached: cached,
-          written: 0,
-          output: output,
-          reasoning: 0,
-          reasoning_billed?: false
-        })
-    end
-  end
-
-  # A model's catalog tariff is a list of conditional components — tiers by
-  # input size, a batch or flex or priority rate, a data-residency surcharge —
-  # and `ReqLLM.Billing` prices a request only when it can resolve every
-  # component that could apply. Under Lemieux's default pricing context it
-  # cannot for 34 of the catalog's 8,300 priced models (ReqLLM 1.26, llm_db
-  # 2026.9.8): the current Anthropic frontier (`claude-fable-5-1`,
-  # `claude-opus-5`, `claude-opus-5-5`, `claude-sonnet-5`), OpenAI's gpt-5.6
-  # and gpt-6 families, `google:gemini-3.1-pro-preview`, xAI's grok-4.3 and
-  # later, DeepSeek v4, MiniMax M3 and Alibaba's qwen3.6/3.7, because each
-  # carries a data-residency, flex or priority modifier no context resolves.
-  # So a session under `:max_cost_usd` stopped before its first request —
-  # every metered attempt in a twelve-task benchmark — against models the
-  # catalog does price.
-  #
-  # The model's flat `cost` rates are its list price: what the standard tier
-  # charges, and what the first tier of a long-context tariff charges. When
-  # the full tariff cannot be resolved, a request is priced at list rates
-  # instead, for the estimate and for the usage a direct request reports
-  # (which says so: `pricing.status` is `"list_rates"`), so the gate can run
-  # and the measured cost column stays filled. The assumption is the standard
-  # tier: a request on a tier priced differently (batch at half, priority at
-  # twice), past a long-context threshold, or writing a one-hour cache (twice
-  # the five-minute rate `cost.cache_write` holds) is estimated at list price
-  # rather than refused.
-  #
-  # Rates that cannot be list prices answer `nil`, and the gate refuses as it
-  # always did: none; negative (OpenRouter's routers carry -1,000,000 as a
-  # "priced by whatever answers" sentinel, which would make a cap impossible
-  # to reach); or not in USD (Z.AI's coding plan is priced in credits, and its
-  # zero rates would read as free). Reasoning is priced as `ReqLLM.Billing`
-  # would: at `cost.reasoning` when the model has one, else at the output rate
-  # when the usage says reasoning is billed beside output (Gemini), else not
-  # at all (OpenAI counts it inside `output_tokens`).
-  defp list_rates(%{cost: %{input: input, output: output} = cost, pricing: pricing})
-       when is_number(input) and input >= 0 and is_number(output) and output >= 0 do
-    rates = %{
-      input: input,
-      output: output,
-      cache_read: rate_or(Map.get(cost, :cache_read), input),
-      cache_write: rate_or(Map.get(cost, :cache_write), input),
-      reasoning: Map.get(cost, :reasoning)
-    }
-
-    usd? = Map.get(pricing || %{}, :currency) in [nil, "USD"]
-
-    if usd? and Enum.all?(Map.values(rates), &(is_nil(&1) or (is_number(&1) and &1 >= 0))),
-      do: rates
-  end
-
-  defp list_rates(_model), do: nil
-
-  defp rate_or(rate, _fallback) when is_number(rate), do: rate
-  defp rate_or(_rate, fallback), do: fallback
-
-  defp list_rate_cost(rates, tokens) do
-    reasoning =
-      cond do
-        is_number(rates.reasoning) -> tokens.reasoning * rates.reasoning
-        tokens.reasoning_billed? -> tokens.reasoning * rates.output
-        true -> 0
-      end
-
-    cost =
-      max(tokens.input, 0) * rates.input + tokens.cached * rates.cache_read +
-        tokens.written * rates.cache_write + tokens.output * rates.output + reasoning
-
-    Float.round(cost / 1_000_000, 6)
   end
 
   # `req_llm` prices the usage it reports from the same tariff and leaves the
@@ -925,46 +774,7 @@ defmodule Lemieux.Providers.ReqLLM do
   native details establish availability; a synthetic zero is not a zero hit.
   """
   @spec account_usage(usage :: map(), model :: String.t()) :: map()
-  def account_usage(usage, model) do
-    usage = usage |> json() |> price_at_list_rates(model)
-
-    usage =
-      Map.put_new(usage, "cache_reporting", %{
-        "read" => cache_reported?(usage, "cache_read_tokens", "cached_tokens"),
-        "write" => cache_reported?(usage, "cache_write_tokens", "cache_creation_tokens")
-      })
-
-    if ModelSpec.provider(model) in ~w(openai_codex ollama_cloud zai_coder zai_coding_plan) do
-      # A zero in a credits/subscription catalog is not a free USD tariff.
-      comparison =
-        with true <- whole_usage?(usage),
-             {:ok, catalog} <- ReqLLM.model(comparison_reference(model)),
-             rates when is_map(rates) <- list_rates(catalog) do
-          list_rate_cost(rates, measured_tokens(usage))
-        else
-          _unknown -> nil
-        end
-
-      usage
-      |> Map.drop(["cost", "total_cost"])
-      |> Map.put("cost_basis", "api_equivalent")
-      |> Map.put("cost_reference", comparison_reference(model))
-      |> Map.put("cost_usd", comparison)
-    else
-      usage
-    end
-  end
-
-  defp comparison_reference("openai_codex:" <> id), do: "openai:" <> id
-  defp comparison_reference(model), do: model
-
-  defp cache_reported?(usage, key, alias_key) do
-    usage_count(usage, [key, alias_key]) > 0 or
-      Enum.any?(["input_tokens_details", "prompt_tokens_details"], fn field ->
-        details = Map.get(usage, field) || %{}
-        Enum.any?([key, alias_key], &is_number(Map.get(details, &1)))
-      end)
-  end
+  def account_usage(usage, model), do: Pricing.account_usage(json(usage), model)
 
   @doc """
   Prices reported usage at the model's list rates when `req_llm` left it
@@ -973,8 +783,8 @@ defmodule Lemieux.Providers.ReqLLM do
   The usage comes back with `"cost_usd"` set and `"pricing"` reading
   `%{"status" => "list_rates", "currency" => "USD", "total" => cost}`, so a
   host can tell the number from one `req_llm` priced (`"priced"`). Why list
-  rates stand in, and what they assume, is explained beside the rates
-  themselves above.
+  rates stand in, and what they assume, is explained in the adapter’s
+  pricing module.
 
   Left exactly as reported when `req_llm` did price it; when the model has
   no usable list rates (none, negative, or not in USD); or when the usage is
@@ -988,72 +798,8 @@ defmodule Lemieux.Providers.ReqLLM do
   network.
   """
   @spec price_at_list_rates(usage :: map(), model :: String.t()) :: map()
-  def price_at_list_rates(usage, model) when is_map(usage) and is_binary(model) do
-    usage = json(usage)
-
-    with false <- is_number(Usage.cost_usd(usage)),
-         true <- whole_usage?(usage),
-         {:ok, catalog} <- ReqLLM.model(model),
-         rates when is_map(rates) <- list_rates(catalog) do
-      cost = list_rate_cost(rates, measured_tokens(usage))
-
-      usage
-      |> Map.put("cost_usd", cost)
-      |> Map.put("pricing", %{"status" => "list_rates", "currency" => "USD", "total" => cost})
-    else
-      _unpriced -> usage
-    end
-  end
-
-  defp whole_usage?(usage) do
-    reported? =
-      case Map.get(usage, "usage_reported") do
-        nil ->
-          true
-
-        true ->
-          true
-
-        %{} = reported ->
-          Map.get(reported, "input") != false and Map.get(reported, "output") != false
-
-        _unreported ->
-          false
-      end
-
-    reported? and is_number(usage["input_tokens"]) and is_number(usage["output_tokens"]) and
-      Map.get(usage, "billing_usage_complete") != false
-  end
-
-  # The counts as `json/1` left them: string keys, in the names `req_llm` and
-  # the providers use. OpenAI counts cached and written tokens inside
-  # `input_tokens` and says so with `input_includes_cached`; Anthropic reports
-  # them beside it.
-  defp measured_tokens(usage) do
-    input = usage_count(usage, ["input_tokens"])
-    cached = usage_count(usage, ["cache_read_tokens", "cached_tokens", "cache_read_input_tokens"])
-
-    written =
-      usage_count(usage, [
-        "cache_write_tokens",
-        "cache_creation_tokens",
-        "cache_creation_input_tokens"
-      ])
-
-    uncached =
-      if Map.get(usage, "input_includes_cached") in [true, "true"],
-        do: max(input - cached - written, 0),
-        else: input
-
-    %{
-      input: uncached,
-      cached: cached,
-      written: written,
-      output: usage_count(usage, ["output_tokens"]),
-      reasoning: usage_count(usage, ["reasoning_tokens"]),
-      reasoning_billed?: Map.get(usage, "add_reasoning_to_cost") in [true, "true"]
-    }
-  end
+  def price_at_list_rates(usage, model) when is_map(usage) and is_binary(model),
+    do: Pricing.price_at_list_rates(json(usage), model)
 
   @doc """
   Refuses a request that asks a model for tools it cannot use or whose schemas
@@ -2224,18 +1970,11 @@ defmodule Lemieux.Providers.ReqLLM do
     end
   end
 
-  # Direct calls stream a response rather than submit a batch. Leaving this
-  # known field absent makes a catalog's batch discount unresolved, turning
-  # both budget estimates and reported costs into unknown pricing. Preserve
-  # explicit host context, including an intentionally incomplete one.
-  defp pricing_context(options),
-    do: Keyword.get(options, :pricing_context, %{api: "realtime"})
-
   # stream_object/4 prepares a Req request before stripping stream-only
   # options in ReqLLM 1.26; adding pricing_context there raises an unknown
   # option error. Direct text calls accept this default; routes own theirs.
   defp put_pricing_context(options, %Request{output_schema: nil}),
-    do: Keyword.put_new(options, :pricing_context, pricing_context([]))
+    do: Keyword.put_new(options, :pricing_context, Pricing.pricing_context([]))
 
   defp put_pricing_context(options, %Request{}), do: options
 
@@ -2697,111 +2436,6 @@ defmodule Lemieux.Providers.ReqLLM do
         raise "lemieux executes its own tools; req_llm should never call this"
       end
     )
-  end
-
-  # About four bytes to a token for text, code and the JSON around them. Tool
-  # descriptions and schemas are counted too: they are part of the request even
-  # though they are not transcript entries.
-  @bytes_per_token 4
-
-  # What a turn is assumed to write when nothing better is known: enough for a
-  # long answer or a substantial file, far below the 64K or 128K output limits
-  # of current models, which almost no agent turn approaches.
-  @output_reservation 8_192
-
-  # The input the request will be billed for, and how much of it the provider
-  # will likely read from cache. The last request that reported usage is the
-  # best evidence there is: its measured input, plus the answer it produced
-  # (now part of the conversation), plus whatever was added after it. With no
-  # measurement yet, the whole request is estimated from its bytes and nothing
-  # is assumed cached. The cache share is the one that request observed —
-  # reads only, so a prefix that was being written rather than read is still
-  # priced as ordinary input.
-  defp input_estimate(%Request{} = request) do
-    case last_measured(request.entries) do
-      {usage, after_anchor} ->
-        measured = measured_input(usage)
-        # The measurement already paid for the system prompt and the tools.
-        added_only = %{request | entries: after_anchor, system: nil, tools: []}
-        added = div(Request.input_bytes(added_only), @bytes_per_token)
-        input = max(measured.total + measured.output + added, 1)
-        cached = if measured.total > 0, do: div(input * measured.cached, measured.total), else: 0
-        {input, min(cached, input)}
-
-      nil ->
-        {max(div(Request.input_bytes(request), @bytes_per_token), 1), 0}
-    end
-  end
-
-  defp last_measured(entries) do
-    entries
-    |> Enum.with_index()
-    |> Enum.reverse()
-    |> Enum.find_value(fn
-      {%Entry{type: :assistant, usage: usage}, index} when is_map(usage) ->
-        if measured_input(usage).total > 0, do: {usage, Enum.drop(entries, index + 1)}
-
-      _other ->
-        nil
-    end)
-  end
-
-  # Anthropic reports cache reads and writes beside `input_tokens`; OpenAI
-  # counts cached tokens inside it. `input_includes_cached` says which, as it
-  # does for `Lemieux.Context`.
-  defp measured_input(usage) do
-    input = usage_count(usage, ["input_tokens"])
-    cached = usage_count(usage, ["cache_read_tokens", "cached_tokens"])
-    written = usage_count(usage, ["cache_write_tokens", "cache_creation_tokens"])
-
-    uncached =
-      if Map.get(usage, "input_includes_cached") in [true, "true"],
-        do: max(input - cached - written, 0),
-        else: input
-
-    %{
-      total: uncached + cached + written,
-      cached: cached,
-      output: usage_count(usage, ["output_tokens"]) + usage_count(usage, ["reasoning_tokens"])
-    }
-  end
-
-  defp usage_count(usage, keys) do
-    Enum.find_value(keys, 0, fn key ->
-      case Map.get(usage, key) do
-        count when is_integer(count) and count >= 0 -> count
-        _absent -> nil
-      end
-    end)
-  end
-
-  # An explicit `max_tokens` is the host's own cap and the true ceiling. Without
-  # one, the reservation is realistic: twice the largest answer this
-  # conversation has produced, at least `@output_reservation`, never above what
-  # the model can emit.
-  defp output_reservation(request, model) do
-    case Keyword.get(request.params, :max_tokens) do
-      max_tokens when is_integer(max_tokens) ->
-        max_tokens
-
-      _unset ->
-        observed = 2 * largest_output(request.entries)
-        reservation = max(@output_reservation, observed)
-
-        case get_in(model.limits || %{}, [:output]) do
-          limit when is_integer(limit) and limit > 0 -> min(reservation, limit)
-          _unknown -> reservation
-        end
-    end
-  end
-
-  defp largest_output(entries) do
-    entries
-    |> Enum.flat_map(fn
-      %Entry{type: :assistant, usage: usage} when is_map(usage) -> [measured_input(usage).output]
-      _other -> []
-    end)
-    |> Enum.max(fn -> 0 end)
   end
 
   defp calls(%Message{tool_calls: tool_calls}) when is_list(tool_calls) do
