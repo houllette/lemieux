@@ -132,7 +132,7 @@ defmodule Lemieux.CLI.Config do
 
   @fields ~w(version model providers base_url ixway system sessions_dir context_window web_search
              web_search_providers web_fetch mouse project_mcp delegate a2a_peers theme themes keys processing startup_animation extensions disabled_extensions
-             auto_compaction compaction_price_tiers keep_recent_tokens summary_model systemone_compaction
+             auto_compaction compaction_window_cap compaction_price_tiers keep_recent_tokens summary_model systemone_compaction
              systemone_providers max_turns max_requests max_cost_usd max_total_requests max_total_cost_usd scrub_credentials credential_allowlist hooks
              permissions sandbox mcp_servers mcp_discovery plugin_dirs marketplaces plugins
              extension_options scout_model verify continuation input_modalities notifications program_status_title rex_tab_name
@@ -1067,6 +1067,10 @@ defmodule Lemieux.CLI.Config do
   defp valid_field?("model", value), do: valid_model?(value)
   defp valid_field?("context_window", value), do: is_integer(value) and value > 0
   defp valid_field?("auto_compaction", value), do: is_boolean(value)
+
+  defp valid_field?("compaction_window_cap", value),
+    do: is_nil(value) or (is_integer(value) and value > 0)
+
   defp valid_field?("keep_recent_tokens", value), do: is_integer(value) and value > 0
   defp valid_field?("summary_model", value), do: valid_model?(value)
   defp valid_field?("compaction_price_tiers", value), do: valid_price_tiers?(value)

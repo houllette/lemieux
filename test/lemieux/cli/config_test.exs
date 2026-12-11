@@ -137,6 +137,42 @@ defmodule Lemieux.CLI.ConfigTest do
     assert reason =~ "auto_compaction"
   end
 
+  test "the compaction cap sets the planning window and forecast trigger", %{tmp_dir: dir} do
+    supervisor = :"lmx_config_compaction_#{System.unique_integer([:positive])}"
+
+    for {settings, planning_window, trigger} <- [
+          {%{}, 200_000, 160_000},
+          {%{"compaction_window_cap" => 300_000}, 300_000, 240_000},
+          {%{"compaction_window_cap" => nil}, 392_192, 313_754}
+        ] do
+      path = write_config(dir, Map.put(settings, "context_window", 392_192))
+      assert {:ok, options} = Options.parse(["--config", path])
+
+      assert {:ok, session} =
+               Runtime.start_session(options,
+                 store: JSONL.new(dir),
+                 supervisor: supervisor,
+                 provider: Scripted.new([]),
+                 tools: []
+               )
+
+      assert %{context: %{window: 392_192, planning_window: ^planning_window, compact_at: at}} =
+               Session.info(session)
+
+      assert ceil(planning_window * at) == trigger
+    end
+
+    Supervisor.stop(supervisor)
+  end
+
+  test "the compaction cap must be a positive integer or null", %{tmp_dir: dir} do
+    for value <- [0, -1, 1.5, "300000", false, %{}] do
+      path = write_config(dir, %{"compaction_window_cap" => value})
+      assert {:error, reason} = Config.load(path)
+      assert reason =~ "compaction_window_cap"
+    end
+  end
+
   test "provider models are scoped and validated", %{tmp_dir: dir} do
     path = Path.join(dir, "config.json")
     File.write!(path, ~s({"providers":{"openai":{"model":"openai:gpt-6-sol"}}}))
