@@ -4,6 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "41 8 * * 1"
+  workflow_dispatch:
+    inputs:
+      serial_comparison:
+        description: Compare partitioned coverage with a serial run of the same source and seed
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -15,7 +23,7 @@ permissions:
 # of three quick pushes would get no result. Every main commit therefore
 # keeps a complete one (and saves its caches), so a tag can name any of them.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -40,12 +48,15 @@ env:
 # those triggers.
 
 jobs:
-  # Keep instrumentation in its own lane so ordinary test timing and flake
-  # history stay comparable. Coverage is a PR check, not a surprise after merge.
-  coverage:
-    name: Coverage threshold
+  # Instrumentation stays serial within each isolated runner.
+  coverage-shards:
+    name: Coverage shard ${{ matrix.shard }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -54,32 +65,122 @@ jobs:
         with:
           cache-key: coverage
           python: "true"
-      - uses: ./.github/actions/temper
+      - uses: ./.github/actions/test-shard
         with:
-          phase: restore
-      - name: Run tests with coverage
-        id: tests
-        run: mix test.cover
-      - uses: ./.github/actions/temper
-        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
-        with:
-          phase: report
-      - name: Upload the coverage report
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: coverage
-          path: cover/
-          if-no-files-found: ignore
+          mode: coverage
+          count: "3"
+          index: "${{ matrix.shard }}"
+          artifact: coverage-${{ matrix.shard }}
 
-  test:
-    name: Lint & test
+  coverage-serial:
+    name: Serial coverage comparison
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    if: ${{ github.event_name == 'schedule' || inputs.serial_comparison == true || contains(github.event.pull_request.title, '[serial CI]') }}
+    env:
+      LEMIEUX_COLD_PORTABLE_CONSUMER: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: coverage
+          python: "true"
+      - uses: ./.github/actions/test-shard
+        with:
+          mode: coverage
+          count: "1"
+          index: "1"
+          artifact: serial-cover-1
 
-    # No `services:` block: lemieux's core takes no database dependency, by
-    # design. If one ever appears it belongs to a host, not here.
+  coverage:
+    name: Coverage threshold
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    if: ${{ !cancelled() }}
+    needs: [coverage-shards, coverage-serial]
+    steps:
+      - name: Require all coverage runs
+        env:
+          SHARDS_RESULT: ${{ needs.coverage-shards.result }}
+          SERIAL_RESULT: ${{ needs.coverage-serial.result }}
+          COMPARE: ${{ github.event_name == 'schedule' || inputs.serial_comparison == true || contains(github.event.pull_request.title, '[serial CI]') }}
+        run: |
+          test "$SHARDS_RESULT" = success
+          if [ "$COMPARE" = true ]; then test "$SERIAL_RESULT" = success; fi
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: coverage
+          python: "true"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-*
+          merge-multiple: true
+          path: shard
+      - name: Verify every shard and the case inventory
+        run: python3 scripts/test_shards.py verify coverage 3 shard cover --inventory partitioned-tests.json
+      - name: Enforce the coverage floor and write the report
+        run: mix test.coverage
+      - name: Collect covered line inventory
+        if: needs.coverage-serial.result == 'success'
+        run: mix run --no-start scripts/coverage_lines.exs cover partitioned-lines.json
+      - uses: actions/download-artifact@v8
+        if: needs.coverage-serial.result == 'success'
+        with:
+          name: serial-cover-1
+          path: serial-shard
+      - name: Compare coverage and tests with the serial run
+        if: needs.coverage-serial.result == 'success'
+        run: |
+          python3 scripts/test_shards.py verify coverage 1 serial-shard serial-cover --inventory serial-tests.json
+          mix run --no-start scripts/coverage_lines.exs serial-cover serial-lines.json
+          diff -q serial-tests.json partitioned-tests.json
+          python3 scripts/compare_coverage.py serial-lines.json partitioned-lines.json
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: coverage-report
+          path: cover/*.html
+          if-no-files-found: ignore
 
+  static:
+    name: Compile, lint and docs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: test
+      - name: Check for unused dependencies
+        run: mix deps.unlock --check-unused
+      - name: Compile (warnings as errors)
+        run: mix compile --warnings-as-errors
+      - name: Check formatting
+        run: mix format --check-formatted
+      - name: Check for compile-time dependencies
+        run: mix xref graph --label compile-connected --fail-above 0
+      - name: Credo
+        run: mix credo --strict
+      - name: Check AGENTS.md usage rules are in sync
+        run: mix usage_rules.sync --check
+      - name: Docs (warnings as errors)
+        run: mix docs --warnings-as-errors
+
+  ordinary:
+    name: Ordinary tests shard ${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -88,62 +189,68 @@ jobs:
         with:
           cache-key: test
           python: "true"
-
-      - uses: ./.github/actions/temper
+      - uses: ./.github/actions/test-shard
         with:
-          phase: restore
+          mode: ordinary
+          count: "2"
+          index: "${{ matrix.shard }}"
+          artifact: ordinary-${{ matrix.shard }}
 
-      - name: Check for unused dependencies
-        run: mix deps.unlock --check-unused
+  ordinary-serial:
+    name: Unpartitioned ordinary tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    if: ${{ github.event_name == 'schedule' || inputs.serial_comparison == true || contains(github.event.pull_request.title, '[serial CI]') }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: test
+          python: "true"
+      - uses: ./.github/actions/test-shard
+        with:
+          mode: ordinary
+          count: "1"
+          index: "1"
+          artifact: serial-ordinary-1
 
-      - name: Compile (warnings as errors)
-        run: mix compile --warnings-as-errors
-
-      - name: Check formatting
-        run: mix format --check-formatted
-
-      # Catches runtime deps quietly becoming compile-time deps, which turns
-      # small edits into full recompiles (and hides cyclic coupling).
-      - name: Check for compile-time dependencies
-        run: mix xref graph --label compile-connected --fail-above 0
-
-      - name: Credo
-        run: mix credo --strict
-
-      # AGENTS.md's usage-rules block is generated from deps; fail if a dep
-      # bump left it stale rather than letting agents read outdated rules.
-      # Needs usage_rules in the :test env.
-      - name: Check AGENTS.md usage rules are in sync
-        run: mix usage_rules.sync --check
-
-      - name: Docs (warnings as errors)
-        run: mix docs --warnings-as-errors
-
-      - name: Run tests
-        id: tests
-        run: mix test --warnings-as-errors
-
-      # Multi-node tests are tagged :distributed and excluded from `mix test`
-      # because spawning peer nodes is slow. Run them here so they can't rot.
-      - name: Run distributed tests
+  distributed:
+    name: Distributed tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: test
+          python: "true"
+      - name: Run multi-node suite
         run: mix test.distributed
 
-      # `--sandbox` on Linux is bubblewrap, which the runner image does not
-      # ship, and Ubuntu 24.04's AppArmor forbids the unprivileged user
-      # namespaces it needs. Without these two steps the bubblewrap tests skip,
-      # or accept "could not start a sandbox", and no command ever runs under
-      # the Linux sandbox in CI. LMX_REQUIRE_SANDBOX=1 turns either into a
-      # failure. Last in the job, so the steps above run on the image as is.
+  sandbox:
+    name: Linux bubblewrap tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: test
+          python: "true"
       - name: Install bubblewrap and allow unprivileged user namespaces
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends bubblewrap
-          # The key exists only where AppArmor restricts user namespaces.
           if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-
-      - name: Run the sandbox tests under bubblewrap
+      - name: Run sandbox tests with a working sandbox required
         env:
           LMX_REQUIRE_SANDBOX: "1"
         run: >-
@@ -152,17 +259,49 @@ jobs:
           test/lemieux/environment/sandbox_*_test.exs
           test/lemieux/tools/read_only_bash_test.exs
 
-      - uses: ./.github/actions/temper
-        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+  test:
+    name: Lint & test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    if: ${{ !cancelled() }}
+    needs: [static, ordinary, ordinary-serial, distributed, sandbox]
+    steps:
+      - name: Require every test and lint lane
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          SERIAL_RESULT: ${{ needs.ordinary-serial.result }}
+          COMPARE: ${{ github.event_name == 'schedule' || inputs.serial_comparison == true || contains(github.event.pull_request.title, '[serial CI]') }}
+        run: |
+          if [ "$COMPARE" = true ]; then test "$SERIAL_RESULT" = success; fi
+          for result in $RESULTS; do
+            case "$result" in success|skipped) ;; *) exit 1 ;; esac
+          done
+          test "${{ needs.static.result }}" = success
+          test "${{ needs.ordinary.result }}" = success
+          test "${{ needs.distributed.result }}" = success
+          test "${{ needs.sandbox.result }}" = success
+      - uses: actions/checkout@v7
         with:
-          phase: report
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ordinary-*
+          merge-multiple: true
+          path: shard
+      - name: Verify ordinary test inventory
+        run: python3 scripts/test_shards.py verify ordinary 2 shard unused --inventory partitioned-tests.json
+      - uses: actions/download-artifact@v8
+        if: needs.ordinary-serial.result == 'success'
+        with:
+          name: serial-ordinary-1
+          path: serial-shard
+      - name: Compare against the unpartitioned run
+        if: needs.ordinary-serial.result == 'success'
+        run: |
+          python3 scripts/test_shards.py verify ordinary 1 serial-shard unused --inventory serial-tests.json
+          diff -q serial-tests.json partitioned-tests.json
 
-  # The oldest Elixir minor mix.exs admits, with the full suite: hosts embed on
-  # their own toolchain, and Livebook ships Elixir 1.19 on OTP 28. Pinned to
-  # the newest 1.19 patch because --warnings-as-errors also judges the
-  # compiler, and a type-checker false positive an old patch still has is
-  # not this code's defect. The Hex package job below compiles the package,
-  # as a dependency, on 1.19.0 itself.
+  # Learning replay uses its own fresh, networkless container.
   learning-replay:
     name: Stock learning replay
     runs-on: ubuntu-24.04
@@ -185,18 +324,27 @@ jobs:
         run: >-
           mix test test/lemieux/cli/learning/stock_refinement_test.exs
           test/lemieux/cli/learning/container_test.exs --warnings-as-errors --max-cases 1
+      - name: Check the offline corpus, grader controls and frozen plan
+        run: sh scripts/check_qualification.sh tmp/qualification-preflight
       - name: Retain replay and controller evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: stock-learning-replay
-          path: tmp/Lemieux.CLI.Learning.StockRefinementTest/
+          path: |
+            tmp/Lemieux.CLI.Learning.StockRefinementTest/
+            tmp/qualification-preflight/
           retention-days: 14
 
-  floor:
-    name: Elixir floor (1.19 / OTP 28)
+  # Run the same test inventory on the oldest supported Elixir minor.
+  floor-shards:
+    name: Elixir floor shard ${{ matrix.shard }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -207,22 +355,32 @@ jobs:
           otp-version: "28.5.0.7"
           elixir-version: "1.19.6"
           python: "true"
-
-      - uses: ./.github/actions/temper
+      - uses: ./.github/actions/test-shard
         with:
-          phase: restore
+          mode: ordinary
+          count: "2"
+          index: "${{ matrix.shard }}"
+          artifact: floor-${{ matrix.shard }}
 
-      - name: Compile (warnings as errors)
-        run: mix compile --warnings-as-errors
-
-      - name: Run tests
-        id: tests
-        run: mix test --warnings-as-errors
-
-      - uses: ./.github/actions/temper
-        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+  floor:
+    name: Elixir floor (1.19 / OTP 28)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    if: ${{ !cancelled() }}
+    needs: floor-shards
+    steps:
+      - name: Require both floor shards
+        run: test "${{ needs.floor-shards.result }}" = success
+      - uses: actions/checkout@v7
         with:
-          phase: report
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: floor-*
+          merge-multiple: true
+          path: shard
+      - name: Verify the floor test inventory
+        run: python3 scripts/test_shards.py verify ordinary 2 shard unused
 
   # Dependency and application security live in their own job so a red build
   # here reads as "audit this", not "your code is broken".
@@ -470,3 +628,38 @@ jobs:
             1) echo "No workflow uses a secret or a privileged trigger." ;;
             *) exit "$status" ;;
           esac
+
+  source-receipt:
+    name: Record validated PR tree
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: [test, coverage, floor, security, dialyzer, learning-replay, package, examples, release-host, docs-links, public-text, workflows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 scripts/ci_source_receipt.py --publish source-receipt.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: source-receipt
+          path: source-receipt.json
+          retention-days: 7
+          if-no-files-found: error
+
+  observe-source-reuse:
+    name: Observe matching PR validation
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_source_receipt.py

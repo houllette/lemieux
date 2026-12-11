@@ -65,10 +65,12 @@ COMMAND_TIMEOUT_S = 900
 
 
 def run(command, cwd, env, log=None):
+    started = time.monotonic()
     result = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True,
                             timeout=COMMAND_TIMEOUT_S)
     if log:
         log.write_text(result.stdout + result.stderr)
+        print(f"{log.stem}: {time.monotonic() - started:.1f}s", flush=True)
     if result.returncode:
         raise RuntimeError(f"{command[0]} failed: {result.stdout[-2000:]} {result.stderr[-2000:]}")
     return result.stdout.strip()
@@ -373,7 +375,7 @@ def synthetic():
         tui = checkout / "lib/lemieux/tui.ex"
         patched(tui, 'Notices.say(state, :info, notice)', 'Notices.say(state, :info, "[upgrade-smoke] " <> notice)')
         print("building version B and reviewed test path", flush=True)
-        run(MIX + ["compile", "--force"], dist, env)
+        run(MIX + ["compile", "--force"], dist, env, scratch / "compile-b.log")
         run(MIX + ["release", "--overwrite"], dist, env, scratch / "build-b.log")
         b_root = dist / "_build/prod/rel/lmx"
         plan = {}

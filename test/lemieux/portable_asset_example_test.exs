@@ -11,15 +11,33 @@ defmodule Lemieux.PortableAssetExampleTest do
        ctx do
     output = Path.join(ctx.tmp_dir, "review")
     options = [stderr_to_stdout: true, env: [{"MIX_ENV", Atom.to_string(Mix.env())}]]
+    reuse? = System.get_env("LEMIEUX_COLD_PORTABLE_CONSUMER") != "1"
+
+    args = [
+      "run",
+      "--no-compile",
+      "--no-start",
+      "examples/portable_asset.exs",
+      "--output",
+      output
+    ]
+
+    args = if reuse?, do: args ++ ["--reuse-dependencies"], else: args
 
     {log, status} =
       System.cmd(
         "mix",
-        ["run", "--no-compile", "--no-start", "examples/portable_asset.exs", "--output", output],
+        args,
         options
       )
 
     assert status == 0, log
+
+    timings = JSON.decode!(File.read!(Path.join(output, "consumer/timings.json")))
+    refute "lemieux" in timings["warmed_hex_apps"]
+    refute "portable_procedure" in timings["warmed_hex_apps"]
+    assert Enum.empty?(timings["warmed_hex_apps"]) == not reuse?
+
     report = JSON.decode!(File.read!(Path.join(output, "review.json")))
     assert :ok = Contract.verify_digest(report, "sha256")
     assert report["driver_sha256"] == Contract.sha256(File.read!("examples/portable_asset.exs"))

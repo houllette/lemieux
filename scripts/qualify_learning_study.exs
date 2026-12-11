@@ -11,6 +11,7 @@ alias Lemieux.CLI.Learning.QualificationHost, as: Host
 alias Lemieux.CLI.Learning.Recording
 alias Lemieux.CLI.Learning.Repositories
 alias Lemieux.CLI.Learning.Reflection
+alias Lemieux.CLI.Learning.RunTiming
 alias Lemieux.CLI.Learning.StudyBudget
 alias Lemieux.CLI.Learning.StudyAllowance
 alias Lemieux.CLI.Learning.StudyPlanning
@@ -23,6 +24,7 @@ alias Lemieux.Learning.Qualification.Endpoints
 alias Lemieux.Providers.ReqLLM
 alias Lemieux.Providers.Scripted
 
+started = System.monotonic_time(:microsecond)
 Code.require_file(Application.app_dir(:lemieux, "priv/qualification/reference.exs"))
 
 {opts, [], []} =
@@ -539,6 +541,7 @@ registration = %{
 }
 
 :ok = Installation.write(Path.join(root, "registration.json"), registration)
+setup_us = System.monotonic_time(:microsecond) - started
 
 if planning do
   review = StudyPlanning.review(registration, study_limits)
@@ -553,13 +556,18 @@ else
 
   auth = if live, do: Path.join(root, ".auth/oauth.json")
   System.at_exit(fn _ -> if auth, do: CodexAuth.cleanup(auth) end)
+  {:ok, timings} = Agent.start_link(fn -> %{"setup_us" => setup_us} end)
+  config = Map.put(config, :timings, timings)
 
   try do
     if study_allowance && is_nil(StudyAllowance.admission_tokens(study_allowance)),
       do: raise("Shared allowance has uncovered unmeasured usage; admission remains closed")
 
     if live do
-      {:ok, ^auth, _summary} = CodexAuth.prepare(path: auth, min_validity_hours: 2)
+      {:ok, ^auth, _summary} =
+        RunTiming.measure(timings, "auth_setup_us", fn ->
+          CodexAuth.prepare(path: auth, min_validity_hours: 2)
+        end)
     end
 
     execute = fn context, config ->
@@ -579,7 +587,8 @@ else
                   response_metadata: [headers: ["x-request-id", "x-openai-request-id"]]
                 ),
                 role: role,
-                cost_mode: :quota
+                cost_mode: :quota,
+                timings: timings
               )
 
             research ->
@@ -666,7 +675,9 @@ else
           do: "report",
           else: "#{payload["repetition"]}-#{task_id}-#{payload["arm"]}-#{event}"
 
-      Installation.write(Path.join(root, name <> ".json"), payload)
+      RunTiming.measure(timings, "evidence_write_us", fn ->
+        Installation.write(Path.join(root, name <> ".json"), payload)
+      end)
     end
 
     warmup =
@@ -829,7 +840,11 @@ else
     :ok = Installation.write(Path.join(root, "report.json"), report)
 
     if stage == "mechanism" do
-      {:ok, mechanism} = Mechanism.audit(root, plan, report)
+      {:ok, mechanism} =
+        RunTiming.measure(timings, "evidence_verify_us", fn ->
+          Mechanism.audit(root, plan, report)
+        end)
+
       :ok = Installation.write(Path.join(root, "mechanism.json"), mechanism)
 
       IO.puts(
@@ -843,6 +858,16 @@ else
       true = report["mechanics"] == "passed"
     end
 
+    :ok =
+      Installation.write(Path.join(root, "timings.json"), %{
+        "source" => String.trim(revision),
+        "plan_sha256" => plan["sha256"],
+        "report_sha256" => report["sha256"],
+        "wall_us" => System.monotonic_time(:microsecond) - started,
+        "phase_us" => Agent.get(timings, & &1),
+        "provider" => if(live, do: "authorized_hosted", else: "scripted")
+      })
+
     IO.puts(
       JSON.encode!(
         Map.take(
@@ -855,6 +880,7 @@ else
     if stage == "calibration" and report["execution_complete"] != true,
       do: raise("Calibration incomplete; retained report cannot establish difficulty or headroom")
   after
+    Agent.stop(timings)
     if auth, do: CodexAuth.cleanup(auth)
     if study_allowance, do: StudyAllowance.close(study_allowance)
   end

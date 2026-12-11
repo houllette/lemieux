@@ -15,6 +15,7 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
   alias Lemieux.CLI.Learning.Leases
   alias Lemieux.CLI.Learning.RefinementLesson
   alias Lemieux.CLI.Learning.Reflection
+  alias Lemieux.CLI.Learning.RunTiming
   alias Lemieux.CLI.Learning.WorkspaceEvidence
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime.Evaluation
@@ -385,7 +386,12 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
 
     metered = if config[:meter], do: Agent.get(config.meter, & &1)
     evidence = Map.put(evidence, "physical_dispatches", metered)
-    :ok = Installation.write(Path.join(dir, "evidence.json"), evidence)
+
+    :ok =
+      RunTiming.measure(config[:timings], "evidence_write_us", fn ->
+        Installation.write(Path.join(dir, "evidence.json"), evidence)
+      end)
+
     accounting = evidence["controller"]["accounting"]
 
     row = %{
@@ -1264,8 +1270,11 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
 
   defp reflection_assets(result), do: result[:asset_search]
 
-  defp fixture_grade(config, fixture, cwd),
-    do: Map.get(config, :fixture_module, Fixtures).grade(fixture, cwd, config.environment)
+  defp fixture_grade(config, fixture, cwd) do
+    RunTiming.measure(config[:timings], "grader_us", fn ->
+      Map.get(config, :fixture_module, Fixtures).grade(fixture, cwd, config.environment)
+    end)
+  end
 
   @spec token_bound(term()) :: pos_integer()
   def token_bound(%Request{} = request),
