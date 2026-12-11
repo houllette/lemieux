@@ -41,7 +41,10 @@ def matching_receipt(receipt, run, pr, source, parent, repo):
 
 def observe():
     source = identity()
-    parents = git("show", "-s", "--format=%P", "HEAD").split()
+    # A shallow checkout hides the parent from Git's history traversal.
+    headers = git("cat-file", "commit", source["commit"]).split("\n\n", 1)[0]
+    parents = [line.removeprefix("parent ") for line in headers.splitlines()
+               if line.startswith("parent ")]
     if len(parents) != 1:
         return None
     repo = os.environ["GITHUB_REPOSITORY"]
