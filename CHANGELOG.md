@@ -31,6 +31,11 @@ API.
   [reviewer](examples/agents/pr-review/README.md) and
   [activity digest](examples/agents/activity-digest/README.md) show how a host
   receives a validated result and owns its delivery.
+- Bind a reusable agent to a Slack thread or application inbox with
+  `Lemieux.Agent.Channel`. Inspect declared tools and triggers offline with
+  `lmx explain --agent DIR`. Existing one-shot directories work unchanged.
+  The [review chat example](examples/agents/review-chat/README.md) covers
+  follow-ups, approvals and delivery retries.
 - Portable profiles accept `--no-delegate` to withhold the CLI scout and pass
   whole-number temperatures to the provider as floats.
 

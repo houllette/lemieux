@@ -612,7 +612,8 @@ defmodule Lemieux.CLI.Help do
     Usage: lmx [COMMAND] [options] — every option
 
     Run options:
-          --agent DIR      Use profile.json and result.schema.json from DIR.
+          --agent DIR      Run a definition with result.schema.json, or inspect
+                           tools and channels with lmx explain --agent DIR.
                            The agent selects its model, prompt and tools.
           --output-schema FILE
                            Validate final JSON against a local object schema;

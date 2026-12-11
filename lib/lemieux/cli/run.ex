@@ -173,7 +173,8 @@ defmodule Lemieux.CLI.Run do
 
   defp load_agent(dir, options, opts) do
     with :ok <- agent_flags(options.given, opts),
-         {:ok, definition} <- Definition.load(dir, Keyword.take(opts, [:tool_registry])) do
+         {:ok, definition} <- Definition.load(dir, Keyword.take(opts, [:tool_registry])),
+         %{} <- definition.contract do
       # Select the data files before resolving routes. Loading personal executable
       # extensions here would let a different machine change the agent's tools.
       options = %{
@@ -189,6 +190,9 @@ defmodule Lemieux.CLI.Run do
       opts = Keyword.merge(opts, extension_profile: definition.profile, extension_name: dir)
       {:ok, options, opts, definition.contract}
     else
+      nil ->
+        {:error, "lmx run --agent requires result.schema.json"}
+
       {:error, {path, reason}} ->
         {:error, "Cannot load --agent file #{inspect(path)}: #{inspect(reason)}"}
 
