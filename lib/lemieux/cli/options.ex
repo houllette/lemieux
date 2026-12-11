@@ -276,7 +276,17 @@ defmodule Lemieux.CLI.Options do
     sandbox: :boolean
   ]
 
-  @memory [agent_memory: :string, recall_key: [:string, :keep]]
+  @memory [
+    agent_memory: :string,
+    recall_key: [:string, :keep],
+    require_recall_key: [:string, :keep],
+    memory_access: :string,
+    memory_max_bytes: :integer,
+    memory_timeout_ms: :integer
+  ]
+  @doc false
+  @spec memory_flags() :: [atom()]
+  def memory_flags, do: Keyword.keys(@memory)
 
   @command_switches %{
     # `--prompt` is read from `given` by `Lemieux.CLI.TUI` alone, as

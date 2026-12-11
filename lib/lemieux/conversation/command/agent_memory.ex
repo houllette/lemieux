@@ -1,6 +1,6 @@
 defmodule Lemieux.Conversation.Command.AgentMemory do
   @moduledoc """
-  Inspects and withdraws agent-selected memories without sending a model request.
+  Manages cited decisions without sending a model request.
   The active tool carries the same lifetime ceiling and directory the loop uses.
   The entry ID on a withdrawal protects a correction written since the person
   last inspected the record.
@@ -12,22 +12,30 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   alias Lemieux.Extensions.AgentMemory.{Storage, Tool}
   alias Lemieux.Session
 
-  @usage "/agent-memory list session|project · show SCOPE KEY · forget SCOPE KEY ENTRY_ID"
+  @usage "/agent-memory list session|project · show SCOPE KEY · set SCOPE KEY TEXT · replace SCOPE KEY ENTRY_ID TEXT · forget SCOPE KEY ENTRY_ID · status SCOPE · prune SCOPE"
 
   @impl true
   def spec do
     %{
       name: "agent-memory",
-      description: "inspect or forget what the agent saved",
+      description: "inspect, set, correct or forget saved decisions",
       accepts_arguments?: true,
       action: {:agent_memory_list, "session"},
       actions: [
+        {:agent_memory_status, "SCOPE"},
+        {:agent_memory_prune, "SCOPE"},
+        {:agent_memory_set, "SCOPE", "KEY", "TEXT", nil, nil},
         {:agent_memory_show, "SCOPE", "KEY"},
         {:agent_memory_forget, "SCOPE", "KEY", "ENTRY_ID"}
       ],
       subcommands: [
         {"list SCOPE", {:agent_memory_list, "session"}},
         {"show SCOPE KEY", {:agent_memory_show, "SCOPE", "KEY"}},
+        {"status SCOPE", {:agent_memory_status, "SCOPE"}},
+        {"prune SCOPE", {:agent_memory_prune, "SCOPE"}},
+        {"set SCOPE KEY TEXT", {:agent_memory_set, "SCOPE", "KEY", "TEXT", nil, nil}},
+        {"replace SCOPE KEY ENTRY_ID TEXT",
+         {:agent_memory_set, "SCOPE", "KEY", "TEXT", "ENTRY_ID", nil}},
         {"forget SCOPE KEY ENTRY_ID", {:agent_memory_forget, "SCOPE", "KEY", "ENTRY_ID"}}
       ]
     }
@@ -35,23 +43,37 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
 
   @impl true
   def parse(arguments, _conversation) do
-    case String.split(arguments) do
-      [] ->
-        [{:agent_memory_list, "session"}]
-
-      ["list", scope] when scope in ~w(session project) ->
-        [{:agent_memory_list, scope}]
-
-      ["show", scope, key] when scope in ~w(session project) ->
-        [{:agent_memory_show, scope, key}]
-
-      ["forget", scope, key, id] when scope in ~w(session project) ->
-        [{:agent_memory_forget, scope, key, id}]
-
-      _ ->
-        [{:say, @usage}]
-    end
+    parse_words(String.split(arguments), String.trim(arguments))
   end
+
+  defp parse_words([], _), do: [{:agent_memory_list, "session"}]
+
+  defp parse_words(["list", scope], _) when scope in ~w(session project),
+    do: [{:agent_memory_list, scope}]
+
+  defp parse_words(["status", scope], _) when scope in ~w(session project),
+    do: [{:agent_memory_status, scope}]
+
+  defp parse_words(["prune", scope], _) when scope in ~w(session project),
+    do: [{:agent_memory_prune, scope}]
+
+  defp parse_words(["show", scope, key], _) when scope in ~w(session project),
+    do: [{:agent_memory_show, scope, key}]
+
+  defp parse_words(["forget", scope, key, id], _) when scope in ~w(session project),
+    do: [{:agent_memory_forget, scope, key, id}]
+
+  defp parse_words(["set", scope, key, _ | _], input) when scope in ~w(session project) do
+    [_, _, _, text] = String.split(input, ~r/\s+/, parts: 4)
+    [{:agent_memory_set, scope, key, text, nil, nil}]
+  end
+
+  defp parse_words(["replace", scope, key, id, _ | _], input) when scope in ~w(session project) do
+    [_, _, _, _, text] = String.split(input, ~r/\s+/, parts: 5)
+    [{:agent_memory_set, scope, key, text, id, nil}]
+  end
+
+  defp parse_words(_, _), do: [{:say, @usage}]
 
   @impl true
   def perform(acc, %Dispatch{session: nil} = host, _action),
@@ -63,6 +85,10 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
 
       result =
         case {elem(action, 1), tool} do
+          {_, %{access: :read_only}}
+          when elem(action, 0) in [:agent_memory_set, :agent_memory_forget, :agent_memory_prune] ->
+            {:error, "Memory is read-only."}
+
           {"session", %{mode: mode}} when mode in [:session, :project] ->
             manage({:session, host.session}, action)
 
@@ -79,47 +105,71 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   end
 
   @doc "Performs an operator action against an already resolved target. Also used by the headless CLI."
-  @spec manage(target :: Storage.target(), action :: tuple()) :: {:ok | :error, String.t()}
-  def manage(target, action) do
+  @spec manage(target :: Storage.target(), action :: tuple(), format :: :text | :json) ::
+          {:ok | :error, String.t()}
+  def manage(target, action, format \\ :text) do
     case operation(target, action) do
       {:error, :unsupported_platform} ->
         {:error, "Project memory needs macOS or Linux. On Windows, use lmx under WSL2."}
 
       {:error, :conflict} ->
-        {:error, "The saved entry changed. List it again before forgetting."}
+        {:error, "The saved entry changed. List it again before making a change."}
 
       {:error, :not_found} ->
         {:error, "No matching saved entry."}
 
+      {:error, :capacity} ->
+        {:error, "Memory is full. Check status, then prune expired and withdrawn records."}
+
       {:error, reason} ->
         {:error, "Memory unavailable (#{Sanitize.visible(inspect(reason))})."}
 
-      result ->
-        result
+      {:ok, data} when format == :json ->
+        {:ok, JSON.encode!(data)}
+
+      {:ok, data} ->
+        {:ok, render(data, elem(action, 1))}
     end
   end
 
-  defp operation(target, {:agent_memory_list, scope}) do
-    with {:ok, rows} <- Storage.list(target) do
-      case rows do
-        [] -> {:ok, "No saved #{scope} memories."}
-        rows -> {:ok, Enum.map_join(rows, "\n", &reference/1)}
-      end
-    end
+  defp operation(target, {:agent_memory_list, _scope}) do
+    with {:ok, rows} <- Storage.list(target),
+         do: {:ok, Enum.map(rows, &Map.delete(&1, "excerpt"))}
   end
 
-  defp operation(target, {:agent_memory_show, _scope, key}) do
-    with {:ok, row} <- Storage.recall(target, key) do
-      {:ok, reference(row) <> "\n" <> Sanitize.visible(row["excerpt"])}
-    end
+  defp operation(target, {:agent_memory_show, _, key}), do: Storage.recall(target, key)
+
+  defp operation(target, {:agent_memory_set, _, key, text, id, ttl}) do
+    with {:ok, row} <- Storage.set(target, key, text, id, ttl),
+         do: {:ok, Map.delete(row, "excerpt")}
   end
 
-  defp operation(target, {:agent_memory_forget, scope, key, id}) do
-    with :ok <- Storage.forget(target, key, id),
-         do: {:ok, "Forgot #{scope} memory #{Sanitize.visible(key)}."}
+  defp operation(target, {:agent_memory_status, _}), do: Storage.status(target)
+
+  defp operation(target, {:agent_memory_prune, _}) do
+    with :ok <- Storage.prune(target), do: Storage.status(target)
   end
+
+  defp operation(target, {:agent_memory_forget, _, key, id}) do
+    with :ok <- Storage.forget(target, key, id), do: {:ok, %{"forgotten" => key}}
+  end
+
+  defp render([], scope), do: "No saved #{scope} memories."
+  defp render(rows, _) when is_list(rows), do: Enum.map_join(rows, "\n", &reference/1)
+
+  defp render(%{"forgotten" => key}, scope),
+    do: "Forgot #{scope} memory #{Sanitize.visible(key)}."
+
+  defp render(%{"active" => _} = counts, _),
+    do: counts |> Enum.sort() |> Enum.map_join(" · ", fn {name, n} -> "#{name} #{n}" end)
+
+  defp render(%{"excerpt" => text} = row, _), do: reference(row) <> "\n" <> Sanitize.visible(text)
+  defp render(row, _), do: "Saved " <> reference(row)
 
   defp reference(row) do
-    "#{Sanitize.visible(row["key"])} · session #{Sanitize.visible(row["session_id"])} · entry #{Sanitize.visible(row["entry_id"])}"
+    source = if row["origin"] == "operator", do: "operator", else: "session #{row["session_id"]}"
+    path = if row["path"], do: " · #{row["path"]}", else: ""
+    expiry = if row["expires_at"], do: " · expires #{row["expires_at"]}", else: ""
+    Sanitize.visible("#{row["key"]} · #{source} · entry #{row["entry_id"]}#{path}#{expiry}")
   end
 end

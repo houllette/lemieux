@@ -70,6 +70,9 @@ defmodule Lemieux.CLI.ProgramResume do
   @boolean_flags [:sandbox, :delegate, :elixir, :user_extensions, :web_fetch, :mouse]
   @value_flags [
     :agent_memory,
+    :memory_access,
+    :memory_max_bytes,
+    :memory_timeout_ms,
     :permission_mode,
     :max_turns,
     :max_requests,
@@ -90,7 +93,7 @@ defmodule Lemieux.CLI.ProgramResume do
         {:cont, {:ok, [flag(key, value) | flags]}}
 
       {key, value}, {:ok, flags} when key in @value_flags ->
-        {:cont, {:ok, [flag(key, true), value | flags]}}
+        {:cont, {:ok, [flag(key, true), to_string(value) | flags]}}
 
       _unsupported, _acc ->
         {:halt, :unsupported}

@@ -57,7 +57,11 @@ defmodule Lemieux.CLI.AgentMemoryTest do
 
     assert report["diagnostics"]["agent_memory"] == %{
              "mode" => "project",
-             "recall_keys" => ["export.format"]
+             "recall_keys" => ["export.format"],
+             "access" => "read-write",
+             "required" => false,
+             "max_bytes" => 16_384,
+             "timeout_ms" => 150
            }
 
     refute File.exists?(Path.join(ctx.state, "agent-memory"))
@@ -240,5 +244,98 @@ defmodule Lemieux.CLI.AgentMemoryTest do
     capture_io(fn ->
       capture_io(:stderr, fn -> assert CLI.run(argv, opts) == :ok end)
     end)
+  end
+
+  test "a last-minute workspace change cannot rebind a prepared memory grant", ctx do
+    {:ok, options} =
+      Options.parse(~w(--config none --agent-memory project --no-sandbox), command: :run)
+
+    {:ok, prepared} =
+      Runtime.prepare(options, Keyword.put(ctx.runtime, :provider, Scripted.new([])))
+
+    assert {:error, message} = Runtime.start(prepared, cwd: ctx.tmp_dir)
+    assert message =~ "workspace"
+  end
+
+  test "piped context is ineligible but command line instructions are still recordable", ctx do
+    quote = "Use quartz for exports."
+
+    for {parts, stdin, allowed} <- [
+          {["Inspect", "-"], quote, false},
+          {[quote, "-"], "background", true}
+        ] do
+      args = %{
+        "action" => "record",
+        "lifetime" => "project",
+        "key" => "export.format",
+        "excerpt" => quote
+      }
+
+      provider =
+        Scripted.new([Scripted.tool_call("r", "agent_memory", args), Scripted.complete("done")])
+
+      report = json_run(ctx, provider, parts, stdin: stdin)
+      assert report["memory"]["recorded"] == if(allowed, do: ["export.format"], else: [])
+      target = {:project, AgentMemory.directory(ctx.state, ctx.work)}
+      assert match?({:ok, _}, Storage.recall(target, "export.format")) == allowed
+    end
+  end
+
+  test "required recall refuses a missing key before inference, best effort reports the miss",
+       ctx do
+    provider = Scripted.new([Scripted.complete("done")])
+
+    assert %{"exit_status" => 0, "memory" => %{"outcome" => "not_found"}} =
+             json_run(ctx, provider, ~w(--recall-key missing export))
+
+    assert %{"exit_status" => status, "memory" => %{"outcome" => "not_found"}} =
+             json_run(ctx, provider, ~w(--require-recall-key missing export))
+
+    assert status != 0
+    assert length(Scripted.requests(provider)) == 1
+  end
+
+  defp json_run(ctx, provider, args, overrides \\ []) do
+    opts = Keyword.merge(ctx.runtime, [provider: provider] ++ overrides)
+
+    argv = [
+      "run",
+      "--config",
+      ctx.config,
+      "--model",
+      "test:model",
+      "--no-sandbox",
+      "--output-format",
+      "json",
+      "--agent-memory",
+      "project" | args
+    ]
+
+    {json, _stderr} = with_io(:stderr, fn -> capture_io(fn -> CLI.run(argv, opts) end) end)
+    JSON.decode!(json)
+  end
+
+  test "a read-only grant survives picking a session, and required keys use the explicit byte budget",
+       ctx do
+    target = {:project, AgentMemory.directory(ctx.state, ctx.work)}
+    keys = Enum.map(1..8, &"key#{&1}")
+    for key <- keys, do: assert({:ok, _} = Storage.set(target, key, String.duplicate(key, 100)))
+    flags = ~w(--memory-access read-only) ++ Enum.flat_map(keys, &["--require-recall-key", &1])
+    provider = Scripted.new([Scripted.complete("done")])
+    report = json_run(ctx, provider, flags ++ ["export"])
+    assert report["memory"]["recalled"] == keys
+    assert report["memory"]["added_bytes"] > 2048
+    assert [%{"delivered" => true}] = report["memory"]["receipts"]
+    report = json_run(ctx, provider, flags ++ ~w(--memory-max-bytes 512 export))
+    assert report["memory"]["outcome"] == "over_budget"
+    assert [request] = Scripted.requests(provider)
+    refute request.system =~ "action=record"
+    tool = Enum.find(request.tools, &is_struct(&1, Lemieux.Extensions.AgentMemory.Tool))
+    assert tool.access == :read_only
+    assert {:error, _} = tool.__struct__.run(tool, %{"action" => "forget"}, %{})
+    {:ok, opts} = Options.parse(~w(--config none --agent-memory project) ++ flags, command: :tui)
+    resumed = Runtime.resume_options(opts, "session")
+    assert Keyword.get_values(resumed.given, :require_recall_key) == keys
+    assert resumed.given[:memory_access] == "read-only"
   end
 end

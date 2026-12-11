@@ -47,7 +47,9 @@ defmodule Lmx.CLITest do
       end)
       |> JSON.decode!()
 
-    assert report["diagnostics"]["agent_memory"] == %{"mode" => "session", "recall_keys" => []}
+    assert %{"mode" => "session", "recall_keys" => [], "access" => "read-write"} =
+             report["diagnostics"]["agent_memory"]
+
     assert Enum.any?(report["tools"], &(&1["name"] == "agent_memory"))
   end
 

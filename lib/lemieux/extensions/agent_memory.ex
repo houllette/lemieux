@@ -18,6 +18,13 @@ defmodule Lemieux.Extensions.AgentMemory do
   conversation within the source memory byte budget. Project evidence is
   queried by the tool, or the host can select up to eight exact `:recall_keys`.
   Those keys take precedence over session continuity and resolve as one batch.
+  Use `:required` to block dispatch on a miss. Set `:max_bytes` (default
+  16,384 for explicit keys and 2,048 otherwise) or `:timeout_ms` (default
+  150) to bound preparation. Set `access: :read_only` to disable mutations.
+  For a host-bound durable policy, pass a `Lemieux.Memory` grant as `:memory`
+  in place of `:directory`. Its policy governs durable records. Session
+  storage remains local. Manage named grants through the host API.
+
   Receipts use `Lemieux.Extensions.SourceMemory`. Forgetting changes future
   recall; the original transcript and earlier dispatches have their own lifetime.
   """
@@ -27,22 +34,47 @@ defmodule Lemieux.Extensions.AgentMemory do
   alias Lemieux.Extensions.AgentMemory.{Storage, Tool}
   alias Lemieux.Extensions.SourceMemory
   alias Lemieux.Extensions.SourceMemory.Index
+  alias Lemieux.Extensions.Workflow
   alias Lemieux.Harness
   alias Lemieux.Hooks
+  alias Lemieux.Memory
   alias Lemieux.Session
   alias Lemieux.Tool.Descriptor
 
   @impl true
   def init(opts) do
-    with {:ok, opts} <- Keyword.validate(opts, [:mode, :directory, recall_keys: [], commands: []]),
+    with {:ok, opts} <-
+           Keyword.validate(opts, [
+             :mode,
+             :directory,
+             :memory,
+             recall_keys: [],
+             commands: [],
+             access: :read_write,
+             required: false,
+             max_bytes: nil,
+             timeout_ms: 150
+           ]),
          mode when mode in [:session, :project] <- opts[:mode],
-         true <- valid_directory?(mode, opts[:directory]),
+         true <- valid_target?(mode, opts[:directory], opts[:memory], opts[:commands]),
          true <- valid_keys?(mode, opts[:recall_keys]),
          true <- is_list(opts[:commands]),
+         true <- opts[:access] in [:read_only, :read_write],
+         true <- is_boolean(opts[:required]) and (not opts[:required] or opts[:recall_keys] != []),
+         true <- is_nil(opts[:max_bytes]) or opts[:max_bytes] in 1..65_536,
+         true <- opts[:timeout_ms] in 1..10_000,
          :ok <- supported(mode) do
       {:ok,
        %{
-         tool: %Tool{mode: mode, directory: opts[:directory]},
+         tool: %Tool{
+           mode: mode,
+           directory: opts[:directory],
+           access: access(opts),
+           memory: opts[:memory]
+         },
+         required: opts[:required],
+         max_bytes: opts[:max_bytes] || if(opts[:recall_keys] == [], do: 2048, else: 16_384),
+         timeout_ms: opts[:timeout_ms],
          keys: opts[:recall_keys],
          commands: opts[:commands]
        }}
@@ -64,7 +96,14 @@ defmodule Lemieux.Extensions.AgentMemory do
 
   @impl true
   def describe(state),
-    do: %{"mode" => Atom.to_string(state.tool.mode), "recall_keys" => state.keys}
+    do: %{
+      "mode" => Atom.to_string(state.tool.mode),
+      "recall_keys" => state.keys,
+      "access" => if(state.tool.access == :read_only, do: "read-only", else: "read-write"),
+      "required" => state.required,
+      "max_bytes" => state.max_bytes,
+      "timeout_ms" => state.timeout_ms
+    }
 
   @doc "Whether a name is a bounded, portable agent-memory key."
   @spec valid_key?(key :: term()) :: boolean()
@@ -75,10 +114,17 @@ defmodule Lemieux.Extensions.AgentMemory do
   defp supported(:project),
     do: if(Index.disk_supported?(), do: :ok, else: {:error, :unsupported_platform})
 
-  defp valid_directory?(:session, directory), do: is_nil(directory)
+  defp valid_target?(:session, nil, nil, _), do: true
 
-  defp valid_directory?(:project, directory),
+  defp valid_target?(:project, directory, nil, _),
     do: is_binary(directory) and Path.type(directory) == :absolute
+
+  defp valid_target?(:project, nil, %Memory{target: {:project, _}}, []), do: true
+  defp valid_target?(_, _, _, _), do: false
+
+  defp access(opts) do
+    if match?(%Memory{access: :read_only}, opts[:memory]), do: :read_only, else: opts[:access]
+  end
 
   defp valid_keys?(:session, keys), do: keys == []
 
@@ -89,29 +135,49 @@ defmodule Lemieux.Extensions.AgentMemory do
 
   defp prepare(request, ctx, state) do
     cond do
-      state.tool not in request.tools ->
-        {:ok, request}
-
       Tool.ordinary_turn?(ctx) ->
-        request |> guide(state.tool.mode) |> audit_sources() |> recall(ctx, state)
+        prepare_ordinary(request, ctx, state)
+
+      state.required and is_nil(ctx[:aside]) and ctx.session_id == ctx.root_session_id ->
+        {:deny, "required memory unavailable for this input"}
 
       true ->
-        {:ok,
-         %{
-           request
-           | tools: List.delete(request.tools, state.tool)
-         }}
+        {:ok, %{request | tools: List.delete(request.tools, state.tool)}}
     end
   end
 
-  defp guide(request, mode) do
-    instruction =
-      "Consider calling agent_memory with lifetime=session for a useful current-task constraint. " <>
-        project_instruction(mode) <>
-        "Use a supplied cited decision directly. If a past agreement is missing, use agent_memory to look it up. " <>
-        "Only say something was saved after a successful record call. Skip trivial or sensitive information."
+  defp prepare_ordinary(request, ctx, state) do
+    cond do
+      state.tool in request.tools ->
+        request |> prepare_tool(ctx, state.tool) |> recall(ctx, state)
 
+      state.keys != [] ->
+        recall(request, ctx, state)
+
+      true ->
+        {:ok, request}
+    end
+  end
+
+  defp prepare_tool(request, _ctx, %{access: :read_only}),
+    do: guide(request, "Use recalled evidence as historical data. Memory is read-only.")
+
+  defp prepare_tool(request, ctx, tool) do
+    case Workflow.read(ctx.session) do
+      {:ok, %{value: %{"phase" => phase}}} when phase in ~w(planning review) -> request
+      _ -> request |> guide(instruction(tool.mode)) |> audit_sources()
+    end
+  end
+
+  defp guide(request, instruction) do
     %{request | system: Enum.join(Enum.reject([request.system, instruction], &is_nil/1), "\n\n")}
+  end
+
+  defp instruction(mode) do
+    "Consider calling agent_memory with lifetime=session for a useful current-task constraint. " <>
+      project_instruction(mode) <>
+      "Use a supplied cited decision directly. If a past agreement is missing, use agent_memory to look it up. " <>
+      "Only say something was saved after a successful record call. Skip trivial or sensitive information."
   end
 
   defp project_instruction(:project),
@@ -146,16 +212,23 @@ defmodule Lemieux.Extensions.AgentMemory do
     %{request | context: context}
   end
 
-  defp recall(request, ctx, %{keys: [_ | _] = keys, tool: tool}),
-    do: inject(request, ctx, tool, {:project, tool.directory}, "project", keys)
+  defp recall(request, ctx, %{keys: [_ | _] = keys, tool: tool} = state),
+    do: inject(request, ctx, state, :project, Tool.durable(tool), keys)
 
-  defp recall(request, ctx, %{tool: tool}) do
+  defp recall(request, ctx, state) do
     target = {:session, ctx.session}
     # The source is normally already in the conversation. Only send pinned
     # decisions no longer present; read observations always require a lookup.
     with {:ok, rows} <- Storage.list(target),
          [_ | _] = keys <- missing_decisions(rows, request.entries, ctx.session) do
-      inject(request, ctx, tool, target, ctx.session_id, keys)
+      inject(
+        request,
+        ctx,
+        state,
+        :session,
+        Memory.local(target, ctx.session_id, state.tool.access),
+        keys
+      )
     else
       _ -> {:ok, request}
     end
@@ -186,15 +259,22 @@ defmodule Lemieux.Extensions.AgentMemory do
     end
   end
 
-  defp inject(request, ctx, tool, {lifetime, _} = target, scope, keys) do
+  defp inject(request, ctx, state, lifetime, memory, keys) do
+    scope = Memory.scope(memory)
+
     SourceMemory.prepare(request, ctx,
+      namespace: "agent_memory.recall",
+      trigger: :input,
+      required: state.required,
+      max_bytes: state.max_bytes,
+      timeout_ms: state.timeout_ms,
       authorize: fn context ->
-        if permitted?(tool, lifetime, keys, context),
+        if state.tool in request.tools and permitted?(state.tool, lifetime, keys, context),
           do: {:ok, scope, "agent-memory-v1", nil},
           else: :deny
       end,
       select: fn _trigger, _ctx -> {:ok, keys} end,
-      lookup: fn ^scope, batch, nil -> Storage.lookup(target, batch) end
+      lookup: fn ^scope, batch, nil -> Memory.recall(memory, batch) end
     )
   end
 

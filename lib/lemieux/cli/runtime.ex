@@ -244,7 +244,8 @@ defmodule Lemieux.CLI.Runtime do
           sandbox: map() | nil,
           checkpoints: Path.t() | nil,
           mcp_trust: map() | nil,
-          agent_memory_root: Path.t() | nil
+          agent_memory_root: Path.t() | nil,
+          agent_memory_directory: Path.t() | nil
         }
 
   @doc """
@@ -450,6 +451,7 @@ defmodule Lemieux.CLI.Runtime do
          permissions: permissions,
          sandbox: Sandbox.describe(harness.environment),
          agent_memory_root: memory_root,
+         agent_memory_directory: AgentMemory.storage_directory(extensions[:agent_memory]),
          checkpoints: checkpoints_dir(options, disabled(options)),
          mcp_trust: mcp_trust(options, context),
          options:
@@ -486,7 +488,8 @@ defmodule Lemieux.CLI.Runtime do
       when is_list(overrides) do
     options = Keyword.merge(options, overrides)
 
-    with {:ok, options} <-
+    with :ok <- AgentMemory.check_workspace(options, prepared[:agent_memory_directory]),
+         {:ok, options} <-
            AgentMemory.runtime_options(options, harness.environment, prepared[:agent_memory_root]),
          {:ok, _supervisor} <- mount(options) do
       session_opts = [{:harness, harness} | options]
@@ -1457,7 +1460,13 @@ defmodule Lemieux.CLI.Runtime do
   """
   @spec resume_options(options :: Options.t(), id :: String.t()) :: Options.t()
   def resume_options(%Options{} = options, id) when is_binary(id) do
-    %{options | resume: id, system: nil, mcp_config: nil, given: []}
+    %{
+      options
+      | resume: id,
+        system: nil,
+        mcp_config: nil,
+        given: Keyword.take(options.given, Options.memory_flags())
+    }
   end
 
   # Resolved once here rather than in `Lemieux.resume_session/1`: the recorded

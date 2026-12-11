@@ -268,6 +268,7 @@ defmodule Lemieux.Extensions.AgentMemory.StorageTest do
     id = result.session_id
     assert {:ok, row} = Storage.put({:session, session}, id, source, "profile", "rose")
     assert row["kind"] == "observation" and row["workspace_revision"] == "session:" <> id
+    assert row["path"] == "guide.txt"
     assert row["tool"] == "read" and row["revision"] == Contract.sha256(Entry.encode!(source))
 
     assert {:error, :invalid_source} =
@@ -278,4 +279,38 @@ defmodule Lemieux.Extensions.AgentMemory.StorageTest do
 
   defp store(target, entry, previous \\ nil),
     do: Storage.put(target, "writer", entry, @key, entry.payload["text"], previous)
+
+  test "pruning frees keys and history without admitting stale deliveries", %{tmp_dir: dir} do
+    runtime = :"storage_test_#{System.unique_integer([:positive])}"
+    start_supervised!({Lemieux.Supervisor, name: runtime})
+
+    {:ok, session} =
+      Lemieux.start_session(
+        supervisor: runtime,
+        store: Store.JSONL.new(dir),
+        provider: Scripted.new([]),
+        model: "test:scripted"
+      )
+
+    id = Session.id(session)
+
+    for target <- [{:project, Path.join(dir, "index")}, {:session, session}] do
+      old = user("blue")
+      assert {:ok, _} = Storage.put(target, id, old, @key, "blue")
+      assert :ok = Storage.forget(target, @key, old.id)
+      assert {:ok, _} = Storage.set(target, "active", "green")
+
+      assert {:ok, %{"withdrawn" => 1, "active" => 1, "available" => before}} =
+               Storage.status(target)
+
+      assert :ok = Storage.prune(target)
+
+      assert {:ok, %{"withdrawn" => 0, "active" => 1, "available" => after_prune}} =
+               Storage.status(target)
+
+      assert after_prune == before + 1
+      assert {:error, :withdrawn} = Storage.put(target, id, old, @key, "blue")
+      assert {:ok, %{"origin" => "operator"}} = Storage.set(target, @key, "red")
+    end
+  end
 end

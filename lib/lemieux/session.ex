@@ -777,7 +777,13 @@ defmodule Lemieux.Session do
   def prompt(session, text) when is_binary(text),
     do: submit_prompt(session, text, :infinity)
 
-  @doc "Submits an untrusted `:attestation` claim for the runtime host ingress to verify."
+  @doc """
+  Submits an untrusted :attestation claim for the host ingress to verify.
+  When composing text with external context, pass :authored_ranges as a list
+  of [offset, length] byte pairs to restrict which spans are original input.
+  An empty list marks the whole message as context. This only narrows source
+  eligibility and grants no permissions. Also accepted by await/3 and follow_up/3.
+  """
   @spec prompt(session :: session(), text :: String.t(), opts :: keyword()) ::
           :ok | {:error, term()}
   def prompt(session, text, opts) when is_binary(text) and is_list(opts) do

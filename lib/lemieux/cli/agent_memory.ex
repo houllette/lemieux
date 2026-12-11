@@ -15,9 +15,10 @@ defmodule Lemieux.CLI.AgentMemory do
           {:ok, :off | :session | :project} | {:error, String.t()}
   def mode(parsed, config, command) when command in [nil, :tui, :run, :explain] do
     name = Keyword.get(parsed, :agent_memory, Config.get(config, "agent_memory", "off"))
-    keys = Keyword.get_values(parsed, :recall_key)
+    keys = keys(parsed)
 
     with {:ok, mode} <- Map.fetch(@modes, name),
+         :ok <- check_options(parsed),
          :ok <- check_keys(mode, keys) do
       {:ok, mode}
     else
@@ -27,6 +28,28 @@ defmodule Lemieux.CLI.AgentMemory do
   end
 
   def mode(_parsed, _config, _command), do: {:ok, :off}
+
+  defp keys(parsed),
+    do: Keyword.get_values(parsed, :recall_key) ++ Keyword.get_values(parsed, :require_recall_key)
+
+  defp check_options(parsed) do
+    cond do
+      parsed[:recall_key] && parsed[:require_recall_key] ->
+        {:error, "choose either --recall-key or --require-recall-key"}
+
+      Keyword.get(parsed, :memory_access, "read-write") not in ~w(read-only read-write) ->
+        {:error, "--memory-access expects read-only or read-write"}
+
+      Keyword.get(parsed, :memory_max_bytes, 2048) not in 1..65_536 ->
+        {:error, "--memory-max-bytes expects 1 to 65536"}
+
+      Keyword.get(parsed, :memory_timeout_ms, 150) not in 1..10_000 ->
+        {:error, "--memory-timeout-ms expects 1 to 10000"}
+
+      true ->
+        :ok
+    end
+  end
 
   defp check_keys(_mode, []), do: :ok
 
@@ -45,7 +68,13 @@ defmodule Lemieux.CLI.AgentMemory do
           {:ok, Lemieux.Extension.spec() | nil} | {:error, String.t()}
   def spec(options, opts, context, profile?) do
     mode = Map.get(options.host, :agent_memory, :off)
-    keys = Keyword.get_values(options.given, :recall_key)
+
+    given =
+      if options.host.permission_mode in ["read_only", "plan"],
+        do: Keyword.put(options.given, :memory_access, "read-only"),
+        else: options.given
+
+    keys = keys(given)
     disabled = Config.get(options.config, "disabled_extensions", [])
 
     cond do
@@ -59,10 +88,10 @@ defmodule Lemieux.CLI.AgentMemory do
         withheld(keys, "the host supplied a replacement tool catalog")
 
       mode == :session ->
-        {:ok, extension(:session, nil, [])}
+        {:ok, extension(:session, nil, given)}
 
       true ->
-        project(options.host.state_dir, context, keys)
+        project(options.host.state_dir, context, given)
     end
   end
 
@@ -85,7 +114,7 @@ defmodule Lemieux.CLI.AgentMemory do
       {:error,
        "project agent memory needs a state directory; set LMX_HOME or use --agent-memory session"}
 
-  defp project(state, context, keys) do
+  defp project(state, context, given) do
     root = workspace(context.cwd)
     directory = directory(state, context.cwd)
 
@@ -105,7 +134,7 @@ defmodule Lemieux.CLI.AgentMemory do
          "this session was recorded outside the current project; resume in its workspace or use --agent-memory session"}
 
       true ->
-        {:ok, extension(:project, directory, keys)}
+        {:ok, extension(:project, directory, given)}
     end
   end
 
@@ -117,6 +146,24 @@ defmodule Lemieux.CLI.AgentMemory do
       "agent-memory",
       Lemieux.Contract.sha256(workspace(cwd))
     ])
+  end
+
+  @doc false
+  @spec storage_directory(extension :: Lemieux.Extension.spec() | nil) :: Path.t() | nil
+  def storage_directory({AgentMemory, opts}), do: opts[:directory]
+  def storage_directory(nil), do: nil
+
+  @doc false
+  @spec check_workspace(options :: keyword(), path :: Path.t() | nil) ::
+          :ok | {:error, String.t()}
+  def check_workspace(_, nil), do: :ok
+
+  def check_workspace(options, path) do
+    cwd = Keyword.get_lazy(options, :cwd, &File.cwd!/0)
+
+    if Lemieux.Contract.sha256(workspace(cwd)) == Path.basename(path),
+      do: :ok,
+      else: {:error, "project memory workspace changed after preparation"}
   end
 
   @doc false
@@ -181,8 +228,15 @@ defmodule Lemieux.CLI.AgentMemory do
   defp local?({Sandbox, %{inner: inner}}), do: local?(inner)
   defp local?(_foreign), do: false
 
-  defp extension(mode, directory, keys),
+  defp extension(mode, directory, given),
     do:
       {AgentMemory,
-       mode: mode, directory: directory, recall_keys: keys, commands: [Command.AgentMemory]}
+       mode: mode,
+       directory: directory,
+       recall_keys: keys(given),
+       access: if(given[:memory_access] == "read-only", do: :read_only, else: :read_write),
+       required: Keyword.has_key?(given, :require_recall_key),
+       max_bytes: given[:memory_max_bytes],
+       timeout_ms: Keyword.get(given, :memory_timeout_ms, 150),
+       commands: [Command.AgentMemory]}
 end

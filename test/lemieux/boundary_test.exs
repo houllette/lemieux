@@ -56,6 +56,7 @@ defmodule Lemieux.BoundaryTest do
   @extras [
     ~r/^Lemieux\.Extensions(\.|$)/,
     ~r/^Lemieux\.Ixway$/,
+    ~r/^Lemieux\.Memory$/,
     ~r/^Lemieux\.ModelCatalog$/,
     ~r/^Lemieux\.ProviderPool$/,
     ~r/^Lemieux\.A2A(\.|$)/,

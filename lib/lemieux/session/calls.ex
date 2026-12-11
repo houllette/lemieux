@@ -696,7 +696,7 @@ defmodule Lemieux.Session.Calls do
 
   def call({:prompt, text, contexts, opts, relay}, from, state) do
     with false <- Core.busy?(state),
-         {:ok, attestation} <- Input.attest(state, from, :prompt, opts) do
+         {:ok, attestation} <- Input.attest(state, from, :prompt, text, opts) do
       state =
         if is_pid(relay),
           do: %{state | subscribers: Subscribers.add(state.subscribers, relay)},
@@ -806,7 +806,7 @@ defmodule Lemieux.Session.Calls do
   def call({:follow_up, text}, from, state), do: call({:follow_up, text, []}, from, state)
 
   def call({:follow_up, text, opts}, from, state) do
-    case Input.attest(state, from, :follow_up, opts) do
+    case Input.attest(state, from, :follow_up, text, opts) do
       {:ok, attestation} ->
         submission = {text, attestation}
 

@@ -212,4 +212,38 @@ defmodule Lemieux.Extensions.SourceMemory.IndexTest do
     assert {:error, :invalid_scope} = Index.list(index, "")
     assert {:error, :not_found} = Index.forget(index, @scope, "unknown")
   end
+
+  @tag :tmp_dir
+  test "one original can supply independent keys, through restart and withdrawal", %{tmp_dir: dir} do
+    source = user("amber and ruby")
+    {:ok, index} = Index.start_link(path: dir <> "/index")
+
+    for key <- ~w(amber ruby) do
+      assert :ok = Index.put(index, @scope, "s", source, %{key: key, excerpt: key})
+    end
+
+    GenServer.stop(index)
+    {:ok, index} = Index.start_link(path: dir <> "/index")
+    assert {:ok, [_, _]} = Index.lookup(index, @scope, ~w(ruby amber), nil)
+    assert :ok = Index.forget(index, @scope, source.id)
+    assert {:ok, []} = Index.list(index, @scope)
+    GenServer.stop(index)
+  end
+
+  test "an approval batch is atomic, including on failure and redelivery" do
+    index = start_supervised!(Index)
+    source = user("amber and ruby")
+    claims = for key <- ~w(amber ruby), do: %{key: key, excerpt: key}
+
+    assert {:error, :invalid_record} =
+             Index.put(index, @scope, "s", source, claims ++ [%{key: "false", excerpt: "wrong"}])
+
+    assert {:ok, []} = Index.list(index, @scope)
+    assert :ok = Index.put(index, @scope, "s", source, claims)
+    assert :ok = Index.put(index, @scope, "s", source, Enum.reverse(claims))
+    assert {:ok, [_, _]} = Index.lookup(index, @scope, ~w(amber ruby), nil)
+    assert :ok = Index.forget(index, @scope, source.id)
+    assert :ok = Index.put(index, @scope, "s", source, claims)
+    assert {:ok, []} = Index.list(index, @scope)
+  end
 end

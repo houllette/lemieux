@@ -166,6 +166,7 @@ defmodule Lemieux.Conversation do
   alias Lemieux.Conversation.Command.Builtin
   alias Lemieux.Conversation.Estimate
   alias Lemieux.Conversation.Shell
+  alias Lemieux.Extensions.AgentMemory.Receipt
   alias Lemieux.Feedback.Dialogue
   alias Lemieux.ModelSpec
   alias Lemieux.Tool.Profile
@@ -760,6 +761,13 @@ defmodule Lemieux.Conversation do
 
   def event(conversation, {:tool_call, call}),
     do: {conversation, [{:say, "  · #{call.name} #{summarise(call.arguments)}"}]}
+
+  def event(conversation, {:entry, %{type: :extension_state} = entry}) do
+    case Receipt.notice(entry) do
+      nil -> {conversation, []}
+      message -> {conversation, [{:say, message}]}
+    end
+  end
 
   def event(conversation, {:entry, %{type: :tool_result, payload: payload}}) do
     marker = if payload["error"] == true, do: "✗", else: "✓"

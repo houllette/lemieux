@@ -43,7 +43,9 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
     assert has_injection?(req)
 
     receipt =
-      Enum.find(qualified.entries, &(&1.payload["namespace"] == "source_memory")).payload["value"]
+      Enum.find(qualified.entries, &(&1.payload["namespace"] == "agent_memory.recall")).payload[
+        "value"
+      ]
 
     snapshot = Enum.find(qualified.entries, &(&1.type == :request))
     assert SourceMemory.delivered?(receipt, snapshot.payload)
@@ -377,7 +379,8 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
     spec = [
       mode: mode,
       directory: if(mode == :project, do: c.index),
-      recall_keys: Keyword.get(overrides, :recall_keys, [])
+      recall_keys: Keyword.get(overrides, :recall_keys, []),
+      required: Keyword.get(overrides, :required, false)
     ]
 
     {:ok, h} =
@@ -427,4 +430,205 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
       |> Map.fetch!(:payload)
 
   defp result(result), do: tool_result(result)["structured_content"]
+
+  test "failed read does not discard a job's pinned decision", c do
+    run(c, @old, [memory("record", "project", excerpt: @old), done()])
+    read = Scripted.tool_call("read", "read", %{"path" => "missing"})
+
+    {_, [first, second]} =
+      run(c, "Export", [read, done()], recall_keys: [@key], tools: [Lemieux.Tools.Read])
+
+    assert has_injection?(first)
+    assert has_injection?(second)
+  end
+
+  defmodule Automated do
+    def attest(_, _, :input, :internal, _), do: {:ok, %{source: :extension_injected}}
+  end
+
+  test "queued automation cannot promote text into a user decision", c do
+    provider = Scripted.new([memory("record", "project", excerpt: @old), done()])
+
+    {:ok, session} =
+      Lemieux.start_session(
+        [ingress: {Automated, nil}, subscriber: self()] ++ opts(c, provider, [])
+      )
+
+    id = Session.id(session)
+    :ok = Session.follow_up(session, @old, attestation: :internal)
+    assert_receive {:lemieux, ^id, {:finished, :stop}}
+    assert {:error, :not_found} = Storage.recall({:project, c.index}, @key)
+    GenServer.stop(session)
+  end
+
+  @tag capture_log: true
+  test "two independent policies can reuse their own evidence on retry", c do
+    run(c, @old, [memory("record", "project", excerpt: @old), done()])
+    provider = Scripted.new([Scripted.stream_timeout(), done()])
+    {:ok, index} = SourceMemory.Index.start_link()
+
+    :ok =
+      SourceMemory.Index.put(
+        index,
+        "host",
+        "writer",
+        Lemieux.Entry.new(:user, %{"text" => "A4"}),
+        %{key: "size", excerpt: "A4"}
+      )
+
+    policy =
+      {SourceMemory,
+       index: index,
+       select: fn _, _ -> {:ok, ["size"]} end,
+       authorize: fn _ -> {:ok, "host", "v1", nil} end}
+
+    options = opts(c, provider, recall_keys: [@key])
+    {:ok, harness} = Harness.assemble(options[:harness], [policy])
+
+    {:ok, result} =
+      Lemieux.run(
+        "export",
+        Keyword.merge(options,
+          harness: harness,
+          provider_retry: [max_attempts: 1, base_delay_ms: 1, max_delay_ms: 1]
+        )
+      )
+
+    assert result.stop_reason == :stop
+    assert [first, retry] = Scripted.requests(provider)
+
+    for req <- [first, retry] do
+      assert 2 == Enum.count(req.entries, &(&1.payload["source"] == "source_memory"))
+    end
+
+    GenServer.stop(index)
+  end
+
+  test "required evidence removed by a later hook prevents dispatch and leaves an auditable miss",
+       c do
+    assert {:ok, _} = Storage.set({:project, c.index}, @key, @old)
+    provider = Scripted.new([done()])
+    options = opts(c, provider, recall_keys: [@key], required: true)
+
+    hook = fn request, _ ->
+      {:ok,
+       %{
+         request
+         | context: %{},
+           entries: Enum.reject(request.entries, &(&1.payload["source"] == "source_memory"))
+       }}
+    end
+
+    harness = Harness.append_hooks(options[:harness], prepare_next_turn: hook)
+    {:ok, session} = Lemieux.start_session(Keyword.put(options, :harness, harness))
+    assert {:ok, result} = Session.await(session, "Export")
+    assert result.stop_reason == :hook_failed
+    assert Scripted.requests(provider) == []
+    assert {:ok, %{"request_id" => id}} = SourceMemory.receipt(session, "agent_memory.recall")
+
+    assert {:ok, %{"outcome" => "withheld", "delivered" => false}} =
+             Lemieux.Memory.receipt(session, id)
+  end
+
+  test "named durable grants enforce policy on agent writes and reads, and isolate identities",
+       c do
+    alias Lemieux.Memory
+
+    policy = fn
+      :record, "blocked", _ -> :deny
+      :recall, "private", _ -> :deny
+      _, _, _ -> :allow
+    end
+
+    opts = [directory: c.index, scope: {:agent, "scheduler"}, authorize: policy, ttl_seconds: 60]
+    assert {:ok, memory} = Memory.new(opts)
+    assert {:ok, other} = Memory.new(Keyword.put(opts, :scope, {:principal, "scheduler"}))
+    assert {:ok, reader} = Memory.new(Keyword.put(opts, :access, :read_only))
+    provider = Scripted.new([memory("record", "project", excerpt: @old), done(), done()])
+    options = opts(c, provider, [])
+    {:ok, h} = Harness.assemble(Harness.new(), [{AgentMemory, mode: :project, memory: memory}])
+    {:ok, session} = Lemieux.start_session(Keyword.put(options, :harness, h))
+    assert {:ok, result} = Session.await(session, @old)
+    source = Enum.find(result.entries, &(&1.type == :user))
+    id = Session.id(session)
+    assert {:ok, [row]} = Memory.recall(reader, [@key])
+    assert row["entry_id"] == source.id
+    assert row["expires_at"] > System.os_time(:second)
+    assert {:error, :not_found} = Memory.recall(other, [@key])
+    attrs = %{key: "blocked", excerpt: @old}
+    assert {:error, :unauthorized} = Memory.record(memory, {id, source}, attrs)
+    assert {:ok, _} = Memory.record(memory, {id, source}, %{attrs | key: "private"})
+    assert {:error, :unauthorized} = Memory.recall(memory, ["private"])
+    assert {:ok, [^row]} = Memory.list(memory)
+    assert {:error, :read_only} = Memory.forget(reader, @key, source.id)
+    assert :ok = Memory.forget(memory, @key, source.id)
+    assert {:ok, []} = Memory.list(memory)
+  end
+
+  test "a provider cannot invoke a memory tool omitted by a later request policy", c do
+    provider = Scripted.new([memory("record", "project", excerpt: @old), done()])
+    options = opts(c, provider, [])
+
+    harness =
+      Harness.append_hooks(options[:harness],
+        prepare_next_turn: fn req, _ -> {:ok, %{req | tools: []}} end
+      )
+
+    assert {:ok, result} = Lemieux.run(@old, Keyword.put(options, :harness, harness))
+    assert tool_result(result)["error"]
+    assert {:ok, []} = Storage.list({:project, c.index})
+  end
+
+  test "mixed TUI prompts retain only typed words and derived memory cannot support a new claim",
+       c do
+    alias Lemieux.Conversation
+    alias Lemieux.Extensions.SourceMemory.Index
+    alias Lemieux.TUI.Effects
+
+    result = %{
+      command: "cat notes",
+      output: @old,
+      bytes: byte_size(@old),
+      truncated?: false,
+      exit_status: 0,
+      outcome: :exited
+    }
+
+    {held, _} =
+      Conversation.event(Conversation.new(), {:shell_result, "cat notes", {:ok, result}})
+
+    {_, [{:prompt, prompt}]} = Conversation.input(held, @new)
+
+    provider =
+      Scripted.new([
+        memory("record", "project", excerpt: @old),
+        memory("record", "project", excerpt: @new),
+        memory("recall", "project"),
+        done(),
+        done()
+      ])
+
+    {:ok, session} = Lemieux.start_session(opts(c, provider, []))
+    assert {:ok, answer} = Session.await(session, prompt, Effects.prompt_options(prompt, @new))
+    assert [failed, ok, recall] = Enum.filter(answer.entries, &(&1.type == :tool_result))
+    assert failed.payload["error"]
+    refute ok.payload["error"]
+    assert recall.payload["structured_content"]["historical_evidence"]["excerpt"] == @new
+    refute Index.eligible?(recall)
+    assert {:ok, generated} = Session.await(session, @old, Effects.prompt_options(@old, nil))
+    refute Index.eligible?(Enum.find(generated.entries, &(&1.type == :user)))
+  end
+
+  test "disabling the tool before required recall denies inference and records the missing grant",
+       c do
+    assert {:ok, _} = Storage.set({:project, c.index}, @key, @old)
+    provider = Scripted.new([done()])
+    {:ok, session} = Lemieux.start_session(opts(c, provider, recall_keys: [@key], required: true))
+    assert {:ok, _} = Session.disable_tools(session, ["agent_memory"])
+    assert {:ok, %{stop_reason: :hook_failed}} = Session.await(session, "Export")
+    assert Scripted.requests(provider) == []
+
+    assert {:ok, %{"outcome" => "unauthorized"}} =
+             SourceMemory.receipt(session, "agent_memory.recall")
+  end
 end

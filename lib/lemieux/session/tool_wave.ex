@@ -302,6 +302,7 @@ defmodule Lemieux.Session.ToolWave do
       session_id: state.id,
       root_session_id: state.root_session_id,
       execution: state.execution,
+      offered?: offered?(state.reversed_entries, call.name),
       tool_wave_id:
         Enum.find_value(state.reversed_entries, fn entry ->
           if entry.type == :assistant, do: entry.id
@@ -316,6 +317,15 @@ defmodule Lemieux.Session.ToolWave do
       input_modalities: input_modalities(state)
     }
     |> Map.merge(Input.context(state))
+  end
+
+  # A preparation hook can narrow the model-facing catalog for just this
+  # request. The session catalog alone does not establish what was offered.
+  defp offered?(entries, name) do
+    case Enum.find(entries, &(&1.type == :request and &1.payload["kind"] == "turn")) do
+      %{payload: %{"tools" => tools}} -> Enum.any?(tools, &(&1["name"] == name))
+      _ -> false
+    end
   end
 
   # What the current model can be shown besides text: the host's answer, or

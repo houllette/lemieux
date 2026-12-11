@@ -34,7 +34,10 @@ defmodule Lemieux.Request do
     * `context` — ephemeral host metadata, kept out of generation params.
       A host can set `:audit_entry_ids` to a list of request-local message IDs.
       The dispatch snapshot hashes the final role and payload of each such
-      message that survived all request transforms.
+      message that survived all request transforms. A preparation hook
+      can also set :required_entry_digests to a map of those IDs to
+      RequestSnapshot.entry_digest/1 values. If a later hook drops or changes
+      a required audited message, the session refuses the request.
     * `params` — provider-neutral generation parameters (`:temperature`,
       `:max_tokens`, …) passed through to `req_llm`.
     * `output_schema` — an optional req_llm structured-output schema. It uses

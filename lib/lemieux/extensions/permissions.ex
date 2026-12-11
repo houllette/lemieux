@@ -454,8 +454,9 @@ defmodule Lemieux.Extensions.Permissions do
            "type" => "configured_instance",
            "module" => "Elixir.Lemieux.Extensions.AgentMemory.Tool"
          },
-         "effects" => %{"class" => "write", "resource_types" => ["agent_memory"]}
-       }),
+         "effects" => %{"class" => class, "resource_types" => ["agent_memory"]}
+       })
+       when class in ["read", "write"],
        do: true
 
   defp bundled_memory?(_descriptor), do: false

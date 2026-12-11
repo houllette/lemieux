@@ -44,20 +44,24 @@ defmodule Lemieux.Extensions.SourceMemory.Index.Disk do
   def close(nil), do: :ok
   def close({path, lock}), do: Store.unlock(JSONL.new(path), @lock_id, lock)
 
-  @spec write(disk :: t(), row :: map()) :: :ok | {:error, term()}
+  @spec write(disk :: t(), rows :: [map()]) :: :ok | {:error, term()}
   def write(nil, _row), do: :ok
 
-  def write({path, _lock}, row) do
+  def write({path, _lock}, [first | rest]) do
+    row = if rest == [], do: first, else: Map.put(first, "additional", rest)
     target = Path.join(path, filename(row))
     # The directory has one writer. A killed writer may leave this file;
     # startup removes it before admitting any reads (including forget).
     pending = Path.join(path, ".source-memory.pending")
     document = %{"version" => 1, "row" => row, "sha256" => Contract.digest(row)}
 
-    with :ok <- File.write(pending, "", [:exclusive]) do
+    bytes = JSON.encode!(document)
+
+    with :ok <- capacity(byte_size(bytes), 65_536),
+         :ok <- File.write(pending, "", [:exclusive]) do
       try do
         with :ok <- File.chmod(pending, 0o600),
-             :ok <- File.write(pending, JSON.encode!(document), [:sync]) do
+             :ok <- File.write(pending, bytes, [:sync]) do
           File.rename(pending, target)
         end
       after
@@ -65,6 +69,8 @@ defmodule Lemieux.Extensions.SourceMemory.Index.Disk do
       end
     end
   end
+
+  defp capacity(size, limit), do: if(size <= limit, do: :ok, else: {:error, :capacity})
 
   defp filename(row) do
     id = JSON.encode!([row["scope"], row["entry_id"]])
@@ -96,7 +102,11 @@ defmodule Lemieux.Extensions.SourceMemory.Index.Disk do
     with :ok <- remove_pending(path),
          {:ok, files} <- File.ls(path) do
       rows = Enum.filter(files, &String.ends_with?(&1, ".json"))
-      if length(rows) <= limit, do: read_files(rows, path), else: {:error, :capacity}
+
+      with :ok <- capacity(length(rows), limit),
+           {:ok, claims} <- read_files(rows, path),
+           :ok <- capacity(length(claims), limit),
+           do: {:ok, claims}
     end
   end
 
@@ -110,7 +120,7 @@ defmodule Lemieux.Extensions.SourceMemory.Index.Disk do
   defp read_files(files, path) do
     Enum.reduce_while(files, {:ok, []}, fn file, {:ok, rows} ->
       case read(path, file) do
-        {:ok, row} -> {:cont, {:ok, [row | rows]}}
+        {:ok, batch} -> {:cont, {:ok, batch ++ rows}}
         error -> {:halt, error}
       end
     end)
@@ -123,8 +133,11 @@ defmodule Lemieux.Extensions.SourceMemory.Index.Disk do
          {:ok, bytes} <- File.read(source),
          {:ok, %{"version" => 1, "row" => row, "sha256" => sha}} when is_map(row) <-
            JSON.decode(bytes),
-         true <- sha == Contract.digest(row) and file == filename(row) do
-      {:ok, row}
+         true <- sha == Contract.digest(row) and file == filename(row),
+         {remaining, first} = Map.pop(row, "additional", []),
+         true <- is_list(remaining) and length(remaining) < 8,
+         true <- Enum.all?(remaining, &(is_map(&1) and filename(&1) == file)) do
+      {:ok, [first | remaining]}
     else
       _invalid -> {:error, {:invalid_source_document, file}}
     end

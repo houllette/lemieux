@@ -96,6 +96,38 @@ defmodule Lemieux.Conversation.Command.AgentMemoryTest do
     [effect] = Command.parse("list project", conversation)
     assert Dispatch.perform(nil, host, effect) =~ "does not have access"
     assert [{:say, _usage}] = Command.parse("forget project export.format", conversation)
+    [effect] = Command.parse("set session export.format use  JSON Lines", conversation)
+    assert Dispatch.perform(nil, host, effect) =~ "export.format"
+    [effect] = Command.parse("show session export.format", conversation)
+    assert Dispatch.perform(nil, host, effect) =~ "use  JSON Lines"
+    [effect] = Command.parse("status session", conversation)
+    assert Dispatch.perform(nil, host, effect) =~ "active"
     assert Scripted.requests(provider) == []
+  end
+
+  test "JSON operator commands create and conditionally correct an explicit decision", %{
+    tmp_dir: dir
+  } do
+    config = Path.join(dir, "private.json")
+    File.write!(config, ~s({"version":1}))
+
+    run = fn args ->
+      capture_io(fn ->
+        assert :ok = CLI.run(["agent-memory", "--config", config, "-C", dir, "--json" | args])
+      end)
+      |> JSON.decode!()
+    end
+
+    assert %{"entry_id" => id, "origin" => "operator"} = run.(["set", "format", "Use quartz."])
+    assert %{"active" => 1} = run.(["status"])
+
+    assert %{"entry_id" => next} =
+             run.(["set", "format", "Use amber.", "--if-entry", id, "--ttl", "600"])
+
+    assert next != id
+    assert %{"excerpt" => "Use amber.", "expires_at" => expires} = run.(["show", "format"])
+    assert expires > System.os_time(:second)
+    assert %{"forgotten" => "format"} = run.(["forget", "format", next])
+    assert %{"withdrawn" => 0, "available" => 128} = run.(["prune"])
   end
 end

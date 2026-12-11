@@ -30,7 +30,9 @@ defmodule Lemieux.Extensions.SourceMemory.Capture do
   alias Lemieux.Extensions.SourceMemory.Index
 
   @type approve :: (Store.session_id(), Entry.t() ->
-                      :skip | {:keep, String.t(), map()} | {:error, term()})
+                      :skip
+                      | {:keep, String.t(), Index.attributes() | [Index.attributes()]}
+                      | {:error, term()})
 
   @doc "Starts a host-owned subscriber with an index, transcript store and approval callback."
   @spec start_link(options :: keyword()) :: GenServer.on_start()

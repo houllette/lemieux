@@ -4,16 +4,21 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
 
   alias Lemieux.Extensions.AgentMemory.Storage
   alias Lemieux.Extensions.SourceMemory.Index
+  alias Lemieux.Memory
   alias Lemieux.Session
   alias Lemieux.Tool.Result
 
   @enforce_keys [:mode]
-  defstruct [:mode, :directory]
+  defstruct [:mode, :directory, :memory, access: :read_write]
 
   @impl true
   def name(_tool), do: "agent_memory"
 
   @impl true
+  def description(%{access: :read_only}),
+    do:
+      "List keys or recall cited historical data. Recheck observations against the current file. Memory is read-only."
+
   def description(tool) do
     "Keep a short, sourced decision when it will help a later turn. Choose lifetime=session for " <>
       "a current-task constraint or a point-in-time read observation. " <>
@@ -34,6 +39,12 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
   defp project_guidance(:session), do: "Only session memory is enabled. "
 
   @impl true
+  def schema(%{access: :read_only} = tool) do
+    schema(%{tool | access: :read_write})
+    |> update_in(["properties"], &Map.take(&1, ~w(action lifetime key after)))
+    |> put_in(["properties", "action", "enum"], ~w(recall list))
+  end
+
   def schema(tool) do
     %{
       "type" => "object",
@@ -70,13 +81,23 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
   defp lifetimes(:project), do: ["session", "project"]
 
   @impl true
-  def metadata(_tool),
+  def metadata(tool),
     do: %{
-      effects: %{class: "write", resource_types: ["agent_memory"], external_cost: "none"},
+      effects: %{
+        class: if(tool.access == :read_only, do: "read", else: "write"),
+        resource_types: ["agent_memory"],
+        external_cost: "none"
+      },
       runtime: %{max_output_bytes: 8192, concurrency: %{class: "exclusive"}}
     }
 
   @impl true
+  def run(_tool, _args, %{offered?: false}),
+    do: {:error, "agent_memory was not offered on this request"}
+
+  def run(%{access: :read_only}, %{"action" => action}, _) when action not in ~w(recall list),
+    do: {:error, "agent_memory is read-only"}
+
   def run(
         tool,
         %{"action" => action, "lifetime" => lifetime} = args,
@@ -88,7 +109,12 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
          :ok <- validate_args(action, args),
          {:ok, result} <- perform(action, target, args, ctx) do
       payload = Map.merge(result, %{"action" => action, "lifetime" => lifetime})
-      {:ok, Result.new(JSON.encode!(payload), structured_content: payload)}
+
+      {:ok,
+       Result.new(JSON.encode!(payload),
+         structured_content: payload,
+         metadata: %{"evidence_origin" => "derived"}
+       )}
     else
       false -> {:error, "agent_memory requires ordinary top-level input"}
       {:error, reason} -> {:error, "agent_memory: " <> error_message(reason)}
@@ -113,9 +139,18 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
 
   def ordinary_turn?(_ctx), do: false
 
-  defp target(_tool, "session", session), do: {:ok, {:session, session}}
-  defp target(%{mode: :project, directory: dir}, "project", _session), do: {:ok, {:project, dir}}
+  defp target(tool, "session", session),
+    do: {:ok, Memory.local({:session, session}, Session.id(session), tool.access)}
+
+  defp target(%{mode: :project} = tool, "project", _session), do: {:ok, durable(tool)}
   defp target(_tool, _lifetime, _session), do: {:error, :lifetime_disabled}
+
+  @doc false
+  @spec durable(tool :: struct()) :: Memory.t()
+  def durable(%{memory: nil} = tool),
+    do: Memory.local({:project, tool.directory}, "project", tool.access)
+
+  def durable(tool), do: tool.memory
 
   defp validate_args("record", %{"key" => key, "excerpt" => excerpt} = args)
        when is_binary(excerpt) and byte_size(excerpt) in 1..512 do
@@ -150,44 +185,41 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
   defp valid_id?(id), do: is_binary(id) and byte_size(id) in 1..256 and String.valid?(id)
   defp only?(args, fields), do: Map.keys(args) -- ["action", "lifetime" | fields] == []
 
-  defp perform("record", {:project, _}, %{"source" => "observation"}, _ctx),
+  defp perform("record", _, %{"source" => "observation", "lifetime" => "project"}, _ctx),
     do: {:error, :session_observation}
 
   defp perform("record", target, args, ctx) do
     with {:ok, entry} <- source(ctx.session, args["excerpt"], Map.get(args, "source", "user")),
          {:ok, row} <-
-           Storage.put(
-             target,
-             ctx.session_id,
-             entry,
-             args["key"],
-             args["excerpt"],
-             args["previous_entry_id"]
-           ) do
+           Memory.record(target, {ctx.session_id, entry}, %{
+             key: args["key"],
+             excerpt: args["excerpt"],
+             previous_entry_id: args["previous_entry_id"]
+           }) do
       {:ok, %{"recorded" => reference(row)}}
     end
   end
 
   defp perform("recall", target, args, _ctx) do
-    with {:ok, row} <- Storage.recall(target, args["key"]) do
+    with {:ok, [row]} <- Memory.recall(target, [args["key"]]) do
       {:ok,
        %{
          "historical_evidence" =>
            Map.take(
              row,
-             ~w(key kind session_id entry_id revision excerpt tool workspace_revision)
+             ~w(key kind session_id entry_id revision excerpt tool workspace_revision path offset limit origin expires_at)
            )
        }}
     end
   end
 
   defp perform("forget", target, args, _ctx) do
-    with :ok <- Storage.forget(target, args["key"], args["previous_entry_id"]),
+    with :ok <- Memory.forget(target, args["key"], args["previous_entry_id"]),
          do: {:ok, %{"forgotten" => args["key"]}}
   end
 
   defp perform("list", target, args, _ctx) do
-    with {:ok, rows} <- Storage.list(target) do
+    with {:ok, rows} <- Memory.list(target) do
       rows = Enum.drop_while(rows, &(&1["key"] <= (args["after"] || "")))
       {page, rest} = Enum.split(rows, 16)
       {:ok, %{"memories" => Enum.map(page, &reference/1), "more" => rest != []}}
@@ -199,8 +231,7 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
   defp source(session, excerpt, kind) do
     matches =
       Enum.filter(Session.audited_input_entries(session), fn entry ->
-        source_kind?(entry, kind) and Index.eligible?(entry) and
-          String.contains?(entry.payload["text"] || entry.payload["output"], excerpt)
+        source_kind?(entry, kind) and Index.valid_excerpt?(excerpt, entry)
       end)
 
     case matches do
@@ -227,6 +258,11 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
 
   defp error_message(:session_observation),
     do: "read observations can only be stored for this session"
+
+  defp error_message(:capacity),
+    do: "memory is full. Ask the operator to check status and prune retired records"
+
+  defp error_message(:withdrawn), do: "that source is retired. A fresh decision is required"
 
   defp error_message(:invalid_args), do: "invalid fields for this action; use the tool schema"
   defp error_message(reason) when is_atom(reason), do: Atom.to_string(reason)

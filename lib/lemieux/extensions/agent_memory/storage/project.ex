@@ -9,6 +9,49 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
   @max_bytes 16_384
   @file_name ~r/\A[0-9a-f]{64}\.json\z/
   @lock "agent-memory"
+  @floor ".source-cutoff"
+
+  @spec limit() :: pos_integer()
+  def limit, do: @limit
+
+  @spec prune(directory :: Path.t(), compact :: (map(), integer() -> map() | nil)) ::
+          :ok | {:error, term()}
+  def prune(dir, compact) do
+    with :ok <- directory(dir, true), do: locked(dir, fn -> prune_locked(dir, compact) end)
+  end
+
+  # Publish the cutoff first. A process interrupted partway through can
+  # leave extra tombstones, but cannot allow delayed sources back in.
+  defp prune_locked(dir, compact) do
+    with {:ok, files} <- names(dir),
+         {:ok, slots} <- read_slots(dir, files),
+         {:ok, previous} <- read_cutoff(dir),
+         cutoff = max(previous, System.os_time(:microsecond)),
+         :ok <- replace(dir, @floor, nil, %{"active" => nil, "retired" => [], "floor" => cutoff}) do
+      prune_files(dir, Enum.zip(files, slots), compact, cutoff)
+    end
+  end
+
+  defp prune_files(dir, files, compact, cutoff) do
+    Enum.reduce_while(files, :ok, fn {file, slot}, :ok ->
+      case prune_slot(dir, file, slot, compact.(slot, cutoff)) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp prune_slot(dir, file, _slot, nil), do: File.rm(Path.join(dir, file))
+  defp prune_slot(dir, file, slot, kept), do: replace(dir, file, slot, kept)
+
+  defp read_cutoff(dir) do
+    case read_slot(dir, @floor) do
+      {:ok, nil} -> {:ok, 0}
+      {:ok, %{"floor" => floor}} when is_integer(floor) and floor > 0 -> {:ok, floor}
+      _ -> {:error, :invalid_document}
+    end
+  end
+
   @doc false
   @spec read(directory :: Path.t(), key :: String.t()) :: {:ok, map() | nil} | {:error, term()}
   def read(dir, key) do
@@ -42,7 +85,7 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
           directory :: Path.t(),
           key :: String.t(),
           create? :: boolean(),
-          change :: (map() | nil -> term())
+          change :: (map() | nil, integer() -> term())
         ) :: term()
   def update(dir, key, create?, change) do
     case directory(dir, create?) do
@@ -54,7 +97,8 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
 
   defp change_slot(dir, file, change) do
     with {:ok, before} <- read_slot(dir, file),
-         {:ok, after_slot, reply} <- change.(before),
+         {:ok, cutoff} <- read_cutoff(dir),
+         {:ok, after_slot, reply} <- change.(before, cutoff),
          :ok <- room(dir, before),
          :ok <- replace(dir, file, before, after_slot),
          do: reply

@@ -76,7 +76,7 @@ defmodule Lemieux.CLI.Help do
   def command("agent-memory"),
     do:
       {:ok,
-       "lmx agent-memory list | show KEY | forget KEY ENTRY_ID [-C DIR] [--config PATH|none]\nInspect or forget this workspace's saved project memories without a model request."}
+       "lmx agent-memory list | status | show KEY | forget KEY ENTRY_ID | prune\nlmx agent-memory set KEY TEXT [--if-entry ID] [--ttl SECONDS]\nAll commands accept [-C DIR] [--config PATH|none] [--json]. No model request.\nPrune discards expired records and retired revisions. Future writes require newer sources."}
 
   def command("skills"), do: topic("skills")
   def command("desktop"), do: topic("desktop")
@@ -722,7 +722,17 @@ defmodule Lemieux.CLI.Help do
                            personal config for a lasting choice.
           --recall-key K   Provide a saved project key to this run (repeatable,
                            up to eight). Requires --agent-memory project or its
-                           config equivalent. Keys come from this invocation.
+                           config equivalent. A miss allows the run to proceed.
+          --require-recall-key K
+                           Stop before inference if any requested key is missing
+                           or withheld. Use in place of --recall-key.
+          --memory-access M
+                           read-only or read-write (default) for the memory tool.
+          --memory-max-bytes N
+                           Recall budget, 1–65536 bytes (default 16384 for keys,
+                           2048 for automatic session continuity).
+          --memory-timeout-ms N
+                           Recall deadline, 1–10000 ms (default 150).
           --sessions-dir   Where transcripts are written (or $LMX_SESSIONS_DIR);
                            default #{Options.default_sessions_dir()}
           --elixir         Replace the file tools with the Elixir evaluation

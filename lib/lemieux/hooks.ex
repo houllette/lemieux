@@ -645,12 +645,41 @@ defmodule Lemieux.Hooks do
   def prepare_next_turn(hooks, request, context) do
     hooks
     |> Keyword.get_values(:prepare_next_turn)
-    |> Enum.reduce_while({:ok, request}, fn hook, {:ok, request} ->
-      case hook.(request, context) do
-        {:ok, %Lemieux.Request{} = rewritten} -> {:cont, {:ok, rewritten}}
-        {:deny, reason} when is_binary(reason) -> {:halt, {:deny, reason}}
+    |> Enum.reduce_while({:ok, request, %{}}, fn hook, {:ok, current, required} ->
+      case hook.(current, context) do
+        {:ok, %Lemieux.Request{} = rewritten} ->
+          # A later hook can rebuild the context from scratch. Keep prior
+          # delivery requirements outside its mutable request copy.
+          digests = Map.get(rewritten.context, :required_entry_digests, %{})
+          {:cont, {:ok, rewritten, Map.merge(digests, required)}}
+
+        {:deny, reason} when is_binary(reason) ->
+          {:halt, {:deny, reason}}
       end
     end)
+    |> verify_required()
+  end
+
+  defp verify_required({:deny, _} = denial), do: denial
+  defp verify_required({:ok, request, required}) when map_size(required) == 0, do: {:ok, request}
+
+  defp verify_required({:ok, request, required}) do
+    audited = Map.get(request.context, :audit_entry_ids, [])
+
+    if Enum.all?(required, fn {id, digest} ->
+         id in audited and valid_entry?(request.entries, id, digest)
+       end) do
+      {:ok, request}
+    else
+      {:deny, "required context was removed or transformed before dispatch"}
+    end
+  end
+
+  defp valid_entry?(entries, id, digest) do
+    case Enum.filter(entries, &(&1.id == id)) do
+      [entry] -> Lemieux.RequestSnapshot.entry_digest(entry) == digest
+      _ -> false
+    end
   end
 
   defp before_prompt(%Command{} = command, prompt, context) do

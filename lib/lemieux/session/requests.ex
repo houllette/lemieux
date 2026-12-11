@@ -86,10 +86,19 @@ defmodule Lemieux.Session.Requests do
         Prompts.hook_context(state) |> Map.put(:retry, state.retry_note) |> Map.put(:hooks, hooks)
 
       Prompts.start_hook(state, {:prepare_next_turn, request}, fn ->
-        Hooks.prepare_next_turn(hooks, request, context)
+        prepare_request(hooks, request, context)
       end)
     else
       dispatch_request(state, request)
+    end
+  end
+
+  defp prepare_request(hooks, request, context) do
+    id = Lemieux.ID.generate()
+
+    with {:ok, prepared} <-
+           Hooks.prepare_next_turn(hooks, request, Map.put(context, :request_id, id)) do
+      {:ok, %{prepared | context: Map.put(prepared.context, :request_id, id)}}
     end
   end
 
@@ -196,7 +205,13 @@ defmodule Lemieux.Session.Requests do
     provider = state.provider
 
     request_snapshot =
-      RequestSnapshot.build(request, Audit.request_snapshot_opts(state, retry: state.retry_note))
+      RequestSnapshot.build(
+        request,
+        Audit.request_snapshot_opts(state,
+          retry: state.retry_note,
+          id: Map.get_lazy(request.context, :request_id, &Lemieux.ID.generate/0)
+        )
+      )
 
     state =
       state

@@ -50,8 +50,11 @@ defmodule Lemieux.CLI.Diagnostics do
 
   defp agent_memory(harness) do
     case Enum.find(harness.applied, &(&1["module"] == "Lemieux.Extensions.AgentMemory")) do
-      nil -> %{"mode" => "off", "recall_keys" => []}
-      applied -> Map.take(applied["options"], ["mode", "recall_keys"])
+      nil ->
+        %{"mode" => "off", "recall_keys" => []}
+
+      applied ->
+        Map.take(applied["options"], ~w(mode recall_keys required access max_bytes timeout_ms))
     end
   end
 

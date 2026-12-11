@@ -1,0 +1,80 @@
+defmodule Lemieux.Extensions.AgentMemory.Receipt do
+  @moduledoc false
+  alias Lemieux.Entry
+  alias Lemieux.Extensions.SourceMemory
+
+  @namespace "agent_memory.recall"
+  @success ~w(selected reused already_visible)
+
+  @spec notice(entry :: Entry.t()) :: String.t() | nil
+  def notice(%{
+        type: :extension_state,
+        payload: %{"namespace" => @namespace, "value" => %{"outcome" => outcome}}
+      })
+      when outcome in ~w(not_found unauthorized unavailable unqualified over_budget timeout conflict source_transformed stale retry_withheld capture_pending invalid_query),
+      do: "Memory recall unavailable (#{outcome})."
+
+  def notice(_entry), do: nil
+
+  @spec summary(mode :: atom(), entries :: [Entry.t()]) :: map()
+  def summary(mode, entries) do
+    snapshots = for %{type: :request, payload: p} <- entries, into: %{}, do: {p["id"], p}
+
+    receipts =
+      for %{type: :extension_state, payload: %{"namespace" => @namespace, "value" => value}} <-
+            entries,
+          do: verified(value, snapshots[value["request_id"]])
+
+    summarize(mode, receipts, calls(entries))
+  end
+
+  defp calls(entries) do
+    for %{
+          type: :tool_result,
+          payload: %{"name" => "agent_memory", "structured_content" => data} = p
+        } <- entries,
+        is_map(data),
+        p["error"] != true,
+        do: data
+  end
+
+  defp summarize(mode, receipts, calls) do
+    latest = List.last(receipts, %{})
+    recalled = for %{"historical_evidence" => %{"key" => key}} <- calls, do: key
+    delivered = for %{"delivered" => true, "keys" => keys} <- receipts, key <- keys, do: key
+
+    %{
+      "mode" => Atom.to_string(mode),
+      "outcome" => latest["outcome"] || "not_requested",
+      "added_bytes" =>
+        Enum.sum(for %{"delivered" => true, "added_bytes" => n} <- receipts, do: n),
+      "recalled" => Enum.uniq(delivered ++ recalled),
+      "recorded" => Enum.uniq(for %{"recorded" => %{"key" => key}} <- calls, do: key),
+      "forgotten" => Enum.uniq(for %{"forgotten" => key} <- calls, do: key),
+      "receipts" =>
+        Enum.map(
+          receipts,
+          &Map.take(&1, ~w(request_id outcome required keys delivered added_bytes))
+        )
+    }
+  end
+
+  @spec verify(receipt :: map(), entries :: [Entry.t()]) :: map()
+  def verify(receipt, entries) do
+    snapshot =
+      Enum.find(entries, &(&1.type == :request and &1.payload["id"] == receipt["request_id"]))
+
+    verified(receipt, snapshot && snapshot.payload)
+  end
+
+  defp verified(receipt, snapshot) do
+    delivered = not is_nil(snapshot) and SourceMemory.delivered?(receipt, snapshot)
+
+    outcome =
+      if not delivered and receipt["outcome"] in @success,
+        do: "withheld",
+        else: receipt["outcome"]
+
+    Map.merge(receipt, %{"delivered" => delivered, "outcome" => outcome})
+  end
+end

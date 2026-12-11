@@ -67,6 +67,14 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
   @spec eligible?(entry :: Entry.t()) :: boolean()
   def eligible?(%Entry{meta: %{"synthetic" => flag}}) when flag not in [nil, false], do: false
 
+  def eligible?(%Entry{meta: %{"authored_ranges" => []}}), do: false
+  def eligible?(%Entry{type: :tool_result, payload: %{"name" => "agent_memory"}}), do: false
+
+  def eligible?(%Entry{
+        type: :tool_result,
+        payload: %{"metadata" => %{"evidence_origin" => "derived"}}
+      }), do: false
+
   def eligible?(%Entry{type: :user, payload: %{"text" => text} = payload}),
     do: is_binary(text) and is_nil(payload["source"]) and !payload["stop_hook"]
 
@@ -82,18 +90,27 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
   Records an approved source or acknowledges identical redelivery. A tool
   observation needs a workspace revision. A decision may also supply one.
   Expiry is an absolute Unix time in seconds. `:supersedes` names original
-  entry IDs for this key within the same scope.
+  entry IDs for this key within the same scope. Supply a list of up to
+  eight claims for one atomic approval. Withdrawal covers the whole source.
   """
   @spec put(
           index :: server(),
           scope :: String.t(),
           session_id :: String.t(),
           entry :: Entry.t(),
-          attrs :: attributes()
+          attrs :: attributes() | [attributes()]
         ) :: result()
   def put(index, scope, session_id, entry, attrs) do
-    with {:ok, record} <- prepare(scope, session_id, entry, attrs) do
-      GenServer.call(index, {:put, record})
+    batch = List.wrap(attrs)
+
+    if length(batch) in 1..@max_keys do
+      case Enum.map(batch, &prepare(scope, session_id, entry, &1))
+           |> Enum.split_with(&match?({:ok, _}, &1)) do
+        {results, []} -> GenServer.call(index, {:put, Enum.map(results, &elem(&1, 1))})
+        {_, [error | _]} -> error
+      end
+    else
+      {:error, :invalid_record}
     end
   end
 
@@ -134,7 +151,7 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
     with {:ok, config} <- Keyword.validate(opts, [:path, max_records: 4096]),
          limit when is_integer(limit) and limit > 0 <- config[:max_records],
          {:ok, disk, rows} <- Disk.open(config[:path], limit) do
-      empty = %{disk: disk, rows: %{}, heads: %{}, retired: %{}, limit: limit}
+      empty = %{disk: disk, rows: %{}, sources: %{}, heads: %{}, retired: %{}, limit: limit}
       {:ok, Enum.reduce(rows, empty, &install/2)}
     else
       {:error, reason} -> {:stop, reason}
@@ -146,29 +163,41 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
   def terminate(_reason, state), do: Disk.close(state.disk)
 
   @impl true
-  def handle_call({:put, row}, _from, state) do
-    case state.rows[{row["scope"], row["entry_id"]}] do
-      nil when map_size(state.rows) < state.limit -> write(row, state)
-      nil -> {:reply, {:error, :capacity}, state}
-      ^row -> {:reply, :ok, state}
-      %{"forgotten" => true} -> {:reply, :ok, state}
-      _existing -> {:reply, {:error, :source_changed}, state}
+  def handle_call({:put, [first | _] = batch}, _from, state) do
+    current = source_rows(state, first["scope"], first["entry_id"])
+    pending = batch -- current
+    merged = current ++ pending
+
+    cond do
+      pending == [] or Enum.any?(current, & &1["forgotten"]) ->
+        {:reply, :ok, state}
+
+      not compatible?(merged) ->
+        {:reply, {:error, :source_changed}, state}
+
+      length(merged) > @max_keys or map_size(state.rows) + length(pending) > state.limit ->
+        {:reply, {:error, :capacity}, state}
+
+      true ->
+        write(merged, state)
     end
   end
 
   def handle_call({:forget, scope, id}, _from, state) do
-    case state.rows[{scope, id}] do
-      nil ->
+    case source_rows(state, scope, id) do
+      [] ->
         {:reply, {:error, :not_found}, state}
 
-      %{"forgotten" => true} ->
+      [%{"forgotten" => true} | _] ->
         {:reply, :ok, state}
 
-      row ->
-        write(
-          row |> Map.take(~w(scope key entry_id supersedes)) |> Map.put("forgotten", true),
-          state
-        )
+      rows ->
+        withdrawn =
+          Enum.map(rows, fn row ->
+            row |> Map.take(~w(scope key entry_id supersedes)) |> Map.put("forgotten", true)
+          end)
+
+        write(withdrawn, state)
     end
   end
 
@@ -188,7 +217,7 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
 
   def handle_call({:list, scope}, _from, state) do
     rows =
-      for {{^scope, id}, row} <- state.rows, !row["forgotten"] do
+      for {{^scope, _, id}, row} <- state.rows, !row["forgotten"] do
         heads = state.heads[{scope, row["key"]}]
 
         status =
@@ -209,7 +238,7 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
 
     candidates =
       for id <- heads,
-          row = Map.fetch!(state.rows, {scope, id}),
+          row = Map.fetch!(state.rows, {scope, key, id}),
           row["workspace_revision"] in [nil, revision],
           is_nil(row["expires_at"]) or row["expires_at"] > now,
           do: row
@@ -223,9 +252,21 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
 
   defp public(record), do: Map.delete(record, "supersedes")
 
-  defp write(row, state) do
-    case Disk.write(state.disk, row) do
-      :ok -> {:reply, :ok, install(row, state)}
+  defp compatible?(rows) do
+    keys = Enum.map(rows, & &1["key"])
+
+    Enum.uniq(keys) == keys and
+      length(Enum.uniq_by(rows, &{&1["session_id"], &1["revision"]})) == 1
+  end
+
+  defp source_rows(state, scope, id) do
+    for key <- Map.get(state.sources, {scope, id}, []),
+        do: Map.fetch!(state.rows, {scope, key, id})
+  end
+
+  defp write(rows, state) do
+    case Disk.write(state.disk, rows) do
+      :ok -> {:reply, :ok, Enum.reduce(rows, state, &install/2)}
       error -> {:reply, error, state}
     end
   end
@@ -252,7 +293,9 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
       state
       | heads: Map.put(state.heads, key, live),
         retired: retired,
-        rows: Map.put(state.rows, {scope, id}, row)
+        sources:
+          Map.update(state.sources, {scope, id}, [row["key"]], &Enum.uniq([row["key"] | &1])),
+        rows: Map.put(state.rows, {scope, row["key"], id}, row)
     }
   end
 
@@ -287,12 +330,33 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
     end
   end
 
-  defp valid_excerpt?(text, entry) when is_binary(text) and byte_size(text) in 1..@max_bytes do
+  @doc "Checks a quote against the original parts of an eligible transcript message."
+  @spec valid_excerpt?(text :: term(), entry :: Entry.t()) :: boolean()
+  def valid_excerpt?(text, entry) when is_binary(text) and byte_size(text) in 1..@max_bytes do
     field = if entry.type == :user, do: "text", else: "output"
-    String.valid?(text) and String.contains?(entry.payload[field], text)
+    source = entry.payload[field]
+
+    eligible?(entry) and is_binary(source) and String.valid?(text) and
+      contains_span?(source, text, entry.meta["authored_ranges"])
   end
 
-  defp valid_excerpt?(_text, _entry), do: false
+  def valid_excerpt?(_text, _entry), do: false
+
+  defp contains_span?(source, text, nil), do: String.contains?(source, text)
+
+  defp contains_span?(source, text, ranges) when is_list(ranges) do
+    Enum.any?(ranges, fn
+      [offset, length]
+      when is_integer(offset) and is_integer(length) and offset >= 0 and length > 0 and
+             offset + length <= byte_size(source) ->
+        String.contains?(binary_part(source, offset, length), text)
+
+      _ ->
+        false
+    end)
+  end
+
+  defp contains_span?(_, _, _), do: false
   defp valid_revision?(:tool_result, revision), do: id?(revision)
   defp valid_revision?(_user, revision), do: optional_id?(revision)
   defp optional_id?(nil), do: true
