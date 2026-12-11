@@ -7,6 +7,13 @@ Before 1.0, a minor release may change public APIs; each such change is listed
 with migration notes. [Support](docs/support.md) says what counts as public
 API.
 
+## Unreleased
+
+- Run the [saved-diff reviewer](examples/agents/pr-review/README.md) from
+  Elixir or `lmx run` with the same profile and validated findings schema.
+  Portable profiles now accept `--no-delegate` to withhold the CLI scout and
+  pass whole-number temperatures to the provider as floats.
+
 ## 1.3.0 — 2026-12-03
 
 Restart `lmx` after updating from 1.2.2 on every platform. Resume with

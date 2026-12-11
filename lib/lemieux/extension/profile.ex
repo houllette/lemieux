@@ -161,7 +161,12 @@ defmodule Lemieux.Extension.Profile do
         max_cost_usd: options["max_cost_usd"],
         max_requests: options["max_requests"],
         reasoning_effort: options["reasoning_effort"],
-        params: [max_tokens: options["max_tokens"], temperature: options["temperature"]]
+        # JSON profiles accept integers, while req_llm requires a float.
+        # Convert only the request parameter so existing profile digests stay valid.
+        params: [
+          max_tokens: options["max_tokens"],
+          temperature: :erlang.float(options["temperature"])
+        ]
     }
     |> Harness.append_host_tools(host_tools(state))
     |> Harness.update_harness_context(fn context ->

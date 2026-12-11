@@ -194,6 +194,7 @@ lmx run "TASK" --extension-profile priv/profile.json
 
 Interactive hosts add the human-question channel. Explicit profiles do not
 silently acquire workspace instructions or conflicting model/tool flags.
+Pass `--no-delegate` to omit the CLI's built-in scout when running a profile.
 Profile flags cannot be combined with `--resume`; ordinary resume restores
 conversation configuration, while the host resupplies dynamic tools and policy.
 Runtime changes to tuning do not inherit an earlier qualification.

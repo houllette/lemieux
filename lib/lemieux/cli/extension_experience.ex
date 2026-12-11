@@ -186,11 +186,16 @@ defmodule Lemieux.CLI.ExtensionExperience do
 
       ((options.web_search != nil or options.web_fetch) and
          not Options.automatic_web?(options)) or
-          Enum.any?(flags, &Keyword.has_key?(options.given, &1)) ->
+          Enum.any?(flags, &conflicting_flag?(options, &1)) ->
         {:error, :conflicting_profile_flags}
 
       true ->
         :ok
     end
   end
+
+  # The CLI adds its scout after applying the profile. A host can withhold
+  # that extra authority while running exactly the tools the author selected.
+  defp conflicting_flag?(%Options{build_ext: false, delegate: false}, :delegate), do: false
+  defp conflicting_flag?(options, key), do: Keyword.has_key?(options.given, key)
 end
