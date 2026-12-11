@@ -33,7 +33,9 @@ Run `lmx acp setup` in a terminal to choose a model and, when needed, save a
 provider key. Setup exits after saving and makes no model request. It uses the
 same private configuration writer as the terminal UI. Editors advertising
 terminal authentication can offer this setup inside their own terminal.
-Authentication arguments retain the ACP launch flags, including `--config`.
+The editor appends `setup` to the configured ACP arguments, retaining flags
+such as `--config`. Packaged Unix launchers also support the earlier v1
+`_meta["terminal-auth"]` capability with a complete terminal task.
 After setup, a new session reloads the configuration.
 Create an explicitly selected config file before setup. A private JSON file
 containing `{}` is enough to start.
@@ -46,7 +48,7 @@ with `"args": ["acp", "--config", "/absolute/path/to/config.json"]`.
 
 For a source checkout, compile before connecting an editor. A launcher script
 should change to the checkout and execute `mix lmx "$@"`; keep the editor's
-arguments as `["acp"]` so terminal setup can replace them with `["acp", "setup"]`.
+arguments as `["acp"]` so terminal setup runs `mix lmx acp setup`.
 Keep compilation output off stdout. Recompiling the same build while
 an editor starts it can temporarily remove a beam. Use a separate build for
 interactive qualification or wait for compilation to finish before reconnecting.
@@ -234,21 +236,81 @@ Other platforms and Zed's draft v2 integration remain unqualified.
 
 ## ACP Registry distribution
 
-Registry publication follows release qualification. The repository includes a
-metadata generator and a monochrome icon; it does not claim a registry listing.
-After releasing a version containing this integration, obtain its verified
-`SHA256SUMS` and run:
+Lemieux is available as a custom agent. Registry publication is tracked in
+[issue #199](https://github.com/houllette/lemieux/issues/199).
 
-```sh
-python3 scripts/acp_registry.py --version X.Y.Z \
-  --checksums /path/to/SHA256SUMS --output /tmp/lmx-registry
-```
+### Signed v1.3.0 qualification
 
-This prepares `lemieux/agent.json` and `lemieux/icon.svg` with immutable release
-URLs, checksums and each archive's actual launcher. It declares only platforms
-present in the checksums. Confirm the archives and terminal setup on every
-declared platform, then run the upstream schema/distribution/authentication
-checks and submit the entry according to the
-[registry contribution guide](https://github.com/agentclientprotocol/registry/blob/main/CONTRIBUTING.md).
-Registry submission and installation testing require the released artifacts;
-the generator does not publish them or establish compatibility on its own.
+The [v1.3.0 release](https://github.com/houllette/lemieux/releases/tag/v1.3.0)
+at `26341a8d61449ebbc38b5c8fec3b1682beda0c33` includes the editor integration
+and terminal key-entry fix. The following checks ran on macOS 27.2.1 arm64.
+The [registry verifiers](https://github.com/agentclientprotocol/registry/tree/f14e0424168ee30e8aee43f9e3c10276570345f8/.github/workflows)
+ran against a local entry containing only `darwin-aarch64`.
+
+| Check | Result |
+| --- | --- |
+| Signed manifest and archive layout | Verified the Ed25519 signature with the key pinned at the tag. All 15 listed files matched. The Apple Silicon archive SHA-256 was `345b33bbc1efd6ea9bbb93a638579e45b9a85f749e8ea3bd69ffc14bfda0ab64`. Its `bin/lmx` had mode 0755 and reported 1.3.0. |
+| Registry metadata and binary | Schema, icon, versioned URL and download checks passed. The verifier extracted the archive and launched `./bin/lmx acp`. The packaged stdio smoke passed v1 and draft v2 negotiation and EOF. |
+| Registry authentication | Failed twice with `No authMethods in response` under the verifier's v1 `_meta["terminal-auth"]` capability. |
+| Zed terminal command | Zed 1.31.0 appends the standard terminal method's arguments. Replaying this with the signed launcher produced `lmx acp acp setup`, which exited 1. Direct `lmx acp setup` in a fresh terminal passed hidden key entry, cancellation and existing-config setup. A v1 session then opened on the original connection. [Zed command resolution](https://github.com/zed-industries/zed/blob/v1.31.0/crates/project/src/agent_server_store.rs) |
+| Registry update rehearsal | In a disposable registry checkout, the upstream stable updater advanced an Apple Silicon entry from signed v1.2.2 to v1.3.0. Its metadata and icon matched a fresh generation from the verified v1.3.0 manifest. |
+
+A local Apple Silicon archive built from the post-v1.3.0 changes passed the
+same upstream binary and authentication probes. With an offline
+fixture key on a controlling terminal, standard v1, draft v2 and legacy v1
+each passed missing-credential handling, cancelled and invalid setup, hidden
+key entry, private config persistence, existing setup and session startup on
+the original connection. The v2 run used a named configuration file.
+
+The interactive signed-release checklist in
+[issue #198](https://github.com/houllette/lemieux/issues/198) remains open.
+There are no qualified platforms for a registry submission yet. Installation
+from Zed's public registry can be tested once the entry has been accepted.
+
+### Publishing and updating the entry
+
+The Lemieux release maintainer owns the entry, platform selection and follow-up
+with registry reviewers. For each stable release:
+
+1. Download the release's `SHA256SUMS`, `SHA256SUMS.sig` and target archives.
+   Verify the signature against the key pinned at the tag, then check the
+   archives against that manifest. Follow the [release verification procedure](releases.md).
+2. Complete the signed-release editor checklist above on every platform to be
+   listed. Record the release commit, archive digest, OS/architecture, Zed
+   version, negotiated protocol and outcomes. Include terminal setup from a
+   fresh profile and session startup through the installed launcher.
+3. From the Lemieux checkout, generate the two submission files into a local
+   checkout of the registry. Use the entire verified manifest. Repeat
+   `--platform` for each qualified platform. For example, after qualifying
+   Apple Silicon:
+
+   ```sh
+   python3 scripts/acp_registry.py --version X.Y.Z --checksums /path/to/SHA256SUMS \
+     --platform darwin-aarch64 --output /path/to/registry
+   ```
+
+4. Review `lemieux/agent.json` and `lemieux/icon.svg`. Check the project ID,
+   name, version, repository, docs and license against the tag. For each
+   platform check the archive digest, extracted command, permissions and
+   `["acp"]` arguments. From the registry checkout run the following checks.
+   Run both binary probes on each declared platform and inspect their pass
+   and skip counts.
+
+   ```sh
+   uv run --with jsonschema .github/workflows/build_registry.py --agents lemieux
+   python3 .github/workflows/verify_agents.py --agent lemieux --type binary
+   python3 .github/workflows/verify_agents.py --agent lemieux --type binary --auth-check
+   ```
+
+5. Submit the entry and icon via the
+   [registry contribution process](https://github.com/agentclientprotocol/registry/blob/main/CONTRIBUTING.md).
+   After acceptance and registry publication, install from a fresh Zed profile,
+   find Lemieux in the new-thread menu, complete setup and open a thread.
+   Check the version in the ACP initialization response.
+6. For subsequent releases, the registry polls GitHub Releases hourly. Qualify
+   the listed platforms as part of release testing. In a disposable checkout,
+   run `python3 .github/workflows/update_versions.py --agents lemieux --channels stable --apply`
+   against the previous entry and compare it with a fresh generation for the
+   new release. Repeat the verifier and fresh-profile checks. If a platform
+   loses qualification or the updater misses an asset, the maintainer submits
+   a correction upstream and verifies the published entry.

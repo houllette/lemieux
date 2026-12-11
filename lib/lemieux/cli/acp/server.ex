@@ -171,7 +171,7 @@ defmodule Lemieux.CLI.ACP.Server do
 
     methods =
       if CLIConfig.path(state.options.config),
-        do: Setup.methods(version, state.argv || [], capabilities),
+        do: Setup.methods(version, state.argv || [], capabilities, state.host[:acp_launcher]),
         else: []
 
     state = %{state | auth_methods: methods}

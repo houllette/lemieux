@@ -3,6 +3,7 @@ defmodule Lemieux.CLI.ACP.SetupTest do
 
   import ExUnit.CaptureIO
 
+  alias Lemieux.CLI.ACP
   alias Lemieux.CLI.ACP.Setup
 
   @moduletag :tmp_dir
@@ -17,7 +18,7 @@ defmodule Lemieux.CLI.ACP.SetupTest do
     output =
       capture_io(fn ->
         assert :ok =
-                 Setup.main(["--config", path],
+                 ACP.main(["setup", "--config", path],
                    env: %{},
                    setup_input: fn _ -> "anthropic:claude-sonnet-5\n" end,
                    setup_password: fn _ -> ~c"fixture-key-not-a-real-credential" end
@@ -62,7 +63,7 @@ defmodule Lemieux.CLI.ACP.SetupTest do
             "--no-compile",
             "--no-deps-check",
             "-e",
-            ":ok = Lemieux.CLI.ACP.Setup.main(System.argv(), env: %{})",
+            ":ok = Lemieux.CLI.ACP.main([\"setup\" | System.argv()], env: %{})",
             "--",
             "--config",
             path
@@ -87,24 +88,56 @@ defmodule Lemieux.CLI.ACP.SetupTest do
     File.chmod!(path, 0o600)
 
     capture_io(:stderr, fn ->
-      assert {:error, 1} = Setup.main(["--config", path], setup_input: fn _ -> :eof end)
+      assert {:error, 1} = ACP.main(["setup", "--config", path], setup_input: fn _ -> :eof end)
     end)
 
     assert File.read!(path) == before
   end
 
-  test "terminal auth is versioned, capability gated, and preserves launch flags" do
-    argv = ["--config", "/custom/config.json", "--max-requests", "3"]
-    assert Setup.methods(1, argv, %{}) == []
+  test "editors can append the advertised setup arguments to a configured command", %{
+    tmp_dir: dir
+  } do
+    path = Path.join(dir, "custom config.json")
+    File.write!(path, "{}")
+    argv = ["--config", path]
 
-    for {version, key} <- [{1, "id"}, {2, "methodId"}] do
-      assert [method] = Setup.methods(version, argv, %{"auth" => %{"terminal" => true}})
+    for {version, key, terminal} <- [{1, "id", true}, {2, "methodId", %{}}, {2, "methodId", true}] do
+      assert [method] = Setup.methods(version, argv, %{"auth" => %{"terminal" => terminal}})
       assert method[key] == "setup"
       assert method["type"] == "terminal"
-      assert method["args"] == ["acp", "setup" | argv]
-    end
+      assert method["args"] == ["setup"]
 
-    assert [%{"type" => "terminal", "methodId" => "setup"}] =
-             Setup.methods(2, argv, %{"auth" => %{"terminal" => %{}}})
+      capture_io(fn ->
+        assert :ok =
+                 ACP.main(argv ++ method["args"],
+                   env: %{},
+                   setup_input: fn _ -> "anthropic:claude-sonnet-5" end,
+                   setup_password: fn _ -> ~c"offline-fixture" end
+                 )
+      end)
+
+      assert JSON.decode!(File.read!(path))["model"] == "anthropic:claude-sonnet-5"
+    end
+  end
+
+  test "a legacy v1 terminal client gets the packaged launcher and configured setup arguments" do
+    argv = ["--config", "/custom/config.json"]
+    launcher = "/Applications/Agent Cache/bin/lmx"
+    capabilities = %{"_meta" => %{"terminal-auth" => true}}
+
+    assert [%{"id" => "setup", "_meta" => %{"terminal-auth" => task}}] =
+             Setup.methods(1, argv, capabilities, {:release, launcher})
+
+    assert task["command"] == launcher
+    assert task["args"] == ["acp", "setup" | argv]
+    assert task["label"] == "Configure Lemieux"
+    assert Setup.methods(1, argv, capabilities) == []
+    assert Setup.methods(2, argv, capabilities, {:release, launcher}) == []
+    assert Setup.methods(1, argv, %{"terminal" => true}, {:release, launcher}) == []
+
+    both = Map.put(capabilities, "auth", %{"terminal" => true})
+    assert [method] = Setup.methods(1, argv, both, {:release, launcher})
+    assert method["type"] == "terminal"
+    refute Map.has_key?(method, "_meta")
   end
 end

@@ -16,21 +16,26 @@ defmodule Lemieux.CLI.ACP do
 
   @doc "Runs the ACP connection until its input closes."
   @spec main(argv :: [String.t()], opts :: keyword()) :: :ok | {:error, integer()}
-  def main(["setup" | argv], opts), do: Setup.main(argv, opts)
-
   def main(argv, opts) do
-    with {:ok, options} <- Options.parse(argv, command: :acp),
-         true <- options.argv == [],
-         {:ok, server} <-
-           Server.start_link(options: options, argv: argv, host: opts, emit: &emit/1) do
-      try do
-        read(server, "")
-      after
-        GenServer.stop(server)
-      end
-    else
-      false -> error("acp takes no positional arguments")
+    case Options.parse(argv, command: :acp) do
+      {:ok, %{argv: ["setup"]} = options} -> Setup.run(options, opts)
+      {:ok, %{argv: []} = options} -> serve(options, argv, opts)
+      {:ok, _options} -> error("acp takes no positional arguments")
       {:error, reason} -> error(inspect(reason))
+    end
+  end
+
+  defp serve(options, argv, opts) do
+    case Server.start_link(options: options, argv: argv, host: opts, emit: &emit/1) do
+      {:ok, server} ->
+        try do
+          read(server, "")
+        after
+          GenServer.stop(server)
+        end
+
+      {:error, reason} ->
+        error(inspect(reason))
     end
   end
 

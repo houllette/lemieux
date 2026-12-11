@@ -83,7 +83,10 @@ defmodule Lmx.CLI do
 
     launch = if executable && File.regular?(executable), do: {:release, executable}
     resume = Lemieux.CLI.ProgramResume.claim(launch, System.get_env("LMX_LAUNCHER_PID"))
-    Lemieux.CLI.run(argv, [updates: updates] ++ resume)
+    # Legacy ACP terminal tasks need a native executable. The Unix script is
+    # also present in the Windows archive, where it cannot launch that task.
+    acp_launcher = if match?({:unix, _}, :os.type()), do: launch
+    Lemieux.CLI.run(argv, [updates: updates, acp_launcher: acp_launcher] ++ resume)
   end
 
   defp update_host(options, argv) do

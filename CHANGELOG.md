@@ -9,6 +9,11 @@ API.
 
 ## Unreleased
 
+- ACP terminal setup accepts the arguments Zed appends to the configured
+  launcher. Packaged Unix agents also offer setup through the ACP Registry
+  verifier's legacy v1 terminal capability.
+- Preparing an ACP Registry entry now requires one `--platform` per qualified
+  target. Pass the original signed checksum manifest to the generator.
 - Add provider-free `lmx corpus review` and matched failure/repair controls for
   `corpus promote --reference`. Compare file contents and permissions and keep
   excluded workspace directories out of the review copies. (#124)
