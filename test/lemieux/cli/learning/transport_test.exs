@@ -31,8 +31,12 @@ defmodule Lemieux.CLI.Learning.TransportTest do
       )
 
       assert :ok = ProviderPool.restart(:req_llm)
-      [shared, shared_again] = two_requests()
-      assert shared == shared_again
+
+      # A synchronous Finch client consumes the whole response before the
+      # next checkout. ReqLLM can finish on its semantic stream terminator
+      # while transport cleanup is still pending, so its unprepared socket
+      # reuse depends on scheduling.
+      assert [shared, shared] = socket_pair(&finch_request/1)
 
       assert :ok = Transport.prepare()
       supervisor = Process.whereis(ReqLLM.Supervisor)
@@ -40,7 +44,10 @@ defmodule Lemieux.CLI.Learning.TransportTest do
       assert :ok = Transport.prepare()
       assert Process.whereis(ReqLLM.Supervisor) == supervisor
 
-      [first, second] = two_requests()
+      [pooled_first, pooled_second] = socket_pair(&finch_request/1)
+      refute pooled_first == pooled_second
+
+      [first, second] = socket_pair(&provider_request/1)
       refute first == second
       refute_receive {:socket_request, _}, 50
     end)
@@ -76,7 +83,7 @@ defmodule Lemieux.CLI.Learning.TransportTest do
     end)
   end
 
-  defp two_requests do
+  defp socket_pair(request_for) do
     owner = self()
     counter = :atomics.new(1, [])
 
@@ -93,6 +100,25 @@ defmodule Lemieux.CLI.Learning.TransportTest do
       assert_receive {:DOWN, ^ref, :process, ^server, _}
     end)
 
+    request = request_for.(url)
+
+    for _ <- 1..2 do
+      request.()
+      assert_receive {:socket_request, socket}
+      socket
+    end
+  end
+
+  defp finch_request(url) do
+    fn ->
+      request = Finch.build(:post, url, [], "fixture")
+      assert {:ok, %Finch.Response{status: 200}} = Finch.request(request, ReqLLM.Finch)
+    end
+  end
+
+  defp provider_request(url) do
+    owner = self()
+
     provider =
       Adapter.new(
         api_key: "fixture-key",
@@ -108,11 +134,9 @@ defmodule Lemieux.CLI.Learning.TransportTest do
         params: [max_tokens: 32]
       )
 
-    for _ <- 1..2 do
+    fn ->
       assert :ok = Provider.run(provider, request, &send(owner, {:event, &1}))
-      assert_receive {:socket_request, socket}
       assert_receive {:event, {:usage, %{"input_tokens" => 2, "output_tokens" => 1}}}
-      socket
     end
   end
 
