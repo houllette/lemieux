@@ -7,6 +7,12 @@ Before 1.0, a minor release may change public APIs; each such change is listed
 with migration notes. [Support](docs/support.md) says what counts as public
 API.
 
+## Unreleased
+
+- Add provider-free `lmx corpus review` and matched failure/repair controls for
+  `corpus promote --reference`. Compare file contents and permissions and keep
+  excluded workspace directories out of the review copies. (#124)
+
 ## 1.3.0 — 2026-12-03
 
 Restart `lmx` after updating from 1.2.2 on every platform. Resume with

@@ -13,6 +13,10 @@ defmodule Lemieux.TUI.InitialPromptTest do
   # A screen whose session starts when the test says so, with `ready`
   # as the options the host's preparation answers with.
   defp starting(ready, opts) do
+    # Releasing the held session measures prompt and trust sequencing. Load the
+    # bundled model catalog before observing hydration on a cold test node.
+    _ = LLMDB.models()
+
     {:ok, tasks} = Task.Supervisor.start_link()
     session = fake_session(snapshot("02FIRSTPROMPT"))
 
