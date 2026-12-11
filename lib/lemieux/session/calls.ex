@@ -401,6 +401,42 @@ defmodule Lemieux.Session.Calls do
   def call(:checkpoint_job_budget, _from, state),
     do: {:reply, :ok, Accounting.checkpoint_job(state)}
 
+  def call(:audited_input_entries, _from, state) do
+    entries = state.reversed_entries
+
+    audited =
+      case Enum.find(entries, &(&1.type == :request)) do
+        %{payload: %{"kind" => "turn", "audited_entry_sha256" => hashes}} when is_map(hashes) ->
+          audited_input_entries(entries, hashes)
+
+        _ ->
+          []
+      end
+
+    {:reply, audited, state}
+  end
+
+  def call({:summarized_entry_ids, ids}, _from, state) do
+    history =
+      Stream.take_while(state.reversed_entries, &current_history?/1)
+
+    sources =
+      case Enum.find(history, &(&1.type == :compaction)) do
+        %{payload: %{"to" => cut}} when is_binary(cut) ->
+          wanted = MapSet.new(ids)
+
+          history
+          |> Stream.drop_while(&(&1.id != cut))
+          |> Stream.filter(&MapSet.member?(wanted, &1.id))
+          |> Enum.map(& &1.id)
+
+        _ ->
+          []
+      end
+
+    {:reply, sources, state}
+  end
+
   def call({:document, namespace}, _from, state),
     do: {:reply, Document.read(state.reversed_entries, namespace), state}
 
@@ -836,4 +872,29 @@ defmodule Lemieux.Session.Calls do
     do: {:noreply, %{state | mcp_waiters: [{:mcp_operation_complete, from} | state.mcp_waiters]}}
 
   defp await_mcp_change(state, _from), do: {:reply, :ok, state}
+
+  defp audited_input_entries(entries, hashes) do
+    inputs =
+      entries
+      |> Stream.take_while(&current_history?/1)
+      |> Enum.reduce_while([], fn
+        %{type: :user} = entry, results ->
+          {:halt, [entry | results]}
+
+        %{type: :tool_result, id: id} = entry, results when is_map_key(hashes, id) ->
+          {:cont, [entry | results]}
+
+        _, results ->
+          {:cont, results}
+      end)
+
+    Enum.filter(inputs, fn entry ->
+      Map.has_key?(hashes, entry.id) and
+        Lemieux.RequestSnapshot.entry_digest(entry) == hashes[entry.id]
+    end)
+  end
+
+  defp current_history?(%{type: :fork}), do: false
+  defp current_history?(%{type: :compaction, payload: %{"summary" => nil}}), do: false
+  defp current_history?(_entry), do: true
 end

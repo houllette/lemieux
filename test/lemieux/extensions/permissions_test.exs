@@ -223,6 +223,41 @@ defmodule Lemieux.Extensions.PermissionsTest do
       assert Permissions.check(state(), poll, context(tmp_dir, @bash)) == :allow
     end
 
+    test "scoped agent memories obey read-only, edit, ask and deny policies", %{tmp_dir: dir} do
+      descriptor = %{
+        "origin" => %{
+          "type" => "configured_instance",
+          "module" => "Elixir.Lemieux.Extensions.AgentMemory.Tool"
+        },
+        "effects" => %{"class" => "write", "resource_types" => ["agent_memory"]}
+      }
+
+      ctx = context(dir, descriptor)
+      call = fn action -> %{id: "m", name: "agent_memory", arguments: %{"action" => action}} end
+
+      for action <- ["list", "recall"] do
+        assert :allow = Permissions.check(state(mode: :read_only), call.(action), ctx)
+        assert {:pending, _} = Permissions.check(state(ask: ["agent_memory"]), call.(action), ctx)
+      end
+
+      for action <- ["record", "forget"] do
+        assert :allow = Permissions.check(state(mode: :auto), call.(action), ctx)
+        assert :allow = Permissions.check(state(mode: :accept_edits), call.(action), ctx)
+        assert {:deny, _} = Permissions.check(state(mode: :read_only), call.(action), ctx)
+        assert {:pending, _} = Permissions.check(state(), call.(action), ctx)
+
+        assert {:deny, _} =
+                 Permissions.check(state(mode: :auto, deny: ["agent_memory"]), call.(action), ctx)
+      end
+
+      other = put_in(descriptor, ["origin", "type"], "mcp")
+
+      assert {:pending, _} =
+               Permissions.check(state(mode: :auto), call.("record"), context(dir, other))
+
+      assert {:pending, _} = Permissions.check(state(mode: :auto), call.("unknown"), ctx)
+    end
+
     test "accept_edits lets file edits through and still asks about commands", %{tmp_dir: tmp_dir} do
       state = state(mode: :accept_edits)
 

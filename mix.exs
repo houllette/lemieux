@@ -342,6 +342,7 @@ defmodule Lemieux.MixProject do
         "docs/transcript-compatibility.md",
         "docs/telemetry.md",
         "docs/extensions.md",
+        "docs/agent-memory.md",
         "docs/tool-contracts.md",
         "docs/hooks.md",
         "docs/compaction.md",
@@ -431,6 +432,7 @@ defmodule Lemieux.MixProject do
         ],
         "Customizing Lemieux": [
           "docs/extensions.md",
+          "docs/agent-memory.md",
           "docs/tool-contracts.md",
           "docs/hooks.md",
           "docs/compaction.md",

@@ -1277,6 +1277,24 @@ defmodule Lemieux.Session do
   @spec catalog(session :: session()) :: [Tool.t()]
   def catalog(session), do: GenServer.call(session, :tool_catalog)
 
+  @doc """
+  Reads the current user entry and subsequent tool results that match an
+  audited message in the latest ordinary dispatch. Request hooks nominate
+  sources with `:audit_entry_ids`; a later transform or removal withholds
+  the original. Reads stop at a fork or clear.
+  """
+  @spec audited_input_entries(session :: session()) :: [Entry.t()]
+  def audited_input_entries(session), do: GenServer.call(session, :audited_input_entries)
+
+  @doc """
+  Returns which of the requested transcript entries were summarized since the
+  last clear or fork, newest first. A host checking a bounded set of sources
+  can distinguish compaction from a request filter without copying the transcript.
+  """
+  @spec summarized_entry_ids(session :: session(), ids :: [String.t()]) :: [String.t()]
+  def summarized_entry_ids(session, ids) when is_list(ids) and length(ids) <= 32,
+    do: GenServer.call(session, {:summarized_entry_ids, ids})
+
   @doc "Reads the newest opaque extension checkpoint from the authoritative transcript."
   @spec document(session :: session(), namespace :: String.t()) :: {:ok, map()} | {:error, term()}
   def document(session, namespace) when is_binary(namespace),

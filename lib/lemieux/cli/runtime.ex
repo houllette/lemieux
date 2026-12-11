@@ -138,6 +138,7 @@ defmodule Lemieux.CLI.Runtime do
   loaded because a transcript names them.
   """
 
+  alias Lemieux.CLI.AgentMemory
   alias Lemieux.CLI.CodexProvider
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Extensions, as: LoadedExtensions
@@ -203,7 +204,7 @@ defmodule Lemieux.CLI.Runtime do
   # (`lmx run`) still records the catalog before the wrappers: a wrapped tool
   # is not a name a transcript can restore, and wrapping on every resume is
   # how the wrappers come back.
-  @composition [:workspace, :loaded, :checkpoints, :watches, :host]
+  @composition [:agent_memory, :workspace, :loaded, :checkpoints, :watches, :host]
 
   # The tools lmx adds to a new catalog. Equipment, applied only when a
   # catalog is being equipped: a resume keeps the catalog its transcript
@@ -242,7 +243,8 @@ defmodule Lemieux.CLI.Runtime do
           permissions: Permissions.Handle.t() | nil,
           sandbox: map() | nil,
           checkpoints: Path.t() | nil,
-          mcp_trust: map() | nil
+          mcp_trust: map() | nil,
+          agent_memory_root: Path.t() | nil
         }
 
   @doc """
@@ -257,7 +259,11 @@ defmodule Lemieux.CLI.Runtime do
   @spec standard_tools(options :: Options.t(), opts :: keyword()) ::
           {:ok, [Lemieux.Tool.t()]} | {:error, String.t()}
   def standard_tools(%Options{} = options, opts) when is_list(opts) do
+    options =
+      put_in(options.host.state_dir, Keyword.get(opts, :state_dir, options.host.state_dir))
+
     context = %{
+      environment: opts[:environment],
       new?: true,
       recorded: %{},
       interactive?: interactive?(opts),
@@ -286,6 +292,7 @@ defmodule Lemieux.CLI.Runtime do
              :apply_patch,
              :planning,
              :a2ui,
+             :agent_memory,
              :workspace,
              :loaded,
              :checkpoints,
@@ -426,6 +433,8 @@ defmodule Lemieux.CLI.Runtime do
          {:ok, harness} <-
            Assembly.apply(equipped, Keyword.values(composition), opts) do
       harness = constrain(harness, opts)
+      memory_root = AgentMemory.storage_root(extensions[:agent_memory])
+      harness = %{harness | environment: AgentMemory.hide(harness.environment, memory_root)}
       harness = %{harness | disabled_tools: harness.disabled_tools || recorded["disabled_tools"]}
       # Keep ceilings in the recorded assembly and `lmx explain`. A notice is
       # rendered as a warning on every TUI start, even when nothing is wrong.
@@ -440,6 +449,7 @@ defmodule Lemieux.CLI.Runtime do
          routes: Routes.names(routes),
          permissions: permissions,
          sandbox: Sandbox.describe(harness.environment),
+         agent_memory_root: memory_root,
          checkpoints: checkpoints_dir(options, disabled(options)),
          mcp_trust: mcp_trust(options, context),
          options:
@@ -472,10 +482,14 @@ defmodule Lemieux.CLI.Runtime do
   means.
   """
   @spec start(prepared :: prepared(), overrides :: keyword()) :: {:ok, pid()} | {:error, term()}
-  def start(%{harness: harness, options: options, resume: resume}, overrides \\ [])
+  def start(%{harness: harness, options: options, resume: resume} = prepared, overrides \\ [])
       when is_list(overrides) do
-    with {:ok, _supervisor} <- mount(options) do
-      session_opts = [{:harness, harness} | Keyword.merge(options, overrides)]
+    options = Keyword.merge(options, overrides)
+
+    with {:ok, options} <-
+           AgentMemory.runtime_options(options, harness.environment, prepared[:agent_memory_root]),
+         {:ok, _supervisor} <- mount(options) do
+      session_opts = [{:harness, harness} | options]
 
       result =
         case resume do
@@ -970,21 +984,25 @@ defmodule Lemieux.CLI.Runtime do
     profile? =
       Keyword.has_key?(opts, :profile) or options.extension_profile != nil or options.build_ext
 
-    with {:ok, web} <- web_spec(options, context, disabled, profile?),
+    elixir = elixir(options, context)
+    restricted? = profile? or elixir_profile?(elixir)
+
+    with {:ok, memory} <-
+           AgentMemory.spec(options, opts, context, restricted?),
+         {:ok, web} <- web_spec(options, context, disabled, profile?),
          {:ok, systemone} <- systemone_spec(options, disabled) do
-      elixir = elixir(options, context)
       recipe = recipe(options, opts, context, web, elixir, profile?)
 
       {:ok,
        recipe
-       |> with_lmx_equipment(options, context, catalog?(context, elixir, profile?))
+       |> with_lmx_equipment(options, context, catalog?(context, elixir, profile?), memory)
        |> Enum.concat(a2ui: if(Keyword.get(opts, :a2ui, false), do: Lemieux.Extensions.A2UI))
        |> Enum.concat(learning: learning(options, opts, context, profile?, loaded))
        |> Enum.concat(Enum.map(loaded, &{:loaded, &1.spec}))
        |> Enum.concat(checkpoints: checkpoints(options, context))
        |> Enum.concat(capture: capture(options, context, profile?))
        |> Enum.concat(workflow: Lemieux.Extensions.Workflow)
-       |> Enum.concat(watches: Watches.spec(options, opts, profile? or elixir_profile?(elixir)))
+       |> Enum.concat(watches: Watches.spec(options, opts, restricted?))
        |> Enum.concat(
          session_summary:
            if(context.interactive? and not profile?, do: Lemieux.CLI.SessionSummary)
@@ -1104,7 +1122,7 @@ defmodule Lemieux.CLI.Runtime do
   defp catalog?(context, elixir, profile?),
     do: not profile? and context.new? and not elixir_profile?(elixir)
 
-  defp with_lmx_equipment(recipe, options, context, catalog?) do
+  defp with_lmx_equipment(recipe, options, context, catalog?, memory) do
     recipe
     |> insert_after([:hooks], config_hooks: config_hooks(options, context))
     |> insert_after([:config_hooks, :hooks], permissions: permissions_spec(options, context))
@@ -1112,7 +1130,10 @@ defmodule Lemieux.CLI.Runtime do
     |> insert_after(@equipment_anchors,
       search: if(catalog?, do: Search),
       apply_patch: if(catalog?, do: {ApplyPatch, model: context.model}),
-      planning: if(catalog?, do: Lemieux.Extensions.Planning)
+      planning: if(catalog?, do: Lemieux.Extensions.Planning),
+      # Composition begins here so a resume reconstructs memory from the
+      # current grant and the workspace may still narrow its catalog.
+      agent_memory: memory
     )
   end
 

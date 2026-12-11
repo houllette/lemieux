@@ -377,7 +377,7 @@ defmodule Lemieux.Extensions.Permissions do
       reading?(facts.descriptor, call) -> :allow
       Rule.covers?(facts.allow, call, context) -> :allow
       sandboxed_auto?(context, facts) -> :allow
-      facts.mode in [:auto, :accept_edits] and edits_files?(facts.descriptor) -> :allow
+      facts.mode in [:auto, :accept_edits] and accepted_edit?(facts.descriptor, call) -> :allow
       true -> nil
     end
   end
@@ -419,6 +419,10 @@ defmodule Lemieux.Extensions.Permissions do
   defp reading?(_descriptor, %{name: "bash", arguments: arguments}) when is_map(arguments),
     do: not is_binary(arguments["command"])
 
+  defp reading?(descriptor, %{name: "agent_memory", arguments: %{"action" => action}})
+       when action in ["list", "recall"],
+       do: bundled_memory?(descriptor)
+
   defp reading?(descriptor, _call) do
     effects = Map.get(descriptor, "effects", %{})
     class = Map.get(effects, "class")
@@ -436,6 +440,25 @@ defmodule Lemieux.Extensions.Permissions do
   defp approval(%{"policy" => %{"approval" => "never"}}), do: :never
   defp approval(%{"policy" => %{"approval" => "always"}}), do: :always
   defp approval(_descriptor), do: :policy
+
+  # The host explicitly mounted this scoped writer. Accept its bounded edits
+  # in edit modes without making an arbitrary tool reusing its name read-only.
+  defp accepted_edit?(descriptor, %{name: "agent_memory", arguments: %{"action" => action}})
+       when action in ["record", "forget"],
+       do: bundled_memory?(descriptor)
+
+  defp accepted_edit?(descriptor, _call), do: edits_files?(descriptor)
+
+  defp bundled_memory?(%{
+         "origin" => %{
+           "type" => "configured_instance",
+           "module" => "Elixir.Lemieux.Extensions.AgentMemory.Tool"
+         },
+         "effects" => %{"class" => "write", "resource_types" => ["agent_memory"]}
+       }),
+       do: true
+
+  defp bundled_memory?(_descriptor), do: false
 
   defp edits_files?(descriptor) do
     effects = Map.get(descriptor, "effects", %{})

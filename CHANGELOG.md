@@ -9,6 +9,11 @@ API.
 
 ## Unreleased
 
+- Both the TUI and `lmx run` can opt into [agent-selected memory](docs/agent-memory.md).
+  The agent can retain a sourced decision for the current session or future
+  project runs. `--recall-key` supplies named decisions to a job and
+  `lmx agent-memory` lets a person inspect or forget project records. (#236)
+
 - ACP terminal setup accepts the arguments Zed appends to the configured
   launcher. Packaged Unix agents also offer setup through the ACP Registry
   verifier's legacy v1 terminal capability.

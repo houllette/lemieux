@@ -25,6 +25,7 @@ commands from this checkout.
 | Example | What it shows | Offline check | Live use needs |
 | --- | --- | --- | --- |
 | [`first_session.exs`](first_session.exs) | A complete embedded session with a scripted model | `mix run examples/first_session.exs` | Nothing; see [First embedded agent](../docs/first-embedded-agent.md) for a real provider |
+| [`source_memory.exs`](source_memory.exs) | A registered export gets a prior decision in a fresh session, with a check against the provider request | `mix run examples/source_memory.exs` | Nothing |
 | [`extensions/hello`](extensions/hello/README.md) | One deterministic tool packaged as an extension, built into a bundle `lmx` loads | `mix test`; `lmx explain --extension hello` | A provider key to chat with it |
 | [`extensions/planning`](extensions/planning/README.md) | The smallest **script** extension: one `.exs` and an `extension.json`, no Mix project, adding a deterministic `plan_order` tool | The root suite; `lmx explain --extension-dir examples/extensions/planning` | A provider key to chat with it |
 | [`extensions/relay`](extensions/relay/README.md) | A one-file **model route**: an OpenAI-compatible server you run, registered under the provider name `relay` so `--model relay:ID` and `--router relay` reach it and nothing else does | The root suite; `RELAY_API_KEY=none lmx explain --extension-dir examples/extensions/relay --model relay:@default` | A server speaking `/v1/chat/completions` and `RELAY_API_KEY` |

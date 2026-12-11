@@ -626,6 +626,10 @@ digest changed — or to the one that was applied in a different order.
 
 ## Extension recipes
 
+The [agent memory extension](agent-memory.md) gives a session a tool to save,
+recall and withdraw short, cited decisions. The CLI supplies workspace isolation
+and the maximum permitted lifetime. An embedding host can supply its own.
+
 Start with [Your first extension](first-extension.md). These recipes use the
 same composition contract, without requiring the tuning/evaluation lane.
 

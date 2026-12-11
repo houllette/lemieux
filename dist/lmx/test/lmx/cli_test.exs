@@ -22,6 +22,65 @@ defmodule Lmx.CLITest do
     assert "learning" in Lemieux.CLI.commands()
   end
 
+  @tag :tmp_dir
+  test "the packaged host explains the bundled memory extension without a provider", %{
+    tmp_dir: dir
+  } do
+    argv = [
+      "explain",
+      "--config",
+      "none",
+      "--agent-memory",
+      "session",
+      "--no-sandbox",
+      "--model",
+      "openai:gpt-6-sol"
+    ]
+
+    report =
+      capture_io(fn ->
+        assert CLI.run(argv,
+                 configure: fn -> :ok end,
+                 native_loader: fn -> :ok end,
+                 runner: fn args -> Lemieux.CLI.run(args, cwd: dir, personal?: false) end
+               ) == 0
+      end)
+      |> JSON.decode!()
+
+    assert report["diagnostics"]["agent_memory"] == %{"mode" => "session", "recall_keys" => []}
+    assert Enum.any?(report["tools"], &(&1["name"] == "agent_memory"))
+  end
+
+  if match?({:win32, _}, :os.type()) do
+    @tag :tmp_dir
+    test "native Windows reports the supported retention mode before starting a project run", %{
+      tmp_dir: dir
+    } do
+      stderr =
+        capture_io(:stderr, fn ->
+          argv = [
+            "explain",
+            "--config",
+            "none",
+            "--model",
+            "openai:gpt-6-sol",
+            "--agent-memory",
+            "project"
+          ]
+
+          assert CLI.run(argv,
+                   configure: fn -> :ok end,
+                   native_loader: fn -> :ok end,
+                   runner: fn args ->
+                     Lemieux.CLI.run(args, cwd: dir, state_dir: dir, personal?: false)
+                   end
+                 ) == 1
+        end)
+
+      assert stderr =~ "on native Windows use --agent-memory session"
+    end
+  end
+
   test "loads the native TUI before dispatching any command" do
     caller = self()
 
@@ -98,6 +157,11 @@ defmodule Lmx.CLITest do
       "tui",
       "--model=openai:gpt-5.6",
       "--prompt=hello",
+      "--recall-key=export.format",
+      "--recall-key",
+      "release.notes",
+      "--agent-memory",
+      "project",
       "--system",
       "initial instructions",
       "--mcp-config",
@@ -113,6 +177,8 @@ defmodule Lmx.CLITest do
     assert JSON.decode!(File.read!(path)) == [
              "--config",
              "tui",
+             "--agent-memory",
+             "project",
              "--no-mouse",
              "--sessions-dir",
              "my sessions",

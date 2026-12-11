@@ -29,6 +29,7 @@ defmodule Lemieux.CLI do
   """
 
   alias Lemieux.CLI.ACP
+  alias Lemieux.CLI.AgentMemoryCommand
   alias Lemieux.CLI.Corpus
   alias Lemieux.CLI.Desktop
   alias Lemieux.CLI.Explain
@@ -51,7 +52,7 @@ defmodule Lemieux.CLI do
 
   # The subcommands, so a help flag after one of them is recognised as a
   # request for the manual rather than passed on as an option.
-  @commands ~w(tui run acp jobs log request fork feedback harness corpus explain status learning help plugin extension mcp
+  @commands ~w(tui run acp agent-memory jobs log request fork feedback harness corpus explain status learning help plugin extension mcp
                 skills desktop update)
 
   @doc """
@@ -352,6 +353,7 @@ defmodule Lemieux.CLI do
   defp route(["plugin" | argv], opts), do: Plugins.run(argv, opts)
   defp route(["extension" | argv], opts), do: ExtensionCommands.run(argv, opts)
   defp route(["mcp" | argv], opts), do: MCPCommands.run(argv, opts)
+  defp route(["agent-memory" | argv], opts), do: AgentMemoryCommand.run(argv, opts)
   defp route(["skills" | argv], opts), do: Skills.run(argv, opts)
   defp route(["desktop" | argv], opts), do: Desktop.run(argv, opts)
   defp route(["update" | argv], opts), do: Update.run(argv, opts)

@@ -1,0 +1,101 @@
+defmodule Lemieux.Conversation.Command.AgentMemoryTest do
+  use ExUnit.Case, async: true
+
+  import ExUnit.CaptureIO
+  alias Lemieux.{CLI, Conversation, Entry, Harness, Store}
+  alias Lemieux.CLI.AgentMemory, as: Workspace
+  alias Lemieux.CLI.Config
+  alias Lemieux.CLI.Options
+  alias Lemieux.Conversation.Command.AgentMemory, as: Command
+  alias Lemieux.Conversation.Dispatch
+  alias Lemieux.Extensions.AgentMemory
+  alias Lemieux.Extensions.AgentMemory.Storage
+  alias Lemieux.Providers.Scripted
+
+  @moduletag :tmp_dir
+
+  test "a person can list, inspect and withdraw the exact project revision without inference", %{
+    tmp_dir: dir
+  } do
+    cwd = Path.join(dir, "project")
+    File.mkdir_p!(Path.join(cwd, ".git"))
+    config = Path.join(dir, "config.json")
+    File.write!(config, ~s({"version":1,"agent_memory":"off"}))
+    command = fn args -> ["agent-memory" | args] ++ ["--config", config, "-C", cwd] end
+    {:ok, settings} = Config.load(config)
+    state = Options.state_dir(settings)
+    target = {:project, Workspace.directory(state, cwd)}
+    entry = Entry.new(:user, %{"text" => "Use quartz.\e[31m"})
+
+    assert capture_io(fn -> assert :ok = CLI.run(command.(["list"])) end) ==
+             "No saved project memories.\n"
+
+    assert {:ok, _} = Storage.put(target, "writer", entry, "export.format", entry.payload["text"])
+    listing = capture_io(fn -> assert :ok = CLI.run(command.(["list"])) end)
+    assert listing =~ entry.id
+    refute listing =~ "quartz"
+
+    detail = capture_io(fn -> assert :ok = CLI.run(command.(["show", "export.format"])) end)
+    assert detail =~ "Use quartz."
+    refute detail =~ "\e"
+
+    message =
+      capture_io(:stderr, fn ->
+        assert {:error, 1} = CLI.run(command.(["forget", "export.format", "old-id"]))
+      end)
+
+    assert message =~ "changed"
+
+    assert capture_io(fn ->
+             assert :ok = CLI.run(command.(["forget", "export.format", entry.id]))
+           end) =~ "Forgot project memory export.format"
+
+    assert {:ok, []} = Storage.list(target)
+    assert capture_io(fn -> CLI.run(["agent-memory", "--help"]) end) =~ "forget KEY ENTRY_ID"
+  end
+
+  test "the slash command respects the live session ceiling and sends no provider request", %{
+    tmp_dir: dir
+  } do
+    runtime = :"agent_memory_operator_#{System.unique_integer([:positive])}"
+    start_supervised!({Lemieux.Supervisor, name: runtime})
+    provider = Scripted.new([])
+
+    {:ok, harness} =
+      Harness.assemble(Harness.new(), [{AgentMemory, mode: :session, commands: [Command]}])
+
+    {:ok, session} =
+      Lemieux.start_session(
+        supervisor: runtime,
+        model: "test:scripted",
+        provider: provider,
+        store: Store.JSONL.new(dir),
+        harness: harness
+      )
+
+    on_exit(fn -> if Process.alive?(session), do: GenServer.stop(session) end)
+
+    host =
+      Dispatch.new(
+        session: session,
+        commands: [Command],
+        say: fn _, text -> text end,
+        run: fn _, work ->
+          {:said, text} = work.()
+          text
+        end,
+        write: fn acc, _ -> acc end,
+        fold: fn acc, _ -> acc end,
+        react: fn acc, _ -> acc end
+      )
+
+    conversation = Conversation.new(commands: [Command])
+
+    [effect] = Command.parse("list session", conversation)
+    assert Dispatch.perform(nil, host, effect) == "No saved session memories."
+    [effect] = Command.parse("list project", conversation)
+    assert Dispatch.perform(nil, host, effect) =~ "does not have access"
+    assert [{:say, _usage}] = Command.parse("forget project export.format", conversation)
+    assert Scripted.requests(provider) == []
+  end
+end

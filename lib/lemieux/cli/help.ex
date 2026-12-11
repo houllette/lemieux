@@ -72,6 +72,12 @@ defmodule Lemieux.CLI.Help do
   def command("plugin"), do: topic("plugins")
   def command("extension"), do: topic("extensions")
   def command("mcp"), do: topic("mcp")
+
+  def command("agent-memory"),
+    do:
+      {:ok,
+       "lmx agent-memory list | show KEY | forget KEY ENTRY_ID [-C DIR] [--config PATH|none]\nInspect or forget this workspace's saved project memories without a model request."}
+
   def command("skills"), do: topic("skills")
   def command("desktop"), do: topic("desktop")
   def command("acp"), do: topic("acp")
@@ -120,6 +126,7 @@ defmodule Lemieux.CLI.Help do
       lmx mcp add|list|trust|import     Manage MCP servers (lmx help mcp)
       lmx plugin install|list|remove Manage Claude Code-compatible plugins
       lmx extension new|list        Write or list your own Elixir extensions
+      lmx agent-memory list        Inspect saved project memories without a model
       lmx skills [--json]           List the skills a session finds, and from where
       lmx desktop install|uninstall Linux app launcher entry (lmx help desktop)
       lmx update [--check]          Install a newer release (lmx help update)
@@ -710,6 +717,13 @@ defmodule Lemieux.CLI.Help do
                            $LMX_WEB_FETCH=0 turns it off, $LMX_WEB_FETCH=1 on.
                            Loopback, private and link-local addresses are
                            refused.
+          --agent-memory M Agent-chosen memory for lmx and lmx run: off (default),
+                           session, or project. Project also allows this workspace's
+                           later sessions to recall records. Set "agent_memory" in
+                           personal config for a lasting choice.
+          --recall-key K   Provide a saved project key to this run (repeatable,
+                           up to eight). Requires --agent-memory project or its
+                           config equivalent. Keys come from this invocation.
           --sessions-dir   Where transcripts are written (or $LMX_SESSIONS_DIR);
                            default #{Options.default_sessions_dir()}
           --elixir         Replace the file tools with the Elixir evaluation

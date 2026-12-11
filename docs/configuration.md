@@ -43,6 +43,7 @@ Every key `~/.lmx/config.json` accepts, and what applies when it is absent.
 | `context_window` | none | The model's window in tokens, for a model nothing knows about; without it, compaction plans against 128,000 tokens |
 | `auto_compaction` | `true` | `false`: the session never compacts on its own; `/compact` still works |
 | `compaction_window_cap` | `200000` | Maximum planning window in tokens for threshold compaction. Set a positive integer or `null` to use the full window. |
+| `agent_memory` | `"off"` | `"session"` allows agent-selected notes for this transcript. `"project"` also allows durable workspace decisions. [Agent-selected memory](agent-memory.md) |
 | `keep_recent_tokens` | none | About how many tokens of recent conversation a compaction keeps ([Choosing a cut](compaction.md#choosing-a-cut)) |
 | `summary_model` | the session's model | A different model for compaction summaries |
 | `compaction_price_tiers` | none | Price bands per model, so compaction happens before a price cliff ([A price cliff](compaction.md#a-price-cliff)) |
@@ -268,7 +269,7 @@ Hooks remain off unless selected explicitly.
 `continuation`, `verify`, `search`, `apply_patch`, `checkpoints`, `capture`,
 `environment_context`, `mcp_discovery`, `mcp`, `interactive`, `web`, `elixir`,
 `workspace`, `delegation`, `session_summary` (one session-gist request after
-two completed interactive exchanges), `a2a`, `a2ui` (terminal visualization instructions)
+two completed interactive exchanges), `a2a`, `agent_memory`, `a2ui` (terminal visualization instructions)
 and `systemone_compaction`. Your own
 extensions and an embedding host's policy are not affected.
 
@@ -943,7 +944,8 @@ that resolves outside the repository.
 - Durable memory: `~/.lmx/MEMORY.md`, then the repository root's `MEMORY.md`.
 
 These are prompt files, read when a session starts. `lmx` never writes them
-on the model's behalf; `/memory` is how you add a line.
+on the model's behalf. Use `/memory` to add a line. For decisions the agent
+can save during a run, enable [agent-selected memory](agent-memory.md).
 
 ### Agent Skills and legacy commands
 

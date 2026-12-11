@@ -63,7 +63,7 @@ defmodule Lemieux.CLI.Runtime.SecretPaths do
   # longer one of lmx's own (`@own_names`): `logs/` missing here once kept a
   # dedicated config directory from ever being hidden whole after its first
   # run, with `logs/lmx.log` in reach (found in review, 2026-10).
-  @lmx_only_entries ~w(history.jsonl trusted-mcp.json permissions)
+  @lmx_only_entries ~w(history.jsonl trusted-mcp.json permissions agent-memory)
   @state_entries @lmx_only_entries ++ ~w(state.json checkpoints plugins logs crash)
 
   # lmx's own files in those two, for a state directory that is the work or
