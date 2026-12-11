@@ -46,7 +46,7 @@ defmodule Lemieux.CLI.Watches do
     [
       dir: options.host.state_dir,
       enabled:
-        settings != false and
+        is_nil(options.given[:agent]) and settings != false and
           "watches" not in Config.get(options.config, "disabled_extensions", []),
       allow_follow_up: follow_up?(settings),
       sources: if(is_map(settings), do: Map.get(settings, "sources", %{}), else: %{})

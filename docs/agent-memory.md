@@ -49,6 +49,9 @@ supply a new user decision. A host composing its own prompt can pass
 `:authored_ranges` to `Lemieux.Session.prompt/3` or `await/3`. Each pair is
 `[offset, length]` in UTF-8 bytes. Pass `[]` for entirely external context.
 The host remains responsible for the origin of the text it submits.
+Literal input defaults to no authored spans. The separate `lmx run --agent`
+path uses the definition's declared tools. It ignores the personal memory
+default and rejects explicit memory flags before inference.
 
 ## Getting a memory back
 

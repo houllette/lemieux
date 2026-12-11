@@ -2,6 +2,9 @@ defmodule Lemieux.TutorialTest do
   use ExUnit.Case, async: true
   import ExUnit.CaptureIO
 
+  alias Lemieux.Agent.Definition
+  alias Lemieux.Store.JSONL
+
   test "the published first-session script runs without a key or network" do
     assert capture_io(fn -> Code.eval_file("examples/first_session.exs") end) ==
              "Hello from Lemieux\n"
@@ -16,5 +19,28 @@ defmodule Lemieux.TutorialTest do
     source = File.read!("docs/first-embedded-agent.md")
     [_, code] = Regex.run(~r/<!-- executable-tutorial -->\n```elixir\n(.*?)```/s, source)
     assert capture_io(fn -> Code.eval_string(code) end) == "Hello from Lemieux\n"
+  end
+
+  @tag :tmp_dir
+  test "the reusable agent guide saves the result its script prints", %{tmp_dir: dir} do
+    source = File.read!("docs/reusable-agents.md")
+    File.mkdir!(Path.join(dir, "issue-triage"))
+
+    for path <- ~w(issue-triage/profile.json issue-triage/result.schema.json try.exs) do
+      block = ~r/<!-- tutorial-file: #{Regex.escape(path)} -->\n```(?:json|elixir)\n(.*?)^```$/ms
+      [_, code] = Regex.run(block, source)
+      File.write!(Path.join(dir, path), code)
+    end
+
+    output = capture_io(fn -> Code.eval_file(Path.join(dir, "try.exs")) end)
+    assert [line] = String.split(output, "\n", trim: true)
+    assert %{"session_id" => id, "value" => value} = JSON.decode!(line)
+    assert value == %{"kind" => "bug", "summary" => "CSV exports drop leading zeros."}
+
+    assert {:ok, definition} = Definition.load(Path.join(dir, "issue-triage"))
+    store = JSONL.new(Path.join(dir, "sessions"))
+
+    assert {:ok, %{structured_result: %{"status" => "validated", "value" => ^value}}} =
+             Definition.read_result(definition, store, id)
   end
 end

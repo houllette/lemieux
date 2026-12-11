@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["summary", "highlights"],
+  "properties": {
+    "summary": {"type": "string", "minLength": 1},
+    "highlights": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {"type": "string", "minLength": 1}
+    }
+  }
+}

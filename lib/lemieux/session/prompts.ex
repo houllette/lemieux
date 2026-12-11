@@ -33,7 +33,7 @@ defmodule Lemieux.Session.Prompts do
   alias Lemieux.Telemetry
   alias Lemieux.Tool
 
-  def start_prompt_hook(state, from, text, attestation \\ Ingress.unknown()) do
+  def start_prompt_hook(state, from, text, attestation \\ Ingress.unknown(), literal? \\ false) do
     source = if state.aside, do: :aside, else: :prompt
     state = Input.begin(state, source, text, attestation)
 
@@ -42,13 +42,18 @@ defmodule Lemieux.Session.Prompts do
       context = hook_context(state)
 
       {:noreply,
-       start_hook(state, {:prompt, from, text}, fn ->
+       start_hook(state, {:prompt, from, text, literal?}, fn ->
          Hooks.user_prompt(hooks, text, context)
        end)}
     else
-      {:noreply, expand(state, {:prompt, from}, text)}
+      {:noreply, submit(state, from, text, literal?)}
     end
   end
+
+  # A webhook or file supplied as input is data. Apply prompt policy first,
+  # including rewrites, then keep references inert even with a readable cwd.
+  defp submit(state, from, text, true), do: resume(state, {:prompt, from}, text, [])
+  defp submit(state, from, text, false), do: expand(state, {:prompt, from}, text)
 
   def start_follow_up_hook(state, text) when is_binary(text),
     do: start_follow_up_hook(state, {text, Ingress.unknown()})
@@ -324,10 +329,10 @@ defmodule Lemieux.Session.Prompts do
     end
   end
 
-  def finish_hook(state, {:prompt, from, original}, {:ok, text}),
-    do: expand(Input.transformed(state, original, text), {:prompt, from}, text)
+  def finish_hook(state, {:prompt, from, original, literal?}, {:ok, text}),
+    do: submit(Input.transformed(state, original, text), from, text, literal?)
 
-  def finish_hook(state, {:prompt, from, _original}, {:deny, reason}) do
+  def finish_hook(state, {:prompt, from, _original, _literal?}, {:deny, reason}) do
     GenServer.reply(from, {:error, {:hook_denied, reason}})
     Input.clear(%{state | aside: nil})
   end
@@ -478,7 +483,7 @@ defmodule Lemieux.Session.Prompts do
     resume(state, resume, text, [])
   end
 
-  defp finish_crashed_hook(state, {:prompt, from, _text}, reason) do
+  defp finish_crashed_hook(state, {:prompt, from, _text, _literal?}, reason) do
     GenServer.reply(from, {:error, {:hook_failed, reason}})
     Input.clear(%{state | aside: nil})
   end
@@ -504,7 +509,7 @@ defmodule Lemieux.Session.Prompts do
     finish_stop(state, stop_reason)
   end
 
-  defp reply_cancelled_hook(%{action: {:prompt, from, _text}}),
+  defp reply_cancelled_hook(%{action: {:prompt, from, _text, _literal?}}),
     do: GenServer.reply(from, {:error, :cancelled})
 
   defp reply_cancelled_hook(%{action: {:expand, {:prompt, from}, _text}}),

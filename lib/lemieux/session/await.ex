@@ -66,7 +66,7 @@ defmodule Lemieux.Session.Await do
     relay = spawn_link(fn -> relay(tag) end)
 
     try do
-      input = Keyword.take(opts, [:attestation, :authored_ranges])
+      input = Keyword.take(opts, [:attestation, :authored_ranges, :literal])
       request = {:prompt, text, OpenTelemetry.capture_contexts(), input, relay}
 
       with :ok <- before_deadline(deadline_at, &GenServer.call(session, request, &1)) do

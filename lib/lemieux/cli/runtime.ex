@@ -433,6 +433,9 @@ defmodule Lemieux.CLI.Runtime do
            ),
          {:ok, harness} <-
            Assembly.apply(equipped, Keyword.values(composition), opts) do
+      opts =
+        if options.given[:agent], do: definition_constraints(equipped, harness, opts), else: opts
+
       harness = constrain(harness, opts)
       memory_root = AgentMemory.storage_root(extensions[:agent_memory])
       harness = %{harness | environment: AgentMemory.hide(harness.environment, memory_root)}
@@ -665,6 +668,26 @@ defmodule Lemieux.CLI.Runtime do
   @doc "Reapplies fresh host session constraints after composition or a bounded text edit."
   @spec constrain(harness :: Harness.t(), opts :: keyword()) :: Harness.t()
   def constrain(%Harness{} = harness, opts), do: struct!(harness, host_constraints(opts))
+
+  # The profile declares its own limits. A larger ceiling in a person's CLI
+  # config must not turn a one-request definition into a many-request run.
+  # Keep the equipped policy first even if a later extension replaces hooks.
+  # Subtract only the hooks already present so a policy never runs twice.
+  defp definition_constraints(equipped, harness, opts) do
+    caps =
+      for field <- [:max_turns, :max_cost_usd, :max_requests],
+          limits =
+            Enum.reject(
+              [Map.fetch!(equipped, field), Map.fetch!(harness, field), opts[field]],
+              &is_nil/1
+            ),
+          limits != [],
+          do: {field, Enum.min(limits)}
+
+    policy = equipped.hooks || []
+    hooks = policy ++ ((harness.hooks || []) -- policy)
+    opts |> Keyword.delete(:reasoning_effort) |> Keyword.put(:hooks, hooks) |> Keyword.merge(caps)
+  end
 
   defp host_constraints(opts) do
     Keyword.take(
@@ -982,6 +1005,24 @@ defmodule Lemieux.CLI.Runtime do
   # the shipped list and before the host's, which is the seam where a person
   # can wrap what `lmx` did and a host can still wrap what the person did.
   defp extensions(options, opts, context, loaded) do
+    if options.given[:agent] do
+      # Agent directories supply tools and prompt. The host still owns approval,
+      # sandboxing, checkpoints and the final-result contract.
+      recipe = [
+        hooks: hooks(options, opts, context),
+        config_hooks: config_hooks(options, context),
+        permissions: permissions_spec(options, context),
+        profile: Keyword.fetch!(opts, :profile),
+        checkpoints: checkpoints(options, context)
+      ]
+
+      {:ok, enabled_extensions(recipe, disabled(options), opts)}
+    else
+      coding_extensions(options, opts, context, loaded)
+    end
+  end
+
+  defp coding_extensions(options, opts, context, loaded) do
     disabled = disabled(options)
 
     profile? =
@@ -1010,14 +1051,19 @@ defmodule Lemieux.CLI.Runtime do
          session_summary:
            if(context.interactive? and not profile?, do: Lemieux.CLI.SessionSummary)
        )
-       |> Enum.reject(fn {name, spec} ->
-         is_nil(spec) or MapSet.member?(disabled, Atom.to_string(name))
-       end)
-       |> Enum.concat(Enum.map(Keyword.get(opts, :extensions, []), &{:host, &1}))
+       |> enabled_extensions(disabled, opts)
        |> then(fn extensions ->
          if systemone, do: extensions ++ [{:systemone, systemone}], else: extensions
        end)}
     end
+  end
+
+  defp enabled_extensions(recipe, disabled, opts) do
+    recipe
+    |> Enum.reject(fn {name, spec} ->
+      is_nil(spec) or MapSet.member?(disabled, Atom.to_string(name))
+    end)
+    |> Enum.concat(Enum.map(Keyword.get(opts, :extensions, []), &{:host, &1}))
   end
 
   defp capture(options, context, profile?) do

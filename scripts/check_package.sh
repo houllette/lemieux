@@ -22,6 +22,7 @@ export LEMIEUX_PACKAGE_PATH="$package"
 mix deps.get
 mix compile --warnings-as-errors
 mix run -e 'IO.puts(LemieuxPackageConsumer.version())'
+mix run agent_definition.exs "$root/examples/agents/pr-review" "$scratch/reviewer"
 # The phases share one transcript store. It lives in the scratch directory,
 # not the consumer's tree: the transcripts record this machine's hostname and
 # paths, and a store left in the checkout is one `git add -A` from a commit.

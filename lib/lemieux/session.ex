@@ -778,11 +778,13 @@ defmodule Lemieux.Session do
     do: submit_prompt(session, text, :infinity)
 
   @doc """
-  Submits an untrusted :attestation claim for the host ingress to verify.
-  When composing text with external context, pass :authored_ranges as a list
-  of [offset, length] byte pairs to restrict which spans are original input.
-  An empty list marks the whole message as context. This only narrows source
-  eligibility and grants no permissions. Also accepted by await/3 and follow_up/3.
+  Submits an untrusted `:attestation` claim for the runtime host ingress to verify.
+  Set `literal: true` for external data to skip file and resource reference
+  expansion after prompt hooks. The default is `false`.
+  To restrict which spans count as original input, pass `:authored_ranges`
+  as a list of `[offset, length]` byte pairs. The default covers the whole
+  prompt, or no bytes for literal input. An empty list marks the whole
+  message as context. Ranges are also accepted by `await/3` and `follow_up/3`.
   """
   @spec prompt(session :: session(), text :: String.t(), opts :: keyword()) ::
           :ok | {:error, term()}
@@ -1258,6 +1260,7 @@ defmodule Lemieux.Session do
 
   ## Options
 
+    * `:literal` and `:attestation` — the input options from `prompt/3`.
     * `:timeout` — how long to wait for the next event, `:infinity` by
       default. Each event renews the wait. On timeout the session keeps
       working and `{:error, :timeout}` is returned. Use `cancel/1` to stop it.

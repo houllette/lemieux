@@ -288,6 +288,15 @@ defmodule Lemieux.CLI.Options do
   @spec memory_flags() :: [atom()]
   def memory_flags, do: Keyword.keys(@memory)
 
+  @run_switches @common ++
+                  @agent ++
+                  [
+                    continue: :boolean,
+                    output_format: :string,
+                    output_schema: :string,
+                    bare: :boolean
+                  ]
+
   @command_switches %{
     # `--prompt` is read from `given` by `Lemieux.CLI.TUI` alone, as
     # `--output-format` is by `Lemieux.CLI.Run`: it is the first message of
@@ -296,14 +305,8 @@ defmodule Lemieux.CLI.Options do
     # named as not applying rather than dropped: `run` takes its prompt as
     # an argument.
     tui: @common ++ @agent ++ @memory ++ [mouse: :boolean, continue: :boolean, prompt: :string],
-    # `--output-format` and `--bare` are read from `given` by `Lemieux.CLI.Run`
-    # alone: they describe how one headless answer is delivered, not a
-    # setting any other command could share.
-    run:
-      @common ++
-        @agent ++
-        @memory ++
-        [continue: :boolean, output_format: :string, output_schema: :string, bare: :boolean],
+    run: [agent: [:string, :keep]] ++ @memory ++ @run_switches,
+    jobs: @run_switches,
     acp: @common ++ @agent,
     status: @common ++ @agent,
     explain: @common ++ @agent ++ @memory ++ [explain_against: :string],
