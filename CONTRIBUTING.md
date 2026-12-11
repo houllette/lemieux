@@ -429,7 +429,11 @@ The shard planner assigns every test file once and balances the assignments
 using per-file Temper timings. The scheduled CI comparison also runs the
 unpartitioned suite and serial coverage from the same source and seed. The
 serial coverage lane builds the portable extension's consumer cold. Its case
-inventory and covered lines are compared with the combined shard results.
+inventory and instrumented lines must match the combined shard results.
+The comparison reports hits unique to either run and fails if the shards lose
+a hit outside the source-anchored variance recorded in
+[`test/coverage-variance.json`](test/coverage-variance.json). The 85% floor
+still counts every instrumented line.
 Choose `serial_comparison` on a manual CI run, or include `[serial CI]` in a
 PR's title when starting a PR run, to request the same comparison on demand.
 The matching-PR observation on `main` records when the validated tree and

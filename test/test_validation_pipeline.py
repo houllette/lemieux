@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -77,6 +78,37 @@ class ShardEvidenceTest(unittest.TestCase):
         (root / "receipt.json").write_text(json.dumps(receipt))
         with self.assertRaisesRegex(ValueError, "does not match the plan"):
             test_shards.verify(self.args)
+
+
+class CoverageComparisonTest(unittest.TestCase):
+    def compare(self, serial, partitioned):
+        with tempfile.TemporaryDirectory() as scratch:
+            a, b = (Path(scratch) / name for name in ("serial.json", "partitioned.json"))
+            a.write_text(json.dumps(serial))
+            b.write_text(json.dumps(partitioned))
+            return subprocess.run([sys.executable, str(ROOT / "scripts/compare_coverage.py"), str(a), str(b)],
+                                  cwd=ROOT, text=True, capture_output=True)
+
+    def test_coverage_gains_pass_but_missing_instrumented_lines_do_not(self):
+        serial = {"Lemieux.Example": [[10, False]]}
+        gained = self.compare(serial, {"Lemieux.Example": [[10, True]]})
+        self.assertEqual(gained.returncode, 0, gained.stderr)
+        self.assertIn("covered only by the partitioned run", gained.stdout)
+        missing = self.compare(serial, {"Lemieux.Example": []})
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("line inventories differ", missing.stderr)
+
+    def test_known_variance_requires_the_exact_source_clause(self):
+        source = (ROOT / "lib/lemieux/hooks.ex").read_text().splitlines()
+        line = next(index for index, text in enumerate(source, 1)
+                    if text.strip() == "defp describe(reason), do: inspect(reason)")
+        observed = self.compare({"Lemieux.Hooks": [[line, True]]}, {"Lemieux.Hooks": [[line, False]]})
+        self.assertEqual(observed.returncode, 0, observed.stderr)
+        self.assertIn("structured termination reason", observed.stdout)
+
+        new = self.compare({"Lemieux.Hooks": [[line - 1, True]]}, {"Lemieux.Hooks": [[line - 1, False]]})
+        self.assertEqual(new.returncode, 1)
+        self.assertIn("unexplained lost lines", new.stderr)
 
 
 class ReuseEvidenceTest(unittest.TestCase):
