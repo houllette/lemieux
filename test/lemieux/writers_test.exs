@@ -10,6 +10,7 @@ defmodule Lemieux.WritersTest do
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
   alias Lemieux.Writers
+  alias Lemieux.Writers.Artifact
   alias Lemieux.Writers.Plan
   alias Lemieux.Writers.Worktree
 
@@ -1226,6 +1227,48 @@ defmodule Lemieux.WritersTest do
     assert File.exists?(artifact.patch_path)
   end
 
+  test "a complete JSON fence preserves the report, raw answer and reviewed patch", ctx do
+    body = report("literal ``` in this summary")
+    answer = " \t\r\n```json\r\n" <> body <> "\r\n```\n"
+    {group, %{writers: [writer]}} = ready(ctx, report: answer)
+    assert :ok = Artifact.verify(writer.artifact)
+    saved = writer.artifact.report_path |> File.read!() |> JSON.decode!()
+    assert saved["report"] == JSON.decode!(body)
+    assert {:ok, entries} = Lemieux.Store.read(ctx.store, writer.transcript_id)
+
+    assert Enum.any?(
+             entries,
+             &(&1.type == :assistant and
+                 &1.payload["content"] == [%{"type" => "text", "text" => answer}])
+           )
+
+    assert {:ok, %{status: :integrated}} =
+             Writers.integrate(group, [writer.artifact.digest], :owner)
+
+    assert File.read!(Path.join(ctx.root, "one.txt")) == "one\n"
+    assert :ok = Writers.close(group, :owner)
+  end
+
+  test "ambiguous fences, other languages and invalid reports cannot qualify a writer", ctx do
+    body = report("one")
+    fenced = "```json\n" <> body <> "\n```"
+
+    for answer <- [
+          "after review\n" <> fenced,
+          fenced <> "\nmore",
+          fenced <> "\n" <> fenced,
+          "```\n" <> body <> "\n```",
+          "```JSON\n" <> body <> "\n```",
+          "```json\n{\"summary\":1}\n```",
+          "```json\nnull\n```"
+        ] do
+      {group, %{status: :failed, writers: [writer]}} = writer_result(ctx, report: answer)
+      assert writer.status == :failed
+      assert {:error, :not_ready} = Writers.integrate(group, [], :owner)
+      assert :ok = Writers.close(group, :owner)
+    end
+  end
+
   test "ungranted shell tools are refused before any writer inference", ctx do
     plan = Plan.new(id: "one", task: "work", paths: ["one.txt"], tools: ["bash"])
 
@@ -1494,6 +1537,12 @@ defmodule Lemieux.WritersTest do
   end
 
   defp ready(ctx, extra \\ []) do
+    {group, result} = writer_result(ctx, extra)
+    assert result.status == :ready
+    {group, result}
+  end
+
+  defp writer_result(ctx, extra) do
     File.write!(Path.join(ctx.root, "unrelated.txt"), "keep my work\n")
     plan = Plan.new(id: "one", task: "Create one.txt", paths: ["one.txt"], tools: ["write"])
 
@@ -1516,7 +1565,6 @@ defmodule Lemieux.WritersTest do
       )
 
     assert {:ok, result} = Writers.await(group)
-    assert result.status == :ready
     {group, result}
   end
 
