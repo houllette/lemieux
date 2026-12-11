@@ -114,7 +114,6 @@ defmodule Lemieux.CLI.Help do
     """
     lmx — an open-source terminal coding agent, built on Lemieux
 
-    Usage:
       lmx [options]                 Open the full-screen agent (also: lmx tui)
       lmx run PROMPT [options]      Answer one prompt and exit (stdin: lmx run -)
       lmx jobs COMMAND             Submit, watch and recover bounded background work
@@ -126,7 +125,7 @@ defmodule Lemieux.CLI.Help do
       lmx mcp add|list|trust|import     Manage MCP servers (lmx help mcp)
       lmx plugin install|list|remove Manage Claude Code-compatible plugins
       lmx extension new|list        Write or list your own Elixir extensions
-      lmx agent-memory list        Inspect saved project memories without a model
+      lmx agent-memory list         Inspect saved project memories without a model
       lmx skills [--json]           List the skills a session finds, and from where
       lmx desktop install|uninstall Linux app launcher entry (lmx help desktop)
       lmx update [--check]          Install a newer release (lmx help update)
