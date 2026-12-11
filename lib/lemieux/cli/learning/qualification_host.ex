@@ -137,16 +137,6 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
 
     options = put_in(options.host.state_dir, Path.join(dir, "state"))
 
-    capture = %{
-      "verification_commands" => [Map.get(fixture, :verification_command, "python checks.py")]
-    }
-
-    capture =
-      case Map.fetch(config, :capture_timeout_ms) do
-        {:ok, timeout_ms} -> Map.put(capture, "timeout_ms", timeout_ms)
-        :error -> capture
-      end
-
     options = %{
       options
       | web_search: nil,
@@ -157,7 +147,7 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
           # product stream using its actual private store and assembly.
           settings: %{
             "learning" => false,
-            "capture" => capture
+            "capture" => capture_settings(config, fixture)
           }
         }
     }
@@ -294,6 +284,17 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
       }),
       store
     )
+  end
+
+  defp capture_settings(config, fixture) do
+    settings = %{
+      "verification_commands" => [Map.get(fixture, :verification_command, "python checks.py")]
+    }
+
+    case Map.fetch(config, :capture_timeout_ms) do
+      {:ok, timeout_ms} -> Map.put(settings, "timeout_ms", timeout_ms)
+      :error -> settings
+    end
   end
 
   defp maybe_assets(%{config: %{asset_search: true}, context: %{"arm" => arm}} = state)
