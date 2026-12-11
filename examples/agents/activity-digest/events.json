@@ -1,0 +1,6 @@
+[
+  {"at": "2026-01-01T11:59:59Z", "message": "Opened the maintenance window."},
+  {"at": "2026-01-01T12:00:00Z", "message": "Started the inventory sync."},
+  {"at": "2026-01-01T12:04:59Z", "message": "Synced 62 inventory records."},
+  {"at": "2026-01-01T12:05:00Z", "message": "Closed the maintenance window."}
+]

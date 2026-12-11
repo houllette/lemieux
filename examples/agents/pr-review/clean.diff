@@ -1,0 +1,8 @@
+diff --git a/lib/inventory.ex b/lib/inventory.ex
+--- a/lib/inventory.ex
++++ b/lib/inventory.ex
+@@ -1,3 +1,4 @@
+ defmodule Inventory do
++  @doc "Returns true when the available quantity is positive."
+   def in_stock?(quantity), do: quantity > 0
+ end

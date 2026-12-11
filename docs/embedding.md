@@ -27,6 +27,66 @@ Then jump to the part your host needs:
 privileged path into the library, embedded-only bugs would have nowhere to
 show up.
 
+## Reusable agent definitions
+
+An agent directory holds two files. `profile.json` selects its instructions,
+model, tools and limits. `result.schema.json` defines the JSON object the
+host expects when the run completes. Start with the
+[saved-diff reviewer](https://github.com/houllette/lemieux/tree/main/examples/agents/pr-review),
+copy those two files, then edit them for your task. The definition format
+and its convenience entry points are [experimental](support.md#what-is-supported).
+
+Load a definition once in your application and pass it one input per run:
+
+```elixir
+alias Lemieux.Agent.Definition
+
+{:ok, reviewer} = Definition.load("agents/pr-review")
+{:ok, %{session_id: id, structured_result: %{"value" => findings}}} =
+  Definition.run(reviewer, saved_diff,
+    supervisor: MyApp.Agents, provider: provider, store: store)
+```
+
+Each run uses a fresh session under the mounted supervisor and returns a
+transcript reference. Check the return value before publishing. A schema
+mismatch or an incomplete turn returns an error and the session records the
+invalid result. Reload the directory to pick up a revised definition.
+
+For a delayed approval or a delivery retry, keep the session ID and the
+definition revision with the host's work item. Even after a host restart,
+you can read from the same store without a provider or a running session:
+
+```elixir
+{:ok, %{prompt: reviewed_diff, structured_result: %{"value" => review}}} =
+  Definition.read_result(reviewer, store, id)
+```
+
+The read checks the saved profile and schema against the definition and
+requires a validated answer from a single-prompt session. The host decides
+who may see and approve that answer.
+
+The CLI can send the same input from standard input:
+
+```sh
+lmx run --config none --agent agents/pr-review --output-format json - < change.diff
+```
+
+On success, `structured_result.value` holds the parsed findings. An Elixir
+host can run the agent from a webhook handler's worker or from a timer.
+The host owns which events start a run, which results require approval, and
+where the output goes. The
+[activity digest](https://github.com/houllette/lemieux/tree/main/examples/agents/activity-digest)
+shows how to publish a saved result after the session has ended. Both
+examples have offline tests using `Lemieux.Providers.Scripted`.
+
+For a GitHub review, the host can keep the repository, PR number and head
+commit with the session ID. Give the reviewer the diff for that commit.
+Present its validated findings to the human reviewer. When they approve,
+the host can check that the PR still points to the reviewed commit, post
+the approved comment, and apply a label from its own configuration. Keep
+the delivery record in the host so a retry can finish applying the label
+without running the agent or posting the comment again.
+
 ## Nothing starts on its own
 
 Adding `:lemieux` to your dependencies starts no Lemieux processes. There is

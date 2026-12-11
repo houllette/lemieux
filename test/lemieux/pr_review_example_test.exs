@@ -3,20 +3,23 @@ defmodule Lemieux.PRReviewExampleTest do
 
   import ExUnit.CaptureIO
 
+  alias Lemieux.Agent.Definition
   alias Lemieux.CLI
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session.Document
   alias Lemieux.Store
 
   @example Path.expand("../../examples/agents/pr-review", __DIR__)
-  Code.require_file(Path.join(@example, "reviewer.exs"))
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
     runtime = __MODULE__
     start_supervised!({Lemieux.Supervisor, name: runtime})
 
+    {:ok, definition} = Definition.load(@example)
+
     %{
+      definition: definition,
       diff: File.read!(Path.join(@example, "sample.diff")),
       host: [supervisor: runtime, store: Store.JSONL.new(Path.join(dir, "sessions")), cwd: dir]
     }
@@ -41,7 +44,11 @@ defmodule Lemieux.PRReviewExampleTest do
     cli = Scripted.new([turn])
 
     assert {:ok, %{session_id: id, structured_result: report}} =
-             PRReview.run(context.diff, Keyword.put(context.host, :provider, embedded))
+             Definition.run(
+               context.definition,
+               context.diff,
+               Keyword.put(context.host, :provider, embedded)
+             )
 
     assert {:ok, json} = run_cli(context, cli)
     assert %{"status" => "validated", "value" => ^value} = report
@@ -77,12 +84,16 @@ defmodule Lemieux.PRReviewExampleTest do
            "incomplete_turn"}
         ] do
       host = Keyword.put(context.host, :provider, Scripted.new([turn]))
-      assert {:error, %{structured_result: report}} = PRReview.run(context.diff, host)
+
+      assert {:error, %{structured_result: report}} =
+               Definition.run(context.definition, context.diff, host)
+
       assert %{"status" => "invalid", "reason" => ^reason} = report
       refute Map.has_key?(report, "value")
 
       assert {{:error, _exit_status}, json} = run_cli(context, Scripted.new([turn]))
       assert json["structured_result"] == report
+      refute json["error"]["message"] =~ "--resume"
     end
   end
 
@@ -91,11 +102,8 @@ defmodule Lemieux.PRReviewExampleTest do
       "run",
       "--config",
       "none",
-      "--no-delegate",
-      "--extension-profile",
-      Path.join(@example, "profile.json"),
-      "--output-schema",
-      Path.join(@example, "result.schema.json"),
+      "--agent",
+      @example,
       "--output-format",
       "json",
       "-"

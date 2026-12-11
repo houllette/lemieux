@@ -66,6 +66,7 @@ defmodule Lemieux.CLI.Run do
   one that dies ends the command with an error status rather than hanging it.
   """
 
+  alias Lemieux.Agent.Definition
   alias Lemieux.CLI
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Errors
@@ -137,8 +138,9 @@ defmodule Lemieux.CLI.Run do
   end
 
   defp checked(options, out, opts) do
-    with {:ok, opts} <- usage(Runtime.with_routes(options, opts)),
-         {:ok, contract, opts} <- usage(result_contract(options, opts)),
+    with {:ok, options, opts, contract} <- usage(agent_definition(options, opts)),
+         {:ok, opts} <- usage(Runtime.with_routes(options, opts)),
+         {:ok, contract, opts} <- usage(result_contract(contract, options, opts)),
          {:ok, options, opts} <- usage(ExtensionExperience.prepare(options, opts)),
          :ok <- usage(one_of_continue_or_resume(options)),
          {:ok, prompt} <- usage(prompt(options.argv, opts)) do
@@ -160,7 +162,61 @@ defmodule Lemieux.CLI.Run do
   defp usage({:error, message}) when is_binary(message), do: {:error, :usage, message}
   defp usage(result), do: result
 
-  defp result_contract(options, opts) do
+  defp agent_definition(options, opts) do
+    case Keyword.get_values(options.given, :agent) do
+      [] -> {:ok, options, opts, nil}
+      [dir] -> load_agent(dir, options, opts)
+      _several -> {:error, "Choose one --agent directory per run"}
+    end
+  end
+
+  defp load_agent(dir, options, opts) do
+    with :ok <- agent_flags(options.given, opts),
+         {:ok, definition} <- Definition.load(dir, Keyword.take(opts, [:tool_registry])) do
+      # Select the data files before resolving routes. Loading personal executable
+      # extensions here would let a different machine change the agent's tools.
+      options = %{
+        options
+        | extensions: [],
+          delegate: false,
+          web_search: nil,
+          web_fetch: false,
+          mcp_config: false
+      }
+
+      opts = Keyword.merge(opts, extension_profile: definition.profile, extension_name: dir)
+      {:ok, options, opts, definition.contract}
+    else
+      {:error, {path, reason}} ->
+        {:error, "Cannot load --agent file #{inspect(path)}: #{inspect(reason)}"}
+
+      {:error, message} ->
+        {:error, message}
+    end
+  end
+
+  defp agent_flags(given, opts) do
+    flags = ~w(output_schema extension_profile build_ext quota model system continue resume
+               elixir delegate web_search web_fetch mcp_config project_mcp extension extension_dir
+               user_extensions skill_dir plugin_dir marketplace plugin)a
+
+    cond do
+      Keyword.has_key?(opts, :extension_profile) ->
+        {:error, "Choose --agent or the host's extension profile"}
+
+      flag = Enum.find(flags, &given[&1]) ->
+        {:error,
+         "--agent cannot be combined with --#{flag |> Atom.to_string() |> String.replace("_", "-")}"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp result_contract(%{schema: _schema} = contract, _options, opts),
+    do: with_contract(contract, opts)
+
+  defp result_contract(nil, options, opts) do
     case options.given[:output_schema] do
       nil ->
         {:ok, nil, opts}
@@ -172,14 +228,18 @@ defmodule Lemieux.CLI.Run do
              true <- is_binary(contents) and byte_size(contents) <= 48_000,
              {:ok, schema} <- JSON.decode(contents),
              {:ok, contract} <- StructuredResult.new(schema) do
-          extensions = Keyword.get(opts, :extensions, []) ++ [{FinalResult, schema: schema}]
-          {:ok, contract, Keyword.put(opts, :extensions, extensions)}
+          with_contract(contract, opts)
         else
           _error ->
             {:error,
              "--output-schema requires a valid local JSON object schema (at most 48 KiB); external references are unsupported"}
         end
     end
+  end
+
+  defp with_contract(contract, opts) do
+    extensions = Keyword.get(opts, :extensions, []) ++ [{FinalResult, schema: contract.schema}]
+    {:ok, contract, Keyword.put(opts, :extensions, extensions)}
   end
 
   defp one_of_continue_or_resume(%Options{host: %{continue: true}, resume: resume})
@@ -272,6 +332,7 @@ defmodule Lemieux.CLI.Run do
          {:ok, session} <- started(Runtime.start(prepared, subscriber: []), context) do
       out =
         Map.merge(out, %{
+          agent: options.given[:agent],
           model: prepared.model,
           context: context,
           checkpoints: prepared.checkpoints
@@ -822,6 +883,14 @@ defmodule Lemieux.CLI.Run do
 
   defp message(_out, %{error: {:session_down, reason}}),
     do: "the session stopped: #{inspect(reason)}"
+
+  # A resumed session is a different job: it has neither this definition's
+  # contract nor its single-prompt delivery guarantees.
+  defp message(%{agent: dir}, %{error: nil, stop_reason: :length}) when is_binary(dir),
+    do: "The model reached its output token limit before completing the agent's answer."
+
+  defp message(%{agent: dir}, %{loop_stop: %{} = limit}) when is_binary(dir),
+    do: Conversation.loop_stop_message(limit)
 
   # The output cap ended the answer. The partial answer is on stdout and the
   # status still says it failed, so a script cannot take half an answer for

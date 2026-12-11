@@ -34,6 +34,7 @@ quality and external service behavior require separate qualification.
 | System One compaction | Bundled with `lmx`, which turns it on only when you configure a System One provider: a TypeSafe key, an Ixway gateway or one you declare ([trust model](../SECURITY.md#what-lmx-sends-and-where)); the library does not depend on it |
 | Ixway gateway routing and hosted learning | Optional integration; not needed to use Lemieux (see [Ixway](ixway.md)) |
 | Harness learning, tuning, confirmation, benchmarking, feedback and checkpointed agent composition | Experimental |
+| Reusable agent directories, `Lemieux.Agent.Definition` and `lmx run --agent` | Experimental during 1.x. The ordinary session and transcript contracts apply to each run. |
 | The browser-automation example (`computer_use`) | Experimental, with its own prerequisites |
 
 Every documented module in the experimental namespaces (`Lemieux.Learning`,

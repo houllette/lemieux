@@ -1535,6 +1535,18 @@ Preparation never publishes or calls a model. Without GitHub authentication,
 the file remains available to copy into an issue yourself. Failed submission
 preserves the draft; check the repository before retrying an ambiguous result.
 
+## Reusable headless agents
+
+`lmx run --agent DIR --output-format json -` reads a task from standard input,
+runs the model, prompt and tools declared in `DIR/profile.json`, and validates
+the answer against `DIR/result.schema.json`. The same input can be passed as a
+prompt argument. Use `stream-json` to follow progress and read the terminal
+result. The CLI loads only the two data files from the agent directory.
+Personal extensions, repository instructions, MCP servers and the scout stay
+outside this tool catalog. The host supplies credentials, permissions, hooks
+and budget ceilings. Conflicting flags such as `--output-schema`, `--model`
+and `--delegate` fail with exit status 2 before the run starts.
+
 ## Validated final JSON
 
 `lmx run --output-schema schema.json --output-format json PROMPT` lets the

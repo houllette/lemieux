@@ -35,6 +35,7 @@ working session first; the references explain the options when you need them.
 | --- | --- |
 | Use the coding agent | [First session with lmx](getting-started.md) → [Everyday use](everyday.md) → [Configuration](configuration.md) |
 | Run it from scripts or CI | [First session with lmx](getting-started.md) → [One-shot commands](cli.md#one-shot-command) → [Session limits](cli.md#session-limits) |
+| Define a headless agent for scripts and Elixir hosts | [Reusable agent definitions](embedding.md#reusable-agent-definitions) |
 | Embed an agent in an Elixir application | [First embedded agent](first-embedded-agent.md) → [Embedding Lemieux](embedding.md) → [Hooks and policy](hooks.md) |
 | Change prompts, tools or the interface | [Customizing Lemieux](customization.md) → [Your first extension](first-extension.md) → [Extensions](extensions.md) |
 | Understand the design first | [Why Lemieux](why-lemieux.md) → [Transcript compatibility](transcript-compatibility.md) |
