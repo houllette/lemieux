@@ -23,7 +23,7 @@ permissions:
 # of three quick pushes would get no result. Every main commit therefore
 # keeps a complete one (and saves its caches), so a tag can name any of them.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && github.sha || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
