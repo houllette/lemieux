@@ -174,9 +174,13 @@ Cancellation stops the commands and revokes their continuation; cleanup and
 patch export retain their existing custody rules. The bounded
 `Lemieux.Agent.Session` adapter follows the same completion lifecycle.
 
-Each writer returns only a JSON object: `summary` is a string, and
-`critical_findings` and `uncertainties` are arrays. Prose or code fences around
-the object fail report validation. The host's `verify/3` receives the complete session
+Ask each writer for one JSON object with a string `summary` and arrays for
+`critical_findings` and `uncertainties`. A writer sometimes completes the
+patch and wraps that object in Markdown. Lemieux also accepts a single
+whole-answer fence labeled `json` in lowercase, with the opening and closing
+markers on their own lines. Surrounding prose, multiple blocks and malformed
+JSON fail validation. The transcript preserves the original answer.
+The host's `verify/3` receives the complete session
 result and report and returns `{:ok, %{"status" => "passed", ...}}` with
 a named check, or an error. A model stop does not certify completion. Failed
 effects, missing patches, invalid reports and out-of-scope changes fail the
@@ -228,6 +232,14 @@ accepted paths. Checks cannot replace the accepted patch with unreviewed
 content. They are bounded host callbacks returning named verification
 evidence. Hosts must serialize other edits to accepted paths during
 integration: filesystem rename is not compare-and-swap against an editor.
+
+For a producer and consumer in separate files, run at least one check that
+passes the producer's output directly to the consumer. Disjoint path grants
+establish who can edit each file. A clean Git merge can still combine
+incompatible units or formats. On failure, the `checks` callback can return
+`{:error, reason}` with the check name, failing input, expected result and
+observed result. A host choosing to request a repair can give that example
+and both sides of the interface to the writer who owns the faulty file.
 
 A durable intent, including bounded before/after file images, precedes primary
 writes. Images retain actual bytes and file permissions, including line endings
@@ -301,6 +313,40 @@ robustness and maintenance review separately; a count of generated tests is not
 a quality score. A host may choose a higher `:max_cost_ratio` to accept measured
 quality gains at higher cost or elapsed time. Unknown costs and missing usage
 remain unknown, and API-equivalent estimates are distinct from billed dollars.
+
+### Findings from local writer trials
+
+On four small interface changes and two independent controls, a single
+Gemma 4 12B session given both briefs integrated all six tasks. Two
+writers given separate briefs passed 2/6, both independent controls.
+Showing the writers each other's goals or delivering verified producer
+examples also yielded 2/6. Showing peer goals and offering messaging raised
+input tokens from 2,668 to 7,884. On three tasks with a second local model,
+solo integrated all three and both peer-enabled conditions integrated zero.
+These fixed-budget tasks favor keeping both sides of a small changing
+contract in one brief.
+
+Two hosts in linked worktrees could show a human that both sessions had
+explicitly claimed the same file, with zero model calls. In a replay of
+worktree history, six pairs of overlapping work windows included edits
+to a common file. In every pair at least one side lacked
+advance path evidence. This experimental host check supports displaying
+declared claims when available. Its effect on productivity is unmeasured.
+
+In a separate repair trial, a failing example helped the same editor fix
+8/8 detected defects against 4/8 with unconditional review. It cost 31%
+more tokens on those eight cases. On six new detected defects, a one-line
+example fixed 4/6 against 2/6 and cost 9% fewer tokens. Both extra fixes
+were interval calculations. Only unconditional review fixed a whitespace
+defect the trigger check missed. This supports giving concrete evidence
+when requesting a repair and retaining independent combined checks.
+
+An offline replay isolates report handling from code quality. Accepting the
+single JSON fence qualified 16 of 30 archived writer attempts and took
+verified integrations from 0/18 to 8/18 using the original patches and no
+new inference. Four other fenced reports failed their assigned feature
+checks. Across 96 attempts from an independent archive, both decoders
+qualified the same 90 reports.
 
 ## Migration
 
