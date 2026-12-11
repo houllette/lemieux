@@ -628,6 +628,24 @@ defmodule Lemieux.Providers.ReqLLMTest do
       |> Enum.map(& &1.role)
     end
 
+    test "only direct provider tasks shed request snapshots and retain retry evidence", c do
+      snapshot = Entry.new(:request, %{"system" => String.duplicate("a", 4096)})
+      entries = [c.question, snapshot, c.fragment, c.failure]
+      original = request(entries)
+      direct = ReqLLMProvider.new()
+      projected = Provider.task_request(direct, original)
+
+      assert projected == %{original | entries: [c.question, c.fragment, c.failure]}
+      assert ReqLLMProvider.context(original) == ReqLLMProvider.context(projected)
+      assert [%Message{role: :user}] = Context.to_list(ReqLLMProvider.context(projected))
+      assert Request.input_bytes(original) == Request.input_bytes(projected)
+      assert Provider.estimate_cost(direct, original) == Provider.estimate_cost(direct, projected)
+
+      routed = ReqLLMProvider.new(route: {__MODULE__, :route})
+      assert Provider.task_request(routed, original) == original
+      assert Provider.task_request({Scripted, self()}, original) == original
+    end
+
     test "is not replayed when a retry resends the conversation", c do
       assert roles([c.question, c.fragment, c.failure]) == [:user]
     end

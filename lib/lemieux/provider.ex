@@ -236,6 +236,18 @@ defmodule Lemieux.Provider do
                       estimate_cost: 2,
                       input_modalities: 2
 
+  # The direct adapter never sends earlier request snapshots. Copying them
+  # into each new task duplicates the saved prompts and tool catalogs. A host
+  # route can inspect the entire request, so preserve its input just as we
+  # preserve a scripted provider's recorded request.
+  @doc false
+  @spec task_request(provider :: t(), request :: Request.t()) :: Request.t()
+  def task_request({Lemieux.Providers.ReqLLM, %{route: nil}}, %Request{} = request) do
+    %{request | entries: Enum.reject(request.entries, &(&1.type == :request))}
+  end
+
+  def task_request(_provider, request), do: request
+
   @doc """
   Runs one request to completion, calling `emit` for each event.
   """

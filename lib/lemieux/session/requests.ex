@@ -247,6 +247,9 @@ defmodule Lemieux.Session.Requests do
           })
     }
 
+    # Keep full history through hooks, budget admission and snapshotting.
+    # Only the request captured by the task can shed audit-only records.
+    request = Lemieux.Provider.task_request(provider, request)
     route = provider_route(state)
 
     task =
