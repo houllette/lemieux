@@ -182,10 +182,11 @@ defmodule Lemieux.CLI.Learning.LoopTest do
 
   test "personal opt-out and changed model refuse reuse", ctx do
     train(ctx)
+    opts = ctx.options
 
     for options <- [
-          %{ctx.options | model: "test:changed"},
-          put_in(ctx.options.config.settings["learning"], false)
+          %{opts | model: "test:changed"},
+          put_in(opts.config.settings["learning"], false)
         ] do
       provider = Scripted.new([Scripted.complete("ordinary")])
       run(%{ctx | options: options}, provider, "Investigate the next failing test", false)
