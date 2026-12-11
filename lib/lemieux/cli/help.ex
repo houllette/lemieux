@@ -114,6 +114,7 @@ defmodule Lemieux.CLI.Help do
     """
     lmx — an open-source terminal coding agent, built on Lemieux
 
+    Usage:
       lmx [options]                 Open the full-screen agent (also: lmx tui)
       lmx run PROMPT [options]      Answer one prompt and exit (stdin: lmx run -)
       lmx jobs COMMAND             Submit, watch and recover bounded background work
@@ -148,8 +149,7 @@ defmodule Lemieux.CLI.Help do
           --router MODE             Routing: direct, ixway or a route (LMX_ROUTER)
           --ixway URL               Ixway gateway origin (LMX_IXWAY_URL and
                                     IXWAY_API_KEY). Models: ixway:ID
-          --base-url URL            Route model API calls through this provider-
-                                    compatible gateway (or set $LMX_BASE_URL)
+          --base-url URL            Provider API gateway (or set $LMX_BASE_URL)
       -h, --help                    Show this message
       -v, --version                 Show the version
 
