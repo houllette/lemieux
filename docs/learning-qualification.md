@@ -9,6 +9,15 @@ The [1.1 qualification packet](qualification/2026-11-05-rsi-v1.1/README.md)
 retains the offline gate and capped hosted skill pilot: complete accounting,
 an unobserved updating skill mechanism, and inconclusive quality and efficiency.
 
+The [selective follow-up](qualification/2026-11-06-rsi-selective/README.md)
+retains twenty-two completely accounted calibration episodes and a fresh native
+export rehearsal. Its later Pint tasks passed public checks despite a private
+failure, so the registered public-failure rule admitted no mechanism trial.
+Review public feedback and task eligibility before authorizing another campaign;
+new skill use and independent efficacy remain unqualified.
+Run its verifier from the [recorded Lemieux 1.0.0 revision](https://github.com/houllette/lemieux/tree/949325cec628b557f7e16ec48460b24083dea19a/docs/qualification/2026-11-06-rsi-selective).
+That export is bound to the historical runtime.
+
 The [public-feedback follow-up](qualification/2026-11-06-rsi-feedback/README.md)
 adds matched verifier controls to `lmx corpus review` and `corpus promote
 --reference`. Its additive public checks detect a regression in a retained Pint
