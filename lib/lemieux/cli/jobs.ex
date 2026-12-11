@@ -15,7 +15,6 @@ defmodule Lemieux.CLI.Jobs do
   alias Lemieux.CLI.Runtime
   alias Lemieux.Jobs
   alias Lemieux.Jobs.Journal.Files
-  alias Lemieux.Store
   alias Lemieux.Store.JSONL
 
   @switches [
@@ -200,12 +199,6 @@ defmodule Lemieux.CLI.Jobs do
           },
           else: base
 
-      options =
-        case Store.read(store, job["session_id"]) do
-          {:ok, _entries} -> %{options | resume: job["session_id"]}
-          {:error, :not_found} -> options
-        end
-
       current =
         Keyword.merge(opts,
           cwd: job["intent"]["cwd"],
@@ -214,15 +207,21 @@ defmodule Lemieux.CLI.Jobs do
           approval_timeout: :infinity
         )
 
-      options = Run.resolve_model(options, current)
-
-      with {:ok, current} <- Runtime.with_routes(options, current),
+      with {:ok, options, current} <- resume_job(job, options, current),
+           options = Run.resolve_model(options, current),
+           {:ok, current} <- Runtime.with_routes(options, current),
            {:ok, current} <- Runtime.with_workspace(options, current),
            {:ok, prepared} <- Runtime.prepare(Runtime.project_mcp(options, current), current) do
-        {:ok, [{:harness, prepared.harness} | prepared.options]}
+        options = Keyword.put_new(prepared.options, :expected_revision, {0, nil})
+        {:ok, [{:harness, prepared.harness} | options]}
       end
     end
   end
+
+  defp resume_job(%{"recover" => true, "session_id" => id}, options, current),
+    do: Runtime.resume_if_present(options, current, id)
+
+  defp resume_job(_job, options, current), do: {:ok, options, current}
 
   defp directory(given, opts) do
     path =

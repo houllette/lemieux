@@ -71,11 +71,15 @@ defmodule Lemieux.Jobs do
   @spec get(server :: GenServer.server(), id :: String.t(), authority :: term()) ::
           {:ok, map()} | {:error, term()}
   def get(server, id, authority \\ nil), do: GenServer.call(server, {:get, id, authority})
-  @doc "Lists a bounded page; the last id is the next cursor."
+
+  @doc """
+  Lists up to 100 readable jobs. Pass the last visible ID as the next cursor.
+  An empty result means there are no more readable jobs under this authority.
+  """
   @spec list(server :: GenServer.server(), cursor :: String.t() | nil, authority :: term()) ::
           {:ok, [map()]} | {:error, term()}
   def list(server, cursor \\ nil, authority \\ nil),
-    do: GenServer.call(server, {:list, cursor, authority})
+    do: GenServer.call(server, {:list, cursor, authority}, :infinity)
 
   @doc "Reads a bounded page of dispatch intents and outcome receipts for a job."
   @spec effects(
@@ -293,14 +297,9 @@ defmodule Lemieux.Jobs do
     end
   end
 
-  def handle_call({:list, cursor, authority}, _from, state) do
-    with :ok <- valid_cursor(cursor),
-         :ok <- state.authorize.(:list, %{}, authority),
-         {:ok, records} <-
-           Journal.scan(state.journal, "job-", if(cursor, do: "job-" <> cursor), 100) do
-      records = Enum.filter(records, &(state.authorize.(:read, &1.value, authority) == :ok))
-      {:reply, {:ok, Enum.map(records, & &1.value)}, state}
-    else
+  def handle_call({:list, cursor, authority}, from, state) do
+    case valid_cursor(cursor) do
+      :ok -> list_page(state, if(cursor, do: "job-" <> cursor), authority, from)
       error -> {:reply, error, state}
     end
   end
@@ -361,7 +360,6 @@ defmodule Lemieux.Jobs do
          true <- job["status"] in ["interrupted", "blocked"],
          :ok <- queue_room(state),
          :ok <- drained(state, job),
-         :ok <- Recovery.assess(state.journal, job),
          :ok <- Recovery.repair(state.journal, job, state.store) do
       job = save!(state, id, %{"status" => "queued", "recover" => true})
       send(self(), :dispatch)
@@ -408,7 +406,7 @@ defmodule Lemieux.Jobs do
          true <- effects_alive?(state, id),
          :ok <- state.authorize.(:dispatch, job, authority) do
       effect = Map.put(effect, "session_id", effect["session_id"] || job["session_id"])
-      key = effect_key(id, effect)
+      key = Journal.effect_key(id, effect)
 
       case record_effect(state, key, epoch, effect) do
         {:ok, _record} ->
@@ -455,6 +453,9 @@ defmodule Lemieux.Jobs do
 
     {:noreply, dispatch(state)}
   end
+
+  def handle_info({:list_more, cursor, authority, from}, state),
+    do: list_page(state, cursor, authority, from)
 
   def handle_info(:dispatch, state), do: {:noreply, dispatch(state)}
 
@@ -628,8 +629,14 @@ defmodule Lemieux.Jobs do
   defp launch(state, job, authority, opts) do
     with :ok <- state.authorize.(:run, job, authority),
          true <- is_list(opts),
-         false <- expired?(job) do
-      job = save!(state, job["id"], %{"status" => "running"})
+         false <- expired?(job),
+         {:ok, entries} <- startup_entries(state.store, job),
+         revision = Transcript.revision(entries),
+         :ok <- verify_revision(opts, revision),
+         {:ok, stop_reason} <- Recovery.stop_reason(state.journal, job, entries) do
+      job =
+        save!(state, job["id"], %{"status" => "running", "limits" => Ledger.limits(job, opts)})
+
       execution = {__MODULE__, {self(), job["id"], job["epoch"]}}
       {:ok, budget} = Ledger.start(state.journal, job, execution, state.runtime)
 
@@ -643,16 +650,15 @@ defmodule Lemieux.Jobs do
           execution: execution,
           job_budget: budget,
           job_limits: nil,
-          recovery_stop: Recovery.stop_reason(state.journal, job, state.store),
+          recovery_stop: stop_reason,
+          entries: entries,
           recover_tools: job["recover"] == true
         )
 
       result =
-        case Store.read(state.store, job["session_id"]) do
-          {:ok, entries} -> Lemieux.start_session(Keyword.put(opts, :entries, entries))
-          {:error, :not_found} -> Lemieux.start_session(opts)
-          error -> error
-        end
+        opts
+        |> Keyword.put(:expected_revision, revision)
+        |> Lemieux.start_session()
 
       case result do
         {:ok, session} ->
@@ -685,6 +691,23 @@ defmodule Lemieux.Jobs do
     end
   end
 
+  defp startup_entries(store, %{"recover" => true, "session_id" => id}) do
+    case Store.read(store, id) do
+      {:error, :not_found} -> {:ok, []}
+      result -> result
+    end
+  end
+
+  defp startup_entries(_store, _job), do: {:ok, []}
+
+  # Fail before adopting a stale factory's model, policy or recovery stop.
+  # The session checks this revision again under its writer claim.
+  defp verify_revision(opts, revision) do
+    if Keyword.get(opts, :expected_revision, revision) == revision,
+      do: :ok,
+      else: {:error, :stale_resume}
+  end
+
   defp failed_start(state, job, reason) do
     job = save!(state, job["id"], %{"status" => "blocked", "failure" => inspect(reason)})
     state = broadcast(state, job["id"], {:status, job})
@@ -712,7 +735,7 @@ defmodule Lemieux.Jobs do
 
   defp refresh_attention(state, job) do
     status =
-      if Recovery.pending(state.store, job["sessions"]) == [],
+      if Recovery.pending(state.store, job["sessions"]) == {:ok, []},
         do: "running",
         else: "waiting_approval"
 
@@ -785,6 +808,8 @@ defmodule Lemieux.Jobs do
     {:ok, verification} =
       Document.read(Enum.reverse(entries), Verify.namespace())
 
+    {:ok, budget} = Ledger.snapshot(state.journal, job["id"])
+
     %{
       "job_id" => job["id"],
       "session_id" => job["session_id"],
@@ -792,7 +817,7 @@ defmodule Lemieux.Jobs do
       "text" => if(text, do: String.slice(text, 0, 16_000)),
       "text_truncated" => is_binary(text) and String.length(text) > 16_000,
       "stop_reason" => Contract.json(reason),
-      "budget" => Ledger.snapshot(state.journal, job["id"]),
+      "budget" => budget,
       "verification" => verification.value,
       "evidence" =>
         evidence
@@ -853,8 +878,7 @@ defmodule Lemieux.Jobs do
     cost = decision["spent_usd"]
 
     with true <- is_number(cost) and cost >= 0,
-         true <- cost + 0.000001 >= Recovery.measured_cost(state.journal, job["id"]),
-         :ok <- Recovery.assess(state.journal, job),
+         :ok <- Recovery.validate_cost(state.journal, job["id"], cost),
          {:ok, record} <- Journal.read(state.journal, "budget-" <> job["id"]),
          true <- not is_number(record.value["spent_usd"]) or cost >= record.value["spent_usd"] do
       {:ok, _record} =
@@ -899,15 +923,35 @@ defmodule Lemieux.Jobs do
     end
   end
 
+  # Yield to dispatch and cancellation between fully denied pages. Retain
+  # the raw cursor only in the manager, never in an authorization response.
+  defp list_page(state, cursor, authority, from) do
+    with :ok <- state.authorize.(:list, %{}, authority),
+         {:ok, records} <- Journal.scan(state.journal, "job-", cursor, 100) do
+      visible =
+        for record <- records,
+            state.authorize.(:read, record.value, authority) == :ok,
+            do: record.value
+
+      if visible == [] and records != [] do
+        send(self(), {:list_more, List.last(records).key, authority, from})
+      else
+        GenServer.reply(from, {:ok, visible})
+      end
+    else
+      error -> GenServer.reply(from, error)
+    end
+
+    {:noreply, state}
+  end
+
   defp read_authorized(state, id, authority) do
     with {:ok, job} <- job(state, id),
          :ok <- state.authorize.(:read, job, authority),
-         do:
-           {:ok,
-            Map.merge(job, %{
-              "budget" => Ledger.snapshot(state.journal, id),
-              "pending" => Recovery.pending(state.store, job["sessions"])
-            })}
+         {:ok, budget} <- Ledger.snapshot(state.journal, id),
+         {:ok, pending} <- Recovery.pending(state.store, job["sessions"]) do
+      {:ok, Map.merge(job, %{"budget" => budget, "pending" => pending})}
+    end
   end
 
   defp job(state, id) when is_binary(id) do
@@ -964,12 +1008,6 @@ defmodule Lemieux.Jobs do
         %{state | subscribers: Map.delete(state.subscribers, key)}
     end
   end
-
-  defp effect_key(id, effect),
-    do:
-      "effect-" <>
-        id <>
-        "-" <> Contract.digest(Map.take(effect, ~w(kind session_id request_id wave_id call_id)))
 
   defp drained(state, job) do
     if Enum.any?(job["sessions"], &match?({:ok, _pid}, Lemieux.session(state.runtime, &1))),

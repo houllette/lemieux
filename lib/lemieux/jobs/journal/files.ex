@@ -65,26 +65,38 @@ defmodule Lemieux.Jobs.Journal.Files do
 
   @impl true
   def scan(state, prefix, cursor, limit) when is_integer(limit) and limit in 1..1000 do
-    with :ok <- directory(state), {:ok, names} <- File.ls(state.dir) do
-      names
-      |> Enum.filter(&(String.starts_with?(&1, prefix) and String.ends_with?(&1, ".json")))
-      |> Enum.map(&String.trim_trailing(&1, ".json"))
-      |> Enum.filter(&(is_nil(cursor) or &1 > cursor))
-      |> Enum.sort()
-      |> Enum.take(limit)
-      |> Enum.reduce_while({:ok, []}, &scan_record(state, &1, &2))
-      |> case do
-        {:ok, records} -> {:ok, Enum.reverse(records)}
-        error -> error
-      end
+    with {:ok, keys} <- keys(state, prefix, cursor),
+         {:ok, records} <- reduce_keys(state, Enum.take(keys, limit), [], &[&1 | &2]) do
+      {:ok, Enum.reverse(records)}
     end
   end
 
-  defp scan_record(state, key, {:ok, records}) do
-    case read(state, key) do
-      {:ok, record} -> {:cont, {:ok, [record | records]}}
-      error -> {:halt, error}
+  @impl true
+  def reduce(state, prefix, acc, reducer) do
+    with {:ok, keys} <- keys(state, prefix, nil), do: reduce_keys(state, keys, acc, reducer)
+  end
+
+  defp keys(state, prefix, cursor) do
+    with :ok <- directory(state), {:ok, names} <- File.ls(state.dir) do
+      keys =
+        for name <- names,
+            String.starts_with?(name, prefix),
+            String.ends_with?(name, ".json"),
+            key = String.trim_trailing(name, ".json"),
+            is_nil(cursor) or key > cursor,
+            do: key
+
+      {:ok, Enum.sort(keys)}
     end
+  end
+
+  defp reduce_keys(state, keys, acc, reducer) do
+    Enum.reduce_while(keys, {:ok, acc}, fn key, {:ok, current} ->
+      case read(state, key) do
+        {:ok, record} -> {:cont, {:ok, reducer.(record, current)}}
+        error -> {:halt, error}
+      end
+    end)
   end
 
   @impl true
