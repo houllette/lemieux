@@ -3,6 +3,7 @@ defmodule Lemieux.TUI.SkillLoadingTest do
 
   import Lemieux.TUI.TestSupport
 
+  alias Lemieux.Extensions.SourceMemory.Index
   alias Lemieux.Extensions.Workspace.AssetReader
   alias Lemieux.Extensions.Workspace.AssetReader.Local
   alias Lemieux.Extensions.Workspace.Containment
@@ -118,7 +119,7 @@ defmodule Lemieux.TUI.SkillLoadingTest do
     assert prompt =
              Enum.find(entries, &(&1.type == :user and &1.payload["text"] =~ "REMOTE BODY task"))
 
-    refute Lemieux.Extensions.SourceMemory.Index.eligible?(prompt)
+    refute Index.eligible?(prompt)
     refute Enum.any?(entries, &(&1.type == :user and &1.payload["text"] =~ "HOST BODY"))
   end
 
