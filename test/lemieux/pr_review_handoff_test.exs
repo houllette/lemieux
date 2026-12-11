@@ -45,10 +45,10 @@ defmodule Lemieux.PRReviewHandoffTest do
          %{operation: :label, repo: "example/project", number: 12, label: "agent-reviewed"}
        ]}
 
-    assert PullRequestReview.actions(ctx.definition, ctx.store, job, approved, job.head) ==
+    assert PullRequestReview.actions(ctx.definition, ctx.store, job, approved, job.revision) ==
              expected
 
-    assert PullRequestReview.actions(ctx.definition, ctx.store, job, approved, job.head) ==
+    assert PullRequestReview.actions(ctx.definition, ctx.store, job, approved, job.revision) ==
              expected
 
     assert length(Scripted.requests(provider)) == 1
@@ -59,14 +59,17 @@ defmodule Lemieux.PRReviewHandoffTest do
     job = job(result.session_id)
 
     for {decision, head} <- [
-          {%{status: :pending}, job.head},
-          {%{status: :rejected, job: job}, job.head},
-          {%{status: :approved, job: job}, "newer-head"},
-          {%{status: :approved, job: %{job | head: "another-head"}}, job.head},
-          {%{status: :approved, job: %{job | session_id: "another-session"}}, job.head},
-          {%{status: :approved, job: %{job | id: "another-job"}}, job.head},
-          {%{status: :approved, job: %{job | repo: "another/repo"}}, job.head},
-          {%{status: :approved, job: %{job | number: 13}}, job.head}
+          {%{status: :pending}, job.revision},
+          {%{status: :rejected, job: job}, job.revision},
+          {%{status: :approved, job: job},
+           PullRequestReview.revision(job.revision.head, "retargeted diff")},
+          {%{status: :approved, job: job}, %{job.revision | head: "newer-head"}},
+          {%{status: :approved, job: %{job | revision: %{job.revision | head: "another-head"}}},
+           job.revision},
+          {%{status: :approved, job: %{job | session_id: "another-session"}}, job.revision},
+          {%{status: :approved, job: %{job | id: "another-job"}}, job.revision},
+          {%{status: :approved, job: %{job | repo: "another/repo"}}, job.revision},
+          {%{status: :approved, job: %{job | number: 13}}, job.revision}
         ] do
       assert {:error, :approval_required} =
                PullRequestReview.actions(ctx.definition, ctx.store, job, decision, head)
@@ -75,14 +78,14 @@ defmodule Lemieux.PRReviewHandoffTest do
 
   test "an unavailable or missing head cannot match an approval", ctx do
     for head <- [nil, "", :unavailable] do
-      job = %{job("unused-session") | head: head}
+      job = put_in(job("unused-session"), [:revision, :head], head)
       decision = %{status: :approved, job: job}
 
       assert {:error, :approval_required} =
-               PullRequestReview.actions(ctx.definition, ctx.store, job, decision, head)
+               PullRequestReview.actions(ctx.definition, ctx.store, job, decision, job.revision)
     end
 
-    job = Map.delete(job("unused-session"), :head)
+    job = Map.delete(job("unused-session"), :revision)
 
     assert {:error, :approval_required} =
              PullRequestReview.actions(
@@ -104,7 +107,7 @@ defmodule Lemieux.PRReviewHandoffTest do
                ctx.store,
                job,
                %{status: :approved, job: job},
-               job.head
+               job.revision
              )
   end
 
@@ -127,7 +130,8 @@ defmodule Lemieux.PRReviewHandoffTest do
       id: "delivery-1",
       repo: "example/project",
       number: 12,
-      head: "head-1",
+      revision:
+        PullRequestReview.revision("head-1", File.read!(Path.join(@example, "sample.diff"))),
       session_id: session_id
     }
 end

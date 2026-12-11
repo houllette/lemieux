@@ -45,15 +45,13 @@ defmodule ActivityDigest do
   @spec deliver(
           definition :: Definition.t(),
           store :: Store.t(),
-          id :: String.t(),
+          job :: %{session_id: String.t(), window_start: DateTime.t()},
           dir :: Path.t()
         ) ::
           {:ok, Path.t()} | {:error, term()}
-  def deliver(definition, store, id, dir) do
-    with {:ok, %{prompt: prompt, structured_result: %{"value" => value}}} <-
+  def deliver(definition, store, %{session_id: id, window_start: %DateTime{} = time}, dir) do
+    with {:ok, %{structured_result: %{"value" => value}}} <-
            Definition.read_result(definition, store, id),
-         {:ok, %{"window_start" => start}} when is_binary(start) <- JSON.decode(prompt),
-         {:ok, time, _offset} <- DateTime.from_iso8601(start),
          :ok <- File.mkdir_p(dir) do
       path = Path.join(dir, "digest-#{DateTime.to_unix(time, :microsecond)}.json")
       publish(path, JSON.encode!(value) <> "\n")

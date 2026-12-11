@@ -22,6 +22,7 @@ defmodule Lemieux.Agent.Definition do
   alias Lemieux.Store
   alias Lemieux.StructuredResult
   alias Lemieux.Supervisor, as: Runtime
+  alias Lemieux.Transcript
 
   @enforce_keys [:profile, :contract]
   defstruct @enforce_keys
@@ -140,9 +141,11 @@ defmodule Lemieux.Agent.Definition do
   end
 
   @doc """
-  Reads the original prompt and validated result of a completed one-shot run
+  Reads the effective prompt and validated result of a completed one-shot run
   from the host's store. This works after shutdown and needs no provider.
 
+  The returned `:prompt` includes any host rewrites. Keep original routing
+  metadata with the host job so a policy can redact or replace input safely.
   The profile and schema must match the loaded definition. Forks, later turns,
   revised checkpoints and unvalidated results return `{:error, :no_validated_result}`.
   Store read errors pass through. The host authorizes the session ID and its
@@ -160,7 +163,7 @@ defmodule Lemieux.Agent.Definition do
   defp stored_result(definition, id, history) do
     profile_digest = Contract.digest(definition.profile)
     schema_digest = definition.contract.digest
-    prompts = Enum.filter(history, &(&1.type in [:user, :fork]))
+    prompts = Enum.filter(history, &(&1.type in [:user, :fork] and not Transcript.stop_hook?(&1)))
     snapshot = Enum.find(history, &(&1.type == :harness_snapshot))
 
     # A continued turn can make an older checkpoint stale without adding user text.
@@ -224,7 +227,7 @@ defmodule Lemieux.Agent.Definition do
   end
 
   defp run_session(session, id, prompt, contract, deadline) do
-    case Session.Await.run(session, prompt, [], deadline) do
+    case Session.Await.run(session, prompt, [literal: true], deadline) do
       {:ok, turn} ->
         complete? = turn.stop_reason in [:stop, :end_turn] and is_nil(turn.error)
         report = StructuredResult.finish(session, contract, turn.text, complete?)

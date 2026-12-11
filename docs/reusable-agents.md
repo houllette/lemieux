@@ -102,7 +102,10 @@ Run `mix run tmp/agent-guide/try.exs`. The printed JSON includes a new
 `session_id` and the value `{"kind":"bug","summary":"CSV exports drop leading zeros."}`.
 The script reads the answer **after the runtime has stopped**. A worker can
 do this later with the saved session ID, the same store and the original
-definition revision, without calling the model again.
+definition revision, without calling the model again. Both entry points treat
+file references in the issue as literal text. If a host hook rewrites the
+issue, `read_result/3` returns that effective prompt. Save routing details
+such as the issue ID with the host job.
 
 ## 4. Run the same agent from lmx
 
@@ -143,7 +146,7 @@ examples use this same division of work:
 
 - The [saved-diff reviewer](https://github.com/houllette/lemieux/tree/main/examples/agents/pr-review)
   prepares a comment and label only when approval matches the saved review
-  and the PR still points to the reviewed commit.
+  and the PR still has the reviewed head and diff.
 - The [activity digest](https://github.com/houllette/lemieux/tree/main/examples/agents/activity-digest)
   lets a scheduled job choose the five-minute window and deliver the saved
   answer to a fixed file. Retrying delivery reuses the completed run.

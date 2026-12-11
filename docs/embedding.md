@@ -63,8 +63,11 @@ you can read from the same store without a provider or a running session:
 ```
 
 The read checks the saved profile and schema against the definition and
-requires a validated answer from a single-prompt session. The host decides
-who may see and approve that answer.
+requires a validated answer from a single external input. Stop hook feedback
+belongs to the same run. `prompt` is the effective text after host hooks.
+File and resource references stay literal. Keep the original input's revision
+and delivery metadata on the host's work item, even if a hook redacts the prompt.
+The host decides who may see and approve that answer.
 
 The CLI can send the same input from standard input:
 
@@ -81,9 +84,9 @@ shows how to publish a saved result after the session has ended. Both
 examples have offline tests using `Lemieux.Providers.Scripted`.
 
 For a GitHub review, the host can keep the repository, PR number and head
-commit with the session ID. Give the reviewer the diff for that commit.
+commit plus a digest of the submitted diff with the session ID. Give the reviewer the diff for that commit.
 Present its validated findings to the human reviewer. When they approve,
-the host can check that the PR still points to the reviewed commit, post
+the host can check that the head and diff still match, post
 the approved comment, and apply a label from its own configuration. Keep
 the delivery record in the host so a retry can finish applying the label
 without running the agent or posting the comment again.

@@ -154,6 +154,23 @@ defmodule Lemieux.Agent.DefinitionTest do
     assert {:error, :no_validated_result} = Definition.read_result(definition, store, id)
   end
 
+  test "stop-hook feedback still belongs to the original prompt", ctx do
+    {:ok, definition} = Definition.load(ctx.dir)
+    provider = Scripted.new([Scripted.complete("draft"), Scripted.complete(~s({"ok":true}))])
+
+    stop = fn _reason, context ->
+      if context.stop_hook_active, do: :allow, else: {:deny, "revise"}
+    end
+
+    host = Keyword.merge(ctx.host, provider: provider, hooks: [stop: stop])
+
+    assert {:ok, %{session_id: id, structured_result: report}} =
+             Definition.run(definition, "check", host)
+
+    assert {:ok, %{prompt: "check", structured_result: ^report}} =
+             Definition.read_result(definition, ctx.host[:store], id)
+  end
+
   test "registered tools run under the calling host's policy", ctx do
     path = Path.join(ctx.dir, "profile.json")
     File.write!(path, JSON.encode!(%{ctx.profile | "tools" => ["lookup"]}))

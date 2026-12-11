@@ -105,6 +105,16 @@ defmodule Lemieux.ActivityDigestExampleTest do
     assert JSON.decode!(File.read!(path)) == empty_digest
   end
 
+  test "delivery uses the job window when a hook rewrites the effective prompt", ctx do
+    {:ok, input} = ActivityDigest.prepare(@start, ctx.events)
+    hooks = [user_prompt: fn _text, _context -> {:rewrite, "redacted events"} end]
+    provider = Scripted.new([Scripted.complete(JSON.encode!(@value))])
+    host = Keyword.merge(ctx.host, provider: provider, hooks: hooks)
+    assert {:ok, run} = Definition.run(ctx.definition, input, host)
+    assert {:ok, path} = deliver(ctx, run.session_id)
+    assert Path.basename(path) == "digest-#{DateTime.to_unix(@start, :microsecond)}.json"
+  end
+
   test "replay requires the original profile and schema", ctx do
     assert {:ok, prompt} = ActivityDigest.prepare(@start, ctx.events)
     provider = Scripted.new([Scripted.complete(JSON.encode!(@value))])
@@ -123,7 +133,7 @@ defmodule Lemieux.ActivityDigestExampleTest do
       assert {:ok, other} = Definition.load(other_dir)
 
       assert {:error, :no_validated_result} =
-               ActivityDigest.deliver(other, ctx.host[:store], run.session_id, ctx.destination)
+               deliver(%{ctx | definition: other}, run.session_id)
     end
 
     refute File.exists?(ctx.destination)
@@ -131,6 +141,7 @@ defmodule Lemieux.ActivityDigestExampleTest do
   end
 
   defp deliver(ctx, id) do
-    ActivityDigest.deliver(ctx.definition, ctx.host[:store], id, ctx.destination)
+    job = %{session_id: id, window_start: @start}
+    ActivityDigest.deliver(ctx.definition, ctx.host[:store], job, ctx.destination)
   end
 end

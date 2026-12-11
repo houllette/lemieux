@@ -659,7 +659,10 @@ defmodule Lemieux.Session.Calls do
     do: call({:prompt, text, contexts, opts, nil}, from, state)
 
   def call({:prompt, text, contexts, opts, relay}, from, state) do
+    {literal?, opts} = Keyword.pop(opts, :literal, false)
+
     with false <- Core.busy?(state),
+         true <- is_boolean(literal?),
          {:ok, attestation} <- Input.attest(state, from, :prompt, opts) do
       state =
         if is_pid(relay),
@@ -667,8 +670,9 @@ defmodule Lemieux.Session.Calls do
           else: state
 
       OpenTelemetry.bind_prompt_parent(state.id, contexts)
-      Prompts.start_prompt_hook(state, from, text, attestation)
+      Prompts.start_prompt_hook(state, from, text, attestation, literal?)
     else
+      false -> {:reply, {:error, :invalid_input_options}, state}
       true -> {:reply, {:error, :busy}, state}
       {:error, _reason} = error -> {:reply, error, state}
     end

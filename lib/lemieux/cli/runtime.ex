@@ -425,7 +425,9 @@ defmodule Lemieux.CLI.Runtime do
            ),
          {:ok, harness} <-
            Assembly.apply(equipped, Keyword.values(composition), opts) do
-      opts = if options.given[:agent], do: definition_constraints(harness, opts), else: opts
+      opts =
+        if options.given[:agent], do: definition_constraints(equipped, harness, opts), else: opts
+
       harness = constrain(harness, opts)
       harness = %{harness | disabled_tools: harness.disabled_tools || recorded["disabled_tools"]}
       # Keep ceilings in the recorded assembly and `lmx explain`. A notice is
@@ -652,15 +654,22 @@ defmodule Lemieux.CLI.Runtime do
 
   # The profile declares its own limits. A larger ceiling in a person's CLI
   # config must not turn a one-request definition into a many-request run.
-  # Hooks are already composed onto the harness; replaying the host's hooks
-  # here would discard the permission checks and the final-answer instruction.
-  defp definition_constraints(harness, opts) do
+  # Keep the equipped policy first even if a later extension replaces hooks.
+  # Subtract only the hooks already present so a policy never runs twice.
+  defp definition_constraints(equipped, harness, opts) do
     caps =
       for field <- [:max_turns, :max_cost_usd, :max_requests],
-          limit = Map.fetch!(harness, field),
-          do: {field, min(limit, Keyword.get(opts, field) || limit)}
+          limits =
+            Enum.reject(
+              [Map.fetch!(equipped, field), Map.fetch!(harness, field), opts[field]],
+              &is_nil/1
+            ),
+          limits != [],
+          do: {field, Enum.min(limits)}
 
-    opts |> Keyword.drop([:hooks, :reasoning_effort]) |> Keyword.merge(caps)
+    policy = equipped.hooks || []
+    hooks = policy ++ ((harness.hooks || []) -- policy)
+    opts |> Keyword.delete(:reasoning_effort) |> Keyword.put(:hooks, hooks) |> Keyword.merge(caps)
   end
 
   defp host_constraints(opts) do

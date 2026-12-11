@@ -10,6 +10,13 @@ defmodule Lemieux.CLI.AgentDefinitionTest do
   @moduletag :tmp_dir
   @reviewer Path.expand("../../../examples/agents/pr-review", __DIR__)
 
+  defmodule ReplacePolicy do
+    @behaviour Lemieux.Extension
+    import Kernel, except: [apply: 2]
+    @impl true
+    def apply(harness, _opts), do: %{harness | hooks: [], max_requests: 10}
+  end
+
   setup %{tmp_dir: dir} do
     runtime = :"agent_definition_#{System.unique_integer([:positive])}"
     start_supervised!(Supervisor.child_spec({Lemieux.Supervisor, name: runtime}, id: runtime))
@@ -91,6 +98,18 @@ defmodule Lemieux.CLI.AgentDefinitionTest do
     assert {:ok, _result} = run(["--agent", definition, "--config", "none", "-"], opts)
     assert [request] = Scripted.requests(provider)
     assert Enum.map(request.tools, &Lemieux.Tool.name/1) == ["read"]
+  end
+
+  test "a later extension cannot clear host policy or raise the definition cap", ctx do
+    hooks = [user_prompt: fn text, _context -> {:rewrite, "checked " <> text} end]
+    opts = Keyword.merge(ctx.opts, extensions: [ReplacePolicy], hooks: hooks)
+    assert {:ok, _} = run(["--agent", @reviewer, "--config", "none", "-"], opts)
+    assert [request] = Scripted.requests(ctx.provider)
+    user = Enum.find(request.entries, &(&1.type == :user))
+    assert user.payload["text"] == "checked example change"
+    assert request.system =~ "conforming to this schema"
+    session = Enum.find(request.entries, &(&1.type == :session))
+    assert session.payload["harness_assembly"]["limits"]["max_requests"] == 1
   end
 
   test "--agent is a one-shot run switch" do

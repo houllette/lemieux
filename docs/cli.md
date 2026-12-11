@@ -1566,7 +1566,8 @@ preserves the draft; check the repository before retrying an ambiguous result.
 `lmx run --agent DIR --output-format json -` reads a task from standard input,
 runs the model, prompt and tools declared in `DIR/profile.json`, and validates
 the answer against `DIR/result.schema.json`. The same input can be passed as a
-prompt argument. Use `stream-json` to follow progress and read the terminal
+prompt argument. File and resource references in agent input stay literal,
+even after prompt hooks rewrite the text. Use `stream-json` to follow progress and read the terminal
 result. The CLI loads only the two data files from the agent directory.
 Personal extensions, repository instructions, MCP servers and the scout stay
 outside this tool catalog. The host supplies credentials, permissions, hooks

@@ -74,25 +74,28 @@ to review them, or deliver them under its own policy.
 
 The [host example](host.exs) starts with a job accepted for a selected
 repository and PR. When the reviewer finishes, the host records the job ID,
-repository, PR number, commit SHA and review session ID. The approval screen
+repository, PR number, head SHA, diff digest and review session ID. The approval screen
 shows the saved review and records the user's decision against that exact job.
 Continue the IEx example above with a fixture commit for an unchanged PR.
 
 ```elixir
 Code.require_file("examples/agents/pr-review/host.exs")
 reviewed_sha = String.duplicate("a", 40)
-current_sha = reviewed_sha
-job = %{id: "job-17", repo: "example/project", number: 12, head: reviewed_sha, session_id: id}
+revision = PullRequestReview.revision(reviewed_sha, diff)
+job = %{id: "job-17", repo: "example/project", number: 12, revision: revision, session_id: id}
 decision = %{status: :approved, job: job}
-PullRequestReview.actions(reviewer, store, job, decision, current_sha)
+# In production fetch the current head and diff again before publication.
+current = PullRequestReview.revision(reviewed_sha, diff)
+PullRequestReview.actions(reviewer, store, job, decision, current)
 ```
 
-When the approval matches and the head is still current, the helper reads
+Changing the base can change the diff while leaving the head unchanged.
+When approval, head and diff still match, the helper reads
 the original validated report and returns a comment body and an
 `agent-reviewed` label for the job's PR. Run
 `mix test test/lemieux/pr_review_handoff_test.exs` to exercise the handoff
-offline. The Phoenix host authenticates webhook deliveries and approvers,
-persists jobs and decisions, checks the head with GitHub immediately before
+offline. Your Phoenix application authenticates webhook deliveries and approvers,
+persists jobs and decisions, checks the head and diff with GitHub immediately before
 publishing, and sends the actions. It tracks delivery separately for each
 job and operation so a retry after posting the comment can finish the label.
 An ambiguous response requires reconciliation with GitHub before resending.

@@ -77,6 +77,31 @@ defmodule Lemieux.PRReviewExampleTest do
     assert Lemieux.sessions(context.host[:supervisor]) == []
   end
 
+  test "both hosts treat references in external input and hook rewrites literally", ctx do
+    File.write!(Path.join(ctx.tmp_dir, "notes.md"), "local fixture")
+    input = "Review this change mentioning @notes.md"
+    hooks = [user_prompt: fn text, _ctx -> {:rewrite, text <> " (checked)"} end]
+    ctx = %{ctx | diff: input, host: Keyword.put(ctx.host, :hooks, hooks)}
+    answer = Scripted.complete(~s({"summary":"OK","findings":[]}))
+    embedded = Scripted.new([answer])
+    cli = Scripted.new([answer])
+
+    assert {:ok, run} =
+             Definition.run(ctx.definition, input, Keyword.put(ctx.host, :provider, embedded))
+
+    assert {:ok, _} = run_cli(ctx, cli)
+
+    for provider <- [cli, embedded] do
+      assert [request] = Scripted.requests(provider)
+      user = Enum.find(request.entries, &(&1.type == :user))
+      assert user.payload["text"] == input <> " (checked)"
+      assert Map.get(user.payload, "attachments", []) == []
+    end
+
+    assert {:ok, saved} = Definition.read_result(ctx.definition, ctx.host[:store], run.session_id)
+    assert saved.prompt == input <> " (checked)"
+  end
+
   test "schema mismatches and incomplete turns return no publishable value", context do
     for {turn, reason} <- [
           {Scripted.complete(~s({"findings":[]})), "schema_mismatch"},

@@ -491,7 +491,10 @@ defmodule Lemieux.CLI.Run do
     out = Map.put(out, :undo, undo_watch(out.checkpoints, info))
 
     program_status(out, :working)
-    result = Session.await(session, prompt, on_event: &progress(out, &1))
+
+    result =
+      Session.await(session, prompt, literal: is_binary(out.agent), on_event: &progress(out, &1))
+
     outcome = Map.put(outcome(id, result), :verification, verification(session))
     outcome = validate_result(outcome, session, Map.get(out, :contract))
     deliver(out, outcome)
