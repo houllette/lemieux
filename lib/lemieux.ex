@@ -103,7 +103,6 @@ defmodule Lemieux do
   alias Lemieux.ID.Shorthand
   alias Lemieux.OpenTelemetry
   alias Lemieux.Session
-  alias Lemieux.Store
   alias Lemieux.Supervisor, as: Sup
 
   @version Mix.Project.config()[:version]
@@ -176,8 +175,12 @@ defmodule Lemieux do
   @doc """
   Starts a session that continues a stored transcript.
 
-  Reads `:resume`'s entries from the store and starts a session under that
-  same id, so the conversation carries on in the file it was already in.
+  Starts the session under the stored id. The session takes its writer
+  claim before reading the transcript. A host that prepared its options
+  from an earlier read can pass `:expected_revision` from
+  `Lemieux.Transcript.revision/1`. The session returns
+  `{:error, :stale_resume}` if the transcript changed during preparation.
+  Rebuild those options from the new history before retrying.
 
   **The model is given the conversation, not a handle to it.** That is the
   difference between owning the loop and driving someone else's: a resumed
@@ -206,9 +209,8 @@ defmodule Lemieux do
     {reference, opts} = Keyword.pop!(opts, :resume)
     store = pair!(opts, :store)
 
-    with {:ok, id} <- Shorthand.resolve(store, reference),
-         {:ok, entries} <- Store.read(store, id) do
-      start_session(Keyword.merge(opts, id: id, entries: entries))
+    with {:ok, id} <- Shorthand.resolve(store, reference) do
+      start_session(Keyword.merge(opts, id: id, entries: :from_store))
     end
   end
 

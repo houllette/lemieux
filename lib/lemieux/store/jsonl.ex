@@ -23,10 +23,11 @@ defmodule Lemieux.Store.JSONL do
   first new entry became one line in the middle of the file — the corruption
   a read refuses — and a session that had survived the crash was lost to
   resume and fork one entry later. So every append first looks at the last
-  byte: a file that does not end in a newline has its tail either completed
-  (it was a whole entry missing only its newline, which a read already
-  returned and a resumed session is already building on) or cut back to the
-  last complete line (it was a fragment nobody ever read).
+  byte. For an unterminated line, both read and append distinguish a
+  supported entry missing only its newline from a JSON object cut short
+  during encoding. The next append adds the missing newline or cuts the
+  fragment back to the last complete line. A complete unknown record or
+  other malformed data makes both operations fail with the bytes intact.
 
   ## Readable by its owner alone
 
@@ -111,8 +112,12 @@ defmodule Lemieux.Store.JSONL do
 
   @impl Lemieux.Store
   def append(state, session_id, entries) do
-    with {:ok, path} <- path(state, session_id) do
-      write(path, entries)
+    with {:ok, path} <- path(state, session_id),
+         :ok <- write(path, entries) do
+      :ok
+    else
+      {:error, {:invalid_tail, reason}} -> {:error, {:unreadable, session_id, reason}}
+      error -> error
     end
   end
 
@@ -124,7 +129,14 @@ defmodule Lemieux.Store.JSONL do
       # `Lemieux.Transcript.Dedup`) are put back here, so every reader of this
       # store — resume, fork, `lmx log`, a front end's history — sees the
       # payloads that were built, not the references that were written.
-      {:ok, contents |> decode() |> Dedup.expand()}
+      case Dedup.expand_checked(decode(contents)) do
+        {:ok, entries} ->
+          {:ok, entries}
+
+        {:error, {:unresolved_reference, id, field}} ->
+          {:error,
+           {:unreadable, session_id, "unresolved reference in entry #{id} field #{field}"}}
+      end
     end
   rescue
     # `Lemieux.Entry` raises on a line this build cannot understand, and that refusal
@@ -266,55 +278,61 @@ defmodule Lemieux.Store.JSONL do
   end
 
   defp seal_tail(fd, size) do
-    case :file.pread(fd, size - 1, 1) do
+    case read_exact(fd, size - 1, 1) do
       {:ok, "\n"} -> :ok
       {:ok, _byte} -> repair(fd, size)
-      :eof -> :ok
       {:error, reason} -> {:error, reason}
     end
   end
 
-  # A whole entry that lost only its newline is kept, because `decode/1` already
-  # returns it: a resumed session is building on it, and cutting it would leave
-  # that session's next entry pointing at a parent the file no longer holds.
-  # Anything else after the last newline is a fragment and is cut.
+  # A lost newline and a short JSON write have different outcomes. In
+  # particular, a complete entry from a newer release must survive both
+  # read and repair unchanged, even if its final newline was never written.
   defp repair(fd, size) do
-    cut = last_line_end(fd, size)
-
-    with {:ok, tail} <- :file.pread(fd, cut, size - cut) do
-      if complete_entry?(tail), do: append_newline(fd, size), else: truncate(fd, cut)
+    with {:ok, cut} <- last_line_end(fd, size),
+         {:ok, tail} <- read_exact(fd, cut, size - cut) do
+      case classify_tail(tail) do
+        {:ok, _entry} -> :file.pwrite(fd, size, "\n")
+        :fragment -> truncate(fd, cut)
+        {:error, reason} -> {:error, {:invalid_tail, reason}}
+      end
     end
   end
-
-  defp append_newline(fd, size), do: :file.pwrite(fd, size, "\n")
 
   defp truncate(fd, cut) do
     with {:ok, ^cut} <- :file.position(fd, cut), do: :file.truncate(fd)
   end
 
-  defp complete_entry?(line) do
-    _entry = Entry.decode!(line)
-    true
+  defp classify_tail(line) do
+    case JSON.decode(line) do
+      {:ok, json} -> {:ok, Entry.from_json!(json)}
+      {:error, {:unexpected_end, _}} when binary_part(line, 0, 1) == "{" -> :fragment
+      {:error, reason} -> {:error, Lemieux.JSON.describe_error(reason)}
+    end
   rescue
-    _error -> false
+    error in [ArgumentError, KeyError] -> {:error, Exception.message(error)}
   end
 
-  # The offset just past the last newline before `position`, or zero when the
-  # file is one unterminated line.
-  defp last_line_end(_fd, position) when position <= 0, do: 0
+  # A short reverse read does not establish a safe truncate offset. An
+  # earlier fallback to zero could discard the entire committed prefix.
+  defp read_exact(fd, offset, count) do
+    case :file.pread(fd, offset, count) do
+      {:ok, bytes} when byte_size(bytes) == count -> {:ok, bytes}
+      {:error, reason} -> {:error, reason}
+      _short -> {:error, :eio}
+    end
+  end
+
+  defp last_line_end(_fd, 0), do: {:ok, 0}
 
   defp last_line_end(fd, position) do
     start = max(position - @tail_chunk, 0)
 
-    case :file.pread(fd, start, position - start) do
-      {:ok, chunk} ->
-        case :binary.matches(chunk, "\n") do
-          [] -> last_line_end(fd, start)
-          matches -> start + (matches |> List.last() |> elem(0)) + 1
-        end
-
-      _eof_or_error ->
-        0
+    with {:ok, chunk} <- read_exact(fd, start, position - start) do
+      case :binary.matches(chunk, "\n") do
+        [] -> last_line_end(fd, start)
+        matches -> {:ok, start + (matches |> List.last() |> elem(0)) + 1}
+      end
     end
   end
 
@@ -629,9 +647,11 @@ defmodule Lemieux.Store.JSONL do
   end
 
   defp decode_tail(entries, line) do
-    entries ++ [Entry.decode!(line)]
-  rescue
-    _error -> entries
+    case classify_tail(line) do
+      {:ok, entry} -> entries ++ [entry]
+      :fragment -> entries
+      {:error, reason} -> raise ArgumentError, reason
+    end
   end
 
   defp path(%{dir: dir}, session_id) when is_binary(session_id) do

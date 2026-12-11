@@ -226,6 +226,7 @@ defmodule Lemieux.Session do
   alias Lemieux.Session.Await
   alias Lemieux.Session.Boot
   alias Lemieux.Session.Calls
+  alias Lemieux.Session.Configuration
   alias Lemieux.Session.Document
   alias Lemieux.Session.DocumentRequest
   alias Lemieux.Session.Mailbox
@@ -236,57 +237,12 @@ defmodule Lemieux.Session do
   alias Lemieux.Tool.Profile
   alias Lemieux.Usage
 
-  # A budget, not a guard: the repeat rules catch loops, and this bounds what a
-  # prompt that never loops may cost in requests. It used to be fifty, which was
-  # under three minutes of work at the turn rate a capable model takes over a
-  # read-heavy task — a session working well stopped at a count nobody chose. Four
-  # hundred is set where a session doing well on a long task never meets it.
-  @max_turns 400
-
-  # Late enough that most sessions never reach it, early enough that the
-  # summarising request itself still fits in what is left of the window.
-  @compact_at 0.8
+  @defaults Configuration.defaults()
 
   @doc "Default context fraction at which the prepared request is auto-compacted."
   @spec default_compact_at() :: float()
-  def default_compact_at, do: @compact_at
+  def default_compact_at, do: @defaults.compact_at
 
-  # The largest window compaction plans against. A model with a million-token
-  # window used to be compacted at 800,000 tokens, which a person meets as a
-  # session that got slow, expensive and forgetful long before anything was
-  # summarised. Past a couple of hundred thousand tokens a window is room to
-  # recover in, not room to work in.
-  @window_cap 200_000
-
-  # Stubbing old tool output; `Lemieux.Compaction.applied/2` says what each is.
-  @stub_keep 40
-  @stub_batch 20
-  @stub_min_bytes 4_096
-
-  # How many attachment-carrying prompts keep their attachments in a request.
-  # Enough that a conversation about a file still has the file while it is the
-  # subject, few enough that a long session does not re-send every file it was
-  # ever shown. `Lemieux.Compaction.applied/2` says what the older ones carry.
-  @keep_attachments 3
-
-  # The same for images and documents tools returned — screenshots, mostly,
-  # which a browser session produces one of per step. Also the batch they are
-  # shed in, so the cached prefix changes once per this many new ones.
-  @keep_media 4
-
-  # A session's configuration, declared once, because it lives in three places
-  # that have to agree: what the transcript records, what a resume restores, and
-  # what a command passes. Missing the third is how a session deliberately given
-  # fewer tools got them all back by being resumed.
-  #
-  # `:cwd` is recorded and deliberately not restored — location is not behaviour.
-  # Identity is not here at all: adding `root_session_id` once made every fork
-  # record a new configuration entry, because a fork's root really is different
-  # from its source's. `Lemieux.Transcript.delegated?/2` answers that question
-  # instead.
-  @restored ~w(model system tools disabled_tools mcp_servers params reasoning_effort)a
-  @recorded_only ~w(cwd tool_profile harness_assembly)a
-  @configuration @restored ++ @recorded_only
   @typedoc "How to address a session: its pid, or a `:via` tuple."
   @type session :: GenServer.server()
 
@@ -418,7 +374,12 @@ defmodule Lemieux.Session do
     * `:reasoning_effort` — an explicit reasoning effort, as a string, or nil
       to use the model's default. Recorded and restored independently from the
       rest of `:params` because it can be changed interactively.
-    * `:entries` — a transcript to start from, for a resumed session.
+    * `:entries` — a transcript supplied by the host. For ordinary resume
+      use `Lemieux.resume_session/1`, which reads under the writer claim.
+    * `:expected_revision` — if supplied, read the store under the writer
+      claim and use that history only if its `Lemieux.Transcript.revision/1`
+      still matches. A fresh session can require an empty history with
+      `{0, nil}`. A mismatch returns `{:error, :stale_resume}`.
     * `:tools` — the tools the model may call, defaulting to
       `Lemieux.Tools.default/0`. A host that wants the model able to delegate
       builds a `Lemieux.Subagent.Delegate` and passes it here; it is the one
@@ -452,8 +413,9 @@ defmodule Lemieux.Session do
       resolution (`Lemieux.Approval`); legacy resolution remains the default.
     * `:approval_timeout` — how long a parked approval, `ask_user` question or
       MCP elicitation waits, or `:infinity` for a host where somebody is
-      always there to answer eventually. Defaults to five minutes. The tool's
-      own deadline is paused while it is parked: a person taking three
+      always there to answer eventually. Defaults to
+      #{div(@defaults.approval_timeout, :timer.minutes(1))} minutes. The tool's
+      own deadline is paused while it is parked. A person taking three
       minutes over an approval must not find the call already timed out when
       they say yes.
     * `:tool_output_bytes` — host maximum for model text and structured audit
@@ -558,7 +520,7 @@ defmodule Lemieux.Session do
     * `:mcp_grace_ms` — how long a prompt that arrives while startup MCP
       connections are still running waits for them before its first request
       goes without their tools, measured from when the session started.
-      Defaults to 15,000; `:infinity` always waits, which is what a session
+      Defaults to #{@defaults.mcp_grace_ms}. `:infinity` always waits, which is what a session
       did before servers connected in the background. Servers connect off
       the session process either way, so it answers snapshots and cancels
       while they do.
@@ -585,7 +547,7 @@ defmodule Lemieux.Session do
       task ended at its limit with a passing model in the wrong place (#35).
       Recorded with the run's other limits; like them, resupply it on resume.
     * `:max_turns` — how many model requests one prompt may take before the
-      session stops on its own. Defaults to #{@max_turns}.
+      session stops on its own. Defaults to #{@defaults.max_turns}.
     * `:max_cost_usd` — maximum measured plus estimated provider and native
       tool spend for the whole session. A provider request that would exceed it
       ends the turn with `{:budget, payload}`; a tool call that would exceed it
@@ -636,11 +598,11 @@ defmodule Lemieux.Session do
       context-error compaction can start. Defaults to true; explicit
       `Session.compact/2` remains available when false.
     * `:compact_at` — the fraction of the window at which to compact the
-      prepared request, or `nil` to disable the threshold. Defaults to #{@compact_at}.
+      prepared request, or `nil` to disable the threshold. Defaults to #{@defaults.compact_at}.
     * `:compaction_window_cap` — the most tokens of any window the threshold
       and the default retained tail are sized against. Defaults to
-      #{@window_cap}, so a model with a million-token window compacts at
-      #{round(@window_cap * @compact_at)} tokens rather than at 800,000:
+      #{@defaults.window_cap}, so a model with a million-token window compacts at
+      #{round(@defaults.window_cap * @defaults.compact_at)} tokens rather than at 800,000:
       long before a window that size fills, the model is slower, dearer and
       worse at finding what matters in it. `nil` uses the whole window.
     * `:input_token_counter` — an optional bounded function from a prepared
@@ -656,17 +618,18 @@ defmodule Lemieux.Session do
       compacted at all.
     * `:stub_tool_results` — how old tool output is left out of requests;
       see `Lemieux.Compaction.applied/2`. Defaults to stubbing results older
-      than the newest #{@stub_keep}, #{@stub_batch} at a time, when their
-      output exceeds #{@stub_min_bytes} bytes; `false` sends every result
+      than the newest #{@defaults.stub_tool_results[:keep]},
+      #{@defaults.stub_tool_results[:batch]} at a time, when their
+      output exceeds #{@defaults.stub_tool_results[:min_bytes]} bytes; `false` sends every result
       whole until compaction.
     * `:keep_attachments` — how many `@`-reference-carrying prompts keep their
       attachments in the request, newest first. Defaults to
-      #{@keep_attachments}; `:all` never sheds. See
+      #{@defaults.keep_attachments}; `:all` never sheds. See
       `Lemieux.Compaction.applied/2`.
     * `:keep_media` — how many image- or document-carrying tool results keep
-      their attachments in the request, newest first, shed #{@keep_media} at a
-      time so a cached prefix changes once per #{@keep_media} new images.
-      Defaults to #{@keep_media}; `:all` never sheds. See
+      their attachments in the request, newest first, shed #{@defaults.keep_media} at a
+      time so a cached prefix changes once per #{@defaults.keep_media} new images.
+      Defaults to #{@defaults.keep_media}; `:all` never sheds. See
       `Lemieux.Compaction.applied/2`.
     * `:input_modalities` — what the model can be shown besides text, as
       the model catalog names it (`[:text, :image, :pdf]`), overriding the
@@ -721,7 +684,7 @@ defmodule Lemieux.Session do
   Every part of a session's configuration that a `:session` entry records.
   """
   @spec configuration_keys() :: [atom()]
-  def configuration_keys, do: @configuration
+  defdelegate configuration_keys(), to: Configuration
 
   @doc """
   The parts a resume takes from the transcript when it was not asked for
@@ -733,7 +696,7 @@ defmodule Lemieux.Session do
   as something it never was.
   """
   @spec restored_keys() :: [atom()]
-  def restored_keys, do: @restored
+  defdelegate restored_keys(), to: Configuration
 
   @doc """
   Returns the session's id.

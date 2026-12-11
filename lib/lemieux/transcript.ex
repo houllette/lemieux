@@ -36,6 +36,15 @@ defmodule Lemieux.Transcript do
   alias Lemieux.Transcript.Dedup
 
   @doc """
+  The entry count and head id of an append-only history. Pass this value as
+  `:expected_revision` to `Lemieux.resume_session/1` when using the history
+  to prepare options outside the writer claim. It detects intervening appends,
+  not in-place edits to earlier entries.
+  """
+  @spec revision(entries :: [Entry.t()]) :: {non_neg_integer(), String.t() | nil}
+  def revision(entries), do: {length(entries), last_id(entries)}
+
+  @doc """
   Copies `source_id`'s history into a new transcript and returns its id.
 
   Copies up to and including the entry `at`; with no `at`, copies all of it.
@@ -57,6 +66,7 @@ defmodule Lemieux.Transcript do
           {:ok, String.t()} | {:error, term()}
   def fork(store, source_id, at, opts) do
     with {:ok, entries} <- Store.read(store, source_id),
+         {:ok, entries} <- Dedup.expand_checked(entries),
          :ok <- validate(entries),
          {:ok, prefix} <- prefix(entries, at),
          :ok <- safe(prefix, opts) do
@@ -210,7 +220,8 @@ defmodule Lemieux.Transcript do
   """
   @spec replay_request([Entry.t()], String.t()) :: {:ok, map()} | {:error, term()}
   def replay_request(entries, request_id) do
-    with {:ok, entry} <- request(entries, request_id),
+    with {:ok, entries} <- Dedup.expand_checked(entries),
+         {:ok, entry} <- request(entries, request_id),
          :ok <- RequestSnapshot.verify(entry.payload) do
       {:ok,
        Map.take(entry.payload, [
@@ -307,40 +318,39 @@ defmodule Lemieux.Transcript do
 
   defp safe_boundary?([]), do: true
 
+  # Operator edits can append checkpoints while idle. Skip them only for
+  # deciding if a cut is safe. The fork still copies them and its marker
+  # points to the actual last entry. An approval or partial wave stays unsafe.
   defp safe_boundary?(entries) do
-    case List.last(entries) do
-      %Entry{type: type}
-      when type in [:error, :cancelled, :compaction, :fork, :session, :run_evidence] ->
-        true
-
-      %Entry{type: :assistant, payload: payload} ->
-        Map.get(payload, "tool_calls", []) == []
-
-      %Entry{type: :tool_result} ->
-        complete_tool_wave?(entries)
-
-      _entry ->
-        false
-    end
+    entries
+    |> Enum.reverse()
+    |> Enum.drop_while(&(&1.type == :extension_state))
+    |> completed?()
   end
 
-  defp complete_tool_wave?(entries) do
-    case Enum.find_index(Enum.reverse(entries), &(&1.type == :assistant)) do
-      nil ->
-        false
+  defp completed?([%Entry{type: type} | _])
+       when type in [:error, :cancelled, :compaction, :fork, :session, :run_evidence],
+       do: true
 
-      reverse_index ->
-        index = length(entries) - reverse_index - 1
-        [%Entry{payload: payload} | after_assistant] = Enum.drop(entries, index)
-        expected = payload |> Map.get("tool_calls", []) |> Enum.map(& &1["id"]) |> MapSet.new()
+  defp completed?([%Entry{type: :assistant, payload: payload} | _]),
+    do: Map.get(payload, "tool_calls", []) == []
+
+  defp completed?([%Entry{type: :tool_result} | _] = reversed) do
+    case Enum.split_while(reversed, &(&1.type != :assistant)) do
+      {after_assistant, [%Entry{payload: payload} | _]} ->
+        expected = payload |> Map.get("tool_calls", []) |> MapSet.new(& &1["id"])
 
         actual =
           after_assistant
           |> Enum.filter(&(&1.type == :tool_result))
-          |> Enum.map(& &1.payload["call_id"])
-          |> MapSet.new()
+          |> MapSet.new(& &1.payload["call_id"])
 
         MapSet.equal?(expected, actual)
+
+      {_entries, []} ->
+        false
     end
   end
+
+  defp completed?(_other), do: false
 end

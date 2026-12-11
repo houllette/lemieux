@@ -202,6 +202,43 @@ defmodule Lemieux.Extensions.AgentMemory.StorageTest do
     assert File.read!(file) == "{}"
   end
 
+  test "an idle operator edit, withdrawal or prune keeps the current fork boundary", %{
+    tmp_dir: dir
+  } do
+    runtime = :"idle_memory_#{System.unique_integer([:positive])}"
+    start_supervised!({Lemieux.Supervisor, name: runtime})
+    store = Store.JSONL.new(dir)
+
+    opts = [
+      supervisor: runtime,
+      store: store,
+      model: "test:scripted",
+      provider: Scripted.new([Scripted.complete("Ready.")])
+    ]
+
+    {:ok, session} = Lemieux.start_session(opts)
+    assert {:ok, %{session_id: id}} = Session.await(session, "Start.")
+    target = {:session, session}
+    assert {:ok, row} = Storage.set(target, "cart", "Use cart 17 today.")
+
+    assert {:ok, fork} = Transcript.fork(store, id)
+    assert {:ok, child} = Lemieux.resume_session([resume: fork] ++ opts)
+    assert {:ok, []} = Storage.list({:session, child})
+    :ok = GenServer.stop(child)
+    assert {:ok, [^row]} = Storage.list(target)
+
+    assert :ok = Storage.forget(target, "cart", row["entry_id"])
+    assert {:ok, _} = Transcript.fork(store, id)
+    assert :ok = Storage.prune(target)
+    :ok = GenServer.stop(session)
+    assert {:ok, fork} = Transcript.fork(store, id)
+    assert {:ok, entries} = Store.read(store, fork)
+    assert :ok = Transcript.validate(entries)
+
+    assert [:extension_state, :extension_state, :extension_state, :fork] ==
+             Enum.map(Enum.take(entries, -4), & &1.type)
+  end
+
   test "session documents survive resume and a fork sees only its own notes", %{tmp_dir: dir} do
     runtime = :"storage_test_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: runtime})

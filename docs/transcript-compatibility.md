@@ -36,23 +36,32 @@ may contain both versions. Version 2 adds the `harness_snapshot` and
 `run_evidence` entry types used by the harness-learning evidence contract.
 They are versioned as a schema change, not smuggled into version 1: a
 version-1 reader cannot safely ignore either entry without losing the
-effective behavior or terminal audit record. Reading a version-1 transcript
-preserves the entry's original `v: 1`; any newly appended entries use version
-2.
+effective behavior or terminal audit record. Reading and forking preserve
+legacy entries' original versions. Only ordinary version-2 entries are
+eligible for version-5 references.
 
 Version 5 is a version-2 entry whose large repeated fields are written as
 references. A request snapshot's system prompt, tool schemas and catalog, a
 `session` entry's system prompt, and a harness snapshot's tool descriptors and
 extension provenance are written in full the first time a transcript holds
-them; an identical value later in the same file is written as
-`{"$sha256": digest}`. `Lemieux.Store.JSONL` and a resumed session put every
-value back, so readers see the payloads that were built, and the file stays
-self-contained: the value a reference names is always an earlier line of the
-same transcript, so copying one file copies everything it needs. Expanded
-entries read back at version 2. A host reading its own store's entries calls
-`Lemieux.Transcript.expand/1` first, or starts sessions with
-`transcript_dedup: false`. An older build refuses a version-5 line rather than
-reading a reference as the value it stands for.
+them. An identical value later in append order can be written as
+`{"$sha256": digest}`. A system prompt containing the exact JSON of a
+collection has the same digest as that collection. Writers keep the two
+representations inline once this happens. Readers recover the target type of
+older references from the field and the original bytes.
+
+`Lemieux.Store.JSONL` and a resumed session restore these values from the
+same transcript. Expanded entries read back at version 2. A missing value
+makes JSONL unreadable and prevents resume, fork and request replay. A host
+reading its own store can use `Lemieux.Transcript.Dedup.expand_checked/1` to
+catch an unresolved reference or `Lemieux.Transcript.expand/1` to inspect
+the remaining evidence. Sessions started with `transcript_dedup: false`
+write new entries in full.
+
+A fork may follow an idle extension checkpoint such as a session memory
+edit. Turn completion is checked before the trailing checkpoints. The copy
+includes every checkpoint through the selected entry. An unfinished tool
+wave or an unanswered approval still prevents a normal fork.
 
 Two related choices shape what the audit record costs. A run writes one
 harness snapshot while its behavior digest and correlations are unchanged,
@@ -146,16 +155,22 @@ Live nested subagent events are presentation hints, not durable history.
 completed append durable. A database host should enforce one writer per session
 and preserve `seq`; the optional `lock/2` and `unlock/3` callbacks are where a
 store does that, and a session refuses to start on a transcript another live
-writer holds. The JSONL store keeps its claim in `<id>.lock` beside the
+writer holds. On resume the session claims the transcript before reading
+the history that determines its configuration, budget and next sequence
+number. A host preparing options before startup can pass
+`expected_revision: Lemieux.Transcript.revision(entries)`. An intervening
+append returns `{:error, :stale_resume}` so the host can rebuild its options
+from fresh history. The session releases its claim on a refused start or
+shutdown. The JSONL store keeps the claim in `<id>.lock` beside the
 transcript and takes over one whose holder has provably exited.
 
-The JSONL store ignores an invalid final line, because a short append can leave
-exactly one torn tail, but reports malformed data in the committed prefix
-rather than returning a conversation with a silent hole. Before its next
-append it seals that tail — completing a whole entry that lost only its
-newline, cutting a fragment back to the last complete line — so the append
-cannot turn a torn tail into corruption in the middle of the file. Its append
-is process-crash durable and deliberately makes no `fsync` claim.
+The JSONL store ignores only a final JSON object cut short before the
+newline. The next append discards that fragment. A complete, supported entry
+missing just its newline survives and gets a newline before the next append.
+A complete unsupported record, an invalid timestamp or other malformed data
+causes a read error. Repair refuses those unterminated lines and propagates
+I/O errors without truncating the file. Appends are process-crash durable
+and make no `fsync` claim.
 
 Before changing the schema, add fixtures from the oldest supported release and
 prove that the new reader reconstructs the same public entries and requests.
