@@ -13,6 +13,11 @@ defmodule Lemieux.Writers do
   workspace, scope and permissions are supplied afresh, never restored as
   authority from a transcript. A stopped attempt is not automatically retried.
 
+  Writers are asked for one raw JSON report. A complete report enclosed in a
+  single lowercase `json` Markdown fence can also be verified. The transcript
+  retains the exact answer, and the workspace and host verify the decoded report
+  and the writer's patch.
+
   `start/3` returns a capability for observation. Mutating operations require
   current host authorization. Cancellation and parent loss stop writers and
   release their leases; completed patches and full findings remain reviewable.
@@ -509,7 +514,7 @@ defmodule Lemieux.Writers do
                    background: true
                  ),
                :ok <- successful(result, options[:tools]),
-               {:ok, report} <- JSON.decode(result.text),
+               {:ok, report} <- decode_report(result.text),
                result = Map.put(result, :report, report),
                {:ok, pending} <-
                  Workspace.call(state.opts[:workspace], :export, [
@@ -606,6 +611,24 @@ defmodule Lemieux.Writers do
                   Lemieux.Tools.ApplyPatch
                 ])
          end), do: :ok, else: {:error, :tool_permissions_not_granted}
+  end
+
+  defp decode_report(text) do
+    case JSON.decode(text) do
+      {:ok, _} = result -> result
+      {:error, _} = error -> decode_fenced_report(text, error)
+    end
+  end
+
+  defp decode_fenced_report(text, original_error) do
+    fence = ~r/\A[\x20\t\r\n]*```json\r?\n(.*?)\r?\n```[\x20\t\r\n]*\z/s
+
+    with [body] <- Regex.run(fence, text, capture: :all_but_first),
+         {:ok, report} when is_map(report) <- JSON.decode(body) do
+      {:ok, report}
+    else
+      _invalid -> original_error
+    end
   end
 
   defp successful(%{stop_reason: :stop, error: nil, entries: entries}, tools) do
