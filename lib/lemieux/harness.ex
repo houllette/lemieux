@@ -67,9 +67,10 @@ defmodule Lemieux.Harness do
   A field left `nil` is omitted from `session_options/1`, so the session
   applies whatever default it applies when the option is absent: the
   default prompt, `Lemieux.Tools.default/0`, no budget, the recorded value
-  on a resume. Three fields use `:default` for absence because `nil` has a
+  on a resume. Some fields use `:default` for absence because `nil` has a
   meaning: `system: nil` disables the prompt, `compact_at: nil` disables
-  threshold compaction, and `reasoning_effort: nil` clears a recorded effort.
+  threshold compaction, `compaction_window_cap: nil` uses the whole model
+  window, and `reasoning_effort: nil` clears a recorded effort.
   An extension can therefore express these choices without losing them in
   conversion to session options.
 
@@ -135,6 +136,7 @@ defmodule Lemieux.Harness do
           context_window: pos_integer() | nil,
           auto_compaction: boolean() | nil,
           compact_at: number() | nil | :default,
+          compaction_window_cap: pos_integer() | nil | :default,
           input_token_counter: (Lemieux.Request.t() -> {:ok, pos_integer()} | :unknown) | nil,
           keep: number() | nil,
           keep_recent_tokens: pos_integer() | nil,
@@ -177,7 +179,7 @@ defmodule Lemieux.Harness do
                      guard environment contributions mcp_servers mcp_transports mcp_auth mcp_stdio_launcher
                      provider_retry max_turns max_cost_usd max_requests job_limits tool_timeout_ms
                      tool_output_bytes approval_timeout approval_mode approval_ttl_ms approval_context ingress input_capture_bytes input_capture_ttl_ms context_window auto_compaction compact_at
-                     input_token_counter keep
+                     compaction_window_cap input_token_counter keep
                      keep_recent_tokens
                      keep_attachments summary_sections summary_model summary_params
                      summary_max_bytes compaction_price_tiers
@@ -188,11 +190,11 @@ defmodule Lemieux.Harness do
   @host_fields ~w(theme themes keys layout status_line followups processing startup_animation skills notices
                   workspace commands renderers)a
 
-  defstruct Enum.map(@session_fields -- [:system, :compact_at, :reasoning_effort], &{&1, nil}) ++
+  @default_fields [:system, :compact_at, :compaction_window_cap, :reasoning_effort]
+
+  defstruct Enum.map(@session_fields -- @default_fields, &{&1, nil}) ++
+              Enum.map(@default_fields, &{&1, :default}) ++
               [
-                system: :default,
-                compact_at: :default,
-                reasoning_effort: :default,
                 theme: nil,
                 themes: %{},
                 keys: nil,
@@ -270,8 +272,8 @@ defmodule Lemieux.Harness do
   end
 
   # These fields distinguish an explicit nil from an absent option.
-  defp set?(field, :default) when field in [:system, :compact_at, :reasoning_effort], do: false
-  defp set?(field, _value) when field in [:system, :compact_at, :reasoning_effort], do: true
+  defp set?(field, :default) when field in @default_fields, do: false
+  defp set?(field, _value) when field in @default_fields, do: true
   defp set?(_field, nil), do: false
   defp set?(_field, _value), do: true
 

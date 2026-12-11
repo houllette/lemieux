@@ -27,6 +27,12 @@ size fills, requests are slower, dearer and worse at finding what matters.
 nil` turns the trigger off while leaving explicit, price, advisory and
 overflow compaction available.
 
+In `~/.lmx/config.json`, set `"compaction_window_cap"` to a positive token
+count or `null` to use the full window. For a model with a 392,192-token
+window, the default 80% trigger fires at an estimated 160,000 input tokens
+when the setting is omitted, 240,000 with a cap of 300,000, or 313,754 with
+`null`.
+
 The forecast is an estimate, not a provider tokenizer. Without a counter,
 Lemieux projects from the provider's last measured usage and how much the
 request grew since, and never forecasts less than the request's encoded
@@ -130,8 +136,8 @@ window, the session stops and gives a recovery hint. Old attachments follow
 `keep_attachments` before they reach the summarizer.
 
 `lmx` accepts `"auto_compaction"` (`false` stops every automatic
-compaction), `"keep_recent_tokens"`, `"summary_model"` and
-`"compaction_price_tiers"` in `~/.lmx/config.json`.
+compaction), `"compaction_window_cap"`, `"keep_recent_tokens"`,
+`"summary_model"` and `"compaction_price_tiers"` in `~/.lmx/config.json`.
 
 ## Structured summary sections
 
