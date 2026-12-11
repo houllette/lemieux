@@ -313,4 +313,14 @@ defmodule Lemieux.Extensions.AgentMemory.StorageTest do
       assert {:ok, %{"origin" => "operator"}} = Storage.set(target, @key, "red")
     end
   end
+
+  test "time limits run from the original source, even when capture is delayed", %{tmp_dir: dir} do
+    target = {:project, Path.join(dir, "project")}
+    entry = Entry.new(:user, %{"text" => "blue"}, at: DateTime.add(DateTime.utc_now(), -3600))
+    assert {:error, :expired} = Storage.put(target, "writer", entry, @key, "blue", nil, 10)
+    assert {:ok, []} = Storage.list(target)
+    assert {:ok, first} = Storage.put(target, "writer", entry, @key, "blue", nil, 7200)
+    assert first["expires_at"] == DateTime.to_unix(entry.at) + 7200
+    assert {:ok, ^first} = Storage.put(target, "writer", entry, @key, "blue", nil, 7200)
+  end
 end

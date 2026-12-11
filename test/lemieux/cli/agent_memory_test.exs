@@ -80,6 +80,10 @@ defmodule Lemieux.CLI.AgentMemoryTest do
   test "recall grants reject invalid or ambiguous selections", ctx do
     for args <- [
           ["--agent-memory", "forever"],
+          ~w(--agent-memory project --recall-key first --require-recall-key second),
+          ~w(--agent-memory project --memory-access write-only),
+          ~w(--agent-memory project --memory-max-bytes 65537),
+          ~w(--agent-memory project --memory-timeout-ms 0),
           ["--agent-memory", "off", "--recall-key", "one"],
           ["--agent-memory", "session", "--recall-key", "one"],
           ["--agent-memory", "project", "--recall-key", "Bad"],

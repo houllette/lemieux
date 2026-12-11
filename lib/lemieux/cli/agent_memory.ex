@@ -70,7 +70,7 @@ defmodule Lemieux.CLI.AgentMemory do
     mode = Map.get(options.host, :agent_memory, :off)
 
     given =
-      if options.host.permission_mode in ["read_only", "plan"],
+      if Map.get(options.host, :permission_mode) in ["read_only", "plan"],
         do: Keyword.put(options.given, :memory_access, "read-only"),
         else: options.given
 

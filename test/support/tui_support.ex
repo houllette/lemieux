@@ -448,6 +448,11 @@ defmodule Lemieux.TUI.TestSupport do
         GenServer.reply(from, [])
         fake_session_loop(state)
 
+      {:"$gen_call", from, {:prompt, text, _contexts, opts}} when is_list(opts) ->
+        send(state.owner, {:prompted, text})
+        GenServer.reply(from, :ok)
+        fake_session_loop(state)
+
       {:"$gen_call", from, {:prompt, text, _contexts}} ->
         send(state.owner, {:prompted, text})
         GenServer.reply(from, :ok)

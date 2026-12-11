@@ -88,6 +88,23 @@ defmodule Lemieux.CLI.ProgramResumeTest do
     assert report.({"SESSION", "/tmp"}) == {:clear, nil}
   end
 
+  test "automatic restore preserves memory ceilings and cannot silently drop a requirement" do
+    argv =
+      ~w(--config none --agent-memory project --memory-access read-only --memory-max-bytes 300 --memory-timeout-ms 75)
+
+    encode = fn command, dir -> {command, dir} end
+    {:ok, options} = Options.parse(argv, command: :tui)
+    report = ProgramResume.reporter({:release, "/bin/lmx"}, options, encode)
+    assert {command, "/tmp"} = report.({"SESSION", "/tmp"})
+    pairs = Enum.chunk_every(command, 2, 1)
+    assert ["--memory-access", "read-only"] in pairs
+    assert ["--memory-max-bytes", "300"] in pairs
+    assert ["--memory-timeout-ms", "75"] in pairs
+    {:ok, strict} = Options.parse(argv ++ ["--require-recall-key", "private.key"], command: :tui)
+    report = ProgramResume.reporter({:release, "/bin/lmx"}, strict, encode)
+    assert report.({"SESSION", "/tmp"}) == {:clear, nil}
+  end
+
   @tag :tmp_dir
   test "reports the resolved store and config without replaying the starting prompt", %{
     tmp_dir: dir

@@ -125,7 +125,7 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
         {:error, "Memory unavailable (#{Sanitize.visible(inspect(reason))})."}
 
       {:ok, data} when format == :json ->
-        {:ok, JSON.encode!(data)}
+        {:ok, data |> JSON.encode!() |> Sanitize.json()}
 
       {:ok, data} ->
         {:ok, render(data, elem(action, 1))}

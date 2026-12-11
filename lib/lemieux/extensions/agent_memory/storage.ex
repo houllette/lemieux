@@ -245,13 +245,14 @@ defmodule Lemieux.Extensions.AgentMemory.Storage do
   defp record(slot, row, previous, floor) do
     retired = get_in(slot, ["retired"]) || []
     current = get_in(slot, ["active", "entry_id"])
+    history = retire(retired, current)
 
     cond do
       row["source_us"] <= floor -> {:error, :withdrawn}
       Contract.sha256(row["entry_id"]) in retired -> {:error, :withdrawn}
       previous != current or row["entry_id"] == current -> {:error, :conflict}
-      length(retire(retired, current)) >= @max_revisions -> {:error, :capacity}
-      true -> {:ok, %{"active" => row, "retired" => retire(retired, current)}, {:ok, row}}
+      length(history) >= @max_revisions -> {:error, :capacity}
+      true -> {:ok, %{"active" => row, "retired" => history}, {:ok, row}}
     end
   end
 

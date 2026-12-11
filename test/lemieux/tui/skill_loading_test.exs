@@ -114,7 +114,11 @@ defmodule Lemieux.TUI.SkillLoadingTest do
     id = Lemieux.Session.id(ctx.session)
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     assert [%{entries: entries}] = Scripted.requests(ctx.provider)
-    assert Enum.any?(entries, &(&1.type == :user and &1.payload["text"] =~ "REMOTE BODY task"))
+
+    assert prompt =
+             Enum.find(entries, &(&1.type == :user and &1.payload["text"] =~ "REMOTE BODY task"))
+
+    refute Lemieux.Extensions.SourceMemory.Index.eligible?(prompt)
     refute Enum.any?(entries, &(&1.type == :user and &1.payload["text"] =~ "HOST BODY"))
   end
 

@@ -111,13 +111,16 @@ defmodule Lemieux.Memory do
   @doc "Resolves one to eight authorized keys in order, as a single batch."
   @spec recall(memory :: t(), keys :: [String.t()]) :: {:ok, [map()]} | {:error, term()}
   def recall(memory, keys) when is_list(keys) and length(keys) in 1..8 do
-    with true <- Enum.all?(keys, &Storage.valid_key?/1),
-         true <- Enum.all?(keys, &(allowed(memory, :recall, &1) == :ok)),
-         {:ok, rows} <- Storage.lookup(memory.target, keys) do
-      {:ok, Enum.map(rows, &scoped(memory, &1))}
-    else
-      false -> {:error, :unauthorized}
-      error -> error
+    cond do
+      not Enum.all?(keys, &Storage.valid_key?/1) or Enum.uniq(keys) != keys ->
+        {:error, :invalid_key}
+
+      not Enum.all?(keys, &(allowed(memory, :recall, &1) == :ok)) ->
+        {:error, :unauthorized}
+
+      true ->
+        with {:ok, rows} <- Storage.lookup(memory.target, keys),
+             do: {:ok, Enum.map(rows, &scoped(memory, &1))}
     end
   end
 

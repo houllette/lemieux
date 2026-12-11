@@ -73,7 +73,8 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
   def eligible?(%Entry{
         type: :tool_result,
         payload: %{"metadata" => %{"evidence_origin" => "derived"}}
-      }), do: false
+      }),
+      do: false
 
   def eligible?(%Entry{type: :user, payload: %{"text" => text} = payload}),
     do: is_binary(text) and is_nil(payload["source"]) and !payload["stop_hook"]
