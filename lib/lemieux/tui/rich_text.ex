@@ -93,6 +93,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
             | {:bug_hint | :bug_summary, String.t(), String.t()}
             | {:activity, String.t(), String.t()}
             | {:steer, :pending | :sent | :not_sent | :revoked, String.t()}
+            | {:assistant_start, String.t()}
             | Blocks.row()
             | {:subagent_child, child()}
             | {:subagent_summary, String.t(), String.t()}
@@ -121,6 +122,9 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
     def lines(rows, width, %Theme{} = theme)
         when is_list(rows) and is_integer(width) and width > 0 do
       Enum.flat_map(rows, fn
+        {:assistant_start, _id} ->
+          []
+
         {:notice_box, _id, items} ->
           Notices.lines(items, width, theme)
 

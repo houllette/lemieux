@@ -164,6 +164,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     @spec model_row?(row :: term()) :: boolean()
     def model_row?(row) when is_tuple(row) and tuple_size(row) >= 2 do
       elem(row, 0) in [
+        :assistant_start,
         :model,
         :model_heading,
         :model_quote,

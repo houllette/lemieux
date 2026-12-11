@@ -60,7 +60,7 @@ defmodule Lemieux.Session.Subscribers do
   end
 
   defp deliver(subscriber, session_id, {kind, _payload} = event)
-       when kind in [:text_delta, :thinking_delta, :tool_delta] do
+       when kind in [:text_delta, :thinking_delta, :tool_delta, :tool_call_delta] do
     case Process.info(subscriber, :message_queue_len) do
       {:message_queue_len, length} when length < @max_transient_queue ->
         send(subscriber, {:lemieux, session_id, event})

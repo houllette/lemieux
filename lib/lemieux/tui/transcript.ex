@@ -11,6 +11,22 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.TranscriptSpacing
     alias Lemieux.TUI.Window
 
+    # Streamed text extends the answer being written: the fragments are arbitrary,
+    # and one row each would be unreadable. A fragment's own newlines are the model's
+    # though — the paragraphs of the answer — so concatenating through them would
+    # turn a whole reply into one line that wraps as a single block.
+    @doc false
+    @spec write(map(), String.t()) :: map()
+    def write(state, text) do
+      case String.split(text, "\n") do
+        [only] ->
+          extend(state, only)
+
+        [first | rest] ->
+          Enum.reduce(rest, extend(state, first), &say(&2, :model, &1))
+      end
+    end
+
     @doc false
     @spec extend(map(), String.t()) :: map()
     def extend(state, ""), do: state
@@ -22,7 +38,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         grown = Blocks.extend(head, text)
 
         %{state | lines: [grown | rest]}
-        |> held(rows(state, grown) - rows(state, head))
+        |> hold_change([head], [grown])
       else
         say(state, :model, text)
       end
@@ -46,9 +62,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       state = finish_line(state)
       lines = for line <- String.split(text, "\n"), do: {who, line}
       lines = TranscriptSpacing.separate(lines, List.first(state.lines))
-      added = Enum.reduce(lines, 0, fn line, total -> total + rows(state, line) end)
-
-      %{state | lines: Enum.reverse(lines, state.lines)} |> held(added)
+      %{state | lines: Enum.reverse(lines, state.lines)} |> hold_change([], lines)
     end
 
     defp push_model(state, line) do
@@ -59,14 +73,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
         end
 
       {count, row} = Blocks.start_line(state.lines, line)
-      removed = count_rows(state, Enum.take(state.lines, count))
-      %{state | lines: [row | Enum.drop(state.lines, count)]} |> held(rows(state, row) - removed)
+      {removed, rest} = Enum.split(state.lines, count)
+      %{state | lines: [row | rest]} |> hold_change(removed, [row])
     end
 
     # Classifies the line being written, now that something else is about to follow
     # it. What it replaces is the newest rows, so everything older moves by exactly
     # the difference in their height — the same arithmetic as an append, through
-    # `held/2`.
+    # `hold_change/3`.
     @doc false
     @spec close_line(map()) :: map()
     def close_line(%{lines: lines} = state) do
@@ -85,10 +99,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
         {count, replacement} ->
           {replaced, rest} = Enum.split(lines, count)
-          before = Enum.reduce(replaced, 0, &(rows(state, &1) + &2))
-          after_close = Enum.reduce(replacement, 0, &(rows(state, &1) + &2))
-
-          %{state | lines: replacement ++ rest} |> held(after_close - before)
+          %{state | lines: replacement ++ rest} |> hold_change(replaced, replacement)
       end
     end
 
@@ -99,8 +110,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def append_rows(state, lines) do
       state = finish_line(state)
       lines = TranscriptSpacing.separate(lines, List.first(state.lines))
-      added = Enum.reduce(lines, 0, fn line, total -> total + rows(state, line) end)
-      %{state | lines: Enum.reverse(lines, state.lines)} |> held(added)
+      %{state | lines: Enum.reverse(lines, state.lines)} |> hold_change([], lines)
     end
 
     @doc false
@@ -134,6 +144,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
             replacement :: list(),
             older :: list()
           ) :: map()
+    def splice(
+          %{scroll: 0, selection: nil, terminal: %{link_press: nil}} = state,
+          newer,
+          _removed,
+          replacement,
+          older
+        ) do
+      %{
+        state
+        | lines: newer ++ replacement ++ older,
+          terminal: %{state.terminal | row_cache: nil}
+      }
+    end
+
     def splice(state, newer, removed, replacement, older) do
       below = count_rows(state, newer)
       removed_count = count_rows(state, removed)
@@ -157,7 +181,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       }
     end
 
-    defp count_rows(state, lines), do: Enum.sum(Enum.map(lines, &rows(state, &1)))
+    defp count_rows(state, lines), do: Enum.reduce(lines, 0, &(rows(state, &1) + &2))
     defp splice_selection(nil, _below, _removed, _delta), do: nil
 
     defp splice_selection(selection, below, removed, delta) do
@@ -186,6 +210,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp splice_link({target, point}, below, removed, delta),
       do: {target, splice_point(point, below + removed, delta)}
 
+    # At the live edge the frame renderer alone needs the wrapped height. Measuring
+    # both versions of the growing line on every token makes a long line quadratic.
+    defp hold_change(%{scroll: 0, selection: nil} = state, _removed, _added), do: state
+
+    defp hold_change(state, removed, added),
+      do: held(state, count_rows(state, added) - count_rows(state, removed))
+
     # Every path that changes what is below the reader goes through here, so "hold
     # your place while the model talks" is one rule rather than one per caller. It is
     # also the one place the rows a selection names move: further from the newest row
@@ -201,7 +232,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       }
 
     @doc false
-    @spec rows(map(), term()) :: pos_integer()
+    @spec rows(map(), term()) :: non_neg_integer()
     def rows(state, line),
       do: length(RichText.lines([line], Screen.columns(state), Screen.theme(state)))
   end

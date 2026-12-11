@@ -11,7 +11,8 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     alias Lemieux.ID.Shorthand
     alias Lemieux.Transcript
     alias Lemieux.TUI.Activity
-    alias Lemieux.TUI.Blocks
+    alias Lemieux.TUI.Assistant
+    alias Lemieux.TUI.ReplayRows
     alias Lemieux.TUI.ToolText
     alias Lemieux.TUI.TranscriptSpacing
     alias Lemieux.Usage
@@ -106,11 +107,18 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
 
     @doc "Rebuilds the visible transcript rows from durable session entries."
     @spec lines([map()], map()) :: [term()]
-    def lines(entries, view) do
+    def lines(entries, view), do: Enum.reverse(newest_first(entries, view))
+
+    @doc "Rebuilds rows directly in the order the live transcript stores them."
+    @spec newest_first(entries :: [map()], view :: map()) :: [term()]
+    def newest_first(entries, view) do
+      initial = %{rows: ReplayRows.new(), calls: %{}, checks: []}
+
       entries
-      |> Enum.reduce({[], %{}}, &transcript_entry(&1, &2, view))
-      |> elem(0)
-      |> TranscriptSpacing.separate(nil)
+      |> Enum.reduce(initial, &transcript_entry(&1, &2, view))
+      |> Map.fetch!(:rows)
+      |> ReplayRows.chronological()
+      |> TranscriptSpacing.newest_first(nil)
     end
 
     @doc "Uses optional human copy without replacing a notification's model evidence."
@@ -129,141 +137,92 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     def notification_rows(value),
       do: value |> notification() |> then(fn {voice, text} -> split_lines(voice, text) end)
 
-    # An attempt the stream broke off: its words dimmed and marked, never the
-    # answer. The live screen marks it the same way when it happens.
-    defp transcript_entry(
-           %{type: :assistant, payload: %{"partial" => true} = payload},
-           {lines, calls},
-           _view
-         ) do
-      text =
-        payload
-        |> Map.get("content", [])
-        |> Enum.flat_map(fn
-          %{"type" => "text", "text" => text} -> String.split(text, "\n")
-          _other -> []
-        end)
-        |> Enum.map(&{:interrupted, &1})
-
-      {lines ++
-         text ++
-         [{:interrupted, "interrupted · this partial answer was kept, and is not sent back"}],
-       calls}
+    defp transcript_entry(%{type: :assistant, payload: payload}, replay, view) do
+      replay = append(replay, Assistant.rows(payload, view.theme))
+      Enum.reduce(Map.get(payload, "tool_calls", []), replay, &announce(&2, &1, view))
     end
 
-    # The same block recognition the live screen does, over the finished
-    # text, so a resumed answer draws the fences and tables it drew live.
-    defp transcript_entry(%{type: :assistant, payload: payload}, {lines, calls}, view) do
-      text =
-        payload
-        |> Map.get("content", [])
-        |> Enum.flat_map(fn
-          %{"type" => "text", "text" => text} -> Blocks.rows(text, view.theme)
-          _other -> []
-        end)
-
-      lines = lines ++ text
-
-      Enum.reduce(Map.get(payload, "tool_calls", []), {lines, calls}, fn call, {lines, calls} ->
-        id = call["id"] || "tool"
-
-        rows =
-          ToolText.call(call, ToolText.exploration_tail?(lines), view.renderers, view.theme)
-          |> ToolText.join_background(List.last(lines))
-
-        {lines ++ rows, Map.put(calls, id, call)}
-      end)
-    end
-
-    defp transcript_entry(%{type: :tool_result, payload: payload}, {lines, calls}, view) do
+    defp transcript_entry(%{type: :tool_result, payload: payload}, replay, view) do
       id = payload["call_id"] || "tool"
-      known? = Map.has_key?(calls, id)
+      replay = ensure_call(replay, id, payload, view)
+      {{call, slot}, calls} = Map.pop!(replay.calls, id)
 
-      call =
-        Map.get(calls, id, %{
-          "id" => id,
-          "name" => payload["name"],
-          "arguments" => payload["arguments"] || %{}
-        })
-
-      lines =
-        if known?,
-          do: lines,
-          else:
-            lines ++
-              (ToolText.call(call, ToolText.exploration_tail?(lines), view.renderers, view.theme)
-               |> ToolText.join_background(List.last(lines)))
-
-      lines =
+      rows =
         case ToolText.result(call, payload, view.theme, view.renderers) do
           :none ->
-            lines
+            replay.rows
 
           {:output, output} ->
-            lines ++ ToolText.output_rows(id, output, view.width, tone(payload))
+            ReplayRows.append(
+              replay.rows,
+              ToolText.output_rows(id, output, view.width, tone(payload))
+            )
 
           {:answer, answer} ->
-            Enum.reject(lines, &ToolText.answer?(&1, id)) ++ ToolText.answer_rows(id, answer)
+            ReplayRows.append(replay.rows, ToolText.answer_rows(id, answer))
 
           {:replace, rows} ->
-            Enum.reject(lines, &(ToolText.call_id(&1) == id)) ++ rows
+            ReplayRows.replace_call(replay.rows, slot, rows)
 
           {:update, rows} ->
-            {before, rest} = Enum.split_while(lines, &(ToolText.call_id(&1) != id))
-            before ++ rows ++ Enum.drop_while(rest, &(ToolText.call_id(&1) == id))
+            ReplayRows.update_call(replay.rows, slot, rows)
         end
 
-      {lines ++ diagnostic_hint(payload), Map.delete(calls, id)}
+      %{replay | rows: ReplayRows.append(rows, diagnostic_hint(payload)), calls: calls}
     end
 
-    # A spawn and its result are two entries about one child, so the second updates
-    # the row the first made. Live, the same child is one row for the same reason; a
-    # resumed delegation showing every child twice would be a different shape of
-    # transcript for the same run.
-    defp transcript_entry(%{type: type, payload: payload}, {lines, calls}, _view)
+    defp transcript_entry(%{type: type, payload: payload}, replay, _view)
          when type in [:subagent_spawn, :subagent_result],
-         do: {merged_child(lines, spawned_child(payload)), calls}
+         do: %{replay | rows: ReplayRows.child(replay.rows, spawned_child(payload))}
 
     defp transcript_entry(
            %{
              type: :extension_state,
              payload: %{"namespace" => "lemieux.notification", "value" => value}
            } = entry,
-           {lines, calls},
+           replay,
            _view
          ) do
-      {ToolText.complete_tasks(lines, value["background_results"] || []) ++ entry_lines(entry),
-       calls}
+      updated = ReplayRows.complete_tasks(replay.rows, value["background_results"] || [])
+      append(%{replay | rows: updated}, entry_lines(entry))
     end
 
     defp transcript_entry(
            %{type: :extension_state, payload: %{"namespace" => "lemieux.verify"}} = entry,
-           {lines, calls},
+           replay,
            _view
-         ),
-         do: {lines ++ verification_rows(entry, Enum.reverse(lines)), calls}
+         ) do
+      rows = verification_rows(entry, replay.checks)
+      append(%{replay | checks: rows ++ replay.checks}, rows)
+    end
 
-    defp transcript_entry(entry, {lines, calls}, _view), do: {lines ++ entry_lines(entry), calls}
+    defp transcript_entry(entry, replay, _view), do: append(replay, entry_lines(entry))
 
-    defp merged_child(lines, child) do
-      case Enum.find_index(lines, &child_row?(&1, child.id)) do
-        nil ->
-          lines ++ [{:subagent_child, child}]
+    defp append(replay, rows), do: %{replay | rows: ReplayRows.append(replay.rows, rows)}
 
-        index ->
-          List.update_at(lines, index, fn {:subagent_child, existing} ->
-            {:subagent_child, merge_child(existing, child)}
-          end)
+    defp ensure_call(replay, id, payload, view) do
+      if Map.has_key?(replay.calls, id) do
+        replay
+      else
+        call = %{
+          "id" => id,
+          "name" => payload["name"],
+          "arguments" => payload["arguments"] || %{}
+        }
+
+        announce(replay, call, view)
       end
     end
 
-    # A result records the status and the kind but not the brief, so a merge
-    # that took every field would erase what the spawn knew.
-    defp merge_child(existing, update) do
-      Map.merge(existing, update, fn
-        _key, kept, nil -> kept
-        _key, _kept, replacement -> replacement
-      end)
+    defp announce(replay, call, view) do
+      previous = ReplayRows.last(replay.rows)
+
+      chunk =
+        ToolText.call(call, ToolText.exploration_head?([previous]), view.renderers, view.theme)
+        |> ToolText.join_background(previous)
+
+      {rows, slot} = ReplayRows.announce(replay.rows, chunk)
+      %{replay | rows: rows, calls: Map.put(replay.calls, call["id"] || "tool", {call, slot})}
     end
 
     # A message a stop hook sent the model is the harness talking, not the
@@ -358,7 +317,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
 
     @doc "A compact check status shared by live and reopened transcripts."
     @spec verification_rows(Lemieux.Entry.t(), list()) :: [{:verification, term(), String.t()}]
-    # Live rows arrive newest first. Replay reverses its chronological accumulator
+    # Live rows arrive newest first. Replay keeps previous checks in that order
     # so a check that actually ran breaks a run of identical unavailable notices.
     def verification_rows(
           %{

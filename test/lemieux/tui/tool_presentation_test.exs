@@ -176,6 +176,23 @@ defmodule Lemieux.TUI.ToolPresentationTest do
     assert text =~ "Read file2.ex\n\nDone."
   end
 
+  test "replaying reused call IDs keeps every completed plan revision in its own place" do
+    entries =
+      Enum.flat_map(1..3, fn rev ->
+        [
+          Entry.new(:assistant, %{
+            "tool_calls" => [%{"id" => "plan", "name" => "todo", "arguments" => %{}}]
+          }),
+          todo_result("plan", rev, @tasks)
+        ]
+      end)
+
+    view = %{theme: Theme.dark(), renderers: Renderer.builtin(), width: 80}
+    rows = TranscriptPresentation.lines(entries, view)
+    revisions = for {:tool_heading, "plan", :todo, _, subject} <- rows, do: subject
+    assert revisions == for(rev <- 1..3, do: "revision #{rev} · 1/3 complete")
+  end
+
   defp todo_result(id, revision, tasks) do
     Entry.new(:tool_result, %{
       "call_id" => id,

@@ -682,6 +682,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               # What the session has reported about itself. See
               # `t:session_view/0`.
               session_view: %{
+                assistants: %{active: nil, ids: %{}},
                 requested_access_program: nil,
                 confirmed_access_program: nil,
                 access_request_id: nil,
