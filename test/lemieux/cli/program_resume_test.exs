@@ -71,17 +71,37 @@ defmodule Lemieux.CLI.ProgramResumeTest do
 
   test "preserves explicit restrictions and clears when the original launch cannot be represented" do
     argv = ~w(--config none --no-project-mcp --permission-mode plan --max-requests 2 --sandbox)
+    argv = argv ++ ~w(--agent-memory project --recall-key export.format)
     {:ok, options} = Options.parse(argv, command: :tui)
     encode = fn command, dir -> {command, dir} end
     report = ProgramResume.reporter({:release, "/bin/lmx"}, options, encode)
     assert {command, "/tmp"} = report.({"SESSION", "/tmp"})
     assert "--no-project-mcp" in command
     assert "--sandbox" in command
+    assert ["--agent-memory", "project"] in Enum.chunk_every(command, 2, 1)
+    refute "export.format" in command
     assert ["--permission-mode", "plan"] in Enum.chunk_every(command, 2, 1)
     assert ["--max-requests", "2"] in Enum.chunk_every(command, 2, 1)
 
     {:ok, custom} = Options.parse(argv ++ ["--hooks", "local-hooks.json"], command: :tui)
     report = ProgramResume.reporter({:release, "/bin/lmx"}, custom, encode)
+    assert report.({"SESSION", "/tmp"}) == {:clear, nil}
+  end
+
+  test "automatic restore preserves memory ceilings and cannot silently drop a requirement" do
+    argv =
+      ~w(--config none --agent-memory project --memory-access read-only --memory-max-bytes 300 --memory-timeout-ms 75)
+
+    encode = fn command, dir -> {command, dir} end
+    {:ok, options} = Options.parse(argv, command: :tui)
+    report = ProgramResume.reporter({:release, "/bin/lmx"}, options, encode)
+    assert {command, "/tmp"} = report.({"SESSION", "/tmp"})
+    pairs = Enum.chunk_every(command, 2, 1)
+    assert ["--memory-access", "read-only"] in pairs
+    assert ["--memory-max-bytes", "300"] in pairs
+    assert ["--memory-timeout-ms", "75"] in pairs
+    {:ok, strict} = Options.parse(argv ++ ["--require-recall-key", "private.key"], command: :tui)
+    report = ProgramResume.reporter({:release, "/bin/lmx"}, strict, encode)
     assert report.({"SESSION", "/tmp"}) == {:clear, nil}
   end
 

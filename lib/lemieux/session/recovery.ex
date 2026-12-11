@@ -45,7 +45,12 @@ defmodule Lemieux.Session.Recovery do
   defp append_steer(state, text, opts) do
     state
     |> Input.begin(:queued_steer, text)
-    |> Core.append({:user, %{"text" => text}, nil}, opts)
+    # A steer carries no attestation or composition metadata. It may guide
+    # the running task but cannot supply a new original source.
+    |> Core.append(
+      {:user, %{"text" => text}, nil},
+      Keyword.put(opts, :meta, %{"authored_ranges" => []})
+    )
   end
 
   def discard_steers(state) do

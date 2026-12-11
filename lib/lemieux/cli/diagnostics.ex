@@ -30,6 +30,7 @@ defmodule Lemieux.CLI.Diagnostics do
         ),
       "compatibility" => Compatibility.report(prepared.harness.workspace),
       "systemone_compaction" => systemone_compaction(options),
+      "agent_memory" => agent_memory(prepared.harness),
       "configuration" => configuration(options),
       "tui_module_available" => Code.ensure_loaded?(ExRatatui),
       "mcp" => mcp(options, prepared),
@@ -45,6 +46,16 @@ defmodule Lemieux.CLI.Diagnostics do
       "notices" => prepared.harness.notices,
       "terminal" => terminal()
     }
+  end
+
+  defp agent_memory(harness) do
+    case Enum.find(harness.applied, &(&1["module"] == "Lemieux.Extensions.AgentMemory")) do
+      nil ->
+        %{"mode" => "off", "recall_keys" => []}
+
+      applied ->
+        Map.take(applied["options"], ~w(mode recall_keys required access max_bytes timeout_ms))
+    end
   end
 
   defp effective_limits(harness) do

@@ -128,7 +128,10 @@ defmodule Lemieux.Session.Prompts do
   defp accept_prompt(state, text, attachments, extra \\ %{}, turns \\ 0) do
     state
     |> begin_run()
-    |> Core.append({:user, Map.merge(user_payload(text, attachments), extra), nil})
+    |> Core.append(
+      {:user, Map.merge(user_payload(text, attachments), extra), nil},
+      Input.entry_options(state, text)
+    )
     # A new prompt is new information, so whatever the last prompt kept
     # asking for is no longer evidence about this one — a person who says
     # "try it again now" deserves to have it tried again.

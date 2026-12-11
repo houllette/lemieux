@@ -79,6 +79,7 @@ defmodule Lemieux.CLI.Run do
   alias Lemieux.Conversation
   alias Lemieux.Conversation.Doctor
   alias Lemieux.Entry
+  alias Lemieux.Extensions.AgentMemory.Receipt
   alias Lemieux.Extensions.FinalResult
   alias Lemieux.Extensions.Verify
   alias Lemieux.ID.Shorthand
@@ -178,7 +179,8 @@ defmodule Lemieux.CLI.Run do
       # extensions here would let a different machine change the agent's tools.
       options = %{
         options
-        | extensions: [],
+        | host: %{options.host | agent_memory: :off},
+          extensions: [],
           delegate: false,
           web_search: nil,
           web_fetch: false,
@@ -202,7 +204,7 @@ defmodule Lemieux.CLI.Run do
   defp agent_flags(given, opts) do
     flags = ~w(output_schema extension_profile build_ext quota model system continue resume
                elixir delegate web_search web_fetch mcp_config project_mcp extension extension_dir
-               user_extensions skill_dir plugin_dir marketplace plugin)a
+               user_extensions skill_dir plugin_dir marketplace plugin)a ++ Options.memory_flags()
 
     cond do
       Keyword.has_key?(opts, :extension_profile) ->
@@ -255,29 +257,37 @@ defmodule Lemieux.CLI.Run do
   defp prompt(argv, opts) do
     cond do
       "-" in argv ->
-        with {:ok, input} <- read_stdin(opts), do: argv |> substitute(input) |> joined(opts)
+        with {:ok, input} <- read_stdin(opts), do: joined(argv, input, opts)
 
       argv == [] and not terminal?(opts) ->
-        with {:ok, input} <- read_stdin(opts), do: joined([input], opts)
+        with {:ok, input} <- read_stdin(opts), do: joined(["-"], input, opts)
 
       true ->
-        joined(argv, opts)
+        joined(argv, nil, opts)
     end
   end
 
-  defp substitute(argv, input), do: Enum.map(argv, &stdin_part(&1, input))
+  defp joined(parts, input, opts) do
+    # Keep the prompt byte-for-byte compatible while distinguishing literal
+    # arguments from each pipe substitution, including repeated dashes.
+    {chunks, {_, spans}} =
+      Enum.map_reduce(parts, {0, []}, fn
+        "-", {offset, spans} ->
+          {input, {offset + byte_size(input) + 1, spans}}
 
-  defp stdin_part("-", input), do: input
-  defp stdin_part(part, _input), do: part
+        text, {offset, spans} ->
+          size = byte_size(text)
+          {text, {offset + size + 1, [[offset, size] | spans]}}
+      end)
 
-  defp joined(parts, opts) do
-    prompt = Enum.join(parts, " ")
+    prompt = Enum.join(chunks, " ")
+    options = if is_nil(input), do: [], else: [authored_ranges: Enum.reverse(spans)]
 
     if String.trim(prompt) == "",
       do:
         {:error,
          "run needs a prompt: #{CLI.program(opts)} run \"what should I do?\", or pipe one in"},
-      else: {:ok, prompt}
+      else: {:ok, {prompt, options}}
   end
 
   defp read_stdin(opts) do
@@ -339,6 +349,10 @@ defmodule Lemieux.CLI.Run do
           agent: options.given[:agent],
           model: prepared.model,
           context: context,
+          memory:
+            {options.host.agent_memory,
+             Keyword.get_values(options.given, :recall_key) ++
+               Keyword.get_values(options.given, :require_recall_key)},
           checkpoints: prepared.checkpoints
         })
 
@@ -488,7 +502,7 @@ defmodule Lemieux.CLI.Run do
 
   defp notices(out, notices), do: Enum.each(notices, &say(out, &1))
 
-  defp converse(session, prompt, out, startup_notices) do
+  defp converse(session, {prompt, input}, out, startup_notices) do
     id = Session.id(session)
     info = info(session)
     announce(out, info, id, startup_notices)
@@ -496,10 +510,10 @@ defmodule Lemieux.CLI.Run do
 
     program_status(out, :working)
 
-    result =
-      Session.await(session, prompt, literal: is_binary(out.agent), on_event: &progress(out, &1))
-
+    input = Keyword.merge(input, literal: is_binary(out.agent), on_event: &progress(out, &1))
+    result = Session.await(session, prompt, input)
     outcome = Map.put(outcome(id, result), :verification, verification(session))
+    outcome = memory_result(outcome, out.memory, result)
     outcome = validate_result(outcome, session, Map.get(out, :contract))
     deliver(out, outcome)
 
@@ -511,6 +525,13 @@ defmodule Lemieux.CLI.Run do
     program_status(out, completed_status(outcome.category))
     status(outcome.category)
   end
+
+  defp memory_result(outcome, {:off, _}, _result), do: outcome
+
+  defp memory_result(outcome, {mode, keys}, {:ok, %{entries: entries}}),
+    do: Map.put(outcome, :memory, Map.put(Receipt.summary(mode, entries), "requested", keys))
+
+  defp memory_result(outcome, _, _), do: outcome
 
   defp completed_status(:ok), do: :done
   defp completed_status(:cancelled), do: :idle
@@ -671,6 +692,9 @@ defmodule Lemieux.CLI.Run do
 
   def activity({:context_recovery, %{}}),
     do: "the request did not fit the context window; compacting once and sending it again"
+
+  def activity({:entry, %Entry{} = entry}),
+    do: Receipt.notice(entry)
 
   def activity(_event), do: nil
 
@@ -922,7 +946,7 @@ defmodule Lemieux.CLI.Run do
   defp message(out, %{error: error}), do: Errors.describe(error, Map.get(out, :context, []))
 
   defp result_object(out, outcome) do
-    %{
+    result = %{
       "type" => "result",
       "session_id" => outcome.session_id,
       "model" => out.model,
@@ -934,6 +958,8 @@ defmodule Lemieux.CLI.Run do
       "error" => error_object(out, outcome),
       "exit_status" => Errors.exit_status(outcome.category)
     }
+
+    if outcome[:memory], do: Map.put(result, "memory", outcome.memory), else: result
   end
 
   defp verification(session) do

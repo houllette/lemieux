@@ -122,7 +122,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           state
           |> record_input(conversation, typed)
           |> echo_input(typed, effects)
-          |> Effects.run(effects)
+          |> Effects.run(effects, String.trim(typed))
       end
     end
 

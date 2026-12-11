@@ -4,6 +4,7 @@ defmodule Lemieux.CLI.AgentDefinitionTest do
   import ExUnit.CaptureIO
 
   alias Lemieux.CLI
+  alias Lemieux.Extensions.SourceMemory.Index
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store.JSONL
 
@@ -59,6 +60,7 @@ defmodule Lemieux.CLI.AgentDefinitionTest do
       JSON.encode!(%{
         "version" => 1,
         "extensions" => ["unused-extension"],
+        "agent_memory" => "project",
         "a2a_peers" => %{"review" => %{"url" => "http://127.0.0.1:9/rpc"}},
         "mcp_servers" => %{"personal" => %{"command" => "unused-mcp-command"}},
         "delegate" => true,
@@ -75,6 +77,8 @@ defmodule Lemieux.CLI.AgentDefinitionTest do
     assert result["exit_status"] == 0
     assert [request] = Scripted.requests(provider)
     assert request.tools == []
+    refute Map.has_key?(result, "memory")
+    refute Index.eligible?(Enum.find(request.entries, &(&1.type == :user)))
     assert request.system =~ "Review the unified diff"
     assert request.system =~ "JSON object"
     refute request.system =~ "Ambient guidance"
@@ -125,6 +129,8 @@ defmodule Lemieux.CLI.AgentDefinitionTest do
   } do
     for args <- [
           ["--agent", @reviewer],
+          ["--agent-memory", "project"],
+          ["--agent-memory", "project", "--require-recall-key", "setting"],
           ["--output-schema", "also.json"],
           ["--extension-profile", "also.json"],
           ["--system", "override"],

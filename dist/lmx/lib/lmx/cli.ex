@@ -119,7 +119,7 @@ defmodule Lmx.CLI do
   # Match complete option/value pairs, not arbitrary tokens: a config path
   # named "tui" is still a path. Like Runtime.resume_options/2, do not replay
   # the initial model/system/tool instructions over changes saved in-session.
-  @restart_values ~w(--resume --prompt -C --cwd --model -m --system --mcp-config)
+  @restart_values ~w(--resume --prompt -C --cwd --model -m --system --mcp-config --recall-key)
   @restart_booleans ~w(-c --continue --no-continue --elixir --no-elixir)
   defp restart_flags([flag, _value | rest]) when flag in @restart_values,
     do: restart_flags(rest)

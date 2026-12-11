@@ -72,6 +72,12 @@ defmodule Lemieux.CLI.Help do
   def command("plugin"), do: topic("plugins")
   def command("extension"), do: topic("extensions")
   def command("mcp"), do: topic("mcp")
+
+  def command("agent-memory"),
+    do:
+      {:ok,
+       "lmx agent-memory list | status | show KEY | forget KEY ENTRY_ID | prune\nlmx agent-memory set KEY TEXT [--if-entry ID] [--ttl SECONDS]\nAll commands accept [-C DIR] [--config PATH|none] [--json]. No model request.\nPrune discards expired records and retired revisions. Future writes require newer sources."}
+
   def command("skills"), do: topic("skills")
   def command("desktop"), do: topic("desktop")
   def command("acp"), do: topic("acp")
@@ -120,6 +126,7 @@ defmodule Lemieux.CLI.Help do
       lmx mcp add|list|trust|import     Manage MCP servers (lmx help mcp)
       lmx plugin install|list|remove Manage Claude Code-compatible plugins
       lmx extension new|list        Write or list your own Elixir extensions
+      lmx agent-memory list         Inspect saved project memories without a model
       lmx skills [--json]           List the skills a session finds, and from where
       lmx desktop install|uninstall Linux app launcher entry (lmx help desktop)
       lmx update [--check]          Install a newer release (lmx help update)
@@ -142,8 +149,7 @@ defmodule Lemieux.CLI.Help do
           --router MODE             Routing: direct, ixway or a route (LMX_ROUTER)
           --ixway URL               Ixway gateway origin (LMX_IXWAY_URL and
                                     IXWAY_API_KEY). Models: ixway:ID
-          --base-url URL            Route model API calls through this provider-
-                                    compatible gateway (or set $LMX_BASE_URL)
+          --base-url URL            Provider API gateway (or set $LMX_BASE_URL)
       -h, --help                    Show this message
       -v, --version                 Show the version
 
@@ -713,6 +719,23 @@ defmodule Lemieux.CLI.Help do
                            $LMX_WEB_FETCH=0 turns it off, $LMX_WEB_FETCH=1 on.
                            Loopback, private and link-local addresses are
                            refused.
+          --agent-memory M Agent-chosen memory for lmx and lmx run: off (default),
+                           session, or project. Project also allows this workspace's
+                           later sessions to recall records. Set "agent_memory" in
+                           personal config for a lasting choice.
+          --recall-key K   Provide a saved project key to this run (repeatable,
+                           up to eight). Requires --agent-memory project or its
+                           config equivalent. A miss allows the run to proceed.
+          --require-recall-key K
+                           Stop before inference if any requested key is missing
+                           or withheld. Use in place of --recall-key.
+          --memory-access M
+                           read-only or read-write (default) for the memory tool.
+          --memory-max-bytes N
+                           Recall budget, 1–65536 bytes (default 16384 for keys,
+                           2048 for automatic session continuity).
+          --memory-timeout-ms N
+                           Recall deadline, 1–10000 ms (default 150).
           --sessions-dir   Where transcripts are written (or $LMX_SESSIONS_DIR);
                            default #{Options.default_sessions_dir()}
           --elixir         Replace the file tools with the Elixir evaluation

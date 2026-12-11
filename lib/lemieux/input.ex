@@ -64,16 +64,57 @@ defmodule Lemieux.Input do
   end
 
   @doc false
-  @spec attest(state :: map(), from :: GenServer.from(), kind :: atom(), opts :: keyword()) ::
+  @spec attest(
+          state :: map(),
+          from :: GenServer.from(),
+          kind :: atom(),
+          text :: binary(),
+          opts :: keyword()
+        ) ::
           {:ok, map()} | {:error, atom()}
-  def attest(state, {caller, _tag}, kind, opts) do
-    if Keyword.keys(opts) -- [:attestation] == [],
-      do:
-        Ingress.attest(state.input.ingress, caller, :input, opts[:attestation], %{
-          kind: kind,
-          session_id: state.id
-        }),
-      else: {:error, :invalid_input_options}
+  def attest(state, {caller, _tag}, kind, text, opts) do
+    ranges = Keyword.get(opts, :authored_ranges, [[0, byte_size(text)]])
+
+    with [] <- Keyword.keys(opts) -- [:attestation, :authored_ranges],
+         true <- is_list(ranges) and Enum.all?(ranges, &valid_range?(&1, byte_size(text))),
+         {:ok, attestation} <-
+           Ingress.attest(state.input.ingress, caller, :input, opts[:attestation], %{
+             kind: kind,
+             session_id: state.id
+           }) do
+      {:ok, Map.put(attestation, :authored_ranges, ranges)}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :invalid_input_options}
+    end
+  end
+
+  defp valid_range?([start, length], size) when is_integer(start) and is_integer(length),
+    do: start >= 0 and length >= 0 and start + length <= size
+
+  defp valid_range?(_, _), do: false
+
+  # Preserve exclusions during replay. A queue changes the delivery channel,
+  # but cannot turn injected text into a person's original words.
+  @doc false
+  @spec entry_options(state :: map(), text :: binary()) :: keyword()
+  def entry_options(%{input: %{current: current}}, text) do
+    case current do
+      %{source: source} when source in [:aside, :extension_injected, :resumed_history] ->
+        [meta: %{"synthetic" => true}]
+
+      %{transformed?: true} ->
+        [meta: %{"synthetic" => true}]
+
+      %{authored_ranges: ranges} when ranges != [[0, byte_size(text)]] ->
+        [meta: %{"authored_ranges" => ranges}]
+
+      nil ->
+        [meta: %{"synthetic" => true}]
+
+      _ ->
+        []
+    end
   end
 
   @doc false
@@ -94,7 +135,10 @@ defmodule Lemieux.Input do
             else: "run_" <> Lemieux.ID.generate()
       end
 
-    source = if source == :prompt, do: attestation.source, else: source
+    source =
+      if source == :prompt or attestation.source == :extension_injected,
+        do: attestation.source,
+        else: source
 
     current =
       Map.merge(attestation, %{

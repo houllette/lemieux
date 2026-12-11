@@ -21,6 +21,12 @@ API.
 - Add provider-free `lmx corpus review` and matched failure/repair controls for
   `corpus promote --reference`. Compare file contents and permissions and keep
   excluded workspace directories out of the review copies. (#124)
+- Both the TUI and `lmx run` can opt into [agent-selected memory](docs/agent-memory.md).
+  The agent can retain a sourced decision for the current session or future
+  project runs. Jobs can request or require keyed recall, restrict memory to
+  reads, and check delivery in JSON results. `lmx agent-memory` manages
+  decisions and retention offline. `Lemieux.Memory` provides scoped grants
+  for embedding hosts. (#236)
 - Run a reusable agent directory from Elixir with `Lemieux.Agent.Definition`
   or from the terminal with `lmx run --agent DIR`. The
   [reviewer](examples/agents/pr-review/README.md) and

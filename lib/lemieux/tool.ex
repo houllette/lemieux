@@ -149,6 +149,10 @@ defmodule Lemieux.Tool do
   `tool_wave_id` ties a receipt to its original assistant entry when a provider
   reuses call IDs in later waves. Neither field restores authority from history.
 
+  `offered?` tells a top-level tool whether its name appeared in the
+  provider request for this wave. Request hooks can narrow the session
+  catalog. Nested calls still need their own authorization.
+
   `tool_execution_ref` is the session's live correlation reference for this
   invocation. `Lemieux.Tool.Receipt.record/2` uses it to reject a delayed receipt
   from an earlier call, even when the model reuses its call ID. Preserve it when
@@ -162,6 +166,7 @@ defmodule Lemieux.Tool do
   `:unknown`.
   """
   @type context :: %{
+          optional(:offered?) => boolean(),
           optional(:tool_descriptor) => map(),
           optional(:tool_output_bytes) => pos_integer(),
           optional(:deadline_ms) => pos_integer(),

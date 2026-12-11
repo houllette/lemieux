@@ -3,6 +3,7 @@ defmodule Lemieux.Agent.ChannelTest do
 
   alias Lemieux.Agent.Channel
   alias Lemieux.Agent.Definition
+  alias Lemieux.Extensions.SourceMemory.Index
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store
   alias Lemieux.Store.JSONL
@@ -151,6 +152,10 @@ defmodule Lemieux.Agent.ChannelTest do
              Channel.handle(binding, %{@event | text: "changed"}, ctx.maya)
 
     assert [_, last] = Scripted.requests(provider)
+
+    # Authentication permits a reply. The external channel text has no
+    # authored spans approved for durable capture.
+    refute Enum.any?(last.entries, &(&1.type == :user and Index.eligible?(&1)))
 
     assert Enum.filter(last.entries, &(&1.type == :user)) |> Enum.map(& &1.payload["text"]) ==
              ["status?", "why?"]

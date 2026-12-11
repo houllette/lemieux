@@ -91,6 +91,7 @@ defmodule Lemieux.CLI.Options do
   extension root is `~/.lmx/extensions`, never the working directory.
   """
 
+  alias Lemieux.CLI.AgentMemory
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Extensions
   alias Lemieux.CLI.Limits
@@ -149,6 +150,7 @@ defmodule Lemieux.CLI.Options do
           local_model: map() | nil,
           continue: boolean(),
           project_mcp_trusted: boolean(),
+          agent_memory: :off | :session | :project,
           permission_mode: String.t() | nil,
           sandbox: boolean() | nil,
           mouse: boolean()
@@ -224,6 +226,7 @@ defmodule Lemieux.CLI.Options do
       local_model: nil,
       continue: false,
       project_mcp_trusted: false,
+      agent_memory: :off,
       permission_mode: nil,
       sandbox: nil,
       mouse: true
@@ -273,6 +276,18 @@ defmodule Lemieux.CLI.Options do
     sandbox: :boolean
   ]
 
+  @memory [
+    agent_memory: :string,
+    recall_key: [:string, :keep],
+    require_recall_key: [:string, :keep],
+    memory_access: :string,
+    memory_max_bytes: :integer,
+    memory_timeout_ms: :integer
+  ]
+  @doc false
+  @spec memory_flags() :: [atom()]
+  def memory_flags, do: Keyword.keys(@memory)
+
   @run_switches @common ++
                   @agent ++
                   [
@@ -289,12 +304,12 @@ defmodule Lemieux.CLI.Options do
     # Credo caps it at. The terminal UI's alone, so `lmx run --prompt` is
     # named as not applying rather than dropped: `run` takes its prompt as
     # an argument.
-    tui: @common ++ @agent ++ [mouse: :boolean, continue: :boolean, prompt: :string],
-    run: [agent: [:string, :keep]] ++ @run_switches,
+    tui: @common ++ @agent ++ @memory ++ [mouse: :boolean, continue: :boolean, prompt: :string],
+    run: [agent: [:string, :keep]] ++ @memory ++ @run_switches,
     jobs: @run_switches,
     acp: @common ++ @agent,
     status: @common ++ @agent,
-    explain: @common ++ @agent ++ [agent: [:string, :keep], explain_against: :string],
+    explain: @common ++ @agent ++ @memory ++ [agent: [:string, :keep], explain_against: :string],
     log: @common ++ [jsonl: :boolean],
     request: @common,
     fork: @common ++ [at: :string, at_seq: :integer, at_turn: :integer, unsafe: :boolean]
@@ -321,12 +336,13 @@ defmodule Lemieux.CLI.Options do
          {:ok, inference} <- Config.inference(config, parsed, @default_model),
          {:ok, web_search, config} <- web_search(parsed, config),
          {:ok, web_fetch} <- web_fetch(parsed, config, web_search),
+         {:ok, memory} <- AgentMemory.mode(parsed, config, command),
          {:ok, extensions} <- extensions(parsed, config) do
       {:ok,
        %__MODULE__{
          config: %{config | limits: limits},
          model: inference[:model],
-         host: host(parsed, inference, config),
+         host: Map.put(host(parsed, inference, config), :agent_memory, memory),
          ixway: inference[:ixway],
          base_url: inference[:base_url],
          system: parsed[:system] || Config.get(config, "system"),

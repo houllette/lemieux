@@ -39,22 +39,46 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # than running to the end and checking afterwards.
     @doc false
     @spec run(TUI.t(), list()) :: reply()
-    def run(state, effects) do
-      Enum.reduce_while(effects, {:noreply, state}, fn effect, {:noreply, state} ->
-        run_effect(state, effect)
+    def run(state, effects), do: run(state, effects, nil)
+
+    @doc false
+    @spec run(state :: TUI.t(), effects :: list(), typed :: binary() | nil) :: reply()
+    def run(state, effects, typed) do
+      Enum.reduce_while(effects, {:noreply, state}, fn
+        effect, {:noreply, state} -> run_effect(state, effect, typed)
       end)
+    end
+
+    # Shell output and undo notes precede the actual submission. Skills and
+    # MCP templates arrive as generated effects with no typed source.
+    @doc false
+    @spec prompt_options(text :: binary(), typed :: binary() | nil) :: keyword()
+    def prompt_options(text, text), do: []
+
+    def prompt_options(text, typed) do
+      if is_binary(typed) and String.ends_with?(text, "\n\n" <> typed) do
+        [authored_ranges: [[byte_size(text) - byte_size(typed), byte_size(typed)]]]
+      else
+        [authored_ranges: []]
+      end
     end
 
     # Loading a selected skill is a host effect. Keep it out of the core's
     # command-effect contract, which deliberately names no workspace policy.
-    defp run_effect(state, {:load_skill, _skill, _arguments} = effect),
+    defp run_effect(state, {:load_skill, _skill, _arguments} = effect, _typed),
       do: apply_command_decision(state, effect, :allow)
 
-    defp run_effect(state, effect) do
+    defp run_effect(state, effect, typed) do
       decision =
         if Conversation.command_action?(state.conversation, effect),
           do: Conversation.command_decision(Choices.command_policy(state), effect),
           else: :allow
+
+      effect =
+        case effect do
+          {:prompt, text} -> {:prompt, text, prompt_options(text, typed)}
+          other -> other
+        end
 
       apply_command_decision(state, effect, decision)
     end
@@ -200,18 +224,23 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # come back from the dispatcher untouched, which is right: they are a
     # terminal reprinting its prompt, and a screen redrawn after every message
     # has nothing to do with either.
-    defp perform(%{references: %{before_prompt: prepare}} = state, {:prompt, text})
+    defp perform(%{references: %{before_prompt: prepare}} = state, {:prompt, text, opts})
          when is_function(prepare, 1) do
       app = self()
       session = state.session
 
       work = fn ->
         :ok = prepare.(session)
-        :ok = Session.prompt(session, text)
+        :ok = Session.prompt(session, text, opts)
         {:prompt_dispatched, session}
       end
 
       :ok = start_work(state, answering(app, session, work))
+      react(state, :turn_started)
+    end
+
+    defp perform(state, {:prompt, text, opts}) do
+      :ok = Session.prompt(state.session, text, opts)
       react(state, :turn_started)
     end
 

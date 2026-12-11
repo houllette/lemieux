@@ -22,6 +22,10 @@ The topics are `config`, `models`, `permissions`, `sandbox`, `mcp`,
 builder flags in `learning`), `learning` (the experimental
 harness-learning commands) and `desktop` (`lmx desktop`).
 
+For agent-selected notes, both the TUI and `lmx run` accept
+`--agent-memory session|project|off`. `lmx agent-memory list` inspects the
+workspace's durable records without starting a model. [Agent-selected memory](agent-memory.md)
+
 ## Commands
 
 | Command | What it does |

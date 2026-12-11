@@ -781,6 +781,10 @@ defmodule Lemieux.Session do
   Submits an untrusted `:attestation` claim for the runtime host ingress to verify.
   Set `literal: true` for external data to skip file and resource reference
   expansion after prompt hooks. The default is `false`.
+  To restrict which spans count as original input, pass `:authored_ranges`
+  as a list of `[offset, length]` byte pairs. The default covers the whole
+  prompt, or no bytes for literal input. An empty list marks the whole
+  message as context. Ranges are also accepted by `await/3` and `follow_up/3`.
   """
   @spec prompt(session :: session(), text :: String.t(), opts :: keyword()) ::
           :ok | {:error, term()}
@@ -1281,6 +1285,24 @@ defmodule Lemieux.Session do
   @doc "Returns the effective executable catalog to trusted host extensions; never serialize executors."
   @spec catalog(session :: session()) :: [Tool.t()]
   def catalog(session), do: GenServer.call(session, :tool_catalog)
+
+  @doc """
+  Reads the current user entry and subsequent tool results that match an
+  audited message in the latest ordinary dispatch. Request hooks nominate
+  sources with `:audit_entry_ids`; a later transform or removal withholds
+  the original. Reads stop at a fork or clear.
+  """
+  @spec audited_input_entries(session :: session()) :: [Entry.t()]
+  def audited_input_entries(session), do: GenServer.call(session, :audited_input_entries)
+
+  @doc """
+  Returns which of the requested transcript entries were summarized since the
+  last clear or fork, newest first. A host checking a bounded set of sources
+  can distinguish compaction from a request filter without copying the transcript.
+  """
+  @spec summarized_entry_ids(session :: session(), ids :: [String.t()]) :: [String.t()]
+  def summarized_entry_ids(session, ids) when is_list(ids) and length(ids) <= 32,
+    do: GenServer.call(session, {:summarized_entry_ids, ids})
 
   @doc "Reads the newest opaque extension checkpoint from the authoritative transcript."
   @spec document(session :: session(), namespace :: String.t()) :: {:ok, map()} | {:error, term()}
