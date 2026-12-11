@@ -1,6 +1,7 @@
 defmodule Lemieux.CLI.RuntimeTest do
   use ExUnit.Case, async: true
 
+  alias Lemieux.CLI.Errors
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
   alias Lemieux.Extensions.Workspace.Discovery
@@ -28,6 +29,38 @@ defmodule Lemieux.CLI.RuntimeTest do
     import Kernel, except: [apply: 2]
     @impl true
     def apply(harness, _state), do: %{harness | max_requests: 100, hooks: []}
+  end
+
+  test "a prepared resume refuses to overwrite a newer transcript revision", %{tmp_dir: dir} do
+    supervisor = :"lemieux_stale_#{System.unique_integer([:positive])}"
+    start_supervised!({Lemieux.Supervisor, name: supervisor})
+    host = [supervisor: supervisor, store: JSONL.new(dir), provider: Scripted.new([]), cwd: dir]
+    flags = ~w(--config none --no-delegate)
+    {:ok, opts} = Options.parse(flags ++ ~w(--system initial))
+    {:ok, first} = Runtime.start_session(opts, host)
+    id = Session.id(first)
+    GenServer.stop(first)
+    resume = flags ++ ["--resume", id]
+    {:ok, original} = Options.parse(resume)
+    {:ok, stale} = Runtime.prepare(original, host)
+    {:ok, discovered} = Runtime.with_workspace(original, host)
+    {:ok, fresh} = Options.parse(flags)
+    assert {:ok, ^fresh, ^host} = Runtime.resume_if_present(fresh, host, "absent")
+    assert {:ok, recovery, previous} = Runtime.resume_if_present(fresh, host, id)
+    {:ok, changed} = Options.parse(resume ++ ~w(--system changed))
+    {:ok, writer} = Runtime.start_session(changed, host)
+    GenServer.stop(writer)
+    assert {:error, :stale_resume} = Runtime.start(stale)
+    assert {:ok, workspace} = Runtime.prepare(original, discovered)
+    assert {:error, :stale_resume} = Runtime.start(workspace)
+    assert {:ok, worker} = Runtime.prepare(recovery, previous)
+    assert {:error, :stale_resume} = Runtime.start(worker)
+    assert Errors.describe(:stale_resume, []) =~ "Resume again"
+    assert {:ok, current} = Runtime.start_session(original, host)
+    GenServer.stop(current)
+    assert {:ok, history} = Lemieux.Store.read(host[:store], id)
+    assert List.last(Enum.filter(history, &(&1.type == :session))).payload["system"] == "changed"
+    assert :ok = Lemieux.Transcript.validate(history)
   end
 
   test "explicit host constraints survive extension assembly", %{tmp_dir: tmp_dir} do

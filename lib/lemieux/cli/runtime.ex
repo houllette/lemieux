@@ -148,6 +148,7 @@ defmodule Lemieux.CLI.Runtime do
   alias Lemieux.CLI.ProviderMux
   alias Lemieux.CLI.Routes
   alias Lemieux.CLI.Runtime.Assembly
+  alias Lemieux.CLI.Runtime.Inputs
   alias Lemieux.CLI.Runtime.SecretPaths
   alias Lemieux.CLI.Skills
   alias Lemieux.CLI.Startup
@@ -176,7 +177,6 @@ defmodule Lemieux.CLI.Runtime do
   alias Lemieux.MCP.Trust
   alias Lemieux.ModelCatalog
   alias Lemieux.ModelSpec
-  alias Lemieux.Prompt
   alias Lemieux.Provider
   alias Lemieux.Providers.ReqLLM, as: ReqLLMProvider
   alias Lemieux.Store.JSONL
@@ -392,21 +392,18 @@ defmodule Lemieux.CLI.Runtime do
       put_in(options.host.state_dir, Keyword.get(opts, :state_dir, options.host.state_dir))
 
     with :ok <- experience_boundary(options, opts),
-         {:ok, resume} <- resolved_resume(store, options.resume),
+         {:ok, {resume, recorded, revision}} <- snapshot(store, options.resume, opts),
          {:ok, permissions} <- permissions(options, opts),
          {:ok, environment} <-
            environment(options, Keyword.put(opts, :permissions, permissions), store),
-         recorded = recorded_config(store, resume),
-         # Current host ceilings override history; omitted ceilings retain it.
-         # Reapplying these after extensions prevents a profile relaxing a CLI cap.
-         opts = Keyword.merge(Limits.restore(Options.limits(options), recorded), opts),
+         {requested, opts} = Inputs.resolve(options, recorded, opts),
          {:ok, loaded} <- loaded(options, opts),
          {:ok, routes} <- routes(options, opts, loaded),
          provider = Keyword.get_lazy(opts, :provider, fn -> provider(options, routes) end),
-         :ok <- reachable(opts, provider, requested_model(options, recorded)),
+         :ok <- reachable(opts, provider, requested),
          {:ok, provider, model} <-
-           prepare_provider(provider, requested_model(options, recorded)),
-         opts = configured_effort(opts, options.config, model, resume),
+           prepare_provider(provider, requested),
+         opts = Inputs.configured_effort(opts, options.config, model, resume),
          context = %{
            new?: is_nil(resume),
            recorded: recorded,
@@ -460,6 +457,7 @@ defmodule Lemieux.CLI.Runtime do
          options:
            options
            |> authority(opts, store, provider, model, recorded, resume)
+           |> maybe_put(:expected_revision, revision)
            |> Keyword.put(:watch_host, Watches.options(options, opts))
            |> Keyword.put_new(:mcp_connect_opts, mcp_connect_opts(options, context))
            |> maybe_put_new(:input_modalities, Config.input_modalities(options.config))
@@ -489,7 +487,7 @@ defmodule Lemieux.CLI.Runtime do
   @spec start(prepared :: prepared(), overrides :: keyword()) :: {:ok, pid()} | {:error, term()}
   def start(%{harness: harness, options: options, resume: resume} = prepared, overrides \\ [])
       when is_list(overrides) do
-    options = Keyword.merge(options, overrides)
+    options = Limits.merge(options, overrides)
 
     with :ok <- AgentMemory.check_workspace(options, prepared[:agent_memory_directory]),
          {:ok, options} <-
@@ -573,28 +571,34 @@ defmodule Lemieux.CLI.Runtime do
       reason = bare_reason(options) ->
         {:ok, notice_skipped_plugins(opts, options, reason)}
 
-      not discovers?(options, opts) ->
-        {:ok, opts}
-
       true ->
-        personal? = Keyword.get(opts, :personal?, is_binary(options.host.state_dir))
-
-        with {:ok, discovered} <-
-               discover_workspace(options, Keyword.put(opts, :personal?, personal?)) do
-          {:ok, Keyword.put(opts, :workspace, discovered)}
-        end
+        workspace_from_snapshot(options, opts)
     end
   end
 
-  defp discovers?(%Options{resume: nil}, _opts), do: true
+  # Workspace discovery and preparation must agree on the transcript revision.
+  # A reference that does not resolve is prepare/2's to report, in its words.
+  defp workspace_from_snapshot(%Options{resume: nil} = options, opts), do: discover(options, opts)
 
-  # An id that does not resolve is `prepare/2`'s to report, in its words.
-  defp discovers?(%Options{resume: reference} = options, opts) do
+  defp workspace_from_snapshot(options, opts) do
     store = store(options, opts)
+    snapshot = snapshot(store, options.resume, opts)
+    opts = Keyword.put(opts, :resume_snapshot, {store, options.resume, snapshot})
 
-    case resolved_resume(store, reference) do
-      {:ok, id} -> store |> recorded_config(id) |> Map.get("system") |> Discovery.composed?()
-      _unresolved -> false
+    with {:ok, {_id, recorded, _revision}} <- snapshot,
+         true <- Discovery.composed?(recorded["system"]) do
+      discover(options, opts)
+    else
+      _other -> {:ok, opts}
+    end
+  end
+
+  defp discover(options, opts) do
+    personal? = Keyword.get(opts, :personal?, is_binary(options.host.state_dir))
+
+    with {:ok, discovered} <-
+           discover_workspace(options, Keyword.put(opts, :personal?, personal?)) do
+      {:ok, Keyword.put(opts, :workspace, discovered)}
     end
   end
 
@@ -658,7 +662,7 @@ defmodule Lemieux.CLI.Runtime do
     ]
     |> Keyword.merge(Keyword.take(opts, [:cwd]))
     |> Keyword.merge(host_constraints(opts))
-    |> maybe_put(:model, session_model(options, model, recorded, resume))
+    |> maybe_put(:model, Inputs.session_model(options, model, recorded, resume))
   end
 
   # Catalogs, prompts and host tools are inputs to composition. All other
@@ -694,31 +698,6 @@ defmodule Lemieux.CLI.Runtime do
       opts,
       Harness.session_fields() -- [:system, :tools, :host_tools, :mcp_servers, :harness_context]
     )
-  end
-
-  # A new session needs a model and the CLI always has one; a resumed session
-  # already has the one it was running as, so passing the default would switch
-  # it on every resume. The exception is a transcript with no configuration
-  # recorded — written before lemieux recorded any, or by a host that does not —
-  # where there is nothing to be faithful to.
-  defp session_model(_options, model, _recorded, nil), do: model
-
-  defp session_model(%Options{given: given}, model, recorded, _resume) do
-    if given[:model] || not Map.has_key?(recorded, "model"), do: model
-  end
-
-  defp requested_model(%Options{resume: nil} = options, _recorded), do: options.model
-
-  defp requested_model(%Options{given: given} = options, recorded),
-    do: given[:model] || recorded["model"] || options.model
-
-  defp configured_effort(opts, _config, _model, resume) when not is_nil(resume), do: opts
-
-  defp configured_effort(opts, config, model, nil) do
-    case Config.effort(config, model) do
-      nil -> opts
-      effort -> Keyword.put_new(opts, :reasoning_effort, effort)
-    end
   end
 
   # A model whose provider is neither one req_llm knows nor a registered
@@ -867,69 +846,14 @@ defmodule Lemieux.CLI.Runtime do
   defp base(options, opts, recorded, resume, loaded) do
     opts
     |> Keyword.take(base_fields())
-    # Tuning rather than configuration. It exists for models `req_llm`'s
-    # database has never heard of — anything served locally — where nothing
-    # else can say how big the window is, and without it those sessions never
-    # compact on a threshold.
-    |> Keyword.put_new(:context_window, options.context_window)
-    |> Keyword.put_new(:auto_compaction, Config.get(options.config, "auto_compaction", true))
-    # The session enables all automatic compaction by default. A saved false
-    # also clears the threshold so the TUI cannot warn about a disabled trigger.
-    |> Keyword.put_new(
-      :compact_at,
-      if(Config.get(options.config, "auto_compaction", true), do: :default, else: nil)
-    )
-    |> Keyword.put_new(
-      :compaction_window_cap,
-      Config.get(options.config, "compaction_window_cap", :default)
-    )
-    |> Keyword.put_new(:compaction_price_tiers, price_tiers(options.config))
-    |> Keyword.put_new(:keep_recent_tokens, Config.get(options.config, "keep_recent_tokens"))
-    |> Keyword.put_new(:summary_model, Config.get(options.config, "summary_model"))
+    |> Inputs.defaults(options, recorded, resume)
     # A seam rather than configuration: how this host authorizes, not part of
     # what the session is, and a resumed session must not inherit somebody
     # else's credential store from a transcript.
     |> Keyword.put_new_lazy(:mcp_auth, fn -> auth(options) end)
-    # The palette a sitting starts with, the palettes it can switch to, the
-    # key map and what the status line calls a running turn: data in the
-    # config file. The status line *itself* and the layout are modules and
-    # therefore an embedding host's option rather than a name in JSON —
-    # `Lemieux.Extension.Profile` records why this file never resolves a
-    # module name to code.
-    |> Keyword.put_new(:theme, Config.get(options.config, "theme"))
-    |> Keyword.put_new(:themes, Config.get(options.config, "themes", %{}))
-    |> Keyword.put_new(:keys, Config.get(options.config, "keys"))
-    |> Keyword.put_new(:processing, Config.get(options.config, "processing"))
-    |> Keyword.put_new(:startup_animation, Config.get(options.config, "startup_animation"))
-    |> Keyword.put_new(:system, system(options, recorded, resume))
     |> Keyword.put(:tools, tools(opts, recorded, resume))
     |> Harness.new()
     |> with_loaded(loaded)
-  end
-
-  defp price_tiers(config) do
-    case Config.get(config, "compaction_price_tiers") do
-      nil ->
-        nil
-
-      prices ->
-        Map.new(prices, fn {model, bands} ->
-          {model, Enum.map(bands, &price_band/1)}
-        end)
-    end
-  end
-
-  defp price_band(band) do
-    base = %{
-      up_to: band["up_to"],
-      input_per_million: band["input_per_million"],
-      output_per_million: band["output_per_million"]
-    }
-
-    case band do
-      %{"cached_input_per_million" => rate} -> Map.put(base, :cached_input_per_million, rate)
-      _other -> base
-    end
   end
 
   # What was loaded goes in the context before assembly, beside where
@@ -954,31 +878,6 @@ defmodule Lemieux.CLI.Runtime do
   # function rather than an attribute so the list is read at runtime: an
   # attribute would make this module recompile whenever the harness changes.
   defp base_fields, do: Harness.session_fields() ++ @host_fields
-
-  # A new session's base prompt is what was typed or configured, else the
-  # default — always a string, because the workspace layer composes over it.
-  defp system(%Options{resume: nil} = options, _recorded, nil),
-    do: options.system || Prompt.default()
-
-  # A resume keeps the prompt its transcript recorded unless `--system` was
-  # typed: `options.system` also holds the config file's prompt, and applying
-  # that would rewrite every resumed conversation.
-  defp system(%Options{given: given}, recorded, _resume) do
-    cond do
-      is_binary(given[:system]) ->
-        given[:system]
-
-      is_map(recorded["harness_assembly"]) and
-          Map.has_key?(recorded["harness_assembly"], "system") ->
-        recorded["harness_assembly"]["system"]
-
-      Map.has_key?(recorded, "system") ->
-        recorded["system"]
-
-      true ->
-        :default
-    end
-  end
 
   # `:tools` is an explicit host override, new session or resume. Otherwise a
   # resume starts from the names its transcript recorded, so a scout or a
@@ -1515,13 +1414,6 @@ defmodule Lemieux.CLI.Runtime do
     }
   end
 
-  # Resolved once here rather than in `Lemieux.resume_session/1`: the recorded
-  # configuration and the session registry both address the transcript by id, and
-  # a shorthand reaching either reads as a session with no recorded configuration
-  # — which silently resumes on this build's default model.
-  defp resolved_resume(_store, nil), do: {:ok, nil}
-  defp resolved_resume(store, reference), do: Shorthand.resolve(store, reference)
-
   @doc """
   The options a command starts from, with the repository's MCP configuration
   left for the trust gate.
@@ -1806,17 +1698,50 @@ defmodule Lemieux.CLI.Runtime do
   def trusted(%Options{hooks_config: nil}), do: []
   def trusted(%Options{}), do: [:hooks]
 
-  # The configuration the transcript last recorded, or nothing for a new
-  # session and for a transcript written before lemieux recorded any.
-  defp recorded_config(_store, nil), do: %{}
+  # An interrupted worker may have stopped before writing its first entry.
+  # Only a missing transcript is a fresh start. Keep the snapshot for both
+  # workspace discovery and assembly just as for an explicit resume.
+  @doc false
+  @spec resume_if_present(options :: Options.t(), opts :: keyword(), id :: String.t()) ::
+          {:ok, Options.t(), keyword()} | {:error, term()}
+  def resume_if_present(options, opts, id) do
+    store = store(options, opts)
 
-  defp recorded_config(store, id) do
-    with {:ok, entries} <- Lemieux.Store.read(store, id),
-         entry when not is_nil(entry) <-
-           entries |> Enum.filter(&(&1.type == :session)) |> List.last() do
-      entry.payload
-    else
-      _otherwise -> %{}
+    case read_snapshot(store, id) do
+      {:ok, _snapshot} = result ->
+        {:ok, %{options | resume: id}, Keyword.put(opts, :resume_snapshot, {store, id, result})}
+
+      {:error, :not_found} ->
+        {:ok, options, opts}
+
+      error ->
+        error
+    end
+  end
+
+  # Resolved once here rather than in `Lemieux.resume_session/1`: the recorded
+  # configuration and the session registry both address the transcript by id, and
+  # a shorthand reaching either reads as a session with no recorded configuration
+  # — which silently resumes on this build's default model.
+  defp snapshot(_store, nil, _opts), do: {:ok, {nil, %{}, nil}}
+
+  defp snapshot(store, reference, opts) do
+    case opts[:resume_snapshot] do
+      {^store, ^reference, result} -> result
+      _other -> read_snapshot(store, reference)
+    end
+  end
+
+  defp read_snapshot(store, reference) do
+    with {:ok, id} <- Shorthand.resolve(store, reference),
+         {:ok, entries} <- Lemieux.Store.read(store, id) do
+      recorded =
+        Enum.reduce(entries, %{}, fn
+          %{type: :session, payload: config}, _previous -> config
+          _entry, previous -> previous
+        end)
+
+      {:ok, {id, recorded, Lemieux.Transcript.revision(entries)}}
     end
   end
 

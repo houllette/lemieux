@@ -49,6 +49,79 @@ defmodule Lemieux.CLI.LimitsTest do
     assert message =~ "--max-total-requests"
   end
 
+  test "resume merges job limits per key across flags, environment, config and host", %{
+    tmp_dir: dir
+  } do
+    supervisor = :lemieux_partial_limits_test
+    start_supervised!({Lemieux.Supervisor, name: supervisor})
+
+    provider =
+      Scripted.new([Scripted.complete("one", usage: %{"cost_usd" => 0.1})],
+        estimated_cost_usd: 0.1
+      )
+
+    host = [supervisor: supervisor, store: JSONL.new(dir), provider: provider, cwd: dir]
+    flags = ~w(--config none --no-delegate)
+    initial_flags = flags ++ ~w(--max-total-cost-usd 0 --max-total-requests 1)
+    explained = explained_limits(initial_flags, host)
+    {:ok, initial} = Options.parse(initial_flags)
+    {:ok, session} = Runtime.start_session(initial, host)
+    assert explained == budget_limits(session)
+    id = Session.id(session)
+    GenServer.stop(session)
+    resume = flags ++ ["--resume", id]
+
+    {:ok, same} = Options.parse(resume)
+    {:ok, prepared} = Runtime.prepare(same, host)
+    assert Map.new(prepared.harness.job_limits) == %{max_cost_usd: 0.0, max_requests: 1}
+    updated_flags = resume ++ ~w(--max-total-requests 8)
+    explained = explained_limits(updated_flags, host)
+    {:ok, updated} = Options.parse(updated_flags)
+    {:ok, capped} = Runtime.start_session(updated, host)
+    assert explained == budget_limits(capped)
+
+    assert {:ok, %{stop_reason: {:budget, %{kind: :cost, cap: +0.0}}}} =
+             Lemieux.Testing.prompt(capped, "cost capped")
+
+    assert Scripted.requests(provider) == []
+    GenServer.stop(capped)
+
+    {:ok, both} = Options.parse(resume ++ ~w(--max-total-requests 1 --max-total-cost-usd 1))
+    {:ok, allowed} = Runtime.start_session(both, host)
+    assert {:ok, %{stop_reason: :stop}} = Lemieux.Testing.prompt(allowed, "use one request")
+    GenServer.stop(allowed)
+
+    path = Path.join(dir, "config.json")
+    File.write!(path, ~s({"max_total_cost_usd":2}))
+    File.chmod!(path, 0o600)
+    {:ok, configured} = Options.parse(["--config", path, "--no-delegate", "--resume", id])
+    {:ok, prepared} = Runtime.prepare(configured, host)
+    assert Map.new(prepared.harness.job_limits) == %{max_requests: 1, max_cost_usd: 2}
+    System.put_env("LMX_MAX_TOTAL_COST_USD", "3")
+    {:ok, env} = Options.parse(resume)
+    {:ok, prepared} = Runtime.prepare(env, Keyword.put(host, :job_limits, max_requests: 1))
+    assert Map.new(prepared.harness.job_limits) == %{max_requests: 1, max_cost_usd: 3.0}
+    {:ok, spent} = Runtime.start_session(env, host)
+    assert Session.budget(spent).job.requests == 1
+
+    assert {:ok, %{stop_reason: {:budget, %{kind: :requests, cap: 1}}}} =
+             Lemieux.Testing.prompt(spent, "request capped")
+
+    assert length(Scripted.requests(provider)) == 1
+    GenServer.stop(spent)
+  end
+
+  defp explained_limits(flags, host) do
+    ExUnit.CaptureIO.capture_io(fn -> assert :ok = Lemieux.CLI.run(["explain" | flags], host) end)
+    |> JSON.decode!()
+    |> get_in(~w(diagnostics provider_access economics limits job_limits))
+  end
+
+  defp budget_limits(session) do
+    job = Session.budget(session).job
+    %{"max_cost_usd" => job.max_cost_usd, "max_requests" => job.max_requests}
+  end
+
   test "invalid limits fail without echoing values" do
     for {flag, value} <- [
           {"--max-turns", "0"},

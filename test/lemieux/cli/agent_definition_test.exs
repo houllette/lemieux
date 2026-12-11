@@ -99,9 +99,19 @@ defmodule Lemieux.CLI.AgentDefinitionTest do
     profile = path |> File.read!() |> JSON.decode!() |> Map.put("tools", ["read"])
     File.write!(path, JSON.encode!(profile))
     File.write!(Path.join(definition, "reader.exs"), ~S(raise "agent code was loaded"))
-    assert {:ok, _result} = run(["--agent", definition, "--config", "none", "-"], opts)
+    args = ["--agent", definition, "--config", "none"]
+
+    report =
+      capture_io(fn -> assert :ok = CLI.run(["explain" | args], opts) end) |> JSON.decode!()
+
+    assert {:ok, _result} = run(args ++ ["-"], opts)
     assert [request] = Scripted.requests(provider)
     assert Enum.map(request.tools, &Lemieux.Tool.name/1) == ["read"]
+
+    assert Enum.map(report["tools"], & &1["name"]) ==
+             Enum.map(request.tools, &Lemieux.Tool.name/1)
+
+    assert report["model"] == request.model
   end
 
   test "a later extension cannot clear host policy or raise the definition cap", ctx do

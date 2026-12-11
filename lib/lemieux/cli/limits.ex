@@ -71,7 +71,20 @@ defmodule Lemieux.CLI.Limits do
           do: {field, value}
 
     defaults = if job == [], do: defaults, else: Keyword.put(defaults, :job_limits, job)
-    Keyword.merge(defaults, current)
+    merge(defaults, current)
+  end
+
+  # :job_limits contains independent ceilings. A present request count
+  # says nothing about a missing dollar cap, including a zero-dollar cap.
+  @spec merge(defaults :: keyword(), current :: keyword()) :: keyword()
+  def merge(defaults, current) do
+    Keyword.merge(defaults, current, fn
+      :job_limits, previous, given when is_list(previous) and is_list(given) ->
+        Keyword.merge(previous, given)
+
+      _key, _previous, given ->
+        given
+    end)
   end
 
   @spec remember(harness :: Lemieux.Harness.t()) :: Lemieux.Harness.t()
