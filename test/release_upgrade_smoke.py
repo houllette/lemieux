@@ -90,6 +90,7 @@ def artifact_info(archive):
 
 def exercise(old, archive, info, prefix, fallback=False, expect_hot=True, failure=None, following=None, hold_old_code=False,
              marker=None, following_marker=None):
+    old_version = artifact_info(old)["version"]
     home = prefix / "share/lmx"
     sums = archive.parent / "SHA256SUMS"
     sums.write_text(f"{hashlib.sha256(old.read_bytes()).hexdigest()}  {old.name}\n")
@@ -100,6 +101,11 @@ def exercise(old, archive, info, prefix, fallback=False, expect_hot=True, failur
                RELEASE_DISTRIBUTION="sname", RELEASE_NODE=f"lmx_upgrade_{os.getpid()}_{prefix.name.replace('-', '_')}")
     server = subprocess.Popen([str(root / "bin/lmx-release"), "start"], cwd=ROOT, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    # RPC connects to the already running node. Its launcher can use the
+    # installed predecessor's boot files while OTP rewrites start_erl.data
+    # during activation. The server start and the final cold boot still
+    # consult the real release selection.
+    env = dict(env, RELEASE_VSN=old_version)
     try:
         for _ in range(100):
             try:
@@ -194,7 +200,6 @@ def exercise(old, archive, info, prefix, fallback=False, expect_hot=True, failur
             # the new code is loaded; the candidate's own text proves the live
             # screen process handled it with that code.
             assert marker in report, report
-        old_version = artifact_info(old)["version"]
         assert json.dumps(info["version"] if hot else old_version) in report, report
         print(("live hot upgrade" if hot else "restart fallback") + ": " + report, flush=True)
         if rolled_back:
