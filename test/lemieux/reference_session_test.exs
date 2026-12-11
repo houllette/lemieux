@@ -81,6 +81,19 @@ defmodule Lemieux.ReferenceSessionTest do
       assert attachment["text"] =~ "1\tdefmodule A do"
     end
 
+    test "literal input leaves the next ordinary prompt free to expand the same reference", ctx do
+      File.write!(Path.join(ctx.cwd, "a.ex"), "local fixture")
+      session = start_session(ctx, [Scripted.complete("first"), Scripted.complete("second")])
+
+      assert {:ok, first} = Session.await(session, "explain @a.ex", literal: true)
+      assert {:ok, second} = Session.await(session, "explain @a.ex")
+
+      assert Enum.find(first.entries, &(&1.type == :user)).payload == %{"text" => "explain @a.ex"}
+
+      assert %{"attachments" => [%{"kind" => "file", "path" => "a.ex"}]} =
+               Enum.find(second.entries, &(&1.type == :user)).payload
+    end
+
     test "writes the payload it has always written when nothing was referenced", context do
       session = start_session(context, [[{:done, :stop}]])
 

@@ -103,9 +103,9 @@ Run `mix run tmp/agent-guide/try.exs`. The printed JSON includes a new
 The script reads the answer **after the runtime has stopped**. A worker can
 do this later with the saved session ID, the same store and the original
 definition revision, without calling the model again. Both entry points treat
-file references in the issue as literal text. If a host hook rewrites the
-issue, `read_result/3` returns that effective prompt. Save routing details
-such as the issue ID with the host job.
+file references in the issue as literal text. The saved `prompt` includes
+rewrites from `:user_prompt`. Later edits in `:prepare_next_turn` affect
+individual model requests and leave the saved prompt unchanged.
 
 ## 4. Run the same agent from lmx
 
@@ -141,8 +141,15 @@ The embedded turn deadline defaults to one minute. Set `run_deadline_ms` in
 
 For triage, a Phoenix worker can load the issue from an authenticated
 webhook and map the returned `kind` to one of its configured labels. The
-worker owns approval, the GitHub credential and the destination. Two other
-examples use this same division of work:
+worker owns approval, the GitHub credential and the destination.
+
+If a second worker delivers the answer, give the first worker a unique
+job ID. Pass `correlation_ids: %{"job_id" => job_id}` to `Definition.run/3`
+and pass the same option to `Definition.read_result/4` using the ID from
+the job record. A session saved for another job will fail that check.
+See [embedding](embedding.md#reusable-agent-definitions) for both calls.
+
+Two examples show how to use the saved answer.
 
 - The [saved-diff reviewer](https://github.com/houllette/lemieux/tree/main/examples/agents/pr-review)
   prepares a comment and label only when approval matches the saved review

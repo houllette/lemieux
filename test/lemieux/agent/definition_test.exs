@@ -111,6 +111,83 @@ defmodule Lemieux.Agent.DefinitionTest do
     assert {:error, :not_found} = Definition.read_result(definition, store, Lemieux.ID.generate())
   end
 
+  test "a checked read requires the host identifiers recorded before prompt rewrites", ctx do
+    {:ok, definition} = Definition.load(ctx.dir)
+    provider = Scripted.new([Scripted.complete(~s({"ok":true}))])
+    store = ctx.host[:store]
+    ids = %{"tenant_id" => "tenant-a", "job_id" => "job-42"}
+
+    hooks = [
+      user_prompt: fn _, _ -> {:rewrite, "saved input"} end,
+      prepare_next_turn: fn request, _ ->
+        entries =
+          Enum.map(request.entries, fn
+            %{type: :user} = entry -> put_in(entry.payload["text"], "provider input")
+            entry -> entry
+          end)
+
+        {:ok, %{request | entries: entries}}
+      end
+    ]
+
+    opts = Keyword.merge(ctx.host, provider: provider, hooks: hooks, correlation_ids: ids)
+    assert {:ok, %{session_id: id}} = Definition.run(definition, "original", opts)
+    assert [request] = Scripted.requests(provider)
+    assert Enum.find(request.entries, &(&1.type == :user)).payload["text"] == "provider input"
+    stop_supervised!(Lemieux.Supervisor)
+
+    assert {:ok, %{prompt: "saved input"}} =
+             Definition.read_result(definition, store, id, correlation_ids: ids)
+
+    for wrong <- [%{ids | "tenant_id" => "tenant-b"}, %{"missing" => "job-42"}] do
+      assert {:error, :no_validated_result} =
+               Definition.read_result(definition, store, id, correlation_ids: wrong)
+    end
+
+    {:ok, entries} = Store.read(store, id)
+
+    changed =
+      Enum.map(entries, fn
+        %{type: :harness_snapshot} = entry ->
+          put_in(entry.payload["correlations"]["job_id"], "other")
+
+        entry ->
+          entry
+      end)
+
+    restored = JSONL.new(Path.join(ctx.dir, "edited"))
+    :ok = Store.append(restored, id, changed)
+
+    assert {:error, :no_validated_result} =
+             Definition.read_result(definition, restored, id,
+               correlation_ids: %{"job_id" => "other"}
+             )
+  end
+
+  test "a missing host binding cannot satisfy a checked read", ctx do
+    {:ok, definition} = Definition.load(ctx.dir)
+    provider = Scripted.new([Scripted.complete(~s({"ok":true}))])
+    opts = Keyword.put(ctx.host, :provider, provider)
+    assert {:ok, %{session_id: id}} = Definition.run(definition, "job-42", opts)
+
+    assert {:error, :no_validated_result} =
+             Definition.read_result(definition, ctx.host[:store], id,
+               correlation_ids: %{"job_id" => "job-42"}
+             )
+
+    for ids <- [nil, %{}, %{"job_id" => ""}, %{"session_id" => id}] do
+      assert_raise ArgumentError, fn ->
+        Definition.read_result(definition, ctx.host[:store], id, correlation_ids: ids)
+      end
+
+      assert_raise ArgumentError, fn ->
+        Definition.run(definition, "job", Keyword.put(opts, :correlation_ids, ids))
+      end
+    end
+
+    assert [_] = Scripted.requests(provider)
+  end
+
   test "resuming with a new prompt makes the previous result ineligible", ctx do
     assert {:ok, definition} = Definition.load(ctx.dir)
     provider = Scripted.new([Scripted.complete(~s({"ok":true})), Scripted.complete("later")])
