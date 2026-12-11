@@ -70,6 +70,16 @@ defmodule Lemieux.ExtensionProfileExtensionTest do
     refute Map.has_key?(options[:harness_context]["extensions"], "applied")
   end
 
+  test "an integral temperature reaches the provider as a float and preserves the profile digest" do
+    profile = put_in(profile(), ["options", "temperature"], 0)
+
+    assert {:ok, options} = Profile.session_options(profile, Scripted.new([]))
+    assert options[:params][:temperature] === 0.0
+
+    assert options[:harness_context]["extensions"]["session_profile"]["profile_sha256"] ==
+             Lemieux.Contract.digest(profile)
+  end
+
   test "the model is host authority, read with model/1 and left off the harness" do
     assert Profile.model(profile()) == "test:model"
     assert {:ok, state} = Profile.init(profile: profile(), provider: Scripted.new([]))

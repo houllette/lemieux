@@ -134,7 +134,7 @@ defmodule Lemieux.CLI.Jobs do
 
     with true <- invalid == [],
          {:ok, directory} <- directory(given, opts),
-         {:ok, options} <- Options.parse(remaining, command: :run),
+         {:ok, options} <- Options.parse(remaining, command: :jobs),
          true <- options.argv == [],
          {:ok, runtime} <- Runtime.mount(opts),
          store =

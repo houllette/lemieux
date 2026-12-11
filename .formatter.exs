@@ -7,6 +7,8 @@
     # keep the house style too; three had drifted out of it unnoticed. Each
     # project under examples/extensions formats itself.
     "examples/*.exs",
+    "examples/agents/*.exs",
+    "examples/agents/*/*.exs",
     "examples/{discovery,experiments}/*.exs",
     "scripts/**/*.exs"
   ]

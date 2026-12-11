@@ -326,6 +326,7 @@ defmodule Lemieux.MixProject do
         "docs/getting-started.md",
         "docs/everyday.md",
         "docs/first-embedded-agent.md",
+        "docs/reusable-agents.md",
         "docs/customization.md",
         "docs/first-extension.md",
         "docs/releases.md",
@@ -411,6 +412,7 @@ defmodule Lemieux.MixProject do
           "docs/getting-started.md",
           "docs/everyday.md",
           "docs/first-embedded-agent.md",
+          "docs/reusable-agents.md",
           "docs/customization.md",
           "docs/first-extension.md"
         ],

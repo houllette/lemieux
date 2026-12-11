@@ -110,7 +110,7 @@ defmodule Lemieux.CLI.Help do
 
     Usage:
       lmx [options]                 Open the full-screen agent (also: lmx tui)
-      lmx run PROMPT [options]      Answer one prompt and exit (stdin: lmx run -)
+      lmx run PROMPT [--agent DIR]  Answer one prompt and exit (stdin: lmx run -)
       lmx jobs COMMAND             Submit, watch and recover bounded background work
       lmx log SESSION               Print a stored conversation
       lmx fork SESSION [CUT]        Copy a conversation to branch from it
@@ -606,6 +606,8 @@ defmodule Lemieux.CLI.Help do
     Usage: lmx [COMMAND] [options] — every option
 
     Run options:
+          --agent DIR      Use profile.json and result.schema.json from DIR.
+                           The agent selects its model, prompt and tools.
           --output-schema FILE
                            Validate final JSON against a local object schema;
                            invalid or incomplete results fail without repair

@@ -21,6 +21,13 @@ API.
 - Add provider-free `lmx corpus review` and matched failure/repair controls for
   `corpus promote --reference`. Compare file contents and permissions and keep
   excluded workspace directories out of the review copies. (#124)
+- Run a reusable agent directory from Elixir with `Lemieux.Agent.Definition`
+  or from the terminal with `lmx run --agent DIR`. The
+  [reviewer](examples/agents/pr-review/README.md) and
+  [activity digest](examples/agents/activity-digest/README.md) show how a host
+  receives a validated result and owns its delivery.
+- Portable profiles accept `--no-delegate` to withhold the CLI scout and pass
+  whole-number temperatures to the provider as floats.
 
 ## 1.3.0 — 2026-12-03
 

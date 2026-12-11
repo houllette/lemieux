@@ -327,6 +327,7 @@ endorsed by the NHL, the PWHL or the Hockey Hall of Fame.
 | --- | --- |
 | [First session with lmx](docs/getting-started.md) | [Everyday use](docs/everyday.md) · [CLI reference](docs/cli.md) · [Configuration](docs/configuration.md) · [Troubleshooting](docs/troubleshooting.md) |
 | [First embedded agent](docs/first-embedded-agent.md) | [Embedding Lemieux](docs/embedding.md) · [Hooks and policy](docs/hooks.md) · [Telemetry](docs/telemetry.md) |
+| [Define a reusable agent](docs/reusable-agents.md) | [Run it from the CLI](docs/cli.md#reusable-headless-agents) · [Use it from Elixir](docs/embedding.md#reusable-agent-definitions) |
 | [Your first extension](docs/first-extension.md) | [Customizing Lemieux](docs/customization.md) · [Extensions](docs/extensions.md) · [Examples](https://github.com/houllette/lemieux/blob/main/examples/README.md) |
 | [Why Lemieux](docs/why-lemieux.md) | [Transcripts](docs/transcript-compatibility.md) · [Support and compatibility](docs/support.md) |
 
