@@ -32,6 +32,10 @@ API.
   [reviewer](examples/agents/pr-review/README.md) and
   [activity digest](examples/agents/activity-digest/README.md) show how a host
   receives a validated result and owns its delivery.
+- Embedded jobs can pass `correlation_ids` to `Definition.run/3` and
+  `Definition.read_result/4` to check a saved answer against the original
+  job. Existing `read_result/3` calls need no changes. The PR review example
+  now requires a job created by `PullRequestReview.run/4` for publication.
 - Bind a reusable agent to a Slack thread or application inbox with
   `Lemieux.Agent.Channel`. Inspect declared tools and triggers offline with
   `lmx explain --agent DIR`. Existing one-shot directories work unchanged.

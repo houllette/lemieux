@@ -27,6 +27,7 @@ In `iex -S mix` at the repository root, run:
 alias Lemieux.Agent.Definition
 
 dir = "examples/agents/pr-review"
+Code.require_file(Path.join(dir, "host.exs"))
 {:ok, reviewer} = Definition.load(dir)
 diff = File.read!(Path.join(dir, "sample.diff"))
 store = Lemieux.Store.JSONL.new("tmp/review-sessions")
@@ -35,20 +36,25 @@ store = Lemieux.Store.JSONL.new("tmp/review-sessions")
 alias Lemieux.Providers.Scripted
 provider = Scripted.new([Scripted.complete(~s({"summary":"Example response","findings":[]}))])
 
-{:ok, %{structured_result: report, session_id: id}} =
-  Definition.run(reviewer, diff,
+reviewed_sha = String.duplicate("a", 40)
+request = %{id: "job-17", repo: "example/project", number: 12, head: reviewed_sha}
+{:ok, job} =
+  PullRequestReview.run(reviewer, request, diff,
     supervisor: MyApp.Reviewers,
     provider: provider,
     store: store
   )
 
-{id, report["value"]}
+{:ok, review} = PullRequestReview.review(reviewer, store, job)
+{job.session_id, review}
 ```
 
 An application mounts the supervisor once and supplies its provider and store.
 `Definition.load/1` reads the two files once. A host can reuse the resulting
-definition for independent sessions. A completed review returns a validated
-value. An invalid answer returns an error with the validation reason and
+definition for independent sessions. The helper calls `Definition.run/3`
+with a digest of the job ID, repository, PR number, head and submitted diff.
+It saves that identifier in the session even when a hook redacts the input.
+An invalid answer returns an error with the validation reason and
 session ID. The host can look up the transcript after the session ends.
 
 ## Call it from lmx
@@ -67,22 +73,18 @@ reviewer work solely from the supplied diff.
 
 On exit status zero, read `structured_result.value` and retain `session_id`
 for the transcript. The result certifies the shape of the answer. The
-findings themselves are model judgments. A host can save them, ask someone
-to review them, or deliver them under its own policy.
+findings themselves are model judgments. The CLI example runs a standalone
+review. Use the embedded example for the checked approval flow below.
 
 ## Approve a comment and label
 
-The [host example](host.exs) starts with a job accepted for a selected
-repository and PR. When the reviewer finishes, the host records the job ID,
-repository, PR number, head SHA, diff digest and review session ID. The approval screen
-shows the saved review and records the user's decision against that exact job.
-Continue the IEx example above with a fixture commit for an unchanged PR.
+Persist the returned `job` as one immutable record. Give each new submission
+a fresh job ID. The [host example](host.exs) checks the saved identifier
+before showing the review and again before preparing actions. A session
+from another job or a standalone run fails with `{:error, :no_validated_result}`.
+Continue the IEx example above to simulate approval for an unchanged PR.
 
 ```elixir
-Code.require_file("examples/agents/pr-review/host.exs")
-reviewed_sha = String.duplicate("a", 40)
-revision = PullRequestReview.revision(reviewed_sha, diff)
-job = %{id: "job-17", repo: "example/project", number: 12, revision: revision, session_id: id}
 decision = %{status: :approved, job: job}
 # In production fetch the current head and diff again before publication.
 current = PullRequestReview.revision(reviewed_sha, diff)

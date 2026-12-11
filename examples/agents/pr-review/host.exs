@@ -2,8 +2,10 @@ defmodule PullRequestReview do
   @moduledoc "Prepares GitHub writes for a saved review that a person has approved."
 
   alias Lemieux.Agent.Definition
+  alias Lemieux.Contract
   alias Lemieux.Store
 
+  @type request :: %{id: String.t(), repo: String.t(), number: pos_integer(), head: String.t()}
   @type job :: %{
           id: String.t(),
           repo: String.t(),
@@ -19,7 +21,42 @@ defmodule PullRequestReview do
   @doc "Binds the head and the exact submitted diff, including changes from retargeting."
   @spec revision(head :: String.t(), diff :: binary()) :: revision()
   def revision(head, diff) when identifier(head) and is_binary(diff) do
-    %{head: head, diff_sha256: Base.encode16(:crypto.hash(:sha256, diff), case: :lower)}
+    %{head: head, diff_sha256: Contract.sha256(diff)}
+  end
+
+  @doc "Records which job submitted these bytes before any prompt policy runs."
+  @spec run(
+          definition :: Definition.t(),
+          request :: request(),
+          diff :: binary(),
+          opts :: keyword()
+        ) ::
+          {:ok, job()} | {:error, term()}
+  def run(definition, %{id: id, repo: repo, number: number, head: head}, diff, opts)
+      when identifier(id) and identifier(repo) and is_integer(number) and number > 0 do
+    job = %{id: id, repo: repo, number: number, revision: revision(head, diff)}
+    ids = correlations(job)
+    opts = Keyword.update(opts, :correlation_ids, ids, &Map.merge(&1, ids))
+
+    with {:ok, run} <- Definition.run(definition, diff, opts),
+         do: {:ok, Map.put(job, :session_id, run.session_id)}
+  end
+
+  # Recompute from the host record at approval and publication. The stored
+  # prompt may be redacted, and two PRs can have byte-identical diffs.
+  defp correlations(job) do
+    %{"review" => Contract.digest(Map.take(job, [:id, :repo, :number, :revision]))}
+  end
+
+  @doc "Reads the review for the approval screen and again before publication."
+  @spec review(definition :: Definition.t(), store :: Store.t(), job :: job()) ::
+          {:ok, map()} | {:error, term()}
+  def review(definition, store, job) do
+    with {:ok, %{structured_result: %{"value" => review}}} <-
+           Definition.read_result(definition, store, job.session_id,
+             correlation_ids: correlations(job)
+           ),
+         do: {:ok, review}
   end
 
   @doc "Returns actions only while the approved job's revision is current."
@@ -39,8 +76,7 @@ defmodule PullRequestReview do
       )
       when identifier(job_id) and identifier(repo) and identifier(head) and identifier(id) and
              is_integer(number) and number > 0 and is_binary(digest) and byte_size(digest) == 64 do
-    with {:ok, %{structured_result: %{"value" => review}}} <-
-           Definition.read_result(definition, store, id) do
+    with {:ok, review} <- review(definition, store, job) do
       {:ok,
        [
          %{operation: :comment, repo: repo, number: number, body: comment(review)},
