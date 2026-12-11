@@ -1,9 +1,8 @@
 # Compare two reusable agents
 
-A definition consists of `profile.json` and `result.schema.json`. You can
-copy those two files, edit the instructions and expected answer, and run
-your new agent from Elixir or the CLI. The other files here belong to the
-examples. They supply input, exercise host policy, and check results.
+Each example's `profile.json` and `result.schema.json` define the agent.
+The other files supply input, exercise host policy, and check results.
+To write and run your own definition, follow [Define a reusable agent](../../docs/reusable-agents.md).
 
 The [reviewer](pr-review/README.md) reads a saved diff. The
 [digest](activity-digest/README.md) reads a five-minute window. Run their

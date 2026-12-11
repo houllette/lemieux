@@ -1573,6 +1573,8 @@ outside this tool catalog. The host supplies credentials, permissions, hooks
 and budget ceilings. Conflicting flags such as `--output-schema`, `--model`
 and `--delegate` fail with exit status 2 before the run starts.
 
+To create a directory for your own task, follow [Define a reusable agent](reusable-agents.md).
+
 ## Validated final JSON
 
 `lmx run --output-schema schema.json --output-format json PROMPT` lets the

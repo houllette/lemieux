@@ -31,10 +31,9 @@ show up.
 
 An agent directory holds two files. `profile.json` selects its instructions,
 model, tools and limits. `result.schema.json` defines the JSON object the
-host expects when the run completes. Start with the
-[saved-diff reviewer](https://github.com/houllette/lemieux/tree/main/examples/agents/pr-review),
-copy those two files, then edit them for your task. The definition format
-and its convenience entry points are [experimental](support.md#what-is-supported).
+host expects when the run completes. The definition format and its convenience
+entry points are [experimental](support.md#what-is-supported). To write the
+two files and try them together, follow [Define a reusable agent](reusable-agents.md).
 
 Load a definition once in your application and pass it one input per run:
 
