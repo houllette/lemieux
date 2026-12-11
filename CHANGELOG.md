@@ -14,6 +14,8 @@ API.
   verifier's legacy v1 terminal capability.
 - Preparing an ACP Registry entry now requires one `--platform` per qualified
   target. Pass the original signed checksum manifest to the generator.
+- Writers can verify a complete report enclosed in one lowercase `json`
+  Markdown fence. The transcript preserves the original answer.
 - Add provider-free `lmx corpus review` and matched failure/repair controls for
   `corpus promote --reference`. Compare file contents and permissions and keep
   excluded workspace directories out of the review copies. (#124)
