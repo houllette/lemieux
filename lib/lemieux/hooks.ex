@@ -641,6 +641,8 @@ defmodule Lemieux.Hooks do
   entry's ID, payload digest and whether all bytes were authored. It is nil
   when absent. Match the effective entry before using it. A hook can add
   instructions with the user role or redact the original message.
+  `context.original_entry?.(entry)` checks that a candidate still matches
+  a complete entry supplied to this hook chain without exposing its old text.
 
   The session supplies `context.retry`: `nil` for an ordinary request, or the
   same string-keyed retry note recorded on the following request (`"attempt"`,
@@ -653,6 +655,8 @@ defmodule Lemieux.Hooks do
   @spec prepare_next_turn(hooks :: t(), request :: Lemieux.Request.t(), context :: map()) ::
           {:ok, Lemieux.Request.t()} | {:deny, String.t()}
   def prepare_next_turn(hooks, request, context) do
+    context = Map.put(context, :original_entry?, &(&1 in request.entries))
+
     hooks
     |> Keyword.get_values(:prepare_next_turn)
     |> Enum.reduce_while({:ok, request, %{}}, fn hook, {:ok, current, required} ->

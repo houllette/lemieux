@@ -59,7 +59,7 @@ defmodule Lemieux.Extensions.SystemOne.EvidenceTest do
       })
 
     %{
-      ctx: %{session: session},
+      ctx: %{session: session, original_entry?: fn _ -> true end},
       client: client,
       request: Request.new("test:model", tools: [Read]),
       call: call,
@@ -182,6 +182,44 @@ defmodule Lemieux.Extensions.SystemOne.EvidenceTest do
     end
   end
 
+  test "local encoding generalizes to repeated text outside CI and never widens ranking", data do
+    args = %{"path" => "equipment.txt"}
+
+    call = data.call
+
+    call =
+      put_in(call.payload["tool_calls"], [
+        %{"id" => "r", "name" => "read", "arguments" => args}
+      ])
+
+    output =
+      Enum.map_join(1..260, "\n", fn
+        154 -> "154\tReservoir Δ changed from 3 to 5"
+        n when n <= 180 -> "#{n}\tZone 4\t温度 remains at the 18-degree setpoint"
+        n -> "#{n}\tReservoir Δ steady at 5, observation #{n}"
+      end)
+
+    result = %{
+      data.result
+      | payload: %{data.result.payload | "arguments" => args, "output" => output}
+    }
+
+    data = %{data | call: call, result: result}
+    {projected, [row]} = project(data, "When did the reservoir change?")
+    encoded = List.last(projected.entries).payload["output"]
+    assert encoded =~ "154\tReservoir Δ changed from 3 to 5"
+    assert row["source_bytes"] == byte_size(output)
+    assert row["view_bytes"] == byte_size(encoded)
+    assert row["source_bytes"] - row["view_bytes"] >= 2_000
+    assert row["omitted_lines"] == 0
+    [_header | parts] = String.split(encoded, "\n")
+    assert Enum.map_join(parts, "\n", &expand/1) == output
+
+    assert {_, []} = project(data, "Copy the entire equipment file.")
+    assert {_, []} = project(%{data | opts: Keyword.put(data.opts, :mode, :always)})
+    assert Test.requests(data.client) == []
+  end
+
   defp expand("[Lines " <> run) do
     [_, a, b, text] =
       Regex.run(~r/^(\d+)–(\d+), each (.+) \(read offset=\d+ limit=\d+\)\.\]$/u, run)
@@ -266,6 +304,7 @@ defmodule Lemieux.Extensions.SystemOne.EvidenceTest do
     end
 
     assert {_, []} = project(%{data | request: %{data.request | tools: []}})
+    assert {_, []} = project(%{data | ctx: %{data.ctx | original_entry?: &(&1 == data.call)}})
     required = %{required_entry_digests: %{data.result.id => "must deliver"}}
     assert {_, []} = project(%{data | request: %{data.request | context: required}})
     assert Test.requests(data.client) == []

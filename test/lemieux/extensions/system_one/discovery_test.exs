@@ -124,6 +124,36 @@ defmodule Lemieux.Extensions.SystemOne.DiscoveryTest do
     assert Test.requests(data.client) == []
   end
 
+  test "a repeated topic and a generic description cannot establish the operation", data do
+    [_, tool | _] = data.request.tools
+
+    tools = [
+      %{tool | name: "parcel_history", description: "Return the last parcel in transit."},
+      %{tool | name: "parcel_status", description: "Return parcel status."}
+    ]
+
+    for {goal, selection} <- [
+          {"Who handled the last parcel?", :manual},
+          {"Find the parcel_history operation", ["ops__parcel_history"]},
+          {"Find the parcel status", ["ops__parcel_status"]},
+          {"Use the ops server", :manual}
+        ] do
+      user = Entry.new(:user, %{"text" => goal})
+
+      ctx = %{
+        data.ctx
+        | prompt_entry: %{
+            id: user.id,
+            digest: Lemieux.RequestSnapshot.entry_digest(user),
+            authored?: true
+          }
+      }
+
+      req = %{data.request | tools: tools, entries: [user]}
+      assert Inference.selector([]).(req, ctx, 2) == selection
+    end
+  end
+
   test "one wide pass ranks names in stable order and never sends a later query", data do
     opts = [client: data.client, mode: :batched, features: [:wide_discovery]]
     pick = Inference.selector(opts)

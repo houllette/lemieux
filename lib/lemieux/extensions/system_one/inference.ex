@@ -189,7 +189,7 @@ defmodule Lemieux.Extensions.SystemOne.Inference do
   defp prepare(request, context, opts) do
     with {user, active} <- Decision.prompt(request, context),
          efforts = efforts(request, context, opts),
-         {:ok, verdict} <- route(user, active, context, opts, efforts) do
+         {:ok, verdict} <- route(request, user, active, context, opts, efforts) do
       {projected, views} = project(request, user, active, context, opts, verdict)
       commit(request, projected, effort(verdict, efforts), views, context, opts)
     else
@@ -234,10 +234,10 @@ defmodule Lemieux.Extensions.SystemOne.Inference do
   @risk "Could a quick answer easily miss a constraint, cause or conflicting observation?"
   @local %{"verbatim" => 0, "risk" => 0.5, "complex" => 0.5}
 
-  defp route(user, active, context, opts, efforts) do
-    evidence? = :evidence in opts[:features] and Enum.any?(active, &(&1.type == :tool_result))
-
-    if evidence? or efforts != [] do
+  defp route(request, user, active, context, opts, efforts) do
+    if efforts != [] or
+         (:evidence in opts[:features] and opts[:mode] in [:always, :batched, :shadow] and
+            Evidence.candidates(request, user, active, context, opts[:mode]) != []) do
       classify(user, active, context, opts, efforts) |> local_fallback(opts)
     else
       {:ok, @local}

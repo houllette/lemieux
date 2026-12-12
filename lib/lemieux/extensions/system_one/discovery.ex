@@ -27,18 +27,24 @@ defmodule Lemieux.Extensions.SystemOne.Discovery do
   def select(request, user, active, context, opts, limit) do
     limit = min(limit, 2)
 
-    if :wide_discovery in opts[:features] do
-      wide(request, user, active, context, opts, limit)
-    else
-      case focus(user, List.last(active)) do
-        nil ->
-          :manual
+    cond do
+      opts[:mode] == :auto and Enum.count_until(request.tools, &remote?/1, 65) > 64 ->
+        Decision.observe(context, :discovery, :large_catalog)
+        :manual
 
-        {id, goal} ->
-          pool = candidates(request.tools, goal)
-          names = choose(pool, id, goal, context, opts, limit)
-          suggest(context, id, names, opts)
-      end
+      :wide_discovery in opts[:features] ->
+        wide(request, user, active, context, opts, limit)
+
+      true ->
+        case focus(user, List.last(active)) do
+          nil ->
+            :manual
+
+          {id, goal} ->
+            pool = candidates(request.tools, goal)
+            names = choose(pool, id, goal, context, opts, limit)
+            suggest(context, id, names, opts)
+        end
     end
   end
 
@@ -63,7 +69,13 @@ defmodule Lemieux.Extensions.SystemOne.Discovery do
       record_shadow(context, id, names)
       :manual
     else
-      names
+      if names in [:manual, []] do
+        Decision.observe(context, :discovery, :abstained)
+        :manual
+      else
+        Decision.observe(context, :discovery, :suggested, %{tools: length(names)})
+        names
+      end
     end
   end
 
@@ -112,9 +124,11 @@ defmodule Lemieux.Extensions.SystemOne.Discovery do
     |> Enum.take(64)
   end
 
+  defp remote?(tool), do: Tool.descriptor(tool).origin["type"] == "mcp"
+
   defp summaries(tools) do
     tools
-    |> Stream.filter(&(Tool.descriptor(&1).origin["type"] == "mcp"))
+    |> Stream.filter(&remote?/1)
     |> Stream.map(fn tool ->
       %{
         "name" => Tool.name(tool),
@@ -129,7 +143,7 @@ defmodule Lemieux.Extensions.SystemOne.Discovery do
     |> String.split(~r/[^\p{L}\p{N}]+/u, trim: true)
     |> Enum.reject(
       &(String.length(&1) < 3 or
-          &1 in ~w(the for and with this from use tool list get find show search read all can you please how))
+          &1 in ~w(the for and with this from use tool list get find show search lookup fetch read all can you please how))
     )
     |> MapSet.new()
   end
@@ -139,7 +153,7 @@ defmodule Lemieux.Extensions.SystemOne.Discovery do
   defp choose([], _, _, _, _, _), do: :manual
 
   defp choose(pool, id, goal, context, opts, limit) do
-    match = unique_match(pool)
+    match = unique_match(pool, goal)
 
     if opts[:mode] in [:auto, :deterministic] or (opts[:mode] == :adaptive and match != :manual) do
       match
@@ -151,11 +165,32 @@ defmodule Lemieux.Extensions.SystemOne.Discovery do
     end
   end
 
-  # The name counts twice, its description once. A lone generic verb or
-  # an alphabetical tie cannot safely distinguish a capability.
-  defp unique_match([{score, _}, {score, _} | _]), do: :manual
-  defp unique_match([{score, item} | _]) when score >= 3, do: [item["name"]]
-  defp unique_match(_), do: :manual
+  # Generic description terms can break a numerical tie without identifying
+  # an operation. Require a name token distinguishing this tool from its
+  # siblings, or an explicit reference to the operation in the goal.
+  defp unique_match([{score, _}, {score, _} | _], _), do: :manual
+
+  defp unique_match([{score, item} | others], goal) when score >= 3 do
+    name = operation(item)
+    terms = MapSet.intersection(words(goal), words(name))
+
+    unique =
+      Enum.reduce(others, terms, fn {_, other}, acc ->
+        MapSet.difference(acc, words(operation(other)))
+      end)
+
+    if explicit?(goal, name) or MapSet.size(unique) > 0, do: [item["name"]], else: :manual
+  end
+
+  defp unique_match(_, _), do: :manual
+
+  defp operation(item),
+    do: item["name"] |> String.split("__", parts: 2) |> List.last() |> String.downcase()
+
+  defp explicit?(goal, name) do
+    String.contains?(name, "_") and
+      name in String.split(String.downcase(goal), ~r/[^\p{L}\p{N}_]+/u)
+  end
 
   # Keep a coarse question separate from each leaf. With 64 tools this
   # asks at most eight coarse and sixteen fine questions. One call per

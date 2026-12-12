@@ -1,12 +1,13 @@
 defmodule Lemieux.Extensions.SystemOne.Evidence do
   @moduledoc """
-  A deliberately narrow send view for investigations of numbered log files.
-  Only the first complete, unmodified built-in read of each log in this
-  prompt qualifies. A repeat or a window remains an ordinary expansion,
-  subject to the same permissions as the original read. The file can change.
+  A request-local view of an intact, numbered, first built-in read.
+  Local encoding works on repeated UTF-8 text independent of the filename
+  or task domain. Original transcript entries and later reads stay whole.
+  A window, exact reproduction or edit remains an ordinary request.
 
   Keep diagnostic lines with their neighbors regardless of scores. The
-  deterministic control encodes exact runs of repeated progress lines. A ranker can also
+  local policy encodes exact repetitions. Only a log investigation with
+  a separate evidence policy can send excerpts to a ranker. It can
   remove low-scoring blocks of other lines. It sees the complete optional
   text of such blocks or the view stays whole. It never writes an excerpt.
   The lexical safeguards cannot recognize every diagnostic format.
@@ -19,7 +20,7 @@ defmodule Lemieux.Extensions.SystemOne.Evidence do
   @diagnostic ~r/\b(error\w*|fail\w*|fatal|panic\w*|except\w*|assert\w*|warn\w*|expected|actual|exit\w*|timeout\w*|timed out|traceback|caused by|denied|passed|succeeded|success|recovered|retry\w*)\b/i
   @routine ~r/^\d+\t\s*(?:\[[^\]]{1,64}\]\s*)?(?:progress|heartbeat|keepalive|compiling|downloaded|uploading|building)\b/i
   @investigation ~r/\b(diagnos\w*|investigat\w*|why|triage|cause\w*|debug\w*|explain)\b/i
-  @exact ~r/\b(all|each|every|entire|full|complete|verbatim|exact|quote|copy|count|inventory|list|edit|replace|rewrite|translate|patch)\b/i
+  @exact ~r/\b(all|each|every|entire|full|complete|verbatim|exact\w*|quot\w*|copy|count\w*|inventory|list|edit\w*|replace|rewrite|translate|patch|modify|change the file|sum|enumerate)\b/i
   @blocks 8
   @max_logs 2
 
@@ -32,29 +33,54 @@ defmodule Lemieux.Extensions.SystemOne.Evidence do
           opts :: keyword()
         ) :: {Request.t(), [map()]}
   def project(request, user, active, context, opts) do
+    candidates = candidates(request, user, active, context, opts[:mode])
+
+    changes =
+      for entry <- candidates,
+          {:ok, replacement, report} <- [select(entry, user, context, opts)],
+          do: {entry.id, {replacement, report}}
+
+    apply_views(request, changes)
+  end
+
+  @doc false
+  @spec candidates(Request.t(), Entry.t(), [Entry.t()], map(), atom()) :: [Entry.t()]
+  def candidates(request, user, active, context, mode) do
     goal = user.payload["text"]
+    local? = mode == :deterministic
 
-    if Read in request.tools and goal =~ @investigation and not (goal =~ @exact) do
-      candidates = eligible(request, active)
-
-      changes =
-        for entry <- candidates,
-            {:ok, replacement, report} <- [select(entry, user, context, opts)],
-            do: {entry.id, {replacement, report}}
-
-      apply_views(request, changes)
+    if not (goal =~ @exact) and (local? or goal =~ @investigation) do
+      request
+      |> reads(active, context)
+      |> Enum.filter(fn %{payload: payload} ->
+        byte_size(payload["output"]) in 8_000..60_000 and
+          (local? or String.ends_with?(payload["arguments"]["path"], ".log"))
+      end)
+      |> Enum.take(@max_logs)
     else
-      {request, []}
+      []
     end
   end
 
-  defp eligible(request, active) do
+  @doc false
+  @spec reads(Request.t(), [Entry.t()], map()) :: [Entry.t()]
+  def reads(request, active, context) do
+    if Read in request.tools and Enum.any?(active, &(&1.type == :tool_result)) do
+      intact(request, active, context)
+    else
+      []
+    end
+  end
+
+  defp intact(request, active, context) do
+    original? = Map.get(context, :original_entry?, fn _ -> false end)
     required = request.context[:required_entry_digests] || %{}
     digest = Tool.descriptor(Read).digest
 
     calls =
-      for %Entry{type: :assistant, payload: %{"tool_calls" => calls}} <- active,
+      for %Entry{type: :assistant, payload: %{"tool_calls" => calls}} = entry <- active,
           is_list(calls),
+          original?.(entry),
           %{"name" => "read", "id" => id, "arguments" => args} <- calls,
           is_binary(id),
           into: %{},
@@ -67,8 +93,7 @@ defmodule Lemieux.Extensions.SystemOne.Evidence do
 
     reads
     |> Enum.uniq_by(& &1.payload["arguments"]["path"])
-    |> Enum.filter(&eligible?(&1, required, calls, digest))
-    |> Enum.take(@max_logs)
+    |> Enum.filter(&(eligible?(&1, required, calls, digest) and original?.(&1)))
   end
 
   defp eligible?(
@@ -92,8 +117,8 @@ defmodule Lemieux.Extensions.SystemOne.Evidence do
          digest
        )
        when is_binary(path) and map_size(args) == 1 and is_binary(output) and
-              byte_size(output) in 8_000..60_000 do
-    String.ends_with?(path, ".log") and not Map.has_key?(required, id) and calls[call] == args and
+              byte_size(output) in 1..60_000 do
+    not Map.has_key?(required, id) and calls[call] == args and
       not Enum.any?(~w(receipt structured_content content artifacts), &Map.has_key?(payload, &1)) and
       String.valid?(output) and not String.contains?(output, "byte line, cut at ")
   end
@@ -106,27 +131,44 @@ defmodule Lemieux.Extensions.SystemOne.Evidence do
     total = length(lines)
     diagnostics = for {text, n} <- lines, text =~ @diagnostic, do: n
 
-    with true <- total >= 32 and diagnostics != [],
-         true <- Enum.all?(lines, fn {line, n} -> String.starts_with?(line, "#{n}\t") end) do
+    local? = opts[:mode] == :deterministic
+
+    if total >= 32 and (local? or diagnostics != []) and numbered?(lines) do
       pinned = diagnostics |> Enum.flat_map(&Enum.to_list((&1 - 2)..(&1 + 2))) |> MapSet.new()
       pinned = Enum.reduce([1, total], pinned, &MapSet.put(&2, &1))
+      runs = runs(lines, local?)
 
-      runs = runs(lines)
-      pinned = link(lines, pinned, runs, user.payload["text"])
-
-      blocks =
-        lines
-        |> Enum.chunk_every(ceil(total / @blocks))
-        |> Enum.with_index(1)
-        |> Map.new(fn {chunk, n} ->
-          {"block_#{n}", Enum.reject(chunk, fn {_, i} -> MapSet.member?(pinned, i) end)}
-        end)
-
-      with {:ok, keep, method} <- choose(blocks, runs, entry, user, context, opts) do
-        render(entry, lines, MapSet.union(pinned, keep), method, runs)
-      end
+      if local?,
+        do: local(lines, pinned, runs, entry),
+        else: ranked({lines, pinned, runs}, entry, user, context, opts)
     else
-      _ -> :skip
+      :skip
+    end
+  end
+
+  # Never pass non-log text through linking or ranking. Every distinct
+  # line remains, independently of whether a keyword recognizes it.
+  defp local(lines, pinned, runs, entry) do
+    keep = for {_, n} <- lines, not Map.has_key?(runs, n), into: pinned, do: n
+    render(entry, lines, keep, "routine", runs)
+  end
+
+  defp numbered?(lines),
+    do: Enum.all?(lines, fn {line, n} -> String.starts_with?(line, "#{n}\t") end)
+
+  defp ranked({lines, pinned, runs}, entry, user, context, opts) do
+    pinned = link(lines, pinned, runs, user.payload["text"])
+
+    blocks =
+      lines
+      |> Enum.chunk_every(ceil(length(lines) / @blocks))
+      |> Enum.with_index(1)
+      |> Map.new(fn {chunk, n} ->
+        {"block_#{n}", Enum.reject(chunk, fn {_, i} -> MapSet.member?(pinned, i) end)}
+      end)
+
+    with {:ok, keep, method} <- choose(blocks, runs, entry, user, context, opts) do
+      render(entry, lines, MapSet.union(pinned, keep), method, runs)
     end
   end
 
@@ -192,7 +234,7 @@ defmodule Lemieux.Extensions.SystemOne.Evidence do
         sum -> sum + byte_size(line)
       end
 
-    if opts[:mode] == :deterministic or (opts[:mode] == :adaptive and optional_bytes < 2_000) do
+    if opts[:mode] == :adaptive and optional_bytes < 2_000 do
       {:ok, line_numbers(other), "routine"}
     else
       with {:ok, keep, separated?} <- rank(blocks, other, entry, user, context, opts) do
@@ -245,18 +287,18 @@ defmodule Lemieux.Extensions.SystemOne.Evidence do
   # A label such as "progress" is not a reason to discard the rest of a
   # line. Only encode runs that can be described exactly, including the
   # special case where the trailing counter is the source line number.
-  defp runs(lines) do
+  defp runs(lines, local?) do
     lines
-    |> Enum.chunk_by(&pattern/1)
+    |> Enum.chunk_by(&pattern(&1, local?))
     |> Enum.flat_map(fn [first | _] = group ->
-      key = pattern(first)
+      key = pattern(first, local?)
       if key && length(group) >= 4, do: Enum.map(group, &{elem(&1, 1), key}), else: []
     end)
     |> Map.new()
   end
 
-  defp pattern({line, n}) do
-    if line =~ @routine do
+  defp pattern({line, n}, local?) do
+    if local? or line =~ @routine do
       [_, body] = String.split(line, "\t", parts: 2)
       counter = Integer.to_string(n)
 
@@ -305,6 +347,8 @@ defmodule Lemieux.Extensions.SystemOne.Evidence do
         "id" => entry.id,
         "source_digest" => RequestSnapshot.entry_digest(entry),
         "view_digest" => RequestSnapshot.entry_digest(view),
+        "source_bytes" => byte_size(entry.payload["output"]),
+        "view_bytes" => byte_size(output),
         "method" => method,
         "ranges" => ranges,
         "compressed_lines" => compressed,
