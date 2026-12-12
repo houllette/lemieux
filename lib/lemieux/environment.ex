@@ -88,6 +88,9 @@ defmodule Lemieux.Environment do
   @spec file_error(reason :: term(), environment :: t(), cwd :: Path.t(), path :: Path.t()) ::
           String.t()
   def file_error(reason, environment, cwd, path) do
+    # OTP treats a three-tuple as {line, module, reason} and calls that module.
+    # A host's transport failure can have the same shape and contain private data.
+    reason = if is_atom(reason), do: reason, else: :eio
     message = :file.format_error(reason) |> IO.iodata_to_binary()
 
     if reason in [:eacces, :eperm] and

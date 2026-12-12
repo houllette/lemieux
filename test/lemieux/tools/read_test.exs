@@ -4,7 +4,7 @@ defmodule Lemieux.Tools.ReadTest do
   alias Lemieux.Tools.Read
 
   defmodule FilesOnlyEnvironment do
-    def read_file(_state, _cwd, _path), do: {:error, :eisdir}
+    def read_file(reason, _cwd, _path), do: {:error, reason}
   end
 
   @moduletag :tmp_dir
@@ -66,6 +66,16 @@ defmodule Lemieux.Tools.ReadTest do
     assert message =~ "no such file"
   end
 
+  test "structured host failures return a file error without transport details", %{ctx: ctx} do
+    for reason <- [{:docker, 1, "private detail"}, {:transport, "private detail"}, %{status: 1}] do
+      context = %{ctx | environment: {FilesOnlyEnvironment, reason}}
+      assert {:error, "note.txt: I/O error"} = Read.run(%{"path" => "note.txt"}, context)
+    end
+
+    context = %{ctx | environment: {FilesOnlyEnvironment, :etimedout}}
+    assert {:error, "note.txt: connection timed out"} = Read.run(%{"path" => "note.txt"}, context)
+  end
+
   test "a directory lists one sorted level with type markers", %{tmp_dir: tmp_dir, ctx: ctx} do
     File.mkdir_p!(Path.join(tmp_dir, "sub/nested"))
     File.write!(Path.join(tmp_dir, "sub/b.txt"), "b")
@@ -88,7 +98,7 @@ defmodule Lemieux.Tools.ReadTest do
   end
 
   test "a files-only host environment gets an actionable directory error", %{ctx: ctx} do
-    ctx = Map.put(ctx, :environment, FilesOnlyEnvironment)
+    ctx = %{ctx | environment: {FilesOnlyEnvironment, :eisdir}}
 
     assert {:error, message} = Read.run(%{"path" => "sub"}, ctx)
     assert message == "sub: directory listing is not supported here"

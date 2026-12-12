@@ -515,6 +515,10 @@ its first 8 KB) instead of decoding it, hides the `\r` of CRLF line endings,
 cuts a line longer than 2,000 bytes, and stops at a line boundary with
 `continue with offset=N` when the window passes its byte cap.
 
+If a host environment returns a structured file error, `read`, `write` and
+`edit` report the path and a generic I/O error. Transport details stay out
+of the tool result. Standard file error atoms retain their usual messages.
+
 In a session, `write` replaces an existing file only when the session has seen
 it — read, written or edited it — and it has not changed since
 (`Lemieux.Tool.FileState`); otherwise it asks the model to read the file first.

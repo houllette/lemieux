@@ -11,6 +11,8 @@ API.
 
 - Compaction stops on account errors, including quota and billing failures
   reported as HTTP 429. Temporary rate limits still get one retry. (#263)
+- File tools report structured errors from embedded environments as I/O
+  errors and keep transport details private. (#264)
 - [System One inference](docs/configuration.md#system-one-inference) runs
   locally by default in `lmx` and `Lemieux.Extensions.coding/3`. It encodes
   exact repeats in file reads and suggests clear matches from hidden MCP
