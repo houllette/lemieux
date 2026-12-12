@@ -102,12 +102,11 @@ once, under `"systemone_providers"` in the lmx config file
 `Lemieux.CLI.SystemOne`; this example only builds the request
 (`ResearchExtension.SystemOne`).
 
-- With no `provider:`, discovery switches itself on with the automatic
-  choice: TypeSafe when `JEV_API_KEY` is nonempty or a key is saved as
-  `systemone_providers.typesafe.api_key` (the environment wins), or Ixway
-  when `systemone_providers.ixway` names a model and the gateway is
-  configured. With neither, the pipeline opens the deterministic search
-  shortlist.
+- With no `provider:`, discovery inherits `systemone_provider`. Without
+  a shared name, it looks for an Ixway endpoint with a model, then a
+  TypeSafe key in `JEV_API_KEY` or `systemone_providers.typesafe.api_key`.
+  If the automatic choice is unavailable, the pipeline uses the deterministic
+  search shortlist.
 - `discovery: [provider: "NAME"]` selects any entry of `systemone_providers`.
   A named provider that cannot be used (undeclared, or missing its key or
   model) stops the run before search with the reason. It never falls back to
@@ -274,10 +273,9 @@ in the environment, for example `RESEARCH_MODEL=openai:gpt-5-mini` with
 `OPENAI_API_KEY`. `RESEARCH_EFFORT` sets the reasoning effort (`max` on
 Ixway, the provider's default otherwise). The Brave key comes from
 `BRAVE_SEARCH_API_KEY`, or from `~/.lmx/config.json` when the variable is
-unset. A guided arm's System One provider is the `systemone_providers` entry
-`RESEARCH_SYSTEMONE_PROVIDER` names, or, with the variable unset, the
-automatic choice (TypeSafe with `JEV_API_KEY` or a saved key, as the recorded
-campaigns ran). The bench hands the resolved provider to the pipeline as
+unset. A guided arm uses `RESEARCH_SYSTEMONE_PROVIDER` if set, then
+`systemone_provider`, then the built-in selection. The bench hands the resolved
+provider to the pipeline as
 `discovery: [provider: provider]`. Keys in the environment are enough: the
 scripts read that file only if it exists. They read it whatever `LMX_CONFIG`
 says, because the v5 command below sets `LMX_CONFIG=none`, which turns off

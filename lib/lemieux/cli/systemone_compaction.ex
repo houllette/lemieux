@@ -14,9 +14,9 @@ defmodule Lemieux.CLI.SystemOneCompaction do
   `provider`, `economics`, `max_evaluations`, `max_cost_usd` and
   `reservation_per_call_usd`. The providers themselves — TypeSafe, an Ixway
   gateway, anything that speaks `POST /v1/systemone` — are declared once in
-  `"systemone_providers"` and shared with every other feature that asks a
-  System One model; `Lemieux.CLI.SystemOne` resolves them. A provider entry
-  this step does not select neither switches it on nor receives anything.
+  `systemone_providers`. Set `systemone_provider` once or override it here
+  with `systemone_compaction.provider`. `Lemieux.CLI.SystemOne` resolves
+  the choice without contacting the destination.
 
   In `auto` mode the step is on only when the selected provider is complete;
   in `apply` and `shadow` an incomplete provider stops the start, naming the
@@ -103,8 +103,7 @@ defmodule Lemieux.CLI.SystemOneCompaction do
   end
 
   @doc """
-  Resolves the provider `systemone_compaction.provider` selects, without
-  contacting it (`Lemieux.CLI.SystemOne.provider/3`).
+  Resolves the compaction override or shared default without contacting it (`Lemieux.CLI.SystemOne.provider/3`).
   """
   @spec provider(config :: Config.t() | nil, ixway_endpoint :: String.t() | nil) ::
           {:ok, SystemOne.provider()} | {:unavailable, String.t()}

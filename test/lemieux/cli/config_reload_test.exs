@@ -75,6 +75,23 @@ defmodule Lemieux.CLI.ConfigReloadTest do
     assert_receive {:config_reload_notice, _, :info, []}
   end
 
+  test "adding a shared provider defers its definitions and compaction changes together", ctx do
+    save(ctx.path, %{
+      "version" => 1,
+      "systemone_provider" => "local",
+      "systemone_providers" => %{
+        "local" => %{"base_url" => "http://localhost", "model" => "fast"}
+      }
+    })
+
+    assert :ok = ConfigReload.poll(ctx.watcher)
+    assert_receive {:config_reload_notice, _, :warning, [notice]}
+    assert notice =~ "Restart lmx"
+    assert notice =~ "systemone_compaction"
+    assert notice =~ ~r/\bsystemone_provider\b/
+    assert Session.request_hooks(ctx.session) == []
+  end
+
   test "busy turns retain hooks until idle and malformed or new-schema saves retain working state",
        ctx do
     original = fn request, _context -> {:ok, request} end

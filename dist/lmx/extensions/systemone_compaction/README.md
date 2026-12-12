@@ -28,11 +28,11 @@ schemas runs independently of this extension and its provider.
 
 ## When it runs, and what it sends
 
-It sends nothing until it is given a provider. In `lmx`,
-`"systemone_compaction"` holds the choice (`provider`), the `mode` and the
-budget, and `"systemone_providers"`, shared with the other features that
-ask a System One model, holds what each provider
-needs. `mode` defaults to `"auto"`, which switches the extension on, with no
+In `lmx`, [`systemone_provider`](../../../../docs/configuration.md#system-one-providers)
+sets the default for all System One scoring. `systemone_compaction.provider`
+overrides that choice for compaction. Declare custom connections in
+`systemone_providers` and set the compaction mode and budget in
+`systemone_compaction`. `mode` defaults to `"auto"`, which switches the extension on, with no
 other setting, as soon as the selected provider is complete. Two providers
 are built in:
 
@@ -47,8 +47,8 @@ are built in:
 Any other name is a provider declared in `systemone_providers`: a
 `base_url` that implements `POST /v1/systemone`, with an optional key, extra
 headers, a model and a tariff — an open model on your own machine, or a
-vendor's decision API. A declared provider is never selected by default and
-receives nothing until `provider` names it; see [Providers](#providers) and
+vendor's decision API. A custom service only receives requests when
+named in the shared setting or the compaction override. See [Providers](#providers) and
 [Declaring a provider](../../../../docs/compaction.md#declaring-a-provider).
 
 The installed `lmx` never reads a working directory's `.env`, so a repository

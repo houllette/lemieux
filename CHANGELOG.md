@@ -13,8 +13,10 @@ API.
   locally by default in `lmx` and `Lemieux.Extensions.coding/3`. It encodes
   exact repeats in file reads and suggests clear matches from hidden MCP
   catalogs. Set `"systemone_inference": {"mode": "off"}` or pass
-  `systemone_inference: false` to disable it. A separate destination
-  enables scoring. Embedders can verify typed records across sources
+  `systemone_inference: false` to disable it. Set `systemone_provider` once
+  for compaction, inference and the computer-use and research examples.
+  Each can override that choice. Existing feature-specific settings still
+  apply only to their feature. Embedders can verify typed records across sources
   with local parsing and optional Clairic extraction.
 - Interrupted helper requests now leave an unknown charge across resume.
   A session with a dollar limit blocks further spending in that case.

@@ -2,9 +2,9 @@ defmodule Lemieux.CLI.SystemOneInference do
   @moduledoc """
   Automatic local savings and explicit destination selection for inference.
 
-  This is separate from compaction. A provider configured for metadata-only
-  compaction does not imply permission to send parts of logs or an MCP tool
-  description. There is no automatic destination and no destination fallback.
+  A named inference override wins over `systemone_provider`. A key or
+  compaction-only provider does not authorize inference to send user
+  goals and tool descriptions. Never reroute on failure.
   """
 
   alias Lemieux.CLI.{Config, SystemOne}
@@ -32,15 +32,41 @@ defmodule Lemieux.CLI.SystemOneInference do
     "timeout_ms" => :timeout_ms
   }
 
+  @doc "Returns the inference policy with its shared default, without resolving credentials."
+  @spec settings(config :: Config.t() | nil) :: map()
+  def settings(config) do
+    inherit(
+      Config.get(config, "systemone_inference", %{}),
+      Config.get(config, "systemone_provider")
+    )
+  end
+
+  # Adding a shared route must preserve a deliberately local feature set.
+  defp inherit(settings, nil), do: settings
+
+  defp inherit(settings, name) do
+    mode = Map.get(settings, "mode", "auto")
+
+    local? =
+      mode in ["off", "deterministic"] or
+        (mode == "auto" and settings["features"] == ["log_runs"])
+
+    if local?, do: settings, else: Map.put_new(settings, "provider", name)
+  end
+
   @doc "Checks the declared data flows before resolving any provider secrets."
-  @spec validate(settings :: map(), providers :: map()) :: :ok | {:error, String.t()}
-  def validate(%{"provider" => name}, _) when not is_binary(name),
+  @spec validate(settings :: map(), providers :: map(), shared :: String.t() | nil) ::
+          :ok | {:error, String.t()}
+  def validate(settings, providers, shared \\ nil)
+
+  def validate(%{"provider" => name}, _, _) when not is_binary(name),
     do: invalid("provider", "Choose a named destination or omit the field.")
 
-  def validate(%{"features" => names}, _) when not is_list(names),
+  def validate(%{"features" => names}, _, _) when not is_list(names),
     do: invalid("features", "Choose an array of features or omit the field.")
 
-  def validate(settings, providers) do
+  def validate(settings, providers, shared) do
+    settings = inherit(settings, shared)
     mode = Map.get(settings, "mode", "auto")
 
     cond do
@@ -81,7 +107,7 @@ defmodule Lemieux.CLI.SystemOneInference do
   defp validate_destination(mode, nil, _) when mode in ["auto", "off", "deterministic"], do: :ok
 
   defp validate_destination(_, nil, _),
-    do: invalid("provider", "A scored mode needs an explicit provider.")
+    do: invalid("provider", "Set systemone_provider or choose an inference provider.")
 
   defp validate_destination(_, name, providers) do
     if name in ["typesafe", "ixway"] or (name != "auto" and Map.has_key?(providers, name)),
@@ -106,7 +132,7 @@ defmodule Lemieux.CLI.SystemOneInference do
   @spec spec(config :: Config.t() | nil, ixway_endpoint :: String.t() | nil) ::
           {:ok, {module(), keyword()} | nil} | {:error, String.t()}
   def spec(config, ixway_endpoint) do
-    settings = Config.get(config, "systemone_inference", %{})
+    settings = settings(config)
     mode = mode(config)
 
     if mode == "off", do: {:ok, nil}, else: resolve(mode, settings, config, ixway_endpoint)

@@ -259,28 +259,22 @@ naming the new ones; see [Moving from Jev compaction](#moving-from-jev-compactio
 
 ### Choosing a provider
 
-Choosing a provider is separate from configuring one, the way `"web_search"`
-and `"web_search_providers"` divide search. `"systemone_providers"` declares
-each System One provider once, under a name of your choosing, with what it
-needs; the list is shared by every feature that asks such a model, and each
-feature picks its own from it. For this step, `"systemone_compaction"` holds
-the choice and the budget:
+Set [`systemone_provider`](configuration.md#system-one-providers) once for
+compaction, inference and the computer-use and research examples. To
+configure compaction alone, set `systemone_compaction.provider`. This
+also overrides a shared choice. Both settings refer to providers declared
+in `systemone_providers` or to a built-in provider.
 
 ```json
 {
-  "systemone_compaction": {"mode": "auto", "provider": "local"},
+  "systemone_compaction": {"provider": "local"},
   "systemone_providers": {
     "local": {"base_url": "http://127.0.0.1:11434", "model": "clef-flash",
-              "input_per_million": 0.0, "output_per_million": 0.0},
-    "typesafe": {"api_key": "…"}
+              "input_per_million": 0.0, "output_per_million": 0.0}
   }
 }
 ```
 
-`provider` names the one the evaluations go to. The computer-use and
-research examples select theirs from the same list
-([System One providers](configuration.md#system-one-providers)), so a small
-local model can serve compaction while a stronger one picks browser actions.
 Two are built in, and need an entry only to change what they default to:
 
 - **`typesafe`**, TypeSafe's hosted service at `https://api.typesafe.ai`. Its
@@ -299,12 +293,10 @@ provider](#declaring-a-provider)): a service that implements
 `POST /v1/systemone`, which can be a model on your own machine, keeping the
 excerpts described below off anyone else's servers.
 
-With no `provider` (or `"provider": "auto"`), `lmx` chooses between the two
-built-in ones: Ixway when its endpoint and a model are both set, TypeSafe
-when its key is. A declared provider is never chosen that way: its entry
-switches nothing on and sends nothing until `provider` names it, so it can
-sit in the file before you want it. There is no fallback from one provider
-to another.
+An omitted `provider` or `"provider": "auto"` inherits `systemone_provider`.
+With neither name set, `lmx` selects Ixway when its endpoint and a model
+are set, otherwise TypeSafe when its key is available. A declared custom
+provider only receives requests when named. No failure changes the choice.
 
 `"mode"` defaults to `"auto"`, which switches the step on, with no other
 setting, as soon as the selected provider is complete, and leaves it off

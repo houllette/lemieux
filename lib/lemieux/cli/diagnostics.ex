@@ -7,7 +7,7 @@ defmodule Lemieux.CLI.Diagnostics do
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.ProviderAccess
   alias Lemieux.CLI.ProviderMux
-  alias Lemieux.CLI.SystemOneCompaction
+  alias Lemieux.CLI.SystemOneInference
   alias Lemieux.Extensions.Permissions
   alias Lemieux.Extensions.Workspace.Discovery
   alias Lemieux.ModelSpec
@@ -29,7 +29,8 @@ defmodule Lemieux.CLI.Diagnostics do
           effective_limits(prepared.harness)
         ),
       "compatibility" => Compatibility.report(prepared.harness.workspace),
-      "systemone_compaction" => systemone_compaction(options),
+      "systemone_provider" => Config.get(options.config, "systemone_provider"),
+      "systemone_compaction" => systemone_compaction(options.config, prepared.harness),
       "systemone_inference" => systemone_inference(options.config, prepared.harness),
       "agent_memory" => agent_memory(prepared.harness),
       "configuration" => configuration(options),
@@ -53,7 +54,7 @@ defmodule Lemieux.CLI.Diagnostics do
   @discovery ~w(discovery wide_discovery)
 
   defp systemone_inference(config, harness) do
-    settings = Config.get(config, "systemone_inference", %{})
+    settings = SystemOneInference.settings(config)
     configured = Map.get(settings, "mode", "auto")
     entry = Enum.find(harness.applied, &(&1["module"] == inspect(@inference)))
 
@@ -246,25 +247,23 @@ defmodule Lemieux.CLI.Diagnostics do
                   LMX_MAX_TURNS LMX_MAX_REQUESTS LMX_MAX_COST_USD
                   LMX_MAX_TOTAL_REQUESTS LMX_MAX_TOTAL_COST_USD)
 
-  # Where the compaction scorer's requests go, by provider name: the one
-  # assurance a person who pointed the step at their own machine wants from
-  # this report. The name alone — never a key, an endpoint or the extension's
-  # described options, which the explanation deliberately does not copy
-  # (`Lemieux.Harness.Explanation`). In `auto` mode a `nil` provider is the
-  # step staying off.
-  defp systemone_compaction(options) do
-    disabled? = "systemone_compaction" in Config.get(options.config, "disabled_extensions", [])
-    settings = Config.get(options.config, "systemone_compaction", %{})
+  # Report the provider the host actually installed. Resolving it again
+  # would report a destination even in a host without the bundled step.
+  defp systemone_compaction(config, harness) do
+    disabled? = "systemone_compaction" in Config.get(config, "disabled_extensions", [])
+    settings = Config.get(config, "systemone_compaction", %{})
     mode = if disabled?, do: "off", else: Map.get(settings, "mode", "auto")
 
-    %{"mode" => mode, "provider" => if(mode != "off", do: selected_provider(options))}
-  end
+    provider =
+      Enum.find_value(harness.applied, fn
+        %{"module" => "LemieuxSystemOneCompaction", "active" => true, "options" => opts} ->
+          opts["provider"]
 
-  defp selected_provider(options) do
-    case SystemOneCompaction.provider(options.config, options.ixway) do
-      {:ok, %{name: name}} -> name
-      {:unavailable, _reason} -> nil
-    end
+        _ ->
+          nil
+      end)
+
+    %{"mode" => mode, "provider" => provider}
   end
 
   defp configuration(options) do

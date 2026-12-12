@@ -33,10 +33,10 @@ defmodule Lemieux.CLI.Config do
   what it can use (TypeSafe's address is fixed, Ixway's key stays in the
   `ixway` section beside the gateway it opens), and any other name as a
   `base_url` that speaks `POST /v1/systemone` with an optional key, header
-  set, model and tariff. Each feature that asks such a model selects one by
-  name, compaction with `systemone_compaction.provider`; an entry nobody
-  selects receives nothing. `Lemieux.CLI.SystemOne` resolves the choice. The
-  compaction step was called Jev compaction until it could reach any
+  set, model and tariff. `systemone_provider` selects a shared default.
+  A feature can override it by name. A compaction-only selection grants no
+  other feature access to that provider. `Lemieux.CLI.SystemOne` resolves
+  the choice. The step was called Jev compaction until it could reach any
   provider; `"jev_compaction"` is now refused with a sentence naming the new
   keys, since ignoring it would quietly switch the step off.
 
@@ -134,7 +134,7 @@ defmodule Lemieux.CLI.Config do
   @fields ~w(version model providers base_url ixway system sessions_dir context_window web_search
              web_search_providers web_fetch mouse project_mcp delegate a2a_peers theme themes keys processing startup_animation extensions disabled_extensions
              auto_compaction compaction_window_cap compaction_price_tiers keep_recent_tokens summary_model systemone_compaction systemone_inference
-             systemone_providers max_turns max_requests max_cost_usd max_total_requests max_total_cost_usd scrub_credentials credential_allowlist hooks
+             systemone_provider systemone_providers max_turns max_requests max_cost_usd max_total_requests max_total_cost_usd scrub_credentials credential_allowlist hooks
              permissions sandbox mcp_servers mcp_discovery plugin_dirs marketplaces plugins
              extension_options scout_model verify continuation input_modalities notifications program_status_title rex_tab_name
              skills capture watches learning agent_memory)
@@ -142,7 +142,7 @@ defmodule Lemieux.CLI.Config do
   # could send a request somewhere other than where the file meant, or
   # without the credential it meant to supply.
   @routing_fields ~w(model providers base_url ixway systemone_compaction systemone_inference
-                     systemone_providers)
+                     systemone_provider systemone_providers)
   @retired_fields %{
     "api_keys" => "keys now live in providers.NAME.api_key",
     "preferred_models" => "per-provider models now live in providers.NAME.model",
@@ -1084,6 +1084,10 @@ defmodule Lemieux.CLI.Config do
   defp valid_field?("compaction_price_tiers", value), do: valid_price_tiers?(value)
   defp valid_field?("systemone_compaction", value), do: is_map(value)
   defp valid_field?("systemone_inference", value), do: is_map(value)
+
+  defp valid_field?("systemone_provider", value),
+    do: value != "auto" and valid_backend_name?(value)
+
   defp valid_field?("systemone_providers", value), do: is_map(value)
   defp valid_field?("base_url", value), do: valid_base_url?(value)
   defp valid_field?("web_search", value), do: value in ["brave", "none"]
@@ -1316,11 +1320,14 @@ defmodule Lemieux.CLI.Config do
     inference = Map.get(settings, "systemone_inference", %{})
     providers = Map.get(settings, "systemone_providers", %{})
 
-    with :ok <- moved_systemone_field(section),
+    with :ok <-
+           systemone_selection(settings["systemone_provider"], providers, "systemone_provider"),
+         :ok <- moved_systemone_field(section),
          :ok <- known_fields(section, @systemone_fields, "systemone_compaction section"),
          :ok <- each_field(section, "systemone_compaction", &systemone_field/2),
          :ok <- systemone_budget(section, "systemone_compaction"),
-         :ok <- systemone_selection(section, providers),
+         :ok <-
+           systemone_selection(section["provider"], providers, "systemone_compaction.provider"),
          :ok <- known_fields(inference, @inference_fields, "systemone_inference section"),
          :ok <-
            each_field(
@@ -1329,7 +1336,7 @@ defmodule Lemieux.CLI.Config do
              &systemone_field/2
            ),
          :ok <- systemone_budget(inference, "systemone_inference") do
-      SystemOneInference.validate(inference, providers)
+      SystemOneInference.validate(inference, providers, settings["systemone_provider"])
     end
   end
 
@@ -1393,16 +1400,16 @@ defmodule Lemieux.CLI.Config do
   # Checked here, once both sections are known to be well formed. The name is
   # not echoed: it passed the name check, but so might a pasted key. The two
   # built-in providers need no entry; any other name does.
-  defp systemone_selection(%{"provider" => name}, entries)
-       when name not in ["auto" | @systemone_builtin] do
+  defp systemone_selection(name, entries, field)
+       when name not in [nil, "auto" | @systemone_builtin] do
     expect(
       Map.has_key?(entries, name),
-      "systemone_compaction.provider",
+      field,
       "It names a provider systemone_providers does not declare."
     )
   end
 
-  defp systemone_selection(_section, _entries), do: :ok
+  defp systemone_selection(_name, _entries, _field), do: :ok
 
   defp validate_systemone_providers(providers) do
     Enum.reduce_while(providers, :ok, fn {name, settings}, :ok ->

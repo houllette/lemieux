@@ -10,11 +10,9 @@ defmodule ResearchExtension.SystemOne do
   `Lemieux.CLI.SystemOne` resolves them; this module only builds the
   request. `provider:` selects one:
 
-  - absent (or `"auto"`): the automatic choice from the lmx config file —
-    TypeSafe when `JEV_API_KEY` or `systemone_providers.typesafe.api_key` is
-    set, Ixway when its endpoint and a model are. Nothing configured is
-    `:unavailable`, and discovery stays off, as it did when only a Jev key
-    could switch it on.
+  - absent (or `"auto"`) inherits `systemone_provider`. Without a shared
+    name, resolution looks for an Ixway endpoint and model, then a
+    TypeSafe key. An unavailable automatic choice leaves discovery off.
   - a name: that entry of `"systemone_providers"`. A name that cannot be
     used (undeclared, no key, no model) is `{:error, sentence}`: the person
     asked for that provider, and quietly running without discovery would

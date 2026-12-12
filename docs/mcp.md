@@ -360,8 +360,8 @@ restores the earlier library recipe unless the host explicitly requests
 discovery. The CLI keeps its own `mcp_discovery` setting.
 
 [System One inference](configuration.md#system-one-inference) can suggest
-one clear local match when discovery hides schemas. With a named inference
-provider, automatic mode can suggest up to two tools from a single batch
+one clear local match when discovery hides schemas. With `systemone_provider`
+or an inference override, it can suggest up to two tools from a single batch
 of up to 64 hidden tools. Larger catalogs stay manual. When a strict
 multiword search is empty, `near_matches` offers partial matches for review.
 Searching alone never commits those names.

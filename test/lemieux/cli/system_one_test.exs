@@ -43,6 +43,22 @@ defmodule Lemieux.CLI.SystemOneTest do
     assert {:ok, %{name: "small", model: "nimble"}} = SystemOne.provider(@config, "small")
   end
 
+  test "a shared choice precedes built-in discovery and explicit choices still win" do
+    System.put_env("JEV_API_KEY", "unrelated-hosted-key")
+    config = put_in(@config.settings["systemone_provider"], "small")
+
+    for selection <- [nil, "auto"] do
+      assert {:ok, %{name: "small", api_key: nil}} = SystemOne.provider(config, selection)
+    end
+
+    assert {:ok, %{name: "strong"}} = SystemOne.provider(config, "strong")
+
+    incomplete =
+      update_in(config.settings["systemone_providers"]["small"], &Map.delete(&1, "model"))
+
+    assert {:unavailable, _} = SystemOne.provider(incomplete, nil)
+  end
+
   test "a refusal names the field or flag that made the selection" do
     assert {:unavailable, reason} =
              SystemOne.provider(@config, "elsewhere", selected_by: "--systemone-provider")

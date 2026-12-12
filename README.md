@@ -258,9 +258,11 @@ check runs through the same command policy. `"verify": false` in
   System One service, which can be an open model on your own machine.
   [System One inference](docs/configuration.md#system-one-inference) runs
   locally by default. It encodes repeated lines in file reads and can
-  suggest a tool from a hidden MCP catalog. Naming an inference provider
-  lets it see a qualifying goal and tool summaries. Advanced features can
-  also send log excerpts or a search query. Shadow mode sends data too.
+  suggest a tool from a hidden MCP catalog. Set
+  [`systemone_provider`](docs/configuration.md#system-one-providers) once
+  for both features, or choose a provider per feature. Inference scoring
+  sends eligible questions and tool summaries. Advanced features can send
+  log excerpts or a search query. Shadow mode sends data too.
 
 The [trust model](SECURITY.md#what-lmx-trusts-by-default) lists exactly what is
 guarded and what is not.

@@ -35,6 +35,42 @@ defmodule Lmx.SystemOneInferenceTest do
     }
   }
 
+  @shared %{
+    "version" => 1,
+    "systemone_provider" => "local",
+    "systemone_providers" => @settings["systemone_providers"],
+    "mcp_servers" => %{"sample" => %{"command" => "unstarted"}}
+  }
+
+  test "one setting supplies both scorers and each override only changes its own feature",
+       %{tmp_dir: dir} do
+    settings =
+      @shared
+      |> put_in(["systemone_providers", "other"], %{
+        "base_url" => "http://localhost:3030",
+        "model" => "other-model"
+      })
+      |> put_in(["systemone_providers", "incomplete"], %{"base_url" => "http://localhost:3031"})
+
+    for {override, compact, infer} <- [
+          {%{}, "local", "local"},
+          {%{"systemone_compaction" => %{"provider" => "other"}}, "other", "local"},
+          {%{"systemone_inference" => %{"provider" => "other"}}, "local", "other"},
+          {%{"systemone_compaction" => %{"provider" => "incomplete"}}, nil, "local"},
+          {%{"systemone_inference" => %{"provider" => "incomplete"}}, "local", nil},
+          {%{"systemone_compaction" => %{"mode" => "off"}}, nil, "local"},
+          {%{"systemone_inference" => %{"mode" => "off"}}, "local", nil}
+        ] do
+      {options, prepared} = prepare(dir, Map.merge(settings, override))
+      report = Diagnostics.report(options, prepared)
+      assert report["systemone_provider"] == "local"
+      assert report["systemone_compaction"]["provider"] == compact
+      assert report["systemone_inference"]["provider"] == infer
+      assert report["systemone_inference"]["may_contact_provider"] == not is_nil(infer)
+      refute JSON.encode!(report) =~ "127.0.0.1:19099"
+    end
+  end
+
   test "release host installs explicit features, reports no URL and leaves compaction off", %{
     tmp_dir: dir
   } do
@@ -148,19 +184,25 @@ defmodule Lmx.SystemOneInferenceTest do
     assert {:error, reason} = SystemOneInference.spec(%Config{settings: settings}, nil)
     assert reason =~ "local"
 
-    settings = Map.put(settings, "systemone_inference", %{"provider" => "local"})
-    {options, prepared} = prepare(dir, settings)
-    report = Diagnostics.report(options, prepared)["systemone_inference"]
-    assert report["active"]
-    assert report["mode"] == "auto"
-    assert report["reason"] == "provider_unavailable"
-    assert report["features"] == ["log_runs", "discovery"]
-    refute report["may_contact_provider"]
-    refute report["provider"]
+    override = Map.put(settings, "systemone_inference", %{"provider" => "local"})
+    shared = put_in(@shared["systemone_providers"], settings["systemone_providers"])
+
+    for config <- [override, shared] do
+      {options, prepared} = prepare(dir, config)
+      assert {:ok, nil} = SystemOneCompaction.spec(options.config, nil)
+      report = Diagnostics.report(options, prepared)["systemone_inference"]
+      assert report["active"]
+      assert report["mode"] == "auto"
+      assert report["reason"] == "provider_unavailable"
+      assert report["features"] == ["log_runs", "discovery"]
+      refute report["may_contact_provider"]
+      refute report["provider"]
+    end
   end
 
   test "changing the shared route while inference is active requires a restart", %{tmp_dir: dir} do
-    {options, _} = prepare(dir, @settings)
+    settings = Map.delete(@shared, "mcp_servers")
+    {options, _} = prepare(dir, settings)
     runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
     start_supervised!({Lemieux.Supervisor, name: runtime})
 
@@ -174,14 +216,14 @@ defmodule Lmx.SystemOneInferenceTest do
 
     {:ok, watcher} = ConfigReload.start(session, self(), options)
 
-    next =
-      Map.put(@settings, "systemone_compaction", %{"provider" => "local", "mode" => "shadow"})
+    next = put_in(settings, ["systemone_providers", "local", "model"], "changed")
 
     File.write!(Config.path(options.config), JSON.encode!(next))
     assert :ok = ConfigReload.poll(watcher)
     assert Lemieux.Session.request_hooks(session) == []
     assert_receive {:config_reload_notice, ^session, :warning, [notice]}
     assert notice =~ "Restart lmx"
+    assert notice =~ "systemone_providers"
   end
 
   test "disabled and local-only inference preserve live compaction without dropping hooks", %{

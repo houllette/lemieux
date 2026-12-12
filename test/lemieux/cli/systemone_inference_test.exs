@@ -58,6 +58,36 @@ defmodule Lemieux.CLI.SystemOneInferenceTest do
              )
   end
 
+  test "the shared destination satisfies scored modes and leaves local choices alone", %{
+    tmp_dir: dir
+  } do
+    settings = Map.put(@base, "systemone_provider", "local")
+    scored = Map.delete(@active, "provider")
+    assert {:ok, config} = load(dir, Map.put(settings, "systemone_inference", scored))
+    assert {:ok, {_, opts}} = SystemOneInference.spec(config, nil)
+    assert opts[:provider].name == "local"
+    assert opts[:max_evaluations] == 4
+
+    for local <- [%{"features" => ["log_runs"]}, %{"mode" => "deterministic"}] do
+      assert {:ok, config} = load(dir, Map.put(settings, "systemone_inference", local))
+      assert {:ok, {_, opts}} = SystemOneInference.spec(config, nil)
+      refute opts[:provider]
+      assert :log_runs in opts[:features]
+    end
+  end
+
+  test "the shared provider must name a known destination even when overridden", %{tmp_dir: dir} do
+    settings = Map.put(@base, "systemone_inference", @active)
+
+    for bad <- [nil, %{}, "auto", "", "pasted_secret"] do
+      assert {:error, reason} = load(dir, Map.put(settings, "systemone_provider", bad))
+      assert reason =~ "systemone_provider"
+      refute reason =~ "pasted_secret"
+    end
+
+    assert {:error, _} = load(dir, Map.put(settings, "systemone_provder", "local"))
+  end
+
   test "a misspelled destination or feature, missing consent and unsafe limits are refused", %{
     tmp_dir: dir
   } do

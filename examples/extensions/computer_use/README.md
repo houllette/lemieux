@@ -105,16 +105,12 @@ mise exec -- mix lmx.browser --demo --systemone-provider local \
   --env-file ../../../.env --text-model openai:gpt-4o-mini
 ```
 
-`--systemone-provider NAME` selects an entry by name; `typesafe` and `ixway`
-are built in. Without the flag (or with `auto`) the task takes the automatic
-choice `lmx` makes: an Ixway gateway when its endpoint and a model are
-configured, otherwise TypeSafe when `JEV_API_KEY` (or
-`systemone_providers.typesafe.api_key`) is set — so a `JEV_API_KEY` alone
-still runs every step on TypeSafe's `jev-1.13.0`, as before. A declared
-provider is used only when named. A provider that cannot be used stops the
-task before Chrome starts, with a sentence saying what is missing, and
-nothing falls back to another provider: one you pointed at your own machine
-is where page content goes. A config file holding a key must be private
+`--systemone-provider NAME` overrides the shared `systemone_provider`.
+Without the flag (or with `auto`) the task inherits that setting. If no
+name is set, the task selects an Ixway gateway with an endpoint and a
+model, otherwise TypeSafe when `JEV_API_KEY` or a saved key is present.
+An unusable selection stops the task before Chrome starts. The task never
+sends page content to a fallback provider. Keep files containing keys private
 (`chmod 600`).
 
 ## Fetch a page without model calls

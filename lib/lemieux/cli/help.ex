@@ -291,9 +291,12 @@ defmodule Lemieux.CLI.Help do
                             one to check the task as written, once
       input_modalities      ["text", "image", "pdf"] for a model the catalog
                             does not know, so tools can show it attachments
-      systemone_inference   auto uses local repeat encoding and tool hints
-                            by default. Set mode to off to disable. A named
-                            provider enables scoring (see lmx explain)
+      systemone_provider    shared name for compaction and inference
+                            (typesafe, ixway or a systemone_providers entry)
+      systemone_compaction  set provider to override or mode to off
+      systemone_inference   set provider to override, mode to deterministic
+                            for local work only, or off to disable
+                            (see lmx explain for the active providers)
       auto_compaction       false: a session never compacts on its own
       compaction_window_cap positive token count (default 200000), or null
                             to plan compaction against the full model window

@@ -21,7 +21,7 @@ defmodule Lemieux.Extensions.SystemOne.Inference do
   client or provider. Evidence may send log excerpts, discovery may send
   tool names and descriptions. A shadow run transmits and pays too.
 
-    * `:deterministic` uses local rules alone.
+    * `:deterministic` keeps the local defaults even with a shared provider.
     * `:adaptive` asks only for ambiguous log blocks, ambiguous discovery
       matches or a supported effort choice. It reuses the prompt's choice.
     * `:always` asks about intent on each ordinary turn and uses the
@@ -75,6 +75,7 @@ defmodule Lemieux.Extensions.SystemOne.Inference do
   @doc false
   @spec features(mode :: atom(), requested :: list() | nil, remote? :: boolean()) ::
           {:ok, [atom()]} | {:error, String.t()}
+  def features(:deterministic, nil, _), do: features(:auto, nil, false)
   def features(:auto, nil, true), do: {:ok, [:log_runs, :wide_discovery]}
   def features(:auto, nil, false), do: {:ok, [:log_runs, :discovery]}
 

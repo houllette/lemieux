@@ -9,12 +9,10 @@ defmodule Lemieux.CLI.SystemOne do
   asks which old reads are still needed, the computer-use example asks which
   page element to act on, the research example asks which source to open
   next. They should not each carry a vendor's address and key, so the
-  providers are declared once, in `"systemone_providers"`, and each feature
-  names the one it uses (`systemone_compaction.provider`, the computer-use
-  host's `--systemone-provider`, the research example's `provider:`).
-  Different features can use different providers — a small local model for
-  compaction, a stronger one for browser actions — and two entries can point
-  at one server with different models.
+  providers are declared once in `systemone_providers`. Set `systemone_provider`
+  to share a named destination. A feature can override it by name, for
+  example with `systemone_compaction.provider`, `systemone_inference.provider`
+  or the computer-use host's `--systemone-provider` flag.
 
   Two providers are built in, and need an entry only to change what they
   default to:
@@ -33,12 +31,11 @@ defmodule Lemieux.CLI.SystemOne do
   machine — with an optional `api_key` or `api_key_env`, `api_key_header`,
   extra `headers`, a `model` and its tariff.
 
-  With no selection (or `"auto"`), the choice is between the two built-in
-  ones: Ixway when its endpoint and a model are set, TypeSafe when its key
-  is. A declared provider is never chosen that way. An entry nobody selects
-  sends nothing, so a provider can sit in the file before it is wanted.
-  There is no fallback from one provider to another: a person who pointed a
-  feature at their own machine chose where its data goes.
+  A missing selection or `"auto"` inherits the shared name, even when a
+  hosted key is available. Without a shared name, automatic selection uses
+  the built-ins, preferring Ixway when its endpoint and model are set.
+  Inference only asks for a named destination. An incomplete selection
+  never falls through to a different provider.
 
   The environment supplies credentials only (`JEV_API_KEY`, `IXWAY_API_KEY`,
   a provider's own `api_key_env`), with an empty value switching a saved key
@@ -72,7 +69,8 @@ defmodule Lemieux.CLI.SystemOne do
   @doc """
   Resolves the provider `selection` names, without contacting it.
 
-  `selection` is a provider's name, `"auto"` or `nil`. `opts` takes
+  A name in `selection` wins. `"auto"` and `nil` use `systemone_provider`
+  when set, otherwise the built-in selection. `opts` takes
   `ixway_endpoint:` (the Ixway route `lmx` is using, which the `ixway`
   provider falls back to) and `selected_by:` (the field or flag that named
   the provider, so a refusal can say where to change it).
@@ -88,7 +86,14 @@ defmodule Lemieux.CLI.SystemOne do
     ixway_endpoint = Keyword.get(opts, :ixway_endpoint)
     selected_by = Keyword.get(opts, :selected_by, "the provider setting")
 
-    case selection || "auto" do
+    # Choose the name before looking up credentials. A missing key for a
+    # local service must never redirect its inputs to a hosted one.
+    choice =
+      if selection in [nil, "auto"],
+        do: Config.get(config, "systemone_provider", "auto"),
+        else: selection
+
+    case choice do
       "auto" -> auto(entries, config, ixway_endpoint, selected_by)
       "typesafe" -> typesafe(Map.get(entries, "typesafe", %{}))
       "ixway" -> ixway(Map.get(entries, "ixway", %{}), config, ixway_endpoint)
