@@ -3,7 +3,7 @@ defmodule LemieuxSystemOneCompaction.TrialTest do
 
   alias Lemieux.Providers.Scripted
   alias LemieuxSystemOneCompaction.Trial
-  alias SystemOneSDK.Test
+  alias LemieuxSystemOne.Test
 
   test "paired trials grade answers and retain only bounded score and usage evidence" do
     client = Test.client()

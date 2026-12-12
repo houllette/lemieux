@@ -50,7 +50,7 @@ defmodule LemieuxComputerUse.BrowserTaskTest do
               model: "clef-flash"
             } = provider} = Browser.system_one_provider("local")
 
-    assert {:ok, %SystemOneSDK.Client{provider: SystemOneSDK.Providers.Endpoint}} =
+    assert {:ok, %Lemieux.Extensions.SystemOne.Client{provider: :endpoint}} =
              SystemOne.client(provider: provider)
   end
 

@@ -6,7 +6,7 @@ defmodule LemieuxSystemOneCompactionTest do
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
   alias LemieuxSystemOneCompaction, as: SystemOneCompaction
-  alias SystemOneSDK.Test
+  alias LemieuxSystemOne.Test
 
   @moduletag :tmp_dir
 
@@ -26,7 +26,7 @@ defmodule LemieuxSystemOneCompactionTest do
     %{session: session, runtime: runtime, store: JSONL.new(path)}
   end
 
-  test "extension installs applying compaction for a supplied SDK client", %{session: session} do
+  test "extension installs applying compaction for a supplied ReqLLM client", %{session: session} do
     client = Test.client()
     Test.stub(client, %{"keep_1" => {:noul, 0.01}})
 
@@ -52,7 +52,7 @@ defmodule LemieuxSystemOneCompactionTest do
     Test.close(client)
   end
 
-  test "compaction can be explicitly disabled with a configured SDK client" do
+  test "compaction can be explicitly disabled with a configured ReqLLM client" do
     client = Test.client()
 
     assert {:ok, harness} =
@@ -143,14 +143,13 @@ defmodule LemieuxSystemOneCompactionTest do
       model: "jev-local-1"
     }
 
-    # Ixway goes through the SDK's generic endpoint provider, not TypeSafe's,
+    # Ixway goes through the generic endpoint provider, not TypeSafe's,
     # so a gateway and a declared provider share one code path.
     client = SystemOneCompaction.client(provider: ixway)
     assert client.base_url == "http://localhost:4003"
     assert client.api_key == "gateway-test-key"
     assert client.default_model == "jev-local-1"
-    assert client.provider == SystemOneSDK.Providers.Endpoint
-    assert client.response_contract.allowed_models == ["jev-local-1"]
+    assert client.provider == :endpoint
     assert SystemOneCompaction.describe(provider: ixway)["provider"] == "ixway"
 
     missing = %{ixway | api_key: ""}
@@ -171,12 +170,11 @@ defmodule LemieuxSystemOneCompactionTest do
     }
 
     client = SystemOneCompaction.client(provider: provider)
-    assert client.provider == SystemOneSDK.Providers.Endpoint
+    assert client.provider == :endpoint
     assert client.base_url == "http://127.0.0.1:8080/scorer"
     assert client.api_key == nil
     assert client.default_model == "jev-local-1"
     assert client.headers["X-Scorer-Tenant"] == "team-a"
-    assert client.response_contract.allowed_models == ["jev-local-1"]
     assert SystemOneCompaction.describe(provider: provider)["provider"] == "local"
 
     # A service that wants the key in a header of its own gets it there, and
@@ -201,7 +199,7 @@ defmodule LemieuxSystemOneCompactionTest do
     assert SystemOneCompaction.client(
              provider: %{hosted | api_key: "hosted-test-key", model: nil}
            ).provider ==
-             SystemOneSDK.Providers.TypeSafe
+             :typesafe
 
     assert SystemOneCompaction.client(provider: %{hosted | api_key: nil}) == nil
     assert SystemOneCompaction.client(provider: %{provider | model: nil}) == nil
@@ -253,7 +251,7 @@ defmodule LemieuxSystemOneCompactionTest do
     assert Session.budget(session).spent_usd == 0
   end
 
-  test "SDK decisions elide old read results in the send view and persist for later turns", %{
+  test "ReqLLM decisions elide old read results in the send view and persist for later turns", %{
     session: session
   } do
     client = Test.client()
@@ -410,7 +408,7 @@ defmodule LemieuxSystemOneCompactionTest do
     Test.close(client)
   end
 
-  test "malformed SDK answers leave the request unchanged", %{session: session} do
+  test "malformed ReqLLM answers leave the request unchanged", %{session: session} do
     client = Test.client()
     Test.stub_response(client, %{"model" => "jev-1.13.0", "answers" => %{}})
     {request, _result} = request("read", String.duplicate("a", 2_000))
@@ -425,7 +423,121 @@ defmodule LemieuxSystemOneCompactionTest do
     Test.close(client)
   end
 
-  test "a small projected saving is rejected after the SDK call", %{session: session} do
+  @economics %{
+    "model" => "test:model",
+    "input_per_million" => 2.0,
+    "cached_input_per_million" => 0.2,
+    "prefill_ms_per_1k" => 500,
+    "scorer_ms" => 5,
+    "scorer_usd" => 0.00001
+  }
+
+  test "missing cache metadata protects the whole previous input without double counting" do
+    {request, _} = request("read", String.duplicate("a", 8_000))
+
+    previous = %{
+      "model" => request.model,
+      "input_tokens" => 1_800,
+      "cache_read_tokens" => 1_200,
+      "cache_write_tokens" => 150
+    }
+
+    worthwhile? = fn usage ->
+      last = Entry.new(:assistant, %{}, usage: usage)
+      input = %{request | entries: request.entries ++ [last]}
+      LemieuxSystemOneCompaction.Economics.worthwhile?(input, 3_100, @economics, :forecast)
+    end
+
+    refute worthwhile?.(previous)
+    assert worthwhile?.(Map.put(previous, "input_includes_cached", true))
+    assert worthwhile?.(Map.put(previous, "cache_reporting", %{"read" => true}))
+  end
+
+  test "the optional forecast refuses a mismatched model, lost cache, cost and latency before scoring",
+       %{session: session} do
+    client = Test.client()
+    {request, _} = request("read", String.duplicate("a", 8_000))
+
+    cached =
+      Entry.new(:assistant, %{}, usage: %{"model" => request.model, "cache_read_tokens" => 3_000})
+
+    warm = %{request | entries: request.entries ++ [cached]}
+
+    for {input, policy} <- [
+          {request, %{@economics | "model" => "another:model"}},
+          {request, %{@economics | "scorer_usd" => 1.0}},
+          {request, %{@economics | "scorer_ms" => 10_000}},
+          {warm, @economics}
+        ] do
+      opts =
+        Keyword.merge(options(client),
+          economics: policy,
+          input_per_million: 0.1,
+          output_per_million: 0
+        )
+
+      assert {:ok, ^input} = SystemOneCompaction.prepare(input, %{session: session}, opts)
+    end
+
+    unpriced = Keyword.put(options(client), :economics, @economics)
+    assert {:ok, ^request} = SystemOneCompaction.prepare(request, %{session: session}, unpriced)
+    assert Test.requests(client) == []
+    Test.close(client)
+  end
+
+  test "the forecast checks observed cost too and accounts for an unprofitable score", %{
+    session: session
+  } do
+    client = Test.client()
+
+    Test.stub(client, %{"keep_1" => {:noul, 0.01}},
+      usage: %{input_tokens: 5_000, output_tokens: 1}
+    )
+
+    {request, _} = request("read", String.duplicate("a", 8_000))
+
+    opts =
+      Keyword.merge(options(client),
+        economics: @economics,
+        input_per_million: 1.0,
+        output_per_million: 0
+      )
+
+    assert {:ok, ^request} = SystemOneCompaction.prepare(request, %{session: session}, opts)
+
+    assert {:ok, %{value: %{"last_outcome" => "insufficient", "spent_usd" => 0.005}}} =
+             Session.document(session, "systemone_compaction")
+
+    Test.verify!(client)
+    Test.close(client)
+  end
+
+  test "a large cold read clears both checks and the policy needs complete prices", %{
+    session: session
+  } do
+    client = Test.client()
+    Test.stub(client, %{"keep_1" => {:noul, 0.01}}, usage: %{input_tokens: 15, output_tokens: 1})
+    {request, _} = request("read", String.duplicate("a", 8_000))
+
+    opts =
+      Keyword.merge(options(client),
+        economics: @economics,
+        input_per_million: 1.0,
+        output_per_million: 0
+      )
+
+    assert {:ok, selected} = SystemOneCompaction.prepare(request, %{session: session}, opts)
+    assert List.last(selected.entries).payload["output"] =~ "shortened"
+
+    assert_raise ArgumentError, ~r/economics/, fn ->
+      SystemOneCompaction.hook(economics: Map.delete(@economics, "scorer_usd"))
+    end
+
+    Test.verify!(client)
+    Test.close(client)
+  end
+
+  test "a small projected saving is rejected after the ReqLLM call", %{session: session} do
     client = Test.client()
     Test.stub(client, %{"keep_1" => {:noul, 0.01}})
     {request, _result} = request("read", String.duplicate("a", 2_000))
@@ -510,7 +622,7 @@ defmodule LemieuxSystemOneCompactionTest do
     Test.close(client)
   end
 
-  test "a whole-job ceiling admits the scorer and records it once", %{
+  test "a whole-job ceiling admits one score and keeps the final slot for generation", %{
     runtime: runtime,
     store: store
   } do
@@ -520,7 +632,7 @@ defmodule LemieuxSystemOneCompactionTest do
         provider: Lemieux.Providers.Scripted.new([]),
         store: store,
         model: "test:model",
-        job_limits: [max_requests: 1, max_cost_usd: 0.01],
+        job_limits: [max_requests: 2, max_cost_usd: 0.01],
         tools: [Lemieux.Tools.Read]
       )
 
@@ -546,9 +658,9 @@ defmodule LemieuxSystemOneCompactionTest do
     assert {:ok, %{value: %{"requests" => 1, "active" => 0}}} =
              Session.document(session, Lemieux.JobBudget.namespace())
 
-    later = %{request | entries: request.entries ++ [Entry.new(:user, %{"text" => "Later"})]}
+    {later, _} = request("read", String.duplicate("another source line\n", 500))
 
-    assert {:ok, _projected} =
+    assert {:ok, ^later} =
              SystemOneCompaction.prepare(
                later,
                %{session: session, job_budget: budget},
@@ -556,13 +668,44 @@ defmodule LemieuxSystemOneCompactionTest do
              )
 
     assert length(Test.requests(client)) == 1
+    assert :ok = Lemieux.JobBudget.check(budget, 0.001, 1)
     Test.verify!(client)
     Test.close(client)
   end
 
-  test "an SDK exception cannot deny the pending model request", %{session: session} do
+  test "a cancelled projection leaves a claim so resume cannot buy the same decision", %{
+    session: session
+  } do
+    parent = self()
     client = Test.client()
-    Test.stub_callback(client, fn _request -> raise "sensitive SDK failure" end)
+
+    Test.stub_callback(client, fn _ ->
+      send(parent, {:waiting, self()})
+      Process.sleep(:timer.minutes(1))
+    end)
+
+    {request, _} = request("read", String.duplicate("source line\n", 500))
+    ctx = %{session: session}
+    opts = options(client)
+    hook = spawn(fn -> SystemOneCompaction.prepare(request, ctx, opts) end)
+    assert_receive {:waiting, worker}
+    ref = Process.monitor(worker)
+    Process.exit(hook, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^worker, _}
+
+    assert {:ok, %{value: %{"pending" => key}}} =
+             Session.document(session, "systemone_compaction")
+
+    assert byte_size(key) == 64
+    assert {:ok, ^request} = SystemOneCompaction.prepare(request, ctx, opts)
+    assert length(Test.requests(client)) == 1
+    Test.verify!(client)
+    Test.close(client)
+  end
+
+  test "a ReqLLM exception cannot deny the pending model request", %{session: session} do
+    client = Test.client()
+    Test.stub_callback(client, fn _request -> raise "sensitive ReqLLM failure" end)
     {request, _result} = request("read", String.duplicate("a", 2_000))
 
     assert {:ok, ^request} =

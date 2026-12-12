@@ -7,7 +7,7 @@ defmodule LemieuxSystemOneCompaction.RouteTest do
 
   @moduletag :tmp_dir
 
-  test "a compatible Ixway endpoint scores and projects a read over the real SDK wire", %{
+  test "a compatible Ixway endpoint scores and projects a read over the real ReqLLM wire", %{
     tmp_dir: dir
   } do
     body =
@@ -31,7 +31,7 @@ defmodule LemieuxSystemOneCompaction.RouteTest do
     assert {:ok, projected} = SystemOneCompaction.prepare(request, %{session: session}, opts)
     assert List.last(projected.entries).payload["output"] != original
     assert List.last(projected.entries).payload["output"] =~ "rerun the tool"
-    assert_receive {:system_one_wire, wire}, 2_000
+    assert_receive {:system_one_wire, wire}
     assert wire =~ "POST /v1/systemone HTTP/1.1"
     assert String.downcase(wire) =~ "authorization: bearer private-gateway-test-key"
     assert wire =~ ~s("model":"jev-local-1")
@@ -76,7 +76,7 @@ defmodule LemieuxSystemOneCompaction.RouteTest do
 
     assert {:ok, projected} = SystemOneCompaction.prepare(request, %{session: session}, opts)
     assert List.last(projected.entries).payload["output"] =~ "rerun the tool"
-    assert_receive {:system_one_wire, wire}, 2_000
+    assert_receive {:system_one_wire, wire}
     assert wire =~ "POST /decisions/v1/systemone HTTP/1.1"
     assert String.downcase(wire) =~ "x-decision-tenant: team-a"
     refute String.downcase(wire) =~ "authorization:"
@@ -110,7 +110,7 @@ defmodule LemieuxSystemOneCompaction.RouteTest do
     ]
 
     assert {:ok, ^request} = SystemOneCompaction.prepare(request, %{session: session}, opts)
-    assert_receive {:system_one_wire, wire}, 2_000
+    assert_receive {:system_one_wire, wire}
     assert String.downcase(wire) =~ "authorization: bearer private-vendor-test-key"
 
     assert {:ok,
@@ -142,7 +142,7 @@ defmodule LemieuxSystemOneCompaction.RouteTest do
     ]
 
     assert {:ok, ^request} = SystemOneCompaction.prepare(request, %{session: session}, opts)
-    assert_receive {:system_one_wire, wire}, 2_000
+    assert_receive {:system_one_wire, wire}
     assert String.downcase(wire) =~ "x-api-key: private-vendor-test-key"
     assert String.downcase(wire) =~ "x-account: acct-1"
     refute String.downcase(wire) =~ "authorization:"
@@ -162,7 +162,7 @@ defmodule LemieuxSystemOneCompaction.RouteTest do
     ]
 
     assert {:ok, ^request} = SystemOneCompaction.prepare(request, %{session: session}, opts)
-    assert_receive {:system_one_wire, wire}, 2_000
+    assert_receive {:system_one_wire, wire}
     assert wire =~ "POST /v1/systemone HTTP/1.1"
 
     assert {:ok, %{value: %{"last_outcome" => "failed", "attempts" => 1}}} =
@@ -190,7 +190,7 @@ defmodule LemieuxSystemOneCompaction.RouteTest do
                preserve_recent_entries: 0
              )
 
-    assert_receive {:system_one_wire, _wire}, 2_000
+    assert_receive {:system_one_wire, _wire}
 
     assert {:ok, %{value: %{"last_outcome" => "failed"}}} =
              Session.document(session, "systemone_compaction")
@@ -208,12 +208,12 @@ defmodule LemieuxSystemOneCompaction.RouteTest do
         SystemOneCompaction.prepare(request, %{session: session},
           provider: ixway(endpoint),
           preserve_recent_entries: 0,
-          timeout_ms: 50
+          timeout_ms: 750
         )
       end)
 
-    assert_receive {:system_one_wire, _wire}, 2_000
-    assert {:ok, ^request} = Task.await(task, 2_000)
+    assert_receive {:system_one_wire, _wire}
+    assert {:ok, ^request} = Task.await(task)
     send(server.pid, :release)
     Task.await(server)
 

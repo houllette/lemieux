@@ -5,7 +5,7 @@ defmodule LemieuxSystemOneCompaction.Evaluation do
   A sweep reuses bounded score observations; it never asks the scorer again. A
   `must_keep` label is an evaluator's proxy for risky elision, not a substitute
   for a paired model continuation and mechanical task grader. Price comparisons
-  account for cache reads, cache writes, SDK calls and every supplied future
+  account for cache reads, cache writes, scoring calls and every supplied future
   turn. Missing usage and ambiguous cache conventions remain errors rather than
   becoming zero-cost requests.
 
@@ -18,7 +18,7 @@ defmodule LemieuxSystemOneCompaction.Evaluation do
   @typedoc "String-keyed usage or price data, suitable for JSON reports."
   @type data :: map()
 
-  @doc "Sweeps keep-probability thresholds without repeating SDK calls."
+  @doc "Sweeps keep-probability thresholds without repeating scoring calls."
   @spec sweep(evaluations :: [data()], thresholds :: [number()], opts :: keyword()) ::
           {:ok, [data()]} | {:error, atom()}
   def sweep(evaluations, thresholds, opts \\ [])
