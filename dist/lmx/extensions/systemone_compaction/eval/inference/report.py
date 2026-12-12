@@ -409,10 +409,7 @@ def ratios(pairs):
     return [y / x if x and y is not None else None for x, y in zip(a, b)]
 
 
-def paired(rows, control, candidate):
-    # A family contributes its mean difference, even across model swaps
-    # or numeric variants. Independent resampling of individual sessions
-    # would overstate precision. Missing matches are an error.
+def matches(rows, control, candidate):
     keys = ["kind", "case", "variant", "model", "scorer"]
     if control.startswith("tier_") and candidate.startswith("tier_"):
         # In this experiment selection of the generator is the intervention.
@@ -420,9 +417,79 @@ def paired(rows, control, candidate):
     a, b = (unique((r for r in rows if r["arm"] == arm), keys) for arm in [control, candidate])
     if not a or a.keys() != b.keys():
         raise ValueError(f"Both arms must match exactly on {', '.join(keys)}")
+    return [(ref, b[key]) for key, ref in a.items()]
+
+
+def decision_limits(rows, control, candidate):
+    pairs = matches(rows, control, candidate)
+    groups = defaultdict(list)
+    for a, b in pairs:
+        if a["stages"] or a["model"] != b["model"]:
+            raise ValueError("Use a control without decisions and the same generator on each task")
+        groups[a["model"]].append((a, b))
+    if not any(b["stages"] for _, b in pairs):
+        raise ValueError("No decisions in the candidate arm")
+    if len(groups) == 1:
+        return [limits(next(iter(groups)), pairs)]
+    return [limits("pooled", pairs)] + [limits(name, groups[name]) for name in sorted(groups)]
+
+
+def limits(name, pairs):
+    controls, candidates = zip(*pairs)
+    times = [int(r["ms"]) for r in controls]
+    work = [(int(r["ms"]) - stage_ms(r), len(r["stages"])) for r in candidates]
+    if any(ms < 0 for ms, _ in work):
+        raise ValueError("Decision time exceeds elapsed time")
+
+    def allowance(statistic, num, den, strict=False):
+        target = statistic(times) * num
+
+        def meets(delay):
+            # The task setting the percentile can change with the delay.
+            t = statistic([ms + n * delay for ms, n in work]) * den
+            return t < target if strict else t <= target
+
+        # Beyond twice the largest control time, even one delayed call
+        # contributing half of an even median would exceed its target.
+        low, high = 0, 2 * max(times) + 1
+        if not meets(low):
+            return "infeasible"
+        if meets(high):
+            return "unbounded"
+        while high - low > 1:
+            middle = (low + high) // 2
+            if meets(middle):
+                low = middle
+            else:
+                high = middle
+        return low
+
+    base = plus(*(r["charge"] for r in controls))
+    cost = plus(*(r["charge"] for r in candidates))
+    fees = plus(*(r["decision_usd"] for r in candidates))
+    tokens = total(candidates, "decision_in")
+    ref, passed = total(controls, "pass"), total(candidates, "pass")
+
+    def rate(fraction):
+        if ref and passed and tokens and None not in (base, cost, fees):
+            return (fraction * base * passed / ref - (cost - fees)) * 1e6 / tokens
+
+    return {"model": name, "pairs": len(pairs), "calls": sum(n for _, n in work),
+            "fee_share": fees / cost if cost and fees is not None else None,
+            "rate_to_match": rate(1), "rate_to_gate": rate(0.8),
+            "ms_to_match": allowance(stats.median, 1, 1),
+            "ms_to_gate": allowance(stats.median, 17, 20),
+            "ms_to_tail": allowance(p95, 11, 10, strict=True)}
+
+
+def paired(rows, control, candidate):
+    # A family contributes its mean difference, even across model swaps
+    # or numeric variants. Independent resampling of individual sessions
+    # would overstate precision. Missing matches are an error.
     classified = defaultdict(list)
-    for key, ref in a.items():
-        classified[family(ref)].append((ref, b[key]))
+    pairs = matches(rows, control, candidate)
+    for ref, comparison in pairs:
+        classified[family(ref)].append((ref, comparison))
     groups = list(classified.values())
     diffs = [[int(y["pass"]) - int(x["pass"]) for x, y in group] for group in groups]
     effects = [stats.mean(v) for v in diffs]
@@ -444,7 +511,7 @@ def paired(rows, control, candidate):
     wins = sum(v.count(1) for v in diffs)
     losses = sum(v.count(-1) for v in diffs)
     result = {
-        "pairs": len(a), "families": n, "wins": wins, "losses": losses,
+        "pairs": len(pairs), "families": n, "wins": wins, "losses": losses,
         "delta": stats.mean(effects), "lo": sample[249], "hi": sample[9749],
         "loss_bound_if_zero": 1 - 0.025 ** (1 / n) if losses == 0 else None,
     }
@@ -666,6 +733,8 @@ def main(argv=None):
     p.add_argument("--detail", choices=details,
                    help="Break down attempts, catalogs, decisions, routing, evidence, extraction or drafts")
     p.add_argument("--pair", nargs=2, metavar=("CONTROL", "CANDIDATE"))
+    p.add_argument("--limits", action="store_true",
+                   help="With --pair, solve for decision price and delay by generator")
     p.add_argument("--mix", type=int, nargs=3, metavar=("LOGS", "MCP", "SHORT"),
                    help="Reweight matched session arms by the expected number of tasks of each kind")
     field_mode = p.add_mutually_exclusive_group()
@@ -677,6 +746,8 @@ def main(argv=None):
     p.add_argument("--compare", help="Use matched standalone control for break-even estimates")
     p.add_argument("--policy", choices=["qualified", "spans", "confirmed"], default="confirmed")
     args = p.parse_args(argv)
+    if args.limits and (not args.pair or args.detail):
+        p.error("Use --limits with --pair and without --detail")
     if args.detail == "attempts" and (args.first_attempt or args.pair):
         p.error("Use --detail attempts on all attempts and without --pair")
     if args.mix and (args.fields or args.cascade or args.chain or args.pair or args.detail or args.kind):
@@ -713,6 +784,8 @@ def main(argv=None):
                 and (not args.arms or r["arm"] in args.arms)]
     if not filtered:
         p.error("Empty selection")
+    if args.limits:
+        return print_table(decision_limits(filtered, *args.pair))
     if args.pair:
         return print_table([paired(filtered, *args.pair)])
     groups = defaultdict(list)

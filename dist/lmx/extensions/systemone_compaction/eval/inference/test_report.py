@@ -138,6 +138,48 @@ class MetricsTest(unittest.TestCase):
         rows[-1]["charge"] = None
         self.assertIsNone(report.paired(rows, "A", "B")["cost_ratio"])
 
+    def test_decision_limits_charge_failures_and_recompute_order_with_each_call(self):
+        control = [dict(self.trial("A", k, True), charge=1, stages=[], decision_usd=0, ms=100)
+                   for k in ("one", "two")]
+        first = dict(self.trial("B", "one", True), charge=0.25, decision_usd=0.05, ms=60,
+                     decision_in=400000, stages=["screen:ok:10", "discovery:ok:10"])
+        other = dict(self.trial("B", "two", False), charge=0.40, decision_usd=0.10, ms=90,
+                     decision_in=600000)
+        rows = control + [other, first]
+        r, = report.decision_limits(rows, "A", "B")
+        self.assertAlmostEqual(r["rate_to_match"], 0.50)
+        self.assertAlmostEqual(r["rate_to_gate"], 0.30)
+        self.assertAlmostEqual(r["fee_share"], 0.15 / 0.65)
+        self.assertEqual(r["ms_to_match"], 30)
+        self.assertEqual(r["ms_to_gate"], 20)
+        # At 35 ms per call the first task sets p95, exactly 110% of control.
+        self.assertEqual(r["ms_to_tail"], 34)
+        self.assertEqual((r["pairs"], r["calls"]), (2, 3))
+        first["charge"] = None
+        self.assertIsNone(report.decision_limits(rows, "A", "B")[0]["rate_to_match"])
+        with self.assertRaisesRegex(ValueError, "match"):
+            report.decision_limits(rows[:-1], "A", "B")
+        with self.assertRaisesRegex(ValueError, "control"):
+            report.decision_limits(rows, "B", "A")
+
+    def test_decision_limits_distinguish_infeasible_from_unbounded_and_split_models(self):
+        rows = []
+        for model in ["fast", "slow"]:
+            for i in range(20):
+                x = dict(self.trial("A", str(i), True), model=model, ms=100, stages=[],
+                         charge=1, decision_in=0, decision_usd=0)
+                y = dict(x, arm="B", ms=60 if model == "fast" else 120)
+                if i == 0:
+                    y.update(stages=["discovery:ok:5"], decision_in=10)
+                rows.extend([x, y])
+        pooled, fast, slow = report.decision_limits(rows, "A", "B")
+        self.assertEqual(pooled["pairs"], 40)
+        self.assertEqual(fast["ms_to_gate"], "unbounded")
+        self.assertEqual(fast["ms_to_tail"], "unbounded")
+        self.assertEqual(slow["ms_to_gate"], "infeasible")
+        self.assertEqual(slow["ms_to_tail"], "infeasible")
+        self.assertLess(slow["rate_to_gate"], 0)
+
     def test_replay_cannot_assume_an_unmeasured_vote_or_use_another_extractor(self):
         record = dict(run="fast", case="one", model="clairic", ms=42, qualified=True,
                       confirmed=False, check_ms=None, fallback_model=None, **{"in": "100"})
