@@ -272,6 +272,15 @@ class MetricsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.tier_metrics([dict(rows[0], model="other")])
 
+    def test_restart_manifest_allows_repeated_tags_but_rejects_forks_merges_and_cycles(self):
+        row = dict(run="a", tag="42", resume="b")
+        next_row = dict(run="b", tag="42", resume="c")
+        self.assertEqual(report.restarts([row, next_row]), {("a", "42"): "b", ("b", "42"): "c"})
+        for bad in [dict(run="a", tag="43", resume="d"), dict(run="d", tag="42", resume="b"),
+                    dict(run="c", tag="43", resume="a"), dict(run="d", tag=None, resume="e")]:
+            with self.assertRaises(ValueError):
+                report.restarts([row, next_row, bad])
+
     def test_restart_replaces_the_same_tag_once_and_preserves_the_rest_of_the_block(self):
         start = dict(self.trial("tree_low", "rollback_pair", True), tag="132926",
                      run="cadence-luna-7", model="low", scorer="jev", kind="workflow")

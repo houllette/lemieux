@@ -16,26 +16,6 @@ from pathlib import Path
 # These are *what-if* prices, in USD per million local input tokens.
 # No conversion of local runtime to a cloud latency is justified.
 RATES = {"clairic-flash": 0.10, "clairic": 0.24}
-RESTARTS = {
-    ("cadence-luna-7", "132927"): "cadence-luna-7-b",
-    ("cadence-sol-2", "133831"): "cadence-sol-2-b",
-    ("cadence-sol-2-b", "133836"): "cadence-sol-2-c",
-    ("cadence-sol-2-c", "133836"): "cadence-sol-2-d",
-    ("cadence-sol-4", "133867"): "cadence-sol-4-b",
-    ("cadence-sol-6", "133913"): "cadence-sol-6-b",
-    ("cadence-sol-7", "133921"): "cadence-sol-7-b",
-    ("cadence-sol-8", "133945"): "cadence-sol-8-b",
-    ("dense-sol-1", "139016"): "dense-sol-1-b",
-    ("dense-sol-10", "139185"): "dense-sol-10-b",
-    ("dense-sol-10-b", "139193"): "dense-sol-10-c",
-    ("dense-sol-10-c", "139198"): "dense-sol-10-d",
-    ("dense-sol-12", "139223"): "dense-sol-12-b",
-    ("dense-sol-12-b", "139225"): "dense-sol-12-c",
-    ("dense-sol-3", "139054"): "dense-sol-3-b",
-    ("dense-sol-4", "139062"): "dense-sol-4-b",
-    ("dense-sol-9", "139179"): "dense-sol-9-b",
-    ("history-terra", "15213"): "history-terra-b",
-}
 
 
 def first_attempts(rows):
@@ -66,6 +46,28 @@ def unique(rows, keys):
             raise ValueError(f"Duplicate {keys}: {key}")
         result[key] = r
     return result
+
+
+def restarts(rows):
+    # One interrupted run has exactly one successor and a run cannot
+    # continue two predecessors. Tags can recur across retries.
+    rows = list(rows)
+    unique(rows, ["run"])
+    unique(rows, ["resume"])
+    successor = {r["run"]: r["resume"] for r in rows}
+    for row in rows:
+        if not row["run"] or not row["resume"] or not (row["tag"] or "").isdigit():
+            raise ValueError("Invalid restart entry")
+        name, visited = row["run"], set()
+        while name in successor:
+            if name in visited:
+                raise ValueError(f"Restart cycle at {name}")
+            visited.add(name)
+            name = successor[name]
+    return {(r["run"], r["tag"]): r["resume"] for r in rows}
+
+
+RESTARTS = restarts(read(Path(__file__).parent, "restarts"))
 
 
 def plus(*amounts):
