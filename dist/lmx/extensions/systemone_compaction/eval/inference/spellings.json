@@ -1,0 +1,7 @@
+{
+  "00dfcea27b68be0c8f4731a07fdfb8a58dead921dce713a64a73fe20a9e389c2": "{\"answer\":\"1.4.3-fast forks/ratelimit-fast\",\"sources\":[\"workspace.deps:14\",\"forks/ratelimit-fast/VERSION:1\"]}",
+  "3554f4106b20e35a8351c310946870d16c1d7dcb9af88b58f0e493bf6f9a4a70": "{\"answer\":\"4500 ms/config/includes/eu-tuning.conf\",\"sources\":[\"profiles/gateway-eu.conf:6\",\"config/includes/eu-tuning.conf:5\"]}",
+  "4376001d404aad730589d2e434620cced4316332abf2fc3a6e6b46743b11e8d8": "{\"answer\":\"veljorwal-31 / api-euw-01.example.test\",\"sources\":[\"logs/edge/2026-09-15/edge-10.log:28\",\"logs/auth/2026-09-15.log:179\",\"directory/principals/shard-04.tsv:12\",\"inventory/hosts/eu-west.tsv:2\"]}",
+  "9a8dd6317412aca1cdd919573d7b986f048a1b57abfde3be80e40be67383039e": "{\"answer\":\"4500 ms, config/includes/eu-tuning.conf\",\"sources\":[\"profiles/gateway-eu.conf:6\",\"config/includes/eu-tuning.conf:5\"]}",
+  "f5220a04e60ad2dc2cc5c0be50a5d91419b5b0d458f5ef141c18102f8ae2904b": "{\"answer\":\"1.4.3-fast, forks/ratelimit-fast\",\"sources\":[\"workspace.deps:14\",\"forks/ratelimit-fast/VERSION:1\"]}"
+}

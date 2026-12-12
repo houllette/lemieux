@@ -1,0 +1,18 @@
+{
+  "enrollment": {"answer": "V1650:108:REPEATED", "sources": ["incidents.log:49", "incidents.log:152"], "tools": ["ops__door_failure"]},
+  "images": {"answer": "V1826:130:REPEATED", "sources": ["incidents.log:88", "incidents.log:165"], "tools": ["ops__lens_undo"]},
+  "packets": {"answer": "V5382:96:RECOVERED", "sources": ["incidents.log:23", "incidents.log:178"], "tools": ["ops__dock_approval"]},
+  "invoices": {"answer": "V1116:118:RECOVERED", "sources": ["incidents.log:62", "incidents.log:191"], "tools": ["ops__slip_preview"]},
+  "regions": {"answer": "V5159:140:RECOVERED/V5470:119:RECOVERED", "sources": ["incidents.log:101", "incidents.log:204", "incidents.log:62", "incidents.log:191"], "tools": ["ops__lane_failure", "ops__lane_prior"]},
+  "stock": {"answer": "V4848:106:REPEATED/V4537:141:RECOVERED", "sources": ["incidents.log:36", "incidents.log:217", "incidents.log:101", "incidents.log:204"], "tools": ["ops__shelf_active", "ops__shelf_cancel"]},
+  "builds": {"answer": "V8181:128:REPEATED/V9202:107:REPEATED", "sources": ["incidents.log:75", "incidents.log:126", "incidents.log:36", "incidents.log:217"], "tools": ["ops__forge_flag", "ops__week_flag"]},
+  "previews": {"answer": "V5071:94:REPEATED/V9114:129:REPEATED", "sources": ["incidents.log:10", "incidents.log:139", "incidents.log:75", "incidents.log:126"], "tools": ["ops__dock_preview", "ops__slip_failure"]},
+  "packaging": {"answer": "V6937:116:REPEATED", "sources": ["incidents.log:49", "incidents.log:152"], "tools": ["ops__forge_prior"]},
+  "counters": {"answer": "V4226:138:REPEATED", "sources": ["incidents.log:88", "incidents.log:165"], "tools": ["ops__shelf_flag"]},
+  "letters": {"answer": "V9513:104:RECOVERED", "sources": ["incidents.log:23", "incidents.log:178"], "tools": ["ops__week_cancel"]},
+  "customers": {"answer": "V3827:126:RECOVERED", "sources": ["incidents.log:62", "incidents.log:191"], "tools": ["ops__door_active"]},
+  "rollback_pair": {"answer": "V8269:148:RECOVERED/V2272:127:RECOVERED", "sources": ["incidents.log:101", "incidents.log:204", "incidents.log:62", "incidents.log:191"], "tools": ["ops__week_undo", "ops__door_undo"]},
+  "review_pair": {"answer": "V1427:114:REPEATED/V2137:149:RECOVERED", "sources": ["incidents.log:36", "incidents.log:217", "incidents.log:101", "incidents.log:204"], "tools": ["ops__slip_approval", "ops__lens_preview"]},
+  "failure_pair": {"answer": "V4449:136:REPEATED/V4138:115:REPEATED", "sources": ["incidents.log:75", "incidents.log:126", "incidents.log:36", "incidents.log:217"], "tools": ["ops__dock_prior", "ops__dock_failure"]},
+  "cross_pair": {"answer": "V3381:102:REPEATED/V8492:137:REPEATED", "sources": ["incidents.log:10", "incidents.log:139", "incidents.log:75", "incidents.log:126"], "tools": ["ops__lens_active", "ops__forge_cancel"]}
+}

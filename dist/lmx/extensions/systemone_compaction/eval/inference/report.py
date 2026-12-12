@@ -1,0 +1,555 @@
+"""Recompute costs, verified outcomes and paired uncertainty from the checked-in CSVs."""
+
+import argparse
+import csv
+import hashlib
+import itertools
+import json
+import math
+import random
+import statistics as stats
+from collections import defaultdict
+from fnmatch import fnmatchcase
+from functools import lru_cache
+from pathlib import Path
+
+# These are *what-if* prices, in USD per million local input tokens.
+# No conversion of local runtime to a cloud latency is justified.
+RATES = {"clairic-flash": 0.10, "clairic": 0.24}
+
+
+def read(root, name):
+    with (root / (name + ".csv")).open(encoding="utf8", newline="") as f:
+        for row in csv.DictReader(f):
+            yield {k: (None if v == "" else v) for k, v in row.items()}
+
+
+def unique(rows, keys):
+    result = {}
+    for r in rows:
+        key = tuple(r[k] for k in keys)
+        if key in result:
+            raise ValueError(f"Duplicate {keys}: {key}")
+        result[key] = r
+    return result
+
+
+def plus(*amounts):
+    if None not in amounts:
+        return math.fsum(float(x) for x in amounts)
+
+
+def charge(row):
+    # Include costs even on failed answers, denied tools and recoveries.
+    # History bills prior warmup calls. Local generation and scoring have
+    # no authoritative price, even when the transport charged nothing.
+    if row["model"].startswith("ollama:") or row["complete"] != "1":
+        return None
+    if row.get("decisions") and row["scorer"] != "jev":
+        return None
+    main = 0 if row["kind"] == "selection" else row["usd"]
+    method = row.get("method")
+    extraction = 0
+    if method and method != "rules":
+        if method not in RATES or not int(row["input_tokens"]):
+            return None
+        extraction = int(row["input_tokens"]) * RATES[method] / 1e6
+    return plus(main, row["decision_usd"], row.get("warmup_usd", 0), extraction)
+
+
+def trials(root):
+    keys = ["run", "tag"]
+    rows = unique(read(root, "trials"), keys)
+    for name in ["history", "corpus", "typed", "catalog", "review"]:
+        if not (root / (name + ".csv")).exists():
+            continue
+        for key, detail in unique(read(root, name), keys).items():
+            # History and typed fields do not overwrite the main usage.
+            row = rows[key]
+            if name == "corpus":
+                detail["sources_required"] = detail.pop("required")
+            row.update(detail)
+
+    for r in rows.values():
+        if r["complete"] != "1":
+            r["excluded"] = "missing usage"
+        elif r["run"] == "catalog-probe" and r["arm"] == "wide" and not r["decisions"]:
+            r["excluded"] = "inactive control"
+        if r["pass"] == "1" and r["status"] != "stop":
+            raise ValueError(f"Invalid success at {r['tag']}")
+        r["charge"] = charge(r)
+        r["stages"] = (r["decisions"] or "").split("|") if r["decisions"] else []
+        if r["kind"] == "selection" and (int(r["requests"]) or r["pass"] != r["initial_hit"]):
+            raise ValueError("A selection probe must be scored on initial exposure alone")
+        if r["arm"] == "shadow" and int(r["omitted"]) + int(r["compressed"]):
+            raise ValueError("Shadow applied a view")
+        if r["arm"] in ("baseline", "fixed", "deterministic", "stub", "index", "lexical") and r["stages"]:
+            raise ValueError("Unexpected extra model in control")
+        yield r
+
+
+def p95(values):
+    return sorted(values)[math.ceil(len(values) * 0.95) - 1]
+
+
+def total(rows, key):
+    return sum(int(r[key]) for r in rows)
+
+
+def stage_ms(row):
+    return sum(int(d.rsplit(":", 1)[1]) for d in row["stages"])
+
+
+def metrics(rows):
+    success = total(rows, "pass")
+    amount = plus(*(r["charge"] for r in rows))
+    elapsed = [int(r["ms"]) for r in rows]
+    decision_ms = sum(map(stage_ms, rows))
+    return {
+        "pass": f"{success}/{len(rows)}",
+        "generations": total(rows, "requests") + sum(int(r.get("warmup_requests", 0)) for r in rows),
+        "decisions": sum(len(r["stages"]) for r in rows),
+        "decision_ms": decision_ms,
+        "decision_share": decision_ms / sum(elapsed) if sum(elapsed) else None,
+        "extracts": sum(r.get("method") not in (None, "rules") for r in rows),
+        "uncached": total(rows, "in") + sum(int(r.get("warmup_in", 0)) for r in rows),
+        "cached": total(rows, "read") + sum(int(r.get("warmup_read", 0)) for r in rows),
+        "written": total(rows, "write") + sum(int(r.get("warmup_write", 0)) for r in rows),
+        "output": total(rows, "out") + sum(int(r.get("warmup_out", 0)) for r in rows),
+        "decision_in": total(rows, "decision_in"),
+        "extract_in": sum(int(r.get("input_tokens", 0)) for r in rows),
+        "USD": amount,
+        "USD/pass": amount / success if success and amount is not None else None,
+        "p50": stats.median(elapsed),
+        "p95": p95(elapsed),
+        "first": stats.median(int(r["first_ms"]) for r in rows),
+        "critical": total(rows, "critical_omission"),
+        "recoveries": total(rows, "recovery_reads"),
+    }
+
+
+def traffic(rows, mix):
+    """Expected outcome at a different mix of log, catalog and short tasks."""
+    groups = defaultdict(list)
+    for row in rows:
+        groups[row["kind"]].append(row)
+    kinds = ("logs", "mcp", "short")
+    if min(mix) < 0 or not sum(mix) or groups.keys() - set(kinds):
+        raise ValueError("Use nonnegative weights and only logs, mcp and short sessions")
+    selected = [(groups[k], w) for k, w in zip(kinds, mix) if w]
+    if any(not g for g, _ in selected):
+        raise ValueError("Every arm needs observations for each positively weighted class")
+    # Use integer ranks. Replicating each row weight times could allocate
+    # arbitrarily large lists. Percentiles of the pooled distribution also
+    # differ from averaging each class's percentile.
+    scale = math.lcm(*(len(g) for g, _ in selected))
+    sample = [(r, w * scale // len(g)) for g, w in selected for r in g]
+    times = sorted((int(r["ms"]), w) for r, w in sample)
+    n = scale * sum(mix)
+
+    def ordered(rank):
+        for ms, w in times:
+            rank -= w
+            if rank <= 0:
+                return ms
+
+    passed = sum(w * int(r["pass"]) for r, w in sample)
+    cost = plus(*(None if r["charge"] is None else w * r["charge"] for r, w in sample))
+    return {
+        "verified": passed / n,
+        "USD/pass": cost / passed if passed and cost is not None else None,
+        "p50": (ordered((n + 1) // 2) + ordered(n // 2 + 1)) / 2,
+        "p95": ordered((95 * n + 99) // 100),
+    }
+
+
+def decision_metrics(rows):
+    # Hold provider replies, model choices, tools, retries and local
+    # bookkeeping fixed. This removes only measured serial decision calls.
+    direct = [max(0, int(r["ms"]) - stage_ms(r)) for r in rows]
+    effort = [(r.get("effort") or "").split("|") for r in rows]
+    costs = plus(*(r["charge"] for r in rows))
+    extra = plus(*(r["decision_usd"] for r in rows))
+    passes = total(rows, "pass")
+    return {
+        "high": sum(e.count("high") for e in effort),
+        "low": sum(e.count("low") for e in effort),
+        "decision_USD": extra,
+        "decision_ms": sum(map(stage_ms, rows)),
+        "free_USD/pass": (costs - extra) / passes if passes and None not in (costs, extra) else None,
+        "instant_p50": stats.median(direct), "instant_p95": p95(direct),
+    }
+
+
+def catalog_metrics(rows):
+    positive = [r for r in rows if int(r["required"])]
+    negative = [r for r in rows if not int(r["required"])]
+    failed = [r for r in rows if any(":failed:" in d for d in r["stages"])]
+
+    def fraction(group, key):
+        if group and all(r.get(key) is not None for r in group):
+            return f"{total(group, key)}/{len(group)}"
+
+    return {
+        "initial_positive": fraction(positive, "initial_hit"),
+        "initial_negative": fraction(negative, "initial_hit"),
+        "failed": len(failed),
+        "valid_hits": total(rows, "initial_hit") - total(failed, "initial_hit"),
+        "exposed": total(rows, "exposed"),
+        "unneeded": total(rows, "unneeded"),
+        "search": total(rows, "search") if all("search" in r for r in rows) else None,
+        "empty": total(rows, "empty") if all("empty" in r for r in rows) else None,
+        "enable": total(rows, "enable") if all("enable" in r for r in rows) else None,
+        "ever_positive": fraction(positive, "ever"),
+        "positive": fraction(positive, "pass"),
+        "negative": fraction(negative, "pass"),
+    }
+
+
+def corpus_metrics(rows):
+    def retrieved(r):
+        return int(r["seen"]) == int(r["sources_required"])
+
+    if any(r["pass"] == "1" and not (r["exact"] == r["sources"] == "1" and retrieved(r))
+           for r in rows):
+        raise ValueError("Passed investigation is missing evidence")
+    return {
+        "tasks": len(rows), "exact": total(rows, "exact"), "sources": total(rows, "sources"),
+        "facts": total(rows, "facts") if all(r["facts"] is not None for r in rows) else None,
+        "retrieved": sum(map(retrieved, rows)), "verified": total(rows, "pass")
+    }
+
+
+def typed_metrics(rows):
+    direct = [r for r in rows if r["answered"] == "1"]
+    return {
+        "tasks": len(rows),
+        "rules": sum(r["method"] == "rules" for r in rows),
+        "extracts": sum(r["method"] != "rules" for r in rows),
+        "qualified": total(rows, "qualified"),
+        "direct": len(direct),
+        "wrong": len(direct) - total(direct, "correct"),
+        "fallback": sum(int(r["requests"]) > 0 for r in rows),
+    }
+
+
+@lru_cache(maxsize=1)
+def fenced_answers():
+    # Only reference data, independently checked against workflow.exs.
+    # Reconstruct a single common presentation. Permit citation order
+    # to vary exactly as in the original grade. Do not parse model text.
+    path = Path(__file__).with_name("directory_keys.json")
+    keys = json.loads(path.read_text(encoding="utf8"))
+    table = {}
+    for name, ref in keys.items():
+        digests = set()
+        for citations in itertools.permutations(ref["sources"]):
+            value = json.dumps({"answer": ref["answer"], "sources": citations}, indent=2)
+            body = "```json\n" + value + "\n```"
+            digests.add(hashlib.sha256(body.encode("utf8")).hexdigest())
+        table[name] = (digests, {"read", *ref["tools"]}, len(ref["sources"]))
+    return table
+
+
+def fence_only(r):
+    if r["status"] != "stop" or r["pass"] == "1" or r["case"] not in fenced_answers():
+        return False
+    digests, required, count = fenced_answers()[r["case"]]
+    return (r["answer_sha256"] in digests and required.issubset((r["tools"] or "").split("|"))
+            and int(r["seen"]) == int(r["sources_required"]) == count)
+
+
+def directory_metrics(rows):
+    conditional = {"lexical_join", "lexical_check", "tree_join", "checked_join"}
+    direct = [r for r in rows if r["direct"] == "1"]
+    if any(r["planned"] != "1" or r["requests"] != "0" or r["arm"] not in conditional
+           for r in direct):
+        raise ValueError("Invalid direct directory answer")
+    return {
+        "tasks": len(rows), "initial": total(rows, "initial_hit"),
+        "lookups": sum(name.startswith("ops__") for r in rows
+                       for name in (r["tools"] or "").split("|")),
+        "checks": sum(d.startswith("coverage:") for r in rows for d in r["stages"]),
+        "direct": len(direct), "wrong": len(direct) - total(direct, "pass"),
+        "escalated": sum(r["arm"] in conditional and int(r["requests"]) > 0 for r in rows),
+        "fence_only": sum(map(fence_only, rows)) if all(r["variant"] == "3" for r in rows) else None,
+        "verified": total(rows, "pass"),
+    }
+
+
+def review_metrics(rows):
+    flagged = [r for r in rows if r["reconsider"] == "1"]
+    unflagged = [r for r in rows if r["reconsider"] == "0"]
+    if any(r["initial_pass"] != r["pass"] for r in unflagged):
+        raise ValueError("An unchanged draft has different grades")
+    return {
+        "tasks": len(rows), "initial": total(rows, "initial_pass"),
+        "reconsidered": len(flagged), "unnecessary": total(flagged, "initial_pass"),
+        "missed": len(unflagged) - total(unflagged, "initial_pass"),
+        "fixed": sum(r["initial_pass"] == "0" and r["pass"] == "1" for r in flagged),
+        "lost": sum(r["initial_pass"] == "1" and r["pass"] == "0" for r in flagged),
+        "final": total(rows, "pass"),
+    }
+
+
+def family(r):
+    if r["kind"] == "corpus":
+        return "corpus", r["case"].split("-", 1)[0]
+    if r["kind"] == "patch":
+        # metadata.cluster_id for the selected discovery-v1 tasks.
+        groups = {"ini": "config-repair", "json": "config-repair", "makefile": "make-build",
+                  "elixir": "elixir-project", "rename": "rename-consistency"}
+        return "patch", groups[r["case"].split("-", 1)[0]]
+    if r.get("run", "").startswith("ci-"):
+        return "ci", "job-pair"
+    return r["kind"], r["case"]
+
+
+def ratios(pairs):
+    # The denominator is successes over the entire resample, including
+    # attempts where only one policy solved the task. Conditioning on
+    # mutual success would make futile searches look cheap.
+    def values(rows):
+        times = [int(r["ms"]) for r in rows]
+        success = total(rows, "pass")
+        amount = plus(*(r.get("charge") for r in rows))
+        cost = amount / success if amount is not None and success else None
+        return cost, stats.median(times), p95(times)
+
+    a, b = (values(side) for side in zip(*pairs))
+    return [y / x if x and y is not None else None for x, y in zip(a, b)]
+
+
+def paired(rows, control, candidate):
+    # A family contributes its mean difference, even across model swaps
+    # or numeric variants. Independent resampling of individual sessions
+    # would overstate precision. Missing matches are an error.
+    keys = ["kind", "case", "variant", "model", "scorer"]
+    if control.startswith("tier_") and candidate.startswith("tier_"):
+        # In this experiment selection of the generator is the intervention.
+        keys.remove("model")
+    a, b = (unique((r for r in rows if r["arm"] == arm), keys) for arm in [control, candidate])
+    if not a or a.keys() != b.keys():
+        raise ValueError(f"Both arms must match exactly on {', '.join(keys)}")
+    classified = defaultdict(list)
+    for key, ref in a.items():
+        classified[family(ref)].append((ref, b[key]))
+    groups = list(classified.values())
+    diffs = [[int(y["pass"]) - int(x["pass"]) for x, y in group] for group in groups]
+    effects = [stats.mean(v) for v in diffs]
+    rng = random.Random(367)
+    n = len(effects)
+    sample = []
+    draws = [[], [], []]
+    for _ in range(10000):
+        indices = rng.choices(range(n), k=n)
+        sample.append(stats.mean(effects[i] for i in indices))
+        observed = ratios(pair for i in indices for pair in groups[i])
+        for bucket, value in zip(draws, observed):
+            if value is not None:
+                bucket.append(value)
+    sample.sort()
+    # A point mass at zero from resampling ties is not evidence of
+    # equivalence. Give a separate exact upper limit on losing a family
+    # when none lost. Assumes independent representative families.
+    wins = sum(v.count(1) for v in diffs)
+    losses = sum(v.count(-1) for v in diffs)
+    result = {
+        "pairs": len(a), "families": n, "wins": wins, "losses": losses,
+        "delta": stats.mean(effects), "lo": sample[249], "hi": sample[9749],
+        "loss_bound_if_zero": 1 - 0.025 ** (1 / n) if losses == 0 else None,
+    }
+    point = ratios(pair for group in groups for pair in group)
+    for name, value, bucket in zip(("cost", "p50", "p95"), point, draws):
+        # Never silently condition a confidence interval on the draws
+        # with a nonzero denominator or known price.
+        bucket.sort()
+        result[name + "_ratio"] = value
+        result[name + "_lo"] = bucket[249] if len(bucket) == len(sample) else None
+        result[name + "_hi"] = bucket[9749] if len(bucket) == len(sample) else None
+    return result
+
+
+def field_records(root):
+    keys = ["run", "case", "model"]
+    rows = unique(read(root, "records"), keys)
+    for key, f in unique(read(root, "fields"), keys + ["key"]).items():
+        rows[key[:-1]].setdefault("fields", []).append(f)
+    for r in rows.values():
+        fs = r["fields"]
+        if len(fs) != 3:
+            raise ValueError("Expected a three-field contract")
+        r["pass"] = int(all(f["exact"] == "1" for f in fs))
+        r["qualified"] = all(f["outcome"] in ("span", "absent") for f in fs)
+        r["confirmed"] = r["qualified"] and all(
+            f["vote"] is not None and float(f["vote"]) >= 0.85 for f in fs
+        )
+        if r["fallback_model"]:
+            if (r["fallback_ms"] is None) != r["confirmed"]:
+                raise ValueError("Fallback disagrees with the preregistered gate")
+            if r["qualified"] != (r["check_ms"] is not None):
+                raise ValueError("Expected exactly one check on a qualifying record")
+            if any((f["fallback_exact"] is None) != r["confirmed"] for f in fs):
+                raise ValueError("Missing or unexpected escalation result")
+        yield r
+
+
+def field_metrics(rows):
+    fs = [f for r in rows for f in r["fields"]]
+    accepted = [f for f in fs if f["outcome"] in ("span", "absent")]
+    return {
+        "exact": f"{total(fs, 'exact')}/{len(fs)}",
+        "records": f"{total(rows, 'pass')}/{len(rows)}",
+        "valid": len(accepted), "wrong": len(accepted) - total(accepted, "correct"),
+        "spans": sum(f["outcome"] == "span" for f in fs),
+        "false_null": sum(f["outcome"] == "absent" and f["present"] == "1" for f in fs),
+        "endorsed_errors": sum(
+            f["correct"] == "0" and float(f["vote"] or 0) >= 0.85 for f in accepted
+        ),
+        "p50": stats.median(int(r["ms"]) for r in rows),
+        "USD": plus(*(r["usd"] for r in rows)),
+    }
+
+
+def cascade(records, primary, fallback=None, policy="confirmed", compare=None):
+    rows = unique((r for r in records if r["run"] == primary), ["case"])
+    replay = unique((r for r in records if r["run"] == fallback), ["case"])
+    if not rows or (fallback and rows.keys() != replay.keys()):
+        raise ValueError("Missing paired controls")
+    if fallback and (len({r["model"] for r in replay.values()}) != 1 or
+                     any(r["model"] in RATES or r.get("fallback_model") for r in replay.values())):
+        raise ValueError("Replay requires one standalone generator")
+    cost, elapsed, rest = [], [], []
+    success, direct, wrong, checks, tokens = 0, 0, 0, 0, 0
+    models = {r["model"] for r in rows.values()}
+    if len(models) != 1 or not models <= RATES.keys():
+        raise ValueError("Expected a single extraction model")
+    for key, r in rows.items():
+        if bool(fallback) == bool(r["fallback_model"]) or (not fallback and policy != "confirmed"):
+            raise ValueError("Do not mix replay and observed routing")
+        tokens += int(r["in"])
+        ms = int(r["ms"])
+        if policy == "confirmed" and r["qualified"]:
+            if r["check_ms"] is None:
+                raise ValueError("Cannot replay confirmation without a measured verification")
+            checks += 1
+            cost.append(r["check_usd"])
+            ms += int(r["check_ms"])
+        accept = r[policy] if policy != "spans" else all(f["outcome"] == "span" for f in r["fields"])
+        if accept:
+            direct += 1
+            wrong += 1 - r["pass"]
+            success += r["pass"]
+        elif fallback:
+            control = replay[key]
+            success += control["pass"]
+            cost.append(control["usd"])
+            ms += int(control["ms"])
+        else:
+            success += all(f["fallback_exact"] == "1" for f in r["fields"])
+            cost.append(r["fallback_usd"])
+        elapsed.append(ms if fallback else int(r["total_ms"]))
+        rest.append(elapsed[-1] - int(r["ms"]))
+    amount = plus(*cost, tokens * RATES[next(iter(models))] / 1e6)
+    result = {
+        "checks": checks, "direct": direct, "wrong": wrong, "escalations": len(rows) - direct,
+        "pass": f"{success}/{len(rows)}", "USD": amount,
+        "USD/pass": amount / success if success and amount is not None else None,
+        "p50": stats.median(elapsed), "p95": p95(elapsed),
+    }
+    if compare:
+        control = unique((r for r in records if r["run"] == compare), ["case"])
+        expected = {r["fallback_model"] for r in rows.values()} if not fallback else {r["model"] for r in replay.values()}
+        if rows.keys() != control.keys() or {r["model"] for r in control.values()} != expected:
+            raise ValueError("Different cases or generator in direct control")
+        result.update(headroom(control.values(), rest, tokens, plus(*cost), success))
+    return result
+
+
+def headroom(controls, remaining_ms, tokens, overhead, success):
+    # Hold the routing outcomes and measured downstream latency fixed.
+    # A negative budget means even a free, instantaneous extractor
+    # cannot meet that dimension at the observed quality.
+    times = [int(r["ms"]) for r in controls]
+    total_cost = plus(*(r["usd"] for r in controls))
+    passed = total(controls, "pass")
+
+    def rate(fraction):
+        if passed and success and tokens and overhead is not None and total_cost is not None:
+            target = fraction * total_cost * success / passed
+            return (target - overhead) * 1e6 / tokens
+
+    return {
+        "ms_to_match": stats.median(times) - stats.median(remaining_ms),
+        "ms_to_gate": 0.85 * stats.median(times) - stats.median(remaining_ms),
+        "ms_to_tail": p95(times) * 11 / 10 - p95(remaining_ms),
+        "rate_to_match": rate(1), "rate_to_gate": rate(0.8),
+    }
+
+
+def print_table(rows):
+    for i, row in enumerate(rows):
+        if i == 0:
+            print("|", " | ".join(row), "|")
+            print("|", " | ".join("---" for _ in row), "|")
+        values = ["—" if v is None else f"{v:.8g}" if isinstance(v, float) else str(v)
+                  for v in row.values()]
+        print("|", " | ".join(values), "|")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--data", type=Path, default=Path(__file__).with_name("results"))
+    p.add_argument("--runs", nargs="+", default=["*"], help="Run names or quoted globs")
+    p.add_argument("--kind", help="Filter sessions by task kind")
+    p.add_argument("--arms", nargs="+")
+    p.add_argument("--group", default="arm", help="Comma-separated group columns")
+    details = {"catalog": catalog_metrics, "corpus": corpus_metrics, "decisions": decision_metrics,
+               "typed": typed_metrics, "review": review_metrics, "directory": directory_metrics}
+    p.add_argument("--detail", choices=details,
+                   help="Break down catalog, directory, investigation, typed routing or draft outcomes")
+    p.add_argument("--pair", nargs=2, metavar=("CONTROL", "CANDIDATE"))
+    p.add_argument("--mix", type=int, nargs=3, metavar=("LOGS", "MCP", "SHORT"),
+                   help="Reweight matched session arms by the expected number of tasks of each kind")
+    p.add_argument("--fields", action="store_true")
+    p.add_argument("--cascade", help="Extractor run name, uses live fallback by default")
+    p.add_argument("--replay", help="Use this standalone generation run as the fallback")
+    p.add_argument("--compare", help="Use matched standalone control for break-even estimates")
+    p.add_argument("--policy", choices=["qualified", "spans", "confirmed"], default="confirmed")
+    args = p.parse_args()
+    if args.mix and (args.fields or args.cascade or args.pair or args.detail or args.kind):
+        p.error("Use --mix with session runs and arms only")
+    if not args.cascade and (args.compare or args.replay or args.policy != "confirmed"):
+        p.error("Use --cascade with --compare, --replay or --policy")
+    if (args.fields or args.cascade) and (args.kind or args.arms or args.detail or args.pair):
+        p.error("Session filters do not apply to field experiments")
+    if args.cascade:
+        records = list(field_records(args.data))
+        return print_table([cascade(records, args.cascade, args.replay, args.policy, args.compare)])
+    source = field_records(args.data) if args.fields else trials(args.data)
+    filtered = [r for r in source if any(fnmatchcase(r["run"], g) for g in args.runs)
+                and not r.get("excluded") and (not args.kind or r["kind"] == args.kind)
+                and (args.detail != "catalog" or r["kind"] in ("mcp", "selection", "workflow"))
+                and (args.detail != "corpus" or "exact" in r)
+                and (args.detail != "directory" or r["kind"] == "workflow")
+                and (args.detail != "typed" or "method" in r)
+                and (args.detail != "review" or "initial_pass" in r)
+                and (not args.arms or r["arm"] in args.arms)]
+    if not filtered:
+        p.error("Empty selection")
+    if args.pair:
+        return print_table([paired(filtered, *args.pair)])
+    groups = defaultdict(list)
+    keys = ["run"] if args.fields else args.group.split(",")
+    for r in filtered:
+        groups[tuple(r[k] for k in keys)].append(r)
+    summarize = field_metrics if args.fields else metrics
+    if args.detail:
+        summarize = details[args.detail]
+    if args.mix:
+        summarize = lambda rows: traffic(rows, args.mix)
+    print_table(dict(**dict(zip(keys, k)), **summarize(groups[k])) for k in sorted(groups))
+
+
+if __name__ == "__main__":
+    main()
