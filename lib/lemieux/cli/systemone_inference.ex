@@ -34,6 +34,12 @@ defmodule Lemieux.CLI.SystemOneInference do
 
   @doc "Checks the declared data flows before resolving any provider secrets."
   @spec validate(settings :: map(), providers :: map()) :: :ok | {:error, String.t()}
+  def validate(%{"provider" => name}, _) when not is_binary(name),
+    do: invalid("provider", "Choose a named destination or omit the field.")
+
+  def validate(%{"features" => names}, _) when not is_list(names),
+    do: invalid("features", "Choose an array of features or omit the field.")
+
   def validate(settings, providers) do
     mode = Map.get(settings, "mode", "auto")
 
@@ -110,9 +116,19 @@ defmodule Lemieux.CLI.SystemOneInference do
     with {:ok, features} <- features(mode, settings),
          {:ok, provider_opts} <- destination(mode, settings, config, endpoint) do
       limits = for {name, key} <- @limits, Map.has_key?(settings, name), do: {key, settings[name]}
-      opts = [mode: Map.fetch!(@modes, mode), features: features] ++ limits ++ provider_opts
+      # Auto never substitutes another endpoint when credentials disappear.
+      # Keep the approved local capabilities, including a local shortlist.
+      effective = if provider_opts == [], do: local(features), else: features
+      opts = [mode: Map.fetch!(@modes, mode), features: effective] ++ limits ++ provider_opts
       {:ok, {@extension, opts}}
     end
+  end
+
+  defp local(features) do
+    Enum.map(features, fn
+      :wide_discovery -> :discovery
+      local -> local
+    end)
   end
 
   defp destination("deterministic", _, _, _), do: {:ok, []}
@@ -120,12 +136,13 @@ defmodule Lemieux.CLI.SystemOneInference do
   defp destination("auto", settings, _, _) when not is_map_key(settings, "provider"),
     do: {:ok, []}
 
-  defp destination(_, settings, config, endpoint) do
+  defp destination(mode, settings, config, endpoint) do
     case SystemOne.provider(config, settings["provider"],
            ixway_endpoint: endpoint,
            selected_by: "systemone_inference.provider"
          ) do
       {:ok, provider} -> {:ok, [provider: provider] ++ SystemOne.rates(config, provider.name)}
+      {:unavailable, _} when mode == "auto" -> {:ok, []}
       {:unavailable, reason} -> {:error, "System One inference cannot start because #{reason}."}
     end
   end

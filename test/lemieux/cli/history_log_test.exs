@@ -39,6 +39,48 @@ defmodule Lemieux.CLI.HistoryLogTest do
     %{result: result, stdout: stdout, stderr: stderr}
   end
 
+  test "inference log rows show counts, cost, time and views without arbitrary content",
+       context do
+    view = %{
+      "namespace" => "systemone_inference.view",
+      "value" => %{
+        "applied" => true,
+        "views" => [%{"source_bytes" => 10_521, "view_bytes" => 510, "id" => "private path"}]
+      }
+    }
+
+    scored = %{
+      "namespace" => "systemone_inference",
+      "value" => %{
+        "attempts" => 1,
+        "decisions" => [
+          %{"status" => "ok", "stage" => "wide", "latency_ms" => 27, "private" => "raw prompt"}
+        ]
+      }
+    }
+
+    :ok =
+      Store.append(context.store, "measured", [
+        Entry.new(:extension_state, scored, usage: %{"cost_usd" => 0.000023}),
+        Entry.new(:extension_state, view),
+        Entry.new(:extension_state, put_in(view["value"]["applied"], false)),
+        Entry.new(:extension_state, %{
+          "namespace" => "systemone_inference",
+          "value" => %{"pending" => "untrusted"}
+        })
+      ])
+
+    %{stdout: output} = lmx(["log", "measured"], context)
+    assert output =~ "10521 → 510 bytes"
+    assert output =~ "shadow"
+    assert output =~ "27 ms"
+    assert output =~ "$0.000023"
+    assert output =~ "1 call"
+    refute output =~ "private path"
+    refute output =~ "raw prompt"
+    refute output =~ "untrusted"
+  end
+
   describe "the header" do
     # The session entry stores module names, which is what restores; the
     # model was offered what the first request says.

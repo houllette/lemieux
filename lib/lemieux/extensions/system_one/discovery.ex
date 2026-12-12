@@ -58,6 +58,7 @@ defmodule Lemieux.Extensions.SystemOne.Discovery do
         suggest(context, user.id, names, opts)
 
       _ ->
+        Decision.observe(context, :discovery, :large_catalog)
         :manual
     end
   end
@@ -65,17 +66,19 @@ defmodule Lemieux.Extensions.SystemOne.Discovery do
   defp wide(_, _, _, _, _, _), do: :manual
 
   defp suggest(context, id, names, opts) do
-    if opts[:mode] == :shadow do
-      record_shadow(context, id, names)
-      :manual
-    else
-      if names in [:manual, []] do
+    cond do
+      opts[:mode] == :shadow ->
+        record_shadow(context, id, names)
+        Decision.observe(context, :discovery, :shadow)
+        :manual
+
+      names in [:manual, []] ->
         Decision.observe(context, :discovery, :abstained)
         :manual
-      else
+
+      true ->
         Decision.observe(context, :discovery, :suggested, %{tools: length(names)})
         names
-      end
     end
   end
 

@@ -35,7 +35,7 @@ defmodule Lmx.SystemOneInferenceTest do
     }
   }
 
-  test "release host installs the opted-in step, reports no URL and leaves compaction off", %{
+  test "release host installs explicit features, reports no URL and leaves compaction off", %{
     tmp_dir: dir
   } do
     settings =
@@ -44,7 +44,10 @@ defmodule Lmx.SystemOneInferenceTest do
       |> put_in(["systemone_inference", "reservation_per_call_usd"], 0.003)
 
     {options, prepared} = prepare(dir, settings)
-    assert {:ok, {Lemieux.Extensions.SystemOne.Inference, opts}} = SystemOneInference.spec(options.config, nil)
+
+    assert {:ok, {Lemieux.Extensions.SystemOne.Inference, opts}} =
+             SystemOneInference.spec(options.config, nil)
+
     assert opts[:provider].model == "nimble"
     assert opts[:input_per_million] == 0
     assert opts[:output_per_million] == 0
@@ -53,6 +56,12 @@ defmodule Lmx.SystemOneInferenceTest do
 
     assert report["systemone_inference"] == %{
              "mode" => "always",
+             "configured_mode" => "always",
+             "active" => true,
+             "reason" => "request_dependent",
+             "discovery_owner" => nil,
+             "effective_features" => ["effort", "evidence"],
+             "may_contact_provider" => true,
              "provider" => "local",
              "discovery_selector" => "off",
              "features" => ["discovery", "effort", "evidence"],
@@ -76,17 +85,31 @@ defmodule Lmx.SystemOneInferenceTest do
       {options, prepared} = prepare(dir, Map.put(settings, "mcp_discovery", mode))
       report = Diagnostics.report(options, prepared)
       assert report["systemone_inference"]["features"] == [feature]
-      assert report["systemone_inference"]["discovery_selector"] == mode
+      status = report["systemone_inference"]
+      assert status["discovery_selector"] == mode
+      assert status["active"] == (mode != "off")
+      assert status["may_contact_provider"] == (mode != "off")
+      assert status["discovery_owner"] == if(mode == "off", do: nil, else: "systemone_inference")
+
+      assert status["reason"] ==
+               if(mode == "off", do: "no_discovery", else: "when_schemas_hidden")
+
       refute JSON.encode!(prepared.harness.applied) =~ "127.0.0.1:19099"
     end
   end
 
   test "an ordinary configuration stays local and respects disabled extensions", %{tmp_dir: dir} do
-    for settings <- [Map.put(@settings, "disabled_extensions", ["systemone_inference"]),
-                     Map.put(@settings, "systemone_inference", %{"mode" => "off"})] do
+    for settings <- [
+          Map.put(@settings, "disabled_extensions", ["systemone_inference"]),
+          Map.put(@settings, "systemone_inference", %{"mode" => "off"})
+        ] do
       {options, prepared} = prepare(dir, settings)
       assert Diagnostics.report(options, prepared)["systemone_inference"]["mode"] == "off"
-      refute Enum.any?(prepared.harness.applied, &(&1["module"] == "Lemieux.Extensions.SystemOne.Inference"))
+
+      refute Enum.any?(
+               prepared.harness.applied,
+               &(&1["module"] == "Lemieux.Extensions.SystemOne.Inference")
+             )
     end
 
     {options, prepared} = prepare(dir, Map.delete(@settings, "systemone_inference"))
@@ -94,6 +117,9 @@ defmodule Lmx.SystemOneInferenceTest do
     assert report["mode"] == "auto"
     assert report["features"] == ["log_runs", "discovery"]
     assert report["provider"] == nil
+    assert report["effective_features"] == ["log_runs"]
+    assert report["active"]
+    refute report["may_contact_provider"]
     assert report["discovery_selector"] == "off"
   end
 
@@ -107,7 +133,9 @@ defmodule Lmx.SystemOneInferenceTest do
         "systemone_inference" => %{"mode" => "deterministic", "features" => ["evidence"]}
       })
 
-    assert {:ok, {Lemieux.Extensions.SystemOne.Inference, opts}} = SystemOneInference.spec(options.config, nil)
+    assert {:ok, {Lemieux.Extensions.SystemOne.Inference, opts}} =
+             SystemOneInference.spec(options.config, nil)
+
     refute opts[:provider]
 
     settings =
@@ -119,6 +147,16 @@ defmodule Lmx.SystemOneInferenceTest do
 
     assert {:error, reason} = SystemOneInference.spec(%Config{settings: settings}, nil)
     assert reason =~ "local"
+
+    settings = Map.put(settings, "systemone_inference", %{"provider" => "local"})
+    {options, prepared} = prepare(dir, settings)
+    report = Diagnostics.report(options, prepared)["systemone_inference"]
+    assert report["active"]
+    assert report["mode"] == "auto"
+    assert report["reason"] == "provider_unavailable"
+    assert report["features"] == ["log_runs", "discovery"]
+    refute report["may_contact_provider"]
+    refute report["provider"]
   end
 
   test "changing the shared route while inference is active requires a restart", %{tmp_dir: dir} do
@@ -210,7 +248,9 @@ defmodule Lmx.SystemOneInferenceTest do
         "systemone_inference" => %{"mode" => mode, "features" => ["log_runs"]}
       }
 
-      settings = if mode == "auto", do: Map.delete(settings, "systemone_inference"), else: settings
+      settings =
+        if mode == "auto", do: Map.delete(settings, "systemone_inference"), else: settings
+
       {options, _} = prepare(dir, settings)
 
       provider =

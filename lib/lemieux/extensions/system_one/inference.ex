@@ -96,20 +96,35 @@ defmodule Lemieux.Extensions.SystemOne.Inference do
 
   def features(_, _, _), do: {:error, "choose a mode and its features"}
 
+  defp check_policy(:auto, features, true) do
+    if Enum.any?(features, &(&1 in [:discovery, :wide_discovery])) do
+      features = Enum.map(features, &if(&1 == :discovery, do: :wide_discovery, else: &1))
+      auto_features(features)
+    else
+      {:error, "a provider in auto mode requires discovery"}
+    end
+  end
+
   defp check_policy(mode, features, remote?) do
     cond do
-      mode == :auto and Enum.any?(features, &(&1 in [:effort, :evidence])) ->
-        {:error, "effort and evidence require an explicit mode"}
-
       mode == :deterministic and Enum.any?(features, &(&1 in [:effort, :wide_discovery])) ->
         {:error, "effort and wide_discovery require a scored mode"}
 
       :wide_discovery in features and not remote? ->
         {:error, "wide_discovery requires an explicit provider or client"}
 
+      mode == :auto ->
+        auto_features(features)
+
       true ->
         {:ok, features}
     end
+  end
+
+  defp auto_features(features) do
+    if Enum.any?(features, &(&1 in [:effort, :evidence])),
+      do: {:error, "effort and evidence require an explicit mode"},
+      else: {:ok, features}
   end
 
   defp validate_provider!(opts) do
@@ -191,8 +206,12 @@ defmodule Lemieux.Extensions.SystemOne.Inference do
 
   defp recommend(request, context, limit, opts) do
     case Decision.prompt(request, context) do
-      {user, active} -> Discovery.select(request, user, active, context, opts, limit)
-      nil -> :manual
+      {user, active} ->
+        Discovery.select(request, user, active, context, opts, limit)
+
+      nil ->
+        Decision.observe(context, :discovery, :ineligible_prompt)
+        :manual
     end
   end
 
@@ -203,7 +222,12 @@ defmodule Lemieux.Extensions.SystemOne.Inference do
       {projected, views} = project(request, user, active, context, opts, verdict)
       commit(request, projected, effort(verdict, efforts), views, context, opts)
     else
-      _ -> {:ok, request}
+      nil ->
+        Decision.observe(context, :view, :ineligible_prompt)
+        {:ok, request}
+
+      :skip ->
+        {:ok, request}
     end
   end
 
@@ -313,7 +337,10 @@ defmodule Lemieux.Extensions.SystemOne.Inference do
     end
   end
 
-  defp commit(request, _, nil, [], _, _), do: {:ok, request}
+  defp commit(request, _, nil, [], context, opts) do
+    if :effort in opts[:features], do: Decision.observe(context, :effort, :unchanged)
+    {:ok, request}
+  end
 
   defp commit(request, projected, effort, views, context, opts) do
     report = %{
@@ -324,16 +351,30 @@ defmodule Lemieux.Extensions.SystemOne.Inference do
     }
 
     with {:ok, doc} <- Session.document(context.session, @view),
-         {:ok, _} <- Session.put_document(context.session, @view, doc.revision, report),
-         true <- report["applied"] do
-      params =
-        if effort,
-          do: Keyword.put(projected.params, :reasoning_effort, effort),
-          else: projected.params
-
-      {:ok, %{projected | params: params}}
+         {:ok, _} <- Session.put_document(context.session, @view, doc.revision, report) do
+      observe_view(context, report)
+      if report["applied"], do: {:ok, put_effort(projected, effort)}, else: {:ok, request}
     else
-      _ -> {:ok, request}
+      _ ->
+        Decision.observe(context, :view, :checkpoint_failed)
+        {:ok, request}
     end
   end
+
+  defp observe_view(context, report) do
+    status = if report["applied"], do: :applied, else: :shadow
+    if report["effort"], do: Decision.observe(context, :effort, status)
+
+    for row <- report["views"] do
+      Decision.observe(context, :view, status, %{
+        source_bytes: row["source_bytes"],
+        view_bytes: row["view_bytes"]
+      })
+    end
+  end
+
+  defp put_effort(request, nil), do: request
+
+  defp put_effort(request, effort),
+    do: %{request | params: Keyword.put(request.params, :reasoning_effort, effort)}
 end

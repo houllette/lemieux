@@ -30,7 +30,7 @@ defmodule Lemieux.CLI.Diagnostics do
         ),
       "compatibility" => Compatibility.report(prepared.harness.workspace),
       "systemone_compaction" => systemone_compaction(options),
-      "systemone_inference" => systemone_inference(prepared.harness),
+      "systemone_inference" => systemone_inference(options.config, prepared.harness),
       "agent_memory" => agent_memory(prepared.harness),
       "configuration" => configuration(options),
       "tui_module_available" => Code.ensure_loaded?(ExRatatui),
@@ -49,34 +49,101 @@ defmodule Lemieux.CLI.Diagnostics do
     }
   end
 
-  defp systemone_inference(harness) do
-    case Enum.find(harness.applied, &(&1["module"] == "Lemieux.Extensions.SystemOne.Inference")) do
-      nil ->
-        %{"mode" => "off", "features" => []}
+  @inference Lemieux.Extensions.SystemOne.Inference
+  @discovery ~w(discovery wide_discovery)
 
-      entry ->
-        options =
-          Map.take(
-            entry["options"],
-            ~w(mode features provider max_evaluations timeout_ms max_cost_usd reservation_per_call_usd)
-          )
+  defp systemone_inference(config, harness) do
+    settings = Config.get(config, "systemone_inference", %{})
+    configured = Map.get(settings, "mode", "auto")
+    entry = Enum.find(harness.applied, &(&1["module"] == inspect(@inference)))
 
-        if Enum.any?(options["features"], &(&1 in ["discovery", "wide_discovery"])) do
-          Map.put(options, "discovery_selector", discovery_selector(harness.applied))
-        else
-          options
+    if entry do
+      inference_status(entry, harness, settings) |> Map.put("configured_mode", configured)
+    else
+      reason =
+        cond do
+          "systemone_inference" in Config.get(config, "disabled_extensions", []) -> "disabled"
+          configured == "off" -> "off"
+          true -> "restricted_recipe"
         end
+
+      %{
+        "configured_mode" => configured,
+        "mode" => "off",
+        "features" => [],
+        "effective_features" => [],
+        "active" => false,
+        "may_contact_provider" => false,
+        "reason" => reason
+      }
     end
   end
 
-  defp discovery_selector(applied) do
-    Enum.find_value(applied, "off", fn
+  defp inference_status(entry, harness, settings) do
+    options =
+      Map.take(
+        entry["options"],
+        ~w(mode features provider max_evaluations timeout_ms max_cost_usd reservation_per_call_usd)
+      )
+
+    selector = discovery_selector(harness)
+
+    owner =
+      case selector do
+        "host" -> "host"
+        "off" -> nil
+        _ -> "systemone_inference"
+      end
+
+    features = options["features"]
+    effective = if owner == "systemone_inference", do: features, else: features -- @discovery
+    active = entry["active"] and effective != []
+    external = active and not is_nil(options["provider"]) and effective != ["log_runs"]
+
+    Map.merge(options, %{
+      "discovery_selector" => selector,
+      "discovery_owner" => owner,
+      "active" => active,
+      "effective_features" => effective,
+      "may_contact_provider" => external,
+      "reason" => inference_reason(options, settings, effective, owner)
+    })
+  end
+
+  defp inference_reason(options, settings, effective, owner) do
+    cond do
+      effective == [] and owner == "host" ->
+        "host_selector"
+
+      effective == [] ->
+        "no_discovery"
+
+      options["mode"] == "auto" and settings["provider"] != nil and is_nil(options["provider"]) ->
+        "provider_unavailable"
+
+      effective -- @discovery == [] ->
+        "when_schemas_hidden"
+
+      true ->
+        "request_dependent"
+    end
+  end
+
+  defp discovery_selector(harness) do
+    Enum.find_value(harness.applied, "off", fn
       %{"module" => "Lemieux.Extensions.MCPDiscovery", "active" => true, "options" => opts} ->
-        if opts["selector"] == "hook", do: opts["mode"], else: "host"
+        selector_owner(opts, Keyword.get(harness.hooks || [], :recommend_tools))
 
       _ ->
         nil
     end)
+  end
+
+  defp selector_owner(%{"selector" => "host"}, _), do: "host"
+  defp selector_owner(_, nil), do: "off"
+
+  defp selector_owner(opts, hook) do
+    if Function.info(hook, :module) == {:module, @inference}, do: opts["mode"], else: "host"
   end
 
   defp agent_memory(harness) do

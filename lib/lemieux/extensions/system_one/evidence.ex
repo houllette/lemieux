@@ -40,6 +40,11 @@ defmodule Lemieux.Extensions.SystemOne.Evidence do
           {:ok, replacement, report} <- [select(entry, user, context, opts)],
           do: {entry.id, {replacement, report}}
 
+    if changes == [] do
+      outcome = if candidates == [], do: :no_eligible_read, else: :kept_original
+      Decision.observe(context, :view, outcome)
+    end
+
     apply_views(request, changes)
   end
 

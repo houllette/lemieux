@@ -32,6 +32,52 @@ defmodule Lemieux.TelemetryTest do
     send(owner, {:telemetry, event, measurements, metadata})
   end
 
+  test "inference reports actual savings and skip reasons without paths or input", context do
+    File.write!(
+      Path.join(context.tmp_dir, "private.txt"),
+      String.duplicate("private observation repeated many times\n", 280)
+    )
+
+    provider =
+      Scripted.new([
+        Scripted.tool_call("read-1", "read", %{"path" => "private.txt"}),
+        Scripted.complete("done")
+      ])
+
+    {:ok, harness} =
+      Lemieux.Harness.assemble(
+        Lemieux.Harness.new(tools: [Lemieux.Tools.Read]),
+        [Lemieux.Extensions.SystemOne.Inference]
+      )
+
+    {:ok, session} =
+      Lemieux.start_session(
+        supervisor: context.runtime,
+        provider: provider,
+        model: "test:model",
+        store: context.store,
+        cwd: context.tmp_dir,
+        harness: harness
+      )
+
+    id = Session.id(session)
+    assert {:ok, _} = Session.await(session, "Explain the private source.")
+
+    events =
+      for {[:lemieux, :inference, :decision], measurements, %{session_id: ^id} = meta} <-
+            drain_telemetry([]),
+          do: {measurements, meta}
+
+    assert Enum.any?(events, &match?({_, %{outcome: :no_eligible_read}}, &1))
+
+    assert [{%{source_bytes: source, view_bytes: view}, %{request_id: request}}] =
+             Enum.filter(events, &match?({_, %{kind: :view, outcome: :applied}}, &1))
+
+    assert source - view >= 2_000
+    assert is_binary(request)
+    refute inspect(events) =~ "private"
+  end
+
   test "emits correlated redacted spans across a tool-using prompt", context do
     File.write!(Path.join(context.tmp_dir, "hello.txt"), "hello")
 

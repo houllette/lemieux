@@ -87,6 +87,7 @@ defmodule Lemieux.Extensions.SystemOne.Decision do
           skip(context, :unresolved_charge)
 
         prior = Enum.find(history, &(&1["key"] == key)) ->
+          observe(context, :scoring, :reused)
           validated(prior["scores"], prompts)
 
         true ->
