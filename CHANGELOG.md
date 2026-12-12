@@ -9,6 +9,22 @@ API.
 
 ## Unreleased
 
+- [System One inference](docs/configuration.md#system-one-inference) runs
+  locally by default in `lmx` and `Lemieux.Extensions.coding/3`. It encodes
+  exact repeats in file reads and suggests clear matches from hidden MCP
+  catalogs. Set `"systemone_inference": {"mode": "off"}` or pass
+  `systemone_inference: false` to disable it. Set `systemone_provider` once
+  for compaction, inference and the computer-use and research examples.
+  Each can override that choice. Existing feature-specific settings still
+  apply only to their feature. Embedders can verify typed records across sources
+  with local parsing and optional Clairic extraction.
+- Interrupted helper requests now leave an unknown charge across resume.
+  A session with a dollar limit blocks further spending in that case.
+  Compaction can also compare the expected savings with scoring costs.
+- System One evaluation now uses ReqLLM 1.32. Existing `lmx` provider
+  configuration continues to work. Hosts that passed an SDK client to the
+  compaction or computer-use extension can pass the provider map directly
+  or build a `Lemieux.Extensions.SystemOne.Client` with `new/1`.
 - On resume, setting one whole-job limit preserves the other. A jobs worker
   can now enforce a per-job ceiling across dispatch and recovery. Listing
   jobs skips inaccessible pages and an unreadable historical job returns

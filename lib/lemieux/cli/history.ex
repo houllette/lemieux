@@ -186,7 +186,70 @@ defmodule Lemieux.CLI.History do
   defp render(%Entry{type: :fork, payload: payload}, log),
     do: say(log, "", "— forked from #{payload["from"]} at #{payload["at"]} —")
 
+  # An extension can store arbitrary values. Only show measured numbers
+  # and recognized outcomes. Pending claims have no completed call to show.
+  defp render(
+         %Entry{
+           type: :extension_state,
+           payload: %{"namespace" => name, "value" => data},
+           usage: usage
+         },
+         log
+       ) do
+    inference(log, name, data, usage)
+  end
+
   defp render(%Entry{}, _log), do: :ok
+
+  defp inference(
+         log,
+         "systemone_inference.view",
+         %{"views" => views, "applied" => applied} = data,
+         _
+       )
+       when is_list(views) do
+    label = if applied == true, do: "System One", else: "System One shadow"
+
+    for %{"source_bytes" => from, "view_bytes" => to} <- views,
+        is_integer(from) and is_integer(to),
+        do: say(log, label, "#{from} → #{to} bytes")
+
+    if data["effort"] in ["low", "high"],
+      do: say(log, label, "#{data["effort"]} reasoning effort")
+
+    :ok
+  end
+
+  defp inference(log, "systemone_inference", %{"decisions" => [decision | _]}, %{} = usage),
+    do: helper_call(log, decision, usage)
+
+  defp inference(log, "systemone_inference.extraction", data, %{} = usage),
+    do: helper_call(log, data, usage)
+
+  defp inference(log, "lemieux.mcp.selection", %{"suggested_for" => id, "selected" => tools}, _)
+       when is_binary(id) and is_map(tools),
+       do: say(log, "MCP discovery", "#{map_size(tools)} suggested schemas")
+
+  defp inference(_, _, _, _), do: :ok
+
+  defp helper_call(log, %{"latency_ms" => ms} = data, usage) when is_integer(ms) do
+    cost =
+      case usage["cost_usd"] do
+        n when is_integer(n) and n >= 0 ->
+          "$" <> Integer.to_string(n)
+
+        n when is_float(n) and n >= 0 ->
+          "$" <> :erlang.float_to_binary(n, [:compact, decimals: 9])
+
+        _ ->
+          "unknown cost"
+      end
+
+    status = if data["status"] == "failed" or data["stopped"] == true, do: " (failed)", else: ""
+    say(log, "System One", "1 call#{status} · #{ms} ms · #{cost}")
+  end
+
+  defp helper_call(_, _, _), do: :ok
 
   # An error entry holds the provider's own wording and its category
   # (`Lemieux.Turn`). Printed as an inspected map it was a line of Elixir,

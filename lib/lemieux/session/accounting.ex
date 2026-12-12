@@ -90,7 +90,7 @@ defmodule Lemieux.Session.Accounting do
   # cannot be estimated, with nothing to say whether the model is unknown,
   # unpriced, or served by a route that does not estimate.
   defp cost_budget(state, request) do
-    spent = state.spent_usd
+    spent = spent(state)
     estimate = Provider.estimate_cost(state.provider, request)
     payload = %{spent: spent, estimate: estimate, cap: state.max_cost_usd, model: request.model}
 
@@ -259,6 +259,12 @@ defmodule Lemieux.Session.Accounting do
     # preceding request by position.
     {_last_id, missing} =
       Enum.reduce(entries, {nil, MapSet.new()}, fn
+        %Entry{type: :extension_state, payload: %{"charge_started" => id}}, {last, missing} ->
+          {last, MapSet.put(missing, {:charge, id})}
+
+        %Entry{type: :extension_state, payload: %{"charge_closed" => id}}, {last, missing} ->
+          {last, MapSet.delete(missing, {:charge, id})}
+
         %Entry{type: :request, payload: %{"id" => id}}, {_last_id, missing} ->
           {id, MapSet.put(missing, id)}
 
@@ -309,9 +315,52 @@ defmodule Lemieux.Session.Accounting do
     end)
   end
 
-  def account_external_usage(state, usage) do
-    state = settle_request(state, usage)
+  # A helper may be killed without a result. A pending charge makes the
+  # next admission fail closed, while the underlying total can still
+  # accumulate unrelated usage. Only the reserving process can close it.
+  def spent(%{external_charges: charges}) when map_size(charges) > 0, do: nil
+  def spent(state), do: state.spent_usd
 
+  def document_charge(state, _key, nil, _usage), do: {:ok, state, %{}}
+
+  def document_charge(state, {owner, name, revision}, {:reserve, estimate}, nil)
+      when is_nil(estimate) or (is_number(estimate) and estimate >= 0) do
+    cap = state.max_cost_usd
+    current = spent(state)
+
+    allowed =
+      is_nil(cap) or
+        (is_number(current) and is_number(estimate) and estimate > 0 and current + estimate <= cap)
+
+    if allowed and charge_owner?(state, owner) do
+      id = Lemieux.ID.generate()
+      charges = Map.put(state.external_charges, {owner, name, revision + 1}, id)
+      {:ok, %{state | external_charges: charges}, %{"charge_started" => id}}
+    else
+      {:error, :charge_denied}
+    end
+  end
+
+  def document_charge(state, key, action, usage)
+      when (action == :settle and is_map(usage)) or (action == :release and is_nil(usage)) do
+    case Map.pop(state.external_charges, key) do
+      {nil, _} -> {:error, :invalid_charge}
+      {id, charges} -> {:ok, %{state | external_charges: charges}, %{"charge_closed" => id}}
+    end
+  end
+
+  def document_charge(_, _, _, _), do: {:error, :invalid_charge}
+
+  defp charge_owner?(%{hook_task: %{action: {:prepare_next_turn, _}, task: %{pid: pid}}}, pid),
+    do: true
+
+  defp charge_owner?(state, _), do: Core.status(state) == :idle
+
+  def account_external_usage(state, usage) do
+    state |> settle_request(usage) |> account_document_usage(usage)
+  end
+
+  def account_document_usage(state, usage) do
     spent =
       case {state.spent_usd, Usage.cost_usd(usage)} do
         {current, cost} when is_number(current) and is_number(cost) -> current + cost
@@ -332,7 +381,7 @@ defmodule Lemieux.Session.Accounting do
       "output_tokens" => context.spent.output,
       "cache_read_tokens" => context.spent.cached,
       "cache_write_tokens" => context.spent.cache_write,
-      "cost_usd" => state.spent_usd
+      "cost_usd" => spent(state)
     }
 
     delegated = state |> Core.entries() |> Context.delegated_usages() |> Usage.sum()

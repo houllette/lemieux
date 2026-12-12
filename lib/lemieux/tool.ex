@@ -153,6 +153,10 @@ defmodule Lemieux.Tool do
   provider request for this wave. Request hooks can narrow the session
   catalog. Nested calls still need their own authorization.
 
+  `tool_scopes` carries request-local restrictions from preparation hooks.
+  Use only your own key, and recheck the live tool before execution. Scopes
+  do not persist through resume or grant execution authority.
+
   `tool_execution_ref` is the session's live correlation reference for this
   invocation. `Lemieux.Tool.Receipt.record/2` uses it to reject a delayed receipt
   from an earlier call, even when the model reuses its call ID. Preserve it when
@@ -167,6 +171,7 @@ defmodule Lemieux.Tool do
   """
   @type context :: %{
           optional(:offered?) => boolean(),
+          optional(:tool_scopes) => map(),
           optional(:tool_descriptor) => map(),
           optional(:tool_output_bytes) => pos_integer(),
           optional(:deadline_ms) => pos_integer(),

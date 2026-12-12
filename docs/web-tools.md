@@ -301,18 +301,14 @@ CLI's `research_check` only verifies passages the agent's own `web_fetch`
 already recorded, and makes no hidden model or web calls. Neither check
 establishes semantic entailment or independent source quality.
 
-In the example's `research_mode: :simple`, source selection can be guided by
-a System One model, from any provider declared under `"systemone_providers"`
-in `~/.lmx/config.json` ([System One providers](configuration.md#system-one-providers)). With no
-selection it is switched on by the automatic choice, as before: TypeSafe's
-hosted Jev model, which TypeSafe bills per call, when `JEV_API_KEY` is set or
-a key is saved as `systemone_providers.typesafe.api_key` (the environment
-wins), or an Ixway gateway with a model set. `discovery: [provider: "NAME"]`
-selects any declared provider instead, such as an open model Ollama serves
-on your own machine (`base_url` `http://127.0.0.1:11434`, `model`
-`clef-flash`); a named provider that cannot be used stops the run rather
-than falling back. `LMX_CONFIG=none` turns off the file lookup, and
-`discovery: false` opts out even with a provider. It sends the classifier the
+In the example's `research_mode: :simple`, source selection uses the
+[shared System One provider](configuration.md#system-one-providers).
+Use `discovery: [provider: "NAME"]` to select a different provider.
+Without either name, the example looks for a configured Ixway gateway,
+then a TypeSafe key (`JEV_API_KEY` or `systemone_providers.typesafe.api_key`).
+TypeSafe bills per call. An unavailable explicit override stops the run.
+`LMX_CONFIG=none` skips the config file. `discovery: false` disables
+guided selection even with a provider. It sends the classifier the
 question, the candidate pages (URL, title and snippet) and the text of the
 pages already fetched (a page over 6,000 bytes as an excerpt), and asks which
 to open next. Without a provider, the pipeline opens the deterministic search
@@ -342,9 +338,8 @@ provider's key, for example `RESEARCH_MODEL=openai:gpt-5-mini` with
 `OPENAI_API_KEY`. `RESEARCH_EFFORT` sets the reasoning effort (`max` on
 Ixway, the provider's default otherwise). The Brave key comes from
 `BRAVE_SEARCH_API_KEY`, or from `~/.lmx/config.json` when the variable is
-unset. A guided arm asks the System One provider `RESEARCH_SYSTEMONE_PROVIDER`
-names in that file's `systemone_providers`, or, unset, the automatic choice
-(TypeSafe with `JEV_API_KEY` or a saved key). The example's README has the
+unset. A guided arm uses `RESEARCH_SYSTEMONE_PROVIDER`, then the shared
+`systemone_provider`, then the built-in selection. The example's README has the
 options and commands.
 
 ## Configured page fetch

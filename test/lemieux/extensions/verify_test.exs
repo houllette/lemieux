@@ -121,12 +121,12 @@ defmodule Lemieux.Extensions.VerifyTest do
     test "the coding recipe offers it by name, off unless asked for" do
       refute Keyword.has_key?(Extensions.coding("test:model", Scripted.new([])), :verify)
 
-      assert [verify: {Verify, [cwd: "/repo", command: "mix test"]}] =
+      assert {Verify, [cwd: "/repo", command: "mix test"]} =
                Extensions.coding("test:model", Scripted.new([]),
                  verify: [command: "mix test"],
                  delegate: false,
                  cwd: "/repo"
-               )
+               )[:verify]
     end
   end
 

@@ -70,7 +70,7 @@ defmodule LemieuxComputerUse.Runner do
 
   defp input(_), do: {:error, "Supply a nonempty goal of at most 4000 bytes"}
 
-  # One SDK client per run, built before anything is fetched or opened.
+  # One ReqLLM client per run, built before anything is fetched or opened.
   defp classifier(opts) do
     case Keyword.fetch(opts, :classify) do
       {:ok, classify} ->

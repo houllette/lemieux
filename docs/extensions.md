@@ -245,7 +245,7 @@ Applied by `lmx`, from a host that embeds the CLI:
 Lemieux.CLI.run(argv, extensions: [{MyApp.Audited, log: log}])
 ```
 
-`extensions:` is applied after everything `lmx` adds except System One compaction,
+`extensions:` is applied after everything `lmx` adds except MCP discovery, System One inference and compaction,
 which is where a host can wrap what `lmx` did.
 
 ## What `lmx` ships, and which mode applies which
@@ -261,7 +261,6 @@ session would apply.
 | `Lemieux.Extensions.Hooks` | Command hooks from `--hooks FILE` and the config file's `"hooks"` | | when given | when given |
 | `Lemieux.Extensions.Permissions` | The approval policy; `auto` by default, configured by `--permission-mode` or `"permissions"` | | when set | when set |
 | `Lemieux.Extensions.MCP` | Servers from `--mcp-config FILE`, your `"mcp_servers"` and the repository's trusted `.mcp.json` | `mcp` | default | default |
-| `Lemieux.Extensions.MCPDiscovery` | `mcp_discover`, which keeps a large MCP catalog out of the request until it is searched | `mcp_discovery` | with MCP | with MCP |
 | `Lemieux.Extension.Profile` | The tuning in `--extension-profile FILE` | | flag | flag |
 | `Lemieux.Extensions.Interactive` | `ask_user`, because somebody is attached | `interactive` | no | yes |
 | `Lemieux.CLI.SessionSummary` | Saves a short `/resume` gist after two exchanges, with the first prompt as the offline fallback | `session_summary` | no | yes |
@@ -280,6 +279,8 @@ session would apply.
 | Yours, from `--extension`, `--extension-dir` or `"extensions"` | Whatever you built; see [Installing an extension into `lmx`](#installing-an-extension-into-lmx), and [Adding a model route](#adding-a-model-route) for one that offers a route rather than shaping the harness | | flag | flag |
 | `Lemieux.Extensions.Capture` | Bounded pre-effect inputs and ordinary failure/recovery drafts ([Capture](harness-learning.md#ordinary-session-capture)) | `capture` | default | default |
 | `Lemieux.Extensions.Checkpoints` | Records what tools change, for `/undo`, `/rewind` and `/redo` ([Checkpoints](tool-contracts.md#checkpoints)) | `checkpoints` | default | default |
+| `Lemieux.Extensions.MCPDiscovery` | `mcp_discover`, which keeps a large MCP catalog out of the request until it is searched | `mcp_discovery` | with MCP | with MCP |
+| `Lemieux.Extensions.SystemOne.Inference` | [Local read encoding and MCP suggestions](configuration.md#system-one-inference) | `systemone_inference` | default | default |
 | `LemieuxSystemOneCompaction` | System One compaction, bundled with the `lmx` release ([Compaction](compaction.md#optional-system-one-projection-before-compaction)) | `systemone_compaction` | when a provider is complete | when a provider is complete |
 
 Embedding hosts can also opt into
@@ -303,13 +304,17 @@ scout beside it, then what you loaded. A profile goes before the catalog
 extensions so `ask_user` and the scout join its tools rather than being
 replaced by them. Checkpoints come after your extensions, so the file tools
 they wrap are the final ones. An embedding host's own `extensions:` apply
-after all of these, and System One compaction after everything else.
+after these. MCP discovery and System One inference run after host policy
+so they see the redacted request. System One compaction runs last.
+Keep request filters before these steps in a custom recipe too.
 
-A library host applies none of them by default. Its session is the base
-harness and whatever it assembles. `Lemieux.Extensions.coding/3` returns the
-core of the same recipe as an editable keyword list,
-`Lemieux.Extensions.Workspace` is how a host opts into the CLI's workspace
-experience, and the others are one line each.
+A bare library session has the base harness and whatever its host assembles.
+`Lemieux.Extensions.coding/3` returns an editable recipe. Its ordinary
+defaults include local inference and, with `:mcp`, automatic schema
+discovery. Pass `systemone_inference: false` to disable inference and
+`mcp_discovery: false` to keep every authorized schema visible. A profile
+can supply its own equipment. `Lemieux.Extensions.Workspace` adds the CLI's
+workspace experience.
 
 ### A profile is a data-only extension
 
@@ -472,7 +477,8 @@ lmx --extension-dir ./tools/audit     # any directory, repeatable
 `--extension` — names only, never paths, never modules. The personal root is
 `~/.lmx/extensions`, or `$LMX_EXTENSIONS_DIR` (a blank value counts as
 unset). Loaded extensions apply after everything `lmx` ships except
-checkpoints and System One compaction ([the table above](#what-lmx-ships-and-which-mode-applies-which)),
+checkpoints, MCP discovery, System One inference and compaction
+([the table above](#what-lmx-ships-and-which-mode-applies-which)),
 and before an embedding host's `extensions:`, in the order given: the
 config's names first, then the flags as typed. Both hosts — `lmx run`
 and the TUI — load them, because both assemble through
@@ -729,6 +735,12 @@ read results in the outgoing request before summary compaction checks the
 context window and price tier;
 [Compaction](compaction.md#optional-system-one-projection-before-compaction) says
 what it sends and how to turn it off.
+
+`Lemieux.Extensions.SystemOne.Inference` and its shared ReqLLM client ship
+in the library. [System One inference](configuration.md#system-one-inference)
+describes the provider grant, deadlines and advanced features. Embedders
+can [verify records](configuration.md#verified-records-for-embedders)
+without installing the release host or the compaction extension.
 
 ## Composition, restoration and trusted code
 

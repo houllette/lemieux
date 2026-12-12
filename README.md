@@ -256,6 +256,13 @@ check runs through the same command policy. `"verify": false` in
   extension sends abridged conversation text only once you configure a
   provider: a TypeSafe key (`JEV_API_KEY`), an Ixway gateway, or another
   System One service, which can be an open model on your own machine.
+  [System One inference](docs/configuration.md#system-one-inference) runs
+  locally by default. It encodes repeated lines in file reads and can
+  suggest a tool from a hidden MCP catalog. Set
+  [`systemone_provider`](docs/configuration.md#system-one-providers) once
+  for both features, or choose a provider per feature. Inference scoring
+  sends eligible questions and tool summaries. Advanced features can send
+  log excerpts or a search query. Shadow mode sends data too.
 
 The [trust model](SECURITY.md#what-lmx-trusts-by-default) lists exactly what is
 guarded and what is not.

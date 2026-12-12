@@ -5,15 +5,19 @@ defmodule Lemieux.CLI.ConfigReload do
   watcher dependency. A single one-second poll coalesces saves. The process
   lives only as long as both the screen and session.
 
-  Only System One settings are live. The full file is validated first; live
-  fields are resolved together against the original startup settings, so a
-  pending routing or credential change cannot leak into an active provider.
+  Compaction settings and provider definitions reload together only if the
+  shared name is unchanged and inference stays local or off. A change to
+  the shared selection requires a restart so that the two features cannot
+  pick up different halves of the same save. The full file
+  is validated first. Live fields are resolved together against the original
+  startup settings, so a pending routing or credential change cannot leak
+  into an active provider.
   Hook replacement is an atomic idle-only session call. Failed reads and
   failed provider resolution retain the previous working hooks. Existing
   extension documents keep all compaction and budget history.
   """
   use GenServer
-  alias Lemieux.CLI.{Config, SystemOneCompaction}
+  alias Lemieux.CLI.{Config, SystemOneCompaction, SystemOneInference}
   alias Lemieux.{Harness, Session}
   @live ~w(systemone_compaction systemone_providers)
 
@@ -78,7 +82,9 @@ defmodule Lemieux.CLI.ConfigReload do
     live? =
       not Keyword.has_key?(opts, :profile) and options.extension_profile == nil and
         not options.build_ext and
-        "systemone_compaction" not in Config.get(options.config, "disabled_extensions", [])
+        "systemone_compaction" not in Config.get(options.config, "disabled_extensions", []) and
+        (SystemOneInference.mode(options.config) in ["off", "deterministic"] or
+           is_nil(SystemOneInference.settings(options.config)["provider"]))
 
     base = Session.request_hooks(session) |> Enum.reject(&systemone_hook?/1)
 
@@ -121,17 +127,20 @@ defmodule Lemieux.CLI.ConfigReload do
   end
 
   defp update(state, config) do
-    changed = Enum.filter(changed(state.active.settings, config.settings), &(&1 in state.live))
+    # A save can change the shared name, definitions and compaction mode
+    # together. Applying only the latter two could use the old destination.
+    live =
+      if config.settings["systemone_provider"] == state.startup.settings["systemone_provider"],
+        do: state.live,
+        else: []
 
-    pending = changed(state.startup.settings, config.settings) -- state.live
+    changed = Enum.filter(changed(state.active.settings, config.settings), &(&1 in live))
+    pending = changed(state.startup.settings, config.settings) -- live
 
     effective = %{
       state.startup
       | settings:
-          Map.merge(
-            Map.drop(state.startup.settings, state.live),
-            Map.take(config.settings, state.live)
-          )
+          Map.merge(Map.drop(state.startup.settings, live), Map.take(config.settings, live))
     }
 
     case apply_live(state, effective, changed) do

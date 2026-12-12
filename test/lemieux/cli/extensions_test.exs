@@ -164,7 +164,8 @@ defmodule Lemieux.CLI.ExtensionsTest do
                inspect(module),
                "Lemieux.Extensions.Workflow",
                "Lemieux.Extensions.Watches",
-               "Lemieux.CLI.ExtensionsTest.HostAudit"
+               "Lemieux.CLI.ExtensionsTest.HostAudit",
+               "Lemieux.Extensions.SystemOne.Inference"
              ]
 
       # The manifest's options reached `init/1` as a string-keyed map.
@@ -225,7 +226,8 @@ defmodule Lemieux.CLI.ExtensionsTest do
                inspect(second_module),
                inspect(first_module),
                "Lemieux.Extensions.Workflow",
-               "Lemieux.Extensions.Watches"
+               "Lemieux.Extensions.Watches",
+               "Lemieux.Extensions.SystemOne.Inference"
              ]
 
       assert Enum.map(prepared.harness.harness_context["extensions"]["loaded"], & &1["name"]) ==
@@ -445,7 +447,8 @@ defmodule Lemieux.CLI.ExtensionsTest do
                "Lemieux.Extensions.Checkpoints",
                "Lemieux.Extensions.Capture",
                "Lemieux.Extensions.Workflow",
-               "Lemieux.Extensions.Watches"
+               "Lemieux.Extensions.Watches",
+               "Lemieux.Extensions.SystemOne.Inference"
              ]
     end
 
@@ -485,7 +488,8 @@ defmodule Lemieux.CLI.ExtensionsTest do
                "Lemieux.Extensions.Checkpoints",
                "Lemieux.Extensions.Capture",
                "Lemieux.Extensions.Workflow",
-               "Lemieux.Extensions.Watches"
+               "Lemieux.Extensions.Watches",
+               "Lemieux.Extensions.SystemOne.Inference"
              ]
     end
 

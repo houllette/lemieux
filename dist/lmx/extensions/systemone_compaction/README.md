@@ -22,13 +22,17 @@ The Lemieux library itself does not depend on it: an embedding host that wants
 it adds this directory as a path dependency and assembles the extension with
 its harness.
 
+[System One inference](../../../../docs/configuration.md#system-one-inference)
+ships in Lemieux itself. Its local handling of current reads and hidden MCP
+schemas runs independently of this extension and its provider.
+
 ## When it runs, and what it sends
 
-It sends nothing until it is given a provider. In `lmx`,
-`"systemone_compaction"` holds the choice (`provider`), the `mode` and the
-budget, and `"systemone_providers"`, shared with the other features that
-ask a System One model, holds what each provider
-needs. `mode` defaults to `"auto"`, which switches the extension on, with no
+In `lmx`, [`systemone_provider`](../../../../docs/configuration.md#system-one-providers)
+sets the default for all System One scoring. `systemone_compaction.provider`
+overrides that choice for compaction. Declare custom connections in
+`systemone_providers` and set the compaction mode and budget in
+`systemone_compaction`. `mode` defaults to `"auto"`, which switches the extension on, with no
 other setting, as soon as the selected provider is complete. Two providers
 are built in:
 
@@ -43,8 +47,8 @@ are built in:
 Any other name is a provider declared in `systemone_providers`: a
 `base_url` that implements `POST /v1/systemone`, with an optional key, extra
 headers, a model and a tariff — an open model on your own machine, or a
-vendor's decision API. A declared provider is never selected by default and
-receives nothing until `provider` names it; see [Providers](#providers) and
+vendor's decision API. A custom service only receives requests when
+named in the shared setting or the compaction override. See [Providers](#providers) and
 [Declaring a provider](../../../../docs/compaction.md#declaring-a-provider).
 
 The installed `lmx` never reads a working directory's `.env`, so a repository
@@ -86,7 +90,7 @@ recent results are never shortened.
 
 The session's transcript records each evaluation in the extension's document,
 under the `systemone_compaction` namespace: the selected entry IDs, output
-digests, keep probabilities, estimated token savings, the SDK's token usage
+digests, keep probabilities, estimated token savings, the scorer's token usage
 and latency. No tool output or credential is stored there. Up to eight
 evaluations and twenty candidates per evaluation are kept.
 
@@ -132,24 +136,22 @@ The extension sends to exactly one System One provider, described by the
 }
 ```
 
-`type: :typesafe` is reached through `SystemOneSDK.Providers.TypeSafe` and
-carries TypeSafe's published rates. `type: :endpoint` is reached through
-`SystemOneSDK.Providers.Endpoint`, the SDK's generic `POST /v1/systemone`
-client: an Ixway gateway, a vendor's decision API and an open model on the
-person's own machine are all this kind, and none is priced until
-`input_per_million` and `output_per_million` are given, so a capped session
-makes no evaluation through an unpriced one. `type: :typesafe` is priced as
-TypeSafe whatever its `base_url` says, so a proxy you price yourself is an
-`:endpoint`. `lmx` builds the map from `systemone_compaction` and
-`systemone_providers` in its config file
-(`Lemieux.CLI.SystemOneCompaction`). A selected provider never falls back to
-another on missing credentials or HTTP failure; the request stays as it was.
+Both bundled extensions and the computer-use example share
+`Lemieux.Extensions.SystemOne.Client`. [ReqLLM.evaluate/4](https://hexdocs.pm/req_llm/ReqLLM.Evaluation.html)
+handles protocol encoding and strict answer validation. The TypeSafe
+provider carries the published Jev rates. Other endpoints use the Ollama
+evaluation protocol with the supplied base URL and headers. For a local
+server, proxy or gateway, provide `input_per_million` and
+`output_per_million` to allow scoring under a dollar cap. Each attempt
+has one deadline, no redirects and zero retries.
 
-A host may instead inject its own `%SystemOneSDK.Client{}` with `client:`.
-Those are the only two forms: the extension reads no environment variable,
-so where a key comes from is the host's decision. Ixway's chat-completions
-endpoint is a different protocol and cannot stand in for
-`POST /v1/systemone`.
+**Migrating embedded hosts.** Existing provider maps and `lmx` JSON
+configuration continue to work. If you supplied a System One SDK struct
+through `client:`, replace it with `provider: provider` or construct the
+new client with `Lemieux.Extensions.SystemOne.Client.new(provider)`.
+An explicitly supplied client requires explicit rates under a cap.
+The old SDK transport is no longer loaded. This extension reads no
+credentials from the environment.
 
 ## Using it from a host
 
@@ -212,7 +214,7 @@ old `jev_compaction` namespace is not replayed, so its old reads go out in
 full until a new evaluation shortens them, and the extension's own
 evaluation count and `max_cost_usd` start again for it (the session's
 dollar cap still counts every recorded charge). A capped host must set
-`reservation_per_call_usd` to permit the SDK call; set `max_cost_usd` for an
+`reservation_per_call_usd` to permit the scoring call. Set `max_cost_usd` for an
 additional per-session cap on the scorer and declare `input_per_million` and
 `output_per_million` for every provider but TypeSafe's own service. Shadow
 mode never replays earlier elisions, even if a host changes mode in the same
@@ -229,7 +231,7 @@ into four continuation arms: unchanged history (`baseline`), scoring without
 projection (`shadow`), projection (`projection`), and forced ordinary summary
 compaction (`summary`). Each arm gets fresh local files and an independent
 session. The scoring arms use TypeSafe's hosted provider unless the caller
-supplies an SDK client. The summary arm uses a 40K window with a 10% trigger
+supplies a prebuilt client. The summary arm uses a 40K window with a 10% trigger
 to exercise the summarizer; it is a mechanism comparison, not a claim about a
 host's production compaction settings. The runner rotates arm order by case
 and repetition to expose cache-warming effects.
@@ -263,7 +265,7 @@ and `--output` can narrow a run. `--production-defaults` keeps the
 extension's normal recency, result-size and attempt bounds; without it, the
 trial lowers those bounds to score the fixture's short histories. The
 included corpus is synthetic and uses exact answer grading. `score_sweep`
-reuses shadow scores at several thresholds without another SDK call; its
+reuses shadow scores at several thresholds without another scoring call. Its
 `false_elisions` count is based on fixture labels, so only the paired
 continuations check answer quality. `pair_comparisons` prices every provider
 request and scorer call in each matched case, including summary calls and

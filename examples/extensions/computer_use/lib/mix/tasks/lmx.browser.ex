@@ -7,11 +7,11 @@ defmodule Mix.Tasks.Lmx.Browser do
   them; `--text-model MODEL` selects a ReqLLM model for field text. Optional
   `--journal PATH` creates a new private JSONL file; never place it in Git.
 
-  `--systemone-provider NAME` selects the System One provider that chooses
-  each action: a name from `"systemone_providers"` in the lmx config file,
-  `typesafe`, `ixway`, or `auto` (the default: Ixway when its endpoint and a
-  model are set, TypeSafe when `JEV_API_KEY` or a saved TypeSafe key is). The
-  config file is the one `lmx` reads (`LMX_CONFIG`, `none` for none). A
+  `--systemone-provider NAME` chooses a provider for browser actions.
+  Omitting it or passing `auto` inherits `systemone_provider`. Without a
+  shared name, the task looks for an Ixway endpoint with a model, then
+  a TypeSafe key. A name can be `typesafe`, `ixway` or a custom entry in
+  `systemone_providers`. The task reads the `lmx` config (`LMX_CONFIG`). A
   provider that cannot be used stops the task before the browser starts,
   with the sentence saying what is missing; nothing falls back to another.
 

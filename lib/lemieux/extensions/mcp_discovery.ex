@@ -14,6 +14,15 @@ defmodule Lemieux.Extensions.MCPDiscovery do
   changes and refresh their MCP connection when a server changes its catalog.
   This saves model context, not MCP startup/list-tools network work.
 
+  The first native `:recommend_tools` callback may suggest names from
+  hidden schemas for the current goal. A host's `:selector` overrides it.
+  A fresh user goal can replace a suggestion while the binding and all
+  descriptors remain valid. Manual selection wins, including clearing the
+  list. Expiry and resume never silently re-enable a schema. No suggestion
+  executes a tool or approves a call. Recommendations, manual discovery
+  and tool calls respect the catalog left by earlier preparation hooks.
+  The next request gets a fresh scope, including after a retry.
+
   ## When to hide schemas: `:mode`
 
     * `:on` (the default when applied directly) — always: only `mcp_discover`
@@ -41,7 +50,6 @@ defmodule Lemieux.Extensions.MCPDiscovery do
   alias Lemieux.Harness
   alias Lemieux.Session
   alias Lemieux.Tool
-  alias Lemieux.Tool.Descriptor
   alias Lemieux.Tool.Result
 
   defstruct [
@@ -55,6 +63,17 @@ defmodule Lemieux.Extensions.MCPDiscovery do
 
   @namespace "lemieux.mcp.selection"
   @default_threshold 40_000
+
+  @impl Lemieux.Extension
+  @spec describe(opts :: keyword()) :: map()
+  def describe(opts) do
+    # Report the installation site. A selector can close over a provider
+    # and its credentials, so neither the function nor its state belongs here.
+    %{
+      "mode" => Atom.to_string(Keyword.get(opts, :mode, :on)),
+      "selector" => if(is_function(opts[:selector], 3), do: "host", else: "hook")
+    }
+  end
 
   @impl Lemieux.Extension
   def apply(harness, opts) do
@@ -79,15 +98,22 @@ defmodule Lemieux.Extensions.MCPDiscovery do
              is_integer(tool.threshold_bytes) and tool.threshold_bytes > 0,
            do: raise(ArgumentError, "invalid MCP discovery limits")
 
+    selector = selector!(Keyword.get(opts, :selector))
+
     tool = %{tool | binding: Lemieux.ID.generate()}
 
     harness
     |> Harness.update_tools(&(&1 ++ [tool]))
     |> Harness.append_hooks(
-      prepare_next_turn: &prepare(tool, &1, &2),
+      prepare_next_turn: &prepare(tool, &1, &2, selector),
       before_tool_call: &authorize(tool, &1, &2)
     )
   end
+
+  defp selector!(fun) when is_nil(fun) or is_function(fun, 3), do: fun
+
+  defp selector!(_),
+    do: raise(ArgumentError, "MCP selector must be a function of three arguments")
 
   defp threshold(opts) do
     case {Keyword.get(opts, :threshold_bytes), Keyword.get(opts, :context_window)} do
@@ -103,8 +129,18 @@ defmodule Lemieux.Extensions.MCPDiscovery do
   """
   @spec over_threshold?(tools :: [Tool.t()], threshold :: pos_integer()) :: boolean()
   def over_threshold?(tools, threshold) when is_list(tools) and is_integer(threshold) do
-    tools
-    |> Enum.filter(&remote?/1)
+    tools |> remote_descriptors() |> crowded?(threshold)
+  end
+
+  defp remote_descriptors(tools) do
+    for item <- tools,
+        descriptor = Tool.descriptor(item),
+        descriptor.origin["type"] == "mcp",
+        do: descriptor
+  end
+
+  defp crowded?(descriptors, threshold) do
+    descriptors
     |> Enum.reduce_while(0, fn tool, size ->
       size =
         size +
@@ -153,45 +189,33 @@ defmodule Lemieux.Extensions.MCPDiscovery do
     if is_binary(query) do
       terms = query |> String.downcase() |> String.split()
 
-      matches =
-        context.session
-        |> Session.catalog()
-        |> Enum.filter(&(remote?(&1) and matches?(&1, terms)))
+      catalog = catalog(tool, context)
+      matches = Enum.filter(catalog, &matches?(&1, terms))
 
-      results =
-        matches
-        |> Enum.take(tool.max_tools)
-        |> Enum.map(
-          &%{"name" => Tool.name(&1), "description" => String.slice(Tool.description(&1), 0, 400)}
-        )
+      result = %{
+        "matches" => summarize(matches, tool.max_tools),
+        "more" => length(matches) > tool.max_tools
+      }
 
-      {:ok,
-       Result.new(
-         JSON.encode!(%{"matches" => results, "more" => length(matches) > length(results)})
-       )}
+      result =
+        if matches == [] and length(terms) > 1 do
+          Map.put(result, "near_matches", near_matches(catalog, terms, tool.max_tools))
+        else
+          result
+        end
+
+      {:ok, Result.new(JSON.encode!(result))}
     else
       {:error, "query must be text"}
     end
   end
 
   def run(tool, %{"action" => "enable", "names" => names}, context) when is_list(names) do
-    catalog =
-      context.session
-      |> Session.catalog()
-      |> Enum.filter(&remote?/1)
-      |> Map.new(&{Tool.name(&1), &1})
+    catalog = Map.new(catalog(tool, context), &{Tool.name(&1), &1})
 
-    if length(names) <= tool.max_tools and length(Enum.uniq(names)) == length(names) and
-         Enum.all?(names, &Map.has_key?(catalog, &1)) do
-      selected = Map.new(names, &{&1, Tool.descriptor(catalog[&1]).digest})
-
+    if valid_names?(tool, names, catalog) do
       with {:ok, current} <- Session.document(context.session, @namespace),
-           {:ok, _document} <-
-             Session.put_document(context.session, @namespace, current.revision, %{
-               "binding" => tool.binding,
-               "expires_at" => now() + tool.ttl_ms,
-               "selected" => selected
-             }) do
+           {:ok, _document} <- install(tool, context.session, current.revision, catalog, names) do
         {:ok,
          "Enabled for subsequent requests: #{Enum.join(names, ", ")}. Call these tools by their own names."}
       else
@@ -206,32 +230,62 @@ defmodule Lemieux.Extensions.MCPDiscovery do
 
   @doc false
   @spec prepare(tool :: struct(), request :: Lemieux.Request.t(), context :: map()) :: term()
-  def prepare(%{mode: :auto} = tool, request, context) do
-    if over_threshold?(request.tools, tool.threshold_bytes),
-      do: prepare(%{tool | mode: :on}, request, context),
-      else: {:ok, %{request | tools: Enum.reject(request.tools, &discovery?/1)}}
+  def prepare(tool, request, context), do: prepare(tool, request, context, nil)
+
+  defp prepare(tool, request, context, selector) do
+    # Build each descriptor once. It includes a digest of the schema and
+    # implementation, which can dominate local selection on large catalogs.
+    remote = remote_descriptors(request.tools)
+    direct? = tool.mode == :auto and not crowded?(remote, tool.threshold_bytes)
+
+    # A previous hook can narrow a large session catalog to a single
+    # visible tool. Checking the full catalog again at execution would
+    # deny that tool and disclose the removed ones through manual search.
+    permitted = Map.new(remote, &{Tool.name(&1), &1.digest})
+    scope = %{direct?: direct?, permitted: permitted}
+    scopes = Map.put(request.context[:tool_scopes] || %{}, tool.binding, scope)
+    request = put_in(request.context[:tool_scopes], scopes)
+
+    if direct?,
+      do: {:ok, %{request | tools: Enum.reject(request.tools, &discovery?/1)}},
+      else: discover(tool, request, context, selector, remote)
   end
 
-  def prepare(tool, request, context) do
+  defp discover(tool, request, context, selector, remote) do
+    selector = selector || Keyword.get(context[:hooks] || [], :recommend_tools)
+
+    if is_function(selector, 3) and is_nil(context[:aside]) and is_nil(context[:retry]) do
+      suggest(tool, %{request | tools: remote}, context, selector)
+    end
+
     selected = selection(tool, context.session)
 
-    {:ok,
-     %{
-       request
-       | tools: Enum.filter(request.tools, &(not remote?(&1) or enabled?(tool, &1, selected)))
-     }}
+    permitted = scope(tool, request.context).permitted
+
+    tools =
+      Enum.filter(request.tools, fn item ->
+        name = Tool.name(item)
+        not Map.has_key?(permitted, name) or enabled?(tool, name, permitted[name], selected)
+      end)
+
+    {:ok, %{request | tools: tools}}
   end
 
   @doc false
   @spec authorize(tool :: struct(), call :: map(), context :: map()) :: term()
   def authorize(tool, _call, %{tool_descriptor: %{"origin" => %{"type" => "mcp"}}} = context) do
+    scope = scope(tool, context)
+    name = context.tool_descriptor["identity"]["name"]
+    digest = context.tool_descriptor["digest"]
+
     cond do
-      # Below the threshold every schema was offered, so nothing is gated.
-      tool.mode == :auto and
-          not over_threshold?(Session.catalog(context.session), tool.threshold_bytes) ->
+      not permitted?(scope, name, digest) ->
+        {:deny, "MCP tool withheld from this request"}
+
+      direct?(tool, context, scope) ->
         :allow
 
-      allowed_descriptor?(tool, context.tool_descriptor, selection(tool, context.session)) ->
+      enabled?(tool, name, digest, selection(tool, context.session)) ->
         :allow
 
       true ->
@@ -241,6 +295,114 @@ defmodule Lemieux.Extensions.MCPDiscovery do
 
   def authorize(_tool, _call, _context), do: :allow
 
+  defp scope(tool, context), do: Map.get(context[:tool_scopes] || %{}, tool.binding)
+
+  defp direct?(%{mode: :auto} = tool, context, nil),
+    do: not over_threshold?(Session.catalog(context.session), tool.threshold_bytes)
+
+  defp direct?(%{mode: :auto}, _, %{direct?: true}), do: true
+  defp direct?(_, _, _), do: false
+
+  defp permitted?(nil, _, _), do: true
+  defp permitted?(scope, name, digest), do: scope.permitted[name] == digest
+
+  defp catalog(tool, context) do
+    scope = scope(tool, context)
+
+    context.session
+    |> Session.catalog()
+    |> remote_descriptors()
+    |> Enum.filter(&permitted?(scope, Tool.name(&1), &1.digest))
+  end
+
+  defp suggest(tool, request, context, selector) do
+    # A suggestion cannot restore a schema withheld by an earlier hook,
+    # disclose pinned tools, or replace a manual selection.
+    with {:ok, doc} <- Session.document(context.session, @namespace),
+         %{id: id} <- context[:prompt_entry],
+         tools = Enum.reject(request.tools, &(Tool.name(&1) in tool.pinned)),
+         [_ | _] <- tools,
+         catalog = Map.new(tools, &{Tool.name(&1), &1}),
+         true <- replaceable?(doc, tool, id, catalog) do
+      names = selector.(%{request | tools: tools}, context, tool.max_tools)
+
+      cond do
+        is_list(names) and names != [] and valid_names?(tool, names, catalog) ->
+          install(tool, context.session, doc.revision, catalog, names, id)
+
+        doc.revision > 0 ->
+          # The old suggestion belonged to a different question.
+          install(tool, context.session, doc.revision, catalog, [], id)
+
+        true ->
+          :manual
+      end
+    end
+  end
+
+  defp replaceable?(%{revision: 0}, _, _, _), do: true
+
+  defp replaceable?(
+         %{
+           value: %{
+             "suggested_for" => previous,
+             "binding" => binding,
+             "expires_at" => expires,
+             "selected" => selected
+           }
+         },
+         tool,
+         id,
+         catalog
+       )
+       when is_binary(previous) and previous != id and binding == tool.binding and
+              is_integer(expires) and is_map(selected) do
+    expires > now() and
+      Enum.all?(selected, fn {name, digest} ->
+        Map.has_key?(catalog, name) and catalog[name].digest == digest
+      end)
+  end
+
+  defp replaceable?(_, _, _, _), do: false
+
+  defp valid_names?(tool, names, catalog) do
+    length(names) <= tool.max_tools and length(Enum.uniq(names)) == length(names) and
+      Enum.all?(names, &Map.has_key?(catalog, &1))
+  end
+
+  defp install(tool, session, revision, catalog, names, suggested_for \\ nil) do
+    selected = Map.new(names, &{&1, catalog[&1].digest})
+
+    Session.put_document(session, @namespace, revision, %{
+      "binding" => tool.binding,
+      "suggested_for" => suggested_for,
+      "expires_at" => now() + tool.ttl_ms,
+      "selected" => selected
+    })
+  end
+
+  defp summarize(matches, limit) do
+    matches
+    |> Enum.take(limit)
+    |> Enum.map(
+      &%{
+        "name" => Tool.name(&1),
+        "description" => String.slice(Tool.description(&1), 0, 400)
+      }
+    )
+  end
+
+  defp near_matches(catalog, terms, limit) do
+    terms = Enum.uniq(terms)
+
+    catalog
+    |> Enum.map(fn item -> {Enum.count(terms, &matches?(item, [&1])), item} end)
+    |> Enum.reject(&(elem(&1, 0) == 0))
+    |> Enum.sort_by(fn {score, item} -> {-score, Tool.name(item)} end)
+    |> Enum.map(&elem(&1, 1))
+    |> summarize(limit)
+  end
+
   defp matches?(tool, terms) do
     text = String.downcase(Tool.name(tool) <> " " <> Tool.description(tool))
     Enum.all?(terms, &String.contains?(text, &1))
@@ -248,18 +410,7 @@ defmodule Lemieux.Extensions.MCPDiscovery do
 
   defp discovery?(tool), do: Tool.name(tool) == "mcp_discover"
 
-  defp enabled?(tool, executor, selected),
-    do:
-      allowed_descriptor?(
-        tool,
-        Descriptor.to_map(Tool.descriptor(executor)),
-        selected
-      )
-
-  defp allowed_descriptor?(tool, descriptor, selected) do
-    name = descriptor["identity"]["name"]
-    name in tool.pinned or selected[name] == descriptor["digest"]
-  end
+  defp enabled?(tool, name, digest, selected), do: name in tool.pinned or selected[name] == digest
 
   defp selection(tool, session) do
     case Session.document(session, @namespace) do
@@ -272,6 +423,5 @@ defmodule Lemieux.Extensions.MCPDiscovery do
     end
   end
 
-  defp remote?(tool), do: Tool.descriptor(tool).origin["type"] == "mcp"
   defp now, do: System.system_time(:millisecond)
 end

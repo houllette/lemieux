@@ -237,7 +237,7 @@ defmodule Lemieux.Extensions.EnvironmentContextTest do
         cwd: tmp_dir
       )
 
-    assert [environment_context: {EnvironmentContext, [cwd: ^tmp_dir]}] = recipe
+    assert {EnvironmentContext, [cwd: ^tmp_dir]} = recipe[:environment_context]
     assert {:ok, harness} = Harness.assemble(Harness.new(), Keyword.values(recipe))
     assert harness.system =~ "- Working directory: #{tmp_dir}"
   end

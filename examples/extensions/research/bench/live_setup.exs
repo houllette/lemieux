@@ -16,10 +16,8 @@ defmodule ResearchBench.LiveSetup do
     * `RESEARCH_EFFORT` — the reasoning effort for every arm; default `max`
       on Ixway, otherwise `default` (the provider's own). Anything else must
       be an effort the model offers.
-    * `RESEARCH_SYSTEMONE_PROVIDER` — the System One provider a guided arm
-      asks which source to open: a name from `"systemone_providers"` in
-      `~/.lmx/config.json`, or unset for the automatic choice (TypeSafe with
-      `JEV_API_KEY` or a saved key, which the recorded campaigns used).
+    * `RESEARCH_SYSTEMONE_PROVIDER` overrides the shared `systemone_provider`
+      for guided arms. With neither set, the built-in selection applies.
 
   The benches bound their spend in requests, not dollars: an Ixway route
   cannot price a request before it is routed.

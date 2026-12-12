@@ -92,6 +92,7 @@ defmodule Lemieux.Session.ToolWave do
   def apply_effect(state, {:finished, stop_reason}) do
     state =
       state
+      |> Core.put_wave(:tool_scopes, %{})
       |> Instrumentation.finish_turn_telemetry(stop_reason)
       |> Accounting.account_missing_usage()
       |> Map.merge(%{turn: nil, turn_ref: nil, current_request_id: nil})
@@ -258,7 +259,8 @@ defmodule Lemieux.Session.ToolWave do
   defp tool_budget(state, call, reserved) do
     descriptor = call_descriptor(state, call)
     estimate = if descriptor, do: Descriptor.external_cost_max_usd(descriptor), else: 0.0
-    spent = if is_number(state.spent_usd), do: state.spent_usd + reserved, else: nil
+    measured = Accounting.spent(state)
+    spent = if is_number(measured), do: measured + reserved
 
     if is_number(spent) and is_number(estimate) and spent + estimate <= state.max_cost_usd,
       do: {:ok, estimate},
@@ -303,6 +305,7 @@ defmodule Lemieux.Session.ToolWave do
       root_session_id: state.root_session_id,
       execution: state.execution,
       offered?: offered?(state.reversed_entries, call.name),
+      tool_scopes: state.wave.tool_scopes,
       tool_wave_id:
         Enum.find_value(state.reversed_entries, fn entry ->
           if entry.type == :assistant, do: entry.id
@@ -480,7 +483,8 @@ defmodule Lemieux.Session.ToolWave do
     results = Enum.map(state.wave.tool_order, &Map.fetch!(state.wave.tool_results, &1))
 
     state =
-      %{state | wave: %{state.wave | tool_results: %{}, tool_order: []}} |> note_wave(results)
+      %{state | wave: %{state.wave | tool_results: %{}, tool_order: [], tool_scopes: %{}}}
+      |> note_wave(results)
 
     case guard(state) do
       :continue when state.turns_taken >= state.max_turns ->

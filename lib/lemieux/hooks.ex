@@ -70,6 +70,10 @@ defmodule Lemieux.Hooks do
       session's next prompt (see `session_start/3`).
     * `attention` observes transitions into human-waiting and back to working.
     * `user_prompt` may allow, deny or rewrite a submitted prompt.
+    * `recommend_tools` is an optional native callback for extensions that
+      hide tool schemas. It receives the current request, hook context and
+      maximum count. Return a list of offered names or `:manual`. Only the
+      first registered callback is consulted. A suggestion grants no authority.
     * `prepare_next_turn` may rewrite or deny the complete provider-neutral
       request immediately before its budget check and dispatch.
     * `stop` may allow the agent to stop or deny the stop with feedback that
@@ -145,6 +149,7 @@ defmodule Lemieux.Hooks do
           | :attention
           | :user_prompt
           | :prepare_next_turn
+          | :recommend_tools
           | :before_tool_call
           | :after_tool_call
           | :stop
@@ -632,6 +637,18 @@ defmodule Lemieux.Hooks do
   choose tools for one turn while provider translation and tool approval stay
   on their ordinary paths.
 
+  The session supplies `context.prompt_entry` with the latest committed user
+  entry's ID, payload digest and whether all bytes were authored. It is nil
+  when absent. Match the effective entry before using it. A hook can add
+  instructions with the user role or redact the original message.
+  `context.original_entry?.(entry)` checks that a candidate still matches
+  a complete entry supplied to this hook chain without exposing its old text.
+
+  A hook can restrict tools for this request by setting an entry under its
+  own key in `request.context[:tool_scopes]`. These scope values reach the
+  tool hooks and invocations for this wave only. They must only narrow a
+  policy. Ordinary approval still applies.
+
   The session supplies `context.retry`: `nil` for an ordinary request, or the
   same string-keyed retry note recorded on the following request (`"attempt"`,
   `"after_request_id"`, `"category"`, `"reason"`, `"delay_ms"`). Preparation runs
@@ -643,6 +660,8 @@ defmodule Lemieux.Hooks do
   @spec prepare_next_turn(hooks :: t(), request :: Lemieux.Request.t(), context :: map()) ::
           {:ok, Lemieux.Request.t()} | {:deny, String.t()}
   def prepare_next_turn(hooks, request, context) do
+    context = Map.put(context, :original_entry?, &(&1 in request.entries))
+
     hooks
     |> Keyword.get_values(:prepare_next_turn)
     |> Enum.reduce_while({:ok, request, %{}}, fn hook, {:ok, current, required} ->

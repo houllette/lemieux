@@ -342,14 +342,38 @@ leaves `mcp_discover` out; `:off` applies nothing. Each enable replaces the
 selection. Expiration, descriptor changes and a new host binding invalidate
 selections. Reapply the extension on resume and after changing
 authentication; credentials and executors are never cached in the transcript.
-Selection does not mutate the busy session catalog.
+Selection does not mutate the busy session catalog. Preparation hooks that
+run before discovery can narrow the catalog for that request. Suggestions,
+search, enabling and calls all use that same set and check descriptor identity.
 
 `lmx` applies it in `:auto` mode whenever it attaches MCP servers, so a few
 small servers are offered as they are and a large catalog is searched on
 demand. The threshold is a tenth of `--context-window` (or
 `"context_window"`) when you set one, and 40,000 bytes otherwise.
 `"mcp_discovery": "on"`, `"off"` or `"auto"` in `~/.lmx/config.json`
-chooses the mode.
+chooses the mode. The `disabled_extensions` list takes precedence.
+
+`Lemieux.Extensions.coding/3` also adds automatic discovery when an
+ordinary coding host supplies `:mcp`. To preserve a custom discovery
+extension, pass `mcp_discovery: false`. Passing `systemone_inference: false`
+restores the earlier library recipe unless the host explicitly requests
+discovery. The CLI keeps its own `mcp_discovery` setting.
+
+[System One inference](configuration.md#system-one-inference) can suggest
+one clear local match when discovery hides schemas. With `systemone_provider`
+or an inference override, it can suggest up to two tools from a single batch
+of up to 64 hidden tools. Larger catalogs stay manual. When a strict
+multiword search is empty, `near_matches` offers partial matches for review.
+Searching alone never commits those names.
+
+A library host can override the first `:recommend_tools` hook by passing
+`selector: fun` to MCP discovery. It receives a request containing the
+hidden remote tools, the hook context and the allowed count. Return
+`:manual` or distinct qualified names from that request. A new goal may
+replace a suggestion while the original binding, descriptors and lifetime
+are valid. Manual selection wins, including an explicit empty list. Use
+`mcp_discover` to select again after expiry, a catalog change or resume.
+Tool approvals still apply.
 
 This is deferred schema exposure, not lazy server startup. Existing MCP
 connection ownership and list-tools behavior remain in force. A server that

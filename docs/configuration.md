@@ -49,7 +49,9 @@ Every key `~/.lmx/config.json` accepts, and what applies when it is absent.
 | `keep_recent_tokens` | none | About how many tokens of recent conversation a compaction keeps ([Choosing a cut](compaction.md#choosing-a-cut)) |
 | `summary_model` | the session's model | A different model for compaction summaries |
 | `compaction_price_tiers` | none | Price bands per model, so compaction happens before a price cliff ([A price cliff](compaction.md#a-price-cliff)) |
-| `systemone_compaction` | `{"mode": "auto"}` | A System One model shortens old file reads before a request; `provider` chooses which, and it is on only when that provider is complete ([System One compaction](#system-one-compaction)) |
+| `systemone_provider` | none | [Default provider](#system-one-providers) for all System One scoring. Use `"typesafe"`, `"ixway"` or a name from `systemone_providers`. |
+| `systemone_compaction` | `{"mode": "auto"}` | [Shorten old reads](#system-one-compaction) when a provider is available. Set `provider` here to override the default. |
+| `systemone_inference` | `{"mode": "auto"}` | [Read encoding and MCP suggestions](#system-one-inference). Set `provider` here to override the default or use `"mode": "deterministic"` to stay local. |
 | `systemone_providers` | none | System One providers declared once, by name, for every feature that asks one: `{"local": {"base_url": "http://127.0.0.1:11434", "model": "clef-flash"}}`, or `typesafe` and `ixway` settings ([System One providers](#system-one-providers)) |
 
 Embedding hosts can configure preflight, price-aware and advisory compaction
@@ -165,9 +167,9 @@ overrides `ixway.api_key`, `JEV_API_KEY` overrides
 `systemone_providers.typesafe.api_key`,
 the variable a System One provider's `api_key_env` names overrides that
 provider's `api_key`, and `BRAVE_SEARCH_API_KEY` overrides
-`web_search_providers.brave.api_key`. Which System One provider compaction
-uses is chosen in the file alone (`systemone_compaction.provider`);
-there is no flag or variable for it.
+`web_search_providers.brave.api_key`. Choose System One providers in the file
+with `systemone_provider`, `systemone_compaction.provider` or
+`systemone_inference.provider`. No environment variable selects those names.
 Keys stay in host state: they are never written to transcripts or request
 snapshots.
 
@@ -179,7 +181,7 @@ checkout's own `.env` ([Environment variables](cli.md#environment-variables)).
 stop startup. An unknown key is named at startup, with a suggestion, and
 ignored, except a likely misspelling of a routing or credential field
 (`model`, `providers`, `base_url`, `ixway`, `systemone_compaction`,
-`systemone_providers`) and the retired `api_keys`,
+`systemone_inference`, `systemone_provider`, `systemone_providers`) and the retired `api_keys`,
 `preferred_models`, `jev_compaction` and `jev_compaction_providers`, which
 stop startup with a sentence saying where their contents moved. Inside a section such as
 `providers`, `ixway` or `permissions`, any unknown key stops startup. So does
@@ -273,8 +275,8 @@ Hooks remain off unless selected explicitly.
 `continuation`, `verify`, `search`, `apply_patch`, `checkpoints`, `capture`,
 `environment_context`, `mcp_discovery`, `mcp`, `interactive`, `web`, `elixir`,
 `workspace`, `delegation`, `session_summary` (one session-gist request after
-two completed interactive exchanges), `a2a`, `agent_memory`, `a2ui` (terminal visualization instructions)
-and `systemone_compaction`. Your own
+two completed interactive exchanges), `a2a`, `agent_memory`, `a2ui` (terminal visualization instructions),
+`systemone_compaction`, and `systemone_inference`. Your own
 extensions and an embedding host's policy are not affected.
 
 ### Running with no configuration
@@ -300,63 +302,75 @@ left unread.
 
 ### System One providers
 
-A System One model answers typed questions about a state (`noul` yes/no,
-`choice` among options, `score` on a scale) with calibrated probabilities
-over `POST /v1/systemone`. Several features ask one: the bundled compaction
-step below, and the computer-use and research examples. Their providers are
-declared once, in `"systemone_providers"`, and each feature selects its own
-by name, so they can differ — a small local model for compaction, a stronger
-one for browser actions — and two entries can point at one server with
-different models. An entry nobody selects receives nothing.
+Set `systemone_provider` once to use the same provider for
+[compaction](#system-one-compaction) and [inference](#system-one-inference).
+The computer-use and research examples read the same default. With
+`JEV_API_KEY` already set, this is the only setting you need.
 
-### System One compaction
+```json
+{"systemone_provider": "typesafe"}
+```
 
-`lmx` bundles an extension that asks a System One model whether old, long
-file reads in the conversation are still needed, and shortens the ones it
-marks as not needed in the next request to the model. It sends nothing until
-the selected provider is complete.
-
-`"systemone_compaction"` holds the choice and the budget (`mode`, `provider`,
-`max_evaluations`, `max_cost_usd`, `reservation_per_call_usd`), and
-`"systemone_providers"` holds what each provider needs, the way
-`"web_search"` and `"web_search_providers"` divide search. Two providers are
-built in:
-
-- **`typesafe`**, TypeSafe's hosted Jev: `JEV_API_KEY` in the environment
-  `lmx` runs in, or `systemone_providers.typesafe.api_key` in
-  `~/.lmx/config.json`.
-- **`ixway`**, an Ixway gateway: an endpoint (the entry's `base_url`, or the
-  Ixway route `lmx` uses), the entry's `model` and the Ixway key
-  (`IXWAY_API_KEY` or `ixway.api_key`). The same request then goes to that
-  endpoint, never to TypeSafe.
-
-Any other name is a provider you declare: a service that implements
-`POST /v1/systemone`, with a `base_url`, a `model`, and if it wants one a key
-(`api_key`, or `api_key_env` naming a variable in your shell, with
-`api_key_header` when the service wants it in a header rather than as a
-bearer token), plus `headers` and a tariff. An open model served by Ollama on
-your own machine needs only that:
+For a local server, declare the connection in `systemone_providers` and
+select it by name. The server must implement `POST /v1/systemone`.
 
 ```json
 {
-  "systemone_compaction": {"provider": "local"},
+  "systemone_provider": "local",
   "systemone_providers": {
-    "local": {"base_url": "http://127.0.0.1:11434", "model": "clef-flash",
-              "input_per_million": 0.0, "output_per_million": 0.0}
+    "local": {
+      "base_url": "http://127.0.0.1:11434",
+      "model": "clef-flash",
+      "input_per_million": 0.0,
+      "output_per_million": 0.0
+    }
   }
 }
 ```
 
-With the selected provider complete, the default `"mode": "auto"` switches
-the step on with no other setting. With no `provider`, `lmx` chooses between
-the built-in two: Ixway when its endpoint and a model are set, TypeSafe when
-its key is; a declared provider is never chosen that way, and its entry
-sends nothing until `provider` names it. There is no fallback from one
-provider to another, and a provider without a declared tariff makes no
-evaluation under a dollar cap. [Declaring a
-provider](compaction.md#declaring-a-provider) lists each entry's keys. The
-installed `lmx` never reads a working directory's `.env`, so a repository
-you open cannot supply a key or an endpoint.
+**What you share.** Eligible requests can send abridged conversation
+excerpts for compaction, and your question and hidden tool summaries for
+inference. Each feature keeps its own modes and spending limits. Your
+generation model stays the same. [Verified records](#verified-records-for-embedders)
+still require host approval and a compatible extractor for unresolved fields.
+
+**Overrides.** A provider named on a feature wins. To use a declared
+`local` provider everywhere except compaction, set these two fields.
+
+```json
+{
+  "systemone_provider": "local",
+  "systemone_compaction": {"provider": "typesafe"}
+}
+```
+
+You can also set `systemone_inference.provider`. Use
+`"systemone_inference": {"mode": "deterministic"}` to keep read encoding
+and local suggestions without sending anything for inference. Setting a
+feature's mode to `off` disables it. An unavailable selection never
+redirects to another provider, including the shared one.
+
+**Existing configurations.** Without `systemone_provider`, each feature
+keeps its previous behavior. A compaction-only choice stays scoped to
+compaction. Declaring a custom connection alone sends nothing. Run
+`lmx explain` to compare `diagnostics.systemone_provider` with each
+feature's resolved `provider`. The report omits provider URLs and credentials.
+
+### System One compaction
+
+The bundled extension asks which older reads are still needed and shortens
+the others in the next request. A named `systemone_compaction.provider`
+overrides `systemone_provider`. An omitted override or `"provider": "auto"`
+inherits the shared name.
+
+In `auto` mode, a complete provider enables the step. With neither name
+set, it first looks for an Ixway endpoint with a model, then for a
+TypeSafe key. Ixway uses the entry's `base_url` or the current gateway,
+the entry's `model` and `IXWAY_API_KEY` or `ixway.api_key`. TypeSafe uses
+`JEV_API_KEY` or `systemone_providers.typesafe.api_key`. A provider without
+rates makes no evaluations under a dollar cap. See [Declaring a
+provider](compaction.md#declaring-a-provider) for credentials, headers and
+tariffs.
 
 **When it sends something.** Before a model request, and only when all of
 this holds: the request contains successful `read` results of at least 1,000
@@ -392,6 +406,37 @@ provider bills each evaluation, and the known cost counts toward
 `--max-cost-usd`; a provider with no declared tariff makes no evaluation
 under a cap.
 
+**When to pay for scoring.** An optional `economics` setting compares
+a projection with the previous request's cache usage. Supply estimates for
+one exact generation model. The following numbers illustrate the units.
+Replace them with measurements and prices for your route before enabling it.
+
+```json
+{
+  "systemone_compaction": {
+    "mode": "shadow",
+    "provider": "typesafe",
+    "economics": {
+      "model": "example:model",
+      "input_per_million": 1.0,
+      "cached_input_per_million": 0.1,
+      "prefill_ms_per_1k": 50,
+      "scorer_ms": 100,
+      "scorer_usd": 0.00005
+    }
+  }
+}
+```
+
+Before calling the scorer, the extension checks whether eliding *every*
+eligible read could save both money and time. After the call it checks
+the selected reads using measured scoring time and the recorded cost.
+It allows for losing the previously reported cache hit. This estimate
+covers one next request. Future rereads, changes in cache residency and
+billed reasoning tokens can change the result. A mismatched generation
+model or missing scorer prices prevents evaluation under this policy.
+Without `economics`, the existing activation and size rules apply.
+
 **Turning it off.** `"systemone_compaction": {"mode": "off"}`, or
 `"disabled_extensions": ["systemone_compaction"]`, or no complete provider.
 `"mode": "shadow"` still sends the same data but never shortens anything.
@@ -413,6 +458,141 @@ has the whole table. The
 [extension's README](https://github.com/houllette/lemieux/blob/main/dist/lmx/extensions/systemone_compaction/README.md)
 and [Compaction](compaction.md#optional-system-one-projection-before-compaction)
 cover its remaining settings.
+
+### System One inference
+
+**Automatic by default.** In a normal `lmx` session or the library's
+`Lemieux.Extensions.coding/3` recipe, no key or setup is needed. Bare sessions,
+restricted profiles and agent directories keep their host's equipment.
+
+* `log_runs` encodes repeated text and repeated prefixes followed by their
+  line number. This works across file types. It keeps every distinct line,
+  marks ranges and leaves the transcript intact. Up to two first, complete,
+  numbered built-in `read` results of 8,000–60,000 bytes can qualify per
+  goal. A view must save at least 2,000 bytes. Recognized requests for exact
+  text or editing, partial reads and later reads stay whole. Use `off` when
+  literal formatting matters. A fresh read can see a changed file.
+* `discovery` can suggest one clear name or description match from a hidden
+  [MCP catalog](mcp.md#on-demand-schema-exposure). It leaves small visible
+  catalogs alone. A new goal can replace a suggestion. An explicit selection
+  or clear wins. Expired or invalidated suggestions require manual discovery.
+  The tool still needs its ordinary permissions.
+
+To opt out, set `"systemone_inference": {"mode": "off"}` in your config
+or pass `systemone_inference: false` to the coding recipe. To keep only
+local read encoding, use `"systemone_inference": {"features": ["log_runs"]}`.
+The `mcp_discovery` setting independently controls when schemas are hidden.
+
+Run `lmx explain` without sending a prompt. Under `diagnostics.systemone_inference`,
+compare `configured_mode`, `effective_features`, `reason`, `discovery_owner`
+and `may_contact_provider`. The `discovery_selector` is `off` if discovery
+is absent, `auto` above the schema threshold, `on` for forced discovery or
+`host` for a host override. The final catalog and prompt are known at request
+time. `lmx log SESSION` shows view sizes, suggestions, calls, elapsed scoring
+time and known cost. Shadow views are labeled. Hosts can observe skip reasons
+through `[:lemieux, :inference, :decision]` telemetry without logging inputs.
+
+#### Granting a scoring destination
+
+A [shared provider](#system-one-providers) or a `systemone_inference.provider`
+override allows automatic mode to score the authored goal and the names
+and short descriptions of up to 64 hidden remote tools in one batch.
+It suggests at most two schemas.
+Larger catalogs and uncertain matches stay on manual search. The example
+assumes a provider already declared as `fast`. It also turns off independent
+[compaction scoring](#system-one-compaction).
+
+```json
+{
+  "systemone_compaction": {"mode": "off"},
+  "systemone_inference": {
+    "provider": "fast",
+    "max_evaluations": 6,
+    "timeout_ms": 2000,
+    "max_cost_usd": 0.02,
+    "reservation_per_call_usd": 0.002
+  }
+}
+```
+
+A key or a compaction route alone never selects an inference provider.
+An unavailable destination leaves `auto` local. An explicitly scored mode
+requires a working configuration at startup. No alternate service is chosen.
+Only ordinary root goals of up to 2,000 bytes qualify. Plan instructions,
+rewritten goals, mixed shell or template input and synthetic prompts cannot
+supply the goal. Check the data you authorize. Tool descriptions and log
+lines can contain secrets. The generation model stays fixed.
+
+The defaults are 24 evaluations per session (1–256) and 2,000 ms per
+decision (1–60,000). A dollar cap requires a positive reservation within
+the cap. Declare rates for custom providers under cost limits. Reservations
+estimate admission cost. Actual cost can exceed them. Whole-job limits count
+helper calls. A failed score stops new decisions for the session, leaving
+independent local encoding available. If a dispatched call has no settled
+cost, a session dollar cap blocks further spending even after resume.
+
+#### Advanced modes
+
+Choose `mode` and `features` together for scored modes. Use at most one
+discovery feature and one read policy. `deterministic` needs no provider
+and keeps decisions local.
+`adaptive` reuses an effort decision for a goal and can skip ranking clear
+matches. `batched` combines intent and risk in one call. `always` asks them
+separately when useful. `shadow` pays for and records the same decisions as
+`always` while preserving the generator's request.
+
+| Feature | What it can change | Additional information sent in scored modes |
+| --- | --- | --- |
+| `wide_discovery` | One initial batch per eligible goal. Automatic mode uses this when granted a provider. | Up to 64 hidden names and short descriptions |
+| `discovery` | Shortlist lexical candidates or screen groups before ranking. Can also help after a search. | Names, descriptions and possibly an MCP search query |
+| `log_runs` | Reversible local encoding, even alongside scored features | None |
+| `evidence` | Rank variable blocks in `.log` investigations. A relevant line may be omitted. | Candidate lines, routine-line counts and routing metadata |
+| `effort` | Select an advertised low or high effort. An explicit non-default choice wins. | Observation and error counts in some modes |
+
+The [development comparisons](https://github.com/houllette/lemieux/blob/acfb27fb20894cc4d3df2f084c163d537d8b1a2e/dist/lmx/extensions/systemone_compaction/eval/inference/FINDINGS.md)
+found large savings on repetitive reads. A single wide batch improved
+answers over manual discovery in hidden catalogs, but some local endpoints
+timed out. Repeated scoring added cost and latency on short tasks. These
+synthetic results depend on the workload, model and endpoint. The
+[archived study](https://github.com/houllette/lemieux/blob/acfb27fb20894cc4d3df2f084c163d537d8b1a2e/dist/lmx/extensions/systemone_compaction/eval/inference/README.md)
+contains the measurements and reproduction steps.
+
+#### Verified records for embedders
+
+For a bounded task such as reconciling a quantity across an order and its
+amendments, use `Lemieux.Extensions.SystemOne.Records`. An idle root session
+can return a verified record directly. A host with approved text can write
+the following, supplying its own parser, validation and ordinary fallback.
+
+```elixir
+alias Lemieux.Extensions.SystemOne.Records
+
+fields = %{"quantity" => %{"type" => "number", "instructions" => "Final quantity for order 82"}}
+sources = [{"order", order_text}, {"amendments", updates_text}]
+opts = [parse: &Orders.parse/2, verify: &Orders.verify_final/2, extractor: extractor]
+
+case Records.resolve(session, sources, fields, opts) do
+  {:ok, record} -> record["quantity"].value
+  :skip -> Orders.answer_from_originals(session, sources)
+end
+```
+
+The optional parser returns known fields as `{source_id, value, [start, stop]}`.
+Only unresolved questions and the approved source texts go to the optional
+`extractor`. Use `Lemieux.Extensions.SystemOne.Extraction.ask/4` options
+for a trusted local function or the separate ReqLLM Clairic route. Defaults
+are three calls per session and 10 seconds per call. Allow up to eight
+fields and eight ordered sources totaling at most 16,000 bytes with separators.
+Each candidate carries the source ID, SHA-256 and half-open Unicode code
+point offsets. The validator must confirm the whole record against the
+original texts, including subject and chronology. Uncertainty falls back.
+
+To work from completed reads instead, pass `systemone_inference: [records: policy]`
+to the coding recipe. The policy receives the goal and all eligible read paths
+in tool-call order. Return `{:ok, fields, opts}` only to authorize the complete
+set, otherwise `:skip`. Verified fields can shorten the numbered read outputs
+in the next request. The generator still answers. No path grants extraction
+permission by itself, and the CLI never treats a JSON schema as such a grant.
 
 ### Ordinary-session capture
 
@@ -1868,10 +2048,13 @@ features another client's runtime implements differently.
 ## Changes during a terminal session
 
 The terminal UI checks the active config file once per second and again before
-sending a prompt. Atomic saves are supported. System One compaction settings
-and provider definitions reload together while the session is idle. Existing
-compaction decisions and budget history remain in place. A running turn keeps
-its original settings through all tool calls.
+sending a prompt. Atomic saves are supported. Changing `systemone_provider`
+requires a restart. Any System One changes saved with it wait for the same
+restart. If inference has a scoring destination, changes to either feature
+or its providers also wait. Otherwise, compaction settings and provider
+definitions reload together while idle. Existing compaction decisions and
+budget history remain in place. A running turn keeps its original settings
+through all tool calls.
 
 Other settings require a restart; a notice names the pending fields. Reverting
 those edits clears the notice. Invalid, unreadable or unsupported-version files

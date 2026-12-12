@@ -76,7 +76,7 @@ defmodule Lmx.SystemOneCompactionTest do
              SystemOneCompaction.spec(%Config{}, nil)
 
     assert client = LemieuxSystemOneCompaction.client(opts)
-    assert client.provider == SystemOneSDK.Providers.TypeSafe
+    assert client.provider == :typesafe
     assert client.base_url == "https://api.typesafe.ai"
     assert client.api_key == "hosted-test-key"
   end
@@ -152,9 +152,9 @@ defmodule Lmx.SystemOneCompactionTest do
     assert {:ok, {LemieuxSystemOneCompaction, opts}} =
              SystemOneCompaction.spec(options.config, options.ixway)
 
-    # The SDK's generic endpoint client, for that URL, with no credential at all.
+    # The ReqLLM evaluation client, for that URL, with no credential at all.
     client = LemieuxSystemOneCompaction.client(opts)
-    assert client.provider == SystemOneSDK.Providers.Endpoint
+    assert client.provider == :endpoint
     assert client.base_url == "http://127.0.0.1:8080/scorer"
     assert client.api_key == nil
     assert client.default_model == "local-scorer-1"

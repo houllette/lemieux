@@ -1283,6 +1283,13 @@ defmodule Lemieux.Session do
   counts and known or unknown cost. That usage is recorded once even if the
   document revision conflicts, contributes to session spend and emits
   `{:usage, usage}`. It is excluded from context-window position.
+
+  Before a potentially billed external call, commit a checkpoint with
+  `charge: {:reserve, estimated_usd}` from the idle host or a request hook.
+  Use the returned revision from the same process to write the result with
+  `charge: :settle, usage: usage`. Use `charge: :release` only if the call
+  was never sent. A missing settlement leaves spend unknown even on resume.
+  This protects the session ceiling independently of the shared job budget.
   """
   @spec put_document(
           session :: session(),
@@ -1296,7 +1303,11 @@ defmodule Lemieux.Session do
     usage = Keyword.get(opts, :usage)
 
     with :ok <- Document.validate(namespace, value, usage),
-         do: GenServer.call(session, {:put_document, namespace, revision, value, usage})
+         do:
+           GenServer.call(
+             session,
+             {:put_document, namespace, revision, value, usage, opts[:charge]}
+           )
   end
 
   @doc """

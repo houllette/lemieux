@@ -95,7 +95,7 @@ defmodule LemieuxSystemOneCompaction.EvaluationTest do
     assert_in_delta after_cliff["cost_usd"], 0.1416597, 1.0e-8
   end
 
-  test "a cache-breaking projection includes SDK cost over the full horizon" do
+  test "a cache-breaking projection includes ReqLLM cost over the full horizon" do
     tiers = [
       %{
         "up_to" => nil,

@@ -26,7 +26,7 @@ defmodule Lemieux.CLI.Runtime do
       `Lemieux.Extensions.MCP` for `--mcp-config`, the config file's
       `"mcp_servers"` and the repository's own file — the last only once a
       person has trusted it (`Lemieux.MCP.Trust`) or `--project-mcp` says so —
-      with `Lemieux.Extensions.MCPDiscovery` in `:auto` mode beside them,
+      with automatic schema discovery after host policy,
       `Lemieux.Extensions.Web` for configured Brave research or explicit web
       flags, `Lemieux.Extensions.Elixir` for `--elixir`, the coding recipe's
       `environment_context`, `planning` (the `todo` tool), `continuation`
@@ -153,6 +153,7 @@ defmodule Lemieux.CLI.Runtime do
   alias Lemieux.CLI.Skills
   alias Lemieux.CLI.Startup
   alias Lemieux.CLI.SystemOneCompaction
+  alias Lemieux.CLI.SystemOneInference
   alias Lemieux.CLI.Watches
   alias Lemieux.Conversation.Command.Builtin
   alias Lemieux.Environment.Local
@@ -216,7 +217,6 @@ defmodule Lemieux.CLI.Runtime do
     :config_hooks,
     :permissions,
     :mcp,
-    :mcp_discovery,
     :profile,
     :interactive,
     :web,
@@ -933,7 +933,8 @@ defmodule Lemieux.CLI.Runtime do
     with {:ok, memory} <-
            AgentMemory.spec(options, opts, context, restricted?),
          {:ok, web} <- web_spec(options, context, disabled, profile?),
-         {:ok, systemone} <- systemone_spec(options, disabled) do
+         {:ok, systemone} <- systemone_spec(options, disabled),
+         {:ok, inference} <- inference_spec(options, restricted?) do
       recipe = recipe(options, opts, context, web, elixir, profile?)
 
       {:ok,
@@ -951,6 +952,10 @@ defmodule Lemieux.CLI.Runtime do
            if(context.interactive? and not profile?, do: Lemieux.CLI.SessionSummary)
        )
        |> enabled_extensions(disabled, opts)
+       # Selection can disclose an authored goal and tool metadata. Run
+       # host redactions and catalog filters before considering either.
+       |> with_discovery(options, disabled)
+       |> Enum.concat(if(inference, do: [systemone_inference: inference], else: []))
        |> then(fn extensions ->
          if systemone, do: extensions ++ [{:systemone, systemone}], else: extensions
        end)}
@@ -1028,6 +1033,9 @@ defmodule Lemieux.CLI.Runtime do
       else: web(options, context)
   end
 
+  defp inference_spec(_options, true), do: {:ok, nil}
+  defp inference_spec(options, false), do: SystemOneInference.spec(options.config, options.ixway)
+
   defp systemone_spec(options, disabled) do
     if MapSet.member?(disabled, "systemone_compaction"),
       do: {:ok, nil},
@@ -1045,6 +1053,10 @@ defmodule Lemieux.CLI.Runtime do
     Lemieux.Extensions.coding(context.model, context.provider,
       hooks: hooks(options, opts, context),
       mcp: mcp(options, context),
+      # The CLI resolves these same two extensions below, after accounting
+      # for profiles, disabled extensions and the context window.
+      mcp_discovery: false,
+      systemone_inference: false,
       profile: Keyword.get(opts, :profile),
       interactive: interactive?(options, context),
       web: web,
@@ -1074,7 +1086,6 @@ defmodule Lemieux.CLI.Runtime do
     recipe
     |> insert_after([:hooks], config_hooks: config_hooks(options, context))
     |> insert_after([:config_hooks, :hooks], permissions: permissions_spec(options, context))
-    |> insert_after([:mcp], mcp_discovery: mcp_discovery(options, recipe))
     |> insert_after(@equipment_anchors,
       search: if(catalog?, do: Search),
       apply_patch: if(catalog?, do: {ApplyPatch, model: context.model}),
@@ -1246,13 +1257,18 @@ defmodule Lemieux.CLI.Runtime do
 
   # Schemas are hidden only while the servers' tools would crowd the request;
   # below the threshold they are offered as usual (`Lemieux.Extensions.MCPDiscovery`).
-  defp mcp_discovery(options, recipe) do
+  defp with_discovery(recipe, options, disabled) do
     mode = Config.get(options.config, "mcp_discovery", "auto")
 
-    if Keyword.has_key?(recipe, :mcp) and mode != "off" do
-      {MCPDiscovery,
-       [mode: String.to_existing_atom(mode)] ++
-         if(options.context_window, do: [context_window: options.context_window], else: [])}
+    if Keyword.has_key?(recipe, :mcp) and mode != "off" and
+         not MapSet.member?(disabled, "mcp_discovery") do
+      opts =
+        [mode: String.to_existing_atom(mode)] ++
+          if(options.context_window, do: [context_window: options.context_window], else: [])
+
+      recipe ++ [mcp_discovery: {MCPDiscovery, opts}]
+    else
+      recipe
     end
   end
 

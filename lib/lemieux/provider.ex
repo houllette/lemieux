@@ -377,7 +377,8 @@ defmodule Lemieux.Provider do
   @doc "Returns the reasoning-effort choices a provider reports for a model."
   @spec reasoning_efforts(provider :: t(), model :: String.t()) :: [String.t()]
   def reasoning_efforts({module, state}, model) when is_binary(model) do
-    if function_exported?(module, :reasoning_efforts, 2) do
+    # An extension can ask before the provider's first run loads its BEAM.
+    if Code.ensure_loaded?(module) and function_exported?(module, :reasoning_efforts, 2) do
       module.reasoning_efforts(state, model)
     else
       []

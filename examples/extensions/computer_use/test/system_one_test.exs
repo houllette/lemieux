@@ -2,34 +2,11 @@ defmodule LemieuxComputerUse.SystemOneTest do
   use ExUnit.Case, async: true
 
   alias LemieuxComputerUse.{Decision, SystemOne}
-  alias LemieuxComputerUse.SystemOne.Transport
-  alias Pristine.Core.{Context, Request, Response}
-  alias SystemOneSDK.Providers.{Endpoint, TypeSafe}
-  alias SystemOneSDK.Test
 
-  defmodule FailingProvider do
-    @behaviour SystemOneSDK.Provider
-
-    @impl true
-    def id, do: :failing_test_provider
-
-    @impl true
-    def new_client(_opts), do: :test_client
-
-    @impl true
-    def default_model(:test_client), do: "local-model"
-
-    @impl true
-    def system_one(:test_client, _state, _questions, opts) do
-      send(self(), {:provider_options, opts})
-      {:error, "provider secret"}
-    end
-
-    @impl true
-    def list_models(:test_client, _opts), do: {:error, :unused}
-
-    @impl true
-    def capabilities(:test_client), do: %{}
+  setup_all do
+    # Initialize the local catalog before opening any one-shot listeners.
+    assert {:ok, _} = ReqLLM.model("typesafe:jev-1.13.0")
+    :ok
   end
 
   @request %{
@@ -66,7 +43,7 @@ defmodule LemieuxComputerUse.SystemOneTest do
     model: nil
   }
 
-  test "SDK sends portable questions: string descriptions and no one-option choice" do
+  test "ReqLLM sends string descriptions and no one-option choice" do
     page = %{
       "url" => "https://example.com/",
       "title" => "Search",
@@ -80,36 +57,52 @@ defmodule LemieuxComputerUse.SystemOneTest do
 
     request = Decision.request(page, "Search for Lisbon", [], [])
 
-    client =
-      Test.client(
-        api_key: "test-secret",
-        base_url: "https://api.typesafe.ai",
-        model: "jev-1.13.0"
-      )
+    parent = self()
 
-    # The stub refuses a request whose questions differ from the stubbed
-    # ones, so a type_text_target question would fail here.
-    Test.stub(
-      client,
-      %{
-        "operation" => {:choice, "TYPE_TEXT", confidence: 0.9},
-        "click_target" => {:choice, "1", confidence: 0.95}
-      },
-      usage: %{input_tokens: 17, output_tokens: 2}
-    )
+    operations =
+      Map.new(request["questions"]["operation"]["criteria"], fn {name, _} ->
+        {name, if(name == "TYPE_TEXT", do: 1.0, else: 0.0)}
+      end)
+
+    adapter = fn req ->
+      send(parent, {:sent, req})
+
+      response = %{
+        "model" => "jev-1.13.0",
+        "usage" => %{"input_tokens" => 17, "output_tokens" => 2},
+        "answers" => %{
+          "operation" => %{
+            "type" => "choice",
+            "choice" => "TYPE_TEXT",
+            "confidence" => 0.9,
+            "probabilities" => operations
+          },
+          "click_target" => %{
+            "type" => "choice",
+            "choice" => "1",
+            "confidence" => 0.95,
+            "probabilities" => %{"1" => 1.0, "2" => 0.0}
+          }
+        }
+      }
+
+      {req, Req.Response.new(status: 200, body: response)}
+    end
+
+    {:ok, route} = SystemOne.client(provider: @typesafe)
+    client = %{route | adapter: adapter}
 
     assert {:ok, response} = SystemOne.evaluate(request, client: client)
     assert response["model"] == "jev-1.13.0"
     assert response["usage"] == %{"input_tokens" => 17, "output_tokens" => 2}
     assert Map.keys(response) |> Enum.sort() == ~w(answers model usage)
 
-    assert [sent] = Test.requests(client)
+    assert_receive {:sent, sent}
     assert sent.method == :post
-    assert URI.parse(sent.url).path == "/v1/systemone"
+    assert sent.url.path == "/v1/systemone"
 
-    assert Enum.any?(sent.headers, fn {name, value} ->
-             String.downcase(to_string(name)) == "authorization" and value == "Bearer test-secret"
-           end)
+    assert Req.Request.get_header(sent, "authorization") == ["Bearer test-secret"]
+    refute_received {:sent, _}
 
     body = sent.body |> IO.iodata_to_binary() |> Jason.decode!()
     assert body == Map.put(request, "model", "jev-1.13.0")
@@ -123,18 +116,15 @@ defmodule LemieuxComputerUse.SystemOneTest do
     assert {:ok, %{"id" => "3", "operation" => "TYPE_TEXT"},
             %{"operation_confidence" => 0.9, "target_confidence" => nil}} =
              Decision.decode(request, response, page)
-
-    Test.verify!(client)
-    Test.close(client)
   end
 
   test "a keyless local provider becomes an Endpoint client that sends no credential" do
     assert {:ok, client} = SystemOne.client(provider: @local)
-    assert client.provider == Endpoint
+    assert client.provider == :endpoint
     assert client.base_url == "http://127.0.0.1:11434"
     assert client.api_key == nil
     assert client.default_model == "clef-flash"
-    assert client.transport == Transport
+    assert is_nil(client.adapter)
 
     {base_url, server} = serve_once(200, [{"content-type", "application/json"}], answer("nimble"))
     provider = %{@local | base_url: base_url, model: "nimble"}
@@ -149,7 +139,7 @@ defmodule LemieuxComputerUse.SystemOneTest do
 
   test "a TypeSafe provider becomes a TypeSafe client with Jev as its default model" do
     assert {:ok, client} = SystemOne.client(provider: @typesafe)
-    assert client.provider == TypeSafe
+    assert client.provider == :typesafe
     assert client.base_url == "https://api.typesafe.ai"
     assert client.default_model == "jev-1.13.0"
 
@@ -221,73 +211,43 @@ defmodule LemieuxComputerUse.SystemOneTest do
     assert :ok = SystemOne.validate_options(provider: @local, timeout_ms: 5_000)
   end
 
-  test "an answer from a model that was not asked is not the run's judgement" do
-    client = Test.client(model: "jev-1.13.0")
+  test "wrong models and invalid answers cannot enter browser evidence" do
+    for body <- [
+          answer("another-model"),
+          ~s({"model":"jev-1.13.0","answers":{},"usage":"secret"}),
+          String.replace(answer("jev-1.13.0"), "CLICK", "UNAVAILABLE")
+        ] do
+      {url, server} = serve_once(200, [{"content-type", "application/json"}], body)
 
-    Test.stub(
-      client,
-      %{
-        "operation" => {:choice, "CLICK", confidence: 0.9},
-        "click_target" => {:choice, "1", 0.9}
-      },
-      model: "another-model"
-    )
+      assert {:error, "System One returned an invalid response"} =
+               SystemOne.evaluate(@request, provider: %{@typesafe | base_url: url})
 
-    assert {:error, "System One returned an invalid response"} =
-             SystemOne.evaluate(@request, client: client)
-
-    Test.close(client)
+      assert Task.await(server) =~ "POST /v1/systemone"
+    end
   end
 
-  test "SDK errors are sanitized and a configured retry policy cannot add attempts" do
-    client =
-      Test.client(
-        api_key: "test-secret",
-        retry: [max_retries: 2, backoff_initial: 0, backoff_jitter: 0]
-      )
+  test "the configured client is the sole path and adapter errors are private" do
+    parent = self()
+    {:ok, route} = SystemOne.client(provider: @local)
 
-    Test.stub_http_error(client, 401, body: %{"error" => "test-secret"})
+    adapter = fn req ->
+      send(parent, {:sent, req.options.max_retries, req.options.redirect})
+      raise "provider secret"
+    end
 
-    assert {:error, "System One returned HTTP 401"} =
-             SystemOne.evaluate(@request, client: client)
+    assert {:error, "System One transport failed"} =
+             SystemOne.evaluate(@request,
+               client: %{route | adapter: adapter},
+               provider: @typesafe
+             )
 
-    assert Test.stats(client).total == 1
-    Test.verify!(client)
-    Test.close(client)
+    assert_receive {:sent, 0, false}
+    refute_received {:sent, _, _}
   end
 
-  test "invalid provider responses do not enter browser evidence" do
-    client = Test.client()
-    Test.stub_response(client, %{"model" => "jev-1.13.0", "answers" => %{}, "usage" => "secret"})
-
-    assert {:error, "System One returned an invalid response"} =
-             SystemOne.evaluate(@request, client: client)
-
-    Test.verify!(client)
-    Test.close(client)
-  end
-
-  test "a selected SDK provider is the sole path and its error text is not retained" do
-    client = SystemOneSDK.new_client(provider: FailingProvider)
-
-    assert {:error, "System One transport failed"} = SystemOne.evaluate(@request, client: client)
-    assert_receive {:provider_options, opts}
-    assert opts[:model] == "local-model"
-    assert opts[:retry] == false
-  end
-
-  test "a host-supplied SDK client executes through the guarded transport" do
-    {base_url, server} =
-      serve_once(200, [{"content-type", "application/json"}], answer("jev-1.13.0"))
-
-    client =
-      SystemOneSDK.new_client(
-        api_key: "test-secret",
-        base_url: base_url,
-        model: "jev-1.13.0",
-        retry: false,
-        transport: Transport
-      )
+  test "a host-supplied client uses the same authenticated request" do
+    {url, server} = serve_once(200, [{"content-type", "application/json"}], answer("jev-1.13.0"))
+    {:ok, client} = SystemOne.client(provider: %{@typesafe | base_url: url})
 
     assert {:ok, %{"answers" => %{"click_target" => %{"choice" => "1"}}}} =
              SystemOne.evaluate(@request, client: client)
@@ -297,22 +257,18 @@ defmodule LemieuxComputerUse.SystemOneTest do
     assert String.contains?(String.downcase(sent), "authorization: bearer test-secret")
   end
 
-  test "guarded transport returns redirects and retry-after responses without another request" do
+  test "redirects, server errors and refusals return one sanitized error" do
     for {status, headers} <- [
           {302, [{"location", "http://127.0.0.1:1/redirected"}]},
+          {401, []},
           {503, [{"retry-after", "1"}]}
         ] do
-      {base_url, server} = serve_once(status, headers, "")
+      {base_url, server} = serve_once(status, headers, "provider secret")
 
-      request = %Request{
-        method: :post,
-        url: base_url <> "/v1/systemone",
-        headers: %{"authorization" => "Bearer test-secret"},
-        body: "{}",
-        metadata: %{timeout: 1_000}
-      }
+      assert {:error, error} =
+               SystemOne.evaluate(@request, provider: %{@typesafe | base_url: base_url})
 
-      assert {:ok, %Response{status: ^status}} = Transport.send(request, %Context{})
+      assert error == "System One returned HTTP #{status}"
       assert String.contains?(Task.await(server), "POST /v1/systemone")
     end
   end

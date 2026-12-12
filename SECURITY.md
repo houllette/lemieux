@@ -177,13 +177,11 @@ and `--config none` without `LMX_HOME` does not run it.
   a vendor's decision API or a model on your own machine — receives
   abridged conversation excerpts when System One compaction is on. `lmx`
   bundles this extension.
-  - *When:* it turns itself on when the selected provider is complete. With
-    `systemone_compaction.provider` set, that is the named provider. Without
-    it, the choice is automatic: an Ixway gateway when the `ixway` entry has
-    a model and `lmx` has the gateway's address and key, otherwise TypeSafe
-    when `JEV_API_KEY` is set or a key is saved in
-    `systemone_providers.typesafe.api_key`. It then sends one HTTP
-    request to that provider's address, and never to another, before a
+  - Compaction uses `systemone_compaction.provider` or the shared
+    `systemone_provider` when that provider is complete. With neither
+    name set, it checks for an Ixway endpoint and model, then for a
+    TypeSafe key in `JEV_API_KEY` or `systemone_providers.typesafe.api_key`.
+    It sends one HTTP request to that provider's address before a
     model request that carries long, older `read` results, and at most three
     such requests a session by default.
   - *What:* the model name, a fixed instruction, the text of every user and
@@ -201,6 +199,20 @@ and `--config none` without `LMX_HOME` does not run it.
     The
     [extension's README](https://github.com/houllette/lemieux/blob/main/dist/lmx/extensions/systemone_compaction/README.md)
     has the details.
+- **[System One inference](docs/configuration.md#system-one-inference)**
+  runs locally by default. A repeated-line view changes what the generation
+  model sees. The original read stays in the transcript. An MCP suggestion
+  exposes a schema to that model and confers no permission to execute it.
+  Setting `systemone_provider` allows the current authored goal and hidden
+  tool names and descriptions to reach the shared provider. Use
+  `systemone_inference.provider` to choose another destination or
+  `"mode": "deterministic"` to keep inference local. The ordinary policy
+  excludes mixed input, plan text, rewritten goals and tool results.
+  Advanced features can transmit log excerpts or a discovery query, make
+  several paid calls and omit relevant lines. Shadow mode transmits too.
+  Embedders must approve the specific sources, field questions and separate
+  extraction route. A literal span alone cannot establish the right subject
+  or chronology. Neither a key nor an output schema grants this access.
 - **Brave Search** receives the agent's search queries when a Brave key is set
   (`BRAVE_SEARCH_API_KEY`). Page fetch then reaches the pages the model asks
   for, and refuses loopback, private and link-local addresses.
