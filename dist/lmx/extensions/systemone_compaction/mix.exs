@@ -18,9 +18,7 @@ defmodule LemieuxSystemOneCompaction.MixProject do
         check: [
           "format --check-formatted",
           "compile --warnings-as-errors",
-          "test --warnings-as-errors --raise",
-          "cmd python3 -B -m unittest discover -s eval/inference -p test_report.py",
-          "cmd python3 -B eval/inference/audit.py"
+          "test --warnings-as-errors --raise"
         ]
       ]
     ]

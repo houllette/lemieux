@@ -547,9 +547,9 @@ Choose at most one log policy. Both retain the original in the transcript.
 Scored log selection can omit relevant lines. A repeated read or a read with
 `offset` and `limit` can fetch the current file, which may have changed.
 For exact reproduction use `off`. The
-[results](https://github.com/houllette/lemieux/blob/main/dist/lmx/extensions/systemone_compaction/eval/inference/FINDINGS.md)
+[results](https://github.com/houllette/lemieux/blob/acfb27fb20894cc4d3df2f084c163d537d8b1a2e/dist/lmx/extensions/systemone_compaction/eval/inference/FINDINGS.md)
 compare latency, cost and verified answers. The
-[trial guide](https://github.com/houllette/lemieux/blob/main/dist/lmx/extensions/systemone_compaction/eval/inference/README.md)
+[trial guide](https://github.com/houllette/lemieux/blob/acfb27fb20894cc4d3df2f084c163d537d8b1a2e/dist/lmx/extensions/systemone_compaction/eval/inference/README.md)
 explains how to check the measurements offline.
 Embedded hosts can also use [typed extraction with Clairic](https://github.com/houllette/lemieux/blob/main/dist/lmx/extensions/systemone_compaction/README.md#typed-extraction)
 for known fields. The general CLI loop never sends a source to an extractor.

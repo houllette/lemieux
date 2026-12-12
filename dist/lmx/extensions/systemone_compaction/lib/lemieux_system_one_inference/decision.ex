@@ -48,27 +48,6 @@ defmodule LemieuxSystemOneInference.Decision do
   def ask(context, opts, stage, identity, state, prompts) when is_map(prompts),
     do: evaluate(context, opts, stage, identity, state, prompts)
 
-  # Independent yes/no questions can all be true. For mutually exclusive
-  # work profiles, ask for one label from a closed set. The rubric enters
-  # the digest, and only its stable public label goes into the ledger.
-  @doc false
-  @spec pick(
-          context :: map(),
-          opts :: keyword(),
-          stage :: String.t(),
-          identity :: term(),
-          state :: map(),
-          rubric :: {String.t(), %{String.t() => String.t()}}
-        ) ::
-          {:ok, String.t()} | :skip
-  def pick(context, opts, stage, identity, state, {instruction, criteria})
-      when is_binary(instruction) and map_size(criteria) >= 2 do
-    prompts = {:choice, instruction, criteria}
-
-    with {:ok, %{"pick" => label}} <- evaluate(context, opts, stage, identity, state, prompts),
-         do: {:ok, label}
-  end
-
   defp evaluate(context, opts, stage, identity, state, prompts) do
     with {:ok, doc} <- Session.document(context.session, @namespace),
          client when not is_nil(client) <- Scorer.client(opts) do
@@ -118,10 +97,6 @@ defmodule LemieuxSystemOneInference.Decision do
     else
       _ -> :skip
     end
-  end
-
-  defp questions({:choice, instruction, criteria}) do
-    %{"pick" => %{"type" => "choice", "instructions" => instruction, "criteria" => criteria}}
   end
 
   defp questions(prompts) do
@@ -186,10 +161,6 @@ defmodule LemieuxSystemOneInference.Decision do
       _ -> :skip
     end
   end
-
-  defp validated(%{"pick" => label} = answer, {:choice, _, criteria})
-       when map_size(answer) == 1 and is_binary(label) and is_map_key(criteria, label),
-       do: {:ok, answer}
 
   defp validated(scores, questions)
        when is_map(scores) and map_size(scores) == map_size(questions) do

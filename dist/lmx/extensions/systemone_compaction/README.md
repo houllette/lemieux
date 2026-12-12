@@ -24,8 +24,8 @@ its harness.
 
 A separate [mixed inference extension](#mixed-inference) in the same
 package handles new evidence and tool selection. Its default is off.
-See the [results](eval/inference/FINDINGS.md) for quality, time and cost,
-or [reproduce the comparison](eval/inference/README.md).
+See the [results](https://github.com/houllette/lemieux/blob/acfb27fb20894cc4d3df2f084c163d537d8b1a2e/dist/lmx/extensions/systemone_compaction/eval/inference/FINDINGS.md) for quality, time and cost,
+or [reproduce the comparison](https://github.com/houllette/lemieux/blob/acfb27fb20894cc4d3df2f084c163d537d8b1a2e/dist/lmx/extensions/systemone_compaction/eval/inference/README.md).
 
 ## When it runs, and what it sends
 
@@ -325,7 +325,7 @@ For a scorer that handles large batches efficiently, replace
 prompt the selector sends one question per offered remote tool in one
 request. Above 64 tools it makes no request and leaves discovery manual.
 The wide policy never sends later search queries. It requires a scored
-mode. See the [catalog comparison](eval/inference/FINDINGS.md#tool-discovery)
+mode. See the [catalog comparison](https://github.com/houllette/lemieux/blob/acfb27fb20894cc4d3df2f084c163d537d8b1a2e/dist/lmx/extensions/systemone_compaction/eval/inference/FINDINGS.md#tool-discovery)
 before choosing a deadline.
 
 Set `mode: :shadow` to record predictions without changing the available
@@ -377,7 +377,7 @@ fields in host code. Keep the source available for ordinary reasoning on
 uncertainty or `:skip`. Never use a field to authorize an action. The
 extraction ledger stores digests and counts under
 `"systemone_inference.extraction"`. A local worker and a scoped CI example
-are included with the [measurements](eval/inference/README.md).
+are included with the [measurements](https://github.com/houllette/lemieux/blob/acfb27fb20894cc4d3df2f084c163d537d8b1a2e/dist/lmx/extensions/systemone_compaction/eval/inference/README.md).
 
 ## Checking it
 

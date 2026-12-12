@@ -76,17 +76,6 @@ defmodule LemieuxSystemOne.Scorer do
 
   defp validated(_, _, _), do: :error
 
-  # Choice returns a label, not a calibrated probability. Persist only
-  # an identifier from the exact rubric submitted for this request.
-  defp answers(
-         %{"pick" => %{"type" => "choice", "choice" => label}},
-         %{"pick" => %{"type" => "choice", "criteria" => criteria}} = questions
-       )
-       when map_size(questions) == 1 and is_binary(label) and is_map_key(criteria, label),
-       do: {:ok, %{"pick" => label}}
-
-  defp answers(_, %{"pick" => %{"type" => "choice"}}), do: :error
-
   defp answers(answers, questions) do
     scores =
       for {key, %{"type" => "boolean", "probability" => p}} <- answers,
