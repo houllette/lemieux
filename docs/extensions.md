@@ -280,7 +280,7 @@ session would apply.
 | Yours, from `--extension`, `--extension-dir` or `"extensions"` | Whatever you built; see [Installing an extension into `lmx`](#installing-an-extension-into-lmx), and [Adding a model route](#adding-a-model-route) for one that offers a route rather than shaping the harness | | flag | flag |
 | `Lemieux.Extensions.Capture` | Bounded pre-effect inputs and ordinary failure/recovery drafts ([Capture](harness-learning.md#ordinary-session-capture)) | `capture` | default | default |
 | `Lemieux.Extensions.Checkpoints` | Records what tools change, for `/undo`, `/rewind` and `/redo` ([Checkpoints](tool-contracts.md#checkpoints)) | `checkpoints` | default | default |
-| `LemieuxSystemOneInference` | Optional [evidence, effort and MCP decisions](configuration.md#system-one-inference) | `systemone_inference` | opt-in | opt-in |
+| `Lemieux.Extensions.SystemOne.Inference` | [Local read encoding and MCP suggestions](configuration.md#system-one-inference) | `systemone_inference` | default | default |
 | `LemieuxSystemOneCompaction` | System One compaction, bundled with the `lmx` release ([Compaction](compaction.md#optional-system-one-projection-before-compaction)) | `systemone_compaction` | when a provider is complete | when a provider is complete |
 
 Embedding hosts can also opt into
@@ -304,14 +304,16 @@ scout beside it, then what you loaded. A profile goes before the catalog
 extensions so `ask_user` and the scout join its tools rather than being
 replaced by them. Checkpoints come after your extensions, so the file tools
 they wrap are the final ones. An embedding host's own `extensions:` apply
-after these. Opt-in System One inference adds the selector to MCP discovery
-and places its request hook before System One compaction, which runs last.
+after these. System One inference registers a recommendation hook consumed
+by MCP discovery and prepares the request before System One compaction.
 
-A library host applies none of them by default. Its session is the base
-harness and whatever it assembles. `Lemieux.Extensions.coding/3` returns the
-core of the same recipe as an editable keyword list,
-`Lemieux.Extensions.Workspace` is how a host opts into the CLI's workspace
-experience, and the others are one line each.
+A bare library session has the base harness and whatever its host assembles.
+`Lemieux.Extensions.coding/3` returns an editable recipe. Its ordinary
+defaults include local inference and, with `:mcp`, automatic schema
+discovery. Pass `systemone_inference: false` to disable inference and
+`mcp_discovery: false` to keep every authorized schema visible. A profile
+can supply its own equipment. `Lemieux.Extensions.Workspace` adds the CLI's
+workspace experience.
 
 ### A profile is a data-only extension
 
@@ -732,12 +734,11 @@ context window and price tier;
 [Compaction](compaction.md#optional-system-one-projection-before-compaction) says
 what it sends and how to turn it off.
 
-The same package includes `LemieuxSystemOneInference`. It applies only the
-features and route the host explicitly selects. Restricted profiles skip
-it. [Mixed inference](configuration.md#system-one-inference) explains
-disclosure, limits and how to try shadow mode. The shared
-`Lemieux.Extensions.SystemOne.Client` delegates evaluation to ReqLLM and
-keeps a single deadline across the request.
+`Lemieux.Extensions.SystemOne.Inference` and its shared ReqLLM client ship
+in the library. [System One inference](configuration.md#system-one-inference)
+describes the provider grant, deadlines and advanced features. Embedders
+can [verify records](configuration.md#verified-records-for-embedders)
+without installing the release host or the compaction extension.
 
 ## Composition, restoration and trusted code
 

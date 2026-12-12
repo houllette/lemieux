@@ -50,7 +50,7 @@ Every key `~/.lmx/config.json` accepts, and what applies when it is absent.
 | `summary_model` | the session's model | A different model for compaction summaries |
 | `compaction_price_tiers` | none | Price bands per model, so compaction happens before a price cliff ([A price cliff](compaction.md#a-price-cliff)) |
 | `systemone_compaction` | `{"mode": "auto"}` | A System One model shortens old file reads before a request; `provider` chooses which, and it is on only when that provider is complete ([System One compaction](#system-one-compaction)) |
-| `systemone_inference` | off | Optional [decision models](#system-one-inference) for log excerpts, tool discovery and reasoning effort |
+| `systemone_inference` | `{"mode": "auto"}` | [Local read encoding and MCP suggestions](#system-one-inference). A separate provider grant enables scoring. |
 | `systemone_providers` | none | System One providers declared once, by name, for every feature that asks one: `{"local": {"base_url": "http://127.0.0.1:11434", "model": "clef-flash"}}`, or `typesafe` and `ixway` settings ([System One providers](#system-one-providers)) |
 
 Embedding hosts can configure preflight, price-aware and advisory compaction
@@ -304,7 +304,7 @@ left unread.
 A System One model answers typed questions about a state (`noul` yes/no,
 `choice` among options, `score` on a scale) with calibrated probabilities
 over `POST /v1/systemone`. Several features ask one: the bundled compaction
-step, [opt-in inference](#system-one-inference) and the computer-use and
+step, [inference scoring](#system-one-inference) and the computer-use and
 research examples. Their providers are
 declared once, in `"systemone_providers"`, and each feature selects its own
 by name, so they can differ — a small local model for compaction, a stronger
@@ -449,110 +449,136 @@ cover its remaining settings.
 
 ### System One inference
 
-**Off by default.** In the installed `lmx` or a source run from `dist/lmx`,
-you can ask a small decision model to help a single generation model. Each
-feature is optional. No new provider is selected by the presence of a key.
-Start with a no-call control for repeated log lines.
+**Automatic and local by default.** In a normal `lmx` session or the library's
+`Lemieux.Extensions.coding/3` recipe, no key or setup is needed. Bare sessions,
+restricted profiles and agent directories keep their host's equipment.
+
+* `log_runs` encodes repeated text and repeated prefixes followed by their
+  line number. This works across file types. It keeps every distinct line,
+  marks ranges and leaves the transcript intact. Up to two first, complete,
+  numbered built-in `read` results of 8,000–60,000 bytes can qualify per
+  goal. A view must save at least 2,000 bytes. Recognized requests for exact
+  text or editing, partial reads and later reads stay whole. Use `off` when
+  literal formatting matters. A fresh read can see a changed file.
+* `discovery` can suggest one clear name match from a hidden
+  [MCP catalog](mcp.md#on-demand-schema-exposure). It leaves small visible
+  catalogs alone. A new goal can replace a suggestion. An explicit selection
+  or clear wins. Expired or invalidated suggestions require manual discovery.
+  The tool still needs its ordinary permissions.
+
+To opt out, set `"systemone_inference": {"mode": "off"}` in your config
+or pass `systemone_inference: false` to the coding recipe. To keep only
+local read encoding, use `"systemone_inference": {"features": ["log_runs"]}`.
+The `mcp_discovery` setting independently controls when schemas are hidden.
+
+Run `lmx explain` without sending a prompt. Under `diagnostics.systemone_inference`,
+compare `configured_mode`, `effective_features`, `reason`, `discovery_owner`
+and `may_contact_provider`. The `discovery_selector` is `off` if discovery
+is absent, `auto` above the schema threshold, `on` for forced discovery or
+`host` for a host override. The final catalog and prompt are known at request
+time. `lmx log SESSION` shows view sizes, suggestions, calls, elapsed scoring
+time and known cost. Shadow views are labeled. Hosts can observe skip reasons
+through `[:lemieux, :inference, :decision]` telemetry without logging inputs.
+
+#### Granting a scoring destination
+
+Naming a [provider](#system-one-providers) for **inference** allows automatic
+mode to score the authored goal and the names and short descriptions of up
+to 64 hidden remote tools in one batch. It suggests at most two schemas.
+Larger catalogs and uncertain matches stay on manual search. The example
+assumes a provider already declared as `fast`. It also turns off independent
+[compaction scoring](#system-one-compaction).
 
 ```json
 {
   "systemone_compaction": {"mode": "off"},
-  "systemone_inference": {"mode": "deterministic", "features": ["log_runs"]}
-}
-```
-
-To combine grouped selection for a large MCP catalog with local repeated-line
-encoding, replace that configuration with the following. This example assumes
-a compatible local decision server. Remove `log_runs` to leave file reads alone.
-
-```json
-{
-  "systemone_compaction": {"mode": "off"},
-  "systemone_providers": {
-    "local": {"base_url": "http://127.0.0.1:11434", "model": "clef-flash",
-              "input_per_million": 0, "output_per_million": 0}
-  },
   "systemone_inference": {
-    "mode": "always", "features": ["discovery", "log_runs"], "provider": "local",
-    "max_evaluations": 6, "timeout_ms": 20000
+    "provider": "fast",
+    "max_evaluations": 6,
+    "timeout_ms": 2000,
+    "max_cost_usd": 0.02,
+    "reservation_per_call_usd": 0.002
   }
 }
 ```
 
-This example allows 20 seconds per local call. In the initial 64-tool
-selection probes a single stage of the local tree took up to 14.86 seconds.
-Choose a deadline that fits your hardware and the time you can wait for
-two consecutive calls.
+A key or a compaction route alone never selects an inference provider.
+An unavailable destination leaves `auto` local. An explicitly scored mode
+requires a working configuration at startup. No alternate service is chosen.
+Only ordinary root goals of up to 2,000 bytes qualify. Plan instructions,
+rewritten goals, mixed shell or template input and synthetic prompts cannot
+supply the goal. Check the data you authorize. Tool descriptions and log
+lines can contain secrets. The generation model stays fixed.
 
-Check the selected features, provider name, deadline, call limit and any
-cost limit or reservation in `lmx explain` before running a prompt. Keep
-the provider and any keys in your own configuration. A scored mode needs an explicit
-[provider](#system-one-providers). An unavailable selection stops startup.
-There is no automatic destination or fallback to another service. Compaction
-has its own mode and can run independently, which is why both examples
-turn it off.
+The defaults are 24 evaluations per session (1–256) and 2,000 ms per
+decision (1–60,000). A dollar cap requires a positive reservation within
+the cap. Declare rates for custom providers under cost limits. Reservations
+estimate admission cost. Actual cost can exceed them. Whole-job limits count
+helper calls. A failed score stops new decisions for the session, leaving
+independent local encoding available. If a dispatched call has no settled
+cost, a session dollar cap blocks further spending even after resume.
 
-| Feature | What may change | Extra input to the selected service |
+#### Advanced modes
+
+Choose `mode` and `features` together. Use at most one discovery feature and
+one read policy. `deterministic` needs no provider and keeps decisions local.
+`adaptive` reuses an effort decision for a goal and can skip ranking clear
+matches. `batched` combines intent and risk in one call. `always` asks them
+separately when useful. `shadow` pays for and records the same decisions as
+`always` while preserving the generator's request.
+
+| Feature | What it can change | Additional information sent in scored modes |
 | --- | --- | --- |
-| `discovery` | Suggest up to two schemas before an initial manual selection in [MCP discovery](mcp.md#on-demand-schema-exposure). The normal tool policy still applies. | Up to 64 remote tool names and short descriptions, and possibly a discovery search query. |
-| `wide_discovery` | Alternative to `discovery` for a scorer that handles many questions at once. Ask once on the first prompt and suggest up to two tools. Scored modes only. | All currently offered MCP names and short descriptions if there are at most 64. No search queries or later batches. |
-| `log_runs` | Locally encode exact runs of repeated progress lines in large numbered `.log` reads. | None. Can be combined with scored discovery or effort. |
-| `evidence` | Experimental alternative to `log_runs`. Rank blocks of variable text in investigations. May omit lines. | In scored modes, candidate lines from logs and counts of routine lines. |
-| `effort` | Request low or high reasoning effort when the same model advertises it. Explicit non-default effort wins. | The current goal and, depending on mode, observation and error counts. |
+| `wide_discovery` | One initial batch per eligible goal. Automatic mode uses this when granted a provider. | Up to 64 hidden names and short descriptions |
+| `discovery` | Shortlist lexical candidates or screen groups before ranking. Can also help after a search. | Names, descriptions and possibly an MCP search query |
+| `log_runs` | Reversible local encoding, even alongside scored features | None |
+| `evidence` | Rank variable blocks in `.log` investigations. A relevant line may be omitted. | Candidate lines, routine-line counts and routing metadata |
+| `effort` | Select an advertised low or high effort. An explicit non-default choice wins. | Observation and error counts in some modes |
 
-**Check what leaves the machine.** Every scored feature can send the
-current user message (up to 2,000 bytes). Routing can include the counts
-above. Log lines, prompts and tool descriptions can contain secrets.
-Enable only the data flows you want. Shadow mode also transmits and can
-incur charges. The generation provider stays fixed.
+The [development comparisons](https://github.com/houllette/lemieux/blob/acfb27fb20894cc4d3df2f084c163d537d8b1a2e/dist/lmx/extensions/systemone_compaction/eval/inference/FINDINGS.md)
+found large savings on repetitive reads. A single wide batch improved
+answers over manual discovery in hidden catalogs, but some local endpoints
+timed out. Repeated scoring added cost and latency on short tasks. These
+synthetic results depend on the workload, model and endpoint. The
+[archived study](https://github.com/houllette/lemieux/blob/acfb27fb20894cc4d3df2f084c163d537d8b1a2e/dist/lmx/extensions/systemone_compaction/eval/inference/README.md)
+contains the measurements and reproduction steps.
 
-* `deterministic` uses local matching and reversible repeated-line encoding.
-  It leaves effort unchanged and needs no decision provider.
-* `adaptive` can reuse one effort decision per goal, handle a sole strong
-  tool match locally, and skip scoring when little variable text remains.
-* `batched` combines the intent and risk questions in a single call per
-  eligible turn. Tool and log ranking are separate decisions.
-* `always` splits intent and risk into two calls on eligible turns when
-  evidence or effort is enabled. The first answer chooses the follow-up
-  question. Discovery screens large candidate sets in groups before ranking.
-  With only discovery enabled it does just the catalog work.
-* `shadow` runs the same decisions as `always` and records recommendations
-  while leaving the original tools, messages and effort in place.
-* `off` disables inference. Restart after changing inference settings.
+#### Verified records for embedders
 
-Choose at most one discovery policy. To test a single pass, use
-`"features": ["wide_discovery"]` in the scored example above. The same
-one-pass policy applies across scored modes, including shadow. Larger
-catalogs stay on manual search. This wider request is useful when network
-round trips dominate. Both local scorers in the trials hit a 20-second
-deadline on every 64-tool batch, so start with `discovery` on those models.
+For a bounded task such as reconciling a quantity across an order and its
+amendments, use `Lemieux.Extensions.SystemOne.Records`. An idle root session
+can return a verified record directly. A host with approved text can write
+the following, supplying its own parser, validation and ordinary fallback.
 
-For either policy, `lmx explain` shows `discovery_selector`.
-`off` means MCP discovery did not install the selector. In `auto` it only
-runs when discovery hides a large catalog. In `on` the selector can also
-suggest tools for smaller catalogs. The selector belongs to MCP discovery,
-so a discovery-only configuration adds no separate inference hook.
+```elixir
+alias Lemieux.Extensions.SystemOne.Records
 
-Only ordinary root prompts qualify. The 24-evaluation default is per
-session (1–256). Each decision has a 2,000 ms default timeout (1–60,000).
-Scoring time adds up on serial branches. The optional `max_cost_usd`
-requires a positive `reservation_per_call_usd` within the cap. Supply
-rates on custom providers for cost-limited runs. Reservations are admission
-estimates. The actual cost can exceed them. Job limits count every extra
-model call. A failed score stops further new decisions for the session.
-Requests that hit a limit can continue through ordinary inference subject
-to the host's remaining budget.
+fields = %{"quantity" => %{"type" => "number", "instructions" => "Final quantity for order 82"}}
+sources = [{"order", order_text}, {"amendments", updates_text}]
+opts = [parse: &Orders.parse/2, verify: &Orders.verify_final/2, extractor: extractor]
 
-Choose at most one log policy. Both retain the original in the transcript.
-Scored log selection can omit relevant lines. A repeated read or a read with
-`offset` and `limit` can fetch the current file, which may have changed.
-For exact reproduction use `off`. The
-[results](https://github.com/houllette/lemieux/blob/acfb27fb20894cc4d3df2f084c163d537d8b1a2e/dist/lmx/extensions/systemone_compaction/eval/inference/FINDINGS.md)
-compare latency, cost and verified answers. The
-[trial guide](https://github.com/houllette/lemieux/blob/acfb27fb20894cc4d3df2f084c163d537d8b1a2e/dist/lmx/extensions/systemone_compaction/eval/inference/README.md)
-explains how to check the measurements offline.
-Embedded hosts can also use [typed extraction with Clairic](https://github.com/houllette/lemieux/blob/main/dist/lmx/extensions/systemone_compaction/README.md#typed-extraction)
-for known fields. The general CLI loop never sends a source to an extractor.
+case Records.resolve(session, sources, fields, opts) do
+  {:ok, record} -> record["quantity"].value
+  :skip -> Orders.answer_from_originals(session, sources)
+end
+```
+
+The optional parser returns known fields as `{source_id, value, [start, stop]}`.
+Only unresolved questions and the approved source texts go to the optional
+`extractor`. Use `Lemieux.Extensions.SystemOne.Extraction.ask/4` options
+for a trusted local function or the separate ReqLLM Clairic route. Defaults
+are three calls per session and 10 seconds per call. Allow up to eight
+fields and eight ordered sources totaling at most 16,000 bytes with separators.
+Each candidate carries the source ID, SHA-256 and half-open Unicode code
+point offsets. The validator must confirm the whole record against the
+original texts, including subject and chronology. Uncertainty falls back.
+
+To work from completed reads instead, pass `systemone_inference: [records: policy]`
+to the coding recipe. The policy receives the goal and all eligible read paths
+in tool-call order. Return `{:ok, fields, opts}` only to authorize the complete
+set, otherwise `:skip`. Verified fields can shorten the numbered read outputs
+in the next request. The generator still answers. No path grants extraction
+permission by itself, and the CLI never treats a JSON schema as such a grant.
 
 ### Ordinary-session capture
 
@@ -2008,10 +2034,10 @@ features another client's runtime implements differently.
 ## Changes during a terminal session
 
 The terminal UI checks the active config file once per second and again before
-sending a prompt. Atomic saves are supported. When System One inference is
-off, disabled or deterministic, System One compaction settings and provider
-definitions reload together while the session is idle. If the session
-started in a scored mode, changes to either extension or its providers require a restart
+sending a prompt. Atomic saves are supported. With local inference or
+inference off, System One compaction settings and provider definitions reload
+together while idle. If the session started with an inference scoring
+destination, changes to either extension or its providers require a restart
 so all hooks keep the same destination and credentials. Existing
 compaction decisions and budget history remain in place. A running turn keeps
 its original settings through all tool calls.

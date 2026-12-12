@@ -201,16 +201,18 @@ and `--config none` without `LMX_HOME` does not run it.
     The
     [extension's README](https://github.com/houllette/lemieux/blob/main/dist/lmx/extensions/systemone_compaction/README.md)
     has the details.
-- **[Mixed inference](docs/configuration.md#system-one-inference)** is
-  separate from compaction and off by default. Scored modes, including
-  shadow, send the current goal to an explicitly selected provider. Evidence
-  ranking can send log excerpts. Discovery can send tool descriptions,
-  names and a search query. Scoring can run several times per turn and
-  accrue charges. Deterministic mode makes no such calls. A recommendation
-  can expose tool schemas to the generation model. It never approves a
-  call. A scored view may omit a relevant line. The original read stays
-  in the transcript. Embedded hosts control any separate extraction
-  destination and must authorize the specific source they pass to it.
+- **[System One inference](docs/configuration.md#system-one-inference)**
+  runs locally by default. A repeated-line view changes what the generation
+  model sees. The original read stays in the transcript. An MCP suggestion
+  exposes a schema to that model and confers no permission to execute it.
+  Naming an inference provider separately allows the current authored goal
+  and hidden tool names and descriptions to reach it. The ordinary policy
+  excludes mixed input, plan text, rewritten goals and tool results.
+  Advanced features can transmit log excerpts or a discovery query, make
+  several paid calls and omit relevant lines. Shadow mode transmits too.
+  Embedders must approve the specific sources, field questions and separate
+  extraction route. A literal span alone cannot establish the right subject
+  or chronology. Neither a key nor an output schema grants this access.
 - **Brave Search** receives the agent's search queries when a Brave key is set
   (`BRAVE_SEARCH_API_KEY`). Page fetch then reaches the pages the model asks
   for, and refuses loopback, private and link-local addresses.

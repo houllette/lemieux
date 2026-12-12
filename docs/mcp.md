@@ -351,20 +351,21 @@ demand. The threshold is a tenth of `--context-window` (or
 `"mcp_discovery": "on"`, `"off"` or `"auto"` in `~/.lmx/config.json`
 chooses the mode.
 
-[Mixed inference](configuration.md#system-one-inference) can optionally
-suggest up to two tools before the initial model request. The
-`wide_discovery` feature ranks the entire offered catalog once if
-it contains at most 64 remote tools. The `discovery` feature can also
-suggest tools after a search. Both use the same selector hook.
+[System One inference](configuration.md#system-one-inference) can suggest
+one clear local match when discovery hides schemas. With a named inference
+provider, automatic mode can suggest up to two tools from a single batch
+of up to 64 hidden tools. Larger catalogs stay manual. When a strict
+multiword search is empty, `near_matches` offers partial matches for review.
+Searching alone never commits those names.
 
-In a library host, pass `selector: fun` when installing MCP discovery. The function
-takes the request, hook context and allowed count and returns `:manual` or
-a list of qualified remote tool names. Discovery accepts only distinct
-names on the current request and keeps the same approval and expiry rules.
-A selector can seed a first selection or help after a manual search. It
-cannot replace a committed selection, even after it expires or is cleared.
-Use `mcp_discover` to replace it explicitly. Consider which names, descriptions
-and goals you allow a selector to send off the machine.
+A library host can override the first `:recommend_tools` hook by passing
+`selector: fun` to MCP discovery. It receives a request containing the
+hidden remote tools, the hook context and the allowed count. Return
+`:manual` or distinct qualified names from that request. A new goal may
+replace a suggestion while the original binding, descriptors and lifetime
+are valid. Manual selection wins, including an explicit empty list. Use
+`mcp_discover` to select again after expiry, a catalog change or resume.
+Tool approvals still apply.
 
 This is deferred schema exposure, not lazy server startup. Existing MCP
 connection ownership and list-tools behavior remain in force. A server that

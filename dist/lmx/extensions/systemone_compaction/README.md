@@ -22,10 +22,9 @@ The Lemieux library itself does not depend on it: an embedding host that wants
 it adds this directory as a path dependency and assembles the extension with
 its harness.
 
-A separate [mixed inference extension](#mixed-inference) in the same
-package handles new evidence and tool selection. Its default is off.
-See the [results](https://github.com/houllette/lemieux/blob/acfb27fb20894cc4d3df2f084c163d537d8b1a2e/dist/lmx/extensions/systemone_compaction/eval/inference/FINDINGS.md) for quality, time and cost,
-or [reproduce the comparison](https://github.com/houllette/lemieux/blob/acfb27fb20894cc4d3df2f084c163d537d8b1a2e/dist/lmx/extensions/systemone_compaction/eval/inference/README.md).
+[System One inference](../../../../docs/configuration.md#system-one-inference)
+ships in Lemieux itself. Its local handling of current reads and hidden MCP
+schemas runs independently of this extension and its provider.
 
 ## When it runs, and what it sends
 
@@ -284,100 +283,6 @@ default where a provider is configured; a host can use shadow mode where its
 own workload shows a regression. Correctness and billed savings still require
 host-specific validation. Retain new reports in an ignored `tmp/` directory or
 a host-owned artifact store.
-
-## Mixed inference
-
-`Lemieux.Extensions.SystemOne.Inference` is independent of compaction. It is off unless
-the host enables it. Start with just the feature whose inputs you want to
-share. The [configuration guide](../../../../docs/configuration.md#system-one-inference)
-lists each data flow, the policies and their limits.
-
-For example, a host with a large catalog can try a two-stage selection
-before the first request. The decision model sees the user goal, tool
-names and short descriptions. It screens groups, then ranks up to 16
-candidates. It can suggest at most two tools. The generation model decides
-whether to call them. All ordinary tool hooks and MCP checks still apply.
-Adding `:log_runs` here would also encode runs of repeated log lines locally,
-without sending any of those lines to the decision service.
-
-```elixir
-provider = %{
-  type: :endpoint, name: "local", model: "clef-flash",
-  base_url: "http://127.0.0.1:11434"
-}
-
-opts = [
-  provider: provider, features: [:discovery], mode: :always,
-  input_per_million: 0.0, output_per_million: 0.0,
-  max_evaluations: 6, timeout_ms: 20_000
-]
-
-{:ok, harness} =
-  Lemieux.Harness.assemble(Lemieux.Harness.new(), [
-    {Lemieux.Extensions.MCPDiscovery,
-     [mode: :auto, selector: Lemieux.Extensions.SystemOne.selector(opts)]},
-    {Lemieux.Extensions.SystemOne.Inference, opts}
-  ])
-```
-
-For a scorer that handles large batches efficiently, replace
-`features: [:discovery]` with `features: [:wide_discovery]`. On the first
-prompt the selector sends one question per offered remote tool in one
-request. Above 64 tools it makes no request and leaves discovery manual.
-The wide policy never sends later search queries. It requires a scored
-mode. See the [catalog comparison](https://github.com/houllette/lemieux/blob/acfb27fb20894cc4d3df2f084c163d537d8b1a2e/dist/lmx/extensions/systemone_compaction/eval/inference/FINDINGS.md#tool-discovery)
-before choosing a deadline.
-
-Set `mode: :shadow` to record predictions without changing the available
-tools, outgoing messages or reasoning effort. The requests still run and
-can cost money. `Lemieux.Session.document/2` exposes the bounded decision
-history under `"systemone_inference"`, the most recent evidence view under
-`"systemone_inference.view"` and shadow catalog digests under
-`"systemone_inference.discovery"`. A pending claim after an interrupted
-request prevents another charge on resume. A failed decision stops new
-scoring for this session. The model can still search manually.
-
-### Typed extraction
-
-For a host that already knows which fields to read, use
-`Lemieux.Extensions.SystemOne.Extraction.ask/4` inside a request hook.
-First authorize the **specific source and destination** in host code.
-A configured decision provider alone never permits extraction.
-
-```elixir
-fields = %{
-  "job" => %{"type" => "text", "instructions" => "Failed job identifier."},
-  "exit" => %{"type" => "number", "instructions" => "Integer exit code if given."}
-}
-
-result =
-  Lemieux.Extensions.SystemOne.Extraction.ask(context, permitted_source, fields,
-    model: "clairic-flash",
-    extract: local_extract,
-    input_per_million: 0.0, output_per_million: 0.0,
-    timeout_ms: 10_000
-  )
-```
-
-Here `local_extract` is a trusted two-argument function of the source text
-and field schema. It returns the model's native result map. The two zero
-rates represent a local route with no external invoice. To use
-[ReqLLM's Workers AI route](https://github.com/agentjido/req_llm/blob/v1.32.0/lib/req_llm/providers/cloudflare_workers_ai/clairic.ex),
-replace `extract: local_extract` with
-`cloudflare: %{account_id: account_id, api_key: token}` and supply actual
-rates. This sends the permitted text and fields to Cloudflare. The route
-requires its own credentials and never uses the decision key. Supply
-`reservation_per_call_usd` for a cost-limited session.
-
-`{:ok, fields}` contains a `{:span, value, [start, stop]}`, `:absent` or
-`:uncertain` for each field. Offsets count Unicode code points and exclude
-the end position. A literal can still belong to a different job. A null
-cannot establish that something never happened. Check scope and required
-fields in host code. Keep the source available for ordinary reasoning on
-uncertainty or `:skip`. Never use a field to authorize an action. The
-extraction ledger stores digests and counts under
-`"systemone_inference.extraction"`. A local worker and a scoped CI example
-are included with the [measurements](https://github.com/houllette/lemieux/blob/acfb27fb20894cc4d3df2f084c163d537d8b1a2e/dist/lmx/extensions/systemone_compaction/eval/inference/README.md).
 
 ## Checking it
 

@@ -9,11 +9,16 @@ API.
 
 ## Unreleased
 
-- Try [mixed inference](docs/configuration.md#system-one-inference) in
-  `lmx` with opt-in MCP tool suggestions, log views and reasoning effort
-  selection. The bundled extension also offers typed Clairic extraction for
-  hosts with a known schema and an optional cost check before compaction.
-  The new inference features are off by default.
+- [System One inference](docs/configuration.md#system-one-inference) runs
+  locally by default in `lmx` and `Lemieux.Extensions.coding/3`. It encodes
+  exact repeats in file reads and suggests clear matches from hidden MCP
+  catalogs. Set `"systemone_inference": {"mode": "off"}` or pass
+  `systemone_inference: false` to disable it. A separate destination
+  enables scoring. Embedders can verify typed records across sources
+  with local parsing and optional Clairic extraction.
+- Interrupted helper requests now leave an unknown charge across resume.
+  A session with a dollar limit blocks further spending in that case.
+  Compaction can also compare the expected savings with scoring costs.
 - System One evaluation now uses ReqLLM 1.32. Existing `lmx` provider
   configuration continues to work. Hosts that passed an SDK client to the
   compaction or computer-use extension can pass the provider map directly

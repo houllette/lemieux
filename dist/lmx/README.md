@@ -35,7 +35,7 @@ key, and `JEV_API_KEY` for TypeSafe, in your environment or in
 | `priv/launcher.sh`, `priv/launcher.ps1` | `bin/lmx` on Unix; `bin/lmx.ps1` (run by `bin/lmx.cmd`) on Windows. |
 | `rel/vm.args.eex` | VM flags: UTF-8 file names, no BREAK menu, a bounded shutdown. |
 | `config/config.exs` | Release configuration: the binary never reads a working directory's `.env`. |
-| `extensions/systemone_compaction` | The bundled compaction and opt-in inference extensions share a Mix project. |
+| `extensions/systemone_compaction` | The bundled compaction extension uses the System One client shipped in `lemieux`. |
 | `notices/` | Reviewed inputs for `THIRD_PARTY_NOTICES` (see below). |
 | `upgrades/` | One reviewed upgrade decision per version; see [upgrades/README.md](upgrades/README.md). |
 
