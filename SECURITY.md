@@ -201,6 +201,16 @@ and `--config none` without `LMX_HOME` does not run it.
     The
     [extension's README](https://github.com/houllette/lemieux/blob/main/dist/lmx/extensions/systemone_compaction/README.md)
     has the details.
+- **[Mixed inference](docs/configuration.md#system-one-inference)** is
+  separate from compaction and off by default. Scored modes, including
+  shadow, send the current goal to an explicitly selected provider. Evidence
+  ranking can send log excerpts. Discovery can send tool descriptions,
+  names and a search query. Scoring can run several times per turn and
+  accrue charges. Deterministic mode makes no such calls. A recommendation
+  can expose tool schemas to the generation model. It never approves a
+  call. A scored view may omit a relevant line. The original read stays
+  in the transcript. Embedded hosts control any separate extraction
+  destination and must authorize the specific source they pass to it.
 - **Brave Search** receives the agent's search queries when a Brave key is set
   (`BRAVE_SEARCH_API_KEY`). Page fetch then reaches the pages the model asks
   for, and refuses loopback, private and link-local addresses.

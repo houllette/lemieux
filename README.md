@@ -256,6 +256,10 @@ check runs through the same command policy. `"verify": false` in
   extension sends abridged conversation text only once you configure a
   provider: a TypeSafe key (`JEV_API_KEY`), an Ixway gateway, or another
   System One service, which can be an open model on your own machine.
+  [Mixed inference](docs/configuration.md#system-one-inference) is off by
+  default. If you enable scoring, your selected provider can receive the
+  goal and, depending on the features you enable, excerpts from logs or
+  MCP tool names and descriptions. Shadow mode sends the same data.
 
 The [trust model](SECURITY.md#what-lmx-trusts-by-default) lists exactly what is
 guarded and what is not.

@@ -32,6 +32,7 @@ quality and external service behavior require separate qualification.
 | A2A 1.0 peers and the read-only A2A service | Implemented for peers you configure; see [A2A](a2a.md) |
 | The `todo` plan, verification after edits, host-verified completion, delegation to the read-only scout | Supported optional features; how well they work depends on the task and the model |
 | System One compaction | Bundled with `lmx`, which turns it on only when you configure a System One provider: a TypeSafe key, an Ixway gateway or one you declare ([trust model](../SECURITY.md#what-lmx-sends-and-where)); the library does not depend on it |
+| [System One inference](configuration.md#system-one-inference) | Experimental and off by default. Each feature has a separate data boundary. |
 | Ixway gateway routing and hosted learning | Optional integration; not needed to use Lemieux (see [Ixway](ixway.md)) |
 | Harness learning, tuning, confirmation, benchmarking, feedback and checkpointed agent composition | Experimental |
 | Reusable agent directories, `Lemieux.Agent.Definition`, `Lemieux.Agent.Channel`, `lmx run --agent` and `lmx explain --agent` | Experimental during 1.x. The ordinary session and transcript contracts apply to each run. |
