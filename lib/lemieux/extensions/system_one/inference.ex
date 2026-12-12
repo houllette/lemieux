@@ -8,6 +8,10 @@ defmodule Lemieux.Extensions.SystemOne.Inference do
   prompt, sending the goal, names and short descriptions only. No provider
   is inferred from compaction settings, a key or the generation model.
 
+  Embedders can grant a specific read set and independently verify typed
+  fields via the `:records` callback in `Lemieux.Extensions.SystemOne.Records`.
+  This does not reuse a scoring provider or a generation schema.
+
   Choose a mode and explicit features. Use `:discovery` for tool selection
   or `:wide_discovery` for a single initial batch of up to 64 operations
   in a scored mode. Choose `:effort` for reasoning effort and at most one log policy. `:log_runs`
@@ -34,13 +38,13 @@ defmodule Lemieux.Extensions.SystemOne.Inference do
   @behaviour Lemieux.Extension
   import Kernel, except: [apply: 2]
 
-  alias Lemieux.Extensions.SystemOne.{Decision, Discovery, Evidence, Scorer}
+  alias Lemieux.Extensions.SystemOne.{Decision, Discovery, Evidence, Records, Scorer}
   alias Lemieux.{Harness, Session}
 
   @modes [:auto, :deterministic, :adaptive, :always, :batched, :shadow]
   @features [:evidence, :log_runs, :discovery, :wide_discovery, :effort]
   @view "systemone_inference.view"
-  @options ~w(mode features provider client max_evaluations timeout_ms max_cost_usd
+  @options ~w(mode features records provider client max_evaluations timeout_ms max_cost_usd
               reservation_per_call_usd input_per_million output_per_million)a
 
   @impl true
@@ -54,6 +58,10 @@ defmodule Lemieux.Extensions.SystemOne.Inference do
     remote? = not is_nil(opts[:provider] || opts[:client])
     validate_limits!(opts)
     validate_provider!(opts)
+
+    if not is_nil(opts[:records]) and (opts[:mode] != :auto or not is_function(opts[:records], 2)) do
+      raise ArgumentError, "records requires auto mode and a function of the goal and read paths"
+    end
 
     with {:ok, features} <- features(opts[:mode], opts[:features], remote?) do
       {:ok, Keyword.put(opts, :features, features)}
@@ -141,6 +149,7 @@ defmodule Lemieux.Extensions.SystemOne.Inference do
       "mode" => Atom.to_string(opts[:mode]),
       "features" => Enum.map(opts[:features], &Atom.to_string/1),
       "provider" => Scorer.provider_name(opts),
+      "records" => is_function(opts[:records], 2),
       "max_evaluations" => opts[:max_evaluations],
       "max_cost_usd" => opts[:max_cost_usd],
       "reservation_per_call_usd" => opts[:reservation_per_call_usd],
@@ -157,7 +166,8 @@ defmodule Lemieux.Extensions.SystemOne.Inference do
         recommend -> Harness.append_hooks(harness, recommend_tools: recommend)
       end
 
-    if Enum.any?(opts[:features], &(&1 in [:log_runs, :evidence, :effort])) do
+    if is_function(opts[:records], 2) or
+         Enum.any?(opts[:features], &(&1 in [:log_runs, :evidence, :effort])) do
       Harness.append_hooks(harness, prepare_next_turn: &prepare(&1, &2, opts))
     else
       harness
@@ -198,6 +208,13 @@ defmodule Lemieux.Extensions.SystemOne.Inference do
   end
 
   defp project(request, user, active, context, opts, verdict) do
+    case Records.project(request, user, active, context, opts[:records]) do
+      :pass -> evidence(request, user, active, context, opts, verdict)
+      result -> result
+    end
+  end
+
+  defp evidence(request, user, active, context, opts, verdict) do
     cond do
       :log_runs in opts[:features] ->
         # Never pass the decision route to the local encoder. Discovery

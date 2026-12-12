@@ -93,8 +93,13 @@ defmodule Lemieux.Extensions.SystemOne.Evidence do
 
     reads
     |> Enum.uniq_by(& &1.payload["arguments"]["path"])
-    |> Enum.filter(&(eligible?(&1, required, calls, digest) and original?.(&1)))
+    |> Enum.filter(fn entry ->
+      eligible?(entry, required, calls, digest) and original?.(entry) and
+        numbered?(lines(entry.payload["output"]))
+    end)
   end
+
+  defp lines(output), do: String.split(output, "\n") |> Enum.with_index(1)
 
   defp eligible?(
          %Entry{
@@ -127,13 +132,13 @@ defmodule Lemieux.Extensions.SystemOne.Evidence do
 
   defp select(entry, user, context, opts) do
     output = entry.payload["output"]
-    lines = String.split(output, "\n") |> Enum.with_index(1)
+    lines = lines(output)
     total = length(lines)
     diagnostics = for {text, n} <- lines, text =~ @diagnostic, do: n
 
     local? = opts[:mode] == :deterministic
 
-    if total >= 32 and (local? or diagnostics != []) and numbered?(lines) do
+    if total >= 32 and (local? or diagnostics != []) do
       pinned = diagnostics |> Enum.flat_map(&Enum.to_list((&1 - 2)..(&1 + 2))) |> MapSet.new()
       pinned = Enum.reduce([1, total], pinned, &MapSet.put(&2, &1))
       runs = runs(lines, local?)
@@ -375,9 +380,11 @@ defmodule Lemieux.Extensions.SystemOne.Evidence do
     "[Lines #{first}–#{first + count - 1}, each #{expression} (read offset=#{first} limit=#{count}).]"
   end
 
-  defp apply_views(request, []), do: {request, []}
+  @doc false
+  @spec apply_views(request :: Request.t(), changes :: list()) :: {Request.t(), [map()]}
+  def apply_views(request, []), do: {request, []}
 
-  defp apply_views(request, changes) do
+  def apply_views(request, changes) do
     views = Map.new(changes, fn {id, {entry, _}} -> {id, entry} end)
     ids = Map.keys(views)
     context = Map.update(request.context, :audit_entry_ids, ids, &Enum.uniq(&1 ++ ids))

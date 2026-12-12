@@ -18,7 +18,8 @@ defmodule Lemieux.Extensions.SystemOne.Extraction do
 
   `ask/4` checks budgets and records a digest, timing, outcome counts and
   usage in the session. It never stores extracted text in that document.
-  The default is three attempts per session, 2 seconds each. A retry,
+  The default is three attempts per session, 10 seconds each. Extraction
+  is slower than scoring, so it has a separate deadline. A retry,
   interrupted attempt or duplicate input does not send another request.
   An unavailable or malformed response returns `:skip`. Keep the original
   evidence available for reasoning.
@@ -49,7 +50,7 @@ defmodule Lemieux.Extensions.SystemOne.Extraction do
   """
   @spec ask(context :: map(), state :: String.t(), fields :: map(), opts :: keyword()) :: result()
   def ask(ctx, state, fields, opts) do
-    opts = Keyword.merge([max_evaluations: 3, timeout_ms: 2_000], opts)
+    opts = Keyword.merge([max_evaluations: 3, timeout_ms: 10_000], opts)
 
     with true <- eligible?(ctx, opts) and valid_input?(state, fields),
          {:ok, doc} <- Session.document(ctx.session, @namespace),
@@ -71,6 +72,7 @@ defmodule Lemieux.Extensions.SystemOne.Extraction do
       case Scorer.metered(@namespace, opts, call) do
         {:ok, reply, usage, ms} ->
           result = validate(state, fields, reply, opts[:model])
+          observed(ctx, result, usage, ms)
           settle(ctx.session, claim, ledger, result, usage, ms)
 
         :skip ->
@@ -80,6 +82,16 @@ defmodule Lemieux.Extensions.SystemOne.Extraction do
     else
       _ -> :skip
     end
+  end
+
+  defp observed(ctx, result, usage, ms) do
+    status = if result == :skip, do: :failed, else: :ok
+
+    Decision.observe(ctx, :extraction, status, %{
+      calls: 1,
+      latency_ms: ms,
+      cost_usd: usage["cost_usd"]
+    })
   end
 
   defp eligible?(ctx, opts) do
@@ -208,8 +220,10 @@ defmodule Lemieux.Extensions.SystemOne.Extraction do
 
   def validate(_, _, _, _), do: :skip
 
-  defp valid_input?(state, fields)
-       when is_binary(state) and byte_size(state) in 1..16_000 and map_size(fields) in 1..8 do
+  @doc false
+  @spec valid_input?(state :: String.t(), fields :: map()) :: boolean()
+  def valid_input?(state, fields)
+      when is_binary(state) and byte_size(state) in 1..16_000 and map_size(fields) in 1..8 do
     String.valid?(state) and
       Enum.all?(fields, fn
         {key, %{"type" => type, "instructions" => text} = spec}
@@ -222,7 +236,13 @@ defmodule Lemieux.Extensions.SystemOne.Extraction do
       end)
   end
 
-  defp valid_input?(_, _), do: false
+  def valid_input?(_, _), do: false
+
+  @doc false
+  @spec candidate(source :: String.t(), type :: String.t(), value :: term(), span :: term()) ::
+          field()
+  def candidate(source, type, value, span),
+    do: classify(String.codepoints(source), type, value, span, 0)
 
   defp field(chars, type, %{
          "valid" => true,
