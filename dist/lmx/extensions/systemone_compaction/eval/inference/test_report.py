@@ -5,6 +5,7 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import collect
 import audit
@@ -22,6 +23,30 @@ class MetricsTest(unittest.TestCase):
             "ms": "150", "first_ms": "50",
             **dict.fromkeys("in out read write decision_in recovery_reads critical_omission".split(), "0")
         }
+
+    def test_usage_separates_routes_and_counts_warmups_exclusions_checks_and_fallbacks(self):
+        terra, luna = "openai_codex:gpt-6.1-terra", "openai_codex:gpt-6-luna"
+        session = dict(self.trial("a", "x", True), model=terra, decision_in=10,
+                       warmup_read=15, method="clairic", input_tokens=20, output_tokens=1)
+        interrupted = dict(session, excluded="missing usage", complete="0", requests="1",
+                           usd=None, warmup_requests=0, stages=[], method=None)
+        field = dict(model="clairic", out=3, check_ms=5, check_in=25, check_usd=0.001,
+                     fallback_ms=20, fallback_model=luna, fallback_out=9, fallback_usd=0.01)
+        field["in"] = 30
+        accepted = dict(field, fallback_ms=None, fallback_out=None, fallback_usd=None)
+        usage = audit.usage([session, interrupted], [field, accepted])
+        self.assertEqual(usage[terra]["calls"], 4)
+        self.assertEqual(usage[terra]["read"], 15)
+        self.assertEqual(usage[terra]["unpriced"], 1)
+        self.assertAlmostEqual(usage[terra]["known_USD"], 0.011)
+        self.assertEqual(usage[luna]["calls"], 1)
+        self.assertEqual(usage[luna]["out"], 9)
+        self.assertEqual(usage["jev"]["calls"], 3)
+        self.assertEqual(usage["jev"]["in"], 60)
+        self.assertAlmostEqual(usage["jev"]["known_USD"], 0.004)
+        self.assertEqual(usage["clairic"]["calls"], 3)
+        self.assertEqual(usage["clairic"]["in"], 80)
+        self.assertIsNone(usage["clairic"]["known_USD"])
 
     def test_missing_tariffs_fail_closed_and_every_attempt_costs(self):
         rows = [self.trial("test", name, ok) for name, ok in [("a", True), ("b", False)]]
@@ -350,6 +375,21 @@ class MetricsTest(unittest.TestCase):
             self.assertEqual(list(report.read(target, "fields"))[0]["exact"], "1")
             with self.assertRaises(FileExistsError):
                 collect.export(base, target)
+
+    def test_default_table_keeps_partial_arms_and_unrelated_runs_out_of_the_denominator(self):
+        rows = [dict(self.trial(arm, "slow", passed), run=run, charge=0.01)
+                for arm, run, passed in [("baseline", "fresh-abc", True),
+                                        ("baseline", "debug", False),
+                                        ("tree", "fresh-abc", False)]]
+        output = io.StringIO()
+        with patch.object(report, "trials", return_value=rows), redirect_stdout(output):
+            report.main([])
+        self.assertIn("| baseline | 1/1 |", output.getvalue())
+        self.assertNotIn("| tree |", output.getvalue())
+        output = io.StringIO()
+        with patch.object(report, "trials", return_value=rows), redirect_stdout(output):
+            report.main(["--runs", "fresh-*"])
+        self.assertIn("| tree | 0/1 |", output.getvalue())
 
     def test_recovery_counts_previously_seeded_reads(self):
         row = dict(kind="history", tools=["read", "read"], recovery_reads=1,

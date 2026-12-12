@@ -568,10 +568,11 @@ def print_table(rows):
         print("|", " | ".join(values), "|")
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--data", type=Path, default=Path(__file__).with_name("results"))
-    p.add_argument("--runs", nargs="+", default=["*"], help="Run names or quoted globs")
+    p.add_argument("--runs", nargs="+", help="Run names or quoted globs. Defaults to the main "
+                                            "comparison for sessions and all sets for --fields")
     p.add_argument("--kind", help="Filter sessions by task kind")
     p.add_argument("--arms", nargs="+")
     p.add_argument("--group", default="arm", help="Comma-separated group columns")
@@ -590,7 +591,7 @@ def main():
     p.add_argument("--replay", help="Use this standalone generation run as the fallback")
     p.add_argument("--compare", help="Use matched standalone control for break-even estimates")
     p.add_argument("--policy", choices=["qualified", "spans", "confirmed"], default="confirmed")
-    args = p.parse_args()
+    args = p.parse_args(argv)
     if args.mix and (args.fields or args.cascade or args.chain or args.pair or args.detail or args.kind):
         p.error("Use --mix with session runs and arms only")
     if not args.cascade and (args.compare or args.replay or args.policy != "confirmed"):
@@ -602,6 +603,12 @@ def main():
     if args.cascade:
         records = list(field_records(args.data))
         return print_table([cascade(records, args.cascade, args.replay, args.policy, args.compare)])
+    # Different case mixes cannot share a denominator. Without an explicit
+    # selection, display the seven arms that ran on all primary tasks.
+    if args.runs is None:
+        args.runs = ["*"] if args.fields else ["fresh-*"]
+        if not (args.fields or args.arms or args.kind or args.pair or args.detail):
+            args.arms = "baseline deterministic adaptive batched always shadow effort".split()
     source = field_records(args.data) if args.fields else trials(args.data)
     filtered = [r for r in source if any(fnmatchcase(r["run"], g) for g in args.runs)
                 and not r.get("excluded") and (not args.kind or r["kind"] == args.kind)

@@ -149,6 +149,42 @@ def check_fields(records):
                 raise ValueError(f"Incorrect accepted field count {r['run']}/{r['case']}")
 
 
+def usage(sessions, records):
+    """Inventory actual attempts, including exclusions, without charging hypothetical replays."""
+    tokens = ("in", "read", "write", "out")
+    totals = defaultdict(lambda: dict.fromkeys(("calls", *tokens, "unpriced"), 0))
+    costs = defaultdict(list)
+
+    def add(model, row, calls=1, prefix=""):
+        if not calls:
+            return
+        counts = totals[model]
+        counts["calls"] += calls
+        for key in tokens:
+            counts[key] += int(row.get(prefix + key) or 0)
+        # Local endpoints may report zero cost. We have no tariff for them.
+        price = row.get(prefix + "usd") if model in PRICES else None
+        if price is None:
+            counts["unpriced"] += calls
+        else:
+            costs[model].append(float(price))
+
+    for row in sessions:
+        add(row["model"], row, int(row["requests"]))
+        add(row["model"], row, int(row.get("warmup_requests", 0)), "warmup_")
+        add(row["scorer"], row, len(row["stages"]), "decision_")
+        if row.get("method") in report.RATES:
+            add(row["method"], {"in": row["input_tokens"], "out": row["output_tokens"]})
+    for row in records:
+        add(row["model"], row)
+        if row["check_ms"] is not None:
+            add("jev", row, prefix="check_")
+        if row["fallback_ms"] is not None:
+            add(row["fallback_model"], row, prefix="fallback_")
+    return {k: dict(v, known_USD=math.fsum(costs[k]) if costs[k] else None)
+            for k, v in sorted(totals.items())}
+
+
 def audit(root):
     sessions = list(report.trials(root))
     records = list(report.field_records(root))
@@ -166,6 +202,7 @@ def audit(root):
             print(f"Incomplete {r['run']}/{r['tag']} retained, excluded from pairs")
     print(f"Checked {len(sessions)} session rows, {len(records)} field records "
           f"and {len(plan)} scheduled blocks")
+    report.print_table(dict(route=k, **v) for k, v in usage(sessions, records).items())
 
 
 if __name__ == "__main__":
