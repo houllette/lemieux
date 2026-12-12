@@ -30,6 +30,7 @@ defmodule Lemieux.CLI.Diagnostics do
         ),
       "compatibility" => Compatibility.report(prepared.harness.workspace),
       "systemone_compaction" => systemone_compaction(options),
+      "systemone_inference" => systemone_inference(prepared.harness),
       "agent_memory" => agent_memory(prepared.harness),
       "configuration" => configuration(options),
       "tui_module_available" => Code.ensure_loaded?(ExRatatui),
@@ -46,6 +47,36 @@ defmodule Lemieux.CLI.Diagnostics do
       "notices" => prepared.harness.notices,
       "terminal" => terminal()
     }
+  end
+
+  defp systemone_inference(harness) do
+    case Enum.find(harness.applied, &(&1["module"] == "LemieuxSystemOneInference")) do
+      nil ->
+        %{"mode" => "off", "features" => []}
+
+      entry ->
+        options =
+          Map.take(
+            entry["options"],
+            ~w(mode features provider max_evaluations timeout_ms max_cost_usd reservation_per_call_usd)
+          )
+
+        if "discovery" in options["features"] do
+          Map.put(options, "discovery_selector", discovery_selector(harness.applied))
+        else
+          options
+        end
+    end
+  end
+
+  defp discovery_selector(applied) do
+    Enum.find_value(applied, "off", fn
+      %{"module" => "Lemieux.Extensions.MCPDiscovery", "active" => true, "options" => opts} ->
+        opts["selector"]
+
+      _ ->
+        nil
+    end)
   end
 
   defp agent_memory(harness) do

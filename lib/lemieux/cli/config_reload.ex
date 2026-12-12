@@ -5,15 +5,18 @@ defmodule Lemieux.CLI.ConfigReload do
   watcher dependency. A single one-second poll coalesces saves. The process
   lives only as long as both the screen and session.
 
-  Only System One settings are live. The full file is validated first; live
-  fields are resolved together against the original startup settings, so a
-  pending routing or credential change cannot leak into an active provider.
+  Only System One compaction settings and its providers are live. When the
+  inference extension captures a provider, the entire shared route stays
+  fixed until restart. The deterministic mode captures none. The full file
+  is validated first. Live fields are resolved together against the original
+  startup settings, so a pending routing or credential change cannot leak
+  into an active provider.
   Hook replacement is an atomic idle-only session call. Failed reads and
   failed provider resolution retain the previous working hooks. Existing
   extension documents keep all compaction and budget history.
   """
   use GenServer
-  alias Lemieux.CLI.{Config, SystemOneCompaction}
+  alias Lemieux.CLI.{Config, SystemOneCompaction, SystemOneInference}
   alias Lemieux.{Harness, Session}
   @live ~w(systemone_compaction systemone_providers)
 
@@ -78,7 +81,8 @@ defmodule Lemieux.CLI.ConfigReload do
     live? =
       not Keyword.has_key?(opts, :profile) and options.extension_profile == nil and
         not options.build_ext and
-        "systemone_compaction" not in Config.get(options.config, "disabled_extensions", [])
+        "systemone_compaction" not in Config.get(options.config, "disabled_extensions", []) and
+        SystemOneInference.mode(options.config) in ["off", "deterministic"]
 
     base = Session.request_hooks(session) |> Enum.reject(&systemone_hook?/1)
 

@@ -110,6 +110,7 @@ defmodule Lemieux.CLI.Config do
 
   alias Lemieux.CLI.Extensions
   alias Lemieux.CLI.Options
+  alias Lemieux.CLI.SystemOneInference
   alias Lemieux.Extension.Routes
   alias Lemieux.Extensions.A2A, as: A2AExtension
   alias Lemieux.Ixway
@@ -132,7 +133,7 @@ defmodule Lemieux.CLI.Config do
 
   @fields ~w(version model providers base_url ixway system sessions_dir context_window web_search
              web_search_providers web_fetch mouse project_mcp delegate a2a_peers theme themes keys processing startup_animation extensions disabled_extensions
-             auto_compaction compaction_window_cap compaction_price_tiers keep_recent_tokens summary_model systemone_compaction
+             auto_compaction compaction_window_cap compaction_price_tiers keep_recent_tokens summary_model systemone_compaction systemone_inference
              systemone_providers max_turns max_requests max_cost_usd max_total_requests max_total_cost_usd scrub_credentials credential_allowlist hooks
              permissions sandbox mcp_servers mcp_discovery plugin_dirs marketplaces plugins
              extension_options scout_model verify continuation input_modalities notifications program_status_title rex_tab_name
@@ -140,7 +141,7 @@ defmodule Lemieux.CLI.Config do
   # A misspelling of one of these is refused rather than ignored: ignoring it
   # could send a request somewhere other than where the file meant, or
   # without the credential it meant to supply.
-  @routing_fields ~w(model providers base_url ixway systemone_compaction
+  @routing_fields ~w(model providers base_url ixway systemone_compaction systemone_inference
                      systemone_providers)
   @retired_fields %{
     "api_keys" => "keys now live in providers.NAME.api_key",
@@ -165,13 +166,16 @@ defmodule Lemieux.CLI.Config do
   @price_fields ~w(up_to input_per_million output_per_million cached_input_per_million)
   @ixway_fields ~w(enabled endpoint api_key model effort headers)
   @provider_fields ~w(api_key base_url model effort usage_api_key usage_api_key_env usage_project_id)
-  @systemone_fields ~w(mode provider max_evaluations max_cost_usd reservation_per_call_usd)
+  @systemone_limits ~w(max_evaluations max_cost_usd reservation_per_call_usd)
+  @systemone_fields ~w(mode provider economics) ++ @systemone_limits
+  @inference_fields ~w(mode provider features timeout_ms) ++ @systemone_limits
+  @economics ~w(input_per_million cached_input_per_million prefill_ms_per_1k scorer_ms scorer_usd)
   @systemone_builtin ~w(typesafe ixway)
   @systemone_provider_fields ~w(type base_url api_key api_key_env api_key_header headers model
                                 input_per_million output_per_million)
   @systemone_typesafe_fields ~w(api_key model input_per_million output_per_million)
   @systemone_ixway_fields ~w(base_url model input_per_million output_per_million)
-  @shipped_extensions ~w(mcp interactive web elixir workspace delegation a2a systemone_compaction
+  @shipped_extensions ~w(mcp interactive web elixir workspace delegation a2a systemone_compaction systemone_inference
                          environment_context planning continuation verify budget search
                          apply_patch checkpoints mcp_discovery capture watches learning agent_memory)
 
@@ -1079,6 +1083,7 @@ defmodule Lemieux.CLI.Config do
   defp valid_field?("summary_model", value), do: valid_model?(value)
   defp valid_field?("compaction_price_tiers", value), do: valid_price_tiers?(value)
   defp valid_field?("systemone_compaction", value), do: is_map(value)
+  defp valid_field?("systemone_inference", value), do: is_map(value)
   defp valid_field?("systemone_providers", value), do: is_map(value)
   defp valid_field?("base_url", value), do: valid_base_url?(value)
   defp valid_field?("web_search", value), do: value in ["brave", "none"]
@@ -1308,12 +1313,23 @@ defmodule Lemieux.CLI.Config do
 
   defp validate_systemone(settings) do
     section = Map.get(settings, "systemone_compaction", %{})
+    inference = Map.get(settings, "systemone_inference", %{})
+    providers = Map.get(settings, "systemone_providers", %{})
 
     with :ok <- moved_systemone_field(section),
          :ok <- known_fields(section, @systemone_fields, "systemone_compaction section"),
          :ok <- each_field(section, "systemone_compaction", &systemone_field/2),
-         :ok <- systemone_budget(section) do
-      systemone_selection(section, Map.get(settings, "systemone_providers", %{}))
+         :ok <- systemone_budget(section, "systemone_compaction"),
+         :ok <- systemone_selection(section, providers),
+         :ok <- known_fields(inference, @inference_fields, "systemone_inference section"),
+         :ok <-
+           each_field(
+             Map.take(inference, @systemone_limits),
+             "systemone_inference",
+             &systemone_field/2
+           ),
+         :ok <- systemone_budget(inference, "systemone_inference") do
+      SystemOneInference.validate(inference, providers)
     end
   end
 
@@ -1352,17 +1368,27 @@ defmodule Lemieux.CLI.Config do
   defp systemone_field(key, value) when key in ~w(max_cost_usd reservation_per_call_usd),
     do: expect(is_number(value) and value >= 0, "It must be a number, zero or more.")
 
-  defp systemone_budget(%{"max_cost_usd" => cap} = section) do
+  defp systemone_field("economics", value) do
+    expect(
+      is_map(value) and map_size(value) == length(@economics) + 1 and
+        is_binary(value["model"]) and String.trim(value["model"]) != "" and
+        Enum.all?(@economics, &(is_number(value[&1]) and value[&1] >= 0)) and
+        value["cached_input_per_million"] <= value["input_per_million"],
+      "Include a model, input and cached rates, prefill_ms_per_1k, scorer_ms and scorer_usd."
+    )
+  end
+
+  defp systemone_budget(%{"max_cost_usd" => cap} = section, name) do
     reservation = section["reservation_per_call_usd"]
 
     expect(
       is_number(reservation) and reservation > 0 and reservation <= cap,
-      "systemone_compaction.reservation_per_call_usd",
+      "#{name}.reservation_per_call_usd",
       "With max_cost_usd set, it must be a number above zero and no more than max_cost_usd."
     )
   end
 
-  defp systemone_budget(_section), do: :ok
+  defp systemone_budget(_section, _name), do: :ok
 
   # Checked here, once both sections are known to be well formed. The name is
   # not echoed: it passed the name check, but so might a pasted key. The two
@@ -1464,7 +1490,7 @@ defmodule Lemieux.CLI.Config do
     do: expect(value == "endpoint", "It must be endpoint: a POST /v1/systemone service.")
 
   # A path prefix is allowed, unlike an Ixway endpoint: a vendor's decision
-  # API often lives under an account path, and the SDK keeps the prefix.
+  # API often lives under an account path, and the evaluation route keeps the prefix.
   defp systemone_provider_field("base_url", value),
     do:
       expect(
