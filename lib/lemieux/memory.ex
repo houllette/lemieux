@@ -36,7 +36,8 @@ defmodule Lemieux.Memory do
   @type authorizer :: (action(), String.t() | nil, source() | nil -> :allow | :deny)
 
   @doc """
-  Opens a grant. Pass scope: {:session, pid} or a directory and a scope of
+  Opens a grant. Pass scope: {:session, pid} or a directory or
+  a `Lemieux.Memory.Backend` and a scope of
   {:project | :principal | :agent, identity}. Access defaults to :read_write.
   """
   @spec new(options :: keyword()) :: {:ok, t()} | {:error, term()}
@@ -45,6 +46,7 @@ defmodule Lemieux.Memory do
            Keyword.validate(options, [
              :scope,
              :directory,
+             :backend,
              :authorize,
              :ttl_seconds,
              access: :read_write
@@ -52,7 +54,7 @@ defmodule Lemieux.Memory do
          true <- opts[:access] in [:read_only, :read_write],
          true <- is_nil(opts[:authorize]) or is_function(opts[:authorize], 3),
          true <- is_nil(opts[:ttl_seconds]) or opts[:ttl_seconds] in 1..315_360_000,
-         {:ok, target, scope} <- resolve(opts[:scope], opts[:directory]) do
+         {:ok, target, scope} <- resolve(opts[:scope], opts[:directory], opts[:backend]) do
       {:ok,
        %__MODULE__{
          target: target,
@@ -66,18 +68,30 @@ defmodule Lemieux.Memory do
     end
   end
 
-  defp resolve({:session, pid} = target, nil) when is_pid(pid), do: {:ok, target, Session.id(pid)}
+  defp resolve({:session, pid} = target, nil, nil) when is_pid(pid),
+    do: {:ok, target, Session.id(pid)}
 
-  defp resolve({kind, id}, directory)
-       when kind in [:project, :principal, :agent] and
-              is_binary(id) and byte_size(id) in 1..4096 and is_binary(directory) do
-    if Path.type(directory) == :absolute and String.valid?(id) and Index.disk_supported?() do
+  defp resolve({kind, id}, directory, backend)
+       when kind in [:project, :principal, :agent] and is_binary(id) and byte_size(id) in 1..4096 do
+    if String.valid?(id) do
       scope = Contract.sha256(JSON.encode!([kind, id]))
-      {:ok, {:project, Path.join(directory, scope)}, scope}
+      durable(directory, backend, scope)
     end
   end
 
-  defp resolve(_, _), do: :error
+  defp resolve(_, _, _), do: :error
+
+  defp durable(directory, nil, scope) when is_binary(directory) do
+    if Path.type(directory) == :absolute and Index.disk_supported?(),
+      do: {:ok, {:project, Path.join(directory, scope)}, scope}
+  end
+
+  defp durable(nil, {module, _} = backend, scope) when is_atom(module) do
+    if Code.ensure_loaded?(module) and function_exported?(module, :transact, 3),
+      do: {:ok, {:backend, backend, scope}, scope}
+  end
+
+  defp durable(_, _, _), do: :error
 
   @doc "The opaque scope identifier for a SourceMemory authorization and lookup callback."
   @spec scope(memory :: t()) :: String.t()
@@ -139,6 +153,15 @@ defmodule Lemieux.Memory do
   @spec forget(memory :: t(), key :: String.t(), entry_id :: String.t()) :: :ok | {:error, term()}
   def forget(memory, key, entry_id) do
     with :ok <- allowed(memory, :forget, key), do: Storage.forget(memory.target, key, entry_id)
+  end
+
+  @doc false
+  @spec authorize_review(memory :: t(), row :: map(), peer :: map() | nil) ::
+          :ok | {:error, term()}
+  def authorize_review(memory, row, peer) do
+    with :ok <- allowed(memory, :recall, row["key"]),
+         :ok <- if(peer, do: allowed(memory, :recall, peer["key"]), else: :ok),
+         do: allowed(memory, :forget, row["key"])
   end
 
   @doc "Inspects scope-wide capacity, withdrawals and expiry."

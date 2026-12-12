@@ -88,6 +88,15 @@ defmodule RelationsMemory.Capture do
 
   @doc false
   @spec eligible?(entry :: Entry.t()) :: boolean()
+  def eligible?(%Entry{meta: %{"synthetic" => value}}) when value not in [nil, false], do: false
+  def eligible?(%Entry{meta: %{"authored_ranges" => []}}), do: false
+  def eligible?(%Entry{type: :tool_result, payload: %{"name" => "agent_memory"}}), do: false
+
+  def eligible?(%Entry{
+        type: :tool_result,
+        payload: %{"metadata" => %{"evidence_origin" => "derived"}}
+      }), do: false
+
   def eligible?(%Entry{type: :user, payload: payload}),
     do: is_binary(payload["text"]) && !payload["stop_hook"] && is_nil(payload["source"])
 

@@ -35,8 +35,11 @@ defmodule RelationsMemory.Receipts do
 
   @doc "Whether this dispatch retained the exact role and payload of the proposed excerpt."
   @spec delivered?(receipt :: map(), snapshot :: map()) :: boolean()
-  def delivered?(%{"context_entry_id" => id, "context_entry_sha256" => digest}, snapshot)
-      when is_binary(id) and is_binary(digest),
+  def delivered?(
+        %{"request_id" => request, "context_entry_id" => id, "context_entry_sha256" => digest},
+        %{"id" => request} = snapshot
+      )
+      when is_binary(request) and is_binary(id) and is_binary(digest),
       do: get_in(snapshot, ["audited_entry_sha256", id]) == digest
 
   def delivered?(_receipt, _snapshot), do: false
