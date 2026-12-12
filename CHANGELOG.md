@@ -15,7 +15,9 @@ API.
   errors and keep transport details private. (#264)
 - New hosted learning stream plans retain a verifiable digest after saving
   the shared allowance limits to JSON. (#265)
-- Fallback searches sort by full path before applying the file limit. (#267)
+- Fallback searches sort by full path before applying the file limit.
+  `glob` and `grep` warn about skipped directories and unreadable ignore
+  files. `grep` also reports unreadable or oversized text files. (#266, #267)
 - [System One inference](docs/configuration.md#system-one-inference) runs
   locally by default in `lmx` and `Lemieux.Extensions.coding/3`. It encodes
   exact repeats in file reads and suggests clear matches from hidden MCP

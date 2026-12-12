@@ -136,7 +136,7 @@ defmodule Lemieux.Tools.Glob do
     summary =
       if listing.complete?,
         do: summary,
-        else: summary <> "\n[the file listing was cut short, so some files may be missing]"
+        else: summary <> "\n[results are partial because some paths could not be listed]"
 
     text = if lines == [], do: summary, else: Enum.join(lines, "\n") <> "\n\n" <> summary
 
