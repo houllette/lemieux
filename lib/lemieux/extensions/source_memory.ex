@@ -11,6 +11,10 @@ defmodule Lemieux.Extensions.SourceMemory do
       workflow, or `:skip` for an unrelated or ambiguous task. A host can use a
       registered notification ID or its own typed task state. The callback
       determines applicability, never permission to read evidence.
+      A selector ranking authorized candidates may return
+      `{:ok, keys, revisions}` to pin one source digest per key in order.
+      The lookup still runs under current authority. A changed revision
+      withholds the whole batch.
     * `:authorize` receives the context plus `:memory_keys` and `:recall_trigger`.
       Return `{:ok, scope, grant_epoch, workspace_revision_or_nil}` only when
       the caller may see **all** requested keys in that scope. Scope and epoch
@@ -278,7 +282,7 @@ defmodule Lemieux.Extensions.SourceMemory do
   end
 
   defp lookup(opts, context, trigger) do
-    with {:ok, keys} <- opts.select.(trigger, context),
+    with {:ok, keys, pins} <- selection(opts.select.(trigger, context)),
          true <- valid_keys?(keys),
          {:ok, scope, epoch, revision} <-
            opts.authorize.(Map.merge(context, %{memory_keys: keys, recall_trigger: trigger})),
@@ -286,7 +290,8 @@ defmodule Lemieux.Extensions.SourceMemory do
            identifier?(scope) and identifier?(epoch) and
              (is_nil(revision) or identifier?(revision)),
          {:ok, records} <- opts.lookup.(scope, keys, revision),
-         true <- valid_records?(records, keys, scope, revision) do
+         true <- valid_records?(records, keys, scope, revision),
+         :ok <- check_pins(pins, records) do
       grant = Contract.sha256(JSON.encode!([context.session_id, scope, epoch, revision]))
       {:ok, grant, records}
     else
@@ -310,6 +315,17 @@ defmodule Lemieux.Extensions.SourceMemory do
       _ ->
         {:error, :unavailable}
     end
+  end
+
+  defp selection({:ok, keys}), do: {:ok, keys, :latest}
+  defp selection({:ok, keys, pins}) when is_list(pins), do: {:ok, keys, pins}
+  defp selection({:ok, _, _}), do: {:error, :invalid_query}
+  defp selection(other), do: other
+
+  defp check_pins(:latest, _), do: :ok
+
+  defp check_pins(pins, records) do
+    if Enum.map(records, & &1["revision"]) == pins, do: :ok, else: {:error, :stale}
   end
 
   defp valid_keys?(keys) when is_list(keys) and length(keys) in 1..8,
