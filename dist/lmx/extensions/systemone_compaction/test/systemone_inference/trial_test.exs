@@ -211,6 +211,48 @@ defmodule InferenceTrialTest do
     assert second["requests"] == 1
   end
 
+  test "one closed choice between work profiles can change tiers and is metered", ctx do
+    task = Map.put(Fixtures.task("profile", "short", "Update one literal.", "done"), :variant, 2)
+
+    Test.stub_response(ctx.client, %{
+      "model" => "jev-latest",
+      "usage" => %{"input_tokens" => 360, "output_tokens" => 6},
+      "answers" => %{"pick" => %{"type" => "choice", "choice" => "mechanical"}}
+    })
+
+    row = InferenceTrial.run(task, :tier_choice, tier_settings(ctx))
+    assert row["pass"]
+    assert row["model"] == "test:low"
+    assert [["profile", "ok", _]] = row["decisions"]
+    assert row["decision_usage"]["input_tokens"] == 360
+    assert [req] = Test.requests(ctx.client)
+    body = JSON.decode!(IO.iodata_to_binary(req.body))
+    assert body["state"] == %{"goal" => task.prompt}
+    assert %{"type" => "choice", "criteria" => criteria} = body["questions"]["pick"]
+    assert Enum.sort(Map.keys(criteria)) == ~w(investigation localized mechanical)
+  end
+
+  test "the complexity gate buys a second decision only on the cheap branch", ctx do
+    task = Map.put(Fixtures.task("sample", "short", "Reply as requested.", "done"), :variant, 2)
+
+    Test.stub_sequence(ctx.client, [
+      {:answers, %{"hard" => {:noul, 0.91}}},
+      {:answers, %{"hard" => {:noul, 0.17}}},
+      {:answers, %{"simple" => {:noul, 0.77}}},
+      {:answers, %{"hard" => {:noul, 0.17}}},
+      {:answers, %{"hard" => {:noul, 0.91}}}
+    ])
+
+    high = InferenceTrial.run(task, :tier_gate, tier_settings(ctx))
+    assert high["model"] == "test:high"
+    assert [["hard", "ok", _]] = high["decisions"]
+    low = InferenceTrial.run(task, :tier_gate, tier_settings(ctx))
+    assert low["model"] == "test:low"
+    assert [["hard", "ok", _], ["simple", "ok", _]] = low["decisions"]
+    assert InferenceTrial.run(task, :tier_save, tier_settings(ctx))["model"] == "test:low"
+    assert InferenceTrial.run(task, :tier_save, tier_settings(ctx))["model"] == "test:model"
+  end
+
   test "model routing requires a distinct, explicitly supplied pair on the same route" do
     opts = [model: "openai_codex:mid", tier_models: "openai_codex:low,openai_codex:high"]
 

@@ -71,6 +71,23 @@ defmodule LemieuxSystemOne.Scorer do
        )
        when map_size(answers) == map_size(questions) and is_integer(input) and input >= 0 and
               is_integer(output) and output >= 0 do
+    answers(answers, questions)
+  end
+
+  defp validated(_, _, _), do: :error
+
+  # Choice returns a label, not a calibrated probability. Persist only
+  # an identifier from the exact rubric submitted for this request.
+  defp answers(
+         %{"pick" => %{"type" => "choice", "choice" => label}},
+         %{"pick" => %{"type" => "choice", "criteria" => criteria}} = questions
+       )
+       when map_size(questions) == 1 and is_binary(label) and is_map_key(criteria, label),
+       do: {:ok, %{"pick" => label}}
+
+  defp answers(_, %{"pick" => %{"type" => "choice"}}), do: :error
+
+  defp answers(answers, questions) do
     scores =
       for {key, %{"type" => "boolean", "probability" => p}} <- answers,
           is_number(p) and p >= 0 and p <= 1 and is_map_key(questions, key),
@@ -79,8 +96,6 @@ defmodule LemieuxSystemOne.Scorer do
 
     if map_size(scores) == map_size(questions), do: {:ok, scores}, else: :error
   end
-
-  defp validated(_, _, _), do: :error
 
   @doc false
   @spec budget_allows?(session :: GenServer.server(), document :: map(), opts :: keyword()) ::

@@ -198,6 +198,20 @@ class MetricsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             audit.check_replacements([dict(excluded, run="unexpected"), good], expected=1)
 
+    def test_tier_counts_separate_routing_from_later_catalog_work(self):
+        rows = [dict(self.trial("tier_gate", "a", True), model="openai_codex:gpt-6-luna",
+                     stages=["hard:ok:60", "simple:ok:71", "screen:ok:700", "discovery:ok:50"]),
+                dict(self.trial("tier_gate", "b", False), model="openai_codex:gpt-6.1-terra",
+                     stages=["hard:failed:300"])]
+        result = report.tier_metrics(rows)
+        self.assertEqual([result[k] for k in ("luna", "terra", "sol")], [1, 1, 0])
+        self.assertEqual(result["preflight"], 3)
+        self.assertEqual(result["failed"], 1)
+        self.assertEqual(result["preflight_p50"], 215.5)
+        self.assertEqual(result["subsequent"], 2)
+        with self.assertRaises(ValueError):
+            report.tier_metrics([dict(rows[0], model="other")])
+
     def test_free_instant_decisions_remove_only_recorded_serial_time_and_cost(self):
         rows = [
             dict(self.trial("test", name, ok), effort="high|_", charge=0.013)

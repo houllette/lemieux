@@ -47,6 +47,40 @@ defmodule LemieuxSystemOneInference.DecisionTest do
     assert length(Test.requests(client)) == 1
   end
 
+  test "closed choices keep only the label and charge even an unrecognized result",
+       %{client: client, opts: opts, ctx: ctx, session: session} do
+    pick = fn instruction ->
+      Decision.pick(
+        ctx,
+        opts,
+        "type",
+        "turn",
+        %{"goal" => "private"},
+        {instruction, %{"a" => "private description", "b" => "alternate"}}
+      )
+    end
+
+    reply = fn label ->
+      %{
+        "model" => "jev-latest",
+        "usage" => %{"input_tokens" => 90, "output_tokens" => 2},
+        "answers" => %{"pick" => %{"type" => "choice", "choice" => label}}
+      }
+    end
+
+    Test.stub_response(client, reply.("a"))
+    Test.stub_response(client, reply.("private guess"))
+    assert {:ok, "a"} = pick.("First applicable")
+    assert {:ok, "a"} = pick.("First applicable")
+    assert :skip = pick.("Last applicable")
+    assert :skip = pick.("Another criterion")
+    assert length(Test.requests(client)) == 2
+    assert_in_delta Session.budget(session).spent_usd, 0.00018, 1.0e-9
+    assert {:ok, %{value: ledger}} = Session.document(session, "systemone_inference")
+    assert ledger["attempts"] == 2
+    refute JSON.encode!(ledger) =~ "private"
+  end
+
   test "aging a score out of the visible history never buys it again",
        %{client: client, opts: opts, ctx: ctx, session: session} do
     for n <- 1..18 do

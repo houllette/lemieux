@@ -186,6 +186,27 @@ def decision_metrics(rows):
     }
 
 
+def tier_metrics(rows):
+    models = {"openai_codex:gpt-6-luna": "luna", "openai_codex:gpt-6.1-terra": "terra",
+              "openai_codex:gpt-6.2-sol": "sol"}
+    if any(r["model"] not in models or not r["arm"].startswith("tier_") for r in rows):
+        raise ValueError("Expected the three-model routing study")
+    selected = Counter(models[r["model"]] for r in rows)
+    stages = {"simple", "exception", "hard", "tier", "profile"}
+    elapsed, preflight, failed = [], 0, 0
+    for r in rows:
+        calls = [s.split(":") for s in r["stages"] if s.split(":")[0] in stages]
+        preflight += len(calls)
+        failed += sum(result == "failed" for _, result, _ in calls)
+        elapsed.append(sum(int(ms) for _, _, ms in calls))
+    return {
+        "verified": total(rows, "pass"), "tasks": len(rows),
+        **{k: selected[k] for k in models.values()},
+        "preflight": preflight, "failed": failed, "preflight_p50": stats.median(elapsed),
+        "subsequent": sum(len(r["stages"]) for r in rows) - preflight,
+    }
+
+
 def catalog_metrics(rows):
     positive = [r for r in rows if int(r["required"])]
     negative = [r for r in rows if not int(r["required"])]
@@ -577,9 +598,10 @@ def main(argv=None):
     p.add_argument("--arms", nargs="+")
     p.add_argument("--group", default="arm", help="Comma-separated group columns")
     details = {"catalog": catalog_metrics, "corpus": corpus_metrics, "decisions": decision_metrics,
+               "tiers": tier_metrics,
                "typed": typed_metrics, "review": review_metrics, "directory": directory_metrics}
     p.add_argument("--detail", choices=details,
-                   help="Break down catalog, directory, investigation, typed routing or draft outcomes")
+                   help="Break down catalogs, decisions, model routing, evidence, extraction or drafts")
     p.add_argument("--pair", nargs=2, metavar=("CONTROL", "CANDIDATE"))
     p.add_argument("--mix", type=int, nargs=3, metavar=("LOGS", "MCP", "SHORT"),
                    help="Reweight matched session arms by the expected number of tasks of each kind")
@@ -615,6 +637,7 @@ def main(argv=None):
                 and (args.detail != "catalog" or r["kind"] in ("mcp", "selection", "workflow"))
                 and (args.detail != "corpus" or "exact" in r)
                 and (args.detail != "directory" or r["kind"] == "workflow")
+                and (args.detail != "tiers" or r["arm"].startswith("tier_"))
                 and (args.detail != "typed" or "method" in r)
                 and (args.detail != "review" or "initial_pass" in r)
                 and (not args.arms or r["arm"] in args.arms)]
