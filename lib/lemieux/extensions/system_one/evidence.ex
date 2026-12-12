@@ -70,32 +70,37 @@ defmodule Lemieux.Extensions.SystemOne.Evidence do
   @doc false
   @spec reads(Request.t(), [Entry.t()], map()) :: [Entry.t()]
   def reads(request, active, context) do
-    if Read in request.tools and Enum.any?(active, &(&1.type == :tool_result)) do
-      intact(request, active, context)
+    reads =
+      for %Entry{type: :tool_result, payload: %{"name" => "read"}} = entry <- active, do: entry
+
+    # A redacted path makes it impossible to tell whether a later read
+    # is an expansion. Leave the entire set untouched in that case.
+    if Read in request.tools and reads != [] and
+         Enum.all?(
+           reads,
+           &match?(%{"arguments" => %{"path" => path}} when is_binary(path), &1.payload)
+         ) do
+      intact(reads, active, context, request.context[:required_entry_digests] || %{})
     else
       []
     end
   end
 
-  defp intact(request, active, context) do
+  defp intact(reads, active, context, required) do
     original? = Map.get(context, :original_entry?, fn _ -> false end)
-    required = request.context[:required_entry_digests] || %{}
     digest = Tool.descriptor(Read).digest
 
     calls =
       for %Entry{type: :assistant, payload: %{"tool_calls" => calls}} = entry <- active,
           is_list(calls),
-          original?.(entry),
           %{"name" => "read", "id" => id, "arguments" => args} <- calls,
           is_binary(id),
+          original?.(entry),
           into: %{},
           do: {id, args}
 
     # A full read after a small window or a protected result can be a
     # deliberate expansion. Pick the first read *before* testing its size.
-    reads =
-      for %Entry{type: :tool_result, payload: %{"name" => "read"}} = entry <- active, do: entry
-
     reads
     |> Enum.uniq_by(& &1.payload["arguments"]["path"])
     |> Enum.filter(fn entry ->

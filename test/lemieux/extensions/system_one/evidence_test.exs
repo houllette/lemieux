@@ -293,6 +293,7 @@ defmodule Lemieux.Extensions.SystemOne.EvidenceTest do
           %{"receipt" => %{}},
           %{"structured_content" => %{}},
           %{"content" => []},
+          %{"arguments" => "withheld"},
           %{"arguments" => %{"path" => "AGENTS.md"}},
           %{"arguments" => %{"path" => "jobs.log", "offset" => 1}},
           %{"output" => data.result.payload["output"] <> "\n[truncated]"},
