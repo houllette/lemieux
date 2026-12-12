@@ -167,6 +167,9 @@ defmodule InferenceTrial do
     ]
   end
 
+  defp params(:tree_low, settings), do: params(:low, settings)
+  defp params(:tree_high, settings), do: params(:high, settings)
+
   defp params(arm, settings) when arm in [:low, :high] do
     effort = Atom.to_string(arm)
     true = effort in Lemieux.Provider.reasoning_efforts(settings.provider, settings.model)
@@ -227,8 +230,17 @@ defmodule InferenceTrial do
         :discovery ->
           {:adaptive, [:discovery]}
 
-        :tree ->
+        a when a in [:tree, :tree_low, :tree_high] ->
           {:always, [:discovery]}
+
+        :tree_once ->
+          {:adaptive, [:effort]}
+
+        :tree_batch ->
+          {:batched, [:effort]}
+
+        :tree_each ->
+          {:always, [:effort]}
 
         _ ->
           {arm, [:discovery, :evidence, :effort]}
@@ -258,11 +270,26 @@ defmodule InferenceTrial do
 
     selector =
       cond do
-        arm == :staged -> InferenceTrial.Catalogs.staged(scorer)
-        arm == :lexical -> InferenceTrial.Catalogs.lexical()
-        arm == :wide -> InferenceTrial.Catalogs.wide(scorer)
-        extensions != [] -> Inference.selector(opts)
-        true -> nil
+        arm == :staged ->
+          InferenceTrial.Catalogs.staged(scorer)
+
+        arm == :lexical ->
+          InferenceTrial.Catalogs.lexical()
+
+        arm == :wide ->
+          InferenceTrial.Catalogs.wide(scorer)
+
+        # Fix the group screen and shortlist in the effort comparison.
+        # Passing the effort mode to discovery would also change which
+        # tools the generator sees, confounding the two decisions.
+        arm in [:tree_once, :tree_batch, :tree_each] ->
+          Inference.selector(Keyword.merge(scorer, mode: :always, features: [:discovery]))
+
+        extensions != [] ->
+          Inference.selector(opts)
+
+        true ->
+          nil
       end
 
     discovery =

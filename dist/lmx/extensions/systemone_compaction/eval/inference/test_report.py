@@ -181,6 +181,16 @@ class MetricsTest(unittest.TestCase):
         rows[-1]["charge"] = None
         self.assertIsNone(report.decision_metrics(rows)["free_USD/pass"])
 
+    def test_counts_each_effort_stage_and_a_saturated_session_once(self):
+        row = dict(self.trial("test", "sample", True), charge=0.013,
+                   stages=["screen:ok:4", "discovery:ok:5"] +
+                          ["intent:ok:3", "review:ok:4"] * 5 +
+                          ["intent:ok:3", "review:failed:4"])
+        result = report.decision_metrics([row, dict(row, stages=["route:ok:2"])])
+        self.assertEqual([result[k] for k in ("screen", "discovery", "route", "intent",
+                                             "review", "evidence", "at_limit", "failed")],
+                         [1, 1, 1, 6, 6, 0, 1, 1])
+
     def test_routing_counts_only_reached_branches(self):
         def case(name, eligible, accepted, correct):
             return {"run": "fast", "case": name, "model": "clairic-flash",

@@ -14,6 +14,15 @@ defmodule LemieuxSystemOne.Test do
   # and decoding all pass through the same ReqLLM steps as a real request.
   alias Lemieux.Extensions.SystemOne.Client
 
+  defmodule Efforts do
+    @moduledoc false
+    @behaviour Lemieux.Provider
+    @impl true
+    def run(provider, request, emit), do: Lemieux.Provider.run(provider, request, emit)
+    @impl true
+    def reasoning_efforts(_provider, _model), do: ["default", "low", "high"]
+  end
+
   def client do
     {:ok, pid} = Agent.start(fn -> {[], []} end)
 

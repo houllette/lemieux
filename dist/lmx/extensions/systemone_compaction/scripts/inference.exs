@@ -34,7 +34,7 @@ defmodule InferenceCampaign do
     codex_requests: :integer,
     jev_requests: :integer
   ]
-  @arms ~w(baseline fixed index deterministic adaptive batched always shadow low high discovery tree wide lexical staged effort evidence stub projection forecast lenient guarded plain_plan plan plan_adaptive plan_always focused focused_plan rules extract narrow cascade verify guided recheck review_gate parallel_plan lexical_join lexical_check tree_join checked_join)a
+  @arms ~w(baseline fixed index deterministic adaptive batched always shadow low high discovery tree wide lexical staged effort evidence stub projection forecast lenient guarded plain_plan plan plan_adaptive plan_always focused focused_plan rules extract narrow cascade verify guided recheck review_gate parallel_plan lexical_join lexical_check tree_join checked_join tree_low tree_high tree_once tree_batch tree_each)a
 
   @spec run(args :: [String.t()]) :: :ok
   def run(args) do
@@ -193,8 +193,11 @@ defmodule InferenceCampaign do
 
     order = Keyword.get(opts, :order, 0)
 
-    if Enum.any?(arms, &InferenceTrial.Directory.planned?/1) and source != InferenceTrial.Workflow,
-      do: raise("Directory plans require --workflow")
+    workflows = [:tree_low, :tree_high, :tree_once, :tree_batch, :tree_each]
+
+    if Enum.any?(arms, &(&1 in workflows or InferenceTrial.Directory.planned?(&1))) and
+         source != InferenceTrial.Workflow,
+       do: raise("Directory plans and tree effort controls require --workflow")
 
     if Enum.any?(arms, &(&1 in [:guided, :recheck, :review_gate])) and
          source not in [InferenceTrial.Holdout, InferenceTrial.Variable],

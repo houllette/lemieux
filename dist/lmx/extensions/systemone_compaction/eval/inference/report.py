@@ -8,7 +8,7 @@ import json
 import math
 import random
 import statistics as stats
-from collections import defaultdict
+from collections import Counter, defaultdict
 from fnmatch import fnmatchcase
 from functools import lru_cache
 from pathlib import Path
@@ -171,9 +171,14 @@ def decision_metrics(rows):
     costs = plus(*(r["charge"] for r in rows))
     extra = plus(*(r["decision_usd"] for r in rows))
     passes = total(rows, "pass")
+    calls = [s.split(":", 2) for r in rows for s in r["stages"]]
+    stages = Counter(name for name, _, _ in calls)
     return {
         "high": sum(e.count("high") for e in effort),
         "low": sum(e.count("low") for e in effort),
+        **{key: stages[key] for key in ("screen", "discovery", "route", "intent", "review", "evidence")},
+        "at_limit": sum(len(r["stages"]) == 14 for r in rows),
+        "failed": sum(status == "failed" for _, status, _ in calls),
         "decision_USD": extra,
         "decision_ms": sum(map(stage_ms, rows)),
         "free_USD/pass": (costs - extra) / passes if passes and None not in (costs, extra) else None,

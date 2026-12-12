@@ -465,6 +465,39 @@ defmodule InferenceTrialTest do
     end
   end
 
+  test "effort controls hold the same discovery tree and full log constant", ctx do
+    [f | _] = InferenceTrial.Workflow.cases(4)
+    [target] = f.required_tools
+    text = JSON.encode!(%{"answer" => f.answer, "sources" => f.refs})
+    intent = %{"complex" => {:noul, 0.95}, "verbatim" => {:noul, 0.01}}
+    review = %{"risk" => {:noul, 0.99}}
+    route = Map.merge(intent, review)
+
+    for {arm, expected, stages, votes} <- [
+          {:tree_low, "low", [], []},
+          {:tree_high, "high", [], []},
+          {:tree_once, "high", ~w(route), [route]},
+          {:tree_batch, "high", ~w(route route), [route, route]},
+          {:tree_each, "high", ~w(intent review intent review), [intent, review, intent, review]}
+        ] do
+      select_ops(ctx.client, [target])
+      Enum.each(votes, &Test.stub(ctx.client, &1))
+
+      calls = [
+        %{id: "read", name: "read", arguments: %{"path" => "incidents.log"}},
+        %{id: "query", name: target, arguments: %{}}
+      ]
+
+      script = Scripted.new([Scripted.tool_calls(calls), Scripted.complete(text)])
+      row = InferenceTrial.run(f, arm, %{settings(ctx, []) | provider: {Test.Efforts, script}})
+      assert row["pass"] and row["initial_hit"]
+      assert row["effort"] == [expected, expected]
+      assert Enum.map(row["decisions"], &hd/1) == ~w(screen discovery) ++ stages
+      assert row["compressed"] == 0 and row["omitted"] == 0
+      Test.verify!(ctx.client)
+    end
+  end
+
   test "a planned workflow can fall back to manual discovery without sending the log to Jev",
        ctx do
     [f | _] = InferenceTrial.Workflow.cases(1)

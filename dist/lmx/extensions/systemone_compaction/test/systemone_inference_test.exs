@@ -1,20 +1,13 @@
 defmodule LemieuxSystemOneInferenceTest do
   use ExUnit.Case, async: true
-  alias Lemieux.{Harness, Provider, RequestSnapshot, Session}
+  alias Lemieux.{Harness, RequestSnapshot, Session}
   alias Lemieux.Providers.Scripted
   alias Lemieux.Tools.Read
   alias LemieuxSystemOneInference, as: Inference
   alias LemieuxSystemOne.Test
+  alias LemieuxSystemOne.Test.Efforts
 
   @moduletag :tmp_dir
-
-  defmodule Efforts do
-    @behaviour Provider
-    @impl true
-    def run(provider, request, emit), do: Provider.run(provider, request, emit)
-    @impl true
-    def reasoning_efforts(_provider, _model), do: ["default", "low", "high"]
-  end
 
   setup %{tmp_dir: dir} do
     runtime = Module.concat(__MODULE__, "Instance#{System.unique_integer([:positive])}")
