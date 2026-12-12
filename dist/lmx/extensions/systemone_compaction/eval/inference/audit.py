@@ -4,7 +4,7 @@ import argparse
 import hashlib
 import json
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import report
@@ -217,11 +217,11 @@ def audit(root):
     check_replacements(sessions)
     check_trials(sessions)
     check_fields(records)
-    for r in sessions:
-        if r.get("excluded") and r["excluded"] == "missing usage":
-            print(f"Incomplete {r['run']}/{r['tag']} retained, excluded from pairs")
+    exclusions = Counter(r["excluded"] for r in sessions if r.get("excluded"))
     print(f"Checked {len(sessions)} session rows, {len(records)} field records "
           f"and {len(plan)} scheduled blocks")
+    for cause, count in sorted(exclusions.items()):
+        print(f"Retained {count} rows with {cause}, excluded from completed pairs")
     report.print_table(dict(route=k, **v) for k, v in usage(sessions, records).items())
 
 

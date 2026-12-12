@@ -7,6 +7,10 @@ eval/corpus/*/solutions/** linguist-vendored
 test/fixtures/** linguist-vendored
 examples/extensions/verifier/test/fixtures/** linguist-vendored
 
+# collect.py produces these per-trial tables. Keep the schedule, graders
+# and analysis visible when reviewing changes alongside thousands of rows.
+dist/lmx/extensions/systemone_compaction/eval/inference/results/*.csv linguist-generated
+
 # Every text file is checked out with LF line endings, on Windows too. The
 # installer's key line, signed fixtures and the notices templates are
 # compared byte for byte, and a Windows checkout's CRLF failed all of them in
