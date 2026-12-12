@@ -169,6 +169,11 @@ class MetricsTest(unittest.TestCase):
         ordered = dict(failed, arm="wide_ordered", stages=["wide:ok:3"])
         gates = report.directory_metrics([scored, ordered])
         self.assertEqual((gates["checks"], gates["assignments"], gates["escalated"]), (0, 1, 1))
+        parts = dict(base, arm="wide_parts", stages=["wide:ok:50", "service:ok:20", "role:ok:11"])
+        partial = dict(failed, arm="wide_fill", stages=["wide:ok:87", "role:ok:49"])
+        terms = dict(base, arm="wide_terms", stages=["wide:ok:77"])
+        fields = report.directory_metrics([parts, partial, terms])
+        self.assertEqual((fields["service"], fields["role"], fields["escalated"]), (1, 2, 1))
         with self.assertRaises(ValueError):
             report.directory_metrics([dict(base, requests="1")])
 
@@ -258,6 +263,27 @@ class MetricsTest(unittest.TestCase):
             self.assertEqual([r["pass"] for r in first], ["1", "0", "0"])
             with self.assertRaises(ValueError):
                 audit.check_plan(chain[:-1], plan)
+
+    def test_elapsed_recovery_includes_every_attempt_in_one_denominator(self):
+        base = dict(self.trial("tree", "x", False), charge=None, excluded="missing usage",
+                    tag="133836", run="cadence-sol-2-b", ms="200")
+        retry = dict(base, run="cadence-sol-2-c", ms="300")
+        last = dict(base, run="cadence-sol-2-d", excluded=None, ms="100", charge=0.01,
+                    **{"pass": "1"})
+        other = dict(last, tag="133837", ms="500")
+        result = report.attempt_metrics([last, base, other, retry])
+        self.assertEqual(result["first"], "1/2")
+        self.assertEqual(result["final"], "2/2")
+        self.assertEqual(result["interruptions"], 2)
+        self.assertEqual(result["generations"], 12)
+        self.assertEqual(result["decisions"], 4)
+        self.assertEqual(result["extra_ms"], 500)
+        self.assertEqual(result["p50"], 550)
+        self.assertEqual(result["p95"], 600)
+        self.assertIsNone(result["USD/pass"])
+        for partial in [[base, retry], [last, base], [retry, last]]:
+            with self.assertRaises(ValueError):
+                report.attempt_metrics(partial)
 
     def test_free_instant_decisions_remove_only_recorded_serial_time_and_cost(self):
         rows = [
@@ -369,6 +395,12 @@ class MetricsTest(unittest.TestCase):
         for r in rows:
             r.update(kind="logs", run="ci-trial")
         self.assertEqual(report.paired(rows, "base", "test")["families"], 1)
+
+    def test_paired_cues_share_one_workflow_family_for_each_service(self):
+        groups = [report.family(dict(kind="workflow", case="cue_" + suffix))
+                  for suffix in ("a_1", "a_2", "b_1")]
+        self.assertEqual(groups[0], groups[1])
+        self.assertNotEqual(groups[1], groups[2])
 
     def test_patch_families_follow_discovery_clusters_across_file_formats(self):
         cases = ["json-settings-repair", "ini-pool-sizes", "makefile-tab-separator",

@@ -6,6 +6,7 @@ defmodule InferenceTrial.Alignment do
   Fully resolved log entries can still be for the wrong jobs.
   """
   alias LemieuxSystemOneInference.Decision
+  alias InferenceTrial.Workflow
 
   @goal ~r/\ATrial \d+\. Diagnose incidents\.log for ([^.]+)\. Use the operations tools /
   @unclear ~r/[,;]|\b(two|both|except|not|or|instead|followed|before|after|each|all)\b/i
@@ -25,6 +26,32 @@ defmodule InferenceTrial.Alignment do
          parts when length(parts) == length(jobs) <- Regex.split(@split, goal) do
       align(arm, parts, jobs, user.id, context, scorer)
     else
+      _ -> :skip
+    end
+  end
+
+  # Matching "invoice rendering" to any invoice operation accepts a
+  # failure when the caller requested a simulation. Make independent
+  # decisions over the complete service and run vocabularies. Require
+  # an exact match to an operation the host already executed.
+  defp align(arm, parts, jobs, id, context, scorer)
+       when arm in [:wide_terms, :wide_parts, :wide_fill] do
+    policy = {arm, context, scorer, id}
+
+    Enum.reduce_while(parts, {[], jobs}, fn clause, {ordered, remaining} ->
+      with service when is_binary(service) <- identify(:service, clause, policy),
+           prefix = "ops__" <> service <> "_",
+           true <- Enum.any?(remaining, &String.starts_with?(&1.operation["name"], prefix)),
+           role when is_binary(role) <- identify(:role, clause, policy),
+           job when not is_nil(job) <-
+             Enum.find(remaining, &(&1.operation["name"] == prefix <> role)) do
+        {:cont, {[job | ordered], List.delete(remaining, job)}}
+      else
+        _ -> {:halt, :skip}
+      end
+    end)
+    |> case do
+      {ordered, []} -> {:ok, Enum.reverse(ordered)}
       _ -> :skip
     end
   end
@@ -56,6 +83,42 @@ defmodule InferenceTrial.Alignment do
 
       _ ->
         local.()
+    end
+  end
+
+  defp identify(dimension, clause, {arm, context, scorer, id}) do
+    labels = Workflow.categories(dimension)
+    local = if arm != :wide_parts, do: unique_match(labels, words(clause))
+
+    if local || arm == :wide_terms do
+      local
+    else
+      prompt =
+        case dimension do
+          :service ->
+            "Which service is named by this clause? Choose unknown if not uniquely specified."
+
+          :role ->
+            "Which run of the service is requested? Choose unknown if not uniquely specified."
+        end
+
+      rubric = {prompt, Map.put(labels, "unknown", "An ambiguous or missing match")}
+      state = %{"clause" => clause}
+
+      case Decision.pick(context, scorer, to_string(dimension), id, state, rubric) do
+        {:ok, label} when is_map_key(labels, label) -> label
+        _ -> nil
+      end
+    end
+  end
+
+  defp unique_match(labels, terms) do
+    scores =
+      for {id, name} <- labels, do: {MapSet.size(MapSet.intersection(words(name), terms)), id}
+
+    case Enum.sort(scores, :desc) do
+      [{best, id}, {next, _} | _] when best > next -> id
+      _ -> nil
     end
   end
 

@@ -175,6 +175,97 @@ defmodule InferenceTrialTest do
     Test.verify!(ctx.client)
   end
 
+  test "a fresh pair for each service changes the requested run while keeping all decoys" do
+    tasks = InferenceTrial.Workflow.cases(6)
+    assert length(tasks) == 40
+    new = Enum.filter(tasks, &String.starts_with?(&1.name, "cue_"))
+    assert length(new) == 16
+    assert Enum.all?(new, &(length(&1.required_tools) == 1 and length(&1.catalog) == 64))
+
+    groups = Enum.group_by(new, &String.slice(&1.name, 0, 5))
+    assert map_size(groups) == 8
+    service = fn f -> f.required_tools |> hd() |> String.split("_") |> Enum.at(2) end
+
+    for {_, pair} <- groups do
+      assert [a, b] = pair
+      assert a.required_tools != b.required_tools
+      assert service.(a) == service.(b)
+      assert a.catalog == b.catalog
+    end
+  end
+
+  test "separate service and run choices can veto a fully grounded answer", ctx do
+    f = Enum.find(InferenceTrial.Workflow.cases(6), &(&1.name == "invoices"))
+    [right] = f.required_tools
+
+    for operation <- [right, "ops__slip_failure"] do
+      wide(ctx.client, [operation])
+      choose(ctx.client, "slip")
+      choose(ctx.client, "preview")
+      row = InferenceTrial.run(f, :wide_parts, settings(ctx, ["escalate"]))
+      assert row["pass"] == (operation == right)
+      assert row["direct"] == if(operation == right, do: 1, else: 0)
+      assert Enum.map(row["decisions"], &hd/1) == ~w(wide service role)
+    end
+
+    for req <- Test.requests(ctx.client) do
+      body = JSON.decode!(IO.iodata_to_binary(req.body))
+
+      if body["questions"]["pick"] do
+        assert body["state"] == %{"clause" => "the most recent invoice rendering simulation"}
+        assert map_size(body["questions"]["pick"]["criteria"]) == 9
+      end
+    end
+
+    Test.verify!(ctx.client)
+  end
+
+  test "the host can check exact terms, fill just the ambiguous dimension, or decline", ctx do
+    tasks = InferenceTrial.Workflow.cases(6)
+    f = Enum.find(tasks, &(&1.name == "review_pair"))
+    wide(ctx.client, f.required_tools)
+    direct = InferenceTrial.run(f, :wide_terms, settings(ctx, ["unused"]))
+    assert direct["pass"] and direct["direct"] == 1
+    assert [["wide", "ok", _]] = direct["decisions"]
+
+    invoice = Enum.find(tasks, &(&1.name == "invoices"))
+    wide(ctx.client, invoice.required_tools)
+    decline = InferenceTrial.run(invoice, :wide_terms, settings(ctx, ["escalate"]))
+    assert decline["direct"] == 0 and decline["requests"] == 1
+
+    wide(ctx.client, invoice.required_tools)
+    choose(ctx.client, "preview")
+    fill = InferenceTrial.run(invoice, :wide_fill, settings(ctx, ["unused"]))
+    assert fill["pass"] and fill["direct"] == 1
+    assert Enum.map(fill["decisions"], &hd/1) == ~w(wide role)
+
+    wide(ctx.client, invoice.required_tools)
+    choose(ctx.client, "unknown")
+    skip = InferenceTrial.run(invoice, :wide_parts, settings(ctx, ["escalate"]))
+    assert skip["direct"] == 0 and skip["requests"] == 1
+    assert Enum.map(skip["decisions"], &hd/1) == ~w(wide service)
+    Test.verify!(ctx.client)
+  end
+
+  defp wide(client, names) do
+    Test.stub_callback(client, fn req ->
+      tools = JSON.decode!(IO.iodata_to_binary(req.body))["state"]["tools"]
+
+      {:answers,
+       Map.new(tools, fn {key, t} ->
+         {key, {:noul, if(t["name"] in names, do: 0.99, else: 0.01)}}
+       end)}
+    end)
+  end
+
+  defp choose(client, label) do
+    Test.stub_response(client, %{
+      "model" => "jev-latest",
+      "usage" => %{"input_tokens" => 100, "output_tokens" => 3},
+      "answers" => %{"pick" => %{"type" => "choice", "choice" => label}}
+    })
+  end
+
   test "the format audit uses the same references as the read-only directory task" do
     expected =
       Map.new(InferenceTrial.Workflow.cases(3), fn f ->

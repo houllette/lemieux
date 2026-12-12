@@ -15,7 +15,7 @@ defmodule InferenceTrial.Directory do
   alias Lemieux.{Harness, Request, Tool}
   alias LemieuxSystemOneInference.Decision
 
-  @ordered ~w(lexical_ordered ordered_join scored_join hybrid_join wide_ordered)a
+  @ordered ~w(lexical_ordered ordered_join scored_join hybrid_join wide_ordered wide_parts wide_terms wide_fill)a
   @arms @ordered ++
           [:parallel_plan, :wide_plan, :lexical_join, :lexical_check, :tree_join, :checked_join]
 

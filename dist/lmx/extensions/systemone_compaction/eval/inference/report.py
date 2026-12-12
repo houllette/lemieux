@@ -17,11 +17,15 @@ from pathlib import Path
 # No conversion of local runtime to a cloud latency is justified.
 RATES = {"clairic-flash": 0.10, "clairic": 0.24}
 RESTARTS = {
-    ("history-terra", "15213"): "history-terra-b",
     ("cadence-luna-7", "132927"): "cadence-luna-7-b",
     ("cadence-sol-2", "133831"): "cadence-sol-2-b",
     ("cadence-sol-2-b", "133836"): "cadence-sol-2-c",
     ("cadence-sol-2-c", "133836"): "cadence-sol-2-d",
+    ("cadence-sol-4", "133867"): "cadence-sol-4-b",
+    ("cadence-sol-6", "133913"): "cadence-sol-6-b",
+    ("cadence-sol-7", "133921"): "cadence-sol-7-b",
+    ("cadence-sol-8", "133945"): "cadence-sol-8-b",
+    ("history-terra", "15213"): "history-terra-b",
 }
 
 
@@ -146,6 +150,37 @@ def metrics(rows):
         "first": stats.median(int(r["first_ms"]) for r in rows),
         "critical": total(rows, "critical_omission"),
         "recoveries": total(rows, "recovery_reads"),
+    }
+
+
+def attempt_metrics(rows):
+    """Charge all attempts. Each original task contributes one elapsed time."""
+    previous = {(tail, key[1]): key for key, tail in RESTARTS.items()}
+    pending = unique((r for r in rows if r.get("excluded")), ["run", "tag"])
+    finished = [r for r in rows if not r.get("excluded")]
+    durations = []
+    first = extra = 0
+    for row in finished:
+        key = row["run"], row["tag"]
+        elapsed = int(row["ms"])
+        while key in previous:
+            key = previous[key]
+            row = pending.pop(key, None)
+            if row is None:
+                raise ValueError("Include all attempts from the same block")
+            extra += int(row["ms"])
+            elapsed += int(row["ms"])
+        durations.append(elapsed)
+        first += int(row["pass"])
+    if pending:
+        raise ValueError("Include the completed restart for every interruption")
+    counts = metrics(rows)
+    return {
+        "first": f"{first}/{len(finished)}", "final": f"{total(finished, 'pass')}/{len(finished)}",
+        "interruptions": len(rows) - len(finished), "extra_ms": extra,
+        "generations": counts["generations"], "decisions": counts["decisions"],
+        "USD/pass": counts["USD/pass"] if len(rows) == len(finished) else None,
+        "p50": stats.median(durations), "p95": p95(durations),
     }
 
 
@@ -308,7 +343,8 @@ def fence_only(r):
 
 def directory_metrics(rows):
     conditional = {"lexical_join", "lexical_check", "tree_join", "checked_join", "lexical_ordered",
-                   "ordered_join", "scored_join", "hybrid_join", "wide_ordered"}
+                   "ordered_join", "scored_join", "hybrid_join", "wide_ordered", "wide_terms",
+                   "wide_parts", "wide_fill"}
     direct = [r for r in rows if r["direct"] == "1"]
     if any(r["planned"] != "1" or r["requests"] != "0" or r["arm"] not in conditional
            for r in direct):
@@ -319,6 +355,8 @@ def directory_metrics(rows):
                        for name in (r["tools"] or "").split("|")),
         "checks": sum(d.startswith("coverage:") for r in rows for d in r["stages"]),
         "assignments": sum(d.startswith("assignment:") for r in rows for d in r["stages"]),
+        "service": sum(d.startswith("service:") for r in rows for d in r["stages"]),
+        "role": sum(d.startswith("role:") for r in rows for d in r["stages"]),
         "direct": len(direct), "wrong": len(direct) - total(direct, "pass"),
         "escalated": sum(r["arm"] in conditional and int(r["requests"]) > 0 for r in rows),
         "fence_only": sum(map(fence_only, rows)) if all(r["variant"] == "3" for r in rows) else None,
@@ -342,6 +380,8 @@ def review_metrics(rows):
 
 
 def family(r):
+    if r["kind"] == "workflow" and r["case"].startswith("cue_"):
+        return "workflow", r["case"].rsplit("_", 1)[0]
     if r["kind"] == "corpus":
         return "corpus", r["case"].split("-", 1)[0]
     if r["kind"] == "patch":
@@ -621,10 +661,10 @@ def main(argv=None):
     p.add_argument("--arms", nargs="+")
     p.add_argument("--group", default="arm", help="Comma-separated group columns")
     details = {"catalog": catalog_metrics, "corpus": corpus_metrics, "decisions": decision_metrics,
-               "tiers": tier_metrics,
+               "tiers": tier_metrics, "attempts": attempt_metrics,
                "typed": typed_metrics, "review": review_metrics, "directory": directory_metrics}
     p.add_argument("--detail", choices=details,
-                   help="Break down catalogs, decisions, model routing, evidence, extraction or drafts")
+                   help="Break down attempts, catalogs, decisions, routing, evidence, extraction or drafts")
     p.add_argument("--pair", nargs=2, metavar=("CONTROL", "CANDIDATE"))
     p.add_argument("--mix", type=int, nargs=3, metavar=("LOGS", "MCP", "SHORT"),
                    help="Reweight matched session arms by the expected number of tasks of each kind")
@@ -637,6 +677,8 @@ def main(argv=None):
     p.add_argument("--compare", help="Use matched standalone control for break-even estimates")
     p.add_argument("--policy", choices=["qualified", "spans", "confirmed"], default="confirmed")
     args = p.parse_args(argv)
+    if args.detail == "attempts" and (args.first_attempt or args.pair):
+        p.error("Use --detail attempts on all attempts and without --pair")
     if args.mix and (args.fields or args.cascade or args.chain or args.pair or args.detail or args.kind):
         p.error("Use --mix with session runs and arms only")
     if not args.cascade and (args.compare or args.replay or args.policy != "confirmed"):
@@ -659,7 +701,9 @@ def main(argv=None):
     if args.first_attempt:
         source = first_attempts(source)
     filtered = [r for r in source if any(fnmatchcase(r["run"], g) for g in args.runs)
-                and not r.get("excluded") and (not args.kind or r["kind"] == args.kind)
+                and (not r.get("excluded") or
+                     (args.detail == "attempts" and r["excluded"] == "missing usage"))
+                and (not args.kind or r["kind"] == args.kind)
                 and (args.detail != "catalog" or r["kind"] in ("mcp", "selection", "workflow"))
                 and (args.detail != "corpus" or "exact" in r)
                 and (args.detail != "directory" or r["kind"] == "workflow")

@@ -200,7 +200,7 @@ defmodule InferenceTrial do
         a when a in [:lexical_join, :lexical_check, :lexical_ordered] ->
           {:deterministic, [:log_runs, :discovery]}
 
-        a when a in [:wide_plan, :wide_ordered] ->
+        a when a in [:wide_plan, :wide_ordered, :wide_parts, :wide_terms, :wide_fill] ->
           {:batched, [:log_runs, :wide_discovery]}
 
         a

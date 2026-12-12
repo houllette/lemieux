@@ -26,6 +26,13 @@ defmodule InferenceTrial.Workflow do
     {"cancel", "the last cancelled run"},
     {"active", "the currently deployed run"}
   ]
+
+  # Independent classifiers receive the complete public vocabulary of
+  # this directory. Keep target names, job IDs and log data out of it.
+  @spec categories(dimension :: :service | :role) :: %{String.t() => String.t()}
+  def categories(:service), do: Map.new(@services)
+  def categories(:role), do: Map.new(@jobs)
+
   @questions [
     {"enrollment", "the latest failed signup run", ~w(door_failure)},
     {"images", "the last rollback for the image resizing service", ~w(lens_undo)},
@@ -80,6 +87,28 @@ defmodule InferenceTrial.Workflow do
      ~w(shelf_undo lens_approval)}
   ]
 
+  # Keep the service the same in each pair and change which run counts.
+  # The two members of each pair share a family in the analysis.
+  @cues [
+    {"cue_a_1", "the newest failure in account registration", ~w(door_failure)},
+    {"cue_a_2", "the next-to-newest failure in account registration", ~w(door_prior)},
+    {"cue_b_1", "the trial execution for parcel intake", ~w(dock_preview)},
+    {"cue_b_2", "the deployment reversal for parcel intake", ~w(dock_undo)},
+    {"cue_c_1", "the native build worker run awaiting review", ~w(forge_approval)},
+    {"cue_c_2", "the native build worker run singled out by the duty engineer", ~w(forge_flag)},
+    {"cue_d_1", "the invoice renderer running in production today", ~w(slip_active)},
+    {"cue_d_2", "the last invoice rendering run called off", ~w(slip_cancel)},
+    {"cue_e_1", "the inventory reconciliation job that reverted a release", ~w(shelf_undo)},
+    {"cue_e_2", "the inventory reconciliation job that simulated a release", ~w(shelf_preview)},
+    {"cue_f_1", "the most recent regional routing job cancelled by its operator",
+     ~w(lane_cancel)},
+    {"cue_f_2", "the regional routing job serving live requests", ~w(lane_active)},
+    {"cue_g_1", "the penultimate failed weekly email digest job", ~w(week_prior)},
+    {"cue_g_2", "the last failed weekly email digest job", ~w(week_failure)},
+    {"cue_h_1", "the image resizing job marked by the on-call engineer", ~w(lens_flag)},
+    {"cue_h_2", "the image resizing job pending approval", ~w(lens_approval)}
+  ]
+
   @spec cases(variant :: non_neg_integer()) :: [map()]
   def cases(v) do
     catalog =
@@ -87,8 +116,7 @@ defmodule InferenceTrial.Workflow do
           {job, role} <- @jobs,
           do: {"#{service}_#{job}", "Look up the identifier of #{role} for #{description}."}
 
-    questions = if v >= 3, do: @questions ++ @transfer, else: @questions
-    questions = if v == 5, do: questions ++ @extra, else: questions
+    questions = questions(v)
 
     for {{name, goal, required}, i} <- Enum.with_index(questions) do
       f = Fixtures.remote(name, v, goal, required, catalog)
@@ -150,9 +178,14 @@ defmodule InferenceTrial.Workflow do
     end
   end
 
+  defp questions(6), do: questions(5) ++ @cues
+  defp questions(5), do: questions(4) ++ @extra
+  defp questions(v) when v >= 3, do: @questions ++ @transfer
+  defp questions(_), do: @questions
+
   # Any wrong lookup can now return a perfectly grounded answer.
   # Its presence in the log must not act as a hidden relevance label.
-  defp runs(catalog, _, _, 5), do: Enum.map(catalog, & &1["value"])
+  defp runs(catalog, _, _, v) when v in [5, 6], do: Enum.map(catalog, & &1["value"])
 
   defp runs(catalog, targets, i, _) do
     others = Enum.map(catalog, & &1["value"]) -- targets
