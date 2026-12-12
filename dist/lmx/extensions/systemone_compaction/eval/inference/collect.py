@@ -53,7 +53,10 @@ def trial(run, r):
     )
     # An interrupted request may have no usage record. Zero would imply
     # a known price even though the provider may have received the request.
+    row["partial_usd"] = None
     if not r["complete"]:
+        if row["usd"]:
+            row["partial_usd"] = row["usd"]
         row["usd"] = None
     # All seven files were already read in the scripted history. Early
     # rows counted repeats within the final prompt only.

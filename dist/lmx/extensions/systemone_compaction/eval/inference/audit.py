@@ -113,6 +113,10 @@ def check_trials(rows):
             check_price(r, r["model"], "", int(r["requests"]))
             if r.get("warmup_usd") is not None:
                 check_price(r, r["model"], "warmup_", int(r["warmup_requests"]))
+        if r.get("partial_usd") is not None:
+            if r["complete"] == "1" or r["usd"] is not None:
+                raise ValueError(f"Partial charge on a priced session {where}")
+            check_price(dict(r, usd=r["partial_usd"]), r["model"], "", int(r["requests"]))
         if r["kind"] == "history" and "warmup_requests" not in r:
             raise ValueError(f"Missing history detail {where}")
         if r["kind"] in ("corpus", "workflow") or r["run"].startswith("ci-"):
@@ -175,6 +179,8 @@ def usage(sessions, records):
         price = row.get(prefix + "usd") if model in PRICES else None
         if price is None:
             counts["unpriced"] += calls
+            if not prefix and model in PRICES and row.get("partial_usd") is not None:
+                costs[model].append(float(row["partial_usd"]))
         else:
             costs[model].append(float(price))
 

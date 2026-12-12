@@ -48,6 +48,19 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(usage["clairic"]["in"], 80)
         self.assertIsNone(usage["clairic"]["known_USD"])
 
+    def test_partial_attempt_preserves_known_usage_without_pricing_the_whole_session(self):
+        raw = dict(model="openai_codex:gpt-6.2-sol", kind="workflow", requests=3,
+                   main=dict(input_tokens=2801, output_tokens=76, cost_usd=0.006362),
+                   decision_usage={}, complete=False, decisions=[], tools=[], effort=[])
+        row = collect.trial("interrupted", raw)
+        self.assertIsNone(row["usd"])
+        self.assertEqual(row["partial_usd"], 0.006362)
+        complete = collect.trial("done", dict(raw, complete=True))
+        self.assertIsNone(complete["partial_usd"])
+        result = audit.usage([dict(row, scorer="jev", stages=[])], [])[raw["model"]]
+        self.assertEqual(result["known_USD"], 0.006362)
+        self.assertEqual(result["unpriced"], 3)
+
     def test_missing_tariffs_fail_closed_and_every_attempt_costs(self):
         rows = [self.trial("test", name, ok) for name, ok in [("a", True), ("b", False)]]
         for r in rows:

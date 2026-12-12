@@ -19,6 +19,7 @@ RATES = {"clairic-flash": 0.10, "clairic": 0.24}
 RESTARTS = {
     ("history-terra", "15213"): "history-terra-b",
     ("cadence-luna-7", "132927"): "cadence-luna-7-b",
+    ("cadence-sol-2", "133831"): "cadence-sol-2-b",
 }
 
 
