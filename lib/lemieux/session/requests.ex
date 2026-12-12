@@ -83,13 +83,32 @@ defmodule Lemieux.Session.Requests do
       hooks = state.hooks
       # Extensions that read inputs here must see the same effective tool policy.
       context =
-        Prompts.hook_context(state) |> Map.put(:retry, state.retry_note) |> Map.put(:hooks, hooks)
+        state
+        |> Prompts.hook_context()
+        |> Map.put(:prompt_entry, prompt_entry(state.reversed_entries))
+        |> Map.put(:retry, state.retry_note)
+        |> Map.put(:hooks, hooks)
 
       Prompts.start_hook(state, {:prepare_next_turn, request}, fn ->
         prepare_request(hooks, request, context)
       end)
     else
       dispatch_request(state, request)
+    end
+  end
+
+  # Bind the committed entry before a hook can append a user-shaped
+  # instruction. Supply identity only. The effective request remains the
+  # sole source of text, even when a later hook has redacted the prompt.
+  defp prompt_entry(entries) do
+    entry = Enum.find(entries, &(&1.type == :user))
+
+    if entry do
+      %{
+        id: entry.id,
+        digest: RequestSnapshot.entry_digest(entry),
+        authored?: entry.meta["synthetic"] != true and is_nil(entry.meta["authored_ranges"])
+      }
     end
   end
 

@@ -23,6 +23,7 @@ defmodule Lemieux.Telemetry do
     * `[:lemieux, :provider_limiter, :wait, :start | :stop | :exception]`
     * `[:lemieux, :tool, :call, :start | :stop]`
     * `[:lemieux, :compaction, :start | :stop]`
+    * `[:lemieux, :inference, :decision]` — outcome or skip reason, measured bytes, latency and known cost.
     * `[:lemieux, :session, :cancel]`
     * `[:lemieux, :subagent, :admission, :start | :stop]` — how long a child
       waited between reservation and a runtime slot.
@@ -96,6 +97,7 @@ defmodule Lemieux.Telemetry do
           {[:provider_limiter, :wait], [:start, :stop, :exception]},
           {[:tool, :call], [:start, :stop]},
           {[:compaction], [:start, :stop]},
+          {[:inference, :decision], [nil]},
           {[:session, :cancel], [nil]},
           {[:subagent, :admission], [:start, :stop]},
           {[:subagent, :cancel], [:start, :stop]},

@@ -82,7 +82,8 @@ defmodule Lemieux.CLI.ConfigReload do
       not Keyword.has_key?(opts, :profile) and options.extension_profile == nil and
         not options.build_ext and
         "systemone_compaction" not in Config.get(options.config, "disabled_extensions", []) and
-        SystemOneInference.mode(options.config) in ["off", "deterministic"]
+        (SystemOneInference.mode(options.config) in ["off", "deterministic"] or
+           is_nil(Config.get(options.config, "systemone_inference", %{})["provider"]))
 
     base = Session.request_hooks(session) |> Enum.reject(&systemone_hook?/1)
 

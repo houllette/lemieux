@@ -953,7 +953,6 @@ defmodule Lemieux.CLI.Runtime do
            if(context.interactive? and not profile?, do: Lemieux.CLI.SessionSummary)
        )
        |> enabled_extensions(disabled, opts)
-       |> SystemOneInference.discovery(inference)
        |> Enum.concat(if(inference, do: [systemone_inference: inference], else: []))
        |> then(fn extensions ->
          if systemone, do: extensions ++ [{:systemone, systemone}], else: extensions
@@ -1052,6 +1051,10 @@ defmodule Lemieux.CLI.Runtime do
     Lemieux.Extensions.coding(context.model, context.provider,
       hooks: hooks(options, opts, context),
       mcp: mcp(options, context),
+      # The CLI resolves these same two extensions below, after accounting
+      # for profiles, disabled extensions and the context window.
+      mcp_discovery: false,
+      systemone_inference: false,
       profile: Keyword.get(opts, :profile),
       interactive: interactive?(options, context),
       web: web,

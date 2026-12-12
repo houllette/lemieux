@@ -1,8 +1,10 @@
-defmodule LemieuxSystemOneInference.ExtractionTest do
+defmodule Lemieux.Extensions.SystemOne.ExtractionTest do
   use ExUnit.Case, async: true
 
+  alias Lemieux.Extensions.SystemOne.Extraction
+  alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias LemieuxSystemOneInference.Extraction
+  alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
   @state "α service X-34 timed out after 162 ms"
@@ -44,9 +46,9 @@ defmodule LemieuxSystemOneInference.ExtractionTest do
     {:ok, session} =
       Lemieux.start_session(
         supervisor: runtime,
-        provider: Lemieux.Providers.Scripted.new([]),
+        provider: Scripted.new([]),
         model: "test:model",
-        store: Lemieux.Store.JSONL.new(dir)
+        store: JSONL.new(dir)
       )
 
     owner = self()
@@ -107,6 +109,24 @@ defmodule LemieuxSystemOneInference.ExtractionTest do
     assert Session.budget(ctx.session).spent_usd == nil
     assert :skip = Extraction.ask(ctx, @state, @fields, opts)
     refute_received {:extract, _, _}
+  end
+
+  test "a grouped integer cannot be sliced into a different quantity" do
+    fields = Map.take(@fields, ["ms"])
+
+    for separator <- [" ", "'", "’", ",", "\u202f", "\u2009", "\u00a0", "٬"] do
+      for {state, span} <- [{"1#{separator}162 ms", [2, 5]}, {"162#{separator}000 ms", [0, 3]}] do
+        reply = %{response() | "answers" => %{"ms" => answer(162, "number", span)}}
+
+        assert {:ok, %{"ms" => :uncertain}} =
+                 Extraction.validate(state, fields, reply, "local-extract")
+      end
+    end
+
+    reply = %{response() | "answers" => %{"ms" => answer(162, "number", [0, 3])}}
+
+    assert {:ok, %{"ms" => {:span, 162, _}}} =
+             Extraction.validate("162. Next", fields, reply, "local-extract")
   end
 
   test "a low-confidence or partial match is uncertain and never releases a proposed value" do

@@ -1,6 +1,12 @@
-defmodule LemieuxSystemOneInference do
+defmodule Lemieux.Extensions.SystemOne.Inference do
   @moduledoc """
-  Opt-in, request-local decisions around a fixed Lemieux reasoning model.
+  Automatic, request-local savings around a fixed reasoning model.
+
+  The coding recipe uses *auto*. Without a destination it encodes repeated
+  lines locally and can suggest one unambiguous match from a hidden MCP
+  catalog. A provider or client authorizes one wide round per eligible
+  prompt, sending the goal, names and short descriptions only. No provider
+  is inferred from compaction settings, a key or the generation model.
 
   Choose a mode and explicit features. Use `:discovery` for tool selection
   or `:wide_discovery` for a single initial batch of up to 64 operations
@@ -19,19 +25,19 @@ defmodule LemieuxSystemOneInference do
     * `:batched` asks the intent and risk questions together.
     * `:shadow` evaluates the always policy without changing the request.
 
-  A failure falls back to the ordinary request. No decision changes the
-  provider or model, authorizes an action, edits stored messages or generates
-  a final answer. For MCP, also pass `selector(opts)` to the discovery
-  extension. This keeps its schema selection and authorization together.
+  The MCP discovery extension consumes the recommendation only while it
+  hides schemas. Its own explicit selector wins. Only the original tools
+  can execute and all of their authorization checks still apply. A ranking
+  failure preserves the original evidence. Independent local encoding can
+  still run when a remote effort decision fails.
   """
   @behaviour Lemieux.Extension
   import Kernel, except: [apply: 2]
 
-  alias Lemieux.{Entry, Harness, Session}
-  alias LemieuxSystemOne.Scorer
-  alias LemieuxSystemOneInference.{Decision, Discovery, Evidence}
+  alias Lemieux.Extensions.SystemOne.{Decision, Discovery, Evidence, Scorer}
+  alias Lemieux.{Harness, Session}
 
-  @modes [:deterministic, :adaptive, :always, :batched, :shadow]
+  @modes [:auto, :deterministic, :adaptive, :always, :batched, :shadow]
   @features [:evidence, :log_runs, :discovery, :wide_discovery, :effort]
   @view "systemone_inference.view"
   @options ~w(mode features provider client max_evaluations timeout_ms max_cost_usd
@@ -40,56 +46,92 @@ defmodule LemieuxSystemOneInference do
   @impl true
   @spec init(opts :: keyword()) :: {:ok, keyword()} | {:error, String.t()}
   def init(opts) do
-    unless Keyword.keyword?(opts) and Keyword.drop(opts, @options) == [] and opts[:mode] in @modes do
-      raise ArgumentError, "choose a System One inference mode and known options"
+    unless Keyword.keyword?(opts) and Keyword.drop(opts, @options) == [] do
+      raise ArgumentError, "choose known System One inference options"
     end
 
-    features = opts[:features]
+    opts = Keyword.merge([mode: :auto, max_evaluations: 24, timeout_ms: 2_000], opts)
+    remote? = not is_nil(opts[:provider] || opts[:client])
+    validate_limits!(opts)
+    validate_provider!(opts)
 
-    unless is_list(features) and features != [] and features -- @features == [] and
-             not (:evidence in features and :log_runs in features) do
-      raise ArgumentError,
-            "choose unique discovery, effort and log features (log_runs or evidence)"
+    with {:ok, features} <- features(opts[:mode], opts[:features], remote?) do
+      {:ok, Keyword.put(opts, :features, features)}
     end
+  rescue
+    error in ArgumentError -> {:error, Exception.message(error)}
+  end
 
-    if :wide_discovery in features and (:discovery in features or opts[:mode] == :deterministic) do
-      raise ArgumentError, "wide_discovery requires a scored mode and excludes discovery"
+  # CLI validation runs before looking up credentials. Both hosts resolve
+  # the same defaults and reject combinations which cannot do anything.
+  @doc false
+  @spec features(mode :: atom(), requested :: list() | nil, remote? :: boolean()) ::
+          {:ok, [atom()]} | {:error, String.t()}
+  def features(:auto, nil, true), do: {:ok, [:log_runs, :wide_discovery]}
+  def features(:auto, nil, false), do: {:ok, [:log_runs, :discovery]}
+
+  def features(mode, [_ | _] = features, remote?) when mode in @modes do
+    cond do
+      features -- @features != [] ->
+        {:error, "choose known features once each"}
+
+      :log_runs in features and :evidence in features ->
+        {:error, "choose one log policy"}
+
+      :wide_discovery in features and :discovery in features ->
+        {:error, "choose one discovery policy"}
+
+      true ->
+        check_policy(mode, features, remote?)
     end
+  end
 
-    opts = opts |> Keyword.put_new(:max_evaluations, 24) |> Keyword.put_new(:timeout_ms, 2_000)
+  def features(_, _, _), do: {:error, "choose a mode and its features"}
 
-    unless opts[:max_evaluations] in 1..256 and opts[:timeout_ms] in 1..60_000 do
-      raise ArgumentError, "max_evaluations must be 1..256 and timeout_ms 1..60000"
+  defp check_policy(mode, features, remote?) do
+    cond do
+      mode == :auto and Enum.any?(features, &(&1 in [:effort, :evidence])) ->
+        {:error, "effort and evidence require an explicit mode"}
+
+      mode == :deterministic and Enum.any?(features, &(&1 in [:effort, :wide_discovery])) ->
+        {:error, "effort and wide_discovery require a scored mode"}
+
+      :wide_discovery in features and not remote? ->
+        {:error, "wide_discovery requires an explicit provider or client"}
+
+      true ->
+        {:ok, features}
     end
+  end
 
+  defp validate_provider!(opts) do
     if opts[:client] && opts[:provider] do
       raise ArgumentError, "choose only one System One client or provider"
     end
 
     Scorer.validate_provider!(opts[:provider])
 
-    if opts[:mode] != :deterministic and is_nil(Scorer.client(opts)) do
+    requires_client? =
+      opts[:mode] not in [:auto, :deterministic] or not is_nil(opts[:client]) or
+        not is_nil(opts[:provider])
+
+    if requires_client? and is_nil(Scorer.client(opts)) do
       raise ArgumentError, "System One inference requires an explicit provider or client"
     end
+  end
 
-    for key <- [:max_cost_usd, :reservation_per_call_usd, :input_per_million, :output_per_million] do
-      value = opts[key]
-
-      unless is_nil(value) or (is_number(value) and value >= 0) do
-        raise ArgumentError, "#{key} must be non-negative"
-      end
+  defp validate_limits!(opts) do
+    unless opts[:max_evaluations] in 1..256 and opts[:timeout_ms] in 1..60_000 do
+      raise ArgumentError, "max_evaluations must be 1..256 and timeout_ms 1..60000"
     end
 
+    unless Scorer.valid_costs?(opts), do: raise(ArgumentError, "costs must be non-negative")
     cap = opts[:max_cost_usd]
     reservation = opts[:reservation_per_call_usd]
 
     if cap && not (is_number(reservation) and reservation > 0 and reservation <= cap) do
       raise ArgumentError, "a cost limit requires a positive reservation within the cap"
     end
-
-    {:ok, opts}
-  rescue
-    error in ArgumentError -> {:error, Exception.message(error)}
   end
 
   @impl true
@@ -109,6 +151,12 @@ defmodule LemieuxSystemOneInference do
   @impl true
   @spec apply(harness :: Harness.t(), opts :: keyword()) :: Harness.t()
   def apply(harness, opts) do
+    harness =
+      case recommendation(opts) do
+        nil -> harness
+        recommend -> Harness.append_hooks(harness, recommend_tools: recommend)
+      end
+
     if Enum.any?(opts[:features], &(&1 in [:log_runs, :evidence, :effort])) do
       Harness.append_hooks(harness, prepare_next_turn: &prepare(&1, &2, opts))
     else
@@ -120,48 +168,30 @@ defmodule LemieuxSystemOneInference do
   @spec selector(opts :: keyword()) :: function() | nil
   def selector(opts) do
     case init(opts) do
-      {:ok, validated} ->
-        if Enum.any?(validated[:features], &(&1 in [:discovery, :wide_discovery])) do
-          fn request, context, limit ->
-            case prompt(request, context) do
-              {user, active} -> Discovery.select(request, user, active, context, validated, limit)
-              nil -> :manual
-            end
-          end
-        end
-
-      {:error, reason} ->
-        raise ArgumentError, reason
+      {:ok, validated} -> recommendation(validated)
+      {:error, reason} -> raise ArgumentError, reason
     end
   end
 
-  defp prompt(request, context) do
-    if Decision.root_prompt?(context) do
-      recent = Enum.reverse(request.entries)
-      {tail, prompt} = Enum.split_while(recent, &(&1.type != :user))
+  defp recommendation(opts) do
+    if Enum.any?(opts[:features], &(&1 in [:discovery, :wide_discovery])) do
+      &recommend(&1, &2, &3, opts)
+    end
+  end
 
-      case prompt do
-        [%Entry{payload: %{"text" => goal} = payload} = user | _]
-        when is_binary(goal) and byte_size(goal) in 1..2000 and
-               not is_map_key(payload, "stop_hook") and not is_map_key(payload, "source") ->
-          active = tail |> Enum.filter(&(&1.type in [:tool_result, :assistant])) |> Enum.reverse()
-          {user, active}
-
-        _ ->
-          nil
-      end
+  defp recommend(request, context, limit, opts) do
+    case Decision.prompt(request, context) do
+      {user, active} -> Discovery.select(request, user, active, context, opts, limit)
+      nil -> :manual
     end
   end
 
   defp prepare(request, context, opts) do
-    with {user, active} <- prompt(request, context),
+    with {user, active} <- Decision.prompt(request, context),
          efforts = efforts(request, context, opts),
          {:ok, verdict} <- route(user, active, context, opts, efforts) do
-      effort = effort(verdict, efforts)
-
       {projected, views} = project(request, user, active, context, opts, verdict)
-
-      commit(request, projected, effort, views, context, opts)
+      commit(request, projected, effort(verdict, efforts), views, context, opts)
     else
       _ -> {:ok, request}
     end
@@ -187,7 +217,10 @@ defmodule LemieuxSystemOneInference do
     if :effort in opts[:features] and
          request.params[:reasoning_effort] in [nil, "default", :default] do
       info = Session.info(context.session)
-      if info.model == request.model, do: info.reasoning_efforts, else: []
+
+      if info.model == request.model,
+        do: Enum.filter(info.reasoning_efforts, &(&1 in ["low", "high"])),
+        else: []
     else
       []
     end
@@ -202,12 +235,19 @@ defmodule LemieuxSystemOneInference do
   @local %{"verbatim" => 0, "risk" => 0.5, "complex" => 0.5}
 
   defp route(user, active, context, opts, efforts) do
-    if :evidence in opts[:features] or :effort in opts[:features] do
-      classify(user, active, context, opts, efforts)
+    evidence? = :evidence in opts[:features] and Enum.any?(active, &(&1.type == :tool_result))
+
+    if evidence? or efforts != [] do
+      classify(user, active, context, opts, efforts) |> local_fallback(opts)
     else
       {:ok, @local}
     end
   end
+
+  defp local_fallback(:skip, opts),
+    do: if(:log_runs in opts[:features], do: {:ok, @local}, else: :skip)
+
+  defp local_fallback(result, _), do: result
 
   defp classify(user, active, context, opts, efforts) do
     results = Enum.filter(active, &(&1.type == :tool_result))
@@ -230,20 +270,23 @@ defmodule LemieuxSystemOneInference do
         Decision.ask(context, opts, "route", id, state, Map.put(@intent, "risk", @risk))
 
       _ ->
-        with {:ok, intent} <- Decision.ask(context, opts, "intent", id, state, @intent) do
-          question =
-            if intent["complex"] >= 0.5,
-              do:
-                "Would reconciling evidence or considering multiple causes reduce the chance of a wrong answer?",
-              else: @risk
-
-          with {:ok, risk} <-
-                 Decision.ask(context, opts, "review", id, state, %{"risk" => question}) do
-            {:ok, Map.merge(intent, risk)}
-          end
-        end
+        review(context, opts, id, state)
     end
   end
+
+  defp review(context, opts, id, state) do
+    with {:ok, intent} <- Decision.ask(context, opts, "intent", id, state, @intent),
+         {:ok, risk} <-
+           Decision.ask(context, opts, "review", id, state, %{"risk" => risk(intent)}) do
+      {:ok, Map.merge(intent, risk)}
+    end
+  end
+
+  defp risk(%{"complex" => score}) when score >= 0.5,
+    do:
+      "Would reconciling evidence or considering multiple causes reduce the chance of a wrong answer?"
+
+  defp risk(_), do: @risk
 
   defp effort(scores, efforts) do
     cond do

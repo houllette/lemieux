@@ -21,15 +21,28 @@ defmodule Lemieux.CLI.SystemOneInferenceTest do
     }
   }
 
-  test "explicit modes opt in and an unbundled source run explains the missing component", %{
+  test "source runs default to local inference, with an explicit off switch", %{
     tmp_dir: dir
   } do
-    assert {:ok, nil} = SystemOneInference.spec(nil, nil)
+    assert {:ok, {Lemieux.Extensions.SystemOne.Inference, defaults}} =
+             SystemOneInference.spec(nil, nil)
+
+    assert defaults[:mode] == :auto
+    refute defaults[:provider]
+    assert {:ok, local} = load(dir, @base)
+    assert {:ok, {_, ^defaults}} = SystemOneInference.spec(local, nil)
+
+    assert {:ok, automatic} =
+             load(dir, Map.put(@base, "systemone_inference", %{"provider" => "local"}))
+
+    assert {:ok, {_, remote}} = SystemOneInference.spec(automatic, nil)
+    assert remote[:mode] == :auto
+    assert remote[:provider].name == "local"
     assert {:ok, config} = load(dir, Map.put(@base, "systemone_inference", @active))
     wide = %{@active | "features" => ["wide_discovery", "log_runs"]}
     assert {:ok, _} = load(dir, Map.put(@base, "systemone_inference", wide))
-    assert {:error, reason} = SystemOneInference.spec(config, nil)
-    assert reason =~ "dist/lmx"
+    assert {:ok, {_, opts}} = SystemOneInference.spec(config, nil)
+    assert opts[:mode] == :always
     assert {:ok, config} = load(dir, Map.put(@base, "systemone_inference", %{"mode" => "off"}))
     assert {:ok, nil} = SystemOneInference.spec(config, nil)
 
@@ -52,6 +65,9 @@ defmodule Lemieux.CLI.SystemOneInferenceTest do
           %{@active | "provider" => "auto"},
           %{@active | "provider" => "not_declared"},
           %{@active | "mode" => "active"},
+          %{"mode" => "deterministic", "features" => ["effort"]},
+          %{"mode" => "auto", "features" => ["evidence"]},
+          %{"mode" => "auto", "features" => ["wide_discovery"]},
           %{@active | "features" => []},
           %{@active | "features" => ["evidence", "evidence"]},
           %{@active | "features" => ["evidence", "log_runs"]},

@@ -1,6 +1,6 @@
 defmodule Lemieux.CLI.SystemOneInference do
   @moduledoc """
-  Explicit feature and destination selection for the bundled decision tree.
+  Automatic local savings and explicit destination selection for inference.
 
   This is separate from compaction. A provider configured for metadata-only
   compaction does not imply permission to send parts of logs or an MCP tool
@@ -9,8 +9,9 @@ defmodule Lemieux.CLI.SystemOneInference do
 
   alias Lemieux.CLI.{Config, SystemOne}
 
-  @extension Module.concat(["LemieuxSystemOneInference"])
+  @extension Lemieux.Extensions.SystemOne.Inference
   @modes %{
+    "auto" => :auto,
     "adaptive" => :adaptive,
     "always" => :always,
     "batched" => :batched,
@@ -34,19 +35,11 @@ defmodule Lemieux.CLI.SystemOneInference do
   @doc "Checks the declared data flows before resolving any provider secrets."
   @spec validate(settings :: map(), providers :: map()) :: :ok | {:error, String.t()}
   def validate(settings, providers) do
-    mode = Map.get(settings, "mode", "off")
-    features = Map.get(settings, "features", [])
+    mode = Map.get(settings, "mode", "auto")
 
     cond do
       mode != "off" and not Map.has_key?(@modes, mode) ->
-        invalid("mode", "Choose off, deterministic, adaptive, batched, always or shadow.")
-
-      not valid_features?(mode, features) ->
-        invalid(
-          "features",
-          "Choose effort, up to one of discovery or wide_discovery (scored modes only), " <>
-            "and up to one of log_runs or evidence. Use each feature once."
-        )
+        invalid("mode", "Choose auto, off, deterministic, adaptive, batched, always or shadow.")
 
       Map.get(settings, "timeout_ms", 2000) not in 1..60_000 ->
         invalid("timeout_ms", "Use a whole number from 1 to 60000.")
@@ -55,22 +48,31 @@ defmodule Lemieux.CLI.SystemOneInference do
         invalid("max_evaluations", "Use a whole number from 1 to 256.")
 
       true ->
-        validate_destination(mode, settings["provider"], providers)
+        with :ok <- validate_destination(mode, settings["provider"], providers),
+             {:ok, _} <- features(mode, settings),
+             do: :ok
     end
   end
 
-  defp valid_features?(mode, features) when is_list(features) do
-    wide = "wide_discovery" in features
+  defp features(mode, settings) do
+    names = Map.get(settings, "features")
+    requested = if is_list(names), do: Enum.map(names, &Map.get(@features, &1)), else: names
+    policy = if mode == "off", do: :off, else: Map.fetch!(@modes, mode)
 
-    features -- Map.keys(@features) == [] and
-      not ("evidence" in features and "log_runs" in features) and
-      not (wide and ("discovery" in features or mode == "deterministic")) and
-      (mode == "off" or features != [])
+    case validate_policy(policy, requested, settings["provider"]) do
+      {:ok, _} = valid -> valid
+      {:error, reason} -> invalid("features", reason)
+    end
   end
 
-  defp valid_features?(_, _), do: false
+  defp validate_policy(:off, nil, _), do: {:ok, []}
+  defp validate_policy(:off, [], _), do: {:ok, []}
+  defp validate_policy(:off, features, _), do: @extension.features(:always, features, true)
 
-  defp validate_destination(mode, nil, _) when mode in ["off", "deterministic"], do: :ok
+  defp validate_policy(mode, features, provider),
+    do: @extension.features(mode, features, not is_nil(provider))
+
+  defp validate_destination(mode, nil, _) when mode in ["auto", "off", "deterministic"], do: :ok
 
   defp validate_destination(_, nil, _),
     do: invalid("provider", "A scored mode needs an explicit provider.")
@@ -90,7 +92,7 @@ defmodule Lemieux.CLI.SystemOneInference do
     if "systemone_inference" in Config.get(config, "disabled_extensions", []) do
       "off"
     else
-      Map.get(Config.get(config, "systemone_inference", %{}), "mode", "off")
+      Map.get(Config.get(config, "systemone_inference", %{}), "mode", "auto")
     end
   end
 
@@ -101,28 +103,22 @@ defmodule Lemieux.CLI.SystemOneInference do
     settings = Config.get(config, "systemone_inference", %{})
     mode = mode(config)
 
-    cond do
-      mode == "off" ->
-        {:ok, nil}
-
-      not Code.ensure_loaded?(@extension) ->
-        {:error, "System One inference requires the installed lmx or a source run from dist/lmx."}
-
-      true ->
-        resolve(mode, settings, config, ixway_endpoint)
-    end
+    if mode == "off", do: {:ok, nil}, else: resolve(mode, settings, config, ixway_endpoint)
   end
 
   defp resolve(mode, settings, config, endpoint) do
-    with {:ok, provider_opts} <- destination(mode, settings, config, endpoint) do
+    with {:ok, features} <- features(mode, settings),
+         {:ok, provider_opts} <- destination(mode, settings, config, endpoint) do
       limits = for {name, key} <- @limits, Map.has_key?(settings, name), do: {key, settings[name]}
-      features = Enum.map(settings["features"], &Map.fetch!(@features, &1))
       opts = [mode: Map.fetch!(@modes, mode), features: features] ++ limits ++ provider_opts
       {:ok, {@extension, opts}}
     end
   end
 
   defp destination("deterministic", _, _, _), do: {:ok, []}
+
+  defp destination("auto", settings, _, _) when not is_map_key(settings, "provider"),
+    do: {:ok, []}
 
   defp destination(_, settings, config, endpoint) do
     case SystemOne.provider(config, settings["provider"],
@@ -131,24 +127,6 @@ defmodule Lemieux.CLI.SystemOneInference do
          ) do
       {:ok, provider} -> {:ok, [provider: provider] ++ SystemOne.rates(config, provider.name)}
       {:unavailable, reason} -> {:error, "System One inference cannot start because #{reason}."}
-    end
-  end
-
-  @doc "Attaches the optional recommendation to the existing MCP discovery extension."
-  @spec discovery(recipe :: keyword(), spec :: {module(), keyword()} | nil) :: keyword()
-  def discovery(recipe, nil), do: recipe
-
-  def discovery(recipe, {extension, opts}) do
-    if Enum.any?(opts[:features], &(&1 in [:discovery, :wide_discovery])) do
-      Enum.map(recipe, fn
-        {:mcp_discovery, {module, discovery}} ->
-          {:mcp_discovery, {module, Keyword.put(discovery, :selector, extension.selector(opts))}}
-
-        other ->
-          other
-      end)
-    else
-      recipe
     end
   end
 end

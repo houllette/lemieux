@@ -15,7 +15,14 @@ defmodule Lemieux.Extensions do
   `:hooks`, `:mcp`, `:profile` and `:elixir` likewise accept specifications.
   `:cwd`, `:subagent_options` and `:scout_model` configure the scout.
 
-  Four more entries are opt-in here and switched on by `lmx`, which is
+  Ordinary coding sessions include local repeat encoding and automatic
+  discovery for large MCP catalogs. Use `systemone_inference: false` to
+  disable both optimizations or `mcp_discovery: false` to keep all schemas
+  visible. Each option also accepts a keyword list. Only an explicit inference
+  destination can send a goal and tool summaries for scoring. Custom profiles
+  keep their own equipment. Bare sessions are unchanged.
+
+  Five more entries are opt-in here and switched on by `lmx`, which is
   where the decision to spend on them belongs:
 
     * `environment_context: true` — `Lemieux.Extensions.EnvironmentContext`,
@@ -45,7 +52,9 @@ defmodule Lemieux.Extensions do
   alias Lemieux.Extensions.Delegation
   alias Lemieux.Extensions.EnvironmentContext
   alias Lemieux.Extensions.Interactive
+  alias Lemieux.Extensions.MCPDiscovery
   alias Lemieux.Extensions.Planning
+  alias Lemieux.Extensions.SystemOne.Inference
   alias Lemieux.Extensions.Verify
 
   @spec coding(model :: String.t(), provider :: Lemieux.Provider.t(), opts :: keyword()) ::
@@ -60,6 +69,8 @@ defmodule Lemieux.Extensions do
         :scout_model,
         :hooks,
         :mcp,
+        :mcp_discovery,
+        :systemone_inference,
         :profile,
         :web,
         :elixir,
@@ -72,6 +83,10 @@ defmodule Lemieux.Extensions do
         :a2a
       ])
 
+    restricted? = not is_nil(opts[:profile]) or not is_nil(opts[:elixir])
+    discovery = Keyword.get(opts, :mcp_discovery, not restricted? and not is_nil(opts[:mcp]))
+    inference = Keyword.get(opts, :systemone_inference, not restricted?)
+
     delegation =
       if Keyword.get(opts, :delegate, true) do
         {Delegation,
@@ -82,6 +97,7 @@ defmodule Lemieux.Extensions do
     [
       hooks: opts[:hooks],
       mcp: opts[:mcp],
+      mcp_discovery: opt_in(discovery, MCPDiscovery, mode: :auto),
       profile: opts[:profile],
       interactive: if(opts[:interactive], do: Interactive),
       web: opts[:web],
@@ -96,7 +112,8 @@ defmodule Lemieux.Extensions do
       verify: opt_in(opts[:verify], Verify, Keyword.take(opts, [:cwd])),
       budget: opt_in(opts[:budget], Budget, []),
       a2a: opts[:a2a],
-      delegation: delegation
+      delegation: delegation,
+      systemone_inference: opt_in(inference, Inference, [])
     ]
     |> Enum.reject(fn {_name, spec} -> is_nil(spec) end)
   end

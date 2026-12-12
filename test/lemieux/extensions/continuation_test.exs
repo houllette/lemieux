@@ -50,7 +50,7 @@ defmodule Lemieux.Extensions.ContinuationTest do
       assert {Continuation, [max_continuations: 2]} = recipe[:continuation]
       # The first stop hook to deny wins, so the order is the policy: a model
       # sent back to its plan is not checked on half-done work.
-      assert Keyword.keys(recipe) == [:continuation, :verify]
+      assert Keyword.keys(recipe) == [:continuation, :verify, :systemone_inference]
     end
   end
 

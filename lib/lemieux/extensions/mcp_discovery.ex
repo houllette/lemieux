@@ -14,13 +14,12 @@ defmodule Lemieux.Extensions.MCPDiscovery do
   changes and refresh their MCP connection when a server changes its catalog.
   This saves model context, not MCP startup/list-tools network work.
 
-  Hosts can pass a trusted `:selector` function of the request, hook
-  context and maximum count. It may suggest an initial list of remote names
-  from the current request or return `:manual`. This can save a search and
-  enable round trip. The first committed selection wins. Replaying a
-  transcript, expiry and an explicit empty selection must never silently
-  enable a tool again. A suggestion uses exactly the ordinary descriptor,
-  binding and lifetime checks. It neither executes tools nor approves calls.
+  The first native `:recommend_tools` callback may suggest names from
+  hidden schemas for the current goal. A host's `:selector` overrides it.
+  A fresh user goal can replace a suggestion while the binding and all
+  descriptors remain valid. Manual selection wins, including clearing the
+  list. Expiry and resume never silently re-enable a schema. No suggestion
+  executes a tool or approves a call.
 
   ## When to hide schemas: `:mode`
 
@@ -69,11 +68,10 @@ defmodule Lemieux.Extensions.MCPDiscovery do
   def describe(opts) do
     # Report the installation site. A selector can close over a provider
     # and its credentials, so neither the function nor its state belongs here.
-    if is_function(opts[:selector], 3) do
-      %{"selector" => Atom.to_string(Keyword.get(opts, :mode, :on))}
-    else
-      %{}
-    end
+    %{
+      "mode" => Atom.to_string(Keyword.get(opts, :mode, :on)),
+      "selector" => if(is_function(opts[:selector], 3), do: "host", else: "hook")
+    }
   end
 
   @impl Lemieux.Extension
@@ -180,22 +178,22 @@ defmodule Lemieux.Extensions.MCPDiscovery do
     if is_binary(query) do
       terms = query |> String.downcase() |> String.split()
 
-      matches =
-        context.session
-        |> Session.catalog()
-        |> Enum.filter(&(remote?(&1) and matches?(&1, terms)))
+      catalog = Enum.filter(Session.catalog(context.session), &remote?/1)
+      matches = Enum.filter(catalog, &matches?(&1, terms))
 
-      results =
-        matches
-        |> Enum.take(tool.max_tools)
-        |> Enum.map(
-          &%{"name" => Tool.name(&1), "description" => String.slice(Tool.description(&1), 0, 400)}
-        )
+      result = %{
+        "matches" => summarize(matches, tool.max_tools),
+        "more" => length(matches) > tool.max_tools
+      }
 
-      {:ok,
-       Result.new(
-         JSON.encode!(%{"matches" => results, "more" => length(matches) > length(results)})
-       )}
+      result =
+        if matches == [] and length(terms) > 1 do
+          Map.put(result, "near_matches", near_matches(catalog, terms, tool.max_tools))
+        else
+          result
+        end
+
+      {:ok, Result.new(JSON.encode!(result))}
     else
       {:error, "query must be text"}
     end
@@ -234,7 +232,9 @@ defmodule Lemieux.Extensions.MCPDiscovery do
   end
 
   defp prepare(tool, request, context, selector) do
-    if selector && is_nil(context[:aside]) && is_nil(context[:retry]) do
+    selector = selector || Keyword.get(context[:hooks] || [], :recommend_tools)
+
+    if is_function(selector, 3) and is_nil(context[:aside]) and is_nil(context[:retry]) do
       suggest(tool, request, context, selector)
     end
 
@@ -267,34 +267,95 @@ defmodule Lemieux.Extensions.MCPDiscovery do
   def authorize(_tool, _call, _context), do: :allow
 
   defp suggest(tool, request, context, selector) do
-    # Use only the currently offered subset. A selector cannot restore a
-    # schema withheld by another hook or replace an explicit selection.
-    with {:ok, %{revision: 0}} <- Session.document(context.session, @namespace),
-         catalog = request.tools |> Enum.filter(&remote?/1) |> Map.new(&{Tool.name(&1), &1}),
-         true <- map_size(catalog) > 0,
-         [_ | _] = names when is_list(names) <- selector.(request, context, tool.max_tools),
-         true <- valid_names?(tool, names, catalog) do
-      install(tool, context.session, 0, catalog, names)
+    # A suggestion cannot restore a schema withheld by an earlier hook,
+    # disclose pinned tools, or replace a manual selection.
+    with {:ok, doc} <- Session.document(context.session, @namespace),
+         %{id: id} <- context[:prompt_entry],
+         tools = Enum.filter(request.tools, &(remote?(&1) and Tool.name(&1) not in tool.pinned)),
+         [_ | _] <- tools,
+         catalog = Map.new(tools, &{Tool.name(&1), &1}),
+         true <- replaceable?(doc, tool, id, catalog) do
+      names = selector.(%{request | tools: tools}, context, tool.max_tools)
+
+      cond do
+        is_list(names) and names != [] and valid_names?(tool, names, catalog) ->
+          install(tool, context.session, doc.revision, catalog, names, id)
+
+        doc.revision > 0 ->
+          # The old suggestion belonged to a different question.
+          install(tool, context.session, doc.revision, catalog, [], id)
+
+        true ->
+          :manual
+      end
     end
   end
+
+  defp replaceable?(%{revision: 0}, _, _, _), do: true
+
+  defp replaceable?(
+         %{
+           value: %{
+             "suggested_for" => previous,
+             "binding" => binding,
+             "expires_at" => expires,
+             "selected" => selected
+           }
+         },
+         tool,
+         id,
+         catalog
+       )
+       when is_binary(previous) and previous != id and binding == tool.binding and
+              is_integer(expires) and is_map(selected) do
+    expires > now() and
+      Enum.all?(selected, fn {name, digest} ->
+        Map.has_key?(catalog, name) and Tool.descriptor(catalog[name]).digest == digest
+      end)
+  end
+
+  defp replaceable?(_, _, _, _), do: false
 
   defp valid_names?(tool, names, catalog) do
     length(names) <= tool.max_tools and length(Enum.uniq(names)) == length(names) and
       Enum.all?(names, &Map.has_key?(catalog, &1))
   end
 
-  defp install(tool, session, revision, catalog, names) do
+  defp install(tool, session, revision, catalog, names, suggested_for \\ nil) do
     selected = Map.new(names, &{&1, Tool.descriptor(catalog[&1]).digest})
 
     Session.put_document(session, @namespace, revision, %{
       "binding" => tool.binding,
+      "suggested_for" => suggested_for,
       "expires_at" => now() + tool.ttl_ms,
       "selected" => selected
     })
   end
 
+  defp summarize(matches, limit) do
+    matches
+    |> Enum.take(limit)
+    |> Enum.map(
+      &%{
+        "name" => Tool.name(&1),
+        "description" => String.slice(Tool.description(&1) || "", 0, 400)
+      }
+    )
+  end
+
+  defp near_matches(catalog, terms, limit) do
+    terms = Enum.uniq(terms)
+
+    catalog
+    |> Enum.map(fn item -> {Enum.count(terms, &matches?(item, [&1])), item} end)
+    |> Enum.reject(&(elem(&1, 0) == 0))
+    |> Enum.sort_by(fn {score, item} -> {-score, Tool.name(item)} end)
+    |> Enum.map(&elem(&1, 1))
+    |> summarize(limit)
+  end
+
   defp matches?(tool, terms) do
-    text = String.downcase(Tool.name(tool) <> " " <> Tool.description(tool))
+    text = String.downcase(Tool.name(tool) <> " " <> (Tool.description(tool) || ""))
     Enum.all?(terms, &String.contains?(text, &1))
   end
 

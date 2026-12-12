@@ -1,9 +1,12 @@
-defmodule LemieuxSystemOneInference.DiscoveryTest do
+defmodule Lemieux.Extensions.SystemOne.DiscoveryTest do
   use ExUnit.Case, async: true
   alias Lemieux.{Entry, Request}
+  alias Lemieux.Extensions.SystemOne.Decision
+  alias Lemieux.Extensions.SystemOne.Inference
   alias Lemieux.MCP.RemoteTool
-  alias LemieuxSystemOneInference, as: Inference
-  alias LemieuxSystemOne.Test
+  alias Lemieux.Providers.Scripted
+  alias Lemieux.Store.JSONL
+  alias LemieuxTest.SystemOne, as: Test
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
@@ -13,9 +16,9 @@ defmodule LemieuxSystemOneInference.DiscoveryTest do
     {:ok, session} =
       Lemieux.start_session(
         supervisor: runtime,
-        provider: Lemieux.Providers.Scripted.new([]),
+        provider: Scripted.new([]),
         model: "test:model",
-        store: Lemieux.Store.JSONL.new(dir)
+        store: JSONL.new(dir)
       )
 
     tools =
@@ -36,13 +39,90 @@ defmodule LemieuxSystemOneInference.DiscoveryTest do
 
     %{
       client: client,
-      ctx: %{session: session, session_id: id, root_session_id: id},
+      ctx: %{
+        session: session,
+        session_id: id,
+        root_session_id: id,
+        prompt_entry: %{
+          id: user.id,
+          digest: Lemieux.RequestSnapshot.entry_digest(user),
+          authored?: true
+        }
+      },
       request: request
     }
   end
 
   defp select(data, mode),
     do: Inference.selector(mode: mode, client: data.client, features: [:discovery])
+
+  test "a rewritten, missing or duplicated prompt cannot release the original text", data do
+    [user] = data.request.entries
+
+    for entries <- [[], [%{user | payload: %{"text" => "redacted"}}], [user, user]] do
+      assert :manual = select(data, :always).(%{data.request | entries: entries}, data.ctx, 2)
+    end
+
+    assert :manual = select(data, :always).(data.request, Map.delete(data.ctx, :prompt_entry), 2)
+    assert Test.requests(data.client) == []
+  end
+
+  test "a named automatic provider needs one wide decision per committed goal", data do
+    pick = Inference.selector(client: data.client)
+    scores = Map.new(1..12, &{"tool_#{&1}", {:noul, &1 / 12}})
+    Test.stub_sequence(data.client, [{:answers, scores}, {:answers, scores}])
+    assert ["ops__l", "ops__k"] = pick.(data.request, data.ctx, 2)
+    user = Entry.new(:user, %{"text" => "Which billing records are available?"})
+    req = %{data.request | entries: data.request.entries ++ [Entry.new(:assistant, %{}), user]}
+
+    ctx = %{
+      data.ctx
+      | prompt_entry: %{
+          id: user.id,
+          digest: Lemieux.RequestSnapshot.entry_digest(user),
+          authored?: true
+        }
+    }
+
+    assert ["ops__l"] = pick.(req, ctx, 1)
+    assert ["ops__l"] = pick.(req, ctx, 1)
+    assert length(Test.requests(data.client)) == 2
+    Test.verify!(data.client)
+  end
+
+  test "local matching rejects weak keywords and ties without an external call", data do
+    [_, tool | _] = data.request.tools
+
+    tools =
+      for n <- 1..2,
+          do: %{
+            tool
+            | name: "list_routes_#{n}",
+              description: "List transit routes for region #{n}"
+          }
+
+    for goal <- [
+          "List public functions",
+          "Why does the parser use a list?",
+          "Which transit routes?"
+        ] do
+      user = Entry.new(:user, %{"text" => goal})
+
+      ctx = %{
+        data.ctx
+        | prompt_entry: %{
+            id: user.id,
+            digest: Lemieux.RequestSnapshot.entry_digest(user),
+            authored?: true
+          }
+      }
+
+      req = %{data.request | tools: tools, entries: [user]}
+      assert :manual = Inference.selector([]).(req, ctx, 2)
+    end
+
+    assert Test.requests(data.client) == []
+  end
 
   test "one wide pass ranks names in stable order and never sends a later query", data do
     opts = [client: data.client, mode: :batched, features: [:wide_discovery]]
@@ -149,7 +229,7 @@ defmodule LemieuxSystemOneInference.DiscoveryTest do
     assert {:ok, %{value: shadow}} =
              Lemieux.Session.document(data.ctx.session, "systemone_inference.discovery")
 
-    assert shadow["suggestions"] == [LemieuxSystemOneInference.Decision.digest("ops__a")]
+    assert shadow["suggestions"] == [Decision.digest("ops__a")]
     refute JSON.encode!(shadow) =~ "ops__"
     refute JSON.encode!(shadow) =~ "private"
     assert [one] = Test.requests(data.client)

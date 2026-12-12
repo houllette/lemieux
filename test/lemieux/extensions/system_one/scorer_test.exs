@@ -1,7 +1,7 @@
-defmodule LemieuxSystemOne.ClientTest do
+defmodule Lemieux.Extensions.SystemOne.ScorerTest do
   use ExUnit.Case, async: true
 
-  alias LemieuxSystemOne.Scorer
+  alias Lemieux.Extensions.SystemOne.Scorer
 
   @question %{"safe" => %{"type" => "noul", "instructions" => "Is it safe?"}}
   @body %{

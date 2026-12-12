@@ -50,7 +50,7 @@ defmodule Lemieux.CLI.Diagnostics do
   end
 
   defp systemone_inference(harness) do
-    case Enum.find(harness.applied, &(&1["module"] == "LemieuxSystemOneInference")) do
+    case Enum.find(harness.applied, &(&1["module"] == "Lemieux.Extensions.SystemOne.Inference")) do
       nil ->
         %{"mode" => "off", "features" => []}
 
@@ -72,7 +72,7 @@ defmodule Lemieux.CLI.Diagnostics do
   defp discovery_selector(applied) do
     Enum.find_value(applied, "off", fn
       %{"module" => "Lemieux.Extensions.MCPDiscovery", "active" => true, "options" => opts} ->
-        opts["selector"]
+        if opts["selector"] == "hook", do: opts["mode"], else: "host"
 
       _ ->
         nil

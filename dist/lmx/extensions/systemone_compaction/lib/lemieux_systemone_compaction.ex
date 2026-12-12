@@ -87,7 +87,7 @@ defmodule LemieuxSystemOneCompaction do
   import Kernel, except: [apply: 2]
 
   alias Lemieux.{Entry, JobBudget, Request, Session, Tool}
-  alias LemieuxSystemOne.Scorer
+  alias Lemieux.Extensions.SystemOne.Scorer
   alias LemieuxSystemOneCompaction.Economics
   alias Lemieux.Extensions.SystemOne.Client
 

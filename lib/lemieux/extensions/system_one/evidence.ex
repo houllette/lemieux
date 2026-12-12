@@ -1,4 +1,4 @@
-defmodule LemieuxSystemOneInference.Evidence do
+defmodule Lemieux.Extensions.SystemOne.Evidence do
   @moduledoc """
   A deliberately narrow send view for investigations of numbered log files.
   Only the first complete, unmodified built-in read of each log in this
@@ -13,8 +13,8 @@ defmodule LemieuxSystemOneInference.Evidence do
   """
 
   alias Lemieux.{Entry, Request, RequestSnapshot, Tool}
+  alias Lemieux.Extensions.SystemOne.Decision
   alias Lemieux.Tools.Read
-  alias LemieuxSystemOneInference.Decision
 
   @diagnostic ~r/\b(error\w*|fail\w*|fatal|panic\w*|except\w*|assert\w*|warn\w*|expected|actual|exit\w*|timeout\w*|timed out|traceback|caused by|denied|passed|succeeded|success|recovered|retry\w*)\b/i
   @routine ~r/^\d+\t\s*(?:\[[^\]]{1,64}\]\s*)?(?:progress|heartbeat|keepalive|compiling|downloaded|uploading|building)\b/i
@@ -200,15 +200,13 @@ defmodule LemieuxSystemOneInference.Evidence do
         # reason to risk removing it. A scorer that rejects everything
         # has also given us no evidence that it can distinguish the
         # relevant material. That lost a handover in a stress fixture.
-        safe =
-          if optional_bytes < 2_000 or not separated?,
-            do: MapSet.union(keep, line_numbers(other)),
-            else: keep
-
-        {:ok, safe, "ranked"}
+        {:ok, safe_lines(keep, other, optional_bytes, separated?), "ranked"}
       end
     end
   end
+
+  defp safe_lines(keep, _, bytes, true) when bytes >= 2_000, do: keep
+  defp safe_lines(keep, other, _, _), do: MapSet.union(keep, line_numbers(other))
 
   defp rank(blocks, other, entry, user, context, opts) do
     excerpts =

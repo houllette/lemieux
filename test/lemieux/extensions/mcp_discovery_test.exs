@@ -1,5 +1,6 @@
 defmodule Lemieux.Extensions.MCPDiscoveryTest do
   use ExUnit.Case, async: true
+  alias Lemieux.Extensions
   alias Lemieux.Extensions.MCPDiscovery
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
@@ -91,7 +92,14 @@ defmodule Lemieux.Extensions.MCPDiscoveryTest do
                  session: session
                })
 
-      assert Enum.map(JSON.decode!(found.model_text)["matches"], & &1["name"]) == expected
+      payload = JSON.decode!(found.model_text)
+      assert Enum.map(payload["matches"], & &1["name"]) == expected
+
+      if expected == [] do
+        assert [%{"name" => "fixture__echo"}] = payload["near_matches"]
+      else
+        refute Map.has_key?(payload, "near_matches")
+      end
     end
 
     request = %{selected | tools: Session.catalog(session)}
@@ -156,6 +164,70 @@ defmodule Lemieux.Extensions.MCPDiscoveryTest do
 
       assert Enum.map(last.tools, &Tool.name/1) == ["mcp_discover"]
       refute_receive {:suggest, _, _}, 50
+    end
+
+    test "automatic suggestions follow fresh goals but cannot undo a manual clear", %{
+      tmp_dir: dir
+    } do
+      provider = Scripted.new(List.duplicate(Scripted.complete("OK"), 4))
+
+      recipe =
+        Extensions.coding("test:mcp", provider,
+          delegate: false,
+          mcp_discovery: [threshold_bytes: 1]
+        )
+
+      {:ok, harness} = Harness.assemble(%Harness{tools: []}, Keyword.values(recipe))
+      session = session_with(harness, provider, dir, runtime())
+      [tool] = harness.tools
+
+      for goal <- ["Echo this text", "Explain the parser", "Echo this text"] do
+        assert {:ok, _} = Session.await(session, goal)
+      end
+
+      assert {:ok, _} =
+               MCPDiscovery.run(tool, %{"action" => "enable", "names" => []}, %{session: session})
+
+      assert {:ok, _} = Session.await(session, "Echo this text")
+
+      assert [true, false, true, false] ==
+               Enum.map(Scripted.requests(provider), fn request ->
+                 Enum.any?(request.tools, &(Tool.name(&1) == "fixture__echo"))
+               end)
+    end
+
+    test "expiry, changed descriptors and a new binding cannot renew an old suggestion", %{
+      tmp_dir: dir
+    } do
+      provider = Scripted.new(List.duplicate(Scripted.complete("OK"), 3))
+
+      recipe =
+        Extensions.coding("test:mcp", provider,
+          delegate: false,
+          mcp_discovery: [threshold_bytes: 1]
+        )
+
+      {:ok, harness} = Harness.assemble(%Harness{tools: []}, Keyword.values(recipe))
+      session = session_with(harness, provider, dir, runtime())
+      [tool] = harness.tools
+
+      old = %{
+        "suggested_for" => "old",
+        "binding" => tool.binding,
+        "expires_at" => System.system_time(:millisecond) + 60_000,
+        "selected" => %{"fixture__echo" => "different-digest"}
+      }
+
+      for value <- [old, %{old | "binding" => "old-binding"}, %{old | "expires_at" => 0}] do
+        {:ok, doc} = Session.document(session, "lemieux.mcp.selection")
+        {:ok, _} = Session.put_document(session, "lemieux.mcp.selection", doc.revision, value)
+        assert {:ok, _} = Session.await(session, "Echo this text")
+        assert {:ok, %{value: ^value}} = Session.document(session, "lemieux.mcp.selection")
+      end
+
+      for request <- Scripted.requests(provider) do
+        refute Enum.any?(request.tools, &(Tool.name(&1) == "fixture__echo"))
+      end
     end
 
     test "a bad suggestion never partly installs or bypasses manual discovery", %{tmp_dir: dir} do

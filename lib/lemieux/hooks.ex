@@ -70,6 +70,10 @@ defmodule Lemieux.Hooks do
       session's next prompt (see `session_start/3`).
     * `attention` observes transitions into human-waiting and back to working.
     * `user_prompt` may allow, deny or rewrite a submitted prompt.
+    * `recommend_tools` is an optional native callback for extensions that
+      hide tool schemas. It receives the current request, hook context and
+      maximum count. Return a list of offered names or `:manual`. Only the
+      first registered callback is consulted. A suggestion grants no authority.
     * `prepare_next_turn` may rewrite or deny the complete provider-neutral
       request immediately before its budget check and dispatch.
     * `stop` may allow the agent to stop or deny the stop with feedback that
@@ -145,6 +149,7 @@ defmodule Lemieux.Hooks do
           | :attention
           | :user_prompt
           | :prepare_next_turn
+          | :recommend_tools
           | :before_tool_call
           | :after_tool_call
           | :stop
@@ -631,6 +636,11 @@ defmodule Lemieux.Hooks do
   loop. It lets an embedder add fresh context, change the system text or
   choose tools for one turn while provider translation and tool approval stay
   on their ordinary paths.
+
+  The session supplies `context.prompt_entry` with the latest committed user
+  entry's ID, payload digest and whether all bytes were authored. It is nil
+  when absent. Match the effective entry before using it. A hook can add
+  instructions with the user role or redact the original message.
 
   The session supplies `context.retry`: `nil` for an ordinary request, or the
   same string-keyed retry note recorded on the following request (`"attempt"`,

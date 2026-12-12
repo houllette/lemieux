@@ -1,4 +1,4 @@
-defmodule LemieuxSystemOneInference.Extraction do
+defmodule Lemieux.Extensions.SystemOne.Extraction do
   @moduledoc """
   Typed, source-grounded extraction for a host with a known schema.
 
@@ -30,10 +30,11 @@ defmodule LemieuxSystemOneInference.Extraction do
   absence. Require independent validation before using a field directly.
   Nothing in this module authorizes an action or supplies a tool argument.
   """
-  alias Lemieux.{JobBudget, Session}
   alias Lemieux.Extensions.SystemOne.Client
-  alias LemieuxSystemOne.Scorer
-  alias LemieuxSystemOneInference.Decision
+  alias Lemieux.Extensions.SystemOne.Decision
+  alias Lemieux.Extensions.SystemOne.Scorer
+  alias Lemieux.{JobBudget, Session}
+  alias ReqLLM.Providers.CloudflareWorkersAI.Clairic
 
   @namespace "systemone_inference.extraction"
   @opts ~w(model extract cloudflare max_evaluations timeout_ms input_per_million output_per_million max_cost_usd reservation_per_call_usd)a
@@ -65,10 +66,7 @@ defmodule LemieuxSystemOneInference.Extraction do
            ) do
       opts = Keyword.merge(opts, job_budget: ctx[:job_budget], requested_model: opts[:model])
 
-      call = fn ->
-        reply = Client.bounded(opts[:timeout_ms], fn -> invoke(opts, state, fields) end)
-        {reply, Scorer.extraction_usage(reply, opts)}
-      end
+      call = fn -> extract(opts, state, fields) end
 
       case Scorer.metered(@namespace, opts, call) do
         {:ok, reply, usage, ms} ->
@@ -89,12 +87,12 @@ defmodule LemieuxSystemOneInference.Extraction do
       Keyword.drop(opts, @opts) == [] and route?(opts[:extract], opts[:cloudflare], opts[:model]) and
       is_binary(opts[:model]) and byte_size(opts[:model]) in 1..128 and
       opts[:max_evaluations] in 1..64 and opts[:timeout_ms] in 1..90_000 and
-      Enum.all?(
-        [:input_per_million, :output_per_million, :reservation_per_call_usd, :max_cost_usd],
-        fn k ->
-          is_nil(opts[k]) or (is_number(opts[k]) and opts[k] >= 0)
-        end
-      )
+      Scorer.valid_costs?(opts)
+  end
+
+  defp extract(opts, state, fields) do
+    reply = Client.bounded(opts[:timeout_ms], fn -> invoke(opts, state, fields) end)
+    {reply, Scorer.extraction_usage(reply, opts)}
   end
 
   defp route?(fun, nil, _) when is_function(fun, 2), do: true
@@ -114,7 +112,7 @@ defmodule LemieuxSystemOneInference.Extraction do
       http = if cloud[:adapter], do: Keyword.put(http, :adapter, cloud.adapter), else: http
 
       result =
-        ReqLLM.Providers.CloudflareWorkersAI.Clairic.extract(opts[:model], state, fields,
+        Clairic.extract(opts[:model], state, fields,
           account_id: cloud.account_id,
           api_key: cloud.api_key,
           max_retries: 0,
@@ -236,20 +234,20 @@ defmodule LemieuxSystemOneInference.Extraction do
          "span" => span
        })
        when is_number(c) and c >= 0.8 and c <= 1 and is_number(p) and p >= 0 and p <= 1 do
-    cond do
-      is_nil(value) and is_nil(span) and p >= 0.8 ->
-        :absent
-
-      p <= 0.2 and
-          ((type == "text" and is_binary(value)) or (type == "number" and is_integer(value))) ->
-        literal(chars, span, value)
-
-      true ->
-        :uncertain
-    end
+    classify(chars, type, value, span, p)
   end
 
   defp field(_, _, _), do: :uncertain
+
+  defp classify(_chars, _type, nil, nil, p) when p >= 0.8, do: :absent
+
+  defp classify(chars, "text", value, span, p) when p <= 0.2 and is_binary(value),
+    do: literal(chars, span, value)
+
+  defp classify(chars, "number", value, span, p) when p <= 0.2 and is_integer(value),
+    do: literal(chars, span, value)
+
+  defp classify(_, _, _, _, _), do: :uncertain
 
   defp literal(chars, [i, j] = span, value)
        when is_integer(i) and i >= 0 and is_integer(j) and
@@ -259,8 +257,7 @@ defmodule LemieuxSystemOneInference.Extraction do
     right = Enum.at(chars, j, "")
 
     if raw == to_string(value) and String.trim(raw) != "" and
-         not (is_integer(value) and left == ".") and
-         not boundary?(left, value, chars, i - 2) and not boundary?(right, value, chars, j + 1) do
+         whole?(chars, span, left, right, value) do
       {:span, value, span}
     else
       :uncertain
@@ -269,11 +266,17 @@ defmodule LemieuxSystemOneInference.Extraction do
 
   defp literal(_, _, _), do: :uncertain
 
+  defp whole?(chars, [i, j], left, right, value) do
+    not (is_integer(value) and left == ".") and
+      not boundary?(left, value, chars, i - 2) and not boundary?(right, value, chars, j + 1)
+  end
+
   # The separator can be punctuation at the end of a sentence or inside
   # a number. A leading decimal point is handled above, even without a
   # digit on the other side. Never turn a signed loss into a positive count.
   defp boundary?(c, value, chars, other)
-       when is_integer(value) and c in [".", ",", "\u202F", "\u00A0", "\u2009", "٬", "٫"] do
+       when is_integer(value) and
+              c in [".", ",", " ", "'", "’", "\u202F", "\u00A0", "\u2009", "٬", "٫"] do
     other >= 0 and Enum.at(chars, other, "") =~ ~r/\p{N}/u
   end
 

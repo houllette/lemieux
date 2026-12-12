@@ -1,11 +1,13 @@
-defmodule LemieuxSystemOneInferenceTest do
+defmodule Lemieux.Extensions.SystemOne.InferenceTest do
   use ExUnit.Case, async: true
+  alias Lemieux.Extensions.Planning
+  alias Lemieux.Extensions.SystemOne.Inference
   alias Lemieux.{Harness, RequestSnapshot, Session}
   alias Lemieux.Providers.Scripted
+  alias Lemieux.Store.JSONL
   alias Lemieux.Tools.Read
-  alias LemieuxSystemOneInference, as: Inference
-  alias LemieuxSystemOne.Test
-  alias LemieuxSystemOne.Test.Efforts
+  alias LemieuxTest.SystemOne, as: Test
+  alias LemieuxTest.SystemOne.Efforts
 
   @moduletag :tmp_dir
 
@@ -35,7 +37,8 @@ defmodule LemieuxSystemOneInferenceTest do
       output_per_million: 0.0
     ]
 
-    {:ok, harness} = Harness.assemble(Harness.new(tools: [Read]), [{Inference, opts}])
+    recipe = Keyword.get(setup, :before, []) ++ [{Inference, opts}]
+    {:ok, harness} = Harness.assemble(Harness.new(tools: [Read]), recipe)
     scripted = Scripted.new(steps)
     provider = if setup[:unsupported], do: scripted, else: {Efforts, scripted}
 
@@ -46,12 +49,19 @@ defmodule LemieuxSystemOneInferenceTest do
         model: "test:fixed",
         harness: harness,
         cwd: data.dir,
-        store: Lemieux.Store.JSONL.new(data.dir),
+        store: JSONL.new(data.dir),
         params: Keyword.get(setup, :params, [])
       )
 
+    if setup[:plan] do
+      assert {:ok, _} =
+               Planning.set(session, [
+                 %{"title" => "private plan", "status" => "pending"}
+               ])
+    end
+
     assert {:ok, %{stop_reason: :stop}} =
-             Session.await(session, "Diagnose the failure in build.log.")
+             Session.await(session, "Diagnose the failure in build.log.", setup[:input] || [])
 
     {session, Scripted.requests(scripted)}
   end
@@ -153,6 +163,55 @@ defmodule LemieuxSystemOneInferenceTest do
     assert Test.requests(data.client) == []
   end
 
+  test "a pending plan cannot displace the goal, buy another route or hide later reads", data do
+    Test.stub(data.client, Map.merge(@hard, @review))
+
+    {_, [_, second]} =
+      run(data, :adaptive, read_steps(),
+        before: [Lemieux.Extensions.Planning],
+        plan: true,
+        features: [:log_runs, :effort]
+      )
+
+    [call] = Test.requests(data.client)
+    body = IO.iodata_to_binary(call.body)
+    assert JSON.decode!(body)["state"]["goal"] == "Diagnose the failure in build.log."
+    refute body =~ "private plan"
+
+    assert Enum.any?(
+             second.entries,
+             &(&1.type == :tool_result and &1.payload["output"] =~ "encoded exactly")
+           )
+  end
+
+  test "ineligible inputs and ineffective effort settings send no routing requests", data do
+    for options <- [
+          [params: [reasoning_effort: "high"]],
+          [unsupported: true],
+          [input: [literal: true]],
+          [input: [authored_ranges: [[0, 7]]]]
+        ] do
+      for mode <- [:batched, :always] do
+        run(data, mode, [Scripted.complete("done")], Keyword.put(options, :features, [:effort]))
+      end
+    end
+
+    assert Test.requests(data.client) == []
+  end
+
+  test "a scorer outage leaves independent local encoding available", data do
+    Test.stub_http_error(data.client, 503)
+    {_, [_, second]} = run(data, :adaptive, read_steps(), features: [:log_runs, :effort])
+
+    assert Enum.any?(
+             second.entries,
+             &(&1.type == :tool_result and &1.payload["output"] =~ "encoded exactly")
+           )
+
+    refute second.params[:reasoning_effort]
+    assert length(Test.requests(data.client)) == 1
+  end
+
   test "incomplete routing cannot change effort or suppress evidence", data do
     Test.stub_http_error(data.client, 503)
     {_, [first, second]} = run(data, :always, read_steps())
@@ -167,7 +226,8 @@ defmodule LemieuxSystemOneInferenceTest do
 
   test "requires explicit destinations and data flows", data do
     for opts <- [
-          [],
+          [mode: :auto, features: [:effort]],
+          [mode: :deterministic, features: [:effort]],
           [client: data.client, mode: :always],
           [mode: :always, features: [:effort]],
           [mode: :adaptive, client: data.client, features: [:effort], timeout_ms: 0],
@@ -209,7 +269,7 @@ defmodule LemieuxSystemOneInferenceTest do
       model: "test:fixed",
       harness: harness,
       cwd: data.dir,
-      store: Lemieux.Store.JSONL.new(data.dir)
+      store: JSONL.new(data.dir)
     ]
 
     {:ok, session} = Lemieux.start_session(session_opts)

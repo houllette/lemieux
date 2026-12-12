@@ -1,9 +1,11 @@
-defmodule LemieuxSystemOneInference.DecisionTest do
+defmodule Lemieux.Extensions.SystemOne.DecisionTest do
   use ExUnit.Case, async: true
 
+  alias Lemieux.Extensions.SystemOne.Decision
+  alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias LemieuxSystemOneInference.Decision
-  alias LemieuxSystemOne.Test
+  alias Lemieux.Store.JSONL
+  alias LemieuxTest.SystemOne, as: Test
 
   @moduletag :tmp_dir
 
@@ -14,9 +16,9 @@ defmodule LemieuxSystemOneInference.DecisionTest do
     {:ok, session} =
       Lemieux.start_session(
         supervisor: runtime,
-        provider: Lemieux.Providers.Scripted.new([]),
+        provider: Scripted.new([]),
         model: "test:model",
-        store: Lemieux.Store.JSONL.new(dir)
+        store: JSONL.new(dir)
       )
 
     client = Test.client()

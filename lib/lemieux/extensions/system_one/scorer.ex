@@ -1,11 +1,11 @@
-defmodule LemieuxSystemOne.Scorer do
+defmodule Lemieux.Extensions.SystemOne.Scorer do
   @moduledoc """
   One ReqLLM boundary for the bundled System One extensions. Each call gets
   its own job reservation and settlement, including malformed replies.
   The caller records the returned usage exactly once in its session document.
   """
-  alias Lemieux.{JobBudget, Session}
   alias Lemieux.Extensions.SystemOne.Client
+  alias Lemieux.{JobBudget, Session}
 
   @default_model "jev-1.13.0"
   @typesafe_input_per_million 0.042
@@ -41,16 +41,18 @@ defmodule LemieuxSystemOne.Scorer do
   def metered(source, opts, call) do
     budget = opts[:job_budget]
 
-    with {:ok, lease} <- JobBudget.reserve(budget, opts[:reservation_per_call_usd], 1) do
-      :ok = JobBudget.checkpoint(budget)
-      started = System.monotonic_time(:millisecond)
-      {result, charge} = call.()
-      latency_ms = max(System.monotonic_time(:millisecond) - started, 0)
-      JobBudget.settle(budget, lease, charge["cost_usd"])
-      :ok = JobBudget.checkpoint(budget)
-      {:ok, result, Map.put(charge, "source", source), latency_ms}
-    else
-      _ -> :skip
+    case JobBudget.reserve(budget, opts[:reservation_per_call_usd], 1) do
+      {:ok, lease} ->
+        :ok = JobBudget.checkpoint(budget)
+        started = System.monotonic_time(:millisecond)
+        {result, charge} = call.()
+        latency_ms = max(System.monotonic_time(:millisecond) - started, 0)
+        JobBudget.settle(budget, lease, charge["cost_usd"])
+        :ok = JobBudget.checkpoint(budget)
+        {:ok, result, Map.put(charge, "source", source), latency_ms}
+
+      _ ->
+        :skip
     end
   end
 
@@ -94,18 +96,35 @@ defmodule LemieuxSystemOne.Scorer do
     local_cap = Keyword.get(opts, :max_cost_usd)
     local_spent = Map.get(document, "spent_usd", 0.0)
     global = Session.budget(session)
-    {input_rate, output_rate} = rates(opts)
-    priced? = is_number(input_rate) and is_number(output_rate)
 
-    cap? =
-      not is_nil(local_cap) or not is_nil(global.max_cost_usd) or
-        not is_nil(get_in(global, [:job, :max_cost_usd]))
-
-    (is_nil(global.max_requests) or global.requests < global.max_requests) and
-      (is_nil(global.time_left_ms) or global.time_left_ms > Keyword.get(opts, :timeout_ms, 15_000)) and
-      (priced? or (not cap? and is_nil(opts[:economics]))) and
+    capacity?(global, opts) and
+      priced?(global, opts) and
       within?(local_spent, reservation, local_cap) and
       within?(global.spent_usd, reservation, global.max_cost_usd)
+  end
+
+  defp capacity?(global, opts) do
+    (is_nil(global.max_requests) or global.requests < global.max_requests) and
+      (is_nil(global.time_left_ms) or global.time_left_ms > Keyword.get(opts, :timeout_ms, 15_000))
+  end
+
+  defp priced?(global, opts) do
+    {input_rate, output_rate} = rates(opts)
+    caps = [opts[:max_cost_usd], global.max_cost_usd, get_in(global, [:job, :max_cost_usd])]
+
+    (is_number(input_rate) and is_number(output_rate)) or
+      (is_nil(opts[:economics]) and Enum.all?(caps, &is_nil/1))
+  end
+
+  @doc false
+  @spec valid_costs?(opts :: keyword()) :: boolean()
+  def valid_costs?(opts) do
+    Enum.all?(
+      [:input_per_million, :output_per_million, :reservation_per_call_usd, :max_cost_usd],
+      fn key ->
+        is_nil(opts[key]) or (is_number(opts[key]) and opts[key] >= 0)
+      end
+    )
   end
 
   defp within?(_spent, _reservation, nil), do: true
@@ -158,12 +177,14 @@ defmodule LemieuxSystemOne.Scorer do
     response_usage(reply, opts) |> Map.put("route", route)
   end
 
+  defp token_count?(n), do: is_integer(n) and n >= 0
+
   defp value_usage(input, output, model, opts) do
     {input_rate, output_rate} = rates(opts)
 
     cost =
       if model == opts[:requested_model] and
-           is_integer(input) and input >= 0 and is_integer(output) and output >= 0 and
+           token_count?(input) and token_count?(output) and
            is_number(input_rate) and is_number(output_rate),
          do: (input * input_rate + output * output_rate) / 1_000_000,
          else: nil
@@ -172,8 +193,8 @@ defmodule LemieuxSystemOne.Scorer do
       # A rejected service can echo the source in any string field.
       # Keep the counts, but never persist an unrecognized model name.
       "model" => if(model == opts[:requested_model], do: model, else: "unknown"),
-      "input_tokens" => if(is_integer(input) and input >= 0, do: input, else: 0),
-      "output_tokens" => if(is_integer(output) and output >= 0, do: output, else: 0),
+      "input_tokens" => if(token_count?(input), do: input, else: 0),
+      "output_tokens" => if(token_count?(output), do: output, else: 0),
       "cost_usd" => cost,
       "cost_basis" => cost_basis(cost, opts),
       "route" => route_name(opts)

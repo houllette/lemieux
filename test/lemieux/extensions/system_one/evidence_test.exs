@@ -1,10 +1,12 @@
-defmodule LemieuxSystemOneInference.EvidenceTest do
+defmodule Lemieux.Extensions.SystemOne.EvidenceTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.{Entry, Request, Tool}
+  alias Lemieux.Extensions.SystemOne.Evidence
+  alias Lemieux.Providers.Scripted
+  alias Lemieux.Store.JSONL
   alias Lemieux.Tools.Read
-  alias LemieuxSystemOneInference.Evidence
-  alias LemieuxSystemOne.Test
+  alias LemieuxTest.SystemOne, as: Test
 
   @moduletag :tmp_dir
   @goal "Diagnose the failure in the payments pipeline."
@@ -15,8 +17,8 @@ defmodule LemieuxSystemOneInference.EvidenceTest do
     {:ok, session} =
       Lemieux.start_session(
         supervisor: runtime,
-        provider: Lemieux.Providers.Scripted.new([]),
-        store: Lemieux.Store.JSONL.new(dir),
+        provider: Scripted.new([]),
+        store: JSONL.new(dir),
         model: "test:model"
       )
 

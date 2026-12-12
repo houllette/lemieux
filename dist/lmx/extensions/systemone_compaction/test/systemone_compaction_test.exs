@@ -6,7 +6,7 @@ defmodule LemieuxSystemOneCompactionTest do
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
   alias LemieuxSystemOneCompaction, as: SystemOneCompaction
-  alias LemieuxSystemOne.Test
+  alias LemieuxTest.SystemOne, as: Test
 
   @moduletag :tmp_dir
 

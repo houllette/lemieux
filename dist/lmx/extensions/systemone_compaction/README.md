@@ -287,7 +287,7 @@ a host-owned artifact store.
 
 ## Mixed inference
 
-`LemieuxSystemOneInference` is independent of compaction. It is off unless
+`Lemieux.Extensions.SystemOne.Inference` is independent of compaction. It is off unless
 the host enables it. Start with just the feature whose inputs you want to
 share. The [configuration guide](../../../../docs/configuration.md#system-one-inference)
 lists each data flow, the policies and their limits.
@@ -315,8 +315,8 @@ opts = [
 {:ok, harness} =
   Lemieux.Harness.assemble(Lemieux.Harness.new(), [
     {Lemieux.Extensions.MCPDiscovery,
-     [mode: :auto, selector: LemieuxSystemOneInference.selector(opts)]},
-    {LemieuxSystemOneInference, opts}
+     [mode: :auto, selector: Lemieux.Extensions.SystemOne.selector(opts)]},
+    {Lemieux.Extensions.SystemOne.Inference, opts}
   ])
 ```
 
@@ -340,7 +340,7 @@ scoring for this session. The model can still search manually.
 ### Typed extraction
 
 For a host that already knows which fields to read, use
-`LemieuxSystemOneInference.Extraction.ask/4` inside a request hook.
+`Lemieux.Extensions.SystemOne.Extraction.ask/4` inside a request hook.
 First authorize the **specific source and destination** in host code.
 A configured decision provider alone never permits extraction.
 
@@ -351,7 +351,7 @@ fields = %{
 }
 
 result =
-  LemieuxSystemOneInference.Extraction.ask(context, permitted_source, fields,
+  Lemieux.Extensions.SystemOne.Extraction.ask(context, permitted_source, fields,
     model: "clairic-flash",
     extract: local_extract,
     input_per_million: 0.0, output_per_million: 0.0,

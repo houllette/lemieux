@@ -7,15 +7,32 @@ defmodule Lemieux.ExtensionsTest do
 
   test "coding defaults are an editable recipe, with no implicit interactive or network tools" do
     recipe = Extensions.coding("test:model", Scripted.new([]))
-    assert Keyword.keys(recipe) == [:delegation]
+    assert Keyword.keys(recipe) == [:delegation, :systemone_inference]
     assert {:ok, harness} = Harness.assemble(Harness.new(), Keyword.values(recipe))
     assert Enum.map(harness.tools, &Tool.name/1) == ~w(read write edit bash subagents)
-    assert Extensions.coding("test:model", Scripted.new([]), delegate: false) == []
+
+    assert [{:systemone_inference, _}] =
+             Extensions.coding("test:model", Scripted.new([]), delegate: false)
+
+    assert Extensions.coding("test:model", Scripted.new([]),
+             delegate: false,
+             systemone_inference: false
+           ) == []
+
+    assert Keyword.has_key?(harness.hooks, :prepare_next_turn)
+    assert Keyword.has_key?(harness.hooks, :recommend_tools)
+
+    refute Keyword.has_key?(
+             Extensions.coding("test:model", Scripted.new([]),
+               profile: Lemieux.Extensions.Planning
+             ),
+             :systemone_inference
+           )
   end
 
   test "interactive equipment can be selected and removed without replacing the recipe" do
     recipe = Extensions.coding("test:model", Scripted.new([]), interactive: true)
-    assert Keyword.keys(recipe) == [:interactive, :delegation]
+    assert Keyword.keys(recipe) == [:interactive, :delegation, :systemone_inference]
 
     assert {:ok, harness} =
              Harness.assemble(

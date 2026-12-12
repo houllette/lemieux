@@ -44,7 +44,7 @@ defmodule Lmx.SystemOneInferenceTest do
       |> put_in(["systemone_inference", "reservation_per_call_usd"], 0.003)
 
     {options, prepared} = prepare(dir, settings)
-    assert {:ok, {LemieuxSystemOneInference, opts}} = SystemOneInference.spec(options.config, nil)
+    assert {:ok, {Lemieux.Extensions.SystemOne.Inference, opts}} = SystemOneInference.spec(options.config, nil)
     assert opts[:provider].model == "nimble"
     assert opts[:input_per_million] == 0
     assert opts[:output_per_million] == 0
@@ -81,17 +81,20 @@ defmodule Lmx.SystemOneInferenceTest do
     end
   end
 
-  test "disabling the extension and merely declaring its provider install no inference hook", %{
-    tmp_dir: dir
-  } do
-    for settings <- [
-          Map.put(@settings, "disabled_extensions", ["systemone_inference"]),
-          Map.delete(@settings, "systemone_inference")
-        ] do
+  test "an ordinary configuration stays local and respects disabled extensions", %{tmp_dir: dir} do
+    for settings <- [Map.put(@settings, "disabled_extensions", ["systemone_inference"]),
+                     Map.put(@settings, "systemone_inference", %{"mode" => "off"})] do
       {options, prepared} = prepare(dir, settings)
       assert Diagnostics.report(options, prepared)["systemone_inference"]["mode"] == "off"
-      refute Enum.any?(prepared.harness.applied, &(&1["module"] == "LemieuxSystemOneInference"))
+      refute Enum.any?(prepared.harness.applied, &(&1["module"] == "Lemieux.Extensions.SystemOne.Inference"))
     end
+
+    {options, prepared} = prepare(dir, Map.delete(@settings, "systemone_inference"))
+    report = Diagnostics.report(options, prepared)["systemone_inference"]
+    assert report["mode"] == "auto"
+    assert report["features"] == ["log_runs", "discovery"]
+    assert report["provider"] == nil
+    assert report["discovery_selector"] == "off"
   end
 
   test "deterministic mode needs no provider and a missing endpoint key never reroutes", %{
@@ -104,7 +107,7 @@ defmodule Lmx.SystemOneInferenceTest do
         "systemone_inference" => %{"mode" => "deterministic", "features" => ["evidence"]}
       })
 
-    assert {:ok, {LemieuxSystemOneInference, opts}} = SystemOneInference.spec(options.config, nil)
+    assert {:ok, {Lemieux.Extensions.SystemOne.Inference, opts}} = SystemOneInference.spec(options.config, nil)
     refute opts[:provider]
 
     settings =
@@ -198,7 +201,7 @@ defmodule Lmx.SystemOneInferenceTest do
     File.write!(Path.join(dir, "run.log"), body)
     store = JSONL.new(Path.join(dir, "sessions"))
 
-    for mode <- ["off", "deterministic"] do
+    for mode <- ["off", "deterministic", "auto"] do
       settings = %{
         "version" => 1,
         "capture" => false,
@@ -207,6 +210,7 @@ defmodule Lmx.SystemOneInferenceTest do
         "systemone_inference" => %{"mode" => mode, "features" => ["log_runs"]}
       }
 
+      settings = if mode == "auto", do: Map.delete(settings, "systemone_inference"), else: settings
       {options, _} = prepare(dir, settings)
 
       provider =
@@ -230,7 +234,7 @@ defmodule Lmx.SystemOneInferenceTest do
       assert [_, second] = Scripted.requests(provider)
       sent = Enum.find(second.entries, &(&1.type == :tool_result)).payload["output"]
       assert sent =~ "57\tfailure: invalid release B247"
-      assert sent =~ "followed by its line number" == (mode == "deterministic")
+      assert sent =~ "followed by its line number" == (mode != "off")
       assert {:ok, history} = Lemieux.Store.read(store, Lemieux.Session.id(session))
       stored = Enum.find(history, &(&1.type == :tool_result)).payload["output"]
       assert stored =~ "124\theartbeat: processing another batch of archived artifacts 124"
