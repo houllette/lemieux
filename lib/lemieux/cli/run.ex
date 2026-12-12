@@ -68,6 +68,7 @@ defmodule Lemieux.CLI.Run do
 
   alias Lemieux.Agent.Definition
   alias Lemieux.CLI
+  alias Lemieux.CLI.AgentMemory
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Errors
   alias Lemieux.CLI.ExtensionExperience
@@ -173,13 +174,17 @@ defmodule Lemieux.CLI.Run do
 
   defp load_agent(dir, options, opts) do
     with :ok <- agent_flags(options.given, opts),
+         {:ok, grant} <- AgentMemory.definition(options),
          {:ok, definition} <- Definition.load(dir, Keyword.take(opts, [:tool_registry])),
          %{} <- definition.contract do
       # Select the data files before resolving routes. Loading personal executable
       # extensions here would let a different machine change the agent's tools.
       options = %{
         options
-        | host: %{options.host | agent_memory: :off},
+        | host: %{
+            options.host
+            | agent_memory: if(grant["mode"] == "project", do: :project, else: :off)
+          },
           extensions: [],
           delegate: false,
           web_search: nil,
@@ -204,7 +209,7 @@ defmodule Lemieux.CLI.Run do
   defp agent_flags(given, opts) do
     flags = ~w(output_schema extension_profile build_ext quota model system continue resume
                elixir delegate web_search web_fetch mcp_config project_mcp extension extension_dir
-               user_extensions skill_dir plugin_dir marketplace plugin)a ++ Options.memory_flags()
+               user_extensions skill_dir plugin_dir marketplace plugin)a
 
     cond do
       Keyword.has_key?(opts, :extension_profile) ->

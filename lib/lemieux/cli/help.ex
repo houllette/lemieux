@@ -621,6 +621,10 @@ defmodule Lemieux.CLI.Help do
           --agent DIR      Run a definition with result.schema.json, or inspect
                            tools and channels with lmx explain --agent DIR.
                            The agent selects its model, prompt and tools.
+                           To supply decisions without adding tools, use
+                           --agent-memory project --memory-access read-only
+                           --require-recall-key KEY. Personal defaults do
+                           not grant memory to an agent directory.
           --output-schema FILE
                            Validate final JSON against a local object schema;
                            invalid or incomplete results fail without repair
