@@ -212,6 +212,27 @@ class MetricsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.tier_metrics([dict(rows[0], model="other")])
 
+    def test_restart_replaces_the_same_tag_once_and_preserves_the_rest_of_the_block(self):
+        start = dict(self.trial("tree_low", "rollback_pair", True), tag="132926",
+                     run="cadence-luna-7", model="low", scorer="jev", kind="workflow")
+        stopped = dict(start, tag="132927", excluded="missing usage", complete="0", charge=None,
+                       **{"pass": "0"})
+        replacement = dict(start, tag="132927", run="cadence-luna-7-b", charge=0.3)
+        end = dict(replacement, tag="132930", case="review_pair")
+        rows = [start, stopped, replacement, end]
+        plan = [dict(run=start["run"], rows="3", sha256=audit.signature([start, replacement, end]),
+                     arguments="--model low --scorer jev --dry-run")]
+        audit.check_plan(rows, plan)
+        audit.check_replacements(rows, expected=1)
+        self.assertEqual(list(report.first_attempts(rows)), [start, dict(stopped, excluded=None), end])
+        for bad in [rows[:-1], [start, stopped, end, replacement], [start, replacement, end],
+                    [start, stopped, dict(replacement, tag="132928"), end]]:
+            with self.assertRaises(ValueError):
+                audit.check_plan(bad, plan)
+        with self.assertRaises(ValueError):
+            audit.check_replacements([start, stopped, dict(replacement, model="high"), end],
+                                     expected=1)
+
     def test_free_instant_decisions_remove_only_recorded_serial_time_and_cost(self):
         rows = [
             dict(self.trial("test", name, ok), effort="high|_", charge=0.013)

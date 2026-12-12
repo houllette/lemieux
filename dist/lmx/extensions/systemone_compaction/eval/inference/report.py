@@ -16,6 +16,22 @@ from pathlib import Path
 # These are *what-if* prices, in USD per million local input tokens.
 # No conversion of local runtime to a cloud latency is justified.
 RATES = {"clairic-flash": 0.10, "clairic": 0.24}
+RESTARTS = {
+    ("history-terra", "15213"): "history-terra-b",
+    ("cadence-luna-7", "132927"): "cadence-luna-7-b",
+}
+
+
+def first_attempts(rows):
+    # Keep the interruption, including its elapsed time and unknown cost.
+    # Drop only its replacement. The rest of the resumed block ran once.
+    resumed = {(tail, tag) for (_, tag), tail in RESTARTS.items()}
+    for row in rows:
+        key = (row["run"], row["tag"])
+        if key in RESTARTS and row.get("excluded") == "missing usage":
+            yield dict(row, excluded=None)
+        elif key not in resumed:
+            yield row
 
 
 def read(root, name):
@@ -595,6 +611,8 @@ def main(argv=None):
     p.add_argument("--runs", nargs="+", help="Run names or quoted globs. Defaults to the main "
                                             "comparison for sessions and all sets for --fields")
     p.add_argument("--kind", help="Filter sessions by task kind")
+    p.add_argument("--first-attempt", action="store_true",
+                   help="Count interrupted attempts instead of replacements. Their costs stay unknown.")
     p.add_argument("--arms", nargs="+")
     p.add_argument("--group", default="arm", help="Comma-separated group columns")
     details = {"catalog": catalog_metrics, "corpus": corpus_metrics, "decisions": decision_metrics,
@@ -618,7 +636,8 @@ def main(argv=None):
         p.error("Use --mix with session runs and arms only")
     if not args.cascade and (args.compare or args.replay or args.policy != "confirmed"):
         p.error("Use --cascade with --compare, --replay or --policy")
-    if (args.fields or args.cascade or args.chain) and (args.kind or args.arms or args.detail or args.pair):
+    if (args.fields or args.cascade or args.chain) and (
+            args.kind or args.arms or args.detail or args.pair or args.first_attempt):
         p.error("Session filters do not apply to field experiments")
     if args.chain:
         return print_table(chain(list(field_records(args.data)), *args.chain))
@@ -632,6 +651,8 @@ def main(argv=None):
         if not (args.fields or args.arms or args.kind or args.pair or args.detail):
             args.arms = "baseline deterministic adaptive batched always shadow effort".split()
     source = field_records(args.data) if args.fields else trials(args.data)
+    if args.first_attempt:
+        source = first_attempts(source)
     filtered = [r for r in source if any(fnmatchcase(r["run"], g) for g in args.runs)
                 and not r.get("excluded") and (not args.kind or r["kind"] == args.kind)
                 and (args.detail != "catalog" or r["kind"] in ("mcp", "selection", "workflow"))

@@ -33,6 +33,13 @@ def check_plan(rows, plan):
     for block in report.unique(plan, ["run"]).values():
         run = block["run"]
         observed = by_run[run]
+        for (name, tag), tail in report.RESTARTS.items():
+            if name == run:
+                resumed = by_run[tail]
+                if (not observed or observed[-1].get("excluded") != "missing usage"
+                        or not resumed or observed[-1]["tag"] != tag or resumed[0]["tag"] != tag):
+                    raise ValueError(f"Invalid restart boundary in {run}")
+                observed = observed[:-1] + resumed
         args = block["arguments"].split()
         if len(observed) != int(block["rows"]) or signature(observed) != block["sha256"]:
             raise ValueError(f"Missing or unexpected trials in {run}")
@@ -70,22 +77,24 @@ def checked_answers(answers=None):
     return answers
 
 
-def check_replacements(rows, expected=28):
-    # The interrupted request restarted at the same tag. The inactive
+def check_replacements(rows, expected=27 + len(report.RESTARTS)):
+    # Interrupted requests restarted at the same tag. The inactive
     # control was rerun alone, so its tags changed with the order.
     keys = ["run", "case", "variant", "kind", "model", "scorer", "arm"]
     replacements = []
     originals = []
+    resumed = {(tail, tag) for (_, tag), tail in report.RESTARTS.items()}
     for r in rows:
+        key = r["run"], r["tag"]
         if r.get("excluded"):
-            if r["run"] == "history-terra" and r["tag"] == "15213":
-                run = "history-terra-b"
+            if key in report.RESTARTS and r["excluded"] == "missing usage":
+                run = report.RESTARTS[key]
             elif r["run"] == "catalog-probe" and r["excluded"] == "inactive control":
                 run = "catalog-wide"
             else:
                 raise ValueError(f"Unaccounted exclusion {r['run']}/{r['tag']}")
             originals.append(dict(r, run=run))
-        elif r["run"] == "catalog-wide" or (r["run"] == "history-terra-b" and r["tag"] == "15213"):
+        elif r["run"] == "catalog-wide" or key in resumed:
             replacements.append(r)
     old = report.unique(originals, keys)
     new = report.unique(replacements, keys)
