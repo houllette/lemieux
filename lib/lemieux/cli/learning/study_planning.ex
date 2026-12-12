@@ -10,6 +10,17 @@ defmodule Lemieux.CLI.Learning.StudyPlanning do
   """
   alias Lemieux.Contract
 
+  @doc "The shared allowance recorded in a qualification plan, without opening its ledger."
+  @spec allowance(directory :: Path.t(), limits :: keyword()) :: map()
+  def allowance(directory, limits) do
+    # Atom keys can encode in a different order from the strings read back
+    # from plan.json, invalidating the digest of an unchanged plan.
+    %{
+      "id" => Contract.sha256(Path.expand(directory)),
+      "limits" => Contract.json(Map.new(limits))
+    }
+  end
+
   @doc "Describes a registration and proposed outer limits without executing work."
   @spec review(registration :: map(), limits :: keyword()) :: map()
   def review(registration, limits) do

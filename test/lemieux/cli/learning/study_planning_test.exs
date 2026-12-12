@@ -1,8 +1,29 @@
 defmodule Lemieux.CLI.Learning.StudyPlanningTest do
   use ExUnit.Case, async: true
+  alias Lemieux.CLI.Learning.Installation
   alias Lemieux.CLI.Learning.StudyPlanning
   alias Lemieux.Contract
   @moduletag :tmp_dir
+
+  test "a stream plan binds the shared limits across a JSON round trip", %{tmp_dir: dir} do
+    limits = [max_requests: 512, max_tokens: 32_000_000, max_time_ms: 8_200_000]
+    allowance = StudyPlanning.allowance(Path.join(dir, "allowance"), limits)
+
+    assert allowance["limits"] == %{
+             "max_requests" => 512,
+             "max_tokens" => 32_000_000,
+             "max_time_ms" => 8_200_000
+           }
+
+    plan = %{"study_allowance" => allowance}
+    path = Path.join(dir, "plan.json")
+    assert :ok = Installation.write(path, Map.put(plan, "sha256", Contract.digest(plan)))
+    saved = JSON.decode!(File.read!(path))
+    assert :ok = Contract.verify_digest(saved, "sha256")
+
+    changed = put_in(saved, ["study_allowance", "limits", "max_requests"], 513)
+    assert {:error, :digest_mismatch} = Contract.verify_digest(changed, "sha256")
+  end
 
   @tag timeout: :timer.minutes(3)
   test "the real runner plans a hosted scope with no Docker, credentials, ledger or episodes", %{

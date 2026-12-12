@@ -300,15 +300,13 @@ runtime = %{
   "transport_max_retries" => 0,
   "http_transport" => Transport.policy(),
   "study_allowance" =>
-    if(hosted,
-      do: %{
-        "id" => Contract.sha256(Path.expand(opts[:allowance_dir])),
-        "limits" => Contract.json(Map.new(study_limits)),
+    if hosted do
+      Map.merge(StudyPlanning.allowance(opts[:allowance_dir], study_limits), %{
         "policy" => "durable_shared_actual_usage_and_explicit_budget_reserves",
         "uncertainty_policy" => "uncovered_unmeasured_usage_closes_admission",
         "reserve_scope" => "user_approved_exact_quota_task_record_only"
-      }
-    ),
+      })
+    end,
   "inference_route" => if(hosted, do: "codex_subscription", else: "scripted"),
   "cost_kind" => "subscription_quota_not_api_billing",
   "cost_estimate_policy" => "subscription_dollars_informational_no_usd_admission_estimate",
