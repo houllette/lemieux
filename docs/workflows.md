@@ -397,7 +397,7 @@ resolved commits. `/review end` leaves review mode. The selected target,
 resolved identities and diff digest remain in the session document.
 
 Diff collection uses a private Git directory that cannot execute repository
-hooks, filters or diff drivers. Diffs larger than 48 KiB are refused with a
+hooks, filters or diff drivers. Diffs larger than 48,000 bytes are refused with a
 request to narrow the target. Untracked contents are outside the diff; the
 agent can inspect referenced files through read tools. Review restricts
 writes and shell commands until explicitly ended, including after resume.

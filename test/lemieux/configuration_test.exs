@@ -77,6 +77,34 @@ defmodule Lemieux.ConfigurationTest do
   end
 
   describe "every part of a session's configuration" do
+    test "the persisted keys exactly match the public contract, including optional assembly",
+         ctx do
+      start_supervised!({Lemieux.Supervisor, name: ctx.supervisor})
+
+      for assembly <- [nil, %{"version" => 1}] do
+        {:ok, session} =
+          Lemieux.start_session(
+            supervisor: ctx.supervisor,
+            provider: Scripted.new([]),
+            store: ctx.store,
+            model: "test:recording",
+            harness_context: %{"assembly" => assembly}
+          )
+
+        id = Session.id(session)
+        assert {:ok, [%Entry{type: :session, payload: payload}]} = Store.read(ctx.store, id)
+
+        expected =
+          if assembly,
+            do: Session.configuration_keys(),
+            else: Session.configuration_keys() -- [:harness_assembly]
+
+        assert Enum.sort(Map.keys(payload)) == Enum.sort(Enum.map(expected, &Atom.to_string/1))
+        assert payload["harness_assembly"] == assembly
+        :ok = GenServer.stop(session)
+      end
+    end
+
     test "is either restored on resume or deliberately not" do
       for key <- Session.restored_keys() do
         assert key in Session.configuration_keys(),

@@ -22,7 +22,7 @@ The topics are `config`, `models`, `permissions`, `sandbox`, `mcp`,
 builder flags in `learning`), `learning` (the experimental
 harness-learning commands) and `desktop` (`lmx desktop`).
 
-For agent-selected notes, both the TUI and `lmx run` accept
+For agent-selected notes (unreleased), both the TUI and `lmx run` accept
 `--agent-memory session|project|off`. `lmx agent-memory list` inspects the
 workspace's durable records without starting a model. [Agent-selected memory](agent-memory.md)
 
@@ -34,7 +34,7 @@ workspace's durable records without starting a model. [Agent-selected memory](ag
 | `lmx run PROMPT` | Answer one prompt and exit, for scripts and CI ([one-shot command](#one-shot-command)) |
 | `lmx log SESSION` | Print a stored conversation ([transcripts](#transcripts-resume-and-fork)) |
 | `lmx fork SESSION [CUT]` | Copy a conversation so you can branch from it |
-| `lmx request SESSION ID` | Print the canonical request behind one recorded model call |
+| `lmx request SESSION ID` | Print the stored request snapshot for one model call |
 | `lmx explain` | Print, as JSON, what a new session would start with, without calling a model |
 | `lmx mcp add\|list\|trust\|untrust\|import` | Manage MCP servers ([plugins, extensions and MCP](#plugins-extensions-and-mcp-servers)) |
 | `lmx plugin install\|list\|remove` | Save or forget Claude Code-compatible plugins |
@@ -1005,8 +1005,9 @@ value applies.
   `lmx --resume SESSION --max-turns N` and ask to continue.
 - `max_requests` counts the session's own provider requests, retries and
   compaction included. The repository scout's requests have their own caps
-  ([below](#delegated-repository-investigation)); use `--no-delegate` when
-  one number must bound every request. The model is told what is left at 50%, 75% and 90%
+  ([below](#delegated-repository-investigation)). Use `--max-total-requests`
+  to share the limit with the scout or `--no-delegate` to disable it.
+  The model is told what is left at 50%, 75% and 90%
   ([Tell the model what is left](workflows.md#tell-the-model-what-is-left));
   `"disabled_extensions": ["budget"]` stops that.
 - `max_cost_usd` stops before a request whose estimated cost could pass the
@@ -1020,6 +1021,8 @@ value applies.
 
 On resume, the limits you give now replace the recorded ones, limits you omit
 keep their recorded values, and requests and spend already made still count.
+For example, `lmx --resume SESSION --max-total-requests 50` keeps any
+recorded total dollar ceiling when no current setting supplies one.
 An embedding host sets its own limits through its session options.
 
 ## Environment variables
@@ -1262,10 +1265,17 @@ lmx log SESSION --jsonl \
 lmx request SESSION REQUEST_ID
 ```
 
-The snapshot holds the resolved system text and its digest, the exact
-conversation entry ids, the model, tool names, descriptions and schemas, safe
-parameters, the output schema and the Lemieux and `req_llm` versions.
-Credential-shaped parameters are redacted.
+This prints a provider-neutral snapshot. The full record includes the resolved
+system text, model, conversation entry IDs, tool descriptions and schemas,
+safe parameters, output schema and runtime versions. Use `lmx log SESSION --jsonl`
+to match `payload.entry_ids` to stored entry IDs. A host may retain hashes
+for selected entries or choose a reduced evidence level that omits prompt
+text and tool schemas. Credential-shaped parameters are redacted.
+
+A hook can change a message for one request without changing the stored
+entry. A digest can verify a known message, but cannot recover the edited
+text. The provider also encodes messages for its own protocol after the
+snapshot is recorded.
 
 ### Fork a session
 
@@ -1567,6 +1577,8 @@ preserves the draft; check the repository before retrying an ambiguous result.
 
 ## Reusable headless agents
 
+> **Unreleased.** Run these commands with `mix lmx` from a source checkout. These features are absent from 1.3.0.
+
 `lmx run --agent DIR --output-format json -` reads a task from standard input,
 runs the model, prompt and tools declared in `DIR/profile.json`, and validates
 the answer against `DIR/result.schema.json`. The same input can be passed as a
@@ -1600,7 +1612,7 @@ fields; a cancelled, limited or failed turn cannot become validated success.
 
 Invalid final JSON or a schema mismatch changes an otherwise successful run
 to exit status 1. Malformed schemas fail with status 2 before inference.
-Schemas and final JSON are limited to 48 KiB. Nested local references and
+Schemas and final JSON are limited to 48,000 bytes. Nested local references and
 constraints use ReqLLM's schema validator; external references and unknown
 dialects are refused. Markdown fences are not silently stripped. There is no
 automatic paid repair. Pass the contract again when resuming; current host

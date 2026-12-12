@@ -33,8 +33,9 @@ defmodule Lemieux.Entry do
       embedder that hung its own identifiers there would collide with the
       next type that needed the same key. Empty by default.
     * `at` — when it happened, UTC.
-    * `v` — schema `2` for ordinary entries, `4` for opaque extension checkpoints.
-      Mixed-version transcripts retain every entry's original version.
+    * `v` — schema `2` for ordinary entries and `4` for opaque extension
+      checkpoints. Version `5` stores references in ordinary entries and
+      expands to `2` on read. Legacy copies retain their original versions.
 
   ## Why the payload is stringly-typed
 
@@ -260,10 +261,19 @@ defmodule Lemieux.Entry do
       payload: Map.fetch!(json, "payload"),
       usage: Map.get(json, "usage"),
       meta: Map.get(json, "meta") || %{},
-      at: json |> Map.fetch!("at") |> DateTime.from_iso8601() |> elem(1),
+      at: timestamp!(Map.fetch!(json, "at")),
       v: version
     }
   end
+
+  defp timestamp!(at) when is_binary(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, timestamp, _offset} -> timestamp
+      {:error, reason} -> raise ArgumentError, "invalid entry timestamp: #{reason}"
+    end
+  end
+
+  defp timestamp!(_at), do: raise(ArgumentError, "entry timestamp must be a string")
 
   defp decode_type!(string, type_strings) do
     case Map.fetch(type_strings, string) do

@@ -36,7 +36,19 @@ defmodule Lemieux.Jobs.Journal do
   @doc "Optional indexed scan of nonterminal jobs for startup; include every nonterminal record."
   @callback pending(state :: term(), cursor :: String.t() | nil, limit :: pos_integer()) ::
               {:ok, [stored_record()]} | {:error, term()}
-  @optional_callbacks pending: 3
+  @doc """
+  Optional ordered reduction over every record with the prefix. An adapter
+  can reuse its key listing or cursor for the whole reduction. Otherwise
+  the journal fetches bounded pages through `scan/4`.
+  """
+  @callback reduce(
+              state :: term(),
+              prefix :: String.t(),
+              acc :: term(),
+              reducer :: (stored_record(), term() -> term())
+            ) ::
+              {:ok, term()} | {:error, term()}
+  @optional_callbacks pending: 3, reduce: 4
 
   @doc "Reads a versioned record."
   @spec read(journal :: t(), key :: String.t()) :: {:ok, stored_record()} | {:error, term()}
@@ -54,6 +66,46 @@ defmodule Lemieux.Jobs.Journal do
         ) ::
           {:ok, [stored_record()]} | {:error, term()}
   def scan({module, state}, prefix, cursor, limit), do: module.scan(state, prefix, cursor, limit)
+  @doc "Folds the selected records in key order without materializing all their values."
+  @spec reduce(
+          journal :: t(),
+          prefix :: String.t(),
+          acc :: term(),
+          reducer :: (stored_record(), term() -> term())
+        ) ::
+          {:ok, term()} | {:error, term()}
+  def reduce({module, state} = journal, prefix, acc, reducer) do
+    if Code.ensure_loaded?(module) and function_exported?(module, :reduce, 4),
+      do: module.reduce(state, prefix, acc, reducer),
+      else: reduce_pages(journal, prefix, nil, acc, reducer)
+  end
+
+  defp reduce_pages(journal, prefix, cursor, acc, reducer) do
+    case scan(journal, prefix, cursor, 100) do
+      {:ok, []} ->
+        {:ok, acc}
+
+      {:ok, page} ->
+        reduce_pages(
+          journal,
+          prefix,
+          List.last(page).key,
+          Enum.reduce(page, acc, reducer),
+          reducer
+        )
+
+      error ->
+        error
+    end
+  end
+
+  @doc false
+  @spec effect_key(id :: String.t(), effect :: map()) :: String.t()
+  def effect_key(id, effect) do
+    identity = Map.take(effect, ~w(kind session_id request_id wave_id call_id))
+    "effect-" <> id <> "-" <> Lemieux.Contract.digest(identity)
+  end
+
   @doc "Claims one host or transaction lock."
   @spec lock(journal :: t(), key :: String.t()) :: {:ok, term()} | {:error, term()}
   def lock({module, state}, key), do: module.lock(state, key)

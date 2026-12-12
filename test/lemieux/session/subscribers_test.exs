@@ -33,10 +33,22 @@ defmodule Lemieux.Session.SubscribersTest do
 
     subscribers = Subscribers.new(watcher)
     assert :ok = Subscribers.broadcast(subscribers, "session", {:text_delta, %{text: "late"}})
-    assert :ok = Subscribers.broadcast(subscribers, "session", {:entry, :durable})
+    delta = {:tool_call_delta, %{id: "entry", name: "read", bytes: 10, head: "snapshot"}}
+    assert :ok = Subscribers.broadcast(subscribers, "session", delta)
+
+    durable = [
+      {:tool_call, %{name: "read"}},
+      {:tool_approval, %{id: "call"}},
+      {:entry, :durable},
+      {:error, :failed},
+      {:finished, :stop}
+    ]
+
+    Enum.each(durable, &Subscribers.broadcast(subscribers, "session", &1))
 
     {:messages, messages} = Process.info(watcher, :messages)
     refute {:lemieux, "session", {:text_delta, %{text: "late"}}} in messages
-    assert {:lemieux, "session", {:entry, :durable}} in messages
+    refute {:lemieux, "session", delta} in messages
+    assert for({:lemieux, "session", event} <- messages, do: event) == durable
   end
 end

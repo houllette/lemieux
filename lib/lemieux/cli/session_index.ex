@@ -45,6 +45,8 @@ defmodule Lemieux.CLI.SessionIndex do
   works, and `lmx log` never filtered anything.
   """
 
+  alias Lemieux.CLI.Errors
+  alias Lemieux.CLI.Options
   alias Lemieux.CLI.SessionSummary
   alias Lemieux.Entry
   alias Lemieux.ID.Shorthand
@@ -94,20 +96,12 @@ defmodule Lemieux.CLI.SessionIndex do
   """
   @spec recent(store :: Store.t(), opts :: keyword()) :: {:ok, [t()]} | {:error, term()}
   def recent({JSONL, %{dir: dir}} = store, opts) when is_list(opts) do
-    limit = limit(opts)
-    walk = %{store: store, limit: limit, cwd: cwd_filter(opts)}
+    walk = %{store: store, limit: limit(opts), cwd: cwd_filter(opts)}
 
-    dir
-    |> stamped_ids()
-    |> Enum.sort_by(fn {id, stamp} -> {stamp.mtime, id} end, :desc)
-    |> Enum.reduce_while({:ok, [], read_index(dir), false}, &visit(walk, &1, &2))
-    |> case do
-      {:ok, found, index, changed?} ->
-        if changed?, do: write_index(dir, index)
-        {:ok, Enum.reverse(found)}
-
-      {:error, reason} ->
-        {:error, reason}
+    with {:ok, stamps} <- stamped_ids(dir),
+         {:ok, found, index, changed?} <- indexed_sessions(walk, stamps, read_index(dir)) do
+      if changed?, do: write_index(dir, index)
+      {:ok, Enum.reverse(found)}
     end
   end
 
@@ -158,16 +152,42 @@ defmodule Lemieux.CLI.SessionIndex do
   end
 
   @doc """
-  The id of the session that most recently ran in `cwd`, or `nil`.
+  The id of the session that most recently ran in `cwd`, or `nil` for
+  an empty history. A store failure is returned unchanged.
 
   What `lmx --continue` resumes.
   """
-  @spec latest(store :: Store.t(), cwd :: Path.t()) :: String.t() | nil
+  @spec latest(store :: Store.t(), cwd :: Path.t()) :: String.t() | nil | {:error, term()}
   def latest(store, cwd) when is_binary(cwd) do
     case recent(store, cwd: cwd, limit: 1) do
       {:ok, [%__MODULE__{id: id} | _rest]} -> id
-      _none -> nil
+      {:ok, []} -> nil
+      {:error, _reason} = error -> error
     end
+  end
+
+  @doc "Resolves --continue for both CLI hosts before either starts a provider."
+  @spec continuation(options :: Options.t(), store :: Store.t(), cwd :: Path.t()) ::
+          {:ok, Options.t(), [String.t()]} | {:error, String.t()}
+  def continuation(%{host: %{continue: true}, resume: nil} = options, store, cwd) do
+    case latest(store, cwd) do
+      nil -> {:ok, options, ["no earlier session ran in #{cwd}; this is a new one"]}
+      {:error, reason} -> {:error, "could not read session history: " <> Errors.describe(reason)}
+      id -> {:ok, %{options | resume: id}, []}
+    end
+  end
+
+  def continuation(options, _store, _cwd), do: {:ok, options, []}
+
+  # Prune from the complete directory listing, never the limited offer.
+  # Otherwise removed sessions keep a second copy of their first prompt.
+  defp indexed_sessions(walk, stamps, index) do
+    current = Map.take(index, Enum.map(stamps, &elem(&1, 0)))
+    changed? = map_size(current) != map_size(index)
+
+    stamps
+    |> Enum.sort_by(fn {id, stamp} -> {stamp.mtime, id} end, :desc)
+    |> Enum.reduce_while({:ok, [], current, changed?}, &visit(walk, &1, &2))
   end
 
   # One transcript, newest first, until the limit is reached: served from the
@@ -255,13 +275,29 @@ defmodule Lemieux.CLI.SessionIndex do
   defp stamped_ids(dir) do
     case File.ls(dir) do
       {:ok, names} ->
-        for name <- names,
-            Path.extname(name) == ".jsonl",
-            {:ok, stat} <- [File.stat(Path.join(dir, name), time: :posix)],
-            do: {Path.basename(name, ".jsonl"), %{mtime: stat.mtime, size: stat.size}}
+        names
+        |> Enum.filter(&(Path.extname(&1) == ".jsonl"))
+        |> Enum.reduce_while({:ok, []}, &stamp_file(dir, &1, &2))
 
-      {:error, _reason} ->
-        []
+      {:error, :enoent} ->
+        {:ok, []}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  defp stamp_file(dir, name, {:ok, stamps} = acc) do
+    case File.stat(Path.join(dir, name), time: :posix) do
+      {:ok, stat} ->
+        entry = {Path.basename(name, ".jsonl"), %{mtime: stat.mtime, size: stat.size}}
+        {:cont, {:ok, [entry | stamps]}}
+
+      {:error, :enoent} ->
+        {:cont, acc}
+
+      {:error, _reason} = error ->
+        {:halt, error}
     end
   end
 

@@ -145,13 +145,7 @@ defmodule Lemieux.Compaction do
   # summarise.
   @summarise "Write the summary of the conversation above now, as your instructions describe."
 
-  # Stubbing defaults, used when a caller asks for stubbing without saying how:
-  # the newest forty results stay whole, older ones are stubbed twenty at a time
-  # so the cached prefix changes once per twenty calls, and only outputs worth
-  # the words it takes to say they are gone.
-  @stub_keep 40
-  @stub_batch 20
-  @stub_min_bytes 4_096
+  @stub Lemieux.Session.Configuration.defaults().stub_tool_results
 
   # What an image or document is weighed at when estimating: about 1,600
   # tokens, the order of what a provider charges for one image, at the four
@@ -473,9 +467,9 @@ defmodule Lemieux.Compaction do
       transcript.
     * `:stub_tool_results` — `nil` (the default) to send every tool result
       whole, or a keyword list: `:keep`, the newest results always sent
-      whole (#{@stub_keep}); `:batch`, how many older ones are stubbed at a
-      time (#{@stub_batch}); `:min_bytes`, the output size below which a
-      result is left alone (#{@stub_min_bytes}).
+      whole (#{@stub[:keep]}); `:batch`, how many older ones are stubbed at a
+      time (#{@stub[:batch]}); `:min_bytes`, the output size below which a
+      result is left alone (#{@stub[:min_bytes]}).
     * `:keep_media` — how many tool results that carry images or documents
       (`Lemieux.Tool.Attachment`) keep them, newest first; `:all`, the
       default, sends every one. Older ones lose them in batches of the same
@@ -544,9 +538,9 @@ defmodule Lemieux.Compaction do
   defp stub(entries, false), do: entries
 
   defp stub(entries, opts) when is_list(opts) do
-    keep = Keyword.get(opts, :keep, @stub_keep)
-    batch = max(Keyword.get(opts, :batch, @stub_batch), 1)
-    min_bytes = Keyword.get(opts, :min_bytes, @stub_min_bytes)
+    keep = Keyword.get(opts, :keep, @stub[:keep])
+    batch = max(Keyword.get(opts, :batch, @stub[:batch]), 1)
+    min_bytes = Keyword.get(opts, :min_bytes, @stub[:min_bytes])
     results = Enum.filter(entries, &(&1.type == :tool_result))
     count = div(max(length(results) - keep, 0), batch) * batch
 

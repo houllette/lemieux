@@ -25,7 +25,10 @@ It does not cancel the job. `lmx jobs cancel JOB_ID` does.
 Commands return JSON. `get JOB_ID` shows status, inclusive accounting,
 pending decisions and the result. `effects JOB_ID [--cursor KEY]` shows
 dispatch records and receipts. `list [--cursor JOB_ID]` and `effects` are
-paged. Results name the job, root and child transcripts, verification
+paged. Pass the last visible job ID to `list --cursor`. A page can contain
+fewer than 100 jobs. Keep paging until the result is empty. The manager
+skips fully hidden batches and checks permissions again as it reads.
+Results name the job, root and child transcripts, verification
 document, evidence entry IDs and receipt prefix. Answer previews and evidence
 reference lists have explicit truncation flags; full evidence remains in the
 transcripts and journal.
@@ -44,6 +47,18 @@ and declared paid tools reserve from the same allowance. Consumed requests
 are never refunded. Unknown prices or usage close dollar admission rather
 than becoming zero. An actual provider charge above its estimate is recorded
 and stops further admission; estimates are not provider billing guarantees.
+
+The worker can also set a ceiling **per job**. For example, a worker
+started with `lmx jobs serve --max-total-cost-usd 2` applies a $2 limit
+even to a submission that specifies only `--max-total-requests 20`.
+A submission with a $1 limit keeps the lower ceiling. The worker applies
+the strictest request and dollar limits independently. Jobs have separate
+ledgers.
+
+Once the worker has prepared the job, `get JOB_ID` reports `limits.submitted`,
+`limits.worker`, `limits.previous` and `limits.effective`. Recovery keeps
+usage already incurred and can tighten the earlier effective limits.
+Restarting with higher worker limits cannot raise an existing job's ceiling.
 
 Jobs have a one-hour elapsed deadline by default. `--timeout-ms N` changes
 it, measured from the first preparation attempt, including approval waits
@@ -130,6 +145,11 @@ recorded before interruption.
 
 ## Embed a job host
 
+If the manager cannot read a job's budget or a session's pending approvals,
+`get` and `attach` return an error for that job. Handle
+`{:budget_unavailable, reason}` and `{:pending_unavailable, session_id, reason}`
+as unavailable information. Other jobs remain accessible.
+
 Mount both components explicitly. Storage and authorization belong to your
 application. This example uses private files and an offline provider:
 
@@ -183,8 +203,15 @@ recovery request instead.
 non-expiring owner locks. A database host can implement indexed scans and
 transactions without adding a database dependency to the core. The filesystem
 adapter scans job records at startup; an indexed host can implement the optional
-`pending` callback to restore only nonterminal jobs as history grows. The filesystem
-adapter syncs record contents and atomically replaces snapshots; its power-loss
+`pending` callback to restore only nonterminal jobs as history grows.
+
+On `main`, the optional `reduce/4` callback lets an adapter process every
+matching receipt in key order using one listing or database cursor. Call
+`reducer.(record, acc)` for each match and return `{:ok, acc}` or
+`{:error, reason}`. Existing adapters can keep `scan/4` alone. The journal
+then reads bounded pages and folds them in the same order.
+
+The filesystem adapter syncs record contents and atomically replaces snapshots. Its power-loss
 guarantees depend on the filesystem's treatment of directory entries. Foreign
 or unreachable lock owners are refused, rather than expired into split ownership.
 

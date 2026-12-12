@@ -258,7 +258,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         session: state.session,
         id: state.id,
         say: fn state, text -> Transcript.say(state, :lmx, text) end,
-        write: &write/2,
+        write: &Transcript.write/2,
         fold: &fold/2,
         # Off the render loop:
         # `handle_event/2` runs in the process that draws and polls input, so
@@ -415,20 +415,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec answer(TUI.t(), term()) :: TUI.t()
     def answer(state, message), do: Dispatch.answer(state, host(state), message)
-
-    # Streamed text extends the answer being written: the fragments are arbitrary,
-    # and one row each would be unreadable. A fragment's own newlines are the model's
-    # though — the paragraphs of the answer — so concatenating through them would
-    # turn a whole reply into one line that wraps as a single block.
-    defp write(state, text) do
-      case String.split(text, "\n") do
-        [only] ->
-          Transcript.extend(state, only)
-
-        [first | rest] ->
-          Enum.reduce(rest, Transcript.extend(state, first), &Transcript.say(&2, :model, &1))
-      end
-    end
 
     # A window is a proportion, and a proportion is a picture: the bands are what is
     # in it, drawn to scale. This used to print the status line's numbers stacked

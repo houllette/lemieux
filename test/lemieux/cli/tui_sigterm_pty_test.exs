@@ -49,6 +49,10 @@ defmodule Lemieux.CLI.TUISigtermPtyTest do
       {"HEX_HOME", nil},
       # The build this suite runs from, rather than a dev build to compile.
       {"MIX_ENV", "test"},
+      # A child Mix VM starts ReqLLM before it loads any test helper. HOME
+      # does not isolate the checkout's .env from that application.
+      {"ERL_AFLAGS",
+       String.trim(System.get_env("ERL_AFLAGS", "") <> " -req_llm load_dotenv false")},
       {"LMX_CONFIG", "none"},
       {"LMX_PROJECT_MCP", "0"},
       {"TERM", "xterm-256color"}
@@ -65,6 +69,7 @@ defmodule Lemieux.CLI.TUISigtermPtyTest do
   alias Lemieux.TUI
   alias ExRatatui.Runtime
 
+  false = Application.fetch_env!(:req_llm, :load_dotenv)
   {:ok, screen} = TUI.start_link(name: nil, background: :dark, models: ["test:model"])
   flush = fn text -> IO.write("\r\n#{text}\r\n") end
   flush.("KEYBOARD_PROBE_READY")

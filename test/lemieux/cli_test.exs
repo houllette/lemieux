@@ -539,6 +539,22 @@ defmodule Lemieux.CLITest do
                ["first", "second"]
     end
 
+    test "--continue refuses unreadable history before dispatch", context do
+      provider = Scripted.new([[{:done, :stop}]])
+      File.mkdir!(Path.join(context.tmp_dir, "BAD.jsonl"))
+
+      result =
+        lmx(["run", "-c", "second"], context, [],
+          provider: provider,
+          store: JSONL.new(context.tmp_dir)
+        )
+
+      assert result.status == {:error, 1}
+      assert result.stderr =~ "could not read session history"
+      refute result.stderr =~ "no earlier session"
+      assert Scripted.requests(provider) == []
+    end
+
     test "--continue with --resume is a usage error", context do
       result = lmx(["run", "-c", "--resume", "someid", "hi"], context, [])
 

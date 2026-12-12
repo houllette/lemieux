@@ -41,6 +41,55 @@ defmodule Lemieux.Store.JSONLTest do
       assert Store.read(JSONL.new(tmp_dir), "s1") == {:ok, [entry]}
     end
 
+    test "only an incomplete entry can be discarded on repair", %{store: store, tmp_dir: dir} do
+      first = Entry.new(:user, %{"text" => "start"})
+      next = Entry.new(:user, %{"text" => "new"}, parent: first, seq: 1)
+      valid = next |> Entry.encode!() |> JSON.decode!()
+
+      for line <- [
+            JSON.encode!(%{valid | "v" => 999}),
+            JSON.encode!(%{valid | "type" => "future"}),
+            JSON.encode!(%{valid | "at" => "not a timestamp"}),
+            "{bad json}",
+            "["
+          ] do
+        id = Lemieux.ID.generate()
+        :ok = Store.append(store, id, [first])
+        path = Path.join(dir, id <> ".jsonl")
+        File.write!(path, line, [:append])
+        original = File.read!(path)
+
+        assert {:error, {:unreadable, ^id, _}} = Store.read(store, id)
+        assert {:error, _} = Store.append(store, id, [next])
+        assert File.read!(path) == original
+
+        File.write!(path, "\n", [:append])
+        assert {:error, {:unreadable, ^id, _}} = Store.read(store, id)
+      end
+    end
+
+    test "a torn multibyte character beyond the first tail chunk is recoverable", %{
+      store: store,
+      tmp_dir: dir
+    } do
+      first = Entry.new(:user, %{"text" => "start"})
+      next = Entry.new(:user, %{"text" => "new"}, parent: first, seq: 1)
+      :ok = Store.append(store, "s1", [first])
+      partial = ~s({"payload":{"text":") <> String.duplicate("a", 70_000) <> <<0xE2, 0x98>>
+      File.write!(Path.join(dir, "s1.jsonl"), partial, [:append])
+      assert Store.read(store, "s1") == {:ok, [first]}
+      assert :ok = Store.append(store, "s1", [next])
+      assert Store.read(store, "s1") == {:ok, [first, next]}
+    end
+
+    test "a missing compacted value is unreadable", %{store: store} do
+      ref = %{"$sha256" => String.duplicate("0", 64)}
+      orphan = %{Entry.new(:request, %{"system" => ref}) | v: Entry.compacted_version()}
+      :ok = Store.append(store, "s1", [orphan])
+      assert {:error, {:unreadable, "s1", reason}} = Store.read(store, "s1")
+      assert reason =~ "reference"
+    end
+
     test "a torn final append does not hide the committed prefix", %{
       store: store,
       tmp_dir: tmp_dir

@@ -5,38 +5,37 @@ defmodule Lemieux.Jobs.Recovery do
   alias Lemieux.Store
   alias Lemieux.Transcript
 
-  @spec effects(journal :: Journal.t(), id :: String.t()) :: [Journal.stored_record()]
-  def effects(journal, id), do: pages(journal, "effect-" <> id <> "-", nil, [])
-
-  defp pages(journal, prefix, cursor, records) do
-    {:ok, page} = Journal.scan(journal, prefix, cursor, 100)
-
-    if page == [],
-      do: Enum.reverse(records),
-      else: pages(journal, prefix, List.last(page).key, Enum.reverse(page, records))
-  end
-
-  @spec assess(journal :: Journal.t(), job :: map()) :: :ok | {:error, term()}
-  def assess(journal, job) do
-    unknown =
-      Enum.filter(effects(journal, job["id"]), fn record ->
-        record.value["status"] == "started" and not retryable?(record.value["effect"])
+  # Assess the whole job before writing any session. Preserve every unknown
+  # key for the host without retaining pages of provider or tool output.
+  defp assess(journal, id, initial, reducer) do
+    result =
+      Journal.reduce(journal, "effect-" <> id <> "-", {[], initial}, fn record, {unknown, acc} ->
+        if record.value["status"] == "started" and not retryable?(record.value["effect"]),
+          do: {[record.key | unknown], acc},
+          else: {unknown, reducer.(record, acc)}
       end)
 
-    if unknown == [], do: :ok, else: {:error, {:unresolved_effects, Enum.map(unknown, & &1.key)}}
+    case result do
+      {:ok, {[], acc}} -> {:ok, acc}
+      {:ok, {unknown, _acc}} -> {:error, {:unresolved_effects, Enum.reverse(unknown)}}
+      error -> error
+    end
   end
 
-  @spec measured_cost(journal :: Journal.t(), id :: String.t()) :: number()
-  def measured_cost(journal, id) do
-    effects(journal, id)
-    |> Enum.reduce(0, fn record, total ->
-      cost =
-        get_in(record.value, ["result", "cost_usd"]) ||
-          get_in(record.value, ["result", "cost", "usd"])
-
-      if record.value["status"] == "completed" and is_number(cost), do: total + cost, else: total
-    end)
+  @spec validate_cost(journal :: Journal.t(), id :: String.t(), cost :: number()) ::
+          :ok | {:error, term()}
+  def validate_cost(journal, id, cost) do
+    with {:ok, measured} <- assess(journal, id, 0, &add_cost/2) do
+      if cost + 0.000001 >= measured, do: :ok, else: {:error, :invalid_accounting}
+    end
   end
+
+  defp add_cost(%{value: %{"status" => "completed", "result" => result}}, total) do
+    cost = result["cost_usd"] || result["cost"]["usd"]
+    if is_number(cost), do: total + cost, else: total
+  end
+
+  defp add_cost(_record, total), do: total
 
   @spec retryable?(effect :: map()) :: boolean()
   def retryable?(%{"kind" => "tool", "descriptor" => descriptor}) do
@@ -77,22 +76,61 @@ defmodule Lemieux.Jobs.Recovery do
 
   @spec repair(journal :: Journal.t(), job :: map(), store :: Store.t()) :: :ok | {:error, term()}
   def repair(journal, job, store) do
-    records = effects(journal, job["id"])
+    with {:ok, grouped} <- assess(journal, job["id"], %{}, &group_receipt/2) do
+      repair_sessions(job["sessions"], grouped, journal, store)
+    end
+  end
 
-    Enum.reduce_while(job["sessions"], :ok, fn session_id, :ok ->
-      case repair_session(store, session_id, records) do
+  defp repair_sessions(sessions, grouped, journal, store) do
+    Enum.reduce_while(sessions, :ok, fn id, :ok ->
+      case repair_session(store, id, journal, Map.get(grouped, id, [])) do
         :ok -> {:cont, :ok}
         error -> {:halt, error}
       end
     end)
   end
 
-  defp repair_session(store, session_id, records) do
+  # Most effects already have a transcript entry. Keep only the identity
+  # needed to check that, then fetch missing results at the scanned revision.
+  defp group_receipt(%{value: value} = record, grouped) do
+    target = target(value)
+    note? = value["status"] in ["completed", "not_run"] and Map.has_key?(value, "evidence")
+
+    if target || note? do
+      receipt = %{
+        key: record.key,
+        revision: record.revision,
+        at: value["started_at"],
+        target: target,
+        note?: note?
+      }
+
+      Map.update(grouped, value["effect"]["session_id"], [receipt], &[receipt | &1])
+    else
+      grouped
+    end
+  end
+
+  defp target(%{
+         "status" => "completed",
+         "effect" => %{"kind" => "provider", "purpose" => "turn", "request_id" => id}
+       }),
+       do: {:request, id}
+
+  defp target(%{
+         "status" => "completed",
+         "effect" => %{"kind" => "tool", "wave_id" => wave, "call_id" => id}
+       }),
+       do: {:call, wave, id}
+
+  defp target(_value), do: nil
+
+  defp repair_session(store, session_id, journal, receipts) do
     case Store.lock(store, session_id) do
       {:ok, lock} when not is_nil(lock) ->
         try do
           case Store.read(store, session_id) do
-            {:ok, entries} -> repair_entries(store, session_id, entries, records)
+            {:ok, entries} -> repair_entries(store, session_id, entries, journal, receipts)
             {:error, :not_found} -> :ok
             error -> error
           end
@@ -108,97 +146,130 @@ defmodule Lemieux.Jobs.Recovery do
     end
   end
 
-  defp repair_entries(store, session_id, entries, records) do
-    records =
-      records
-      |> Enum.filter(&(&1.value["effect"]["session_id"] == session_id))
-      |> Enum.sort_by(& &1.value["started_at"])
+  defp repair_entries(store, session_id, entries, journal, receipts) do
+    index = %{
+      parent: nil,
+      requests: MapSet.new(),
+      notes: MapSet.new(),
+      wave: nil,
+      calls: MapSet.new(),
+      added: []
+    }
 
-    {_entries, appended} =
-      Enum.reduce(records, {entries, []}, fn record, {entries, appended} ->
-        specs = missing_entries(record.value, entries) ++ reconciliation_note(record, entries)
+    index = Enum.reduce(entries, index, &index_entry/2)
 
-        Enum.reduce(specs, {entries, appended}, fn {type, payload, usage}, {entries, appended} ->
-          parent = List.last(entries)
-
-          entry =
-            Entry.new(type, payload,
-              parent: parent,
-              seq: if(parent, do: parent.seq + 1, else: 0),
-              usage: usage
-            )
-
-          {entries ++ [entry], appended ++ [entry]}
-        end)
-      end)
-
-    Store.append(store, session_id, appended)
-  end
-
-  defp missing_entries(
-         %{
-           "status" => "completed",
-           "effect" => %{"kind" => "provider", "request_id" => id, "purpose" => "turn"},
-           "result" => result
-         },
-         entries
-       ) do
-    if Enum.any?(entries, &(&1.type in [:assistant, :error] and &1.payload["request_id"] == id)),
-      do: [],
-      else:
-        for(
-          item <- result["entries"] || [],
-          do: {entry_type(item["type"]), item["payload"], item["usage"]}
-        )
-  end
-
-  defp missing_entries(
-         %{
-           "status" => "completed",
-           "effect" => %{"kind" => "tool", "call_id" => id, "wave_id" => wave},
-           "result" => result
-         },
-         entries
-       ) do
-    entries = wave_entries(entries, wave)
-
-    if Enum.any?(Transcript.unanswered_calls(entries), &(&1.id == id)),
-      do: [{:tool_result, result, nil}],
-      else: []
-  end
-
-  defp missing_entries(_record, _entries), do: []
-
-  # A session may have recorded an unknown outcome before the host fenced it.
-  # Preserve that history and add current host evidence as a system message;
-  # a second tool result would violate provider call/response pairing.
-  defp reconciliation_note(
-         %{key: key, value: %{"status" => status, "evidence" => evidence} = value},
-         entries
-       )
-       when status in ["completed", "not_run"] do
-    recorded? = Enum.any?(entries, &(&1.payload["reconciled_effect"] == key))
-
-    if recorded? do
-      []
-    else
-      [
-        {:system,
-         %{
-           "reconciled_effect" => key,
-           "text" =>
-             reconciliation_text(status, key) <>
-               JSON.encode!(%{
-                 "effect" => value["effect"],
-                 "result" => value["result"],
-                 "evidence" => evidence
-               })
-         }, nil}
-      ]
+    receipts
+    |> Enum.sort_by(&{&1.at, &1.key})
+    |> Enum.reduce_while({:ok, index}, fn receipt, {:ok, current} ->
+      case repair_receipt(journal, receipt, current) do
+        {:ok, updated} -> {:cont, {:ok, updated}}
+        error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, updated} -> Store.append(store, session_id, Enum.reverse(updated.added))
+      error -> error
     end
   end
 
-  defp reconciliation_note(_record, _entries), do: []
+  defp index_entry(entry, index) do
+    index = %{index | parent: entry}
+
+    case entry.type do
+      :assistant ->
+        calls = Transcript.unanswered_calls([entry])
+
+        %{
+          index
+          | wave: entry.id,
+            calls: MapSet.new(calls, & &1.id),
+            requests: MapSet.put(index.requests, entry.payload["request_id"])
+        }
+
+      :tool_result ->
+        %{index | calls: MapSet.delete(index.calls, entry.payload["call_id"])}
+
+      :error ->
+        %{index | wave: nil, requests: MapSet.put(index.requests, entry.payload["request_id"])}
+
+      :system ->
+        %{index | notes: MapSet.put(index.notes, entry.payload["reconciled_effect"])}
+
+      type when type in [:user, :request, :cancelled, :compaction] ->
+        %{index | wave: nil}
+
+      _other ->
+        index
+    end
+  end
+
+  # A vendor call id can repeat in later waves. A result can only answer a
+  # call on the same assistant entry while that wave is still open.
+  defp missing?({:call, wave, id}, index),
+    do: index.wave == wave and MapSet.member?(index.calls, id)
+
+  defp missing?({:request, id}, index), do: not MapSet.member?(index.requests, id)
+  defp missing?(nil, _index), do: false
+
+  defp repair_receipt(journal, receipt, index) do
+    missing? = missing?(receipt.target, index)
+    note? = receipt.note? and not MapSet.member?(index.notes, receipt.key)
+
+    if missing? or note? do
+      restore_receipt(journal, receipt, index, missing?, note?)
+    else
+      {:ok, index}
+    end
+  end
+
+  defp restore_receipt(journal, receipt, index, missing?, note?) do
+    with {:ok, record} <- Journal.read(journal, receipt.key),
+         :ok <- check_revision(receipt, record) do
+      index =
+        if missing?, do: append_result(index, receipt.target, record.value["result"]), else: index
+
+      {:ok, if(note?, do: append_note(index, record), else: index)}
+    end
+  end
+
+  defp check_revision(%{revision: revision}, %{revision: revision}), do: :ok
+  defp check_revision(_receipt, _record), do: {:error, :conflict}
+
+  defp append_result(index, {:call, _, _}, result),
+    do: append_entry(index, :tool_result, result, nil)
+
+  defp append_result(index, {:request, _}, result) do
+    Enum.reduce(result["entries"] || [], index, fn item, current ->
+      append_entry(current, entry_type(item["type"]), item["payload"], item["usage"])
+    end)
+  end
+
+  defp append_entry(index, type, payload, usage) do
+    parent = index.parent
+
+    entry =
+      Entry.new(type, payload,
+        parent: parent,
+        seq: if(parent, do: parent.seq + 1, else: 0),
+        usage: usage
+      )
+
+    index_entry(entry, %{index | added: [entry | index.added]})
+  end
+
+  # Preserve an unknown outcome already recorded before the host fenced
+  # the session. A second tool result would violate provider call pairing.
+  defp append_note(index, %{key: key, value: value}) do
+    text =
+      reconciliation_text(value["status"], key) <>
+        JSON.encode!(%{
+          "effect" => value["effect"],
+          "result" => value["result"],
+          "evidence" => value["evidence"]
+        })
+
+    append_entry(index, :system, %{"reconciled_effect" => key, "text" => text}, nil)
+  end
 
   defp reconciliation_text("completed", key),
     do: "The current host verified the completed effect #{key}. Do not repeat it. "
@@ -207,37 +278,48 @@ defmodule Lemieux.Jobs.Recovery do
     do:
       "The current host verified that effect #{key} did not execute. Any retry requires current policy and admission. "
 
-  # Call ids may be reused in later waves. A receipt belongs to its original
-  # assistant entry, not the next unanswered call with the same vendor id.
-  defp wave_entries(entries, wave) do
-    case Enum.drop_while(entries, &(&1.id != wave)) do
-      [assistant | rest] -> [assistant | Enum.take_while(rest, &(&1.type != :assistant))]
-      [] -> []
-    end
-  end
-
   defp entry_type("assistant"), do: :assistant
   defp entry_type("error"), do: :error
 
-  @spec stop_reason(journal :: Journal.t(), job :: map(), store :: Store.t()) :: atom() | nil
-  def stop_reason(journal, job, store) do
-    with true <- job["recover"] == true,
-         {:ok, entries} <- Store.read(store, job["session_id"]),
-         %Entry{type: :assistant, payload: %{"request_id" => request_id}} <-
-           entries
-           |> Enum.reverse()
-           |> Enum.find(
-             &(&1.type in [:user, :request, :assistant, :tool_result, :error, :cancelled])
-           ),
-         record when not is_nil(record) <-
-           Enum.find(
-             effects(journal, job["id"]),
-             &(&1.value["effect"]["request_id"] == request_id and
-                 &1.value["status"] == "completed")
-           ) do
-      reason(record.value["result"]["stop_reason"])
-    else
-      _unfinished -> nil
+  @spec stop_reason(journal :: Journal.t(), job :: map(), entries :: [Entry.t()]) ::
+          {:ok, atom() | nil} | {:error, term()}
+  def stop_reason(journal, %{"recover" => true} = job, entries) do
+    latest =
+      Enum.reduce(entries, nil, fn
+        %Entry{type: type} = entry, _
+        when type in [:user, :request, :assistant, :tool_result, :error, :cancelled] ->
+          entry
+
+        _other, last ->
+          last
+      end)
+
+    case latest do
+      %Entry{type: :assistant, payload: %{"request_id" => id}} ->
+        provider_stop(journal, job, id)
+
+      _unfinished ->
+        {:ok, nil}
+    end
+  end
+
+  def stop_reason(_journal, _job, _entries), do: {:ok, nil}
+
+  defp provider_stop(journal, job, id) do
+    effect = %{"kind" => "provider", "session_id" => job["session_id"], "request_id" => id}
+
+    case Journal.read(journal, Journal.effect_key(job["id"], effect)) do
+      {:ok, %{value: %{"status" => "completed"} = value}} ->
+        {:ok, reason(value["result"]["stop_reason"])}
+
+      {:ok, _unfinished} ->
+        {:ok, nil}
+
+      {:error, :not_found} ->
+        {:ok, nil}
+
+      error ->
+        error
     end
   end
 
@@ -246,14 +328,24 @@ defmodule Lemieux.Jobs.Recovery do
   defp reason("error"), do: :error
   defp reason(_reason), do: nil
 
-  @spec pending(store :: Store.t(), sessions :: [String.t()]) :: [map()]
-  def pending(store, sessions), do: Enum.flat_map(sessions, &pending_session(store, &1))
+  @spec pending(store :: Store.t(), sessions :: [String.t()]) :: {:ok, [map()]} | {:error, term()}
+  def pending(store, sessions) do
+    Enum.reduce_while(sessions, {:ok, []}, fn id, {:ok, acc} ->
+      case Store.read(store, id) do
+        {:ok, entries} ->
+          pending = entries |> Enum.reduce(%{}, &pending_entry(&1, &2, id)) |> Map.values()
+          {:cont, {:ok, Enum.reverse(pending, acc)}}
 
-  defp pending_session(store, id) do
-    case Store.read(store, id) do
-      {:ok, entries} -> entries |> Enum.reduce(%{}, &pending_entry(&1, &2, id)) |> Map.values()
-      {:error, :not_found} -> []
-      {:error, reason} -> raise "could not read pending approvals: #{inspect(reason)}"
+        {:error, :not_found} ->
+          {:cont, {:ok, acc}}
+
+        {:error, reason} ->
+          {:halt, {:error, {:pending_unavailable, id, reason}}}
+      end
+    end)
+    |> case do
+      {:ok, pending} -> {:ok, Enum.reverse(pending)}
+      error -> error
     end
   end
 

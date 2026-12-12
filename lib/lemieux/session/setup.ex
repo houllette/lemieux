@@ -8,6 +8,7 @@ defmodule Lemieux.Session.Setup do
   alias Lemieux.Messages
   alias Lemieux.Provider.Priority
   alias Lemieux.Session.Catalog
+  alias Lemieux.Session.Configuration
   alias Lemieux.Session.Core
   alias Lemieux.Session.Guard
   alias Lemieux.Session.ToolWave
@@ -18,34 +19,6 @@ defmodule Lemieux.Session.Setup do
   alias Lemieux.Tools
   alias Lemieux.Transcript
 
-  # Stubbing old tool output; `Lemieux.Compaction.applied/2` says what each is.
-  @stub_keep 40
-  @stub_batch 20
-  @stub_min_bytes 4_096
-
-  # The same for images and documents tools returned — screenshots, mostly,
-  # which a browser session produces one of per step. Also the batch they are
-  # shed in, so the cached prefix changes once per this many new ones.
-  @keep_media 4
-
-  # Long enough that a person can look at an approval and decide, short enough
-  # that an unattended session ends rather than waiting forever. The failure
-  # being avoided is a stuck process that looks like a working agent.
-  @approval_timeout :timer.minutes(5)
-
-  # A session's configuration, declared once, because it lives in three places
-  # that have to agree: what the transcript records, what a resume restores, and
-  # what a command passes. Missing the third is how a session deliberately given
-  # fewer tools got them all back by being resumed.
-  #
-  # `:cwd` is recorded and deliberately not restored — location is not behaviour.
-  # Identity is not here at all: adding `root_session_id` once made every fork
-  # record a new configuration entry, because a fork's root really is different
-  # from its source's. `Lemieux.Transcript.delegated?/2` answers that question
-  # instead.
-  @restored ~w(model system tools disabled_tools mcp_servers params reasoning_effort)a
-  @recorded_only ~w(cwd tool_profile harness_assembly)a
-  @configuration @restored ++ @recorded_only
   @recordable_params ~w(temperature max_tokens top_p top_k seed stop frequency_penalty presence_penalty fast_mode priority standard_access)a
 
   # A store that cannot lock claims nothing; one whose claim is held by another
@@ -190,7 +163,7 @@ defmodule Lemieux.Session.Setup do
         nil
 
       options when is_list(options) ->
-        Keyword.merge([keep: @stub_keep, batch: @stub_batch, min_bytes: @stub_min_bytes], options)
+        Keyword.merge(Configuration.defaults().stub_tool_results, options)
 
       invalid ->
         raise ArgumentError,
@@ -199,7 +172,7 @@ defmodule Lemieux.Session.Setup do
   end
 
   def keep_media_option(opts) do
-    case Keyword.get(opts, :keep_media, @keep_media) do
+    case Keyword.get(opts, :keep_media, Configuration.defaults().keep_media) do
       :all ->
         :all
 
@@ -229,7 +202,7 @@ defmodule Lemieux.Session.Setup do
   end
 
   def approval_timeout_option(opts) do
-    case Keyword.get(opts, :approval_timeout, @approval_timeout) do
+    case Keyword.get(opts, :approval_timeout, Configuration.defaults().approval_timeout) do
       :infinity ->
         :infinity
 
@@ -275,7 +248,7 @@ defmodule Lemieux.Session.Setup do
   defp evidence_artifact(_reference), do: {:error, :invalid_artifact_reference}
 
   defp config(state) do
-    @configuration
+    Configuration.configuration_keys()
     |> Map.new(&{Atom.to_string(&1), record(state, &1)})
     |> Enum.reject(fn {key, value} -> key == "harness_assembly" and is_nil(value) end)
     |> Map.new()
@@ -290,7 +263,7 @@ defmodule Lemieux.Session.Setup do
     {:system, %{"text" => Messages.render(state.messages, :tools_changed, [names])}, nil}
   end
 
-  # One clause per declared key. A key added to @configuration without one
+  # One clause per declared key. A key added to Configuration without one
   # fails here, loudly, the first time any session starts.
   defp record(state, :model), do: state.model
   defp record(state, :system), do: state.system

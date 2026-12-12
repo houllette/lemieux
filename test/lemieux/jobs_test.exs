@@ -126,6 +126,163 @@ defmodule Lemieux.JobsTest do
     assert_receive {:DOWN, ^root, :process, ^session, _reason}
   end
 
+  defp historical_job(context, id) do
+    job = %{"version" => 1, "status" => "completed", "id" => id, "sessions" => ["s" <> id]}
+    {:ok, _} = Journal.write(context.journal, "job-" <> id, 0, job)
+  end
+
+  test "denied first and middle pages do not hide later readable jobs", context do
+    for i <- 1..302, do: historical_job(context, String.pad_leading(to_string(i), 3, "0"))
+
+    policy = fn
+      :list, _, _ -> :ok
+      :read, %{"id" => id}, allowed -> if id in allowed, do: :ok, else: {:error, :unauthorized}
+    end
+
+    {:ok, manager} = host(context, Scripted.new([]), authorize: policy)
+    assert {:ok, [%{"id" => "101"}]} = Jobs.list(manager, nil, ["101", "302"])
+    assert {:ok, [%{"id" => "302"}]} = Jobs.list(manager, "101", ["101", "302"])
+    assert {:ok, [%{"id" => "301"}]} = Jobs.list(manager, "101", ["301"])
+    assert {:ok, []} = Jobs.list(manager, "302", ["302"])
+    assert {:ok, []} = Jobs.list(manager, nil, [])
+    GenServer.stop(manager)
+  end
+
+  test "a denied page yields to another request and rechecks authorization before continuing",
+       context do
+    for i <- 100..200, do: historical_job(context, to_string(i))
+    owner = self()
+    revoked = :atomics.new(1, [])
+
+    policy = fn
+      :list, _, :reader ->
+        if :atomics.get(revoked, 1) == 0, do: :ok, else: {:error, :revoked}
+
+      :read, _, :admin ->
+        :atomics.put(revoked, 1, 1)
+
+      :read, %{"id" => "199"}, :reader ->
+        send(owner, :end_of_page)
+
+        receive do
+          :resume -> {:error, :denied}
+        end
+
+      :read, %{"id" => "200"}, :reader ->
+        :ok
+
+      :read, _, :reader ->
+        {:error, :denied}
+    end
+
+    {:ok, manager} = host(context, Scripted.new([]), authorize: policy)
+    listing = Task.async(fn -> Jobs.list(manager, nil, :reader) end)
+    assert_receive :end_of_page
+    request = :gen_server.send_request(manager, {:get, "200", :admin})
+    send(manager, :resume)
+    assert {:reply, {:ok, %{"id" => "200"}}} = :gen_server.receive_response(request, :infinity)
+    assert {:error, :revoked} = Task.await(listing)
+    GenServer.stop(manager)
+  end
+
+  test "unreadable approval and budget history cannot take down unrelated work", context do
+    historical_job(context, "old")
+    historical_job(context, "other")
+
+    :ok =
+      Store.append(context.store, "sold", [%{Entry.new(:user, %{"text" => "fixture"}) | v: 999}])
+
+    File.write!(Path.join(context.dir, "jobs/budget-other.json"), "{}")
+    owner = self()
+
+    provider =
+      Scripted.new([
+        fn _ ->
+          send(owner, :dispatched)
+          Scripted.delayed(60_000, Scripted.complete("held"))
+        end
+      ])
+
+    {:ok, manager} = host(context, provider)
+    {:ok, job} = Jobs.submit(manager, intent(context), :owner)
+    assert_receive :dispatched
+
+    assert {:error, {:pending_unavailable, "sold", {:unreadable, _, _}}} =
+             Jobs.get(manager, "old", :owner)
+
+    assert {:error, {:budget_unavailable, :unreadable_record}} =
+             Jobs.attach(manager, "other", self(), :owner)
+
+    assert {:ok, %{"status" => "running"}} = Jobs.get(manager, job["id"], :owner)
+    assert :ok = Jobs.cancel(manager, job["id"], :owner)
+    assert {:ok, %{"status" => "cancelled"}} = Jobs.get(manager, job["id"], :owner)
+    GenServer.stop(manager)
+  end
+
+  test "a submission can tighten one worker limit while inheriting the other", context do
+    provider = Scripted.new([Scripted.complete("must not run")], estimated_cost_usd: 0.1)
+
+    {:ok, manager} =
+      host(context, provider, session_options: [job_limits: [max_requests: 1, max_cost_usd: 5]])
+
+    submission = intent(context, [{"limits", %{"max_cost_usd" => 0}}])
+    {:ok, %{"id" => id}} = Jobs.submit(manager, submission, :owner)
+    {:ok, snapshot} = Jobs.attach(manager, id, self(), :owner)
+
+    if snapshot["status"] != "limited" do
+      assert_receive {:lemieux_job, ^id, {:status, %{"status" => "limited"}}}
+    end
+
+    {:ok, limited} = Jobs.get(manager, id, :owner)
+
+    assert limited["limits"] == %{
+             "submitted" => %{"max_cost_usd" => 0},
+             "worker" => %{"max_requests" => 1, "max_cost_usd" => 5},
+             "previous" => %{},
+             "effective" => %{"max_requests" => 1, "max_cost_usd" => 0}
+           }
+
+    assert Scripted.requests(provider) == []
+    GenServer.stop(manager)
+  end
+
+  test "recovery cannot raise an earlier worker cap or refund a consumed request", context do
+    id = Lemieux.ID.generate()
+    session_id = Lemieux.ID.generate()
+
+    job = %{
+      "version" => 1,
+      "status" => "interrupted",
+      "id" => id,
+      "attempt" => 1,
+      "session_id" => session_id,
+      "sessions" => [session_id],
+      "intent" => intent(context, [{"timeout_ms", 60_000}]),
+      "limits" => %{"effective" => %{"max_requests" => 1, "max_cost_usd" => 1}}
+    }
+
+    {:ok, _} = Journal.write(context.journal, "job-" <> id, 0, job)
+
+    {:ok, _} =
+      Journal.write(context.journal, "budget-" <> id, 0, %{"requests" => 1, "spent_usd" => 0.1})
+
+    provider = Scripted.new([Scripted.complete("must not run")], estimated_cost_usd: 0.1)
+
+    {:ok, manager} =
+      host(context, provider, session_options: [job_limits: [max_requests: 5, max_cost_usd: 0.8]])
+
+    {:ok, _} = Jobs.attach(manager, id, self(), :owner)
+    assert :ok = Jobs.recover(manager, id, :owner)
+    assert_receive {:lemieux_job, ^id, {:status, %{"status" => "limited"}}}
+    {:ok, limited} = Jobs.get(manager, id, :owner)
+    assert limited["budget"]["requests"] == 1
+    assert limited["budget"]["spent_usd"] == 0.1
+    assert limited["limits"]["effective"] == %{"max_requests" => 1, "max_cost_usd" => 0.8}
+    assert limited["limits"]["previous"] == job["limits"]["effective"]
+    assert Scripted.requests(provider) == []
+    GenServer.stop(manager)
+  end
+
   test "pending approvals survive host loss and require the new attempt's authority", context do
     args = %{"path" => "approved.txt", "content" => "once"}
     original = Scripted.new([Scripted.tool_call("write-1", "write", args)])
@@ -706,6 +863,71 @@ defmodule Lemieux.JobsTest do
     GenServer.stop(manager)
   end
 
+  test "repair validates all receipts before appending and indexes each session independently",
+       context do
+    job = %{"id" => "recover", "sessions" => ["root", "child"]}
+
+    for session <- job["sessions"] do
+      :ok = Store.append(context.store, session, [Entry.new(:user, %{"text" => "fixture"})])
+    end
+
+    for n <- 1..102 do
+      session = if rem(n, 2) == 0, do: "root", else: "child"
+      request = to_string(div(n - 1, 2))
+      key = "effect-recover-" <> String.pad_leading(to_string(n), 3, "0")
+
+      effect = %{
+        "kind" => "provider",
+        "session_id" => session,
+        "purpose" => "turn",
+        "request_id" => request
+      }
+
+      payload = %{"request_id" => request, "content" => [%{"type" => "text", "text" => session}]}
+      result = %{"entries" => [%{"type" => "assistant", "payload" => payload}], "cost_usd" => 0.1}
+
+      {:ok, _} =
+        Journal.write(context.journal, key, 0, %{
+          "effect" => effect,
+          "started_at" => n,
+          "status" => "completed",
+          "result" => result
+        })
+    end
+
+    unknown = "effect-recover-last"
+
+    {:ok, _} =
+      Journal.write(context.journal, unknown, 0, %{
+        "status" => "started",
+        "effect" => %{"kind" => "provider"}
+      })
+
+    assert {:error, {:unresolved_effects, [^unknown]}} =
+             Recovery.repair(context.journal, job, context.store)
+
+    assert {:ok, [%Entry{type: :user}]} = Store.read(context.store, "root")
+    {:ok, _} = Journal.update(context.journal, unknown, &Map.put(&1, "status", "not_run"))
+
+    assert {:error, :invalid_accounting} =
+             Recovery.validate_cost(context.journal, "recover", 10.1)
+
+    assert :ok = Recovery.validate_cost(context.journal, "recover", 10.2)
+    assert :ok = Recovery.repair(context.journal, job, context.store)
+    assert :ok = Recovery.repair(context.journal, job, context.store)
+
+    for session <- job["sessions"] do
+      {:ok, [_user | answers] = history} = Store.read(context.store, session)
+      assert :ok = Lemieux.Transcript.validate(history)
+      assert Enum.map(answers, & &1.payload["request_id"]) == Enum.map(0..50, &to_string/1)
+
+      assert Enum.all?(
+               answers,
+               &(&1.payload["content"] == [%{"type" => "text", "text" => session}])
+             )
+    end
+  end
+
   test "reused vendor call ids cannot consume another wave's completed receipt", context do
     tool = %HeldTool{owner: self(), class: "read"}
 
@@ -740,8 +962,11 @@ defmodule Lemieux.JobsTest do
       Scripted.new(
         [
           fn _ ->
-            send(owner, :root_running)
-            Scripted.delayed(60_000, Scripted.complete("held"))
+            send(owner, {:root_running, self()})
+
+            receive do
+              :finish -> Scripted.complete("root finished", usage: %{"cost_usd" => 0.1})
+            end
           end
         ],
         estimated_cost_usd: 0.1
@@ -749,7 +974,7 @@ defmodule Lemieux.JobsTest do
 
     {:ok, manager} = host(context, root_provider)
     {:ok, job} = Jobs.submit(manager, intent(context), :owner)
-    assert_receive :root_running
+    assert_receive {:root_running, caller}
     {:ok, root} = Lemieux.session(context.runtime, job["session_id"])
     budget = Lemieux.Session.delegation_context(root).job_budget
 
@@ -762,7 +987,10 @@ defmodule Lemieux.JobsTest do
     Lemieux.JobBudget.run(budget, judge, request, fn _event -> :ok end)
     {:ok, before_stop} = Jobs.get(manager, job["id"], :owner)
     assert before_stop["budget"]["requests"] == 2
-    assert :ok = Jobs.cancel(manager, job["id"], :owner)
+    id = job["id"]
+    {:ok, _} = Jobs.attach(manager, id, self(), :owner)
+    send(caller, :finish)
+    assert_receive {:lemieux_job, ^id, {:status, %{"status" => "completed"}}}
     {:ok, stored} = Journal.read(context.journal, "job-" <> job["id"])
     assert :ok = Recovery.repair(context.journal, stored.value, context.store)
     {:ok, entries} = Lemieux.Store.read(context.store, job["session_id"])

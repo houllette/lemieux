@@ -10,6 +10,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.Session
     alias Lemieux.TUI
     alias Lemieux.TUI.AccessProgram
+    alias Lemieux.TUI.Assistant
     alias Lemieux.TUI.Choices
     alias Lemieux.TUI.Composer
     alias Lemieux.TUI.Editor
@@ -37,6 +38,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # only then the effects the conversation asked for.
     @doc false
     @spec handle(TUI.t(), term()) :: reply()
+    def handle(
+          %{session_view: %{assistants: %{ids: ids}}} = state,
+          {:entry, %{type: :assistant, id: id}}
+        )
+        when :erlang.map_get(id, ids) == :committed, do: {:noreply, state}
+
+    def handle(%{session_view: %{assistants: %{ids: ids}}} = state, {:text_delta, %{id: id}})
+        when :erlang.map_get(id, ids) == :committed, do: {:noreply, state}
+
     def handle(state, event) do
       {conversation, effects} = Conversation.event(state.conversation, event)
       state = sync_event(%{state | conversation: conversation}, event)
@@ -607,19 +617,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
       {Transcript.append_rows(state, rows), effects}
     end
 
-    # An attempt the stream broke off in the middle of: kept on the record,
-    # never sent back to the model, and marked here so it does not read as
-    # the answer.
-    defp present_event(
-           state,
-           {:entry, %{type: :assistant, payload: %{"partial" => true}}},
-           effects
-         ) do
-      {Transcript.say(
-         state,
-         :interrupted,
-         "interrupted · this partial answer was kept, and is not sent back"
-       ), effects}
+    defp present_event(state, {:text_delta, %{id: id, text: text}}, effects) do
+      {Assistant.delta(state, id, text), without(effects, :write)}
+    end
+
+    defp present_event(state, {:entry, %{type: :assistant, id: id, payload: payload}}, effects) do
+      {Assistant.commit(state, id, payload), effects}
     end
 
     defp present_event(state, _event, effects), do: {state, effects}

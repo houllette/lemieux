@@ -34,6 +34,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
             | {:compacting, reference(), String.t()}
             | {:compact_space, reference()}
             | {:compact_result, String.t()}
+            | {:assistant_start, String.t()}
             | Blocks.row()
             | {:subagent_child, RichText.child()}
             | {:context_bar, [{RichText.context_key(), float()}]}
@@ -272,6 +273,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     """
     @type session_view :: %{
             optional(:tasks) => map(),
+            assistants: %{
+              active: String.t() | nil,
+              ids: %{optional(String.t()) => :draft | :committed}
+            },
             requested_access_program: String.t() | nil,
             confirmed_access_program: String.t() | nil,
             access_request_id: String.t() | nil,

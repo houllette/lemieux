@@ -12,18 +12,19 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
 
     @doc "Separates chronological rows from each other and the preceding row."
     @spec separate(rows :: [term()], previous :: term()) :: [term()]
-    def separate(rows, previous) do
-      {groups, _last} =
-        Enum.map_reduce(rows, previous, fn row, previous ->
-          rows =
-            if boundary?(row, previous) and not blank?(previous),
-              do: [{:space, ""}, row],
-              else: [row]
+    def separate(rows, previous), do: Enum.reverse(newest_first(rows, previous))
 
-          {rows, row}
+    @doc "Separates chronological rows directly into the live transcript's newest-first order."
+    @spec newest_first(rows :: [term()], previous :: term()) :: [term()]
+    def newest_first(rows, previous) do
+      {separated, _last} =
+        Enum.reduce(rows, {[], previous}, fn row, {acc, previous} ->
+          if boundary?(row, previous) and not blank?(previous),
+            do: {[row, {:space, ""} | acc], row},
+            else: {[row | acc], row}
         end)
 
-      List.flatten(groups)
+      separated
     end
 
     # A blank paragraph already provides the group gap. Adding a spacer

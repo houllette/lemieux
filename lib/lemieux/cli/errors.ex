@@ -135,6 +135,9 @@ defmodule Lemieux.CLI.Errors do
   def describe({:unknown_model, spec, hint}, context),
     do: unknown_model(spec, hint, Keyword.get(context, :program, "lmx"))
 
+  def describe(:stale_resume, _context),
+    do: "The transcript changed during startup. Resume again to use its latest settings."
+
   def describe(:not_found, context) do
     program = Keyword.get(context, :program, "lmx")
 

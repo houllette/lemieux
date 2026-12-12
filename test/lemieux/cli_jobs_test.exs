@@ -93,6 +93,52 @@ defmodule Lemieux.CLIJobsTest do
     assert Task.await(worker) == ""
   end
 
+  test "a worker ceiling also bounds submissions with only a request limit", context do
+    owner = self()
+    provider = Scripted.new([Scripted.complete("must not run")], estimated_cost_usd: 0.1)
+
+    worker =
+      Task.async(fn ->
+        CLI.run(
+          ["jobs", "serve", "--jobs-dir", context.socket_dir] ++
+            ~w(--max-total-cost-usd 0 --config none --bare --model test:job-model --no-delegate),
+          supervisor: context.runtime,
+          cwd: context.dir,
+          provider: provider,
+          tools: [],
+          on_serve: fn server, manager -> send(owner, {:serving, server, manager}) end
+        )
+      end)
+
+    assert_receive {:serving, server, manager}
+    path = Path.join(context.socket_dir, "worker.sock")
+
+    {:ok, job} =
+      Server.request(path, %{
+        "op" => "submit",
+        "intent" => %{
+          "prompt" => "bounded",
+          "cwd" => context.dir,
+          "limits" => %{"max_requests" => 2}
+        }
+      })
+
+    id = job["id"]
+    {:ok, attached} = Jobs.attach(manager, id, self(), :local)
+
+    if attached["status"] != "limited" do
+      assert_receive {:lemieux_job, ^id, {:status, %{"status" => "limited"}}}
+    end
+
+    assert {:ok, result} = Jobs.get(manager, id, :local)
+    assert result["budget"]["max_cost_usd"] == 0
+    assert result["limits"]["effective"] == %{"max_requests" => 2, "max_cost_usd" => 0.0}
+    assert result["limits"]["worker"] == %{"max_cost_usd" => 0.0}
+    assert Scripted.requests(provider) == []
+    GenServer.stop(server)
+    assert :ok = Task.await(worker)
+  end
+
   test "closing an attach socket leaves the running job alive", context do
     owner = self()
 

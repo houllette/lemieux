@@ -175,6 +175,10 @@ defmodule Lemieux.CLI.Config do
                          environment_context planning continuation verify budget search
                          apply_patch checkpoints mcp_discovery capture watches learning agent_memory)
 
+  @doc false
+  @spec fields() :: [String.t()]
+  def fields, do: @fields
+
   @doc "Returns the optional personal configuration path."
   @spec default_path() :: Path.t()
   def default_path, do: Path.expand("~/.lmx/config.json")

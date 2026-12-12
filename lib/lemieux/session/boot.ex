@@ -14,6 +14,7 @@ defmodule Lemieux.Session.Boot do
   alias Lemieux.Session.Accounting
   alias Lemieux.Session.Audit
   alias Lemieux.Session.Catalog
+  alias Lemieux.Session.Configuration
   alias Lemieux.Session.MCPServers
   alias Lemieux.Session.Prompts
   alias Lemieux.Session.Questions
@@ -21,36 +22,10 @@ defmodule Lemieux.Session.Boot do
   alias Lemieux.Session.Setup
   alias Lemieux.Session.State
   alias Lemieux.Session.Subscribers
+  alias Lemieux.Store
   alias Lemieux.Tool
+  alias Lemieux.Transcript
   alias Lemieux.Transcript.Dedup
-
-  # A budget, not a guard: the repeat rules catch loops, and this bounds what a
-  # prompt that never loops may cost in requests. It used to be fifty, which was
-  # under three minutes of work at the turn rate a capable model takes over a
-  # read-heavy task — a session working well stopped at a count nobody chose. Four
-  # hundred is set where a session doing well on a long task never meets it.
-  @max_turns 400
-
-  # Late enough that most sessions never reach it, early enough that the
-  # summarising request itself still fits in what is left of the window.
-  @compact_at 0.8
-
-  # The largest window compaction plans against. A model with a million-token
-  # window used to be compacted at 800,000 tokens, which a person meets as a
-  # session that got slow, expensive and forgetful long before anything was
-  # summarised. Past a couple of hundred thousand tokens a window is room to
-  # recover in, not room to work in.
-  @window_cap 200_000
-
-  # How long a first prompt waits for servers still connecting before its
-  # request goes without their tools, from when the session started.
-  @mcp_grace_ms 15_000
-
-  # How many attachment-carrying prompts keep their attachments in a request.
-  # Enough that a conversation about a file still has the file while it is the
-  # subject, few enough that a long session does not re-send every file it was
-  # ever shown. `Lemieux.Compaction.applied/2` says what the older ones carry.
-  @keep_attachments 3
 
   # An explicitly owned agent attempt must be cancellable even while init is
   # blocked in a host store. The acquisition worker can die after queuing a
@@ -84,12 +59,55 @@ defmodule Lemieux.Session.Boot do
     # small amount of explicit shutdown handling this flag asks of GenServer.
     Process.flag(:trap_exit, true)
 
+    case Setup.claim_transcript(opts) do
+      {:ok, lock} -> boot_claimed(opts, lock)
+      {:error, reason} -> {:stop, reason}
+    end
+  end
+
+  # A read in the caller could precede another writer's entire lifetime.
+  # Build every derived value, including the budget and next sequence, from
+  # the read under this process's claim. OTP skips terminate/2 when init
+  # fails, so a refused or raised initialization must release its own claim.
+  defp boot_claimed(opts, lock) do
+    with {:ok, entries} <-
+           history(opts, Keyword.get(opts, :entries, []), opts[:expected_revision]),
+         {:ok, entries} <- Dedup.expand_checked(entries),
+         {:ok, state} <- build_state(opts, entries) do
+      {:ok, %{state | store_lock: lock}, {:continue, :connect_mcp}}
+    else
+      {:error, reason} ->
+        Store.unlock(opts[:store], opts[:id], lock)
+        {:stop, reason}
+    end
+  catch
+    kind, reason ->
+      Store.unlock(opts[:store], opts[:id], lock)
+      :erlang.raise(kind, reason, __STACKTRACE__)
+  end
+
+  defp history(_opts, entries, nil) when is_list(entries), do: {:ok, entries}
+
+  defp history(opts, entries, expected) do
+    case Store.read(opts[:store], opts[:id]) do
+      {:ok, current} ->
+        if is_nil(expected) or Transcript.revision(current) == expected,
+          do: {:ok, current},
+          else: {:error, :stale_resume}
+
+      {:error, :not_found} when expected == {0, nil} and entries == [] ->
+        {:ok, []}
+
+      error ->
+        error
+    end
+  end
+
+  defp build_state(opts, entries) do
+    defaults = Configuration.defaults()
     messages = Setup.messages_option(opts)
     guard = Setup.guard_option(opts)
     compaction = Setup.compaction_option(opts)
-    # Whole payloads, whatever the store handed over: a store other than the
-    # JSONL one returns what was written, references and all.
-    entries = opts |> Keyword.get(:entries, []) |> Dedup.expand()
     recorded = Setup.recorded_config(entries)
     model = Setup.resolve(opts, :model, recorded, "model", nil)
 
@@ -117,8 +135,6 @@ defmodule Lemieux.Session.Boot do
     evidence_artifacts =
       Setup.validate_evidence_artifacts(Keyword.get(opts, :evidence_artifacts, []))
 
-    # The transcript is claimed last, once everything that can refuse the
-    # session has had its say, so a refused start never holds a lock.
     with {:ok, tools} <- tools,
          {:ok, evidence_artifacts} <- evidence_artifacts,
          state = %State{
@@ -133,7 +149,7 @@ defmodule Lemieux.Session.Boot do
            recovery_stop: Keyword.get(opts, :recovery_stop),
            recovery_calls:
              if(Keyword.get(opts, :recover_tools, false),
-               do: Lemieux.Transcript.unanswered_calls(entries),
+               do: Transcript.unanswered_calls(entries),
                else: []
              ),
            job_budget: job_budget(opts, supervisor, entries),
@@ -147,7 +163,7 @@ defmodule Lemieux.Session.Boot do
            mcp_grace_deadline:
              Setup.mcp_grace_deadline(
                Keyword.get(opts, :clock),
-               Keyword.get(opts, :mcp_grace_ms, @mcp_grace_ms)
+               Keyword.get(opts, :mcp_grace_ms, defaults.mcp_grace_ms)
              ),
            model: model,
            input_modalities: Setup.modalities_option(opts),
@@ -197,7 +213,7 @@ defmodule Lemieux.Session.Boot do
            mcp_connections: %{},
            mcp_errors: %{},
            mcp_disabled: MapSet.new(),
-           max_turns: Keyword.get(opts, :max_turns, @max_turns),
+           max_turns: Keyword.get(opts, :max_turns, defaults.max_turns),
            max_cost_usd: Setup.max_cost_usd(opts),
            max_requests: Setup.optional_positive_option(opts, :max_requests),
            deadline_ms: Setup.optional_positive_option(opts, :deadline_ms),
@@ -221,12 +237,12 @@ defmodule Lemieux.Session.Boot do
            compaction: %State.Compaction{
              strategy: compaction,
              auto_compaction?: Keyword.get(opts, :auto_compaction, true),
-             compact_at: Keyword.get(opts, :compact_at, @compact_at),
-             window_cap: Keyword.get(opts, :compaction_window_cap, @window_cap),
+             compact_at: Keyword.get(opts, :compact_at, defaults.compact_at),
+             window_cap: Keyword.get(opts, :compaction_window_cap, defaults.window_cap),
              input_token_counter: Keyword.get(opts, :input_token_counter),
              keep: Keyword.get(opts, :keep),
              keep_recent_tokens: Keyword.get(opts, :keep_recent_tokens),
-             keep_attachments: Keyword.get(opts, :keep_attachments, @keep_attachments),
+             keep_attachments: Keyword.get(opts, :keep_attachments, defaults.keep_attachments),
              keep_media: Setup.keep_media_option(opts),
              stub_tool_results: Setup.stub_option(opts),
              summary_sections: Setup.boolean_option(opts, :summary_sections, false),
@@ -307,18 +323,13 @@ defmodule Lemieux.Session.Boot do
            reversed_follow_ups: [],
            subagent_groups: %{}
          },
-         {:ok, store_lock} <- Setup.claim_transcript(opts) do
-      {:ok, runtime} =
-        ContributionRuntime.start(
-          self(),
-          Keyword.get(opts, :contributions, []),
-          contribution_context(state)
-        )
-
-      {:ok, %{state | store_lock: store_lock, contribution_runtime: runtime},
-       {:continue, :connect_mcp}}
-    else
-      {:error, reason} -> {:stop, reason}
+         {:ok, runtime} <-
+           ContributionRuntime.start(
+             self(),
+             Keyword.get(opts, :contributions, []),
+             contribution_context(state)
+           ) do
+      {:ok, %{state | contribution_runtime: runtime}}
     end
   end
 

@@ -29,6 +29,8 @@ show up.
 
 ## Reusable agent definitions
 
+> **Unreleased.** The definition and channel APIs below require a source checkout. These features are absent from 1.3.0.
+
 An agent directory starts with `profile.json` for instructions, model, tools
 and limits. Add `result.schema.json` for a one-shot job, `channels.json` for
 [conversations](#agent-channels), or both. The definition format and its
@@ -103,6 +105,8 @@ the delivery record in the host so a retry can finish applying the label
 without running the agent or posting the comment again.
 
 ## Agent channels
+
+> **Unreleased.** Use a source checkout for `Lemieux.Agent.Channel`.
 
 Use a channel when a second message should continue the first conversation.
 A host can bind the same profile to several integrations. The
@@ -244,10 +248,11 @@ numbers in it were measured, and each says where.
 {:lemieux, "~> 1.3"}
 ```
 
-Lemieux needs Elixir 1.19 or later and recent releases of its provider stack:
-`req_llm ~> 1.31`, `req ~> 0.7`, `finch ~> 0.24`, and Splode 0.3.3 or later.
-ReqLLM 1.31 uses `llm_db ~> 2026.11.4`. The repository locks ReqLLM 1.31.0,
-LLMDB 2026.11.4 and the patched JSV 0.27.0 validator.
+Lemieux needs Elixir 1.19 or later, `req_llm ~> 1.31` and `req ~> 0.7`.
+See the [dependency requirements](https://github.com/houllette/lemieux/blob/main/mix.exs)
+and the [versions tested on main](https://github.com/houllette/lemieux/blob/main/mix.lock).
+The host application's lockfile selects its own compatible versions of
+ReqLLM, LLMDB, Finch and JSV.
 A newly generated Phoenix 1.8 or Ash 3
 application resolves them without edits. An older `mix.lock` stops
 `mix deps.get` with a message like this:
@@ -793,10 +798,10 @@ configuration, lifecycle, event, replay, and authority contracts.
 
 ## Watching one
 
-Events go to every subscriber pid as `{:lemieux, session_id, event}`. A
-subscriber is nothing more than an address: it is not linked, not monitored and
-not required. `subscriber:` accepts one pid or a list when the session starts;
-watchers may also attach and detach while it runs:
+A subscriber receives `{:lemieux, session_id, event}`. Subscribers are optional.
+The session monitors each pid to remove it on exit. There is no link, so
+a subscriber crash leaves the session running. Pass one pid or a list in
+`subscriber:` at startup, or attach and detach while the session runs.
 
 ```elixir
 :ok = Lemieux.Session.subscribe(session, observer_pid)
@@ -850,10 +855,10 @@ Plain messages rather than a pub-sub dependency: several host processes may
 subscribe directly, or a host that wants `Phoenix.PubSub` may subscribe one
 process and broadcast from it.
 
-The delta `id` is the id of the assistant entry that will eventually arrive in
-`{:entry, entry}`. A host can broadcast deltas without persisting them, buffer
-by that id, then replace the transient buffer with the durable entry without
-guessing which message a chunk belonged to.
+The session can skip transient text, thinking and tool progress events for
+a slow subscriber. The assistant delta `id` names the eventual stored entry.
+Replace the draft from `{:entry, entry}` even when the draft is missing.
+Rely on the committed entry for the complete answer and final tool calls.
 
 The events are listed on `Lemieux.Session`. The ones most hosts render are
 `{:entry, entry}`, the two delta events, `{:tool_call, call}`,
@@ -1382,11 +1387,18 @@ below, a Postgres advisory lock is the natural fit.
 One writer per *transcript* is a different promise: two hosts resuming the same
 id are two sessions with one file. A store that can tell implements the
 optional `lock/2` and `unlock/3` callbacks; the session claims its transcript
-before it writes and releases it when it stops, and a second session on a
+before reading history on resume and releases it when it stops. A second session on a
 claimed id fails to start with `{:error, {:session_locked, holder}}`, where
 `holder` is `%{host:, os_pid:, process:, since:, path:}`: enough to tell a
 person which process holds it and which lock file to delete if it is gone.
-`transcript_lock: false` opts a session out.
+`transcript_lock: false` opts a session out. Without a store lock the host
+must serialize writers for each transcript.
+
+On `main`, a host that reads history to prepare options before starting a
+session can pass `expected_revision: Lemieux.Transcript.revision(entries)`
+to `Lemieux.resume_session/1`. If a writer advanced the transcript in the
+meantime, the call returns `{:error, :stale_resume}`. Read the new history
+and rebuild the options before retrying.
 
 `Lemieux.Store.JSONL` keeps its claim in `<id>.lock` beside the transcript,
 with the holder's host, operating-system pid, the time that process started

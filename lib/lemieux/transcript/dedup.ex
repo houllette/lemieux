@@ -50,7 +50,7 @@ defmodule Lemieux.Transcript.Dedup do
   @expanded_version 2
 
   @typedoc "Digests of every compactable value already written in full."
-  @type seen :: MapSet.t(String.t())
+  @type seen :: MapSet.t({boolean(), String.t()})
 
   @doc "The digests written in full by `entries`, which must be expanded."
   @spec seen(entries :: [Entry.t()]) :: seen()
@@ -58,7 +58,7 @@ defmodule Lemieux.Transcript.Dedup do
     Enum.reduce(entries, MapSet.new(), fn entry, seen ->
       entry
       |> candidates()
-      |> Enum.reduce(seen, fn {_field, value}, seen -> MapSet.put(seen, digest(value)) end)
+      |> Enum.reduce(seen, fn {_field, key}, seen -> MapSet.put(seen, key) end)
     end)
   end
 
@@ -73,18 +73,23 @@ defmodule Lemieux.Transcript.Dedup do
     {payload, seen, compacted?} =
       entry
       |> candidates()
-      |> Enum.reduce({entry.payload, seen, false}, fn {field, value}, {payload, seen, any?} ->
-        digest = digest(value)
-
-        if MapSet.member?(seen, digest),
+      |> Enum.reduce({entry.payload, seen, false}, fn {field, {_, digest} = key},
+                                                      {payload, seen, any?} ->
+        if entry.v == @expanded_version and reusable?(seen, key),
           do: {Map.put(payload, field, %{@ref_key => digest}), seen, true},
-          else: {payload, MapSet.put(seen, digest), any?}
+          else: {payload, MapSet.put(seen, key), any?}
       end)
 
     if compacted?,
       do: {%{entry | payload: payload, v: Entry.compacted_version()}, seen},
       else: {entry, seen}
   end
+
+  # Version 5 hashes raw strings but JSON-encodes other values. A prompt
+  # quoting the catalog verbatim shares its hash. Older readers resolve
+  # by hash alone, so keep both representations inline once they collide.
+  defp reusable?(seen, {text?, digest} = key),
+    do: MapSet.member?(seen, key) and not MapSet.member?(seen, {not text?, digest})
 
   @doc "Compacts a whole run of entries written together, oldest first."
   @spec compact_all(entries :: [Entry.t()]) :: [Entry.t()]
@@ -103,39 +108,83 @@ defmodule Lemieux.Transcript.Dedup do
   """
   @spec expand(entries :: [Entry.t()]) :: [Entry.t()]
   def expand(entries) when is_list(entries) do
-    if Enum.any?(entries, &(&1.v == Entry.compacted_version())) do
-      {expanded, _table} = Enum.map_reduce(entries, %{}, &expand_entry/2)
-      expanded
-    else
-      entries
+    {expanded, _status} = expand_history(entries)
+    expanded
+  end
+
+  @doc "Expands a history for consumers that require complete snapshots."
+  @spec expand_checked(entries :: [Entry.t()]) ::
+          {:ok, [Entry.t()]} | {:error, {:unresolved_reference, String.t(), String.t()}}
+  def expand_checked(entries) do
+    case expand_history(entries) do
+      {expanded, nil} -> {:ok, expanded}
+      {_, reason} -> {:error, reason}
     end
   end
 
-  defp expand_entry(%Entry{type: type, payload: payload} = entry, table)
-       when is_map_key(@fields, type) do
-    {payload, table} =
-      @fields
-      |> Map.fetch!(type)
-      |> Enum.reduce({payload, table}, fn field, {payload, table} ->
-        case Map.get(payload, field) do
-          %{@ref_key => digest} = reference ->
-            {Map.put(payload, field, Map.get(table, digest, reference)), table}
-
-          value ->
-            {payload, remember(table, value)}
-        end
-      end)
-
-    version =
-      if entry.v == Entry.compacted_version(), do: @expanded_version, else: entry.v
-
-    {%{entry | payload: payload, v: version}, table}
+  defp expand_history(entries) do
+    if Enum.any?(entries, &(&1.v == Entry.compacted_version())) do
+      {expanded, {_table, status}} = Enum.map_reduce(entries, {%{}, nil}, &expand_entry/2)
+      {expanded, status}
+    else
+      {entries, nil}
+    end
   end
 
-  defp expand_entry(entry, table), do: {entry, table}
+  defp expand_entry(%Entry{type: type} = entry, {table, prior_error})
+       when is_map_key(@fields, type) do
+    compacted? = entry.v == Entry.compacted_version()
+
+    {entry, table, error} =
+      @fields
+      |> Map.fetch!(type)
+      |> Enum.reduce({entry, table, nil}, &expand_field(&1, &2, compacted?))
+
+    # An unresolved reference still means version 5, even if a host passes
+    # the result of permissive inspection on to a strict reader later.
+    entry = if compacted? and is_nil(error), do: %{entry | v: @expanded_version}, else: entry
+    {entry, {table, prior_error || error}}
+  end
+
+  defp expand_entry(entry, state), do: {entry, state}
+
+  defp expand_field(field, {entry, table, error}, compacted?) do
+    case Map.get(entry.payload, field) do
+      %{@ref_key => digest} = ref when compacted? and map_size(ref) == 1 ->
+        case restore(field, Map.get(table, digest), ref) do
+          ^ref -> {entry, table, error || {:unresolved_reference, entry.id, field}}
+          value -> {%{entry | payload: Map.put(entry.payload, field, value)}, table, error}
+        end
+
+      value ->
+        {entry, remember(table, value), error}
+    end
+  end
+
+  # Recover an old v5 cross-type reference from the exact bytes it
+  # identified. Only system text is raw. All other target fields are JSON
+  # collections, so never substitute an arbitrary string for a collection.
+  defp restore(_field, nil, reference), do: reference
+  defp restore("system", value, _) when is_binary(value), do: value
+  defp restore("system", value, _), do: JSON.encode!(value)
+
+  defp restore(_field, value, reference) when is_binary(value) do
+    case JSON.decode(value) do
+      {:ok, parsed} when is_map(parsed) or is_list(parsed) ->
+        if JSON.encode!(parsed) == value, do: parsed, else: reference
+
+      _ ->
+        reference
+    end
+  end
+
+  defp restore(_field, value, _), do: value
 
   defp remember(table, value) do
-    if large?(value), do: Map.put_new(table, digest(value), value), else: table
+    case key(value) do
+      nil -> table
+      {_, digest} -> Map.put_new(table, digest, value)
+    end
   end
 
   # The fields of `entry` large enough to be worth a reference, whole values
@@ -150,14 +199,20 @@ defmodule Lemieux.Transcript.Dedup do
   defp candidates(_entry), do: []
 
   defp candidate(_field, %{@ref_key => _digest}), do: []
-  defp candidate(field, value), do: if(large?(value), do: [{field, value}], else: [])
 
-  defp large?(nil), do: false
-  defp large?(value) when is_binary(value), do: byte_size(value) >= @min_bytes
-  defp large?(value), do: value |> JSON.encode!() |> byte_size() >= @min_bytes
+  defp candidate(field, value) do
+    case key(value) do
+      nil -> []
+      key -> [{field, key}]
+    end
+  end
 
-  defp digest(value) when is_binary(value), do: hash(value)
-  defp digest(value), do: value |> JSON.encode!() |> hash()
+  defp key(nil), do: nil
+  defp key(value) when is_binary(value), do: key(true, value)
+  defp key(value), do: key(false, JSON.encode!(value))
 
-  defp hash(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
+  defp key(text?, bytes) when byte_size(bytes) >= @min_bytes,
+    do: {text?, :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)}
+
+  defp key(_, _), do: nil
 end

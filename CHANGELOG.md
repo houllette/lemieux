@@ -9,6 +9,24 @@ API.
 
 ## Unreleased
 
+- On resume, setting one whole-job limit preserves the other. A jobs worker
+  can now enforce a per-job ceiling across dispatch and recovery. Listing
+  jobs skips inaccessible pages and an unreadable historical job returns
+  an error without stopping the manager. Custom journals can optionally
+  implement `reduce/4` for ordered recovery scans. Existing adapters keep
+  working through `scan/4`.
+- Claim a transcript before restoring its state. Reject a stale prepared
+  resume and preserve unsupported records during JSONL tail repair. Retain
+  entry versions and value types through compaction and forks. Editing
+  agent memory after a completed turn keeps the session forkable.
+- The terminal reconciles streamed answers with their saved entries, keeps
+  the selected session during refresh and avoids repeated layout work while
+  following a stream. A failed history lookup now stops `--continue`.
+  Arguments after `--` in `mcp add` stay with the server command.
+- Direct provider tasks omit older request snapshots while the transcript
+  retains their evidence. Experimental learning requires equal scores when
+  selecting a verified tie.
+
 - Update `hpax` to 1.1.1 for HTTP/2 security fixes in the packaged client.
 
 - ACP terminal setup accepts the arguments Zed appends to the configured

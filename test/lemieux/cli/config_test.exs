@@ -14,6 +14,23 @@ defmodule Lemieux.CLI.ConfigTest do
 
   @moduletag :tmp_dir
 
+  test "the configuration guide lists every accepted top-level setting exactly once" do
+    rows =
+      "docs/configuration.md"
+      |> File.stream!()
+      |> Stream.drop_while(&(&1 != "## Settings at a glance\n"))
+      |> Stream.drop(1)
+      |> Stream.take_while(&(not String.starts_with?(&1, "## ")))
+
+    keys =
+      for "| " <> row <- rows,
+          cell = hd(String.split(row, "|", parts: 2)),
+          [key] <- Regex.scan(~r/`(\w+)`/, cell, capture: :all_but_first),
+          do: key
+
+    assert Enum.sort(keys) == Enum.sort(Config.fields())
+  end
+
   test "first startup creates a private basic config and preserves later edits", %{tmp_dir: dir} do
     path = Path.join([dir, ".lmx", "config.json"])
     assert {:ok, config} = Config.load_default(path, Options.default_model())

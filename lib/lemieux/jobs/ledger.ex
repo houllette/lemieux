@@ -3,6 +3,38 @@ defmodule Lemieux.Jobs.Ledger do
   alias Lemieux.JobBudget
   alias Lemieux.Jobs.Journal
 
+  # The session is given the shared ledger instead of starting its own.
+  # Persist the effective policy before dispatch so a later host cannot
+  # loosen a prior attempt's ceilings, even after an interrupted start.
+  @spec limits(job :: map(), opts :: keyword()) :: map()
+  def limits(job, opts) do
+    submitted = job["intent"]["limits"]
+    previous = get_in(job, ["limits", "effective"]) || %{}
+    harness = opts[:harness]
+
+    worker =
+      [opts[:job_limits], harness && harness.job_limits]
+      |> Enum.reduce(%{}, fn limits, acc ->
+        values =
+          for {key, value} <- limits || [],
+              key in [:max_cost_usd, :max_requests],
+              not is_nil(value),
+              into: %{},
+              do: {to_string(key), value}
+
+        stricter(acc, values)
+      end)
+
+    %{
+      "submitted" => submitted,
+      "worker" => worker,
+      "previous" => previous,
+      "effective" => submitted |> stricter(previous) |> stricter(worker)
+    }
+  end
+
+  defp stricter(left, right), do: Map.merge(left, right, fn _key, a, b -> min(a, b) end)
+
   @spec start(
           journal :: Journal.t(),
           job :: map(),
@@ -13,28 +45,22 @@ defmodule Lemieux.Jobs.Ledger do
   def start(journal, job, execution, runtime) do
     key = "budget-" <> job["id"]
 
-    recorded =
+    {recorded, revision} =
       case Journal.read(journal, key) do
-        {:ok, record} -> record.value
-        {:error, :not_found} -> %{}
+        {:ok, record} -> {record.value, record.revision}
+        {:error, :not_found} -> {%{}, 0}
         {:error, reason} -> raise "could not read job budget: #{inspect(reason)}"
       end
 
-    recorded = Map.put(recorded, "epoch", job["epoch"])
-
-    revision =
-      case Journal.read(journal, key) do
-        {:ok, record} -> record.revision
-        {:error, :not_found} -> 0
-      end
-
+    effective = job["limits"]["effective"]
+    recorded = recorded |> Map.merge(effective) |> Map.put("epoch", job["epoch"])
     {:ok, _record} = Journal.write(journal, key, revision, recorded)
     manager = self()
 
     persist = fn snapshot -> persist(journal, key, job["epoch"], manager, snapshot) end
 
     limits =
-      for {key, value} <- job["intent"]["limits"],
+      for {key, value} <- effective,
           do: {limit_key(key), value}
 
     options =
@@ -46,12 +72,13 @@ defmodule Lemieux.Jobs.Ledger do
     )
   end
 
-  @spec snapshot(journal :: Journal.t(), id :: String.t()) :: map() | nil
+  @spec snapshot(journal :: Journal.t(), id :: String.t()) ::
+          {:ok, map() | nil} | {:error, term()}
   def snapshot(journal, id) do
     case Journal.read(journal, "budget-" <> id) do
-      {:ok, record} -> Map.delete(record.value, "epoch")
-      {:error, :not_found} -> nil
-      {:error, reason} -> raise "could not read job budget: #{inspect(reason)}"
+      {:ok, record} -> {:ok, Map.delete(record.value, "epoch")}
+      {:error, :not_found} -> {:ok, nil}
+      {:error, reason} -> {:error, {:budget_unavailable, reason}}
     end
   end
 

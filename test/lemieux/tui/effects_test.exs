@@ -119,6 +119,32 @@ defmodule Lemieux.TUI.EffectsTest do
       assert text =~ "old-here"
     end
 
+    test "preserves the selected ID across initial index refresh and reordering" do
+      [old, new, _] = sessions()
+      reordered = [%{old | updated_at: DateTime.utc_now()}, new]
+
+      for full <- [sessions(), reordered] do
+        state = tui(sessions: sessions(), cwd: old.cwd)
+        state = put_in(state.resume.list_all, fn -> {:ok, full} end)
+        opened = state |> command("/resume") |> press("down")
+        assert_receive {:resume_picker_index, _, _} = loaded
+        assert {:noreply, ready} = Lemieux.TUI.handle_info(loaded, opened)
+        assert Enum.at(ready.modal.matches, ready.modal.index).id == old.id
+      end
+    end
+
+    test "losing the selected session requires a fresh choice before Enter" do
+      [old, new, _] = sessions()
+      state = tui(sessions: sessions(), cwd: old.cwd)
+      state = put_in(state.resume.list_all, fn -> {:ok, [new]} end)
+      opened = state |> command("/resume") |> press("down")
+      assert_receive {:resume_picker_index, _, _} = loaded
+      assert {:noreply, ready} = Lemieux.TUI.handle_info(loaded, opened)
+      assert screen(ready) =~ "Selection no longer available"
+      assert press(ready, "enter").modal == ready.modal
+      assert press(ready, "down").modal.index == 0
+    end
+
     test "loads and scrolls the full index, then resumes the selected ID" do
       owner = self()
       [entry | _] = sessions()

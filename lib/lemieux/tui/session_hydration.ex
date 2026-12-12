@@ -13,6 +13,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     alias Lemieux.Conversation
     alias Lemieux.ModelSpec
     alias Lemieux.TUI.AccessProgram
+    alias Lemieux.TUI.Assistant
     alias Lemieux.TUI.CatalogState
     alias Lemieux.TUI.ToolText
     alias Lemieux.TUI.TranscriptPresentation
@@ -31,7 +32,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
 
       lines =
         snapshot.entries
-        |> TranscriptPresentation.lines(opts.view)
+        |> TranscriptPresentation.newest_first(opts.view)
         |> restore_question_rows(conversation.question)
 
       %{
@@ -49,7 +50,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
               fuzzy: nil
             }),
           conversation: conversation,
-          lines: Enum.reverse(lines),
+          lines: lines,
           catalog: CatalogState.hydrate(state.catalog, details, snapshot.model, provider),
           elixir_mode?: Conversation.elixir_mode?(Map.get(snapshot, :tools, [])),
           resume: %{state.resume | busy?: false},
@@ -83,6 +84,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
           session_view:
             state.session_view
             |> Map.merge(AccessProgram.restore(snapshot.entries, snapshot.model))
+            |> Map.put(:assistants, Assistant.restore(snapshot.entries))
             |> Map.put(:throughput, throughput(snapshot.entries))
             |> Map.put(:standard_access?, get_in(snapshot, [:params, :standard_access]) == true),
           turn: opts.idle_turn
@@ -217,7 +219,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
 
       if Enum.any?(lines, &(ToolText.call_id(&1) == id)),
         do: lines,
-        else: lines ++ ToolText.question_rows(question)
+        else: Enum.reverse(ToolText.question_rows(question), lines)
     end
 
     defp field(map, atom_key, string_key, default) do

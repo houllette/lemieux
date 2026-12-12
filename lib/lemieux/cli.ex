@@ -272,6 +272,11 @@ defmodule Lemieux.CLI do
 
   defp working_directory([], acc, dir), do: {:ok, Enum.reverse(acc), dir}
 
+  # The separator and everything after it belong to the command. In
+  # particular a stdio server's --cwd must never redirect a local MCP save.
+  defp working_directory(["--" | _args] = tail, acc, dir),
+    do: {:ok, Enum.reverse(acc, tail), dir}
+
   defp working_directory([flag, value | rest], acc, _dir) when flag in ~w(-C --cwd),
     do: with({:ok, dir} <- directory(value), do: working_directory(rest, acc, dir))
 

@@ -36,6 +36,40 @@ defmodule Lemieux.TranscriptTest do
       assert Enum.map(entries, & &1.payload["text"]) |> Enum.take(1) == ["one"]
     end
 
+    test "a repeated legacy field keeps the version of each original entry", %{store: store} do
+      system = String.duplicate("legacy", 500)
+      first = %{Entry.new(:session, %{"system" => system}) | v: 1}
+      second = %{Entry.new(:session, %{"system" => system}, parent: first, seq: 1) | v: 1}
+      assert :ok = Store.append(store, "legacy", [first, second])
+      assert {:ok, fork} = Transcript.fork(store, "legacy")
+      assert {:ok, [^first, ^second, %Entry{type: :fork}]} = Store.read(store, fork)
+    end
+
+    test "checkpoints never make an unfinished tool wave or approval safe", %{store: store} do
+      calling = Entry.new(:assistant, %{"tool_calls" => [%{"id" => "c1"}, %{"id" => "c2"}]})
+      answer = Entry.new(:tool_result, %{"call_id" => "c1"})
+      approval = Entry.new(:approval, %{"status" => "pending"})
+      checkpoint = Entry.new(:extension_state, %{"namespace" => "memory"})
+      assert :ok = Store.append(store, "pending", [calling, answer, checkpoint])
+      assert {:error, {:unsafe_fork, _}} = Transcript.fork(store, "pending")
+      assert :ok = Store.append(store, "source", [approval, checkpoint])
+      assert {:error, {:unsafe_fork, _}} = Transcript.fork(store, "source")
+      assert {:ok, _} = Transcript.fork(store, "source", {:turn, 2})
+    end
+
+    test "a complete tool wave followed by checkpoints is safe", %{store: store} do
+      calling = Entry.new(:assistant, %{"tool_calls" => [%{"id" => "c1"}]})
+      answer = Entry.new(:tool_result, %{"call_id" => "c1"})
+      checkpoint = Entry.new(:extension_state, %{"namespace" => "memory"})
+      assert :ok = Store.append(store, "complete", [calling, answer, checkpoint])
+      assert {:ok, fork} = Transcript.fork(store, "complete")
+      assert {:ok, [^calling, ^answer, ^checkpoint, marker]} = Store.read(store, fork)
+      assert marker.parent_id == checkpoint.id
+      assert {:ok, earlier} = Transcript.fork(store, "complete", answer.id)
+      assert {:ok, [^calling, ^answer, earlier_marker]} = Store.read(store, earlier)
+      assert earlier_marker.parent_id == answer.id
+    end
+
     test "a fork with no cut point carries the whole history", context do
       assert {:ok, forked} = Transcript.fork(context.store, "source")
       assert {:ok, entries} = Store.read(context.store, forked)
