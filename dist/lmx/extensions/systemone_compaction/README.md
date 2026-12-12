@@ -320,6 +320,14 @@ opts = [
   ])
 ```
 
+For a scorer that handles large batches efficiently, replace
+`features: [:discovery]` with `features: [:wide_discovery]`. On the first
+prompt the selector sends one question per offered remote tool in one
+request. Above 64 tools it makes no request and leaves discovery manual.
+The wide policy never sends later search queries. It requires a scored
+mode. See the [catalog comparison](eval/inference/FINDINGS.md#tool-discovery)
+before choosing a deadline.
+
 Set `mode: :shadow` to record predictions without changing the available
 tools, outgoing messages or reasoning effort. The requests still run and
 can cost money. `Lemieux.Session.document/2` exposes the bounded decision

@@ -26,6 +26,8 @@ defmodule Lemieux.CLI.SystemOneInferenceTest do
   } do
     assert {:ok, nil} = SystemOneInference.spec(nil, nil)
     assert {:ok, config} = load(dir, Map.put(@base, "systemone_inference", @active))
+    wide = %{@active | "features" => ["wide_discovery", "log_runs"]}
+    assert {:ok, _} = load(dir, Map.put(@base, "systemone_inference", wide))
     assert {:error, reason} = SystemOneInference.spec(config, nil)
     assert reason =~ "dist/lmx"
     assert {:ok, config} = load(dir, Map.put(@base, "systemone_inference", %{"mode" => "off"}))
@@ -53,6 +55,8 @@ defmodule Lemieux.CLI.SystemOneInferenceTest do
           %{@active | "features" => []},
           %{@active | "features" => ["evidence", "evidence"]},
           %{@active | "features" => ["evidence", "log_runs"]},
+          %{@active | "features" => ["discovery", "wide_discovery"]},
+          %{@active | "mode" => "deterministic", "features" => ["wide_discovery"]},
           %{@active | "features" => ["execute"]},
           %{@active | "max_evaluations" => 257},
           %{@active | "timeout_ms" => 0},

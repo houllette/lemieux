@@ -21,6 +21,7 @@ defmodule Lemieux.CLI.SystemOneInference do
     "evidence" => :evidence,
     "log_runs" => :log_runs,
     "discovery" => :discovery,
+    "wide_discovery" => :wide_discovery,
     "effort" => :effort
   }
   @limits %{
@@ -43,7 +44,8 @@ defmodule Lemieux.CLI.SystemOneInference do
       not valid_features?(mode, features) ->
         invalid(
           "features",
-          "Choose unique entries from discovery, effort and one log policy (log_runs or evidence)."
+          "Choose effort, up to one of discovery or wide_discovery (scored modes only), " <>
+            "and up to one of log_runs or evidence. Use each feature once."
         )
 
       Map.get(settings, "timeout_ms", 2000) not in 1..60_000 ->
@@ -57,11 +59,16 @@ defmodule Lemieux.CLI.SystemOneInference do
     end
   end
 
-  defp valid_features?(mode, features),
-    do:
-      is_list(features) and features -- Map.keys(@features) == [] and
-        not ("evidence" in features and "log_runs" in features) and
-        (mode == "off" or features != [])
+  defp valid_features?(mode, features) when is_list(features) do
+    wide = "wide_discovery" in features
+
+    features -- Map.keys(@features) == [] and
+      not ("evidence" in features and "log_runs" in features) and
+      not (wide and ("discovery" in features or mode == "deterministic")) and
+      (mode == "off" or features != [])
+  end
+
+  defp valid_features?(_, _), do: false
 
   defp validate_destination(mode, nil, _) when mode in ["off", "deterministic"], do: :ok
 
@@ -132,7 +139,7 @@ defmodule Lemieux.CLI.SystemOneInference do
   def discovery(recipe, nil), do: recipe
 
   def discovery(recipe, {extension, opts}) do
-    if :discovery in opts[:features] do
+    if Enum.any?(opts[:features], &(&1 in [:discovery, :wide_discovery])) do
       Enum.map(recipe, fn
         {:mcp_discovery, {module, discovery}} ->
           {:mcp_discovery, {module, Keyword.put(discovery, :selector, extension.selector(opts))}}

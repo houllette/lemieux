@@ -67,14 +67,15 @@ defmodule Lmx.SystemOneInferenceTest do
   end
 
   test "explain reports whether discovery actually took the selector", %{tmp_dir: dir} do
-    settings =
-      @settings
-      |> put_in(["systemone_inference", "features"], ["discovery"])
-      |> Map.put("mcp_servers", %{"sample" => %{"command" => "unstarted"}})
+    for feature <- ["discovery", "wide_discovery"], mode <- ["auto", "on", "off"] do
+      settings =
+        @settings
+        |> put_in(["systemone_inference", "features"], [feature])
+        |> Map.put("mcp_servers", %{"sample" => %{"command" => "unstarted"}})
 
-    for mode <- ["auto", "on", "off"] do
       {options, prepared} = prepare(dir, Map.put(settings, "mcp_discovery", mode))
       report = Diagnostics.report(options, prepared)
+      assert report["systemone_inference"]["features"] == [feature]
       assert report["systemone_inference"]["discovery_selector"] == mode
       refute JSON.encode!(prepared.harness.applied) =~ "127.0.0.1:19099"
     end

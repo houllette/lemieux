@@ -61,7 +61,7 @@ defmodule Lemieux.CLI.Diagnostics do
             ~w(mode features provider max_evaluations timeout_ms max_cost_usd reservation_per_call_usd)
           )
 
-        if "discovery" in options["features"] do
+        if Enum.any?(options["features"], &(&1 in ["discovery", "wide_discovery"])) do
           Map.put(options, "discovery_selector", discovery_selector(harness.applied))
         else
           options

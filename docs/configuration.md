@@ -495,6 +495,7 @@ turn it off.
 | Feature | What may change | Extra input to the selected service |
 | --- | --- | --- |
 | `discovery` | Suggest up to two schemas before an initial manual selection in [MCP discovery](mcp.md#on-demand-schema-exposure). The normal tool policy still applies. | Up to 64 remote tool names and short descriptions, and possibly a discovery search query. |
+| `wide_discovery` | Alternative to `discovery` for a scorer that handles many questions at once. Ask once on the first prompt and suggest up to two tools. Scored modes only. | All currently offered MCP names and short descriptions if there are at most 64. No search queries or later batches. |
 | `log_runs` | Locally encode exact runs of repeated progress lines in large numbered `.log` reads. | None. Can be combined with scored discovery or effort. |
 | `evidence` | Experimental alternative to `log_runs`. Rank blocks of variable text in investigations. May omit lines. | In scored modes, candidate lines from logs and counts of routine lines. |
 | `effort` | Request low or high reasoning effort when the same model advertises it. Explicit non-default effort wins. | The current goal and, depending on mode, observation and error counts. |
@@ -519,7 +520,14 @@ incur charges. The generation provider stays fixed.
   while leaving the original tools, messages and effort in place.
 * `off` disables inference. Restart after changing inference settings.
 
-When you select `discovery`, `lmx explain` shows `discovery_selector`.
+Choose at most one discovery policy. To test a single pass, use
+`"features": ["wide_discovery"]` in the scored example above. The same
+one-pass policy applies across scored modes, including shadow. Larger
+catalogs stay on manual search. This wider request is useful when network
+round trips dominate. Both local scorers in the trials hit a 20-second
+deadline on every 64-tool batch, so start with `discovery` on those models.
+
+For either policy, `lmx explain` shows `discovery_selector`.
 `off` means MCP discovery did not install the selector. In `auto` it only
 runs when discovery hides a large catalog. In `on` the selector can also
 suggest tools for smaller catalogs. The selector belongs to MCP discovery,

@@ -352,8 +352,12 @@ demand. The threshold is a tenth of `--context-window` (or
 chooses the mode.
 
 [Mixed inference](configuration.md#system-one-inference) can optionally
-suggest up to two tools before the initial model request. In a library
-host, pass `selector: fun` when installing MCP discovery. The function
+suggest up to two tools before the initial model request. The
+`wide_discovery` feature ranks the entire offered catalog once if
+it contains at most 64 remote tools. The `discovery` feature can also
+suggest tools after a search. Both use the same selector hook.
+
+In a library host, pass `selector: fun` when installing MCP discovery. The function
 takes the request, hook context and allowed count and returns `:manual` or
 a list of qualified remote tool names. Discovery accepts only distinct
 names on the current request and keeps the same approval and expiry rules.

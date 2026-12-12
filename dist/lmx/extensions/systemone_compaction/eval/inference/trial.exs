@@ -227,6 +227,9 @@ defmodule InferenceTrial do
         :evidence ->
           {:adaptive, [:evidence]}
 
+        :wide ->
+          {:batched, [:wide_discovery]}
+
         :discovery ->
           {:adaptive, [:discovery]}
 
@@ -253,7 +256,6 @@ defmodule InferenceTrial do
            :baseline,
            :fixed,
            :index,
-           :wide,
            :staged,
            :lexical,
            :low,
@@ -275,9 +277,6 @@ defmodule InferenceTrial do
 
         arm == :lexical ->
           InferenceTrial.Catalogs.lexical()
-
-        arm == :wide ->
-          InferenceTrial.Catalogs.wide(scorer)
 
         # Fix the group screen and shortlist in the effort comparison.
         # Passing the effort mode to discovery would also change which

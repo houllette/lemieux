@@ -2,8 +2,9 @@ defmodule LemieuxSystemOneInference do
   @moduledoc """
   Opt-in, request-local decisions around a fixed Lemieux reasoning model.
 
-  Choose a mode and explicit features. Use `:discovery` for tool selection,
-  `:effort` for reasoning effort and at most one log policy. `:log_runs`
+  Choose a mode and explicit features. Use `:discovery` for tool selection
+  or `:wide_discovery` for a single initial batch of up to 64 operations
+  in a scored mode. Choose `:effort` for reasoning effort and at most one log policy. `:log_runs`
   encodes repeated lines locally and retains all distinct observations,
   even when using a scorer for the other features. `:evidence` can rank
   blocks and omit lines. Scored modes send the user goal to the supplied ReqLLM
@@ -31,7 +32,7 @@ defmodule LemieuxSystemOneInference do
   alias LemieuxSystemOneInference.{Decision, Discovery, Evidence}
 
   @modes [:deterministic, :adaptive, :always, :batched, :shadow]
-  @features [:evidence, :log_runs, :discovery, :effort]
+  @features [:evidence, :log_runs, :discovery, :wide_discovery, :effort]
   @view "systemone_inference.view"
   @options ~w(mode features provider client max_evaluations timeout_ms max_cost_usd
               reservation_per_call_usd input_per_million output_per_million)a
@@ -48,7 +49,11 @@ defmodule LemieuxSystemOneInference do
     unless is_list(features) and features != [] and features -- @features == [] and
              not (:evidence in features and :log_runs in features) do
       raise ArgumentError,
-            "choose unique features from discovery, effort and one log policy (log_runs or evidence)"
+            "choose unique discovery, effort and log features (log_runs or evidence)"
+    end
+
+    if :wide_discovery in features and (:discovery in features or opts[:mode] == :deterministic) do
+      raise ArgumentError, "wide_discovery requires a scored mode and excludes discovery"
     end
 
     opts = opts |> Keyword.put_new(:max_evaluations, 24) |> Keyword.put_new(:timeout_ms, 2_000)
@@ -116,7 +121,7 @@ defmodule LemieuxSystemOneInference do
   def selector(opts) do
     case init(opts) do
       {:ok, validated} ->
-        if :discovery in validated[:features] do
+        if Enum.any?(validated[:features], &(&1 in [:discovery, :wide_discovery])) do
           fn request, context, limit ->
             case prompt(request, context) do
               {user, active} -> Discovery.select(request, user, active, context, validated, limit)

@@ -44,6 +44,48 @@ defmodule LemieuxSystemOneInference.DiscoveryTest do
   defp select(data, mode),
     do: Inference.selector(mode: mode, client: data.client, features: [:discovery])
 
+  test "one wide pass ranks names in stable order and never sends a later query", data do
+    opts = [client: data.client, mode: :batched, features: [:wide_discovery]]
+    pick = Inference.selector(opts)
+    scores = Map.new(1..12, &{"tool_#{&1}", {:noul, &1 / 12}})
+    Test.stub(data.client, scores)
+    request = %{data.request | tools: Enum.reverse(data.request.tools)}
+
+    assert pick.(request, data.ctx, 8) == ["ops__l", "ops__k"]
+    assert pick.(request, data.ctx, 1) == ["ops__l"]
+    assert :manual = Inference.selector(Keyword.put(opts, :mode, :shadow)).(request, data.ctx, 2)
+
+    query =
+      Entry.new(:tool_result, %{
+        "name" => "mcp_discover",
+        "error" => false,
+        "arguments" => %{"action" => "search", "query" => "private query"}
+      })
+
+    assert :manual = pick.(%{request | entries: request.entries ++ [query]}, data.ctx, 2)
+    assert [wire] = Test.requests(data.client)
+    body = IO.iodata_to_binary(wire.body)
+    assert map_size(JSON.decode!(body)["questions"]) == 12
+    assert get_in(JSON.decode!(body), ["state", "tools", "tool_1", "name"]) == "ops__a"
+    refute body =~ "private schema"
+    Test.verify!(data.client)
+  end
+
+  test "wide discovery needs an explicit scored route and never sends a partial catalog", data do
+    opts = [client: data.client, mode: :always, features: [:wide_discovery]]
+    assert {:error, _} = Inference.init(Keyword.put(opts, :mode, :deterministic))
+
+    assert {:error, _} =
+             Inference.init(Keyword.put(opts, :features, [:wide_discovery, :discovery]))
+
+    assert {:error, _} = Inference.init(Keyword.delete(opts, :client))
+
+    [_, one | _] = data.request.tools
+    tools = for i <- 1..65, do: %{one | name: "example_#{i}"}
+    assert :manual = Inference.selector(opts).(%{data.request | tools: tools}, data.ctx, 2)
+    assert Test.requests(data.client) == []
+  end
+
   test "a broad tree screens groups then chooses among their real names only", data do
     Test.stub_sequence(data.client, [
       {:answers, %{"group_1" => {:noul, 0.05}, "group_2" => {:noul, 0.91}}},
