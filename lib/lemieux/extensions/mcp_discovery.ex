@@ -387,7 +387,7 @@ defmodule Lemieux.Extensions.MCPDiscovery do
     |> Enum.map(
       &%{
         "name" => Tool.name(&1),
-        "description" => String.slice(Tool.description(&1) || "", 0, 400)
+        "description" => String.slice(Tool.description(&1), 0, 400)
       }
     )
   end
@@ -404,7 +404,7 @@ defmodule Lemieux.Extensions.MCPDiscovery do
   end
 
   defp matches?(tool, terms) do
-    text = String.downcase(Tool.name(tool) <> " " <> (Tool.description(tool) || ""))
+    text = String.downcase(Tool.name(tool) <> " " <> Tool.description(tool))
     Enum.all?(terms, &String.contains?(text, &1))
   end
 

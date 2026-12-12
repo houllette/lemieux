@@ -138,7 +138,7 @@ defmodule Lemieux.Extensions.SystemOne.Discovery do
     |> Stream.map(fn tool ->
       %{
         "name" => Tool.name(tool),
-        "description" => String.slice(Tool.description(tool) || "", 0, 160)
+        "description" => String.slice(Tool.description(tool), 0, 160)
       }
     end)
   end
