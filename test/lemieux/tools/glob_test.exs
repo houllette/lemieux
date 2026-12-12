@@ -4,6 +4,7 @@ defmodule Lemieux.Tools.GlobTest do
   alias Lemieux.Environment.Local
   alias Lemieux.Tool.Result
   alias Lemieux.Tools.Glob
+  alias Lemieux.Tools.Search.Files
 
   @moduletag :tmp_dir
 
@@ -68,6 +69,20 @@ defmodule Lemieux.Tools.GlobTest do
   test "a pattern without a slash finds names at any depth, sorted", %{ctx: ctx} do
     assert {:ok, text} = glob(%{"pattern" => "*.ex"}, ctx)
     assert text == "lib/a.ex\nlib/sub/b.ex\n\n[2 files]"
+  end
+
+  test "full paths determine the order and the capped prefix on every backend", %{tmp_dir: root} do
+    File.mkdir!(Path.join(root, "lib/a"))
+    File.write!(Path.join(root, "lib/a/child.ex"), "x\n")
+    File.write!(Path.join(root, "lib/a0.ex"), "x\n")
+
+    for environment <- backends(root) do
+      assert {:ok, "lib/a.ex\nlib/a/child.ex\nlib/a0.ex\nlib/sub/b.ex\n\n[4 files]"} =
+               glob(%{"pattern" => "**/*.ex", "path" => "lib"}, context(root, environment))
+
+      assert {:ok, %{files: ["a.ex"], complete?: false}} =
+               Files.list(environment, root, "lib", max_files: 1)
+    end
   end
 
   test "a pattern with a slash is anchored at path", %{ctx: ctx} do

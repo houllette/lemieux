@@ -548,8 +548,9 @@ Both honour `.gitignore`, stay inside the working directory, cut lines at 300
 characters and output at 30 KB, and say when they stopped early. They search
 with `rg` through the session's environment when it is installed, else list
 files with `git ls-files`, else walk the tree skipping dependency and build
-directories; glob patterns are matched the same way whichever backend
-answers.
+directories. Each backend matches the same glob patterns. The directory
+walk sorts by full relative path before applying its file cap, so `a.ex`
+precedes `a/child.ex` even if only one file fits.
 
 `apply_patch` takes one `input`: a patch in the format GPT-5-family models
 write (`*** Begin Patch`, `*** Add File:`, `*** Update File:`,

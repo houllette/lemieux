@@ -160,8 +160,11 @@ defmodule Lemieux.Tools.Search.Files do
 
   defp split_null(output), do: String.split(output, <<0>>, trim: true)
 
-  # Depth first in name order, so the listing comes out sorted without a second
-  # pass and the budget cuts it at a predictable place.
+  # Sort by the prefix each entry contributes to a full path. Descending
+  # into "a" before "a.ex" would already lose "a.ex" at a one-file cap.
+  defp path_prefix(%{type: :directory, name: name}), do: name <> "/"
+  defp path_prefix(%{name: name}), do: name
+
   defp walk(environment, cwd, directory, max_files) do
     walk = %{
       environment: environment,
@@ -187,7 +190,7 @@ defmodule Lemieux.Tools.Search.Files do
       case Environment.list_dir(walk.environment, walk.cwd, listable) do
         {:ok, entries} ->
           rules = rules ++ local_rules(walk, location, relative, entries)
-          walk_entries(walk, relative, Enum.sort_by(entries, & &1.name), rules, state)
+          walk_entries(walk, relative, Enum.sort_by(entries, &path_prefix/1), rules, state)
 
         {:error, _reason} ->
           state
