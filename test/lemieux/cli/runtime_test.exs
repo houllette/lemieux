@@ -224,6 +224,23 @@ defmodule Lemieux.CLI.RuntimeTest do
     end
   end
 
+  test "disabling MCP discovery overrides its mode without disabling the server", %{
+    tmp_dir: tmp_dir
+  } do
+    settings = %{
+      "mcp_servers" => %{"fixture" => %{"command" => "python3"}},
+      "mcp_discovery" => "on"
+    }
+
+    assert "Lemieux.Extensions.MCPDiscovery" in modules(applied(tmp_dir, settings))
+
+    disabled = Map.put(settings, "disabled_extensions", ["mcp_discovery"])
+    enabled = modules(applied(tmp_dir, disabled))
+    assert "Lemieux.Extensions.MCP" in enabled
+    assert "Lemieux.Extensions.SystemOne.Inference" in enabled
+    refute "Lemieux.Extensions.MCPDiscovery" in enabled
+  end
+
   test "config can withhold individual shipped extensions while leaving others enabled", %{
     tmp_dir: tmp_dir
   } do

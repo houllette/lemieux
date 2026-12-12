@@ -17,8 +17,9 @@ defmodule Lemieux.Extensions do
 
   Ordinary coding sessions include local repeat encoding and automatic
   discovery for large MCP catalogs. Use `systemone_inference: false` to
-  disable both optimizations or `mcp_discovery: false` to keep all schemas
-  visible. Each option also accepts a keyword list. Only an explicit inference
+  restore the earlier recipe or `mcp_discovery: false` to keep all schemas
+  visible with local encoding. Explicit `:mcp_discovery` options win, including
+  when the inference policy is off. Only an explicit inference
   destination can send a goal and tool summaries for scoring. Custom profiles
   keep their own equipment. Bare sessions are unchanged.
 
@@ -84,8 +85,9 @@ defmodule Lemieux.Extensions do
       ])
 
     restricted? = not is_nil(opts[:profile]) or not is_nil(opts[:elixir])
-    discovery = Keyword.get(opts, :mcp_discovery, not restricted? and not is_nil(opts[:mcp]))
     inference = Keyword.get(opts, :systemone_inference, not restricted?)
+    automatic? = not restricted? and inference not in [nil, false] and not is_nil(opts[:mcp])
+    discovery = Keyword.get(opts, :mcp_discovery, automatic?)
 
     delegation =
       if Keyword.get(opts, :delegate, true) do

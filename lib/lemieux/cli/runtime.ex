@@ -954,7 +954,7 @@ defmodule Lemieux.CLI.Runtime do
        |> enabled_extensions(disabled, opts)
        # Selection can disclose an authored goal and tool metadata. Run
        # host redactions and catalog filters before considering either.
-       |> with_discovery(options)
+       |> with_discovery(options, disabled)
        |> Enum.concat(if(inference, do: [systemone_inference: inference], else: []))
        |> then(fn extensions ->
          if systemone, do: extensions ++ [{:systemone, systemone}], else: extensions
@@ -1257,10 +1257,11 @@ defmodule Lemieux.CLI.Runtime do
 
   # Schemas are hidden only while the servers' tools would crowd the request;
   # below the threshold they are offered as usual (`Lemieux.Extensions.MCPDiscovery`).
-  defp with_discovery(recipe, options) do
+  defp with_discovery(recipe, options, disabled) do
     mode = Config.get(options.config, "mcp_discovery", "auto")
 
-    if Keyword.has_key?(recipe, :mcp) and mode != "off" do
+    if Keyword.has_key?(recipe, :mcp) and mode != "off" and
+         not MapSet.member?(disabled, "mcp_discovery") do
       opts =
         [mode: String.to_existing_atom(mode)] ++
           if(options.context_window, do: [context_window: options.context_window], else: [])
