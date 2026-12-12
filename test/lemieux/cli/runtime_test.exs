@@ -116,7 +116,7 @@ defmodule Lemieux.CLI.RuntimeTest do
     assert :sys.get_state(session).compaction.compact_at == nil
   end
 
-  test "a host's harness fields and its own extensions reach the assembled harness, after lmx's",
+  test "the host's own extensions precede inference and retain their harness fields",
        %{tmp_dir: tmp_dir} do
     # A repository of its own, so the Elixir project around this test's
     # temporary directory does not offer the `/elixir` toggle.
@@ -151,7 +151,8 @@ defmodule Lemieux.CLI.RuntimeTest do
              "Lemieux.Extensions.Workflow",
              "Lemieux.Extensions.Watches",
              "Lemieux.CLI.SessionSummary",
-             "Lemieux.CLI.RuntimeTest.Audit"
+             "Lemieux.CLI.RuntimeTest.Audit",
+             "Lemieux.Extensions.SystemOne.Inference"
            ]
   end
 

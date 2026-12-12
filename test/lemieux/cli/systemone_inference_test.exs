@@ -1,7 +1,9 @@
 defmodule Lemieux.CLI.SystemOneInferenceTest do
   use ExUnit.Case, async: true
 
-  alias Lemieux.CLI.{Config, SystemOneInference}
+  alias Lemieux.CLI.{Config, Options, Runtime, SystemOneInference}
+  alias Lemieux.Providers.Scripted
+  alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
 
@@ -93,6 +95,69 @@ defmodule Lemieux.CLI.SystemOneInferenceTest do
   test "a local-only log policy composes with scored tool selection", %{tmp_dir: dir} do
     opts = %{@active | "features" => ["discovery", "log_runs"]}
     assert {:ok, _} = load(dir, Map.put(@base, "systemone_inference", opts))
+  end
+
+  defmodule Redact do
+    @moduledoc false
+    @behaviour Lemieux.Extension
+    @impl true
+    def apply(harness, _) do
+      Lemieux.Harness.append_hooks(harness,
+        prepare_next_turn: fn request, _ ->
+          entries =
+            Enum.map(request.entries, fn
+              %{type: :user} = entry -> put_in(entry.payload["text"], "redacted")
+              other -> other
+            end)
+
+          {:ok, %{request | entries: entries}}
+        end
+      )
+    end
+  end
+
+  test "host redaction runs before discovery can use the original question", %{tmp_dir: dir} do
+    config = %{
+      "version" => 1,
+      "mcp_discovery" => "on",
+      "capture" => false,
+      "watches" => false,
+      "systemone_compaction" => %{"mode" => "off"},
+      "mcp_servers" => %{
+        "fixture" => %{
+          "command" => "python3",
+          "args" => [Path.expand("../../fixtures/mcp_server.py", __DIR__)]
+        }
+      }
+    }
+
+    {:ok, _} = load(dir, config)
+    {:ok, options} = Options.parse(["--config", Path.join(dir, "config.json"), "--no-delegate"])
+    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
+    start_supervised!({Lemieux.Supervisor, name: runtime})
+    provider = Scripted.new([Scripted.complete("done")])
+
+    {:ok, session} =
+      Runtime.start_session(options,
+        supervisor: runtime,
+        provider: provider,
+        model: "test:fixed",
+        cwd: dir,
+        store: JSONL.new(dir),
+        extensions: [Redact]
+      )
+
+    assert {:ok, _} = Lemieux.Session.await(session, "Echo this text")
+    [sent] = Scripted.requests(provider)
+    assert Enum.any?(sent.entries, &(&1.payload["text"] == "redacted"))
+
+    assert Enum.any?(
+             Lemieux.Session.catalog(session),
+             &(Lemieux.Tool.name(&1) == "fixture__echo")
+           )
+
+    refute Enum.any?(sent.tools, &(Lemieux.Tool.name(&1) == "fixture__echo"))
+    assert {:ok, %{revision: 0}} = Lemieux.Session.document(session, "lemieux.mcp.selection")
   end
 
   test "a forecast is specific to one model and includes both latency and cost", %{tmp_dir: dir} do

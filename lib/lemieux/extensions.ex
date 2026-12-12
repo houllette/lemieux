@@ -97,7 +97,6 @@ defmodule Lemieux.Extensions do
     [
       hooks: opts[:hooks],
       mcp: opts[:mcp],
-      mcp_discovery: opt_in(discovery, MCPDiscovery, mode: :auto),
       profile: opts[:profile],
       interactive: if(opts[:interactive], do: Interactive),
       web: opts[:web],
@@ -113,6 +112,7 @@ defmodule Lemieux.Extensions do
       budget: opt_in(opts[:budget], Budget, []),
       a2a: opts[:a2a],
       delegation: delegation,
+      mcp_discovery: opt_in(discovery, MCPDiscovery, mode: :auto),
       systemone_inference: opt_in(inference, Inference, [])
     ]
     |> Enum.reject(fn {_name, spec} -> is_nil(spec) end)

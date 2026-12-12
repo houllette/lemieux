@@ -106,19 +106,7 @@ defmodule Lemieux.Extensions.SystemOne.DiscoveryTest do
           "Why does the parser use a list?",
           "Which transit routes?"
         ] do
-      user = Entry.new(:user, %{"text" => goal})
-
-      ctx = %{
-        data.ctx
-        | prompt_entry: %{
-            id: user.id,
-            digest: Lemieux.RequestSnapshot.entry_digest(user),
-            authored?: true
-          }
-      }
-
-      req = %{data.request | tools: tools, entries: [user]}
-      assert :manual = Inference.selector([]).(req, ctx, 2)
+      assert :manual = local_choice(data, tools, goal)
     end
 
     assert Test.requests(data.client) == []
@@ -138,20 +126,59 @@ defmodule Lemieux.Extensions.SystemOne.DiscoveryTest do
           {"Find the parcel status", ["ops__parcel_status"]},
           {"Use the ops server", :manual}
         ] do
-      user = Entry.new(:user, %{"text" => goal})
-
-      ctx = %{
-        data.ctx
-        | prompt_entry: %{
-            id: user.id,
-            digest: Lemieux.RequestSnapshot.entry_digest(user),
-            authored?: true
-          }
-      }
-
-      req = %{data.request | tools: tools, entries: [user]}
-      assert Inference.selector([]).(req, ctx, 2) == selection
+      assert local_choice(data, tools, goal) == selection
     end
+  end
+
+  test "complete descriptions can disambiguate shared names, but negation and missing concepts decline",
+       data do
+    [_, tool | _] = data.request.tools
+
+    tools = [
+      %{
+        tool
+        | name: "north_peak",
+          description: "Highest measured temperature for the north station"
+      },
+      %{
+        tool
+        | name: "north_low",
+          description: "Lowest measured temperature for the north station"
+      },
+      %{
+        tool
+        | name: "south_peak",
+          description: "Highest measured temperature for the south station"
+      }
+    ]
+
+    for {goal, selection} <- [
+          {"Use remote tools. What was the highest temperature for the north station? Return just a number.",
+           ["ops__north_peak"]},
+          {"Who measured the highest temperature for the north station?", :manual},
+          {"Do not look up north_low.", :manual},
+          {"Use ops__north_low.", ["ops__north_low"]},
+          {"Compare north_low and north_peak.", :manual},
+          {"Find the temperature for the north station.", :manual}
+        ] do
+      assert local_choice(data, tools, goal) == selection
+    end
+  end
+
+  defp local_choice(data, tools, goal) do
+    user = Entry.new(:user, %{"text" => goal})
+
+    ctx = %{
+      data.ctx
+      | prompt_entry: %{
+          id: user.id,
+          digest: Lemieux.RequestSnapshot.entry_digest(user),
+          authored?: true
+        }
+    }
+
+    req = %{data.request | tools: tools, entries: [user]}
+    Inference.selector([]).(req, ctx, 2)
   end
 
   test "one wide pass ranks names in stable order and never sends a later query", data do

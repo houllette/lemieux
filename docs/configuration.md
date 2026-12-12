@@ -460,7 +460,7 @@ restricted profiles and agent directories keep their host's equipment.
   goal. A view must save at least 2,000 bytes. Recognized requests for exact
   text or editing, partial reads and later reads stay whole. Use `off` when
   literal formatting matters. A fresh read can see a changed file.
-* `discovery` can suggest one clear name match from a hidden
+* `discovery` can suggest one clear name or description match from a hidden
   [MCP catalog](mcp.md#on-demand-schema-exposure). It leaves small visible
   catalogs alone. A new goal can replace a suggestion. An explicit selection
   or clear wins. Expired or invalidated suggestions require manual discovery.

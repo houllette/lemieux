@@ -28,6 +28,9 @@ defmodule Lemieux.Extensions.SystemOne.Discovery do
     limit = min(limit, 2)
 
     cond do
+      opts[:mode] == :auto and active != [] ->
+        :manual
+
       opts[:mode] == :auto and Enum.count_until(request.tools, &remote?/1, 65) > 64 ->
         Decision.observe(context, :discovery, :large_catalog)
         :manual
@@ -146,7 +149,7 @@ defmodule Lemieux.Extensions.SystemOne.Discovery do
     |> String.split(~r/[^\p{L}\p{N}]+/u, trim: true)
     |> Enum.reject(
       &(String.length(&1) < 3 or
-          &1 in ~w(the for and with this from use tool list get find show search lookup fetch read all can you please how))
+          &1 in ~w(the for and with this from use tool list get find show search lookup fetch look read all can you please how what was are were which))
     )
     |> MapSet.new()
   end
@@ -156,7 +159,7 @@ defmodule Lemieux.Extensions.SystemOne.Discovery do
   defp choose([], _, _, _, _, _), do: :manual
 
   defp choose(pool, id, goal, context, opts, limit) do
-    match = unique_match(pool, goal)
+    match = unique_match(pool, String.downcase(goal))
 
     if opts[:mode] in [:auto, :deterministic] or (opts[:mode] == :adaptive and match != :manual) do
       match
@@ -168,32 +171,51 @@ defmodule Lemieux.Extensions.SystemOne.Discovery do
     end
   end
 
-  # Generic description terms can break a numerical tie without identifying
-  # an operation. Require a name token distinguishing this tool from its
-  # siblings, or an explicit reference to the operation in the goal.
-  defp unique_match([{score, _}, {score, _} | _], _), do: :manual
+  # An exact, qualified reference wins over descriptive overlap. Otherwise
+  # match one complete sentence so extra instructions cannot supply missing
+  # keywords. A tie, missing concept or second possibility stays manual.
+  defp unique_match(pool, goal) do
+    phrases =
+      goal
+      |> String.split(~r/[.!?\n]/u, trim: true)
+      |> Enum.reject(
+        &String.match?(&1, ~r/\b(no|not|never|except|without|avoid|exclud\w*)\b|n['’]t\b/u)
+      )
 
-  defp unique_match([{score, item} | others], goal) when score >= 3 do
-    name = operation(item)
-    terms = MapSet.intersection(words(goal), words(name))
+    ids = phrases |> Enum.flat_map(&String.split(&1, ~r/[^\p{L}\p{N}_]+/u)) |> MapSet.new()
+    named = for {_, tool} <- pool, named?(ids, tool), do: tool["name"]
 
-    unique =
-      Enum.reduce(others, terms, fn {_, other}, acc ->
-        MapSet.difference(acc, words(operation(other)))
-      end)
-
-    if explicit?(goal, name) or MapSet.size(unique) > 0, do: [item["name"]], else: :manual
+    case named do
+      [name] -> [name]
+      [] -> covering_match(pool, Enum.map(phrases, &words/1))
+      _ -> :manual
+    end
   end
 
-  defp unique_match(_, _), do: :manual
+  defp named?(ids, tool) do
+    name = operation(tool)
+
+    MapSet.member?(ids, String.downcase(tool["name"])) or
+      (String.contains?(name, "_") and MapSet.member?(ids, name))
+  end
+
+  defp covering_match([{score, _}, {score, _} | _], _), do: :manual
+
+  defp covering_match([{score, item} | _] = pool, queries) when score >= 2 do
+    matches =
+      for {_, tool} <- pool,
+          name = words(operation(tool)),
+          terms = MapSet.union(name, words(tool["description"])),
+          Enum.any?(queries, &(MapSet.size(&1) >= 2 and MapSet.subset?(&1, terms))),
+          do: tool["name"]
+
+    if matches == [item["name"]], do: matches, else: :manual
+  end
+
+  defp covering_match(_, _), do: :manual
 
   defp operation(item),
     do: item["name"] |> String.split("__", parts: 2) |> List.last() |> String.downcase()
-
-  defp explicit?(goal, name) do
-    String.contains?(name, "_") and
-      name in String.split(String.downcase(goal), ~r/[^\p{L}\p{N}_]+/u)
-  end
 
   # Keep a coarse question separate from each leaf. With 64 tools this
   # asks at most eight coarse and sixteen fine questions. One call per

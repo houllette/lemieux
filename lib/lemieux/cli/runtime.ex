@@ -26,7 +26,7 @@ defmodule Lemieux.CLI.Runtime do
       `Lemieux.Extensions.MCP` for `--mcp-config`, the config file's
       `"mcp_servers"` and the repository's own file — the last only once a
       person has trusted it (`Lemieux.MCP.Trust`) or `--project-mcp` says so —
-      with `Lemieux.Extensions.MCPDiscovery` in `:auto` mode beside them,
+      with automatic schema discovery after host policy,
       `Lemieux.Extensions.Web` for configured Brave research or explicit web
       flags, `Lemieux.Extensions.Elixir` for `--elixir`, the coding recipe's
       `environment_context`, `planning` (the `todo` tool), `continuation`
@@ -217,7 +217,6 @@ defmodule Lemieux.CLI.Runtime do
     :config_hooks,
     :permissions,
     :mcp,
-    :mcp_discovery,
     :profile,
     :interactive,
     :web,
@@ -953,6 +952,9 @@ defmodule Lemieux.CLI.Runtime do
            if(context.interactive? and not profile?, do: Lemieux.CLI.SessionSummary)
        )
        |> enabled_extensions(disabled, opts)
+       # Selection can disclose an authored goal and tool metadata. Run
+       # host redactions and catalog filters before considering either.
+       |> with_discovery(options)
        |> Enum.concat(if(inference, do: [systemone_inference: inference], else: []))
        |> then(fn extensions ->
          if systemone, do: extensions ++ [{:systemone, systemone}], else: extensions
@@ -1084,7 +1086,6 @@ defmodule Lemieux.CLI.Runtime do
     recipe
     |> insert_after([:hooks], config_hooks: config_hooks(options, context))
     |> insert_after([:config_hooks, :hooks], permissions: permissions_spec(options, context))
-    |> insert_after([:mcp], mcp_discovery: mcp_discovery(options, recipe))
     |> insert_after(@equipment_anchors,
       search: if(catalog?, do: Search),
       apply_patch: if(catalog?, do: {ApplyPatch, model: context.model}),
@@ -1256,13 +1257,17 @@ defmodule Lemieux.CLI.Runtime do
 
   # Schemas are hidden only while the servers' tools would crowd the request;
   # below the threshold they are offered as usual (`Lemieux.Extensions.MCPDiscovery`).
-  defp mcp_discovery(options, recipe) do
+  defp with_discovery(recipe, options) do
     mode = Config.get(options.config, "mcp_discovery", "auto")
 
     if Keyword.has_key?(recipe, :mcp) and mode != "off" do
-      {MCPDiscovery,
-       [mode: String.to_existing_atom(mode)] ++
-         if(options.context_window, do: [context_window: options.context_window], else: [])}
+      opts =
+        [mode: String.to_existing_atom(mode)] ++
+          if(options.context_window, do: [context_window: options.context_window], else: [])
+
+      recipe ++ [mcp_discovery: {MCPDiscovery, opts}]
+    else
+      recipe
     end
   end
 
