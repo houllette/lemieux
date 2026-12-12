@@ -223,6 +223,7 @@ defmodule LemieuxSystemOneInferenceTest do
     assert {:ok, %{value: %{"pending" => digest}}} =
              Session.document(session, "systemone_inference")
 
+    assert Session.budget(session).spent_usd == nil
     assert byte_size(digest) == 64
     assert [] == Scripted.requests(scripted)
 
@@ -233,6 +234,7 @@ defmodule LemieuxSystemOneInferenceTest do
       )
 
     {:ok, resumed} = Lemieux.resume_session(Keyword.put(session_opts, :resume, id))
+    assert Session.budget(resumed).spent_usd == nil
     assert {:ok, %{text: "ordinary answer"}} = Session.await(resumed, "New question")
 
     assert {:ok, %{value: %{"pending" => ^digest}}} =

@@ -123,10 +123,13 @@ defmodule LemieuxSystemOneInference.Decision do
     pending = Map.put(ledger, "pending", call.key)
     opts = Keyword.put(opts, :job_budget, ctx[:job_budget])
 
-    with {:ok, claim} <- Session.put_document(ctx.session, @namespace, revision, pending) do
+    with {:ok, claim} <-
+           Session.put_document(ctx.session, @namespace, revision, pending,
+             charge: {:reserve, opts[:reservation_per_call_usd]}
+           ) do
       case Scorer.ask(call.client, call.state, call.questions, @namespace, opts) do
         :skip ->
-          Session.put_document(ctx.session, @namespace, claim.revision, ledger)
+          Session.put_document(ctx.session, @namespace, claim.revision, ledger, charge: :release)
           :skip
 
         {:ok, response, usage, ms} ->
@@ -151,6 +154,7 @@ defmodule LemieuxSystemOneInference.Decision do
           }
 
           case Session.put_document(ctx.session, @namespace, claim.revision, updated,
+                 charge: :settle,
                  usage: usage
                ) do
             {:ok, _} -> scores

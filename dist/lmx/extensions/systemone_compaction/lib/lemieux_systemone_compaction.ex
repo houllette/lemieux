@@ -244,7 +244,10 @@ defmodule LemieuxSystemOneCompaction do
 
     with true <- worth_scoring?(projected, candidates, opts),
          :ok <- JobBudget.check(opts[:job_budget], opts[:reservation_per_call_usd], 2),
-         {:ok, claim} <- Session.put_document(opts[:session], @namespace, revision, pending) do
+         {:ok, claim} <-
+           Session.put_document(opts[:session], @namespace, revision, pending,
+             charge: {:reserve, opts[:reservation_per_call_usd]}
+           ) do
       case Scorer.ask(client, state(request, candidates), questions(candidates), @namespace, opts) do
         {:ok, result, charge, ms} ->
           finish(
@@ -263,7 +266,10 @@ defmodule LemieuxSystemOneCompaction do
         :skip ->
           # No dispatch took place. Releasing the claim lets a smaller
           # request or a later turn with a larger budget proceed.
-          Session.put_document(opts[:session], @namespace, claim.revision, document)
+          Session.put_document(opts[:session], @namespace, claim.revision, document,
+            charge: :release
+          )
+
           {:ok, projected}
       end
     else
@@ -366,7 +372,10 @@ defmodule LemieuxSystemOneCompaction do
   defp persist(request, accepted, revision, value, charge, opts) do
     session = Keyword.fetch!(opts, :session)
 
-    case Session.put_document(session, @namespace, revision, value, usage: charge) do
+    case Session.put_document(session, @namespace, revision, value,
+           charge: :settle,
+           usage: charge
+         ) do
       {:ok, _document} -> {:ok, accepted}
       {:error, _reason} -> {:ok, request}
     end

@@ -319,7 +319,7 @@ defmodule Lemieux.Session.Calls do
       queued_steers: Recovery.queued_steers(state),
       queued_follow_ups: Enum.map(Enum.reverse(state.reversed_follow_ups), &Input.queued_text/1),
       request_id: state.current_request_id,
-      spent_usd: state.spent_usd,
+      spent_usd: Accounting.spent(state),
       inclusive_spent_usd: usage.total["cost_usd"],
       usage: usage,
       max_cost_usd: state.max_cost_usd,
@@ -366,7 +366,7 @@ defmodule Lemieux.Session.Calls do
       requests: state.request_count,
       max_requests: state.max_requests,
       job: Lemieux.JobBudget.snapshot(state.job_budget),
-      spent_usd: state.spent_usd,
+      spent_usd: Accounting.spent(state),
       max_cost_usd: state.max_cost_usd,
       usage: Accounting.usage_summary(state, context),
       context: context,
@@ -383,7 +383,7 @@ defmodule Lemieux.Session.Calls do
 
   def call(:budget, _from, state) do
     budget = %{
-      spent_usd: state.spent_usd,
+      spent_usd: Accounting.spent(state),
       max_cost_usd: state.max_cost_usd,
       requests: state.request_count,
       max_requests: state.max_requests,
@@ -440,45 +440,20 @@ defmodule Lemieux.Session.Calls do
   def call({:document, namespace}, _from, state),
     do: {:reply, Document.read(state.reversed_entries, namespace), state}
 
-  def call({:put_document, namespace, expected, value, usage}, _from, state) do
-    case Document.read(state.reversed_entries, namespace) do
-      {:ok, %{revision: ^expected}} ->
-        revision = expected + 1
+  def call({:put_document, name, expected, value, usage, charge}, {owner, _}, state) do
+    key = {owner, name, expected}
 
-        payload = %{
-          "version" => 1,
-          "namespace" => namespace,
-          "revision" => revision,
-          "value" => value
-        }
-
-        state = Core.append(state, {:extension_state, payload, usage})
-        state = if is_map(usage), do: Accounting.account_external_usage(state, usage), else: state
-        state = if is_map(usage), do: Core.emit(state, {:usage, usage}), else: state
-        {:reply, {:ok, %{revision: revision, value: value}}, state}
-
-      {:ok, %{revision: revision}} ->
-        state =
-          if is_map(usage) do
-            payload = %{
-              "version" => 1,
-              "namespace" => "$external_usage",
-              "revision" => 1,
-              "value" => %{"source" => namespace, "conflict_revision" => revision}
-            }
-
-            state
-            |> Core.append({:extension_state, payload, usage})
-            |> Accounting.account_external_usage(usage)
-            |> Core.emit({:usage, usage})
-          else
-            state
-          end
-
-        {:reply, {:error, {:conflict, revision}}, state}
-
-      {:error, _reason} = error ->
-        {:reply, error, state}
+    with {:ok, %{revision: actual}} <- Document.read(state.reversed_entries, name),
+         :ok <- Document.writable(expected, actual, usage, charge),
+         {:ok, state, billing} <- Accounting.document_charge(state, key, charge, usage) do
+      {reply, payload} = Document.checkpoint(name, expected, actual, value)
+      entry = {:extension_state, Map.merge(payload, billing), usage}
+      state = Core.append(state, entry)
+      state = if is_map(usage), do: Accounting.account_document_usage(state, usage), else: state
+      state = if is_map(usage), do: Core.emit(state, {:usage, usage}), else: state
+      {:reply, reply, state}
+    else
+      {:error, _} = error -> {:reply, error, state}
     end
   end
 

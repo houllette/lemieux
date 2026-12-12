@@ -89,6 +89,26 @@ defmodule LemieuxSystemOneInference.ExtractionTest do
     refute_received {:extract, _, _}
   end
 
+  test "killing the extractor owner leaves an unresolved charge", %{ctx: ctx, opts: opts} do
+    parent = self()
+
+    extract = fn _, _ ->
+      send(parent, {:extracting, self()})
+      Process.sleep(:timer.minutes(1))
+    end
+
+    options = Keyword.merge(opts, extract: extract, timeout_ms: 60_000)
+    {owner, ref} = spawn_monitor(fn -> Extraction.ask(ctx, @state, @fields, options) end)
+    assert_receive {:extracting, worker}
+    worker_ref = Process.monitor(worker)
+    Process.exit(owner, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^owner, _}
+    assert_receive {:DOWN, ^worker_ref, :process, ^worker, _}
+    assert Session.budget(ctx.session).spent_usd == nil
+    assert :skip = Extraction.ask(ctx, @state, @fields, opts)
+    refute_received {:extract, _, _}
+  end
+
   test "a low-confidence or partial match is uncertain and never releases a proposed value" do
     for change <- [
           %{"value" => "fake"},

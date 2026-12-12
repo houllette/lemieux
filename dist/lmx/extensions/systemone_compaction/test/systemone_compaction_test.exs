@@ -697,6 +697,7 @@ defmodule LemieuxSystemOneCompactionTest do
              Session.document(session, "systemone_compaction")
 
     assert byte_size(key) == 64
+    assert Session.budget(session).spent_usd == nil
     assert {:ok, ^request} = SystemOneCompaction.prepare(request, ctx, opts)
     assert length(Test.requests(client)) == 1
     Test.verify!(client)

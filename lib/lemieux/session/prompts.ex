@@ -594,7 +594,7 @@ defmodule Lemieux.Session.Prompts do
       supervisor: state.supervisor,
       stop_hook_active: state.stop_hook_active,
       aside: aside_kind(state.aside),
-      spent_usd: state.spent_usd,
+      spent_usd: Accounting.spent(state),
       max_cost_usd: state.max_cost_usd,
       job_budget: state.job_budget
     }

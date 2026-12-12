@@ -204,6 +204,7 @@ defmodule Lemieux.Session.State do
     deadline_ms: nil,
     deadline_at: nil,
     spent_usd: nil,
+    external_charges: %{},
     request_cost_pending?: false,
     context_window: nil,
     context_window_source: :provider,

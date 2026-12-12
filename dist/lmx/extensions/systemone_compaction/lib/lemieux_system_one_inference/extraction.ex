@@ -60,7 +60,8 @@ defmodule LemieuxSystemOneInference.Extraction do
              ctx.session,
              @namespace,
              doc.revision,
-             Map.put(ledger, "pending", key)
+             Map.put(ledger, "pending", key),
+             charge: {:reserve, opts[:reservation_per_call_usd]}
            ) do
       opts = Keyword.merge(opts, job_budget: ctx[:job_budget], requested_model: opts[:model])
 
@@ -75,7 +76,7 @@ defmodule LemieuxSystemOneInference.Extraction do
           settle(ctx.session, claim, ledger, result, usage, ms)
 
         :skip ->
-          Session.put_document(ctx.session, @namespace, claim.revision, ledger)
+          Session.put_document(ctx.session, @namespace, claim.revision, ledger, charge: :release)
           :skip
       end
     else
@@ -171,7 +172,10 @@ defmodule LemieuxSystemOneInference.Extraction do
       "stopped" => result == :skip
     }
 
-    case Session.put_document(session, @namespace, claim.revision, value, usage: usage) do
+    case Session.put_document(session, @namespace, claim.revision, value,
+           charge: :settle,
+           usage: usage
+         ) do
       {:ok, _} -> result
       _ -> :skip
     end

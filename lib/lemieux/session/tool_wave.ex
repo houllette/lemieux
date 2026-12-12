@@ -258,7 +258,8 @@ defmodule Lemieux.Session.ToolWave do
   defp tool_budget(state, call, reserved) do
     descriptor = call_descriptor(state, call)
     estimate = if descriptor, do: Descriptor.external_cost_max_usd(descriptor), else: 0.0
-    spent = if is_number(state.spent_usd), do: state.spent_usd + reserved, else: nil
+    measured = Accounting.spent(state)
+    spent = if is_number(measured), do: measured + reserved
 
     if is_number(spent) and is_number(estimate) and spent + estimate <= state.max_cost_usd,
       do: {:ok, estimate},

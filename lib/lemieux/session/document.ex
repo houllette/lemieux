@@ -36,6 +36,40 @@ defmodule Lemieux.Session.Document do
     end
   end
 
+  # A concurrent edit can supersede the document but cannot make a
+  # dispatched operation free. Keep its receipt separate in that case.
+  @doc false
+  @spec writable(
+          expected :: integer(),
+          actual :: integer(),
+          usage :: map() | nil,
+          charge :: term()
+        ) ::
+          :ok | {:error, term()}
+  def writable(n, n, _, _), do: :ok
+  def writable(_, _, _, :release), do: :ok
+  def writable(_, _, usage, _) when is_map(usage), do: :ok
+  def writable(_, actual, _, _), do: {:error, {:conflict, actual}}
+
+  @doc false
+  @spec checkpoint(name :: String.t(), expected :: integer(), actual :: integer(), value :: map()) ::
+          {{:ok, map()} | {:error, term()}, map()}
+  def checkpoint(name, n, n, value) do
+    payload = %{"version" => 1, "namespace" => name, "revision" => n + 1, "value" => value}
+    {{:ok, %{revision: n + 1, value: value}}, payload}
+  end
+
+  def checkpoint(name, _, actual, _) do
+    payload = %{
+      "version" => 1,
+      "namespace" => "$external_usage",
+      "revision" => 1,
+      "value" => %{"source" => name, "conflict_revision" => actual}
+    }
+
+    {{:error, {:conflict, actual}}, payload}
+  end
+
   @doc "Validates a bounded JSON checkpoint before it reaches the session process."
   @spec validate(namespace :: term(), value :: term(), usage :: map() | nil) ::
           :ok | {:error, term()}
