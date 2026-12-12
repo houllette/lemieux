@@ -210,6 +210,39 @@ class MetricsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.cascade(records, "fast", "other")
 
+    def test_two_extractors_pay_only_for_reached_stages_and_never_route_on_grades(self):
+        def sample(name, model, confirmed, passed):
+            return dict(case=name, run=model, model=model, qualified=confirmed,
+                        confirmed=confirmed, check_ms=5 if confirmed else None,
+                        check_usd=0.00001 if confirmed else None, ms=10, **{"in": 1000, "pass": passed})
+
+        rows = [
+            sample("wrong", "clairic-flash", True, 0),
+            sample("declined", "clairic-flash", False, 0),
+            sample("wrong", "clairic", False, 1),
+            sample("declined", "clairic", True, 1),
+            *[{"case": key, "model": "s2", "run": "s2", "ms": 20, "usd": 0.001, "pass": 1}
+              for key in ("wrong", "declined")]
+        ]
+        args = ["clairic-flash", "clairic", "s2"]
+        outcomes = {r["policy"]: r for r in report.chain(rows, *args)}
+        first = outcomes["first confirmed"]
+        self.assertEqual((first["second"], first["checks"], first["generations"]), (1, 2, 0))
+        self.assertEqual((first["wrong"], first["pass"]), (1, "1/2"))
+        self.assertAlmostEqual(first["USD"], 0.00046)
+        self.assertEqual(first["p50"], 20)
+        both = outcomes["both confirmed"]
+        self.assertEqual((both["second"], both["checks"], both["generations"]), (1, 1, 2))
+        self.assertEqual(both["pass"], "2/2")
+        self.assertAlmostEqual(both["USD"], 0.00245)
+        self.assertEqual(both["p95"], 45)
+        bad = [rows[:-1], rows + rows[:1], [dict(rows[0], check_ms=None), *rows[1:]]]
+        for invalid in bad:
+            with self.assertRaises(ValueError):
+                report.chain(invalid, *args)
+        with self.assertRaises(ValueError):
+            report.chain(rows, args[0], args[0], "s2")
+
     def test_extraction_headroom_charges_escalation_and_preserves_the_missing_answer(self):
         records = [
             {"run": "route", "case": "a", "model": "clairic", "in": 1000,

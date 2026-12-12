@@ -471,6 +471,70 @@ def cascade(records, primary, fallback=None, policy="confirmed", compare=None):
     return result
 
 
+def chain(records, first, second, generator):
+    # Reuse independently measured responses. Deciding whether to call
+    # another model must be possible before seeing any reference grade.
+    a, b, g = [unique((r for r in records if r["run"] == name), ["case"])
+               for name in (first, second, generator)]
+    if not a or not a.keys() == b.keys() == g.keys():
+        raise ValueError("Missing paired records")
+    models = [{r["model"] for r in block.values()} for block in (a, b, g)]
+    if (any(len(group) != 1 for group in models) or models[0] == models[1]
+            or not (models[0] | models[1]) <= RATES.keys() or models[2] & RATES.keys()
+            or any(r.get("fallback_model") for r in g.values())):
+        raise ValueError("Expected two different extractors and one standalone generator")
+    for key in a:
+        schemas = {frozenset((f["key"], f["type"]) for f in block[key].get("fields", ()))
+                   for block in (a, b, g)}
+        if len(schemas) != 1:
+            raise ValueError("Mismatched field contracts")
+
+    def route(policy, x, y):
+        if policy == "first only":
+            return [x]
+        if policy == "second only":
+            return [y]
+        if policy == "first confirmed":
+            return [x] if x["confirmed"] else [x, y]
+        # A veto by the first model escalates immediately. The second
+        # supplies the record only if both independently clear the gate.
+        return [x, y] if x["confirmed"] else [x]
+
+    def measure(policy):
+        elapsed, costs = [], []
+        success = checks = wrong = generations = calls = 0
+        for key, x in a.items():
+            reached = route(policy, x, b[key])
+            calls += int(b[key] in reached)
+            ms = 0
+            for r in reached:
+                ms += int(r["ms"])
+                costs.append(int(r["in"]) * RATES[r["model"]] / 1e6)
+                if r["qualified"]:
+                    if r["check_ms"] is None:
+                        raise ValueError("Missing verifier call")
+                    checks += 1
+                    ms += int(r["check_ms"])
+                    costs.append(r["check_usd"])
+            choice = reached[-1]
+            if choice["confirmed"]:
+                wrong += 1 - choice["pass"]
+            else:
+                choice = g[key]
+                generations += 1
+                ms += int(choice["ms"])
+                costs.append(choice["usd"])
+            success += choice["pass"]
+            elapsed.append(ms)
+        usd = plus(*costs)
+        return {"policy": policy, "second": calls, "checks": checks, "generations": generations,
+                "direct": len(a) - generations, "wrong": wrong, "pass": f"{success}/{len(a)}",
+                "USD": usd, "USD/pass": usd / success if success and usd is not None else None,
+                "p50": stats.median(elapsed), "p95": p95(elapsed)}
+
+    return [measure(p) for p in ("first only", "second only", "first confirmed", "both confirmed")]
+
+
 def headroom(controls, remaining_ms, tokens, overhead, success):
     # Hold the routing outcomes and measured downstream latency fixed.
     # A negative budget means even a free, instantaneous extractor
@@ -516,18 +580,23 @@ def main():
     p.add_argument("--pair", nargs=2, metavar=("CONTROL", "CANDIDATE"))
     p.add_argument("--mix", type=int, nargs=3, metavar=("LOGS", "MCP", "SHORT"),
                    help="Reweight matched session arms by the expected number of tasks of each kind")
-    p.add_argument("--fields", action="store_true")
-    p.add_argument("--cascade", help="Extractor run name, uses live fallback by default")
+    field_mode = p.add_mutually_exclusive_group()
+    field_mode.add_argument("--fields", action="store_true")
+    field_mode.add_argument("--cascade", help="Extractor run name, uses live fallback by default")
+    field_mode.add_argument("--chain", nargs=3, metavar=("FIRST", "SECOND", "GENERATOR"),
+                            help="Replay two extractors against one standalone fallback")
     p.add_argument("--replay", help="Use this standalone generation run as the fallback")
     p.add_argument("--compare", help="Use matched standalone control for break-even estimates")
     p.add_argument("--policy", choices=["qualified", "spans", "confirmed"], default="confirmed")
     args = p.parse_args()
-    if args.mix and (args.fields or args.cascade or args.pair or args.detail or args.kind):
+    if args.mix and (args.fields or args.cascade or args.chain or args.pair or args.detail or args.kind):
         p.error("Use --mix with session runs and arms only")
     if not args.cascade and (args.compare or args.replay or args.policy != "confirmed"):
         p.error("Use --cascade with --compare, --replay or --policy")
-    if (args.fields or args.cascade) and (args.kind or args.arms or args.detail or args.pair):
+    if (args.fields or args.cascade or args.chain) and (args.kind or args.arms or args.detail or args.pair):
         p.error("Session filters do not apply to field experiments")
+    if args.chain:
+        return print_table(chain(list(field_records(args.data)), *args.chain))
     if args.cascade:
         records = list(field_records(args.data))
         return print_table([cascade(records, args.cascade, args.replay, args.policy, args.compare)])
