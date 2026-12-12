@@ -191,19 +191,13 @@ process if another component configures Wallaby differently.
 
 ## Decisions and evidence
 
-A System One model answers typed questions with calibrated probabilities over
-`POST /v1/systemone` ([TypeSafe documents the contract](https://docs.typesafe.ai/api));
-it is not OpenAI chat completions. This extension uses
-[SystemOneSDK](https://github.com/nshkrdotcom/system_one_sdk) for the request
-and response contract — its TypeSafe provider for TypeSafe's hosted service,
-its generic Endpoint provider for any other — and neither registers a core
-provider nor substitutes for ReqLLM text generation. Each browser step
-disables SDK retries, while the extension's Pristine transport disables
-`:httpc` redirects and automatic Retry-After retries. This preserves the
-one-request budget and prevents a redirect from forwarding the credential. A
-single request asks for the operation and a compatible target for each
-offered operation; only the chosen operation's target answer is consumed. It
-does not predict and blindly replay future pages.
+The shared `Lemieux.Extensions.SystemOne.Client` uses
+[ReqLLM](https://hexdocs.pm/req_llm/ReqLLM.Evaluation.html) to send one
+`POST /v1/systemone` per browser step. A TypeSafe key is specific to its
+configured route. A local endpoint receives only credentials selected for
+that endpoint. Retries and redirects are disabled. Each request asks for
+the operation and a compatible target for each offered operation. The
+chosen operation determines which target answer to consume.
 
 The questions are portable: one request shape serves every provider.
 Servers differ in what they accept — TypeSafe takes a one-option choice,
@@ -216,13 +210,13 @@ chooses that target, recorded with a null target confidence. An operation
 with more than 26 targets is asked in groups of at most 26 — a
 question for the group, one per group for the target, all in the same
 request — and the target's confidence is the product of the two answers.
-The adapter uses SystemOneSDK's raw `system_one/4`, and `Decision.decode/4`
+ReqLLM checks the requested answer types. `Decision.decode/4`
 validates the chosen operation, target, distribution and confidence against
 the current observation; an answer must also name the model that was asked.
 
 Hosts pass `systemone: [provider: provider]` (the map
 `Lemieux.CLI.SystemOne.provider/3` returns) or `systemone: [client: client]`
-(a SystemOneSDK client they built), with an optional `timeout_ms:`. This is a
+(a client built with `LemieuxComputerUse.SystemOne.client/1`), with an optional `timeout_ms:`. This is a
 host-code option, not an extension JSON setting. The selected provider is the
 sole classification path: it does not fall back to another on failure, and
 with none the run stops before discovery or the browser starts. The
@@ -230,9 +224,10 @@ extension's own code reads no key; `mix lmx.browser` resolves the provider
 from the lmx config file. The former `jev:` option and its `api_key:` are
 refused with a sentence naming their replacement, not ignored.
 
-The SDK's current Pristine/Sinter dependency constraints require `jsv 0.21.2`
-and `texture 1.2.1` in this extension's isolated lockfile. The Lemieux root
-lockfile remains independent.
+Provider maps and the command-line configuration are unchanged. Hosts that
+passed a System One SDK client directly should build a
+`Lemieux.Extensions.SystemOne.Client` with `new/1` from the provider map.
+The browser and bundled compaction extension share this ReqLLM route.
 
 ### System One compaction
 

@@ -9,6 +9,15 @@ API.
 
 ## Unreleased
 
+- Try [mixed inference](docs/configuration.md#system-one-inference) in
+  `lmx` with opt-in MCP tool suggestions, log views and reasoning effort
+  selection. The bundled extension also offers typed Clairic extraction for
+  hosts with a known schema and an optional cost check before compaction.
+  The new inference features are off by default.
+- System One evaluation now uses ReqLLM 1.32. Existing `lmx` provider
+  configuration continues to work. Hosts that passed an SDK client to the
+  compaction or computer-use extension can pass the provider map directly
+  or build a `Lemieux.Extensions.SystemOne.Client` with `new/1`.
 - On resume, setting one whole-job limit preserves the other. A jobs worker
   can now enforce a per-job ceiling across dispatch and recovery. Listing
   jobs skips inaccessible pages and an unreadable historical job returns

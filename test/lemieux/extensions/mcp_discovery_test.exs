@@ -112,6 +112,91 @@ defmodule Lemieux.Extensions.MCPDiscoveryTest do
              })
   end
 
+  describe "optional schema recommendations" do
+    test "exposes only the recommended name through ordinary authorization, then respects manual disable",
+         %{tmp_dir: dir} do
+      parent = self()
+
+      suggest = fn request, _ctx, limit ->
+        send(parent, {:suggest, limit, Enum.map(request.tools, &Tool.name/1)})
+        ["fixture__echo"]
+      end
+
+      approve = fn call, _ ->
+        send(parent, {:checked, call.name})
+        :allow
+      end
+
+      harness =
+        MCPDiscovery.apply(%Harness{tools: [], hooks: [before_tool_call: approve]},
+          selector: suggest,
+          max_tools: 1
+        )
+
+      provider =
+        Scripted.new([
+          call("fixture__echo", %{"text" => "real tool"}),
+          call("mcp_discover", %{"action" => "enable", "names" => []}),
+          Scripted.complete("done")
+        ])
+
+      session = session_with(harness, provider, dir, runtime())
+
+      assert {:ok, %{stop_reason: :stop}} = Session.await(session, "Echo some text")
+      assert_receive {:suggest, 1, names}
+      assert "fixture__echo" in names
+      assert_receive {:checked, "fixture__echo"}
+      [first, second, last] = Scripted.requests(provider)
+      assert Enum.map(first.tools, &Tool.name/1) == ["mcp_discover", "fixture__echo"]
+
+      assert Enum.any?(
+               second.entries,
+               &(&1.type == :tool_result and &1.payload["output"] =~ "real tool")
+             )
+
+      assert Enum.map(last.tools, &Tool.name/1) == ["mcp_discover"]
+      refute_receive {:suggest, _, _}, 50
+    end
+
+    test "a bad suggestion never partly installs or bypasses manual discovery", %{tmp_dir: dir} do
+      runtime = runtime()
+
+      for names <- [
+            ["fixture__echo", "fake"],
+            ["fixture__echo", "fixture__echo"],
+            ["read"],
+            :manual
+          ] do
+        harness = MCPDiscovery.apply(%Harness{tools: []}, selector: fn _, _, _ -> names end)
+        provider = Scripted.new([Scripted.complete("done")])
+        session = session_with(harness, provider, dir, runtime)
+        assert {:ok, _} = Session.await(session, "go")
+        [first] = Scripted.requests(provider)
+        assert Enum.map(first.tools, &Tool.name/1) == ["mcp_discover"]
+        assert {:ok, %{revision: 0}} = Session.document(session, "lemieux.mcp.selection")
+      end
+    end
+
+    test "auto below the threshold does not consult a selector", %{tmp_dir: dir} do
+      harness =
+        MCPDiscovery.apply(%Harness{tools: []},
+          mode: :auto,
+          threshold_bytes: 100_000,
+          selector: fn _, _, _ -> flunk("small catalog") end
+        )
+
+      provider = Scripted.new([Scripted.complete("done")])
+      session = session_with(harness, provider, dir, runtime())
+      assert {:ok, %{stop_reason: :stop}} = Session.await(session, "go")
+      [first] = Scripted.requests(provider)
+      assert "fixture__echo" in Enum.map(first.tools, &Tool.name/1)
+
+      assert_raise ArgumentError, ~r/selector/, fn ->
+        MCPDiscovery.apply(%Harness{}, selector: :bad)
+      end
+    end
+  end
+
   describe "the automatic mode" do
     test "below the threshold offers every schema and leaves discovery out", %{tmp_dir: dir} do
       harness = MCPDiscovery.apply(%Harness{tools: []}, mode: :auto, threshold_bytes: 100_000)

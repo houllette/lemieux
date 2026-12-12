@@ -43,8 +43,8 @@ defmodule Lemieux.CLI.SystemOne do
   The environment supplies credentials only (`JEV_API_KEY`, `IXWAY_API_KEY`,
   a provider's own `api_key_env`), with an empty value switching a saved key
   off, as `BRAVE_SEARCH_API_KEY=` does for search. Nothing here contacts a
-  provider; this is data in, a provider description out. The library has no
-  System One SDK dependency: whoever asks the questions builds the client.
+  provider. A caller can pass the resulting provider description to
+  `Lemieux.Extensions.SystemOne.Client.new/1` to build a ReqLLM route.
   """
 
   alias Lemieux.CLI.Config

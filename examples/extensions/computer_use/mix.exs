@@ -10,13 +10,7 @@ defmodule LemieuxComputerUse.MixProject do
         {:lemieux, path: System.get_env("LEMIEUX_EXTENSION_BASE", "../../..")},
         {:wallaby, "~> 0.31.0", runtime: false},
         {:req, "~> 0.7"},
-        {:req_llm, "~> 1.31"},
-        {:pristine, "~> 0.4.0"},
-        {:system_one_sdk, "~> 0.6.0"},
-        # Keep Pristine and Sinter compatible with ReqLLM's current dependencies.
-        {:finch, "~> 0.25.0", override: true},
-        {:nimble_options, "~> 1.2.0", override: true},
-        {:jsv, "~> 0.28.0", override: true},
+        {:req_llm, "~> 1.32"},
         {:dotenvy, "~> 1.2"}
       ],
       aliases: [
@@ -37,5 +31,5 @@ defmodule LemieuxComputerUse.MixProject do
 
   # Hosts explicitly start Wallaby only when opening a browser. Merely loading
   # this extension must not launch Chrome or change Lemieux's application tree.
-  def application, do: [extra_applications: [:logger, :crypto, :inets]]
+  def application, do: [extra_applications: [:logger, :crypto]]
 end

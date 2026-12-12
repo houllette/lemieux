@@ -6,7 +6,7 @@ defmodule LemieuxSystemOneCompaction.Trial do
   transcript. The seed uses Lemieux's real `read` tool but a scripted provider;
   only follow-up turns use the supplied provider. The scoring arms (`shadow`
   and `projection`) assemble this extension through the normal harness, with
-  TypeSafe's hosted provider unless the caller supplies an SDK client. The
+  TypeSafe's hosted provider unless the caller supplies a ReqLLM client. The
   report contains case IDs, exact-answer verdicts, bounded scorer
   observations, provider usage, and whether
   the original read outputs remain intact in the transcript. It never serializes
@@ -107,7 +107,9 @@ defmodule LemieuxSystemOneCompaction.Trial do
   end
 
   defp sdk_available?(opts),
-    do: match?(%SystemOneSDK.Client{}, opts[:sdk_client]) or is_binary(opts[:typesafe_api_key])
+    do:
+      match?(%Lemieux.Extensions.SystemOne.Client{}, opts[:sdk_client]) or
+        is_binary(opts[:typesafe_api_key])
 
   defp valid_limit?(value, ceiling), do: is_integer(value) and value > 0 and value <= ceiling
 
@@ -395,7 +397,7 @@ defmodule LemieuxSystemOneCompaction.Trial do
 
     options =
       case opts[:sdk_client] do
-        %SystemOneSDK.Client{} = client -> Keyword.put(options, :client, client)
+        %Lemieux.Extensions.SystemOne.Client{} = client -> Keyword.put(options, :client, client)
         _no_client -> Keyword.put(options, :provider, typesafe(opts[:typesafe_api_key]))
       end
 

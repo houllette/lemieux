@@ -50,6 +50,7 @@ Every key `~/.lmx/config.json` accepts, and what applies when it is absent.
 | `summary_model` | the session's model | A different model for compaction summaries |
 | `compaction_price_tiers` | none | Price bands per model, so compaction happens before a price cliff ([A price cliff](compaction.md#a-price-cliff)) |
 | `systemone_compaction` | `{"mode": "auto"}` | A System One model shortens old file reads before a request; `provider` chooses which, and it is on only when that provider is complete ([System One compaction](#system-one-compaction)) |
+| `systemone_inference` | off | Optional [decision models](#system-one-inference) for log excerpts, tool discovery and reasoning effort |
 | `systemone_providers` | none | System One providers declared once, by name, for every feature that asks one: `{"local": {"base_url": "http://127.0.0.1:11434", "model": "clef-flash"}}`, or `typesafe` and `ixway` settings ([System One providers](#system-one-providers)) |
 
 Embedding hosts can configure preflight, price-aware and advisory compaction
@@ -273,8 +274,8 @@ Hooks remain off unless selected explicitly.
 `continuation`, `verify`, `search`, `apply_patch`, `checkpoints`, `capture`,
 `environment_context`, `mcp_discovery`, `mcp`, `interactive`, `web`, `elixir`,
 `workspace`, `delegation`, `session_summary` (one session-gist request after
-two completed interactive exchanges), `a2a`, `agent_memory`, `a2ui` (terminal visualization instructions)
-and `systemone_compaction`. Your own
+two completed interactive exchanges), `a2a`, `agent_memory`, `a2ui` (terminal visualization instructions),
+`systemone_compaction`, and `systemone_inference`. Your own
 extensions and an embedding host's policy are not affected.
 
 ### Running with no configuration
@@ -303,7 +304,8 @@ left unread.
 A System One model answers typed questions about a state (`noul` yes/no,
 `choice` among options, `score` on a scale) with calibrated probabilities
 over `POST /v1/systemone`. Several features ask one: the bundled compaction
-step below, and the computer-use and research examples. Their providers are
+step, [opt-in inference](#system-one-inference) and the computer-use and
+research examples. Their providers are
 declared once, in `"systemone_providers"`, and each feature selects its own
 by name, so they can differ — a small local model for compaction, a stronger
 one for browser actions — and two entries can point at one server with
@@ -392,6 +394,37 @@ provider bills each evaluation, and the known cost counts toward
 `--max-cost-usd`; a provider with no declared tariff makes no evaluation
 under a cap.
 
+**When to pay for scoring.** An optional `economics` setting compares
+a projection with the previous request's cache usage. Supply estimates for
+one exact generation model. The following numbers illustrate the units.
+Replace them with measurements and prices for your route before enabling it.
+
+```json
+{
+  "systemone_compaction": {
+    "mode": "shadow",
+    "provider": "typesafe",
+    "economics": {
+      "model": "example:model",
+      "input_per_million": 1.0,
+      "cached_input_per_million": 0.1,
+      "prefill_ms_per_1k": 50,
+      "scorer_ms": 100,
+      "scorer_usd": 0.00005
+    }
+  }
+}
+```
+
+Before calling the scorer, the extension checks whether eliding *every*
+eligible read could save both money and time. After the call it checks
+the selected reads using measured scoring time and the recorded cost.
+It allows for losing the previously reported cache hit. This estimate
+covers one next request. Future rereads, changes in cache residency and
+billed reasoning tokens can change the result. A mismatched generation
+model or missing scorer prices prevents evaluation under this policy.
+Without `economics`, the existing activation and size rules apply.
+
 **Turning it off.** `"systemone_compaction": {"mode": "off"}`, or
 `"disabled_extensions": ["systemone_compaction"]`, or no complete provider.
 `"mode": "shadow"` still sends the same data but never shortens anything.
@@ -413,6 +446,113 @@ has the whole table. The
 [extension's README](https://github.com/houllette/lemieux/blob/main/dist/lmx/extensions/systemone_compaction/README.md)
 and [Compaction](compaction.md#optional-system-one-projection-before-compaction)
 cover its remaining settings.
+
+### System One inference
+
+**Off by default.** In the installed `lmx` or a source run from `dist/lmx`,
+you can ask a small decision model to help a single generation model. Each
+feature is optional. No new provider is selected by the presence of a key.
+Start with a no-call control for repeated log lines.
+
+```json
+{
+  "systemone_compaction": {"mode": "off"},
+  "systemone_inference": {"mode": "deterministic", "features": ["log_runs"]}
+}
+```
+
+To combine grouped selection for a large MCP catalog with local repeated-line
+encoding, replace that configuration with the following. This example assumes
+a compatible local decision server. Remove `log_runs` to leave file reads alone.
+
+```json
+{
+  "systemone_compaction": {"mode": "off"},
+  "systemone_providers": {
+    "local": {"base_url": "http://127.0.0.1:11434", "model": "clef-flash",
+              "input_per_million": 0, "output_per_million": 0}
+  },
+  "systemone_inference": {
+    "mode": "always", "features": ["discovery", "log_runs"], "provider": "local",
+    "max_evaluations": 6, "timeout_ms": 20000
+  }
+}
+```
+
+This example allows 20 seconds per local call. In the initial 64-tool
+selection probes a single stage of the local tree took up to 14.86 seconds.
+Choose a deadline that fits your hardware and the time you can wait for
+two consecutive calls.
+
+Check the selected features, provider name, deadline, call limit and any
+cost limit or reservation in `lmx explain` before running a prompt. Keep
+the provider and any keys in your own configuration. A scored mode needs an explicit
+[provider](#system-one-providers). An unavailable selection stops startup.
+There is no automatic destination or fallback to another service. Compaction
+has its own mode and can run independently, which is why both examples
+turn it off.
+
+| Feature | What may change | Extra input to the selected service |
+| --- | --- | --- |
+| `discovery` | Suggest up to two schemas before an initial manual selection in [MCP discovery](mcp.md#on-demand-schema-exposure). The normal tool policy still applies. | Up to 64 remote tool names and short descriptions, and possibly a discovery search query. |
+| `wide_discovery` | Alternative to `discovery` for a scorer that handles many questions at once. Ask once on the first prompt and suggest up to two tools. Scored modes only. | All currently offered MCP names and short descriptions if there are at most 64. No search queries or later batches. |
+| `log_runs` | Locally encode exact runs of repeated progress lines in large numbered `.log` reads. | None. Can be combined with scored discovery or effort. |
+| `evidence` | Experimental alternative to `log_runs`. Rank blocks of variable text in investigations. May omit lines. | In scored modes, candidate lines from logs and counts of routine lines. |
+| `effort` | Request low or high reasoning effort when the same model advertises it. Explicit non-default effort wins. | The current goal and, depending on mode, observation and error counts. |
+
+**Check what leaves the machine.** Every scored feature can send the
+current user message (up to 2,000 bytes). Routing can include the counts
+above. Log lines, prompts and tool descriptions can contain secrets.
+Enable only the data flows you want. Shadow mode also transmits and can
+incur charges. The generation provider stays fixed.
+
+* `deterministic` uses local matching and reversible repeated-line encoding.
+  It leaves effort unchanged and needs no decision provider.
+* `adaptive` can reuse one effort decision per goal, handle a sole strong
+  tool match locally, and skip scoring when little variable text remains.
+* `batched` combines the intent and risk questions in a single call per
+  eligible turn. Tool and log ranking are separate decisions.
+* `always` splits intent and risk into two calls on eligible turns when
+  evidence or effort is enabled. The first answer chooses the follow-up
+  question. Discovery screens large candidate sets in groups before ranking.
+  With only discovery enabled it does just the catalog work.
+* `shadow` runs the same decisions as `always` and records recommendations
+  while leaving the original tools, messages and effort in place.
+* `off` disables inference. Restart after changing inference settings.
+
+Choose at most one discovery policy. To test a single pass, use
+`"features": ["wide_discovery"]` in the scored example above. The same
+one-pass policy applies across scored modes, including shadow. Larger
+catalogs stay on manual search. This wider request is useful when network
+round trips dominate. Both local scorers in the trials hit a 20-second
+deadline on every 64-tool batch, so start with `discovery` on those models.
+
+For either policy, `lmx explain` shows `discovery_selector`.
+`off` means MCP discovery did not install the selector. In `auto` it only
+runs when discovery hides a large catalog. In `on` the selector can also
+suggest tools for smaller catalogs. The selector belongs to MCP discovery,
+so a discovery-only configuration adds no separate inference hook.
+
+Only ordinary root prompts qualify. The 24-evaluation default is per
+session (1–256). Each decision has a 2,000 ms default timeout (1–60,000).
+Scoring time adds up on serial branches. The optional `max_cost_usd`
+requires a positive `reservation_per_call_usd` within the cap. Supply
+rates on custom providers for cost-limited runs. Reservations are admission
+estimates. The actual cost can exceed them. Job limits count every extra
+model call. A failed score stops further new decisions for the session.
+Requests that hit a limit can continue through ordinary inference subject
+to the host's remaining budget.
+
+Choose at most one log policy. Both retain the original in the transcript.
+Scored log selection can omit relevant lines. A repeated read or a read with
+`offset` and `limit` can fetch the current file, which may have changed.
+For exact reproduction use `off`. The
+[results](https://github.com/houllette/lemieux/blob/main/dist/lmx/extensions/systemone_compaction/eval/inference/FINDINGS.md)
+compare latency, cost and verified answers. The
+[trial guide](https://github.com/houllette/lemieux/blob/main/dist/lmx/extensions/systemone_compaction/eval/inference/README.md)
+explains how to check the measurements offline.
+Embedded hosts can also use [typed extraction with Clairic](https://github.com/houllette/lemieux/blob/main/dist/lmx/extensions/systemone_compaction/README.md#typed-extraction)
+for known fields. The general CLI loop never sends a source to an extractor.
 
 ### Ordinary-session capture
 
@@ -1868,8 +2008,11 @@ features another client's runtime implements differently.
 ## Changes during a terminal session
 
 The terminal UI checks the active config file once per second and again before
-sending a prompt. Atomic saves are supported. System One compaction settings
-and provider definitions reload together while the session is idle. Existing
+sending a prompt. Atomic saves are supported. When System One inference is
+off, disabled or deterministic, System One compaction settings and provider
+definitions reload together while the session is idle. If the session
+started in a scored mode, changes to either extension or its providers require a restart
+so all hooks keep the same destination and credentials. Existing
 compaction decisions and budget history remain in place. A running turn keeps
 its original settings through all tool calls.
 

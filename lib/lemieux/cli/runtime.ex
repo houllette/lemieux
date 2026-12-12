@@ -153,6 +153,7 @@ defmodule Lemieux.CLI.Runtime do
   alias Lemieux.CLI.Skills
   alias Lemieux.CLI.Startup
   alias Lemieux.CLI.SystemOneCompaction
+  alias Lemieux.CLI.SystemOneInference
   alias Lemieux.CLI.Watches
   alias Lemieux.Conversation.Command.Builtin
   alias Lemieux.Environment.Local
@@ -933,7 +934,8 @@ defmodule Lemieux.CLI.Runtime do
     with {:ok, memory} <-
            AgentMemory.spec(options, opts, context, restricted?),
          {:ok, web} <- web_spec(options, context, disabled, profile?),
-         {:ok, systemone} <- systemone_spec(options, disabled) do
+         {:ok, systemone} <- systemone_spec(options, disabled),
+         {:ok, inference} <- inference_spec(options, restricted?) do
       recipe = recipe(options, opts, context, web, elixir, profile?)
 
       {:ok,
@@ -951,6 +953,8 @@ defmodule Lemieux.CLI.Runtime do
            if(context.interactive? and not profile?, do: Lemieux.CLI.SessionSummary)
        )
        |> enabled_extensions(disabled, opts)
+       |> SystemOneInference.discovery(inference)
+       |> Enum.concat(if(inference, do: [systemone_inference: inference], else: []))
        |> then(fn extensions ->
          if systemone, do: extensions ++ [{:systemone, systemone}], else: extensions
        end)}
@@ -1027,6 +1031,9 @@ defmodule Lemieux.CLI.Runtime do
       do: {:ok, nil},
       else: web(options, context)
   end
+
+  defp inference_spec(_options, true), do: {:ok, nil}
+  defp inference_spec(options, false), do: SystemOneInference.spec(options.config, options.ixway)
 
   defp systemone_spec(options, disabled) do
     if MapSet.member?(disabled, "systemone_compaction"),

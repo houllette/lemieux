@@ -3,7 +3,7 @@ defmodule Lemieux.CLI.SystemOneCompaction do
   Selects the optional System One compaction step for the `lmx` host, and the
   System One provider its evaluations go to.
 
-  The library has no SDK dependency. The extension lives in
+  ReqLLM handles scorer requests. The extension lives in
   `dist/lmx/extensions/systemone_compaction`; the installed `lmx` bundles it,
   and a source embedder may add it as a Mix dependency. Only a fixed module
   name is resolved here, never a module from JSON configuration.
@@ -11,7 +11,7 @@ defmodule Lemieux.CLI.SystemOneCompaction do
   ## Choosing a provider
 
   `"systemone_compaction"` holds the step's choice and budget: `mode`,
-  `provider`, `max_evaluations`, `max_cost_usd` and
+  `provider`, `economics`, `max_evaluations`, `max_cost_usd` and
   `reservation_per_call_usd`. The providers themselves — TypeSafe, an Ixway
   gateway, anything that speaks `POST /v1/systemone` — are declared once in
   `"systemone_providers"` and shared with every other feature that asks a
@@ -33,15 +33,10 @@ defmodule Lemieux.CLI.SystemOneCompaction do
 
   ## Why a bundled extension, and why this name
 
-  Issue #6 asked whether the provider-neutral piece should move into the
-  library the way `Lemieux.Tools.WebSearch` did, with vendors as backends. It
-  does not: the scorer is reached through `system_one_sdk` and its transport
-  stack, and the core takes no such dependency — `test/lemieux/boundary_test.exs`
-  would fail the first module that did. What a library behaviour would offer
-  already exists at the extension's edge: a host passes `provider:` (this
-  module's output) or its own `client:`. Only the selection from a config
-  file lives here, and it is JSON data with a fixed module name, never a
-  module from the file.
+  ReqLLM supplies the evaluation protocols. Choosing a scorer and deciding
+  which past reads are eligible for projection remain host policy. The
+  extension accepts the selected provider or a prebuilt client. Only the
+  JSON settings and a fixed module name enter the CLI configuration.
 
   The step was called Jev compaction, after TypeSafe's model. Once any System
   One provider could score, the vendor's model name described one provider
@@ -58,6 +53,7 @@ defmodule Lemieux.CLI.SystemOneCompaction do
 
   @module Module.concat(["LemieuxSystemOneCompaction"])
   @bounds %{
+    "economics" => :economics,
     "max_evaluations" => :max_evaluations,
     "max_cost_usd" => :max_cost_usd,
     "reservation_per_call_usd" => :reservation_per_call_usd

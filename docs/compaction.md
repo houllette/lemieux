@@ -229,6 +229,12 @@ discrepancy is not evidence of savings.
 
 ## Optional System One projection before compaction
 
+An optional [economics check](configuration.md#system-one-compaction)
+estimates how much a projection could save before scoring a read. It
+checks the selected projection again using observed scoring time and cost.
+[Mixed inference](configuration.md#system-one-inference) has its own
+switch and budget for current evidence, reasoning effort and MCP discovery.
+
 The installed `lmx` bundles one more step that runs before compaction: the
 [System One compaction extension](https://github.com/houllette/lemieux/blob/main/dist/lmx/extensions/systemone_compaction/README.md)
 (`LemieuxSystemOneCompaction`). It asks a System One model — TypeSafe's

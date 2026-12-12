@@ -6,7 +6,7 @@ defmodule LemieuxSystemOneCompaction do
   Assemble this extension in a host with access to a System One scorer, or
   install `hook/1` directly as a `prepare_next_turn` hook. It runs outside the
   session process, before Lemieux checks its context window and price tiers.
-  It asks a System One model, through SystemOneSDK, whether the full output
+  It asks a System One model, through ReqLLM, whether the full output
   of each eligible old read is still needed, then replaces only selected
   outputs in the request sent to the model. Calls, results, user text and
   assistant text remain in order. The authoritative transcript is untouched.
@@ -19,18 +19,18 @@ defmodule LemieuxSystemOneCompaction do
   - `provider:` describes it: `%{name: "local", type: :endpoint, base_url:
     "http://127.0.0.1:11434", api_key: nil, api_key_header: nil, headers:
     %{}, model: "clef-flash"}`. `type: :typesafe` is TypeSafe's hosted
-    service, reached through `SystemOneSDK.Providers.TypeSafe` with its
+    service, reached through `ReqLLM.Providers.TypeSafe` with its
     published rates and `jev-1.13.0`, TypeSafe's Jev model, as the default;
     `type: :endpoint` is any other `POST /v1/systemone` service — an Ixway
     gateway, a vendor's decision API, an open model served on the person's
-    own machine — reached through `SystemOneSDK.Providers.Endpoint`, with no
+    own machine — reached through `ReqLLM.Providers.Ollama`, with no
     key unless one is given and no price unless `:input_per_million` and
     `:output_per_million` declare one, so a capped session fails closed
     rather than guessing. `api_key_header` names the header the key travels
     in when the service does not take a bearer token. `lmx` builds this map
     from `systemone_compaction` and `systemone_providers` in its
     config file (`Lemieux.CLI.SystemOneCompaction`).
-  - `client:` is a `%SystemOneSDK.Client{}` the host built itself.
+  - `client:` is a `%Lemieux.Extensions.SystemOne.Client{}` the host built itself.
 
   Nothing is sent anywhere else: an unavailable provider leaves the request
   as it was, and never falls back to another. The vendor defaults live with
@@ -41,7 +41,7 @@ defmodule LemieuxSystemOneCompaction do
   Decisions are committed through the session's revisioned extension document,
   under the `systemone_compaction` namespace. A later turn, resume or fork can
   replay the same projection when the host installs this hook again. An
-  absent key, SDK failure, malformed response, insufficient reduction or
+  absent key, ReqLLM failure, malformed response, insufficient reduction or
   document conflict leaves the ordinary request in place, so Lemieux's summary
   compaction can still run. A transcript written while the extension was
   called `LemieuxJevCompaction` recorded its decisions under `jev_compaction`;
@@ -50,7 +50,7 @@ defmodule LemieuxSystemOneCompaction do
 
   `mode: :shadow` scores without projecting. Its bounded document observations
   contain only entry IDs, output digests, probabilities, byte-based savings,
-  SDK usage and latency. Hosts can sweep thresholds offline without sending
+  ReqLLM usage and latency. Hosts can sweep thresholds offline without sending
   the conversation to the scorer again. Shadow mode does not replay prior
   elisions.
 
@@ -62,7 +62,15 @@ defmodule LemieuxSystemOneCompaction do
   projection by default when a provider or client is available. Hosts can
   disable it or raise `:activation_tokens` for their route economics.
 
-  The scorer's cost is the session's cost. Each evaluation's SDK usage goes to
+  Hosts may opt into a model-specific `:economics` forecast before and after
+  scoring. See `LemieuxSystemOneCompaction.Economics` for the cache assumptions.
+
+  Claim the decision before sending. An interruption can leave a charge
+  with no response. A pending claim preserves earlier projections and
+  stops new evaluations on resume. Skip optional scoring if the job has
+  only one request left for the generator.
+
+  The scorer's cost is the session's cost. Each evaluation's ReqLLM usage goes to
   `Lemieux.Session.put_document/5` as `usage:`: the transcript records it, and
   its known cost counts toward the session's spend and dollar cap (the
   session's `:max_cost_usd`, `--max-cost-usd` in `lmx`), including after
@@ -78,15 +86,12 @@ defmodule LemieuxSystemOneCompaction do
   @behaviour Lemieux.Extension
   import Kernel, except: [apply: 2]
 
-  alias Lemieux.{Entry, Request, Session, Tool}
-  alias LemieuxSystemOneCompaction.Transport
-  alias SystemOneSDK.{Client, NoulAnswer, SystemOneResponse}
-  alias SystemOneSDK.Providers.{Endpoint, TypeSafe}
+  alias Lemieux.{Entry, JobBudget, Request, Session, Tool}
+  alias LemieuxSystemOne.Scorer
+  alias LemieuxSystemOneCompaction.Economics
+  alias Lemieux.Extensions.SystemOne.Client
 
   @namespace "systemone_compaction"
-  @default_model "jev-1.13.0"
-  @typesafe_input_per_million 0.042
-  @provider_types [:typesafe, :endpoint]
   @max_recorded_evaluations 8
   @max_candidates 20
 
@@ -131,11 +136,11 @@ defmodule LemieuxSystemOneCompaction do
     do: %{
       "enabled" => opts[:enabled],
       "mode" => Atom.to_string(mode(opts)),
-      "provider" => provider_name(opts),
+      "provider" => Scorer.provider_name(opts),
       "activation_tokens" => Keyword.get(opts, :activation_tokens, 1)
     }
 
-  @doc "Whether an explicit SDK client or a usable System One provider is available."
+  @doc "Whether an explicit ReqLLM client or a usable System One provider is available."
   @spec available?(opts :: options()) :: boolean()
   def available?(opts) when is_list(opts), do: match?(%Client{}, client(opts))
 
@@ -190,7 +195,7 @@ defmodule LemieuxSystemOneCompaction do
     attempts = Map.get(document, "attempts", 0)
 
     cond do
-      Map.get(context, :retry) != nil ->
+      Map.get(context, :retry) != nil or not is_nil(document["pending"]) ->
         {:ok, projected}
 
       attempts >= Keyword.get(opts, :max_evaluations, 3) ->
@@ -199,7 +204,7 @@ defmodule LemieuxSystemOneCompaction do
       Map.get(document, "last_request_digest") == digest ->
         {:ok, projected}
 
-      not budget_allows?(Keyword.fetch!(opts, :session), document, opts) ->
+      not Scorer.budget_allows?(Keyword.fetch!(opts, :session), document, opts) ->
         {:ok, projected}
 
       estimated_tokens(projected) < Keyword.get(opts, :activation_tokens, 1) ->
@@ -235,88 +240,47 @@ defmodule LemieuxSystemOneCompaction do
   end
 
   defp ask(request, projected, candidates, client, opts, revision, document, digest) do
-    state = state(request, candidates)
-    questions = questions(candidates)
-    model = client.default_model
-    limit = Keyword.get(opts, :max_request_bytes, 60_000)
-    body = %{"model" => model, "state" => state, "questions" => questions}
+    pending = Map.put(document, "pending", digest)
 
-    if byte_size(JSON.encode!(body)) > limit do
-      {:ok, projected}
+    with true <- worth_scoring?(projected, candidates, opts),
+         :ok <- JobBudget.check(opts[:job_budget], opts[:reservation_per_call_usd], 2),
+         {:ok, claim} <- Session.put_document(opts[:session], @namespace, revision, pending) do
+      case Scorer.ask(client, state(request, candidates), questions(candidates), @namespace, opts) do
+        {:ok, result, charge, ms} ->
+          finish(
+            result,
+            request,
+            projected,
+            candidates,
+            opts,
+            claim.revision,
+            document,
+            digest,
+            ms,
+            charge
+          )
+
+        :skip ->
+          # No dispatch took place. Releasing the claim lets a smaller
+          # request or a later turn with a larger budget proceed.
+          Session.put_document(opts[:session], @namespace, claim.revision, document)
+          {:ok, projected}
+      end
     else
-      ask_reserved(
-        request,
-        projected,
-        candidates,
-        client,
-        opts,
-        revision,
-        document,
-        digest,
-        state,
-        questions,
-        model,
-        limit
-      )
+      _ -> {:ok, projected}
     end
   end
 
-  defp ask_reserved(
-         request,
-         projected,
-         candidates,
-         client,
-         opts,
-         revision,
-         document,
-         digest,
-         state,
-         questions,
-         model,
-         limit
-       ) do
-    budget = opts[:job_budget]
+  defp worth_scoring?(projected, candidates, opts) do
+    if policy = opts[:economics] do
+      elisions = Map.new(candidates, &{&1.id, output_digest(&1.payload["output"])})
+      best = estimated_tokens(projected) - estimated_tokens(project(projected, elisions, opts))
 
-    case Lemieux.JobBudget.reserve(budget, opts[:reservation_per_call_usd], 1) do
-      {:ok, lease} ->
-        :ok = Lemieux.JobBudget.checkpoint(budget)
-        started = System.monotonic_time(:millisecond)
-        result = sdk_request(client, state, questions, model, opts, limit)
-        latency_ms = max(System.monotonic_time(:millisecond) - started, 0)
-        priced = Keyword.put(opts, :requested_model, model)
-        charge = external_usage(result, priced)
-        Lemieux.JobBudget.settle(budget, lease, charge["cost_usd"])
-
-        finish(
-          result,
-          request,
-          projected,
-          candidates,
-          priced,
-          revision,
-          document,
-          digest,
-          latency_ms
-        )
-
-      {:error, _reason} ->
-        {:ok, projected}
+      best >= Keyword.get(opts, :min_saved_tokens, 1) and
+        Economics.worthwhile?(projected, best, policy, :forecast)
+    else
+      true
     end
-  end
-
-  # SDK and host-supplied provider execution is an external boundary. A failed
-  # selection must never turn an ordinary model request into a hook denial.
-  defp sdk_request(client, state, questions, model, opts, limit) do
-    SystemOneSDK.system_one(client, state, questions,
-      model: model,
-      retry: false,
-      timeout_ms: Keyword.get(opts, :timeout_ms, 15_000),
-      max_request_bytes: limit
-    )
-  rescue
-    _error -> {:error, :sdk_exception}
-  catch
-    :exit, _reason -> {:error, :sdk_exit}
   end
 
   defp finish(
@@ -328,13 +292,12 @@ defmodule LemieuxSystemOneCompaction do
          revision,
          document,
          digest,
-         latency_ms
+         latency_ms,
+         charge
        ) do
     attempts = Map.get(document, "attempts", 0) + 1
 
-    charge = external_usage(result, opts)
-
-    case scores(result, candidates, Keyword.get(opts, :requested_model)) do
+    case scores(result, candidates, charge) do
       {:ok, scored_entries, usage} ->
         threshold = Keyword.get(opts, :keep_threshold, 0.1)
 
@@ -345,7 +308,16 @@ defmodule LemieuxSystemOneCompaction do
         all_elisions = Map.merge(elisions(document), new_elisions)
         selected = project(request, all_elisions, opts)
         saved = estimated_tokens(projected) - estimated_tokens(selected)
-        enough? = saved >= Keyword.get(opts, :min_saved_tokens, 1)
+
+        enough? =
+          saved >= Keyword.get(opts, :min_saved_tokens, 1) and
+            Economics.worthwhile?(
+              projected,
+              saved,
+              opts[:economics],
+              {charge["cost_usd"], latency_ms}
+            )
+
         applied? = mode(opts) == :apply and enough?
         accepted = if applied?, do: selected, else: projected
         stored_elisions = if applied?, do: all_elisions, else: elisions(document)
@@ -369,7 +341,7 @@ defmodule LemieuxSystemOneCompaction do
           "last_hypothetical_saved_tokens" => max(saved, 0),
           "last_latency_ms" => latency_ms,
           "last_usage" => usage,
-          "spent_usd" => cumulative_cost(document, charge),
+          "spent_usd" => Scorer.cumulative_cost(document, charge),
           "evaluations" => append_evaluation(document, evaluation)
         }
 
@@ -383,7 +355,7 @@ defmodule LemieuxSystemOneCompaction do
           "last_outcome" => "failed",
           "last_latency_ms" => latency_ms,
           "last_usage" => Map.take(charge, ~w(model input_tokens output_tokens)),
-          "spent_usd" => cumulative_cost(document, charge),
+          "spent_usd" => Scorer.cumulative_cost(document, charge),
           "evaluations" => evaluations(document)
         }
 
@@ -400,139 +372,18 @@ defmodule LemieuxSystemOneCompaction do
     end
   end
 
-  defp budget_allows?(session, document, opts) do
-    reservation = Keyword.get(opts, :reservation_per_call_usd)
-    local_cap = Keyword.get(opts, :max_cost_usd)
-    local_spent = Map.get(document, "spent_usd", 0.0)
-    global = Session.budget(session)
-    {input_rate, output_rate} = rates(opts)
-    priced? = is_number(input_rate) and is_number(output_rate)
-    cap? = not is_nil(local_cap) or not is_nil(global.max_cost_usd)
+  defp scores({:ok, scores}, candidates, charge) do
+    scored =
+      candidates
+      |> Enum.with_index(1)
+      |> Enum.map(fn {entry, index} ->
+        {entry, Map.fetch!(scores, "keep_#{index}")}
+      end)
 
-    (not cap? or priced?) and within?(local_spent, reservation, local_cap) and
-      within?(global.spent_usd, reservation, global.max_cost_usd)
+    {:ok, scored, Map.take(charge, ["model", "input_tokens", "output_tokens"])}
   end
 
-  defp within?(_spent, _reservation, nil), do: true
-
-  defp within?(spent, reservation, cap)
-       when is_number(spent) and is_number(reservation) and reservation > 0,
-       do: spent + reservation <= cap
-
-  defp within?(_spent, _reservation, _cap), do: false
-
-  defp cumulative_cost(document, %{"cost_usd" => cost}) do
-    case {Map.get(document, "spent_usd", 0.0), cost} do
-      {spent, current} when is_number(spent) and is_number(current) -> spent + current
-      _unknown -> nil
-    end
-  end
-
-  defp external_usage(
-         {:ok,
-          %SystemOneResponse{
-            usage: %{input_tokens: input, output_tokens: output},
-            model: model,
-            retries: retries
-          }},
-         opts
-       ) do
-    {input_rate, output_rate} = rates(opts)
-
-    cost =
-      if model == opts[:requested_model] and retries == 0 and
-           is_integer(input) and input >= 0 and is_integer(output) and output >= 0 and
-           is_number(input_rate) and is_number(output_rate),
-         do: (input * input_rate + output * output_rate) / 1_000_000,
-         else: nil
-
-    %{
-      "model" => model || "unknown",
-      "input_tokens" => if(is_integer(input) and input >= 0, do: input, else: 0),
-      "output_tokens" => if(is_integer(output) and output >= 0, do: output, else: 0),
-      "cost_usd" => cost,
-      "cost_basis" => cost_basis(cost, opts),
-      "source" => @namespace,
-      "route" => route_name(opts)
-    }
-  end
-
-  defp external_usage(_result, opts),
-    do: %{
-      "model" => Keyword.get(opts, :requested_model) || @default_model,
-      "input_tokens" => 0,
-      "output_tokens" => 0,
-      "cost_usd" => nil,
-      "cost_basis" => "unknown",
-      "source" => @namespace,
-      "route" => route_name(opts)
-    }
-
-  defp route_name(opts), do: provider_name(opts) || "unavailable"
-
-  defp provider_name(opts) do
-    case selected(opts) do
-      {:ok, %{name: name}} -> name
-      :unavailable -> nil
-    end
-  end
-
-  defp cost_basis(nil, _opts), do: "unknown"
-
-  defp cost_basis(_cost, opts) do
-    if hosted_route?(opts) and
-         not Keyword.has_key?(opts, :input_per_million) and
-         not Keyword.has_key?(opts, :output_per_million),
-       do: "typesafe_published_2026_09_22",
-       else: "declared_rate"
-  end
-
-  defp rates(opts) do
-    defaults = if hosted_route?(opts), do: {@typesafe_input_per_million, 0.0}, else: {nil, nil}
-
-    {Keyword.get(opts, :input_per_million, elem(defaults, 0)),
-     Keyword.get(opts, :output_per_million, elem(defaults, 1))}
-  end
-
-  # Only TypeSafe's own service carries TypeSafe's published rates. A host's
-  # client, an Ixway gateway and a declared endpoint are unpriced until the
-  # host declares their tariff.
-  defp hosted_route?(opts), do: match?({:ok, %{type: :typesafe}}, selected(opts))
-
-  defp scores(
-         {:ok, %SystemOneResponse{model: model, retries: 0, unknown_answers: unknown} = response},
-         candidates,
-         model
-       )
-       when map_size(unknown) == 0 do
-    candidates
-    |> Enum.with_index(1)
-    |> Enum.reduce_while({:ok, []}, fn {entry, index}, {:ok, entries} ->
-      case SystemOneResponse.fetch(response, "keep_#{index}") do
-        {:ok, %NoulAnswer{noul: probability}}
-        when is_number(probability) and probability >= 0 and probability <= 1 ->
-          {:cont, {:ok, [{entry, probability} | entries]}}
-
-        _invalid ->
-          {:halt, :error}
-      end
-    end)
-    |> case do
-      {:ok, entries} ->
-        usage = %{
-          "model" => response.model,
-          "input_tokens" => response.usage.input_tokens,
-          "output_tokens" => response.usage.output_tokens
-        }
-
-        {:ok, Enum.reverse(entries), usage}
-
-      :error ->
-        :error
-    end
-  end
-
-  defp scores(_result, _candidates, _model), do: :error
+  defp scores(:error, _candidates, _charge), do: :error
 
   defp evaluation(request, scored_entries, saved, applied?, digest, latency_ms, usage, opts) do
     baseline = estimated_tokens(request)
@@ -556,6 +407,7 @@ defmodule LemieuxSystemOneCompaction do
       "candidates" => candidates,
       "estimated_saved_tokens" => max(saved, 0),
       "latency_ms" => latency_ms,
+      # Preserve the key for earlier evaluation exports and resumed sessions.
       "sdk_usage" => usage,
       "applied" => applied?
     }
@@ -573,125 +425,9 @@ defmodule LemieuxSystemOneCompaction do
 
   defp mode(opts), do: Keyword.get(opts, :mode, :apply)
 
-  @doc "Builds the selected SDK client without contacting the endpoint."
+  @doc "Builds the selected ReqLLM client without contacting the endpoint."
   @spec client(opts :: options()) :: Client.t() | nil
-  def client(opts) do
-    case Keyword.get(opts, :client) do
-      %Client{} = client -> client
-      nil -> configured_client(opts)
-      _invalid -> nil
-    end
-  end
-
-  defp configured_client(opts) do
-    case selected(opts) do
-      {:ok, %{type: type} = provider} when type in @provider_types ->
-        {api_key, headers} = credential(provider)
-
-        SystemOneSDK.new_client(
-          provider: sdk_provider(type),
-          api_key: api_key,
-          base_url: provider.base_url,
-          model: provider.model,
-          retry: false,
-          timeout_ms: Keyword.get(opts, :timeout_ms, 15_000),
-          headers: headers,
-          transport: Transport,
-          transport_opts: [],
-          response_contract: [allowed_models: [provider.model], on_unknown_answer: :error]
-        )
-
-      _other ->
-        nil
-    end
-  end
-
-  defp sdk_provider(:typesafe), do: TypeSafe
-  defp sdk_provider(:endpoint), do: Endpoint
-
-  # The key travels as a bearer token unless the provider names the header
-  # it wants it in; then it is one more header, and no Authorization is sent.
-  defp credential(%{api_key_header: header, api_key: key} = provider)
-       when is_binary(header) and is_binary(key),
-       do: {nil, Map.put(Map.get(provider, :headers, %{}), header, key)}
-
-  defp credential(provider), do: {provider.api_key, Map.get(provider, :headers, %{})}
-
-  # The provider this hook sends to, or `:unavailable`. A host's own client
-  # counts as a provider named "custom" so usage records name it; it is never
-  # rebuilt here.
-  defp selected(opts) do
-    cond do
-      match?(%Client{}, opts[:client]) -> {:ok, %{name: "custom", type: :client}}
-      is_map(opts[:provider]) -> usable(opts[:provider])
-      true -> :unavailable
-    end
-  end
-
-  # A provider is usable when a request to it could be built: a valid base
-  # URL, a model to name, and for TypeSafe a key. `type: :endpoint` may have
-  # no key at all — a scorer on a machine the person controls often has none.
-  defp usable(%{type: :typesafe, api_key: key} = provider) do
-    if present?(key),
-      do:
-        usable(Map.put(provider, :model, Map.get(provider, :model) || @default_model), :typesafe),
-      else: :unavailable
-  end
-
-  # A gateway authenticates its callers: Ixway without its key is unusable,
-  # not a keyless endpoint.
-  defp usable(%{name: "ixway", api_key: key} = provider),
-    do: if(present?(key), do: usable(provider, :endpoint), else: :unavailable)
-
-  defp usable(%{type: :endpoint} = provider), do: usable(provider, :endpoint)
-  defp usable(_provider), do: :unavailable
-
-  defp usable(%{base_url: url} = provider, type) do
-    model = Map.get(provider, :model)
-
-    if present?(model) and valid_base_url?(url) and key_or_absent?(Map.get(provider, :api_key)),
-      do:
-        {:ok,
-         Map.merge(provider, %{
-           type: type,
-           model: String.trim(model),
-           api_key: trimmed_key(provider)
-         })},
-      else: :unavailable
-  end
-
-  defp key_or_absent?(nil), do: true
-  defp key_or_absent?(key) when is_binary(key), do: true
-  defp key_or_absent?(_key), do: false
-
-  defp trimmed_key(%{api_key: key}) when is_binary(key) do
-    case String.trim(key) do
-      "" -> nil
-      trimmed -> trimmed
-    end
-  end
-
-  defp trimmed_key(_provider), do: nil
-
-  defp present?(value) when is_binary(value), do: String.trim(value) != ""
-  defp present?(_value), do: false
-
-  # The root before `/v1/systemone`. A path prefix is allowed, as the SDK
-  # allows it: a vendor's decision API often lives under an account path.
-  # Credentials, a query or a fragment in the URL are refused: they would be
-  # sent on the wire or silently dropped.
-  defp valid_base_url?(url) when is_binary(url) do
-    case URI.new(String.trim(url)) do
-      {:ok, %URI{scheme: scheme, host: host, userinfo: nil, query: nil, fragment: nil}}
-      when scheme in ["http", "https"] and is_binary(host) and host != "" ->
-        true
-
-      _ ->
-        false
-    end
-  end
-
-  defp valid_base_url?(_url), do: false
+  defdelegate client(opts), to: Scorer
 
   defp candidates(%Request{entries: entries, tools: tools}, opts) do
     available =
@@ -889,7 +625,18 @@ defmodule LemieuxSystemOneCompaction do
     unless mode(opts) in [:apply, :shadow],
       do: raise(ArgumentError, ":mode must be :apply or :shadow")
 
-    validate_provider!(Keyword.get(opts, :provider))
+    Economics.validate!(opts[:economics])
+    Scorer.validate_provider!(Keyword.get(opts, :provider))
+
+    if opts[:client] && not match?(%Client{}, opts[:client]) do
+      raise ArgumentError,
+            "use provider: or a client built by LemieuxSystemOneCompaction.client/1"
+    end
+
+    if opts[:client] && opts[:provider] do
+      raise ArgumentError, "choose only one System One client or provider"
+    end
+
     refuse_removed_options!(opts)
 
     Enum.each(
@@ -928,32 +675,6 @@ defmodule LemieuxSystemOneCompaction do
         raise ArgumentError,
               ":#{key} was removed when the extension became LemieuxSystemOneCompaction; #{where}"
     end
-  end
-
-  defp validate_provider!(nil), do: :ok
-
-  defp validate_provider!(%{name: name, type: type, base_url: url} = provider)
-       when is_binary(name) and type in @provider_types and is_binary(url) do
-    unless key_or_absent?(Map.get(provider, :api_key)),
-      do: raise(ArgumentError, ":provider's api_key must be a string or nil")
-
-    unless is_map(Map.get(provider, :headers, %{})),
-      do: raise(ArgumentError, ":provider's headers must be a map")
-
-    unless is_nil(Map.get(provider, :api_key_header)) or
-             is_binary(Map.get(provider, :api_key_header)),
-           do: raise(ArgumentError, ":provider's api_key_header must be a header name or nil")
-
-    unless is_nil(Map.get(provider, :model)) or is_binary(Map.get(provider, :model)),
-      do: raise(ArgumentError, ":provider's model must be a string or nil")
-
-    :ok
-  end
-
-  defp validate_provider!(_provider) do
-    raise ArgumentError,
-          ":provider must be a map with name, type (:typesafe or :endpoint), base_url, " <>
-            "api_key, headers and model"
   end
 
   defp default(:max_evaluations), do: 3

@@ -11,22 +11,16 @@ defmodule LemieuxSystemOneCompaction.MixProject do
         # `LEMIEUX_EXTENSION_BASE` points it at another checkout, as
         # scripts/check_example.sh does.
         {:lemieux, path: System.get_env("LEMIEUX_EXTENSION_BASE", "../../../..")},
-        {:system_one_sdk, "~> 0.6.0"},
-        {:pristine, "~> 0.4.0"},
-        # Pristine 0.4 and Sinter 0.3 pin older Finch, NimbleOptions and JSV.
-        # The release shares newer resolutions with Lemieux; the compatibility tests exercise
-        # the SDK transport and schema validation with these shared resolutions.
-        {:finch, "~> 0.25.0", override: true},
-        {:nimble_options, "~> 1.2.0", override: true},
-        {:jsv, "~> 0.28.0", override: true},
-        {:req_llm, "~> 1.31"},
+        {:req_llm, "~> 1.32"},
         {:dotenvy, "~> 1.2"}
       ],
       aliases: [
         check: [
           "format --check-formatted",
           "compile --warnings-as-errors",
-          "test --warnings-as-errors"
+          "test --warnings-as-errors --raise",
+          "cmd python3 -B -m unittest discover -s eval/inference -p test_report.py",
+          "cmd python3 -B eval/inference/audit.py"
         ]
       ]
     ]
@@ -38,5 +32,5 @@ defmodule LemieuxSystemOneCompaction.MixProject do
   # environment".
   def cli, do: [preferred_envs: [check: :test]]
 
-  def application, do: [extra_applications: [:logger, :crypto, :inets]]
+  def application, do: [extra_applications: [:logger, :crypto]]
 end

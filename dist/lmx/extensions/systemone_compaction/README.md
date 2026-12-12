@@ -22,6 +22,11 @@ The Lemieux library itself does not depend on it: an embedding host that wants
 it adds this directory as a path dependency and assembles the extension with
 its harness.
 
+A separate [mixed inference extension](#mixed-inference) in the same
+package handles new evidence and tool selection. Its default is off.
+See the [results](eval/inference/FINDINGS.md) for quality, time and cost,
+or [reproduce the comparison](eval/inference/README.md).
+
 ## When it runs, and what it sends
 
 It sends nothing until it is given a provider. In `lmx`,
@@ -86,7 +91,7 @@ recent results are never shortened.
 
 The session's transcript records each evaluation in the extension's document,
 under the `systemone_compaction` namespace: the selected entry IDs, output
-digests, keep probabilities, estimated token savings, the SDK's token usage
+digests, keep probabilities, estimated token savings, the scorer's token usage
 and latency. No tool output or credential is stored there. Up to eight
 evaluations and twenty candidates per evaluation are kept.
 
@@ -132,24 +137,22 @@ The extension sends to exactly one System One provider, described by the
 }
 ```
 
-`type: :typesafe` is reached through `SystemOneSDK.Providers.TypeSafe` and
-carries TypeSafe's published rates. `type: :endpoint` is reached through
-`SystemOneSDK.Providers.Endpoint`, the SDK's generic `POST /v1/systemone`
-client: an Ixway gateway, a vendor's decision API and an open model on the
-person's own machine are all this kind, and none is priced until
-`input_per_million` and `output_per_million` are given, so a capped session
-makes no evaluation through an unpriced one. `type: :typesafe` is priced as
-TypeSafe whatever its `base_url` says, so a proxy you price yourself is an
-`:endpoint`. `lmx` builds the map from `systemone_compaction` and
-`systemone_providers` in its config file
-(`Lemieux.CLI.SystemOneCompaction`). A selected provider never falls back to
-another on missing credentials or HTTP failure; the request stays as it was.
+Both bundled extensions and the computer-use example share
+`Lemieux.Extensions.SystemOne.Client`. [ReqLLM.evaluate/4](https://hexdocs.pm/req_llm/ReqLLM.Evaluation.html)
+handles protocol encoding and strict answer validation. The TypeSafe
+provider carries the published Jev rates. Other endpoints use the Ollama
+evaluation protocol with the supplied base URL and headers. For a local
+server, proxy or gateway, provide `input_per_million` and
+`output_per_million` to allow scoring under a dollar cap. Each attempt
+has one deadline, no redirects and zero retries.
 
-A host may instead inject its own `%SystemOneSDK.Client{}` with `client:`.
-Those are the only two forms: the extension reads no environment variable,
-so where a key comes from is the host's decision. Ixway's chat-completions
-endpoint is a different protocol and cannot stand in for
-`POST /v1/systemone`.
+**Migrating embedded hosts.** Existing provider maps and `lmx` JSON
+configuration continue to work. If you supplied a System One SDK struct
+through `client:`, replace it with `provider: provider` or construct the
+new client with `Lemieux.Extensions.SystemOne.Client.new(provider)`.
+An explicitly supplied client requires explicit rates under a cap.
+The old SDK transport is no longer loaded. This extension reads no
+credentials from the environment.
 
 ## Using it from a host
 
@@ -212,7 +215,7 @@ old `jev_compaction` namespace is not replayed, so its old reads go out in
 full until a new evaluation shortens them, and the extension's own
 evaluation count and `max_cost_usd` start again for it (the session's
 dollar cap still counts every recorded charge). A capped host must set
-`reservation_per_call_usd` to permit the SDK call; set `max_cost_usd` for an
+`reservation_per_call_usd` to permit the scoring call. Set `max_cost_usd` for an
 additional per-session cap on the scorer and declare `input_per_million` and
 `output_per_million` for every provider but TypeSafe's own service. Shadow
 mode never replays earlier elisions, even if a host changes mode in the same
@@ -229,7 +232,7 @@ into four continuation arms: unchanged history (`baseline`), scoring without
 projection (`shadow`), projection (`projection`), and forced ordinary summary
 compaction (`summary`). Each arm gets fresh local files and an independent
 session. The scoring arms use TypeSafe's hosted provider unless the caller
-supplies an SDK client. The summary arm uses a 40K window with a 10% trigger
+supplies a prebuilt client. The summary arm uses a 40K window with a 10% trigger
 to exercise the summarizer; it is a mechanism comparison, not a claim about a
 host's production compaction settings. The runner rotates arm order by case
 and repetition to expose cache-warming effects.
@@ -263,7 +266,7 @@ and `--output` can narrow a run. `--production-defaults` keeps the
 extension's normal recency, result-size and attempt bounds; without it, the
 trial lowers those bounds to score the fixture's short histories. The
 included corpus is synthetic and uses exact answer grading. `score_sweep`
-reuses shadow scores at several thresholds without another SDK call; its
+reuses shadow scores at several thresholds without another scoring call. Its
 `false_elisions` count is based on fixture labels, so only the paired
 continuations check answer quality. `pair_comparisons` prices every provider
 request and scorer call in each matched case, including summary calls and
@@ -281,6 +284,100 @@ default where a provider is configured; a host can use shadow mode where its
 own workload shows a regression. Correctness and billed savings still require
 host-specific validation. Retain new reports in an ignored `tmp/` directory or
 a host-owned artifact store.
+
+## Mixed inference
+
+`LemieuxSystemOneInference` is independent of compaction. It is off unless
+the host enables it. Start with just the feature whose inputs you want to
+share. The [configuration guide](../../../../docs/configuration.md#system-one-inference)
+lists each data flow, the policies and their limits.
+
+For example, a host with a large catalog can try a two-stage selection
+before the first request. The decision model sees the user goal, tool
+names and short descriptions. It screens groups, then ranks up to 16
+candidates. It can suggest at most two tools. The generation model decides
+whether to call them. All ordinary tool hooks and MCP checks still apply.
+Adding `:log_runs` here would also encode runs of repeated log lines locally,
+without sending any of those lines to the decision service.
+
+```elixir
+provider = %{
+  type: :endpoint, name: "local", model: "clef-flash",
+  base_url: "http://127.0.0.1:11434"
+}
+
+opts = [
+  provider: provider, features: [:discovery], mode: :always,
+  input_per_million: 0.0, output_per_million: 0.0,
+  max_evaluations: 6, timeout_ms: 20_000
+]
+
+{:ok, harness} =
+  Lemieux.Harness.assemble(Lemieux.Harness.new(), [
+    {Lemieux.Extensions.MCPDiscovery,
+     [mode: :auto, selector: LemieuxSystemOneInference.selector(opts)]},
+    {LemieuxSystemOneInference, opts}
+  ])
+```
+
+For a scorer that handles large batches efficiently, replace
+`features: [:discovery]` with `features: [:wide_discovery]`. On the first
+prompt the selector sends one question per offered remote tool in one
+request. Above 64 tools it makes no request and leaves discovery manual.
+The wide policy never sends later search queries. It requires a scored
+mode. See the [catalog comparison](eval/inference/FINDINGS.md#tool-discovery)
+before choosing a deadline.
+
+Set `mode: :shadow` to record predictions without changing the available
+tools, outgoing messages or reasoning effort. The requests still run and
+can cost money. `Lemieux.Session.document/2` exposes the bounded decision
+history under `"systemone_inference"`, the most recent evidence view under
+`"systemone_inference.view"` and shadow catalog digests under
+`"systemone_inference.discovery"`. A pending claim after an interrupted
+request prevents another charge on resume. A failed decision stops new
+scoring for this session. The model can still search manually.
+
+### Typed extraction
+
+For a host that already knows which fields to read, use
+`LemieuxSystemOneInference.Extraction.ask/4` inside a request hook.
+First authorize the **specific source and destination** in host code.
+A configured decision provider alone never permits extraction.
+
+```elixir
+fields = %{
+  "job" => %{"type" => "text", "instructions" => "Failed job identifier."},
+  "exit" => %{"type" => "number", "instructions" => "Integer exit code if given."}
+}
+
+result =
+  LemieuxSystemOneInference.Extraction.ask(context, permitted_source, fields,
+    model: "clairic-flash",
+    extract: local_extract,
+    input_per_million: 0.0, output_per_million: 0.0,
+    timeout_ms: 10_000
+  )
+```
+
+Here `local_extract` is a trusted two-argument function of the source text
+and field schema. It returns the model's native result map. The two zero
+rates represent a local route with no external invoice. To use
+[ReqLLM's Workers AI route](https://github.com/agentjido/req_llm/blob/v1.32.0/lib/req_llm/providers/cloudflare_workers_ai/clairic.ex),
+replace `extract: local_extract` with
+`cloudflare: %{account_id: account_id, api_key: token}` and supply actual
+rates. This sends the permitted text and fields to Cloudflare. The route
+requires its own credentials and never uses the decision key. Supply
+`reservation_per_call_usd` for a cost-limited session.
+
+`{:ok, fields}` contains a `{:span, value, [start, stop]}`, `:absent` or
+`:uncertain` for each field. Offsets count Unicode code points and exclude
+the end position. A literal can still belong to a different job. A null
+cannot establish that something never happened. Check scope and required
+fields in host code. Keep the source available for ordinary reasoning on
+uncertainty or `:skip`. Never use a field to authorize an action. The
+extraction ledger stores digests and counts under
+`"systemone_inference.extraction"`. A local worker and a scoped CI example
+are included with the [measurements](eval/inference/README.md).
 
 ## Checking it
 

@@ -18,13 +18,16 @@ defmodule LemieuxSystemOneCompaction.DependencySecurityTest do
     assert {:ok, %{"aaa!" => 1}} = JSV.validate(%{"aaa!" => 1}, object_schema)
   end
 
-  test "the SDK schema builder remains compatible with the patched validator" do
-    schema = Sinter.Schema.define([{:keep, :boolean, [required: true]}])
-    json_schema = Sinter.JsonSchema.generate(schema)
+  test "the ReqLLM schema builder remains compatible with the patched validator" do
+    json_schema = ReqLLM.Schema.to_json(keep: [type: :boolean, required: true])
+    schema = JSV.build!(json_schema)
+    assert {:ok, %{"keep" => true}} = JSV.validate(%{"keep" => true}, schema)
+    assert {:error, _error} = JSV.validate(%{"keep" => "yes"}, schema)
+    assert {:error, _error} = JSV.validate(%{}, schema)
+  end
 
-    assert :ok = Sinter.JsonSchema.validate_schema(json_schema)
-    assert {:ok, %{"keep" => true}} = JSV.validate(%{"keep" => true}, JSV.build!(json_schema))
-    assert {:error, _error} = JSV.validate(%{"keep" => "yes"}, JSV.build!(json_schema))
-    assert {:error, [_issue | _]} = Sinter.JsonSchema.validate_schema(%{"type" => "invalid"})
+  test "the bundled route has no dependency on the previous SDK or its validator" do
+    refute :system_one_sdk in Map.keys(Mix.Project.deps_paths())
+    refute :sinter in Map.keys(Mix.Project.deps_paths())
   end
 end

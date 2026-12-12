@@ -351,6 +351,21 @@ demand. The threshold is a tenth of `--context-window` (or
 `"mcp_discovery": "on"`, `"off"` or `"auto"` in `~/.lmx/config.json`
 chooses the mode.
 
+[Mixed inference](configuration.md#system-one-inference) can optionally
+suggest up to two tools before the initial model request. The
+`wide_discovery` feature ranks the entire offered catalog once if
+it contains at most 64 remote tools. The `discovery` feature can also
+suggest tools after a search. Both use the same selector hook.
+
+In a library host, pass `selector: fun` when installing MCP discovery. The function
+takes the request, hook context and allowed count and returns `:manual` or
+a list of qualified remote tool names. Discovery accepts only distinct
+names on the current request and keeps the same approval and expiry rules.
+A selector can seed a first selection or help after a manual search. It
+cannot replace a committed selection, even after it expires or is cleared.
+Use `mcp_discover` to replace it explicitly. Consider which names, descriptions
+and goals you allow a selector to send off the machine.
+
 This is deferred schema exposure, not lazy server startup. Existing MCP
 connection ownership and list-tools behavior remain in force. A server that
 announces a changed tool list is listed again by its client, and a session

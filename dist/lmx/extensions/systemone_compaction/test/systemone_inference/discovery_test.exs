@@ -1,0 +1,182 @@
+defmodule LemieuxSystemOneInference.DiscoveryTest do
+  use ExUnit.Case, async: true
+  alias Lemieux.{Entry, Request}
+  alias Lemieux.MCP.RemoteTool
+  alias LemieuxSystemOneInference, as: Inference
+  alias LemieuxSystemOne.Test
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: dir} do
+    runtime = Module.concat(__MODULE__, "D#{System.unique_integer([:positive])}")
+    start_supervised!({Lemieux.Supervisor, name: runtime})
+
+    {:ok, session} =
+      Lemieux.start_session(
+        supervisor: runtime,
+        provider: Lemieux.Providers.Scripted.new([]),
+        model: "test:model",
+        store: Lemieux.Store.JSONL.new(dir)
+      )
+
+    tools =
+      for id <- ~w(a b c d e f g h i j k l) do
+        %RemoteTool{
+          server: "ops",
+          name: id,
+          description: "Find resource #{id}",
+          schema: %{"type" => "object", "description" => "private schema"}
+        }
+      end
+
+    user = Entry.new(:user, %{"text" => "Who can help with the incident?"})
+    request = Request.new("test:model", entries: [user], tools: [Lemieux.Tools.Read | tools])
+    client = Test.client()
+    on_exit(fn -> Test.close(client) end)
+    id = Lemieux.Session.id(session)
+
+    %{
+      client: client,
+      ctx: %{session: session, session_id: id, root_session_id: id},
+      request: request
+    }
+  end
+
+  defp select(data, mode),
+    do: Inference.selector(mode: mode, client: data.client, features: [:discovery])
+
+  test "one wide pass ranks names in stable order and never sends a later query", data do
+    opts = [client: data.client, mode: :batched, features: [:wide_discovery]]
+    pick = Inference.selector(opts)
+    scores = Map.new(1..12, &{"tool_#{&1}", {:noul, &1 / 12}})
+    Test.stub(data.client, scores)
+    request = %{data.request | tools: Enum.reverse(data.request.tools)}
+
+    assert pick.(request, data.ctx, 8) == ["ops__l", "ops__k"]
+    assert pick.(request, data.ctx, 1) == ["ops__l"]
+    assert :manual = Inference.selector(Keyword.put(opts, :mode, :shadow)).(request, data.ctx, 2)
+
+    query =
+      Entry.new(:tool_result, %{
+        "name" => "mcp_discover",
+        "error" => false,
+        "arguments" => %{"action" => "search", "query" => "private query"}
+      })
+
+    assert :manual = pick.(%{request | entries: request.entries ++ [query]}, data.ctx, 2)
+    assert [wire] = Test.requests(data.client)
+    body = IO.iodata_to_binary(wire.body)
+    assert map_size(JSON.decode!(body)["questions"]) == 12
+    assert get_in(JSON.decode!(body), ["state", "tools", "tool_1", "name"]) == "ops__a"
+    refute body =~ "private schema"
+    Test.verify!(data.client)
+  end
+
+  test "wide discovery needs an explicit scored route and never sends a partial catalog", data do
+    opts = [client: data.client, mode: :always, features: [:wide_discovery]]
+    assert {:error, _} = Inference.init(Keyword.put(opts, :mode, :deterministic))
+
+    assert {:error, _} =
+             Inference.init(Keyword.put(opts, :features, [:wide_discovery, :discovery]))
+
+    assert {:error, _} = Inference.init(Keyword.delete(opts, :client))
+
+    [_, one | _] = data.request.tools
+    tools = for i <- 1..65, do: %{one | name: "example_#{i}"}
+    assert :manual = Inference.selector(opts).(%{data.request | tools: tools}, data.ctx, 2)
+    assert Test.requests(data.client) == []
+  end
+
+  test "a broad tree screens groups then chooses among their real names only", data do
+    Test.stub_sequence(data.client, [
+      {:answers, %{"group_1" => {:noul, 0.05}, "group_2" => {:noul, 0.91}}},
+      {:answers,
+       %{
+         "tool_1" => {:noul, 0.86},
+         "tool_2" => {:noul, 0.96},
+         "tool_3" => {:noul, 0.3},
+         "tool_4" => {:noul, 0.1}
+       }}
+    ])
+
+    assert ["ops__j", "ops__i"] == select(data, :always).(data.request, data.ctx, 8)
+    assert ["ops__j"] == select(data, :always).(data.request, data.ctx, 1)
+    assert [first, second] = Test.requests(data.client)
+    refute IO.iodata_to_binary(first.body) =~ "private schema"
+    refute IO.iodata_to_binary(second.body) =~ "ops__a"
+    refute IO.iodata_to_binary(second.body) =~ "private schema"
+    Test.verify!(data.client)
+  end
+
+  test "asides, delegates, unrelated observations and a failed screen make no selection", data do
+    pick = select(data, :always)
+    assert :manual = pick.(data.request, Map.put(data.ctx, :aside, :summary), 2)
+    assert :manual = pick.(data.request, %{session: data.ctx.session}, 2)
+    assert Test.requests(data.client) == []
+
+    assert :manual =
+             pick.(data.request, Map.merge(data.ctx, %{root_session_id: "x", session_id: "y"}), 2)
+
+    extra = Entry.new(:tool_result, %{"name" => "read", "output" => "private"})
+
+    assert :manual =
+             pick.(%{data.request | entries: data.request.entries ++ [extra]}, data.ctx, 2)
+
+    assert Test.requests(data.client) == []
+    Test.stub(data.client, %{"group_1" => {:noul, 0.1}, "group_2" => {:noul, 0.12}})
+    assert :manual = pick.(data.request, data.ctx, 2)
+    assert length(Test.requests(data.client)) == 1
+  end
+
+  test "manual search can narrow the pool without sending the search result body", data do
+    result =
+      Entry.new(:tool_result, %{
+        "name" => "mcp_discover",
+        "arguments" => %{"action" => "search", "query" => "resource"},
+        "error" => false,
+        "output" => "private output"
+      })
+
+    request = %{
+      data.request
+      | entries: data.request.entries ++ [result],
+        tools: Enum.take(data.request.tools, 3)
+    }
+
+    Test.stub(data.client, %{"tool_1" => {:noul, 0.9}, "tool_2" => {:noul, 0.02}})
+    assert ["ops__a"] == select(data, :batched).(request, data.ctx, 2)
+    assert :manual = select(data, :shadow).(request, data.ctx, 2)
+
+    assert {:ok, %{value: shadow}} =
+             Lemieux.Session.document(data.ctx.session, "systemone_inference.discovery")
+
+    assert shadow["suggestions"] == [LemieuxSystemOneInference.Decision.digest("ops__a")]
+    refute JSON.encode!(shadow) =~ "ops__"
+    refute JSON.encode!(shadow) =~ "private"
+    assert [one] = Test.requests(data.client)
+    refute IO.iodata_to_binary(one.body) =~ "private output"
+  end
+
+  test "stop feedback, notification text and deferred answers never become a scoring goal",
+       data do
+    pick = select(data, :always)
+
+    for attrs <- [
+          %{"stop_hook" => true},
+          %{"source" => "notification"},
+          %{"source" => "question_answer"}
+        ] do
+      item = Entry.new(:user, Map.put(attrs, "text", "feedback with sensitive details"))
+
+      assert :manual =
+               pick.(%{data.request | entries: data.request.entries ++ [item]}, data.ctx, 2)
+
+      assert Test.requests(data.client) == []
+    end
+
+    for source <- [:extension_injected, :resumed_history, :aside] do
+      ctx = Map.put(data.ctx, :current_input, %{source: source})
+      assert :manual = pick.(data.request, ctx, 2)
+      assert Test.requests(data.client) == []
+    end
+  end
+end
