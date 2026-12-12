@@ -28,18 +28,23 @@ def check_plan(rows, plan):
     # Compare with the runner's dry-run schedules, independent of outcome.
     # Treat the arguments as data. Never execute anything from the manifest.
     by_run = defaultdict(list)
+    restarts = {name: (tag, tail) for (name, tag), tail in report.RESTARTS.items()}
     for row in rows:
         by_run[row["run"]].append(row)
     for block in report.unique(plan, ["run"]).values():
         run = block["run"]
         observed = by_run[run]
-        for (name, tag), tail in report.RESTARTS.items():
-            if name == run:
-                resumed = by_run[tail]
-                if (not observed or observed[-1].get("excluded") != "missing usage"
-                        or not resumed or observed[-1]["tag"] != tag or resumed[0]["tag"] != tag):
-                    raise ValueError(f"Invalid restart boundary in {run}")
-                observed = observed[:-1] + resumed
+        name = run
+        visited = set()
+        while name in restarts:
+            tag, tail = restarts[name]
+            resumed = by_run[tail]
+            if (name in visited or not observed or observed[-1].get("excluded") != "missing usage"
+                    or not resumed or observed[-1]["tag"] != tag or resumed[0]["tag"] != tag):
+                raise ValueError(f"Invalid restart boundary in {name}")
+            observed = observed[:-1] + resumed
+            visited.add(name)
+            name = tail
         args = block["arguments"].split()
         if len(observed) != int(block["rows"]) or signature(observed) != block["sha256"]:
             raise ValueError(f"Missing or unexpected trials in {run}")
@@ -94,7 +99,7 @@ def check_replacements(rows, expected=27 + len(report.RESTARTS)):
             else:
                 raise ValueError(f"Unaccounted exclusion {r['run']}/{r['tag']}")
             originals.append(dict(r, run=run))
-        elif r["run"] == "catalog-wide" or key in resumed:
+        if r["run"] == "catalog-wide" or key in resumed:
             replacements.append(r)
     old = report.unique(originals, keys)
     new = report.unique(replacements, keys)

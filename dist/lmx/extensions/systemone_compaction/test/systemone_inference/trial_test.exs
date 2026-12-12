@@ -22,6 +22,10 @@ defmodule InferenceTrialTest do
       for word <- words,
           do: Scripted.complete(word, usage: %{"input_tokens" => 30, "output_tokens" => 2})
 
+    scripted_settings(ctx, script)
+  end
+
+  defp scripted_settings(ctx, script) do
     %{
       runtime: ctx.runtime,
       model: "test:model",
@@ -35,6 +39,22 @@ defmodule InferenceTrialTest do
 
   defp tier_settings(ctx),
     do: Map.put(settings(ctx, ["done"]), :tier_models, ["test:low", "test:high"])
+
+  test "an interrupted trial gives a category and HTTP status without a provider body", ctx do
+    task = Map.put(Fixtures.task("sample", "short", "Check status", "done"), :variant, 0)
+
+    failure =
+      Scripted.http_error(503, reason: "private response", headers: [{"x-id", "private header"}])
+
+    cfg = scripted_settings(ctx, [failure])
+    row = InferenceTrial.run(task, :baseline, cfg)
+    assert row["status"] == "error"
+    refute row["complete"]
+    refute row["pass"]
+    assert row["failure"] == "server"
+    assert row["http_status"] == 503
+    refute JSON.encode!(row) =~ "private"
+  end
 
   test "the distractor log includes every operation and two unique records per identifier" do
     tasks = InferenceTrial.Workflow.cases(5)

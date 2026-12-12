@@ -41,6 +41,7 @@ def trial(run, r):
     row = dict(
         run=run,
         **cols(r, "tag case variant kind model scorer arm request_cap complete status pass"),
+        **cols(r, "failure http_status"),
         **cols(r, "ms first_ms requests bytes tool_errors max_wave planned recovery_reads"),
         direct=r.get("direct", (r.get("typed") or {}).get("answered", 0)),
         tools=joined(r["tools"]),

@@ -246,6 +246,19 @@ class MetricsTest(unittest.TestCase):
             audit.check_replacements([start, stopped, dict(replacement, model="high"), end],
                                      expected=1)
 
+        # A later request can fail independently in the same scheduled block.
+        interrupted_again = dict(end, excluded="missing usage", complete="0", charge=None,
+                                 **{"pass": "0"})
+        retry = dict(end, run="cadence-luna-7-c")
+        chain = [start, stopped, replacement, interrupted_again, retry]
+        with patch.dict(report.RESTARTS, {(end["run"], end["tag"]): retry["run"]}):
+            audit.check_plan(chain, plan)
+            audit.check_replacements(chain, expected=2)
+            first = list(report.first_attempts(chain))
+            self.assertEqual([r["pass"] for r in first], ["1", "0", "0"])
+            with self.assertRaises(ValueError):
+                audit.check_plan(chain[:-1], plan)
+
     def test_free_instant_decisions_remove_only_recorded_serial_time_and_cost(self):
         rows = [
             dict(self.trial("test", name, ok), effort="high|_", charge=0.013)

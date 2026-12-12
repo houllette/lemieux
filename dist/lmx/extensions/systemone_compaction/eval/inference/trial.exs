@@ -35,6 +35,7 @@ defmodule InferenceTrial do
 
   alias Lemieux.{Harness, Session, Usage}
   alias Lemieux.Extensions.MCPDiscovery
+  alias Lemieux.Provider.Error, as: ProviderError
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store.JSONL
   alias Lemieux.Tools.{Edit, Glob, Grep, Read}
@@ -346,6 +347,7 @@ defmodule InferenceTrial do
     prompt = "Trial #{settings.tag}. " <> Review.prompt(body, arm)
     result = Session.await(s, prompt, timeout: 180_000, on_event: event)
     elapsed = System.monotonic_time(:millisecond) - start
+    {category, http_status} = failure(result)
 
     {status, text} =
       case result do
@@ -470,6 +472,8 @@ defmodule InferenceTrial do
       "ms" => elapsed,
       "first_ms" => :atomics.get(first, 1),
       "status" => status,
+      "failure" => category,
+      "http_status" => http_status,
       "shadow_views" => length(intended),
       "shadow_hit" => shadow_hit(entries, fixture),
       "shadow_missing" => Enum.any?(intended, missing),
@@ -535,6 +539,14 @@ defmodule InferenceTrial do
             )
     end
   end
+
+  # An interruption may consume several responses first. Keep enough
+  # information to decide whether to resume, never the response itself.
+  defp failure({:ok, %{error: reason}}) when not is_nil(reason) do
+    {to_string(ProviderError.category(reason)), ProviderError.http_status(reason)}
+  end
+
+  defp failure(_), do: {nil, nil}
 
   defp usage(values) do
     values

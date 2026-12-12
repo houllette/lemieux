@@ -20,6 +20,8 @@ RESTARTS = {
     ("history-terra", "15213"): "history-terra-b",
     ("cadence-luna-7", "132927"): "cadence-luna-7-b",
     ("cadence-sol-2", "133831"): "cadence-sol-2-b",
+    ("cadence-sol-2-b", "133836"): "cadence-sol-2-c",
+    ("cadence-sol-2-c", "133836"): "cadence-sol-2-d",
 }
 
 
@@ -29,9 +31,11 @@ def first_attempts(rows):
     resumed = {(tail, tag) for (_, tag), tail in RESTARTS.items()}
     for row in rows:
         key = (row["run"], row["tag"])
+        if key in resumed:
+            continue
         if key in RESTARTS and row.get("excluded") == "missing usage":
             yield dict(row, excluded=None)
-        elif key not in resumed:
+        else:
             yield row
 
 

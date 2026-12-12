@@ -128,7 +128,9 @@ defmodule InferenceCampaign do
         if scored and is_nil(row["decision_usage"]["cost_usd"]),
           do: raise("Unknown hosted decision cost")
 
-        if hosted and not row["complete"], do: raise("Incomplete subscription usage")
+        if hosted and not row["complete"] do
+          raise "Incomplete subscription usage at #{tag} (#{row["failure"] || "unknown"}, HTTP #{row["http_status"] || "unknown"})"
+        end
 
         if row["kind"] != "selection" and row["requests"] == 0 and row["direct"] != 1,
           do: raise("No generation request was recorded")
