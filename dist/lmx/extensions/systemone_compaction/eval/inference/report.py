@@ -25,6 +25,15 @@ RESTARTS = {
     ("cadence-sol-6", "133913"): "cadence-sol-6-b",
     ("cadence-sol-7", "133921"): "cadence-sol-7-b",
     ("cadence-sol-8", "133945"): "cadence-sol-8-b",
+    ("dense-sol-1", "139016"): "dense-sol-1-b",
+    ("dense-sol-10", "139185"): "dense-sol-10-b",
+    ("dense-sol-10-b", "139193"): "dense-sol-10-c",
+    ("dense-sol-10-c", "139198"): "dense-sol-10-d",
+    ("dense-sol-12", "139223"): "dense-sol-12-b",
+    ("dense-sol-12-b", "139225"): "dense-sol-12-c",
+    ("dense-sol-3", "139054"): "dense-sol-3-b",
+    ("dense-sol-4", "139062"): "dense-sol-4-b",
+    ("dense-sol-9", "139179"): "dense-sol-9-b",
     ("history-terra", "15213"): "history-terra-b",
 }
 
