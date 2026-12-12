@@ -477,7 +477,8 @@ lmx --extension-dir ./tools/audit     # any directory, repeatable
 `--extension` — names only, never paths, never modules. The personal root is
 `~/.lmx/extensions`, or `$LMX_EXTENSIONS_DIR` (a blank value counts as
 unset). Loaded extensions apply after everything `lmx` ships except
-checkpoints, System One inference and compaction ([the table above](#what-lmx-ships-and-which-mode-applies-which)),
+checkpoints, MCP discovery, System One inference and compaction
+([the table above](#what-lmx-ships-and-which-mode-applies-which)),
 and before an embedding host's `extensions:`, in the order given: the
 config's names first, then the flags as typed. Both hosts — `lmx run`
 and the TUI — load them, because both assemble through

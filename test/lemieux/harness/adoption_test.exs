@@ -82,13 +82,17 @@ defmodule Lemieux.Harness.AdoptionTest do
 
     report = JSON.decode!(output)
     assert report["settings"]["max_requests"] == 1
-    # The host's own extension still applies, last; nothing the person
-    # selected was loaded, only what lmx itself ships.
+    # Recovery skips the personal extension. Host policy still runs before
+    # the built-in selector sees any context.
     modules = Enum.map(report["extensions"], & &1["module"])
-    assert List.last(modules) == "Lemieux.Harness.AdoptionTest.Opinion"
+
+    assert Enum.take(modules, -2) == [
+             "Lemieux.Harness.AdoptionTest.Opinion",
+             "Lemieux.Extensions.SystemOne.Inference"
+           ]
 
     assert modules
-           |> Enum.drop(-1)
+           |> Enum.drop(-2)
            |> Enum.all?(fn module ->
              String.starts_with?(module, "Lemieux.Extensions.") or
                module == "Lemieux.CLI.Learning.Loop"
