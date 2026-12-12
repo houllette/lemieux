@@ -291,6 +291,57 @@ defmodule Lemieux.Extensions.MCPDiscoveryTest do
       refute result.payload["error"]
     end
 
+    test "a host-narrowed catalog uses the same scope for display and calls", %{tmp_dir: dir} do
+      harness = narrowed(mode: :auto, threshold_bytes: 350)
+
+      provider =
+        Scripted.new([
+          call("fixture__echo", %{"text" => "direct"}),
+          call("fixture__routed", %{"region" => "EU", "query" => "withheld"}),
+          Scripted.complete("done")
+        ])
+
+      session = session_with(harness, provider, dir, runtime())
+      assert {:ok, _} = Session.await(session, "go")
+      assert MCPDiscovery.over_threshold?(Session.catalog(session), 350)
+      [first, _, final] = Scripted.requests(provider)
+      assert Enum.map(first.tools, &Tool.name/1) == ["fixture__echo"]
+      refute Map.has_key?(first.context, :tool_scopes)
+      [echo, withheld] = Enum.filter(final.entries, &(&1.type == :tool_result))
+      assert echo.payload["output"] =~ "direct"
+      refute echo.payload["error"]
+      assert withheld.payload["outcome"] == "denied"
+    end
+
+    test "manual discovery cannot search or enable tools a host removed", %{tmp_dir: dir} do
+      provider =
+        Scripted.new([
+          call("mcp_discover", %{"action" => "search"}),
+          call("mcp_discover", %{"action" => "enable", "names" => ["fixture__routed"]}),
+          Scripted.complete("done")
+        ])
+
+      session = session_with(narrowed(mode: :on), provider, dir, runtime())
+      assert {:ok, _} = Session.await(session, "go")
+      [_, _, final] = Scripted.requests(provider)
+      [search, enable] = Enum.filter(final.entries, &(&1.type == :tool_result))
+
+      assert %{"matches" => [%{"name" => "fixture__echo"}]} =
+               JSON.decode!(search.payload["output"])
+
+      assert enable.payload["error"]
+      assert {:ok, %{revision: 0}} = Session.document(session, "lemieux.mcp.selection")
+    end
+
+    defp narrowed(opts) do
+      narrow = fn request, _context ->
+        keep = Enum.filter(request.tools, &(Tool.name(&1) in ["fixture__echo", "mcp_discover"]))
+        {:ok, %{request | tools: keep}}
+      end
+
+      MCPDiscovery.apply(%Harness{tools: [], hooks: [prepare_next_turn: narrow]}, opts)
+    end
+
     test "above the threshold hides schemas behind discovery", %{tmp_dir: dir} do
       harness = MCPDiscovery.apply(%Harness{tools: []}, mode: :auto, threshold_bytes: 10)
       provider = Scripted.new([Scripted.complete("done")])

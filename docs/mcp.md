@@ -342,14 +342,22 @@ leaves `mcp_discover` out; `:off` applies nothing. Each enable replaces the
 selection. Expiration, descriptor changes and a new host binding invalidate
 selections. Reapply the extension on resume and after changing
 authentication; credentials and executors are never cached in the transcript.
-Selection does not mutate the busy session catalog.
+Selection does not mutate the busy session catalog. Preparation hooks that
+run before discovery can narrow the catalog for that request. Suggestions,
+search, enabling and calls all use that same set and check descriptor identity.
 
 `lmx` applies it in `:auto` mode whenever it attaches MCP servers, so a few
 small servers are offered as they are and a large catalog is searched on
 demand. The threshold is a tenth of `--context-window` (or
 `"context_window"`) when you set one, and 40,000 bytes otherwise.
 `"mcp_discovery": "on"`, `"off"` or `"auto"` in `~/.lmx/config.json`
-chooses the mode.
+chooses the mode. The `disabled_extensions` list takes precedence.
+
+`Lemieux.Extensions.coding/3` also adds automatic discovery when an
+ordinary coding host supplies `:mcp`. To preserve a custom discovery
+extension, pass `mcp_discovery: false`. Passing `systemone_inference: false`
+restores the earlier library recipe unless the host explicitly requests
+discovery. The CLI keeps its own `mcp_discovery` setting.
 
 [System One inference](configuration.md#system-one-inference) can suggest
 one clear local match when discovery hides schemas. With a named inference

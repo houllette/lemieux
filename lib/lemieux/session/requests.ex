@@ -222,6 +222,10 @@ defmodule Lemieux.Session.Requests do
     session = self()
     ref = make_ref()
     provider = state.provider
+    # Keep request-local catalog restrictions with this tool wave. Neither
+    # the provider nor a resumed session receives a live scope.
+    {scopes, context} = Map.pop(request.context, :tool_scopes, %{})
+    request = %{request | context: context}
 
     request_snapshot =
       RequestSnapshot.build(
@@ -234,6 +238,7 @@ defmodule Lemieux.Session.Requests do
 
     state =
       state
+      |> Core.put_wave(:tool_scopes, scopes)
       |> Core.put_compaction(:preflight_attempted?, false)
       |> Core.put_compaction(:advice, nil)
       |> Core.put_compaction(:trigger, nil)

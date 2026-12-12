@@ -710,6 +710,7 @@ defmodule Lemieux.Session.Prompts do
         wave: %{
           state.wave
           | tool_tasks: %{},
+            tool_scopes: %{},
             tool_results: %{},
             tool_order: [],
             tool_batches: []

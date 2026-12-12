@@ -58,6 +58,7 @@ defmodule Lemieux.Session.State.Wave do
   # what the loop remembers across waves so a stuck one can be recognised;
   # `Lemieux.Session.note_wave/2` says what each one means.
   defstruct tool_tasks: %{},
+            tool_scopes: %{},
             tool_results: %{},
             tool_receipts: %{},
             tool_order: [],

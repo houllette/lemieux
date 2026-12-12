@@ -644,6 +644,11 @@ defmodule Lemieux.Hooks do
   `context.original_entry?.(entry)` checks that a candidate still matches
   a complete entry supplied to this hook chain without exposing its old text.
 
+  A hook can restrict tools for this request by setting an entry under its
+  own key in `request.context[:tool_scopes]`. These scope values reach the
+  tool hooks and invocations for this wave only. They must only narrow a
+  policy. Ordinary approval still applies.
+
   The session supplies `context.retry`: `nil` for an ordinary request, or the
   same string-keyed retry note recorded on the following request (`"attempt"`,
   `"after_request_id"`, `"category"`, `"reason"`, `"delay_ms"`). Preparation runs
