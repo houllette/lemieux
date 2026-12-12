@@ -265,7 +265,8 @@ def fence_only(r):
 
 
 def directory_metrics(rows):
-    conditional = {"lexical_join", "lexical_check", "tree_join", "checked_join"}
+    conditional = {"lexical_join", "lexical_check", "tree_join", "checked_join", "lexical_ordered",
+                   "ordered_join", "scored_join", "hybrid_join", "wide_ordered"}
     direct = [r for r in rows if r["direct"] == "1"]
     if any(r["planned"] != "1" or r["requests"] != "0" or r["arm"] not in conditional
            for r in direct):
@@ -275,6 +276,7 @@ def directory_metrics(rows):
         "lookups": sum(name.startswith("ops__") for r in rows
                        for name in (r["tools"] or "").split("|")),
         "checks": sum(d.startswith("coverage:") for r in rows for d in r["stages"]),
+        "assignments": sum(d.startswith("assignment:") for r in rows for d in r["stages"]),
         "direct": len(direct), "wrong": len(direct) - total(direct, "pass"),
         "escalated": sum(r["arm"] in conditional and int(r["requests"]) > 0 for r in rows),
         "fence_only": sum(map(fence_only, rows)) if all(r["variant"] == "3" for r in rows) else None,

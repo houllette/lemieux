@@ -127,6 +127,10 @@ class MetricsTest(unittest.TestCase):
         result = report.directory_metrics([base, failed, dict(base, **{"pass": "1"})])
         self.assertEqual((result["direct"], result["wrong"], result["escalated"]), (2, 1, 1))
         self.assertEqual((result["verified"], result["checks"], result["lookups"]), (1, 3, 6))
+        scored = dict(base, arm="scored_join", stages=["assignment:ok:5"])
+        ordered = dict(failed, arm="wide_ordered", stages=["wide:ok:3"])
+        gates = report.directory_metrics([scored, ordered])
+        self.assertEqual((gates["checks"], gates["assignments"], gates["escalated"]), (0, 1, 1))
         with self.assertRaises(ValueError):
             report.directory_metrics([dict(base, requests="1")])
 

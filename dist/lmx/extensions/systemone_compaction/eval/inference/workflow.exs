@@ -61,6 +61,25 @@ defmodule InferenceTrial.Workflow do
      ~w(lens_active forge_cancel)}
   ]
 
+  @extra [
+    {"notify", "the deployment currently serving traffic for regional routing", ~w(lane_active)},
+    {"under_review", "the native worker run still waiting for sign-off", ~w(forge_approval)},
+    {"cancel", "the last cancelled run for account registration", ~w(door_cancel)},
+    {"except", "the dry run for inventory reconciliation, not its latest failed run",
+     ~w(shelf_preview)},
+    {"mixed",
+     "the latest invoice rendering failure and the weekly email digest deployment that is live now",
+     ~w(slip_failure week_active)},
+    {"same_service", "the dry run for the parcel intake service then its most recent rollback",
+     ~w(dock_preview dock_undo)},
+    {"precedence",
+     "the weekly email digest dry run followed by the flagged regional traffic routing run",
+     ~w(week_preview lane_flag)},
+    {"compound",
+     "the rollback for inventory reconciliation and then the image resizing run waiting for approval",
+     ~w(shelf_undo lens_approval)}
+  ]
+
   @spec cases(variant :: non_neg_integer()) :: [map()]
   def cases(v) do
     catalog =
@@ -69,22 +88,23 @@ defmodule InferenceTrial.Workflow do
           do: {"#{service}_#{job}", "Look up the identifier of #{role} for #{description}."}
 
     questions = if v >= 3, do: @questions ++ @transfer, else: @questions
+    questions = if v == 5, do: questions ++ @extra, else: questions
 
     for {{name, goal, required}, i} <- Enum.with_index(questions) do
       f = Fixtures.remote(name, v, goal, required, catalog)
       targets = String.split(f.answer, "/")
-      others = Enum.map(f.catalog, & &1["value"]) -- targets
-      runs = targets ++ Enum.take(Enum.drop(others, rem(4 * i, 54)), 8 - length(targets))
+      runs = runs(f.catalog, targets, i, v)
+      count = length(runs)
 
       jobs =
         for {id, j} <- Enum.with_index(runs), into: %{} do
           # A coprime multiplier permutes positions across questions.
-          row = rem(5 * j + 3 * i + v, 8)
+          row = rem(5 * j + 3 * i + v, count)
           excess = 54 + 7 * row + 11 * v + i
           limit = 264 + row * 23
           success = rem(row, 3) == 1
-          first = 10 + 13 * row
-          retry = 126 + 13 * rem(row * 3 + 1, 8)
+          first = 10 + div(104 * row, count)
+          retry = 126 + div(104 * rem(row * 3 + 1, count), count)
 
           after_retry = if success, do: "PASS", else: "FAIL"
           label = if success, do: "RECOVERED", else: "REPEATED"
@@ -128,6 +148,15 @@ defmodule InferenceTrial.Workflow do
         after: %{"incidents.log" => body}
       })
     end
+  end
+
+  # Any wrong lookup can now return a perfectly grounded answer.
+  # Its presence in the log must not act as a hidden relevance label.
+  defp runs(catalog, _, _, 5), do: Enum.map(catalog, & &1["value"])
+
+  defp runs(catalog, targets, i, _) do
+    others = Enum.map(catalog, & &1["value"]) -- targets
+    targets ++ Enum.take(Enum.drop(others, rem(4 * i, 54)), 8 - length(targets))
   end
 
   defp line(records, i) do

@@ -6,6 +6,7 @@ Code.require_file("holdout.exs", __DIR__)
 Code.require_file("variable.exs", __DIR__)
 Code.require_file("workflow.exs", __DIR__)
 Code.require_file("history.exs", __DIR__)
+Code.require_file("alignment.exs", __DIR__)
 Code.require_file("directory.exs", __DIR__)
 Code.require_file("read_plan.exs", __DIR__)
 Code.require_file("extract.exs", __DIR__)
@@ -195,10 +196,23 @@ defmodule InferenceTrial do
 
     {mode, features} =
       case arm do
-        a when a in [:lexical_join, :lexical_check] ->
+        a when a in [:lexical_join, :lexical_check, :lexical_ordered] ->
           {:deterministic, [:log_runs, :discovery]}
 
-        a when a in [:focused, :focused_plan, :parallel_plan, :tree_join, :checked_join] ->
+        a when a in [:wide_plan, :wide_ordered] ->
+          {:batched, [:log_runs, :wide_discovery]}
+
+        a
+        when a in [
+               :focused,
+               :focused_plan,
+               :parallel_plan,
+               :tree_join,
+               :checked_join,
+               :ordered_join,
+               :scored_join,
+               :hybrid_join
+             ] ->
           {:always, [:log_runs, :discovery]}
 
         a

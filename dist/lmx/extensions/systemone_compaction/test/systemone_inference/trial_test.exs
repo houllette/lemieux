@@ -36,6 +36,125 @@ defmodule InferenceTrialTest do
   defp tier_settings(ctx),
     do: Map.put(settings(ctx, ["done"]), :tier_models, ["test:low", "test:high"])
 
+  test "the distractor log includes every operation and two unique records per identifier" do
+    tasks = InferenceTrial.Workflow.cases(5)
+    assert length(tasks) == 24
+
+    for f <- tasks do
+      events =
+        f.files["incidents.log"]
+        |> String.split("\n")
+        |> Enum.filter(&String.starts_with?(&1, "V"))
+
+      ids = Enum.map(f.catalog, & &1["value"])
+      assert length(Enum.uniq(ids)) == 64
+      assert length(events) == 128
+      assert Enum.frequencies_by(events, &String.slice(&1, 0, 5)) == Map.new(ids, &{&1, 2})
+      assert length(f.refs) == 2 * length(f.required_tools)
+    end
+  end
+
+  test "match explicit clauses to operations, keeping values and sources together", ctx do
+    f = Enum.find(InferenceTrial.Workflow.cases(5), &(&1.name == "review_pair"))
+
+    for arm <- [:ordered_join, :hybrid_join] do
+      select_ops(ctx.client, f.required_tools)
+      r = InferenceTrial.run(f, arm, settings(ctx, ["unused"]))
+      assert r["pass"] and r["direct"] == 1
+      assert r["requests"] == 0 and length(r["decisions"]) == 2
+    end
+
+    select_ops(ctx.client, f.required_tools)
+
+    Test.stub_callback(ctx.client, fn req ->
+      payload = JSON.decode!(IO.iodata_to_binary(req.body))
+      assert payload["state"]["part_1"] == "the invoice job awaiting approval"
+      refute JSON.encode!(payload["state"]) =~ "incidents.log"
+
+      {:answers,
+       %{
+         "p1_t1" => {:noul, 0.1},
+         "p1_t2" => {:noul, 0.9},
+         "p2_t1" => {:noul, 0.9},
+         "p2_t2" => {:noul, 0.1}
+       }}
+    end)
+
+    scored = InferenceTrial.run(f, :scored_join, settings(ctx, ["unused"]))
+    assert scored["pass"] and scored["direct"] == 1
+    assert ["assignment", "ok", _] = List.last(scored["decisions"])
+    Test.verify!(ctx.client)
+  end
+
+  test "abstain on implicit pairs, ties, weak support or additional runs", ctx do
+    tasks = InferenceTrial.Workflow.cases(5)
+
+    for {name, arm} <- [
+          {"failure_pair", :hybrid_join},
+          {"except", :scored_join},
+          {"precedence", :ordered_join},
+          {"images", :scored_join}
+        ] do
+      f = Enum.find(tasks, &(&1.name == name))
+
+      targets =
+        if name == "images", do: ["ops__lens_active" | f.required_tools], else: f.required_tools
+
+      select_ops(ctx.client, targets)
+      text = JSON.encode!(%{"answer" => f.answer, "sources" => f.refs})
+      r = InferenceTrial.run(f, arm, settings(ctx, [text]))
+      assert r["pass"] and r["direct"] == 0 and r["requests"] == 1
+      assert length(r["decisions"]) == 2
+    end
+
+    f = Enum.find(tasks, &(&1.name == "review_pair"))
+
+    for scores <- [[0.88, 0.89, 0.91, 0.05], [0.91, 0.01, 0.91, 0.01], [0.01, 0.84, 0.95, 0.05]] do
+      select_ops(ctx.client, f.required_tools)
+
+      Test.stub(
+        ctx.client,
+        Enum.zip(~w(p1_t1 p1_t2 p2_t1 p2_t2), scores) |> Map.new(fn {k, p} -> {k, {:noul, p}} end)
+      )
+
+      r = InferenceTrial.run(f, :scored_join, settings(ctx, ["declined"]))
+      assert r["requests"] == 1 and r["direct"] == 0
+      refute r["pass"]
+    end
+
+    Test.verify!(ctx.client)
+  end
+
+  test "single batch can hand off, order locally, or reject a grounded distractor", ctx do
+    f = Enum.find(InferenceTrial.Workflow.cases(5), &(&1.name == "images"))
+    [target] = f.required_tools
+    answer = JSON.encode!(%{"answer" => f.answer, "sources" => f.refs})
+
+    for {arm, op, count} <- [
+          {:wide_plan, target, 1},
+          {:wide_ordered, target, 0},
+          {:wide_ordered, "ops__door_failure", 1}
+        ] do
+      Test.stub_callback(ctx.client, fn req ->
+        tools = JSON.decode!(IO.iodata_to_binary(req.body))["state"]["tools"]
+        assert map_size(tools) == 64
+
+        {:answers,
+         Map.new(tools, fn {key, t} ->
+           {key, {:noul, if(t["name"] == op, do: 0.99, else: 0.01)}}
+         end)}
+      end)
+
+      r = InferenceTrial.run(f, arm, settings(ctx, [answer]))
+      assert r["pass"] == (op == target)
+      assert r["requests"] == count
+      assert r["direct"] == 1 - count
+      assert [["wide", "ok", _]] = r["decisions"]
+    end
+
+    Test.verify!(ctx.client)
+  end
+
   test "the format audit uses the same references as the read-only directory task" do
     expected =
       Map.new(InferenceTrial.Workflow.cases(3), fn f ->

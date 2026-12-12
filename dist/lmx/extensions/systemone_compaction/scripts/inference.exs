@@ -34,7 +34,7 @@ defmodule InferenceCampaign do
     codex_requests: :integer,
     jev_requests: :integer
   ]
-  @arms ~w(baseline fixed index deterministic adaptive batched always shadow low high discovery tree wide lexical staged effort evidence stub projection forecast lenient guarded plain_plan plan plan_adaptive plan_always focused focused_plan rules extract narrow cascade verify guided recheck review_gate parallel_plan lexical_join lexical_check tree_join checked_join tree_low tree_high tree_once tree_batch tree_each)a
+  @arms ~w(baseline fixed index deterministic adaptive batched always shadow low high discovery tree wide lexical staged effort evidence stub projection forecast lenient guarded plain_plan plan plan_adaptive plan_always focused focused_plan rules extract narrow cascade verify guided recheck review_gate parallel_plan lexical_join lexical_check tree_join checked_join tree_low tree_high tree_once tree_batch tree_each lexical_ordered ordered_join scored_join hybrid_join wide_plan wide_ordered)a
 
   @spec run(args :: [String.t()]) :: :ok
   def run(args) do
@@ -98,6 +98,7 @@ defmodule InferenceCampaign do
               :index,
               :lexical,
               :lexical_join,
+              :lexical_ordered,
               :stub,
               :baseline,
               :deterministic,
@@ -152,7 +153,7 @@ defmodule InferenceCampaign do
     variants =
       String.split(Keyword.fetch!(opts, :variants), ",") |> Enum.map(&String.to_integer/1)
 
-    true = Enum.all?(variants, &(&1 in 0..4))
+    true = Enum.all?(variants, &(&1 in 0..4 or (&1 == 5 and opts[:workflow] == true)))
     cases = if opts[:cases], do: String.split(opts[:cases], ",")
 
     true =

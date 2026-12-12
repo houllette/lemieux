@@ -15,7 +15,9 @@ defmodule InferenceTrial.Directory do
   alias Lemieux.{Harness, Request, Tool}
   alias LemieuxSystemOneInference.Decision
 
-  @arms [:parallel_plan, :lexical_join, :lexical_check, :tree_join, :checked_join]
+  @ordered ~w(lexical_ordered ordered_join scored_join hybrid_join wide_ordered)a
+  @arms @ordered ++
+          [:parallel_plan, :wide_plan, :lexical_join, :lexical_check, :tree_join, :checked_join]
 
   @spec planned?(arm :: atom()) :: boolean()
   def planned?(arm), do: arm in @arms
@@ -36,7 +38,8 @@ defmodule InferenceTrial.Directory do
   end
 
   @spec attach(harness :: Harness.t(), arm :: atom(), scorer :: keyword()) :: Harness.t()
-  def attach(harness, arm, scorer) when arm in @arms and arm != :parallel_plan do
+  def attach(harness, arm, scorer)
+      when arm in @arms and arm not in [:parallel_plan, :wide_plan] do
     Harness.append_hooks(harness,
       prepare_next_turn: fn request, context ->
         with {:ok, user, results} <- wave(request),
@@ -116,6 +119,9 @@ defmodule InferenceTrial.Directory do
   end
 
   defp order(arm, jobs, _, _, _) when arm in [:lexical_join, :tree_join], do: {:ok, jobs}
+
+  defp order(arm, jobs, user, context, scorer) when arm in @ordered,
+    do: InferenceTrial.Alignment.match(arm, jobs, user, context, scorer)
 
   defp order(_arm, jobs, user, context, scorer) do
     [goal | _] = String.split(user.payload["text"], ". Use the operations tools", parts: 2)
