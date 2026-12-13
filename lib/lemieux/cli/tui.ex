@@ -29,6 +29,7 @@ defmodule Lemieux.CLI.TUI do
   alias Lemieux.CLI.Ollama
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.RexTab
+  alias Lemieux.CLI.Routes
   alias Lemieux.CLI.Runtime
   alias Lemieux.CLI.SessionIndex
   alias Lemieux.CLI.State
@@ -68,7 +69,8 @@ defmodule Lemieux.CLI.TUI do
   # Selected code can add routes or choose a profile model. Load it in the
   # startup task, after the first frame, then validate its resolved model.
   defp early_model_spec(options, opts) do
-    if options.extensions != [] or options.extension_profile != nil or options.build_ext or
+    if Routes.builtin_name?(ModelSpec.provider(options.model)) or options.extensions != [] or
+         options.extension_profile != nil or options.build_ext or
          Keyword.has_key?(opts, :extension_profile), do: :ok, else: model_spec(options, opts)
   end
 

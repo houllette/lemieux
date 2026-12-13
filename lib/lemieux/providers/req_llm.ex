@@ -48,9 +48,8 @@ defmodule Lemieux.Providers.ReqLLM do
   `Lemieux.Provider.Route`; this adapter still owns every inference request
   through ReqLLM. A routed adapter accepts only what its route advertises and
   cannot fall back to direct-provider credentials or URLs, which is why
-  `:route` refuses to combine with them. The shipped route is a gateway this
-  module does not name — it builds the pair itself, so that the adapter can
-  never again be in a compile cycle with one destination. The route's state
+  `:route` refuses to combine with them. Each gateway builds its own pair,
+  keeping the adapter out of a compile cycle with any destination. The route's state
   is private host state, like a key.
 
   ## API-compatible transports stay host policy

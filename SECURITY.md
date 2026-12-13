@@ -150,10 +150,10 @@ and `--config none` without `LMX_HOME` does not run it.
 
 ### What lmx sends, and where
 
-- **Your model provider**, or the gateway you route through (`--base-url`,
-  Ixway), receives every request: your prompts, the model's answers, every
-  tool result (so whatever files the agent read and commands printed), and a
-  system prompt that includes:
+- **Your model provider** or the gateway you select (`--base-url`, Ixway
+  or Codex Pooler) receives your prompts, the model's answers and every
+  tool result, including file contents and command output. The system
+  prompt also includes
   - the repository's instruction files (`CLAUDE.md`, `CLAUDE.local.md`,
     `AGENTS.md` or `AGENTS.override.md`, `SOUL.md`, `MEMORY.md`) and the
     names and descriptions of its skills, commands and subagent definitions
@@ -173,6 +173,10 @@ and `--config none` without `LMX_HOME` does not run it.
   repository's files and yours out of that run; `"disabled_extensions":
   ["workspace"]` does so for every session; `--config none`, with `LMX_HOME`
   unset, reads none of your personal files.
+- **[Codex Pooler](docs/providers.md#use-codex-pooler)** receives a
+  `GET /v1/models` request with the pool key when the terminal UI loads
+  the model picker, even if you start on another provider. Discovery sends
+  no prompts or workspace content.
 - **The System One provider you configure** — TypeSafe, an Ixway gateway,
   a vendor's decision API or a model on your own machine — receives
   abridged conversation excerpts when System One compaction is on. `lmx`

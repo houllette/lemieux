@@ -22,7 +22,7 @@ Every key `~/.lmx/config.json` accepts, and what applies when it is absent.
 | --- | --- | --- |
 | `prompt_caching` | `"auto"` | [Prompt caching](providers.md#prompt-caching) for API requests. Override with `--prompt-caching` using `auto`, `provider_default` or `off` |
 | `model` | none | The model new sessions start on; see [Which model lmx starts on](#which-model-lmx-starts-on) |
-| `providers` | none | Per provider (`anthropic`, `openai`, `ollama_cloud`, …): an optional `api_key`, `model` and `effort` |
+| `providers` | none | Per-provider `api_key`, `base_url`, `model` and `effort`. [Codex Pooler](providers.md#use-codex-pooler) requires a `base_url` ending in `/v1` |
 | `base_url` | none | A provider-compatible API gateway ([API gateways](#api-gateways)) |
 | `ixway` | off | The Ixway route: `enabled`, `endpoint`, `api_key`, `model`, `effort` and routing `headers` ([Ixway](ixway.md)) |
 | `system` | the library's default prompt | The base system prompt for new sessions ([System prompts](#system-prompts)) |
@@ -146,11 +146,11 @@ environment and caps requests:
 }
 ```
 
-Each provider section takes an optional `api_key`, `model` and `effort`;
+Each provider section takes an optional `api_key`, `model` and `effort`.
 `"providers": {"openai": {"api_key": "YOUR_OPENAI_KEY"}}` saves a key. The
 first-run panel of the terminal UI (the TUI, which bare `lmx` opens) writes the
-key and model for you. Gateway routing is separate and optional; see
-[Ixway](ixway.md) for a complete gateway example.
+key and model for you. For a gateway, see [Ixway](ixway.md) or
+[Codex Pooler](providers.md#use-codex-pooler).
 
 **Another file, or none.** `--config PATH` or `LMX_CONFIG=PATH` reads another
 file, which must exist. `--config none` (or `LMX_CONFIG=none`) reads no file
@@ -197,7 +197,7 @@ that saves a real key can open. Supply the key, or remove the placeholder.
 **Routing** is chosen at the highest layer that makes a choice: `--router`,
 `--ixway` or `--base-url`; then `LMX_ROUTER`, `LMX_IXWAY_URL` or
 `LMX_BASE_URL`; then the file. Conflicting choices in one layer are an error.
-`--router` takes `direct`, `ixway`, or the name of a model route an
+`--router` takes `direct`, `ixway`, `codex_pooler`, or the name of a model route an
 extension registers ([Adding a model route](extensions.md#adding-a-model-route)):
 `--router relay` sends `lmx run` through that route alone and starts on its
 advertised default, or on `"model"`/`providers.relay.model` when the file

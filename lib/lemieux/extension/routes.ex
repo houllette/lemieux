@@ -69,8 +69,8 @@ defmodule Lemieux.Extension.Routes do
   for a provider, and `validate/1` checks it. A host refuses a name that is
   one of `req_llm`'s providers or already registered: the first would
   shadow a direct provider the person configured, and both would make
-  `openai:gpt-5` mean two different destinations. `ixway` belongs to
-  `Lemieux.Ixway`.
+  `openai:gpt-5` mean two different destinations. `lmx` reserves `ixway` and
+  `codex_pooler` for its built-in routes.
   """
 
   alias Lemieux.Provider.Route

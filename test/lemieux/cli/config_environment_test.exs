@@ -2,15 +2,17 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
   use ExUnit.Case, async: false
 
   alias Lemieux.Benchmark.Judging
+  alias Lemieux.CLI.Errors
   alias Lemieux.CLI.Ollama
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
   alias Lemieux.Provider
+  alias Lemieux.Providers.ReqLLM, as: Adapter
   alias Lemieux.Request
   alias LemieuxTest.HTTPFixture
 
   @moduletag :tmp_dir
-  @variables ~w(LMX_CONFIG LMX_MODEL LMX_ROUTER LMX_IXWAY_URL LMX_BASE_URL IXWAY_API_KEY OPENAI_API_KEY ANTHROPIC_API_KEY ZAI_API_KEY OLLAMA_API_KEY)
+  @variables ~w(LMX_CONFIG LMX_MODEL LMX_ROUTER LMX_IXWAY_URL LMX_BASE_URL IXWAY_API_KEY CODEX_POOLER_API_KEY OPENAI_API_KEY ANTHROPIC_API_KEY ZAI_API_KEY OLLAMA_API_KEY)
 
   setup do
     original = Map.new(@variables, &{&1, System.get_env(&1)})
@@ -92,6 +94,29 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
     assert {:ok, %{ixway: "http://localhost:4003"}} = Options.parse(["--router", "ixway"])
     assert {:ok, %{ixway: nil, model: model}} = Options.parse(["--config", "none"])
     assert model == Options.default_model()
+  end
+
+  test "the pool key is independent of direct keys and an empty override disables it", %{
+    tmp_dir: dir
+  } do
+    path =
+      config(dir, %{
+        "providers" => %{
+          "codex_pooler" => %{"base_url" => "https://pool.example/v1", "api_key" => "file-key"}
+        }
+      })
+
+    System.put_env("OPENAI_API_KEY", "wrong-key")
+    System.put_env("CODEX_POOLER_API_KEY", "pool-override")
+    assert {:ok, options} = Options.parse(["--config", path, "--router", "codex_pooler"])
+
+    assert {Lemieux.CodexPooler, %{api_key: "pool-override"}} =
+             Adapter.route(Runtime.provider(options))
+
+    System.put_env("CODEX_POOLER_API_KEY", "")
+    assert {:error, reason} = Adapter.ready(Runtime.provider(options))
+    assert Provider.Error.message(reason) =~ "CODEX_POOLER_API_KEY"
+    assert Errors.error_category(reason) == :auth
   end
 
   test "direct requests use saved provider keys only when ambient keys are absent", %{

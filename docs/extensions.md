@@ -496,7 +496,8 @@ route**, a `Lemieux.Provider.Route` that owns a catalogue and a destination
 — a gateway, a proxy, a server you run. The harness deliberately holds no
 provider, so a route does not go through `apply/2`. The module exports
 `routes/1` instead (`Lemieux.Extension.Routes`), and `lmx` registers what it
-returns beside the shipped Ixway route (`Lemieux.CLI.Routes`):
+returns alongside Ixway and [Codex Pooler](providers.md#use-codex-pooler)
+through `Lemieux.CLI.Routes`.
 
 ```elixir
 defmodule MyApp.Relay do
@@ -527,12 +528,11 @@ and do both; one that exports neither is refused. The loaded form is the
 same as for any extension: a script or a compiled bundle, selected with
 `--extension`, `--extension-dir` or the config file's `"extensions"`.
 
-The **name** is the provider prefix of the route's models, lowercase
-letters, digits and `_`. `lmx` refuses one that is a `req_llm` provider's,
-the shipped gateway's (`ixway`), or already registered, in a sentence naming
-the extension; a `routes/1` that returns an error — the key is not set —
-stops the start the same way rather than starting a session that cannot
-reach its model.
+The **name** is the provider prefix of the route's models. Start with a
+lowercase letter and use lowercase letters, digits and `_`. If the name
+belongs to a `req_llm` provider, a built-in route (`ixway` or `codex_pooler`)
+or another registered route, `lmx` stops and names the extension. It also
+stops if `routes/1` returns an error, such as a missing key.
 
 Once registered, a route is selected like any provider and kept apart from
 every other:

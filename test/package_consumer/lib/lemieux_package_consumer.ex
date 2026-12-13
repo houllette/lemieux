@@ -8,6 +8,7 @@ defmodule LemieuxPackageConsumer do
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
   alias Lemieux.CLI.Runtime.Evaluation, as: CLI
+  alias Lemieux.CodexPooler
   alias Lemieux.Contract
   alias Lemieux.Extensions.A2UI
   alias Lemieux.Extensions.A2UI.Diagram
@@ -17,6 +18,7 @@ defmodule LemieuxPackageConsumer do
   alias Lemieux.Learning.Experience.Lessons
   alias Lemieux.Learning.Experience.Lessons.File, as: LessonFiles
   alias Lemieux.Learning.Experience.Retrieval
+  alias Lemieux.Providers.ReqLLM, as: Adapter
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store
@@ -41,6 +43,11 @@ defmodule LemieuxPackageConsumer do
       })
 
     [] = A2UI.apply(Harness.new(tools: []), []).tools
+
+    # An embedded route requires its own pool key even when a direct key is set.
+    pool = CodexPooler.provider(base_url: "https://pool.example.com/v1")
+    {:error, {:missing_api_key, "codex_pooler", _}} = Adapter.prepare(pool, "codex_pooler:demo")
+
     true = Application.spec(:lemieux, :mod) in [nil, []]
     {:ok, supervisor} = Lemieux.Supervisor.start_link(name: __MODULE__.Supervisor)
     store = JSONL.new(directory)

@@ -14,8 +14,8 @@ defmodule Lemieux.Provider.Route do
   state struct back — a two-file compile cycle `mix xref graph --format
   cycles` reported, and a second gateway would have meant a seventh branch in
   each callback. Now the adapter holds a `{module, state}` pair and asks it.
-  The shipped implementation is `Lemieux.Ixway`; the adapter no longer knows
-  its name.
+  Both `Lemieux.Ixway` and `Lemieux.CodexPooler` implement this contract.
+  The adapter needs no knowledge of either gateway.
 
   ## What a route owns and what it does not
 

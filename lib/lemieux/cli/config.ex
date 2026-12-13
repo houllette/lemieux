@@ -9,7 +9,7 @@ defmodule Lemieux.CLI.Config do
 
   Routing precedence is an explicit flag choice, then environment, then the
   file. `--router direct` disables a saved Ixway route without deleting it;
-  `--router NAME` selects a model route an extension registers
+  `--router NAME` selects Codex Pooler or a route an extension registers
   (`Lemieux.CLI.Routes`), by the name its models carry, and starts on that
   route's default unless a model is named. The file selects such a route
   the way it selects any provider: `"model": "NAME:ID"`, or
@@ -111,6 +111,7 @@ defmodule Lemieux.CLI.Config do
   alias Lemieux.CLI.Extensions
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.SystemOneInference
+  alias Lemieux.CodexPooler
   alias Lemieux.Extension.Routes
   alias Lemieux.Extensions.A2A, as: A2AExtension
   alias Lemieux.Ixway
@@ -488,6 +489,7 @@ defmodule Lemieux.CLI.Config do
   @spec api_keys(config :: t() | nil) :: %{optional(String.t()) => String.t()}
   def api_keys(config) do
     for {provider, %{"api_key" => key}} <- get(config, "providers", %{}),
+        provider != "codex_pooler",
         into: %{},
         do: {provider, key}
   end
@@ -496,6 +498,7 @@ defmodule Lemieux.CLI.Config do
   @spec provider_base_urls(t() | nil) :: %{optional(String.t()) => String.t()}
   def provider_base_urls(config) do
     for {provider, %{"base_url" => url}} <- get(config, "providers", %{}),
+        provider != "codex_pooler",
         into: %{},
         do: {provider, url}
   end
@@ -600,8 +603,8 @@ defmodule Lemieux.CLI.Config do
   defp mode(router, ixway, base_url) when router in [nil, "direct", "ixway"],
     do: standard_mode(router, ixway, base_url)
 
-  # Any other router is the name of a model route an extension registers;
-  # whether one is registered under it is checked once the extensions are
+  # Other names select Codex Pooler or a route an extension registers.
+  # Registration is checked once the extensions are
   # loaded (`Lemieux.CLI.Routes.selected/2`). Like Ixway, a route owns its
   # destination, so a URL for another cannot sit in the same layer.
   defp mode(router, ixway, base_url) do
@@ -1231,10 +1234,21 @@ defmodule Lemieux.CLI.Config do
   defp validate_provider(provider, settings) do
     with :ok <- validate_provider_name(provider),
          :ok <- object(settings, "providers.#{provider}"),
-         :ok <- known_fields(settings, @provider_fields, "providers.#{provider} section") do
+         :ok <- known_fields(settings, @provider_fields, "providers.#{provider} section"),
+         :ok <- provider_endpoint(provider, settings) do
       each_field(settings, "providers.#{provider}", &provider_field(provider, &1, &2))
     end
   end
+
+  defp provider_endpoint("codex_pooler", settings) do
+    expect(
+      CodexPooler.valid_base_url?(settings["base_url"]),
+      "providers.codex_pooler.base_url",
+      "Use an http(s) URL ending in /v1 without credentials, query or fragment."
+    )
+  end
+
+  defp provider_endpoint(_provider, _settings), do: :ok
 
   defp validate_provider_name(provider) do
     if valid_provider_name?(provider),

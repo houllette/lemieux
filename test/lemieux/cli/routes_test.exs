@@ -96,6 +96,13 @@ defmodule Lemieux.CLI.RoutesTest do
       assert message =~ "belongs to Lemieux.Ixway"
 
       assert {:error, message} =
+               Routes.register(options(), [loaded("mine", %{"names" => ["codex_pooler"]})])
+
+      assert message =~ "belongs to Lemieux.CodexPooler"
+      assert {:error, hint} = Routes.selected(options(["--router", "codex_pooler"]), [])
+      assert hint =~ "providers.codex_pooler.base_url"
+
+      assert {:error, message} =
                Routes.register(options(), [
                  loaded("first", %{"names" => ["relay"]}),
                  loaded("second", %{"names" => ["relay"]})

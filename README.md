@@ -188,7 +188,8 @@ that directory may be untrusted, set `config :req_llm, load_dotenv: false`
    ```
 
    A usable [local Codex sign-in](docs/providers.md#use-an-existing-codex-sign-in)
-   is another option in the provider panel. Or run a model that can call tools
+   is another option in the provider panel. For a self-hosted gateway, see
+   [Codex Pooler](docs/providers.md#use-codex-pooler). Or run a model that can call tools
    in [Ollama](https://ollama.com), started
    with a long enough context window: `OLLAMA_CONTEXT_LENGTH=65536 ollama serve`
    (32768 at the least; with less than about 23 GiB of GPU memory, Ollama
