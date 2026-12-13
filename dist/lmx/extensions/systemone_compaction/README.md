@@ -276,6 +276,12 @@ run. The reservation is checked before the batch and known cost after each
 arm; an in-flight request can exceed its reservation. In particular, a
 shortened prompt can lose a discounted cache prefix.
 
+When the host supplies `economics`, the scorer checks both the last reported
+cache reads and recent writes to a matching prefix. A first write can make
+a proposed edit more expensive even before the first read. The check runs
+before buying a score and again on the chosen edit. Without a reported read
+meter it protects the full previous input.
+
 The default 0.1 keep threshold remains conservative. Repeated paired cases
 should refine it, including ordinary compaction and prompt-cache effects.
 Compaction generally changes the cache prefix, so the extension applies by
