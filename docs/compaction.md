@@ -159,7 +159,9 @@ Some models charge more per token once a request crosses a size boundary.
 Pass `compaction_price_tiers` as a map keyed by the **resolved request model**.
 Each ordered band specifies `up_to` input tokens (`nil` means infinity),
 `input_per_million`, `output_per_million`, and optionally
-`cached_input_per_million`, all in USD. Lemieux triggers only when the pending
+`cached_input_per_million`, all in USD. An optional `cache_write_per_million`
+prices a cold rewrite of the compacted input at the higher of the ordinary
+and write rates. Lemieux triggers only when the pending
 request is projected to cross into a higher whole-request rate, the projected
 post-compaction request enters a cheaper band, and one request's estimated
 savings exceeds the estimated summarizing cost plus

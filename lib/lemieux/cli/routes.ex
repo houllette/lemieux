@@ -87,7 +87,7 @@ defmodule Lemieux.CLI.Routes do
         api_key: System.get_env("IXWAY_API_KEY") || ixway["api_key"],
         headers: ixway |> Map.get("headers", %{}) |> Map.to_list()
       ],
-      @adapter_options
+      adapter_options(options)
     )
   end
 
@@ -110,7 +110,7 @@ defmodule Lemieux.CLI.Routes do
         source = "extension #{provenance["name"]} (#{inspect(module)})"
 
         case offered(module, opts, source) do
-          {:ok, registrations} -> admit(registrations, source, routes, sources)
+          {:ok, registrations} -> admit(registrations, source, routes, sources, options)
           {:error, _message} = error -> {:halt, error}
         end
     end)
@@ -185,9 +185,12 @@ defmodule Lemieux.CLI.Routes do
   defp describe(%{__exception__: true} = exception), do: Exception.message(exception)
   defp describe(reason), do: inspect(reason)
 
-  defp admit([], _source, routes, sources), do: {:cont, {:ok, routes, sources}}
+  defp adapter_options(options),
+    do: Keyword.put(@adapter_options, :prompt_caching, Options.prompt_caching(options))
 
-  defp admit([%{name: name, route: route} | rest], source, routes, sources) do
+  defp admit([], _source, routes, sources, _options), do: {:cont, {:ok, routes, sources}}
+
+  defp admit([%{name: name, route: route} | rest], source, routes, sources, options) do
     cond do
       name in @reserved ->
         {:halt,
@@ -208,8 +211,8 @@ defmodule Lemieux.CLI.Routes do
             "provider; a route needs a name of its own"}}
 
       true ->
-        provider = Adapter.new([route: route] ++ @adapter_options)
-        admit(rest, source, routes ++ [{name, provider}], Map.put(sources, name, source))
+        provider = Adapter.new([route: route] ++ adapter_options(options))
+        admit(rest, source, routes ++ [{name, provider}], Map.put(sources, name, source), options)
     end
   end
 

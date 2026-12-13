@@ -2007,6 +2007,7 @@ defmodule Lemieux.CLI.Runtime do
       ModelCatalog.provider_options() ++
         [receive_timeout: :infinity, stream_idle_timeout: :timer.minutes(5)]
     )
+    |> Keyword.put(:prompt_caching, Options.prompt_caching(options))
     |> ReqLLMProvider.new()
     |> then(fn provider ->
       if Config.personal?(options.config),

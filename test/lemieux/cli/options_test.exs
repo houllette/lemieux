@@ -26,6 +26,19 @@ defmodule Lemieux.CLI.OptionsTest do
     |> then(& &1.())
   end
 
+  test "cache policy defaults to auto with a validated per-run override" do
+    assert {:ok, options} = Options.parse([])
+    assert Options.prompt_caching(options) == "auto"
+
+    for mode <- ~w(off provider_default auto) do
+      assert {:ok, options} = Options.parse(["--prompt-caching", mode])
+      assert Options.prompt_caching(options) == mode
+    end
+
+    assert {:error, message} = Options.parse(["--prompt-caching", "always"])
+    assert message =~ "--prompt-caching"
+  end
+
   describe "--ixway" do
     test "opts in explicitly, selecting the authenticated default with only a gateway key" do
       with_env("LMX_MODEL", nil, fn ->

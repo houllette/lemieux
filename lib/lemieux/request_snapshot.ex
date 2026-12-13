@@ -19,7 +19,7 @@ defmodule Lemieux.RequestSnapshot do
   alias Lemieux.Tool.Descriptor
 
   @version 1
-  @redacted ~w(api_key authorization base_url headers http_options plug transport_options)
+  @redacted ~w(api_key authorization base_url headers http_options plug transport_options prompt_cache_key prompt_cache_isolation_key openrouter_prompt_cache_key openrouter_session_id session_id cached_content)
 
   @doc "Builds the JSON-shaped payload persisted as a `:request` entry."
   @spec build(Request.t(), keyword()) :: map()
@@ -237,8 +237,20 @@ defmodule Lemieux.RequestSnapshot do
   end
 
   defp safe_value(key, value) do
-    if to_string(key) in @redacted, do: "[redacted]", else: json(value)
+    if to_string(key) in @redacted, do: "[redacted]", else: safe_nested(value)
   end
+
+  defp safe_nested(value) when is_struct(value), do: value |> Map.from_struct() |> safe_params()
+  defp safe_nested(value) when is_map(value), do: safe_params(value)
+
+  defp safe_nested(value) when is_list(value) do
+    Enum.map(value, fn
+      {key, item} -> [to_string(key), safe_value(key, item)]
+      item -> safe_nested(item)
+    end)
+  end
+
+  defp safe_nested(value), do: json(value)
 
   defp json(value)
        when is_binary(value) or is_number(value) or is_boolean(value) or is_nil(value),

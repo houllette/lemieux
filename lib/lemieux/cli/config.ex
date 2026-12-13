@@ -131,7 +131,7 @@ defmodule Lemieux.CLI.Config do
           personal: boolean()
         }
 
-  @fields ~w(version model providers base_url ixway system sessions_dir context_window web_search
+  @fields ~w(version prompt_caching model providers base_url ixway system sessions_dir context_window web_search
              web_search_providers web_fetch mouse project_mcp delegate a2a_peers theme themes keys processing startup_animation extensions disabled_extensions
              auto_compaction compaction_window_cap compaction_price_tiers keep_recent_tokens summary_model systemone_compaction systemone_inference
              systemone_provider systemone_providers max_turns max_requests max_cost_usd max_total_requests max_total_cost_usd scrub_credentials credential_allowlist hooks
@@ -163,7 +163,7 @@ defmodule Lemieux.CLI.Config do
   # What a model can be shown besides text, as the model catalog names it.
   # A fixed map rather than `String.to_existing_atom/1`: the file is data.
   @modalities %{"text" => :text, "image" => :image, "pdf" => :pdf}
-  @price_fields ~w(up_to input_per_million output_per_million cached_input_per_million)
+  @price_fields ~w(up_to input_per_million output_per_million cached_input_per_million cache_write_per_million)
   @ixway_fields ~w(enabled endpoint api_key model effort headers)
   @provider_fields ~w(api_key base_url model effort usage_api_key usage_api_key_env usage_project_id)
   @systemone_limits ~w(max_evaluations max_cost_usd reservation_per_call_usd)
@@ -1070,6 +1070,7 @@ defmodule Lemieux.CLI.Config do
   defp valid_field?(key, value) when key in ~w(max_turns max_requests max_total_requests),
     do: is_integer(value) and value > 0
 
+  defp valid_field?("prompt_caching", value), do: value in ~w(auto provider_default off)
   defp valid_field?("max_cost_usd", value), do: is_number(value) and value >= 0
   defp valid_field?("max_total_cost_usd", value), do: is_number(value) and value >= 0
   defp valid_field?("model", value), do: valid_model?(value)
@@ -1165,8 +1166,8 @@ defmodule Lemieux.CLI.Config do
       (is_nil(band["up_to"]) or (is_integer(band["up_to"]) and band["up_to"] > 0)) and
       valid_rate?(band["input_per_million"]) and
       valid_rate?(band["output_per_million"]) and
-      (not Map.has_key?(band, "cached_input_per_million") or
-         valid_rate?(band["cached_input_per_million"]))
+      valid_rate?(Map.get(band, "cache_write_per_million", 0)) and
+      valid_rate?(Map.get(band, "cached_input_per_million", 0))
   end
 
   defp valid_price_band?(_band), do: false

@@ -764,35 +764,56 @@ refuse.
 
 ## Prompt caching
 
-An agent loop resends its whole prefix on every request. For every Claude
-target the adapter sends directly — `anthropic:`, and Claude models on
-`amazon_bedrock`, `google_vertex` and `azure` — it turns on ReqLLM's
-`anthropic_prompt_cache` with a rolling `anthropic_cache_messages: -1`
-breakpoint: the tools, the system prompt and the last message each carry
-`cache_control`, so every request reads the prefix the previous one wrote,
-when the provider admits and retains that prefix. Cache reads and writes appear in usage as
-`cache_read_tokens` and `cache_write_tokens`. Pass
-`anthropic_prompt_cache: false` in provider options or request params to turn
-it off. Routed requests are left as the route shapes them, and no other
-provider is sent the options, which it would reject as unknown.
+Lemieux defaults to `prompt_caching: :auto` in the ReqLLM adapter. In
+`lmx`, set `"prompt_caching": "auto"` in the config file or override it with
+`--prompt-caching auto`. The other modes are `provider_default` (keep explicit
+host settings and let the service choose) and `off` (omit adapter cache
+settings and suppress writes where the API supports it). For embedded use,
+the same atoms or strings work in request params and take precedence over
+the adapter default. Automatic caching on a service can still occur in any
+mode. These settings do not guarantee zero retention.
 
-OpenAI caches a prefix without being asked, but routes a cache hit by
-`prompt_cache_key`, and a request without one may reach a machine that never
-saw the prefix. For an `openai:` or `openai_codex:` model the adapter sends
-directly, a request from a session carries a key derived from that session: a
-hash of its id, so the id itself is not sent, the same for every request of
-the session and across a resume, and its own for each subagent. Pass your own
-`prompt_cache_key` to choose the key, or `prompt_cache_key: false` to send
-none. A transport route that speaks OpenAI's wire for another provider is not
-sent one.
+For reusable turns and tool continuations, the adapter uses these defaults.
 
-`/context` and the turn summary distinguish reported cache counts from
-unavailable reporting. A canonical zero synthesized by ReqLLM does not prove
-zero hits; positive counts and retained native reporting details establish
-availability. Cache totals sum reported counts, and caching changes the price
-and latency of input, not how much context it occupies. Offline wire fixtures
-check stable Codex prefixes, session keys, overrides and cache-adjusted
-accounting. They do not measure a hosted provider's hit rate or retention.
+- Claude on Anthropic, Bedrock, Vertex and Azure gets short-lived tool and
+  system checkpoints and a rolling history checkpoint. The history checkpoint
+  ends before request-only reminders such as the active plan. Large parallel
+  tool waves can use a fourth checkpoint to keep the prior prefix in reach.
+  Azure uses block markers because its schema lacks the message offset.
+  The adapter leaves signed Bedrock requests intact when a second tool
+  checkpoint cannot be represented. `anthropic_prompt_cache: false` opts out.
+- Direct OpenAI, Codex, Fireworks and Azure OpenAI Responses requests use a
+  hash of the agent ID as a session key. It survives resume and differs for
+  child agents. Supply your own `prompt_cache_key` or set it to `false` to
+  omit the generated key. On OpenAI Responses models with a cache-write
+  tariff, a reusable text boundary before a reminder can be marked explicitly.
+  Without an eligible boundary, reusable turns retain automatic caching.
+- OpenRouter gets session affinity on its default route. Fixed OpenAI models
+  with read rates also get a cache key. Fixed Claude models with write rates
+  get text checkpoints. Explicit provider routing, transforms and model
+  fallback sets keep their own behavior. Direct xAI uses its conversation
+  header and preserves a caller-supplied header.
+- Bedrock Nova Lite, Micro and Pro v1 get system and message checkpoints
+  on supported model IDs. Other services such as Gemini, DeepSeek and Z.AI
+  retain their native automatic reuse. Lemieux creates no storage resources,
+  extends no retention periods and sends no warm-up calls.
+- Gateway routes own their wire options. Only a route declaring cache-key
+  support receives a generated key. Compatibility with another API alone
+  does not opt a transport into new options.
+
+Summaries, asides and auxiliary document requests skip automatic paid
+checkpoints. Supported OpenAI Responses requests use explicit mode with no
+breakpoints to suppress those writes. No setting guarantees a cache hit.
+Providers enforce their own minimum lengths, prefix matches and lifetimes.
+
+Usage carries `cache_read_tokens`, `cache_write_tokens` and meter availability.
+A direct request also records its policy and a digest of the reusable input.
+`/context` shows how many requests reported each meter. Read share uses
+the full input, counting writes and reads once. Estimated savings compare
+the reported tariff with the same request at uncached rates, including write
+premiums. A negative estimate means the writes cost more than the reads
+saved. The session estimate is omitted when a request lacks comparable
+meters or pricing. Cached input still occupies the context window.
 
 ## Cost estimates
 
@@ -806,14 +827,16 @@ and do not describe remaining quota or a per-token cash charge. Existing USD
 run budgets can still bound the illustrative comparison; `/usage` is the
 separate account-level report.
 
-The adapter's cost estimate (`Lemieux.Provider.estimate_cost/2`), which a
-session's `:max_cost_usd` gate uses, is a realistic upper estimate rather than
-a worst case:
+The adapter's `Lemieux.Provider.estimate_cost/2` forecasts the next request.
+Session and shared dollar caps use `Lemieux.Provider.reservation/2`, allowing
+for a cold rewrite even if the last request was warm.
 
-- **Input** comes from the last request that reported usage — its measured
-  input, plus the answer it produced, plus about a token per four bytes of
-  whatever was added since — or, before any measurement, from the request's
-  bytes. The cache share that request observed is priced at the cached rate.
+- **Input** starts with a matching previous measurement plus the answer
+  and new input, or an approximation of one token per four bytes. The
+  forecast discounts at most the previous measured reads for five minutes.
+  A changed model, endpoint, system, tool catalog or rewritten history
+  invalidates the prior receipt. New text receives no historical discount.
+  Reservations are estimates and cannot guarantee a final bill.
 - **Output** is the request's explicit `max_tokens`, or else twice the
   largest answer the conversation has produced, at least 8,192 tokens and
   never above the model's output limit.
@@ -835,10 +858,8 @@ that is 34 of the catalog's priced models: the current Anthropic frontier
 (`claude-fable-5-1`, `claude-opus-5`, `claude-opus-5-5`, `claude-sonnet-5`),
 OpenAI's gpt-5.6 and gpt-6 families, `google:gemini-3.1-pro-preview`, xAI's
 grok-4.3 and later, DeepSeek v4, MiniMax M3 and Alibaba's qwen3.6/3.7 among
-them. The assumption is the standard tier: a request on a batch or priority
-tier, past a long-context threshold, or writing a one-hour cache (twice the
-five-minute rate the catalog's `cache_write` holds) is estimated at list
-price rather than refused. Reasoning tokens are priced as ReqLLM prices them:
+them. An explicit service tier or extended write lifetime needs a resolved
+tariff for a reservation. Reasoning tokens are priced as ReqLLM prices them,
 at the model's reasoning rate when it publishes one, at the output rate when
 the provider bills them beside output (Gemini), and not again when they are
 already inside `output_tokens` (OpenAI).

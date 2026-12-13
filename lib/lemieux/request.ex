@@ -87,6 +87,12 @@ defmodule Lemieux.Request do
   @doc "Returns the encoded size of the provider-neutral input used for forecasting."
   @spec input_bytes(request :: t()) :: pos_integer()
   def input_bytes(%__MODULE__{} = request) do
+    request |> input() |> JSON.encode!() |> byte_size() |> max(1)
+  end
+
+  @doc false
+  @spec input(request :: t()) :: map()
+  def input(%__MODULE__{} = request) do
     %{
       "system" => request.system,
       "entries" =>
@@ -102,9 +108,6 @@ defmodule Lemieux.Request do
           }
         end)
     }
-    |> JSON.encode!()
-    |> byte_size()
-    |> max(1)
   end
 
   @doc "Returns a pessimistic, provider-neutral token weight for admission."

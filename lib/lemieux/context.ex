@@ -120,6 +120,7 @@ defmodule Lemieux.Context do
           compact_at: float() | nil,
           price_compaction?: boolean(),
           cache_reporting: map(),
+          cache_coverage: map(),
           fraction: float() | nil,
           current: %{
             input: non_neg_integer(),
@@ -164,6 +165,7 @@ defmodule Lemieux.Context do
             compact_at: nil,
             price_compaction?: false,
             cache_reporting: %{},
+            cache_coverage: %{},
             fraction: nil,
             current: %{input: 0, output: 0, cached: 0, cache_write: 0},
             spent: %{input: 0, output: 0, cached: 0, cache_write: 0, requests: 0},
@@ -196,6 +198,7 @@ defmodule Lemieux.Context do
       compact_at: Keyword.get(opts, :compact_at),
       price_compaction?: Keyword.get(opts, :price_compaction?, false),
       cache_reporting: reporting,
+      cache_coverage: coverage(entries),
       fraction: if(measured?, do: fraction(tokens, window)),
       current: current,
       spent: spent(entries),
@@ -605,6 +608,16 @@ defmodule Lemieux.Context do
 
   defp empty_breakdown, do: %{input: 0, cached: 0, cache_write: 0, output: 0}
 
+  defp coverage(entries) do
+    usages = for %{usage: usage} <- entries, is_map(usage), do: usage
+    summary = Lemieux.Usage.cache_summary(usages)
+    comparisons = Enum.map(usages, & &1["cache_savings_usd"])
+
+    if comparisons != [] and Enum.all?(comparisons, &is_number/1),
+      do: Map.put(summary, "savings_usd", Enum.sum(comparisons)),
+      else: summary
+  end
+
   defp spent(entries) do
     entries
     |> Enum.filter(&is_map(&1.usage))
@@ -690,9 +703,32 @@ defmodule Lemieux.Context do
          token_line("Cache write", Map.get(spent, :cache_write, 0)),
          token_line("Model output", Map.get(spent, :output, 0)),
          "  Cache totals     sum reported counts only; unavailable reports are excluded"
-       ] ++ delegated_lines(context))
+       ] ++ coverage_lines(context.cache_coverage) ++ delegated_lines(context))
     |> Enum.join("\n")
   end
+
+  defp coverage_lines(
+         %{"requests" => n, "read_reported" => read, "write_reported" => written} = coverage
+       )
+       when n > 0 do
+    reports = "  Cache meters     reads #{read}/#{n}, writes #{written}/#{n}"
+
+    share =
+      if coverage["read_share"],
+        do: ["  Read share       #{percentage(coverage["read_share"])}"],
+        else: []
+
+    savings =
+      if coverage["savings_usd"],
+        do: [
+          "  Est. savings     $#{:erlang.float_to_binary(coverage["savings_usd"] * 1.0, decimals: 6)}"
+        ],
+        else: []
+
+    [reports] ++ share ++ savings
+  end
+
+  defp coverage_lines(_), do: []
 
   # Named rather than folded into the total above: delegated tokens were
   # billed to this run and are not in this session's window, and a reader who

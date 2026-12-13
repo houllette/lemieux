@@ -7,7 +7,7 @@ defmodule Lemieux.Compaction.Price do
   name, and prices change, so the host supplies bands keyed by resolved model.
   Each band has `:up_to` (or `nil` for infinity), `:input_per_million`, and
   `:output_per_million`. Optional `:cached_input_per_million` prices cache
-  reads. Only a projected move into a cheaper band with positive net savings
+  reads and `:cache_write_per_million` prices rebuilding the compacted prefix. Only a projected move into a cheaper band with positive net savings
   can trigger; unknown prices never count as free.
 
   Keep catalog lookup outside this pure decision module. If LLMDB publishes
@@ -24,7 +24,8 @@ defmodule Lemieux.Compaction.Price do
           required(:up_to) => pos_integer() | nil,
           required(:input_per_million) => number(),
           required(:output_per_million) => number(),
-          optional(:cached_input_per_million) => number()
+          optional(:cached_input_per_million) => number(),
+          optional(:cache_write_per_million) => number()
         }
 
   @doc "Returns a positive savings projection when compaction crosses a price band."
@@ -43,7 +44,7 @@ defmodule Lemieux.Compaction.Price do
          true <- before_band.up_to != after_band.up_to,
          true <- after_tokens < before,
          before_cost <- cost(before_band, before, min(cached, before), output),
-         after_cost <- cost(after_band, after_tokens, 0, output),
+         after_cost <- cost(rewrite_band(after_band), after_tokens, 0, output),
          summary_cost <- cost(summary_band, summary_input, 0, summary_output),
          savings <- before_cost - after_cost - summary_cost,
          true <- savings > minimum do
@@ -75,11 +76,17 @@ defmodule Lemieux.Compaction.Price do
 
   defp valid_band?(%{input_per_million: input, output_per_million: output} = band) do
     valid_rate?(input) and valid_rate?(output) and
-      valid_rate?(Map.get(band, :cached_input_per_million, input))
+      valid_rate?(Map.get(band, :cached_input_per_million, input)) and
+      valid_rate?(Map.get(band, :cache_write_per_million, input))
   end
 
   defp valid_band?(_invalid), do: false
   defp valid_rate?(rate), do: is_number(rate) and rate >= 0
+
+  defp rewrite_band(band) do
+    rate = max(band.input_per_million, Map.get(band, :cache_write_per_million, 0))
+    %{band | input_per_million: rate}
+  end
 
   defp cost(band, input, cached, output) do
     cached_rate = Map.get(band, :cached_input_per_million, band.input_per_million)

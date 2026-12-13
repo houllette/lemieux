@@ -201,11 +201,7 @@ wall_ms = System.monotonic_time(:millisecond) - started
 
 sum = fn key -> usages |> Enum.map(&(&1[key] || 0)) |> Enum.sum() end
 
-cache_ratio = fn slice ->
-  input = slice |> Enum.map(&(&1["input_tokens"] || 0)) |> Enum.sum()
-  read = slice |> Enum.map(&(&1["cache_read_tokens"] || 0)) |> Enum.sum()
-  if input + read > 0, do: Float.round(read / (input + read), 3), else: 0.0
-end
+cache_ratio = fn slice -> Lemieux.Usage.cache_summary(slice)["read_share"] end
 
 cost =
   if Enum.any?(usages, &is_nil(&1["cost_usd"])),
@@ -227,6 +223,7 @@ summary = %{
   "output_tokens" => sum.("output_tokens"),
   "cache_read_tokens" => sum.("cache_read_tokens"),
   "cache_write_tokens" => sum.("cache_write_tokens"),
+  "cache_coverage" => Lemieux.Usage.cache_summary(usages),
   "cache_read_share_first_10" => cache_ratio.(Enum.take(usages, 10)),
   "cache_read_share_last_10" => cache_ratio.(Enum.take(usages, -10)),
   "cost_usd" => cost,

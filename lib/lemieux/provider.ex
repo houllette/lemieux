@@ -403,6 +403,15 @@ defmodule Lemieux.Provider do
 
   def input_modalities(_provider, _model), do: :unknown
 
+  @doc "Estimates an admission reservation without assuming a warm prompt cache."
+  @spec reservation(provider :: t(), request :: Request.t()) :: number() | nil
+  def reservation(provider, request) do
+    estimate_cost(provider, %{
+      request
+      | context: Map.put(request.context, :cost_reservation, true)
+    })
+  end
+
   @doc "Returns a provider's realistic upper request-cost estimate, or `nil`."
   @spec estimate_cost(provider :: t(), request :: Request.t()) :: number() | nil
   def estimate_cost({module, state}, %Request{} = request) do

@@ -140,6 +140,7 @@ defmodule Lemieux.CLI.Help do
           --permission-mode MODE    ask, accept_edits, auto, full_auto, read_only
                                     Default: auto (lmx help permissions)
           --sandbox                 Run commands in a sandbox (lmx help sandbox)
+          --prompt-caching MODE     auto (default), provider_default or off
           --max-cost-usd N          Stop before spending more than N dollars
           --max-total-requests N    Whole-job request ceiling (children included)
           --max-total-cost-usd N    Whole-job dollar ceiling, including paid tools

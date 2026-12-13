@@ -9,7 +9,6 @@ defmodule Lemieux.Session.Compacting do
   alias Lemieux.Context
   alias Lemieux.Context.Forecast
   alias Lemieux.Messages
-  alias Lemieux.ModelSpec
   alias Lemieux.Provider
   alias Lemieux.Provider.Error, as: ProviderError
   alias Lemieux.Request
@@ -391,6 +390,7 @@ defmodule Lemieux.Session.Compacting do
       # the middle of it would be a call nobody is going to run.
       tools: [],
       params: summary_params(state),
+      context: %{single_use: true},
       output_schema: nil
     }
     |> summary_retry_request(state, retry)
@@ -698,7 +698,6 @@ defmodule Lemieux.Session.Compacting do
     |> summary_effort(explicit, Provider.reasoning_efforts(state.provider, model))
     |> Keyword.put(:max_tokens, summary_max_tokens(state.params, explicit))
     |> Catalog.compatible_priority_params(state.provider, model)
-    |> summary_cache(model)
   end
 
   defp summary_access(params, state, "openai:" <> _id) do
@@ -708,16 +707,6 @@ defmodule Lemieux.Session.Compacting do
   end
 
   defp summary_access(params, _state, _model), do: Keyword.delete(params, :standard_access)
-
-  # A summary's system prompt is not the turn's, so the prefix it would cache
-  # is one no later request reads, and Anthropic bills the write at a quarter
-  # over the input price. Only for Anthropic's own models: the option is
-  # theirs, and another provider refuses it as unknown.
-  defp summary_cache(params, model) do
-    if ModelSpec.provider(model) == "anthropic",
-      do: Keyword.put_new(params, :anthropic_prompt_cache, false),
-      else: params
-  end
 
   defp summary_effort(params, explicit, efforts) do
     cond do

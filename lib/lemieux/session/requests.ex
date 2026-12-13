@@ -198,6 +198,8 @@ defmodule Lemieux.Session.Requests do
   end
 
   defp dispatch(state, request) do
+    request = classify_input(state, request)
+
     state =
       state |> Audit.note_request_hook_outcome(request) |> Audit.prepare_harness_snapshot(request)
 
@@ -205,6 +207,31 @@ defmodule Lemieux.Session.Requests do
       {:ok, state} -> start_provider(state, request)
       {:error, payload} -> Accounting.budget_stop(state, payload)
     end
+  end
+
+  # Preparation hooks can add reminders that move after every reply. Only
+  # the final request tells us which trailing turns will actually be replayed.
+  # Compare the rendered entries with the committed ones, including payloads
+  # since a later hook can replace the text without changing its ID.
+  defp classify_input(%{aside: %Aside{}}, request),
+    do: %{request | context: Map.put(request.context, :single_use, true)}
+
+  defp classify_input(state, request) do
+    tail =
+      request.entries
+      |> Enum.reverse()
+      |> Enum.filter(&(&1.type in [:user, :assistant, :tool_result]))
+      |> Enum.take_while(fn entry ->
+        entry.type == :user and
+          not Enum.any?(
+            state.reversed_entries,
+            &(&1.id == entry.id and &1.type == entry.type and &1.payload == entry.payload)
+          )
+      end)
+
+    if tail == [],
+      do: request,
+      else: %{request | context: Map.put(request.context, :request_local_tail, length(tail))}
   end
 
   def request_hook_failed(state, reason) do

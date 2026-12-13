@@ -20,6 +20,7 @@ Every key `~/.lmx/config.json` accepts, and what applies when it is absent.
 
 | Key | Default | What it does |
 | --- | --- | --- |
+| `prompt_caching` | `"auto"` | [Prompt caching](providers.md#prompt-caching) for API requests. Override with `--prompt-caching` using `auto`, `provider_default` or `off` |
 | `model` | none | The model new sessions start on; see [Which model lmx starts on](#which-model-lmx-starts-on) |
 | `providers` | none | Per provider (`anthropic`, `openai`, `ollama_cloud`, …): an optional `api_key`, `model` and `effort` |
 | `base_url` | none | A provider-compatible API gateway ([API gateways](#api-gateways)) |

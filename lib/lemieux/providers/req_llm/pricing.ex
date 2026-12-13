@@ -5,6 +5,7 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
   # (reservation) and on the way out (reported spend). Routes own both.
   alias Lemieux.Entry
   alias Lemieux.ModelSpec
+  alias Lemieux.Providers.ReqLLM.PromptCache
   alias Lemieux.Request
   alias Lemieux.Usage
 
@@ -27,36 +28,69 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
   # tokens for a Sonnet-class model, about a dollar a request — so
   # `--max-cost-usd 5` stopped a session after two or three turns that had
   # cost cents. Unknown pricing still answers `nil`, and the gate still refuses.
-  @spec estimate(request :: Request.t(), model :: LLMDB.Model.t(), options :: keyword()) ::
+  @spec estimate(
+          request :: Request.t(),
+          model :: LLMDB.Model.t(),
+          options :: keyword(),
+          policy :: map()
+        ) ::
           number() | nil
-  def estimate(request, model, options) do
+  def estimate(request, model, options, policy) do
     output = output_reservation(request, model)
 
     if is_integer(output) and output >= 0 do
-      {input, cached} = input_estimate(request)
+      {input, observed} = input_estimate(request, policy)
+
+      {cached, written} = cache_estimate(request, policy, model, input, observed)
 
       usage = %{
         input_tokens: input,
         output_tokens: output,
         cached_tokens: cached,
-        cache_creation_tokens: 0,
+        cache_creation_tokens: written,
         input_includes_cached: true
       }
+
+      usage = write_lifetime(usage, written, policy)
 
       case ReqLLM.Billing.calculate(usage, model, estimate_pricing_context(options)) do
         {:ok, %{total: total}} ->
           total
 
+        {:ok, nil} when written > 0 and policy.ttl != nil ->
+          nil
+
         {:ok, nil} ->
-          fallback_estimate(options, model, input, cached, output)
+          fallback_estimate(options, model, input, cached, written, output)
       end
     end
   end
 
-  defp fallback_estimate(options, model, input, cached, output) do
+  defp write_lifetime(usage, written, policy) do
+    ttl = policy.ttl || if(policy.kind in [:claude, :azure_claude, :router_claude], do: "5m")
+
+    if written > 0 and ttl != nil,
+      do: Map.put(usage, :cache_write_tokens_by_ttl, %{ttl => written}),
+      else: usage
+  end
+
+  defp cache_estimate(request, policy, model, input, observed) do
+    cold = request.context[:cost_reservation] == true or policy.mode == :off or policy.single
+    cached = if cold, do: 0, else: observed
+    # Even the shortest supported premium cache requires 1,024 tokens.
+    writing = input >= 1_024 and PromptCache.writes?(policy) and premium?(model)
+    {cached, if(writing, do: input - cached, else: 0)}
+  end
+
+  defp premium?(%{cost: %{input: input, cache_write: write}}) when is_number(write),
+    do: write > input
+
+  defp premium?(_), do: false
+
+  defp fallback_estimate(options, model, input, cached, written, output) do
     if Keyword.has_key?(options, :service_tier),
       do: nil,
-      else: list_rate_estimate(comparison_catalog(model), input, cached, output)
+      else: list_rate_estimate(comparison_catalog(model), input, cached, written, output)
   end
 
   defp comparison_catalog(%{provider: :openai_codex, id: id} = model) do
@@ -85,18 +119,16 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
     end
   end
 
-  # The estimate's shape of a usage: the cached share of the input read at the
-  # cache-read rate, no writes, nothing reasoned yet.
-  defp list_rate_estimate(model, input, cached, output) do
+  defp list_rate_estimate(model, input, cached, written, output) do
     case list_rates(model) do
       nil ->
         nil
 
       rates ->
         list_rate_cost(rates, %{
-          input: input - cached,
+          input: input - cached - written,
           cached: cached,
-          written: 0,
+          written: written,
           output: output,
           reasoning: 0,
           reasoning_billed?: false
@@ -160,8 +192,8 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
 
     usage =
       Map.put_new(usage, "cache_reporting", %{
-        "read" => cache_reported?(usage, "cache_read_tokens", "cached_tokens"),
-        "write" => cache_reported?(usage, "cache_write_tokens", "cache_creation_tokens")
+        "read" => Usage.cache_reported?(usage, "read"),
+        "write" => Usage.cache_reported?(usage, "write")
       })
 
     if ModelSpec.provider(model) in ~w(openai_codex ollama_cloud zai_coder zai_coding_plan) do
@@ -185,21 +217,50 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
     end
   end
 
+  # Only compare identical USD tariffs. Repricing both sides avoids treating
+  # a list-price fallback, subscription or missing meter as money saved.
+  @spec cache_savings(usage :: map(), model :: LLMDB.Model.t(), options :: keyword()) :: map()
+  def cache_savings(usage, model, options) do
+    with %{"status" => "priced"} <- usage["pricing"],
+         nil <- usage["cost_basis"],
+         nil <- options[:service_tier],
+         true <- whole_usage?(usage),
+         %{"read" => true, "write" => true} <- usage["cache_reporting"],
+         %{input: input, cached: reads, written: writes} <- measured_tokens(usage),
+         full = input + reads + writes,
+         true <- full > 0,
+         context = pricing_context(options),
+         {:ok, %{currency: "USD", total: total}} <-
+           ReqLLM.Billing.calculate(usage, model, context),
+         true <- matches_charge?(usage, total),
+         cold =
+           Map.merge(usage, %{
+             "input_tokens" => full,
+             "cache_read_tokens" => 0,
+             "cache_write_tokens" => 0,
+             "cache_write_tokens_by_ttl" => nil
+           }),
+         {:ok, %{currency: "USD", total: baseline}} <-
+           ReqLLM.Billing.calculate(cold, model, context) do
+      Map.put(usage, "cache_savings_usd", Float.round((baseline - total) * 1.0, 9))
+    else
+      _ -> usage
+    end
+  end
+
+  defp matches_charge?(usage, total) do
+    cost = Usage.cost_usd(usage)
+    is_number(cost) and abs(cost - total) < 1.0e-8
+  end
+
   defp comparison_reference("openai_codex:" <> id), do: "openai:" <> id
   defp comparison_reference(model), do: model
-
-  defp cache_reported?(usage, key, alias_key) do
-    usage_count(usage, [key, alias_key]) > 0 or
-      Enum.any?(["input_tokens_details", "prompt_tokens_details"], fn field ->
-        details = Map.get(usage, field) || %{}
-        Enum.any?([key, alias_key], &is_number(Map.get(details, &1)))
-      end)
-  end
 
   @spec price_at_list_rates(usage :: map(), model :: String.t()) :: map()
   def price_at_list_rates(usage, model) when is_map(usage) and is_binary(model) do
     with false <- is_number(Usage.cost_usd(usage)),
          true <- whole_usage?(usage),
+         true <- short_writes?(usage["cache_write_tokens_by_ttl"]),
          {:ok, catalog} <- ReqLLM.model(model),
          rates when is_map(rates) <- list_rates(catalog) do
       cost = list_rate_cost(rates, measured_tokens(usage))
@@ -211,6 +272,13 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
       _unpriced -> usage
     end
   end
+
+  defp short_writes?(nil), do: true
+
+  defp short_writes?(groups) when is_map(groups),
+    do: Enum.all?(groups, fn {ttl, n} -> ttl == "5m" or n == 0 end)
+
+  defp short_writes?(_), do: false
 
   defp whole_usage?(usage) do
     reported? =
@@ -272,26 +340,39 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
   # of current models, which almost no agent turn approaches.
   @output_reservation 8_192
 
-  # The input the request will be billed for, and how much of it the provider
-  # will likely read from cache. The last request that reported usage is the
-  # best evidence there is: its measured input, plus the answer it produced
-  # (now part of the conversation), plus whatever was added after it. With no
-  # measurement yet, the whole request is estimated from its bytes and nothing
-  # is assumed cached. The cache share is the one that request observed —
-  # reads only, so a prefix that was being written rather than read is still
-  # priced as ordinary input.
-  defp input_estimate(%Request{} = request) do
-    case last_measured(Enum.reverse(request.entries), []) do
-      {measured, after_anchor} ->
-        # The measurement already paid for the system prompt and the tools.
-        added_only = %{request | entries: after_anchor, system: nil, tools: []}
-        added = div(Request.input_bytes(added_only), @bytes_per_token)
-        input = max(measured.total + measured.output + added, 1)
-        cached = if measured.total > 0, do: div(input * measured.cached, measured.total), else: 0
-        {input, min(cached, input)}
+  # New output and appended content cannot have been cache reads on the
+  # previous call. Keep the measured count as an upper bound, and only
+  # reuse it while the original request still matches the same prefix.
+  defp input_estimate(request, policy) do
+    with {measured, entry, before, suffix} <- last_measured(Enum.reverse(request.entries), []),
+         true <- same_prefix?(request, policy, entry, before) do
+      added_only = %{request | entries: suffix, system: nil, tools: []}
+      added = div(Request.input_bytes(added_only), @bytes_per_token)
+      input = max(measured.total + measured.output + added, 1)
 
-      nil ->
-        {max(div(Request.input_bytes(request), @bytes_per_token), 1), 0}
+      cached =
+        if DateTime.diff(DateTime.utc_now(), entry.at) in 0..299, do: measured.cached, else: 0
+
+      {input, min(cached, measured.total)}
+    else
+      _ -> {max(div(Request.input_bytes(request), @bytes_per_token), 1), 0}
+    end
+  end
+
+  defp same_prefix?(request, policy, %{usage: usage}, before) do
+    case usage do
+      %{"model" => prior} when prior != request.model ->
+        false
+
+      %{"prompt_cache" => %{"prefix_sha256" => digest, "single_use" => false}} ->
+        PromptCache.digest(policy, %{request | entries: Enum.reverse(before)}) == digest
+
+      %{"model" => _} ->
+        false
+
+      # Bare usage supplied by an embedder predates request receipts.
+      _ ->
+        true
     end
   end
 
@@ -303,7 +384,10 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
   defp last_measured([%Entry{type: :assistant, usage: usage} = entry | rest], suffix)
        when is_map(usage) do
     measured = measured_input(usage)
-    if measured.total > 0, do: {measured, suffix}, else: last_measured(rest, [entry | suffix])
+
+    if measured.total > 0 and whole_usage?(usage),
+      do: {measured, entry, rest, suffix},
+      else: last_measured(rest, [entry | suffix])
   end
 
   defp last_measured([entry | rest], suffix), do: last_measured(rest, [entry | suffix])

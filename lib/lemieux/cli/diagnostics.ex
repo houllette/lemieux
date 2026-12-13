@@ -18,6 +18,7 @@ defmodule Lemieux.CLI.Diagnostics do
     %{
       "versions" => Extensions.versions(),
       "model" => prepared.model,
+      "prompt_caching" => Options.prompt_caching(options),
       "model_source" => Atom.to_string(options.host.model_source),
       "route" => route(options, prepared),
       "credentials" => credentials(options, prepared),

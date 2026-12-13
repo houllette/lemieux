@@ -142,7 +142,7 @@ defmodule Lemieux.JobBudget do
           Map.merge(request.context, %{execution: execution(server), execution_kind: :auxiliary})
     }
 
-    estimate = Provider.estimate_cost(provider, request)
+    estimate = Provider.reservation(provider, request)
 
     case reserve(server, estimate, 1) do
       {:ok, lease} ->

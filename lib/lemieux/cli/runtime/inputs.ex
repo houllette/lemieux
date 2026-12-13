@@ -113,6 +113,12 @@ defmodule Lemieux.CLI.Runtime.Inputs do
       output_per_million: band["output_per_million"]
     }
 
+    base =
+      case band do
+        %{"cache_write_per_million" => rate} -> Map.put(base, :cache_write_per_million, rate)
+        _other -> base
+      end
+
     case band do
       %{"cached_input_per_million" => rate} -> Map.put(base, :cached_input_per_million, rate)
       _other -> base

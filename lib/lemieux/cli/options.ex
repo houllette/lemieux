@@ -240,6 +240,7 @@ defmodule Lemieux.CLI.Options do
 
   # What starting an agent takes, in `lmx`, `lmx run` and `lmx explain`.
   @agent [
+    prompt_caching: :string,
     max_turns: :string,
     max_requests: :string,
     max_cost_usd: :string,
@@ -330,6 +331,7 @@ defmodule Lemieux.CLI.Options do
     switches = Map.get(@command_switches, command, @switches)
 
     with {parsed, rest, []} <- OptionParser.parse(argv, strict: switches, aliases: @aliases),
+         :ok <- check_caching(parsed[:prompt_caching]),
          {:ok, config} <- Config.from_cli(parsed, @default_model),
          {:ok, limits} <- Limits.parse(parsed, config),
          {:ok, clients} <- oauth_clients(parsed),
@@ -448,6 +450,14 @@ defmodule Lemieux.CLI.Options do
   end
 
   defp suggestion(_flag, _switches), do: ""
+
+  defp check_caching(mode) when mode in [nil, "auto", "provider_default", "off"], do: :ok
+  defp check_caching(_), do: {:error, "--prompt-caching expects auto, provider_default or off"}
+
+  @doc "The prompt cache policy for this invocation, including any config default."
+  @spec prompt_caching(options :: t()) :: String.t()
+  def prompt_caching(options),
+    do: options.given[:prompt_caching] || Config.get(options.config, "prompt_caching", "auto")
 
   defp host(parsed, inference, config) do
     %{

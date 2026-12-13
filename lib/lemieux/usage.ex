@@ -88,10 +88,52 @@ defmodule Lemieux.Usage do
     )
     |> Map.put(
       "cache_write_tokens",
-      count(usage, ["cache_write_tokens", "cache_creation_tokens"])
+      count(usage, ["cache_write_tokens", "cache_creation_tokens", "cache_creation_input_tokens"])
     )
     |> Map.put("cost_usd", cost(usage))
     |> Map.put("model", model)
+  end
+
+  @doc """
+  Cache coverage and token-weighted read share for individual request usages.
+  A synthesized zero is not a measurement. Incomplete slices have no ratio.
+  """
+  @spec cache_summary(usages :: [map()]) :: map()
+  def cache_summary(usages) do
+    total = sum(usages)
+    reads = total["cache_read_tokens"]
+    full = total["input_tokens"] + reads + total["cache_write_tokens"]
+    covered = Enum.count(usages, &cache_reported?(&1, "read"))
+    requests = length(usages)
+    complete = covered == requests and full > 0 and Enum.all?(usages, &input_known?/1)
+
+    %{
+      "requests" => requests,
+      "read_reported" => covered,
+      "write_reported" => Enum.count(usages, &cache_reported?(&1, "write")),
+      "read_share" => if(complete, do: reads / full)
+    }
+  end
+
+  @doc false
+  @spec cache_reported?(usage :: map(), meter :: String.t()) :: boolean()
+  def cache_reported?(usage, meter) do
+    key = "cache_" <> meter <> "_tokens"
+    alias_key = if meter == "read", do: "cached_tokens", else: "cache_creation_tokens"
+
+    (is_map(usage["cache_reporting"]) and usage["cache_reporting"][meter] == true) or
+      (is_map(usage["usage_reported"]) and usage["usage_reported"]["cache_" <> meter] == true) or
+      count(usage, [key, alias_key]) > 0 or
+      Enum.any?(["input_tokens_details", "prompt_tokens_details"], fn field ->
+        details = usage[field]
+        is_map(details) and (reported_count?(details[key]) or reported_count?(details[alias_key]))
+      end)
+  end
+
+  defp input_known?(usage) do
+    reported_count?(usage["input_tokens"]) and usage["billing_usage_complete"] != false and
+      usage["usage_reported"] != false and
+      not match?(%{"input" => false}, usage["usage_reported"])
   end
 
   @doc "Returns the measured USD cost, or `nil` when it was not measured."

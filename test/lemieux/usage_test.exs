@@ -15,6 +15,21 @@ defmodule Lemieux.UsageTest do
     assert Lemieux.Context.with_usage(%Lemieux.Context{}, measured).measured?
   end
 
+  test "cache shares count inclusive and disjoint writes exactly once" do
+    split = %{"input_tokens" => 500, "cache_read_tokens" => 9000, "cache_write_tokens" => 500}
+    inclusive = Map.merge(split, %{"input_tokens" => 10_000, "input_includes_cached" => true})
+
+    assert Lemieux.Usage.cache_summary([split, inclusive]) == %{
+             "requests" => 2,
+             "read_reported" => 2,
+             "write_reported" => 2,
+             "read_share" => 0.9
+           }
+
+    assert %{"read_share" => nil, "read_reported" => 0} =
+             Lemieux.Usage.cache_summary([%{"input_tokens" => 100}])
+  end
+
   test "guarantees stable token, cache, cost, and model keys" do
     usage = %{
       input_tokens: 120,
