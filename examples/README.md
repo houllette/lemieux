@@ -28,6 +28,7 @@ To author a reusable agent or compare model answers on known inputs, try
 | Example | What it shows | Offline check | Live use needs |
 | --- | --- | --- | --- |
 | [`first_session.exs`](first_session.exs) | A complete embedded session with a scripted model | `mix run examples/first_session.exs` | Nothing; see [First embedded agent](../docs/first-embedded-agent.md) for a real provider |
+| [`knowledge.exs`](knowledge.exs) | Cited search and a revision-checked fetch from a small in-memory handbook | `mix run examples/knowledge.exs` | Nothing |
 | [`source_memory.exs`](source_memory.exs) | A registered export gets a prior decision in a fresh session, with a check against the provider request | `mix run examples/source_memory.exs` | Nothing |
 | [Saved-diff reviewer](agents/pr-review/README.md) | One reviewer profile and result schema used from Elixir and `lmx run` | `mix test test/lemieux/pr_review_example_test.exs` | Credentials for the model in the profile |
 | [Review chat](agents/review-chat/README.md) | Two participants share a thread across restart, with a separate application inbox and a native build tool | `mix test test/lemieux/review_chat_example_test.exs` | Host authentication, delivery and model credentials |

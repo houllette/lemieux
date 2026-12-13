@@ -111,6 +111,56 @@ and deletion for its graphs, transcripts, private evidence and subscriber checkp
 receipt copies as well and change the policy revision before admitting
 another request.
 
+## Add vector recall
+
+Start with a **fresh** project graph. Existing passages are immutable.
+Replay approved source entries into the new graph under a new policy epoch.
+Keep the old graph until the new one has passed a retrieval comparison.
+
+```elixir
+encoder = Lemieux.Embeddings.local("all-minilm:22m")
+:ok = RelationsMemory.install(graph, encoder, 384)
+
+query = fn
+  %{type: :user, payload: %{"text" => "Configure the retry policy"}} ->
+    "delays between delivery attempts"
+  _ -> nil
+end
+
+{:ok, harness} = Lemieux.Harness.assemble(Lemieux.Harness.new(), [
+  {RelationsMemory, store: store, receipts: receipts, authorize: authorize,
+   capture: &MyApp.Capture.approve/2, query: query, embedder: encoder,
+   min_vector_score: 0.8, timeout_ms: 10_000}
+])
+```
+
+Install the model on a trusted loopback server separately. Vector mode
+requires a query callback even when the host already redacts capture.
+Authorize both the returned phrases and approved capture text for the
+encoder. Return `nil` when the request is ambiguous or contains material
+the encoder may not see. A host can also use `Lemieux.Embeddings.new/2`
+with a callback and a revision-specific identifier.
+
+The example encodes approved passages before opening the graph transaction.
+A failed document batch leaves that entry unacknowledged. The graph binds
+the encoder ID, and a different or missing encoder cannot append to it.
+Provision a new graph when changing weights, preprocessing or dimensions.
+The lexical index receives `Lemieux.Memory.search_terms/1` terms so a word
+like “the” alone cannot trigger recall. A phrase with no terms is skipped.
+The encoder receives the approved phrase with its original wording.
+
+Calibrate `min_vector_score` against the graph's native score for each
+model. In a local three-passage check a question about a failed callback
+retrieved a corrected webhook policy at 0.60 with MiniLM and 0.78 with
+Nomic. The default 0.80 abstained with both models. Neither tuned setting
+added evidence on a cooking question. This small check illustrates the
+tradeoff. Validate on separate prompts before lowering the cutoff.
+
+Relations fuses lexical and vector rankings, then follows supersession
+links to the current decision. A retry checks the model and grant before
+reusing the preceding evidence. Receipts record the encoder identifier
+and the number of encoder calls. With the lexical setup that count is zero.
+
 ## Selection and receipts
 
 By default the newest eligible user task or tool observation supplies a lexical

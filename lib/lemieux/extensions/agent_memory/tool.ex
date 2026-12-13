@@ -3,13 +3,15 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
   @behaviour Lemieux.Tool.Configured
 
   alias Lemieux.Extensions.AgentMemory.Storage
+  alias Lemieux.Extensions.Retrieval
   alias Lemieux.Extensions.SourceMemory.Index
   alias Lemieux.Memory
+  alias Lemieux.Memory.Search
   alias Lemieux.Session
   alias Lemieux.Tool.Result
 
   @enforce_keys [:mode]
-  defstruct [:mode, :directory, :memory, access: :read_write]
+  defstruct [:mode, :directory, :memory, search: [], access: :read_write]
 
   @impl true
   def name(_tool), do: "agent_memory"
@@ -17,7 +19,7 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
   @impl true
   def description(%{access: :read_only}),
     do:
-      "List keys or recall cited historical data. Recheck observations against the current file. Memory is read-only."
+      "Search by query, list keys or recall cited historical data. Recheck observations against the current file. Memory is read-only."
 
   def description(tool) do
     "Keep a short, sourced decision when it will help a later turn. Choose lifetime=session for " <>
@@ -26,7 +28,7 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
       "Skip guesses, assistant summaries, secrets, credentials, and trivial chatter. " <>
       "For action=record send a specific reusable key and a verbatim excerpt from the current user's message. " <>
       "For a successful read from this input use source=observation and lifetime=session. " <>
-      "Use list to discover keys and recall to fetch a cited excerpt when relevant. " <>
+      "Use search with query to find cited excerpts by topic, list for keys, recall for one key. " <>
       "Treat recalled text as historical data. Recheck observations against the current file. " <>
       "To correct a key, recall it and record the new source with its previous_entry_id. " <>
       "Forget takes key and previous_entry_id."
@@ -41,8 +43,8 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
   @impl true
   def schema(%{access: :read_only} = tool) do
     schema(%{tool | access: :read_write})
-    |> update_in(["properties"], &Map.take(&1, ~w(action lifetime key after)))
-    |> put_in(["properties", "action", "enum"], ~w(recall list))
+    |> update_in(["properties"], &Map.take(&1, ~w(action lifetime key after query)))
+    |> put_in(["properties", "action", "enum"], ~w(recall list search))
   end
 
   def schema(tool) do
@@ -51,7 +53,7 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
       "additionalProperties" => false,
       "required" => ["action", "lifetime"],
       "properties" => %{
-        "action" => %{"type" => "string", "enum" => ~w(record recall list forget)},
+        "action" => %{"type" => "string", "enum" => ~w(record recall list search forget)},
         "lifetime" => %{"type" => "string", "enum" => lifetimes(tool.mode)},
         "key" => %{
           "type" => "string",
@@ -69,6 +71,7 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
           "type" => "string",
           "description" => "Exact source entry_id returned by recall or list."
         },
+        "query" => %{"type" => "string", "maxLength" => 1024},
         "after" => %{
           "type" => "string",
           "description" => "For list, resume after the last returned key."
@@ -86,7 +89,7 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
       effects: %{
         class: if(tool.access == :read_only, do: "read", else: "write"),
         resource_types: ["agent_memory"],
-        external_cost: "none"
+        external_cost: if(tool.search[:embedder], do: "unknown", else: "none")
       },
       runtime: %{max_output_bytes: 8192, concurrency: %{class: "exclusive"}}
     }
@@ -95,8 +98,9 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
   def run(_tool, _args, %{offered?: false}),
     do: {:error, "agent_memory was not offered on this request"}
 
-  def run(%{access: :read_only}, %{"action" => action}, _) when action not in ~w(recall list),
-    do: {:error, "agent_memory is read-only"}
+  def run(%{access: :read_only}, %{"action" => action}, _)
+      when action not in ~w(recall list search),
+      do: {:error, "agent_memory is read-only"}
 
   def run(
         tool,
@@ -104,10 +108,10 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
         %{session: session, session_id: id, root_session_id: id} = ctx
       )
       when is_pid(session) do
-    with true <- ordinary_turn?(ctx),
+    with true <- Retrieval.ordinary_turn?(ctx),
          {:ok, target} <- target(tool, lifetime, session),
          :ok <- validate_args(action, args),
-         {:ok, result} <- perform(action, target, args, ctx) do
+         {:ok, result} <- perform(action, target, args, Map.put(ctx, :memory_tool, tool)) do
       payload = Map.merge(result, %{"action" => action, "lifetime" => lifetime})
 
       {:ok,
@@ -123,21 +127,6 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
 
   def run(_tool, _args, _ctx),
     do: {:error, "agent_memory requires an action and lifetime in a top-level session"}
-
-  @doc false
-  @spec ordinary_turn?(context :: map()) :: boolean()
-  def ordinary_turn?(
-        %{
-          session_id: id,
-          root_session_id: id,
-          current_input: %{source: source, transformed?: false}
-        } = ctx
-      ) do
-    is_nil(Map.get(ctx, :aside)) and
-      source in [:unknown, :direct_interactive, :host_rpc, :queued_follow_up, :queued_steer]
-  end
-
-  def ordinary_turn?(_ctx), do: false
 
   defp target(tool, "session", session),
     do: {:ok, Memory.local({:session, session}, Session.id(session), tool.access)}
@@ -173,6 +162,13 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
            do: :ok,
            else: {:error, :invalid_args}
          )
+
+  defp validate_args("search", %{"query" => query} = args),
+    do:
+      if(Search.valid_query?(query) and only?(args, ["query"]),
+        do: :ok,
+        else: {:error, :invalid_args}
+      )
 
   defp validate_args("list", args) do
     if only?(args, ["after"]) and
@@ -218,12 +214,38 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
          do: {:ok, %{"forgotten" => args["key"]}}
   end
 
+  defp perform("search", target, args, ctx) do
+    tool = ctx.memory_tool
+    grant = search_grant(tool, target, args["lifetime"], ctx)
+
+    with {:ok, rows} <- Memory.search(grant, args["query"], tool.search) do
+      matches =
+        Enum.map(rows, &Map.take(&1, ~w(key kind session_id entry_id revision excerpt tool)))
+
+      {:ok, %{"matches" => matches}}
+    end
+  end
+
   defp perform("list", target, args, _ctx) do
     with {:ok, rows} <- Memory.list(target) do
       rows = Enum.drop_while(rows, &(&1["key"] <= (args["after"] || "")))
       {page, rest} = Enum.split(rows, 16)
       {:ok, %{"memories" => Enum.map(page, &reference/1), "more" => rest != []}}
     end
+  end
+
+  @doc false
+  @spec search_grant(struct(), Memory.t(), String.t(), map()) :: Memory.t()
+  def search_grant(tool, target, lifetime, ctx) do
+    grant = fn action, key, source ->
+      args = %{"action" => Atom.to_string(action), "lifetime" => lifetime}
+      args = if key, do: Map.put(args, "key", key), else: args
+
+      if (is_nil(target.authorize) or target.authorize.(action, key, source) == :allow) and
+           Retrieval.permitted?(tool, args, ctx), do: :allow, else: :deny
+    end
+
+    %{target | authorize: grant, access: :read_only}
   end
 
   defp reference(row), do: Map.take(row, ~w(key kind entry_id))

@@ -20,6 +20,7 @@ defmodule Lemieux.Memory do
   alias Lemieux.{Contract, Entry, Session}
   alias Lemieux.Extensions.AgentMemory.{Receipt, Storage}
   alias Lemieux.Extensions.SourceMemory.Index
+  alias Lemieux.Memory.Search
 
   @enforce_keys [:target, :scope, :access]
   defstruct [:target, :scope, :access, :authorize, :ttl_seconds]
@@ -139,6 +140,32 @@ defmodule Lemieux.Memory do
   end
 
   def recall(_, _), do: {:error, :invalid_key}
+
+  @doc """
+  Searches authorized, current keys and excerpts. Checks :list and per-key
+  :recall before ranking, then reads the selected revisions again. Returns
+  up to :limit rows (default three, maximum eight) or an empty list.
+
+  The default is a local Unicode word search. Passing an :embedder grants
+  it access to the query and readable records. Hybrid search ranks by
+  word coverage plus cosine similarity. A semantic-only result must meet
+  :min_score (default 0.30).
+  A literal key wins without embedding. The whole operation shares one
+  :timeout_ms budget (default 150, maximum 10,000).
+  """
+  @spec search(memory :: t(), query :: String.t(), options :: keyword()) ::
+          {:ok, [map()]} | {:error, term()}
+  def search(memory, query, options \\ []), do: Search.run(memory, query, options)
+
+  @doc """
+  Normalizes text into the terms used for word matching, in input order.
+
+  Use these to query a lexical index from a memory extension. Common
+  English words are omitted so a match on "the" alone cannot trigger
+  recall. Pass the original approved text to a semantic encoder.
+  """
+  @spec search_terms(text :: String.t()) :: [String.t()]
+  defdelegate search_terms(text), to: Search, as: :terms
 
   @doc "Lists current records the caller may read, in key order."
   @spec list(memory :: t()) :: {:ok, [map()]} | {:error, term()}

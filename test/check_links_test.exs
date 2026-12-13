@@ -7,7 +7,8 @@ defmodule CheckLinksTest do
   alias Lemieux.Scripts.CheckLinks
 
   @files %{
-    "README.md" => "# Read me\n\n[guide](docs/guide.md#second-part) [root](/docs/guide.md)\n",
+    "README.md" =>
+      "# Read me\n\n[guide](docs/guide.md#second-part) [root](/docs/guide.md) [arcana](https://github.com/houllette/lemieux_arcana)\n",
     "docs/guide.md" =>
       "# Guide\n\n## Second part\n\n[here](#guide) [examples](../examples/) [image](../assets/pic.png)\n\n[later]: guide.md#second-part\n\nSee https://github.com/houllette/lemieux/blob/main/docs/guide.md#second-part.\n\n```sh\n[not a link](nowhere.md)\n```\n",
     "examples/run.exs" => "IO.puts(:ok)\n",

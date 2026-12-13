@@ -7,6 +7,31 @@ defmodule Standing.Retrieval do
   alias Lemieux.Extensions.{AgentMemory, SourceMemory}
   alias Lemieux.Memory
 
+  @doc "Frozen questions and expected values. A nil answer requires abstention."
+  @spec questions() :: [{String.t(), String.t() | nil}]
+  def questions do
+    [
+      {"Use print.format", "quartz"},
+      {"Show test.command", "verify"},
+      {"Set queue.delay", "jitter"},
+      {"Prepare press exports", "quartz"},
+      {"Run checks", "verify"},
+      {"Configure retry backoff", "jitter"},
+      {"How should we publish the proofs?", "quartz"},
+      {"Validate this patch", "verify"},
+      {"Space out failed attempts", "jitter"},
+      {"Which output for the printer?", "quartz"},
+      {"Execute the suite", "verify"},
+      {"Handle transient failures", "jitter"},
+      {"Summarize the garden", nil},
+      {"Print the word hello", nil},
+      {"Run a marathon", nil},
+      {"Retry the test", nil},
+      {"How many proofs were printed?", nil},
+      {"Which checks failed?", nil}
+    ]
+  end
+
   @spec policy(
           memory :: Memory.t(),
           strategy :: :exact | :lexical | {:embedding, String.t(), function()}

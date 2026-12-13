@@ -235,7 +235,7 @@ defmodule Lemieux.Extensions.PermissionsTest do
       ctx = context(dir, descriptor)
       call = fn action -> %{id: "m", name: "agent_memory", arguments: %{"action" => action}} end
 
-      for action <- ["list", "recall"] do
+      for action <- ["list", "recall", "search"] do
         assert :allow = Permissions.check(state(mode: :read_only), call.(action), ctx)
         assert {:pending, _} = Permissions.check(state(ask: ["agent_memory"]), call.(action), ctx)
       end

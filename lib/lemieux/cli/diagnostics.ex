@@ -155,7 +155,10 @@ defmodule Lemieux.CLI.Diagnostics do
         %{"mode" => "off", "recall_keys" => []}
 
       applied ->
-        Map.take(applied["options"], ~w(mode recall_keys required access max_bytes timeout_ms))
+        Map.take(
+          applied["options"],
+          ~w(mode recall_keys required access max_bytes timeout_ms automatic_recall embedder)
+        )
     end
   end
 

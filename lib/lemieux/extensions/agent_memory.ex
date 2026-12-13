@@ -26,21 +26,31 @@ defmodule Lemieux.Extensions.AgentMemory do
   storage remains local. With required read-only keys, set `:context_only`
   to supply just those keys without adding tools or commands. Manage named grants through the host API.
 
+  Search works on authorized keys and excerpts without a second store.
+  Passing :embedder (a Lemieux.Embeddings value) permits embedding readable
+  records and queries. For project mode :automatic_recall can select one
+  unambiguous decision on a fresh user task. It yields to exact keys and
+  session continuity. Automatic cosine matches require :min_score (0.75
+  by default). Evaluate on your own tasks before enabling automatic search.
+
   Receipts use `Lemieux.Extensions.SourceMemory`. Forgetting changes future
   recall; the original transcript and earlier dispatches have their own lifetime.
   """
   @behaviour Lemieux.Extension
   import Kernel, except: [apply: 2]
 
+  alias Lemieux.Embeddings
   alias Lemieux.Extensions.AgentMemory.{Storage, Tool}
+  alias Lemieux.Extensions.Retrieval
   alias Lemieux.Extensions.SourceMemory
   alias Lemieux.Extensions.SourceMemory.Index
   alias Lemieux.Extensions.Workflow
   alias Lemieux.Harness
-  alias Lemieux.Hooks
   alias Lemieux.Memory
+  alias Lemieux.Memory.Search
   alias Lemieux.Session
-  alias Lemieux.Tool.Descriptor
+
+  @namespace "agent_memory.recall"
 
   @impl true
   def init(opts) do
@@ -49,6 +59,9 @@ defmodule Lemieux.Extensions.AgentMemory do
              :mode,
              :directory,
              :memory,
+             :embedder,
+             automatic_recall: false,
+             min_score: 0.75,
              context_only: false,
              recall_keys: [],
              commands: [],
@@ -60,7 +73,7 @@ defmodule Lemieux.Extensions.AgentMemory do
          mode when mode in [:session, :project] <- opts[:mode],
          true <- valid_target?(mode, opts[:directory], opts[:memory], opts[:commands]),
          true <- valid_keys?(mode, opts[:recall_keys]),
-         true <- is_list(opts[:commands]) and valid_context?(opts),
+         true <- is_list(opts[:commands]) and valid_context?(opts) and valid_search?(opts),
          true <- opts[:access] in [:read_only, :read_write],
          true <- is_boolean(opts[:required]) and (not opts[:required] or opts[:recall_keys] != []),
          true <- is_nil(opts[:max_bytes]) or opts[:max_bytes] in 1..65_536,
@@ -72,8 +85,11 @@ defmodule Lemieux.Extensions.AgentMemory do
            mode: mode,
            directory: opts[:directory],
            access: access(opts),
+           search: [embedder: opts[:embedder], timeout_ms: opts[:timeout_ms]],
            memory: opts[:memory]
          },
+         automatic: opts[:automatic_recall],
+         threshold: opts[:min_score],
          context_only: opts[:context_only],
          required: opts[:required],
          max_bytes: opts[:max_bytes] || if(opts[:recall_keys] == [], do: 2048, else: 16_384),
@@ -86,6 +102,16 @@ defmodule Lemieux.Extensions.AgentMemory do
       _invalid -> {:error, :invalid_agent_memory_configuration}
     end
   end
+
+  defp valid_search?(opts) do
+    (is_nil(opts[:embedder]) or is_struct(opts[:embedder], Embeddings)) and
+      is_number(opts[:min_score]) and opts[:min_score] > 0 and opts[:min_score] <= 1 and
+      valid_automatic?(opts[:automatic_recall], opts)
+  end
+
+  defp valid_automatic?(false, opts), do: not opts[:context_only] or is_nil(opts[:embedder])
+  defp valid_automatic?(true, opts), do: opts[:mode] == :project and not opts[:context_only]
+  defp valid_automatic?(_, _), do: false
 
   defp valid_context?(opts) do
     opts[:context_only] == false or
@@ -107,15 +133,21 @@ defmodule Lemieux.Extensions.AgentMemory do
   end
 
   @impl true
-  def describe(state),
-    do: %{
+  def describe(state) do
+    encoder = state.tool.search[:embedder]
+
+    %{
       "mode" => Atom.to_string(state.tool.mode),
       "recall_keys" => state.keys,
       "access" => if(state.tool.access == :read_only, do: "read-only", else: "read-write"),
       "required" => state.required,
       "max_bytes" => state.max_bytes,
-      "timeout_ms" => state.timeout_ms
+      "timeout_ms" => state.timeout_ms,
+      "automatic_recall" => if(state.automatic, do: true),
+      "embedder" => encoder && encoder.id
     }
+    |> Map.reject(fn {_, value} -> is_nil(value) end)
+  end
 
   @doc "Whether a name is a bounded, portable agent-memory key."
   @spec valid_key?(key :: term()) :: boolean()
@@ -150,7 +182,7 @@ defmodule Lemieux.Extensions.AgentMemory do
 
   defp prepare(request, ctx, state) do
     cond do
-      Tool.ordinary_turn?(ctx) ->
+      Retrieval.ordinary_turn?(ctx) ->
         prepare_ordinary(request, ctx, state)
 
       state.required and is_nil(ctx[:aside]) and ctx.session_id == ctx.root_session_id ->
@@ -245,8 +277,43 @@ defmodule Lemieux.Extensions.AgentMemory do
         keys
       )
     else
+      [] when state.automatic -> automatic(request, ctx, state)
       _ -> {:ok, request}
     end
+  end
+
+  defp automatic(request, ctx, %{tool: tool} = state) do
+    memory = Tool.durable(tool)
+    scope = Memory.scope(memory)
+    epoch = if encoder = tool.search[:embedder], do: encoder.id, else: "lexical"
+    grant = Tool.search_grant(tool, memory, "project", ctx)
+
+    SourceMemory.prepare(request, ctx,
+      namespace: @namespace,
+      timeout_ms: state.timeout_ms,
+      max_bytes: state.max_bytes,
+      select: fn trigger, context -> select(trigger, context, state, grant) end,
+      authorize: fn _ -> {:ok, scope, "search:" <> epoch, nil} end,
+      lookup: fn ^scope, batch, nil -> Memory.recall(grant, batch) end
+    )
+  end
+
+  defp select(trigger, ctx, state, grant) do
+    with {:ok, query} <- Retrieval.query(trigger, ctx),
+         args = %{"action" => "search", "query" => query, "lifetime" => "project"},
+         true <- Retrieval.permitted?(state.tool, args, ctx) do
+      automatic_pins(ctx, state, grant, query)
+    else
+      false -> :deny
+      :skip -> :skip
+    end
+  end
+
+  defp automatic_pins(%{retry: %{}} = ctx, _, _, _), do: Retrieval.previous(ctx, @namespace)
+
+  defp automatic_pins(_, state, grant, query) do
+    opts = Keyword.put(state.tool.search, :min_score, state.threshold)
+    with {:ok, rows} <- Search.select(grant, query, opts, :automatic), do: Retrieval.pins(rows)
   end
 
   defp missing_decisions([], _entries, _session), do: []
@@ -278,7 +345,7 @@ defmodule Lemieux.Extensions.AgentMemory do
     scope = Memory.scope(memory)
 
     SourceMemory.prepare(request, ctx,
-      namespace: "agent_memory.recall",
+      namespace: @namespace,
       trigger: :input,
       required: state.required,
       max_bytes: state.max_bytes,
@@ -297,15 +364,9 @@ defmodule Lemieux.Extensions.AgentMemory do
   # A passive read must pass the hooks an explicit lookup would meet.
   # It cannot park an approval while assembling an unattended request.
   defp permitted?(tool, lifetime, keys, ctx) do
-    descriptor = Descriptor.to_map(Lemieux.Tool.descriptor(tool))
-    context = Map.merge(ctx, %{approval_mode: :deny, tool_descriptor: descriptor})
-
     Enum.all?(keys, fn key ->
       args = %{"action" => "recall", "lifetime" => Atom.to_string(lifetime), "key" => key}
-      call = %{id: "recall-" <> Lemieux.ID.generate(), name: "agent_memory", arguments: args}
-
-      Hooks.before_tool_call(context.hooks, call, Map.put(context, :call_id, call.id)) ==
-        {:ok, args}
+      Retrieval.permitted?(tool, args, ctx)
     end)
   end
 end

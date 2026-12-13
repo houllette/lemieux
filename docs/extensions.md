@@ -646,6 +646,60 @@ to capture approved transcript entries and retrieve current, cited decisions
 from its authorized project graph. The example exercises corrections, forks,
 provider retries and revocation with a tool-free scripted provider.
 
+### Search an authorized document collection
+
+Use `Lemieux.Extensions.Knowledge` when a task needs reference material
+from a handbook, runbook or other published collection. A document
+citation identifies a document, passage, locator and content revision.
+A [saved decision](agent-memory.md) instead cites the user or operator
+who established a constraint. Each can be withdrawn independently.
+
+Try the [offline handbook](../examples/knowledge.exs) with
+`mix run examples/knowledge.exs`. To use PostgreSQL and pgvector,
+mount the separate [Arcana extension](https://github.com/houllette/lemieux_arcana)
+in an application with a supervised Ecto repo, or
+[connect its server to lmx](mcp.md#search-a-handbook-with-arcana).
+
+```elixir
+{:ok, harness} = Lemieux.Harness.assemble(Lemieux.Harness.new(), [
+  {Lemieux.Extensions.Knowledge,
+   source: {MyApp.Handbook, authorized_corpus},
+   scope: corpus_id,
+   epoch: access_policy_revision,
+   authorize: fn context ->
+     MyApp.Access.may_read_handbook(context.session_id, corpus_id)
+   end,
+   retrieval: :tool, max_results: 3, max_bytes: 8192, timeout_ms: 1500}
+])
+```
+
+Implement `Lemieux.Extensions.Knowledge.Source` with `search/3` and
+`fetch/2`. The host authenticates the principal and binds the corpus before
+assembly. Return `:allow` only for sessions entitled to the entire bound
+corpus. Filter before ranking and check access on each read. Use an opaque,
+stable scope and change the epoch with policy, model or index changes.
+The application owns ingestion, supervision, credentials, deletion and
+inference budgets. Installing Lemieux adds no document database.
+
+| Retrieval mode | When it reads | What the model gets |
+| --- | --- | --- |
+| `:tool` (default) | On an approved tool call | `knowledge_search` returns short previews. `knowledge_fetch` checks the key and revision before returning a full passage. |
+| `:automatic` | On a new, eligible user prompt | One bounded block of cited JSON in that request, with no extra tools. |
+| `:both` | Both paths | The automatic block and tools for follow-up questions. |
+
+Automatic reads run the search and per-passage fetch policy checks. They
+cannot wait for a human approval. A retry rechecks authorization, the prior
+dispatch and the exact passage bytes. Inspect the receipt with
+`Lemieux.Memory.receipt(session, request_id, "knowledge")` to distinguish
+a proposal from delivery. An unavailable, changed or oversized batch adds
+nothing. The agent can proceed without it, so the host should separately
+gate any workflow requiring specific evidence.
+
+Treat text and locators as untrusted data. Send only approved content to
+the answering model. Explicit tool output becomes part of the transcript.
+A request-local block can still appear in configured evidence capture,
+model logs or replies. Restrict retention accordingly.
+
 ### Deny a tool call
 
 Use a hook for execution policy. A library host can pass:

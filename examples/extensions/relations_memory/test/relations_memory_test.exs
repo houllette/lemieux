@@ -29,6 +29,96 @@ defmodule RelationsMemoryTest do
     %{store: store, supervisor: sup, opts: opts, graph: graph}
   end
 
+  test "incidental English words cannot select unrelated evidence", c do
+    seed(c)
+
+    for question <- ["The best cake", "Which fruit is best?", "the and a"] do
+      {_result, [request]} = run(c, question, [Scripted.complete("done")])
+      assert context_text(request) == ""
+    end
+  end
+
+  test "vector-only paraphrase finds the correction; wrong embedding space and failed encoder abstain",
+       c do
+    parent = self()
+
+    encoder =
+      Lemieux.Embeddings.new("fixture-v1", fn kind, [text] ->
+        send(parent, {kind, text})
+        vector = if text in [@first, "pace attempts"], do: [1.0, 0.0], else: [0.0, 1.0]
+        {:ok, [vector]}
+      end)
+
+    assert :ok = RelationsMemory.install(c.graph, encoder, 2)
+    assert {:error, _} = RelationsMemory.init(Keyword.put(c.opts, :embedder, encoder))
+
+    query = fn
+      %{type: :user, payload: %{"text" => text}} -> text
+      _ -> nil
+    end
+
+    c = %{
+      c
+      | opts: Keyword.merge(c.opts, embedder: encoder, query: query, min_vector_score: 0.99)
+    }
+
+    seed(c)
+    assert_receive {:document, @first}
+    assert_receive {:document, @correction}
+    {result, [request]} = run(c, "pace attempts", [Scripted.complete("done")])
+    assert_receive {:query, "pace attempts"}
+    assert context_text(request) =~ "quartz"
+    refute context_text(request) =~ "amber"
+    assert receipt(c, result)["embedder"] == "fixture-v1"
+    assert {:ok, []} == Recall.search(c.graph, "pace attempts")
+    other = %{encoder | id: "fixture-v2"}
+    assert {:error, :model_mismatch} = RelationsMemory.install(c.graph, other, 2)
+
+    for bad <- [other, %{encoder | encode: fn _, _ -> {:error, :unavailable} end}] do
+      failed = %{c | opts: Keyword.put(c.opts, :embedder, bad)}
+      {result, [request]} = run(failed, @task, [Scripted.complete("done")])
+      assert context_text(request) == ""
+      assert receipt(failed, result)["outcome"] == "unavailable"
+    end
+  end
+
+  test "a failed embedding or missing encoder cannot advance a capture cursor or leave a lexical row",
+       c do
+    encoder = Lemieux.Embeddings.new("offline", fn _, _ -> {:error, :offline} end)
+    assert :ok = RelationsMemory.install(c.graph, encoder, 2)
+    {result, _} = run(c, @first, [Scripted.complete("ok")], harness: Harness.new())
+    parent = self()
+
+    ack = fn seq ->
+      send(parent, {:ack, seq})
+      :ok
+    end
+
+    for unavailable <- [encoder, nil] do
+      assert {:error, _} =
+               Capture.catch_up(
+                 c.store,
+                 result.session_id,
+                 c.graph,
+                 -1,
+                 &capture/2,
+                 ack,
+                 unavailable
+               )
+
+      assert {:ok, []} = Recall.search(c.graph, "exponential")
+    end
+
+    refute_receive {:ack, _}, 30
+    fixed = %{encoder | encode: fn _, _ -> {:ok, [[1.0, 0.0]]} end}
+
+    assert {:ok, _} =
+             Capture.catch_up(c.store, result.session_id, c.graph, -1, &capture/2, ack, fixed)
+
+    assert_receive {:ack, _}
+    assert {:ok, [_]} = Recall.search(c.graph, "exponential")
+  end
+
   test "a fresh tool-free request acts on the correction with a citation; unrelated and disabled controls select nothing",
        c do
     seed(c)

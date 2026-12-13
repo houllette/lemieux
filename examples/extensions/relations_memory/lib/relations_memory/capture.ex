@@ -7,6 +7,7 @@ defmodule RelationsMemory.Capture do
   """
   alias Lemieux.{Contract, Entry, Store}
   alias Relations.{Decision, Evidence, Passage}
+  alias RelationsMemory.Vectors
 
   @type decision :: %{
           required(:id) => String.t(),
@@ -36,8 +37,22 @@ defmodule RelationsMemory.Capture do
           policy :: policy(),
           ack :: (integer() -> :ok | {:error, term()})
         ) :: {:ok, integer()} | {:error, term()}
-  def catch_up(store, session_id, graph, cursor, policy, ack) do
-    with {:ok, entries} <- Store.read(store, session_id) do
+  def catch_up(store, session_id, graph, cursor, policy, ack),
+    do: catch_up(store, session_id, graph, cursor, policy, ack, nil)
+
+  @doc "Project approved text into a model-bound graph. Encode before acquiring the write transaction."
+  @spec catch_up(
+          store :: Store.t(),
+          session_id :: String.t(),
+          graph :: Relations.db(),
+          cursor :: integer(),
+          policy :: policy(),
+          ack :: (integer() -> :ok | {:error, term()}),
+          embedder :: Lemieux.Embeddings.t() | nil
+        ) ::
+          {:ok, integer()} | {:error, term()}
+  def catch_up(store, session_id, graph, cursor, policy, ack, embedder) do
+    with :ok <- Vectors.check(graph, embedder), {:ok, entries} <- Store.read(store, session_id) do
       fork = Enum.find(Enum.reverse(entries), &(&1.type == :fork))
       after_seq = if fork, do: max(cursor, fork.seq), else: cursor
 
@@ -46,7 +61,8 @@ defmodule RelationsMemory.Capture do
       |> Enum.reduce_while({:ok, after_seq}, fn entry, _acc ->
         result =
           if eligible?(entry) do
-            with :ok <- capture(entry, session_id, graph, policy, fork), do: ack.(entry.seq)
+            with :ok <- capture(entry, session_id, graph, policy, fork, embedder),
+                 do: ack.(entry.seq)
           else
             :ok
           end
@@ -59,23 +75,26 @@ defmodule RelationsMemory.Capture do
     end
   end
 
-  defp capture(entry, session, graph, policy, fork) do
+  defp capture(entry, session, graph, policy, fork, embedder) do
     case policy.(session, entry) do
       {:keep, text, decision} when is_binary(text) ->
         revision = Contract.sha256(Entry.encode!(entry))
         ref = {session, revision, entry.id}
 
-        case Relatex.transaction(graph, fn tx ->
-               with {:ok, content} <- content(tx, entry, session, text, fork),
-                    {:ok, _} <- Passage.put(tx, ref, content),
-                    :ok <- record_decision(tx, ref, text, decision) do
-                 :ok
-               else
-                 {:error, reason} -> Relatex.rollback(tx, reason)
-               end
-             end) do
-          {:ok, :ok, _bookmark} -> :ok
-          {:error, _} = error -> error
+        with {:ok, vector} <- Vectors.encode(embedder, :document, text) do
+          case Relatex.transaction(graph, fn tx ->
+                 with :ok <- Vectors.check(tx, embedder),
+                      {:ok, content} <- content(tx, entry, session, text, fork),
+                      {:ok, _} <- Passage.put(tx, ref, content, vector: vector),
+                      :ok <- record_decision(tx, ref, text, decision) do
+                   :ok
+                 else
+                   {:error, reason} -> Relatex.rollback(tx, reason)
+                 end
+               end) do
+            {:ok, :ok, _bookmark} -> :ok
+            {:error, _} = error -> error
+          end
         end
 
       :skip ->

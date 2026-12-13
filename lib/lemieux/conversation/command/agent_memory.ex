@@ -10,18 +10,21 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   alias Lemieux.CLI.Sanitize
   alias Lemieux.Conversation.Dispatch
   alias Lemieux.Extensions.AgentMemory.{Storage, Tool}
+  alias Lemieux.Memory
   alias Lemieux.Session
 
-  @usage "/agent-memory list session|project · show SCOPE KEY · set SCOPE KEY TEXT · replace SCOPE KEY ENTRY_ID TEXT · forget SCOPE KEY ENTRY_ID · status SCOPE · prune SCOPE"
+  @usage "/agent-memory list session|project · search SCOPE QUERY · review project · show SCOPE KEY · set SCOPE KEY TEXT · replace SCOPE KEY ENTRY_ID TEXT · forget SCOPE KEY ENTRY_ID · status SCOPE · prune SCOPE"
 
   @impl true
   def spec do
     %{
       name: "agent-memory",
-      description: "inspect, set, correct or forget saved decisions",
+      description: "search, inspect, set, correct or forget saved decisions",
       accepts_arguments?: true,
       action: {:agent_memory_list, "session"},
       actions: [
+        {:agent_memory_search, "SCOPE", "QUERY"},
+        {:agent_memory_review, "project"},
         {:agent_memory_status, "SCOPE"},
         {:agent_memory_prune, "SCOPE"},
         {:agent_memory_set, "SCOPE", "KEY", "TEXT", nil, nil},
@@ -30,6 +33,8 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
       ],
       subcommands: [
         {"list SCOPE", {:agent_memory_list, "session"}},
+        {"search SCOPE QUERY", {:agent_memory_search, "SCOPE", "QUERY"}},
+        {"review project", {:agent_memory_review, "project"}},
         {"show SCOPE KEY", {:agent_memory_show, "SCOPE", "KEY"}},
         {"status SCOPE", {:agent_memory_status, "SCOPE"}},
         {"prune SCOPE", {:agent_memory_prune, "SCOPE"}},
@@ -50,6 +55,11 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
 
   defp parse_words(["list", scope], _) when scope in ~w(session project),
     do: [{:agent_memory_list, scope}]
+
+  defp parse_words(["search", scope | [_ | _] = words], _) when scope in ~w(session project),
+    do: [{:agent_memory_search, scope, Enum.join(words, " ")}]
+
+  defp parse_words(["review", "project"], _), do: [{:agent_memory_review, "project"}]
 
   defp parse_words(["status", scope], _) when scope in ~w(session project),
     do: [{:agent_memory_status, scope}]
@@ -128,13 +138,40 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
         {:ok, data |> JSON.encode!() |> Sanitize.json()}
 
       {:ok, data} ->
-        {:ok, render(data, elem(action, 1))}
+        {:ok, render_action(data, action)}
     end
   end
 
   defp operation(target, {:agent_memory_list, _scope}) do
     with {:ok, rows} <- Storage.list(target),
          do: {:ok, Enum.map(rows, &Map.delete(&1, "excerpt"))}
+  end
+
+  defp operation(target, {:agent_memory_search, scope, query}) do
+    with {:ok, rows} <-
+           Memory.search(Memory.local(target, scope, :read_only), query,
+             limit: 8,
+             timeout_ms: 1000
+           ),
+         do: {:ok, Enum.map(rows, &Map.delete(&1, "scope"))}
+  end
+
+  defp operation(target, {:agent_memory_review, scope}) do
+    grant = Memory.local(target, scope, :read_only)
+
+    with {:ok, proposals} <- Memory.Review.propose(grant) do
+      # These are candidates for a person to compare. Never send a
+      # suggested withdrawal to the model or apply it on their behalf.
+      rows =
+        for %{kind: kind, retire: old, keep: new} <- proposals do
+          %{
+            "reason" => Atom.to_string(kind),
+            "records" => Enum.map([old, new], &Map.delete(&1, "scope"))
+          }
+        end
+
+      {:ok, rows}
+    end
   end
 
   defp operation(target, {:agent_memory_show, _, key}), do: Storage.recall(target, key)
@@ -153,6 +190,22 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   defp operation(target, {:agent_memory_forget, _, key, id}) do
     with :ok <- Storage.forget(target, key, id), do: {:ok, %{"forgotten" => key}}
   end
+
+  defp render_action([], {:agent_memory_search, _, _}), do: "No matching memories."
+
+  defp render_action([], {:agent_memory_review, _}),
+    do: "No duplicates or version conflicts found."
+
+  defp render_action(data, action), do: render(data, elem(action, 1))
+
+  defp render([%{"records" => _} | _] = groups, scope) do
+    Enum.map_join(groups, "\n\n", fn group ->
+      "Possible " <> group["reason"] <> "\n" <> render(group["records"], scope)
+    end)
+  end
+
+  defp render([%{"excerpt" => _} | _] = rows, scope),
+    do: Enum.map_join(rows, "\n\n", &render(&1, scope))
 
   defp render([], scope), do: "No saved #{scope} memories."
   defp render(rows, _) when is_list(rows), do: Enum.map_join(rows, "\n", &reference/1)

@@ -282,6 +282,8 @@ defmodule Lemieux.CLI.Options do
     recall_key: [:string, :keep],
     require_recall_key: [:string, :keep],
     memory_access: :string,
+    memory_auto: :boolean,
+    memory_embedder: :string,
     memory_max_bytes: :integer,
     memory_timeout_ms: :integer
   ]

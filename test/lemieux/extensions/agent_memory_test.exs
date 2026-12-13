@@ -373,6 +373,143 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
     refute File.exists?(c.index)
   end
 
+  test "read-only search finds citations without knowing keys and respects per-key denials", c do
+    {:ok, _} = Storage.set({:project, c.index}, @key, @old)
+    {:ok, _} = Storage.set({:project, c.index}, "private", "Keep nightly exports private.")
+
+    call =
+      Scripted.tool_call("find", "agent_memory", %{
+        "action" => "search",
+        "lifetime" => "project",
+        "query" => "nightly exports"
+      })
+
+    provider = Scripted.new([call, done()])
+    options = opts(c, provider, access: :read_only)
+
+    policy = fn
+      %{arguments: %{"action" => "recall", "key" => "private"}}, _ -> {:deny, "no"}
+      _, _ -> :allow
+    end
+
+    {:ok, answer} =
+      Lemieux.run(
+        "What was our convention?",
+        Keyword.update!(options, :harness, &Harness.append_hooks(&1, before_tool_call: policy))
+      )
+
+    assert [%{"key" => @key, "excerpt" => @old, "revision" => revision}] =
+             result(answer)["matches"]
+
+    assert byte_size(revision) == 64
+    assert [_, second] = Scripted.requests(provider)
+
+    refute Enum.any?(
+             second.entries,
+             &(&1.type == :tool_result and &1.payload["output"] =~ "Keep nightly exports private")
+           )
+
+    assert tool_result(answer)["metadata"]["evidence_origin"] == "derived"
+  end
+
+  test "automatic selection is bounded and opt-in, with explicit pins taking precedence", c do
+    {:ok, _} = Storage.set({:project, c.index}, @key, @old)
+    {:ok, _} = Storage.set({:project, c.index}, "tests", "Check with violet")
+    {_, [plain]} = run(c, "nightly exports", [done()])
+    refute has_injection?(plain)
+    {_, [auto]} = run(c, "nightly exports", [done()], automatic_recall: true)
+    assert has_injection?(auto)
+    assert inspect(auto.entries) =~ "quartz"
+    {_, [single]} = run(c, "exports worldwide", [done()], automatic_recall: true)
+    refute has_injection?(single)
+
+    {_, [pinned]} =
+      run(c, "nightly exports", [done()], automatic_recall: true, recall_keys: ["tests"])
+
+    assert inspect(pinned.entries) =~ "violet"
+    refute inspect(pinned.entries) =~ "quartz"
+    {_, [over]} = run(c, "nightly exports", [done()], automatic_recall: true, max_bytes: 32)
+    refute has_injection?(over)
+  end
+
+  test "automatic recall skips a shared topic and near ties across the threshold", c do
+    {:ok, _} = Storage.set({:project, c.index}, @key, @old)
+    {:ok, _} = Storage.set({:project, c.index}, "check", "Test with violet")
+    {_, [weak]} = run(c, "Who owns nightly exports?", [done()], automatic_recall: true)
+    refute has_injection?(weak)
+
+    encoder =
+      Lemieux.Embeddings.new("close", fn
+        :query, _ -> {:ok, [[1, 0]]}
+        :document, _ -> {:ok, [[0.8, 0.6], [0.74, 0.67]]}
+      end)
+
+    {_, [close]} = run(c, "another task", [done()], automatic_recall: true, embedder: encoder)
+    refute has_injection?(close)
+  end
+
+  test "automatic retrieval refuses a denied search and never embeds attached context", c do
+    {:ok, _} = Storage.set({:project, c.index}, @key, @old)
+    parent = self()
+
+    encoder =
+      Lemieux.Embeddings.new("spy", fn _, texts ->
+        send(parent, {:seen, texts})
+        {:ok, [[1]]}
+      end)
+
+    for {hooks, ranges} <- [{[before_tool_call: fn _, _ -> {:deny, "no"} end], nil}, {[], []}] do
+      provider = Scripted.new([done()])
+      opts = opts(c, provider, automatic_recall: true, embedder: encoder)
+
+      {:ok, session} =
+        Lemieux.start_session(Keyword.update!(opts, :harness, &Harness.append_hooks(&1, hooks)))
+
+      assert {:ok, _} =
+               Session.await(
+                 session,
+                 "nightly exports",
+                 if(ranges, do: [authored_ranges: ranges], else: [])
+               )
+
+      assert [req] = Scripted.requests(provider)
+      refute has_injection?(req)
+    end
+
+    refute_receive {:seen, _}, 30
+  end
+
+  @tag capture_log: true
+  test "automatic retry checks the original selection and never re-embeds", c do
+    {:ok, _} = Storage.set({:project, c.index}, @key, @old)
+    parent = self()
+
+    embedder =
+      Lemieux.Embeddings.new("model", fn intent, _ ->
+        send(parent, {:embedding, intent})
+        {:ok, [[1]]}
+      end)
+
+    provider = Scripted.new([Scripted.stream_timeout(), done()])
+    options = opts(c, provider, automatic_recall: true, embedder: embedder)
+
+    assert {:ok, _} =
+             Lemieux.run(
+               "publish proofs",
+               Keyword.put(options, :provider_retry,
+                 max_attempts: 1,
+                 base_delay_ms: 1,
+                 max_delay_ms: 1
+               )
+             )
+
+    assert [one, two] = Scripted.requests(provider)
+    assert has_injection?(one) and has_injection?(two)
+    assert_receive {:embedding, :query}
+    assert_receive {:embedding, :document}
+    refute_receive {:embedding, _}, 30
+  end
+
   defp opts(c, provider, overrides) do
     mode = Keyword.get(overrides, :mode, :project)
 
@@ -385,7 +522,11 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
 
     {:ok, h} =
       Harness.assemble(Harness.new(tools: Keyword.get(overrides, :tools, [])), [
-        {AgentMemory, spec}
+        {AgentMemory,
+         Keyword.merge(
+           spec,
+           Keyword.take(overrides, [:automatic_recall, :access, :embedder, :max_bytes])
+         )}
       ])
 
     [

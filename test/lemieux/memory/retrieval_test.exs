@@ -37,30 +37,9 @@ defmodule Lemieux.Memory.RetrievalTest do
   end
 
   test "compare a frozen question set with the same one-request answer policy", c do
-    questions = [
-      {"Use print.format", "quartz"},
-      {"Show test.command", "verify"},
-      {"Set queue.delay", "jitter"},
-      {"Prepare press exports", "quartz"},
-      {"Run checks", "verify"},
-      {"Configure retry backoff", "jitter"},
-      {"How should we publish the proofs?", "quartz"},
-      {"Validate this patch", "verify"},
-      {"Space out failed attempts", "jitter"},
-      {"Which output for the printer?", "quartz"},
-      {"Execute the suite", "verify"},
-      {"Handle transient failures", "jitter"},
-      {"Summarize the garden", nil},
-      {"Print the word hello", nil},
-      {"Run a marathon", nil},
-      {"Retry the test", nil},
-      {"How many proofs were printed?", nil},
-      {"Which checks failed?", nil}
-    ]
-
     for strategy <- [:exact, :lexical, {:embedding, "concepts-v1", &Retrieval.concepts/1}] do
       observations =
-        for {question, expected} <- questions do
+        for {question, expected} <- Retrieval.questions() do
           {result, [request]} = run(c, strategy, question, [&answer/1])
           r = receipt(result)
           refute inspect(request.entries) =~ ~r/forbidden|remote|amber/

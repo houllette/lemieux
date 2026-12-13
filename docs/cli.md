@@ -22,9 +22,14 @@ The topics are `config`, `models`, `permissions`, `sandbox`, `mcp`,
 builder flags in `learning`), `learning` (the experimental
 harness-learning commands) and `desktop` (`lmx desktop`).
 
-For agent-selected notes, both the TUI and `lmx run` accept
-`--agent-memory session|project|off`. `lmx agent-memory list` inspects the
-workspace's durable records without starting a model. [Agent-selected memory](agent-memory.md)
+For [agent-selected notes](agent-memory.md), both the TUI and `lmx run`
+accept `--agent-memory session|project|off`. Standard new interactive
+sessions default to `session` and headless runs default to `off`. With
+project memory, `--memory-auto` can add a relevant decision to a new task.
+`--memory-embedder MODEL` opts into a local embedding server for agent
+searches. Inspect saved project decisions without inference using
+`lmx agent-memory list`, `lmx agent-memory search QUERY` or
+`lmx agent-memory review`.
 
 ## Commands
 
