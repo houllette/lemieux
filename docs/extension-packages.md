@@ -80,7 +80,10 @@ A named agent definition keeps its own tools and prompt.
 
 After a manual edit, use `lmx extension sync`. On an interactive first
 launch with missing pins, lmx offers to sync before taking over the terminal.
-The default answer is no. Headless sessions never fetch. For a reviewed,
+The default answer is no. A missing local archive produces restoration
+instructions before any registry request. If another process changes
+your pins or lock during confirmation, review the new selection and retry.
+Headless sessions never fetch. For a reviewed,
 unattended restore, provision a private config and its trusted lock, then run
 `lmx extension sync --locked --yes`. For a named config use `--config PATH`
 on management commands too, or set `LMX_CONFIG`. `--config none` ignores
@@ -175,6 +178,10 @@ MIX_ENV=prod mix lmx.extension.build --package --host host.json
 MIX_ENV=prod mix hex.build
 MIX_ENV=prod mix hex.build --unpack
 ```
+
+If Rebar reports an empty application or Hex finds no files in a checkout
+whose path contains brackets, build from a clean copy in a plain directory.
+Some build tools interpret those characters as a file pattern.
 
 `--host` is optional. It lets the builder recognize apps present only in
 the target release. Without it, the shared set comes from Lemieux's

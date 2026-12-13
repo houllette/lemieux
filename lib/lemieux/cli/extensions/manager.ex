@@ -116,7 +116,7 @@ defmodule Lemieux.CLI.Extensions.Manager do
     with {:ok, previous} <- Installer.receipts(ctx.path),
          false <-
            Enum.any?(previous, &(&1["hex"] == current["hex"] and &1["source"] == "archive")) do
-      latest_hex(current, ctx.root)
+      latest_hex(current, ctx)
     else
       true ->
         {:error,
@@ -127,8 +127,10 @@ defmodule Lemieux.CLI.Extensions.Manager do
     end
   end
 
-  defp latest_hex(current, root) do
-    with {:ok, version} <- Registry.latest(current["hex"], root) do
+  defp latest_hex(current, ctx) do
+    latest = Keyword.get(ctx.opts, :package_latest, &Registry.latest/2)
+
+    with {:ok, version} <- latest.(current["hex"], ctx.root) do
       if Version.compare(version, current["version"]) == :gt,
         do: Package.parse(current["hex"] <> "@" <> version),
         else: {:error, "No newer stable release. Use NAME@VERSION to choose a different version."}
@@ -137,11 +139,11 @@ defmodule Lemieux.CLI.Extensions.Manager do
 
   defp install(ctx, selections, target) do
     pins = Installer.pins(selections)
-    opts = Keyword.put(ctx.opts, :target, target)
-    opts = if target, do: Keyword.put(opts, :save, fn -> save(ctx, selections) end), else: opts
+    review = fn -> with :ok <- consent(ctx, pins), do: current(ctx) end
+    save = if target, do: fn -> save(ctx, selections) end, else: fn -> current(ctx) end
+    opts = Keyword.merge(ctx.opts, target: target, review: review, save: save)
 
-    with :ok <- consent(ctx, pins),
-         :ok <- Installer.sync(ctx.path, selections, ctx.root, opts) do
+    with :ok <- Installer.sync(ctx.path, selections, ctx.root, opts) do
       case pins do
         [] -> IO.puts("No Hex packages selected.")
         _ -> IO.puts("Ready for the next session · #{Enum.map_join(pins, ", ", &label/1)}")
@@ -149,11 +151,20 @@ defmodule Lemieux.CLI.Extensions.Manager do
     end
   end
 
+  defp current(ctx) do
+    with {:ok, config} <- Config.load(ctx.path) do
+      if Config.get(config, "extensions", []) == ctx.selections, do: :ok, else: edited()
+    end
+  end
+
+  defp edited,
+    do: {:error, "Config changed during installation. Retry with the current selections."}
+
   defp save(ctx, selections) do
     Config.update(ctx.path, fn settings ->
       if Map.get(settings, "extensions", []) == ctx.selections,
         do: Map.put(settings, "extensions", selections),
-        else: {:error, "Config changed during installation. Retry with the current selections."}
+        else: edited()
     end)
   end
 

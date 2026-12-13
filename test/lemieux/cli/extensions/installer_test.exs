@@ -389,6 +389,161 @@ defmodule Lemieux.CLI.Extensions.InstallerTest do
     end
   end
 
+  test "ask for the missing local archive before proposing any public download", ctx do
+    install(ctx, archive(ctx.module))
+    fresh = ctx.root <> "-fresh"
+    public = %{"hex" => "lemieux_public", "version" => "1.0.0"}
+    :ok = Config.update(ctx.config, &Map.put(&1, "extensions", [public, @pin]))
+    {:ok, options} = Options.parse(["--config", ctx.config])
+    never = fn _ -> flunk("missing archive must stop the plan before a prompt or fetch") end
+
+    opts = [extensions_dir: fresh, read: never, interactive?: true, package_source: never]
+    assert {:error, why} = Manager.startup(options, opts)
+    assert why =~ @name
+    assert why =~ "sync --archive"
+    assert why =~ "--no-user-extensions"
+
+    assert capture_io(:stderr, fn ->
+             assert {:error, 1} =
+                      command(%{ctx | root: fresh}, ["sync", "--yes"], package_source: never)
+           end) =~ "--archive"
+
+    refute File.exists?(fresh)
+  end
+
+  test "a second process changing the lock during consent requires a new review", ctx do
+    install(ctx, archive(ctx.module))
+    path = Installer.lock_path(ctx.config)
+    {:ok, [current]} = Installer.receipts(ctx.config)
+
+    other =
+      JSON.encode!(%{"schema_version" => 1, "packages" => [%{current | "source" => "hexpm"}]})
+
+    read = fn _ ->
+      File.write!(path, other)
+      "y"
+    end
+
+    {result, _} =
+      with_io(fn ->
+        Manager.run(["update", "#{@name}@2.0.0"], [config: ctx.config],
+          extensions_dir: ctx.root,
+          read: read,
+          interactive?: true,
+          package_source: fn _ -> flunk("changing lock must abort before fetching") end
+        )
+      end)
+
+    assert {:error, message} = result
+    assert message =~ "lock changed"
+    assert File.read!(path) == other
+    assert JSON.decode!(File.read!(ctx.config))["extensions"] == [@pin]
+  end
+
+  test "a directory restores multiple archives in order without changing the lock", ctx do
+    other = %{"hex" => "another_count", "version" => "1.0.0"}
+    archives = Path.dirname(ctx.config)
+    another_module = Module.concat(ctx.module, "Other")
+    File.write!(Path.join(archives, "#{@name}-1.0.0.tar"), archive(ctx.module))
+
+    File.write!(
+      Path.join(archives, "another_count-1.0.0.tar"),
+      archive(another_module, name: "another_count")
+    )
+
+    :ok = Config.update(ctx.config, &Map.put(&1, "extensions", [other, @pin]))
+    args = ["sync", "--archive", archives, "--yes"]
+
+    assert capture_io(fn -> assert :ok = command(ctx, args) end) =~
+             "another_count@1.0.0, #{@name}@1.0.0"
+
+    before = File.read!(Installer.lock_path(ctx.config))
+    fresh = %{ctx | root: ctx.root <> "-empty"}
+    assert capture_io(fn -> assert :ok = command(fresh, args ++ ["--locked"]) end) =~ "Ready"
+    assert File.read!(Installer.lock_path(ctx.config)) == before
+    assert capture_io(fn -> assert :ok = command(fresh, ["doctor"]) end) =~ "checks passed"
+    refute :code.is_loaded(ctx.module)
+    refute :code.is_loaded(another_module)
+  end
+
+  test "inspection distinguishes installed, pending and tampered pins without activation", ctx do
+    assert capture_io(fn -> assert :ok = CLI.run(["extension", "catalog"]) end) =~ "System One"
+
+    inventory =
+      capture_io(fn -> assert :ok = CLI.run(["extension", "inventory"]) end) |> JSON.decode!()
+
+    assert inventory["applications"]["lemieux"] == Lemieux.version()
+    assert "knowledge" in inventory["capabilities"]
+    assert capture_io(fn -> assert :ok = command(ctx, ["list"]) end) =~ "extension catalog"
+
+    assert capture_io(:stderr, fn -> assert {:error, 1} = command(ctx, ["info", @name]) end) =~
+             "No such"
+
+    :ok = Config.update(ctx.config, &Map.put(&1, "extensions", [@pin]))
+    assert capture_io(fn -> assert :ok = command(ctx, ["list"]) end) =~ "extension sync"
+    tar = archive(ctx.module)
+    source = fn @pin -> {:ok, tar, Contract.sha256(tar)} end
+    capture_io(fn -> assert :ok = command(ctx, ["sync", "--yes"], package_source: source) end)
+
+    assert capture_io(fn -> assert :ok = command(ctx, ["info", @name]) end) =~
+             Contract.sha256(tar)
+
+    path = Path.join(Cache.directory(ctx.root, Contract.sha256(tar)), "extension.json")
+    File.write!(path, "changed")
+    assert capture_io(fn -> assert :ok = command(ctx, ["list"]) end) =~ "integrity"
+    refute :code.is_loaded(ctx.module)
+  end
+
+  test "a concurrent edit during the first download leaves no lock behind", ctx do
+    bytes = archive(ctx.module)
+
+    source = fn _ ->
+      :ok = Config.update(ctx.config, &Map.put(&1, "extensions", ["new_script"]))
+      {:ok, bytes, Contract.sha256(bytes)}
+    end
+
+    assert capture_io(:stderr, fn ->
+             assert {:error, 1} =
+                      command(ctx, ["add", "#{@name}@1.0.0", "--yes"], package_source: source)
+           end) =~ "Config changed"
+
+    refute File.exists?(Installer.lock_path(ctx.config))
+    assert JSON.decode!(File.read!(ctx.config))["extensions"] == ["new_script"]
+  end
+
+  test "an interactive update reviews the exact newest stable release before download", ctx do
+    initial = archive(ctx.module, version: "0.9.0")
+    source = fn _ -> {:ok, initial, Contract.sha256(initial)} end
+
+    capture_io(fn ->
+      assert :ok = command(ctx, ["add", "#{@name}@0.9.0", "--yes"], package_source: source)
+    end)
+
+    repo = ExtensionRegistry.repository(ExtensionRegistry.new(), @name, archive(ctx.module))
+    latest = fn name, root -> Registry.latest(name, root, repo) end
+    fetch = fn pin -> Registry.fetch(pin, ctx.root, repo) end
+    opts = [extensions_dir: ctx.root, interactive?: true, package_latest: latest]
+    update = fn extra -> Manager.run(["update", @name], [config: ctx.config], extra ++ opts) end
+
+    assert {:error, why} = update.(yes: true)
+    assert why =~ "NAME@VERSION"
+    before = File.read!(Installer.lock_path(ctx.config))
+    decline = [read: fn _ -> :eof end, package_source: fn _ -> flunk("approval required") end]
+    {result, prompt} = with_io(fn -> update.(decline) end)
+    assert {:error, _} = result
+    assert prompt =~ "#{@name}@0.9.0"
+    assert prompt =~ "#{@name}@1.0.0"
+    refute prompt =~ "1.1.0"
+    refute prompt =~ "2.0.0-rc.1"
+    assert File.read!(Installer.lock_path(ctx.config)) == before
+
+    approve = [read: fn _ -> "y" end, package_source: fetch]
+    assert capture_io(fn -> assert :ok = update.(approve) end) =~ "#{@name}@1.0.0"
+    assert {:ok, [%{"version" => "1.0.0", "source" => "hexpm"}]} = Installer.receipts(ctx.config)
+    assert {:error, no_change} = update.(approve)
+    assert no_change =~ "No newer stable release"
+  end
+
   test "removal respects a sync in progress", ctx do
     install(ctx, archive(ctx.module))
     lock = Installer.lock_path(ctx.config)

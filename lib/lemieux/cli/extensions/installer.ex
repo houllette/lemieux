@@ -119,23 +119,47 @@ defmodule Lemieux.CLI.Extensions.Installer do
           opts :: keyword()
         ) :: result()
   def sync(config, selections, root, opts \\ []) do
-    Cache.exclusive(lock_path(config), fn -> sync_locked(config, selections, root, opts) end)
-  end
-
-  defp sync_locked(config, selections, root, opts) do
     pins = pins(selections)
+    review = Keyword.get(opts, :review, fn -> :ok end)
 
+    # Determine every source before asking for consent. A missing private
+    # archive anywhere in the list must stop even the first public fetch.
+    # Do not hold a filesystem lock while a person considers the prompt.
     with true <- Enum.all?(pins, &Package.valid?/1),
          {:ok, previous} <- receipts(config),
          :ok <- lock_policy(pins, previous, opts),
-         {:ok, records} <- stage(pins, previous, root, opts),
-         {:ok, installed} <- verified(records, root),
-         :ok <-
-           Extensions.preflight(Enum.map(selections, &Extensions.selection/1), root, installed) do
-      commit(config, previous, records, opts)
+         {:ok, plan} <- plan(pins, previous, root, opts),
+         :ok <- review.() do
+      Cache.exclusive(lock_path(config), fn ->
+        sync_locked(config, previous, plan, selections, root, opts)
+      end)
     else
       false -> {:error, "Expected exact extension versions."}
       error -> error
+    end
+  end
+
+  defp sync_locked(config, previous, plan, selections, root, opts) do
+    with :ok <- unchanged_lock(config, previous),
+         {:ok, records} <- stage(plan, root, opts),
+         {:ok, installed} <- verified(records, root),
+         :ok <-
+           Extensions.preflight(Enum.map(selections, &Extensions.selection/1), root, installed),
+         :ok <- unchanged_lock(config, previous) do
+      commit(config, previous, records, opts)
+    end
+  end
+
+  defp unchanged_lock(config, previous) do
+    case receipts(config) do
+      {:ok, ^previous} ->
+        :ok
+
+      {:ok, _} ->
+        {:error, "Extension lock changed during review. Check the current pins and retry."}
+
+      error ->
+        error
     end
   end
 
@@ -152,35 +176,45 @@ defmodule Lemieux.CLI.Extensions.Installer do
     end
   end
 
-  defp stage(pins, previous, root, opts) do
-    Enum.reduce_while(pins, {:ok, []}, fn pin, {:ok, records} ->
-      prior = Enum.find(previous, &(&1["hex"] == pin["hex"]))
+  defp plan(pins, previous, root, opts) do
+    by_name = Map.new(previous, &{&1["hex"], &1})
+    jobs = Enum.map(pins, &source(&1, by_name[&1["hex"]], root, opts))
 
-      case prepare(pin, prior, root, opts) do
+    case List.keyfind(jobs, :missing, 0) do
+      nil ->
+        {:ok, jobs}
+
+      {:missing, pin} ->
+        {:error,
+         "Restore #{pin["hex"]}@#{pin["version"]} with lmx extension sync --archive DIR containing #{pin["hex"]}-#{pin["version"]}.tar, or start with --no-user-extensions."}
+    end
+  end
+
+  defp source(pin, prior, root, opts) do
+    old = if prior && identity(prior) == pin, do: prior
+    archive = local_archive(pin, opts)
+
+    cond do
+      archive -> {:fetch, pin, old, archive}
+      cached?(old, root) -> {:cached, old}
+      opts[:archive] || from_archive?(prior, old, pin, opts) -> {:missing, pin}
+      true -> {:fetch, pin, old, nil}
+    end
+  end
+
+  defp stage(jobs, root, opts) do
+    Enum.reduce_while(jobs, {:ok, []}, fn job, {:ok, records} ->
+      case prepare(job, root, opts) do
         {:ok, record} -> {:cont, {:ok, records ++ [record]}}
         error -> {:halt, error}
       end
     end)
   end
 
-  defp prepare(pin, prior, root, opts) do
-    old = if prior && identity(prior) == pin, do: prior
-    archive = local_archive(pin, opts)
+  defp prepare({:cached, record}, _, _), do: {:ok, record}
 
-    cond do
-      archive ->
-        install(pin, old, root, archive, opts)
-
-      cached?(old, root) ->
-        {:ok, old}
-
-      opts[:archive] || from_archive?(prior, old, pin, opts) ->
-        {:error, "Restore #{pin["hex"]}@#{pin["version"]} with --archive FILE or --archive DIR."}
-
-      true ->
-        install(pin, old, root, nil, opts)
-    end
-  end
+  defp prepare({:fetch, pin, old, archive}, root, opts),
+    do: install(pin, old, root, archive, opts)
 
   # Editing the version in config cannot authorize sending a private name
   # to Hex. To switch sources, request a different release explicitly with
@@ -223,9 +257,10 @@ defmodule Lemieux.CLI.Extensions.Installer do
 
   defp cached?(nil, _), do: false
 
+  # This is only a download decision. verified/2 checks the bytes of
+  # *all* records under the lock, including warm entries, before activation.
   defp cached?(record, root) do
-    record["otp"] == System.otp_release() and
-      Cache.verify(root, record["sha256"], record["bundle"]) == :ok
+    record["otp"] == System.otp_release() and File.dir?(Cache.directory(root, record["sha256"]))
   end
 
   defp unchanged(nil, _), do: :ok
@@ -254,13 +289,24 @@ defmodule Lemieux.CLI.Extensions.Installer do
         save_config.()
 
       true ->
+        # A failed first installation must not manufacture an empty lock.
+        original = if File.exists?(path), do: previous
+
         with :ok <- write_lock(path, records) do
-          finish(save_config.(), path, previous)
+          finish(save_config.(), path, original)
         end
     end
   end
 
   defp finish(:ok, _, _), do: :ok
+
+  defp finish(error, path, nil) do
+    case File.rm(path) do
+      :ok -> error
+      {:error, :enoent} -> error
+      _ -> {:error, "Config update failed and the new lock at #{path} could not be removed."}
+    end
+  end
 
   defp finish(error, path, previous) do
     with :ok <- write_lock(path, previous), do: error
