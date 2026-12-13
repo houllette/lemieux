@@ -95,7 +95,8 @@ defmodule RelationsMemory.Capture do
   def eligible?(%Entry{
         type: :tool_result,
         payload: %{"metadata" => %{"evidence_origin" => "derived"}}
-      }), do: false
+      }),
+      do: false
 
   def eligible?(%Entry{type: :user, payload: payload}),
     do: is_binary(payload["text"]) && !payload["stop_hook"] && is_nil(payload["source"])
