@@ -62,8 +62,9 @@ defmodule LemieuxSystemOneCompaction do
   projection by default when a provider or client is available. Hosts can
   disable it or raise `:activation_tokens` for their route economics.
 
-  Hosts may opt into a model-specific `:economics` forecast before and after
-  scoring. See `LemieuxSystemOneCompaction.Economics` for the cache assumptions.
+  The release host uses `economics: :auto` before and after scoring to
+  protect recent reusable prefixes. Hosts can supply model-specific costs
+  and timings instead. See `LemieuxSystemOneCompaction.Economics` for details.
 
   Claim the decision before sending. An interruption can leave a charge
   with no response. A pending claim preserves earlier projections and

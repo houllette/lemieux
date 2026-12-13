@@ -13,6 +13,7 @@ defmodule Lemieux.CompactionTest do
 
   alias Lemieux.Compaction
   alias Lemieux.Entry
+  alias Lemieux.Session.Configuration
   alias Lemieux.Tool.Attachment
 
   defp entry(type, payload \\ %{}), do: Entry.new(type, payload)
@@ -413,6 +414,18 @@ defmodule Lemieux.CompactionTest do
       entries = [entry(:user, %{"text" => "go"}) | results(80, 5_000)]
 
       assert Compaction.applied(entries) == entries
+    end
+
+    test "the shipped policy first trims at 60 results and keeps calls paired" do
+      opts = [stub_tool_results: Configuration.defaults().stub_tool_results]
+      entries = [entry(:user, %{"text" => "go"}) | results(60, 5_000)]
+      early = Enum.drop(entries, -2)
+      assert Compaction.applied(early, opts) == early
+      sent = Compaction.applied(entries, opts)
+      assert Enum.map(sent, & &1.id) == Enum.map(entries, & &1.id)
+      assert Enum.map(stubbed(sent), & &1.payload["call_id"]) == Enum.map(1..20, &"t#{&1}")
+      assert Enum.take(sent, -80) == Enum.take(entries, -80)
+      assert stubbed(entries) == []
     end
 
     test "stubs the oldest large results, a batch at a time" do

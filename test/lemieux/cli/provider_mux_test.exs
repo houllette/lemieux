@@ -1,6 +1,7 @@
 defmodule Lemieux.CLI.ProviderMuxTest do
   use ExUnit.Case, async: true
 
+  alias Lemieux.CLI.CodexProvider
   alias Lemieux.CLI.ProviderMux
   alias Lemieux.Extensions.Delegation
   alias Lemieux.Ixway
@@ -12,6 +13,21 @@ defmodule Lemieux.CLI.ProviderMuxTest do
   alias LemieuxTest.HTTPFixture
 
   @moduletag :tmp_dir
+
+  test "price bands follow the active connection even with personal and gateway credentials" do
+    direct = CodexProvider.wrap(ReqLLM.new(Lemieux.ModelCatalog.provider_options()))
+    routes = [{"ixway", ixway_provider()}]
+    mux = ProviderMux.new(routes, direct)
+    request = %Request{model: "openai:gpt-5.6-luna"}
+    assert [%{up_to: 272_000}, %{up_to: nil}] = Provider.compaction_price_tiers(mux, request)
+
+    for model <- ["ixway:gpt-5.6-luna", "openai_codex:gpt-5.6-luna"] do
+      assert Provider.compaction_price_tiers(mux, %{request | model: model}) == []
+    end
+
+    blocked = ProviderMux.new(routes, direct, blocked_providers: ["openai"])
+    assert Provider.compaction_price_tiers(blocked, request) == []
+  end
 
   test "a session offers both configured routes and only their own models", %{tmp_dir: dir} do
     runtime = :"lemieux_mux_test_#{System.unique_integer([:positive])}"

@@ -185,55 +185,69 @@ defmodule Lemieux.Session.Compacting do
 
   def verify_room(state, _request), do: state
 
-  defp price_due?(%{compaction: %{price_tiers: prices}} = state, request, before)
-       when map_size(prices) > 0 do
+  defp price_due?(state, request, before) do
+    prices = prices_for(state, request)
+
     Price.above_first_band?(prices, request.model, before) and
       price_plan(state, request, before, prices)
   end
 
-  defp price_due?(_state, _request, _tokens), do: false
+  # Resolve after request hooks. A model change, transport override or a
+  # premium service tier can invalidate a rate from the previous turn.
+  defp prices_for(%{compaction: %{price_tiers: :auto}} = state, request) do
+    case Provider.compaction_price_tiers(state.provider, request) do
+      [] -> %{}
+      bands -> %{request.model => bands}
+    end
+  end
+
+  defp prices_for(state, _request), do: state.compaction.price_tiers || %{}
 
   defp price_plan(state, request, before, prices) do
     sendable = sendable(state, Core.behavior_entries(state), Requests.request_opts(state))
 
-    case compaction_plan(state, sendable) do
-      {:ok, plan} ->
-        summary = summary_request(state, plan)
+    # A different summary model needs its own rates. Two requests for
+    # the same model must agree, since the curve is keyed by model.
+    with {:ok, plan} <- compaction_plan(state, sendable),
+         summary = summary_request(state, plan),
+         model = summary.model,
+         %{^model => bands} <- prices_for(state, summary),
+         ^bands <- Map.get(prices, model, bands) do
+      prices = Map.put(prices, model, bands)
 
-        summary_input =
-          Forecast.input(summary, [], counter: state.compaction.input_token_counter).input_tokens
+      summary_input =
+        Forecast.input(summary, [], counter: state.compaction.input_token_counter).input_tokens
 
-        summary_output = Keyword.fetch!(summary.params, :max_tokens)
+      summary_output = Keyword.fetch!(summary.params, :max_tokens)
 
-        # The pending request may include prompts added by a hook. Dropping
-        # everything except plan.tail can falsely put it in a cheaper band.
-        elder = MapSet.new(plan.elder, & &1.id)
-        kept = Enum.reject(request.entries, &MapSet.member?(elder, &1.id))
-        after_bytes = Request.input_bytes(%{request | entries: kept})
-        after_tokens = round(before * after_bytes / Request.input_bytes(request)) + summary_output
+      # The pending request may include prompts added by a hook. Dropping
+      # everything except plan.tail can falsely put it in a cheaper band.
+      elder = MapSet.new(plan.elder, & &1.id)
+      kept = Enum.reject(request.entries, &MapSet.member?(elder, &1.id))
+      after_bytes = Request.input_bytes(%{request | entries: kept})
+      after_tokens = round(before * after_bytes / Request.input_bytes(request)) + summary_output
 
-        opts = [
-          model: request.model,
-          summary_model: summary.model,
-          expected_output_tokens: state.compaction.price_expected_output_tokens,
-          cached_input_tokens: Forecast.reusable_tokens(request, Core.entries(state)),
-          minimum_savings_usd: state.compaction.price_minimum_savings_usd
-        ]
+      opts = [
+        model: request.model,
+        summary_model: summary.model,
+        expected_output_tokens: state.compaction.price_expected_output_tokens,
+        cached_input_tokens: Forecast.reusable_tokens(request, Core.entries(state)),
+        minimum_savings_usd: state.compaction.price_minimum_savings_usd
+      ]
 
-        case Price.evaluate(
-               before,
-               after_tokens,
-               summary_input,
-               summary_output,
-               prices,
-               opts
-             ) do
-          {:compact, economics} -> {:price, economics}
-          :continue -> false
-        end
-
-      :nothing_to_do ->
-        false
+      case Price.evaluate(
+             before,
+             after_tokens,
+             summary_input,
+             summary_output,
+             prices,
+             opts
+           ) do
+        {:compact, economics} -> {:price, economics}
+        :continue -> false
+      end
+    else
+      _unpriced_or_no_plan -> false
     end
   end
 
@@ -243,7 +257,8 @@ defmodule Lemieux.Session.Compacting do
       planning_window: Window.planning(state),
       compact_at: if(state.compaction.auto_compaction?, do: state.compaction.compact_at),
       price_compaction?:
-        state.compaction.auto_compaction? and map_size(state.compaction.price_tiers) > 0
+        state.compaction.auto_compaction? and
+          map_size(prices_for(state, %Request{model: state.model, params: state.params})) > 0
     )
   end
 

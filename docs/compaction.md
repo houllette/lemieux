@@ -147,19 +147,19 @@ window, the session stops and gives a recovery hint. Old attachments follow
 
 `lmx` accepts `"auto_compaction"` (`false` stops every automatic
 compaction), `"compaction_window_cap"`, `"keep_recent_tokens"`,
-`"summary_model"` and `"compaction_price_tiers"` in `~/.lmx/config.json`.
+`"summary_model"`, `"summary_sections"` and `"compaction_price_tiers"` in `~/.lmx/config.json`.
 
 ## Structured summary sections
 
-Set `summary_sections: true` to ask the summarizer to preserve `open work`,
-`dependencies`, `decisions` and `verification debt`. `Lemieux.Compaction.sections/1`
-reads those sections back. The compaction entry, subscriber event and harness
-snapshot retain them, and the front ends can display the structured result.
-The full transcript remains authoritative.
+By default `lmx` asks the summarizer to preserve **open work**, **dependencies**,
+**decisions** and **verification debt**. These headings make omissions easier
+to spot. Review the summary against the transcript when a detail matters.
+A model that returns valid prose without the headings still produces a usable
+summary. Set `"summary_sections": false` to request prose.
 
-This is opt-in. Compare obligation retention and overhead on a paired workload
-before selecting it as a host default. Structured headings alone do not verify
-obligations or create a persistent work queue.
+Library hosts can enable the same behavior with `summary_sections: true`.
+`Lemieux.Compaction.sections/1` reads the sections back. The compaction entry,
+subscriber event and harness snapshot retain them.
 
 ## A price cliff
 
@@ -233,26 +233,35 @@ provider-reported usage and cost. Failed paid summaries also persist their
 usage on an error entry. The ordinary request's later usage is separate; no
 forecast is presented as realized savings.
 
-### Bands come from the host
+### Where the price bands come from
 
-Lemieux does not derive price bands from the model catalog. The catalog's
-`model.cost` is a flat base rate, and the catalog Lemieux is locked to does
-not supply a complete, consistently applicable price curve for every model,
-so a price cliff cannot be read from it, from a context-window size or from
-a model name. Pass `compaction_price_tiers` yourself.
-`Lemieux.Compaction.Price` says where a catalog tariff would plug in once one
-exists.
+With no override, `lmx` asks the provider for a price curve on the prepared
+request, after hooks run. The direct OpenAI and Google adapters can use a
+paired, whole-request USD tariff in the bundled model catalog. Both sides
+must price input, output and cache reads at the same token boundary. Cache
+writes must be priced on both sides when the tariff charges for them.
+Flat prices, custom endpoints, gateways, subscription routes, premium
+tiers and ambiguous conditions leave the price trigger inactive.
 
-The catalog is a packaged snapshot, not live provider pricing. Check your
-bands against the provider's published tariff when you set or update them,
-and reconcile modeled cost with the provider's usage reports and invoices; a
-discrepancy is not evidence of savings.
+The ordinary window trigger takes precedence. With the default cap it
+normally fires before a 200,000-token or 272,000-token price boundary.
+The price check can still help when you raise or remove that cap. It
+requires usable rates for both the pending turn and its summary.
+
+A `compaction_price_tiers` map replaces catalog lookup. Use `{}` to turn off
+the price trigger alone. Library hosts can pass `compaction_price_tiers: :auto`
+to enable lookup. The library default is an empty map.
+
+Catalog rates come from a packaged snapshot. Check your provider's tariff
+and usage reports before relying on projected savings.
 
 ## Optional System One projection before compaction
 
-An optional [economics check](configuration.md#system-one-compaction)
-estimates how much a projection could save before scoring a read. It
-checks the selected projection again using observed scoring time and cost.
+Before paying for a score, `lmx` checks whether shortening every eligible
+read could save more tokens than the matching prefix could reuse. It repeats
+the check on the selected reads before applying the change. A configured
+[economics check](configuration.md#system-one-compaction) uses your model
+rates and latency estimates instead. Shadow mode leaves the request intact.
 [System One inference](configuration.md#system-one-inference) has its own
 switch and budget for current evidence, reasoning effort and MCP discovery.
 

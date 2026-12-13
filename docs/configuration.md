@@ -48,8 +48,9 @@ Every key `~/.lmx/config.json` accepts, and what applies when it is absent.
 | `compaction_window_cap` | `200000` | Maximum planning window in tokens for threshold compaction. Set a positive integer or `null` to use the full window. |
 | `agent_memory` | `"off"` | `"session"` allows agent-selected notes for this transcript. `"project"` also allows durable workspace decisions. [Agent-selected memory](agent-memory.md) |
 | `keep_recent_tokens` | none | About how many tokens of recent conversation a compaction keeps ([Choosing a cut](compaction.md#choosing-a-cut)) |
+| `summary_sections` | `true` | Ask summaries to preserve open work, dependencies, decisions and verification debt |
 | `summary_model` | the session's model | A different model for compaction summaries |
-| `compaction_price_tiers` | none | Price bands per model, so compaction happens before a price cliff ([A price cliff](compaction.md#a-price-cliff)) |
+| `compaction_price_tiers` | supported direct catalog rates | Override price bands per model or set `{}` to disable price-triggered compaction ([A price cliff](compaction.md#a-price-cliff)) |
 | `systemone_provider` | none | [Default provider](#system-one-providers) for all System One scoring. Use `"typesafe"`, `"ixway"` or a name from `systemone_providers`. |
 | `systemone_compaction` | `{"mode": "auto"}` | [Shorten old reads](#system-one-compaction) when a provider is available. Set `provider` here to override the default. |
 | `systemone_inference` | `{"mode": "auto"}` | [Read encoding and MCP suggestions](#system-one-inference). Set `provider` here to override the default or use `"mode": "deterministic"` to stay local. |
@@ -407,7 +408,13 @@ provider bills each evaluation, and the known cost counts toward
 `--max-cost-usd`; a provider with no declared tariff makes no evaluation
 under a cap.
 
-**When to pay for scoring.** An optional `economics` setting compares
+**When to pay for scoring.** In auto and apply modes, the default checks
+both the best possible and the selected reduction against recent cache
+reads and writes. A reduction that cannot offset losing a matching prefix
+is skipped. This token comparison requires no price or latency settings.
+Shadow mode can still collect scores without changing the request.
+
+An optional `economics` setting compares
 a projection with the previous request's cache usage. Supply estimates for
 one exact generation model. The following numbers illustrate the units.
 Replace them with measurements and prices for your route before enabling it.
@@ -436,10 +443,11 @@ It allows for losing the previously reported cache hit. This estimate
 covers one next request. Future rereads, changes in cache residency and
 billed reasoning tokens can change the result. A mismatched generation
 model or missing scorer prices prevents evaluation under this policy.
-Without `economics`, the existing activation and size rules apply.
 
-**Turning it off.** `"systemone_compaction": {"mode": "off"}`, or
-`"disabled_extensions": ["systemone_compaction"]`, or no complete provider.
+**Turning it off.** `"auto_compaction": false` also disables System One
+compaction. To disable only the scoring step, set
+`"systemone_compaction": {"mode": "off"}` or include `"systemone_compaction"`
+in `disabled_extensions`. Scoring requires a complete provider.
 `"mode": "shadow"` still sends the same data but never shortens anything.
 From a source checkout it is included only when you run from `dist/lmx`, a
 Mix project with its own dependencies:

@@ -483,12 +483,32 @@ defmodule LemieuxSystemOneCompactionTest do
       )
 
     warm = %{request | entries: request.entries ++ [snapshot, reply]}
+    auto = Keyword.put(opts, :economics, :auto)
+    assert {:ok, ^warm} = SystemOneCompaction.prepare(warm, %{session: session}, auto)
     assert {:ok, ^warm} = SystemOneCompaction.prepare(warm, %{session: session}, opts)
     assert Test.requests(client) == []
 
     expired = %{reply | at: DateTime.add(reply.at, -301)}
     cold = %{request | entries: request.entries ++ [snapshot, expired]}
-    assert {:ok, _} = SystemOneCompaction.prepare(cold, %{session: session}, opts)
+    assert {:ok, _} = SystemOneCompaction.prepare(cold, %{session: session}, auto)
+    assert length(Test.requests(client)) == 1
+    Test.verify!(client)
+  end
+
+  test "the automatic cache check needs no tariff unless a dollar cap applies", %{
+    session: session
+  } do
+    client = Test.client()
+    on_exit(fn -> Test.close(client) end)
+    Test.stub(client, %{"keep_1" => {:noul, 0.01}})
+    {request, _} = request("read", String.duplicate("a", 8_000))
+    auto = Keyword.put(options(client), :economics, :auto)
+    capped = Keyword.merge(auto, max_cost_usd: 1.0, reservation_per_call_usd: 0.1)
+
+    assert {:ok, ^request} = SystemOneCompaction.prepare(request, %{session: session}, capped)
+    assert Test.requests(client) == []
+    assert {:ok, projected} = SystemOneCompaction.prepare(request, %{session: session}, auto)
+    assert List.last(projected.entries).payload["output"] =~ "rerun the tool"
     assert length(Test.requests(client)) == 1
     Test.verify!(client)
   end

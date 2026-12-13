@@ -5,6 +5,7 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
   # (reservation) and on the way out (reported spend). Routes own both.
   alias Lemieux.Entry
   alias Lemieux.ModelSpec
+  alias Lemieux.Providers.ReqLLM.PriceBands
   alias Lemieux.Providers.ReqLLM.PromptCache
   alias Lemieux.Request
   alias Lemieux.Usage
@@ -17,12 +18,6 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
   def pricing_context(options),
     do: Keyword.get(options, :pricing_context, %{api: "realtime"})
 
-  # If LLMDB gains complete conditional tariffs, adapt them at this provider
-  # boundary for direct, resolved requests. The same validated price curve
-  # should inform both this budget estimate and Session's price preflight;
-  # otherwise a long-context request could trigger compaction at one rate but
-  # be admitted against a different one. Gateway routes keep their own tariff.
-  #
   # A realistic upper estimate, not a worst case. The old one priced every
   # encoded byte as a token and reserved the model's whole output limit — 64K
   # tokens for a Sonnet-class model, about a dollar a request — so
@@ -120,7 +115,7 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
   end
 
   defp list_rate_estimate(model, input, cached, written, output) do
-    case list_rates(model) do
+    case list_rates(model, input) do
       nil ->
         nil
 
@@ -136,9 +131,9 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
     end
   end
 
-  # An unresolved conditional tariff (region, batch, context length)
-  # can leave an otherwise priced model without an estimate. Use its flat
-  # USD list rates for ordinary requests and label the fallback in reported
+  # Billing may leave the rate unresolved. Match the same full-request
+  # bands as compaction, counting cache reads and writes once. Otherwise
+  # use flat USD list rates for ordinary requests and label the fallback in reported
   # usage. An explicit service tier needs its actual tariff. Charging the
   # standard rate for priority service would under-reserve a capped job.
   #
@@ -150,7 +145,25 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
   # would: at `cost.reasoning` when the model has one, else at the output rate
   # when the usage says reasoning is billed beside output (Gemini), else not
   # at all (OpenAI counts it inside `output_tokens`).
-  defp list_rates(%{cost: %{input: input, output: output} = cost, pricing: pricing})
+  defp list_rates(model, input) do
+    case PriceBands.from_model(model) do
+      [%{up_to: limit} = low, high] ->
+        band = if input > limit, do: high, else: low
+
+        %{
+          input: band.input_per_million,
+          output: band.output_per_million,
+          cache_read: band.cached_input_per_million,
+          cache_write: Map.get(band, :cache_write_per_million, band.input_per_million),
+          reasoning: nil
+        }
+
+      [] ->
+        flat_rates(model)
+    end
+  end
+
+  defp flat_rates(%{cost: %{input: input, output: output} = cost, pricing: pricing})
        when is_number(input) and input >= 0 and is_number(output) and output >= 0 do
     rates = %{
       input: input,
@@ -166,10 +179,12 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
       do: rates
   end
 
-  defp list_rates(_model), do: nil
+  defp flat_rates(_model), do: nil
 
   defp rate_or(rate, _fallback) when is_number(rate), do: rate
   defp rate_or(_rate, fallback), do: fallback
+
+  defp total_input(tokens), do: tokens.input + tokens.cached + tokens.written
 
   defp list_rate_cost(rates, tokens) do
     reasoning =
@@ -201,8 +216,9 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
       comparison =
         with true <- whole_usage?(usage),
              {:ok, catalog} <- ReqLLM.model(comparison_reference(model)),
-             rates when is_map(rates) <- list_rates(catalog) do
-          list_rate_cost(rates, measured_tokens(usage))
+             tokens = measured_tokens(usage),
+             rates when is_map(rates) <- list_rates(catalog, total_input(tokens)) do
+          list_rate_cost(rates, tokens)
         else
           _unknown -> nil
         end
@@ -262,8 +278,10 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
          true <- whole_usage?(usage),
          true <- short_writes?(usage["cache_write_tokens_by_ttl"]),
          {:ok, catalog} <- ReqLLM.model(model),
-         rates when is_map(rates) <- list_rates(catalog) do
-      cost = list_rate_cost(rates, measured_tokens(usage))
+         tokens = measured_tokens(usage),
+         rates when is_map(rates) <-
+           list_rates(catalog, total_input(tokens)) do
+      cost = list_rate_cost(rates, tokens)
 
       usage
       |> Map.put("cost_usd", cost)

@@ -99,6 +99,10 @@ defmodule Lemieux.CLI.CodexProvider do
   @impl Lemieux.Provider
   def priority_tiers({provider, _opts}, model), do: Provider.priority_tiers(provider, model)
   @impl true
+  def compaction_price_tiers({provider, _opts}, request),
+    do: Provider.compaction_price_tiers(provider, request)
+
+  @impl true
   def estimate_cost({provider, _opts}, request), do: Provider.estimate_cost(provider, request)
   @impl true
   def input_modalities({provider, _opts}, model), do: Provider.input_modalities(provider, model)

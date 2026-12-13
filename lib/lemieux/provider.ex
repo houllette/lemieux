@@ -226,7 +226,16 @@ defmodule Lemieux.Provider do
   """
   @callback input_modalities(state :: term(), model :: String.t()) :: [atom()] | :unknown
 
-  @optional_callbacks model_metadata: 1,
+  @doc """
+  Returns whole-request price bands for the resolved route, or an empty list
+  when unknown. Called during automatic compaction planning, so this must be
+  a local lookup without provider calls.
+  """
+  @callback compaction_price_tiers(state :: term(), request :: Request.t()) ::
+              [Lemieux.Compaction.Price.band()]
+
+  @optional_callbacks compaction_price_tiers: 2,
+                      model_metadata: 1,
                       context_window: 2,
                       available_models: 2,
                       validate_model: 3,
@@ -410,6 +419,15 @@ defmodule Lemieux.Provider do
       request
       | context: Map.put(request.context, :cost_reservation, true)
     })
+  end
+
+  @doc "Returns the provider's compaction price bands, defaulting to none."
+  @spec compaction_price_tiers(provider :: t(), request :: Request.t()) ::
+          [Lemieux.Compaction.Price.band()]
+  def compaction_price_tiers({module, state}, %Request{} = request) do
+    if function_exported?(module, :compaction_price_tiers, 2),
+      do: module.compaction_price_tiers(state, request),
+      else: []
   end
 
   @doc "Returns a provider's realistic upper request-cost estimate, or `nil`."

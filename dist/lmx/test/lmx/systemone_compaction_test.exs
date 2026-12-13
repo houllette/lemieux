@@ -75,10 +75,24 @@ defmodule Lmx.SystemOneCompactionTest do
     assert {:ok, {LemieuxSystemOneCompaction, opts}} =
              SystemOneCompaction.spec(%Config{}, nil)
 
+    assert opts[:economics] == :auto
     assert client = LemieuxSystemOneCompaction.client(opts)
     assert client.provider == :typesafe
     assert client.base_url == "https://api.typesafe.ai"
     assert client.api_key == "hosted-test-key"
+  end
+
+  test "turning off automatic compaction also stops automatic scoring", %{tmp_dir: dir} do
+    System.put_env("JEV_API_KEY", "hosted-test-key")
+    path = write_config(dir, %{"version" => 1, "auto_compaction" => false})
+    assert {:ok, options} = Options.parse(["--config", path, "--no-delegate"])
+    assert {:ok, nil} = SystemOneCompaction.spec(options.config, nil)
+
+    assert {:ok, prepared} =
+             Runtime.prepare(options, provider: Scripted.new([]), store: JSONL.new(dir))
+
+    assert Diagnostics.report(options, prepared)["systemone_compaction"] ==
+             %{"mode" => "off", "provider" => nil}
   end
 
   # The config tests load a file holding a key, which Lemieux.CLI.Config

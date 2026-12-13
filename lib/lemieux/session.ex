@@ -639,8 +639,8 @@ defmodule Lemieux.Session do
       vision model the catalog has never heard of says so here.
     * `:summary_sections` — ask the summariser for structured `open work`,
       `dependencies`, `decisions` and `verification debt` sections, and
-      record what it wrote. Defaults to `false`; `Lemieux.Compaction` says
-      what the option is for and why it is off.
+      record what it wrote. Defaults to `false` in the library. The
+      `lmx` host enables it by default.
     * `:summary_model` and `:summary_params` — optional model and generation
       parameters for the summarizing request, using the same provider route.
       If an automatic summary hits its length limit, it can retry once with
@@ -650,7 +650,9 @@ defmodule Lemieux.Session do
       an overlong answer leaves the full transcript intact.
     * `:compaction_price_tiers` — a map from resolved model name to price
       bands (`Lemieux.Compaction.Price`). A profitable move below a price
-      cliff can trigger compaction before the window threshold. Empty by default.
+      cliff can trigger compaction before the window threshold. The library
+      defaults to an empty map. The `lmx` host selects `:auto` to ask the
+      provider for bands on each prepared request.
     * `:compaction_expected_output_tokens` and
       `:compaction_minimum_savings_usd` — conservative inputs to that price
       decision. Defaults to zero expected output and positive net savings.

@@ -147,6 +147,7 @@ defmodule Lemieux.Providers.ReqLLM do
   alias Lemieux.Provider.Route
   alias Lemieux.Providers.OllamaWindow
   alias Lemieux.Providers.ReqLLM.CodexObject
+  alias Lemieux.Providers.ReqLLM.PriceBands
   alias Lemieux.Providers.ReqLLM.Pricing
   alias Lemieux.Providers.ReqLLM.PromptCache
   alias Lemieux.Providers.ReqLLM.ResponseMetadata
@@ -741,6 +742,30 @@ defmodule Lemieux.Providers.ReqLLM do
       _ ->
         {:error, {:invalid_transport_route, ModelSpec.join(provider, model_id)}}
     end
+  end
+
+  @impl Lemieux.Provider
+  def compaction_price_tiers(provider_state, %Request{model: spec, params: params}) do
+    with %State{route: nil} = state <- normalize_state(provider_state),
+         provider when provider in ["openai", "google"] <- ModelSpec.provider(spec),
+         options = endpoint_options(state, provider),
+         true <- standard_prices?(options, spec) and standard_prices?(params, spec),
+         {:ok, model} <- model(spec, options),
+         ^spec <- ModelSpec.join(Atom.to_string(model.provider), model.id) do
+      PriceBands.from_model(model)
+    else
+      _custom_or_unknown -> []
+    end
+  end
+
+  defp standard_prices?(options, spec) do
+    fast_transport?(options, spec) and
+      Priority.requested(options) in [nil, "standard"] and
+      options[:service_tier] in [nil, "default", "standard"] and
+      options[:provider_options] in [nil, []] and
+      options[:regional_processing] in [nil, false] and
+      is_nil(options[:pricing_context]) and is_nil(options[:cached_content]) and
+      is_nil(options[:req_http_options])
   end
 
   @impl Lemieux.Provider

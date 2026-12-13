@@ -59,12 +59,23 @@ defmodule Lemieux.CLI.SystemOneCompaction do
     "reservation_per_call_usd" => :reservation_per_call_usd
   }
 
+  @doc "The configured projection mode, respecting the automatic compaction switch."
+  @spec mode(config :: Config.t() | nil) :: String.t()
+  def mode(config) do
+    if Config.get(config, "auto_compaction", true) and
+         "systemone_compaction" not in Config.get(config, "disabled_extensions", []) do
+      config |> Config.get("systemone_compaction", %{}) |> Map.get("mode", "auto")
+    else
+      "off"
+    end
+  end
+
   @doc "Returns the optional extension specification for the current host."
   @spec spec(config :: Config.t() | nil, ixway_endpoint :: String.t() | nil) ::
           {:ok, {module(), keyword()} | nil} | {:error, String.t()}
   def spec(config, ixway_endpoint) do
     settings = Config.get(config, "systemone_compaction", %{})
-    mode = Map.get(settings, "mode", "auto")
+    mode = mode(config)
 
     cond do
       mode == "off" ->
@@ -123,6 +134,7 @@ defmodule Lemieux.CLI.SystemOneCompaction do
       provider: provider
     ]
     |> put_bounds(settings)
+    |> Keyword.put_new(:economics, if(mode != "shadow", do: :auto))
     |> Keyword.merge(SystemOne.rates(config, provider.name))
   end
 

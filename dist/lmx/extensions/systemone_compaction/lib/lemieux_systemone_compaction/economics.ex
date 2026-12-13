@@ -18,7 +18,8 @@ defmodule LemieuxSystemOneCompaction.Economics do
   @fields ~w(input_per_million cached_input_per_million prefill_ms_per_1k scorer_ms scorer_usd)
 
   @doc false
-  @spec validate!(policy :: map() | nil) :: :ok
+  @spec validate!(policy :: map() | :auto | nil) :: :ok
+  def validate!(:auto), do: :ok
   def validate!(nil), do: :ok
 
   def validate!(policy) do
@@ -37,10 +38,16 @@ defmodule LemieuxSystemOneCompaction.Economics do
   @spec worthwhile?(
           request :: Request.t(),
           saved :: integer(),
-          policy :: map() | nil,
+          policy :: map() | :auto | nil,
           charge :: :forecast | {number() | nil, non_neg_integer()}
         ) :: boolean()
   def worthwhile?(_request, _saved, nil, _charge), do: true
+
+  # Without host-specific rates and timings, require a reduction even
+  # if the first changed byte invalidates the entire reusable prefix.
+  # Never assume a hit when the request no longer matches its snapshot.
+  def worthwhile?(request, saved, :auto, _charge),
+    do: saved > Forecast.reusable_tokens(request, request.entries)
 
   def worthwhile?(request, saved, policy, :forecast) do
     worthwhile?(request, saved, policy, {policy["scorer_usd"], policy["scorer_ms"]})

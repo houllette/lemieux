@@ -139,7 +139,27 @@ defmodule Lemieux.CLI.ConfigTest do
     assert prepared.harness.compact_at == :default
     assert prepared.harness.auto_compaction == true
 
-    disabled_path = write_config(dir, %{"auto_compaction" => false})
+    assert prepared.harness.summary_sections == true
+    assert prepared.harness.compaction_price_tiers == :auto
+
+    assert {:ok, custom} =
+             Runtime.prepare(default,
+               provider: Scripted.new([]),
+               store: JSONL.new(dir),
+               summary_sections: false,
+               compaction_price_tiers: %{}
+             )
+
+    assert custom.harness.summary_sections == false
+    assert custom.harness.compaction_price_tiers == %{}
+
+    disabled_path =
+      write_config(dir, %{
+        "auto_compaction" => false,
+        "summary_sections" => false,
+        "compaction_price_tiers" => %{}
+      })
+
     assert {:ok, disabled} = Options.parse(["--config", disabled_path])
 
     assert {:ok, prepared} =
@@ -147,6 +167,12 @@ defmodule Lemieux.CLI.ConfigTest do
 
     assert prepared.harness.compact_at == nil
     assert prepared.harness.auto_compaction == false
+    assert prepared.harness.summary_sections == false
+    assert prepared.harness.compaction_price_tiers == %{}
+
+    File.write!(disabled_path, ~s({"summary_sections":"off"}))
+    assert {:error, reason} = Config.load(disabled_path)
+    assert reason =~ "summary_sections"
     assert TUI.new(harness: prepared.harness).status.compact_at == nil
 
     File.write!(disabled_path, ~s({"auto_compaction":"false"}))

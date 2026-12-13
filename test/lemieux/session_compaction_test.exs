@@ -29,6 +29,26 @@ defmodule Lemieux.SessionCompactionTest do
     def reasoning_efforts(_state, _model), do: ~w(none minimal low high)
   end
 
+  defmodule PricedProvider do
+    @behaviour Lemieux.Provider
+    @impl true
+    defdelegate run(state, request, emit), to: Scripted
+
+    @impl true
+    def compaction_price_tiers(_state, %Request{model: "test:model", params: params}) do
+      if params[:service_tier] do
+        []
+      else
+        [
+          %{up_to: 200_000, input_per_million: 2.0, output_per_million: 12.0},
+          %{up_to: nil, input_per_million: 4.0, output_per_million: 18.0}
+        ]
+      end
+    end
+
+    def compaction_price_tiers(_, _), do: []
+  end
+
   setup %{tmp_dir: tmp_dir} do
     runtime = :"lemieux_compaction_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: runtime})
@@ -299,6 +319,45 @@ defmodule Lemieux.SessionCompactionTest do
     defp price_counter(request) do
       prompts = Enum.count(request.entries, &(&1.type == :user))
       {:ok, if(prompts >= 5, do: 201_000, else: 1_000)}
+    end
+
+    test "automatic pricing checks both the prepared request and summary tariff", context do
+      for {opts, expected} <- [
+            {[], true},
+            {[summary_model: "test:unknown"], false},
+            {[summary_params: [service_tier: "priority"]], false},
+            {[
+               hooks: [
+                 prepare_next_turn: fn request, _ ->
+                   {:ok, %{request | params: [service_tier: "flex"]}}
+                 end
+               ]
+             ], false},
+            {[compaction_price_tiers: %{}], false}
+          ] do
+        {session, provider} =
+          start_session(
+            context,
+            List.duplicate(answer("ok", 1_000), 6),
+            Keyword.merge(
+              [
+                context_window: 1_000_000,
+                compact_at: nil,
+                keep_recent_tokens: 20_000,
+                input_token_counter: &price_counter/1,
+                scripted_provider: PricedProvider,
+                compaction_price_tiers: :auto
+              ],
+              opts
+            )
+          )
+
+        for _n <- 1..4, do: say(session, String.duplicate("a", 100_000))
+        say(session, "prompt 5")
+
+        assert Enum.any?(Scripted.requests(provider), &(&1.context[:single_use] == true)) ==
+                 expected
+      end
     end
 
     test "a recent cache write can make an elective summary more expensive than continuing",

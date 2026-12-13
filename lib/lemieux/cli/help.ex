@@ -300,6 +300,9 @@ defmodule Lemieux.CLI.Help do
       auto_compaction       false: a session never compacts on its own
       compaction_window_cap positive token count (default 200000), or null
                             to plan compaction against the full model window
+      summary_sections      false requests a prose summary without headings
+      compaction_price_tiers override direct catalog rates by model, or {}
+                             to disable price-triggered summaries
       theme, themes, keys   the terminal UI's colours and key bindings
       mouse                 false gives the mouse back to the terminal
       notifications         false stops the terminal UI ringing when a turn

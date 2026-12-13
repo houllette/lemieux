@@ -1,21 +1,19 @@
 defmodule Lemieux.Compaction.Price do
   @moduledoc """
-  A host-supplied price curve for compaction before a whole-request price cliff.
+  A host or provider price curve for compaction before a whole-request price cliff.
 
   Some models charge a higher rate for *all* input and output once a request
   crosses a threshold. Lemieux cannot infer a host route's tariff from a model
-  name, and prices change, so the host supplies bands keyed by resolved model.
+  name alone. The host or provider supplies bands keyed by resolved model.
   Each band has `:up_to` (or `nil` for infinity), `:input_per_million`, and
   `:output_per_million`. Optional `:cached_input_per_million` prices cache
   reads and `:cache_write_per_million` prices rebuilding the compacted
   prefix. Only a projected move into a cheaper band with positive net savings
   can trigger. Unknown prices never count as free.
 
-  Keep catalog lookup outside this pure decision module. If LLMDB publishes
-  complete conditional tariffs, the ReqLLM provider or host should translate
-  the resolved route's full-request rates into these bands before calling it.
-  A model's flat base `cost` cannot establish a price cliff, and a direct
-  provider tariff cannot establish what a gateway charges.
+  The ReqLLM adapter translates complete conditional tariffs for supported
+  direct routes. Gateways need their own rates. A flat base price cannot
+  establish a cliff.
 
   The forecast is a decision aid, not billing. The provider's actual usage and
   cost remain the accounting authority after both requests complete.
