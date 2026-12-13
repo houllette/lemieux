@@ -480,7 +480,7 @@ defmodule Lemieux.Agent.Session do
   end
 
   defp usage(usages) do
-    total = Lemieux.Usage.sum(usages)
+    total = usages |> Enum.reverse() |> Lemieux.Usage.sum()
 
     total
     |> Map.put("requests", length(usages))

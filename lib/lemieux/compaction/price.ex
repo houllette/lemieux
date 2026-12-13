@@ -7,8 +7,9 @@ defmodule Lemieux.Compaction.Price do
   name, and prices change, so the host supplies bands keyed by resolved model.
   Each band has `:up_to` (or `nil` for infinity), `:input_per_million`, and
   `:output_per_million`. Optional `:cached_input_per_million` prices cache
-  reads and `:cache_write_per_million` prices rebuilding the compacted prefix. Only a projected move into a cheaper band with positive net savings
-  can trigger; unknown prices never count as free.
+  reads and `:cache_write_per_million` prices rebuilding the compacted
+  prefix. Only a projected move into a cheaper band with positive net savings
+  can trigger. Unknown prices never count as free.
 
   Keep catalog lookup outside this pure decision module. If LLMDB publishes
   complete conditional tariffs, the ReqLLM provider or host should translate

@@ -9,6 +9,14 @@ API.
 
 ## Unreleased
 
+- [Prompt caching](docs/providers.md#prompt-caching) now keeps moving plan
+  and goal reminders outside reusable history on supported APIs. Azure
+  Claude accepts default requests. More providers receive session hints,
+  one-use requests skip automatic paid checkpoints, and dollar budgets
+  allow for cold cache writes. Use `--prompt-caching provider_default`
+  to leave caching decisions to the service. The `/context` report shows
+  meter coverage and estimated net savings when prices are comparable.
+
 - [Named agents](docs/agent-memory.md#named-agents) can receive explicit,
   required project decisions without gaining a memory tool. Supply
   `--agent-memory project --memory-access read-only --require-recall-key KEY`.

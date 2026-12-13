@@ -220,7 +220,7 @@ defmodule Lemieux.Session.Requests do
     tail =
       request.entries
       |> Enum.reverse()
-      |> Enum.filter(&(&1.type in [:user, :assistant, :tool_result]))
+      |> Stream.filter(&(&1.type in [:user, :assistant, :tool_result]))
       |> Enum.take_while(fn entry ->
         entry.type == :user and
           not Enum.any?(

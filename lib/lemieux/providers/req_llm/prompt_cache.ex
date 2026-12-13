@@ -18,7 +18,8 @@ defmodule Lemieux.Providers.ReqLLM.PromptCache do
     do: raise(ArgumentError, "prompt_caching expects auto, provider_default or off")
 
   @keys ~w(prompt_cache_key openrouter_prompt_cache_key openrouter_session_id)a
-  @controls @keys ++ ~w(anthropic_prompt_cache anthropic_cache_messages anthropic_prompt_cache_ttl
+  @controls @keys ++
+              ~w(prompt_cache_isolation_key anthropic_prompt_cache anthropic_cache_messages anthropic_prompt_cache_ttl
     prompt_cache cache_messages prompt_cache_ttl prompt_cache_options)a
   @routing ~w(openrouter_models openrouter_provider openrouter_route openrouter_transforms openrouter_plugins)a
 
@@ -29,22 +30,38 @@ defmodule Lemieux.Providers.ReqLLM.PromptCache do
     case Keyword.fetch(options, :provider_options) do
       {:ok, nested} when is_list(nested) or is_map(nested) ->
         {settings, remaining} = extract(nested, provider)
-        options |> Keyword.put(:provider_options, remaining) |> Keyword.merge(settings)
+        ensure_consistent!(options, settings)
+
+        options =
+          if remaining in [[], %{}],
+            do: Keyword.delete(options, :provider_options),
+            else: Keyword.put(options, :provider_options, remaining)
+
+        Keyword.merge(options, settings)
 
       _ ->
         options
     end
   end
 
+  defp ensure_consistent!(original, extra) do
+    Enum.each(extra, fn {key, value} ->
+      if Keyword.has_key?(original, key) and original[key] != value,
+        do: raise(ArgumentError, "conflicting prompt cache setting for #{key}")
+    end)
+  end
+
   defp extract(nested, provider) do
     {settings, remaining} =
       Enum.reduce(nested, {[], []}, fn {key, value}, {settings, remaining} ->
         cond do
-          key == provider or key == to_string(provider) ->
+          (key == provider or key == to_string(provider)) and (is_map(value) or is_list(value)) ->
             {scoped, rest} = extract(value, provider)
-            {Keyword.merge(settings, scoped), [{key, rest} | remaining]}
+            ensure_consistent!(settings, scoped)
+            {Keyword.merge(settings, scoped), keep_scope(key, rest, remaining)}
 
           field = Enum.find(@controls, &(key == &1 or key == to_string(&1))) ->
+            ensure_consistent!(settings, [{field, value}])
             {Keyword.put(settings, field, value), remaining}
 
           true ->
@@ -54,6 +71,9 @@ defmodule Lemieux.Providers.ReqLLM.PromptCache do
 
     {settings, if(is_map(nested), do: Map.new(remaining), else: Enum.reverse(remaining))}
   end
+
+  defp keep_scope(_, rest, remaining) when rest in [[], %{}], do: remaining
+  defp keep_scope(key, rest, remaining), do: [{key, rest} | remaining]
 
   @spec policy(
           request :: Request.t(),
@@ -76,7 +96,9 @@ defmodule Lemieux.Providers.ReqLLM.PromptCache do
     enabled =
       Keyword.get(options, :prompt_cache, Keyword.get(options, :anthropic_prompt_cache, auto))
 
-    ttl = options[:prompt_cache_ttl] || options[:anthropic_prompt_cache_ttl]
+    ttl =
+      options[:prompt_cache_ttl] || options[:anthropic_prompt_cache_ttl] ||
+        cache_value(options, :ttl)
 
     %{
       kind: kind,
@@ -105,6 +127,14 @@ defmodule Lemieux.Providers.ReqLLM.PromptCache do
     }
   end
 
+  defp cache_value(options, key) do
+    case options[:prompt_cache_options] do
+      map when is_map(map) -> map[key] || map[to_string(key)]
+      list when is_list(list) -> list[key]
+      _ -> nil
+    end
+  end
+
   defp kind(request, _, _, route, _) when not is_nil(route) do
     if Route.prompt_cache_key?(route, request), do: :key, else: :route
   end
@@ -129,7 +159,8 @@ defmodule Lemieux.Providers.ReqLLM.PromptCache do
   defp direct(%{provider: :openai_codex}, _), do: :key
 
   defp direct(%{provider: :openai} = model, _) do
-    if is_number(Map.get(model.cost || %{}, :cache_write)) and
+    if Map.get(model.cost || %{}, :cache_write, 0) > 0 and
+         is_number(Map.get(model.cost || %{}, :cache_write)) and
          match?({:ok, :openai_responses, _, _}, ReqLLM.RequestPlan.openai_surface(model)),
        do: :responses,
        else: :key
@@ -204,12 +235,13 @@ defmodule Lemieux.Providers.ReqLLM.PromptCache do
   @spec apply_policy(policy :: map(), context :: Context.t(), options :: keyword()) ::
           {Context.t(), keyword()}
   def apply_policy(policy, ctx, options) do
+    options = affinity_options(policy, options)
+
     options =
       Keyword.reject(options, fn {key, value} ->
         (key in @keys and value == false) or (policy.mode == :off and key in @controls)
       end)
 
-    options = affinity_options(policy, options)
     checkpoints(policy, ctx, options)
   end
 
@@ -386,10 +418,8 @@ defmodule Lemieux.Providers.ReqLLM.PromptCache do
 
   @spec writes?(policy :: map()) :: boolean()
   def writes?(%{kind: :responses} = policy) do
-    opts = policy.scope[:prompt_cache_options] || %{}
-
     policy.mode != :off and (policy.auto or policy.mode == :provider_default) and
-      opts[:mode] != "explicit" and opts["mode"] != "explicit"
+      cache_value(policy.scope, :mode) != "explicit"
   end
 
   def writes?(%{kind: kind, enabled: enabled})
@@ -413,7 +443,8 @@ defmodule Lemieux.Providers.ReqLLM.PromptCache do
 
   @spec digest(policy :: map(), request :: Request.t()) :: String.t()
   def digest(policy, request) do
-    {request.model, request.output_schema, policy.scope, policy.mode, Request.input(request)}
+    {request.model, request.output_schema, policy.kind, Enum.sort(policy.scope), policy.mode,
+     Request.input(request)}
     |> :erlang.term_to_iovec([:deterministic])
     |> hash()
   end

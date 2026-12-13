@@ -100,9 +100,15 @@ defmodule Lemieux.Usage do
   """
   @spec cache_summary(usages :: [map()]) :: map()
   def cache_summary(usages) do
-    total = sum(usages)
-    reads = total["cache_read_tokens"]
-    full = total["input_tokens"] + reads + total["cache_write_tokens"]
+    # This is also used when rendering context for an entire transcript.
+    # Avoid repricing and recursively converting every provider usage map.
+    {reads, full} =
+      Enum.reduce(usages, {0, 0}, fn usage, {reads, full} ->
+        read = nonnegative(usage, "cache_read_tokens")
+        write = nonnegative(usage, "cache_write_tokens")
+        {reads + read, full + input_count(usage) + read + write}
+      end)
+
     covered = Enum.count(usages, &cache_reported?(&1, "read"))
     requests = length(usages)
     complete = covered == requests and full > 0 and Enum.all?(usages, &input_known?/1)
@@ -123,12 +129,15 @@ defmodule Lemieux.Usage do
 
     (is_map(usage["cache_reporting"]) and usage["cache_reporting"][meter] == true) or
       (is_map(usage["usage_reported"]) and usage["usage_reported"]["cache_" <> meter] == true) or
-      count(usage, [key, alias_key]) > 0 or
+      count(usage, [key, alias_key, native_count(meter)]) > 0 or
       Enum.any?(["input_tokens_details", "prompt_tokens_details"], fn field ->
         details = usage[field]
         is_map(details) and (reported_count?(details[key]) or reported_count?(details[alias_key]))
       end)
   end
+
+  defp native_count("read"), do: "cache_read_input_tokens"
+  defp native_count("write"), do: "cache_creation_input_tokens"
 
   defp input_known?(usage) do
     reported_count?(usage["input_tokens"]) and usage["billing_usage_complete"] != false and

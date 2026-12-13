@@ -215,7 +215,15 @@ defmodule Lemieux.Benchmark.Runtime.NativeTest do
         ],
         [
           {:text_delta, "done"},
-          {:usage, %{"input_tokens" => 7, "output_tokens" => 2, "cost_usd" => 0.03}},
+          {:usage,
+           %{
+             "input_tokens" => 7,
+             "input_includes_cached" => true,
+             "cache_read_tokens" => 3,
+             "cache_write_tokens" => 1,
+             "output_tokens" => 2,
+             "cost_usd" => 0.03
+           }},
           {:done, :stop}
         ]
       ])
@@ -258,21 +266,39 @@ defmodule Lemieux.Benchmark.Runtime.NativeTest do
 
     assert observation["usage"] == %{
              "requests" => 3,
-             "input_tokens" => 20,
+             "cache_coverage" => %{
+               "requests" => 3,
+               "read_reported" => 1,
+               "write_reported" => 1,
+               "read_share" => nil
+             },
+             "input_tokens" => 16,
              "output_tokens" => 6,
-             "cache_read_tokens" => 0,
-             "cache_write_tokens" => 0,
+             "cache_read_tokens" => 3,
+             "cache_write_tokens" => 1,
              "cost_usd" => 0.06,
              "direct" => %{
                "requests" => 2,
-               "input_tokens" => 12,
+               "cache_coverage" => %{
+                 "requests" => 2,
+                 "read_reported" => 1,
+                 "write_reported" => 1,
+                 "read_share" => nil
+               },
+               "input_tokens" => 8,
                "output_tokens" => 3,
-               "cache_read_tokens" => 0,
-               "cache_write_tokens" => 0,
+               "cache_read_tokens" => 3,
+               "cache_write_tokens" => 1,
                "cost_usd" => 0.05
              },
              "delegated" => %{
                "requests" => 1,
+               "cache_coverage" => %{
+                 "requests" => 1,
+                 "read_reported" => 0,
+                 "write_reported" => 0,
+                 "read_share" => nil
+               },
                "input_tokens" => 8,
                "output_tokens" => 3,
                "cache_read_tokens" => 0,

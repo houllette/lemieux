@@ -140,7 +140,6 @@ defmodule Lemieux.CLI.Help do
           --permission-mode MODE    ask, accept_edits, auto, full_auto, read_only
                                     Default: auto (lmx help permissions)
           --sandbox                 Run commands in a sandbox (lmx help sandbox)
-          --prompt-caching MODE     auto (default), provider_default or off
           --max-cost-usd N          Stop before spending more than N dollars
           --max-total-requests N    Whole-job request ceiling (children included)
           --max-total-cost-usd N    Whole-job dollar ceiling, including paid tools
@@ -337,6 +336,11 @@ defmodule Lemieux.CLI.Help do
     uses the first row.
 
     #{rows}
+
+    --prompt-caching MODE overrides "prompt_caching" for this run.
+    auto (default) reuses stable prefixes. provider_default leaves caching
+    to the service. off suppresses writes where supported. Providers can
+    still cache automatically.
 
     Ollama's default window can be as small as 4,096 tokens, and it drops
     what does not fit, the task first: set OLLAMA_CONTEXT_LENGTH to 32768 or

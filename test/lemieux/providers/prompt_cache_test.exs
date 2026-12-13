@@ -56,6 +56,14 @@ defmodule Lemieux.Providers.PromptCacheTest do
     end
 
     assert_raise ArgumentError, fn -> Adapter.new(prompt_caching: :always) end
+
+    assert_raise ArgumentError, ~r/conflicting prompt cache/, fn ->
+      build(@claude, %{},
+        anthropic_prompt_cache: true,
+        provider_options: [anthropic_prompt_cache: false]
+      )
+    end
+
     assert {_, _, []} = build("openai:gpt-5", %{agent_id: nil})
 
     for spec <- [@claude, "azure:claude-sonnet-4-5", "amazon_bedrock:amazon.nova-lite-v1:0"] do
