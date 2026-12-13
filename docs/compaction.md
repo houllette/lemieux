@@ -33,13 +33,21 @@ window, the default 80% trigger fires at an estimated 160,000 input tokens
 when the setting is omitted, 240,000 with a cap of 300,000, or 313,754 with
 `null`.
 
-The forecast is an estimate, not a provider tokenizer. Without a counter,
-Lemieux projects from the provider's last measured usage and how much the
-request grew since, and never forecasts less than the request's encoded
-bytes divided by four. Only what is sent to the model counts: user, system,
-assistant and tool-result entries, not the session's own records such as
-earlier request snapshots. Images, caching and provider framing can change
-the actual number. A host with an exact local count can supply
+Lemieux uses the provider's last input count, including cache reads and
+writes, when the pending request starts with the same measured messages.
+It checks a digest of the prepared prefix, including the model, system text,
+ordered tools and media. Only the additions get a size estimate, at the
+higher of the observed token density and one token per four encoded bytes.
+A temporary reminder can move without invalidating the durable prefix. The
+previous count still includes that reminder and the new one is counted in
+full, so the estimate can overshoot by one reminder.
+
+If the prefix changed, the input meter stopped growing or an older
+transcript lacks the digest, the byte floor applies to the whole request.
+Earlier snapshots, tool receipts and structured copies of tool output
+stay in the transcript and carry no weight.
+The output, error status and attachments still count. Images and provider
+framing can affect the result. A host with an exact local count can supply
 `input_token_counter: fn request -> {:ok, n} end`.
 
 If a provider still refuses a request as too long, and has produced no
@@ -166,8 +174,16 @@ request is projected to cross into a higher whole-request rate, the projected
 post-compaction request enters a cheaper band, and one request's estimated
 savings exceeds the estimated summarizing cost plus
 `compaction_minimum_savings_usd`. `compaction_expected_output_tokens` defaults
-to zero; the summary projection reserves 4,096 output tokens. Unknown model
-prices never count as free.
+to zero. The summary projection uses the summarizer's own model, the host
+counter if available, and its configured output limit (8,192 by default).
+Unknown model prices never count as free.
+
+For this price comparison only, Lemieux treats reads and writes on the last
+matching request as possible reads on the next one for five minutes after
+the answer. The estimate excludes new messages. A hook that switches routes
+can set `context["compaction_scope"]` to distinguish them. The provider can
+evict the prefix earlier. The window trigger still counts cached tokens in
+full, and budget admission still allows for a cold request.
 
 For example, [Google's standard Gemini 3.1 Pro Preview price table](https://ai.google.dev/gemini-api/docs/pricing)
 currently lists a 200,000-token boundary. A direct, standard paid route could
@@ -210,7 +226,8 @@ session. When a cheaper summary model is configured, include its prices too
 if price-aware compaction should calculate a net saving.
 
 `{:compaction_planned, %{trigger: :price, forecast: economics}}` exposes the
-decision and projected savings. The persisted `:compaction` entry and
+decision, possible reads (`reusable_input_tokens`) and projected
+savings. The persisted `:compaction` entry and
 `{:compacted, %{usage: usage}}` expose the summarizing request's **actual**
 provider-reported usage and cost. Failed paid summaries also persist their
 usage on an error entry. The ordinary request's later usage is separate; no

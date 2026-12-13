@@ -1,8 +1,11 @@
 defmodule Lemieux.RequestTest do
   use ExUnit.Case, async: true
 
+  alias Lemieux.Compaction
   alias Lemieux.Entry
+  alias Lemieux.Providers.ReqLLM
   alias Lemieux.Request
+  alias Lemieux.RequestSnapshot
 
   defp request(entries), do: Request.new("test:model", entries: entries)
 
@@ -18,6 +21,33 @@ defmodule Lemieux.RequestTest do
         }
       ]
     })
+  end
+
+  test "tool evidence does not change the messages, forecast or retention weight" do
+    payload = %{"name" => "read", "call_id" => "a", "output" => "result", "error" => false}
+    result = Entry.new(:tool_result, payload)
+
+    evidence = %{
+      "arguments" => %{"path" => "README"},
+      "structured_content" => %{"text" => String.duplicate("x", 50_000)},
+      "metadata" => %{"status" => "ok"},
+      "duration_ms" => 200
+    }
+
+    recorded = %{result | payload: Map.merge(payload, evidence)}
+    bare = request([result])
+    full = request([recorded])
+
+    assert ReqLLM.context(bare) == ReqLLM.context(full)
+    assert Request.input_bytes(bare) == Request.input_bytes(full)
+
+    assert Compaction.estimated_tokens([result]) ==
+             Compaction.estimated_tokens([recorded])
+
+    assert Request.input_bytes(full) > Request.input_bytes(request([]))
+
+    refute RequestSnapshot.entry_digest(result) ==
+             RequestSnapshot.entry_digest(recorded)
   end
 
   describe "estimated_tokens/1" do

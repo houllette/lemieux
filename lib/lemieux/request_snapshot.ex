@@ -78,11 +78,38 @@ defmodule Lemieux.RequestSnapshot do
             "auxiliary_entries",
             Enum.map(request.entries, &JSON.decode!(Entry.encode!(&1)))
           ),
-        else: payload
+        else: measure_prefix(payload, request)
 
     payload = at_level(payload, Keyword.get(opts, :evidence, :full))
 
     Map.put(payload, "sha256", payload |> Map.delete("id") |> JSON.encode!() |> digest())
+  end
+
+  defp measure_prefix(%{"kind" => "turn"} = payload, request) do
+    if request.context[:single_use] == true do
+      payload
+    else
+      prefix = Request.reusable_prefix(request)
+      measured = Map.put(payload, "prefix_sha256", prefix_digest(prefix))
+
+      if prefix == request,
+        do: measured,
+        else: Map.put(measured, "prefix_bytes", Request.input_bytes(prefix))
+    end
+  end
+
+  defp measure_prefix(payload, _request), do: payload
+
+  # Entry IDs alone do not identify the prepared input. A hook can replace
+  # text under an existing ID, reorder tools, or change the model or route.
+  # This neutral digest is independent of the adapter's wire cache policy.
+  @doc false
+  @spec prefix_digest(request :: Request.t()) :: String.t()
+  def prefix_digest(request) do
+    {request.model, request.output_schema, request.context["compaction_scope"],
+     safe_params(request.params), Request.input(request)}
+    |> :erlang.term_to_iovec([:deterministic])
+    |> digest()
   end
 
   # A later hook can redact a request-local message while preserving its ID.

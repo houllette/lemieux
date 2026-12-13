@@ -197,6 +197,23 @@ defmodule Lemieux.Providers.PromptCacheTest do
     refute JSON.encode!(snapshot) =~ secret
   end
 
+  test "image content identifies a prefix even though its forecast weight is constant" do
+    image = fn bytes ->
+      Entry.new(:user, %{
+        "text" => "compare",
+        "attachments" => [%{"kind" => "image", "data" => Base.encode64(bytes)}]
+      })
+    end
+
+    request = Request.new(@claude, entries: [image.("first")])
+    changed = %{request | entries: [image.("other")]}
+    {:ok, model} = ReqLLM.model(@claude)
+    policy = PromptCache.policy(request, model, [], :auto, nil, @claude)
+    assert Request.input_bytes(request) == Request.input_bytes(changed)
+    refute RequestSnapshot.prefix_digest(request) == RequestSnapshot.prefix_digest(changed)
+    refute PromptCache.digest(policy, request) == PromptCache.digest(policy, changed)
+  end
+
   test "new tokens pay full price and a cold reservation covers a rewrite" do
     provider = Adapter.new()
 

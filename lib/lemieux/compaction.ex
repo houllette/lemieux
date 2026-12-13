@@ -103,6 +103,7 @@ defmodule Lemieux.Compaction do
   @behaviour __MODULE__
 
   alias Lemieux.Entry
+  alias Lemieux.Request
 
   # Below this there is nothing worth the round trip: summarising four entries
   # costs a request to save a few hundred tokens.
@@ -363,7 +364,8 @@ defmodule Lemieux.Compaction do
   defp entry_tokens(%Entry{type: type}) when type not in @conversational, do: 0
 
   defp entry_tokens(entry) do
-    entry.payload
+    entry
+    |> Request.message_payload()
     |> weighed()
     |> JSON.encode!()
     |> byte_size()

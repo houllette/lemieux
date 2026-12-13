@@ -29,6 +29,18 @@ defmodule Lemieux.Compaction.Price do
           optional(:cache_write_per_million) => number()
         }
 
+  # A plan walks the entire transcript and may call the host tokenizer.
+  # No cut can reach a lower band while still in the first one.
+  @doc false
+  @spec above_first_band?(prices :: map(), model :: String.t(), tokens :: pos_integer()) ::
+          boolean()
+  def above_first_band?(prices, model, tokens) do
+    case Map.get(prices, model) do
+      [%{up_to: limit}, _ | _] when is_integer(limit) -> tokens > limit
+      _ -> false
+    end
+  end
+
   @doc "Returns a positive savings projection when compaction crosses a price band."
   @spec evaluate(pos_integer(), pos_integer(), pos_integer(), pos_integer(), map(), keyword()) ::
           {:compact, map()} | :continue
@@ -52,6 +64,7 @@ defmodule Lemieux.Compaction.Price do
       {:compact,
        %{
          before_input_tokens: before,
+         reusable_input_tokens: min(cached, before),
          after_input_tokens: after_tokens,
          summary_input_tokens: summary_input,
          summary_output_tokens: summary_output,

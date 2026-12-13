@@ -88,6 +88,7 @@ defmodule Lemieux.Context do
 
   alias Lemieux.Compaction
   alias Lemieux.Entry
+  alias Lemieux.Request
 
   @typedoc """
   Where a session stands.
@@ -335,7 +336,7 @@ defmodule Lemieux.Context do
         nil
 
       bands ->
-        kept = max(bands.bytes - Enum.reduce(dropped, 0, &(entry_bytes(&1.payload) + &2)), 0)
+        kept = max(bands.bytes - Enum.reduce(dropped, 0, &(entry_bytes(&1) + &2)), 0)
         remaining = kept + payload_bytes(summary)
         conversation = div(bands.conversation * remaining, bands.bytes)
 
@@ -486,22 +487,24 @@ defmodule Lemieux.Context do
 
         entries
         |> Enum.filter(&MapSet.member?(wanted, &1.id))
-        |> Enum.reduce(0, &(entry_bytes(&1.payload) + &2))
+        |> Enum.reduce(0, &(entry_bytes(&1) + &2))
 
       _otherwise ->
         0
     end
   end
 
+  defp entry_bytes(entry), do: entry |> Request.message_payload() |> message_bytes()
+
   # An attachment is weighed the way compaction weighs it, not by its base64:
   # a screenshot counted byte for byte would show as most of the conversation
   # on the display meant to say where the context went.
-  defp entry_bytes(%{"attachments" => [_ | _] = attachments} = payload),
+  defp message_bytes(%{"attachments" => [_ | _] = attachments} = payload),
     do:
       payload_bytes(Map.delete(payload, "attachments")) +
         length(attachments) * Compaction.attachment_weight_bytes()
 
-  defp entry_bytes(payload), do: payload_bytes(payload)
+  defp message_bytes(payload), do: payload_bytes(payload)
 
   # Measured rather than encoded: `JSON.encode!/1` on a long transcript is
   # real work for a display, and a share only needs the sizes to be

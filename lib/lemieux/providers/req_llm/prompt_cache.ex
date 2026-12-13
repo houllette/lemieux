@@ -450,15 +450,12 @@ defmodule Lemieux.Providers.ReqLLM.PromptCache do
 
   @spec receipt(policy :: map(), request :: Request.t()) :: map()
   def receipt(policy, request) do
-    entries =
-      if policy.tail > 0, do: Enum.drop(request.entries, -policy.tail), else: request.entries
-
     %{
       "mode" => to_string(policy.mode),
       "strategy" => to_string(policy.kind),
       "single_use" => policy.single,
       "local_tail" => policy.tail,
-      "prefix_sha256" => digest(policy, %{request | entries: entries})
+      "prefix_sha256" => digest(policy, Request.reusable_prefix(request))
     }
   end
 

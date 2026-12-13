@@ -187,35 +187,36 @@ defmodule Lemieux.Session.Compacting do
 
   defp price_due?(%{compaction: %{price_tiers: prices}} = state, request, before)
        when map_size(prices) > 0 do
+    Price.above_first_band?(prices, request.model, before) and
+      price_plan(state, request, before, prices)
+  end
+
+  defp price_due?(_state, _request, _tokens), do: false
+
+  defp price_plan(state, request, before, prices) do
     sendable = sendable(state, Core.behavior_entries(state), Requests.request_opts(state))
 
     case compaction_plan(state, sendable) do
       {:ok, plan} ->
-        after_bytes = Request.input_bytes(%{request | entries: plan.tail})
-        before_bytes = Request.input_bytes(request)
-        summary_output = 4096
-        after_tokens = round(before * after_bytes / before_bytes) + summary_output
+        summary = summary_request(state, plan)
 
         summary_input =
-          %Request{
-            model: state.compaction.summary_model || request.model,
-            system:
-              compaction_instructions(
-                state,
-                compaction_summary(state, Core.behavior_entries(state))
-              ),
-            entries: Compaction.summarising(plan.elder),
-            tools: [],
-            params: summary_params(state)
-          }
-          |> Request.input_bytes()
-          |> then(&max(div(&1 + 3, 4), 1))
+          Forecast.input(summary, [], counter: state.compaction.input_token_counter).input_tokens
+
+        summary_output = Keyword.fetch!(summary.params, :max_tokens)
+
+        # The pending request may include prompts added by a hook. Dropping
+        # everything except plan.tail can falsely put it in a cheaper band.
+        elder = MapSet.new(plan.elder, & &1.id)
+        kept = Enum.reject(request.entries, &MapSet.member?(elder, &1.id))
+        after_bytes = Request.input_bytes(%{request | entries: kept})
+        after_tokens = round(before * after_bytes / Request.input_bytes(request)) + summary_output
 
         opts = [
           model: request.model,
-          summary_model: state.compaction.summary_model || request.model,
+          summary_model: summary.model,
           expected_output_tokens: state.compaction.price_expected_output_tokens,
-          cached_input_tokens: context(state).current.cached,
+          cached_input_tokens: Forecast.reusable_tokens(request, Core.entries(state)),
           minimum_savings_usd: state.compaction.price_minimum_savings_usd
         ]
 
@@ -235,8 +236,6 @@ defmodule Lemieux.Session.Compacting do
         false
     end
   end
-
-  defp price_due?(_state, _request, _tokens), do: false
 
   def context(state) do
     Context.position(Core.entries(state),
@@ -381,6 +380,13 @@ defmodule Lemieux.Session.Compacting do
   end
 
   defp start_compaction(state, plan, from, recovery_reason, retry \\ nil) do
+    state
+    |> summary_request(plan)
+    |> summary_retry_request(state, retry)
+    |> dispatch_summary(state, plan, from, recovery_reason, retry)
+  end
+
+  defp summary_request(state, plan) do
     %Request{
       model: state.compaction.summary_model || state.model,
       system:
@@ -393,8 +399,6 @@ defmodule Lemieux.Session.Compacting do
       context: %{single_use: true},
       output_schema: nil
     }
-    |> summary_retry_request(state, retry)
-    |> dispatch_summary(state, plan, from, recovery_reason, retry)
   end
 
   defp dispatch_summary(request, state, plan, from, recovery_reason, retry) do
