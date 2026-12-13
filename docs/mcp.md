@@ -51,6 +51,55 @@ tools. An HTTP server that wants OAuth comes up as needing sign-in;
 reconnect it from the `/mcp` panel to sign in with your browser, once
 ([Manage connections in the TUI](#manage-connections-in-the-tui)).
 
+## Search a handbook with Arcana
+
+The [lemieux_arcana server](https://github.com/houllette/lemieux_arcana)
+exposes two read-only tools over stdio. Build its release, index approved
+documents separately and point the following `handbook.json` at the
+executable. Set `HANDBOOK_SECRET` outside the workspace to a read-only
+PostgreSQL URL. Keep the file in a trusted personal directory.
+
+```json
+{
+  "mcpServers": {
+    "handbook": {
+      "command": "/absolute/path/to/bin/lemieux-arcana",
+      "args": ["serve"],
+      "env": {
+        "LEMIEUX_ARCANA_DATABASE_URL": "${HANDBOOK_SECRET}",
+        "LEMIEUX_ARCANA_COLLECTION": "handbook"
+      }
+    }
+  }
+}
+```
+
+Launch `lmx --mcp-config /absolute/path/to/handbook.json`. Ask the agent to
+search the handbook for a topic, fetch a matching passage by its key and
+revision, and cite the document and location. Keyword search is the server
+default. It needs no embedding service at query time. The answering model
+still sees tool results.
+
+MCP tools follow the normal permissions policy. To allow these two tools
+in a headless run, merge this into a dedicated trusted personal configuration
+and pass it with `--config` alongside `--mcp-config`. Ensure the name
+`handbook` resolves only to the intended executable. The rules name the
+server and tools, so do not reuse that name for an untrusted server.
+
+```json
+{
+  "version": 1,
+  "permissions": {
+    "mode": "auto",
+    "allow": ["mcp__handbook__knowledge_search", "mcp__handbook__knowledge_fetch"]
+  }
+}
+```
+
+The application can also mount a
+[knowledge source directly](extensions.md#search-an-authorized-document-collection)
+to add cited context without a tool call.
+
 ## Configuration files and sources
 
 Servers are read from an object of names to configurations, under

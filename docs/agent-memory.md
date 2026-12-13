@@ -1,12 +1,23 @@
 # Agent-selected memory
 
 An `lmx` agent can decide during its ordinary tool loop that a fact is worth
-keeping. You choose the longest lifetime it may use. The default is `off`.
-The TUI and `lmx run` share the same extension. Try it for one conversation
-or headless run:
+keeping. New standard interactive sessions use **session memory**. The
+agent may save short quotes in the existing transcript and retrieve them
+after compaction. This creates no project index, starts no embedding server
+and makes no automatic embedding calls. The tool schema, instructions and
+any extra tool turns do count toward ordinary model usage.
+
+Use `lmx --agent-memory off` for one session, or set `"agent_memory": "off"`
+in personal config. Headless `lmx run` and `lmx explain` default to `off`.
+Custom system prompts, the extension builder and replacement tool catalogs
+do not acquire the interactive default. Resuming an older session that
+lacked the extension preserves that choice unless you opt in. A reduced
+catalog remains restricted.
+
+Try these commands from the same workspace.
 
 ```sh
-lmx --agent-memory session
+lmx
 lmx run --agent-memory project "Remember for future exports in this project under export.format: Use quartz for press exports."
 lmx agent-memory list
 lmx run --agent-memory project --recall-key export.format "Prepare the press export using the approved format."
@@ -29,7 +40,7 @@ starting a model. [Configuration](configuration.md)
 Choose `session` for a long investigation whose constraints will still matter
 after compaction. Choose `project` when independent runs need to share an
 agreement, especially when the next job can name the key. For a one-shot
-task with all its inputs in the prompt, the default `off` avoids the tool
+headless task with all its inputs in the prompt, the default `off` avoids the tool
 schema, instructions and any extra model turns.
 
 For example, “Use cart 17 for today's run” belongs to the session. “All press
@@ -61,8 +72,8 @@ definition without adding a tool. See [Named agents](#named-agents).
   original session, entry and revision. Read observations are available by
   explicit lookup. `/clear` ends automatic continuity for the cleared
   sources. Saved session records can still be explicitly recalled or forgotten.
-- **In a fresh project session**, the model can list keys and recall the
-  ones it judges relevant. Listing keys keeps the saved passages out of
+- **In a fresh project session**, the model can search excerpts by topic,
+  list keys and recall the ones it judges relevant. Listing keys keeps the saved passages out of
   unrelated requests.
 - **For a known job**, give the invocation `--recall-key KEY`. Repeat the
   flag when the workflow needs several decisions. The complete requested
@@ -96,7 +107,7 @@ when keys are required. Supply keys again when starting a new invocation.
 The default added-input budget is 2,048 bytes for automatic session recall
 and 16,384 for explicit keys. `--memory-max-bytes` accepts 1 through 65,536.
 `--memory-timeout-ms` sets the selection and lookup deadline from 1 through
-10,000 ms (default 150). The byte count includes citations and JSON escaping.
+10,000 ms (default 150, or 10,000 with `--memory-embedder`). The byte count includes citations and JSON escaping.
 Capture and lookup need no extra inference service. A tool call and
 subsequent turn consume the run's ordinary request budget.
 
@@ -108,6 +119,62 @@ and `receipts` reports each request ID, result and verified delivery.
 excerpts. Ordinary tool events and the assistant's answer may contain them.
 Delivery means the final request had the cited content. The model can
 still misinterpret or ignore it.
+
+## Search by topic
+
+Use exact keys when you know them. When you remember the subject, try
+`/agent-memory search session release format`, or search the project
+from a terminal. Both operator interfaces use local word matching and
+return up to eight cited excerpts. They work without an embedding model.
+
+```sh
+lmx agent-memory search "press exports" --json
+lmx agent-memory review
+```
+
+The model's `agent_memory` tool accepts `action=search`, `lifetime` and
+`query`. It returns up to three records. A host can also call
+`Lemieux.Memory.search(grant, "press exports", limit: 3)`. Search checks
+list and per-key read permission before ranking, then re-reads selected
+revisions. A correction during ranking withholds the stale result.
+Search results are historical evidence and cannot support a new record.
+
+For a new task, explicitly enable passive project retrieval with
+`--memory-auto`. It looks for one unambiguous decision using the current
+user's words. Exact recall flags and missing session decisions take
+priority. It skips transformed prompts, tool results and wholly external
+inputs. A single matching word is insufficient unless the whole query is
+a key. Close scores, unavailable sources and late results withhold
+evidence. Use `--require-recall-key` when proceeding without the record
+would be wrong.
+
+```sh
+lmx --agent-memory project --memory-auto
+lmx --agent-memory project --memory-embedder nomic-embed-text:v1.5
+```
+
+The second command permits agent searches to send the query and **all
+readable candidates** to an OpenAI-compatible embeddings endpoint at
+`127.0.0.1:11434`. Install the model separately, for example with
+`ollama pull nomic-embed-text:v1.5`. Trust the server and its logging
+and forwarding policy before enabling it. No automatic download, cloud
+fallback or persistent vector cache is involved. Combine the two flags
+only if you also want new task text used as a query. The host's ordinary
+model receives recalled evidence. Tool results remain in the transcript.
+
+An embedded host can supply `embedder: Lemieux.Embeddings.local("all-minilm:22m")`
+or `Lemieux.Embeddings.new/2` with its own named callback. Pass
+`timeout_ms: 10_000` for cold local starts. The host owns encoder cost,
+authorization and model identity. The callback receives `:query` and
+`:document` batches separately. The local adapter uses Nomic's search
+prefixes for `nomic-embed-text:v1.5`. Change the encoder ID if model
+weights or preprocessing change. The default minimum cosine for a
+semantic-only tool result is 0.30. Passive matching uses 0.75 and a
+0.10 lead over the runner-up. Treat these cutoffs as heuristics.
+
+Use [document retrieval](extensions.md#search-an-authorized-document-collection)
+for handbooks, procedures and other published sources with their own
+access and withdrawal policies.
 
 ## Named agents
 
@@ -146,6 +213,8 @@ The TUI offers these commands while the extension is mounted:
 /agent-memory replace session cart ENTRY_ID Use cart 18 today.
 /agent-memory list session
 /agent-memory list project
+/agent-memory search project export
+/agent-memory review project
 /agent-memory show project export.format
 /agent-memory forget project export.format ENTRY_ID
 /agent-memory prune project
@@ -170,7 +239,10 @@ entry ID. Forgetting removes the saved excerpt from future memory lookup.
 The original conversation, earlier answers, and a fork's copied conversation
 history retain their own lifetimes.
 
-Operator commands accept `--json`. Only `show` returns the excerpt.
+Operator commands accept `--json`. `show`, `search` and `review` return
+excerpts. Review lists up to 32 potential duplicate or conflicting
+versioned pairs for inspection. Neither the command nor its slash form
+changes a record. Check any jobs that depend on a key before forgetting it.
 `set` creates a distinct operator source and accepts up to 512 UTF-8
 bytes. `--if-entry` protects a replacement. `--ttl` is optional and sets
 a lifetime in seconds, up to 315,360,000. An expired decision stops being
@@ -320,6 +392,42 @@ real model accuracy, service latency or pricing. Three false injections
 on six controls are enough to keep automatic semantic recall out of the
 default CLI and TUI. A host with a narrow vocabulary can evaluate its own
 encoder and abstention threshold on independent tasks first.
+
+### Measuring the shipped search
+
+The [search report](https://github.com/houllette/lemieux/blob/main/examples/agents/standing/search_report.exs)
+uses the shipped extension and verifies dispatch receipts. It reuses the
+18 questions above, adds 22 coding questions and checks 22 separate
+operations questions held out of threshold selection. The 62 questions
+include 36 answerable cases and 26 where the extension should abstain.
+Run it without arguments for the offline comparison. The last two commands
+require the named model already installed on a trusted local server.
+
+```sh
+mix run examples/agents/standing/search_report.exs
+mix run examples/agents/standing/search_report.exs --local all-minilm:22m
+mix run examples/agents/standing/search_report.exs --local nomic-embed-text:v1.5
+```
+
+One local macOS arm64 run gave these results. Automatic success counts the
+right evidence or a correct abstention. Explicit search counts answerable
+questions with the expected record in the first three results. The exact
+baseline recognizes a single literal dotted key in the prompt.
+
+| Method | Automatic success | Wrong insertions | Explicit hits | Added automatic bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Literal baseline | 29/62 | 0 | — | 1,147 |
+| Local words | 42/62 | 0 | 22/36 | 6,337 |
+| Words + MiniLM | 42/62 | 0 | 28/36 | 6,337 |
+| Words + Nomic | 44/62 | 0 | 35/36 | 7,163 |
+
+The largest gain here was finding a shortlist for an explicit question.
+Automatic retrieval still missed half the answerable cases with Nomic.
+Median preparation across the three groups ranged from 1–2 ms for words,
+13–43 ms with MiniLM and 24–48 ms with Nomic. First-group p95 included
+about two seconds of cold startup for each encoder. The corpus is small,
+the provider is scripted, and the first two groups informed the thresholds.
+Measure on independent tasks before granting automatic recall.
 
 ## Alternative storage
 

@@ -46,7 +46,7 @@ Every key `~/.lmx/config.json` accepts, and what applies when it is absent.
 | `context_window` | none | The model's window in tokens, for a model nothing knows about; without it, compaction plans against 128,000 tokens |
 | `auto_compaction` | `true` | `false`: the session never compacts on its own; `/compact` still works |
 | `compaction_window_cap` | `200000` | Maximum planning window in tokens for threshold compaction. Set a positive integer or `null` to use the full window. |
-| `agent_memory` | `"off"` | `"session"` allows agent-selected notes for this transcript. `"project"` also allows durable workspace decisions. [Agent-selected memory](agent-memory.md) |
+| `agent_memory` | `"session"` in a standard new TUI, `"off"` for `run` | `"session"` allows agent-selected notes for this transcript. Use `"off"` to always omit the tool. `"project"` also allows durable workspace decisions. [Agent-selected memory](agent-memory.md) |
 | `keep_recent_tokens` | none | About how many tokens of recent conversation a compaction keeps ([Choosing a cut](compaction.md#choosing-a-cut)) |
 | `summary_sections` | `true` | Ask summaries to preserve open work, dependencies, decisions and verification debt |
 | `summary_model` | the session's model | A different model for compaction summaries |
@@ -1138,7 +1138,7 @@ that resolves outside the repository.
 
 These are prompt files, read when a session starts. `lmx` never writes them
 on the model's behalf. Use `/memory` to add a line. For decisions the agent
-can save during a run, enable [agent-selected memory](agent-memory.md).
+can save during a run, see [agent-selected memory](agent-memory.md).
 
 ### Agent Skills and legacy commands
 

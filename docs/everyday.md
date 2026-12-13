@@ -63,6 +63,18 @@ parent's share among its children. See
 [Session plans](workflows.md#session-plans). A turn that took a while ends
 with a desktop notification (Alt-N turns them off for the sitting).
 
+## Finding a decision again
+
+In a new interactive session, try “For this task, keep the output compatible
+with Python 3.11.” The agent can save a short quote in this transcript.
+Use `/agent-memory list session` to see what it actually saved or
+`/agent-memory search session Python` to find the quote and its source.
+This can keep a decision available after a long conversation is summarized.
+
+`lmx --agent-memory off` leaves the tool out. To share a decision between
+tasks in the same workspace, choose [project memory](agent-memory.md).
+For reference manuals, see [searching documents](mcp.md#search-a-handbook-with-arcana).
+
 ## Seeing what happened
 
 Edits, writes and patches are drawn as numbered unified diffs. Tool output is

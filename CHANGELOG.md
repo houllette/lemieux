@@ -7,6 +7,21 @@ Before 1.0, a minor release may change public APIs; each such change is listed
 with migration notes. [Support](docs/support.md) says what counts as public
 API.
 
+## Unreleased
+
+- New standard interactive sessions start with [session memory](docs/agent-memory.md).
+  Use `--agent-memory off` to omit it. Headless runs still start with memory
+  off. Durable project storage, automatic project lookup and embedding
+  models each need an explicit choice.
+- Search cited decisions by topic with `lmx agent-memory search QUERY`,
+  `/agent-memory search session QUERY` or `Lemieux.Memory.search/3`. Review
+  duplicate and versioned project decisions with `lmx agent-memory review`.
+  The optional Relations example can use the same local encoder.
+- Mount [cited document search](docs/extensions.md#search-an-authorized-document-collection)
+  with `Lemieux.Extensions.Knowledge`. The separate
+  [Arcana extension](https://github.com/houllette/lemieux_arcana) also
+  supplies an MCP server for the existing `lmx` client.
+
 ## 1.4.0 — 2026-12-13
 
 [Restart after updating from 1.3.0](docs/releases.md#upgrading-from-130-to-140)
