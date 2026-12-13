@@ -448,6 +448,10 @@ defmodule Lemieux.Scripts.CheckLinks do
   defp prefix(_destination, nil), do: nil
   defp prefix(destination, message), do: destination <> ": " <> message
 
+  # Keep this list exact. Unknown repositories in this account may be private.
+  @public_projects ~w(lemieux lemieux_arcana lemieux_relations_memory
+                      lemieux_systemone_compaction lemieux_word_count relations)
+
   defp private_links(repo, source, result) do
     bytes = text(repo, source) || ""
 
@@ -462,7 +466,7 @@ defmodule Lemieux.Scripts.CheckLinks do
         |> String.replace_suffix(".git", "")
         |> String.downcase()
 
-      if name in ~w(lemieux lemieux_arcana relations),
+      if name in @public_projects,
         do: acc,
         else:
           finding(
