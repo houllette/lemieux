@@ -51,6 +51,7 @@ class World:
         self.fixture.mkdir(); self.candidate.mkdir()
         self.tagged = self.pushed = self.signed = self.published = self.dispatched = False
         self.hex, self.package_hash = None, None
+        self.hex_identity = "maintainer"
         self.fail_after = None
         self.changed_draft = False
         self.new_attempt = False
@@ -172,7 +173,9 @@ class World:
                 if self.fail_after == "bootstrap":
                     self.fail_after = None; raise KeyboardInterrupt()
                 return ""
-            if task in ("local.hex", "local.rebar", "deps.get", "run", "hex.user", "lmx.upgrade.check", "lmx.release.verify"):
+            if task == "hex.user" and args[5] == "whoami":
+                return self.hex_identity
+            if task in ("local.hex", "local.rebar", "deps.get", "lmx.upgrade.check", "lmx.release.verify"):
                 return ""
             if task == "lmx.release.sign_draft":
                 self.signed = True; return ""
@@ -246,6 +249,19 @@ class ReleaseDriverTest(unittest.TestCase):
 
     def checkpoint(self):
         return json.loads((self.state / "state.json").read_text())
+
+    def test_failed_hex_login_with_zero_exit_stops_before_rehearsal_and_resumes(self):
+        for output in ("Failed to auth\n{:auth_error, :token_refresh_failed}", "", "Failed to auth\nunauthorized"):
+            with self.subTest(output=output):
+                self.world.hex_identity = output
+                with self.assertRaisesRegex(driver.ReleaseError, "mix hex.user auth"):
+                    self.start()
+                self.assertFalse(self.world.dispatched or self.world.tagged or self.world.pushed)
+                self.assertFalse(self.world.signed or self.world.hex or self.world.published)
+
+        self.world.hex_identity = "A new Hex version is available\nrelease-maintainer"
+        self.start()
+        self.assertTrue(self.world.published)
 
     def test_complete_release_order_and_cleanup(self):
         self.start()

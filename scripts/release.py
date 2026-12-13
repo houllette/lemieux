@@ -375,7 +375,13 @@ class Release:
             self.mix("deps.get", host=True)
         self.mix("run", "--no-start", "-e", KEY_CHECK, host=True)
         self.checkpoint("local-ready", bootstrap_ready=fingerprint)
-        self.mix("hex.user", "whoami")
+        # Hex 2.5.1 prints "Failed to auth" and still exits zero on an expired
+        # session. Require the username before dispatching a build or tagging.
+        identity = self.mix("hex.user", "whoami", capture=True)
+        require(identity and "Failed to auth" not in identity and
+                re.fullmatch(r"[\w.-]+", identity.splitlines()[-1]),
+                "Hex login could not be verified. Run mise exec -- mix hex.user auth "
+                "or check HEX_API_KEY, then rerun the same release command.")
         latest = self.api(f"repos/{REPO}/releases/latest", absent=True)
         if latest:
             latest_version = latest["tag_name"][1:]

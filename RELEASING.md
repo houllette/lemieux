@@ -31,7 +31,10 @@ It never generates a key or changes either public-key pin. Keep the key mounted
 until the command finishes; eject it yourself afterwards.
 
 Before starting, authenticate `gh` with repository write access and sign into
-Hex. With an existing Hex login, publishing pauses at `Enter OTP code:` when
+Hex. Check that `mise exec -- mix hex.user whoami` prints your username.
+It can exit successfully even when authentication fails. If your session
+expired, run `mise exec -- mix hex.user auth` and retry the same release
+command. With an existing Hex login, publishing pauses at `Enter OTP code:` when
 two-factor authentication is required. Type the code in the same terminal;
 input goes directly to Hex and is never recorded in release logs or checkpoints.
 Only the Hex upload commands accept terminal input. The driver still uses
