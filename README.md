@@ -47,9 +47,11 @@ from:
 - **Its behaviour is code you can replace.** Tools, compaction, the
   stop-when-stuck rule, the sentences the model reads on a denial and the
   status line are Elixir behaviours with shipped defaults, not prompts you
-  hope the model follows. `lmx extension new NAME` writes a one-file
-  extension that `lmx` compiles when it loads it, and `lmx` itself is
-  assembled from the same kind of extensions.
+  hope the model follows. `lmx` includes a working set on first launch.
+  Explore it with `lmx extension catalog`, [pin a package](docs/extension-packages.md)
+  or [start an extension](docs/first-extension.md) with
+  `lmx extension new lemieux_greeting --project`. Package commands require
+  the development build. On 1.4.0, use `lmx extension new NAME` for a script.
 - **It runs on OTP.** A session is a supervised process, so it keeps
   listening while it works: type while the model is busy and your message
   reaches its next request (`/unsteer` takes it back). A tool that crashes
@@ -253,7 +255,7 @@ check runs through the same command policy. `"verify": false` in
   connect; update checks, to GitHub; web searches and fetched pages once you
   set a Brave key; and whatever the agent's commands send, since without
   `--sandbox` they have your network access. The bundled
-  [System One compaction](https://github.com/houllette/lemieux/blob/main/dist/lmx/extensions/systemone_compaction/README.md)
+  [System One compaction](https://github.com/houllette/lemieux_systemone_compaction)
   extension sends abridged conversation text only once you configure a
   provider: a TypeSafe key (`JEV_API_KEY`), an Ixway gateway, or another
   System One service, which can be an open model on your own machine.
@@ -340,7 +342,7 @@ Lemieux 1.4.0, see [HexDocs](https://hexdocs.pm/lemieux/1.4.0/).
 | [First session with lmx](docs/getting-started.md) | [Everyday use](docs/everyday.md) · [CLI reference](docs/cli.md) · [Configuration](docs/configuration.md) · [Troubleshooting](docs/troubleshooting.md) |
 | [First embedded agent](docs/first-embedded-agent.md) | [Embedding Lemieux](docs/embedding.md) · [Hooks and policy](docs/hooks.md) · [Telemetry](docs/telemetry.md) |
 | [Define a reusable agent](docs/reusable-agents.md) | [Run it from the CLI](docs/cli.md#reusable-headless-agents) · [Use it from Elixir](docs/embedding.md#reusable-agent-definitions) |
-| [Your first extension](docs/first-extension.md) | [Customizing Lemieux](docs/customization.md) · [Extensions](docs/extensions.md) · [Examples](https://github.com/houllette/lemieux/blob/main/examples/README.md) |
+| [Your first extension](docs/first-extension.md) | [Install packages](docs/extension-packages.md) · [Customizing Lemieux](docs/customization.md) · [Extensions](docs/extensions.md) · [Examples](https://github.com/houllette/lemieux/blob/main/examples/README.md) |
 | [Why Lemieux](docs/why-lemieux.md) | [Transcripts](docs/transcript-compatibility.md) · [Support and compatibility](docs/support.md) |
 
 The [examples](https://github.com/houllette/lemieux/blob/main/examples/README.md)

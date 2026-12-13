@@ -74,6 +74,7 @@ defmodule Lemieux.CLI.Explain do
          {:ok, prepared} <- Runtime.prepare(options, opts),
          report =
            Harness.explain(prepared.harness, prepared.options)
+           |> packages(prepared.harness)
            |> Map.put("diagnostics", Diagnostics.report(options, prepared)),
          {:ok, output} <- compare(report, options.given[:explain_against]) do
       IO.puts(output |> JSON.encode!() |> Sanitize.json())
@@ -81,6 +82,18 @@ defmodule Lemieux.CLI.Explain do
     else
       {:error, reason} -> fail(Errors.describe(reason, program: CLI.program(opts)), opts)
     end
+  end
+
+  # Publish only release identities. A user's cache path and extension
+  # options do not belong in a report they might share with a publisher.
+  defp packages(report, harness) do
+    loaded = get_in(harness.harness_context, ["extensions", "loaded"]) || []
+
+    receipts =
+      for %{"package" => package} <- loaded,
+          do: Map.take(package, ~w(hex version sha256 bundle source))
+
+    if receipts == [], do: report, else: Map.put(report, "packages", receipts)
   end
 
   defp compare(report, nil), do: {:ok, report}

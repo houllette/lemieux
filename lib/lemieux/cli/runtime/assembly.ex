@@ -1,6 +1,7 @@
 defmodule Lemieux.CLI.Runtime.Assembly do
   @moduledoc false
 
+  alias Lemieux.CLI.Extensions
   alias Lemieux.CLI.Startup
   alias Lemieux.Harness
   alias Lemieux.Tool
@@ -11,11 +12,21 @@ defmodule Lemieux.CLI.Runtime.Assembly do
   # the current host. Workspace/user transformations then run once over that
   # equipment. Recording only the final module catalog loses wrapped tools;
   # replaying transforms over their final output duplicates added tools.
-  @spec seed(recorded :: map(), extensions :: [Lemieux.Extension.spec()]) ::
+  @spec seed(
+          recorded :: map(),
+          extensions :: [Lemieux.Extension.spec()],
+          loaded :: [Extensions.loaded()]
+        ) ::
           {:ok, [Tool.t()] | nil} | {:error, String.t()}
+  def seed(recorded, extensions, loaded \\ [])
+
   def seed(
-        %{"harness_assembly" => %{"version" => 1, "tools" => tools, "required" => required}},
-        extensions
+        %{
+          "harness_assembly" =>
+            %{"version" => 1, "tools" => tools, "required" => required} = recipe
+        },
+        extensions,
+        loaded
       )
       when is_list(tools) and is_list(required) do
     selected = Enum.map(extensions, &name/1)
@@ -26,7 +37,7 @@ defmodule Lemieux.CLI.Runtime.Assembly do
         {:error, "invalid harness assembly record; supply an explicit :tools replacement catalog"}
 
       missing == [] ->
-        modules(tools)
+        with :ok <- verify_packages(recipe, loaded), do: modules(tools)
 
       true ->
         {:error,
@@ -34,16 +45,38 @@ defmodule Lemieux.CLI.Runtime.Assembly do
     end
   end
 
-  def seed(%{"harness_assembly" => _}, _extensions),
+  def seed(%{"harness_assembly" => _}, _extensions, _loaded),
     do:
       {:error,
        "this session's harness assembly record is unsupported; supply an explicit :tools replacement catalog"}
 
-  def seed(recorded, _extensions) do
+  def seed(recorded, _extensions, _loaded) do
     case recorded["tools"] do
       nil -> {:ok, nil}
       tools -> modules(tools)
     end
+  end
+
+  # A package update can change what a wrapper enforces while keeping the
+  # same module name. A transcript can veto a mismatch but can never select
+  # code, initiate a download or supply extension options.
+  defp verify_packages(%{"packages" => expected, "required" => required}, loaded) do
+    current = packages(Enum.map(loaded, & &1.provenance), required)
+
+    if is_map(expected) and expected == current,
+      do: :ok,
+      else:
+        {:error,
+         "The extension builds that changed tool policy differ. Please restore the original pins and lock, or supply an explicit :tools replacement catalog."}
+  end
+
+  defp verify_packages(_, _), do: :ok
+
+  defp packages(provenance, required) do
+    for %{"module" => name, "package" => package} <- provenance,
+        name in required,
+        into: %{},
+        do: {name, Map.take(package, ~w(hex version sha256 bundle))}
   end
 
   defp modules(names) when is_list(names) do
@@ -111,9 +144,7 @@ defmodule Lemieux.CLI.Runtime.Assembly do
       end)
 
   defp record(harness, original, base, extensions, required) do
-    if base == (harness.tools || Tools.default()) and original.system == harness.system and
-         is_nil(harness.max_turns) and is_nil(harness.max_requests) and
-         is_nil(harness.max_cost_usd) and is_nil(harness.job_limits) do
+    if required == [] and unchanged?(harness, original, base) do
       harness
     else
       recipe = %{
@@ -125,8 +156,17 @@ defmodule Lemieux.CLI.Runtime.Assembly do
         "required" => Enum.uniq(required)
       }
 
+      loaded = get_in(original.harness_context, ["extensions", "loaded"]) || []
+      builds = packages(loaded, required)
+      recipe = if builds == %{}, do: recipe, else: Map.put(recipe, "packages", builds)
       Harness.update_harness_context(harness, &Map.put(&1, "assembly", recipe))
     end
+  end
+
+  defp unchanged?(harness, original, base) do
+    base == (harness.tools || Tools.default()) and original.system == harness.system and
+      is_nil(harness.max_turns) and is_nil(harness.max_requests) and
+      is_nil(harness.max_cost_usd) and is_nil(harness.job_limits)
   end
 
   defp name({module, _opts}), do: inspect(module)

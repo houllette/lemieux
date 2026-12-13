@@ -73,6 +73,85 @@ defmodule Lemieux.CLI.Extensions.BuildTest do
   defp manifest(output),
     do: output |> Path.join("extension.json") |> File.read!() |> JSON.decode!()
 
+  test "portable packages bind app, version, Lemieux range and external dependencies", %{
+    tmp_dir: tmp
+  } do
+    lib = Path.join(tmp, "_build/dev/lib")
+
+    app(lib, :my_ext,
+      applications: [:kernel, :elixir, :lemieux, :req],
+      modules: compiled(unique_module("Pin"))
+    )
+
+    app(lib, :req)
+    assert {:ok, %{manifest: %{"package" => package}}} = build(tmp, package: {"0.1.0", "~> 1.4"})
+
+    [beam] = Path.wildcard(Path.join(tmp, "out/lib/my_ext/ebin/*.beam"))
+    {:ok, _, chunks} = :beam_lib.all_chunks(String.to_charlist(beam))
+    refute List.keymember?(chunks, ~c"CInf", 0)
+    refute List.keymember?(chunks, ~c"Dbgi", 0)
+    assert List.keymember?(chunks, ~c"Attr", 0)
+    original = Path.join([lib, "my_ext/ebin", Path.basename(beam)])
+    assert :beam_lib.md5(String.to_charlist(beam)) == :beam_lib.md5(String.to_charlist(original))
+    refute File.read!(beam) == File.read!(original)
+
+    assert package == %{
+             "name" => "my_ext",
+             "version" => "0.1.0",
+             "lemieux" => "~> 1.4",
+             "requires" => %{"req" => "0.1.0"}
+           }
+
+    assert {:ok, %{manifest: %{"package" => %{"capabilities" => ["knowledge"]}}}} =
+             build(tmp, package: {"0.1.0", "~> 1.4"}, capabilities: ["knowledge"])
+
+    assert {:error, _} = build(tmp, package: {"0.1.0", "~> 1.4"}, capabilities: ["missing"])
+    assert {:error, _} = build(tmp, name: "mismatch", package: {"0.1.0", "~> 1.4"})
+    assert {:error, _} = build(tmp, package: {"0.1.0", ">= 99.0.0"})
+    assert {:error, _} = build(tmp, package: {"floating", "~> 1.4"})
+  end
+
+  test "the intended host supplies extra apps only at its actual versions", %{tmp_dir: tmp} do
+    lib = Path.join(tmp, "_build/dev/lib")
+
+    app(lib, :my_ext,
+      applications: [:elixir, :lemieux, :host_only, :private],
+      modules: compiled(unique_module("Target"))
+    )
+
+    app(lib, :host_only)
+    app(lib, :private)
+    file = Path.join(tmp, "inventory.json")
+
+    inventory = %{
+      "versions" => Extensions.versions(),
+      "extension_api" => 1,
+      "capabilities" => ["mcp"],
+      "applications" => %{"lemieux" => Lemieux.version(), "host_only" => "0.1.0"}
+    }
+
+    options = [host: file, package: {"0.1.0", "~> 1.4"}, capabilities: ["mcp"]]
+    File.write!(file, JSON.encode!(inventory))
+    assert {:ok, %{manifest: target}} = build(tmp, options)
+    assert target["ebin"] == ["lib/my_ext/ebin", "lib/private/ebin"]
+    assert target["package"]["requires"] == %{"host_only" => "0.1.0"}
+
+    for bad <- [
+          %{},
+          Map.put(inventory, "extension_api", 0),
+          Map.put(inventory, "capabilities", []),
+          put_in(inventory, ["versions", "otp"], "1"),
+          put_in(inventory, ["versions", "elixir"], "1.0.0"),
+          put_in(inventory, ["versions", "lemieux"], "2.0.0"),
+          put_in(inventory, ["applications", "host_only"], "9.0.0")
+        ] do
+      File.write!(file, JSON.encode!(bad))
+      assert {:error, _} = build(tmp, options)
+    end
+
+    assert manifest(Path.join(tmp, "out")) == target
+  end
+
   describe "build/1" do
     test "copies the project and the dependencies the binary does not ship, and writes the manifest",
          %{tmp_dir: tmp_dir} do

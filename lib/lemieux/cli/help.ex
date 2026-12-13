@@ -125,7 +125,7 @@ defmodule Lemieux.CLI.Help do
       lmx explain [options]         Show what a session would start with (JSON)
       lmx mcp add|list|trust|import     Manage MCP servers (lmx help mcp)
       lmx plugin install|list|remove Manage Claude Code-compatible plugins
-      lmx extension new|list        Write or list your own Elixir extensions
+      lmx extension catalog         Explore defaults, packages and examples
       lmx agent-memory list|search  Find saved project decisions without a model
       lmx skills [--json]           List the skills a session finds, and from where
       lmx desktop install|uninstall Linux app launcher entry (lmx help desktop)
@@ -281,7 +281,7 @@ defmodule Lemieux.CLI.Help do
                             saved plugin selections (lmx help plugins)
       skills                {"omarchy": false} stops reading Omarchy's skills;
                             {"disabled": ["NAME"]} leaves skills out by name
-      extensions            your extensions by name (lmx help extensions)
+      extensions            local names and Hex pins (lmx help extensions)
       extension_options     NAME: {options} for each extension
       verify                false, or {command, max_continuations, timeout_ms}
       continuation          false, or {max_continuations,
@@ -506,14 +506,32 @@ defmodule Lemieux.CLI.Help do
 
   defp text("extensions") do
     """
-    Usage: lmx extension new NAME [--dir D] | lmx extension list
+    Usage: lmx extension COMMAND [options]
 
-    An extension is Elixir code that shapes a session. lmx extension new
-    writes a one-file script extension under ~/.lmx/extensions/NAME; select it
-    with --extension NAME or "extensions": ["NAME"]. Options for it live in
-    "extension_options": {"NAME": {...}}, so rebuilding it keeps them. A Mix
-    project built with mix lmx.extension.build is the larger form; MCP
-    servers and command hooks need no Elixir at all.
+      catalog                   See included features and independent examples
+      new NAME [--dir D]        Write a personal script for --extension NAME
+      new NAME --project        Create a Mix project with tests and CI
+      list | info NAME          Inspect personal builds without running code
+      doctor                    Check the selected set and cache integrity
+      inventory                 Print JSON host capabilities and versions
+      add NAME@VERSION          Install a reviewed release from Hex
+      update NAME[@VERSION]     Review the latest stable build or pin a version
+      remove NAME               Stop selecting a package, keeping options
+      sync [--locked]           Install config pins or restore an exact lock
+
+    Use --config FILE to select another personal config. Its "extensions"
+    list may mix local names with {"hex":"lemieux_word_count","version":"0.1.0"}.
+    Put personal options under "extension_options": {"NAME": {...}}.
+    Start with --no-user-extensions to bypass personal selections.
+
+    Extensions run with your privileges. Review code before confirming.
+    Use --archive FILE with add, update or sync for a trusted local Hex
+    archive without a registry signature. Use a directory for multiple
+    archives named NAME-VERSION.tar. For an unattended install, review
+    exact versions first and pass --yes. Restart lmx after changes.
+
+    Build a local directory with mix lmx.extension.build. Add --package
+    for Hex. MCP servers and command hooks need no Elixir project.
 
     An extension may also register a model route (routes/1, see
     Lemieux.Extension.Routes): its models are NAME:ID beside the direct

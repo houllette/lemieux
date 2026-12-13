@@ -432,6 +432,6 @@ Measure on independent tasks before granting automatic recall.
 ## Alternative storage
 
 For a durable grant replace `:directory` with `backend: {module, state}`.
-The [Relations adapter and migration example](https://github.com/houllette/lemieux/tree/main/examples/extensions/relations_memory)
+The [Relations adapter and migration example](https://github.com/houllette/lemieux_relations_memory)
 implement `Lemieux.Memory.Backend`. The existing directory and session
 formats are unchanged. No migration runs automatically.

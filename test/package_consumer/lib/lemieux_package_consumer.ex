@@ -33,6 +33,8 @@ defmodule LemieuxPackageConsumer do
     # Recording is the contributor's toolchain, never an embedder's dependency.
     false = Code.ensure_loaded?(Temper.Formatter)
     false = Code.ensure_loaded?(ExRatatui)
+    false = Code.ensure_loaded?(:hex_core)
+    false = Code.ensure_loaded?(LemieuxSystemOneCompaction)
     false = Code.ensure_loaded?(Ascii)
     false = Diagram.available?()
 

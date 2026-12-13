@@ -4,7 +4,7 @@ defmodule Lemieux.CLI.SystemOneCompaction do
   System One provider its evaluations go to.
 
   ReqLLM handles scorer requests. The extension lives in
-  `dist/lmx/extensions/systemone_compaction`; the installed `lmx` bundles it,
+  `houllette/lemieux_systemone_compaction`; the installed `lmx` bundles it,
   and a source embedder may add it as a Mix dependency. Only a fixed module
   name is resolved here, never a module from JSON configuration.
 
@@ -92,8 +92,8 @@ defmodule Lemieux.CLI.SystemOneCompaction do
       not Code.ensure_loaded?(@module) ->
         {:error,
          "System One compaction requires the lemieux_systemone_compaction extension, which the installed lmx bundles. " <>
-           "In a source checkout it lives in dist/lmx/extensions/systemone_compaction, and the release host in dist/lmx includes it: " <>
-           "run `cd dist/lmx && mise exec -- mix deps.get && mise exec -- mix lmx -C ../..`."}
+           "The release host in dist/lmx pins houllette/lemieux_systemone_compaction. " <>
+           "Run `cd dist/lmx && mise exec -- mix deps.get && mise exec -- mix lmx -C ../..`."}
 
       true ->
         build_spec(settings, mode, config, ixway_endpoint)

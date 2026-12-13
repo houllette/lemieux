@@ -133,7 +133,8 @@ defmodule Lemieux.CLI.Runtime do
   On resume an internal, versioned reconstruction record supplies the
   original prompt and module catalog to the currently selected extensions.
   It contains no executable callbacks or private initialization options.
-  Missing tool-transforming extensions stop preparation unless the host
+  Missing tool-transforming extensions and changed builds of packages
+  that transformed existing tools stop preparation unless the host
   explicitly supplies a replacement `:tools` catalog. Extensions are never
   loaded because a transcript names them.
   """
@@ -417,7 +418,8 @@ defmodule Lemieux.CLI.Runtime do
            environment: Keyword.get(opts, :environment, environment)
          },
          {:ok, extensions} <- extensions(options, opts, context, loaded),
-         {:ok, tools} <- assembly_tools(opts, recorded, resume, Keyword.values(extensions)),
+         {:ok, tools} <-
+           assembly_tools(opts, recorded, resume, Keyword.values(extensions), loaded),
          {equipment, composition} <-
            Enum.split_while(extensions, fn {tag, _} -> tag not in @composition end),
          base_opts =
@@ -466,12 +468,13 @@ defmodule Lemieux.CLI.Runtime do
     end
   end
 
-  defp assembly_tools(opts, _recorded, nil, _extensions), do: {:ok, Keyword.get(opts, :tools)}
+  defp assembly_tools(opts, _recorded, nil, _extensions, _loaded),
+    do: {:ok, Keyword.get(opts, :tools)}
 
-  defp assembly_tools(opts, recorded, _resume, extensions) do
+  defp assembly_tools(opts, recorded, _resume, extensions, loaded) do
     case Keyword.fetch(opts, :tools) do
       {:ok, tools} -> {:ok, tools}
-      :error -> Assembly.seed(recorded, extensions)
+      :error -> Assembly.seed(recorded, extensions, loaded)
     end
   end
 
@@ -831,6 +834,7 @@ defmodule Lemieux.CLI.Runtime do
 
       :error ->
         LoadedExtensions.load_all(selections,
+          config_path: Config.path(options.config),
           root: Keyword.get_lazy(opts, :extensions_dir, &LoadedExtensions.default_root/0),
           # Rebuilding a bundle must not reset the person's configured options.
           options: Config.get(options.config, "extension_options", %{}),
@@ -867,10 +871,15 @@ defmodule Lemieux.CLI.Runtime do
   defp with_loaded(harness, loaded) do
     Harness.update_harness_context(harness, fn context ->
       extensions = Map.get(context, "extensions", %{})
-      provenance = Enum.map(loaded, & &1.provenance)
+      provenance = Enum.map(loaded, &identity(&1.provenance))
       Map.put(context, "extensions", Map.put(extensions, "loaded", provenance))
     end)
   end
+
+  # A personal script is identified by where the user placed it. A
+  # package carries its own identity and relocatable content digests.
+  defp identity(%{"package" => _} = provenance), do: Map.delete(provenance, "directory")
+  defp identity(provenance), do: provenance
 
   # Host `opts` that are harness fields go on the base as they are: a host
   # passing `max_cost_usd:` or `status_line:` is setting that field. Everything
@@ -1535,7 +1544,8 @@ defmodule Lemieux.CLI.Runtime do
   # an explicit sandbox request still fails closed when construction fails.
   defp sandbox_environment(options, opts, store, local, settings) do
     cwd = Keyword.get_lazy(opts, :cwd, &File.cwd!/0)
-    secrets = SecretPaths.paths(options, store, cwd)
+    root = Keyword.get_lazy(opts, :extensions_dir, &LoadedExtensions.default_root/0)
+    secrets = SecretPaths.paths(options, store, cwd, root)
 
     settings
     |> Keyword.put(:inner, local)

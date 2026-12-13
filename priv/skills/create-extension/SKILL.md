@@ -47,7 +47,7 @@ and does not take a web or database dependency.
 1. Inspect the target project, its `AGENTS.md`, `mix.exs`, existing extension
    modules, and the relevant Lemieux API. In a Lemieux source checkout,
    `docs/first-extension.md`, `docs/extensions.md`,
-   `examples/extensions/hello` (a Mix project) and
+   [Word Count](https://github.com/houllette/lemieux_word_count) (a Mix project) and
    `examples/extensions/planning` (a script extension) are useful working
    references. An installed
    binary may not have those source files; the contract below is sufficient
@@ -69,6 +69,16 @@ and does not take a web or database dependency.
 5. Run the target project's focused tests and compile with warnings as errors.
    Format and run its required final gate, if it has one. Report the result
    separately from any live provider check.
+
+## Prepare a package
+
+For a shareable extension, `lmx extension new lemieux_example --project`
+creates a Mix project, test, README and CI workflow. Use the project's
+`MIX_ENV=prod mix bundle` and `MIX_ENV=prod mix hex.build` to create a
+local package. Test it with a disposable personal config and extensions
+directory. See `docs/extension-packages.md` for compatibility checks,
+`--archive` and `--locked`. Keep credentials out of metadata. Publication
+and installation into the user's config each need an explicit request.
 
 ## Use it
 

@@ -11,6 +11,11 @@ defmodule Lemieux.CLI.Extensions do
   `Lemieux.Harness.assemble/2` the same `{module, opts}` an embedder would
   have written.
 
+  Exact Hex pins are resolved by `Lemieux.CLI.Extensions.Installer`
+  against the active config's lock and verified cache. No package fetch or
+  version selection happens here. A mixed selection checks all compiled
+  modules before running the first extension.
+
   ## The directory
 
   `~/.lmx/extensions/NAME/` — or any directory named with `--extension-dir`
@@ -67,7 +72,8 @@ defmodule Lemieux.CLI.Extensions do
   ## Two rules this keeps
 
   **Configuration never names code.** `~/.lmx/config.json` and `--extension`
-  carry a *name*, and the name is a directory the person populated. The
+  carry personal names. The config also accepts exact Hex pins. Only
+  local directories and verified, explicitly installed builds load. The
   manifest that names a module lives inside that directory, exactly as
   `lemieux-extension.json` does today, so a config file cannot be edited into
   loading a module that happens to be on the path.
@@ -152,6 +158,7 @@ defmodule Lemieux.CLI.Extensions do
   modules. They remain trusted Elixir, able to call the code server directly.
   """
 
+  alias Lemieux.CLI.Extensions.{Cache, Installer, Package}
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Startup
   alias Lemieux.Contract
@@ -166,7 +173,12 @@ defmodule Lemieux.CLI.Extensions do
   How the command line and the config file select an extension: a name under
   the personal root, or an explicit directory.
   """
-  @type selection :: {:name, String.t()} | {:dir, Path.t()}
+  @type selection :: {:name, String.t()} | {:dir, Path.t()} | {:hex, __MODULE__.Package.pin()}
+
+  @doc false
+  @spec selection(value :: String.t() | Package.pin()) :: selection()
+  def selection(%{"hex" => _} = pin), do: {:hex, pin}
+  def selection(name), do: {:name, name}
 
   @typedoc """
   A loaded extension: the spec `Lemieux.Harness.assemble/2` takes (`nil` for
@@ -236,11 +248,79 @@ defmodule Lemieux.CLI.Extensions do
   def load_all(selections, opts \\ []) when is_list(selections) and is_list(opts) do
     root = Keyword.get_lazy(opts, :root, &default_root/0)
 
+    pins = for {:hex, pin} <- selections, do: pin
+
     with {:ok, configured} <- configured_options(Keyword.get(opts, :options, %{})),
-         {:ok, loaded} <- load_selections(selections, root, opts) do
+         {:ok, installed} <- Installer.resolve(opts[:config_path], pins, root),
+         :ok <- preflight(selections, root, installed),
+         {:ok, loaded} <-
+           load_selections(selections, root, Keyword.put(opts, :installed, installed)) do
       {:ok, Enum.map(loaded, &configure(&1, configured))}
     end
   end
+
+  @doc false
+  @spec preflight(
+          selections :: [selection()],
+          root :: Path.t(),
+          installed :: Installer.installed()
+        ) ::
+          :ok | {:error, String.t()}
+  def preflight(_, _, installed) when map_size(installed) == 0, do: :ok
+
+  def preflight(selections, root, installed), do: check_set(selections, root, installed)
+
+  @doc false
+  @spec check_set(
+          selections :: [selection()],
+          root :: Path.t(),
+          installed :: Installer.installed()
+        ) ::
+          :ok | {:error, String.t()}
+  def check_set(selections, root, installed) do
+    selections
+    |> Enum.reduce_while({:ok, %{}, %{}}, fn entry, {:ok, modules, names} ->
+      with {:ok, dir} <- locate(entry, root, installed),
+           {:ok, manifest} <- inspect_manifest(dir),
+           :ok <- unique_name(names, manifest["name"], dir),
+           :ok <- check_package(entry, manifest),
+           {:ok, seen} <- preflight_code(manifest, dir, modules) do
+        {:cont, {:ok, seen, Map.put(names, manifest["name"], dir)}}
+      else
+        error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, _, _} -> :ok
+      error -> error
+    end
+  end
+
+  defp unique_name(names, name, dir) do
+    if names[name] in [nil, dir], do: :ok, else: {:error, "Conflicting extension name #{name}."}
+  end
+
+  defp check_package({:hex, pin}, manifest), do: Package.compatible(manifest, pin)
+  defp check_package(_, _), do: :ok
+
+  defp preflight_code(%{"ebin" => ebins, "module" => name}, dir, modules) do
+    with {:ok, paths} <- inside_all(dir, ebins, :directory) do
+      __MODULE__.Code.preflight(paths, name, modules)
+    end
+  end
+
+  defp preflight_code(%{"script" => file}, dir, modules) do
+    with {:ok, _} <- inside(dir, file, :regular), do: {:ok, modules}
+  end
+
+  defp locate({:hex, %{"hex" => name}}, root, installed) do
+    case installed[name] do
+      %{"sha256" => sha} -> {:ok, Cache.directory(root, sha)}
+      _ -> {:error, "Missing #{name}. Run lmx extension sync."}
+    end
+  end
+
+  defp locate(selection, root, _), do: directory(selection, root)
 
   defp load_selections(selections, root, opts) do
     selections
@@ -257,7 +337,9 @@ defmodule Lemieux.CLI.Extensions do
   end
 
   defp load_selection(selection, root, loaded, opts) do
-    with {:ok, directory} <- directory(selection, root), do: load_once(directory, loaded, opts)
+    with {:ok, directory} <- locate(selection, root, opts[:installed]) do
+      load_once(directory, loaded, opts)
+    end
   end
 
   # Every value is checked before anything loads: a malformed entry for an
@@ -301,9 +383,17 @@ defmodule Lemieux.CLI.Extensions do
     if Enum.any?(loaded, &(&1.provenance["directory"] == directory)) do
       {:ok, loaded}
     else
-      with {:ok, one} <- load_step(directory, opts),
-           do: {:ok, [one | loaded]}
+      with {:ok, one} <- load_step(directory, opts) do
+        record = opts[:installed][one.provenance["name"]]
+        {:ok, [with_package(one, record) | loaded]}
+      end
     end
+  end
+
+  defp with_package(one, nil), do: one
+
+  defp with_package(one, record) do
+    put_in(one, [:provenance, "package"], Map.take(record, ~w(hex version sha256 bundle source)))
   end
 
   defp load_step(directory, opts) do
@@ -370,6 +460,7 @@ defmodule Lemieux.CLI.Extensions do
     case File.ls(root) do
       {:ok, names} ->
         names
+        |> Enum.reject(&(&1 == ".hex"))
         |> Enum.sort()
         |> Enum.map(&Path.join(root, &1))
         |> Enum.filter(&File.dir?/1)
@@ -422,6 +513,17 @@ defmodule Lemieux.CLI.Extensions do
   @spec load(directory :: Path.t()) :: {:ok, loaded()} | {:error, String.t()}
   def load(directory) when is_binary(directory) do
     :global.trans({__MODULE__, self()}, fn -> do_load(directory) end, [node()])
+  end
+
+  @doc false
+  @spec inspect_manifest(directory :: Path.t()) :: {:ok, map()} | {:error, String.t()}
+  def inspect_manifest(directory) do
+    with :ok <- directory?(directory),
+         {:ok, bytes} <- read_manifest(directory),
+         {:ok, manifest} <- decode(bytes, directory),
+         :ok <- validate(manifest, directory),
+         :ok <- compatible(manifest, directory),
+         do: {:ok, manifest}
   end
 
   defp do_load(directory) do

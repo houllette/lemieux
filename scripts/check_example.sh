@@ -3,22 +3,15 @@
 #
 #     scripts/check_example.sh NAME...        (e.g. verifier review security)
 #
-# NAME is a project under examples/extensions/, or under dist/lmx/extensions/
-# for an extension the lmx binary bundles (systemone_compaction); examples/ is
-# searched first. Each is its own Mix project, and by default several resolve
-# Lemieux from a pinned Git revision, so they are pointed at this checkout
-# instead. Without that, an example could keep passing against an old
-# revision while the library it documents moved on. Every example runs
-# without a personal configuration file, so nothing on this machine changes
-# the result.
+# External projects run at a reviewed commit. The test-only override
+# exercises this checkout. Only a verified build ever gets installed.
 #
 # The checks run in MIX_ENV=test, as they do in CI. `mix cmd` does not hand
 # an alias's preferred environment to its children, so under `mix
 # precommit.full` the `check` aliases (which end in `test`) used to start in
 # :dev and stop with "mix test is running in the dev environment", a failure
 # CI never showed because its workflows export MIX_ENV=test. One environment
-# also compiles each example's dependencies once instead of twice. Only the
-# tutorial's bundle build runs in :dev, as the tutorial runs it.
+# also compiles each example's dependencies once instead of twice.
 set -eu
 root=$(CDPATH='' cd "$(dirname "$0")/.." && pwd -P)
 
@@ -28,21 +21,54 @@ if [ "$#" -eq 0 ]; then
 fi
 
 for name in "$@"; do
-  dir=""
-  for base in examples/extensions dist/lmx/extensions; do
-    if [ -f "$root/$base/$name/mix.exs" ]; then
-      dir="$root/$base/$name"
-      break
-    fi
-  done
-  if [ -z "$dir" ]; then
-    echo "no example project named $name in examples/extensions or dist/lmx/extensions" >&2
-    exit 2
-  fi
-
-  echo "==> ${dir#"$root"/}"
   (
-    cd "$dir"
+    source_dir=""
+    scratch=""
+    nif_cache=""
+    lock_backup=""
+    repo=""
+    case "$name" in
+      systemone_compaction)
+        repo=lemieux_systemone_compaction
+        revision=fc74edadb4d11d98cc8a9bc0aa234cec7a52f620
+        ;;
+      relations_memory)
+        repo=lemieux_relations_memory
+        revision=c95bd444834bbf44b90c1e0b29f1306387b114c7
+        ;;
+      hello)
+        repo=lemieux_word_count
+        revision=ccf88671201db24d8373ec5140b82dc62af95307
+        ;;
+    esac
+
+    # shellcheck disable=SC2317,SC2329
+    cleanup() {
+      if [ -n "$lock_backup" ]; then
+        if [ "$had_lock" = true ]; then cp "$lock_backup" mix.lock; else rm -f mix.lock; fi
+        rm -f "$lock_backup"
+      fi
+      if [ -n "$scratch" ]; then rm -rf "$scratch"; fi
+      if [ -n "$nif_cache" ]; then rm -rf "$nif_cache"; fi
+      if [ -n "$source_dir" ]; then rm -rf "$source_dir"; fi
+    }
+    trap cleanup EXIT
+
+    if [ -n "$repo" ]; then
+      source_dir=$(mktemp -d "${TMPDIR:-/tmp}/lemieux-${repo}.XXXXXXXX")
+      echo "==> $repo ($revision)"
+      git -C "$source_dir" init -q
+      git -C "$source_dir" fetch --no-tags --depth=1 -q "https://github.com/houllette/$repo.git" "$revision"
+      git -C "$source_dir" checkout --detach -q "$revision"
+      cd "$source_dir"
+    else
+      if [ ! -f "$root/examples/extensions/$name/mix.exs" ]; then
+        echo "no example project named $name" >&2
+        exit 2
+      fi
+      echo "==> examples/extensions/$name"
+      cd "$root/examples/extensions/$name"
+    fi
     export LEMIEUX_EXTENSION_BASE="$root" LMX_CONFIG=none MIX_ENV=test
 
     # `deps.get` against this checkout writes a mix.lock that pins a local
@@ -54,19 +80,6 @@ for name in "$@"; do
       cp mix.lock "$lock_backup"
       had_lock=true
     fi
-    scratch=""
-    nif_cache=""
-    # Invoked by the EXIT trap below, which ShellCheck cannot see: 0.9 reports
-    # that as unreachable code (SC2317), 0.10 and later as an unused function.
-    # shellcheck disable=SC2317,SC2329
-    cleanup() {
-      if [ "$had_lock" = true ]; then cp "$lock_backup" mix.lock; else rm -f mix.lock; fi
-      rm -f "$lock_backup"
-      if [ -n "$scratch" ]; then rm -rf "$scratch"; fi
-      if [ -n "$nif_cache" ]; then rm -rf "$nif_cache"; fi
-    }
-    trap cleanup EXIT
-
     mix deps.get
 
     # GitHub release headers can exceed httpc's fixed download limit. Curl
@@ -84,12 +97,29 @@ for name in "$@"; do
         mix check
         ;;
       # The tutorial also proves the documented bundle build still works,
-      # run the way the tutorial runs it: from a plain shell, so in :dev.
+      # including package metadata and a clean, offline load in the host.
       hello)
         mix format --check-formatted
         mix test --warnings-as-errors
         scratch=$(mktemp -d "${TMPDIR:-/tmp}/lemieux-hello.XXXXXXXX")
-        MIX_ENV=dev mix lmx.extension.build --name hello --output "$scratch/hello"
+        mix lmx.extension.build --package --lemieux '~> 1.4'
+        MIX_ENV=prod mix hex.build
+        export LMX_CONFIG="$scratch/config.json" LMX_EXTENSIONS_DIR="$scratch/extensions"
+        echo '{"version":1}' >"$LMX_CONFIG"
+        archive="$PWD/lemieux_word_count-0.1.0.tar"
+        # Load in a different VM and project. The example itself has no
+        # registry client, and its own modules would already be on the path.
+        (
+          cd "$root"
+          if [ "${CI:-}" = true ]; then
+            mix deps.get --check-locked
+            elixir scripts/cache_terminal_nif.exs deps/ex_ratatui "$nif_cache"
+          fi
+          mix lmx extension add lemieux_word_count@0.1.0 --archive "$archive" --yes
+          mix lmx extension doctor
+          mix lmx explain --no-project-mcp --no-delegate >"$scratch/explain.json"
+          grep -q 'word_count' "$scratch/explain.json"
+        )
         ;;
       *)
         if [ -f .formatter.exs ]; then mix format --check-formatted; fi

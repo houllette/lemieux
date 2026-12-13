@@ -88,7 +88,7 @@ preflight](compaction.md) for the options and an Ixway timing-signal example.
 | `mcp_servers` | none | Your own MCP servers, shaped like `.mcp.json` ([MCP servers](#mcp-servers)) |
 | `mcp_discovery` | `"auto"` | `"auto"` hides large MCP tool schemas behind `mcp_discover` while they would crowd a request; `"on"` or `"off"` |
 | `plugin_dirs`, `marketplaces`, `plugins` | none | Saved plugin selections; `lmx plugin install` adds one ([Plugins](#claude-compatible-plugins-and-marketplaces)) |
-| `extensions` | none | Your own extensions to load every time, by name ([Your own extensions](#your-own-extensions)) |
+| `extensions` | none | Ordered local names and exact Hex pins ([Your own extensions](#your-own-extensions)) |
 | `extension_options` | none | `{"NAME": {...}}`, merged over an extension's own options |
 | `disabled_extensions` | none | Shipped extensions to leave out ([Defaults](#defaults-lmx-turns-on-and-the-keys-that-change-them)) |
 | `skills` | Omarchy's skills read, none disabled | `{"omarchy": false}` stops reading Omarchy's skills; `{"disabled": ["NAME"]}` leaves skills out by name ([Agent Skills](#agent-skills-and-legacy-commands)) |
@@ -464,7 +464,7 @@ new ones. The TypeSafe key moves to
 `systemone_providers.ixway.base_url`, and a model or tariff to the
 selected provider's entry; [Compaction](compaction.md#moving-from-jev-compaction)
 has the whole table. The
-[extension's README](https://github.com/houllette/lemieux/blob/main/dist/lmx/extensions/systemone_compaction/README.md)
+[extension's README](https://github.com/houllette/lemieux_systemone_compaction)
 and [Compaction](compaction.md#optional-system-one-projection-before-compaction)
 cover its remaining settings.
 
@@ -1789,27 +1789,33 @@ investigations](subagents.md).
 
 ## Your own extensions
 
-The installed `lmx` loads a `Lemieux.Extension` you built, from a directory
-holding an `extension.json` and compiled code. `--extension NAME` selects
-`~/.lmx/extensions/NAME`; `--extension-dir PATH` selects any directory, and is
-the only way a directory inside a checkout is loaded: like `--hooks`, it takes
-your say-so, never the repository's. The persistent form:
+Keep `extensions` in your personal configuration. Strings name local
+directories under `~/.lmx/extensions` or `LMX_EXTENSIONS_DIR`. Objects pin
+compiled Hex packages. This example assumes you built the local `audit`
+extension and obtained [Word Count](https://github.com/houllette/lemieux_word_count).
 
 ```json
 {
   "version": 1,
-  "extensions": ["audit", "review"]
+  "extensions": ["audit", {"hex": "lemieux_word_count", "version": "0.1.0"}],
+  "extension_options": {
+    "lemieux_word_count": {"note": "Use word_count for exact counts."}
+  }
 }
 ```
 
-Each entry is a directory name under your extensions root
-(`~/.lmx/extensions`, or `LMX_EXTENSIONS_DIR`): letters, digits, `-` and `_`.
-A path or a module name is refused, because the manifest that names code has
-to live in a directory you populated, not in this file. Names from the config
-load first, then the flags in the order typed; each directory loads once. A
-name with no directory, a manifest that does not validate, or a build that
-does not fit this runtime stops startup with a sentence, rather than starting
-a session without what you asked for.
+Run `lmx extension sync` after editing a pin. For unpublished versions use
+[the archive workflow](extension-packages.md#try-a-local-package).
+Every package must have a unique name and an exact version. Strings allow
+letters, digits, `-` and `_`. Paths, modules, URLs and version ranges are
+refused. The config order comes first, then `--extension NAME` and
+`--extension-dir PATH` as typed. A directory loads once.
+
+`lmx` never searches a checkout for extensions. Select a local checkout
+explicitly with `--extension-dir PATH`. A missing, changed or incompatible
+build stops startup. `lmx --no-user-extensions` bypasses personal selections
+while keeping the bundled defaults. An older lmx that only accepts local
+names needs a separate config. See [packages and locks](extension-packages.md).
 
 An extension may offer **model routes** instead of, or beside, shaping the
 harness: a module exporting `routes/1` has them registered under the names

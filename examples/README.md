@@ -8,7 +8,7 @@ need Elixir 1.19 or newer; `mise install` in the repository sets up the pinned
 toolchain.
 
 New here? Run the first one from the repository root, then read
-[Your first extension](../docs/first-extension.md) with `extensions/hello` open.
+[Your first extension](../docs/first-extension.md) with [Word Count](https://github.com/houllette/lemieux_word_count) open.
 
 ```sh
 mise exec -- mix run examples/first_session.exs
@@ -33,15 +33,14 @@ To author a reusable agent or compare model answers on known inputs, try
 | [Saved-diff reviewer](agents/pr-review/README.md) | One reviewer profile and result schema used from Elixir and `lmx run` | `mix test test/lemieux/pr_review_example_test.exs` | Credentials for the model in the profile |
 | [Review chat](agents/review-chat/README.md) | Two participants share a thread across restart, with a separate application inbox and a native build tool | `mix test test/lemieux/review_chat_example_test.exs` | Host authentication, delivery and model credentials |
 | [Five-minute activity digest](agents/activity-digest/README.md) | A host selects a time window, runs a reusable agent, and delivers the saved result to a fixed destination | `mix test test/lemieux/activity_digest_example_test.exs` | Credentials for the model in the profile |
-| [`extensions/hello`](extensions/hello/README.md) | One deterministic tool packaged as an extension, built into a bundle `lmx` loads | `mix test`; `lmx explain --extension hello` | A provider key to chat with it |
+| [`lemieux_word_count`](https://github.com/houllette/lemieux_word_count) | One deterministic tool packaged as an extension, built into a bundle `lmx` loads | `mix test`, then follow its archive walkthrough | A provider key to chat with it |
 | [`extensions/planning`](extensions/planning/README.md) | The smallest **script** extension: one `.exs` and an `extension.json`, no Mix project, adding a deterministic `plan_order` tool | The root suite; `lmx explain --extension-dir examples/extensions/planning` | A provider key to chat with it |
 | [`extensions/relay`](extensions/relay/README.md) | A one-file **model route**: an OpenAI-compatible server you run, registered under the provider name `relay` so `--model relay:ID` and `--router relay` reach it and nothing else does | The root suite; `RELAY_API_KEY=none lmx explain --extension-dir examples/extensions/relay --model relay:@default` | A server speaking `/v1/chat/completions` and `RELAY_API_KEY` |
 
 ## Agents built on the library
 
 Most examples use `lemieux` from Hex (`~> 1.0`) by default.
-`portable_procedure`, `learned_skill_witness`, `computer_use` and
-`relations_memory` use a local checkout. To run any example against this
+`portable_procedure`, `learned_skill_witness` and `computer_use` use a local checkout. To run any example against this
 checkout, run `export LEMIEUX_EXTENSION_BASE="$PWD"` from the repository root.
 For examples that call a model, set `LMX_MODEL` to `provider:model`
 (`RESEARCH_MODEL` for the research benches).
@@ -60,6 +59,14 @@ example at this checkout and restores the original lockfile afterwards.
 | [`extensions/learned_skill_witness`](extensions/learned_skill_witness/README.md) | Actual archived learned text, explicit receiving-scope derivation, native export and fresh-consumer byte witness | `mix run examples/learned_skill_export.exs --source ARCHIVE --output NEW_DIRECTORY`; `scripts/check_example.sh learned_skill_witness` | Offline packaging evidence; effectiveness and release qualification remain separate |
 | [`extensions/builder`](extensions/builder/README.md) | The guided extension builder exercised as an ordinary extension | `mix compile` | `LMX_MODEL` and its key, with dollar caps or quota request bounds |
 
+## Independent extensions
+
+[Relations memory](https://github.com/houllette/lemieux_relations_memory)
+demonstrates passive recall and migrations in an embedded host.
+[Arcana](https://github.com/houllette/lemieux_arcana) serves authorized
+documents over MCP or in process. Its [small client](https://github.com/houllette/lemieux_arcana/tree/main/client)
+adds automatic lookup to a package-aware lmx after an explicit grant.
+
 ## Experimental integrations
 
 | Example | What it shows | Offline check | Live use needs |
@@ -68,7 +75,7 @@ example at this checkout and restores the original lockfile afterwards.
 
 System One compaction (formerly Jev compaction), which used to live here, is
 part of the `lmx` release:
-[`dist/lmx/extensions/systemone_compaction`](../dist/lmx/extensions/systemone_compaction/README.md).
+[`lemieux_systemone_compaction`](https://github.com/houllette/lemieux_systemone_compaction).
 
 ## Research drivers (maintainers)
 
@@ -93,7 +100,8 @@ The synthetic tasks these drivers and the evaluation gate run on are in
 Check an example's Mix project against this checkout the way CI does, from
 the repository root: `scripts/check_example.sh NAME`, for `hello`, `review`,
 `verifier`, `research`, `security`, `capture`, `builder`, `portable_procedure`,
-`learned_skill_witness` or `computer_use`.
+`learned_skill_witness`, `computer_use`, `relations_memory` or `systemone_compaction`.
+`hello` checks Word Count. It and the last two checks fetch reviewed Git revisions.
 `extensions/planning` and `extensions/relay` have no Mix project; the root
 suite checks them (`test/lemieux/planning_example_test.exs`,
 `test/lemieux/relay_example_test.exs`).

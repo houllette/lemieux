@@ -24,6 +24,7 @@ defmodule Lemieux.CLI.TUI do
   alias Lemieux.CLI.ConfigReload
   alias Lemieux.CLI.Errors
   alias Lemieux.CLI.ExtensionExperience
+  alias Lemieux.CLI.Extensions.Manager
   alias Lemieux.CLI.Models
   alias Lemieux.CLI.Mtplx
   alias Lemieux.CLI.Ollama
@@ -58,6 +59,7 @@ defmodule Lemieux.CLI.TUI do
          {:ok, options} <- stored_resume(options, opts),
          :ok <- early_model_spec(options, opts),
          :ok <- available(),
+         :ok <- Manager.startup(options, opts),
          {:ok, permissions} <- Runtime.permissions(options, opts) do
       start(Runtime.project_mcp(options, opts), Keyword.put(opts, :permissions, permissions))
     else

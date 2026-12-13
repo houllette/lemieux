@@ -500,7 +500,7 @@ New to the vocabulary (host, session, harness, extension, transcript)? The
 | MCP | `lib/lemieux/mcp.ex`, `lib/lemieux/mcp/` |
 | Provider protocols | Upstream in [ReqLLM](https://github.com/agentjido/req_llm). Lemieux owns only the session/provider integration (`lib/lemieux/providers/`); read `deps/req_llm/usage-rules.md` first. |
 | The installed binary: release, launcher, updates, notices | `dist/lmx/`, `scripts/install.sh`, `scripts/install.py` |
-| The bundled System One compaction extension | `dist/lmx/extensions/systemone_compaction/` |
+| The bundled System One compaction extension | [`lemieux_systemone_compaction`](https://github.com/houllette/lemieux_systemone_compaction) |
 | Optional learning and evaluation | `lib/lemieux/learning/`, `eval/`, `examples/` |
 | CI and release automation | `.github/workflows/`, `scripts/` |
 
@@ -520,7 +520,7 @@ repository.
 Many changes do not need to land in Lemieux at all. An extension can ship
 your own tools, hooks, prompts and terminal UI settings; the
 [customization guide](docs/customization.md) helps you choose, and
-[the hello example](https://github.com/houllette/lemieux/blob/main/examples/extensions/hello/README.md)
+[the Word Count example](https://github.com/houllette/lemieux_word_count)
 is a complete one to start from.
 
 ## Proposing larger changes

@@ -266,7 +266,7 @@ rates and latency estimates instead. Shadow mode leaves the request intact.
 switch and budget for current evidence, reasoning effort and MCP discovery.
 
 The installed `lmx` bundles one more step that runs before compaction: the
-[System One compaction extension](https://github.com/houllette/lemieux/blob/main/dist/lmx/extensions/systemone_compaction/README.md)
+[System One compaction extension](https://github.com/houllette/lemieux_systemone_compaction)
 (`LemieuxSystemOneCompaction`). It asks a System One model — TypeSafe's
 hosted Jev, an Ixway gateway, a vendor's decision API or an open model on
 your own machine — whether old, long `read` results are still needed, and
@@ -277,11 +277,11 @@ successful projection may avoid a summary on the pending request; if it
 saves too little or the scorer is unavailable, the ordinary summary logic
 still applies.
 
-The extension lives in `dist/lmx/extensions/systemone_compaction` and is
-part of the `lmx` release, not of the library: the `lemieux` package does
-not depend on it, and an embedding host that wants it adds that directory as
-a path dependency and assembles `LemieuxSystemOneCompaction` with its
-harness, or installs its `hook/1` directly.
+The release host pins the standalone extension and ships its compiled
+code. You get it on first launch without a network install. For an Elixir
+host, [add the project](https://github.com/houllette/lemieux_systemone_compaction#using-it-from-a-host)
+and assemble `LemieuxSystemOneCompaction` with your harness, or install
+its `hook/1` directly. The `lemieux` library has no dependency on it.
 
 Until this release the step was called Jev compaction, and its settings were
 `"jev_compaction"`. That key is now refused at startup with a sentence
@@ -448,7 +448,7 @@ cap still runs the step; the reservation is what a capped session asks for
 before any call, and a local one is held to the same rule. Any other server
 that implements the protocol — Laya ships one — takes the same entry with
 its URL and model name. The extension's suite has a live check for exactly
-this ([Checking it](https://github.com/houllette/lemieux/blob/main/dist/lmx/extensions/systemone_compaction/README.md#checking-it)).
+this ([Checking it](https://github.com/houllette/lemieux_systemone_compaction#checking-it)).
 
 A vendor's hosted decision API fits the same entry, with the key kept in
 your shell:
@@ -529,7 +529,7 @@ separate from the summary's token count and from billed savings.
 changing the request, for measuring what the extension would have done. The
 default keep threshold of 0.1 is deliberately conservative. The extension
 also ships a
-[paired evaluation command](https://github.com/houllette/lemieux/blob/main/dist/lmx/extensions/systemone_compaction/README.md#paired-evaluation)
+[paired evaluation command](https://github.com/houllette/lemieux_systemone_compaction#paired-evaluation)
 that compares unchanged history, shadow scores, projection and ordinary
 summarization on the same seeded reads. It makes paid model and TypeSafe
 calls.

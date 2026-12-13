@@ -34,7 +34,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          project: examples/extensions/hello
+          project: "."
           cache-key: tutorial-hello
           deps: "false"
           python: "true"

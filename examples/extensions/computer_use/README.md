@@ -227,7 +227,7 @@ The browser and bundled compaction extension share this ReqLLM route.
 
 ### System One compaction
 
-[System One compaction](../../../dist/lmx/extensions/systemone_compaction/README.md), which
+[System One compaction](https://github.com/houllette/lemieux_systemone_compaction), which
 ships inside the `lmx` release, can shorten old read results before native
 compaction. It does not require the browser extension.
 

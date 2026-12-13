@@ -31,92 +31,102 @@ and that API is experimental: it is outside the stable public API. Plugin bundle
 are a separate format, from the Claude Code ecosystem. See the
 [extension reference](extensions.md).
 
-## Run the complete example
+## Start a project
 
-The [hello example](https://github.com/houllette/lemieux/blob/main/examples/extensions/hello/README.md)
-adds `word_count`, a deterministic tool with no file or network effects. From
-the root of a Lemieux checkout:
+First run `lmx extension catalog`. It lists the defaults, the small
+[Word Count example](https://github.com/houllette/lemieux_word_count)
+and optional integrations. The following commands use the package-aware
+client. If yours lacks `lmx extension inventory`, [use the 1.4
+workflow](#using-lmx-140).
+
+With Elixir and Mix installed, generate a project in an empty directory.
 
 ```sh
-export LEMIEUX_EXTENSION_BASE="$PWD"
-cd examples/extensions/hello
-mise exec -- mix deps.get
-mise exec -- mix test
+lmx extension new lemieux_greeting --project
+cd lemieux_greeting
+mix deps.get
+mix test
 ```
 
-No provider key is needed. The tests drive a real Lemieux session with
-scripted model responses and check that the tool's result reaches the
-transcript. `LEMIEUX_EXTENSION_BASE` points the example at your checkout. For
-a project of your own, copy the directory and replace the `lemieux()`
-dependency in its `mix.exs` with `{:lemieux, "~> 1.4"}` from Hex.
+Open `lib/lemieux_greeting.ex`. The generated extension appends a prompt
+note. Its test assembles a harness twice, once with keyword options and
+once with the JSON map received from lmx. Change the note, run `mix test`
+again and commit `mix.lock`. The included GitHub workflow tests and builds
+the package. Choose a license before distributing your work.
 
-Read the complete [implementation](https://github.com/houllette/lemieux/blob/main/examples/extensions/hello/lib/hello_extension.ex):
+## Run the complete example
 
-- `init/1` validates options and returns immutable state. It accepts keyword
-  options from a Mix host, or `[config: map]` from a CLI manifest.
-- `apply/2` appends instructions and adds the tool. It does no I/O and starts
-  no processes. Extensions apply left to right, so a later replacement can
-  undo an earlier addition.
-- `describe/1` returns public, JSON-shaped provenance, never credentials.
-- The tool defines its name, description, JSON schema and `run/2`. Errors
-  are ordinary results returned to the model. Its read-only and parallel-safe
-  claims are explicit, and true for this tool.
+To see how to add a tool, open a second directory and use the complete
+[Word Count project](https://github.com/houllette/lemieux_word_count).
+Review its [source](https://github.com/houllette/lemieux_word_count/blob/main/lib/lemieux_word_count.ex)
+before running it.
 
-A library host selects it with:
+```sh
+git clone https://github.com/houllette/lemieux_word_count.git
+cd lemieux_word_count
+mix deps.get --check-locked
+mix test
+```
+
+`LemieuxWordCount.WordCount` supplies the tool's name, description,
+schema and deterministic `run/2`. `LemieuxWordCount` adds the tool and a
+note while preserving the existing prompt and tools. Its tests drive an
+agent with `Lemieux.Providers.Scripted`. Try the same extension in an
+Elixir host that depends on the package.
 
 ```elixir
-{:ok, harness} = Lemieux.Harness.assemble(
-  Lemieux.Harness.new(), [{HelloExtension, note: "Use word_count for exact counts."}])
-# Pass harness: harness to Lemieux.start_session/1.
+{:ok, harness} =
+  Lemieux.Harness.assemble(Lemieux.Harness.new(), [
+    {LemieuxWordCount, note: "Use word_count to check the length."}
+  ])
 ```
 
-See [First embedded agent](first-embedded-agent.md) for the supervisor,
-provider, store, session and cleanup around that call. Host options given
-beside `harness:` win over extensions, including budgets and approval hooks.
+Pass `harness: harness` to `Lemieux.start_session/1`.
 
 ## Install into lmx
 
-From the example's directory, build it into a bundle `lmx` loads:
+From the Word Count project, build the archive and try it locally.
 
 ```sh
-mise exec -- mix lmx.extension.build --name hello
-lmx explain --extension hello
-lmx --extension hello --max-requests 5
+MIX_ENV=prod mix bundle
+MIX_ENV=prod mix hex.build
+lmx extension add lemieux_word_count@0.1.0 --archive lemieux_word_count-0.1.0.tar
+lmx extension doctor
+lmx explain --no-project-mcp --no-delegate
 ```
 
-Without an installed `lmx`, run the last two from the checkout's root as
-`mise exec -- mix lmx explain --extension hello` and
-`mise exec -- mix lmx --extension hello --max-requests 5`; the build prints
-the command to use. Ask `Count the words in one two three using word_count`.
-That last command uses your API account. `explain` checks that the extension
-loads and shows the tool catalog without a model request, though it still runs
-the extension's trusted initialization.
-
-The build writes `~/.lmx/extensions/hello/extension.json` and the compiled
-code, and records the extension API it was built for
-(`Lemieux.Extension.api_version/0`). `lmx` loads such a bundle when the
-extension API is the same, the OTP major version is the same, and the Elixir
-it was built with has the same major version and is no newer than the one
-`lmx` runs. `lmx explain` prints the Lemieux, Elixir and OTP versions it runs,
-and a checkout of the release your `lmx` came from pins the toolchain that
-release was built with (`mise install` sets it up). A Lemieux patch release
-or a newer Elixir in `lmx` needs no rebuild; a different OTP major version or
-extension API does, and the loader says which in a sentence naming both
-sides. A bundle built against a Lemieux from before
-the extension API version existed records none, and loads only into an `lmx`
-with exactly the same Lemieux, Elixir and OTP versions.
-
-Configure the installed extension in your personal config rather than in the
-bundle, because a rebuild replaces the bundle's manifest:
+`doctor` verifies files without running the extension. `explain` runs its
+initialization and shows `word_count` in the catalog without calling a
+model. To customize the prompt, merge this entry into your personal
+`~/.lmx/config.json`. The install command has already saved the pin.
 
 ```json
-"extension_options": {"hello": {"note": "Use word_count for exact counts."}}
+{
+  "extension_options": {
+    "lemieux_word_count": {"note": "Use word_count for exact counts."}
+  }
+}
 ```
 
-These are merged over the manifest's own `options`. Save
-`"extensions": ["hello"]` in your personal config to load it every time. For a
-bundle in another directory, use `--extension-dir PATH`; extension folders
-inside a repository are never loaded on their own.
+Repeat the build in your generated project, substituting `lemieux_greeting`
+for `lemieux_word_count`. See [Extension packages](extension-packages.md)
+for the host inventory, version checks, publication and locked restores.
+
+### Using lmx 1.4.0
+
+With the released 1.4.0 CLI, use the same Word Count source and tests.
+Build directly into your personal extensions directory.
+
+```sh
+mix lmx.extension.build --name word_count
+lmx explain --extension word_count --no-project-mcp --no-delegate
+```
+
+Save `"extensions": ["word_count"]` to load it each time. Set options under
+`extension_options.word_count`. From a Lemieux source checkout, use
+`mix lmx` in place of `lmx`. A bundle can also live elsewhere and load via
+`--extension-dir PATH`. Do not select both the local bundle and the
+package in one session.
 
 ### A script extension instead
 
@@ -149,16 +159,17 @@ show that form.
 
 ## Resume, remove and upgrade
 
-`lmx --resume SESSION --extension hello` reapplies the current code to the
-recorded inputs. To stop using an extension, stop selecting it and remove its
-name from your personal config. A transforming extension can be required to
+`lmx --resume SESSION` reconstructs the session using your current
+extensions. Use `lmx extension remove lemieux_word_count` to remove a
+package. For a local script or directory, remove its name from your
+personal config. A transforming extension can be required to
 rebuild a resumed tool catalog; `--no-user-extensions` is for recovering a
 startup, not a way around that requirement. See the
 [upgrade guide](support.md#upgrading-lemieux-and-extensions).
 
 `extension.json` is the manifest of a **loadable CLI bundle**.
 `lemieux-extension.json` is an **export and evaluation source** manifest and
-cannot be passed to the CLI loader. The hello example only needs the former,
+cannot be passed to the CLI loader. Word Count only needs the former,
 which the build command writes. Dependencies with native code need a custom
 host build.
 

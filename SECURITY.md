@@ -201,7 +201,7 @@ and `--config none` without `LMX_HOME` does not run it.
     `"disabled_extensions": ["systemone_compaction"]`. A provider entry in
     `systemone_providers` that is not selected receives nothing.
     The
-    [extension's README](https://github.com/houllette/lemieux/blob/main/dist/lmx/extensions/systemone_compaction/README.md)
+    [extension's README](https://github.com/houllette/lemieux_systemone_compaction)
     has the details.
 - **[System One inference](docs/configuration.md#system-one-inference)**
   runs locally by default. A repeated-line view changes what the generation
@@ -540,8 +540,15 @@ distribution port, and no cookie ships in an archive. `RELEASE_DISTRIBUTION=snam
 installation, readable by its owner only. The Elixir evaluation node is
 reached over a pipe and needs no distribution either.
 
-Native extensions you load run trusted code in the `lmx` VM; version checks
-and collision detection are not a sandbox.
+Extensions run trusted code inside the `lmx` VM with access to your
+credentials, files and tool policy. Review the publisher and code before
+installing. [Hex package verification](docs/extension-packages.md#verification-and-recovery)
+checks the registry signature, origin, version and bytes. Local archives
+require independent verification. Protect your config, adjacent lock and
+personal extensions directory from untrusted writers. Use `lmx extension
+doctor` before activation. Repositories cannot opt you in, and a
+transcript cannot fetch code. Start with `--no-user-extensions` to bypass
+personal selections.
 
 `lmx explain` omits credential values, headers and gateway URLs. It can still
 name local paths and tools, selected extensions run their initialization code

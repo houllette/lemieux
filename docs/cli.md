@@ -44,7 +44,9 @@ searches. Inspect saved project decisions without inference using
 | `lmx explain` | Print, as JSON, what a new session would start with, without calling a model |
 | `lmx mcp add\|list\|trust\|untrust\|import` | Manage MCP servers ([plugins, extensions and MCP](#plugins-extensions-and-mcp-servers)) |
 | `lmx plugin install\|list\|remove` | Save or forget Claude Code-compatible plugins |
-| `lmx extension new\|list` | Write or list your own Elixir extensions |
+| `lmx extension catalog`, `list`, `info NAME`, `doctor`, `inventory` | Inspect bundled features, installed builds and compatibility without running extension code |
+| `lmx extension new NAME [--project]` | Write a script or [start a Mix project](first-extension.md) |
+| `lmx extension add NAME@VERSION`, `update`, `remove`, `sync [--locked]` | Manage [exact package pins](extension-packages.md) and the offline cache |
 | `lmx skills` | List the Agent Skills a session finds, where each came from, and whether it is enabled |
 | `lmx desktop install\|uninstall\|status` | On Linux, add `lmx` to the desktop's application launcher, or remove it ([Desktop launchers and Omarchy](desktop.md)) |
 | `lmx update [--check]` | Install a newer verified release from a terminal, or say whether one is available ([Updates](releases.md#updates-from-the-tui)) |
@@ -1039,7 +1041,7 @@ An embedding host sets its own limits through its session options.
 | `LMX_CONFIG` | Personal config file, or `none`: no config file, and no state unless `LMX_HOME` is set; transcripts are still written ([Running with no configuration](configuration.md#running-with-no-configuration)) |
 | `LMX_HOME` | The state directory: the model you last chose and recently used models, input history, checkpoints, MCP trust and permission decisions, and logs. Default: the config file's directory, `~/.lmx`. Crash dumps go to `crash/` under `LMX_HOME`, else to `~/.lmx/crash` whatever the config file. Transcripts, MCP tokens and your own extensions stay under `~/.lmx` unless their own variables below move them |
 | `LMX_SESSIONS_DIR` | Transcript directory; default `~/.lmx/sessions` |
-| `LMX_EXTENSIONS_DIR` | Where `--extension NAME` looks; default `~/.lmx/extensions` |
+| `LMX_EXTENSIONS_DIR` | Personal scripts, compiled bundles and the managed `.hex` cache. Defaults to `~/.lmx/extensions` |
 | `LMX_MAX_TURNS`, `LMX_MAX_REQUESTS`, `LMX_MAX_COST_USD` | [Session limits](#session-limits) |
 | `LMX_PROJECT_MCP` | `1` trusts the repository's `.mcp.json` for the run; `0` never starts it |
 | `LMX_DELEGATE` | `0` withholds the repository scout |
