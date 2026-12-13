@@ -22,6 +22,12 @@ compiled directories and MCP. See [the 1.4 path](first-extension.md#using-lmx-14
 The example versions below are build instructions. Their repositories
 can be used before a publisher uploads anything to Hex.
 
+If you switch between clients, leave the 1.4.0 profile on local directory
+names. Both clients read it. Use a separate existing file with `--config PATH`
+or `LMX_CONFIG` for the package commands and the new client's sessions.
+The released client rejects object pins. The new client stores a lock beside
+its config.
+
 ## Try a local package
 
 Review [Word Count](https://github.com/houllette/lemieux_word_count) and
@@ -53,6 +59,10 @@ For a version that **has been published** with a compatible build, replace
 the archive command with `lmx extension add NAME@VERSION`. Use the full
 version, including any prerelease identifier. Wildcards, ranges, build
 metadata, Git URLs and arbitrary package repositories are refused.
+The names `lemieux`, `lmx` and `lemieux_systemone_compaction` are reserved
+for the installed distribution. You already have those applications.
+See [System One configuration](compaction.md#optional-system-one-projection-before-compaction)
+to enable the compactor.
 
 The command appends a pin to `~/.lmx/config.json`. You can also edit this
 file yourself. Merge the example into your settings, keeping any other

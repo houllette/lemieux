@@ -577,6 +577,11 @@ curl -fsSLO https://github.com/houllette/lemieux/releases/download/vX.Y.Z/instal
 python3 install.py --release X.Y.Z --prefix ~/lmx-X.Y.Z
 ```
 
+When returning to lmx 1.4.0, keep [Hex pins](extension-packages.md) in
+a separate profile. Start 1.4.0 with `--config PATH` pointing to a file
+whose `extensions` contains only local names, or use `--config none`
+for a session without personal settings.
+
 An older `lmx` may refuse a transcript that a newer one extended; keep a copy
 of the session directory before you go back. See
 [transcript compatibility](transcript-compatibility.md). If an install or

@@ -39,6 +39,48 @@ defmodule Lemieux.CLI.Extensions.PackageTest do
     end
   end
 
+  test "a host application cannot be selected or scaffolded as a personal package", %{
+    tmp_dir: dir
+  } do
+    file = Path.join(dir, "config.json")
+    project = Path.join(dir, "project")
+
+    for name <- ~w(lemieux lmx lemieux_systemone_compaction) do
+      File.write!(file, JSON.encode!(%{"extensions" => []}))
+      original = File.read!(file)
+
+      for args <- [
+            ["add", name, "--config", file],
+            ["add", "#{name}@0.1.0", "--config", file],
+            ["new", name, "--project", "--dir", project]
+          ] do
+        error =
+          ExUnit.CaptureIO.capture_io(:stderr, fn ->
+            assert {:error, 1} = Lemieux.CLI.run(["extension" | args])
+          end)
+
+        assert error =~ "#{name} is reserved"
+        assert error =~ "lmx extension catalog"
+      end
+
+      assert File.read!(file) == original
+      refute File.exists?(project)
+      refute File.exists?(Path.join(dir, "extensions.lock"))
+
+      File.write!(file, JSON.encode!(%{"extensions" => [%{@pin | "hex" => name}]}))
+      assert {:error, reason} = Config.load(file)
+      assert reason =~ "extensions"
+      assert reason =~ "#{name} is reserved"
+    end
+  end
+
+  test "pin errors distinguish invalid names from inexact versions" do
+    assert {:error, name} = Package.parse("Bad-Name@1.0.0")
+    assert name =~ "lowercase"
+    assert {:error, version} = Package.parse("lemieux_greeting@~> 1.4")
+    assert version =~ "exact"
+  end
+
   test "package metadata carries a minimum runtime even for extension API 1" do
     package = %{
       "name" => @pin["hex"],

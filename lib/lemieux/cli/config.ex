@@ -977,13 +977,24 @@ defmodule Lemieux.CLI.Config do
     {pins, local} = Enum.split_with(selections, &is_map/1)
     packages = Enum.map(pins, & &1["hex"])
 
-    if Enum.all?(local, &Extensions.valid_name?/1) and
-         Enum.all?(pins, &Extensions.Package.valid?/1) and
-         Enum.uniq(packages) == packages and not Enum.any?(packages, &(&1 in local)) do
-      :ok
-    else
-      {:error,
-       "Invalid lmx config field: extensions. Use local directory names or unique Hex objects with hex and an exact version. Paths and modules are refused."}
+    cond do
+      error = Enum.find_value(pins, &Extensions.Package.pin_error/1) ->
+        invalid("extensions", error)
+
+      not Enum.all?(local, &Extensions.valid_name?/1) ->
+        invalid(
+          "extensions",
+          "Use local directory names or exact Hex pins. Paths and modules are refused."
+        )
+
+      Enum.uniq(packages) != packages or Enum.any?(packages, &(&1 in local)) ->
+        invalid(
+          "extensions",
+          "Select each Hex package once, with a name distinct from local extensions."
+        )
+
+      true ->
+        :ok
     end
   end
 

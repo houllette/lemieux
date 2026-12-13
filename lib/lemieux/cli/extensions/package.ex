@@ -13,26 +13,57 @@ defmodule Lemieux.CLI.Extensions.Package do
   @reserved ~w(lemieux lmx lemieux_systemone_compaction)
   @type pin :: %{required(String.t()) => String.t()}
 
+  @version_hint "Choose an exact Hex version, for example lemieux_word_count@0.1.0."
+
   @doc "Checks an exact public Hex package selection without interning input."
   @spec valid?(pin :: term()) :: boolean()
-  def valid?(%{"hex" => name, "version" => value} = pin)
-      when map_size(pin) == 2 and is_binary(name) and is_binary(value) do
-    byte_size(name) <= 100 and name not in @reserved and
-      Regex.match?(~r/\A[a-z][a-z0-9_]*\z/, name) and
-      byte_size(value) <= 100 and match?({:ok, %Version{build: nil}}, Version.parse(value))
+  def valid?(pin), do: is_nil(pin_error(pin))
+
+  # A user who found an included project on GitHub may try its exact
+  # version. Tell them why a different version would fail too.
+  @doc false
+  @spec pin_error(pin :: term()) :: String.t() | nil
+  def pin_error(%{"hex" => name, "version" => version} = pin) when map_size(pin) == 2 do
+    cond do
+      name in @reserved ->
+        reserved(name)
+
+      not valid_name?(name) ->
+        "Use a lowercase Hex name such as lemieux_greeting."
+
+      not exact?(version) ->
+        @version_hint
+
+      true ->
+        nil
+    end
   end
 
-  def valid?(_), do: false
+  def pin_error(_), do: "Use a Hex object with only hex and version, or a local directory name."
+
+  defp reserved(name),
+    do:
+      "#{name} is reserved. The installed lmx already includes it. See lmx extension catalog or use another Hex name."
+
+  defp valid_name?(name),
+    do: is_binary(name) and byte_size(name) <= 100 and Regex.match?(~r/\A[a-z][a-z0-9_]*\z/, name)
+
+  defp exact?(version),
+    do:
+      is_binary(version) and byte_size(version) <= 100 and
+        match?({:ok, %Version{build: nil}}, Version.parse(version))
 
   @doc false
   @spec parse(argument :: String.t()) :: {:ok, pin()} | {:error, String.t()}
   def parse(argument) do
     with [name, version] <- String.split(argument, "@", parts: 2),
          pin = %{"hex" => name, "version" => version},
-         true <- valid?(pin) do
+         nil <- pin_error(pin) do
       {:ok, pin}
     else
-      _ -> {:error, "Choose an exact Hex version, for example lemieux_word_count@0.1.0."}
+      [name] when name in @reserved -> {:error, reserved(name)}
+      [_] -> {:error, @version_hint}
+      message -> {:error, message}
     end
   end
 

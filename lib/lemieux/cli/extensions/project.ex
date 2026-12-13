@@ -9,12 +9,12 @@ defmodule Lemieux.CLI.Extensions.Project do
 
   @spec create(directory :: Path.t(), name :: String.t()) :: :ok | {:error, String.t()}
   def create(directory, name) do
-    with true <- Package.valid?(%{"hex" => name, "version" => "0.1.0"}),
+    with nil <- Package.pin_error(%{"hex" => name, "version" => "0.1.0"}),
          :ok <- File.mkdir_p(directory),
          {:ok, []} <- File.ls(directory) do
       write(directory, files(name, Macro.camelize(name) <> "Extension"))
     else
-      false -> {:error, "Use a lowercase Hex name such as lemieux_greeting."}
+      message when is_binary(message) -> {:error, message}
       {:ok, _} -> {:error, "That directory already contains files. Choose an empty one."}
       _ -> {:error, "Cannot create the project directory."}
     end
