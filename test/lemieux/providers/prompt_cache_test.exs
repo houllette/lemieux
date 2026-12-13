@@ -72,6 +72,29 @@ defmodule Lemieux.Providers.PromptCacheTest do
     end
   end
 
+  test "Responses repeats the previous explicit lookup boundary as the plan moves" do
+    spec = "openai:gpt-5.6-luna"
+    {model, first, first_opts} = build(spec, %{})
+    {_, cold} = encode(OpenAI, {model, first, first_opts})
+    answer = Entry.new(:assistant, %{"content" => [%{"type" => "text", "text" => "OK"}]})
+
+    request =
+      Request.new(spec,
+        entries: [turn("history"), answer, turn("continue"), turn("updated plan")],
+        context: %{agent_id: "private-id", request_local_tail: 1}
+      )
+
+    policy = PromptCache.policy(request, model, [], :auto, nil, spec)
+    {ctx, opts} = PromptCache.apply_policy(policy, Adapter.context(request), [])
+    {_, warm} = encode(OpenAI, {model, ctx, opts})
+    assert [old, _, latest, plan] = warm["input"]
+    assert old == hd(cold["input"])
+    assert JSON.encode!(old) =~ "prompt_cache_breakpoint"
+    assert JSON.encode!(latest) =~ "prompt_cache_breakpoint"
+    refute JSON.encode!(plan) =~ "prompt_cache_breakpoint"
+    assert warm["prompt_cache_key"] == cold["prompt_cache_key"]
+  end
+
   test "Responses explicit mode always has a durable marker unless suppressing writes" do
     spec = "openai:gpt-5.6"
     {_, body} = encode(OpenAI, build(spec, %{}))

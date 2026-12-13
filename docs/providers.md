@@ -786,7 +786,8 @@ For reusable turns and tool continuations, the adapter uses these defaults.
   hash of the agent ID as a session key. It survives resume and differs for
   child agents. Supply your own `prompt_cache_key` or set it to `false` to
   omit the generated key. On OpenAI Responses models with a cache-write
-  tariff, a reusable text boundary before a reminder can be marked explicitly.
+  tariff, the adapter marks reusable text before a reminder and repeats up
+  to three earlier text markers so those prefixes remain eligible for lookup.
   Without an eligible boundary, reusable turns retain automatic caching.
 - OpenRouter gets session affinity on its default route. Fixed OpenAI models
   with read rates also get a cache key. Fixed Claude models with write rates

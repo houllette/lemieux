@@ -158,12 +158,14 @@ defmodule Lemieux.Providers.ReqLLM.PromptCache do
   defp direct(%{provider: :anthropic}, _), do: :claude
   defp direct(%{provider: :openai_codex}, _), do: :key
 
-  defp direct(%{provider: :openai} = model, _) do
-    if Map.get(model.cost || %{}, :cache_write, 0) > 0 and
-         is_number(Map.get(model.cost || %{}, :cache_write)) and
-         match?({:ok, :openai_responses, _, _}, ReqLLM.RequestPlan.openai_surface(model)),
-       do: :responses,
-       else: :key
+  defp direct(%{provider: :openai} = model, options) do
+    with nil <- options[:base_url],
+         %{cache_write: rate} when is_number(rate) and rate > 0 <- model.cost,
+         {:ok, :openai_responses, _, _} <- ReqLLM.RequestPlan.openai_surface(model) do
+      :responses
+    else
+      _ -> :key
+    end
   end
 
   defp direct(%{provider: provider, id: id} = model, _)
@@ -239,7 +241,8 @@ defmodule Lemieux.Providers.ReqLLM.PromptCache do
 
     options =
       Keyword.reject(options, fn {key, value} ->
-        (key in @keys and value == false) or (policy.mode == :off and key in @controls)
+        (key in @keys and value == false) or
+          (policy.mode == :off and key in @controls and key != :prompt_cache_isolation_key)
       end)
 
     checkpoints(policy, ctx, options)
@@ -325,12 +328,30 @@ defmodule Lemieux.Providers.ReqLLM.PromptCache do
          %{type: :text} <- List.last(parts) do
       mode = %{mode: "explicit"}
 
-      {annotate(ctx, index, :prompt_cache_breakpoint, mode),
-       Keyword.put(options, :prompt_cache_options, mode)}
+      marked =
+        ctx.messages
+        |> Enum.reverse()
+        |> Stream.drop(-1 - index)
+        |> Stream.with_index()
+        |> Stream.filter(fn {message, _} -> text_boundary?(message) end)
+        |> Enum.take(4)
+        |> Enum.reduce(ctx, fn {_, offset}, acc ->
+          annotate(acc, index - offset, :prompt_cache_breakpoint, mode)
+        end)
+
+      {marked, Keyword.put(options, :prompt_cache_options, mode)}
     else
       _ -> {ctx, options}
     end
   end
+
+  # Explicit mode only looks up boundaries explicitly present on this
+  # request. Moving the marker on every turn charged another full write
+  # on GPT-5.6 Luna. Replay recent endpoints within the four-write limit.
+  defp text_boundary?(%{role: :user, content: parts}),
+    do: match?(%{type: :text}, List.last(parts))
+
+  defp text_boundary?(_), do: false
 
   # Claude only searches twenty blocks including the current marker. Keep a
   # fourth checkpoint on the prior endpoint across large parallel tool waves.
