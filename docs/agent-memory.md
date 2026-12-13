@@ -53,7 +53,8 @@ supply a new user decision. A host composing its own prompt can pass
 The host remains responsible for the origin of the text it submits.
 Literal input defaults to no authored spans. The separate `lmx run --agent`
 path uses the definition's declared tools. It ignores the personal memory
-default and rejects explicit memory flags before inference.
+default. You can explicitly supply a required set of read-only inputs to a
+definition without adding a tool. See [Named agents](#named-agents).
 
 ## Getting a memory back
 
@@ -109,6 +110,33 @@ and `receipts` reports each request ID, result and verified delivery.
 excerpts. Ordinary tool events and the assistant's answer may contain them.
 Delivery means the final request had the cited content. The model can
 still misinterpret or ignore it.
+
+## Named agents
+
+Use all three flags together to give a definition specific project decisions.
+Inspect the grant first, then supply the same flags when running the job.
+
+```sh
+lmx explain --agent ./reviewer --agent-memory project --memory-access read-only \
+  --require-recall-key build.target
+lmx run --agent ./reviewer --agent-memory project --memory-access read-only \
+  --require-recall-key build.target --output-format json -
+```
+
+The offline explanation reports the requested keys and `"tool": false`.
+It checks the declaration without reading records or proving future access.
+Without explicit memory flags it reports `"mode": "off"`. A personal
+default cannot fill in missing flags. Best-effort lookup, session memory
+and write access are unavailable on this path. A disabled extension,
+a denied read or missing evidence blocks the job. The definition retains
+its declared tools and their ordinary permissions. Those tools may have
+independent filesystem access. Use host isolation for sensitive state.
+
+In an embedding host, use `context_only: true` with required read-only
+keys on `Lemieux.Extensions.AgentMemory` to omit the memory tool. For
+several identity scopes, see the [offline wake example](https://github.com/houllette/lemieux/tree/main/examples/agents/standing).
+Its scheduler supplies current authority and pins job inputs across
+delivery attempts without copying conversation history.
 
 ## Inspect, correct and forget
 
@@ -218,3 +246,86 @@ namespaces from LangGraph. Letta also lets agents decide which durable facts
 to save and gives the operator a way to inspect them. In Lemieux, a bounded
 tool call inside the current loop makes that decision observable under the
 host's existing permissions and request budget. [LangGraph memory overview](https://docs.langchain.com/oss/python/concepts/memory) · [Letta memory](https://docs.letta.com/configuration/memory)
+
+## Review long-lived decisions
+
+A host worker can call `Lemieux.Memory.Review.propose/2` for a durable
+agent, project or principal grant. Review is opt-in and never calls a model.
+The worker can keep proposals in a private review queue and present the
+original excerpts, source IDs, digests, keys and expiry times side by side.
+
+```elixir
+{:ok, proposals} = Lemieux.Memory.Review.propose(grant,
+  stale_after_seconds: 2_592_000, limit: 16, timeout_ms: 500,
+  max_tokens: 0, max_cost_usd: 0
+)
+```
+
+Equal text suggests a duplicate. Different values under keys like
+`release.v1` and `release.v2` suggest a conflict. Age alone suggests
+review. An operator decides whether the newer record really supersedes
+the older one and checks for consumers of the old key. Declining needs
+no write. After approval, retrieve the original proposal from trusted
+storage and call `Lemieux.Memory.Review.approve(current_grant, proposal)`.
+That call rechecks read and withdrawal authority and compares both rows
+inside the write transaction. A stale review must be refreshed. A repeated
+withdrawal of the same source succeeds while its tombstone remains current.
+The pass creates no new evidence and never changes scope.
+
+In the six-session offline comparison, each session introduced a different
+versioned release key. A reader that picked the first matching key got one
+answer right and five stale. Reviewing and approving five withdrawals
+gave six current answers. The six record files occupied 2,910 bytes without
+review and 1,836 with review, including five tombstones. Pruning left
+one 486-byte record plus the separate cutoff. This is a deliberately
+order-sensitive reader and simulated operator, with no measured human
+labor. When the producer controls the key, replacing a single known key
+directly is simpler.
+
+## Choosing a retrieval policy
+
+Start with exact inputs for jobs. For an experiment with free-form
+questions, the [retrieval policy](https://github.com/houllette/lemieux/blob/main/examples/agents/standing/retrieval.exs)
+mounts on `SourceMemory`. The grant filters candidate access before
+ranking. A host embedding callback receives the question and readable
+documents in one batch. Only send those bytes to an approved model.
+Derived vectors exist for that request alone. The grant binds the model
+identifier and scope. The selector returns `{:ok, keys, revisions}` and
+current lookup must still match the selected digests. On retry the policy
+rechecks the previous selection without embedding again. Ties, interrupted
+batches and unavailable encoders withhold evidence.
+
+Run both comparisons offline from the checkout.
+
+```sh
+MEMORY_REPORT=1 mix test test/lemieux/memory --seed 101
+```
+
+One macOS arm64 observation used 18 independent scripted conversations
+per method. Three questions named a key, three used words from the decision,
+six paraphrased it and six were unrelated or ambiguous. The corpus included
+a correction, a denied key and the same key in a different project. A
+correct answer required the expected value in the provider request or
+abstention on a control. Latency and added prompt bytes are totals.
+
+| Method | Correct | False injections | Preparation | Added bytes | Embedding batches |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Literal key | 9/18 | 0 | 4.35 ms | 1,147 | 0 |
+| Word overlap | 9/18 | 3 | 31.65 ms | 3,439 | 0 |
+| Three-axis concept encoder | 15/18 | 3 | 26.12 ms | 5,735 | 18 |
+
+Each arm made 18 scripted answer requests, zero hosted calls and cost
+$0. The hand-written encoder has a small fixed vocabulary. The questions
+are separate from the stored sources but share the fixture's subject
+matter. This check measures selection and delivery, without establishing
+real model accuracy, service latency or pricing. Three false injections
+on six controls are enough to keep automatic semantic recall out of the
+default CLI and TUI. A host with a narrow vocabulary can evaluate its own
+encoder and abstention threshold on independent tasks first.
+
+## Alternative storage
+
+For a durable grant replace `:directory` with `backend: {module, state}`.
+The [Relations adapter and migration example](https://github.com/houllette/lemieux/tree/main/examples/extensions/relations_memory)
+implement `Lemieux.Memory.Backend`. The existing directory and session
+formats are unchanged. No migration runs automatically.

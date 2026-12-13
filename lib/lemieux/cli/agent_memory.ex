@@ -2,6 +2,7 @@ defmodule Lemieux.CLI.AgentMemory do
   @moduledoc false
 
   alias Lemieux.CLI.Config
+  alias Lemieux.CLI.Options
   alias Lemieux.Conversation.Command
   alias Lemieux.Environment.{Local, Sandbox}
   alias Lemieux.Extensions.AgentMemory
@@ -28,6 +29,46 @@ defmodule Lemieux.CLI.AgentMemory do
   end
 
   def mode(_parsed, _config, _command), do: {:ok, :off}
+
+  # A personal default must never grant a portable definition any inputs.
+  @spec definition(options :: struct()) :: {:ok, map()} | {:error, String.t()}
+  def definition(options) do
+    given = options.given
+    required = Keyword.get_values(given, :require_recall_key)
+
+    cond do
+      Keyword.take(given, Options.memory_flags()) == [] ->
+        {:ok, %{"mode" => "off"}}
+
+      given[:agent_memory] != "project" or given[:memory_access] != "read-only" or required == [] ->
+        {:error,
+         "--agent needs explicit --agent-memory project, --memory-access read-only and --require-recall-key KEY for memory"}
+
+      "agent_memory" in Config.get(options.config, "disabled_extensions", []) ->
+        {:error, "--agent-memory is disabled"}
+
+      true ->
+        {:ok,
+         %{"mode" => "project", "access" => "read-only", "required" => required, "tool" => false}}
+    end
+  end
+
+  @spec definition_spec(options :: struct(), context :: map()) ::
+          {:ok, Lemieux.Extension.spec() | nil} | {:error, String.t()}
+  def definition_spec(options, context) do
+    case definition(options) do
+      {:ok, %{"mode" => "off"}} ->
+        {:ok, nil}
+
+      {:ok, _} ->
+        with {:ok, {AgentMemory, opts}} <- project(options.host.state_dir, context, options.given) do
+          {:ok, {AgentMemory, Keyword.merge(opts, commands: [], context_only: true)}}
+        end
+
+      error ->
+        error
+    end
+  end
 
   defp keys(parsed),
     do: Keyword.get_values(parsed, :recall_key) ++ Keyword.get_values(parsed, :require_recall_key)

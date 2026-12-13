@@ -2,6 +2,8 @@
 
 For a persistent conversation, try [review chat](review-chat/README.md).
 It shares one reviewer across a Slack integration and an application inbox.
+For independent jobs with selected decisions, try the
+[standing reviewer](standing/README.md).
 
 In the two one-shot examples below, each agent's `profile.json` and `result.schema.json` define the agent.
 The other files supply input, exercise host policy, and check results.

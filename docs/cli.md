@@ -1596,7 +1596,10 @@ adapter, start and continuation events. The standalone CLI reports custom
 tools as unbound. A host can pass its actual bindings to
 `Lemieux.Agent.Definition.describe/2` for the same report. This inspection
 does not initialize extensions, read tool implementations or start a session.
-Only `--config` can accompany this form of `explain`.
+This form accepts `--config` and the same [explicit read-only memory
+inputs](agent-memory.md#named-agents) as `run --agent`. The `agent_memory`
+field reports the requested grant. It defaults to off even if personal
+configuration enables project memory.
 
 To create a directory for your own task, follow [Define a reusable agent](reusable-agents.md).
 

@@ -20,8 +20,12 @@ defmodule Lemieux.Extensions.AgentMemory.Storage do
   alias Lemieux.{Contract, Entry, Session}
   alias Lemieux.Extensions.AgentMemory.Storage.Project
   alias Lemieux.Extensions.SourceMemory.Index
+  alias Lemieux.Memory.Backend
 
-  @type target :: {:session, Session.session()} | {:project, Path.t()}
+  @type target ::
+          {:session, Session.session()}
+          | {:project, Path.t()}
+          | {:backend, Backend.t(), String.t()}
   @type row :: %{String.t() => term()}
   @max_session_keys 32
   @max_revisions 64
@@ -60,6 +64,7 @@ defmodule Lemieux.Extensions.AgentMemory.Storage do
       case target do
         {:session, session} -> Session.id(session)
         {:project, _} -> "operator"
+        {:backend, _, _} -> "operator"
       end
 
     entry = Entry.new(:user, %{"text" => text}, meta: %{"origin" => "operator"})
@@ -148,6 +153,17 @@ defmodule Lemieux.Extensions.AgentMemory.Storage do
   @spec prune(target :: target()) :: :ok | {:error, term()}
   def prune({:project, dir}), do: Project.prune(dir, &compact/2)
 
+  def prune({:backend, _, _} = target) do
+    Backend.run(target, fn doc ->
+      cutoff = max(doc["floor"], System.os_time(:microsecond))
+
+      kept =
+        for {key, slot} <- doc["slots"], row = compact(slot, cutoff), into: %{}, do: {key, row}
+
+      {:ok, %{doc | "slots" => kept, "floor" => cutoff}, :ok}
+    end)
+  end
+
   def prune({:session, session}) do
     with {:ok, namespace, rev, slots, floor} <- document(session) do
       cutoff = max(floor, System.os_time(:microsecond))
@@ -178,6 +194,47 @@ defmodule Lemieux.Extensions.AgentMemory.Storage do
       error -> error
     end
   end
+
+  # Checking the survivor outside the writer lock would allow two reviews
+  # to retire each other's last copy. Only one slot ever needs a write.
+  @doc false
+  @spec withdraw_reviewed(target :: target(), row :: row(), peer :: row() | nil) ::
+          :ok | {:error, term()}
+  def withdraw_reviewed({:project, path}, row, peer) do
+    Project.update(path, row["key"], false, fn slot, _ ->
+      with {:ok, other} <- read_peer(path, peer),
+           do: reviewed(slot, row, other, peer)
+    end)
+  end
+
+  def withdraw_reviewed({:backend, _, _} = target, row, peer) do
+    Backend.run(target, fn doc ->
+      key = row["key"]
+      slots = doc["slots"]
+      other = peer && slots[peer["key"]]
+
+      with {:ok, slot, :ok} <- reviewed(slots[key], row, other, peer),
+           do: {:ok, %{doc | "slots" => Map.put(slots, key, slot)}, :ok}
+    end)
+  end
+
+  defp read_peer(_path, nil), do: {:ok, nil}
+  defp read_peer(path, peer), do: Project.read(path, peer["key"])
+
+  defp reviewed(%{"active" => nil} = slot, row, _, _), do: withdraw(slot, row["entry_id"])
+
+  defp reviewed(slot, row, other, peer) do
+    now = System.os_time(:second)
+
+    if matches?(slot, row, now) and (is_nil(peer) or matches?(other, peer, now)),
+      do: withdraw(slot, row["entry_id"]),
+      else: {:error, :conflict}
+  end
+
+  defp matches?(%{"active" => %{} = active}, row, now),
+    do: live?(active, now) and Map.put(active, "scope", row["scope"]) == row
+
+  defp matches?(_, _, _), do: false
 
   defp valid_key(key) when is_binary(key) and byte_size(key) in 1..64 do
     if Regex.match?(@key, key), do: :ok, else: {:error, :invalid_key}
@@ -221,6 +278,7 @@ defmodule Lemieux.Extensions.AgentMemory.Storage do
   end
 
   defp scope({:project, path}, _) when is_binary(path) and path != "", do: {:ok, "project"}
+  defp scope({:backend, _, scope}, _id), do: {:ok, scope}
   defp scope(_target, _id), do: :error
 
   defp fields(_target, %Entry{type: :user, payload: payload}, _id),
@@ -268,6 +326,12 @@ defmodule Lemieux.Extensions.AgentMemory.Storage do
   defp retire(retired, nil), do: retired
   defp retire(retired, id), do: [Contract.sha256(id) | retired]
 
+  defp read_many({:backend, _, _} = target, keys) do
+    Backend.run(target, fn doc ->
+      {:ok, doc, {:ok, Enum.map(keys, &Map.get(doc["slots"], &1))}}
+    end)
+  end
+
   defp read_many({:session, session}, keys) do
     with {:ok, _, _, slots, _} <- document(session),
          do: {:ok, Enum.map(keys, &Map.get(slots, &1))}
@@ -279,11 +343,29 @@ defmodule Lemieux.Extensions.AgentMemory.Storage do
 
   defp read_many({:project, path}, keys), do: Project.read_many(path, keys)
 
+  defp slots({:backend, _, _} = target) do
+    Backend.run(target, fn doc -> {:ok, doc, {:ok, Map.values(doc["slots"])}} end)
+  end
+
   defp slots({:session, session}) do
     with {:ok, _, _, slots, _} <- document(session), do: {:ok, Map.values(slots)}
   end
 
   defp slots({:project, path}), do: Project.list(path)
+
+  defp update({:backend, _, _} = target, key, _create?, change) do
+    Backend.run(target, fn doc ->
+      slots = doc["slots"]
+
+      with {:ok, slot, reply} <- change.(slots[key], doc["floor"]),
+           true <- Map.has_key?(slots, key) or map_size(slots) < Project.limit() do
+        {:ok, %{doc | "slots" => Map.put(slots, key, slot)}, reply}
+      else
+        false -> {:error, :capacity}
+        error -> error
+      end
+    end)
+  end
 
   defp update({:session, session}, key, _create?, change),
     do: update_session(session, key, change, 5)
