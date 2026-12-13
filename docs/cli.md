@@ -22,7 +22,7 @@ The topics are `config`, `models`, `permissions`, `sandbox`, `mcp`,
 builder flags in `learning`), `learning` (the experimental
 harness-learning commands) and `desktop` (`lmx desktop`).
 
-For agent-selected notes (unreleased), both the TUI and `lmx run` accept
+For agent-selected notes, both the TUI and `lmx run` accept
 `--agent-memory session|project|off`. `lmx agent-memory list` inspects the
 workspace's durable records without starting a model. [Agent-selected memory](agent-memory.md)
 
@@ -32,6 +32,7 @@ workspace's durable records without starting a model. [Agent-selected memory](ag
 | --- | --- |
 | `lmx`, `lmx tui` | Open the full-screen [terminal UI](#terminal-ui) |
 | `lmx run PROMPT` | Answer one prompt and exit, for scripts and CI ([one-shot command](#one-shot-command)) |
+| `lmx agent-memory` | Inspect and manage [project decisions](agent-memory.md) offline |
 | `lmx log SESSION` | Print a stored conversation ([transcripts](#transcripts-resume-and-fork)) |
 | `lmx fork SESSION [CUT]` | Copy a conversation so you can branch from it |
 | `lmx request SESSION ID` | Print the stored request snapshot for one model call |
@@ -1576,8 +1577,6 @@ the file remains available to copy into an issue yourself. Failed submission
 preserves the draft; check the repository before retrying an ambiguous result.
 
 ## Reusable headless agents
-
-> **Unreleased.** Run these commands with `mix lmx` from a source checkout. These features are absent from 1.3.0.
 
 `lmx run --agent DIR --output-format json -` reads a task from standard input,
 runs the model, prompt and tools declared in `DIR/profile.json`, and validates

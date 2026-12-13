@@ -1,31 +1,39 @@
-# Lemieux 1.3.0
+# Lemieux 1.4.0
 
-Rex can reopen a saved conversation after a terminal restart. Embedding hosts
-can experiment with automatic, cited recall across sessions through Relations.
+You can now give a recurring task its own agent directory and check the
+answer against a JSON schema. To carry a decision into the next run,
+enable project memory and name the key the agent needs.
 
 ## What changed
 
-- On Unix, `lmx` can report the active transcript to a terminal that supports
-  OSC 7577. Rex users can enable restoration with a trust rule. Rex also shows
-  when a repository's MCP servers need approval.
-- `lmx run` emits valid UTF-8 in both JSON modes when the shell has no locale.
-  A missing `--resume` target exits with status 2 before opening the TUI.
-  The FAST badge stays in place when the rest of the header scrolls.
-- The optional Relations example captures approved messages and tool observations.
-  A later session can receive cited evidence from its authorized graph. The host
-  controls capture and redaction. The example runs independently of the CLI.
-- ACP terminal setup works for fresh installs and reports rejected provider
-  credentials. macOS shell commands now use the session provided by ExCmd.
+- Inspect an agent offline with `lmx explain --agent DIR`. Run it with
+  `lmx run --agent DIR --output-format json -`. Elixir hosts can also bind
+  a conversation to an inbox or thread. The host controls delivery and
+  approvals. [Reusable agents](https://hexdocs.pm/lemieux/1.4.0/reusable-agents.html)
+  are experimental.
+- [Agent memory](https://hexdocs.pm/lemieux/1.4.0/agent-memory.html) is off by
+  default. Use `--agent-memory session` for one conversation or
+  `--agent-memory project` for decisions that should survive across runs.
+  Review saved project decisions with `lmx agent-memory list`.
+- System One inference runs locally by default to shorten repeated lines in
+  file reads and suggest relevant MCP tools. Set
+  `"systemone_inference": {"mode": "off"}` to disable it. Choosing a shared
+  `systemone_provider` also enables eligible inference requests to that provider.
+- Prompt caching keeps more of the conversation reusable on supported APIs.
+  The `/context` report shows estimated savings when prices are available.
+  Compaction stops on billing and quota failures.
+- Resuming with a new job limit preserves the other limits. File searches
+  warn when results are incomplete. ACP setup accepts Zed's appended arguments.
 
-See the [full changelog](https://github.com/houllette/lemieux/blob/v1.3.0/CHANGELOG.md).
+See the [full changelog](https://github.com/houllette/lemieux/blob/v1.4.0/CHANGELOG.md).
 
-## Update from 1.2.2
+## Update from 1.3.0
 
-**Restart on every platform.** The terminal initializes a new resume reporter,
-and the standalone runtime includes updated dependencies. Save unsent drafts,
-stage the update with `lmx update` or `/update`, then restart and resume with
-`lmx -c` or `lmx --resume SESSION`. Existing transcripts, personal config
-version 1 and extension API 1 remain compatible.
+**Restart on every platform.** New modules, session state and provider
+dependencies require a fresh process. Save unsent drafts. On macOS and
+Linux, stage with `lmx update` or `/update`. On Windows, install manually.
+Restart and resume with `lmx -c` or `lmx --resume SESSION`. Existing
+transcripts, personal config version 1 and extension API 1 remain compatible.
 
 ## Install
 
@@ -46,12 +54,12 @@ checksums, and installs per user under `~/.local`. Add `~/.local/bin` to PATH.
 | Linux arm64 or musl | Use a source checkout. |
 
 The release-signing public key is `X7aGNLOgOV+bz13CuG4x4AVnhKmsPIH8eYvBrajsiG8=`.
-[Verification and installation details](https://github.com/houllette/lemieux/blob/v1.3.0/docs/releases.md)
+[Verification and installation details](https://github.com/houllette/lemieux/blob/v1.4.0/docs/releases.md)
 explain the signature and checksum chain and platform limits.
 
-For an embedding application, use `{:lemieux, "~> 1.3"}`. The library requires
+For an embedding application, use `{:lemieux, "~> 1.4"}`. The library requires
 Elixir 1.19 or newer and OTP 27 or newer. The host owns credentials, storage
-and policy. See [First embedded agent](https://hexdocs.pm/lemieux/1.3.0/first-embedded-agent.html).
+and policy. See [First embedded agent](https://hexdocs.pm/lemieux/1.4.0/first-embedded-agent.html).
 
 ## Trust and experimental scope
 
@@ -59,7 +67,7 @@ and policy. See [First embedded agent](https://hexdocs.pm/lemieux/1.3.0/first-em
 automatically inside an available OS sandbox and ask for approval otherwise.
 MCP, web and eval tools ask either way. The installed binary ignores a working
 directory's `.env`.
-See [the trust model](https://github.com/houllette/lemieux/blob/v1.3.0/SECURITY.md#what-lmx-trusts-by-default).
+See [the trust model](https://github.com/houllette/lemieux/blob/v1.4.0/SECURITY.md#what-lmx-trusts-by-default).
 
 Windows, browser automation, ACP draft v2 and learning and benchmark APIs
 remain experimental.

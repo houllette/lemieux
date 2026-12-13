@@ -20,7 +20,7 @@ the repository root unless they start with `cd dist/lmx`.
 On your trusted macOS or Linux machine, from the repository root:
 
 ```sh
-./scripts/release.sh 1.2.0 /Volumes/LMX-KEYS/lmx-release.key
+./scripts/release.sh 1.4.0 /Volumes/LMX-KEYS/lmx-release.key
 ```
 
 Pass the prepared stable version and the existing signing key. A leading `v`
@@ -31,7 +31,10 @@ It never generates a key or changes either public-key pin. Keep the key mounted
 until the command finishes; eject it yourself afterwards.
 
 Before starting, authenticate `gh` with repository write access and sign into
-Hex. With an existing Hex login, publishing pauses at `Enter OTP code:` when
+Hex. Check that `mise exec -- mix hex.user whoami` prints your username.
+It can exit successfully even when authentication fails. If your session
+expired, run `mise exec -- mix hex.user auth` and retry the same release
+command. With an existing Hex login, publishing pauses at `Enter OTP code:` when
 two-factor authentication is required. Type the code in the same terminal;
 input goes directly to Hex and is never recorded in release logs or checkpoints.
 Only the Hex upload commands accept terminal input. The driver still uses
@@ -98,7 +101,7 @@ Workflow waits default to four hours each; `--timeout SECONDS` accepts 60 throug
 86400. A failed workflow stops with its URL. To retry its failed jobs once:
 
 ```sh
-./scripts/release.sh 1.2.0 /Volumes/LMX-KEYS/lmx-release.key --retry-failed
+./scripts/release.sh 1.4.0 /Volumes/LMX-KEYS/lmx-release.key --retry-failed
 ```
 
 Human terminal/provider [qualification](#qualification) remains the maintainer's

@@ -29,7 +29,7 @@ Start with the lightest one that does the job:
   one as a guard.
 - A small Elixir change for the installed `lmx`: a **script extension** — one
   `.exs` file and an `extension.json` whose `versions` names only Lemieux
-  (`{"lemieux": "~> 0.8"}`). It compiles in the running `lmx`, so there is
+  (`{"lemieux": "~> 1.0"}`). It compiles in the running `lmx`, so there is
   nothing to rebuild after an Elixir or Lemieux patch upgrade. `lmx extension
   new NAME` writes a working one to start from.
 - A model-callable capability: a module implementing `Lemieux.Tool`.

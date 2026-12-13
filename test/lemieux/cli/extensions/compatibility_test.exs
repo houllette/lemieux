@@ -85,6 +85,15 @@ defmodule Lemieux.CLI.Extensions.CompatibilityTest do
   end
 
   describe "script extensions" do
+    test "the bundled create-extension example loads on the running release", %{tmp_dir: dir} do
+      skill = Application.app_dir(:lemieux, "priv/skills/create-extension/SKILL.md")
+      [_, example] = Regex.run(~r/(\{"lemieux":\s*"[^"]+"\})/, File.read!(skill))
+      directory = Path.join(dir, "from-skill")
+      module = script_extension(directory, JSON.decode!(example))
+
+      assert {:ok, %{spec: {^module, _opts}}} = Extensions.load(directory)
+    end
+
     test "need only a Lemieux requirement, whatever Elixir wrote them", %{tmp_dir: tmp_dir} do
       directory = Path.join(tmp_dir, "requirement")
       module = script_extension(directory, script_versions())

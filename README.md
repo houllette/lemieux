@@ -56,7 +56,7 @@ from:
   becomes an error the model can read, not a dead session. An installed
   `lmx` is an OTP release, so a compatible, signed update can load into the
   terminal UI while it runs.
-- **The same loop runs in your application.** Add `{:lemieux, "~> 1.3"}`,
+- **The same loop runs in your application.** Add `{:lemieux, "~> 1.4"}`,
   mount `Lemieux.Supervisor`, and supply your own tools, store, approval
   policy and interface through the API `lmx` uses; `lmx` has no private path
   into the library. [First embedded agent](docs/first-embedded-agent.md) runs
@@ -168,7 +168,7 @@ shows how to make `lmx` work from any directory.
 
 ```elixir
 def deps do
-  [{:lemieux, "~> 1.3"}]
+  [{:lemieux, "~> 1.4"}]
 end
 ```
 
@@ -330,10 +330,8 @@ endorsed by the NHL, the PWHL or the Hockey Hall of Fame.
 
 ## Documentation
 
-These guides follow `main`. Agent-selected memory, reusable agent definitions
-and agent channels are [unreleased](CHANGELOG.md#unreleased). Use a source
-checkout for those features. For the published release, see the
-[1.3.0 guides](https://hexdocs.pm/lemieux/1.3.0/).
+These guides follow `main`. For the guides and API reference that match
+Lemieux 1.4.0, see [HexDocs](https://hexdocs.pm/lemieux/1.4.0/).
 
 | Start here | Then |
 | --- | --- |
@@ -349,7 +347,7 @@ guides and the API reference are on [HexDocs](https://hexdocs.pm/lemieux).
 
 ## Project status
 
-Lemieux is at 1.3.0, with supported 1.x contracts and one maintainer;
+Lemieux is at 1.4.0, with supported 1.x contracts and one maintainer;
 0.8 was its first public release.
 The contracts that [Support and compatibility](docs/support.md) lists as
 supported (sessions, tools, transcripts, resume and fork, extensions) have
