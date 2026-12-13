@@ -599,7 +599,9 @@ defmodule Lemieux.Session.Compacting do
     reason = summary_failure(result)
 
     cond do
-      not is_nil(reason) and ProviderError.transient?(reason, policy.classify) ->
+      # As in ordinary turn recovery, a 429 can mean a depleted account.
+      not is_nil(reason) and not ProviderError.account?(reason) and
+          ProviderError.transient?(reason, policy.classify) ->
         delay =
           min(ProviderError.retry_after_ms(reason) || @summary_retry_delay_ms, :timer.minutes(1))
 

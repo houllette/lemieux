@@ -957,11 +957,14 @@ defmodule Lemieux.WritersTest do
   test "cold recovery restores a mix of before and after images after partial application", ctx do
     {_module, state} = ctx.workspace
     key = kill_runtime(ctx.root, state.directory, "prepared")
-    File.write!(Path.join(ctx.root, "one.txt"), "one\n")
+    # Match the mode Worktree installs, independent of the caller's umask.
+    path = Path.join(ctx.root, "one.txt")
+    File.write!(path, "one\n")
+    File.chmod!(path, 0o644)
     assert File.read!(Path.join(ctx.root, "original.txt")) == "original\n"
     assert :ok = Worktree.recover(ctx.workspace, key)
     assert File.read!(Path.join(ctx.root, "original.txt")) == "original\n"
-    refute File.exists?(Path.join(ctx.root, "one.txt"))
+    refute File.exists?(path)
   end
 
   test "rollback restores exact original bytes when Git normalizes line endings", ctx do

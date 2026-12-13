@@ -160,8 +160,11 @@ defmodule Lemieux.Tools.Search.Files do
 
   defp split_null(output), do: String.split(output, <<0>>, trim: true)
 
-  # Depth first in name order, so the listing comes out sorted without a second
-  # pass and the budget cuts it at a predictable place.
+  # Sort by the prefix each entry contributes to a full path. Descending
+  # into "a" before "a.ex" would already lose "a.ex" at a one-file cap.
+  defp path_prefix(%{type: :directory, name: name}), do: name <> "/"
+  defp path_prefix(%{name: name}), do: name
+
   defp walk(environment, cwd, directory, max_files) do
     walk = %{
       environment: environment,
@@ -171,26 +174,26 @@ defmodule Lemieux.Tools.Search.Files do
       max_files: max_files
     }
 
-    state = walk_directory(walk, "", Ignore.default(), %{files: [], count: 0, complete?: true})
-    {:ok, %{files: Enum.reverse(state.files), backend: :walk, complete?: state.complete?}}
+    state = walk_directory(walk, "", Ignore.default(), %{files: [], count: 0, status: :complete})
+
+    {:ok,
+     %{files: Enum.reverse(state.files), backend: :walk, complete?: state.status == :complete}}
   end
 
-  defp walk_directory(_walk, _relative, _rules, %{complete?: false} = state), do: state
-
+  # A missing listing or unreadable ignore file rules out just this subtree.
+  # Only a budget stop should also prevent visiting its siblings.
   defp walk_directory(walk, relative, rules, state) do
     if System.monotonic_time(:millisecond) > walk.deadline do
-      %{state | complete?: false}
+      %{state | status: :halted}
     else
       location = join(walk.root, relative)
       listable = if location == "", do: ".", else: location
 
-      case Environment.list_dir(walk.environment, walk.cwd, listable) do
-        {:ok, entries} ->
-          rules = rules ++ local_rules(walk, location, relative, entries)
-          walk_entries(walk, relative, Enum.sort_by(entries, & &1.name), rules, state)
-
-        {:error, _reason} ->
-          state
+      with {:ok, entries} <- Environment.list_dir(walk.environment, walk.cwd, listable),
+           {:ok, local} <- local_rules(walk, location, relative, entries) do
+        walk_entries(walk, relative, Enum.sort_by(entries, &path_prefix/1), rules ++ local, state)
+      else
+        {:error, _reason} -> %{state | status: :partial}
       end
     end
   end
@@ -199,7 +202,7 @@ defmodule Lemieux.Tools.Search.Files do
     Enum.reduce_while(entries, state, fn entry, state ->
       path = join(relative, entry.name)
       state = visit(walk, entry.type, path, rules, state)
-      if state.complete?, do: {:cont, state}, else: {:halt, state}
+      if state.status == :halted, do: {:halt, state}, else: {:cont, state}
     end)
   end
 
@@ -215,22 +218,23 @@ defmodule Lemieux.Tools.Search.Files do
   defp visit(walk, _file_or_link, path, rules, state) do
     cond do
       Ignore.ignored?(rules, path, false) -> state
-      state.count >= walk.max_files -> %{state | complete?: false}
+      state.count >= walk.max_files -> %{state | status: :halted}
       true -> %{state | files: [path | state.files], count: state.count + 1}
     end
   end
 
   defp local_rules(walk, location, relative, entries) do
-    if Enum.any?(entries, &(&1.name == ".gitignore")) do
-      case Environment.read_file(walk.environment, walk.cwd, join(location, ".gitignore")) do
-        {:ok, contents} -> Ignore.parse(contents, relative)
-        {:error, _reason} -> []
+    if Enum.any?(entries, &(&1.name == ".gitignore" and &1.type != :directory)) do
+      with {:ok, contents} <-
+             Environment.read_file(walk.environment, walk.cwd, join(location, ".gitignore")) do
+        {:ok, Ignore.parse(contents, relative)}
       end
     else
-      []
+      {:ok, []}
     end
   end
 
   defp join("", name), do: name
+  defp join(directory, ""), do: directory
   defp join(directory, name), do: directory <> "/" <> name
 end

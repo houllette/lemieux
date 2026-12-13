@@ -81,6 +81,20 @@ defmodule Lemieux.SessionCompactionTest do
     assert_receive {:lemieux, _id, {:finished, _reason}}
   end
 
+  defp session_with_summary_error(context, status, code) do
+    failure = Scripted.http_error(status, provider_code: code, headers: [{"retry-after", "0"}])
+
+    {session, provider} =
+      start_session(context, four_roomy_turns() ++ [failure, answer("Retried summary", 100)],
+        auto_compaction: false,
+        keep: 0.25,
+        provider_retry: [max_attempts: 2]
+      )
+
+    for n <- 1..4, do: say(session, "prompt #{n}")
+    {session, provider}
+  end
+
   test "disabling auto-compaction skips the threshold but keeps manual compact available",
        context do
     script = four_roomy_turns() ++ [answer("fifth", 9_000), answer("Summary", 1_000)]
@@ -1025,6 +1039,25 @@ defmodule Lemieux.SessionCompactionTest do
   end
 
   describe "asking for it explicitly" do
+    test "an account failure ends the summary even when it arrives as a 429", context do
+      for code <- ~w(insufficient_quota billing_hard_limit_reached quota_exhausted) do
+        {session, provider} = session_with_summary_error(context, 429, code)
+
+        assert {:error, _reason} = Session.compact(session)
+        assert length(Scripted.requests(provider)) == 5
+        refute Enum.any?(Session.snapshot(session).entries, &(&1.type == :compaction))
+      end
+    end
+
+    test "a temporary rate limit or server failure still gets one summary retry", context do
+      for {status, code} <- [{429, "rate_limit_exceeded"}, {503, "server_error"}] do
+        {session, provider} = session_with_summary_error(context, status, code)
+
+        assert {:ok, %{summary: "Retried summary"}} = Session.compact(session)
+        assert length(Scripted.requests(provider)) == 6
+      end
+    end
+
     test "compacts a session that is nowhere near full", context do
       script =
         for(_n <- 1..4, do: answer("ok", 10)) ++

@@ -515,6 +515,10 @@ its first 8 KB) instead of decoding it, hides the `\r` of CRLF line endings,
 cuts a line longer than 2,000 bytes, and stops at a line boundary with
 `continue with offset=N` when the window passes its byte cap.
 
+If a host environment returns a structured file error, `read`, `write` and
+`edit` report the path and a generic I/O error. Transport details stay out
+of the tool result. Standard file error atoms retain their usual messages.
+
 In a session, `write` replaces an existing file only when the session has seen
 it — read, written or edited it — and it has not changed since
 (`Lemieux.Tool.FileState`); otherwise it asks the model to read the file first.
@@ -540,12 +544,19 @@ read, write, edit and bash.
 - `glob` takes `pattern`, and optionally `path` and `max_results` (1–2000,
   default 200).
 
-Both honour `.gitignore`, stay inside the working directory, cut lines at 300
-characters and output at 30 KB, and say when they stopped early. They search
-with `rg` through the session's environment when it is installed, else list
+Both honour `.gitignore`, stay inside the working directory and say when
+they stop early. `grep` cuts lines at 300 characters and output at 30 KB.
+The tools use `rg` through the session's environment when installed, else list
 files with `git ls-files`, else walk the tree skipping dependency and build
-directories; glob patterns are matched the same way whichever backend
-answers.
+directories. Each backend matches the same glob patterns. The directory
+walk sorts by full relative path before applying its file cap, so `a.ex`
+precedes `a/child.ex` even if only one file fits.
+
+If the walk cannot list a directory or read its `.gitignore`, it skips
+that subtree and continues with the others. Without `rg`, `grep` also skips
+unreadable files and text files larger than 5 MB. These omissions trigger
+a single warning and set `metadata["truncated"]` to `true`, even when no
+matches were found. Skipping binary files alone does not trigger the warning.
 
 `apply_patch` takes one `input`: a patch in the format GPT-5-family models
 write (`*** Begin Patch`, `*** Add File:`, `*** Update File:`,

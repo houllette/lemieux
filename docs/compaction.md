@@ -129,8 +129,10 @@ history. An automatic summary that reaches its length limit gets one recovery
 attempt with a shorter writing target, the lowest available reasoning effort
 if the host left it unset, and excerpts of large successful `read`, `glob`
 and `grep` results. The same messages and output limit apply to the retry.
-Transient provider failures also have a single retry. If recovery fails,
-the entire transcript is retained and the automatic threshold backs off.
+Transient provider failures also have a single retry. Manual and automatic
+summaries stop on account errors, even when a provider reports an exhausted
+quota as HTTP 429. If recovery fails, the entire transcript is retained and
+the automatic threshold backs off.
 When a length failure leaves the prepared turn at or beyond a known context
 window, the session stops and gives a recovery hint. Old attachments follow
 `keep_attachments` before they reach the summarizer.

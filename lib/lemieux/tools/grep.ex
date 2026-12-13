@@ -412,7 +412,7 @@ defmodule Lemieux.Tools.Grep do
   end
 
   defp candidates(%{scope: %{kind: :file, relative: relative}}),
-    do: {:ok, %{paths: [relative], backend: "file", notes: []}}
+    do: {:ok, %{paths: [relative], backend: "file", omissions: []}}
 
   defp candidates(search) do
     with {:ok, listing} <- Files.list(search.environment, search.cwd, search.scope.relative) do
@@ -421,12 +421,8 @@ defmodule Lemieux.Tools.Grep do
         |> Enum.filter(&kept?(search.glob, &1))
         |> Enum.map(&Scope.display(search.scope, &1))
 
-      notes =
-        if listing.complete?,
-          do: [],
-          else: ["the file listing was cut short, so some files were not searched"]
-
-      {:ok, %{paths: paths, backend: Atom.to_string(listing.backend), notes: notes}}
+      omissions = if listing.complete?, do: [], else: ["incomplete file listing"]
+      {:ok, %{paths: paths, backend: Atom.to_string(listing.backend), omissions: omissions}}
     end
   end
 
@@ -436,16 +432,20 @@ defmodule Lemieux.Tools.Grep do
       bytes: @scan_total_bytes
     }
 
+    initial = %{files: [], matches: 0, omissions: candidates.omissions}
+
     {state, _budget} =
-      Enum.reduce_while(candidates.paths, {%{files: [], matches: 0, notes: []}, budget}, fn
+      Enum.reduce_while(candidates.paths, {initial, budget}, fn
         path, {state, budget} ->
           cond do
             enough?(state, search.options) ->
               {:halt, {state, budget}}
 
-            System.monotonic_time(:millisecond) > budget.deadline or budget.bytes <= 0 ->
-              note = "the search stopped at its time budget; results are partial"
-              {:halt, {%{state | notes: [note | state.notes]}, budget}}
+            System.monotonic_time(:millisecond) > budget.deadline ->
+              {:halt, {omit(state, "time limit reached"), budget}}
+
+            budget.bytes <= 0 ->
+              {:halt, {omit(state, "byte limit reached"), budget}}
 
             true ->
               {:cont, scan_file(search, regex, path, state, budget)}
@@ -455,10 +455,22 @@ defmodule Lemieux.Tools.Grep do
     %{
       files: Enum.reverse(state.files),
       backend: candidates.backend,
-      complete?: state.notes == [] and candidates.notes == [],
-      notes: candidates.notes ++ Enum.reverse(state.notes)
+      complete?: state.omissions == [],
+      notes: partial_notice(state.omissions)
     }
   end
+
+  # Keep one reason per kind of omission, even for thousands of failed reads.
+  defp omit(state, reason) do
+    if reason in state.omissions,
+      do: state,
+      else: %{state | omissions: [reason | state.omissions]}
+  end
+
+  defp partial_notice([]), do: []
+
+  defp partial_notice(omissions),
+    do: ["results are partial (#{Enum.join(Enum.reverse(omissions), ", ")})"]
 
   # One past the limit is enough to know there are more, and no further.
   defp enough?(state, %{mode: "content", limit: limit}), do: state.matches > limit
@@ -469,12 +481,19 @@ defmodule Lemieux.Tools.Grep do
       {:ok, contents} ->
         budget = %{budget | bytes: budget.bytes - byte_size(contents)}
 
-        if byte_size(contents) > @scan_file_bytes or binary?(contents),
-          do: {state, budget},
-          else: {match_file(search, regex, path, contents, state), budget}
+        cond do
+          binary?(contents) ->
+            {state, budget}
+
+          byte_size(contents) > @scan_file_bytes ->
+            {omit(state, "text files over #{div(@scan_file_bytes, 1_000_000)} MB"), budget}
+
+          true ->
+            {match_file(search, regex, path, contents, state), budget}
+        end
 
       {:error, _reason} ->
-        {state, budget}
+        {omit(state, "unreadable files"), budget}
     end
   end
 

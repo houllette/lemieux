@@ -10,6 +10,7 @@ alias Lemieux.CLI.Learning.Leases
 alias Lemieux.CLI.Learning.Loop
 alias Lemieux.CLI.Learning.Recording
 alias Lemieux.CLI.Learning.StudyAllowance
+alias Lemieux.CLI.Learning.StudyPlanning
 alias Lemieux.CLI.Learning.WorkspaceEvidence
 alias Lemieux.CLI.Options
 alias Lemieux.CLI.Runtime.Evaluation
@@ -108,13 +109,7 @@ plan = %{
   "job_requests_per_task" => 192,
   "learning_slots_per_job" => 48,
   "learning_requests" => "measured_within_inherited_job",
-  "study_allowance" =>
-    if(live,
-      do: %{
-        "id" => Contract.sha256(Path.expand(opts[:allowance_dir])),
-        "limits" => Map.new(limits)
-      }
-    ),
+  "study_allowance" => if(live, do: StudyPlanning.allowance(opts[:allowance_dir], limits)),
   "inference_route" => if(live, do: "codex_subscription", else: "scripted"),
   "cost_kind" => "subscription_quota_not_api_billing",
   "transport_max_retries" => 0,

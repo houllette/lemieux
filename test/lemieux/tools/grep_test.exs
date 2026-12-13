@@ -238,8 +238,9 @@ defmodule Lemieux.Tools.GrepTest do
     write(tmp_dir, "blob.bin", "foo" <> <<0, 1, 2>> <> "foo")
 
     for {name, environment} <- backends(tmp_dir) do
-      {:ok, text, _metadata} = grep(%{"pattern" => "foo"}, context(tmp_dir, environment))
+      {:ok, text, metadata} = grep(%{"pattern" => "foo"}, context(tmp_dir, environment))
       refute text =~ "blob.bin", "#{name} searched a binary file"
+      assert metadata["truncated"] == false
     end
   end
 
