@@ -29,8 +29,6 @@ show up.
 
 ## Reusable agent definitions
 
-> **Unreleased.** The definition and channel APIs below require a source checkout. These features are absent from 1.3.0.
-
 An agent directory starts with `profile.json` for instructions, model, tools
 and limits. Add `result.schema.json` for a one-shot job, `channels.json` for
 [conversations](#agent-channels), or both. The definition format and its
@@ -105,8 +103,6 @@ the delivery record in the host so a retry can finish applying the label
 without running the agent or posting the comment again.
 
 ## Agent channels
-
-> **Unreleased.** Use a source checkout for `Lemieux.Agent.Channel`.
 
 Use a channel when a second message should continue the first conversation.
 A host can bind the same profile to several integrations. The
@@ -245,10 +241,10 @@ numbers in it were measured, and each says where.
 
 ```elixir
 # mix.exs
-{:lemieux, "~> 1.3"}
+{:lemieux, "~> 1.4"}
 ```
 
-Lemieux needs Elixir 1.19 or later, `req_llm ~> 1.31` and `req ~> 0.7`.
+Lemieux needs Elixir 1.19 or later, `req_llm ~> 1.32` and `req ~> 0.7`.
 See the [dependency requirements](https://github.com/houllette/lemieux/blob/main/mix.exs)
 and the [versions tested on main](https://github.com/houllette/lemieux/blob/main/mix.lock).
 The host application's lockfile selects its own compatible versions of
@@ -269,7 +265,7 @@ help, because the conflict is in your lock, not in Lemieux:
 ```sh
 mix deps.update req finch        # locks older than Req 0.7.0 (28 July 2026)
 mix deps.update splode           # Ash apps locked before splode 0.3.0 (16 January 2026)
-mix deps.update req_llm llm_db finch jsv  # provider stack older than ReqLLM 1.30
+mix deps.update req_llm llm_db finch jsv  # provider stack older than ReqLLM 1.32
 ```
 
 Req 0.7 changes Req itself. Its Finch and Plug adapters replace the
@@ -309,7 +305,7 @@ control should never load it; the installed `lmx` turns it off for that
 reason. In Livebook or a script, pass the same setting to `Mix.install/2`:
 
 ```elixir
-Mix.install([{:lemieux, "~> 1.3"}], config: [req_llm: [load_dotenv: false]])
+Mix.install([{:lemieux, "~> 1.4"}], config: [req_llm: [load_dotenv: false]])
 ```
 
 With the default subagent admission, a runtime can run 8 delegated children

@@ -7,7 +7,15 @@ Before 1.0, a minor release may change public APIs; each such change is listed
 with migration notes. [Support](docs/support.md) says what counts as public
 API.
 
-## Unreleased
+## 1.4.0 — 2026-12-13
+
+[Restart after updating from 1.3.0](docs/releases.md#upgrading-from-130-to-140)
+on every platform. The new agent modules, session accounting state and
+provider dependencies require a fresh process. Resume with `lmx -c` or
+`lmx --resume SESSION`.
+
+- The bundled `/create-extension` skill and the planning and relay guides
+  now give script manifests that load on Lemieux 1.x.
 
 - [Prompt caching](docs/providers.md#prompt-caching) now keeps moving plan
   and goal reminders outside reusable history on supported APIs. Azure

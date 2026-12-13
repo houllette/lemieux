@@ -189,6 +189,22 @@ installer-managed TUI restart preserves its exact session. Existing transcripts,
 personal config version 1, and extension API 1 remain compatible. Consumed
 request and spending accounting stays attached to the resumed session.
 
+## Upgrading from 1.3.0 to 1.4.0
+
+Restart on every platform. The agent modules, provider dependencies and
+session accounting state have changed. Existing transcripts, personal
+config version 1 and extension API 1 remain compatible.
+
+Save unsent drafts first. On macOS and Linux, stage the update with
+`lmx update` or `/update`. On [Windows](#windows-experimental), install
+the new archive manually. Restart and use `lmx -c` for the latest session
+in this directory or `lmx --resume SESSION` for a specific one.
+
+[Agent-selected memory](agent-memory.md) stays off unless you enable it.
+[System One inference](configuration.md#system-one-inference) now runs
+locally by default. Set `"systemone_inference": {"mode": "deterministic"}`
+to keep inference local even with a shared scoring provider configured.
+
 ## Install a release
 
 On macOS and Linux:

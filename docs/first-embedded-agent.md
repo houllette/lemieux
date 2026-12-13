@@ -14,7 +14,7 @@ Add Lemieux to your dependencies and run `mix deps.get`:
 
 ```elixir
 def deps do
-  [{:lemieux, "~> 1.3"}]
+  [{:lemieux, "~> 1.4"}]
 end
 ```
 

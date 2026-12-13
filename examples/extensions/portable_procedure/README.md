@@ -53,7 +53,7 @@ defp deps do
 end
 ```
 
-This unreleased example requires the current checkout. Set
+This example requires the current checkout. Set
 `LEMIEUX_EXTENSION_BASE` to the checkout's absolute path before `mix deps.get`.
 The exported `mix.exs` is owner-supplied source and reads that host input; the
 package contains no compiled dependencies or credentials.

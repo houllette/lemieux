@@ -38,22 +38,15 @@ To author a reusable agent or compare model answers on known inputs, try
 
 ## Agents built on the library
 
-Each is an ordinary Mix project with its own `mix.exs`. Outside this checkout
-it depends on `lemieux` from Hex (`~> 0.9`). Inside the checkout, point it at
-your working copy first: `export LEMIEUX_EXTENSION_BASE="$PWD"` from the
-repository root. Where an example's own scripts call a model, you name it as
-`provider:model` in `LMX_MODEL` (`RESEARCH_MODEL` for the research benches).
-`portable_procedure` and `learned_skill_witness` use unreleased APIs and currently require the checkout;
-its own README describes that dependency and the entirely scripted workflow.
+Most examples use `lemieux` from Hex (`~> 1.0`) by default.
+`portable_procedure`, `learned_skill_witness`, `computer_use` and
+`relations_memory` use a local checkout. To run any example against this
+checkout, run `export LEMIEUX_EXTENSION_BASE="$PWD"` from the repository root.
+For examples that call a model, set `LMX_MODEL` to `provider:model`
+(`RESEARCH_MODEL` for the research benches).
 
-One thing to know about that switch:
-
-- `mix deps.get` with `LEMIEUX_EXTENSION_BASE` set resolves the lock against
-  your checkout: it changes the tracked `mix.lock` in `extensions/hello` and
-  `extensions/research`, and writes an untracked one in the others.
-  Neither belongs in a commit. Restore a tracked lock with
-  `git checkout -- mix.lock` and delete a new one; `scripts/check_example.sh`
-  (below) does this for you.
+Use `scripts/check_example.sh NAME` for an offline check. It points the
+example at this checkout and restores the original lockfile afterwards.
 
 | Example | What it shows | Offline check | Live use needs |
 | --- | --- | --- | --- |
