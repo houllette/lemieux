@@ -145,7 +145,7 @@ defmodule Lemieux.Harness do
           summary_model: String.t() | nil,
           summary_params: keyword() | nil,
           summary_max_bytes: pos_integer() | nil,
-          compaction_price_tiers: map() | nil,
+          compaction_price_tiers: map() | :auto | nil,
           compaction_expected_output_tokens: non_neg_integer() | nil,
           compaction_minimum_savings_usd: number() | nil,
           params: keyword() | nil,

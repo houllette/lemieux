@@ -9,7 +9,6 @@ defmodule Lemieux.Session.Compacting do
   alias Lemieux.Context
   alias Lemieux.Context.Forecast
   alias Lemieux.Messages
-  alias Lemieux.ModelSpec
   alias Lemieux.Provider
   alias Lemieux.Provider.Error, as: ProviderError
   alias Lemieux.Request
@@ -186,58 +185,71 @@ defmodule Lemieux.Session.Compacting do
 
   def verify_room(state, _request), do: state
 
-  defp price_due?(%{compaction: %{price_tiers: prices}} = state, request, before)
-       when map_size(prices) > 0 do
-    sendable = sendable(state, Core.behavior_entries(state), Requests.request_opts(state))
+  defp price_due?(state, request, before) do
+    prices = prices_for(state, request)
 
-    case compaction_plan(state, sendable) do
-      {:ok, plan} ->
-        after_bytes = Request.input_bytes(%{request | entries: plan.tail})
-        before_bytes = Request.input_bytes(request)
-        summary_output = 4096
-        after_tokens = round(before * after_bytes / before_bytes) + summary_output
+    Price.above_first_band?(prices, request.model, before) and
+      price_plan(state, request, before, prices)
+  end
 
-        summary_input =
-          %Request{
-            model: state.compaction.summary_model || request.model,
-            system:
-              compaction_instructions(
-                state,
-                compaction_summary(state, Core.behavior_entries(state))
-              ),
-            entries: Compaction.summarising(plan.elder),
-            tools: [],
-            params: summary_params(state)
-          }
-          |> Request.input_bytes()
-          |> then(&max(div(&1 + 3, 4), 1))
-
-        opts = [
-          model: request.model,
-          summary_model: state.compaction.summary_model || request.model,
-          expected_output_tokens: state.compaction.price_expected_output_tokens,
-          cached_input_tokens: context(state).current.cached,
-          minimum_savings_usd: state.compaction.price_minimum_savings_usd
-        ]
-
-        case Price.evaluate(
-               before,
-               after_tokens,
-               summary_input,
-               summary_output,
-               prices,
-               opts
-             ) do
-          {:compact, economics} -> {:price, economics}
-          :continue -> false
-        end
-
-      :nothing_to_do ->
-        false
+  # Resolve after request hooks. A model change, transport override or a
+  # premium service tier can invalidate a rate from the previous turn.
+  defp prices_for(%{compaction: %{price_tiers: :auto}} = state, request) do
+    case Provider.compaction_price_tiers(state.provider, request) do
+      [] -> %{}
+      bands -> %{request.model => bands}
     end
   end
 
-  defp price_due?(_state, _request, _tokens), do: false
+  defp prices_for(state, _request), do: state.compaction.price_tiers || %{}
+
+  defp price_plan(state, request, before, prices) do
+    sendable = sendable(state, Core.behavior_entries(state), Requests.request_opts(state))
+
+    # A different summary model needs its own rates. Two requests for
+    # the same model must agree, since the curve is keyed by model.
+    with {:ok, plan} <- compaction_plan(state, sendable),
+         summary = summary_request(state, plan),
+         model = summary.model,
+         %{^model => bands} <- prices_for(state, summary),
+         ^bands <- Map.get(prices, model, bands) do
+      prices = Map.put(prices, model, bands)
+
+      summary_input =
+        Forecast.input(summary, [], counter: state.compaction.input_token_counter).input_tokens
+
+      summary_output = Keyword.fetch!(summary.params, :max_tokens)
+
+      # The pending request may include prompts added by a hook. Dropping
+      # everything except plan.tail can falsely put it in a cheaper band.
+      elder = MapSet.new(plan.elder, & &1.id)
+      kept = Enum.reject(request.entries, &MapSet.member?(elder, &1.id))
+      after_bytes = Request.input_bytes(%{request | entries: kept})
+      after_tokens = round(before * after_bytes / Request.input_bytes(request)) + summary_output
+
+      opts = [
+        model: request.model,
+        summary_model: summary.model,
+        expected_output_tokens: state.compaction.price_expected_output_tokens,
+        cached_input_tokens: Forecast.reusable_tokens(request, Core.entries(state)),
+        minimum_savings_usd: state.compaction.price_minimum_savings_usd
+      ]
+
+      case Price.evaluate(
+             before,
+             after_tokens,
+             summary_input,
+             summary_output,
+             prices,
+             opts
+           ) do
+        {:compact, economics} -> {:price, economics}
+        :continue -> false
+      end
+    else
+      _unpriced_or_no_plan -> false
+    end
+  end
 
   def context(state) do
     Context.position(Core.entries(state),
@@ -245,7 +257,8 @@ defmodule Lemieux.Session.Compacting do
       planning_window: Window.planning(state),
       compact_at: if(state.compaction.auto_compaction?, do: state.compaction.compact_at),
       price_compaction?:
-        state.compaction.auto_compaction? and map_size(state.compaction.price_tiers) > 0
+        state.compaction.auto_compaction? and
+          map_size(prices_for(state, %Request{model: state.model, params: state.params})) > 0
     )
   end
 
@@ -382,6 +395,13 @@ defmodule Lemieux.Session.Compacting do
   end
 
   defp start_compaction(state, plan, from, recovery_reason, retry \\ nil) do
+    state
+    |> summary_request(plan)
+    |> summary_retry_request(state, retry)
+    |> dispatch_summary(state, plan, from, recovery_reason, retry)
+  end
+
+  defp summary_request(state, plan) do
     %Request{
       model: state.compaction.summary_model || state.model,
       system:
@@ -391,10 +411,9 @@ defmodule Lemieux.Session.Compacting do
       # the middle of it would be a call nobody is going to run.
       tools: [],
       params: summary_params(state),
+      context: %{single_use: true},
       output_schema: nil
     }
-    |> summary_retry_request(state, retry)
-    |> dispatch_summary(state, plan, from, recovery_reason, retry)
   end
 
   defp dispatch_summary(request, state, plan, from, recovery_reason, retry) do
@@ -698,7 +717,6 @@ defmodule Lemieux.Session.Compacting do
     |> summary_effort(explicit, Provider.reasoning_efforts(state.provider, model))
     |> Keyword.put(:max_tokens, summary_max_tokens(state.params, explicit))
     |> Catalog.compatible_priority_params(state.provider, model)
-    |> summary_cache(model)
   end
 
   defp summary_access(params, state, "openai:" <> _id) do
@@ -708,16 +726,6 @@ defmodule Lemieux.Session.Compacting do
   end
 
   defp summary_access(params, _state, _model), do: Keyword.delete(params, :standard_access)
-
-  # A summary's system prompt is not the turn's, so the prefix it would cache
-  # is one no later request reads, and Anthropic bills the write at a quarter
-  # over the input price. Only for Anthropic's own models: the option is
-  # theirs, and another provider refuses it as unknown.
-  defp summary_cache(params, model) do
-    if ModelSpec.provider(model) == "anthropic",
-      do: Keyword.put_new(params, :anthropic_prompt_cache, false),
-      else: params
-  end
 
   defp summary_effort(params, explicit, efforts) do
     cond do

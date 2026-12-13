@@ -217,6 +217,13 @@ defmodule Lemieux.CLI.ProviderMux do
   end
 
   @impl Provider
+  def compaction_price_tiers(state, %Request{} = request) do
+    if blocked?(state, request.model),
+      do: [],
+      else: state |> connection(request.model) |> Provider.compaction_price_tiers(request)
+  end
+
+  @impl Provider
   def estimate_cost(state, %Request{} = request) do
     if blocked?(state, request.model),
       do: nil,

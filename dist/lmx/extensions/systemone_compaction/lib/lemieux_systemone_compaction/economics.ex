@@ -3,21 +3,23 @@ defmodule LemieuxSystemOneCompaction.Economics do
   A one-request estimate for a single generative model. Everything after
   the first changed byte could lose its prefix discount. Charge the whole
   last observed cache benefit against the proposed savings, and give no
-  prefill credit for cached tokens. This is conservative on a stable cache
-  and can still be wrong if the next hit is larger. With missing read
-  reporting use the previous input as the at-risk prefix.
+  prefill credit for cached tokens. Include recent writes when the prepared
+  history still matches, even before a provider reports its first read.
+  With missing read reporting use the previous input as the at-risk prefix.
 
   Before asking for scores, try eliding every candidate and use the host's
   scorer estimates. After scoring use only the selected savings, measured
   latency and valued usage. Reject unknown prices. Neither check prices
   future reuse, network variability, recovery reads or a change of tariff.
   """
+  alias Lemieux.Context.Forecast
   alias Lemieux.{Request, Usage}
 
   @fields ~w(input_per_million cached_input_per_million prefill_ms_per_1k scorer_ms scorer_usd)
 
   @doc false
-  @spec validate!(policy :: map() | nil) :: :ok
+  @spec validate!(policy :: map() | :auto | nil) :: :ok
+  def validate!(:auto), do: :ok
   def validate!(nil), do: :ok
 
   def validate!(policy) do
@@ -36,10 +38,16 @@ defmodule LemieuxSystemOneCompaction.Economics do
   @spec worthwhile?(
           request :: Request.t(),
           saved :: integer(),
-          policy :: map() | nil,
+          policy :: map() | :auto | nil,
           charge :: :forecast | {number() | nil, non_neg_integer()}
         ) :: boolean()
   def worthwhile?(_request, _saved, nil, _charge), do: true
+
+  # Without host-specific rates and timings, require a reduction even
+  # if the first changed byte invalidates the entire reusable prefix.
+  # Never assume a hit when the request no longer matches its snapshot.
+  def worthwhile?(request, saved, :auto, _charge),
+    do: saved > Forecast.reusable_tokens(request, request.entries)
 
   def worthwhile?(request, saved, policy, :forecast) do
     worthwhile?(request, saved, policy, {policy["scorer_usd"], policy["scorer_ms"]})
@@ -68,7 +76,7 @@ defmodule LemieuxSystemOneCompaction.Economics do
     |> Enum.find_value(0, fn
       %{type: :assistant, usage: usage} when is_map(usage) ->
         if usage["model"] in [nil, request.model] do
-          cache_read(usage)
+          cache_read(usage, request)
         else
           0
         end
@@ -78,10 +86,14 @@ defmodule LemieuxSystemOneCompaction.Economics do
     end)
   end
 
-  defp cache_read(%{"cache_reporting" => %{"read" => true}, "cache_read_tokens" => n})
-       when is_integer(n) and n >= 0, do: n
+  defp cache_read(%{"cache_reporting" => %{"read" => true}, "cache_read_tokens" => n}, request)
+       when is_integer(n) and n >= 0 do
+    # The forecast already includes reads. Retain the existing protection
+    # for observed hits even if a legacy transcript cannot prove a match.
+    max(n, Forecast.reusable_tokens(request, request.entries))
+  end
 
-  defp cache_read(usage) do
+  defp cache_read(usage, _request) do
     # Some routes include cached tokens in input, others report them
     # separately. Usage.sum/1 puts both into disjoint buckets.
     counts = Usage.sum([usage])

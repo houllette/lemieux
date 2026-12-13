@@ -147,7 +147,9 @@ defmodule Lemieux.Providers.ReqLLM do
   alias Lemieux.Provider.Route
   alias Lemieux.Providers.OllamaWindow
   alias Lemieux.Providers.ReqLLM.CodexObject
+  alias Lemieux.Providers.ReqLLM.PriceBands
   alias Lemieux.Providers.ReqLLM.Pricing
+  alias Lemieux.Providers.ReqLLM.PromptCache
   alias Lemieux.Providers.ReqLLM.ResponseMetadata
   alias Lemieux.Request
   alias Lemieux.Tool
@@ -187,7 +189,7 @@ defmodule Lemieux.Providers.ReqLLM do
 
   # The options `req_llm` would see if anything named them: it refuses an
   # option it does not know, so these are this adapter's and stop here.
-  @adapter_options [:local_max_tokens, :local_idle_timeout, :ollama_window]
+  @adapter_options [:prompt_caching, :local_max_tokens, :local_idle_timeout, :ollama_window]
 
   # Every name a request's generated-token limit goes by.
   @output_limits [:max_tokens, :max_completion_tokens, :max_output_tokens]
@@ -202,6 +204,7 @@ defmodule Lemieux.Providers.ReqLLM do
     # a crash report, so none of it is safe to inspect.
     @derive {Inspect, only: []}
     defstruct options: [],
+              prompt_caching: :auto,
               api_keys: nil,
               api_key_defaults: nil,
               api_key_provider: nil,
@@ -216,6 +219,7 @@ defmodule Lemieux.Providers.ReqLLM do
             route: Route.t() | nil,
             response_metadata: map(),
             options: keyword(),
+            prompt_caching: :auto | :provider_default | :off,
             api_keys: %{String.t() => String.t()} | nil,
             api_key_defaults: %{String.t() => String.t()} | nil,
             api_key_provider: String.t() | nil,
@@ -262,6 +266,11 @@ defmodule Lemieux.Providers.ReqLLM do
       A route with a `:model_provider` atom accepts IDs outside the catalog
       under that logical identity. `:default_api_key` supplies a route-specific
       fallback value for a transport that requires one on a keyless server.
+    * `:prompt_caching` — `:auto` (default) adds short-lived checkpoints
+      and session affinity on supported requests. `:provider_default` leaves
+      the choice to explicit options and the provider. `:off` omits cache
+      hints and suppresses writes where supported. A provider may still
+      cache automatically. A request param overrides this setting.
     * `:response_metadata` — host-only keyword options: `headers: []` selects
       response headers to disclose, and `model_header: nil` optionally names
       the gateway's resolved-model header. The adapter emits an ephemeral
@@ -441,8 +450,19 @@ defmodule Lemieux.Providers.ReqLLM do
   end
 
   @impl Lemieux.Provider
-  def run(%State{route: route, options: options} = state, %Request{} = request, emit)
-      when not is_nil(route) do
+  def run(provider_state, %Request{} = request, emit) do
+    state = normalize_state(provider_state)
+    {mode, params} = Keyword.pop(request.params, :prompt_caching, state.prompt_caching)
+
+    run_request(
+      %{state | prompt_caching: PromptCache.mode!(mode)},
+      %{request | params: params},
+      emit
+    )
+  end
+
+  defp run_request(%State{route: route, options: options} = state, %Request{} = request, emit)
+       when not is_nil(route) do
     with :ok <- routed_access(request),
          :ok <- routed_fast_mode(route, request),
          {:ok, {target, options}} <-
@@ -452,15 +472,13 @@ defmodule Lemieux.Providers.ReqLLM do
         target,
         put_tools(options |> Priority.clear() |> request_options(), request.tools),
         emit,
-        route,
-        state.response_metadata
+        state,
+        nil
       )
     end
   end
 
-  def run(provider_state, %Request{} = request, emit) do
-    state = normalize_state(provider_state)
-
+  defp run_request(state, request, emit) do
     with {:ok, model} <- model(request.model, state.options),
          {:ok, options} <- options_for_model(state, model),
          :ok <- check_key(model, options),
@@ -727,20 +745,52 @@ defmodule Lemieux.Providers.ReqLLM do
   end
 
   @impl Lemieux.Provider
+  def compaction_price_tiers(provider_state, %Request{model: spec, params: params}) do
+    with %State{route: nil} = state <- normalize_state(provider_state),
+         provider when provider in ["openai", "google"] <- ModelSpec.provider(spec),
+         options = endpoint_options(state, provider),
+         true <- standard_prices?(options, spec) and standard_prices?(params, spec),
+         {:ok, model} <- model(spec, options),
+         ^spec <- ModelSpec.join(Atom.to_string(model.provider), model.id) do
+      PriceBands.from_model(model)
+    else
+      _custom_or_unknown -> []
+    end
+  end
+
+  defp standard_prices?(options, spec) do
+    fast_transport?(options, spec) and
+      Priority.requested(options) in [nil, "standard"] and
+      options[:service_tier] in [nil, "default", "standard"] and
+      options[:provider_options] in [nil, []] and
+      options[:regional_processing] in [nil, false] and
+      is_nil(options[:pricing_context]) and is_nil(options[:cached_content]) and
+      is_nil(options[:req_http_options])
+  end
+
+  @impl Lemieux.Provider
   def estimate_cost(%State{route: route}, %Request{} = request) when not is_nil(route),
     do: Route.estimate_cost(route, request)
 
   def estimate_cost(state, %Request{} = request) do
-    options =
-      state
-      |> normalize_state()
-      |> Map.fetch!(:options)
-      |> Keyword.merge(request.params)
-      |> fast_options(request.model)
+    state = normalize_state(state)
 
-    case model(request.model, options) do
-      {:ok, model} -> Pricing.estimate(request, model, options)
-      _unknown -> nil
+    options = endpoint_options(state, ModelSpec.provider(request.model))
+
+    case model(request.model, Keyword.merge(options, request.params)) do
+      {:ok, model} ->
+        options =
+          options
+          |> PromptCache.options(model.provider)
+          |> Keyword.merge(PromptCache.options(request.params, model.provider))
+          |> fast_options(request.model)
+
+        mode = PromptCache.mode!(Keyword.get(options, :prompt_caching, state.prompt_caching))
+        policy = PromptCache.policy(request, model, options, mode, nil, request.model)
+        Pricing.estimate(request, model, options, policy)
+
+      _unknown ->
+        nil
     end
   end
 
@@ -751,14 +801,23 @@ defmodule Lemieux.Providers.ReqLLM do
   # spent has unknown spend, and the gate stops it before the next request.
   # Every routed request is left exactly as reported; a gateway owns its own
   # tariff.
-  defp price_usage(emit, request, nil) do
+  defp price_usage(emit, request, nil, policy, model, options) do
     fn
-      {:usage, usage} -> emit.({:usage, account_usage(usage, request.model)})
-      event -> emit.(event)
+      {:usage, usage} ->
+        accounted =
+          usage
+          |> account_usage(request.model)
+          |> Pricing.cache_savings(model, options)
+          |> Map.put("prompt_cache", PromptCache.receipt(policy, request))
+
+        emit.({:usage, accounted})
+
+      event ->
+        emit.(event)
     end
   end
 
-  defp price_usage(emit, _request, _route), do: emit
+  defp price_usage(emit, _request, _route, _policy, _model, _options), do: emit
 
   @doc """
   Adds direct-route pricing and reporting provenance without changing token counts.
@@ -1118,7 +1177,8 @@ defmodule Lemieux.Providers.ReqLLM do
     # field with HTTP 400 after every denied or failed tool, so only transports that
     # consume the annotation receive it. The textual failure and the durable
     # transcript status remain available everywhere.
-    if ModelSpec.provider(target_model) in ~w(anthropic amazon_bedrock google_vertex) do
+    if claude_wire?(target_model) or
+         ModelSpec.provider(target_model) in ~w(amazon_bedrock google_vertex) do
       messages
     else
       Enum.map(messages, fn
@@ -1457,6 +1517,7 @@ defmodule Lemieux.Providers.ReqLLM do
 
     %State{
       route: route,
+      prompt_caching: PromptCache.mode!(Keyword.get(opts, :prompt_caching, :auto)),
       response_metadata: ResponseMetadata.options!(Keyword.get(opts, :response_metadata, [])),
       options:
         opts
@@ -1848,7 +1909,8 @@ defmodule Lemieux.Providers.ReqLLM do
   defp stream(request, model, provider_options, emit, %State{} = state) do
     options =
       provider_options
-      |> Keyword.merge(request.params)
+      |> PromptCache.options(model.provider)
+      |> Keyword.merge(PromptCache.options(request.params, model.provider))
       |> put_local_max_tokens(model, state.local_max_tokens)
       |> wait_for_local_model(model, state.local_idle_timeout)
       |> put_pricing_context(request)
@@ -1861,8 +1923,8 @@ defmodule Lemieux.Providers.ReqLLM do
         target,
         options,
         emit,
-        nil,
-        state.response_metadata,
+        state,
+        model,
         served_window(state, model, provider_options)
       )
     end
@@ -1980,20 +2042,23 @@ defmodule Lemieux.Providers.ReqLLM do
 
   # `route` is nil on the direct path; the route hooks are identity for it.
   # `served`, also direct-only, asks what window the answer was served with.
-  defp stream_at(request, target, options, emit, route, metadata_options, served \\ nil) do
-    options = with_prompt_cache(options, target, request, route)
-    emit = price_usage(emit, request, route)
+  defp stream_at(request, target, options, emit, state, model, served \\ nil) do
+    route = state.route
+    ctx = context(request, target)
+    policy = PromptCache.policy(request, model, options, state.prompt_caching, route, target)
+    {ctx, options} = PromptCache.apply_policy(policy, ctx, options)
+    emit = price_usage(emit, request, route, policy, model, options)
     # Private to this request: a route's own stream bookkeeping uses another
     # reference, and must never receive these messages as its own.
     facts = make_ref()
 
     {outcome, metadata, reference} =
-      case stream_response(request, target, options) do
+      case stream_response(request, target, options, ctx) do
         {:ok, response} ->
           {{result, reference}, metadata} =
             ResponseMetadata.capture(
               response,
-              metadata_options,
+              state.response_metadata,
               &process(&1, emit, route, facts)
             )
 
@@ -2008,7 +2073,7 @@ defmodule Lemieux.Providers.ReqLLM do
     # request this adapter sent directly is judged by it.
     observed = stream_facts(facts)
     stream = if is_nil(route), do: observed, else: :routed
-    emit.(ResponseMetadata.event(request, metadata, outcome, metadata_options))
+    emit.(ResponseMetadata.event(request, metadata, outcome, state.response_metadata))
 
     with {:ok, result} <- outcome,
          :ok <- judged_complete(result, stream, target, emit),
@@ -2069,86 +2134,6 @@ defmodule Lemieux.Providers.ReqLLM do
 
   defp judged_complete(result, stream, target, emit),
     do: check_complete(result, stream, target, emit)
-
-  # An agent loop resends its whole prefix on every request, and Anthropic bills
-  # a cached prefix at a tenth of the input price — so without caching a long
-  # session pays full price for the same system prompt, tools and history
-  # dozens of times over, and waits longer for each first token. ReqLLM leaves
-  # it off. Here it is on for every Claude target the adapter sends directly:
-  # breakpoints on the tools and the system prompt, and a rolling one on the
-  # last message, so each request reads what the previous one wrote. An
-  # explicit `anthropic_prompt_cache: false` — in provider options or request
-  # params — turns it off. A route owns its own request shape, so routed
-  # requests are left exactly as the route sent them unless it explicitly
-  # advertises session-derived cache-key support.
-  #
-  # OpenAI caches without being asked, but routes a hit by `prompt_cache_key`:
-  # a request without one may land on a machine that never saw the prefix. A
-  # benchmark of `openai_codex:` sessions (#34) read 7.7% and 11% of its input
-  # from cache, where every request resent the one before it. So a request
-  # sent directly to `openai` or `openai_codex`, for a model of that provider,
-  # carries a key derived from its session: a hash of the session's id, so no
-  # local identifier leaves the machine, and stable across resume. A host's own
-  # key wins, and `prompt_cache_key: false` turns it off.
-  defp with_prompt_cache(options, _target, request, route) when not is_nil(route) do
-    if Route.prompt_cache_key?(route, request),
-      do: with_cache_key(options, request),
-      else: options
-  end
-
-  defp with_prompt_cache(options, target, request, nil) do
-    cond do
-      claude_wire?(target) ->
-        options
-        |> Keyword.put_new(:anthropic_prompt_cache, true)
-        |> with_rolling_breakpoint()
-
-      cache_key_wire?(target, request) ->
-        with_cache_key(options, request)
-
-      true ->
-        options
-    end
-  end
-
-  # Named rather than every OpenAI-compatible wire: a server behind a transport
-  # route may refuse a field it does not know, and `req_llm` declares this
-  # one only for providers whose APIs take it.
-  @cache_key_providers ~w(openai openai_codex)
-
-  defp cache_key_wire?(target, %Request{model: model}) do
-    provider = wire_provider(target)
-    provider in @cache_key_providers and ModelSpec.provider(model) == provider
-  end
-
-  defp with_cache_key(options, request) do
-    case {Keyword.fetch(options, :prompt_cache_key), session_cache_key(request)} do
-      {{:ok, false}, _key} -> Keyword.delete(options, :prompt_cache_key)
-      {{:ok, _host_key}, _key} -> options
-      {:error, nil} -> options
-      {:error, key} -> Keyword.put(options, :prompt_cache_key, key)
-    end
-  end
-
-  # The session's own id rather than its root's: a subagent's system prompt
-  # and tools are its own, so its prefix is too.
-  defp session_cache_key(%Request{context: context}) do
-    case Map.get(context, :agent_id) || Map.get(context, :session_id) do
-      id when is_binary(id) and id != "" ->
-        digest = :crypto.hash(:sha256, id) |> Base.encode16(case: :lower)
-        "lemieux-" <> binary_part(digest, 0, 32)
-
-      _none ->
-        nil
-    end
-  end
-
-  defp with_rolling_breakpoint(options) do
-    case Keyword.fetch(options, :anthropic_prompt_cache) do
-      {:ok, true} -> Keyword.put_new(options, :anthropic_cache_messages, -1)
-      _disabled -> options
-    end
-  end
 
   # Claude, spoken in Anthropic's own wire format: directly, or through a cloud
   # that hosts it. ReqLLM accepts the caching options for exactly these; any
@@ -2286,21 +2271,21 @@ defmodule Lemieux.Providers.ReqLLM do
 
   defp partial_payload(_result), do: nil
 
-  defp stream_response(%Request{output_schema: nil} = request, target, options),
-    do: ReqLLM.stream_text(target, context(request, target), options)
+  defp stream_response(%Request{output_schema: nil}, target, options, ctx),
+    do: ReqLLM.stream_text(target, ctx, options)
 
-  defp stream_response(%Request{} = request, target, options) do
+  defp stream_response(%Request{} = request, target, options, ctx) do
     case ReqLLM.model(target) do
       {:ok, %{provider: :openai_codex} = model} ->
         CodexObject.stream(
           model,
-          context(request, target),
+          ctx,
           request.output_schema,
           options
         )
 
       _other ->
-        ReqLLM.stream_object(target, context(request, target), request.output_schema, options)
+        ReqLLM.stream_object(target, ctx, request.output_schema, options)
     end
   end
 

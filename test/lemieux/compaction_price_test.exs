@@ -10,6 +10,13 @@ defmodule Lemieux.Compaction.PriceTest do
     ]
   }
 
+  test "the price preflight only needs a plan above the first whole-request band" do
+    model = "google:gemini-3.1-pro-preview"
+    refute Price.above_first_band?(@prices, model, 200_000)
+    assert Price.above_first_band?(@prices, model, 200_001)
+    refute Price.above_first_band?(@prices, "unpriced", 200_001)
+  end
+
   test "one request can repay the summary when a whole-request tariff drops" do
     assert {:compact, decision} =
              Price.evaluate(201_000, 40_000, 50_000, 4096, @prices,

@@ -896,7 +896,10 @@ defmodule Lemieux.CLI.Run do
   defp report_usage(out, %{"input_tokens" => input, "output_tokens" => output} = usage)
        when input + output > 0 do
     cached = Map.get(usage, "cache_read_tokens", 0)
-    cached = if cached > 0, do: " (#{cached} cached)", else: ""
+    writes = Map.get(usage, "cache_write_tokens", 0)
+
+    cached =
+      if cached + writes > 0, do: " (#{cached} cache read, #{writes} cache write)", else: ""
 
     cost =
       case Usage.cost_usd(usage) do

@@ -480,27 +480,12 @@ defmodule Lemieux.Agent.Session do
   end
 
   defp usage(usages) do
-    usages = Enum.reverse(usages)
+    total = usages |> Enum.reverse() |> Lemieux.Usage.sum()
 
-    %{
-      "requests" => length(usages),
-      "input_tokens" => sum(usages, "input_tokens"),
-      "output_tokens" => sum(usages, "output_tokens"),
-      "cache_read_tokens" => sum(usages, "cache_read_tokens"),
-      "cache_write_tokens" => sum(usages, "cache_write_tokens"),
-      "cost_usd" => cost(usages)
-    }
-  end
-
-  defp sum(usages, key),
-    do: Enum.reduce(usages, 0, &(Map.get(&1, key, 0) + &2))
-
-  defp cost(usages) do
-    costs = Enum.map(usages, &Map.get(&1, "cost_usd"))
-
-    if costs != [] and Enum.all?(costs, &is_number/1),
-      do: Enum.sum(costs),
-      else: nil
+    total
+    |> Map.put("requests", length(usages))
+    |> Map.put("cache_coverage", Lemieux.Usage.cache_summary(usages))
+    |> Map.put("cost_usd", if(usages != [], do: total["cost_usd"]))
   end
 
   defp tool_metrics(entries) do

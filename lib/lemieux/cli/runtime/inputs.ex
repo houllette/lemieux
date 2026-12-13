@@ -79,6 +79,7 @@ defmodule Lemieux.CLI.Runtime.Inputs do
     )
     |> Keyword.put_new(:compaction_price_tiers, price_tiers(options.config))
     |> Keyword.put_new(:keep_recent_tokens, Config.get(options.config, "keep_recent_tokens"))
+    |> Keyword.put_new(:summary_sections, Config.get(options.config, "summary_sections", true))
     |> Keyword.put_new(:summary_model, Config.get(options.config, "summary_model"))
     # The palette a sitting starts with, the palettes it can switch to, the
     # key map and what the status line calls a running turn: data in the
@@ -97,7 +98,7 @@ defmodule Lemieux.CLI.Runtime.Inputs do
   defp price_tiers(config) do
     case Config.get(config, "compaction_price_tiers") do
       nil ->
-        nil
+        :auto
 
       prices ->
         Map.new(prices, fn {model, bands} ->
@@ -112,6 +113,12 @@ defmodule Lemieux.CLI.Runtime.Inputs do
       input_per_million: band["input_per_million"],
       output_per_million: band["output_per_million"]
     }
+
+    base =
+      case band do
+        %{"cache_write_per_million" => rate} -> Map.put(base, :cache_write_per_million, rate)
+        _other -> base
+      end
 
     case band do
       %{"cached_input_per_million" => rate} -> Map.put(base, :cached_input_per_million, rate)

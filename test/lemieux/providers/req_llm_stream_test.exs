@@ -4,9 +4,11 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.{Entry, Provider, Request}
+  alias Lemieux.Extensions.Planning
   alias Lemieux.Provider.Error, as: ProviderError
   alias Lemieux.Provider.Interrupted
   alias Lemieux.Providers.ReqLLM, as: Adapter
+  alias Lemieux.Store.JSONL
   alias LemieuxTest.HTTPFixture
 
   defmodule FixtureTool do
@@ -38,6 +40,151 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
   end
 
   describe "Anthropic prompt caching" do
+    @tag :tmp_dir
+    test "a pending plan stays visible after the reusable history marker", %{tmp_dir: dir} do
+      runtime = Module.concat(__MODULE__, CacheRuntime)
+      start_supervised!({Lemieux.Supervisor, name: runtime})
+      provider = anthropic(self(), 200, sse(complete_answer("Next.")))
+
+      {:ok, session} =
+        Lemieux.start_session(
+          supervisor: runtime,
+          store: JSONL.new(dir),
+          provider: provider,
+          model: "anthropic:claude-haiku-4-5",
+          subscriber: self(),
+          harness: Planning.apply(%Lemieux.Harness{}, [])
+        )
+
+      id = Lemieux.Session.id(session)
+
+      assert {:ok, _} =
+               Planning.set(session, [
+                 %{"title" => "inspect", "status" => "pending"}
+               ])
+
+      assert :ok = Lemieux.Session.prompt(session, "Start.")
+      assert_receive {:wire, body}
+      assert_receive {:lemieux, ^id, {:finished, :stop}}
+      assert [question, plan] = body["messages"]
+      assert JSON.encode!(plan) =~ "Current session plan"
+      refute JSON.encode!(plan) =~ "cache_control"
+      assert JSON.encode!(question) =~ "cache_control"
+    end
+
+    test "large parallel waves keep the prior checkpoint without splitting tool results" do
+      for {n, text, prior?} <- [{9, "working", false}, {10, nil, true}, {10, "working", true}] do
+        calls = for id <- 1..n, do: %{"id" => "call-#{id}", "name" => "read", "arguments" => %{}}
+        parts = if text, do: [%{"type" => "text", "text" => text}], else: []
+        answer = Entry.new(:assistant, %{"content" => parts, "tool_calls" => calls})
+
+        results =
+          for call <- calls,
+              do:
+                Entry.new(:tool_result, %{
+                  "call_id" => call["id"],
+                  "name" => "read",
+                  "output" => "ok"
+                })
+
+        entries =
+          [Entry.new(:user, %{"text" => "inspect"}), answer] ++
+            results ++ [Entry.new(:user, %{"text" => "plan"})]
+
+        request = claude_request(entries: entries, context: %{request_local_tail: 1})
+        owner = self()
+
+        assert :ok =
+                 Provider.run(
+                   anthropic(owner, 200, sse(complete_answer("ok"))),
+                   request,
+                   &send(owner, &1)
+                 )
+
+        assert_receive {:wire, body}
+        assert [prior, _answer, group, plan] = body["messages"]
+        assert JSON.encode!(prior) =~ "cache_control" == prior?
+        assert length(group["content"]) == n
+        assert List.last(group["content"])["cache_control"]
+        refute JSON.encode!(plan) =~ "cache_control"
+      end
+    end
+
+    test "Azure marks the tool result itself and keeps its error flag" do
+      answer =
+        Entry.new(:assistant, %{
+          "content" => [],
+          "tool_calls" => [%{"name" => "read", "id" => "r", "arguments" => %{}}]
+        })
+
+      result =
+        Entry.new(:tool_result, %{
+          "call_id" => "r",
+          "name" => "read",
+          "output" => "denied",
+          "error" => true
+        })
+
+      entries = [Entry.new(:user, %{"text" => "inspect"}), answer, result]
+      request = claude_request(model: "azure:claude-sonnet-4-5", entries: entries)
+      owner = self()
+
+      provider =
+        anthropic(owner, 200, sse(complete_answer("ok")),
+          api_key_provider: :azure,
+          deployment: "fixture"
+        )
+
+      assert :ok = Provider.run(provider, request, &send(owner, &1))
+      assert_receive {:wire, body}
+
+      assert [
+               %{
+                 "type" => "tool_result",
+                 "is_error" => true,
+                 "cache_control" => %{},
+                 "tool_use_id" => "r"
+               }
+             ] = List.last(body["messages"])["content"]
+    end
+
+    test "reported zeroes remain known on the wire" do
+      owner = self()
+      [start | rest] = complete_answer("ok")
+
+      start =
+        update_in(
+          start["message"]["usage"],
+          &Map.merge(&1, %{"cache_read_input_tokens" => 0, "cache_creation_input_tokens" => 0})
+        )
+
+      assert :ok =
+               Provider.run(
+                 anthropic(owner, 200, sse([start | rest])),
+                 claude_request(),
+                 &send(owner, &1)
+               )
+
+      assert_receive {:usage, usage}
+      assert usage["cache_reporting"] == %{"read" => true, "write" => true}
+    end
+
+    test "Azure supports static controls and an explicit history marker" do
+      owner = self()
+
+      provider =
+        anthropic(owner, 200, sse(complete_answer("ok")),
+          api_key_provider: :azure,
+          deployment: "fixture"
+        )
+
+      request = claude_request(model: "azure:claude-sonnet-4-5")
+      assert :ok = Provider.run(provider, request, &send(owner, &1))
+      assert_receive {:wire, body}
+      assert JSON.encode!(body["system"]) =~ "cache_control"
+      assert JSON.encode!(body["messages"]) =~ "cache_control"
+    end
+
     test "a direct stream reports realtime cost when the catalog also has batch pricing" do
       owner = self()
       provider = anthropic(owner, 200, sse(complete_answer("Priced.")))
@@ -272,7 +419,7 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
         | entries:
             request.entries ++
               [
-                Entry.new(:assistant, %{"text" => "Findings."}),
+                Entry.new(:assistant, %{"content" => [%{"type" => "text", "text" => "Findings."}]}),
                 Entry.new(:user, %{"text" => "Continue."})
               ]
       }
@@ -281,6 +428,7 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
       assert_receive {:wire, second}
       assert_receive {:usage, warm}
       assert first["prompt_cache_key"] == second["prompt_cache_key"]
+      assert Enum.any?(second["input"], &(&1["role"] == "assistant"))
       assert first["instructions"] == second["instructions"]
       assert first["tools"] == second["tools"]
       assert Enum.take(second["input"], length(first["input"])) == first["input"]

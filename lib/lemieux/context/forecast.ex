@@ -2,22 +2,22 @@ defmodule Lemieux.Context.Forecast do
   @moduledoc """
   Forecasts the input of the *pending* request from a provider measurement.
 
-  The last response's usage is the best measurement Lemieux has, but a user
-  prompt, tool result or preparation hook can change the request before it is
-  sent. Request snapshots record the neutral input's encoded size, so the
-  change since the measured request can be scaled by that request's observed
-  tokens per byte. This is an estimate, not a provider tokenizer: images and
-  provider-specific framing can change the ratio. Hosts with a local, bounded
-  exact counter can supply it; they need not install one to use compaction.
+  When the prepared request replays a measured prefix, the provider has
+  already counted those tokens. Estimate just the added messages at the
+  higher of the observed density and one token per four bytes. Retain the
+  full previous count even when a request-local reminder has moved. That
+  can overcount one reminder, but cannot make a large new reminder free.
 
-  An old transcript without input sizes, or the first request after compaction,
-  falls back to a rough byte estimate. The source travels with the number so
-  a cost policy can distinguish a measured projection from an exact count.
+  For a rewritten or legacy prefix, or a meter that stops growing, the
+  byte floor still covers the whole request. After compaction there is no
+  conversation measurement until the next answer. Hosts can override either
+  estimate with an exact counter.
   """
 
   alias Lemieux.Context
   alias Lemieux.Entry
   alias Lemieux.Request
+  alias Lemieux.RequestSnapshot
 
   @type t :: %{input_tokens: pos_integer(), source: :exact | :measured_delta | :bytes}
 
@@ -43,42 +43,101 @@ defmodule Lemieux.Context.Forecast do
     _kind, _reason -> :unknown
   end
 
-  defp estimate(request, entries) do
-    current_bytes = Request.input_bytes(request)
-    context = Context.position(entries)
+  @doc """
+  Recent reads and writes that the next request could read again.
 
-    case last_measured_request(entries, context) do
-      %{bytes: old_bytes, tokens: old_tokens} ->
-        change = div((current_bytes - old_bytes) * old_tokens, old_bytes)
-
-        %{
-          input_tokens: max(max(old_tokens + change, div(current_bytes + 3, 4)), 1),
-          source: :measured_delta
-        }
-
-      nil ->
-        %{input_tokens: max(div(current_bytes + 3, 4), 1), source: :bytes}
+  Only for comparing an optional summary with continuing. A cache can be
+  evicted at any time, and hits still occupy the full context window.
+  """
+  @spec reusable_tokens(request :: Request.t(), entries :: [Entry.t()]) :: non_neg_integer()
+  def reusable_tokens(request, entries) do
+    with false <- request.context[:single_use] == true,
+         %{reply: reply, current: current} = measurement <- last_measurement(entries),
+         true <- current.cached + current.cache_write > 0,
+         true <- DateTime.diff(DateTime.utc_now(), reply.at) in 0..299,
+         true <- reusable?(reply.usage["prompt_cache"]),
+         true <- matches?(request, measurement) do
+      current.cached + current.cache_write
+    else
+      _ -> 0
     end
   end
 
-  defp last_measured_request(_entries, %Context{measured?: false}), do: nil
+  defp reusable?(%{"mode" => "off"}), do: false
+  defp reusable?(%{"single_use" => true}), do: false
+  defp reusable?(_receipt), do: true
 
-  defp last_measured_request(entries, %Context{current: current}) do
-    tokens = current.input + current.cached + current.cache_write
+  defp estimate(request, entries) do
+    bytes = Request.input_bytes(request)
 
-    # Context.position excludes auxiliary title/guidance usage. Pair its token
-    # count with that same conversation response: using a tiny title request's
-    # byte count can turn a 20k conversation into a 500k forecast.
-    with %Entry{usage: %{"request_id" => id}} <-
-           Enum.find(Enum.reverse(entries), fn entry ->
-             entry.type not in [:guidance, :extension_state] and is_map(entry.usage)
-           end),
-         %Entry{payload: %{"input_bytes" => bytes}} <-
-           Enum.find(Enum.reverse(entries), &(&1.type == :request and &1.payload["id"] == id)),
-         true <- is_integer(bytes) and bytes > 0 and tokens > 0 do
-      %{bytes: bytes, tokens: tokens}
+    case last_measurement(entries) do
+      nil ->
+        %{input_tokens: byte_floor(bytes), source: :bytes}
+
+      measurement ->
+        %{input_tokens: project(request, measurement, bytes), source: :measured_delta}
+    end
+  end
+
+  defp project(request, %{snapshot: snapshot, tokens: tokens} = measurement, bytes) do
+    old = snapshot["input_bytes"]
+    scaled = div(bytes * tokens + old - 1, old)
+
+    # When the observed density is higher, the projection already clears
+    # the floor. Avoid hashing the history again in that common case.
+    if (scaled < byte_floor(bytes) or Map.has_key?(snapshot, "prefix_bytes")) and
+         matches?(request, measurement) do
+      added = max(bytes - Map.get(snapshot, "prefix_bytes", old), 0)
+      tokens + max(div(added * tokens + old - 1, old), div(added + 3, 4))
     else
-      _other -> nil
+      max(scaled, byte_floor(bytes))
+    end
+  end
+
+  defp byte_floor(bytes), do: max(div(bytes + 3, 4), 1)
+
+  defp matches?(request, %{growing?: true, snapshot: %{"prefix_sha256" => digest}, reply: reply}) do
+    case Enum.split_while(request.entries, &(&1.id != reply.id)) do
+      {prefix, [%Entry{type: :assistant} | _]} ->
+        digest == RequestSnapshot.prefix_digest(%{request | entries: prefix})
+
+      _ ->
+        false
+    end
+  end
+
+  defp matches?(_request, _measurement), do: false
+
+  # Stop at the most recent conversation answer or compaction, even when
+  # there is no usage. An intervening title or guidance has its own meter.
+  defp last_measurement(entries) do
+    with {reply, current, tokens, history} <- latest_input(Enum.reverse(entries)),
+         %{"request_id" => id} <- reply.usage,
+         %Entry{payload: %{"input_bytes" => bytes} = snapshot} <-
+           Enum.find(history, &(&1.type == :request and &1.payload["id"] == id)),
+         true <- is_integer(bytes) and bytes > 0 and tokens > 0 do
+      # A server can silently discard context or report only the new input.
+      # Replaying a matching prefix does not make a stalled meter reliable.
+      growing? =
+        case latest_input(history) do
+          {_, _, prior, _} -> tokens > prior
+          nil -> true
+        end
+
+      %{snapshot: snapshot, reply: reply, tokens: tokens, current: current, growing?: growing?}
+    else
+      _ -> nil
+    end
+  end
+
+  defp latest_input(reversed) do
+    with [%Entry{type: :assistant, usage: usage} = reply | history] <-
+           Enum.drop_while(reversed, &(&1.type not in [:assistant, :compaction])),
+         true <- is_map(usage) and reply.payload["partial"] != true,
+         %Context{measured?: true, current: current} <- Context.with_usage(%Context{}, usage) do
+      {reply, current, current.input + current.cached + current.cache_write, history}
+    else
+      _ -> nil
     end
   end
 end

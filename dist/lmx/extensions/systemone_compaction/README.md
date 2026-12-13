@@ -88,6 +88,12 @@ its first 160 characters and a note telling the model to rerun the tool if it
 needs the exact contents. Calls and results stay paired; writes, errors and
 recent results are never shortened.
 
+By default, the installed `lmx` sets `economics: :auto` in apply mode.
+The extension skips scoring if even the largest possible reduction would
+save fewer tokens than the matching prefix could reuse, or the same number.
+It checks the selected reads again before applying a projection. The host
+can supply measured costs and latency in an economics map instead.
+
 The session's transcript records each evaluation in the extension's document,
 under the `systemone_compaction` namespace: the selected entry IDs, output
 digests, keep probabilities, estimated token savings, the scorer's token usage
@@ -107,10 +113,10 @@ evaluation's tokens do not count toward the conversation's context window.
 
 Any of these keeps it from sending anything:
 
-- `"systemone_compaction": {"mode": "off"}` in `~/.lmx/config.json`;
-- `"disabled_extensions": ["systemone_compaction"]` in `~/.lmx/config.json`;
-- leaving the selected provider incomplete: no TypeSafe key, no model for an
-  Ixway endpoint, and no `provider` naming a declared one.
+- `"auto_compaction": false` in `~/.lmx/config.json` also disables automatic summaries.
+- `"systemone_compaction": {"mode": "off"}` in `~/.lmx/config.json`.
+- `"disabled_extensions": ["systemone_compaction"]` in `~/.lmx/config.json`.
+- Leaving the selected provider incomplete in automatic mode.
 
 The other modes are `"apply"`, which requires a complete provider and fails
 to start without one, and `"shadow"`, which still sends the same data to score
@@ -275,6 +281,12 @@ claiming billed savings. Recheck the linked provider tariffs before each new
 run. The reservation is checked before the batch and known cost after each
 arm; an in-flight request can exceed its reservation. In particular, a
 shortened prompt can lose a discounted cache prefix.
+
+When the host supplies `economics`, the scorer checks both the last reported
+cache reads and recent writes to a matching prefix. A first write can make
+a proposed edit more expensive even before the first read. The check runs
+before buying a score and again on the chosen edit. Without a reported read
+meter it protects the full previous input.
 
 The default 0.1 keep threshold remains conservative. Repeated paired cases
 should refine it, including ordinary compaction and prompt-cache effects.

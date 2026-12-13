@@ -112,8 +112,10 @@ defmodule Lemieux.Extensions.SystemOne.Scorer do
     {input_rate, output_rate} = rates(opts)
     caps = [opts[:max_cost_usd], global.max_cost_usd, get_in(global, [:job, :max_cost_usd])]
 
+    # The automatic cache check compares token counts only. A dollar
+    # forecast or any spending cap still requires a known scorer tariff.
     (is_number(input_rate) and is_number(output_rate)) or
-      (is_nil(opts[:economics]) and Enum.all?(caps, &is_nil/1))
+      (opts[:economics] in [nil, :auto] and Enum.all?(caps, &is_nil/1))
   end
 
   @doc false

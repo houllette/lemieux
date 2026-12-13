@@ -11,6 +11,7 @@ defmodule Lemieux.Benchmark.Resources do
   """
 
   alias Lemieux.Entry
+  alias Lemieux.Usage
 
   @counters ~w(full_input_tokens uncached_input_tokens cache_read_tokens cache_write_tokens output_tokens cost_usd wall_time_ms)
 
@@ -93,6 +94,8 @@ defmodule Lemieux.Benchmark.Resources do
     %{
       "kind" => request.payload["kind"] || "unknown",
       "reported" => is_map(response.usage),
+      "read_reported" => Usage.cache_reported?(usage, "read"),
+      "write_reported" => Usage.cache_reported?(usage, "write"),
       "full_input_tokens" => full,
       "uncached_input_tokens" => subtract(full, read, write),
       "cache_read_tokens" => read,
@@ -113,6 +116,8 @@ defmodule Lemieux.Benchmark.Resources do
     Map.merge(totals, %{
       "requests" => length(rows),
       "reported_requests" => reported,
+      "cache_read_reports" => Enum.count(rows, &(&1["read_reported"] == true)),
+      "cache_write_reports" => Enum.count(rows, &(&1["write_reported"] == true)),
       "usage_complete" => reported == length(rows),
       "tokens_complete" =>
         reported == length(rows) and is_number(totals["full_input_tokens"]) and

@@ -453,6 +453,66 @@ defmodule LemieuxSystemOneCompactionTest do
     assert worthwhile?.(Map.put(previous, "cache_reporting", %{"read" => true}))
   end
 
+  test "a fresh write can outweigh scoring a read even before the first cache hit", %{
+    session: session
+  } do
+    client = Test.client()
+    Test.stub(client, %{"keep_1" => {:noul, 0.01}})
+    on_exit(fn -> Test.close(client) end)
+    {request, _} = request("read", String.duplicate("a", 8_000))
+    snapshot = Entry.new(:request, Lemieux.RequestSnapshot.build(request, id: "prior"))
+
+    reply =
+      Entry.new(:assistant, %{"content" => []},
+        usage: %{
+          "model" => request.model,
+          "request_id" => "prior",
+          "input_tokens" => 10,
+          "output_tokens" => 1,
+          "cache_reporting" => %{"read" => true, "write" => true},
+          "cache_read_tokens" => 0,
+          "cache_write_tokens" => 2_100
+        }
+      )
+
+    opts =
+      Keyword.merge(options(client),
+        economics: @economics,
+        input_per_million: 0.1,
+        output_per_million: 0
+      )
+
+    warm = %{request | entries: request.entries ++ [snapshot, reply]}
+    auto = Keyword.put(opts, :economics, :auto)
+    assert {:ok, ^warm} = SystemOneCompaction.prepare(warm, %{session: session}, auto)
+    assert {:ok, ^warm} = SystemOneCompaction.prepare(warm, %{session: session}, opts)
+    assert Test.requests(client) == []
+
+    expired = %{reply | at: DateTime.add(reply.at, -301)}
+    cold = %{request | entries: request.entries ++ [snapshot, expired]}
+    assert {:ok, _} = SystemOneCompaction.prepare(cold, %{session: session}, auto)
+    assert length(Test.requests(client)) == 1
+    Test.verify!(client)
+  end
+
+  test "the automatic cache check needs no tariff unless a dollar cap applies", %{
+    session: session
+  } do
+    client = Test.client()
+    on_exit(fn -> Test.close(client) end)
+    Test.stub(client, %{"keep_1" => {:noul, 0.01}})
+    {request, _} = request("read", String.duplicate("a", 8_000))
+    auto = Keyword.put(options(client), :economics, :auto)
+    capped = Keyword.merge(auto, max_cost_usd: 1.0, reservation_per_call_usd: 0.1)
+
+    assert {:ok, ^request} = SystemOneCompaction.prepare(request, %{session: session}, capped)
+    assert Test.requests(client) == []
+    assert {:ok, projected} = SystemOneCompaction.prepare(request, %{session: session}, auto)
+    assert List.last(projected.entries).payload["output"] =~ "rerun the tool"
+    assert length(Test.requests(client)) == 1
+    Test.verify!(client)
+  end
+
   test "the optional forecast refuses a mismatched model, lost cache, cost and latency before scoring",
        %{session: session} do
     client = Test.client()

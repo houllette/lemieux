@@ -300,6 +300,9 @@ defmodule Lemieux.CLI.Help do
       auto_compaction       false: a session never compacts on its own
       compaction_window_cap positive token count (default 200000), or null
                             to plan compaction against the full model window
+      summary_sections      false requests a prose summary without headings
+      compaction_price_tiers override direct catalog rates by model, or {}
+                             to disable price-triggered summaries
       theme, themes, keys   the terminal UI's colours and key bindings
       mouse                 false gives the mouse back to the terminal
       notifications         false stops the terminal UI ringing when a turn
@@ -336,6 +339,11 @@ defmodule Lemieux.CLI.Help do
     uses the first row.
 
     #{rows}
+
+    --prompt-caching MODE overrides "prompt_caching" for this run.
+    auto (default) reuses stable prefixes. provider_default leaves caching
+    to the service. off suppresses writes where supported. Providers can
+    still cache automatically.
 
     Ollama's default window can be as small as 4,096 tokens, and it drops
     what does not fit, the task first: set OLLAMA_CONTEXT_LENGTH to 32768 or

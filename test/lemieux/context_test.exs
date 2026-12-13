@@ -418,6 +418,33 @@ defmodule Lemieux.ContextTest do
       assert bands[:free] == 1_000
     end
 
+    test "a tool receipt and an old snapshot cannot make a cut look larger" do
+      result = Entry.new(:tool_result, %{"output" => "ok"})
+
+      recorded = %{
+        result
+        | payload: Map.put(result.payload, "receipt", String.duplicate("x", 10_000))
+      }
+
+      audit = request(String.duplicate("a", 10_000), [], [])
+      tail = Entry.new(:user, %{"text" => String.duplicate("b", 100)})
+
+      rest = [
+        tail,
+        request("system", [], [result.id, tail.id]),
+        entry(:assistant, usage(input_tokens: 900, output_tokens: 100))
+      ]
+
+      entries = [audit, recorded | rest]
+      context = Context.position(entries, window: 2_000)
+
+      assert Context.composition(context, entries) ==
+               Context.composition(context, [result | rest])
+
+      assert Context.compacted(context, entries, [audit, recorded]) ==
+               Context.compacted(context, [result | rest], [result])
+    end
+
     # A screenshot's base64 is not what it costs in context. Counted byte for
     # byte it would show as nearly the whole conversation; weighed the way
     # compaction weighs it, it is one attachment's worth.

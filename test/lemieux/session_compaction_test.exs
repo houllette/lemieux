@@ -29,6 +29,26 @@ defmodule Lemieux.SessionCompactionTest do
     def reasoning_efforts(_state, _model), do: ~w(none minimal low high)
   end
 
+  defmodule PricedProvider do
+    @behaviour Lemieux.Provider
+    @impl true
+    defdelegate run(state, request, emit), to: Scripted
+
+    @impl true
+    def compaction_price_tiers(_state, %Request{model: "test:model", params: params}) do
+      if params[:service_tier] do
+        []
+      else
+        [
+          %{up_to: 200_000, input_per_million: 2.0, output_per_million: 12.0},
+          %{up_to: nil, input_per_million: 4.0, output_per_million: 18.0}
+        ]
+      end
+    end
+
+    def compaction_price_tiers(_, _), do: []
+  end
+
   setup %{tmp_dir: tmp_dir} do
     runtime = :"lemieux_compaction_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: runtime})
@@ -257,16 +277,139 @@ defmodule Lemieux.SessionCompactionTest do
       refute Enum.any?(Session.snapshot(session).entries, &(&1.type == :compaction))
     end
 
-    test "price cliff can compact before the window threshold", context do
+    test "a warm history stays intact until its full token count reaches the window trigger",
+         context do
+      warm = fn written ->
+        [
+          {:text_delta, "ok"},
+          {:usage,
+           %{"input_tokens" => 1_000, "cache_write_tokens" => written, "output_tokens" => 1}},
+          {:done, :stop}
+        ]
+      end
+
+      script = [
+        answer("ok", 3_000),
+        answer("ok", 6_000),
+        answer("ok", 9_000),
+        warm.(11_000),
+        warm.(14_500),
+        answer("Summary", 1_000),
+        answer("after", 1_000)
+      ]
+
+      {session, provider} = start_session(context, script, context_window: 20_000)
+      for _ <- 1..4, do: say(session, String.duplicate("word ", 3_000))
+      say(session, String.duplicate("next ", 1_200))
+      assert length(Scripted.requests(provider)) == 5
+      refute Enum.any?(Session.snapshot(session).entries, &(&1.type == :compaction))
+
+      say(session, String.duplicate("more ", 600))
+      assert Enum.at(Scripted.requests(provider), 5).system =~ "summarising"
+      assert List.last(Scripted.requests(provider)).system =~ "Summary"
+
+      assert_receive {:lemieux, _id,
+                      {:compaction_planned, %{trigger: :threshold, forecast: forecast}}}
+
+      assert forecast.input_tokens >= 16_000
+    end
+
+    defp price_counter(%{context: %{single_use: true}}), do: {:ok, 100_000}
+
+    defp price_counter(request) do
+      prompts = Enum.count(request.entries, &(&1.type == :user))
+      {:ok, if(prompts >= 5, do: 201_000, else: 1_000)}
+    end
+
+    test "automatic pricing checks both the prepared request and summary tariff", context do
+      for {opts, expected} <- [
+            {[], true},
+            {[summary_model: "test:unknown"], false},
+            {[summary_params: [service_tier: "priority"]], false},
+            {[
+               hooks: [
+                 prepare_next_turn: fn request, _ ->
+                   {:ok, %{request | params: [service_tier: "flex"]}}
+                 end
+               ]
+             ], false},
+            {[compaction_price_tiers: %{}], false}
+          ] do
+        {session, provider} =
+          start_session(
+            context,
+            List.duplicate(answer("ok", 1_000), 6),
+            Keyword.merge(
+              [
+                context_window: 1_000_000,
+                compact_at: nil,
+                keep_recent_tokens: 20_000,
+                input_token_counter: &price_counter/1,
+                scripted_provider: PricedProvider,
+                compaction_price_tiers: :auto
+              ],
+              opts
+            )
+          )
+
+        for _n <- 1..4, do: say(session, String.duplicate("a", 100_000))
+        say(session, "prompt 5")
+
+        assert Enum.any?(Scripted.requests(provider), &(&1.context[:single_use] == true)) ==
+                 expected
+      end
+    end
+
+    test "a recent cache write can make an elective summary more expensive than continuing",
+         context do
+      tiers = [
+        %{
+          up_to: 200_000,
+          input_per_million: 2.0,
+          output_per_million: 12.0,
+          cache_write_per_million: 2.5
+        },
+        %{
+          up_to: nil,
+          input_per_million: 4.0,
+          output_per_million: 18.0,
+          cached_input_per_million: 0.4
+        }
+      ]
+
+      warm = [
+        {:text_delta, "ok"},
+        {:usage,
+         %{"input_tokens" => 10_000, "output_tokens" => 1, "cache_write_tokens" => 170_000}},
+        {:done, :stop}
+      ]
+
+      script =
+        List.duplicate(answer("ok", 1_000), 3) ++
+          [warm, answer("next", 1_000), answer("after", 1_000)]
+
+      {session, provider} =
+        start_session(context, script,
+          context_window: 1_000_000,
+          compact_at: nil,
+          input_token_counter: &price_counter/1,
+          compaction_price_tiers: %{"test:model" => tiers}
+        )
+
+      for _n <- 1..4, do: say(session, String.duplicate("a", 100_000))
+      say(session, "prompt 5")
+      assert length(Scripted.requests(provider)) == 5
+      refute Enum.any?(Session.snapshot(session).entries, &(&1.type == :compaction))
+    end
+
+    test "a price cliff can pay for the real summary and a hook's retained input", context do
+      extra = Entry.new(:system, %{"text" => String.duplicate("hook ", 10_000)})
+      hook = fn request, _ -> {:ok, %{request | entries: request.entries ++ [extra]}} end
+
       tiers = [
         %{up_to: 200_000, input_per_million: 2.0, output_per_million: 12.0},
         %{up_to: nil, input_per_million: 4.0, output_per_million: 18.0}
       ]
-
-      counter = fn request ->
-        prompts = Enum.count(request.entries, &(&1.type == :user))
-        {:ok, if(prompts >= 5, do: 201_000, else: 1_000)}
-      end
 
       script =
         for(_ <- 1..4, do: answer("ok", 1_000)) ++
@@ -283,7 +426,9 @@ defmodule Lemieux.SessionCompactionTest do
         start_session(context, script,
           context_window: 1_000_000,
           compact_at: nil,
-          input_token_counter: counter,
+          hooks: [prepare_next_turn: hook],
+          summary_params: [max_tokens: 7_000],
+          input_token_counter: &price_counter/1,
           compaction_price_tiers: %{"test:model" => tiers}
         )
 
@@ -297,6 +442,14 @@ defmodule Lemieux.SessionCompactionTest do
                       {:compaction_planned, %{trigger: :price, forecast: forecast}}}
 
       assert forecast.projected_savings_usd > 0
+      assert forecast.summary_input_tokens == 100_000
+      assert forecast.after_input_tokens > 25_000
+      assert extra in List.last(Scripted.requests(provider)).entries
+      assert forecast.reusable_input_tokens == 0
+
+      assert forecast.summary_output_tokens ==
+               Enum.at(Scripted.requests(provider), 4).params[:max_tokens]
+
       assert_receive {:lemieux, _id, {:compacted, %{trigger: :price, usage: usage}}}
       assert usage["cost_usd"] == 0.25
     end

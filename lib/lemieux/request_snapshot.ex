@@ -19,7 +19,7 @@ defmodule Lemieux.RequestSnapshot do
   alias Lemieux.Tool.Descriptor
 
   @version 1
-  @redacted ~w(api_key authorization base_url headers http_options plug transport_options)
+  @redacted ~w(api_key authorization base_url headers http_options plug transport_options prompt_cache_key prompt_cache_isolation_key openrouter_prompt_cache_key openrouter_session_id session_id cached_content)
 
   @doc "Builds the JSON-shaped payload persisted as a `:request` entry."
   @spec build(Request.t(), keyword()) :: map()
@@ -78,11 +78,38 @@ defmodule Lemieux.RequestSnapshot do
             "auxiliary_entries",
             Enum.map(request.entries, &JSON.decode!(Entry.encode!(&1)))
           ),
-        else: payload
+        else: measure_prefix(payload, request)
 
     payload = at_level(payload, Keyword.get(opts, :evidence, :full))
 
     Map.put(payload, "sha256", payload |> Map.delete("id") |> JSON.encode!() |> digest())
+  end
+
+  defp measure_prefix(%{"kind" => "turn"} = payload, request) do
+    if request.context[:single_use] == true do
+      payload
+    else
+      prefix = Request.reusable_prefix(request)
+      measured = Map.put(payload, "prefix_sha256", prefix_digest(prefix))
+
+      if prefix == request,
+        do: measured,
+        else: Map.put(measured, "prefix_bytes", Request.input_bytes(prefix))
+    end
+  end
+
+  defp measure_prefix(payload, _request), do: payload
+
+  # Entry IDs alone do not identify the prepared input. A hook can replace
+  # text under an existing ID, reorder tools, or change the model or route.
+  # This neutral digest is independent of the adapter's wire cache policy.
+  @doc false
+  @spec prefix_digest(request :: Request.t()) :: String.t()
+  def prefix_digest(request) do
+    {request.model, request.output_schema, request.context["compaction_scope"],
+     safe_params(request.params), Request.input(request)}
+    |> :erlang.term_to_iovec([:deterministic])
+    |> digest()
   end
 
   # A later hook can redact a request-local message while preserving its ID.
@@ -237,8 +264,20 @@ defmodule Lemieux.RequestSnapshot do
   end
 
   defp safe_value(key, value) do
-    if to_string(key) in @redacted, do: "[redacted]", else: json(value)
+    if to_string(key) in @redacted, do: "[redacted]", else: safe_nested(value)
   end
+
+  defp safe_nested(value) when is_struct(value), do: value |> Map.from_struct() |> safe_params()
+  defp safe_nested(value) when is_map(value), do: safe_params(value)
+
+  defp safe_nested(value) when is_list(value) do
+    Enum.map(value, fn
+      {key, item} -> [to_string(key), safe_value(key, item)]
+      item -> safe_nested(item)
+    end)
+  end
+
+  defp safe_nested(value), do: json(value)
 
   defp json(value)
        when is_binary(value) or is_number(value) or is_boolean(value) or is_nil(value),

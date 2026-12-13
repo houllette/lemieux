@@ -45,7 +45,7 @@ defmodule Lemieux.Session.Accounting do
   end
 
   defp job_estimate(%{job_budget: nil}, _request), do: 0
-  defp job_estimate(state, request), do: Provider.estimate_cost(state.provider, request)
+  defp job_estimate(state, request), do: Provider.reservation(state.provider, request)
 
   def checkpoint_job(%{job_budget_owned?: false} = state) do
     JobBudget.checkpoint(state.job_budget)
@@ -91,7 +91,7 @@ defmodule Lemieux.Session.Accounting do
   # unpriced, or served by a route that does not estimate.
   defp cost_budget(state, request) do
     spent = spent(state)
-    estimate = Provider.estimate_cost(state.provider, request)
+    estimate = Provider.reservation(state.provider, request)
     payload = %{spent: spent, estimate: estimate, cap: state.max_cost_usd, model: request.model}
 
     if is_number(spent) and is_number(estimate) and spent + estimate <= state.max_cost_usd,
@@ -150,6 +150,7 @@ defmodule Lemieux.Session.Accounting do
   defp run_provider_request(provider, request, metadata, emit) do
     context =
       Instrumentation.correlation(metadata)
+      |> Map.merge(Map.take(request.context, [:request_local_tail, :single_use]))
       |> Map.put(:route_result_sink, request.context[:route_result_sink])
       |> Map.put(:route_task_supervisor, request.context[:route_task_supervisor])
       |> Map.reject(fn {_key, value} -> is_nil(value) end)

@@ -7,6 +7,7 @@ defmodule Lemieux.CLI.Diagnostics do
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.ProviderAccess
   alias Lemieux.CLI.ProviderMux
+  alias Lemieux.CLI.SystemOneCompaction
   alias Lemieux.CLI.SystemOneInference
   alias Lemieux.Extensions.Permissions
   alias Lemieux.Extensions.Workspace.Discovery
@@ -18,6 +19,7 @@ defmodule Lemieux.CLI.Diagnostics do
     %{
       "versions" => Extensions.versions(),
       "model" => prepared.model,
+      "prompt_caching" => Options.prompt_caching(options),
       "model_source" => Atom.to_string(options.host.model_source),
       "route" => route(options, prepared),
       "credentials" => credentials(options, prepared),
@@ -250,9 +252,7 @@ defmodule Lemieux.CLI.Diagnostics do
   # Report the provider the host actually installed. Resolving it again
   # would report a destination even in a host without the bundled step.
   defp systemone_compaction(config, harness) do
-    disabled? = "systemone_compaction" in Config.get(config, "disabled_extensions", [])
-    settings = Config.get(config, "systemone_compaction", %{})
-    mode = if disabled?, do: "off", else: Map.get(settings, "mode", "auto")
+    mode = SystemOneCompaction.mode(config)
 
     provider =
       Enum.find_value(harness.applied, fn
