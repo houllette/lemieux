@@ -112,6 +112,7 @@ model instructions, hooks, tools and Elixir extensions.
 - [Your first extension](first-extension.md): a tested tool, installed into
   `lmx`.
 - [Extension packages](extension-packages.md) covers installation, offline restores and authoring.
+- [Extension boundaries](extension-boundaries.md) maps the default recipe and the cost of moving it.
 - [Extensions](extensions.md): composition, recipes, installation and
   restoration.
 - [Governed tools](tool-contracts.md): the built-in tools, descriptors,

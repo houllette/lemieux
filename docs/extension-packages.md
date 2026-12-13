@@ -4,6 +4,8 @@ A fresh `lmx` has a working coding setup. Start it as usual. No registry
 account, extension install or separate service is needed. Use
 `lmx extension catalog` to see what is included and where to find examples.
 Run `lmx explain --no-user-extensions` to inspect the recipe on this machine.
+[Extension boundaries](extension-boundaries.md) explains which defaults ship
+with the library and which the installed host brings along.
 
 | I want to… | Start here |
 | --- | --- |
@@ -89,7 +91,7 @@ personal config and cannot be an installation destination.
 | `lmx extension list` | Show local directories and configured packages without executing them |
 | `lmx extension info NAME` | Check a package's origin, version, archive checksum and lock location |
 | `lmx extension doctor` | Verify the selected set, cache bytes, compatibility and compiled module conflicts without loading code |
-| `lmx extension update NAME` | Look up a newer stable Hex version and ask before changing the pin |
+| `lmx extension update NAME` | Look up a newer stable version of a public Hex pin and ask before changing it |
 | `lmx extension update NAME@VERSION` | Choose a specific upgrade or downgrade. Use `--archive FILE` for a local build |
 | `lmx extension remove NAME` | Remove a package selection and receipt, retaining personal options and cached files |
 | `lmx extension sync --locked` | Restore the exact selection and checksums for this OTP major without changing the lock |
@@ -126,8 +128,11 @@ Never commit a config containing keys.
 
 - **Another machine.** Copy the pins and lock. Run a locked sync.
   Supply `--archive FILE` for a single local package or `--archive DIR`
-  with files named `NAME-VERSION.tar` for a set. A missing local-only
-  archive never triggers a public lookup during sync.
+  with files named `NAME-VERSION.tar` for a set. With `--archive`, all
+  missing builds must be available locally. Sync never looks up the name
+  of a previously local package on Hex, even after a manual version edit.
+  To move it to Hex, request a different published version explicitly with
+  `lmx extension update NAME@VERSION` and omit `--archive`.
 - **Changed file.** Start with `lmx --no-user-extensions`. Inspect the
   reported directory, move the affected cache entry aside and restore
   from the trusted lock. A malformed lock requires a trusted replacement.

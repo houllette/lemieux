@@ -346,6 +346,7 @@ defmodule Lemieux.MixProject do
         "docs/telemetry.md",
         "docs/extensions.md",
         "docs/extension-packages.md",
+        "docs/extension-boundaries.md",
         "docs/agent-memory.md",
         "docs/tool-contracts.md",
         "docs/hooks.md",
@@ -438,6 +439,7 @@ defmodule Lemieux.MixProject do
         "Customizing Lemieux": [
           "docs/extensions.md",
           "docs/extension-packages.md",
+          "docs/extension-boundaries.md",
           "docs/agent-memory.md",
           "docs/tool-contracts.md",
           "docs/hooks.md",
