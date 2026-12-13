@@ -227,11 +227,21 @@ defmodule Lemieux.CLI.Extensions.Build do
   defp native_files(lib, app) do
     priv = Path.join([lib, Atom.to_string(app), "priv"])
 
-    priv
-    |> Path.join("**")
-    |> Path.wildcard(match_dot: true)
-    |> Enum.filter(&(Path.extname(&1) in @native_suffixes))
-    |> Enum.map(&Path.relative_to(&1, Path.join([lib, Atom.to_string(app)])))
+    # The checkout path is literal. A glob would skip a native file when
+    # the project lives under e.g. a directory called "[work]".
+    :filelib.fold_files(
+      String.to_charlist(priv),
+      ~c".*",
+      true,
+      fn file, acc ->
+        name = List.to_string(file)
+
+        if String.downcase(Path.extname(name)) in @native_suffixes,
+          do: [Path.relative_to(name, Path.dirname(priv)) | acc],
+          else: acc
+      end,
+      []
+    )
   end
 
   defp extension_module(app, lib, nil) do
@@ -267,9 +277,12 @@ defmodule Lemieux.CLI.Extensions.Build do
   end
 
   defp candidates(lib, app) do
-    [lib, Atom.to_string(app), "ebin", "*.beam"]
-    |> Path.join()
-    |> Path.wildcard()
+    dir = Path.join([lib, Atom.to_string(app), "ebin"])
+
+    dir
+    |> File.ls!()
+    |> Enum.filter(&String.ends_with?(&1, ".beam"))
+    |> Enum.map(&Path.join(dir, &1))
     |> Enum.filter(&(extension_behaviour?(&1) and exports_contract?(&1)))
     |> Enum.map(&(&1 |> Path.basename(".beam") |> String.replace_prefix("Elixir.", "")))
     |> Enum.sort()

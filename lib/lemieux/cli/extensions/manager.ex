@@ -113,7 +113,22 @@ defmodule Lemieux.CLI.Extensions.Manager do
   end
 
   defp latest(current, ctx) do
-    with {:ok, version} <- Registry.latest(current["hex"], ctx.root) do
+    with {:ok, previous} <- Installer.receipts(ctx.path),
+         false <-
+           Enum.any?(previous, &(&1["hex"] == current["hex"] and &1["source"] == "archive")) do
+      latest_hex(current, ctx.root)
+    else
+      true ->
+        {:error,
+         "For a local package, use update NAME@VERSION --archive FILE. Omit --archive to request a different version from Hex."}
+
+      error ->
+        error
+    end
+  end
+
+  defp latest_hex(current, root) do
+    with {:ok, version} <- Registry.latest(current["hex"], root) do
       if Version.compare(version, current["version"]) == :gt,
         do: Package.parse(current["hex"] <> "@" <> version),
         else: {:error, "No newer stable release. Use NAME@VERSION to choose a different version."}

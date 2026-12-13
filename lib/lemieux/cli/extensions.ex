@@ -283,7 +283,7 @@ defmodule Lemieux.CLI.Extensions do
       with {:ok, dir} <- locate(entry, root, installed),
            {:ok, manifest} <- inspect_manifest(dir),
            :ok <- unique_name(names, manifest["name"], dir),
-           :ok <- check_package(entry, manifest),
+           :ok <- check_package(entry, manifest, installed),
            {:ok, seen} <- preflight_code(manifest, dir, modules) do
         {:cont, {:ok, seen, Map.put(names, manifest["name"], dir)}}
       else
@@ -300,8 +300,15 @@ defmodule Lemieux.CLI.Extensions do
     if names[name] in [nil, dir], do: :ok, else: {:error, "Conflicting extension name #{name}."}
   end
 
-  defp check_package({:hex, pin}, manifest), do: Package.compatible(manifest, pin)
-  defp check_package(_, _), do: :ok
+  defp check_package({:hex, pin}, manifest, installed) do
+    with :ok <- Package.compatible(manifest, pin) do
+      if installed[pin["hex"]]["requires"] == manifest["package"]["requires"],
+        do: :ok,
+        else: {:error, "Shared dependencies for #{pin["hex"]} differ from the extension lock."}
+    end
+  end
+
+  defp check_package(_, _, _), do: :ok
 
   defp preflight_code(%{"ebin" => ebins, "module" => name}, dir, modules) do
     with {:ok, paths} <- inside_all(dir, ebins, :directory) do

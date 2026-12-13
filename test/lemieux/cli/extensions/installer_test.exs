@@ -65,10 +65,13 @@ defmodule Lemieux.CLI.Extensions.InstallerTest do
       "package" => Map.merge(project, %{"requires" => %{}, "lemieux" => "~> 1.4"})
     }
 
+    app =
+      ~s({application,#{name},[{vsn,"#{version}"},{applications,[kernel,stdlib,elixir,lemieux]}]}.)
+
     files = [
       {"extension.json", JSON.encode!(manifest)},
       {"lib/#{name}/ebin/#{module}.beam", beam},
-      {"lib/#{name}/ebin/#{name}.app", "app"},
+      {"lib/#{name}/ebin/#{name}.app", Keyword.get(opts, :app, app)},
       {"lib/#{name}/priv/note.txt", "original"} | Keyword.get(opts, :extra, [])
     ]
 
@@ -322,6 +325,68 @@ defmodule Lemieux.CLI.Extensions.InstallerTest do
     file = Path.join(Path.dirname(ctx.config), "local.tar")
     assert :ok = Installer.sync(ctx.config, [@pin], fresh, locked: true, archive: file)
     assert {:ok, [_]} = load(%{ctx | root: fresh})
+  end
+
+  test "changing an archive pin in config does not silently disclose its name to Hex", ctx do
+    install(ctx, archive(ctx.module))
+    pin = %{@pin | "version" => "2.0.0"}
+    never = fn _ -> flunk("archive name reached the public registry") end
+    assert {:error, msg} = Installer.sync(ctx.config, [pin], ctx.root, package_source: never)
+    assert msg =~ "--archive"
+
+    assert capture_io(:stderr, fn ->
+             assert {:error, 1} = command(ctx, ["update", @name])
+           end) =~ "--archive"
+
+    assert {:ok, [%{"version" => "1.0.0"}]} = Installer.receipts(ctx.config)
+  end
+
+  test "--archive stays offline even when another pin is missing", ctx do
+    other = %{"hex" => "another", "version" => "1.0.0"}
+    tar = archive(ctx.module)
+    local = Path.join(Path.dirname(ctx.config), "bundle.tar")
+    File.write!(local, tar)
+    source = fn _ -> flunk("offline installation must not fall back to Hex") end
+
+    assert {:error, message} =
+             Installer.sync(ctx.config, [other, @pin], ctx.root,
+               archive: local,
+               target: @name,
+               package_source: source
+             )
+
+    assert message =~ "another"
+    refute File.exists?(Installer.lock_path(ctx.config))
+  end
+
+  test "a broken application spec cannot be installed as a different release", ctx do
+    for spec <- [
+          "app",
+          ~s({application,other,[{vsn,"1.0.0"}]}.),
+          ~s({application,#{@name},[{vsn,"2.0.0"}]}.),
+          ~s({application,#{@name},[{vsn,"1.0.0"},{applications,[missing_app]}]}.)
+        ] do
+      tar = archive(ctx.module, app: spec)
+      fetch = fn _ -> {:ok, tar, Contract.sha256(tar)} end
+      assert {:error, why} = Installer.sync(ctx.config, [@pin], ctx.root, package_source: fetch)
+      assert why =~ @name
+    end
+
+    refute File.exists?(Installer.lock_path(ctx.config))
+    refute :code.is_loaded(ctx.module)
+  end
+
+  test "receipt must match the selected bundle's shared dependencies", ctx do
+    install(ctx, archive(ctx.module))
+    lock = Installer.lock_path(ctx.config)
+    record = JSON.decode!(File.read!(lock))["packages"] |> hd()
+
+    for malformed <- [%{"other" => 42}, %{"missing" => "0.1.0"}] do
+      updated = %{record | "requires" => malformed}
+      File.write!(lock, JSON.encode!(%{"schema_version" => 1, "packages" => [updated]}))
+      assert {:error, _} = load(ctx)
+      refute :code.is_loaded(ctx.module)
+    end
   end
 
   test "removal respects a sync in progress", ctx do

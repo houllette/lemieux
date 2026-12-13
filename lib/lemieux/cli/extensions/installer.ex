@@ -51,7 +51,8 @@ defmodule Lemieux.CLI.Extensions.Installer do
        )
        when is_binary(sha) and is_binary(digest) and is_binary(otp) and
               source in ["hexpm", "archive"] do
-    map_size(record) == 7 and Package.valid?(identity(record)) and is_map(record["requires"]) and
+    map_size(record) == 7 and Package.valid?(identity(record)) and
+      Package.versions?(record["requires"]) and
       Regex.match?(~r/\A[0-9]{1,5}\z/, otp) and
       Enum.all?([sha, digest], &Regex.match?(~r/\A[0-9a-f]{64}\z/, &1))
   end
@@ -153,33 +154,43 @@ defmodule Lemieux.CLI.Extensions.Installer do
 
   defp stage(pins, previous, root, opts) do
     Enum.reduce_while(pins, {:ok, []}, fn pin, {:ok, records} ->
-      old = Enum.find(previous, &(identity(&1) == pin))
+      prior = Enum.find(previous, &(&1["hex"] == pin["hex"]))
 
-      case prepare(pin, old, root, opts) do
+      case prepare(pin, prior, root, opts) do
         {:ok, record} -> {:cont, {:ok, records ++ [record]}}
         error -> {:halt, error}
       end
     end)
   end
 
-  defp prepare(pin, old, root, opts) do
-    archive = local_archive(pin, old, opts)
+  defp prepare(pin, prior, root, opts) do
+    old = if prior && identity(prior) == pin, do: prior
+    archive = local_archive(pin, opts)
 
     cond do
-      is_nil(archive) and cached?(old, root) ->
+      archive ->
+        install(pin, old, root, archive, opts)
+
+      cached?(old, root) ->
         {:ok, old}
 
-      is_nil(archive) and match?(%{"source" => "archive"}, old) ->
+      opts[:archive] || from_archive?(prior, old, pin, opts) ->
         {:error, "Restore #{pin["hex"]}@#{pin["version"]} with --archive FILE or --archive DIR."}
 
       true ->
-        install(pin, old, root, archive, opts)
+        install(pin, old, root, nil, opts)
     end
   end
 
-  # A directory can restore a whole lock, including more than one private
-  # archive. Never disclose a local-only name to a public registry.
-  defp local_archive(pin, old, opts) do
+  # Editing the version in config cannot authorize sending a private name
+  # to Hex. To switch sources, request a different release explicitly with
+  # `update NAME@VERSION`. The same version keeps its original checksum.
+  defp from_archive?(%{"source" => "archive"}, old, pin, opts),
+    do: not is_nil(old) or opts[:target] != pin["hex"]
+
+  defp from_archive?(_, _, _, _), do: false
+
+  defp local_archive(pin, opts) do
     file = opts[:archive]
 
     cond do
@@ -191,7 +202,7 @@ defmodule Lemieux.CLI.Extensions.Installer do
 
       true ->
         path = Path.join(file, "#{pin["hex"]}-#{pin["version"]}.tar")
-        if !match?(%{"source" => "hexpm"}, old) or File.exists?(path), do: path
+        if File.exists?(path) or opts[:target] == pin["hex"], do: path
     end
   end
 

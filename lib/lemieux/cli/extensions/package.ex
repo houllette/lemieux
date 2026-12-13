@@ -141,6 +141,16 @@ defmodule Lemieux.CLI.Extensions.Package do
   end
 
   @doc false
+  @spec versions?(versions :: term()) :: boolean()
+  def versions?(versions) when is_map(versions) do
+    Enum.all?(versions, fn {app, vsn} ->
+      is_binary(app) and app != "" and is_binary(vsn) and vsn != ""
+    end)
+  end
+
+  def versions?(_), do: false
+
+  @doc false
   @spec read_target(file :: Path.t() | nil) :: {:ok, map() | nil} | {:error, String.t()}
   def read_target(nil), do: {:ok, nil}
 
@@ -153,9 +163,11 @@ defmodule Lemieux.CLI.Extensions.Package do
             "extension_api" => api,
             "capabilities" => available
           } = target} <- JSON.decode(contents),
-         true <- is_map(apps) and is_list(available) and api == Extension.api_version(),
+         true <- versions?(apps) and is_list(available) and api == Extension.api_version(),
+         :ok <- supports(available, available),
          %{"otp" => otp, "elixir" => elixir, "lemieux" => lemieux} <- versions,
          true <- otp == System.otp_release() and is_binary(lemieux) and is_binary(elixir),
+         true <- apps["lemieux"] == lemieux,
          {:ok, _} <- Version.parse(lemieux),
          {:ok, %{major: major}} <- Version.parse(elixir),
          true <-
@@ -174,13 +186,18 @@ defmodule Lemieux.CLI.Extensions.Package do
   def check_target(_, nil), do: :ok
 
   def check_target(%{"package" => package}, target) do
-    with :ok <- matches_lemieux(package["lemieux"], target["versions"]["lemieux"]),
+    with :ok <- distinct_app(package["name"], target["applications"]),
+         :ok <- matches_lemieux(package["lemieux"], target["versions"]["lemieux"]),
          :ok <- supports(Map.get(package, "capabilities", []), target["capabilities"]) do
       shared_versions(package["requires"], target["applications"])
     end
   end
 
   def check_target(_, _), do: {:error, "Use --host together with --package."}
+
+  defp distinct_app(name, apps) do
+    if Map.has_key?(apps, name), do: {:error, "The host already includes #{name}."}, else: :ok
+  end
 
   defp shared_versions(required, current) do
     Enum.find_value(required, :ok, fn

@@ -525,8 +525,8 @@ defmodule Lemieux.CLI.Help do
     Start with --no-user-extensions to bypass personal selections.
 
     Extensions run with your privileges. Review code before confirming.
-    Use --archive FILE with add, update or sync for a trusted local Hex
-    archive without a registry signature. Use a directory for multiple
+    Use --archive FILE with add, update or sync to work offline with a
+    trusted local archive. Use --archive DIR to restore a set of local
     archives named NAME-VERSION.tar. For an unattended install, review
     exact versions first and pass --yes. Restart lmx after changes.
 

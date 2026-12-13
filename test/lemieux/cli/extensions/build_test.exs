@@ -140,6 +140,11 @@ defmodule Lemieux.CLI.Extensions.BuildTest do
           %{},
           Map.put(inventory, "extension_api", 0),
           Map.put(inventory, "capabilities", []),
+          Map.put(inventory, "capabilities", ["mcp", nil]),
+          Map.put(inventory, "applications", %{"host_only" => "0.1.0"}),
+          put_in(inventory, ["applications", "lemieux"], "999.0.0"),
+          put_in(inventory, ["applications", "unrelated"], %{}),
+          put_in(inventory, ["applications", "my_ext"], "0.1.0"),
           put_in(inventory, ["versions", "otp"], "1"),
           put_in(inventory, ["versions", "elixir"], "1.0.0"),
           put_in(inventory, ["versions", "lemieux"], "2.0.0"),
@@ -150,6 +155,16 @@ defmodule Lemieux.CLI.Extensions.BuildTest do
     end
 
     assert manifest(Path.join(tmp, "out")) == target
+  end
+
+  test "a checkout name containing glob characters is a literal path", %{tmp_dir: dir} do
+    tmp = Path.join(dir, "person [2]")
+    lib = Path.join(tmp, "_build/dev/lib")
+    app(lib, :my_ext, modules: compiled(unique_module("Literal")))
+    assert {:ok, _} = build(tmp, package: {"0.1.0", "~> 1.4"})
+    app(lib, :my_ext, modules: compiled(unique_module("Literal")), priv: ["native/lib.so"])
+    assert {:error, message} = build(tmp, package: {"0.1.0", "~> 1.4"})
+    assert message =~ "native code"
   end
 
   describe "build/1" do
