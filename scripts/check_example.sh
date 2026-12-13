@@ -38,7 +38,7 @@ for name in "$@"; do
         ;;
       hello)
         repo=lemieux_word_count
-        revision=ccf88671201db24d8373ec5140b82dc62af95307
+        revision=95f4824ad97708ae5416ea638f1fe91703b67ab8
         ;;
     esac
 

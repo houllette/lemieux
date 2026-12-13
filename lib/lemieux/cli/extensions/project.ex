@@ -135,13 +135,13 @@ defmodule Lemieux.CLI.Extensions.Project do
               "requires" => %{}
             }
 
-            # Remove compiler paths and debug data from the staged copy only.
+            # The Docs chunk also records the absolute source path. Strip only the staged copy.
             ebin = Path.join(output, hd(manifest["ebin"]))
 
             for file <- File.ls!(ebin), String.ends_with?(file, ".beam") do
               path = Path.join(ebin, file)
               {:ok, _, chunks} = :beam_lib.all_chunks(String.to_charlist(path))
-              kept = Enum.reject(chunks, &(elem(&1, 0) in [~c"CInf", ~c"Dbgi"]))
+              kept = Enum.reject(chunks, &(elem(&1, 0) in [~c"CInf", ~c"Dbgi", ~c"Docs"]))
               {:ok, bytes} = :beam_lib.build_module(kept)
               File.write!(path, bytes)
             end

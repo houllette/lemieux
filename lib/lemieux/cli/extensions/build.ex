@@ -400,9 +400,9 @@ defmodule Lemieux.CLI.Extensions.Build do
     end
   end
 
-  # Compile info and debug chunks contain paths on the author's machine.
-  # Remove them only from a distribution. Preserve behaviour attributes,
-  # docs, line tables and the executable code's identity.
+  # The compressed Docs chunk stores an absolute source path as well as
+  # compile info and debug data. Omit all three in distributed BEAMs.
+  # Keep the original project, behaviour attributes and executable identity.
   defp remove_build_metadata(stage, apps, %{"package" => _}) do
     Enum.reduce_while(apps, :ok, fn app, :ok ->
       case clean_ebin(Path.join([stage, "lib", Atom.to_string(app), "ebin"])) do
@@ -424,7 +424,7 @@ defmodule Lemieux.CLI.Extensions.Build do
 
   defp clean_beam(path, :ok) do
     with {:ok, _, chunks} <- :beam_lib.all_chunks(String.to_charlist(path)),
-         kept = Enum.reject(chunks, &(elem(&1, 0) in [~c"CInf", ~c"Dbgi"])),
+         kept = Enum.reject(chunks, &(elem(&1, 0) in [~c"CInf", ~c"Dbgi", ~c"Docs"])),
          {:ok, bytes} <- :beam_lib.build_module(kept),
          :ok <- File.write(path, bytes) do
       {:cont, :ok}

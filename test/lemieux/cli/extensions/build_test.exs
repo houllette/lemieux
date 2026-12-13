@@ -90,6 +90,7 @@ defmodule Lemieux.CLI.Extensions.BuildTest do
     {:ok, _, chunks} = :beam_lib.all_chunks(String.to_charlist(beam))
     refute List.keymember?(chunks, ~c"CInf", 0)
     refute List.keymember?(chunks, ~c"Dbgi", 0)
+    refute List.keymember?(chunks, ~c"Docs", 0)
     assert List.keymember?(chunks, ~c"Attr", 0)
     original = Path.join([lib, "my_ext/ebin", Path.basename(beam)])
     assert :beam_lib.md5(String.to_charlist(beam)) == :beam_lib.md5(String.to_charlist(original))
