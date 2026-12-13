@@ -4,6 +4,7 @@ defmodule Lemieux.CLI.AgentMemory do
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Options
   alias Lemieux.Conversation.Command
+  alias Lemieux.Embeddings
   alias Lemieux.Environment.{Local, Sandbox}
   alias Lemieux.Extensions.AgentMemory
   alias Lemieux.Extensions.SourceMemory.Index
@@ -15,11 +16,16 @@ defmodule Lemieux.CLI.AgentMemory do
   @spec mode(parsed :: keyword(), config :: Config.t(), command :: atom() | nil) ::
           {:ok, :off | :session | :project} | {:error, String.t()}
   def mode(parsed, config, command) when command in [nil, :tui, :run, :explain] do
-    name = Keyword.get(parsed, :agent_memory, Config.get(config, "agent_memory", "off"))
+    default =
+      if command == :tui and not (parsed[:build_ext] || false) and is_nil(parsed[:system]) and
+           is_nil(Config.get(config, "system")), do: "session", else: "off"
+
+    name = Keyword.get(parsed, :agent_memory, Config.get(config, "agent_memory", default))
     keys = keys(parsed)
 
     with {:ok, mode} <- Map.fetch(@modes, name),
          :ok <- check_options(parsed),
+         :ok <- check_search(parsed, mode),
          :ok <- check_keys(mode, keys) do
       {:ok, mode}
     else
@@ -39,6 +45,9 @@ defmodule Lemieux.CLI.AgentMemory do
     cond do
       Keyword.take(given, Options.memory_flags()) == [] ->
         {:ok, %{"mode" => "off"}}
+
+      given[:memory_auto] || given[:memory_embedder] ->
+        {:error, "--agent accepts required memory keys only"}
 
       given[:agent_memory] != "project" or given[:memory_access] != "read-only" or required == [] ->
         {:error,
@@ -92,6 +101,20 @@ defmodule Lemieux.CLI.AgentMemory do
     end
   end
 
+  defp check_search(parsed, mode) do
+    cond do
+      parsed[:memory_auto] && mode != :project ->
+        {:error, "--memory-auto requires project agent memory"}
+
+      parsed[:memory_embedder] &&
+          (mode == :off or not Embeddings.valid_local_model?(parsed[:memory_embedder])) ->
+        {:error, "--memory-embedder needs enabled memory and a local embedding model name"}
+
+      true ->
+        :ok
+    end
+  end
+
   defp check_keys(_mode, []), do: :ok
 
   defp check_keys(:project, keys) do
@@ -129,17 +152,35 @@ defmodule Lemieux.CLI.AgentMemory do
         withheld(keys, "the host supplied a replacement tool catalog")
 
       mode == :session ->
-        {:ok, extension(:session, nil, given)}
+        session(options, context, given)
 
       true ->
         project(options.host.state_dir, context, given)
     end
   end
 
+  defp session(options, context, given) do
+    if implicit_resume?(options, context),
+      do: {:ok, nil},
+      else: {:ok, extension(:session, nil, given)}
+  end
+
+  # Never widen a pre-memory or deliberately disabled session on upgrade.
+  # An explicit grant can still opt in when the stock catalog is intact.
+  defp implicit_resume?(options, %{new?: false, recorded: recorded}) do
+    is_nil(options.given[:agent_memory]) and is_nil(Config.get(options.config, "agent_memory")) and
+      inspect(AgentMemory) not in (get_in(recorded, ["harness_assembly", "extensions"]) || [])
+  end
+
+  defp implicit_resume?(_, _), do: false
+
+  defp recorded_tools(recorded),
+    do: get_in(recorded, ["harness_assembly", "tools"]) || recorded["tools"]
+
   # Earlier transcripts do not record why a host chose a reduced catalog.
   # Treat a missing stock tool as a deliberate restriction on that session.
   defp narrow_catalog?(%{new?: false, recorded: recorded}) do
-    names = get_in(recorded, ["harness_assembly", "tools"]) || recorded["tools"]
+    names = recorded_tools(recorded)
 
     is_list(names) and
       not Enum.all?(Tools.default(), &(Atom.to_string(&1) in names))
@@ -278,6 +319,13 @@ defmodule Lemieux.CLI.AgentMemory do
        access: if(given[:memory_access] == "read-only", do: :read_only, else: :read_write),
        required: Keyword.has_key?(given, :require_recall_key),
        max_bytes: given[:memory_max_bytes],
-       timeout_ms: Keyword.get(given, :memory_timeout_ms, 150),
+       automatic_recall: Keyword.get(given, :memory_auto, false),
+       embedder: if(given[:memory_embedder], do: Embeddings.local(given[:memory_embedder])),
+       timeout_ms:
+         Keyword.get(
+           given,
+           :memory_timeout_ms,
+           if(given[:memory_embedder], do: 10_000, else: 150)
+         ),
        commands: [Command.AgentMemory]}
 end

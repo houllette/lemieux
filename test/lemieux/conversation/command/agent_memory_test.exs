@@ -35,6 +35,25 @@ defmodule Lemieux.Conversation.Command.AgentMemoryTest do
     assert listing =~ entry.id
     refute listing =~ "quartz"
 
+    miss = capture_io(fn -> assert :ok = CLI.run(command.(["search", "missing"])) end)
+    assert miss =~ "No matching"
+    assert {:ok, _} = Storage.set(target, "output.copy", entry.payload["text"])
+    review = capture_io(fn -> assert :ok = CLI.run(command.(["review"])) end)
+    assert review =~ "duplicate"
+    assert review =~ "output.copy"
+    assert review =~ "export.format"
+    refute review =~ "\e"
+
+    assert [%{"reason" => "duplicate", "records" => [_, _]}] =
+             capture_io(fn -> assert :ok = CLI.run(command.(["review", "--json"])) end)
+             |> JSON.decode!()
+
+    assert {:ok, [_, _]} = Storage.list(target)
+    assert [{:agent_memory_review, "project"}] = Command.parse("review project", nil)
+    assert {:ok, row} = Storage.recall(target, "output.copy")
+    assert :ok = Storage.forget(target, "output.copy", row["entry_id"])
+    assert capture_io(fn -> assert :ok = CLI.run(command.(["review"])) end) =~ "No duplicate"
+
     detail = capture_io(fn -> assert :ok = CLI.run(command.(["show", "export.format"])) end)
     assert detail =~ "Use quartz."
     refute detail =~ "\e"
@@ -98,6 +117,8 @@ defmodule Lemieux.Conversation.Command.AgentMemoryTest do
     assert [{:say, _usage}] = Command.parse("forget project export.format", conversation)
     [effect] = Command.parse("set session export.format use  JSON Lines", conversation)
     assert Dispatch.perform(nil, host, effect) =~ "export.format"
+    [effect] = Command.parse("search session JSON Lines", conversation)
+    assert Dispatch.perform(nil, host, effect) =~ "export.format"
     [effect] = Command.parse("show session export.format", conversation)
     assert Dispatch.perform(nil, host, effect) =~ "use  JSON Lines"
     [effect] = Command.parse("status session", conversation)
@@ -127,6 +148,8 @@ defmodule Lemieux.Conversation.Command.AgentMemoryTest do
     assert next != id
     assert %{"excerpt" => "Use amber.", "expires_at" => expires} = run.(["show", "format"])
     assert expires > System.os_time(:second)
+    assert [%{"key" => "format", "excerpt" => "Use amber."}] = run.(["search", "amber"])
+    assert [] = run.(["search", "quartz"])
     assert %{"forgotten" => "format"} = run.(["forget", "format", next])
     assert %{"withdrawn" => 0, "available" => 128} = run.(["prune"])
   end

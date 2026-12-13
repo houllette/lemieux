@@ -420,7 +420,7 @@ defmodule Lemieux.Extensions.Permissions do
     do: not is_binary(arguments["command"])
 
   defp reading?(descriptor, %{name: "agent_memory", arguments: %{"action" => action}})
-       when action in ["list", "recall"],
+       when action in ["list", "recall", "search"],
        do: bundled_memory?(descriptor)
 
   defp reading?(descriptor, _call) do

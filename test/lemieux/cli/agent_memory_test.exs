@@ -37,6 +37,41 @@ defmodule Lemieux.CLI.AgentMemoryTest do
     }
   end
 
+  test "interactive sessions get local continuity, unattended runs stay bare and grants stay explicit",
+       ctx do
+    assert {:ok, %{host: %{agent_memory: :session}}} =
+             Options.parse(["--config", ctx.config], command: :tui)
+
+    for cmd <- [:run, :jobs, :acp] do
+      assert {:ok, %{host: %{agent_memory: :off}}} =
+               Options.parse(["--config", ctx.config], command: cmd)
+    end
+
+    assert {:ok, %{host: %{agent_memory: :off}}} =
+             Options.parse(~w(--config none --agent-memory off), command: :tui)
+
+    for args <- [
+          ~w(--memory-auto),
+          ~w(--memory-embedder bogus),
+          ~w(--agent-memory project --memory-embedder x:cloud)
+        ] do
+      assert {:error, _} = Options.parse(["--config", "none" | args], command: :run)
+    end
+
+    assert {:ok, opt} =
+             Options.parse(
+               [
+                 "--config",
+                 ctx.config
+                 | ~w(--agent-memory project --memory-embedder all-minilm:22m --memory-auto)
+               ],
+               command: :run
+             )
+
+    assert {:ok, {_, spec}} = AgentMemory.spec(opt, [], %{cwd: ctx.work, new?: true}, false)
+    assert spec[:automatic_recall] and spec[:embedder].id =~ "all-minilm"
+  end
+
   test "the config enables both hosts, an explicit off wins, and explain creates no memory",
        ctx do
     File.write!(ctx.config, JSON.encode!(%{"version" => 1, "agent_memory" => "project"}))
@@ -175,6 +210,33 @@ defmodule Lemieux.CLI.AgentMemoryTest do
              Runtime.prepare(project, Keyword.put(opts, :cwd, Path.dirname(ctx.work)))
 
     assert changed =~ "outside the current project"
+  end
+
+  test "implicit session memory follows existing sessions without widening a disabled catalog",
+       ctx do
+    opts = Keyword.put(ctx.runtime, :provider, Scripted.new([]))
+    flags = ~w(--config none --no-sandbox --model test:model)
+
+    for {extra, enabled?} <- [{[], true}, {~w(--agent-memory off), false}] do
+      assert {:ok, options} = Options.parse(flags ++ extra, command: :tui)
+      assert {:ok, session} = Runtime.start_session(options, opts)
+      assert "agent_memory" in Session.snapshot(session).tools == enabled?
+      id = Session.id(session)
+      Runtime.stop_sessions(opts[:supervisor])
+      assert {:ok, resumed} = Options.parse(flags ++ ["--resume", id], command: :tui)
+      assert {:ok, prepared} = Runtime.prepare(resumed, opts)
+
+      assert Enum.any?(prepared.harness.tools, &(Lemieux.Tool.name(&1) == "agent_memory")) ==
+               enabled?
+
+      assert {:ok, explicit} =
+               Options.parse(flags ++ ["--resume", id, "--agent-memory", "session"],
+                 command: :tui
+               )
+
+      assert {:ok, prepared} = Runtime.prepare(explicit, opts)
+      assert Enum.any?(prepared.harness.tools, &(Lemieux.Tool.name(&1) == "agent_memory"))
+    end
   end
 
   test "a saved reduced catalog keeps its tool boundary when project memory becomes a default",

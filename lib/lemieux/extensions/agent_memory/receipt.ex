@@ -11,7 +11,7 @@ defmodule Lemieux.Extensions.AgentMemory.Receipt do
         type: :extension_state,
         payload: %{"namespace" => @namespace, "value" => %{"outcome" => outcome}}
       })
-      when outcome in ~w(not_found unauthorized unavailable unqualified over_budget timeout conflict source_transformed stale retry_withheld capture_pending invalid_query),
+      when outcome in ~w(not_found unauthorized unavailable over_budget timeout conflict source_transformed stale retry_withheld capture_pending invalid_query),
       do: "Memory recall unavailable (#{outcome})."
 
   def notice(_entry), do: nil
@@ -41,6 +41,7 @@ defmodule Lemieux.Extensions.AgentMemory.Receipt do
   defp summarize(mode, receipts, calls) do
     latest = List.last(receipts, %{})
     recalled = for %{"historical_evidence" => %{"key" => key}} <- calls, do: key
+    searched = for %{"matches" => rows} <- calls, is_list(rows), %{"key" => key} <- rows, do: key
     delivered = for %{"delivered" => true, "keys" => keys} <- receipts, key <- keys, do: key
 
     %{
@@ -48,7 +49,7 @@ defmodule Lemieux.Extensions.AgentMemory.Receipt do
       "outcome" => latest["outcome"] || "not_requested",
       "added_bytes" =>
         Enum.sum(for %{"delivered" => true, "added_bytes" => n} <- receipts, do: n),
-      "recalled" => Enum.uniq(delivered ++ recalled),
+      "recalled" => Enum.uniq(delivered ++ recalled ++ searched),
       "recorded" => Enum.uniq(for %{"recorded" => %{"key" => key}} <- calls, do: key),
       "forgotten" => Enum.uniq(for %{"forgotten" => key} <- calls, do: key),
       "receipts" =>
