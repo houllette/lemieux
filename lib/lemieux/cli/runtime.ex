@@ -434,7 +434,8 @@ defmodule Lemieux.CLI.Runtime do
         if options.given[:agent], do: definition_constraints(equipped, harness, opts), else: opts
 
       harness = constrain(harness, opts)
-      memory_root = AgentMemory.storage_root(extensions[:agent_memory])
+      memory = extensions[:agent_memory] || extensions[:definition_memory]
+      memory_root = AgentMemory.storage_root(memory)
       harness = %{harness | environment: AgentMemory.hide(harness.environment, memory_root)}
       harness = %{harness | disabled_tools: harness.disabled_tools || recorded["disabled_tools"]}
       # Keep ceilings in the recorded assembly and `lmx explain`. A notice is
@@ -451,7 +452,7 @@ defmodule Lemieux.CLI.Runtime do
          permissions: permissions,
          sandbox: Sandbox.describe(harness.environment),
          agent_memory_root: memory_root,
-         agent_memory_directory: AgentMemory.storage_directory(extensions[:agent_memory]),
+         agent_memory_directory: AgentMemory.storage_directory(memory),
          checkpoints: checkpoints_dir(options, disabled(options)),
          mcp_trust: mcp_trust(options, context),
          options:
@@ -907,15 +908,18 @@ defmodule Lemieux.CLI.Runtime do
     if options.given[:agent] do
       # Agent directories supply tools and prompt. The host still owns approval,
       # sandboxing, checkpoints and the final-result contract.
-      recipe = [
-        hooks: hooks(options, opts, context),
-        config_hooks: config_hooks(options, context),
-        permissions: permissions_spec(options, context),
-        profile: Keyword.fetch!(opts, :profile),
-        checkpoints: checkpoints(options, context)
-      ]
+      with {:ok, memory} <- AgentMemory.definition_spec(options, context) do
+        recipe = [
+          hooks: hooks(options, opts, context),
+          config_hooks: config_hooks(options, context),
+          permissions: permissions_spec(options, context),
+          profile: Keyword.fetch!(opts, :profile),
+          definition_memory: memory,
+          checkpoints: checkpoints(options, context)
+        ]
 
-      {:ok, enabled_extensions(recipe, disabled(options), opts)}
+        {:ok, enabled_extensions(recipe, disabled(options), opts)}
+      end
     else
       coding_extensions(options, opts, context, loaded)
     end

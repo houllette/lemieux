@@ -9,6 +9,14 @@ API.
 
 ## Unreleased
 
+- [Named agents](docs/agent-memory.md#named-agents) can receive explicit,
+  required project decisions without gaining a memory tool. Supply
+  `--agent-memory project --memory-access read-only --require-recall-key KEY`.
+  `lmx explain --agent` adds an `agent_memory` field. Existing invocations
+  keep memory off. Hosts can review proposed withdrawals, pin selected
+  revisions and use a transactional storage adapter. The optional Relations
+  example and the offline retrieval experiment add no runtime dependencies.
+
 - [System One inference](docs/configuration.md#system-one-inference) runs
   locally by default in `lmx` and `Lemieux.Extensions.coding/3`. It encodes
   exact repeats in file reads and suggests clear matches from hidden MCP

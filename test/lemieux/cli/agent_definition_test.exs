@@ -4,6 +4,7 @@ defmodule Lemieux.CLI.AgentDefinitionTest do
   import ExUnit.CaptureIO
 
   alias Lemieux.CLI
+  alias Lemieux.Extensions.AgentMemory.Storage
   alias Lemieux.Extensions.SourceMemory.Index
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store.JSONL
@@ -124,6 +125,58 @@ defmodule Lemieux.CLI.AgentDefinitionTest do
     assert request.system =~ "conforming to this schema"
     session = Enum.find(request.entries, &(&1.type == :session))
     assert session.payload["harness_assembly"]["limits"]["max_requests"] == 1
+  end
+
+  test "only explicit, required project inputs reach a definition and add no tools", ctx do
+    state = Path.join(ctx.tmp_dir, "state")
+    opts = Keyword.put(ctx.opts, :state_dir, state)
+    target = {:project, CLI.AgentMemory.directory(state, ctx.tmp_dir)}
+    args = ["--agent", @reviewer, "--config", "none"]
+    flags = ~w(--agent-memory project --memory-access read-only --require-recall-key press)
+
+    explain = fn args ->
+      capture_io(fn -> assert :ok = CLI.run(["explain" | args], opts) end) |> JSON.decode!()
+    end
+
+    assert explain.(args)["agent_memory"] == %{"mode" => "off"}
+    report = explain.(args ++ flags)
+
+    assert report["agent_memory"] == %{
+             "mode" => "project",
+             "access" => "read-only",
+             "required" => ["press"],
+             "tool" => false
+           }
+
+    refute File.exists?(state)
+    assert {{:error, _}, _} = run(args ++ flags ++ ["-"], opts)
+    assert Scripted.requests(ctx.provider) == []
+    assert {:ok, _} = Storage.set(target, "press", "quartz")
+    assert {:ok, _} = Storage.set(target, "other", "secret")
+    assert {:ok, result} = run(args ++ flags ++ ["-"], opts)
+    assert result["memory"]["recalled"] == ["press"]
+    assert [%{tools: [], entries: entries}] = Scripted.requests(ctx.provider)
+    assert Enum.any?(entries, &(to_string(&1.payload["text"]) =~ "quartz"))
+    refute inspect(entries) =~ "secret"
+  end
+
+  test "a personal memory default cannot complete a partial grant or bypass a denied lookup",
+       ctx do
+    config = Path.join(ctx.tmp_dir, "personal.json")
+    File.write!(config, JSON.encode!(%{"version" => 1, "agent_memory" => "project"}))
+    File.chmod!(config, 0o600)
+    opts = Keyword.put(ctx.opts, :state_dir, ctx.tmp_dir)
+    target = {:project, CLI.AgentMemory.directory(ctx.tmp_dir, ctx.tmp_dir)}
+    assert {:ok, _} = Storage.set(target, "press", "quartz")
+    args = ["--agent", @reviewer, "--config", config]
+    flags = ~w(--memory-access read-only --require-recall-key press)
+    assert {{:error, 2}, _} = run(args ++ flags ++ ["-"], opts)
+    deny = fn _call, _ctx -> {:deny, "no memory"} end
+    opts = Keyword.put(opts, :hooks, before_tool_call: deny)
+    full = args ++ ~w(--agent-memory project) ++ flags
+    assert {{:error, _}, result} = run(full ++ ["-"], opts)
+    assert result["memory"]["outcome"] == "unauthorized"
+    assert Scripted.requests(ctx.provider) == []
   end
 
   test "--agent applies only to run and explain" do

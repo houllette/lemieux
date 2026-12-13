@@ -144,6 +144,12 @@ defmodule RelationsMemoryTest do
       if mutation == :correct do
         assert context_text(original) == context_text(retry)
         assert second["outcome"] == "reused"
+
+        [original_snapshot, retried_snapshot] =
+          Enum.filter(result.entries, &(&1.type == :request))
+
+        assert RelationsMemory.Receipts.delivered?(first, original_snapshot.payload)
+        refute RelationsMemory.Receipts.delivered?(first, retried_snapshot.payload)
         assert first["selected"] == second["selected"]
         assert context_text(retry) =~ "quartz"
         refute context_text(retry) =~ "bronze"
@@ -337,6 +343,118 @@ defmodule RelationsMemoryTest do
     {isolated, [request]} = run(c, @task, [Scripted.complete("ok")], opts)
     assert receipt(c, isolated)["outcome"] == "no_match"
     refute context_text(request) =~ "quartz"
+  end
+
+  test "a host route picks one cold store within the project or abstains", c do
+    manager = :"routes_#{System.unique_integer([:positive])}"
+
+    start_supervised!(
+      {Relations.Stores, name: manager, root: Path.join(c.tmp_dir, "graphs"), max_open: 1}
+    )
+
+    routes = [
+      {"other", "foreign", ~w(exponential backoff)},
+      {"ops", "historical", ~w(exponential backoff archive)},
+      {"ops", "current", ~w(exponential backoff)}
+    ]
+
+    for {_, id, _} <- routes do
+      {:ok, db} = Relations.Stores.open(manager, id)
+      :ok = Recall.install(db)
+      opts = Keyword.put(c.opts, :authorize, fn _ -> {:ok, id, "v1", db} end)
+
+      if id == "current" do
+        seed(%{c | opts: opts})
+      else
+        run(%{c | opts: opts}, @first, [Scripted.complete("old")])
+      end
+
+      :ok = Relations.Stores.close(manager, id)
+    end
+
+    parent = self()
+
+    authorize = fn ctx ->
+      {us, response} =
+        :timer.tc(fn ->
+          RelationsMemory.Route.open(manager, routes, {"ops", "epoch"}, ctx.recall_trigger)
+        end)
+
+      send(parent, {:route_us, us})
+      response
+    end
+
+    opts = [
+      harness: harness(Keyword.merge(c.opts, authorize: authorize, capture: fn _, _ -> :skip end))
+    ]
+
+    model = fn req ->
+      Scripted.complete(if context_text(req) =~ "quartz", do: "quartz", else: "unset")
+    end
+
+    {elapsed, {result, [request]}} = :timer.tc(fn -> run(c, @task, [model], opts) end)
+    assert result.text == "quartz"
+    assert request.tools == []
+    refute context_text(request) =~ "amber"
+    r = receipt(c, result)
+    assert_receive {:route_us, route_us}
+    assert r["scope"] == "current"
+    assert [%{"citations" => [%{"source" => [origin, rev, id]}]}] = r["selected"]
+    {:ok, entries} = Store.read(c.store, origin)
+    entry = Enum.find(entries, &(&1.id == id))
+    assert entry.payload["text"] == @correction
+    assert rev == Lemieux.Contract.sha256(Entry.encode!(entry))
+    :ok = Relations.Stores.close(manager, "current")
+    {unrelated, [_]} = run(c, "Summarize penguins", [model], opts)
+    assert receipt(c, unrelated)["outcome"] == "no_match"
+    {ambiguous, [_]} = run(c, "Exponential backoff archive", [model], opts)
+    assert receipt(c, ambiguous)["outcome"] == "no_match"
+    {:ok, _} = Relations.Stores.open(manager, "historical")
+    {busy, [_]} = run(c, @task, [model], opts)
+    assert busy.text == "unset"
+    assert receipt(c, busy)["outcome"] == "capacity"
+
+    if System.get_env("RELATIONS_MEMORY_REPORT") == "1" do
+      IO.puts(
+        JSON.encode!(%{
+          cold_total_us: elapsed,
+          route_us: route_us,
+          prepare_us: r["latency_us"],
+          added_bytes: r["added_bytes"]
+        })
+      )
+    end
+  end
+
+  test "a derived latest message cannot trigger recall for the previous task", c do
+    seed(c)
+
+    followup = fn req, _ ->
+      msg = Entry.new(:user, %{"text" => "Other task"}, meta: %{"synthetic" => true})
+      {:ok, %{req | entries: req.entries ++ [msg]}}
+    end
+
+    base = Harness.append_hooks(Harness.new(), prepare_next_turn: followup)
+    {:ok, h} = Harness.assemble(base, [{RelationsMemory, c.opts}])
+    {result, [request]} = run(c, @task, [Scripted.complete("ok")], harness: h)
+    assert receipt(c, result)["outcome"] == "no_query"
+    assert context_text(request) == ""
+  end
+
+  test "derived observations cannot become new passive evidence" do
+    refute Capture.eligible?(
+             Entry.new(:tool_result, %{"name" => "agent_memory", "output" => "old"})
+           )
+
+    refute Capture.eligible?(
+             Entry.new(:tool_result, %{
+               "name" => "lookup",
+               "output" => "old",
+               "metadata" => %{"evidence_origin" => "derived"}
+             })
+           )
+
+    refute Capture.eligible?(Entry.new(:user, %{"text" => "old"}, meta: %{"synthetic" => true}))
   end
 
   test "cancelling a pending lookup stops its worker before any provider dispatch", c do

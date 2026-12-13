@@ -53,7 +53,9 @@ defmodule RelationsMemory do
   defp prepare(request, context, opts) do
     with {:ok, previous} <- Session.document(context.session, @namespace) do
       start = System.monotonic_time(:microsecond)
-      trigger = Enum.find(Enum.reverse(request.entries), &Capture.eligible?/1)
+      # Never reach back past an ineligible input to route a previous task.
+      latest = Enum.find(Enum.reverse(request.entries), &(&1.type in [:user, :tool_result]))
+      trigger = if Capture.eligible?(latest), do: latest
 
       work = fn ->
         with {:ok, result} <- lookup(opts, context, trigger, previous.value || %{}),
@@ -72,6 +74,7 @@ defmodule RelationsMemory do
       receipt =
         Map.merge(receipt, %{
           "session_id" => context.session_id,
+          "request_id" => context.request_id,
           "trigger_id" => trigger && trigger.id,
           "trigger_type" => trigger && Atom.to_string(trigger.type),
           "latency_us" => System.monotonic_time(:microsecond) - start,
@@ -92,7 +95,7 @@ defmodule RelationsMemory do
 
   defp lookup(opts, context, trigger, prev) do
     with {:ok, scope, epoch, graph} when is_binary(scope) and is_binary(epoch) <-
-           opts.authorize.(context) do
+           opts.authorize.(Map.put(context, :recall_trigger, trigger)) do
       same_grant =
         prev["scope"] == scope and prev["epoch"] == epoch and
           prev["session_id"] == context.session_id
@@ -217,7 +220,7 @@ defmodule RelationsMemory do
   defp default_query(%{type: :user, payload: payload}), do: payload["text"]
   defp default_query(%{type: :tool_result, payload: payload}), do: payload["output"]
 
-  defp failed(reason) when reason in [:capacity, :timeout, :unauthorized],
+  defp failed(reason) when reason in [:capacity, :timeout, :unauthorized, :no_match],
     do: %{"outcome" => Atom.to_string(reason), "evidence" => nil}
 
   defp failed(_reason), do: %{"outcome" => "unavailable", "evidence" => nil}

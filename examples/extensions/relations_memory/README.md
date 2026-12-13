@@ -141,6 +141,9 @@ with the request snapshot and call
 `RelationsMemory.Receipts.delivered?(prepared, snapshot.payload)` to establish
 that those exact bytes reached the provider. A later hook can drop, rewrite
 or deny a proposed selection. A receipt alone establishes preparation.
+The request ID must match even when a retry sends identical bytes. Older
+receipts without request IDs can still be inspected but no longer verify
+delivery or permit automatic reuse.
 Retries reauthorize, match the prior dispatch to its prepared receipt, and
 reload the original bytes under the same grant and current budget. Past
 excerpts reside outside the conversation transcript, so compaction, a resumed
@@ -152,3 +155,92 @@ The pinned Relations revision supplies single-store lexical/hybrid search,
 source revisions, corrections and bounded workspace owners. Cross-store
 catalog routing over closed stores is pending upstream. This example opens
 only the project supplied by the host. [Relations recipes and ownership](https://github.com/houllette/relations/tree/2a54f6518c8512ed82484d557ebd806abca99358)
+
+## Cold lookup with a host directory
+
+For a small fixed deployment the host can route without a graph catalog.
+`RelationsMemory.Route.open/4` takes a manager, a list of
+`{project, store_id, required_terms}` tuples, the verified project and
+grant epoch, and `context.recall_trigger`. Use globally unique, public
+store IDs. Filter the directory by the verified project before matching
+terms. Open only a single unambiguous match. Use a capture callback that
+always returns `:skip` on this read path. Keep capture on a fixed,
+separately authorized store. Change the epoch whenever the directory or
+grant changes. The host coordinates safe closes.
+
+The cold test first closes three provisioned graphs, including an archive
+and another project's matching graph. The fresh backoff task starts with
+only the project and the host directory. With `max_open: 1` it selected
+`current`, supplied the corrected quartz citation and added 385 bytes.
+One macOS arm64 run spent 8,740 µs routing and opening, 14,172 µs in total
+preparation and 48,451 µs end to end. An ambiguous or unrelated task
+selected nothing. A busy slot returned `capacity`. The route uses
+preassigned terms. Discovering or ranking unknown closed graphs still
+requires an upstream catalog.
+
+## Keyed memory for an embedding application
+
+This separate Mix project supports the pinned Relations commit
+`2a54f6518c8512ed82484d557ebd806abca99358` and Relatex 0.3.0 with this
+Lemieux checkout on the platforms above. Other combinations are untested.
+Use a dedicated `Relations.Stores` manager in your host supervision tree.
+
+```elixir
+{:ok, owner} = Relations.Stores.start_link(
+  name: MyApp.MemoryGraphs, root: private_graph_root, max_open: 4,
+  relatex_options: [statement_timeout: 500, max_in_flight: 8]
+)
+
+{:ok, target} = Lemieux.Memory.new(
+  scope: {:agent, verified_identity},
+  backend: {RelationsMemory.Backend, MyApp.MemoryGraphs},
+  authorize: policy
+)
+```
+
+Use the grant with `Lemieux.Memory` or pass it as `:memory` to
+`Lemieux.Extensions.AgentMemory`. The scope hash selects one graph.
+A private `LemieuxMemory` node holds a versioned, checksummed document
+with the same key, revision and cleanup limits as the local project
+backend. One owner serializes reads and edits through Relatex transactions.
+This design rewrites the bounded document on change. It keeps withdrawable
+text out of immutable Relations passages and their search index. The host
+owns protection, backups, physical data retention and availability.
+Capacity returns `{:error, :busy}`, connection failure returns
+`{:error, :unavailable}` and an absent key returns `{:error, :not_found}`.
+Required recall blocks dispatch on any of these outcomes. There is no
+automatic fallback to another graph or directory.
+
+### Migrate a transcript-backed decision
+
+Pause writers, drain delayed deliveries and start with an empty graph.
+Select the same scope and TTL policy on both grants. The host verifies
+the original session identity, consent and the exact allowed redacted span.
+
+```elixir
+{:ok, [row]} = Lemieux.Memory.recall(local_grant, ["press"])
+{:ok, ^row} = RelationsMemory.Migration.copy(transcript_store, target, row)
+{:ok, [^row]} = Lemieux.Memory.recall(target, ["press"])
+```
+
+The copy rereads the source and checks the revision and expiry. Advance
+a durable host cursor only after the graph commits. The test kills a
+worker before acknowledgement, reopens the graph and retries the same
+row. A withdrawn source cannot be redelivered to restore the decision.
+The active-row migration omits historical tombstones and the local prune
+cutoff. Retire the old queue at cutover. To preserve that history or
+operator-only records, replay the host's original ordered write and
+withdrawal log instead. Verify every required batch before switching readers.
+Stop the example manager with `Supervisor.stop(owner)`.
+
+### Comparison
+
+The report command above also runs the same contract on both grants.
+In one macOS arm64 run, both returned quartz, withheld it after revocation
+on retry and completed all 20 warm reads. The local record occupied 462
+bytes and the closed graph files occupied 2,872 bytes. First reads took
+870 µs locally and 8,694 µs reopening the graph. Warm means were 608 µs
+and 191 µs respectively. These are single-record observations under test
+load, with logical file sizes and no throughput or uptime claim. Prefer the
+local backend for a standalone CLI. The graph adapter is useful when the
+host already operates a Relations store manager.

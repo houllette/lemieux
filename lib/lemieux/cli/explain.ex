@@ -23,6 +23,7 @@ defmodule Lemieux.CLI.Explain do
   """
   alias Lemieux.Agent.Definition
   alias Lemieux.CLI
+  alias Lemieux.CLI.AgentMemory
   alias Lemieux.CLI.Diagnostics
   alias Lemieux.CLI.Errors
   alias Lemieux.CLI.ExtensionExperience
@@ -43,16 +44,20 @@ defmodule Lemieux.CLI.Explain do
   # A declaration is meaningful even on a machine missing the host. Avoid
   # provider discovery, workspace code and extension initialization here.
   defp explain(options, opts, [dir]) do
-    if options.argv == [] and Keyword.drop(options.given, [:agent, :config]) == [] do
-      case Definition.describe(dir, Keyword.get(opts, :channel_bindings, [])) do
-        {:ok, report} ->
-          IO.puts(Sanitize.json(JSON.encode!(report)))
+    if options.argv == [] and
+         Keyword.drop(options.given, [:agent, :config] ++ Options.memory_flags()) == [] do
+      with {:ok, memory} <- AgentMemory.definition(options),
+           {:ok, report} <- Definition.describe(dir, Keyword.get(opts, :channel_bindings, [])) do
+        IO.puts(Sanitize.json(JSON.encode!(Map.put(report, "agent_memory", memory))))
+      else
+        {:error, reason} when is_binary(reason) ->
+          fail(reason, opts)
 
         {:error, {path, reason}} ->
           fail("Cannot load --agent file #{inspect(path)}: #{inspect(reason)}", opts)
       end
     else
-      fail("--agent accepts only a directory and optional --config", opts)
+      fail("--agent accepts only a directory, optional --config and explicit memory inputs", opts)
     end
   end
 

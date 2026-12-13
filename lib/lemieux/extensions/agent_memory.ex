@@ -23,7 +23,8 @@ defmodule Lemieux.Extensions.AgentMemory do
   150) to bound preparation. Set `access: :read_only` to disable mutations.
   For a host-bound durable policy, pass a `Lemieux.Memory` grant as `:memory`
   in place of `:directory`. Its policy governs durable records. Session
-  storage remains local. Manage named grants through the host API.
+  storage remains local. With required read-only keys, set `:context_only`
+  to supply just those keys without adding tools or commands. Manage named grants through the host API.
 
   Receipts use `Lemieux.Extensions.SourceMemory`. Forgetting changes future
   recall; the original transcript and earlier dispatches have their own lifetime.
@@ -48,6 +49,7 @@ defmodule Lemieux.Extensions.AgentMemory do
              :mode,
              :directory,
              :memory,
+             context_only: false,
              recall_keys: [],
              commands: [],
              access: :read_write,
@@ -58,12 +60,12 @@ defmodule Lemieux.Extensions.AgentMemory do
          mode when mode in [:session, :project] <- opts[:mode],
          true <- valid_target?(mode, opts[:directory], opts[:memory], opts[:commands]),
          true <- valid_keys?(mode, opts[:recall_keys]),
-         true <- is_list(opts[:commands]),
+         true <- is_list(opts[:commands]) and valid_context?(opts),
          true <- opts[:access] in [:read_only, :read_write],
          true <- is_boolean(opts[:required]) and (not opts[:required] or opts[:recall_keys] != []),
          true <- is_nil(opts[:max_bytes]) or opts[:max_bytes] in 1..65_536,
          true <- opts[:timeout_ms] in 1..10_000,
-         :ok <- supported(mode) do
+         :ok <- supported(mode, opts[:memory]) do
       {:ok,
        %{
          tool: %Tool{
@@ -72,6 +74,7 @@ defmodule Lemieux.Extensions.AgentMemory do
            access: access(opts),
            memory: opts[:memory]
          },
+         context_only: opts[:context_only],
          required: opts[:required],
          max_bytes: opts[:max_bytes] || if(opts[:recall_keys] == [], do: 2048, else: 16_384),
          timeout_ms: opts[:timeout_ms],
@@ -84,7 +87,16 @@ defmodule Lemieux.Extensions.AgentMemory do
     end
   end
 
+  defp valid_context?(opts) do
+    opts[:context_only] == false or
+      (opts[:context_only] == true and opts[:access] == :read_only and
+         opts[:required] == true and opts[:commands] == [])
+  end
+
   @impl true
+  def apply(harness, %{context_only: true} = state),
+    do: Harness.append_hooks(harness, prepare_next_turn: &prepare(&1, &2, state))
+
   def apply(harness, state) do
     equipped =
       harness
@@ -109,9 +121,11 @@ defmodule Lemieux.Extensions.AgentMemory do
   @spec valid_key?(key :: term()) :: boolean()
   defdelegate valid_key?(key), to: Storage
 
-  defp supported(:session), do: :ok
+  defp supported(:session, _), do: :ok
 
-  defp supported(:project),
+  defp supported(:project, %Memory{target: {:backend, _, _}}), do: :ok
+
+  defp supported(:project, _),
     do: if(Index.disk_supported?(), do: :ok, else: {:error, :unsupported_platform})
 
   defp valid_target?(:session, nil, nil, _), do: true
@@ -120,6 +134,7 @@ defmodule Lemieux.Extensions.AgentMemory do
     do: is_binary(directory) and Path.type(directory) == :absolute
 
   defp valid_target?(:project, nil, %Memory{target: {:project, _}}, []), do: true
+  defp valid_target?(:project, nil, %Memory{target: {:backend, _, _}}, []), do: true
   defp valid_target?(_, _, _, _), do: false
 
   defp access(opts) do
@@ -269,9 +284,10 @@ defmodule Lemieux.Extensions.AgentMemory do
       max_bytes: state.max_bytes,
       timeout_ms: state.timeout_ms,
       authorize: fn context ->
-        if state.tool in request.tools and permitted?(state.tool, lifetime, keys, context),
-          do: {:ok, scope, "agent-memory-v1", nil},
-          else: :deny
+        if (state.context_only or state.tool in request.tools) and
+             permitted?(state.tool, lifetime, keys, context),
+           do: {:ok, scope, "agent-memory-v1", nil},
+           else: :deny
       end,
       select: fn _trigger, _ctx -> {:ok, keys} end,
       lookup: fn ^scope, batch, nil -> Memory.recall(memory, batch) end
