@@ -462,7 +462,7 @@ defmodule Lemieux.Scripts.CheckLinks do
         |> String.replace_suffix(".git", "")
         |> String.downcase()
 
-      if name in ~w(lemieux relations),
+      if name in ~w(lemieux lemieux_arcana relations),
         do: acc,
         else:
           finding(
