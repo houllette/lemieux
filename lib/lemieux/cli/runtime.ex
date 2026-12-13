@@ -109,8 +109,8 @@ defmodule Lemieux.CLI.Runtime do
   ## Model routes
 
   The provider `lmx` builds is the direct `req_llm` connection, with every
-  registered model route beside it (`Lemieux.CLI.Routes`): Ixway when it is
-  configured, and the routes the loaded extensions offer
+  registered model route beside it (`Lemieux.CLI.Routes`). These include
+  configured Ixway and Codex Pooler routes and any extension routes
   (`Lemieux.Extension.Routes`). A model's name chooses among them —
   `ixway:team/coding`, `relay:qwen3-32b`, `anthropic:claude-sonnet-5` — and a
   request never crosses from one to another (`Lemieux.CLI.ProviderMux`).
@@ -1926,15 +1926,21 @@ defmodule Lemieux.CLI.Runtime do
   Builds the TUI connection: the direct providers with configured
   credentials beside every registered route, so a person can switch between
   them with `/provider`, and a shared key blocked from advertising a second
-  provider.
+  provider. Called in the startup task because a configured pool can
+  require a catalogue request for the picker.
   """
   @spec tui_provider(options :: Options.t(), routes :: Routes.t()) :: Lemieux.Provider.t()
   def tui_provider(%Options{} = options, routes) when is_list(routes) do
     direct = direct_provider(options)
 
     case {routes, shadowed_providers(options.config)} do
-      {[], []} -> direct
-      {routes, blocked} -> ProviderMux.new(routes, direct, blocked_providers: blocked)
+      {[], []} ->
+        direct
+
+      {routes, blocked} ->
+        ProviderMux.new(Routes.for_picker(routes, options.model), direct,
+          blocked_providers: blocked
+        )
     end
   end
 

@@ -9,6 +9,10 @@ API.
 
 ## Unreleased
 
+- [Codex Pooler](docs/providers.md#use-codex-pooler) is available in `lmx`
+  and through `Lemieux.CodexPooler.provider/2`. Configure
+  `providers.codex_pooler` to discover models and stream tool calls through
+  your pool. Extensions using the route name `codex_pooler` must rename it.
 - New standard interactive sessions start with [session memory](docs/agent-memory.md).
   Use `--agent-memory off` to omit it. Headless runs still start with memory
   off. Durable project storage, automatic project lookup and embedding

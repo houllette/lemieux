@@ -3,11 +3,12 @@ defmodule Lemieux.CLI.Routes do
   The model routes one `lmx` invocation can send requests through, by name.
 
   A route (`Lemieux.Provider.Route`) owns a catalogue and a destination; this
-  is the host's list of them. The shipped gateway, `Lemieux.Ixway`, is
-  registered here as `ixway` when `--ixway`, `LMX_IXWAY_URL` or the config
-  file's `ixway` section configures it, and every extension `lmx` loaded
+  is the host's list of them. `Lemieux.Ixway` registers as `ixway`
+  when `--ixway`, `LMX_IXWAY_URL` or the config
+  file's `ixway` section configures it. `providers.codex_pooler` adds
+  `Lemieux.CodexPooler` under its own name. Every extension `lmx` loaded
   that offers routes (`Lemieux.Extension.Routes`) has them registered after
-  it, in loading order. From here on the two are indistinguishable:
+  the built-in routes, in loading order. All use the same path.
   `Lemieux.CLI.Runtime` wraps each in the adapter with this host's timeouts,
   `Lemieux.CLI.ProviderMux` dispatches a session's requests to one by the
   model's name, `Lemieux.Providers.ReqLLM.prepare/2` resolves `NAME:@default`
@@ -21,7 +22,7 @@ defmodule Lemieux.CLI.Routes do
   Where a session's requests go is this host's authority, not the
   harness's (`Lemieux.Harness` says why), so an extension *offers* a route
   and this module decides whether it is registered: a valid name that is not
-  one of `req_llm`'s providers, not `ixway` and not already taken, and a
+  one of `req_llm`'s providers, a built-in route or already taken, and a
   module that implements the route behaviour. The adapter around it is built
   here, with the same `receive_timeout` and `stream_idle_timeout` the direct
   connection gets, so an extension cannot hand the host a provider of its
@@ -44,6 +45,7 @@ defmodule Lemieux.CLI.Routes do
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Extensions, as: LoadedExtensions
   alias Lemieux.CLI.Options
+  alias Lemieux.CodexPooler
   alias Lemieux.Extension.Routes, as: Offered
   alias Lemieux.Ixway
   alias Lemieux.ModelCatalog
@@ -58,17 +60,51 @@ defmodule Lemieux.CLI.Routes do
   # these two values.
   @adapter_options [receive_timeout: :infinity, stream_idle_timeout: :timer.minutes(5)]
 
-  @reserved ["ixway"]
+  @reserved %{"ixway" => Ixway, "codex_pooler" => CodexPooler}
+
+  @doc "Whether this name belongs to a shipped route even when it is unconfigured."
+  @spec builtin_name?(name :: String.t() | nil) :: boolean()
+  def builtin_name?(name), do: Map.has_key?(@reserved, name)
+
+  @doc "The built-in routes configured for this invocation, without discovery."
+  @spec builtin(options :: Options.t()) :: t()
+  def builtin(%Options{} = options) do
+    routes = if options.ixway, do: [{"ixway", ixway(options)}], else: []
+
+    case Config.get(options.config, "providers", %{})["codex_pooler"] do
+      nil ->
+        routes
+
+      pool ->
+        {:ok, _started} = Application.ensure_all_started(:req_llm)
+        key = System.get_env("CODEX_POOLER_API_KEY") || pool["api_key"]
+        connection = [base_url: pool["base_url"], api_key: key]
+        routes ++ [{"codex_pooler", CodexPooler.provider(connection, adapter_options(options))}]
+    end
+  end
 
   @doc """
-  The routes `lmx` ships: Ixway under `ixway`, when the options configure
-  an instance; otherwise none.
+  Loads the pool catalogue once in the screen's provider discovery task
+  when opening on a different model. Otherwise every synchronous session
+  query for picker choices would wait on the pool, even on other providers.
+  Leave an unreachable pool out of this picker. Starting on the pool goes
+  through ordinary route preparation so failures reach the user.
   """
-  @spec builtin(options :: Options.t()) :: t()
-  def builtin(%Options{ixway: endpoint} = options) when is_binary(endpoint),
-    do: [{"ixway", ixway(options)}]
+  @spec for_picker(routes :: t(), model :: String.t()) :: t()
+  def for_picker(routes, "codex_pooler:" <> _id), do: routes
 
-  def builtin(%Options{}), do: []
+  def for_picker(routes, _model) do
+    Enum.flat_map(routes, fn
+      {"codex_pooler", provider} ->
+        case Adapter.ready(provider) do
+          {:ok, ready} -> [{"codex_pooler", ready}]
+          {:error, _reason} -> []
+        end
+
+      other ->
+        [other]
+    end)
+  end
 
   @doc """
   The Ixway connection the options describe, routed through this host's
@@ -99,10 +135,9 @@ defmodule Lemieux.CLI.Routes do
           {:ok, t()} | {:error, String.t()}
   def register(%Options{} = options, loaded) when is_list(loaded) do
     builtin = builtin(options)
-    sources = Map.new(builtin, fn {name, _provider} -> {name, "Lemieux.Ixway"} end)
 
     loaded
-    |> Enum.reduce_while({:ok, builtin, sources}, fn
+    |> Enum.reduce_while({:ok, builtin, %{}}, fn
       %{routes: nil}, acc ->
         {:cont, acc}
 
@@ -153,8 +188,12 @@ defmodule Lemieux.CLI.Routes do
 
   @doc "The sentence for a `--router NAME` that names no registered route, and what would register one."
   @spec unregistered(name :: String.t(), routes :: t()) :: String.t()
+  def unregistered("codex_pooler", _routes),
+    do:
+      "Configure providers.codex_pooler.base_url and a pool key (CODEX_POOLER_API_KEY or providers.codex_pooler.api_key)."
+
   def unregistered(name, routes) when is_binary(name) and is_list(routes) do
-    "no model route named #{name} is registered: --router/LMX_ROUTER takes direct, ixway " <>
+    "no model route named #{name} is registered: --router/LMX_ROUTER takes direct, ixway, codex_pooler " <>
       "or the name of a route an extension registers (one that exports routes/1, selected " <>
       "with --extension NAME, --extension-dir PATH or the config file's \"extensions\")" <>
       known(routes)
@@ -192,11 +231,10 @@ defmodule Lemieux.CLI.Routes do
 
   defp admit([%{name: name, route: route} | rest], source, routes, sources, options) do
     cond do
-      name in @reserved ->
+      builtin_name?(name) ->
         {:halt,
          {:error,
-          "#{source} offers a route named #{name}, which belongs to Lemieux.Ixway; give the " <>
-            "route a name of its own"}}
+          "#{source} offers a route named #{name}, which belongs to #{inspect(@reserved[name])}; give the route a name of its own"}}
 
       Map.has_key?(sources, name) ->
         {:halt,

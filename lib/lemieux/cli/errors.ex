@@ -126,6 +126,8 @@ defmodule Lemieux.CLI.Errors do
   # `/provider` switches providers and saves no key. The provider panel
   # (`Lemieux.TUI.FirstRun`) does, and it opens whenever the terminal UI
   # starts on a model whose key it cannot find.
+  def describe({:missing_api_key, "codex_pooler", hint}, _context), do: hint
+
   def describe({:missing_api_key, provider, _hint}, _context) do
     "no API key for #{provider}: set #{key_variable(provider)}, or choose another model " <>
       "with --model (the terminal UI asks for a key it cannot find when it starts, and can " <>

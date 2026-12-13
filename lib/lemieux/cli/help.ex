@@ -266,7 +266,7 @@ defmodule Lemieux.CLI.Help do
     takes. An empty api_key is a placeholder: named at startup, ignored.
 
       model                 the model new sessions start with
-      providers.NAME        api_key, model, effort for one provider
+      providers.NAME        api_key, base_url, model, effort for one provider
       scout_model           the model the repository scout runs on
       permissions           see lmx help permissions (auto by default)
       sandbox               see lmx help sandbox (off by default)
@@ -339,6 +339,10 @@ defmodule Lemieux.CLI.Help do
     uses the first row.
 
     #{rows}
+
+    For Codex Pooler set providers.codex_pooler.base_url to the /v1 URL
+    and save providers.codex_pooler.api_key or set CODEX_POOLER_API_KEY.
+    Use --router codex_pooler --model codex_pooler:ID with a listed model.
 
     --prompt-caching MODE overrides "prompt_caching" for this run.
     auto (default) reuses stable prefixes. provider_default leaves caching

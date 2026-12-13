@@ -390,7 +390,7 @@ defmodule Lemieux.MixProject do
           ~r/^Lemieux\.(Tool|Tools|Environment|WebSearch|WebFetch|Background)/
         ],
         "Providers and routing": [
-          ~r/^Lemieux\.(Provider|ProviderLimiter|Providers|ModelSpec|ModelCatalog|Ixway)/
+          ~r/^Lemieux\.(Provider|ProviderLimiter|Providers|ModelSpec|ModelCatalog|CodexPooler|Ixway)/
         ],
         "Subagents (delegation)": [~r/^Lemieux\.(Subagent|Progress)/],
         "MCP integration": [~r/^Lemieux\.MCP/],

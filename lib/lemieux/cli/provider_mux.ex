@@ -31,6 +31,7 @@ defmodule Lemieux.CLI.ProviderMux do
 
   @behaviour Lemieux.Provider
 
+  alias Lemieux.CLI.Routes
   alias Lemieux.ModelSpec
   alias Lemieux.Provider
   alias Lemieux.Providers.ReqLLM, as: Adapter
@@ -47,12 +48,6 @@ defmodule Lemieux.CLI.ProviderMux do
           direct: Provider.t(),
           blocked_providers: MapSet.t(String.t())
         }
-
-  # The one route name a person can type into a session that holds no such
-  # route — the shipped gateway's, which the documentation names — is
-  # answered as a provider that is not available here, rather than handed
-  # to the direct connection to say it has never heard of the provider.
-  @reserved ["ixway"]
 
   @doc "Combines the registered routes, in order, with the direct connection."
   @spec new(routes :: [route()], direct :: Provider.t(), opts :: keyword()) :: Provider.t()
@@ -153,7 +148,7 @@ defmodule Lemieux.CLI.ProviderMux do
       end)
 
     direct_models =
-      if is_nil(asked) or not route?(state, asked),
+      if is_nil(asked) or not (Routes.builtin_name?(asked) or route?(state, asked)),
         do: direct |> Provider.available_models(opts) |> Enum.reject(&blocked?(state, &1)),
         else: []
 
@@ -250,7 +245,9 @@ defmodule Lemieux.CLI.ProviderMux do
 
   defp blocked?(%__MODULE__{blocked_providers: blocked} = state, model) do
     provider = ModelSpec.provider(model)
-    MapSet.member?(blocked, provider) or (provider in @reserved and not route?(state, provider))
+
+    MapSet.member?(blocked, provider) or
+      (Routes.builtin_name?(provider) and not route?(state, provider))
   end
 
   defp connection(%__MODULE__{routes: routes, direct: direct}, model) when is_binary(model) do

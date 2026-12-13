@@ -118,6 +118,67 @@ to look around first.`
 session or transcript exists, and its message names what to set. [Your first
 session](getting-started.md) walks through the first run.
 
+## Use Codex Pooler
+
+Add a `codex_pooler` entry to the existing `providers` object in
+`~/.lmx/config.json`. Use your gateway's [OpenAI-compatible API URL](https://www.codex-pooler.com/docs/clients/openai-compatible/)
+ending in `/v1`. A reverse proxy prefix is fine. Use HTTPS for a remote pool.
+
+```json
+{
+  "providers": {
+    "codex_pooler": {
+      "base_url": "https://pool.example.com/v1",
+      "api_key": "YOUR_POOL_API_KEY"
+    }
+  }
+}
+```
+
+Keep the file private with `chmod 600 ~/.lmx/config.json`. You can omit
+`api_key` and set `CODEX_POOLER_API_KEY` instead. That variable wins over the
+saved key, and setting it to an empty string disables the saved key.
+The pool has its own credentials and destination. Direct `openai:` models
+and your local `openai_codex:` sign-in keep their existing settings.
+
+Run `lmx explain --router codex_pooler` to check discovery without spending
+model quota. With one tool-capable streaming model, `lmx` selects it.
+With several, it asks you to choose and shows example IDs from your pool.
+Use an advertised ID in place of `gpt-6-luna` below.
+
+```sh
+lmx explain --router codex_pooler --model codex_pooler:gpt-6-luna
+lmx --router codex_pooler --model codex_pooler:gpt-6-luna
+```
+
+In the terminal UI, use `/provider codex_pooler` to switch and `/model` to
+see the choices. The picker loads the pool's catalogue once at startup,
+including when you start on another provider. If discovery fails, other
+providers stay available. Restart after a key or catalogue change. To pin a
+choice, add `"model": "codex_pooler:gpt-6-luna"` inside the pool entry.
+[Model precedence](configuration.md#models-and-providers) applies.
+
+The route checks `GET /v1/models` with the pool key, uses each model's
+`context_length` when supplied and excludes models marked as unable to
+stream or use the session's tools. ReqLLM streams `POST /v1/responses`
+with `store: false` and replays tool calls and results from the transcript.
+Automatic prompt caching sends an opaque session key. Token usage is
+recorded. The pool supplies no price estimate, so use request limits or
+pool quotas when a dollar budget would block an unpriced request.
+
+For an embedded session, pass the prepared provider and resolved model
+to `Lemieux.start_session/1`.
+
+```elixir
+pool = Lemieux.CodexPooler.provider(
+  base_url: "https://pool.example.com/v1",
+  api_key: System.fetch_env!("CODEX_POOLER_API_KEY")
+)
+
+{:ok, provider, model} =
+  Lemieux.Providers.ReqLLM.prepare(pool, "codex_pooler:gpt-6-luna")
+```
+
 ## Use an existing Codex sign-in
 
 `lmx` can borrow a usable local Codex sign-in for the `openai_codex` provider.
@@ -360,8 +421,8 @@ reasoning-effort menu are, and what model specification and request options
 each request goes out with. The adapter still encodes and streams every
 request through `req_llm`. A route excludes direct credentials, base URLs and
 transport routes, so a routed provider cannot fall back to a direct provider.
-`Lemieux.Ixway` is the shipped route and builds the pair itself through
-`Lemieux.Ixway.provider/2`; the adapter does not name it.
+`Lemieux.Ixway.provider/2` and `Lemieux.CodexPooler.provider/2` each
+build their own pair. The adapter works with either through the behaviour.
 
 A route's failures are its own typed terms and pass through unchanged. One a
 person will read should describe itself — an exception whose `message/1` is
@@ -378,7 +439,7 @@ uses — ready, resolve `NAME:@default`, check the model — and
 
 In `lmx`, a route is **registered under a name** and the name is the
 provider prefix of its models (`Lemieux.CLI.Routes`). Ixway is registered as
-`ixway` when it is configured, and an extension `lmx` loads can register
+`ixway` when configured, [Codex Pooler](#use-codex-pooler) as `codex_pooler`, and an extension `lmx` loads can register
 routes of its own by exporting `routes/1` (`Lemieux.Extension.Routes`), with
 no second binary: [Adding a model route](extensions.md#adding-a-model-route)
 is the example. Both kinds then go through the same host code: the
@@ -410,6 +471,7 @@ Which provider paths the test suite exercises:
 | --- | --- | --- | --- |
 | Anthropic | Yes | Yes | The main development path; exercises tools, usage and thinking continuation |
 | OpenAI | Yes | Yes | Same Lemieux provider module and transcript |
+| Codex Pooler | Discovery and streamed tool round trip | No | Key-scoped catalogue and stateless OpenAI Responses |
 | Google | Yes | Yes | `GOOGLE_API_KEY` |
 | Z.AI Coding Plan | Shared ReqLLM fixtures | Yes | `zai_coding_plan:glm-5.3` uses `ZAI_API_KEY` and ReqLLM's dedicated Coding Plan transport |
 | Ollama | Yes | When a local server has a model | `lmx` asks the daemon for the window it serves; set `OLLAMA_CONTEXT_LENGTH` to 32768 or more (65536 recommended) |
