@@ -30,6 +30,12 @@ defmodule Lmx.MixProject do
 
   defp deps do
     [
+      # Override both Lemieux's and the bundled extension's Hex requirements.
+      # mix deps.drift checks this revision against the checkout.
+      {:req_llm,
+       github: "agentjido/req_llm",
+       ref: "580b9dc16d55f7503e3a800c08d21cbcf23df7e6",
+       override: true},
       {:lemieux, path: "../..", override: true},
       # Bundled with lmx and disclosed in its README: it sends conversation
       # excerpts to a System One provider only once one is configured.

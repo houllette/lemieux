@@ -117,6 +117,8 @@ defmodule Lemieux.MixProject do
   def cli do
     [
       preferred_envs: [
+        "hex.build": :prod,
+        "hex.publish": :prod,
         precommit: :test,
         "precommit.full": :test,
         ci: :test,
@@ -142,13 +144,28 @@ defmodule Lemieux.MixProject do
   defp plt_dir,
     do: "_build/plts/otp-#{System.otp_release()}-#{:erlang.phash2(:code.root_dir())}"
 
+  # Hex cannot publish a Git dependency. Keep the library's production
+  # requirement usable by embedders while the checkout and standalone lmx
+  # exercise the same pre-release revision. Remove both pins on the next
+  # ReqLLM release with persistent reasoning.
+  defp req_llm do
+    if Mix.env() == :prod do
+      {:req_llm, "~> 1.32"}
+    else
+      {:req_llm,
+       github: "agentjido/req_llm",
+       ref: "580b9dc16d55f7503e3a800c08d21cbcf23df7e6",
+       override: true}
+    end
+  end
+
   defp deps do
     [
       # The only provider seam there is. Every model call in this library goes
       # through req_llm; hand-rolled provider adapters are out of scope by
       # decision, so "add a provider" is an upstream concern rather than a
       # module in this tree.
-      {:req_llm, "~> 1.32"},
+      req_llm(),
       # Already in the tree through req_llm, and declared here because the MCP
       # client's HTTP transport calls it directly. Depending on a transitive
       # dependency works right up until the package that brought it swaps it

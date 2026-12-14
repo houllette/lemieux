@@ -52,6 +52,37 @@ in, so a repository you open cannot supply a key or change where requests
 go. A source checkout run (`mise exec -- mix lmx`) still loads that
 checkout's own `.env`.
 
+### Persistent reasoning with GPT-6.3 Astra
+
+In a source checkout or an `lmx` build from this revision, select OpenAI
+with `/provider openai`, then enter these commands in the terminal UI.
+
+```text
+/model gpt-6.3-astra
+/effort persistent
+```
+
+Use `/effort default` to turn it off, or choose `low`, `medium`, `high`,
+`xhigh` or `max` for fixed effort. To start new sessions in persistent
+mode, set `providers.openai.model` to `"openai:gpt-6.3-astra"` and
+`providers.openai.effort` to `"persistent"` in your
+[configuration](configuration.md#models-and-providers). The effort preference applies
+to the whole provider. Clear it before starting on an unsupported model.
+
+Persistent reasoning is an opt-in OpenAI Responses beta. It can use more
+tokens. OpenAI provides a clock and a 24-hour deadline that includes time
+spent waiting for tools. The session still runs in the foreground with its
+usual budgets, approvals and timeouts. Lemieux requests `store: false`
+and keeps the ordered output, including encrypted reasoning and timing
+items, in the local transcript for tool calls and resume. The Codex
+subscription route has its own options and does not offer this mode.
+
+The checkout and standalone host pin [ReqLLM source](https://github.com/agentjido/req_llm/commit/580b9dc16d55f7503e3a800c08d21cbcf23df7e6)
+while the Hex library keeps its published dependency range. Embedders
+can select the same revision in their own Mix dependencies with
+`{:req_llm, github: "agentjido/req_llm", ref: "580b9dc16d55f7503e3a800c08d21cbcf23df7e6", override: true}`
+and start a session with `model: "openai:gpt-6.3-astra", reasoning_effort: "persistent"`.
+
 ### Which model lmx starts on
 
 When nothing above names a model, `lmx` tries these in order:

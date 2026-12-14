@@ -123,10 +123,14 @@ defmodule PortableAssetDemo do
     checkout = Path.expand("..", __DIR__)
     File.cp!(Path.join(checkout, "mix.lock"), Path.join(consumer, "mix.lock"))
 
+    # This consumer uses the checkout's lock and deps directory. Carry its
+    # ReqLLM source too, so deps.get cannot replace a Git pin with Hex.
+    req_llm = List.keyfind(Mix.Project.config()[:deps], :req_llm, 0)
+
     File.write!(Path.join(consumer, "mix.exs"), """
     defmodule PortableConsumer.MixProject do
       use Mix.Project
-      def project, do: [app: :portable_consumer, version: "0.1.0", deps: [{:portable_procedure, path: #{inspect(package)}}]]
+      def project, do: [app: :portable_consumer, version: "0.1.0", deps: [{:portable_procedure, path: #{inspect(package)}}, #{inspect(req_llm)}]]
     end
     """)
 

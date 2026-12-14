@@ -9,6 +9,9 @@ API.
 
 ## Unreleased
 
+- The checkout and standalone `lmx` use the December model catalog and
+  support [persistent reasoning](docs/providers.md#persistent-reasoning-with-gpt-63-astra)
+  with `openai:gpt-6.3-astra`. Select `/effort persistent` to opt in.
 - [Codex Pooler](docs/providers.md#use-codex-pooler) is available in `lmx`
   and through `Lemieux.CodexPooler.provider/2`. Configure
   `providers.codex_pooler` to discover models and stream tool calls through

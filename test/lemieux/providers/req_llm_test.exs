@@ -906,6 +906,14 @@ defmodule Lemieux.Providers.ReqLLMTest do
       assert :ok == ReqLLMProvider.check_tools(model, Request.new("m"))
     end
 
+    test "chat-only sessions can select a catalog model that cannot take tools" do
+      provider = ReqLLMProvider.new(api_key: "fixture")
+      assert :ok = Provider.validate_model(provider, "openai:gpt-4", [])
+
+      assert {:error, {:tools_unsupported, "gpt-4", _}} =
+               Provider.validate_model(provider, "openai:gpt-4", [Lemieux.Tools.Read])
+    end
+
     test "an unresolvable model is named, not attempted" do
       provider = ReqLLMProvider.new()
 

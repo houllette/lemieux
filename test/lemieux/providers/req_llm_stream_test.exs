@@ -508,10 +508,10 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
   end
 
   describe "a stream that broke off" do
-    test "Anthropic's error event mid-answer is an interrupted, retryable failure" do
-      # Anthropic sends `event: error` and closes the stream; ReqLLM's decoder
-      # skips the event, so without this check the fragment below would have
-      # been recorded as a complete answer.
+    @tag :tmp_dir
+    test "an Anthropic overload keeps the partial answer and the typed retryable error", %{
+      tmp_dir: dir
+    } do
       owner = self()
 
       events = [
@@ -526,16 +526,36 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
 
       provider = anthropic(owner, 200, sse(events))
 
-      assert {:error, %Interrupted{provider: "anthropic"} = reason} =
-               Provider.run(provider, claude_request(), &send(owner, &1))
+      runtime = Module.concat(__MODULE__, OverloadRuntime)
+      start_supervised!({Lemieux.Supervisor, name: runtime})
+      store = JSONL.new(dir)
 
+      assert {:ok, session} =
+               Lemieux.start_session(
+                 supervisor: runtime,
+                 store: store,
+                 provider: provider,
+                 model: claude_request().model,
+                 tools: [],
+                 provider_retry: false,
+                 subscriber: self()
+               )
+
+      id = Lemieux.Session.id(session)
+      assert :ok = Lemieux.Session.prompt(session, "Say something.")
+      assert_receive {:lemieux, ^id, {:text_delta, %{text: "Half an ans"}}}
+      assert_receive {:lemieux, ^id, {:error, %ReqLLM.Error.API.Request{} = reason}}
+      assert ProviderError.code(reason) == "overloaded_error"
       assert ProviderError.category(reason) == :server
       assert ProviderError.transient?(reason)
+      assert ProviderError.retryable?(reason)
+      assert_receive {:lemieux, ^id, {:finished, :error}}
 
-      assert_receive {:text_delta, "Half an ans"}
-      # What arrived is kept, marked, for the transcript and for a retry to skip.
-      assert_receive {:message, %{"partial" => true, "content" => [%{"text" => "Half an ans"}]}}
-      refute_receive {:done, _stop}
+      # On a typed stream error ReqLLM returns no assembled message. The
+      # turn still checkpoints the deltas and marks them partial for retry.
+      assert {:ok, entries} = Lemieux.Store.read(store, id)
+      assert [answer] = Enum.filter(entries, &(&1.type == :assistant))
+      assert %{"partial" => true, "content" => [%{"text" => "Half an ans"}]} = answer.payload
     end
 
     test "a complete Anthropic answer is not mistaken for one" do

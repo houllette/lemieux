@@ -43,6 +43,9 @@ defmodule Lmx.NoticesTest do
 
     package_names = Enum.map(inventory.packages, & &1.name)
     assert "req_llm" in package_names
+    ref = Mix.Project.config()[:deps][:req_llm][:ref]
+    assert text =~ "https://github.com/agentjido/req_llm/tree/#{ref}"
+    assert text =~ "Copyright 2026 Mike Hostetler"
     assert "ex_ratatui" in package_names
     assert "ascii" in package_names
     assert text =~ "Copyright (c) 2026 bas3line"
