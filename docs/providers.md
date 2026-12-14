@@ -52,10 +52,12 @@ in, so a repository you open cannot supply a key or change where requests
 go. A source checkout run (`mise exec -- mix lmx`) still loads that
 checkout's own `.env`.
 
+<a id="persistent-reasoning-with-gpt-63-astra"></a>
+
 ### Persistent reasoning with GPT-6.3 Astra
 
-In a source checkout or an `lmx` build from this revision, select OpenAI
-with `/provider openai`, then enter these commands in the terminal UI.
+In `lmx` 1.5.0, select OpenAI with `/provider openai`, then enter these
+commands in the terminal UI.
 
 ```text
 /model gpt-6.3-astra

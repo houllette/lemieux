@@ -241,7 +241,7 @@ numbers in it were measured, and each says where.
 
 ```elixir
 # mix.exs
-{:lemieux, "~> 1.4"}
+{:lemieux, "~> 1.5"}
 ```
 
 Lemieux needs Elixir 1.19 or later, `req_llm ~> 1.32` and `req ~> 0.7`.
@@ -305,7 +305,7 @@ control should never load it; the installed `lmx` turns it off for that
 reason. In Livebook or a script, pass the same setting to `Mix.install/2`:
 
 ```elixir
-Mix.install([{:lemieux, "~> 1.4"}], config: [req_llm: [load_dotenv: false]])
+Mix.install([{:lemieux, "~> 1.5"}], config: [req_llm: [load_dotenv: false]])
 ```
 
 With the default subagent admission, a runtime can run 8 delegated children

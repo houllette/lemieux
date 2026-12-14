@@ -20,7 +20,7 @@ the repository root unless they start with `cd dist/lmx`.
 On your trusted macOS or Linux machine, from the repository root:
 
 ```sh
-./scripts/release.sh 1.4.0 /Volumes/LMX-KEYS/lmx-release.key
+./scripts/release.sh 1.5.0 /Volumes/LMX-KEYS/lmx-release.key
 ```
 
 Pass the prepared stable version and the existing signing key. A leading `v`
@@ -101,7 +101,7 @@ Workflow waits default to four hours each; `--timeout SECONDS` accepts 60 throug
 86400. A failed workflow stops with its URL. To retry its failed jobs once:
 
 ```sh
-./scripts/release.sh 1.4.0 /Volumes/LMX-KEYS/lmx-release.key --retry-failed
+./scripts/release.sh 1.5.0 /Volumes/LMX-KEYS/lmx-release.key --retry-failed
 ```
 
 Human terminal/provider [qualification](#qualification) remains the maintainer's
@@ -668,9 +668,13 @@ would be published. Publish from a fresh clone of the tag:
    ```sh
    git clone --branch vX.Y.Z --depth 1 https://github.com/houllette/lemieux.git /tmp/lemieux-vX.Y.Z
    cd /tmp/lemieux-vX.Y.Z
-   mise install && mise exec -- mix deps.get
+   mise install && MIX_ENV=package mise exec -- mix deps.get
    git status --short --ignored    # nothing but deps/ and _build/
    ```
+
+   The `:package` environment keeps its Hex dependencies and lock in
+   `_build/package` so the Git revision used by the development checkout
+   stays intact. Both `hex.build` and `hex.publish` select it by default.
 
 2. Build the package and compare its files with what Git tracks:
 
@@ -692,7 +696,7 @@ would be published. Publish from a fresh clone of the tag:
    (cd "$check" && git init -q && git add -A && scripts/check_public_text.sh)
    ```
 
-4. Rehearse: `mise exec -- mix hex.publish --dry-run` builds the package and
+4. Rehearse: `mise exec -- mix hex.publish --dry-run --yes` builds the package and
    the documentation and publishes nothing. Open `doc/index.html` and check
    the landing page and the sidebar. hex.pm limits the size of the
    documentation it accepts.
