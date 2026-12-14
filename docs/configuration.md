@@ -1791,8 +1791,8 @@ investigations](subagents.md).
 
 Keep `extensions` in your personal configuration. Strings name local
 directories under `~/.lmx/extensions` or `LMX_EXTENSIONS_DIR`. Objects pin
-compiled Hex packages. This example assumes you built the local `audit`
-extension and obtained [Word Count](https://github.com/houllette/lemieux_word_count).
+compiled Hex packages. This example combines a local `audit` extension
+you already built with [Word Count from Hex](https://hex.pm/packages/lemieux_word_count/0.1.0).
 
 ```json
 {

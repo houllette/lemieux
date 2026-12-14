@@ -9,8 +9,8 @@ The independent [Word Count](https://github.com/houllette/lemieux_word_count)
 and [Relations Memory](https://github.com/houllette/lemieux_relations_memory)
 projects illustrate the difference between a portable tool and a native
 storage adapter. The release still includes
-[System One Compaction](https://github.com/houllette/lemieux_systemone_compaction)
-at a reviewed revision. Its provider configuration remains optional.
+[System One Compaction](https://hex.pm/packages/lemieux_systemone_compaction/0.1.0)
+at an exact Hex version. Its provider configuration remains optional.
 A first launch with no personal pins makes no extension registry request.
 [Package installation](extension-packages.md) covers adding other extensions.
 

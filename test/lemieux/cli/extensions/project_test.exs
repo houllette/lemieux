@@ -18,6 +18,11 @@ defmodule Lemieux.CLI.Extensions.ProjectTest do
     ci = File.read!(Path.join(dir, ".github/workflows/ci.yml"))
     assert ci =~ "mix hex.build"
     refute ci =~ "hex.publish"
+    guide = File.read!(Path.join(dir, "README.md"))
+    assert guide =~ "MIX_ENV=prod mix hex.publish package --dry-run"
+    assert guide =~ "only: :dev, runtime: false"
+    assert guide =~ "mix docs"
+    assert guide =~ "lmx extension add lemieux_greeting@0.1.0"
     assert capture_io(:stderr, fn -> assert {:error, 1} = CLI.run(args) end) =~ "already"
     assert File.read!(Path.join(dir, "mix.exs")) == project
   end

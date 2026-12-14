@@ -40,7 +40,7 @@ defmodule Lemieux.CLI.Extensions.Project do
       {"test/#{name}_test.exs", format(test(module))},
       {"test/test_helper.exs", "ExUnit.start()\n"},
       {".formatter.exs", ~s([inputs: ["{mix,.formatter}.exs", "{lib,test}/**/*.{ex,exs}"]]\n)},
-      {".gitignore", "/_build/\n/deps/\n/tmp/\n/lmx/\n/*.tar\n/.env\n"},
+      {".gitignore", "/_build/\n/deps/\n/doc/\n/tmp/\n/lmx/\n/*.tar\n/.env\n"},
       {"README.md", guide(name)},
       {".github/workflows/ci.yml", ci()}
     ]
@@ -122,7 +122,7 @@ defmodule Lemieux.CLI.Extensions.Project do
             Mix.Task.run("lmx.extension.build", ["--package"])
           else
             config = project()
-            [{:lemieux, range}] = config[:deps]
+            range = legacy_requirement()
             output = Path.join("lmx", "otp-\#{System.otp_release()}")
             Mix.Task.run("lmx.extension.build", ["--output", output])
             file = Path.join(output, "extension.json")
@@ -147,6 +147,15 @@ defmodule Lemieux.CLI.Extensions.Project do
             end
 
             File.write!(file, JSON.encode!(Map.put(manifest, "package", package)))
+          end
+        end
+
+        # A development tool such as ExDoc should not change the production
+        # bundle. The 1.4 fallback cannot describe extra runtime dependencies.
+        defp legacy_requirement do
+          case Enum.filter(Mix.Dep.cached(), &(&1.top_level and &1.opts[:runtime] != false)) do
+            [%{app: :lemieux, requirement: range}] when is_binary(range) -> range
+            _ -> Mix.raise("Use a Lemieux builder with --package support for extra runtime dependencies.")
           end
         end
     end
@@ -203,10 +212,18 @@ defmodule Lemieux.CLI.Extensions.Project do
     Before publishing, choose a license and add it to `licenses` and
     `files` in `mix.exs`. Link your repository, check your package name
     and version, and review `MIX_ENV=prod mix hex.build --unpack`.
-    Use the package-aware builder when adding dependencies. Test each OTP
+    Use the package-aware builder when adding runtime dependencies. Test each OTP
     target with the installed binary and combine the matching `lmx/otp-*`
     directories in one release. Never include credentials in a bundle or
     an extension description. The CI job only builds and tests.
+
+    This project has no `mix docs` task. Check the package without uploading
+    it with `MIX_ENV=prod mix hex.publish package --dry-run`. When ready to
+    publish, omit `--dry-run`. For HexDocs, add
+    `{:ex_doc, "~> 0.40", only: :dev, runtime: false}` to `deps`. Run
+    `mix deps.get`, `mix docs` and `mix hex.publish docs` in development.
+    Test the public release in a fresh profile with
+    `lmx extension add #{name}@0.1.0` followed by `lmx extension doctor`.
     """
   end
 end

@@ -16,11 +16,11 @@ API.
 - [Install and lock compiled extension packages](docs/extension-packages.md)
   from Hex or a reviewed archive. Inspect them with `lmx extension doctor`
   and create your own with `lmx extension new NAME --project`.
-- [System One Compaction](https://github.com/houllette/lemieux_systemone_compaction)
-  now ships from an independent repository. It remains bundled with lmx.
-  [Word Count](https://github.com/houllette/lemieux_word_count) and
-  [Relations Memory](https://github.com/houllette/lemieux_relations_memory)
-  have their own projects and checks. Existing local extensions still load.
+- The standalone host now bundles [System One Compaction from Hex](https://hex.pm/packages/lemieux_systemone_compaction/0.1.0).
+  [Word Count](https://hex.pm/packages/lemieux_word_count/0.1.0) and
+  [Arcana Client](https://hex.pm/packages/lemieux_arcana_client/0.1.0)
+  are optional installs. [Relations Memory](https://github.com/houllette/lemieux_relations_memory)
+  has its own source project. Existing local extensions still load.
 - New standard interactive sessions start with [session memory](docs/agent-memory.md).
   Use `--agent-memory off` to omit it. Headless runs still start with memory
   off. Durable project storage, automatic project lookup and embedding

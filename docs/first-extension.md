@@ -85,12 +85,12 @@ Pass `harness: harness` to `Lemieux.start_session/1`.
 
 ## Install into lmx
 
-From the Word Count project, build the archive and try it locally.
+To try [the published package](https://hex.pm/packages/lemieux_word_count/0.1.0),
+run these commands from any directory.
 
 ```sh
-MIX_ENV=prod mix bundle
-MIX_ENV=prod mix hex.build
-lmx extension add lemieux_word_count@0.1.0 --archive lemieux_word_count-0.1.0.tar
+lmx extension add lemieux_word_count@0.1.0
+lmx extension info lemieux_word_count
 lmx extension doctor
 lmx explain --no-project-mcp --no-delegate
 ```
@@ -108,8 +108,17 @@ model. To customize the prompt, merge this entry into your personal
 }
 ```
 
-Repeat the build in your generated project, substituting `lemieux_greeting`
-for `lemieux_word_count`. See [Extension packages](extension-packages.md)
+To test your own generated project before publishing, run these commands
+inside `lemieux_greeting`.
+
+```sh
+MIX_ENV=prod mix bundle
+MIX_ENV=prod mix hex.build
+lmx extension add lemieux_greeting@0.1.0 --archive lemieux_greeting-0.1.0.tar
+lmx extension doctor
+```
+
+See [Extension packages](extension-packages.md)
 for the host inventory, version checks, publication and locked restores.
 
 ### Using lmx 1.4.0

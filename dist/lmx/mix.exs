@@ -33,9 +33,7 @@ defmodule Lmx.MixProject do
       {:lemieux, path: "../..", override: true},
       # Bundled with lmx and disclosed in its README: it sends conversation
       # excerpts to a System One provider only once one is configured.
-      {:lemieux_systemone_compaction,
-       github: "houllette/lemieux_systemone_compaction",
-       ref: "fc74edadb4d11d98cc8a9bc0aa234cec7a52f620"},
+      {:lemieux_systemone_compaction, "== 0.1.0"},
       {:hex_core, "~> 0.22.0"},
       {:ex_ratatui, "~> 0.21"},
       {:ascii, "~> 0.4.1"},

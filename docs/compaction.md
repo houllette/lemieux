@@ -277,11 +277,11 @@ successful projection may avoid a summary on the pending request; if it
 saves too little or the scorer is unavailable, the ordinary summary logic
 still applies.
 
-The release host pins the standalone extension and ships its compiled
-code. You get it on first launch without a network install. For an Elixir
-host, [add the project](https://github.com/houllette/lemieux_systemone_compaction#using-it-from-a-host)
-and assemble `LemieuxSystemOneCompaction` with your harness, or install
-its `hook/1` directly. The `lemieux` library has no dependency on it.
+The release host pins [the Hex package](https://hex.pm/packages/lemieux_systemone_compaction/0.1.0)
+and ships its compiled code. You get it on first launch without a network
+install. For an Elixir host, add `{:lemieux_systemone_compaction, "== 0.1.0"}`
+to your dependencies and [assemble it with your harness](https://github.com/houllette/lemieux_systemone_compaction#using-it-from-a-host)
+or install its `hook/1` directly. The `lemieux` library has no dependency on it.
 
 Until this release the step was called Jev compaction, and its settings were
 `"jev_compaction"`. That key is now refused at startup with a sentence

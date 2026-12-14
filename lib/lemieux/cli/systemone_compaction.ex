@@ -3,9 +3,9 @@ defmodule Lemieux.CLI.SystemOneCompaction do
   Selects the optional System One compaction step for the `lmx` host, and the
   System One provider its evaluations go to.
 
-  ReqLLM handles scorer requests. The extension lives in
-  `houllette/lemieux_systemone_compaction`; the installed `lmx` bundles it,
-  and a source embedder may add it as a Mix dependency. Only a fixed module
+  ReqLLM handles scorer requests. The installed `lmx` bundles
+  [System One Compaction](https://hex.pm/packages/lemieux_systemone_compaction).
+  An embedder can add it as a Mix dependency. Only a fixed module
   name is resolved here, never a module from JSON configuration.
 
   ## Choosing a provider
@@ -92,7 +92,7 @@ defmodule Lemieux.CLI.SystemOneCompaction do
       not Code.ensure_loaded?(@module) ->
         {:error,
          "System One compaction requires the lemieux_systemone_compaction extension, which the installed lmx bundles. " <>
-           "The release host in dist/lmx pins houllette/lemieux_systemone_compaction. " <>
+           "The release host pins lemieux_systemone_compaction on Hex. " <>
            "Run `cd dist/lmx && mise exec -- mix deps.get && mise exec -- mix lmx -C ../..`."}
 
       true ->

@@ -19,8 +19,6 @@ with the library and which the installed host brings along.
 **Check your client.** These package commands require a build with
 `lmx extension inventory`. Released lmx 1.4.0 supports local scripts,
 compiled directories and MCP. See [the 1.4 path](first-extension.md#using-lmx-140).
-The example versions below are build instructions. Their repositories
-can be used before a publisher uploads anything to Hex.
 
 If you switch between clients, leave the 1.4.0 profile on local directory
 names. Both clients read it. Use a separate existing file with `--config PATH`
@@ -28,12 +26,31 @@ or `LMX_CONFIG` for the package commands and the new client's sessions.
 The released client rejects object pins. The new client stores a lock beside
 its config.
 
+## Try a package from Hex
+
+[Word Count 0.1.0](https://hex.pm/packages/lemieux_word_count/0.1.0)
+adds a local `word_count` tool. Review the
+[source](https://github.com/houllette/lemieux_word_count) before
+confirming. The installed client needs neither Mix nor a model key.
+
+```sh
+lmx extension add lemieux_word_count@0.1.0
+lmx extension info lemieux_word_count
+lmx extension doctor
+lmx explain --no-delegate --no-project-mcp
+```
+
+Look for `hexpm · installed` and the archive SHA-256 in `info`. The
+`explain` output lists `word_count` in the tools and `lemieux_word_count`
+in `packages`. Run `lmx extension remove lemieux_word_count` to undo the
+selection. The cached files stay available for a later install.
+
 ## Try a local package
 
-Review [Word Count](https://github.com/houllette/lemieux_word_count) and
-build it with the versions in that repository's `.tool-versions`. These
-steps exercise the package path without publishing. Building the source
-runs the project's Mix code on the developer's machine.
+To test your own changes before publishing, use a fresh profile or remove
+the Hex selection first. Review [Word Count](https://github.com/houllette/lemieux_word_count)
+and build it with the versions in that repository's `.tool-versions`.
+Building the source runs the project's Mix code on the developer's machine.
 
 ```sh
 git clone https://github.com/houllette/lemieux_word_count.git
@@ -47,7 +64,6 @@ lmx extension doctor
 lmx explain --no-delegate --no-project-mcp
 ```
 
-Look for `word_count` in the tools and `lemieux_word_count` in `packages`.
 An archive is an explicit local trust decision. Compare the SHA-256 with
 a value obtained from the author over a trusted channel. It has no
 registry attestation. A recipient who already has the archive needs only
@@ -55,8 +71,7 @@ the last three commands, with no Elixir installation.
 
 ## Install and pin
 
-For a version that **has been published** with a compatible build, replace
-the archive command with `lmx extension add NAME@VERSION`. Use the full
+Use `lmx extension add NAME@VERSION` for a compatible Hex build. Use the full
 version, including any prerelease identifier. Wildcards, ranges, build
 metadata, Git URLs and arbitrary package repositories are refused.
 The names `lemieux`, `lmx` and `lemieux_systemone_compaction` are reserved
@@ -145,7 +160,9 @@ Never commit a config containing keys.
   missing builds must be available locally. Sync never looks up the name
   of a previously local package on Hex, even after a manual version edit.
   To move it to Hex, request a different published version explicitly with
-  `lmx extension update NAME@VERSION` and omit `--archive`.
+  `lmx extension update NAME@VERSION` and omit `--archive`. To switch to
+  the same version on Hex, review the public release, remove the local
+  selection and add the public pin. This creates a new receipt.
 - **Changed file.** Start with `lmx --no-user-extensions`. Inspect the
   reported directory, move the affected cache entry aside and restore
   from the trusted lock. A malformed lock requires a trusted replacement.
@@ -200,7 +217,7 @@ building against a checkout for testing. Replace development path and
 Git pins with published dependency requirements before publishing.
 The generated `mix bundle` alias also works with 1.4.0's builder for a
 project whose only runtime dependency is Lemieux. Switch to the package
-builder before adding dependencies.
+builder before adding runtime dependencies.
 
 A package may contain more than one `lmx/otp-MAJOR/` tree. Build each
 target with its own toolchain in a clean environment, then combine only
@@ -230,22 +247,32 @@ processes, NIFs and native dependencies.
 
 Review the license, third-party notices, links, files and version. Check
 the package on a clean installation using `--archive` before release. The
-generated CI runs checks and builds locally. Publication is a separate
-maintainer action from the reviewed production tree. After publication,
-verify the public pin in a clean home and compare the checksum.
+generated CI runs checks and builds locally. The generated project has
+no `mix docs` task. Run `MIX_ENV=prod mix hex.publish package --dry-run`
+to check the package alone. Only the maintainer should omit `--dry-run`
+to publish the reviewed production tree. For HexDocs, configure ExDoc
+and run `mix hex.publish docs` where `mix docs` works.
+
+After publication, install the public pin in a fresh profile. Compare
+the digest in `lmx extension info NAME` with the published archive.
+If the local archive differs, check its metadata and every file before
+using the release. Even a change in metadata order changes the digest.
 
 ## Service integrations
 
-- [System One Compaction](https://github.com/houllette/lemieux_systemone_compaction)
+- [System One Compaction](https://hex.pm/packages/lemieux_systemone_compaction/0.1.0)
   is a release dependency. It needs no personal pin and sends no conversation
   to a scorer until a provider is configured. Use
   `"disabled_extensions": ["systemone_compaction"]` to omit it.
 - [Arcana](https://github.com/houllette/lemieux_arcana) serves a restricted
   collection over MCP to released 1.4 clients. Its
-  [portable client](https://github.com/houllette/lemieux_arcana/tree/main/client)
-  uses a personal stdio connection on a knowledge-capable host. Automatic
-  retrieval requires a separate grant and tool authorization. PostgreSQL
-  credentials and ingestion stay with the server.
+  [portable client](https://hex.pm/packages/lemieux_arcana_client/0.1.0)
+  uses a personal stdio connection on a knowledge-capable host. First
+  [configure the server and authorize both tools](https://github.com/houllette/lemieux_arcana/tree/main/client#grant-access).
+  Grant automatic lookup only if the server may receive the task and the
+  model may receive cited passages. Then run
+  `lmx extension add lemieux_arcana_client@0.1.0` and `lmx extension doctor`.
+  PostgreSQL credentials and ingestion stay with the server.
 - [Relations Memory](https://github.com/houllette/lemieux_relations_memory)
   demonstrates host-owned native storage and source-backed recall.
   The installed binary's default session memory needs no graph database.

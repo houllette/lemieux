@@ -11,7 +11,15 @@ defmodule Lemieux.CLI.Extensions.Catalog do
     Included with lmx · works without an extension install
       Coding tools, planning, verification, checkpoints and local agent memory
       System One Compaction · runs when a provider is configured
-      https://github.com/houllette/lemieux_systemone_compaction
+      https://hex.pm/packages/lemieux_systemone_compaction
+
+    Optional Hex packages · review the code before installing
+      Word Count · count words locally
+      lmx extension add lemieux_word_count@0.1.0
+
+      Arcana Client · configure a personal MCP server and grant lookup first
+      https://github.com/houllette/lemieux_arcana/tree/main/client
+      lmx extension add lemieux_arcana_client@0.1.0
 
     Build your own
       lmx extension new audit                       Local script
@@ -20,7 +28,6 @@ defmodule Lemieux.CLI.Extensions.Catalog do
 
     External storage · configure access in the host
       https://github.com/houllette/lemieux_arcana · Arcana over MCP or in Elixir
-      https://github.com/houllette/lemieux_arcana/tree/main/client · opt-in automatic lookup
       https://github.com/houllette/lemieux_relations_memory · embedded Relations
 
     See lmx help extensions for package installation.

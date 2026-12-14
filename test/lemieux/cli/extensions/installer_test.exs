@@ -466,9 +466,16 @@ defmodule Lemieux.CLI.Extensions.InstallerTest do
     refute :code.is_loaded(another_module)
   end
 
-  test "inspection distinguishes installed, pending and tampered pins without activation", ctx do
-    assert capture_io(fn -> assert :ok = CLI.run(["extension", "catalog"]) end) =~ "System One"
+  test "catalog offers the published personal packages and distinguishes bundled compaction" do
+    catalog = capture_io(fn -> assert :ok = CLI.run(["extension", "catalog"]) end)
+    assert catalog =~ "System One"
+    refute catalog =~ "extension add lemieux_systemone_compaction"
+    assert catalog =~ "lmx extension add lemieux_word_count@0.1.0"
+    assert catalog =~ "lmx extension add lemieux_arcana_client@0.1.0"
+    assert catalog =~ "personal MCP server"
+  end
 
+  test "inspection distinguishes installed, pending and tampered pins without activation", ctx do
     inventory =
       capture_io(fn -> assert :ok = CLI.run(["extension", "inventory"]) end) |> JSON.decode!()
 
