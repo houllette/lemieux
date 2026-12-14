@@ -159,6 +159,7 @@ defmodule Lemieux.Providers.ReqLLM do
   alias ReqLLM.Provider.Options, as: ProviderOptions
   alias ReqLLM.Provider.Reasoning
   alias ReqLLM.Providers.Ollama, as: OllamaProvider
+  alias ReqLLM.Providers.OpenAI
   alias ReqLLM.StreamResponse
 
   # How long a stream may go quiet before it is a failure, and how that is
@@ -437,9 +438,11 @@ defmodule Lemieux.Providers.ReqLLM do
   def reasoning_efforts(%State{route: route}, spec) when not is_nil(route),
     do: route |> Route.reasoning_efforts(spec) |> with_default_effort()
 
-  def reasoning_efforts(_state, spec) do
+  def reasoning_efforts(state, spec) do
+    options = normalize_state(state).options
+
     case model(spec) do
-      {:ok, model} -> model |> effort_values() |> with_default_effort()
+      {:ok, model} -> reasoning_choices(model, options)
       {:error, _reason} -> []
     end
   rescue
@@ -447,6 +450,28 @@ defmodule Lemieux.Providers.ReqLLM do
     # unavailable or an older database has an unexpected shape.
     _error -> []
   end
+
+  defp reasoning_choices(model, options) do
+    efforts = List.delete(effort_values(model), "persistent")
+    modes = if persistent_supported?(model, options), do: ["persistent"], else: []
+    with_default_effort(efforts ++ modes)
+  end
+
+  # Codex inherits OpenAI's catalog entries, but its adapter has a different
+  # option schema. The published ReqLLM may also predate the catalog feature.
+  defp persistent_supported?(%{provider: :openai, extra: extra} = model, options) do
+    with nil <- get_in(options, [:transport_routes, "openai"]),
+         %{"supported" => true, "apis" => apis} <-
+           get_in(extra, ["experimental", "modes", "persistent"]),
+         true <- is_list(apis) and "responses" in apis,
+         {:ok, :openai_responses, _, _} <- ReqLLM.RequestPlan.openai_surface(model) do
+      :persistent_reasoning in OpenAI.supported_provider_options()
+    else
+      _ -> false
+    end
+  end
+
+  defp persistent_supported?(_model, _options), do: false
 
   @impl Lemieux.Provider
   def run(provider_state, %Request{} = request, emit) do
@@ -643,12 +668,40 @@ defmodule Lemieux.Providers.ReqLLM do
     routes = Keyword.get(options, :transport_routes, %{})
 
     with {:ok, {provider, model_id}} <- ModelSpec.split(spec),
+         {:ok, options} <- reasoning_mode(spec, options),
          {:ok, options} <- standard_access_options(spec, options),
          {:ok, options} <- priority_options(options, spec) do
       request_target(spec, model_id, Map.get(routes, provider), request_options(options))
     else
       :error -> {:error, {:invalid_model_spec, spec}}
       {:error, _reason} = error -> error
+    end
+  end
+
+  # "persistent" shares the session's mutually exclusive effort picker and
+  # durable selection. ReqLLM needs a mode instead of a fixed effort. Let it
+  # supply the clock and deadline, with the transcript owning continuation.
+  defp reasoning_mode(spec, options) do
+    case Keyword.fetch(options, :reasoning_effort) do
+      {:ok, effort} when effort in ["persistent", :persistent] ->
+        with {:ok, model} <- model(spec), do: persistent_options(model, spec, options)
+
+      _ ->
+        {:ok, options}
+    end
+  end
+
+  defp persistent_options(model, spec, options) do
+    choices = reasoning_choices(model, options)
+
+    if "persistent" in choices do
+      nested = Keyword.get(options, :provider_options, [])
+      params = Keyword.merge(nested, persistent_reasoning: true, store: false)
+
+      {:ok,
+       options |> Keyword.delete(:reasoning_effort) |> Keyword.put(:provider_options, params)}
+    else
+      {:error, {:reasoning_effort_unsupported, spec, "persistent", choices}}
     end
   end
 
@@ -1046,12 +1099,17 @@ defmodule Lemieux.Providers.ReqLLM do
   def context(%Request{} = request, target_model) when is_binary(target_model) do
     system = if request.system, do: [Context.system(request.system)], else: []
     thinking = thinking_policy(request.model, target_model)
-    media = %{mode: media_mode(target_model), accepts: catalog_modalities(target_model)}
+
+    policy = %{
+      mode: media_mode(target_model),
+      accepts: catalog_modalities(target_model),
+      replay: if(request.model == target_model and persistent?(request.params), do: target_model)
+    }
 
     messages =
       request.entries
       |> without_abandoned_attempts()
-      |> Enum.flat_map(&messages(&1, thinking, media))
+      |> Enum.flat_map(&messages(&1, thinking, policy))
       |> settle_follow_ups()
       |> tool_error_metadata(target_model)
 
@@ -1274,13 +1332,14 @@ defmodule Lemieux.Providers.ReqLLM do
   defp messages(
          %Entry{type: :assistant, payload: %{"content" => parts} = payload},
          thinking,
-         _media
+         policy
        ) do
     # The reasoning details have to come along for a model that thinks: they
     # are what the next request replays, and a provider that receives an
     # assistant turn whose thinking has gone missing rejects the whole
     # conversation.
     assistant(sendable_thinking(parts, payload, thinking), payload, thinking != :drop)
+    |> restore_replay(payload, policy.replay)
   end
 
   defp messages(%Entry{type: :tool_result, payload: payload}, _thinking, media) do
@@ -1389,6 +1448,21 @@ defmodule Lemieux.Providers.ReqLLM do
         [%{message | reasoning_details: if(thinks?, do: reasoning_details(payload))}]
     end
   end
+
+  # The ordered output includes hosted clock events and encrypted reasoning.
+  # Reconstructing it from rendered text and local calls loses both. Restore
+  # only for the same model in persistent mode, including tool-only messages.
+  defp restore_replay(
+         [message],
+         %{"responses_replay" => %{"model" => model, "items" => items}},
+         "openai:" <> _ = model
+       )
+       when is_list(items) do
+    replay = %{provider: :openai, items: items}
+    [%{message | metadata: Map.put(message.metadata, :responses_replay, replay)}]
+  end
+
+  defp restore_replay(messages, _payload, _model), do: messages
 
   defp tool_calls(%{"tool_calls" => calls}) when is_list(calls) do
     Enum.map(calls, &{&1["name"], &1["arguments"] || %{}, [id: &1["id"]]})
@@ -2043,7 +2117,7 @@ defmodule Lemieux.Providers.ReqLLM do
   # `served`, also direct-only, asks what window the answer was served with.
   defp stream_at(request, target, options, emit, state, model, served \\ nil) do
     route = state.route
-    ctx = context(request, target)
+    ctx = context(%{request | params: options}, target)
     policy = PromptCache.policy(request, model, options, state.prompt_caching, route, target)
     {ctx, options} = PromptCache.apply_policy(policy, ctx, options)
     emit = price_usage(emit, request, route, policy, model, options)
@@ -2084,6 +2158,7 @@ defmodule Lemieux.Providers.ReqLLM do
         route
         |> Route.annotate_message(payload(result.message), result)
         |> confirm_access(result, target, route)
+        |> preserve_replay(result.message, request.model, options)
 
       emit.({:message, message})
       if result.usage, do: emit.({:usage, json(result.usage)})
@@ -2099,6 +2174,23 @@ defmodule Lemieux.Providers.ReqLLM do
          |> ProviderError.recognize_overflow(wire_provider(target))}
     end
   end
+
+  defp persistent?(params) do
+    params[:reasoning_effort] in ["persistent", :persistent] or
+      params[:persistent_reasoning] == true or
+      get_in(params, [:provider_options, :persistent_reasoning]) == true
+  end
+
+  defp preserve_replay(payload, message, "openai:" <> _ = model, options) do
+    with true <- persistent?(options),
+         %{provider: :openai, items: [_ | _] = items} <- message.metadata[:responses_replay] do
+      Map.put(payload, "responses_replay", %{"model" => model, "items" => json(items)})
+    else
+      _ -> payload
+    end
+  end
+
+  defp preserve_replay(payload, _message, _model, _options), do: payload
 
   defp confirm_access(message, result, target, nil) do
     # Only the final Responses object supplies explicit confirmation.
@@ -2186,10 +2278,9 @@ defmodule Lemieux.Providers.ReqLLM do
   Two failures reach this adapter as success. An OpenAI-compatible server that
   fails mid-answer sends an error event inside its `200` stream, which ReqLLM
   turns into a response with finish reason `:error` — and, when some text had
-  already arrived, `check_answered/2` would accept it. Anthropic sends
-  `event: error` and closes the stream, which ReqLLM's decoder skips: the
-  response just ends, without the `message_delta`/`message_stop` every
-  complete Anthropic answer carries. Either way the transcript would record a
+  already arrived, `check_answered/2` would accept it. A Claude stream can
+  also end without the `message_delta`/`message_stop` that marks a complete
+  answer or a typed error. Either way the transcript would record a
   truncated answer as whole, and nothing would retry it.
 
   So both become a `Lemieux.Provider.Interrupted`, which
@@ -2241,7 +2332,7 @@ defmodule Lemieux.Providers.ReqLLM do
     }
 
   # ReqLLM calls a stream that ended without its terminal event `:incomplete`.
-  # For Claude that is the dropped error event; elsewhere it is left to
+  # For Claude that indicates a cut stream. Elsewhere it is left to
   # `check_answered/2`, which turns an empty `:incomplete` into an
   # `{:unanswered, model, finish}` failure that `Lemieux.Provider.Error`
   # files, like this one, under `:server`.

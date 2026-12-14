@@ -272,6 +272,14 @@ defmodule Lemieux.Provider.Error do
 
   # What the codes did not name, read from how the request failed: its status,
   # or what happened to the connection.
+  # An Anthropic overload can arrive as a typed event inside a 200 stream.
+  # There is no HTTP 529 in that case. Preserve the provider's original error.
+  defp failure_category(%ReqLLM.Error.API.Request{
+         status: nil,
+         provider_code: "overloaded_error"
+       }),
+       do: :server
+
   defp failure_category(reason) do
     cond do
       match?(status when status >= 500 and status <= 599, http_status(reason)) -> :server
@@ -567,6 +575,12 @@ defmodule Lemieux.Provider.Error do
         not quota_exhausted?(reason) and typed_retryable?(reason)
 
   defp typed_retryable?(%{retryable: retryable}) when is_boolean(retryable), do: retryable
+
+  defp typed_retryable?(%ReqLLM.Error.API.Request{
+         status: nil,
+         provider_code: "overloaded_error"
+       }),
+       do: true
 
   defp typed_retryable?({:unanswered, _model, finish}) when finish in @unanswered_cut_finishes,
     do: true

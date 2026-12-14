@@ -15,7 +15,8 @@ defmodule Lmx.Notices do
     * `THIRD_PARTY_NOTICES`, assembled here from what this build bundles:
       the Erlang/OTP and Elixir it copied, OpenSSL as linked into `crypto`,
       each Hex package in the release (its `hex_metadata.config` licenses and
-      the license, notice and copying files it ships), the Go runtime in
+      the license, notice and copying files it ships), the reviewed ReqLLM
+      Git revision and its LICENSE, the Go runtime in
       ExCmd's helper and the NIF's Rust crates.
 
   What the build cannot read from its inputs is committed under
@@ -286,7 +287,7 @@ defmodule Lmx.Notices do
     unless is_binary(dir) and File.dir?(dir),
       do: Mix.raise("#{name} #{version} is bundled, but its sources are not in deps/")
 
-    metadata = hex_metadata(dir, name)
+    metadata = package_metadata(dir, name)
     licenses = spdx_licenses(metadata, name, version)
 
     %{
@@ -333,7 +334,26 @@ defmodule Lmx.Notices do
     end
   end
 
-  defp hex_metadata(dir, name) do
+  # The pre-release checkout has no hex_metadata.config. Require the
+  # reviewed Apache license file and identify the exact source, since the
+  # version in its .app file is shared with the preceding Hex release.
+  defp package_metadata(dir, "req_llm") do
+    [github: "agentjido/req_llm", ref: ref, override: true] =
+      Keyword.fetch!(Mix.Project.config()[:deps], :req_llm)
+
+    license = dir |> Path.join("LICENSE") |> File.read!() |> String.replace("\r\n", "\n")
+    digest = :crypto.hash(:sha256, license) |> Base.encode16(case: :lower)
+
+    if digest != "5ef76176b7be1574f8006b1060a94f01518fc133ea1fb3136819d0fa7b473c8f",
+      do: Mix.raise("review the license of the pinned req_llm source")
+
+    %{
+      "licenses" => ["Apache-2.0"],
+      "links" => [{"GitHub", "https://github.com/agentjido/req_llm/tree/#{ref}"}]
+    }
+  end
+
+  defp package_metadata(dir, name) do
     case :file.consult(String.to_charlist(Path.join(dir, "hex_metadata.config"))) do
       {:ok, terms} ->
         Map.new(terms)

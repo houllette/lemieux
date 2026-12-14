@@ -5,10 +5,9 @@ defmodule Lemieux.Provider.Interrupted do
   `req_llm` returns a typed exception for most failures, but two ways a
   generation can die arrive looking like success. An OpenAI-compatible server
   that fails mid-answer sends an `error` event inside a `200` stream, which
-  `req_llm` turns into a response whose finish reason is `:error`. Anthropic
-  sends `event: error` (`overloaded_error`, for one) and closes the stream,
-  which `req_llm`'s decoder skips, so the response simply ends without the
-  `message_delta`/`message_stop` every complete Anthropic answer carries.
+  `req_llm` turns into a response whose finish reason is `:error`. A Claude
+  stream can also end without the `message_delta`/`message_stop` that marks
+  a complete answer. Explicit typed stream errors pass through unchanged.
 
   Reported as a finish, either one is a truncated answer written into the
   transcript as if it were whole, with nothing for a retry to act on. So the
