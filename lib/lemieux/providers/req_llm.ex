@@ -931,8 +931,9 @@ defmodule Lemieux.Providers.ReqLLM do
           :ok
           | {:error, {:tools_unsupported, String.t(), String.t()}}
           | {:error, {:tool_schema_unsupported, String.t(), String.t(), String.t(), String.t()}}
-  def check_tools(_model, %Request{tools: []}), do: :ok
   def check_tools(model, %Request{} = request), do: check_tools(model, request, [])
+
+  defp check_tools(_model, %Request{tools: []}, _options), do: :ok
 
   defp check_tools(model, %Request{tools: tools}, options) do
     with :ok <- check_tool_capability(model, tools) do
