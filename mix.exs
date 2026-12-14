@@ -168,6 +168,8 @@ defmodule Lemieux.MixProject do
       # brings this transitively, but calling it directly requires Lemieux to
       # declare it directly rather than relying on another package's tree.
       {:telemetry, "~> 1.3"},
+      # Only the CLI install command talks to Hex. Embedded hosts use Mix.
+      {:hex_core, "~> 0.22.0", optional: true},
       # The terminal UI, and `optional: true` is the whole of the argument.
       # This is a Rust NIF: it forces a native artifact, a supported triple
       # and a build-time download onto whoever depends on it, which is the
@@ -343,6 +345,8 @@ defmodule Lemieux.MixProject do
         "docs/transcript-compatibility.md",
         "docs/telemetry.md",
         "docs/extensions.md",
+        "docs/extension-packages.md",
+        "docs/extension-boundaries.md",
         "docs/agent-memory.md",
         "docs/tool-contracts.md",
         "docs/hooks.md",
@@ -434,6 +438,8 @@ defmodule Lemieux.MixProject do
         ],
         "Customizing Lemieux": [
           "docs/extensions.md",
+          "docs/extension-packages.md",
+          "docs/extension-boundaries.md",
           "docs/agent-memory.md",
           "docs/tool-contracts.md",
           "docs/hooks.md",

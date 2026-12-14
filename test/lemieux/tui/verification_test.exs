@@ -364,7 +364,7 @@ defmodule Lemieux.TUI.VerificationTest do
         {{:timeout, 300_000}, "timed_out", 3}
       ] do
     test "#{status} verification settles coherently and preserves queued follow-ups", ctx do
-      {session, provider, _row, pump, state} = held(ctx)
+      {session, provider, row, pump, state} = held(ctx)
       id = Session.id(session)
 
       if unquote(status) == "passed",
@@ -373,11 +373,23 @@ defmodule Lemieux.TUI.VerificationTest do
       send(pump, {:finish, unquote(Macro.escape(event))})
       state = fold_to_finish(id, state)
       assert screen(state) =~ "Verification " <> String.replace(unquote(status), "_", " ")
-      assert {:ok, %{last: %{"status" => unquote(status)}}} = Verify.status(session)
+
+      # The queued question can finish while we render the edit. Its check
+      # becomes the latest result, but the original task keeps its own status.
+      assert {:ok, %{detail: %{id: task_id, status: unquote(status)}}} =
+               Tasks.snapshot(session, row.id)
+
+      assert task_id == row.id
       expected = if unquote(status) == "passed", do: 3, else: unquote(requests)
 
       if unquote(status) == "passed" do
         assert_receive {:lemieux, ^id, {:finished, :stop}}
+
+        assert {:ok,
+                %{last: %{"status" => "skipped", "reason" => "no observed workspace changes"}}} =
+                 Verify.status(session)
+      else
+        assert {:ok, %{last: %{"status" => unquote(status)}}} = Verify.status(session)
       end
 
       assert length(Scripted.requests(provider)) == expected

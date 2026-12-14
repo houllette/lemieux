@@ -1,0 +1,67 @@
+name: Installed extensions
+
+# Exercise lmx on its actual target platforms when the package boundary
+# changes. The release workflow repeats this on the deliverable archives.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/installed-extensions.yml"
+      - "dist/lmx/mix.exs"
+      - "lib/lemieux/cli/extension_commands.ex"
+      - "lib/lemieux/cli/extensions.ex"
+      - "lib/lemieux/cli/extensions/**"
+      - "lib/mix/tasks/lmx.extension.build.ex"
+      - "test/release_extension_smoke.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installed-extensions-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: Installed extensions (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, target: linux}
+          - {os: macos-15, target: macos_silicon}
+          - {os: macos-15-intel, target: macos}
+          - {os: windows-2025, target: windows}
+    defaults:
+      run:
+        shell: bash
+        working-directory: dist/lmx
+    env:
+      MIX_ENV: prod
+      LMX_TARGET: ${{ matrix.target }}
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          project: dist/lmx
+          cache-key: installed-extensions-${{ matrix.target }}
+          python: "true"
+          # Our terminal cache prefetcher supports macOS and Linux. Use
+          # Rustler's normal build path on Windows as in release.yml.
+          deps: ${{ runner.os == 'Windows' && 'false' || 'true' }}
+      - run: mix deps.get --check-locked
+      - name: Build and unpack an unsigned test archive
+        run: |
+          mix release --overwrite
+          mkdir smoke-release
+          tar -xzf "_build/prod/lmx-$(cat ../../VERSION).tar.gz" -C smoke-release
+      - name: Test scripts and packages without installing developer tools into lmx
+        run: |
+          launcher=smoke-release/bin/lmx
+          if [ "$LMX_TARGET" = windows ]; then launcher=smoke-release/bin/lmx.cmd; fi
+          python ../../test/release_extension_smoke.py "$launcher"

@@ -41,7 +41,8 @@ defmodule Lemieux.CLI.SystemOneCompactionTest do
 
     assert {:error, message} = SystemOneCompaction.spec(config, nil)
     assert message =~ "the installed lmx bundles"
-    assert message =~ "dist/lmx/extensions/systemone_compaction"
+    assert message =~ "lemieux_systemone_compaction on Hex"
+    assert message =~ "cd dist/lmx"
     refute message =~ "examples/"
   end
 

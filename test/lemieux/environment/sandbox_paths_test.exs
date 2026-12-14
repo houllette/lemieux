@@ -38,6 +38,21 @@ defmodule Lemieux.Environment.SandboxPathsTest do
       %{root: tmp_dir, work: work}
     end
 
+    test "protects an adjacent lock and relocated package cache without hiding the workspace",
+         context do
+      config = config_file(context.work, "local.json")
+      lock = config <> ".extensions.lock"
+      File.write!(lock, "{}")
+      root = Path.join(context.work, "personal")
+      cache = Path.join(root, ".hex")
+      File.mkdir_p!(cache)
+      options = options!(["--sandbox", "--config", config]) |> with_state(context.work)
+      paths = SecretPaths.paths(options, {__MODULE__, :elsewhere}, context.work, root)
+      assert real(lock) in paths
+      assert real(cache) in paths
+      refute real(context.work) in paths
+    end
+
     test "are the directories the options name, wherever they point", context do
       config = config_file(Path.join(context.root, "alt-lmx"))
       credentials = Path.join([context.root, "tokens", "mcp.json"])

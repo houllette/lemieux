@@ -577,6 +577,11 @@ curl -fsSLO https://github.com/houllette/lemieux/releases/download/vX.Y.Z/instal
 python3 install.py --release X.Y.Z --prefix ~/lmx-X.Y.Z
 ```
 
+When returning to lmx 1.4.0, keep [Hex pins](extension-packages.md) in
+a separate profile. Start 1.4.0 with `--config PATH` pointing to a file
+whose `extensions` contains only local names, or use `--config none`
+for a session without personal settings.
+
 An older `lmx` may refuse a transcript that a newer one extended; keep a copy
 of the session directory before you go back. See
 [transcript compatibility](transcript-compatibility.md). If an install or
@@ -606,7 +611,7 @@ want it gone (`rm -rf ~/.lmx`), together with the plugin cache
 - `bin/lmx`, the launcher (on Windows: `bin\lmx.cmd`, the PowerShell script it
   runs, and `bin/lmx` for Git Bash);
 - the Erlang runtime, Elixir, Lemieux, the terminal UI's native library and
-  the bundled [System One compaction extension](https://github.com/houllette/lemieux/blob/main/dist/lmx/extensions/systemone_compaction/README.md);
+  the bundled [System One compaction extension](https://github.com/houllette/lemieux_systemone_compaction);
 - `releases/VERSION/release.json`, the build identity the installer and the
   updater check;
 - `LICENSE`, `NOTICE` and `THIRD_PARTY_NOTICES` at its root.

@@ -353,16 +353,15 @@ does not replay a recipe for a catalog the person replaced.
 
 ## Installing an extension into `lmx`
 
-An embedder adds a Mix dependency. The installed `lmx` is a sealed OTP
-release with no `mix.exs` to add to, so it loads your extension from a
-directory instead: you build the directory once, in a project of yours, and
-select it by name. Two rules from the rest of this guide survive the trip.
-**Configuration never names code** — the config file and the flag carry a
-name, and the manifest that names a module lives inside a directory you
-populated. **A repository never runs code because an agent noticed it** — a
-directory inside a checkout is loaded only when you type its path, the same
-trust decision `--hooks` asks for. `Lemieux.CLI.Extensions` carries the
-reasoning; this is the shape.
+An Elixir application adds a Mix dependency. Installed `lmx` can load a
+local script, a compiled directory or a [pinned Hex package](extension-packages.md).
+Try `lmx extension catalog` to see the included features, authoring examples
+and optional services. The default coding session needs no separate install.
+
+The personal config carries local names and exact package pins. The manifest
+inside each reviewed build names the code. A checkout cannot supply that
+config implicitly. To run a local extension from a checkout, review it and
+pass `--extension-dir PATH`. See `Lemieux.CLI.Extensions`.
 
 ### The directory
 
@@ -423,7 +422,7 @@ this page runs as `mise exec -- mix lmx` from the checkout.
 
 Paths in the manifest must be canonical relative paths inside the directory
 with no symlinked component; anything else is refused. So is a module the
-code does not define, a module without `apply/2`, and a script that does not
+code does not define, a module with neither `apply/2` nor `routes/1`, and a script that does not
 compile. None of these is a skipped extension: you asked for it, and a
 session without it is worse than none.
 
@@ -450,7 +449,7 @@ runtime dependency the binary does not already carry — the shipped set is
 than listed. The directory is named after the project's application unless
 `--name` names it, `--output DIR` writes elsewhere, and `--module` picks the
 extension when the project defines more than one; otherwise the one module
-that exports `apply/2` and declares `@behaviour Lemieux.Extension` is chosen.
+declaring `Lemieux.Extension` or `Lemieux.Extension.Routes` is chosen.
 A rebuild replaces the directory whole, so a dependency you dropped does not
 linger. Without an `lmx` on your `PATH`, the two commands it prints start
 with `mix lmx` instead, and a last line says that `mix lmx` runs from your
@@ -474,13 +473,14 @@ lmx --extension-dir ./tools/audit     # any directory, repeatable
 ```
 
 `"extensions": ["audit"]` in `~/.lmx/config.json` is the persistent form of
-`--extension` — names only, never paths, never modules. The personal root is
+`--extension`. [Exact Hex pins](extension-packages.md) can appear alongside
+local names. Paths and modules are refused. The personal root is
 `~/.lmx/extensions`, or `$LMX_EXTENSIONS_DIR` (a blank value counts as
 unset). Loaded extensions apply after everything `lmx` ships except
 checkpoints, MCP discovery, System One inference and compaction
 ([the table above](#what-lmx-ships-and-which-mode-applies-which)),
 and before an embedding host's `extensions:`, in the order given: the
-config's names first, then the flags as typed. Both hosts — `lmx run`
+config's selections first, then the flags as typed. Both hosts — `lmx run`
 and the TUI — load them, because both assemble through
 `Lemieux.CLI.Runtime`. `--no-user-extensions` ignores the configured and
 typed ones for a run.
@@ -641,7 +641,7 @@ same composition contract, without requiring the tuning/evaluation lane.
 
 ### Recall a cited decision in a fresh session
 
-An embedding host can mount the [Relations memory experiment](../examples/extensions/relations_memory/README.md)
+An embedding host can mount the [Relations memory experiment](https://github.com/houllette/lemieux_relations_memory)
 to capture approved transcript entries and retrieve current, cited decisions
 from its authorized project graph. The example exercises corrections, forks,
 provider retries and revocation with a tool-free scripted provider.
@@ -748,10 +748,10 @@ isolation nor hot replacement. See [upgrading](support.md#upgrading-lemieux-and-
 ### Example projects
 
 The [examples index](https://github.com/houllette/lemieux/blob/main/examples/README.md)
-lists every example with its offline check and what a live run needs. Three
-show the shapes an extension takes:
+lists every example with its offline check and what a live run needs. These
+illustrate several ways to ship an extension.
 
-- [`hello`](https://github.com/houllette/lemieux/blob/main/examples/extensions/hello/README.md)
+- [`lemieux_word_count`](https://github.com/houllette/lemieux_word_count)
   is one deterministic tool in a Mix project, built into a bundle `lmx`
   loads. [Your first extension](first-extension.md) walks through it.
 - [`relay`](https://github.com/houllette/lemieux/blob/main/examples/extensions/relay/README.md)
@@ -781,9 +781,8 @@ show the shapes an extension takes:
   the MIT-licensed jev-ultrafast project; its `NOTICE` file carries that
   license.
 
-The [System One compaction extension](https://github.com/houllette/lemieux/blob/main/dist/lmx/extensions/systemone_compaction/README.md)
-lives in `dist/lmx/extensions/systemone_compaction` and ships inside the `lmx`
-release; it is part of `lmx`, not an example. It attaches at
+The [System One compaction extension](https://github.com/houllette/lemieux_systemone_compaction)
+is independently versioned and bundled with the `lmx` release. It attaches at
 `prepare_next_turn` when a System One provider is configured and shortens selected old
 read results in the outgoing request before summary compaction checks the
 context window and price tier;
@@ -816,7 +815,10 @@ Resume uses current host code and authorization. The inert `harness_assembly`
 record never chooses code to load or restores credentials/callbacks. Runtime
 tools and private state come from the current host. Repeated CLI reconstruction
 does not stack wrappers or append prompt additions again; a missing transforming
-extension requires an explicit replacement catalog. Old reconstruction versions
+extension requires an explicit replacement catalog. If a package changed
+existing tools, resume checks its recorded version and content hashes.
+Restoring the same module with different code cannot reestablish that policy.
+Old reconstruction versions
 may also require that catalog. Historical request/spend usage remains cumulative.
 
 Native bundles execute trusted code in a shared BEAM VM. Module checks and

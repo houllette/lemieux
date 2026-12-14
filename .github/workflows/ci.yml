@@ -516,7 +516,7 @@ jobs:
           - {example: research, path: examples/extensions/research}
           - {example: review, path: examples/extensions/review}
           - {example: security, path: examples/extensions/security}
-          - {example: systemone_compaction, path: dist/lmx/extensions/systemone_compaction}
+          - {example: systemone_compaction, path: dist/lmx}
           - {example: verifier, path: examples/extensions/verifier}
     steps:
       - uses: actions/checkout@v7

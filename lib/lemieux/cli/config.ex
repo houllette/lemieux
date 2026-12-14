@@ -41,10 +41,9 @@ defmodule Lemieux.CLI.Config do
   keys, since ignoring it would quietly switch the step off.
 
   Three keys are data that stand in for code, and are held to that line.
-  `"extensions"` is a list of names, each a directory under the personal
-  extensions root that `Lemieux.CLI.Extensions` loads; a path or a module
-  name is refused, because the manifest that names code has to live inside
-  a directory the person populated. `"disabled_extensions"` is a separate
+  `"extensions"` orders personal directory names and exact Hex selections.
+  Neither form names a path or module. Only an installed manifest can
+  identify executable code. `"disabled_extensions"` is a separate
   list of shipped recipe names to withhold. It never names a module or
   disables a host's own policy. `"themes"` is a map of palettes in
   `Lemieux.TUI.Theme`'s map form, validated here so every bad `group.slot`
@@ -404,12 +403,13 @@ defmodule Lemieux.CLI.Config do
   file already had and this build does not know are kept: rewriting the file
   must not delete what a newer `lmx` wrote into it.
   """
-  @spec update(path :: Path.t(), fun :: (map() -> map())) :: :ok | {:error, String.t()}
+  @spec update(path :: Path.t(), fun :: (map() -> map() | {:error, String.t()})) ::
+          :ok | {:error, String.t()}
   def update(path, fun) when is_binary(path) and is_function(fun, 1) do
     path = Path.expand(path)
 
     with {:ok, settings} <- current(path),
-         updated = fun.(settings),
+         %{} = updated <- fun.(settings),
          {:ok, known, _warnings} <- without_unknown(updated),
          :ok <- validate(known) do
       write_private(path, JSON.encode!(updated))
@@ -973,13 +973,29 @@ defmodule Lemieux.CLI.Config do
            "to a JSON object of its options."}
   end
 
-  defp validate_extensions(names) do
-    if Enum.all?(names, &Extensions.valid_name?/1),
-      do: :ok,
-      else:
-        {:error,
-         "Invalid lmx config field: extensions. Each entry is the name of a directory under " <>
-           "#{Extensions.default_root()} (letters, digits, - and _), never a path or a module."}
+  defp validate_extensions(selections) do
+    {pins, local} = Enum.split_with(selections, &is_map/1)
+    packages = Enum.map(pins, & &1["hex"])
+
+    cond do
+      error = Enum.find_value(pins, &Extensions.Package.pin_error/1) ->
+        invalid("extensions", error)
+
+      not Enum.all?(local, &Extensions.valid_name?/1) ->
+        invalid(
+          "extensions",
+          "Use local directory names or exact Hex pins. Paths and modules are refused."
+        )
+
+      Enum.uniq(packages) != packages or Enum.any?(packages, &(&1 in local)) ->
+        invalid(
+          "extensions",
+          "Select each Hex package once, with a name distinct from local extensions."
+        )
+
+      true ->
+        :ok
+    end
   end
 
   # The one renamed shipped extension gets its new name in the refusal, so the

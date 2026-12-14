@@ -10,7 +10,7 @@ defmodule Lemieux.CLI.Extensions.Code do
   def install(paths, name) do
     with {:ok, beams} <- read(paths),
          :ok <- defines(beams, name),
-         :ok <- compatible(beams) do
+         {:ok, _} <- compatible(beams, %{}) do
       Enum.each(paths, &Code.prepend_path/1)
 
       case load(beams) do
@@ -23,10 +23,75 @@ defmodule Lemieux.CLI.Extensions.Code do
     end
   end
 
+  # Check the whole ordered set before any path is installed. Two clean
+  # bundles can disagree about a private dependency in a previously empty VM.
+  @spec preflight(paths :: [Path.t()], name :: String.t(), seen :: map()) ::
+          {:ok, map()} | {:error, String.t()}
+  def preflight(paths, name, seen) do
+    with {:ok, files, seen} <- application_paths(paths, seen),
+         {:ok, beams} <- read_beams(files),
+         :ok <- defines(beams, name),
+         :ok <- exports_contract(beams, name) do
+      compatible(beams, seen)
+    end
+  end
+
+  defp exports_contract(beams, name) do
+    {module, _, bytes, _} = Enum.find(beams, fn {mod, _, _, _} -> inspect(mod) == name end)
+
+    with {:ok, {^module, [exports: exports]}} <- :beam_lib.chunks(bytes, [:exports]),
+         true <- {:apply, 2} in exports or {:routes, 1} in exports do
+      :ok
+    else
+      _ -> {:error, "#{name} does not export apply/2 or routes/1."}
+    end
+  end
+
   defp read(paths) do
-    paths
-    |> Enum.flat_map(&Path.wildcard(Path.join(&1, "*.beam")))
-    |> Enum.reduce_while({:ok, []}, fn path, {:ok, beams} ->
+    with {:ok, files, _} <- application_paths(paths, %{}), do: read_beams(files)
+  end
+
+  # Two apps can ship disjoint BEAM modules but still redirect priv_dir/1
+  # or substitute the .app file. Reserve those names alongside modules.
+  # List literal paths since even a home directory can contain [ or *.
+  defp application_paths(paths, seen) do
+    Enum.reduce_while(paths, {:ok, [], seen}, fn dir, {:ok, files, known} ->
+      with {:ok, entries} <- File.ls(dir),
+           {:ok, checked} <- reserve_apps(entries, dir, known) do
+        {:cont, {:ok, beam_paths(entries, dir) ++ files, checked}}
+      else
+        {:error, reason} when is_binary(reason) -> {:halt, {:error, reason}}
+        _ -> {:halt, {:error, "Cannot read #{dir}."}}
+      end
+    end)
+  end
+
+  defp beam_paths(entries, dir),
+    do: for(file <- entries, String.ends_with?(file, ".beam"), do: Path.join(dir, file))
+
+  defp reserve_apps(entries, dir, known) do
+    entries
+    |> Enum.filter(&String.ends_with?(&1, ".app"))
+    |> Enum.reduce_while({:ok, known}, fn file, {:ok, seen} ->
+      path = Path.expand(file, dir)
+      key = {:app, file}
+      existing = Map.get_lazy(seen, key, fn -> app_path(file) end)
+
+      if existing in [nil, path],
+        do: {:cont, {:ok, Map.put(seen, key, path)}},
+        else: {:halt, {:error, "#{file} conflicts with another application in this host."}}
+    end)
+  end
+
+  defp app_path(file) do
+    case :code.where_is_file(String.to_charlist(file)) do
+      :non_existing -> nil
+      path -> Path.expand(to_string(path))
+    end
+  end
+
+  defp read_beams(files) do
+    Enum.reduce_while(files, {:ok, []}, fn path, {:ok, beams} ->
       with {:ok, %{type: :regular}} <- File.lstat(path),
            {:ok, bytes} <- File.read(path),
            {:ok, {module, md5}} <- :beam_lib.md5(bytes),
@@ -45,8 +110,8 @@ defmodule Lemieux.CLI.Extensions.Code do
       else: {:error, "#{name} is not defined by the extension's beams"}
   end
 
-  defp compatible(beams) do
-    Enum.reduce_while(beams, {:ok, %{}}, fn {module, path, _bytes, digest}, {:ok, seen} ->
+  defp compatible(beams, known) do
+    Enum.reduce_while(beams, {:ok, known}, fn {module, path, _bytes, digest}, {:ok, seen} ->
       existing = Map.get_lazy(seen, module, fn -> existing_digest(module) end)
 
       if existing in [nil, digest] do
@@ -57,10 +122,6 @@ defmodule Lemieux.CLI.Extensions.Code do
           "#{inspect(module)} in #{path} conflicts with code already available in this VM; restart with compatible extension dependencies"}}
       end
     end)
-    |> case do
-      {:ok, _} -> :ok
-      error -> error
-    end
   end
 
   defp existing_digest(module) do

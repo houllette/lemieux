@@ -8,7 +8,7 @@ defmodule CheckLinksTest do
 
   @files %{
     "README.md" =>
-      "# Read me\n\n[guide](docs/guide.md#second-part) [root](/docs/guide.md) [arcana](https://github.com/houllette/lemieux_arcana)\n",
+      "# Read me\n\n[guide](docs/guide.md#second-part) [root](/docs/guide.md) [arcana](https://github.com/houllette/lemieux_arcana)\n\n[word count](https://github.com/houllette/lemieux_word_count) [memory](https://github.com/houllette/lemieux_relations_memory) [compaction](https://github.com/houllette/lemieux_systemone_compaction)\n",
     "docs/guide.md" =>
       "# Guide\n\n## Second part\n\n[here](#guide) [examples](../examples/) [image](../assets/pic.png)\n\n[later]: guide.md#second-part\n\nSee https://github.com/houllette/lemieux/blob/main/docs/guide.md#second-part.\n\n```sh\n[not a link](nowhere.md)\n```\n",
     "examples/run.exs" => "IO.puts(:ok)\n",

@@ -51,6 +51,7 @@ defmodule Lemieux.CLI.Extensions.Build do
   """
 
   alias Lemieux.CLI.Extensions
+  alias Lemieux.CLI.Extensions.Package
 
   @native_toolchains [:rustler, :elixir_make, :rustler_precompiled]
   @native_suffixes ~w(.so .dylib .dll)
@@ -66,6 +67,9 @@ defmodule Lemieux.CLI.Extensions.Build do
           {:app, atom()}
           | {:lib, Path.t()}
           | {:output, Path.t()}
+          | {:capabilities, [String.t()]}
+          | {:host, Path.t() | nil}
+          | {:package, {String.t(), String.t()}}
           | {:shipped, MapSet.t(atom())}
           | {:deps_tree, %{optional(atom()) => [atom()]}}
           | {:module, String.t() | nil}
@@ -88,10 +92,14 @@ defmodule Lemieux.CLI.Extensions.Build do
     output = opts |> Keyword.get_lazy(:output, fn -> default_output(name) end) |> Path.expand()
 
     with :ok <- valid_name(name),
-         {:ok, apps} <- applications(app, lib, shipped),
+         {:ok, host} <- Package.read_target(opts[:host]),
+         {:ok, apps} <- applications(app, lib, host_apps(host, shipped)),
          :ok <- portable(apps, lib, deps_tree),
          {:ok, module} <- extension_module(app, lib, Keyword.get(opts, :module)),
-         manifest = manifest(name, module, apps, versions),
+         {:ok, manifest} <-
+           package(manifest(name, module, apps, versions), opts[:package], lib, apps),
+         {:ok, manifest} <- requirements(manifest, Keyword.get(opts, :capabilities, [])),
+         :ok <- Package.check_target(manifest, host),
          :ok <- write(output, lib, apps, manifest) do
       {:ok, %{directory: output, manifest: manifest}}
     end
@@ -134,6 +142,13 @@ defmodule Lemieux.CLI.Extensions.Build do
       (Application.spec(app, :applications) || []) ++
         (Application.spec(app, :included_applications) || [])
 
+  defp host_apps(nil, shipped), do: shipped
+
+  defp host_apps(%{"applications" => apps}, _) do
+    # Keep all names from a host file as strings, never as VM atoms.
+    MapSet.new(Map.keys(apps))
+  end
+
   defp valid_name(name) do
     if Extensions.valid_name?(name),
       do: :ok,
@@ -161,7 +176,7 @@ defmodule Lemieux.CLI.Extensions.Build do
   defp walk(apps, _seen, [], _lib, _shipped), do: Enum.reverse(apps)
 
   defp walk(apps, seen, [dep | rest], lib, shipped) do
-    if dep in seen or dep in shipped do
+    if dep in seen or dep in shipped or Atom.to_string(dep) in shipped do
       walk(apps, seen, rest, lib, shipped)
     else
       seen = MapSet.put(seen, dep)
@@ -212,11 +227,21 @@ defmodule Lemieux.CLI.Extensions.Build do
   defp native_files(lib, app) do
     priv = Path.join([lib, Atom.to_string(app), "priv"])
 
-    priv
-    |> Path.join("**")
-    |> Path.wildcard(match_dot: true)
-    |> Enum.filter(&(Path.extname(&1) in @native_suffixes))
-    |> Enum.map(&Path.relative_to(&1, Path.join([lib, Atom.to_string(app)])))
+    # The checkout path is literal. A glob would skip a native file when
+    # the project lives under e.g. a directory called "[work]".
+    :filelib.fold_files(
+      String.to_charlist(priv),
+      ~c".*",
+      true,
+      fn file, acc ->
+        name = List.to_string(file)
+
+        if String.downcase(Path.extname(name)) in @native_suffixes,
+          do: [Path.relative_to(name, Path.dirname(priv)) | acc],
+          else: acc
+      end,
+      []
+    )
   end
 
   defp extension_module(app, lib, nil) do
@@ -243,7 +268,7 @@ defmodule Lemieux.CLI.Extensions.Build do
       not File.regular?(beam) ->
         {:error, "#{module} is not a module in #{app}'s ebin (#{beam})"}
 
-      not exports_apply?(beam) ->
+      not exports_contract?(beam) ->
         {:error, "#{module} does not export apply/2, so it is not a Lemieux.Extension"}
 
       true ->
@@ -252,10 +277,13 @@ defmodule Lemieux.CLI.Extensions.Build do
   end
 
   defp candidates(lib, app) do
-    [lib, Atom.to_string(app), "ebin", "*.beam"]
-    |> Path.join()
-    |> Path.wildcard()
-    |> Enum.filter(&(extension_behaviour?(&1) and exports_apply?(&1)))
+    dir = Path.join([lib, Atom.to_string(app), "ebin"])
+
+    dir
+    |> File.ls!()
+    |> Enum.filter(&String.ends_with?(&1, ".beam"))
+    |> Enum.map(&Path.join(dir, &1))
+    |> Enum.filter(&(extension_behaviour?(&1) and exports_contract?(&1)))
     |> Enum.map(&(&1 |> Path.basename(".beam") |> String.replace_prefix("Elixir.", "")))
     |> Enum.sort()
   end
@@ -266,17 +294,21 @@ defmodule Lemieux.CLI.Extensions.Build do
   defp extension_behaviour?(beam) do
     case :beam_lib.chunks(String.to_charlist(beam), [:attributes]) do
       {:ok, {_module, [attributes: attributes]}} ->
-        Lemieux.Extension in Keyword.get(attributes, :behaviour, []) or
-          Lemieux.Extension in Keyword.get(attributes, :behavior, [])
+        Enum.any?(
+          Keyword.get_values(attributes, :behaviour) ++ Keyword.get_values(attributes, :behavior),
+          fn modules ->
+            Lemieux.Extension in modules or Lemieux.Extension.Routes in modules
+          end
+        )
 
       _other ->
         false
     end
   end
 
-  defp exports_apply?(beam) do
+  defp exports_contract?(beam) do
     case :beam_lib.chunks(String.to_charlist(beam), [:exports]) do
-      {:ok, {_module, [exports: exports]}} -> {:apply, 2} in exports
+      {:ok, {_module, [exports: exports]}} -> {:apply, 2} in exports or {:routes, 1} in exports
       _other -> false
     end
   end
@@ -295,6 +327,54 @@ defmodule Lemieux.CLI.Extensions.Build do
     }
   end
 
+  defp package(manifest, nil, _, _), do: {:ok, manifest}
+
+  # Shared dependencies come from the installed host. Record the ones that
+  # the extension or one of its private dependencies actually links against.
+  # Pinning every app in the compiler VM would couple an extension to Mix
+  # itself, and to unrelated optional packages like the terminal renderer.
+  defp package(manifest, {version, requirement}, lib, [app | _] = apps) do
+    name = Atom.to_string(app)
+    pin = %{"hex" => name, "version" => version}
+
+    with true <- name == manifest["name"] and Package.valid?(pin),
+         {:ok, parsed} <- Version.parse_requirement(requirement),
+         true <- Version.match?(Lemieux.version(), parsed) do
+      metadata = %{
+        "name" => name,
+        "version" => version,
+        "lemieux" => requirement,
+        "requires" => shared_versions(lib, apps)
+      }
+
+      {:ok, Map.put(manifest, "package", metadata)}
+    else
+      _ ->
+        {:error,
+         "Use the Hex app name, exact package version and a requirement that accepts this Lemieux."}
+    end
+  end
+
+  defp requirements(manifest, []), do: {:ok, manifest}
+
+  defp requirements(%{"package" => _} = manifest, requested) do
+    with :ok <- Package.supports(requested) do
+      {:ok, put_in(manifest, ["package", "capabilities"], requested)}
+    end
+  end
+
+  defp requirements(_, _), do: {:error, "Use --package to declare extension capabilities."}
+
+  defp shared_versions(lib, apps) do
+    for app <- apps,
+        {:ok, spec} = app_spec(lib, app),
+        dep <- spec_children(spec),
+        dep != :lemieux and dep not in apps,
+        {:ok, shared} <- [app_spec(lib, dep)],
+        into: %{},
+        do: {Atom.to_string(dep), to_string(shared[:vsn])}
+  end
+
   defp write(output, lib, apps, manifest) do
     stage = output <> ".staging-" <> Integer.to_string(System.unique_integer([:positive]))
 
@@ -303,6 +383,7 @@ defmodule Lemieux.CLI.Extensions.Build do
            :ok <- File.mkdir(stage) do
         try do
           with :ok <- copy_apps(stage, lib, apps),
+               :ok <- remove_build_metadata(stage, apps, manifest),
                :ok <-
                  File.write(Path.join(stage, Extensions.manifest_file()), JSON.encode!(manifest)),
                :ok <- remove(output) do
@@ -316,6 +397,39 @@ defmodule Lemieux.CLI.Extensions.Build do
     case result do
       :ok -> :ok
       {:error, reason} -> {:error, "could not write #{output} (#{inspect(reason)})"}
+    end
+  end
+
+  # The compressed Docs chunk stores an absolute source path as well as
+  # compile info and debug data. Omit all three in distributed BEAMs.
+  # Keep the original project, behaviour attributes and executable identity.
+  defp remove_build_metadata(stage, apps, %{"package" => _}) do
+    Enum.reduce_while(apps, :ok, fn app, :ok ->
+      case clean_ebin(Path.join([stage, "lib", Atom.to_string(app), "ebin"])) do
+        :ok -> {:cont, :ok}
+        failure -> {:halt, failure}
+      end
+    end)
+  end
+
+  defp remove_build_metadata(_, _, _), do: :ok
+
+  defp clean_ebin(ebin) do
+    with {:ok, files} <- File.ls(ebin) do
+      files
+      |> Enum.filter(&String.ends_with?(&1, ".beam"))
+      |> Enum.reduce_while(:ok, &clean_beam(Path.join(ebin, &1), &2))
+    end
+  end
+
+  defp clean_beam(path, :ok) do
+    with {:ok, _, chunks} <- :beam_lib.all_chunks(String.to_charlist(path)),
+         kept = Enum.reject(chunks, &(elem(&1, 0) in [~c"CInf", ~c"Dbgi", ~c"Docs"])),
+         {:ok, bytes} <- :beam_lib.build_module(kept),
+         :ok <- File.write(path, bytes) do
+      {:cont, :ok}
+    else
+      _ -> {:halt, {:error, "cannot prepare #{path} for distribution"}}
     end
   end
 

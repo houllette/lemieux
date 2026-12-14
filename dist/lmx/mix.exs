@@ -30,10 +30,11 @@ defmodule Lmx.MixProject do
 
   defp deps do
     [
-      {:lemieux, path: "../.."},
+      {:lemieux, path: "../..", override: true},
       # Bundled with lmx and disclosed in its README: it sends conversation
       # excerpts to a System One provider only once one is configured.
-      {:lemieux_systemone_compaction, path: "extensions/systemone_compaction"},
+      {:lemieux_systemone_compaction, "== 0.1.0"},
+      {:hex_core, "~> 0.22.0"},
       {:ex_ratatui, "~> 0.21"},
       {:ascii, "~> 0.4.1"},
       {:castle, "~> 1.3"}

@@ -46,6 +46,8 @@ defmodule Lemieux.CLI.Runtime.SecretPaths do
   """
 
   alias Lemieux.CLI.Config
+  alias Lemieux.CLI.Extensions
+  alias Lemieux.CLI.Extensions.{Cache, Installer}
   alias Lemieux.CLI.Options
   alias Lemieux.Environment.Sandbox
   alias Lemieux.MCP.Auth.Store.File, as: TokenFile
@@ -75,7 +77,8 @@ defmodule Lemieux.CLI.Runtime.SecretPaths do
 
   # What else may sit in a directory of lmx's own without making it anybody
   # else's: the default names of the files and directories it keeps there.
-  @own_names ~w(config.json mcp-credentials.json sessions extensions .DS_Store) ++ @state_entries
+  @own_names ~w(config.json mcp-credentials.json sessions extensions extensions.lock .DS_Store) ++
+               @state_entries
 
   @doc """
   The paths a sandbox for this run hides beside its defaults, creating the
@@ -86,9 +89,16 @@ defmodule Lemieux.CLI.Runtime.SecretPaths do
   `Lemieux.Store.JSONL` contributes its directory, any other store nothing.
   `cwd` is the session's working directory.
   """
-  @spec paths(options :: Options.t(), store :: Lemieux.Store.t(), cwd :: Path.t()) :: [Path.t()]
-  def paths(%Options{} = options, store, cwd) when is_binary(cwd) do
+  @spec paths(
+          options :: Options.t(),
+          store :: Lemieux.Store.t(),
+          cwd :: Path.t(),
+          root :: Path.t()
+        ) :: [Path.t()]
+  def paths(%Options{} = options, store, cwd, root \\ Extensions.default_root())
+      when is_binary(cwd) do
     config = expand(Config.path(options.config))
+    lock = if config, do: Installer.lock_path(config)
     credentials = expand(options.credentials)
     state = expand(options.host.state_dir)
     sessions = expand(store_directory(store))
@@ -97,11 +107,16 @@ defmodule Lemieux.CLI.Runtime.SecretPaths do
       protected: protected(cwd),
       own: own(config, state, sessions),
       names:
-        @own_names ++ Enum.map(Enum.reject([config, credentials], &is_nil/1), &Path.basename/1)
+        @own_names ++
+          Enum.map(Enum.reject([config, lock, credentials], &is_nil/1), &Path.basename/1)
     }
 
     [
       file(config, rules, :existing),
+      file(lock, rules, :existing),
+      # A workspace command must not be able to rewrite a package between
+      # two launches when LMX_EXTENSIONS_DIR points inside the workspace.
+      entries(root, [Path.basename(Cache.home(root))], rules),
       file(codex_auth_path(), rules, :existing),
       file(credentials, rules, :create),
       state(state, rules),

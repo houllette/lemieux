@@ -722,7 +722,7 @@ defmodule Lemieux.CLI.Options do
            tag == :name and not Extensions.valid_name?(value)
          end) do
       nil ->
-        configured = config |> Config.get("extensions", []) |> Enum.map(&{:name, &1})
+        configured = Enum.map(Config.get(config, "extensions", []), &Extensions.selection/1)
         {:ok, configured ++ typed}
 
       {:name, name} ->

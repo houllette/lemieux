@@ -1,12 +1,21 @@
 defmodule Lemieux.Extensions.Retrieval do
-  @moduledoc false
+  @moduledoc """
+  Helpers for extensions that add cited evidence to an ordinary user turn.
+
+  Use `ordinary_turn?/1` before selection, `query/2` for the user's own
+  words and `permitted?/3` on the exact offered tool and arguments before
+  each read. On retry, `previous/2` recovers the selection for a fresh
+  authorization and revision check by `Lemieux.Extensions.SourceMemory`.
+  These helpers do not grant access or contact a service.
+  """
+
   alias Lemieux.Extensions.SourceMemory
   alias Lemieux.Extensions.SourceMemory.Index
   alias Lemieux.Hooks
   alias Lemieux.Tool
   alias Lemieux.Tool.Descriptor
 
-  @doc false
+  @doc "Whether this is a direct, untransformed user turn in the root session."
   @spec ordinary_turn?(context :: map()) :: boolean()
   def ordinary_turn?(
         %{
@@ -23,7 +32,8 @@ defmodule Lemieux.Extensions.Retrieval do
 
   # Only use the original user's words. An attachment, pipe, notification,
   # transformed prompt or tool result must not trigger a search on its own.
-  @spec query(map(), map()) :: {:ok, String.t()} | :skip
+  @doc "Extract a single, bounded authored range from the original user prompt."
+  @spec query(entry :: map(), context :: map()) :: {:ok, String.t()} | :skip
   def query(%{type: :user, payload: %{"text" => text}} = entry, ctx) do
     with true <-
            Index.eligible?(entry) and ctx.original_entry?.(entry) and
@@ -49,7 +59,9 @@ defmodule Lemieux.Extensions.Retrieval do
 
   # Recheck the exact earlier reference. Searching again could select a
   # different source while replaying a failed provider attempt.
-  @spec previous(map(), String.t()) :: {:ok, [String.t()], [String.t()]} | :skip
+  @doc "Recover the source keys and revisions from the last delivery receipt."
+  @spec previous(context :: map(), namespace :: String.t()) ::
+          {:ok, [String.t()], [String.t()]} | :skip
   def previous(ctx, namespace) do
     case SourceMemory.receipt(ctx.session, namespace) do
       {:ok, %{"sources" => [_ | _] = rows}} -> pins(rows)
@@ -57,13 +69,15 @@ defmodule Lemieux.Extensions.Retrieval do
     end
   end
 
-  @spec pins([map()]) :: {:ok, [String.t()], [String.t()]} | :skip
+  @doc false
+  @spec pins(rows :: [map()]) :: {:ok, [String.t()], [String.t()]} | :skip
   def pins([]), do: :skip
   def pins(rows), do: {:ok, Enum.map(rows, & &1["key"]), Enum.map(rows, & &1["revision"])}
 
   # A passive or nested read cannot park an approval. A rewrite would
   # authorize different arguments than the ones we are about to use.
-  @spec permitted?(struct(), map(), map()) :: boolean()
+  @doc "Require an unchanged allow decision with no interactive approval."
+  @spec permitted?(tool :: struct(), arguments :: map(), context :: map()) :: boolean()
   def permitted?(tool, args, ctx) do
     call = %{id: "recall-" <> Lemieux.ID.generate(), name: Tool.name(tool), arguments: args}
 
