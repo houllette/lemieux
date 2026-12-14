@@ -105,8 +105,8 @@ defmodule Lemieux.MixProjectTest do
 
       assert status == 1, output
       assert output =~ ~r/jsv\b.*0\.23\.1.*0\.21\.2/
-      refute output =~ "req"
-      refute output =~ "only_here"
+      # A checkout path printed in a drift line can itself contain "req".
+      refute output =~ ~r/^  (req|only_here):/m
     end
 
     test "passes when every shared dependency resolves identically", %{tmp_dir: tmp_dir} do
