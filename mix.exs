@@ -3,7 +3,7 @@ defmodule Lemieux.MixProject do
 
   # Dependabot evaluates a temporary copy of mix.exs without copying VERSION.
   # Keep this literal in sync with VERSION; MixProjectTest enforces the pair.
-  @version "1.4.0"
+  @version "1.5.0"
   @source_url "https://github.com/houllette/lemieux"
   @description "The Elixir runtime behind the lmx coding agent: runs the model/tool loop " <>
                  "itself and records every session as an append-only transcript you can " <>
@@ -101,7 +101,7 @@ defmodule Lemieux.MixProject do
       source_url: @source_url,
       docs: docs(),
       package: package()
-    ]
+    ] ++ package_paths(Mix.env())
   end
 
   # No `mod:` on purpose — lemieux starts nothing when it is added as a
@@ -117,8 +117,8 @@ defmodule Lemieux.MixProject do
   def cli do
     [
       preferred_envs: [
-        "hex.build": :prod,
-        "hex.publish": :prod,
+        "hex.build": :package,
+        "hex.publish": :package,
         precommit: :test,
         "precommit.full": :test,
         ci: :test,
@@ -144,12 +144,21 @@ defmodule Lemieux.MixProject do
   defp plt_dir,
     do: "_build/plts/otp-#{System.otp_release()}-#{:erlang.phash2(:code.root_dir())}"
 
+  # Hex checks dependency paths before building docs. Use the same Hex
+  # requirement as consumers, without replacing the checkout's Git source
+  # or changing the lock shared with lmx. Mix already separates build output
+  # by environment. Remove these paths with the temporary ReqLLM pin.
+  defp package_paths(:package),
+    do: [deps_path: "_build/package/deps", lockfile: "_build/package/mix.lock"]
+
+  defp package_paths(_env), do: []
+
   # Hex cannot publish a Git dependency. Keep the library's production
   # requirement usable by embedders while the checkout and standalone lmx
   # exercise the same pre-release revision. Remove both pins on the next
   # ReqLLM release with persistent reasoning.
   defp req_llm do
-    if Mix.env() == :prod do
+    if Mix.env() in [:prod, :package] do
       {:req_llm, "~> 1.32"}
     else
       {:req_llm,
@@ -203,7 +212,7 @@ defmodule Lemieux.MixProject do
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
       {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false},
-      {:ex_doc, "~> 0.40", only: [:dev, :test], runtime: false},
+      {:ex_doc, "~> 0.40", only: [:dev, :test, :package], runtime: false},
       {:reach, "~> 2.8", only: [:dev, :test], runtime: false},
       # A passive ExUnit formatter, never part of an embedding host or lmx.
       # Reports need the same dependency in :dev that tests load in :test.

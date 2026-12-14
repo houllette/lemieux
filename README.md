@@ -18,7 +18,7 @@ itself, with no vendor CLI behind it, and `lmx` is built on its public API.
 ## Contents
 
 - [What makes it different](#what-makes-it-different)
-- [New in 1.1](#new-in-11)
+- [New in 1.5](#new-in-15)
 - [Also included](#also-included)
 - [Install](#install)
 - [Quickstart](#quickstart)
@@ -50,43 +50,39 @@ from:
   hope the model follows. `lmx` includes a working set on first launch.
   Explore it with `lmx extension catalog`, [pin a package](docs/extension-packages.md)
   or [start an extension](docs/first-extension.md) with
-  `lmx extension new lemieux_greeting --project`. Package commands require
-  the development build. On 1.4.0, use `lmx extension new NAME` for a script.
+  `lmx extension new lemieux_greeting --project`. For a single script, use
+  `lmx extension new NAME`.
 - **It runs on OTP.** A session is a supervised process, so it keeps
   listening while it works: type while the model is busy and your message
   reaches its next request (`/unsteer` takes it back). A tool that crashes
   becomes an error the model can read, not a dead session. An installed
   `lmx` is an OTP release, so a compatible, signed update can load into the
   terminal UI while it runs.
-- **The same loop runs in your application.** Add `{:lemieux, "~> 1.4"}`,
+- **The same loop runs in your application.** Add `{:lemieux, "~> 1.5"}`,
   mount `Lemieux.Supervisor`, and supply your own tools, store, approval
   policy and interface through the API `lmx` uses; `lmx` has no private path
   into the library. [First embedded agent](docs/first-embedded-agent.md) runs
   a complete session without an API key.
 
-## New in 1.1
+## New in 1.5
 
-- **Models and account usage.** The Codex picker discovers the
-  active account's visible models. `/usage` reports supported provider spend
-  and subscription windows, with scope, caching and unavailable values labeled.
-  [Providers](docs/providers.md#use-an-existing-codex-sign-in) and
-  [account usage](docs/cli.md#provider-account-usage) explain credentials and limits.
-- **Questions that can wait.** The agent can ask an optional question while
-  continuing independent work. Required questions still block; unanswered
-  questions never approve an action. Question panels also support text selection
-  and copying. See [questions](docs/cli.md#terminal-ui).
-- **MCP setup and inspection.** Add local or global servers from the terminal,
-  complete interactive OAuth, and inspect cached tools and schemas in `/mcp`.
-  [MCP](docs/mcp.md) covers trust and unattended behavior.
-- **Errors you can act on.** Readable budget refusals keep their exact saved
-  diagnostics. Internal faults show a reporting hint and turn summary;
-  `/feedback bug` prepares a sanitized draft for your review and explicit submission.
-  [Bug reports](docs/cli.md#sanitized-bug-reports) explains what is included.
+- **GPT-6.3 Astra.** Select `/provider openai`, `/model gpt-6.3-astra`
+  and `/effort persistent` to keep reasoning across tool calls.
+  [Persistent reasoning](docs/providers.md#persistent-reasoning-with-gpt-63-astra)
+  is opt-in and can use more tokens.
+- **Session memory.** New interactive sessions can save and recall cited
+  decisions. Use `--agent-memory off` to disable it. Headless runs keep
+  memory off by default. [Search and review](docs/agent-memory.md#search-by-topic)
+  explains how to find a decision.
+- **Extension packages.** Inspect the built-in catalog with
+  `lmx extension catalog`, [install a pinned package](docs/extension-packages.md)
+  and check it with `lmx extension doctor`.
+- **Codex Pooler.** [Connect to your pool](docs/providers.md#use-codex-pooler)
+  to discover models and stream tool calls.
 
-The [changelog](CHANGELOG.md) includes the dependency updates, local MTPLX
-discovery, configuration reload limits and experimental learning changes.
-Updating from 1.0 requires a restart on every platform; save drafts, restart
-and resume with `lmx -c` ([upgrade steps](docs/releases.md#upgrading-from-10-to-11)).
+[Updating from 1.4.0](docs/releases.md#upgrading-from-140-to-150) requires
+a restart on every platform. Save drafts, restart and resume with `lmx -c`.
+See the [changelog](CHANGELOG.md) for the full list of changes.
 
 ## Also included
 
@@ -170,7 +166,7 @@ shows how to make `lmx` work from any directory.
 
 ```elixir
 def deps do
-  [{:lemieux, "~> 1.4"}]
+  [{:lemieux, "~> 1.5"}]
 end
 ```
 
@@ -334,7 +330,7 @@ endorsed by the NHL, the PWHL or the Hockey Hall of Fame.
 ## Documentation
 
 These guides follow `main`. For the guides and API reference that match
-Lemieux 1.4.0, see [HexDocs](https://hexdocs.pm/lemieux/1.4.0/).
+Lemieux 1.5.0, see [HexDocs](https://hexdocs.pm/lemieux/1.5.0/).
 
 | Start here | Then |
 | --- | --- |
@@ -351,7 +347,7 @@ guides and the API reference are on [HexDocs](https://hexdocs.pm/lemieux).
 
 ## Project status
 
-Lemieux is at 1.4.0, with supported 1.x contracts and one maintainer;
+Lemieux is at 1.5.0, with supported 1.x contracts and one maintainer;
 0.8 was its first public release.
 The contracts that [Support and compatibility](docs/support.md) lists as
 supported (sessions, tools, transcripts, resume and fork, extensions) have

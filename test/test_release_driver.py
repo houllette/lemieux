@@ -263,6 +263,14 @@ class ReleaseDriverTest(unittest.TestCase):
         self.start()
         self.assertTrue(self.world.published)
 
+    def test_hex_rehearsal_builds_docs_without_waiting_for_stdin(self):
+        with patch.dict(os.environ, MIX_ENV="dev"):
+            runner = driver.Runner(lambda _: None, 10, self.key)
+        self.assertEqual(runner.env["MIX_ENV"], "package")
+        self.start()
+        rehearsals = [args[4:] for args in self.world.calls if args[4:6] == ("hex.publish", "--dry-run")]
+        self.assertEqual(rehearsals, [("hex.publish", "--dry-run", "--yes")])
+
     def test_complete_release_order_and_cleanup(self):
         self.start()
         state = self.checkpoint()

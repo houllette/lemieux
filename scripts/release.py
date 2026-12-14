@@ -103,7 +103,8 @@ def validate_key_path(path):
 class Runner:
     def __init__(self, log, timeout, key):
         self.log, self.timeout = log, timeout
-        self.env = dict(os.environ, MIX_ENV="dev", LMX_CHECK_UPDATES="0", LMX_CONFIG="none",
+        # Resolve the library against its Hex requirement for both ExDoc and the tarball.
+        self.env = dict(os.environ, MIX_ENV="package", LMX_CHECK_UPDATES="0", LMX_CONFIG="none",
                         HEX_API_URL="https://hex.pm/api", ERL_CRASH_DUMP=os.devnull)
         for name in ("MIX_BUILD_PATH", "MIX_DEPS_PATH", "MIX_APP_PATH", "LEMIEUX_DOCS_REF"):
             self.env.pop(name, None)
@@ -576,7 +577,9 @@ class Release:
                 self.confirm_hex(self.state["hex_checksum"])
                 return
         self.checkpoint("prepare-hex")
-        self.mix("hex.publish", "--dry-run")
+        # With stdin closed Hex can exit successfully at the confirmation
+        # prompt before building ExDoc. Confirm this local dry run explicitly.
+        self.mix("hex.publish", "--dry-run", "--yes")
         package = self.scratch / ("lemieux-" + self.version + ".tar")
         self.mix("hex.build", "--output", str(package))
         tracked = set(self.command("git", "ls-files", capture=True).splitlines())

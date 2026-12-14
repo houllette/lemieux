@@ -205,6 +205,27 @@ in this directory or `lmx --resume SESSION` for a specific one.
 locally by default. Set `"systemone_inference": {"mode": "deterministic"}`
 to keep inference local even with a shared scoring provider configured.
 
+<a id="upgrading-from-140-to-150"></a>
+
+## Upgrading from 1.4.0 to 1.5.0
+
+Restart on every platform to load the new extension installer, model
+routes and provider dependencies. Save unsent drafts first. On macOS
+and Linux, stage the update with `lmx update` or `/update`. On
+[Windows](#windows-experimental), install the archive manually. Restart
+and use `lmx -c` or `lmx --resume SESSION` to continue a transcript.
+
+- New standard interactive sessions use [session memory](agent-memory.md).
+  To opt out, run `lmx --agent-memory off` or set `"agent_memory": "off"`
+  in your config. Resuming a session without memory preserves that choice.
+  Headless runs keep memory off by default.
+- If an extension registers a route named `codex_pooler`, rename the route
+  before updating. That name now belongs to the built-in
+  [Codex Pooler route](providers.md#use-codex-pooler).
+- Local extensions still load. If you also use 1.4.0, keep
+  [package pins](extension-packages.md) in a separate 1.5.0 config file.
+  Version 1.4.0 cannot read them.
+
 ## Install a release
 
 On macOS and Linux:

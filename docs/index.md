@@ -14,7 +14,7 @@ budgets. Add it to `mix.exs`:
 
 ```elixir
 def deps do
-  [{:lemieux, "~> 1.4"}]
+  [{:lemieux, "~> 1.5"}]
 end
 ```
 

@@ -13,7 +13,7 @@ package="$scratch/lemieux-package"
 cd "$root"
 # `hex.build` must run in its own `mix` process: once anything compiles, the
 # Hex archive leaves the code path and the task can no longer be found.
-MIX_ENV=prod mix hex.build --unpack --output "$package"
+MIX_ENV=package mix hex.build --unpack --output "$package"
 test -f "$package/LICENSE"
 test -f "$package/NOTICE"
 

@@ -381,7 +381,7 @@ pass `--extension-dir PATH`. See `Lemieux.CLI.Extensions`.
   "name": "audit",
   "module": "MyApp.Audit",
   "ebin": ["lib/my_app/ebin", "lib/jason/ebin"],
-  "versions": {"lemieux": "1.4.0", "elixir": "1.20.4", "otp": "29"},
+  "versions": {"lemieux": "1.5.0", "elixir": "1.20.4", "otp": "29"},
   "extension_api": 1,
   "options": {"log": "/var/log/agents.log"}
 }
@@ -401,7 +401,7 @@ pass `--extension-dir PATH`. See `Lemieux.CLI.Extensions`.
   sides. A bundle without `extension_api` predates it and must match
   Lemieux, Elixir and OTP exactly.
   A script's `versions` names only Lemieux, as a version (its release line) or
-  a requirement such as `"~> 1.4"`, since the script is compiled by the
+  a requirement such as `"~> 1.5"`, since the script is compiled by the
   running binary.
 - `options`, if present, is a JSON object passed to the module's `init/1` as
   `[config: map]`, string keys and all. Personal config's

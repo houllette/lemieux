@@ -9,6 +9,12 @@ API.
 
 ## Unreleased
 
+## 1.5.0 — 2026-12-13
+
+[Restart after updating from 1.4.0](docs/releases.md#upgrading-from-140-to-150)
+on every platform. Save drafts before restarting, then resume with
+`lmx -c` or `lmx --resume SESSION`.
+
 - The checkout and standalone `lmx` use the December model catalog and
   support [persistent reasoning](docs/providers.md#persistent-reasoning-with-gpt-63-astra)
   with `openai:gpt-6.3-astra`. Select `/effort persistent` to opt in.

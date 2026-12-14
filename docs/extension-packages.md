@@ -16,15 +16,13 @@ with the library and which the installed host brings along.
 | Use a database or a native library | [Service integrations](#service-integrations) |
 | Embed an extension | Add its Mix dependency and call [`Lemieux.Harness.assemble/2`](extensions.md) in your host |
 
-**Check your client.** These package commands require a build with
-`lmx extension inventory`. Released lmx 1.4.0 supports local scripts,
-compiled directories and MCP. See [the 1.4 path](first-extension.md#using-lmx-140).
+Package commands require `lmx` 1.5.0 or later. With `lmx` 1.4.0, use
+local scripts, compiled directories or MCP. See [the 1.4 path](first-extension.md#using-lmx-140).
 
 If you switch between clients, leave the 1.4.0 profile on local directory
 names. Both clients read it. Use a separate existing file with `--config PATH`
-or `LMX_CONFIG` for the package commands and the new client's sessions.
-The released client rejects object pins. The new client stores a lock beside
-its config.
+or `LMX_CONFIG` for 1.5.0 sessions that use packages. Version 1.4.0 rejects
+object pins. Version 1.5.0 stores a lock beside its config.
 
 ## Try a package from Hex
 
@@ -265,7 +263,7 @@ using the release. Even a change in metadata order changes the digest.
   to a scorer until a provider is configured. Use
   `"disabled_extensions": ["systemone_compaction"]` to omit it.
 - [Arcana](https://github.com/houllette/lemieux_arcana) serves a restricted
-  collection over MCP to released 1.4 clients. Its
+  collection over MCP to 1.4 clients. Its
   [portable client](https://hex.pm/packages/lemieux_arcana_client/0.1.0)
   uses a personal stdio connection on a knowledge-capable host. First
   [configure the server and authorize both tools](https://github.com/houllette/lemieux_arcana/tree/main/client#grant-access).
