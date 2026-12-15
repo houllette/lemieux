@@ -1,0 +1,75 @@
+{
+  "artifact": 16917317808,
+  "artifact_sha256": "bb1a77e1cbf9f67e7502fa219498ed7fea42e7f65c891281e1317a84682c2bc0",
+  "image_sha256": "0ed685fafcd389a71009da139ab1e852321687b53e8ca797cf69631264791fad",
+  "kind": "historical_stock_replay/v1",
+  "modes": [
+    {
+      "failures": [
+        {
+          "capture_sha256": "73f01a15ce79df8227dfb32de7b5ae55873d609f6c2669b3c3835ae15787c427",
+          "expected_exit": 2,
+          "replayed_exit": 2
+        },
+        {
+          "capture_sha256": "f68e4244f1f47f39bfe8f3bb918a13f49f99e2f38655d5a4edc190e86fbb7059",
+          "expected_exit": 2,
+          "replayed_exit": 2
+        }
+      ],
+      "instruction_offset_bytes": 278,
+      "interactive_option": false,
+      "lesson_sha256": "f0dd6df0f5f04ced517fb8db4ce3f6c673e71d939982b7b64004ebf6e204188c",
+      "projections": [
+        {
+          "excerpt_bytes": 256,
+          "guidance_sha256": "e66c3aecb667e5cab6f56c75f8cee2079bda8e77a93e034bca33428d0e390d97",
+          "original_contains_instruction": false,
+          "role": "task"
+        },
+        {
+          "excerpt_bytes": 256,
+          "guidance_sha256": "e66c3aecb667e5cab6f56c75f8cee2079bda8e77a93e034bca33428d0e390d97",
+          "original_contains_instruction": false,
+          "role": "proposer"
+        }
+      ],
+      "refinement_sha256": "ff34a2fa18098dce0c3577abe118e44669c08d7dc8828dfc1922db58f2a392b1"
+    },
+    {
+      "failures": [
+        {
+          "capture_sha256": "177c056c52a686def38bf4df03d963e562bda39ceaefa56d7aae7cd2112c793b",
+          "expected_exit": 2,
+          "replayed_exit": 2
+        },
+        {
+          "capture_sha256": "cef3de77ce7f9427da659fc772a77f64507443b766528042a1922cdc17ace0c8",
+          "expected_exit": 2,
+          "replayed_exit": 2
+        }
+      ],
+      "instruction_offset_bytes": 278,
+      "interactive_option": true,
+      "lesson_sha256": "3e46050d7d5d63bed0d3bd4e50fe7e2272f72009ca9e60462bd474d606b97355",
+      "projections": [
+        {
+          "excerpt_bytes": 256,
+          "guidance_sha256": "e66c3aecb667e5cab6f56c75f8cee2079bda8e77a93e034bca33428d0e390d97",
+          "original_contains_instruction": false,
+          "role": "task"
+        },
+        {
+          "excerpt_bytes": 256,
+          "guidance_sha256": "e66c3aecb667e5cab6f56c75f8cee2079bda8e77a93e034bca33428d0e390d97",
+          "original_contains_instruction": false,
+          "role": "proposer"
+        }
+      ],
+      "refinement_sha256": "ac1e623c1bf244a7b078b430ef25f655205f3f2bb1434115d3207a8dcb8c3829"
+    }
+  ],
+  "provider": "scripted",
+  "run": 49619921306,
+  "sha256": "9a3890d42e99efca121b6593a7e92feab9db3043fc66047f44ecd375485ce799"
+}

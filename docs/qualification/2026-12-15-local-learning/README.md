@@ -18,12 +18,14 @@ public checks before committing to a fresh experiment.
 ## What reached a later request
 
 The [earlier stock replay](https://github.com/houllette/lemieux/actions/runs/49619921306)
-retained four supported changes. The previous short mechanism excerpt
-omitted the actual instruction in all four. Reopening those four receipts
-with the ordinary task and proposer projections recovered each full change
-in both roles. The four corresponding captured failures reproduced exit 2
-with the original `make test` in isolated copies. This is a retrospective
-read of already exposed data.
+retained **two supported lessons**, one per setting of the interactive
+flag. Both contain the same scripted repair instruction. Its first word
+begins at byte offset 278, beyond the original 256-byte excerpt. Reopening
+each lesson for the task and the proposer recovered the complete instruction
+in [all four checks](replay.json). Separately, the four captured failures
+reproduced exit 2 with the original `make test` in isolated copies. These
+checks use previously exposed data. The old fixture toggled a flag and
+used the same option parser in both modes.
 
 The [stock regression](../../../test/lemieux/cli/learning/stock_refinement_test.exs)
 runs both command assemblies with a deterministic provider. It reintroduces

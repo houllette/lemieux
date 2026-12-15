@@ -13,6 +13,7 @@ defmodule LocalLearningEvidence do
 
   @spec verify() :: :ok
   def verify do
+    :ok = historical_replay()
     fixture = read("fixture")
     headless = study("headless", fixture, 148)
     interactive = study("interactive", fixture, 150)
@@ -25,8 +26,53 @@ defmodule LocalLearningEvidence do
     :ok = checksums()
 
     IO.puts(
-      "Verified both development reports, command sequences, open cohort and procedure records."
+      "Verified two historical lessons, both development reports, command sequences, open cohort and procedure records."
     )
+  end
+
+  # Count the underlying lessons separately from their two projections.
+  # Neither the projections nor the four failures are independent trials.
+  defp historical_replay do
+    replay = read("replay")
+    :ok = Contract.verify_digest(replay, "sha256")
+
+    %{
+      "kind" => "historical_stock_replay/v1",
+      "provider" => "scripted",
+      "run" => 49_619_921_306,
+      "artifact" => 16_917_317_808,
+      "modes" => modes
+    } = replay
+
+    [false, true] = Enum.map(modes, & &1["interactive_option"])
+    2 = length(Enum.uniq_by(modes, & &1["lesson_sha256"]))
+    2 = length(Enum.uniq_by(modes, & &1["refinement_sha256"]))
+    failures = Enum.flat_map(modes, & &1["failures"])
+    4 = length(Enum.uniq_by(failures, & &1["capture_sha256"]))
+
+    guidance =
+      Contract.sha256(
+        "\nInspect the implementation, repair the cause, and run the unchanged verification command."
+      )
+
+    for mode <- modes do
+      278 = mode["instruction_offset_bytes"]
+      ["task", "proposer"] = Enum.map(mode["projections"], & &1["role"])
+
+      for projection <- mode["projections"] do
+        256 = projection["excerpt_bytes"]
+        false = projection["original_contains_instruction"]
+        ^guidance = projection["guidance_sha256"]
+      end
+
+      2 = length(mode["failures"])
+
+      for failure <- mode["failures"] do
+        %{"expected_exit" => 2, "replayed_exit" => 2} = failure
+      end
+    end
+
+    :ok
   end
 
   defp study(mode, fixture, requests) do
