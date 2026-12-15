@@ -195,7 +195,8 @@ defmodule Lemieux.Providers.ReqLLM do
     :local_max_tokens,
     :local_idle_timeout,
     :ollama_window,
-    :discover_context_window
+    :discover_context_window,
+    :configured_models
   ]
 
   # Every name a request's generated-token limit goes by.
@@ -221,7 +222,8 @@ defmodule Lemieux.Providers.ReqLLM do
               local_max_tokens: nil,
               local_idle_timeout: nil,
               ollama_window: true,
-              discover_context_window: %{}
+              discover_context_window: %{},
+              configured_models: []
 
     @type t :: %__MODULE__{
             route: Route.t() | nil,
@@ -235,7 +237,8 @@ defmodule Lemieux.Providers.ReqLLM do
             local_max_tokens: pos_integer() | nil,
             local_idle_timeout: pos_integer() | nil,
             ollama_window: boolean(),
-            discover_context_window: %{optional(String.t()) => boolean()}
+            discover_context_window: %{optional(String.t()) => boolean()},
+            configured_models: [String.t()]
           }
   end
 
@@ -254,7 +257,8 @@ defmodule Lemieux.Providers.ReqLLM do
       `:api_key_provider` if a session may switch models.
     * `:api_key_defaults` — provider-scoped personal defaults used only when
       ReqLLM has no ambient key. Unlike `:api_keys`, absent entries retain
-      ordinary environment and local-provider discovery.
+      ordinary environment and local-provider discovery. A saved vLLM key
+      takes precedence over the shared `OPENAI_API_KEY`.
     * `:api_key_provider` — binds a scalar `:api_key` to one logical provider
       and rejects attempts to spend it elsewhere.
     * `:api_keys` — a map of logical provider names to keys. This is the
@@ -293,6 +297,11 @@ defmodule Lemieux.Providers.ReqLLM do
     * `:catalog_fallbacks` — model specifications a host has confirmed but the
       bundled catalog does not yet contain. A fallback is advertised only
       when ordinary discovery found another reachable model for its provider.
+    * `:configured_models` — explicit model choices the host offers alongside
+      catalog discovery. The same connection preflight used when
+      switching models also checks these choices.
+      An ID absent from the catalog can still be used for chat and tool
+      calling, as when the same ID is selected directly.
     * `:propagate_trace_context` — when true, injects the active W3C trace
       context into provider HTTP headers without replacing an explicit host
       `traceparent` or `tracestate`. Keep this false unless the configured
@@ -381,7 +390,7 @@ defmodule Lemieux.Providers.ReqLLM do
   def available_models(provider_state, opts) do
     state = normalize_state(provider_state)
     options = Keyword.merge(state.options, opts)
-    discovered = discover_models(state, opts)
+    discovered = Enum.uniq(discover_models(state, opts) ++ configured_models(state, options))
     reachable = discovered |> Enum.map(&ModelSpec.provider/1) |> MapSet.new()
 
     fallbacks =
@@ -443,10 +452,29 @@ defmodule Lemieux.Providers.ReqLLM do
     state = normalize_state(provider_state)
 
     with {:ok, model} <- model(spec, state.options),
-         {:ok, options} <- options_for_model(state, model),
-         :ok <- check_key(model, options),
-         :ok <- check_route_key(model, options) do
+         {:ok, options} <- validated_connection(state, model, spec) do
       check_tools(model, Request.new(spec, tools: tools), options)
+    end
+  end
+
+  defp validated_connection(state, model, spec) do
+    with {:ok, options} <- options_for_model(state, model),
+         :ok <- check_key(model, options),
+         :ok <- check_route_key(model, options),
+         :ok <- check_chat_transport(model, spec, options) do
+      {:ok, options}
+    end
+  end
+
+  defp check_chat_transport(model, spec, options) do
+    # The route supplies the actual wire model. Ask ReqLLM to check the
+    # execution contract only when the logical model will go on the wire.
+    with nil <- get_in(options, [:transport_routes, ModelSpec.provider(spec)]),
+         {:error, _reason} <-
+           ReqLLM.ProviderDispatch.get(model, :chat, Keyword.put(options, :stream, true)) do
+      {:error, {:unknown_model, spec, :unsupported_chat_transport}}
+    else
+      _available -> :ok
     end
   end
 
@@ -1671,7 +1699,8 @@ defmodule Lemieux.Providers.ReqLLM do
       local_max_tokens: optional_positive(opts, :local_max_tokens, @local_max_tokens),
       local_idle_timeout: optional_positive(opts, :local_idle_timeout, @local_idle_timeout),
       ollama_window: Keyword.get(opts, :ollama_window, true) == true,
-      discover_context_window: Keyword.get(opts, :discover_context_window, %{})
+      discover_context_window: Keyword.get(opts, :discover_context_window, %{}),
+      configured_models: Keyword.get(opts, :configured_models, [])
     }
   end
 
@@ -1694,7 +1723,8 @@ defmodule Lemieux.Providers.ReqLLM do
     :api_key_defaults,
     :api_key_provider,
     :transport_routes,
-    :discover_context_window
+    :discover_context_window,
+    :configured_models
   ]
 
   # Unknown options are forwarded to req_llm on every request, so an `:ixway`
@@ -1809,6 +1839,60 @@ defmodule Lemieux.Providers.ReqLLM do
     end
   end
 
+  defp configured_models(state, options) do
+    Enum.filter(state.configured_models, fn spec ->
+      provider = ModelSpec.provider(spec)
+
+      with true <- requested_provider?(options, provider),
+           true <- configured_scope?(state, provider, options),
+           {:ok, model} <- configured_model(spec, state.options),
+           true <- configured_requirements?(model, options),
+           {:ok, _options} <- validated_connection(state, model, spec) do
+        true
+      else
+        _unavailable -> false
+      end
+    end)
+  end
+
+  defp configured_scope?(%State{api_keys: keys}, provider, _options) when is_map(keys),
+    do: Map.has_key?(keys, provider)
+
+  defp configured_scope?(%State{api_key_provider: provider}, name, _options)
+       when is_binary(provider),
+       do: provider == name
+
+  defp configured_scope?(state, _provider, options),
+    do:
+      not Keyword.has_key?(state.options, :api_key) or Keyword.get(options, :scope, :all) != :all
+
+  defp configured_model(spec, options) do
+    # Configured IDs on self-hosted providers may lack a catalog entry. Use
+    # an inline model for discovery so opening menus does not warn repeatedly.
+    with {:ok, {provider, id}} <- ModelSpec.split(spec),
+         nil <- get_in(options, [:transport_routes, provider]),
+         atom when not is_nil(atom) <- provider_atom(provider),
+         {:ok, _module} <- ReqLLM.provider(atom),
+         {:error, :not_found} <- LLMDB.Catalog.model(atom, id) do
+      ReqLLM.model(%{provider: atom, id: id})
+    else
+      _other -> model(spec, options)
+    end
+  end
+
+  defp configured_requirements?(model, options) do
+    filters = Keyword.take(options, [:require, :forbid])
+
+    if described?(model) do
+      {model.provider, model.id} in LLMDB.Query.candidates([scope: model.provider] ++ filters)
+    else
+      capabilities = [chat: true, tools: true]
+
+      Enum.all?(filters[:require] || [], &(&1 in capabilities)) and
+        Enum.all?(filters[:forbid] || [], &(&1 not in capabilities))
+    end
+  end
+
   defp discover_default_keys(%State{api_key_defaults: nil}, _opts), do: []
 
   defp discover_default_keys(state, opts) do
@@ -1912,6 +1996,12 @@ defmodule Lemieux.Providers.ReqLLM do
     end
   end
 
+  defp credential_options(%State{api_key_defaults: %{"vllm" => _} = defaults} = state, %{
+         provider: :vllm
+       }) do
+    default_key_options(state.options, defaults, :vllm)
+  end
+
   defp credential_options(%State{api_key_defaults: defaults} = state, model)
        when is_map(defaults) do
     case ReqLLM.Keys.get(model, state.options) do
@@ -1925,6 +2015,14 @@ defmodule Lemieux.Providers.ReqLLM do
 
   defp credential_options(%State{} = state, _model), do: {:ok, state.options}
 
+  # vLLM borrows OPENAI_API_KEY as a fallback. A saved key belongs to the
+  # configured vLLM endpoint, where the person's OpenAI credential must
+  # not be sent in its place.
+  defp default_key_options(options, %{"vllm" => saved}, :vllm) do
+    key = Application.get_env(:req_llm, :vllm_api_key) || saved
+    {:ok, Keyword.put_new(options, :api_key, key)}
+  end
+
   defp default_key_options(options, defaults, provider) do
     # An explicitly empty ambient credential disables access; it must not
     # silently revive a saved key. Only absence permits a personal fallback.
@@ -1937,7 +2035,10 @@ defmodule Lemieux.Providers.ReqLLM do
   end
 
   defp missing_scoped_key(options, model, hint) do
-    if provider_has_key_setting?(model.provider) do
+    route = get_in(options, [:transport_routes, Atom.to_string(model.provider)])
+
+    if provider_has_key_setting?(model.provider) or
+         (is_list(route) and not Keyword.has_key?(route, :default_api_key)) do
       {:error, {:missing_api_key, model.provider, hint}}
     else
       # Local and other credential-free providers remain usable alongside a

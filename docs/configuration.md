@@ -997,6 +997,35 @@ You can also connect to [mlx-serve](https://github.com/ddalcu/mlx-serve) with
 an `mtplx:MODEL_ID` and `providers.mtplx.base_url` set to
 `http://127.0.0.1:11234/v1`.
 
+### Baseten and OpenAI-compatible chat
+
+[Baseten Model APIs](https://www.baseten.co/resources/changelog/kimi-k31-pro-available-on-baseten/)
+use Chat Completions at `https://inference.baseten.co/v1` by default. Set
+`BASETEN_API_KEY` or save a key in `providers.baseten.api_key`. Pin a model in
+`providers.baseten.model` to select it with `/provider baseten` and list it in
+`/model`. The same model name works with `--model`.
+
+~~~json
+{
+  "providers": {
+    "baseten": {
+      "model": "baseten:moonshotai/Kimi-K3.1-Pro"
+    }
+  }
+}
+~~~
+
+Use `providers.baseten.base_url` for a different Baseten API base. To migrate
+an extension route registered as `baseten`, use the provider entry above and
+remove the extension from your configuration. An extension you still need can
+register a distinct route name.
+
+For another OpenAI-compatible Chat Completions endpoint, configure
+`providers.vllm.base_url`, `providers.vllm.api_key`, and the upstream model ID
+prefixed with `vllm:` in `providers.vllm.model`. The model appears in the
+picker even when it has no catalog entry. The saved vLLM key takes precedence
+over the shared `OPENAI_API_KEY`.
+
 ### Discover context windows
 
 At session start and on model switches, `lmx` reads the served window for

@@ -210,6 +210,11 @@ defmodule Lemieux.CLI.Errors do
           else: ""
         )
 
+  def unknown_model(spec, :unsupported_chat_transport, _program),
+    do:
+      "#{spec} has no streaming chat transport. For an OpenAI-compatible endpoint, set " <>
+        "providers.vllm.base_url and providers.vllm.api_key, then select vllm:#{ModelSpec.model_id(spec)}."
+
   def unknown_model(spec, hint, _program),
     do: "#{spec} is not a model lmx can reach: #{ProviderError.message(hint)}"
 

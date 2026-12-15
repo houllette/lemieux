@@ -9,6 +9,11 @@ API.
 
 ## Unreleased
 
+- Select [Baseten and configured OpenAI-compatible models](docs/configuration.md#baseten-and-openai-compatible-chat)
+  from the terminal provider and model pickers. A configured vLLM key takes
+  precedence over the shared `OPENAI_API_KEY`. Existing extension routes
+  named `baseten` need a distinct name or can migrate to the built-in provider.
+
 - Read the served context window from [mlx-serve, vLLM and compatible endpoints](docs/configuration.md#discover-context-windows).
   Ollama can also report an explicitly configured window before the model loads.
 

@@ -22,6 +22,11 @@ defmodule Lemieux.ModelCatalog do
   @mtplx_url "http://127.0.0.1:8000/v1"
 
   @transport_routes %{
+    "baseten" => [
+      provider: "openai",
+      base_url: "https://inference.baseten.co/v1",
+      wire_protocol: "openai_chat"
+    ],
     "mtplx" => [
       model_provider: :mtplx,
       provider: "openai",

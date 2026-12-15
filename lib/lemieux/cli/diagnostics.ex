@@ -310,6 +310,9 @@ defmodule Lemieux.CLI.Diagnostics do
 
   defp provider_credentials(_options, "mtplx"), do: %{"status" => "not_required"}
 
+  defp provider_credentials(options, "baseten"),
+    do: bearer_credentials(options, "baseten", :baseten)
+
   defp provider_credentials(options, name) do
     # Transport aliases use the same credential identity as the provider path.
     credential_name = if name == "ollama_cloud", do: "ollama", else: name
@@ -324,21 +327,26 @@ defmodule Lemieux.CLI.Diagnostics do
     {:ok, module} = ReqLLM.provider(provider)
 
     if function_exported?(module, :default_env_key, 0) or name == "ollama_cloud" do
-      env = ReqLLM.Keys.env_var_name(provider)
-
-      ambient =
-        Application.get_env(:req_llm, ReqLLM.Keys.config_key(provider)) || System.get_env(env)
-
-      saved = Config.api_keys(options.config)[name]
-
-      %{
-        "status" => presence(ambient || saved),
-        "environment_variable" => env,
-        "source" => if(is_nil(ambient), do: "personal_config", else: "environment_or_application")
-      }
+      bearer_credentials(options, name, provider)
     else
       %{"status" => "not_required"}
     end
+  end
+
+  defp bearer_credentials(options, name, provider) do
+    env = ReqLLM.Keys.env_var_name(provider)
+    configured = Application.get_env(:req_llm, ReqLLM.Keys.config_key(provider))
+    saved = Config.api_keys(options.config)[name]
+    env_key = System.get_env(env)
+
+    {key, source} =
+      cond do
+        is_nil(configured) and name == "vllm" and is_binary(saved) -> {saved, "personal_config"}
+        is_nil(configured || env_key) -> {saved, "personal_config"}
+        true -> {configured || env_key, "environment_or_application"}
+      end
+
+    %{"status" => presence(key), "environment_variable" => env, "source" => source}
   end
 
   defp presence(value) when is_binary(value) and value != "", do: "present_not_verified"

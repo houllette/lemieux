@@ -162,6 +162,41 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
     end
   end
 
+  test "a configured vLLM credential stays on its endpoint beside an ambient OpenAI key", %{
+    tmp_dir: dir
+  } do
+    System.put_env("OPENAI_API_KEY", "ambient-openai-key")
+    parent = self()
+
+    {url, listener, server} =
+      HTTPFixture.server(fn path, headers, _body, _socket ->
+        send(parent, {:authorization, path, headers["authorization"]})
+
+        %{
+          status: 200,
+          headers: [{"content-type", "text/event-stream"}],
+          body:
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+        }
+      end)
+
+    on_exit(fn ->
+      Process.exit(server, :kill)
+      :gen_tcp.close(listener)
+    end)
+
+    path =
+      config(dir, %{
+        "model" => "vllm:configured-model",
+        "providers" => %{"vllm" => %{"api_key" => "vllm-fixture-key", "base_url" => url <> "/v1"}}
+      })
+
+    assert {:ok, options} = Options.parse(["--config", path])
+    provider = Runtime.provider(options)
+    assert :ok = Provider.run(provider, Request.new(options.model), fn _ -> :ok end)
+    assert_received {:authorization, "/v1/chat/completions", "Bearer vllm-fixture-key"}
+  end
+
   test "an empty ambient key disables a saved credential", %{tmp_dir: dir} do
     System.put_env("OPENAI_API_KEY", "")
     path = config(dir, %{"providers" => %{"openai" => %{"api_key" => "file-key"}}})
