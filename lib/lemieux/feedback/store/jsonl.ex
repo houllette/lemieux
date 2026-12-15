@@ -85,20 +85,15 @@ defmodule Lemieux.Feedback.Store.JSONL do
   end
 
   defp existing(path, id) do
-    case File.read(path) do
-      {:ok, contents} ->
-        with {:ok, revisions} <- decode(contents, id) do
-          # A complete last JSON value is readable without a trailing newline.
-          # Separate it from the next record so the append stays readable too.
-          separator = if String.ends_with?(contents, "\n"), do: "", else: "\n"
-          {:ok, List.last(revisions), separator}
-        end
-
-      {:error, :enoent} ->
-        {:ok, nil, ""}
-
-      error ->
-        error
+    with {:ok, contents} <- File.read(path),
+         {:ok, revisions} <- decode(contents, id) do
+      # A complete last JSON value is readable without a trailing newline.
+      # Separate it from the next record so the append stays readable too.
+      separator = if String.ends_with?(contents, "\n"), do: "", else: "\n"
+      {:ok, List.last(revisions), separator}
+    else
+      {:error, :enoent} -> {:ok, nil, ""}
+      error -> error
     end
   end
 
