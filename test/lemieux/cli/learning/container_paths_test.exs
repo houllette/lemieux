@@ -1,5 +1,6 @@
 defmodule Lemieux.CLI.Learning.ContainerPathsTest do
   use ExUnit.Case, async: true
+  alias Lemieux.Checkpoint
   alias Lemieux.CLI.Learning.Container
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
@@ -71,5 +72,37 @@ defmodule Lemieux.CLI.Learning.ContainerPathsTest do
     assert {:ok, "inside"} = Container.read_file(state, cwd, "/app/result.txt")
     assert {:error, :outside_worktree} = Container.read_file(state, cwd, "/app/../../outside.txt")
     assert {:error, :outside_worktree} = Container.read_file(state, cwd, "/Users/other/secret")
+  end
+
+  test "checkpoints observe and undo edits made with absolute container paths", %{tmp_dir: dir} do
+    cwd = Path.join(dir, "work")
+    store = Path.join(dir, "checkpoints")
+    File.mkdir!(cwd)
+
+    for workdir <- ["/workspace", "/app"] do
+      state = %{workdir: workdir}
+      session = Path.basename(workdir)
+      env = {Container, state}
+      context = %{session_id: session, cwd: cwd, call_id: "edit", environment: env}
+      target = Path.join(workdir, "value.txt")
+      File.write!(Path.join(cwd, "value.txt"), "original")
+
+      assert :ok = Checkpoint.capture(store, context, target, tool: "edit")
+      assert {:ok, :overwritten} = Container.write_file(state, cwd, target, "changed")
+      assert :ok = Checkpoint.record_after(store, context, target)
+
+      assert {:ok, %{"edit" => %{"status" => "changed", "paths" => ["value.txt"]}}} =
+               Checkpoint.effects(store, session, ["edit"])
+
+      assert {:ok, %{restored: ["value.txt"], conflicts: []}} =
+               Checkpoint.undo(store, session, environment: env)
+
+      assert {:ok, "original"} = Container.read_file(state, cwd, target)
+
+      for outside <- [workdir <> "/../other", workdir <> "-other/file", "/another/file"] do
+        assert {:error, :outside_worktree} = Checkpoint.capture(store, context, outside)
+        assert {:error, :outside_worktree} = Checkpoint.record_after(store, context, outside)
+      end
+    end
   end
 end

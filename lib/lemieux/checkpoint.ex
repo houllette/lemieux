@@ -277,7 +277,7 @@ defmodule Lemieux.Checkpoint do
           :ok | {:error, term()}
   def capture(store, context, path, opts \\ []) do
     with {:ok, session} <- Store.session_dir(store, context.session_id),
-         {:ok, relative} <- relative(context.cwd, path),
+         {:ok, relative} <- relative(context, path),
          {:ok, turn} <- ensure_turn(session) do
       environment = environment(context)
       before = Files.observe(session, environment, context.cwd, relative, opts, true)
@@ -312,7 +312,7 @@ defmodule Lemieux.Checkpoint do
           :ok | {:error, term()}
   def record_after(store, context, path) do
     with {:ok, session} <- Store.session_dir(store, context.session_id),
-         {:ok, relative} <- relative(context.cwd, path),
+         {:ok, relative} <- relative(context, path),
          {:ok, turn} <- ensure_turn(session) do
       call_id = Map.get(context, :call_id)
       state = Files.observe(session, environment(context), context.cwd, relative, [], false)
@@ -786,7 +786,12 @@ defmodule Lemieux.Checkpoint do
   defp local?({Local, _state}), do: true
   defp local?(_environment), do: false
 
-  defp relative(cwd, path) when is_binary(path) do
+  # Absolute paths inside a container can point to the same file as a
+  # relative edit. Skipping the translation lost both undo and Verify's
+  # evidence for those edits. Check the translated path on both observations.
+  defp relative(%{cwd: cwd} = context, path) when is_binary(path) do
+    path = Environment.workspace_path(environment(context), cwd, path)
+
     case Path.safe_relative(Scope.relativize(cwd, path), cwd) do
       {:ok, ""} -> {:error, :not_a_file}
       {:ok, relative} -> {:ok, relative}
@@ -794,7 +799,7 @@ defmodule Lemieux.Checkpoint do
     end
   end
 
-  defp relative(_cwd, _path), do: {:error, :invalid_path}
+  defp relative(_context, _path), do: {:error, :invalid_path}
 
   defp environment(context), do: Map.get(context, :environment, Environment.local())
 

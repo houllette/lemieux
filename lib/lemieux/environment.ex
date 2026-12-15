@@ -132,10 +132,14 @@ defmodule Lemieux.Environment do
   @doc "Host capability for a command environment that enforces read-only scripts; never a local fallback."
   @callback read_only_commands(state :: term()) :: {:ok, t()} | {:error, String.t()}
 
+  @doc "Translates a tool path for workspace tracking when the environment mounts a different root."
+  @callback workspace_path(state :: term(), cwd :: Path.t(), path :: Path.t()) :: Path.t()
+
   @optional_callbacks list_dir: 3,
                       stream_file: 3,
                       credentials: 1,
                       delete_file: 3,
+                      workspace_path: 3,
                       read_only_commands: 1
 
   @doc """
@@ -157,6 +161,20 @@ defmodule Lemieux.Environment do
   """
   @spec local() :: t()
   def local, do: Lemieux.Environment.Local
+
+  @doc """
+  Returns the path corresponding to a file tool's argument in the session
+  workspace. Environments with a separate mount point can supply the same
+  translation they use for file operations. Others keep the original path.
+  Callers must still check confinement and use the environment for all I/O.
+  """
+  @spec workspace_path(environment :: t(), cwd :: Path.t(), path :: Path.t()) :: Path.t()
+  def workspace_path(environment, cwd, path) do
+    case optional_call(environment, :workspace_path, [cwd, path]) do
+      {:error, :unsupported} -> path
+      mapped -> mapped
+    end
+  end
 
   @doc "Reads a path through `environment`."
   @spec read_file(t(), Path.t(), Path.t()) :: {:ok, binary()} | {:error, term()}

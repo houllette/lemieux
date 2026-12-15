@@ -99,17 +99,21 @@ defmodule Lemieux.CLI.Learning.Container do
   end
 
   @impl true
-  def read_file(state, cwd, path), do: Local.read_file(nil, cwd, mapped(state, cwd, path))
+  def read_file(state, cwd, path), do: Local.read_file(nil, cwd, workspace_path(state, cwd, path))
   @impl true
-  def stream_file(state, cwd, path), do: Local.stream_file(nil, cwd, mapped(state, cwd, path))
-  @impl true
-  def list_dir(state, cwd, path), do: Local.list_dir(nil, cwd, mapped(state, cwd, path))
-  @impl true
-  def write_file(state, cwd, path, bytes),
-    do: Local.write_file(nil, cwd, mapped(state, cwd, path), bytes)
+  def stream_file(state, cwd, path),
+    do: Local.stream_file(nil, cwd, workspace_path(state, cwd, path))
 
   @impl true
-  def delete_file(state, cwd, path), do: Local.delete_file(nil, cwd, mapped(state, cwd, path))
+  def list_dir(state, cwd, path), do: Local.list_dir(nil, cwd, workspace_path(state, cwd, path))
+  @impl true
+  def write_file(state, cwd, path, bytes),
+    do: Local.write_file(nil, cwd, workspace_path(state, cwd, path), bytes)
+
+  @impl true
+  def delete_file(state, cwd, path),
+    do: Local.delete_file(nil, cwd, workspace_path(state, cwd, path))
+
   @impl true
   def credentials(_state), do: {:scrub, []}
 
@@ -125,7 +129,9 @@ defmodule Lemieux.CLI.Learning.Container do
 
   # Logical container paths must refer to the same workspace as file tools.
   # Local still performs symlink-aware confinement after this translation.
-  defp mapped(state, cwd, path) when is_binary(path) do
+  @impl true
+  @spec workspace_path(state :: map(), cwd :: Path.t(), path :: Path.t()) :: Path.t()
+  def workspace_path(state, cwd, path) when is_binary(path) do
     workdir = Map.get(state, :workdir, "/workspace")
 
     if path == workdir or String.starts_with?(path, workdir <> "/"),
@@ -133,7 +139,7 @@ defmodule Lemieux.CLI.Learning.Container do
       else: path
   end
 
-  defp mapped(_state, _cwd, path), do: path
+  def workspace_path(_state, _cwd, path), do: path
 
   # Each command gets a fresh unprivileged container with only its workspace
   # mounted. No host home, socket, token, grader, other arm or network is visible.
