@@ -1980,13 +1980,14 @@ defmodule Lemieux.CLI.Runtime do
   # person who saved a key under one name has selected that route, not every
   # other API sharing the variable (the three Z.AI routes do this today).
   # Unrelated ambient credentials remain discoverable in the TUI.
+  # A saved vLLM key is independent of the shared OPENAI_API_KEY fallback.
   defp shadowed_providers(config) do
     configured = config |> Config.api_keys() |> Map.keys() |> MapSet.new()
     providers = ReqLLM.Providers.list()
 
     selected_envs =
       providers
-      |> Enum.filter(&MapSet.member?(configured, Atom.to_string(&1)))
+      |> Enum.filter(&(&1 != :vllm and MapSet.member?(configured, Atom.to_string(&1))))
       |> Enum.map(&ReqLLM.Providers.get_env_key/1)
       |> Enum.reject(&is_nil/1)
       |> MapSet.new()

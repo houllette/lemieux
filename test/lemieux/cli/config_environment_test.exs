@@ -192,7 +192,8 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
       })
 
     assert {:ok, options} = Options.parse(["--config", path])
-    provider = Runtime.provider(options)
+    provider = Runtime.tui_provider(options)
+    assert :ok = Provider.validate_model(provider, "openai:gpt-4o-mini", [])
     assert :ok = Provider.run(provider, Request.new(options.model), fn _ -> :ok end)
     assert_received {:authorization, "/v1/chat/completions", "Bearer vllm-fixture-key"}
   end
