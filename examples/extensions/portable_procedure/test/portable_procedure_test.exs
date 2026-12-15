@@ -9,6 +9,7 @@ defmodule PortableProcedureTest do
   alias Lemieux.Learning.Asset.Source
   alias Lemieux.Request
   alias Lemieux.RequestSnapshot
+  alias Lemieux.Tool.Override
   alias Lemieux.Tools.Write
   alias PortableProcedure.Receiver
 
@@ -132,17 +133,65 @@ defmodule PortableProcedureTest do
     assert {:error, _} = Receiver.init(config: approved, source: ctx.source)
   end
 
+  test "the shipped procedure refuses invalid dependencies, triggers and excessive context",
+       ctx do
+    context = PortableProcedure.context()
+    candidate = attrs()
+    oversized = String.duplicate("x", 16_385)
+    files = Map.new(1..4, &{"references/#{&1}.txt", String.duplicate("a", 16_384)})
+
+    for invalid <- [
+          update_in(candidate["files"], &Map.delete(&1, "references/rules.json")),
+          put_in(candidate["files"]["../rules.json"], "{}"),
+          put_in(candidate["files"]["references/rules.json"], oversized),
+          update_in(candidate["files"], &Map.merge(&1, files)),
+          %{candidate | "requires_tools" => ["unavailable"]}
+        ] do
+      assert {:error, :invalid_typed_asset} = Asset.new(invalid, context)
+    end
+
+    {:ok, invalid} = Asset.new(%{candidate | "triggers" => ["wrong operation"]}, context)
+
+    assert {:error, :typed_asset_loader_mismatch} =
+             Asset.materialize(invalid, Path.join(ctx.tmp_dir, "mismatch"), context)
+
+    assert Lemieux.sessions(ctx.supervisor) == []
+  end
+
+  test "receiving approval cannot displace a skill, replace a loader or grant a tool", ctx do
+    {:ok, review} = Receiver.review(ctx.source, "test:receiver", ctx.tmp_dir)
+    {pin, options} = Map.pop!(review, "asset_sha256")
+    config = Map.put(options, "approved_sha256", pin)
+    extension = {Receiver, [config: config, source: ctx.source]}
+    base = Harness.new(tools: [Write])
+    assert {:ok, active} = Harness.assemble(base, [extension])
+    occupied = Override.new!(Write, name: "skill")
+
+    assert_raise ArgumentError, ~r/already loaded skill/, fn ->
+      Harness.assemble(%{base | host_tools: active.host_tools}, [extension])
+    end
+
+    assert_raise ArgumentError, ~r/host skill loader/, fn ->
+      Harness.assemble(%{base | host_tools: [occupied]}, [extension])
+    end
+
+    assert_raise ArgumentError, ~r/unavailable tools: write/, fn ->
+      Harness.assemble(Harness.new(tools: []), [extension])
+    end
+
+    assert Lemieux.sessions(ctx.supervisor) == []
+  end
+
   defp attrs do
     %{
       "kind" => "skill",
       "payload" => %{"name" => "preserve-records"},
       "requires_tools" => ["write"],
       "triggers" => ["normalize records"],
-      "files" => %{
-        "SKILL.md" =>
-          "---\nname: preserve-records\ndescription: Use to normalize records.\n---\nRead [rules](references/rules.json) before editing.\n",
-        "references/rules.json" => JSON.encode!(%{"preserve_empty" => true})
-      }
+      "files" =>
+        Map.new(~w(SKILL.md references/rules.json), fn file ->
+          {file, File.read!(Path.expand("../procedure/#{file}", __DIR__))}
+        end)
     }
   end
 end
