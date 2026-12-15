@@ -16,9 +16,9 @@ defmodule Lemieux.Extensions.EnvironmentContext do
 
   ## Once per session
 
-  These facts describe the BEAM host, and the block labels their source.
-  A container or remote environment may execute tools on a different machine;
-  this host snapshot does not attest that machine's platform or workspace.
+  The default block describes the BEAM host and labels its source. A host
+  running commands elsewhere can supply the working directory visible to
+  its tools. In that mode host Git, shell and platform data are omitted.
 
   The block is computed in `init/1` and applied as it stands. A block that
   changed per request would move the end of the system prompt on every
@@ -73,20 +73,43 @@ defmodule Lemieux.Extensions.EnvironmentContext do
   @max_line_bytes 200
   @git_timeout_ms 2_000
 
-  @type state :: %{block: String.t(), cwd: Path.t(), git?: boolean(), date: String.t()}
+  @type state :: %{
+          block: String.t(),
+          cwd: Path.t(),
+          git?: boolean(),
+          date: String.t(),
+          source: String.t()
+        }
 
   @doc """
   Reads the environment once.
 
-  Options: `:cwd`, the session's working directory (default the current
-  directory); `:now`, the moment to report (default the local time), for a
-  host whose clock is not the machine's or a test that needs one.
+  The host can supply `:cwd` (defaults to the current directory) and `:now`
+  (defaults to local time). Set `:tool_cwd` to report a tool environment's
+  working directory and skip host repository discovery.
   """
   @impl Lemieux.Extension
   @spec init(opts :: keyword()) :: {:ok, state()}
   def init(opts) do
-    cwd = opts |> Keyword.get_lazy(:cwd, &File.cwd!/0) |> Path.expand()
     date = opts |> Keyword.get_lazy(:now, &NaiveDateTime.local_now/0) |> to_date()
+
+    case Keyword.fetch(opts, :tool_cwd) do
+      {:ok, cwd} ->
+        lines = [
+          "- Source: tool environment",
+          "- Date: #{date} (when this session started)",
+          "- Working directory: #{cwd}"
+        ]
+
+        context(lines, cwd, date, false, "tool_environment")
+
+      :error ->
+        host_context(opts, date)
+    end
+  end
+
+  defp host_context(opts, date) do
+    cwd = opts |> Keyword.get_lazy(:cwd, &File.cwd!/0) |> Path.expand()
     {git_lines, git?} = git(cwd)
 
     lines =
@@ -98,6 +121,10 @@ defmodule Lemieux.Extensions.EnvironmentContext do
         "- Working directory: #{cwd}"
       ] ++ git_lines
 
+    context(lines, cwd, date, git?, "beam_host")
+  end
+
+  defp context(lines, cwd, date, git?, source) do
     block =
       [
         "## Environment",
@@ -106,7 +133,7 @@ defmodule Lemieux.Extensions.EnvironmentContext do
       ]
       |> Enum.join("\n")
 
-    {:ok, %{block: block, cwd: cwd, git?: git?, date: date}}
+    {:ok, %{block: block, cwd: cwd, git?: git?, date: date, source: source}}
   end
 
   @impl Lemieux.Extension
@@ -115,8 +142,8 @@ defmodule Lemieux.Extensions.EnvironmentContext do
   end
 
   @impl Lemieux.Extension
-  def describe(%{cwd: cwd, git?: git?, date: date}),
-    do: %{"cwd" => cwd, "git" => git?, "date" => date, "source" => "beam_host"}
+  def describe(%{cwd: cwd, git?: git?, date: date, source: source}),
+    do: %{"cwd" => cwd, "git" => git?, "date" => date, "source" => source}
 
   @doc """
   `system` with its environment block replaced by `block`.

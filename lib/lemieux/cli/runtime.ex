@@ -1081,7 +1081,7 @@ defmodule Lemieux.CLI.Runtime do
       web: web,
       elixir: elixir,
       workspace: workspace(opts),
-      environment_context: personal?,
+      environment_context: environment_context(personal?, context.environment),
       # Reads nothing from the machine, so unlike verify it does not need a
       # state directory: `--config none` runs keep it too.
       continuation: if(not profile?, do: continuation(options)),
@@ -1095,6 +1095,15 @@ defmodule Lemieux.CLI.Runtime do
       scout_model: Config.get(options.config, "scout_model")
     )
   end
+
+  # Keep context.cwd for host storage and tool dispatch. A model copied that
+  # path into a shell command and lost a turn because only the bind mount
+  # exists inside the container. The prompt needs the path the shell sees.
+  defp environment_context(true, {Lemieux.CLI.Learning.Container, %{workdir: cwd}})
+       when cwd in ["/workspace", "/app"],
+       do: [tool_cwd: cwd]
+
+  defp environment_context(personal?, _environment), do: personal?
 
   # The Elixir profile replaces the catalog with the evaluation tool; the
   # search and plan tools beside it would widen the one narrow mode.
