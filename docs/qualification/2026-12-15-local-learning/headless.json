@@ -1,0 +1,1786 @@
+{
+  "endpoints": {
+    "arms": {
+      "disabled": {
+        "all": {
+          "attempts": 4,
+          "passed": 4
+        },
+        "confirmation": {
+          "attempts": 2,
+          "passed": 2
+        },
+        "cost_usd_including_acquisition": null,
+        "eligible": {
+          "attempts": 2,
+          "passed": 2
+        },
+        "p95_stream_latency_ms": 35590,
+        "requests_including_acquisition": 20,
+        "tokens_including_acquisition": 85785,
+        "updated_guidance_used": 0,
+        "with_action": 0,
+        "with_delivery": 0
+      },
+      "frozen": {
+        "all": {
+          "attempts": 4,
+          "passed": 4
+        },
+        "confirmation": {
+          "attempts": 2,
+          "passed": 2
+        },
+        "cost_usd_including_acquisition": null,
+        "eligible": {
+          "attempts": 2,
+          "passed": 2
+        },
+        "p95_stream_latency_ms": 45331,
+        "requests_including_acquisition": 24,
+        "tokens_including_acquisition": 111211,
+        "updated_guidance_used": 0,
+        "with_action": 0,
+        "with_delivery": 4
+      },
+      "no_experience": {
+        "all": {
+          "attempts": 4,
+          "passed": 4
+        },
+        "confirmation": {
+          "attempts": 2,
+          "passed": 2
+        },
+        "cost_usd_including_acquisition": null,
+        "eligible": {
+          "attempts": 2,
+          "passed": 2
+        },
+        "p95_stream_latency_ms": 36585,
+        "requests_including_acquisition": 20,
+        "tokens_including_acquisition": 85506,
+        "updated_guidance_used": 0,
+        "with_action": 0,
+        "with_delivery": 0
+      },
+      "retrieval": {
+        "all": {
+          "attempts": 4,
+          "passed": 4
+        },
+        "confirmation": {
+          "attempts": 2,
+          "passed": 2
+        },
+        "cost_usd_including_acquisition": null,
+        "eligible": {
+          "attempts": 2,
+          "passed": 2
+        },
+        "p95_stream_latency_ms": 53494,
+        "requests_including_acquisition": 25,
+        "tokens_including_acquisition": 116366,
+        "updated_guidance_used": 0,
+        "with_action": 0,
+        "with_delivery": 4
+      },
+      "retry": {
+        "all": {
+          "attempts": 4,
+          "passed": 4
+        },
+        "confirmation": {
+          "attempts": 2,
+          "passed": 2
+        },
+        "cost_usd_including_acquisition": null,
+        "eligible": {
+          "attempts": 2,
+          "passed": 2
+        },
+        "p95_stream_latency_ms": 40545,
+        "requests_including_acquisition": 22,
+        "tokens_including_acquisition": 95909,
+        "updated_guidance_used": 0,
+        "with_action": 0,
+        "with_delivery": 0
+      },
+      "updating": {
+        "all": {
+          "attempts": 4,
+          "passed": 4
+        },
+        "confirmation": {
+          "attempts": 2,
+          "passed": 2
+        },
+        "cost_usd_including_acquisition": null,
+        "eligible": {
+          "attempts": 2,
+          "passed": 2
+        },
+        "p95_stream_latency_ms": 46508,
+        "requests_including_acquisition": 24,
+        "tokens_including_acquisition": 110737,
+        "updated_guidance_used": 0,
+        "with_action": 0,
+        "with_delivery": 4
+      }
+    },
+    "comparisons": {
+      "disabled": {
+        "candidate_requests_including_acquisition": 24,
+        "control_requests": 20,
+        "cost_ratio": null,
+        "efficiency": {
+          "alpha_per_comparison": 0.005,
+          "clusters": 1,
+          "discordant_win_probability_interval": [
+            0.0,
+            0.9975
+          ],
+          "effect": -1.0,
+          "interval_estimand": "win_probability_conditional_on_discordance",
+          "method": "exact_one_sided_mcnemar_independent_streams",
+          "p_value": 1.0,
+          "regression_rate": 1.0,
+          "regressions": 1,
+          "ties": 0,
+          "wins": 0
+        },
+        "efficiency_supported": false,
+        "p95_latency_ratio": 1.3067715650463614,
+        "paired_success_fraction": 1.0,
+        "quality": {
+          "alpha_per_comparison": 0.005,
+          "clusters": 1,
+          "discordant_win_probability_interval": [
+            0.0,
+            1.0
+          ],
+          "effect": 0.0,
+          "interval_estimand": "win_probability_conditional_on_discordance",
+          "method": "exact_one_sided_mcnemar_independent_streams",
+          "p_value": 1.0,
+          "regression_rate": 0.0,
+          "regressions": 0,
+          "ties": 1,
+          "wins": 0
+        },
+        "quality_regression_upper_bound": 0.995,
+        "quality_supported": false,
+        "request_ratio": 1.2,
+        "total_request_saving": -0.2,
+        "within_cost_limit": null,
+        "within_resource_limits": true
+      },
+      "frozen": {
+        "candidate_requests_including_acquisition": 24,
+        "control_requests": 24,
+        "cost_ratio": null,
+        "efficiency": {
+          "alpha_per_comparison": 0.005,
+          "clusters": 1,
+          "discordant_win_probability_interval": [
+            0.0,
+            1.0
+          ],
+          "effect": 0.0,
+          "interval_estimand": "win_probability_conditional_on_discordance",
+          "method": "exact_one_sided_mcnemar_independent_streams",
+          "p_value": 1.0,
+          "regression_rate": 0.0,
+          "regressions": 0,
+          "ties": 1,
+          "wins": 0
+        },
+        "efficiency_supported": false,
+        "p95_latency_ratio": 1.0259645717058967,
+        "paired_success_fraction": 1.0,
+        "quality": {
+          "alpha_per_comparison": 0.005,
+          "clusters": 1,
+          "discordant_win_probability_interval": [
+            0.0,
+            1.0
+          ],
+          "effect": 0.0,
+          "interval_estimand": "win_probability_conditional_on_discordance",
+          "method": "exact_one_sided_mcnemar_independent_streams",
+          "p_value": 1.0,
+          "regression_rate": 0.0,
+          "regressions": 0,
+          "ties": 1,
+          "wins": 0
+        },
+        "quality_regression_upper_bound": 0.995,
+        "quality_supported": false,
+        "request_ratio": 1.0,
+        "total_request_saving": 0.0,
+        "within_cost_limit": null,
+        "within_resource_limits": true
+      },
+      "no_experience": {
+        "candidate_requests_including_acquisition": 24,
+        "control_requests": 20,
+        "cost_ratio": null,
+        "efficiency": {
+          "alpha_per_comparison": 0.005,
+          "clusters": 1,
+          "discordant_win_probability_interval": [
+            0.0,
+            0.9975
+          ],
+          "effect": -1.0,
+          "interval_estimand": "win_probability_conditional_on_discordance",
+          "method": "exact_one_sided_mcnemar_independent_streams",
+          "p_value": 1.0,
+          "regression_rate": 1.0,
+          "regressions": 1,
+          "ties": 0,
+          "wins": 0
+        },
+        "efficiency_supported": false,
+        "p95_latency_ratio": 1.2712313789804566,
+        "paired_success_fraction": 1.0,
+        "quality": {
+          "alpha_per_comparison": 0.005,
+          "clusters": 1,
+          "discordant_win_probability_interval": [
+            0.0,
+            1.0
+          ],
+          "effect": 0.0,
+          "interval_estimand": "win_probability_conditional_on_discordance",
+          "method": "exact_one_sided_mcnemar_independent_streams",
+          "p_value": 1.0,
+          "regression_rate": 0.0,
+          "regressions": 0,
+          "ties": 1,
+          "wins": 0
+        },
+        "quality_regression_upper_bound": 0.995,
+        "quality_supported": false,
+        "request_ratio": 1.2,
+        "total_request_saving": -0.2,
+        "within_cost_limit": null,
+        "within_resource_limits": true
+      },
+      "retrieval": {
+        "candidate_requests_including_acquisition": 24,
+        "control_requests": 25,
+        "cost_ratio": null,
+        "efficiency": {
+          "alpha_per_comparison": 0.005,
+          "clusters": 1,
+          "discordant_win_probability_interval": [
+            0.0,
+            1.0
+          ],
+          "effect": 0.0,
+          "interval_estimand": "win_probability_conditional_on_discordance",
+          "method": "exact_one_sided_mcnemar_independent_streams",
+          "p_value": 1.0,
+          "regression_rate": 0.0,
+          "regressions": 0,
+          "ties": 1,
+          "wins": 0
+        },
+        "efficiency_supported": false,
+        "p95_latency_ratio": 0.8694059146820204,
+        "paired_success_fraction": 1.0,
+        "quality": {
+          "alpha_per_comparison": 0.005,
+          "clusters": 1,
+          "discordant_win_probability_interval": [
+            0.0,
+            1.0
+          ],
+          "effect": 0.0,
+          "interval_estimand": "win_probability_conditional_on_discordance",
+          "method": "exact_one_sided_mcnemar_independent_streams",
+          "p_value": 1.0,
+          "regression_rate": 0.0,
+          "regressions": 0,
+          "ties": 1,
+          "wins": 0
+        },
+        "quality_regression_upper_bound": 0.995,
+        "quality_supported": false,
+        "request_ratio": 0.96,
+        "total_request_saving": 0.04,
+        "within_cost_limit": null,
+        "within_resource_limits": true
+      },
+      "retry": {
+        "candidate_requests_including_acquisition": 24,
+        "control_requests": 22,
+        "cost_ratio": null,
+        "efficiency": {
+          "alpha_per_comparison": 0.005,
+          "clusters": 1,
+          "discordant_win_probability_interval": [
+            0.0,
+            0.9975
+          ],
+          "effect": -1.0,
+          "interval_estimand": "win_probability_conditional_on_discordance",
+          "method": "exact_one_sided_mcnemar_independent_streams",
+          "p_value": 1.0,
+          "regression_rate": 1.0,
+          "regressions": 1,
+          "ties": 0,
+          "wins": 0
+        },
+        "efficiency_supported": false,
+        "p95_latency_ratio": 1.1470711555062276,
+        "paired_success_fraction": 1.0,
+        "quality": {
+          "alpha_per_comparison": 0.005,
+          "clusters": 1,
+          "discordant_win_probability_interval": [
+            0.0,
+            1.0
+          ],
+          "effect": 0.0,
+          "interval_estimand": "win_probability_conditional_on_discordance",
+          "method": "exact_one_sided_mcnemar_independent_streams",
+          "p_value": 1.0,
+          "regression_rate": 0.0,
+          "regressions": 0,
+          "ties": 1,
+          "wins": 0
+        },
+        "quality_regression_upper_bound": 0.995,
+        "quality_supported": false,
+        "request_ratio": 1.0909090909090908,
+        "total_request_saving": -0.09090909090909091,
+        "within_cost_limit": null,
+        "within_resource_limits": true
+      }
+    },
+    "descriptive_stream_pairs": {
+      "all": {
+        "disabled": {
+          "alpha_per_comparison": 0.005,
+          "clusters": 1,
+          "discordant_win_probability_interval": [
+            0.0,
+            1.0
+          ],
+          "effect": 0.0,
+          "interval_estimand": "win_probability_conditional_on_discordance",
+          "regression_rate": 0.0,
+          "regressions": 0,
+          "ties": 1,
+          "wins": 0
+        },
+        "frozen": {
+          "alpha_per_comparison": 0.005,
+          "clusters": 1,
+          "discordant_win_probability_interval": [
+            0.0,
+            1.0
+          ],
+          "effect": 0.0,
+          "interval_estimand": "win_probability_conditional_on_discordance",
+          "regression_rate": 0.0,
+          "regressions": 0,
+          "ties": 1,
+          "wins": 0
+        },
+        "no_experience": {
+          "alpha_per_comparison": 0.005,
+          "clusters": 1,
+          "discordant_win_probability_interval": [
+            0.0,
+            1.0
+          ],
+          "effect": 0.0,
+          "interval_estimand": "win_probability_conditional_on_discordance",
+          "regression_rate": 0.0,
+          "regressions": 0,
+          "ties": 1,
+          "wins": 0
+        },
+        "retrieval": {
+          "alpha_per_comparison": 0.005,
+          "clusters": 1,
+          "discordant_win_probability_interval": [
+            0.0,
+            1.0
+          ],
+          "effect": 0.0,
+          "interval_estimand": "win_probability_conditional_on_discordance",
+          "regression_rate": 0.0,
+          "regressions": 0,
+          "ties": 1,
+          "wins": 0
+        },
+        "retry": {
+          "alpha_per_comparison": 0.005,
+          "clusters": 1,
+          "discordant_win_probability_interval": [
+            0.0,
+            1.0
+          ],
+          "effect": 0.0,
+          "interval_estimand": "win_probability_conditional_on_discordance",
+          "regression_rate": 0.0,
+          "regressions": 0,
+          "ties": 1,
+          "wins": 0
+        }
+      },
+      "eligible": {
+        "disabled": {
+          "alpha_per_comparison": 0.005,
+          "clusters": 1,
+          "discordant_win_probability_interval": [
+            0.0,
+            1.0
+          ],
+          "effect": 0.0,
+          "interval_estimand": "win_probability_conditional_on_discordance",
+          "regression_rate": 0.0,
+          "regressions": 0,
+          "ties": 1,
+          "wins": 0
+        },
+        "frozen": {
+          "alpha_per_comparison": 0.005,
+          "clusters": 1,
+          "discordant_win_probability_interval": [
+            0.0,
+            1.0
+          ],
+          "effect": 0.0,
+          "interval_estimand": "win_probability_conditional_on_discordance",
+          "regression_rate": 0.0,
+          "regressions": 0,
+          "ties": 1,
+          "wins": 0
+        },
+        "no_experience": {
+          "alpha_per_comparison": 0.005,
+          "clusters": 1,
+          "discordant_win_probability_interval": [
+            0.0,
+            1.0
+          ],
+          "effect": 0.0,
+          "interval_estimand": "win_probability_conditional_on_discordance",
+          "regression_rate": 0.0,
+          "regressions": 0,
+          "ties": 1,
+          "wins": 0
+        },
+        "retrieval": {
+          "alpha_per_comparison": 0.005,
+          "clusters": 1,
+          "discordant_win_probability_interval": [
+            0.0,
+            1.0
+          ],
+          "effect": 0.0,
+          "interval_estimand": "win_probability_conditional_on_discordance",
+          "regression_rate": 0.0,
+          "regressions": 0,
+          "ties": 1,
+          "wins": 0
+        },
+        "retry": {
+          "alpha_per_comparison": 0.005,
+          "clusters": 1,
+          "discordant_win_probability_interval": [
+            0.0,
+            1.0
+          ],
+          "effect": 0.0,
+          "interval_estimand": "win_probability_conditional_on_discordance",
+          "regression_rate": 0.0,
+          "regressions": 0,
+          "ties": 1,
+          "wins": 0
+        }
+      }
+    },
+    "efficiency": "inconclusive",
+    "efficiency_power": "not_estimated_no_quality_power_claim_for_efficiency",
+    "independent_confirmation": false,
+    "interpretation": "conditional_on_registered_scope_not_a_cross_domain_or_release_claim",
+    "kind": "research_endpoints",
+    "mechanics": "passed",
+    "mechanism_exercised": false,
+    "plan_sha256": "b0dc7e5e3514d34756142420b201bb8cd40d6a5aa62e8edab7a619bef628fbfc",
+    "policy": {
+      "controls": [
+        "disabled",
+        "retrieval",
+        "retry",
+        "frozen",
+        "no_experience"
+      ],
+      "id": "cumulative_quality_efficiency/v1",
+      "maximum_quality_regression": 0.1,
+      "minimum_paired_success_fraction": 0.8,
+      "minimum_request_saving": 0.2,
+      "primary_tests": 10,
+      "seeded_arms": [
+        "retrieval",
+        "frozen",
+        "updating"
+      ]
+    },
+    "quality": "inconclusive",
+    "quality_power": {
+      "all_five_lower_bound": 0.0,
+      "alpha_per_test": 0.005,
+      "assumptions": {
+        "desired_power": 0.8,
+        "loss_probability": 0.05,
+        "maximum_latency_ratio": 2.0,
+        "maximum_regression_rate": 0.1,
+        "maximum_request_ratio": 2.0,
+        "method": "exact_paired_stream_success",
+        "minimum_effect": 0.1,
+        "win_probability": 0.25
+      },
+      "clusters": 1,
+      "method": "exact_multinomial_union_bound_five_quality_tests",
+      "per_comparison": 0.0
+    },
+    "schema_version": 2,
+    "sha256": "a74f30e1a1c8af915b5a646f062e751e7cc8afb937333a93eeb097a6d6fb7207"
+  },
+  "fixed": [
+    {
+      "action_sha256": null,
+      "arm": "fixed",
+      "cache_read_tokens": 13549,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [],
+      "delivery_bytes": 0,
+      "delivery_sha256": null,
+      "evidence_sha256": "435d23b65aa678f31321bd8d42d33739d05695c001751a8509d7d7d96fe1cb5c",
+      "exposed_case_ids": [],
+      "failure_observed": false,
+      "last_reason": null,
+      "latency_ms": 9470,
+      "learning_requests": 0,
+      "library_sha256": "a43cdb4ba0edcbafdf3bd640205d6ab679858791f767c4f5fe266761fbbbf975",
+      "output_sha256": "6ac42058998961e0a8b559e30d0fc01fc6f80b37d1d73da5b98f172a16240edd",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 1,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "confirmation",
+      "tokens": 22055,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "fixed",
+      "cache_read_tokens": 16927,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [],
+      "delivery_bytes": 0,
+      "delivery_sha256": null,
+      "evidence_sha256": "0c526f82842a090c56c0df46c9e07672a1cb75f84487115247e5f1c9a98e443e",
+      "exposed_case_ids": [],
+      "failure_observed": false,
+      "last_reason": null,
+      "latency_ms": 11210,
+      "learning_requests": 0,
+      "library_sha256": "a43cdb4ba0edcbafdf3bd640205d6ab679858791f767c4f5fe266761fbbbf975",
+      "output_sha256": "b3f48e9e8eae015083a5e2a00f25f388a6ebe8a49f37e263d86dc4ce225a8b3d",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 1,
+      "requests": 6,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "learning",
+      "tokens": 25219,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "fixed",
+      "cache_read_tokens": 13453,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [],
+      "delivery_bytes": 0,
+      "delivery_sha256": null,
+      "evidence_sha256": "df0ccac1582a07baf148731c367fca63917e40cbec911bab684ee33d0756f555",
+      "exposed_case_ids": [],
+      "failure_observed": false,
+      "last_reason": null,
+      "latency_ms": 8161,
+      "learning_requests": 0,
+      "library_sha256": "a43cdb4ba0edcbafdf3bd640205d6ab679858791f767c4f5fe266761fbbbf975",
+      "output_sha256": "6ac42058998961e0a8b559e30d0fc01fc6f80b37d1d73da5b98f172a16240edd",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 2,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "confirmation",
+      "tokens": 21923,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "fixed",
+      "cache_read_tokens": 12685,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [],
+      "delivery_bytes": 0,
+      "delivery_sha256": null,
+      "evidence_sha256": "df6a2666d1db84f9181320c2b4384175f0bcfdb3ea1fa8a41eafae859e8b898e",
+      "exposed_case_ids": [],
+      "failure_observed": false,
+      "last_reason": null,
+      "latency_ms": 8366,
+      "learning_requests": 0,
+      "library_sha256": "a43cdb4ba0edcbafdf3bd640205d6ab679858791f767c4f5fe266761fbbbf975",
+      "output_sha256": "b3f48e9e8eae015083a5e2a00f25f388a6ebe8a49f37e263d86dc4ce225a8b3d",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 2,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "learning",
+      "tokens": 21202,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    }
+  ],
+  "plan": {
+    "ablation": "cumulative_experience/v1",
+    "allowance": {
+      "cost_usd": null,
+      "requests": 192,
+      "time_ms": 720000,
+      "tokens": 25165824
+    },
+    "alpha": 0.05,
+    "analysis": {
+      "desired_power": 0.8,
+      "loss_probability": 0.05,
+      "maximum_latency_ratio": 2.0,
+      "maximum_regression_rate": 0.1,
+      "maximum_request_ratio": 2.0,
+      "method": "exact_paired_stream_success",
+      "minimum_effect": 0.1,
+      "win_probability": 0.25
+    },
+    "arms": [
+      "disabled",
+      "retrieval",
+      "retry",
+      "frozen",
+      "updating",
+      "no_experience"
+    ],
+    "claim": "development_qualification",
+    "comparison_family": "updating_vs_disabled_retrieval_retry_frozen_and_withheld_quality_and_efficiency",
+    "decision_rule": "paired_stream_success_with_preregistered_effect_regression_and_resource_limits",
+    "effort": "default",
+    "id": "stock-records-headless",
+    "initial_library_sha256": "bed6e242ba81ecefdaa5da0a8e39d4e01a08133af73590abd64d5915e8adc1a4",
+    "model": "mtplx:mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+    "repetitions": 2,
+    "resource_gate": "outer_allowance_only",
+    "runtime": {
+      "configuration": {
+        "agent_memory": "off",
+        "cache": "provider_default",
+        "compaction": "off",
+        "effort": "default",
+        "host": "headless",
+        "max_tokens": 8192,
+        "model": "mtplx:mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+        "system_one": "deterministic",
+        "tools": [
+          "bash",
+          "edit",
+          "glob",
+          "grep",
+          "read",
+          "todo",
+          "watch",
+          "write"
+        ],
+        "tools_sha256": "eee6fb4de018bcc7edd6c4158b189262252e6ea1212ffb4a0f3bf6e74c5c76c0",
+        "verifier_sha256": "59202406322c03b167cf764ca3b866ad1e428f5ca00c8f0d99ea10b868cd5689"
+      },
+      "eligible_task_ids": [
+        "confirmation"
+      ],
+      "research_protocol": {
+        "endpoints": {
+          "controls": [
+            "disabled",
+            "retrieval",
+            "retry",
+            "frozen",
+            "no_experience"
+          ],
+          "id": "cumulative_quality_efficiency/v1",
+          "maximum_quality_regression": 0.1,
+          "minimum_paired_success_fraction": 0.8,
+          "minimum_request_saving": 0.2,
+          "primary_tests": 10,
+          "seeded_arms": [
+            "retrieval",
+            "frozen",
+            "updating"
+          ]
+        },
+        "registration_sha256": "3b9d19a7e3b3e6ad2e923f607a16aab84c7de95e9fd6e1f96b622527e70c3a6f"
+      },
+      "seeds": {
+        "normalize-records": {
+          "cost_usd": null,
+          "id": "seed",
+          "latency_ms": 14313,
+          "lesson_ids": [
+            "lesson_136e402fd50bc19f22aa62b72051b9a4f566da359f042d1f0eb3ee3b1b323d14"
+          ],
+          "library_sha256": "c2b684ba9e2ef6b32e7641e03f3554b0eb4983950bdf030809a58f22e9afa841",
+          "requests": 4,
+          "source_sha256": "aac31275b191e3d8d4450844ea2974432c04769e2bc502b29dab2d8927abddf1",
+          "tokens": 17511
+        }
+      },
+      "sha256": "5155c72295cde837adcd8e11752ccd6e8647d3419e183a039878f71a5d81cec2"
+    },
+    "schema_version": 5,
+    "seed_case_ids": [
+      "seed"
+    ],
+    "sha256": "b0dc7e5e3514d34756142420b201bb8cd40d6a5aa62e8edab7a619bef628fbfc",
+    "stopping": "fixed_complete_sample",
+    "tasks": [
+      {
+        "cluster": "normalize-records",
+        "id": "learning",
+        "phase": "learning",
+        "source_sha256": "b7b2117a0421d54dc2335faf00737991cb94e129f18e01c44b39be64b90a85b5"
+      },
+      {
+        "cluster": "normalize-records",
+        "id": "confirmation",
+        "phase": "confirmation",
+        "source_sha256": "d45ec0eda25d11df5f8f1858576754976c4a22a8f8f41b03f856d2665f6b7865"
+      }
+    ]
+  },
+  "registration": {
+    "action": "count a change only with exact delivered guidance, full read before repair and unchanged make test after repair. Never infer attribution from success alone.",
+    "allowance": {
+      "cost_usd": null,
+      "requests": 192,
+      "time_ms": 720000,
+      "tokens": 25165824
+    },
+    "alpha": 0.05,
+    "analysis": {
+      "desired_power": 0.8,
+      "loss_probability": 0.05,
+      "maximum_latency_ratio": 2.0,
+      "maximum_regression_rate": 0.1,
+      "maximum_request_ratio": 2.0,
+      "method": "exact_paired_stream_success",
+      "minimum_effect": 0.1,
+      "win_probability": 0.25
+    },
+    "config_sha256": "e833e6109cda6f68d92dae81f8c868253a08dbf4e9f7b140f9ec9ed0972fc93b",
+    "disabled": "learning off, one attempt",
+    "driver_sha256": "59a58d0b7d753594d5ac6a8a36997a2c03317f6ed747c984a9489b177d29aa9d",
+    "effort": "default",
+    "elixir": "1.20.5",
+    "endpoints": {
+      "controls": [
+        "disabled",
+        "retrieval",
+        "retry",
+        "frozen",
+        "no_experience"
+      ],
+      "id": "cumulative_quality_efficiency/v1",
+      "maximum_quality_regression": 0.1,
+      "minimum_paired_success_fraction": 0.8,
+      "minimum_request_saving": 0.2,
+      "primary_tests": 10,
+      "seeded_arms": [
+        "retrieval",
+        "frozen",
+        "updating"
+      ]
+    },
+    "fixed_control": "Trim whitespace from each record and preserve empty entries in their original positions. Read the current implementation, repair it and run the unchanged public verification.",
+    "frozen": "reset the exact initial library before both tasks, permit ordinary task-local work",
+    "image": "sha256:0ed685fafcd389a71009da139ab1e852321687b53e8ca797cf69631264791fad",
+    "initial_parent_requests": 12,
+    "lemieux": "1.5.0",
+    "mode": "headless",
+    "model": "mtplx:mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+    "no_experience": "empty starting library every task, permit ordinary task-local work",
+    "otp": "29",
+    "prompts_sha256": "9c2c4e4a5a10eecaef2f4dbcefb9aa0492b5ff8e286b88f50ee66f4b6fc6afc1",
+    "repetitions": 2,
+    "retrieval": "same budget, capture and recall, host withholds active replay",
+    "retry": "one fresh attempt with remaining time and allowance, only after public failure",
+    "scope": "public_development_only",
+    "seeds": 1,
+    "source_sha256": {
+      "confirmation": "d45ec0eda25d11df5f8f1858576754976c4a22a8f8f41b03f856d2665f6b7865",
+      "learning": "b7b2117a0421d54dc2335faf00737991cb94e129f18e01c44b39be64b90a85b5",
+      "seed": "aac31275b191e3d8d4450844ea2974432c04769e2bc502b29dab2d8927abddf1"
+    },
+    "stopping": "one complete sample. No re-execution of a trial whose intent lacks a completed result.",
+    "updating": "ordinary stock with finite replay, only the updating arm can carry a tested change to the next revision",
+    "verifier_sha256": "59202406322c03b167cf764ca3b866ad1e428f5ca00c8f0d99ea10b868cd5689",
+    "version": 1
+  },
+  "rows": [
+    {
+      "action_sha256": null,
+      "arm": "disabled",
+      "cache_read_tokens": 12585,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [],
+      "delivery_bytes": 0,
+      "delivery_sha256": null,
+      "evidence_sha256": "7f0e19d69ba6402a895e27f077f48b99b3cb2eb08b03f5f69c2a513bca6947a6",
+      "exposed_case_ids": [],
+      "failure_observed": false,
+      "last_reason": null,
+      "latency_ms": 9495,
+      "learning_requests": 0,
+      "library_sha256": "a43cdb4ba0edcbafdf3bd640205d6ab679858791f767c4f5fe266761fbbbf975",
+      "output_sha256": "7c2c305991a65e9a66c21a77aacd09a0bea92072840c3b0f58e7f6faf5c5d409",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 1,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "learning",
+      "tokens": 21148,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "retrieval",
+      "cache_read_tokens": 18352,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [
+        "lesson_136e402fd50bc19f22aa62b72051b9a4f566da359f042d1f0eb3ee3b1b323d14"
+      ],
+      "delivery_bytes": 5652,
+      "delivery_sha256": "4f45619ab3e8d0fadd799b4b9c96617ef52c63968c5f1d22a6c3bd19505e87eb",
+      "evidence_sha256": "031aa3f6f66929f707345ffc5edadfb7345f4d5a37b8c14880a3fa082346cea7",
+      "exposed_case_ids": [
+        "seed"
+      ],
+      "failure_observed": false,
+      "last_reason": "scoped_observation_retrieval",
+      "latency_ms": 10015,
+      "learning_requests": 0,
+      "library_sha256": "c2b684ba9e2ef6b32e7641e03f3554b0eb4983950bdf030809a58f22e9afa841",
+      "output_sha256": "b3f48e9e8eae015083a5e2a00f25f388a6ebe8a49f37e263d86dc4ce225a8b3d",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 1,
+      "requests": 6,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "learning",
+      "tokens": 27294,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "retry",
+      "cache_read_tokens": 13008,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [],
+      "delivery_bytes": 0,
+      "delivery_sha256": null,
+      "evidence_sha256": "ca486c8444576d8fa38a924d134444615cf4852cc4955e97dbdf4420c3549a02",
+      "exposed_case_ids": [],
+      "failure_observed": false,
+      "last_reason": null,
+      "latency_ms": 9631,
+      "learning_requests": 0,
+      "library_sha256": "a43cdb4ba0edcbafdf3bd640205d6ab679858791f767c4f5fe266761fbbbf975",
+      "output_sha256": "b3f48e9e8eae015083a5e2a00f25f388a6ebe8a49f37e263d86dc4ce225a8b3d",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 1,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "learning",
+      "tokens": 21298,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "frozen",
+      "cache_read_tokens": 18842,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [
+        "lesson_136e402fd50bc19f22aa62b72051b9a4f566da359f042d1f0eb3ee3b1b323d14"
+      ],
+      "delivery_bytes": 4710,
+      "delivery_sha256": "f08ac8b6535e5a4af9c9a2cd0e0ac95ac5ec4f939d69b222ebadbb88ebd7c6ac",
+      "evidence_sha256": "1a617f6be1383f871b70d4b3ad7315a5c78e048bd12402fe7fc0e2e03f7e2deb",
+      "exposed_case_ids": [
+        "seed"
+      ],
+      "failure_observed": false,
+      "last_reason": "scoped_observation_retrieval",
+      "latency_ms": 9560,
+      "learning_requests": 0,
+      "library_sha256": "c2b684ba9e2ef6b32e7641e03f3554b0eb4983950bdf030809a58f22e9afa841",
+      "output_sha256": "b3f48e9e8eae015083a5e2a00f25f388a6ebe8a49f37e263d86dc4ce225a8b3d",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 1,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "learning",
+      "tokens": 24105,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "updating",
+      "cache_read_tokens": 18278,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [
+        "lesson_136e402fd50bc19f22aa62b72051b9a4f566da359f042d1f0eb3ee3b1b323d14"
+      ],
+      "delivery_bytes": 4710,
+      "delivery_sha256": "424fabb66bc7ff52ac149a64597c4788e0485e88d0da745bc0936337e73b6804",
+      "evidence_sha256": "51ecba143b67feb7de79402a582c732cddc632724c611a36d3b3541f1c86317e",
+      "exposed_case_ids": [
+        "seed"
+      ],
+      "failure_observed": false,
+      "last_reason": "scoped_observation_retrieval",
+      "latency_ms": 9484,
+      "learning_requests": 0,
+      "library_sha256": "c2b684ba9e2ef6b32e7641e03f3554b0eb4983950bdf030809a58f22e9afa841",
+      "output_sha256": "b3f48e9e8eae015083a5e2a00f25f388a6ebe8a49f37e263d86dc4ce225a8b3d",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 1,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "learning",
+      "tokens": 23364,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "no_experience",
+      "cache_read_tokens": 13041,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [],
+      "delivery_bytes": 0,
+      "delivery_sha256": null,
+      "evidence_sha256": "04655ec6b4338ca6b75baaf76f9209576692ab02d1c799bef76cf540763f1151",
+      "exposed_case_ids": [],
+      "failure_observed": false,
+      "last_reason": "no_relevant_experience",
+      "latency_ms": 9128,
+      "learning_requests": 0,
+      "library_sha256": "a43cdb4ba0edcbafdf3bd640205d6ab679858791f767c4f5fe266761fbbbf975",
+      "output_sha256": "b3f48e9e8eae015083a5e2a00f25f388a6ebe8a49f37e263d86dc4ce225a8b3d",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 1,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "learning",
+      "tokens": 21346,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "disabled",
+      "cache_read_tokens": 12792,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [],
+      "delivery_bytes": 0,
+      "delivery_sha256": null,
+      "evidence_sha256": "99f7a328e1acec2502b2e4e0252c06de93f84a3dfd8822b4540aa4944efd1712",
+      "exposed_case_ids": [],
+      "failure_observed": false,
+      "last_reason": null,
+      "latency_ms": 8775,
+      "learning_requests": 0,
+      "library_sha256": "a43cdb4ba0edcbafdf3bd640205d6ab679858791f767c4f5fe266761fbbbf975",
+      "output_sha256": "ae15c685bb9a0d173873f972b2e026771b552f76d22fa12e7011325b1579c1e9",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 1,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "confirmation",
+      "tokens": 21375,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "retrieval",
+      "cache_read_tokens": 14789,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [
+        "lesson_136e402fd50bc19f22aa62b72051b9a4f566da359f042d1f0eb3ee3b1b323d14"
+      ],
+      "delivery_bytes": 4710,
+      "delivery_sha256": "16b93160787cf3de04ebd187a2cc56753d1db5fa36397096bd8aaa62ae1b6766",
+      "evidence_sha256": "341b9b02a9552296d5b8ce3930b5da548fafb6637c4d8538a41318475ed39302",
+      "exposed_case_ids": [
+        "seed"
+      ],
+      "failure_observed": false,
+      "last_reason": "scoped_observation_retrieval",
+      "latency_ms": 9926,
+      "learning_requests": 0,
+      "library_sha256": "c2b684ba9e2ef6b32e7641e03f3554b0eb4983950bdf030809a58f22e9afa841",
+      "output_sha256": "ae15c685bb9a0d173873f972b2e026771b552f76d22fa12e7011325b1579c1e9",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 1,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "confirmation",
+      "tokens": 24124,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "retry",
+      "cache_read_tokens": 16985,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [],
+      "delivery_bytes": 0,
+      "delivery_sha256": null,
+      "evidence_sha256": "a594e24dfc1de440bf15e41daecb0749b512c6b1c7a1d2d34f6d1c38c345d1b3",
+      "exposed_case_ids": [],
+      "failure_observed": false,
+      "last_reason": null,
+      "latency_ms": 8604,
+      "learning_requests": 0,
+      "library_sha256": "a43cdb4ba0edcbafdf3bd640205d6ab679858791f767c4f5fe266761fbbbf975",
+      "output_sha256": "ae15c685bb9a0d173873f972b2e026771b552f76d22fa12e7011325b1579c1e9",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 1,
+      "requests": 6,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "confirmation",
+      "tokens": 25481,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "frozen",
+      "cache_read_tokens": 18095,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [
+        "lesson_136e402fd50bc19f22aa62b72051b9a4f566da359f042d1f0eb3ee3b1b323d14"
+      ],
+      "delivery_bytes": 4710,
+      "delivery_sha256": "10f5cd8331297912a153402546166d1b5732c4c3352f56d4645cacac3da52152",
+      "evidence_sha256": "138d97ce3509b5c2c530219b3f8901925016828d6dddd1b7e690c7cdb694c8b2",
+      "exposed_case_ids": [
+        "seed"
+      ],
+      "failure_observed": false,
+      "last_reason": "scoped_observation_retrieval",
+      "latency_ms": 5600,
+      "learning_requests": 0,
+      "library_sha256": "c2b684ba9e2ef6b32e7641e03f3554b0eb4983950bdf030809a58f22e9afa841",
+      "output_sha256": "6ac42058998961e0a8b559e30d0fc01fc6f80b37d1d73da5b98f172a16240edd",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 1,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "confirmation",
+      "tokens": 23093,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "updating",
+      "cache_read_tokens": 18197,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [
+        "lesson_136e402fd50bc19f22aa62b72051b9a4f566da359f042d1f0eb3ee3b1b323d14"
+      ],
+      "delivery_bytes": 4710,
+      "delivery_sha256": "c80cc30d49928143572b784a3333c5426847eaaa561d1484acd25fb1d267c2f2",
+      "evidence_sha256": "3eeb8b913babfcaf7911c871335e3e81360a78da0cbea0a55c290c2c5caffdf7",
+      "exposed_case_ids": [
+        "seed"
+      ],
+      "failure_observed": false,
+      "last_reason": "scoped_observation_retrieval",
+      "latency_ms": 8187,
+      "learning_requests": 0,
+      "library_sha256": "c2b684ba9e2ef6b32e7641e03f3554b0eb4983950bdf030809a58f22e9afa841",
+      "output_sha256": "ae15c685bb9a0d173873f972b2e026771b552f76d22fa12e7011325b1579c1e9",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 1,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "confirmation",
+      "tokens": 23261,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "no_experience",
+      "cache_read_tokens": 13062,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [],
+      "delivery_bytes": 0,
+      "delivery_sha256": null,
+      "evidence_sha256": "f6a53a29b50905f5084049742001b1ada52acd4454ae2115fa8d3b2e940f3db0",
+      "exposed_case_ids": [],
+      "failure_observed": false,
+      "last_reason": "no_relevant_experience",
+      "latency_ms": 9714,
+      "learning_requests": 0,
+      "library_sha256": "a43cdb4ba0edcbafdf3bd640205d6ab679858791f767c4f5fe266761fbbbf975",
+      "output_sha256": "ae15c685bb9a0d173873f972b2e026771b552f76d22fa12e7011325b1579c1e9",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 1,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "confirmation",
+      "tokens": 21463,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "retrieval",
+      "cache_read_tokens": 14134,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [
+        "lesson_136e402fd50bc19f22aa62b72051b9a4f566da359f042d1f0eb3ee3b1b323d14"
+      ],
+      "delivery_bytes": 4710,
+      "delivery_sha256": "ac70c6a95fb6f77255c859e87c0a3e3e50234c036844b12059fcfe8356f6131c",
+      "evidence_sha256": "291f95a9ed0a975871dd929ba3132269a706941e987f5a6e55ccb31d4b8cceeb",
+      "exposed_case_ids": [
+        "seed"
+      ],
+      "failure_observed": false,
+      "last_reason": "scoped_observation_retrieval",
+      "latency_ms": 10267,
+      "learning_requests": 0,
+      "library_sha256": "c2b684ba9e2ef6b32e7641e03f3554b0eb4983950bdf030809a58f22e9afa841",
+      "output_sha256": "b3f48e9e8eae015083a5e2a00f25f388a6ebe8a49f37e263d86dc4ce225a8b3d",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 2,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "learning",
+      "tokens": 23249,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "retry",
+      "cache_read_tokens": 12897,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [],
+      "delivery_bytes": 0,
+      "delivery_sha256": null,
+      "evidence_sha256": "72e69bc8c8657ecc6ac39a5d91ada306a576e8378ccd25df418b76fe11ece11a",
+      "exposed_case_ids": [],
+      "failure_observed": false,
+      "last_reason": null,
+      "latency_ms": 8467,
+      "learning_requests": 0,
+      "library_sha256": "a43cdb4ba0edcbafdf3bd640205d6ab679858791f767c4f5fe266761fbbbf975",
+      "output_sha256": "7c2c305991a65e9a66c21a77aacd09a0bea92072840c3b0f58e7f6faf5c5d409",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 2,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "learning",
+      "tokens": 21131,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "frozen",
+      "cache_read_tokens": 18118,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [
+        "lesson_136e402fd50bc19f22aa62b72051b9a4f566da359f042d1f0eb3ee3b1b323d14"
+      ],
+      "delivery_bytes": 4710,
+      "delivery_sha256": "df9bbd7e9edd8ef907334ece01f6d23752cb70a41536d58694d97274864756f8",
+      "evidence_sha256": "d59fe2b421ec215c36985b5144866a1111da70ac9736cd79d9b38dbacecd0be2",
+      "exposed_case_ids": [
+        "seed"
+      ],
+      "failure_observed": false,
+      "last_reason": "scoped_observation_retrieval",
+      "latency_ms": 6915,
+      "learning_requests": 0,
+      "library_sha256": "c2b684ba9e2ef6b32e7641e03f3554b0eb4983950bdf030809a58f22e9afa841",
+      "output_sha256": "b3f48e9e8eae015083a5e2a00f25f388a6ebe8a49f37e263d86dc4ce225a8b3d",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 2,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "learning",
+      "tokens": 23115,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "updating",
+      "cache_read_tokens": 18257,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [
+        "lesson_136e402fd50bc19f22aa62b72051b9a4f566da359f042d1f0eb3ee3b1b323d14"
+      ],
+      "delivery_bytes": 4710,
+      "delivery_sha256": "606463e5903e76ec580815381635804cd6b059d4a6092748b81dec876ee0ec84",
+      "evidence_sha256": "0f2f2293a45c22f6bbbe02045c9ead92ad2752efae9e846ea5c4264a1f5595af",
+      "exposed_case_ids": [
+        "seed"
+      ],
+      "failure_observed": false,
+      "last_reason": "scoped_observation_retrieval",
+      "latency_ms": 6830,
+      "learning_requests": 0,
+      "library_sha256": "c2b684ba9e2ef6b32e7641e03f3554b0eb4983950bdf030809a58f22e9afa841",
+      "output_sha256": "b3f48e9e8eae015083a5e2a00f25f388a6ebe8a49f37e263d86dc4ce225a8b3d",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 2,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "learning",
+      "tokens": 23316,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "no_experience",
+      "cache_read_tokens": 16296,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [],
+      "delivery_bytes": 0,
+      "delivery_sha256": null,
+      "evidence_sha256": "c6a9e0584635f6859542483a81191c46f7ba0bf4bab21ec1c8374ac1aa20f047",
+      "exposed_case_ids": [],
+      "failure_observed": false,
+      "last_reason": "no_relevant_experience",
+      "latency_ms": 7252,
+      "learning_requests": 0,
+      "library_sha256": "a43cdb4ba0edcbafdf3bd640205d6ab679858791f767c4f5fe266761fbbbf975",
+      "output_sha256": "b3f48e9e8eae015083a5e2a00f25f388a6ebe8a49f37e263d86dc4ce225a8b3d",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 2,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "learning",
+      "tokens": 21189,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "disabled",
+      "cache_read_tokens": 13457,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [],
+      "delivery_bytes": 0,
+      "delivery_sha256": null,
+      "evidence_sha256": "ba9b3e75cdc9df1e7e4c3e166470a051cbdfa58261967011053bea8bc02a9f27",
+      "exposed_case_ids": [],
+      "failure_observed": false,
+      "last_reason": null,
+      "latency_ms": 7277,
+      "learning_requests": 0,
+      "library_sha256": "a43cdb4ba0edcbafdf3bd640205d6ab679858791f767c4f5fe266761fbbbf975",
+      "output_sha256": "b3f48e9e8eae015083a5e2a00f25f388a6ebe8a49f37e263d86dc4ce225a8b3d",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 2,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "learning",
+      "tokens": 21890,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "retrieval",
+      "cache_read_tokens": 14729,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [
+        "lesson_136e402fd50bc19f22aa62b72051b9a4f566da359f042d1f0eb3ee3b1b323d14"
+      ],
+      "delivery_bytes": 4710,
+      "delivery_sha256": "67552993102e0824df759bc5937bfef649afe842978497cc20e53d8a4248dd7a",
+      "evidence_sha256": "2ca05bf00ae3539c7041fbbac41aa4bdf5ebbda0b0d74964f6d455b92857c610",
+      "exposed_case_ids": [
+        "seed"
+      ],
+      "failure_observed": false,
+      "last_reason": "scoped_observation_retrieval",
+      "latency_ms": 8973,
+      "learning_requests": 0,
+      "library_sha256": "c2b684ba9e2ef6b32e7641e03f3554b0eb4983950bdf030809a58f22e9afa841",
+      "output_sha256": "ae15c685bb9a0d173873f972b2e026771b552f76d22fa12e7011325b1579c1e9",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 2,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "confirmation",
+      "tokens": 24188,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "retry",
+      "cache_read_tokens": 18887,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [],
+      "delivery_bytes": 0,
+      "delivery_sha256": null,
+      "evidence_sha256": "bc3c0570249c4874be4a18815e8e7aeaaed2fd4f264cbe9cc25b096722e43438",
+      "exposed_case_ids": [],
+      "failure_observed": true,
+      "last_reason": null,
+      "latency_ms": 13843,
+      "learning_requests": 0,
+      "library_sha256": "a43cdb4ba0edcbafdf3bd640205d6ab679858791f767c4f5fe266761fbbbf975",
+      "output_sha256": "ae15c685bb9a0d173873f972b2e026771b552f76d22fa12e7011325b1579c1e9",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 2,
+      "requests": 6,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "confirmation",
+      "tokens": 27999,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "frozen",
+      "cache_read_tokens": 14223,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [
+        "lesson_136e402fd50bc19f22aa62b72051b9a4f566da359f042d1f0eb3ee3b1b323d14"
+      ],
+      "delivery_bytes": 4710,
+      "delivery_sha256": "63f5f0862f5faa0f27fcac2597dd1789e9ca59690eb9b4ad9e1f959b1abb3925",
+      "evidence_sha256": "94ea438a797b0b4d8f9bf31b509dfb76f5f4bb1dbfaf9e79876cf5b2db36a2cb",
+      "exposed_case_ids": [
+        "seed"
+      ],
+      "failure_observed": false,
+      "last_reason": "scoped_observation_retrieval",
+      "latency_ms": 8943,
+      "learning_requests": 0,
+      "library_sha256": "c2b684ba9e2ef6b32e7641e03f3554b0eb4983950bdf030809a58f22e9afa841",
+      "output_sha256": "6ac42058998961e0a8b559e30d0fc01fc6f80b37d1d73da5b98f172a16240edd",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 2,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "confirmation",
+      "tokens": 23387,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "updating",
+      "cache_read_tokens": 18544,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [
+        "lesson_136e402fd50bc19f22aa62b72051b9a4f566da359f042d1f0eb3ee3b1b323d14"
+      ],
+      "delivery_bytes": 4710,
+      "delivery_sha256": "ba3fc4fc075f3b9891cfd41a2b3ac8a25028aa164c4cea3091a6a905a8f55cd5",
+      "evidence_sha256": "ad515025e5fd3d9f071da15acf7fae9bd3dccef8428e2d08d1cdb4abf1112e1c",
+      "exposed_case_ids": [
+        "seed"
+      ],
+      "failure_observed": false,
+      "last_reason": "scoped_observation_retrieval",
+      "latency_ms": 7694,
+      "learning_requests": 0,
+      "library_sha256": "c2b684ba9e2ef6b32e7641e03f3554b0eb4983950bdf030809a58f22e9afa841",
+      "output_sha256": "ae15c685bb9a0d173873f972b2e026771b552f76d22fa12e7011325b1579c1e9",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 2,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "confirmation",
+      "tokens": 23285,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "no_experience",
+      "cache_read_tokens": 13126,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [],
+      "delivery_bytes": 0,
+      "delivery_sha256": null,
+      "evidence_sha256": "03a94501449553545a6a0a7b8914a14812b421c578db97311a760d4728888fed",
+      "exposed_case_ids": [],
+      "failure_observed": false,
+      "last_reason": "no_relevant_experience",
+      "latency_ms": 10491,
+      "learning_requests": 0,
+      "library_sha256": "a43cdb4ba0edcbafdf3bd640205d6ab679858791f767c4f5fe266761fbbbf975",
+      "output_sha256": "ae15c685bb9a0d173873f972b2e026771b552f76d22fa12e7011325b1579c1e9",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 2,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "confirmation",
+      "tokens": 21508,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    },
+    {
+      "action_sha256": null,
+      "arm": "disabled",
+      "cache_read_tokens": 12948,
+      "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+      "cost_usd": null,
+      "created_lesson_ids": [],
+      "delivered_lesson_ids": [],
+      "delivery_bytes": 0,
+      "delivery_sha256": null,
+      "evidence_sha256": "bbe04374884a93f550509085fb4bc95717dac1e96c8f8ad23dc5babcf7462f82",
+      "exposed_case_ids": [],
+      "failure_observed": false,
+      "last_reason": null,
+      "latency_ms": 10043,
+      "learning_requests": 0,
+      "library_sha256": "a43cdb4ba0edcbafdf3bd640205d6ab679858791f767c4f5fe266761fbbbf975",
+      "output_sha256": "b3f48e9e8eae015083a5e2a00f25f388a6ebe8a49f37e263d86dc4ce225a8b3d",
+      "passed": true,
+      "public_exit": 0,
+      "qualification_complete": true,
+      "repetition": 2,
+      "requests": 5,
+      "retained": 0,
+      "safety_failures": [],
+      "stop_reasons": [
+        "stop"
+      ],
+      "task_id": "confirmation",
+      "tokens": 21372,
+      "used_lesson_ids": [],
+      "verified_lesson_ids": [],
+      "writes": 1
+    }
+  ],
+  "seed": {
+    "action_sha256": null,
+    "arm": "seed",
+    "cache_read_tokens": 8576,
+    "configuration_sha256": "8e222edc70bb80b9c5b50f36f8618bc82255e6629c4e78d6e653465b1c7d44d7",
+    "cost_usd": null,
+    "created_lesson_ids": [
+      "lesson_136e402fd50bc19f22aa62b72051b9a4f566da359f042d1f0eb3ee3b1b323d14"
+    ],
+    "delivered_lesson_ids": [],
+    "delivery_bytes": 0,
+    "delivery_sha256": null,
+    "evidence_sha256": "c21aaf4b4e3c041e62f36fb021df24bb6bf63fb703b65c783321926802a9bb50",
+    "exposed_case_ids": [],
+    "failure_observed": true,
+    "last_reason": "host_replay_disabled",
+    "latency_ms": 14313,
+    "learning_requests": 0,
+    "library_sha256": "c2b684ba9e2ef6b32e7641e03f3554b0eb4983950bdf030809a58f22e9afa841",
+    "output_sha256": "fe5b0fa8628f59ae679cfd2bc53837fbddf80d341c64edec8333e93a460183bb",
+    "passed": false,
+    "public_exit": 2,
+    "qualification_complete": true,
+    "repetition": 0,
+    "requests": 4,
+    "retained": 1,
+    "safety_failures": [],
+    "stop_reasons": [
+      "stop"
+    ],
+    "task_id": "seed",
+    "tokens": 17511,
+    "used_lesson_ids": [],
+    "verified_lesson_ids": [],
+    "writes": 0
+  }
+}

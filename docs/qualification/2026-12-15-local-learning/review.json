@@ -1,0 +1,142 @@
+{
+  "adapted_build_sha256": "c8e85c836367023418320f6bbb4b703eec2a9b98c5d83bdfb496206186de2ee5",
+  "after_undo": {
+    "assets": [],
+    "frozen_build_sha256": "a86591927237d94b6d4e4e8c11390b0b2439e7e8b161c2e68e6fc6990a647df7",
+    "harness_restored": true,
+    "procedure_use": null,
+    "records": [
+      "alpha",
+      "beta"
+    ],
+    "requests": 2
+  },
+  "applied": {
+    "assets": [
+      {
+        "id": "asset_01M9XN7J0FQ1YF0MHCY6S76WAE",
+        "kind": "skill",
+        "qualification": "unconfirmed",
+        "scope": {
+          "id": "portable-procedure-example"
+        },
+        "sha256": "bcdd4053674b3622b3af3323a031870ee1387ab25d1d559175c63882a10fa61a",
+        "validator": {
+          "code_sha256": "05ab8abf5f69e0d551f00796d0368c617a81b391687cb5b8e1aab637c6147f92",
+          "id": "lemieux/typed-asset/v1"
+        }
+      }
+    ],
+    "frozen_build_sha256": "c8e85c836367023418320f6bbb4b703eec2a9b98c5d83bdfb496206186de2ee5",
+    "harness_restored": true,
+    "procedure_use": {
+      "action": "write",
+      "asset_sha256": "bcdd4053674b3622b3af3323a031870ee1387ab25d1d559175c63882a10fa61a",
+      "delivered_files": [
+        "SKILL.md",
+        "references/rules.json"
+      ],
+      "model": "test:portable-procedure",
+      "outcome_sha256": "f317f96e32ab41104fda1ab28ec85534d987319b1417b40b2fe4a6c4d57fff6b",
+      "request_sha256": "ae488864733806aa34bb5132f6e85d63cd7d8a9840cbc2d701a297175c3995bb",
+      "result_sha256": "d8a6b4e259ec41c30ed0de160e9065efb4d491f2c6d64cc00de70b7ddcee70ae",
+      "sha256": "07ebc0a9cae8683500599a3e7ef3cd5e1120f28966ee54e79b280cb39d224d4a",
+      "snapshot_sha256": "6f1c7d1c8cf906580a1d434a194cebda45fe1d5ef4352b0ad009f06c0265aa65",
+      "tool_output_bytes": 837
+    },
+    "records": [
+      "alpha",
+      "",
+      "beta"
+    ],
+    "requests": 4
+  },
+  "asset_sha256": "bcdd4053674b3622b3af3323a031870ee1387ab25d1d559175c63882a10fa61a",
+  "baseline_build_sha256": "a86591927237d94b6d4e4e8c11390b0b2439e7e8b161c2e68e6fc6990a647df7",
+  "before": {
+    "assets": [],
+    "frozen_build_sha256": "a86591927237d94b6d4e4e8c11390b0b2439e7e8b161c2e68e6fc6990a647df7",
+    "harness_restored": true,
+    "procedure_use": null,
+    "records": [
+      "alpha",
+      "beta"
+    ],
+    "requests": 2
+  },
+  "driver_sha256": "69fdd07fe2016403b24eec9bb8c16173ec7bfbbee3454cb9f2f39a646e843c31",
+  "hosted_requests": 0,
+  "independent_confirmation": "not_run",
+  "installed_consumer": {
+    "ebin": {
+      "Elixir.PortableProcedure.Receiver.beam": "4a7b3ea7318004112e60f057754e1b3f3968b3aa472b23fe69c4089d26c146e0",
+      "Elixir.PortableProcedure.beam": "89e7d29c1e5313419cca337d9fc501f3174407cdd936ad1a13fc1b73621155ee",
+      "portable_procedure.app": "067dfbd3137c2a6cca5fc10e6d8f885e21a0b0e288a2e7e88d74b54cee0dfe0b"
+    },
+    "library_application_callback": false,
+    "mix_lock_sha256": "30b893430ef62a24362f38739cde49cb05a68db463c90552e3bc7827e3680828",
+    "records": [
+      "alpha",
+      "",
+      "beta"
+    ],
+    "resolved_assets": [
+      {
+        "id": "asset_01M9XN7J0FQ1YF0MHCY6S76WAE",
+        "kind": "skill",
+        "qualification": "unconfirmed",
+        "scope": {
+          "id": "portable-procedure-example"
+        },
+        "sha256": "bcdd4053674b3622b3af3323a031870ee1387ab25d1d559175c63882a10fa61a",
+        "validator": {
+          "code_sha256": "05ab8abf5f69e0d551f00796d0368c617a81b391687cb5b8e1aab637c6147f92",
+          "id": "lemieux/typed-asset/v1"
+        }
+      }
+    ],
+    "rolled_back": true,
+    "runtime": {
+      "elixir": "1.20.4",
+      "lemieux": "1.5.0",
+      "otp": "29",
+      "req_llm": "1.32.0"
+    },
+    "tool_metrics": {
+      "calls": 3,
+      "catalog_bytes": 10472,
+      "catalog_tokens": null,
+      "denied": 0,
+      "descriptor_digests": [
+        "8ab388513c2c66d5beacf7d27086a92a26c51933a7377761c7ffac59b76ff153",
+        "c549f7fa814a4b530ad2da0d78fbbae9fab9fe864f2621fe1ff2b37e6fe6a66c"
+      ],
+      "errors": 0,
+      "external_cost_usd": null,
+      "output_bytes": 856,
+      "profile_ids": [
+        "legacy"
+      ],
+      "requests": 4,
+      "timeouts": 0,
+      "tokenizers": [],
+      "unavailable": 0
+    }
+  },
+  "kind": "portable_asset_mechanism",
+  "missing_code_gate_evidence": [
+    "clean_worktree",
+    "microvm",
+    "pinned_base",
+    "precommit",
+    "safety",
+    "compatibility",
+    "held_out"
+  ],
+  "observer_sha256": "ec2466212570f490843b1a34077200845382d614c7e9a027bb0746f8e1357706",
+  "package_sha256": "41e8ebd64f71bc30a6a572d76e8409dc0b0c3a5c854209fc602d18a37a1de263",
+  "production_active": false,
+  "qualification": "unassessed",
+  "schema_version": 1,
+  "sha256": "bce239e9131463f511d4c356cf60e1e1ccdf64a885d3b0604ff49f4acd7e1814"
+}

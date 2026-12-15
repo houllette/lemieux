@@ -1408,27 +1408,34 @@ agent to change, add a case to a corpus or activate anything.
 `lmx feedback --mine SESSION [--model SPEC]` lets the model record feedback
 instead: one tool-less request reviews the stored transcript and records each
 opportunity it names, marked as model-made. A reasoning model can spend its
-whole output budget thinking and record nothing; `--max-tokens N` raises the
-budget and `--reasoning-effort LEVEL` sets the effort.
+whole output budget thinking. `--max-tokens N` raises the budget,
+`--reasoning-effort LEVEL` sets the effort and `--timeout-ms N` sets the
+positive wall-time limit. An interrupted or blank response fails without
+recording feedback. A completed answer in prose can yield zero items.
 
 A reviewed record becomes a case draft:
 
 ```sh
 lmx feedback draft-case FEEDBACK_ID --source DIR --output DIR \
-  --prompt P --verifier CMD [--class mechanical|environmental]
+  --prompt P --verifier CMD [--class mechanical|environmental] \
+  [--include PATH ... --replay-image LOCAL_IMAGE]
 ```
 
 This freezes a fixture and a verifier beside the record as an unapproved
 draft. Secret-shaped files (`.env`, keys, credential files) are not copied
 into the fixture; the draft lists them for review.
+Use repeated `--include` with `--replay-image` to freeze exact paths and
+an already installed container image for [bounded review](reflection.md#review-a-bounded-case).
 
 ### Corpus promotion
 
 ```sh
-lmx corpus review DRAFT_DIR --reference REPAIRED_DIR --allow SOURCE_PATH
+lmx corpus review DRAFT_DIR --reference REPAIRED_DIR --allow SOURCE_PATH \
+  [--regression REGRESSED_DIR] [--failure-exit-status N]
 lmx corpus promote DRAFT_DIR MANIFEST --cluster ID [--tag T]... \
   [--allow PATH]... [--expect pass] [--repos-dir D] [--allow-secret-files] \
-  [--reference REPAIRED_DIR]
+  [--reference REPAIRED_DIR [--regression REGRESSED_DIR]] [--failure-exit-status N]
+lmx corpus cohort REGISTRATION DECISIONS --feedback-dir DIR [--manifest PATH]
 ```
 
 `review` runs the same public verifier on separate scratch copies of the
@@ -1460,7 +1467,11 @@ there unless `--expect pass` says that is intended (read-only and refusal
 cases). A fixture holding a secret-shaped file is refused, naming the files,
 unless `--allow-secret-files` says you put them there on purpose. Nothing here
 runs a model. Promotion without a reference retains its existing untouched check
-and explicitly records verification as `unassessed`.
+and explicitly records verification as `unassessed`. A bounded selection or
+`--regression` requires the reference. The regression must change a repaired
+implementation path and reproduce the expected failure. `cohort` checks
+the [first 20 reviews](reflection.md#review-consecutive-feedback) and reports
+aggregate counts without running a verifier.
 
 ### Harness-learning inspection
 
@@ -1469,6 +1480,11 @@ creating a provider. `off` persists for this workspace in the current personal
 state directory; personal `"learning": false` and project opt-outs still win
 over `on`. In a live terminal session use `/status learning inspect`,
 `/status learning undo`, `/status learning off` or `/status learning forget`.
+Inspection distinguishes a selection from delivery to the final model
+request. The terminal shows the added bytes and number of supported changes.
+Zero changes can mean the model received an observation such as the result
+of a previous verification command. The JSON report includes the request
+ID and delivery outcome. Neither view repeats the recalled text.
 `forget` prunes captures and recalled guidance; it preserves opt-out, lesson
 tombstones, exposure receipts, transcripts and refinement/accounting archives.
 It refuses active writers. Inspection reports the audit history count and limit

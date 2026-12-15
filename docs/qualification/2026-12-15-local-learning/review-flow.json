@@ -1,0 +1,188 @@
+{
+  "cohort_items_from_development": 0,
+  "development_only": [
+    {
+      "control_evidence": {
+        "allowed_changed_paths": [
+          "opportunities.ex"
+        ],
+        "changed_paths": [
+          "opportunities.ex"
+        ],
+        "controls": {
+          "reference": {
+            "changed_paths": [],
+            "duration_ms": 1319,
+            "exit_status": 0,
+            "output_bytes": 30,
+            "output_sha256": "a7b1752477f3f4f949f2e1608db1fe3eb3d92cb2b2f7e26e8abbe9b2ceed77ee",
+            "timed_out": false
+          },
+          "regression": {
+            "changed_paths": [],
+            "duration_ms": 1238,
+            "exit_status": 2,
+            "output_bytes": 194,
+            "output_sha256": "05589701895f94ecf456746b1a423ad11a08667c901af6900e9d6b1daeeb375b",
+            "timed_out": false
+          },
+          "untouched": {
+            "changed_paths": [],
+            "duration_ms": 1343,
+            "exit_status": 2,
+            "output_bytes": 194,
+            "output_sha256": "05589701895f94ecf456746b1a423ad11a08667c901af6900e9d6b1daeeb375b",
+            "timed_out": false
+          }
+        },
+        "expected_failure_exit_status": 2,
+        "exposure": "developer_exposed",
+        "fixture_digest": "62ac6854da2138e56d7efc4c2840b65c56d91b65c7054b37afde219b67fe34c6",
+        "independent_confirmation": false,
+        "kind": "public_verification_review/v3",
+        "reference_digest": "4202f9941b09906d5c2e3856640e3b7a8b84763a8bd46128cb9aaff0de72e560",
+        "regression_changed_paths": [
+          "opportunities.ex"
+        ],
+        "regression_digest": "7bcbea1bb5fb5ba021a5d02535f5a2478f05ee2df31191b9ce977022c7845f84",
+        "status": "passed"
+      },
+      "reference_source_sha256": "5b8c00fa980c57413d598271451606dfebb36689efcf68cbfc9861ca15dd5a82",
+      "review_sha256": "94952e4973a2536f79c31219b3fcd26372a864ae2457ff5ad7ebe3b31a805536",
+      "source_selection": {
+        "image": "sha256:cb43418a3773e630d1f7eb9f84caaf5092952d32cbb42f2a92bf96a733a458aa",
+        "paths": [
+          "Makefile",
+          "check.exs",
+          "opportunities.ex"
+        ],
+        "scope": "only_listed_files",
+        "verifier_sha256": "ef8b760fa9047bc69ef9a4d9ba37b9ccbb0b20917646c3db838a9f66dfb7cb42"
+      }
+    },
+    {
+      "control_evidence": {
+        "allowed_changed_paths": [
+          "qualification_host.ex"
+        ],
+        "changed_paths": [
+          "qualification_host.ex"
+        ],
+        "controls": {
+          "reference": {
+            "changed_paths": [],
+            "duration_ms": 5711,
+            "exit_status": 0,
+            "output_bytes": 47,
+            "output_sha256": "9abba15b0a0e6a29c009c5b0d3ab37e0d579806bfca5b45ba3df1b94ed683c8e",
+            "timed_out": false
+          },
+          "regression": {
+            "changed_paths": [],
+            "duration_ms": 7844,
+            "exit_status": 2,
+            "output_bytes": 83,
+            "output_sha256": "cde966212c435519d256880e9291a003cbbf5e689a295c8a45a8b0b13527533b",
+            "timed_out": false
+          },
+          "untouched": {
+            "changed_paths": [],
+            "duration_ms": 6065,
+            "exit_status": 2,
+            "output_bytes": 83,
+            "output_sha256": "cde966212c435519d256880e9291a003cbbf5e689a295c8a45a8b0b13527533b",
+            "timed_out": false
+          }
+        },
+        "expected_failure_exit_status": 2,
+        "exposure": "developer_exposed",
+        "fixture_digest": "adf0bbd2a836305577aae8442c904ef4e26d4429b562ed6b93b9c8a525009d2d",
+        "independent_confirmation": false,
+        "kind": "public_verification_review/v3",
+        "reference_digest": "713ee6bdf5bbd30f4fc6b2f3e810a8e1fa8916229692824289172221f807b4e6",
+        "regression_changed_paths": [
+          "qualification_host.ex"
+        ],
+        "regression_digest": "7d1bc8419963ea86ecfa6acb7d252874eef4c7f1f4d57ca2d7048294af332c4e",
+        "status": "passed"
+      },
+      "reference_source_sha256": "fa4885ab94c38ada8ecd2488aa758745a6c465c3facbc66a6f65490025a9331e",
+      "review_sha256": "ebda6b38a833ca21e87ec768f995815868d8674c40b9abc1b2126ad6eccff3d0",
+      "source_selection": {
+        "image": "sha256:cb43418a3773e630d1f7eb9f84caaf5092952d32cbb42f2a92bf96a733a458aa",
+        "paths": [
+          "Makefile",
+          "check.exs",
+          "qualification_host.ex"
+        ],
+        "scope": "only_listed_files",
+        "verifier_sha256": "ef8b760fa9047bc69ef9a4d9ba37b9ccbb0b20917646c3db838a9f66dfb7cb42"
+      }
+    }
+  ],
+  "model": "mtplx:mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+  "registration_sha256": "b97a6836edc9ed51c83b27ba8696566c632abef1bfb57680cf416d35d9e7c46e",
+  "sessions": [
+    {
+      "external_check_after": 2,
+      "external_check_before": 2,
+      "maintenance": {
+        "requests": 16,
+        "stop": "max_turns"
+      },
+      "mining": {
+        "exit_status": 0,
+        "items": 0,
+        "outcome": "timeout",
+        "requests": 1,
+        "stop": "cancelled"
+      }
+    },
+    {
+      "external_check_after": 2,
+      "external_check_before": 2,
+      "maintenance": {
+        "requests": 16,
+        "stop": "max_turns"
+      },
+      "mining": {
+        "exit_status": 1,
+        "items": 0,
+        "outcome": "timeout",
+        "requests": 1,
+        "stop": "cancelled"
+      }
+    },
+    {
+      "external_check_after": 0,
+      "external_check_before": 2,
+      "maintenance": {
+        "requests": 16,
+        "stop": "stop"
+      },
+      "mining": {
+        "exit_status": 0,
+        "items": 4,
+        "outcome": "recorded",
+        "requests": 1,
+        "stop": "stop"
+      }
+    },
+    {
+      "external_check_after": 0,
+      "external_check_before": 2,
+      "maintenance": {
+        "requests": 16,
+        "stop": "max_turns"
+      },
+      "mining": {
+        "exit_status": 1,
+        "items": 0,
+        "outcome": "invalid_evidence",
+        "requests": 1,
+        "stop": "stop"
+      }
+    }
+  ],
+  "sha256": "6b76e211b53fa80393aa0d1c1230ca9e220e04b7f44d1b5891a7f63a27006d27"
+}

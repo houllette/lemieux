@@ -105,6 +105,13 @@ target. This is one exposed development case, with no demonstrated learning
 benefit. V2's consecutive-item review and V9's independent confirmation remain
 open, as do #47, #79, #80 and #81.
 
+The [December 15 local study](qualification/2026-12-15-local-learning/README.md)
+found that every control already solved the exposed tasks. Keep bounded
+capture and recall, finish V2, and require a recurring public failure where
+updated guidance changes behavior before funding another adaptive study.
+The on-demand procedure and local archive are development demonstrations.
+Wider activation and a qualified export remain conditional on #79.
+
 | ID | What remains | What counts as done |
 | --- | --- | --- |
 | V1 | Independently confirm a revised recipe for the guided extension builder (`lmx --build-ext`). The current recipe was chosen on development cases and was never confirmed. | Freeze baseline, candidate, runtime, graders, fresh cases and budget before running; report both arms, failures, authoring cost, complete usage and exposure. See [confirmation](agent-extensions.md#confirmation-and-qualified-export). |

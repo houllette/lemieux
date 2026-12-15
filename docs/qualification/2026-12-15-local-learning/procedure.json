@@ -1,0 +1,276 @@
+{
+  "development_only": true,
+  "installed_host_revision": {
+    "archive_sha256": "edd55b2e4ff9f0cee94686efaa4b331d67304b4d7b72df8c2859a4e3afafa472",
+    "bundle_sha256": "3576a40a45deee9604e8954f5de9f2334d0e207c2cee24ace6735b4831475bb4",
+    "lock_and_config_restored": true,
+    "missing_approval_denied": true,
+    "model": "mtplx:mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+    "receiving_sha256": "50ca42fec1afaa0efac3dcd9658b727de61bd4eba8cb7b932815982070cc34cb",
+    "roles": {
+      "related": {
+        "agent_tool_calls": [
+          "skill",
+          "skill",
+          "read",
+          "skill",
+          "bash",
+          "skill",
+          "write",
+          "bash"
+        ],
+        "latency_ms": 63243,
+        "records": [
+          "alpha",
+          "",
+          "",
+          "beta",
+          ""
+        ],
+        "requests": 8,
+        "session_sha256": "f82a79eca5177068bcc5e527c6aee9e2d83131fc27a334aac654ee6615eec01c",
+        "skill_bytes": 2772,
+        "skill_calls": [
+          "SKILL.md",
+          "SKILL.md",
+          "SKILL.md",
+          "references/rules.json"
+        ],
+        "stop_reasons": [
+          "stop"
+        ],
+        "success": true,
+        "usage": {
+          "cache_read_tokens": 36827,
+          "cache_write_tokens": 0,
+          "cost_usd": null,
+          "input_tokens": 10048,
+          "output_tokens": 1495
+        }
+      },
+      "revoked": {
+        "agent_tool_calls": [
+          "bash",
+          "read",
+          "read",
+          "write"
+        ],
+        "latency_ms": 25330,
+        "records": [
+          "alpha",
+          "beta"
+        ],
+        "requests": 4,
+        "session_sha256": "cbe9ceb107cd1549136465743961692a53616d2e9e0e359019e8089b9dc47722",
+        "skill_bytes": 0,
+        "skill_calls": [],
+        "stop_reasons": [
+          "stop"
+        ],
+        "success": false,
+        "usage": {
+          "cache_read_tokens": 9516,
+          "cache_write_tokens": 0,
+          "cost_usd": null,
+          "input_tokens": 8867,
+          "output_tokens": 331
+        }
+      },
+      "unrelated": {
+        "agent_tool_calls": [
+          "read"
+        ],
+        "latency_ms": 18863,
+        "requests": 2,
+        "session_sha256": "65fcba23c293bcb694dbef68689af67df32911c09f4859dbcb5f9d5cb51ed98c",
+        "skill_bytes": 0,
+        "skill_calls": [],
+        "stop_reasons": [
+          "stop"
+        ],
+        "success": true,
+        "usage": {
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "cost_usd": null,
+          "input_tokens": 8817,
+          "output_tokens": 28
+        }
+      },
+      "withheld": {
+        "agent_tool_calls": [
+          "read",
+          "read",
+          "write"
+        ],
+        "latency_ms": 25392,
+        "records": [
+          "alpha",
+          "beta"
+        ],
+        "requests": 4,
+        "session_sha256": "981180e0f1a9bb897f7d04b19f1eb038bc544dcdce9ffda16cb05c9cf705b389",
+        "skill_bytes": 0,
+        "skill_calls": [],
+        "stop_reasons": [
+          "stop"
+        ],
+        "success": false,
+        "usage": {
+          "cache_read_tokens": 9205,
+          "cache_write_tokens": 0,
+          "cost_usd": null,
+          "input_tokens": 8763,
+          "output_tokens": 358
+        }
+      }
+    },
+    "selection_restored": true,
+    "source_approval_denied": true,
+    "source_sha256": "bcdd4053674b3622b3af3323a031870ee1387ab25d1d559175c63882a10fa61a",
+    "tools_unchanged": true
+  },
+  "installed_observation": {
+    "asset_sha256": "50ca42fec1afaa0efac3dcd9658b727de61bd4eba8cb7b932815982070cc34cb",
+    "delivered_files": [
+      "SKILL.md",
+      "references/rules.json"
+    ],
+    "harness_sha256": "ea87c20609ec40fcab665f89ea99d3f580fb939947823db73d45bfcee75dc7c5",
+    "model": "mtplx:mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+    "outcome_sha256": "f3913a725500ba0a999b2f787bd6867efaeb5211fbc1109c9b564208e320e8a1",
+    "request_sha256": "c012fa189d3d4af08f247db04136e5b73ee700cd68d8a06037925931e7a9819c",
+    "session_sha256": "f82a79eca5177068bcc5e527c6aee9e2d83131fc27a334aac654ee6615eec01c",
+    "sha256": "2f09557723e610e372869eb8b5b1215644a2f7bf633db7993c15f2585a24dc9c",
+    "skill_output_bytes": 2772,
+    "skill_results": 4,
+    "write_sha256": "9cf17d3bfb7d5244544e0bf9dc262136fda230e770ca5ee2717b37fd916f6eab"
+  },
+  "source_host_initial": {
+    "archive_sha256": "bc3dcc74f95410a48d9ca08b05cb316942744505ecdbb0c770c595dff1696eae",
+    "bundle_sha256": "0845e0f5e64a488450352de852463fd3684ede0c3429ad5fe4237c6edf6eb0e4",
+    "lock_and_config_restored": true,
+    "missing_approval_denied": true,
+    "model": "mtplx:mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+    "receiving_sha256": "dc11c8338091073e0206f0817a78b906f740740304563ab791ebfffcaa1723ba",
+    "roles": {
+      "related": {
+        "agent_tool_calls": [
+          "skill",
+          "read",
+          "read",
+          "bash",
+          "bash",
+          "write"
+        ],
+        "latency_ms": 37030,
+        "records": [
+          "alpha",
+          "",
+          "",
+          "beta",
+          ""
+        ],
+        "requests": 5,
+        "session_sha256": "4978a80805b816337978d7ea9a7e7597742c685f4be7edaacfa375c15c841ba8",
+        "skill_bytes": 598,
+        "skill_calls": [
+          "SKILL.md"
+        ],
+        "stop_reasons": [
+          "stop"
+        ],
+        "success": true,
+        "usage": {
+          "cache_read_tokens": 16474,
+          "cache_write_tokens": 0,
+          "cost_usd": null,
+          "input_tokens": 9470,
+          "output_tokens": 1151
+        }
+      },
+      "revoked": {
+        "agent_tool_calls": [
+          "bash",
+          "read",
+          "read",
+          "write"
+        ],
+        "latency_ms": 28394,
+        "records": [
+          "alpha",
+          "beta"
+        ],
+        "requests": 4,
+        "session_sha256": "c63b84face606b6e3b73404d0937d7c579783ff907918533bf4c8c95222d6dad",
+        "skill_bytes": 0,
+        "skill_calls": [],
+        "stop_reasons": [
+          "stop"
+        ],
+        "success": false,
+        "usage": {
+          "cache_read_tokens": 9634,
+          "cache_write_tokens": 0,
+          "cost_usd": null,
+          "input_tokens": 8931,
+          "output_tokens": 487
+        }
+      },
+      "unrelated": {
+        "agent_tool_calls": [
+          "read"
+        ],
+        "latency_ms": 12876,
+        "requests": 2,
+        "session_sha256": "570fc1242d9bb1b2e55e9c0e8ad331778dcbdff0682f9bc40342d1b51bc8f3de",
+        "skill_bytes": 0,
+        "skill_calls": [],
+        "stop_reasons": [
+          "stop"
+        ],
+        "success": true,
+        "usage": {
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "cost_usd": null,
+          "input_tokens": 8805,
+          "output_tokens": 28
+        }
+      },
+      "withheld": {
+        "agent_tool_calls": [
+          "read",
+          "read",
+          "bash",
+          "bash",
+          "read"
+        ],
+        "latency_ms": 24053,
+        "records": [
+          "alpha",
+          "beta"
+        ],
+        "requests": 6,
+        "session_sha256": "9485ed4e23ddec2ddbd03d3db0968ab197489d23785d83d3398222eeebfe5b87",
+        "skill_bytes": 0,
+        "skill_calls": [],
+        "stop_reasons": [
+          "stop"
+        ],
+        "success": false,
+        "usage": {
+          "cache_read_tokens": 19164,
+          "cache_write_tokens": 0,
+          "cost_usd": null,
+          "input_tokens": 8872,
+          "output_tokens": 456
+        }
+      }
+    },
+    "selection_restored": true,
+    "source_approval_denied": true,
+    "source_sha256": "374a9dac0f238b5f6d4e94657ccdf79fd02baea47e9d35dfd137793c7779dd62",
+    "tools_unchanged": true
+  }
+}

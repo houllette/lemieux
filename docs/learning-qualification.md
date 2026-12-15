@@ -1,5 +1,78 @@
 # Qualifying learning before release
 
+## Does updating help on a later task?
+
+The [December local study](qualification/2026-12-15-local-learning/README.md)
+found no gain over the controls. Keep adaptation experimental. Finish the
+[prospective review](reflection.md#review-consecutive-feedback) and find
+recurrent, reproducible failures before reserving fresh confirmation work.
+
+Version 5 of `Lemieux.Learning.Qualification` is an opt-in design. Set
+`ablation` to `cumulative_experience/v1`. Earlier plans and decisions retain
+their original rules. The [headless record](qualification/2026-12-15-local-learning/headless.json)
+contains one complete development plan and its rows.
+
+1. **Register before acquiring the seed.** Pin the sources, prompts, public
+   checks, model, effort, tool catalog, host mode, agent memory, System One,
+   cache, compaction, costs, time limits and stopping rule. Keep headless and
+   interactive runs separate. Bind the registration digest and
+   `Lemieux.Learning.Qualification.Cumulative.policy/0` under
+   `runtime.research_protocol`. Record one seed per independent stream with
+   its own source, library, lesson IDs and complete acquisition charges.
+2. **Freeze the plan before trials.** Within each stream schedule at least one
+   learning task followed by a distinct confirmation task. Register eligible
+   targets up front. Each repetition starts from the same seed. Ordinary
+   retrieval and updating can carry earlier lessons from their own arm,
+   repetition and stream. Frozen starts every task from the seed. Disabled,
+   equal-budget retry and the matched improver with experience withheld see
+   no prior library. A confirmation result never enters later selection.
+3. **Measure the treatment.** Use `Qualification.run/3` with an observer that
+   durably records intent before effects. Keep the original verifier and
+   independent evaluator outside the agent. Check actual host settings
+   against the plan. Record every exposure before disclosure, then bind the
+   final request, action and outcome separately. The callback supplies unique
+   evidence digests. Independent rows must also identify the plan and initial
+   inventory. A matching action on a successful eligible target must use a
+   verified lesson from earlier learning. These are host attestations.
+   Inspect the underlying records to establish what actually occurred.
+4. **Account for the whole job.** Charge failed attempts, retries, proposals,
+   probes and reflection to the same allowance. Count acquisition once per
+   seeded stream in each arm that uses it, with the same charge on both sides
+   of seeded comparisons. Report the physical dispatch count separately when
+   a single real seed was shared. Stop on an unresolved intent. Preserve
+   cancellations, safety failures and unknown usage. Independent confirmation
+   needs an explicit dollar ceiling, measured charges and a positive
+   `runtime.research_protocol.maximum_cost_ratio`. This limits total
+   updating cost, including acquisition, against each comparator. An
+   explicitly free control requires a free updating arm. Use zero only
+   for a known zero charge. Leave unknown development costs null. The
+   `cost_ratio` field is null when a charge is unknown or the divisor is
+   zero. `within_cost_limit` reports the decision for known charges even
+   when a ratio would be undefined.
+
+Use `Lemieux.Learning.Qualification.Endpoints.preflight/1` before dispatch
+and `report/2` for the decision. Each independent stream counts once.
+Success requires every confirmation task in every repetition to pass.
+`descriptive_stream_pairs` separately reports wins, losses, ties and
+conditional intervals for all tasks (including learning) and the registered
+eligible targets. Each pair requires every included task and repetition in
+that stream to pass for the corresponding arm to succeed. Streams with no
+eligible task contribute no eligible pair. These summaries cannot change
+the primary decision.
+The five controls each have a quality and an efficiency test. The family
+alpha is at most 0.05, split across ten tests. Require the effect and
+regression thresholds below, total cost, request and p95 stream latency ratios
+within registered limits against **each** control, complete safe evidence
+and actual use. Development results cannot qualify either endpoint.
+
+Quality power uses the exact paired rejection rule and a union bound over
+five contrasts. With 25% wins, 5% losses, a ten-point minimum gain and at
+most 10% observed regression, 128 independent streams fall short of 80%
+joint power. The 144-stream planning point clears it. This is a planning
+assumption about quality only. Repeated tasks in one repository do not
+become independent by assigning new IDs. Neither endpoint grants authority
+to install a package or enable persistent behavior.
+
 ## Planning the 1.1 learning work
 
 The remaining [learning tracker](https://github.com/houllette/lemieux/issues/47)
@@ -234,7 +307,7 @@ Subscription qualification suppresses API-dollar admission estimates while
 retaining all reported usage and informational dollar values. Token, request,
 time and any separately configured outer dollar ceilings remain enforced.
 
-Research quality and efficiency have separate registered endpoints. Each compares
+Version 4 quality and efficiency have separate registered endpoints. Each compares
 updating with disabled, equal-budget retry and experience-withheld search, sharing
 alpha across all six tests. Quality needs a ten-point stream-success gain and at
 most 10% observed regressions. Efficiency needs at least 20% fewer **total** physical

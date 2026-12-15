@@ -32,16 +32,40 @@ The local image name resolves to an immutable image ID for each experiment.
 Reproduction uses a disposable copy, so verifier cache writes cannot change
 the frozen inputs used by later probes.
 Commands run in fresh unprivileged, networkless, read-only containers with only
-the isolated workspace mounted. Replay requires complete captured input bytes
-within the configured capture bounds; larger or incomplete captures abstain. Verification files and instructions stay fixed.
+the isolated workspace mounted. Replay accepts complete bounded captures or
+a tree whose only omission is the root `.git` directory. The latter still
+records the omission and `complete: false`. A worktree pointer, nested
+checkout, skipped dependency or oversized file prevents replay. The same
+verifier must reproduce the recorded failure status (1 through 123).
+Timeouts and container errors cannot supply that evidence. Isolated trials
+omit the host environment block. Otherwise Git could discover the repository
+containing a temporary directory and put unrelated paths into model requests.
+Verification files and instructions stay fixed. Larger projects can use
+[explicit file selection](reflection.md#review-a-bounded-case) for manual review.
 Dollar-limited jobs abstain until the complete experiment can be priced.
 
 A supported result appends at most 2 KiB of prompt/tool-description data to a
-retry of the same task and retains a scoped lesson for later tasks. Each trial permits four requests for reading, editing, verification and completion.
+retry of the same task and retains a scoped lesson for later tasks. Each trial
+permits four requests for reading, editing, verification and completion.
 Both the unchanged controls and candidate execute repeated fresh probes and composition
 checks. A command pass establishes that replay's observed outcome; it proves
 neither overall correctness nor transfer. New asset kinds, generated code and
 persistent activation remain qualification-gated. No scheduler is installed.
+
+For later tasks, the host checks the recorded controls, candidate, profile
+and composition before projecting the change into a note. It includes the
+entire change as untrusted data when the JSON fits 512 bytes. A larger or
+unsupported change gets an explicit withholding reason. Recall cannot
+replace tools, policies or system instructions. A supported lesson can win
+a retrieval tie. Negative feedback and scope checks still apply.
+
+Recall is scoped to the repository, model, generation settings, tool catalog
+and environment. A fresh `lmx` process can match a previous one with the
+same implicit sandbox. It compares the current permission mode, rule store
+path, configured rules and sandbox settings, including hidden and writable
+paths. Each tool still checks its current permissions. Other activation
+callbacks retain their own identity. A change in the environment digest can
+leave older observations in history without selecting them.
 
 ```sh
 lmx learning inspect              # no provider is created or contacted
@@ -55,9 +79,20 @@ The same live session exposes `/status learning inspect`,
 `/status learning undo` and `/status learning off`. Inspection reports scope,
 retained/blocked identities, qualification, evidence directory, the latest
 decision, physical learning requests and inclusive measured usage (or unknown). The standalone command works
-without provider credentials. `undo` restores the next request's original
+without provider credentials. Its `delivery` field reconciles the latest
+prepared recall with the recorded request at the end of a turn. A
+`delivered` result counts the bytes at the expected insertion point, or an
+exact system digest when the transcript omits text. `guidance_count` counts
+complete supported changes. `withheld`, `abstained` and `unconfirmed` distinguish
+changed text, no selection and insufficient evidence. A request receipt
+alone cannot establish that the model followed a suggestion or fixed a task.
+The terminal reports the outcome, bytes and number of supported changes.
+An observation alone can add context with zero supported changes.
+
+`undo` restores the next request's original
 system prompt and blocks the recalled lessons; it cannot retract a request
-already sent. Exposure receipts remain immutable evidence. Separate reviewed
+already sent. It still works when the same turn received context but had
+too little budget for active refinement. Exposure receipts remain immutable evidence. Separate reviewed
 overlays and explicitly promoted persistent assets keep their own rollback.
 
 Personal `"learning": false` and `"disabled_extensions": ["learning"]`
@@ -107,7 +142,13 @@ LEMIEUX_TEST_CONTAINERS=1 mix test test/lemieux/cli/learning/stock_refinement_te
 ```
 
 It covers the stock headless and interactive assembly, supported adaptation,
-outer accounting, exact undo, consumed-allocation recovery and cancellation.
+outer accounting, a third related task before undo, unrelated and disabled
+controls, exact undo, consumed-allocation recovery and cancellation.
+Embedding hosts using `Lemieux.CLI.Runtime.start_session/2` can pass
+`learning_replay: false` to retain capture and recall under the same budget
+while withholding active probes. See the
+[local development results](qualification/2026-12-15-local-learning/README.md)
+for separate measurements of delivery and actual use.
 Its scripted provider is a mechanism fixture, not efficacy evidence. Captures,
 exposures, request snapshots, fixed-verifier grades, controller checkpoints and
 rollback records remain under that test's `tmp/` evidence directory. CI retains
@@ -1237,6 +1278,10 @@ set again. The harness belongs to whoever runs it, on whatever model they
 choose, so a candidate that only helps one vendor is a `hold`.
 
 ### Growing the corpus
+
+For a bounded slice of a larger checkout and a third control that
+reintroduces the defect, follow the
+[prospective review procedure](reflection.md#review-a-bounded-case).
 
 The corpus is the binding constraint. Cases arrive through feedback:
 
