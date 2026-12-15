@@ -336,9 +336,10 @@ the window: Ollama ignores a per-request `num_ctx` there. So `lmx` asks the
 daemon instead.
 
 - Before a session's first request it reads `/api/ps` for a loaded model,
-  else `/api/show` for a Modelfile `num_ctx`. After every answer it reads
-  `/api/ps` again. It never loads a model or sends a prompt to ask, and each
-  lookup gives up after 250 ms to connect and one second to answer.
+  else `/api/show` for `serving_context_length` or the Modelfile's `num_ctx`.
+  After every answer it reads `/api/ps` again. It reads metadata without
+  loading a model or sending a prompt. Each lookup gives up after 250 ms to
+  connect and one second to answer.
 - It plans compaction against the window the daemon serves, compacting at
   80% of it. That window replaces the 128,000-token guess `lmx` uses for a
   model nobody publishes a window for, and it caps a larger `--context-window`.
@@ -410,6 +411,7 @@ provider is routed (`:route`, or a `:transport_routes` entry for `ollama`):
 | `:local_max_tokens` | `16_384` | The `max_tokens` an `ollama:` request carries when nothing else sets an output limit; `nil` sends none. Other uncatalogued models get no default: vLLM refuses a prompt plus `max_tokens` larger than its window, and OpenAI refuses `max_tokens` from reasoning models. |
 | `:local_idle_timeout` | 15 minutes | The least an `ollama:` request's `:receive_timeout` and `:stream_idle_timeout` are raised to, for the whole answer. Never lowers them; `nil` leaves them alone. |
 | `:ollama_window` | `true` | Whether to ask the daemon what window it serves (`Lemieux.Providers.OllamaWindow`). With `false`, `context_window/2` answers `nil` for `ollama:` models. |
+| `:discover_context_window` | `%{}` | Override `/models` context discovery by provider name, for example `%{"openai" => true}`. Direct vLLM connections and opted-in transport routes discover it by default. |
 
 After every `ollama:` answer the provider emits `{:context_window, tokens}`
 before `{:done, _}`: the window the daemon served. A session plans against
@@ -730,10 +732,11 @@ session ever gets. `Lemieux.Provider.Error.stated_context_window/1` reads it
 is 128000"), only from a failure already classified as an overflow. For a
 model the catalog does not know at all — newer than the bundled `llm_db`, or
 served under a name nobody published — `Lemieux.Provider.context_window/2`
-still answers `nil`, and `Lemieux.Provider.planning_window/2` answers
+answers `nil` when the serving endpoint supplies no usable window, and
+`Lemieux.Provider.planning_window/2` answers
 `{128_000, :fallback}` for a host that would rather compact early than run
-into a refusal, and wants to say that the number is a guess. A local Ollama
-model is the exception: the adapter asks the daemon what window it serves
+into a refusal, and wants to say that the number is a guess. For a local
+Ollama model the adapter asks the daemon what window it serves
 ([Use a local model](#use-a-local-model)), because Ollama truncates silently
 rather than refusing, so no overflow ever arrives to correct a guess.
 

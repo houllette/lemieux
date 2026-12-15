@@ -27,6 +27,7 @@ defmodule Lemieux.ModelCatalog do
       provider: "openai",
       base_url: @mtplx_url,
       wire_protocol: "openai_chat",
+      discover_context_window: true,
       # ReqLLM requires a bearer value even on a keyless OpenAI-compatible server.
       default_api_key: "mtplx"
     ],

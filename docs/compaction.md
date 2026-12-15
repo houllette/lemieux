@@ -59,9 +59,9 @@ Three things can say how big a model's window is:
 
 1. a host's `:context_window` (`--context-window N` or `"context_window"` in
    `lmx`), which is an instruction and wins over the catalog;
-2. the model catalog, or a provider refusal that states the window
-   (`Lemieux.Provider.Error.stated_context_window/1`), which describe the
-   model;
+2. server metadata such as [a model list](configuration.md#discover-context-windows),
+   the model catalog, or a provider refusal that states the window
+   (`Lemieux.Provider.Error.stated_context_window/1`);
 3. the window the serving endpoint reports after an answer
    (`{:context_window, tokens}` from a local Ollama daemon), which describes
    this server. It replaces a window from the catalog and caps one the host

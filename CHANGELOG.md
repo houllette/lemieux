@@ -9,6 +9,9 @@ API.
 
 ## Unreleased
 
+- Read the served context window from [mlx-serve, vLLM and compatible endpoints](docs/configuration.md#discover-context-windows).
+  Ollama can also report an explicitly configured window before the model loads.
+
 ## 1.5.0 — 2026-12-13
 
 [Restart after updating from 1.4.0](docs/releases.md#upgrading-from-140-to-150)

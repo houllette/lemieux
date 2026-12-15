@@ -993,6 +993,26 @@ For a different port, pass both the model and
 `--base-url http://127.0.0.1:PORT/v1`. If your daemon requires a token, set
 `MTPLX_API_KEY` or save it under `providers.mtplx.api_key`.
 
+You can also connect to [mlx-serve](https://github.com/ddalcu/mlx-serve) with
+an `mtplx:MODEL_ID` and `providers.mtplx.base_url` set to
+`http://127.0.0.1:11234/v1`.
+
+### Discover context windows
+
+At session start and on model switches, `lmx` reads the served window for
+`mtplx:` and `vllm:` models from the configured endpoint's `/models` list
+(usually `/v1/models`). This also works for SGLang exposed through a `vllm:`
+connection. To enable the lookup for another compatible connection, set
+`"discover_context_window": true` in its `providers.NAME` section. Set it to
+`false` to disable the lookup for that provider.
+
+The lookup uses the inference endpoint and its credentials. It matches the
+selected model ID and reads a positive `context_length`, `max_model_len`, or
+`meta.context_length`. If the server supplies no usable limit, `lmx` falls
+back to the catalog or its usual estimate. An explicit `--context-window`
+or `context_window` setting takes precedence. [Ollama](providers.md#what-lmx-does-with-a-local-model)
+uses its native metadata API.
+
 ### Ollama Cloud
 
 Direct Ollama Cloud access uses its own provider name and Ollama's standard
