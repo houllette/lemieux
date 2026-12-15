@@ -261,6 +261,36 @@ defmodule Lemieux.Extensions.VerifyTest do
       assert {:ok, %{last: %{"status" => "passed", "source" => "model"}}} = Verify.status(session)
     end
 
+    test "a successful tail can hide a failed suite and cannot replace the project check", ctx do
+      write(ctx.cwd, "Makefile", ".PHONY: test\ntest:\n\t@echo missing-value\n\t@exit 1\n")
+
+      {session, _provider} =
+        start(
+          ctx,
+          [
+            write_call(),
+            Scripted.tool_call("piped", "bash", %{"command" => "make test 2>&1 | tail -20"}),
+            Scripted.complete("Done."),
+            Scripted.complete("The project check failed.")
+          ],
+          command: "make test"
+        )
+
+      assert run(session, "write and test") == :stop
+
+      assert %Entry{payload: %{"structured_content" => %{"exit_status" => 0}, "output" => output}} =
+               Enum.find(Session.snapshot(session).entries, fn entry ->
+                 entry.type == :tool_result and entry.payload["call_id"] == "piped"
+               end)
+
+      assert output =~ "missing-value"
+      assert [feedback] = messages(session)
+      assert feedback =~ "missing-value"
+
+      assert {:ok, %{last: %{"command" => "make test", "status" => "failed"}}} =
+               Verify.status(session)
+    end
+
     test "turned off at runtime, it does nothing", ctx do
       {session, _provider} = start(ctx, edit_then("Done."), command: "exit 1")
 
