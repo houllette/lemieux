@@ -42,6 +42,67 @@ defmodule Lemieux.Feedback.Store.JSONLTest do
     assert {:error, :raw_text_changed} = Store.append(store, rewritten)
   end
 
+  test "reads and appends refuse broken revision chains on disk", %{tmp_dir: dir} do
+    store = JSONL.new(dir)
+    first = feedback()
+    path = Path.join(dir, first.id <> ".jsonl")
+    {:ok, second} = Feedback.revise(first, %{"note" => "triage"})
+    {:ok, third} = Feedback.revise(second, %{"note" => "classification"})
+
+    for history <- [
+          [],
+          [second],
+          [first, first],
+          [first, %{second | revision: 2.0}],
+          [first, third],
+          [first, %{second | id: "fb_other"}],
+          [first, %{second | raw_text: "replacement"}],
+          [first, %{second | provenance: Map.put(first.provenance, "entry_id", "other")}],
+          [first, %{second | actor: %{"type" => "model", "id" => "other"}}],
+          [first, %{second | created_at: DateTime.add(first.created_at, 60)}]
+        ] do
+      bytes = Enum.map_join(history, "", &(Feedback.encode!(&1) <> "\n"))
+      File.write!(path, bytes)
+      assert {:error, _} = Store.read(store, first.id)
+      assert {:error, _} = Store.latest(store, first.id)
+      assert {:error, _} = Store.append(store, third)
+      assert File.read!(path) == bytes
+    end
+  end
+
+  test "appending to a complete last line without a newline preserves both records", %{
+    tmp_dir: dir
+  } do
+    store = JSONL.new(dir)
+    first = feedback()
+    path = Path.join(dir, first.id <> ".jsonl")
+    File.write!(path, Feedback.encode!(first))
+    {:ok, second} = Feedback.revise(first, %{"note" => "triage"})
+    assert :ok = Store.append(store, second)
+    assert {:ok, [^first, ^second]} = Store.read(store, first.id)
+  end
+
+  test "an existing record belongs to the id on the file", %{tmp_dir: dir} do
+    store = JSONL.new(dir)
+    File.write!(Path.join(dir, "fb_other.jsonl"), Feedback.encode!(feedback()) <> "\n")
+    assert {:error, _} = Store.read(store, "fb_other")
+  end
+
+  test "a revision cannot move the original timestamp or reattribute the observation", context do
+    store = JSONL.new(context.tmp_dir)
+    first = feedback()
+    :ok = Store.append(store, first)
+    {:ok, second} = Feedback.revise(first, %{"note" => "triage"})
+
+    assert {:error, _} =
+             Store.append(store, %{second | created_at: DateTime.add(first.created_at, 1)})
+
+    assert {:error, _} =
+             Store.append(store, %{second | actor: %{"type" => "model", "id" => "other"}})
+
+    assert {:ok, [^first]} = Store.read(store, first.id)
+  end
+
   defp feedback do
     {:ok, feedback} =
       Feedback.new("run the formatter", %{

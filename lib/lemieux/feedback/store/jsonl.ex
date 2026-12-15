@@ -3,10 +3,14 @@ defmodule Lemieux.Feedback.Store.JSONL do
   **Experimental.** Not part of the stable public API.
   Local append-only JSONL feedback storage, one file per feedback id.
 
-  Each line is a complete `Lemieux.Feedback` revision. Before append, the
-  existing history is checked so revision numbers cannot skip and immutable
-  raw text/provenance cannot be rewritten. The implementation has no process;
-  standalone capture is one writer, while database hosts provide their own
+  Each line is a complete `Lemieux.Feedback` revision. A history is valid only
+  when, read in file order, revisions are numbered `1..n` with no gaps or
+  duplicates, every record carries the file's feedback id, and the original
+  `created_at`, `actor`, `raw_text` and `provenance` are identical across the
+  whole chain. The same linear check runs before `read` returns history and
+  before `append` extends it, so a corrupt file is never counted by a later
+  cohort check or silently extended. The implementation has no process.
+  Standalone capture has one writer, while database hosts provide their own
   transactional implementation.
   """
 
@@ -24,10 +28,10 @@ defmodule Lemieux.Feedback.Store.JSONL do
   @impl Lemieux.Feedback.Store
   def append(state, %Feedback{} = feedback) do
     with {:ok, path} <- path(state, feedback.id),
-         {:ok, revisions} <- existing(path),
-         :ok <- validate_append(revisions, feedback),
+         {:ok, latest, separator} <- existing(path, feedback.id),
+         :ok <- validate_revision(latest, feedback),
          :ok <- File.mkdir_p(Path.dirname(path)) do
-      File.write(path, [Feedback.encode!(feedback), ?\n], [:append])
+      File.write(path, [separator, Feedback.encode!(feedback), ?\n], [:append])
     end
   rescue
     error -> {:error, {:unreadable, feedback.id, Exception.message(error)}}
@@ -37,7 +41,7 @@ defmodule Lemieux.Feedback.Store.JSONL do
   def read(state, id) do
     with {:ok, path} <- path(state, id),
          {:ok, contents} <- File.read(path) do
-      decode(contents)
+      decode(contents, id)
     else
       {:error, :enoent} -> {:error, :not_found}
       error -> error
@@ -58,33 +62,53 @@ defmodule Lemieux.Feedback.Store.JSONL do
     {:ok, ids}
   end
 
-  defp existing(path) do
+  defp existing(path, id) do
     case File.read(path) do
-      {:ok, contents} -> decode(contents)
-      {:error, :enoent} -> {:ok, []}
+      {:ok, contents} ->
+        with {:ok, revisions} <- decode(contents, id) do
+          # A complete last JSON value is readable without a trailing newline.
+          # Separate it from the next record so the append stays readable too.
+          separator = if String.ends_with?(contents, "\n"), do: "", else: "\n"
+          {:ok, List.last(revisions), separator}
+        end
+
+      {:error, :enoent} ->
+        {:ok, nil, ""}
+
+      error ->
+        error
+    end
+  end
+
+  defp decode(contents, id) do
+    contents
+    |> String.split("\n", trim: true)
+    |> Enum.reduce_while([], fn line, acc ->
+      with %Feedback{id: ^id} = next <- Feedback.decode!(line),
+           :ok <- validate_revision(List.first(acc), next) do
+        {:cont, [next | acc]}
+      else
+        %Feedback{} -> {:halt, {:error, :foreign_revision}}
+        error -> {:halt, error}
+      end
+    end)
+    |> case do
+      [] -> {:error, :empty_history}
+      [_ | _] = revisions -> {:ok, Enum.reverse(revisions)}
       error -> error
     end
   end
 
-  defp decode(contents) do
-    revisions =
-      contents
-      |> String.split("\n", trim: true)
-      |> Enum.map(&Feedback.decode!/1)
+  defp validate_revision(nil, %Feedback{revision: 1}), do: :ok
+  defp validate_revision(nil, %Feedback{}), do: {:error, :first_revision_must_be_one}
 
-    {:ok, revisions}
-  end
-
-  defp validate_append([], %Feedback{revision: 1}), do: :ok
-  defp validate_append([], %Feedback{}), do: {:error, :first_revision_must_be_one}
-
-  defp validate_append(revisions, %Feedback{} = next) do
-    latest = List.last(revisions)
-
+  defp validate_revision(previous, next) do
     cond do
-      latest.raw_text != next.raw_text -> {:error, :raw_text_changed}
-      latest.provenance != next.provenance -> {:error, :provenance_changed}
-      next.revision != latest.revision + 1 -> {:error, :non_sequential_revision}
+      next.revision !== previous.revision + 1 -> {:error, :non_sequential_revision}
+      next.created_at !== previous.created_at -> {:error, :created_at_changed}
+      next.actor !== previous.actor -> {:error, :actor_changed}
+      next.raw_text !== previous.raw_text -> {:error, :raw_text_changed}
+      next.provenance !== previous.provenance -> {:error, :provenance_changed}
       true -> :ok
     end
   end
