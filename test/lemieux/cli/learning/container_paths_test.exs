@@ -11,6 +11,9 @@ defmodule Lemieux.CLI.Learning.ContainerPathsTest do
   alias Lemieux.Tool
   alias Lemieux.Tool.Descriptor
   alias Lemieux.Tools.Bash
+  alias Lemieux.Tools.Read
+  alias Lemieux.Tools.Write
+
   @moduletag :tmp_dir
 
   test "the CLI advertises the container's working directory without leaking a host snapshot", %{
@@ -72,6 +75,42 @@ defmodule Lemieux.CLI.Learning.ContainerPathsTest do
     assert {:ok, "inside"} = Container.read_file(state, cwd, "/app/result.txt")
     assert {:error, :outside_worktree} = Container.read_file(state, cwd, "/app/../../outside.txt")
     assert {:error, :outside_worktree} = Container.read_file(state, cwd, "/Users/other/secret")
+  end
+
+  test "changing path spelling preserves the read requirement and detects stale content", %{
+    tmp_dir: cwd
+  } do
+    runtime = __MODULE__.Runtime
+    start_supervised!({Lemieux.Supervisor, name: runtime})
+
+    context = %{
+      cwd: cwd,
+      session: self(),
+      session_id: "container-file-state",
+      supervisor: runtime,
+      environment: {Container, %{workdir: "/workspace"}}
+    }
+
+    file = Path.join(cwd, "value.txt")
+    File.write!(file, "original")
+    relative = %{"path" => "value.txt", "content" => "updated"}
+    absolute = %{"path" => "/workspace/value.txt", "content" => "again"}
+
+    assert {:error, %{metadata: %{"mutation" => %{"precondition" => "read_required"}}}} =
+             Write.run(relative, context)
+
+    assert {:ok, _} = Read.run(%{"path" => absolute["path"]}, context)
+    assert {:ok, _} = Write.run(relative, context)
+    assert File.read!(file) == "updated"
+    assert {:ok, _} = Write.run(absolute, context)
+    assert File.read!(file) == "again"
+
+    File.write!(file, "outside edit")
+
+    assert {:error, %{metadata: %{"mutation" => %{"precondition" => "read_stale"}}}} =
+             Write.run(relative, context)
+
+    assert File.read!(file) == "outside edit"
   end
 
   test "checkpoints observe and undo edits made with absolute container paths", %{tmp_dir: dir} do
