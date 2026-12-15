@@ -346,13 +346,12 @@ defmodule Lemieux.CLI.Models do
   end
 
   defp credential_for(atom, provider, config, opts) do
-    if provider == "ollama_cloud" or ReqLLMProvider.api_key_preflight?(atom) do
+    if provider in ["baseten", "ollama_cloud"] or ReqLLMProvider.api_key_preflight?(atom) do
       env = ReqLLM.Keys.env_var_name(atom)
-
-      ambient =
-        Application.get_env(:req_llm, ReqLLM.Keys.config_key(atom)) || getenv(env, opts)
-
-      key = if is_nil(ambient), do: Config.api_keys(config)[provider], else: ambient
+      saved = Config.api_keys(config)[provider]
+      env_key = getenv(env, opts)
+      fallback = if provider == "vllm", do: saved || env_key, else: env_key || saved
+      key = Application.get_env(:req_llm, ReqLLM.Keys.config_key(atom)) || fallback
       if present?(key), do: :present, else: :missing
     else
       :not_required
@@ -636,6 +635,8 @@ defmodule Lemieux.CLI.Models do
   defp first_available(config, opts) do
     Enum.find(@recommended, &(credential(&1.provider, config, opts) == :present))
   end
+
+  defp known_provider("baseten"), do: :baseten
 
   defp known_provider(name) do
     Enum.find(ReqLLM.Providers.list(), &(Atom.to_string(&1) == name))

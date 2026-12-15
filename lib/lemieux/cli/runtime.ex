@@ -710,8 +710,8 @@ defmodule Lemieux.CLI.Runtime do
   # whose route's extension is no longer selected is told here, before a
   # session exists and with what brings the route back — it used to start,
   # append the prompt and fail the first request as a provider unknown.
-  # Only the direct connection is asked, and only its own "unknown provider"
-  # is refused: a route's model goes to the route's preparation next, a
+  # A route's model goes to the route's preparation next. On a direct
+  # connection, a model without a usable transport is refused here. A
   # missing key and a blocked provider keep the path they had, and a host's
   # own provider serves whatever names it serves.
   defp reachable(opts, provider, model) do
@@ -722,6 +722,7 @@ defmodule Lemieux.CLI.Runtime do
     else
       case Provider.validate_model(connection, model, []) do
         {:error, {:unknown_model, _spec, :unknown_provider}} -> {:error, unreachable(model)}
+        {:error, {:unknown_model, _spec, :unsupported_chat_transport}} = error -> error
         _served_or_refused_on_its_own_path -> :ok
       end
     end
@@ -1979,13 +1980,14 @@ defmodule Lemieux.CLI.Runtime do
   # person who saved a key under one name has selected that route, not every
   # other API sharing the variable (the three Z.AI routes do this today).
   # Unrelated ambient credentials remain discoverable in the TUI.
+  # A saved vLLM key is independent of the shared OPENAI_API_KEY fallback.
   defp shadowed_providers(config) do
     configured = config |> Config.api_keys() |> Map.keys() |> MapSet.new()
     providers = ReqLLM.Providers.list()
 
     selected_envs =
       providers
-      |> Enum.filter(&MapSet.member?(configured, Atom.to_string(&1)))
+      |> Enum.filter(&(&1 != :vllm and MapSet.member?(configured, Atom.to_string(&1))))
       |> Enum.map(&ReqLLM.Providers.get_env_key/1)
       |> Enum.reject(&is_nil/1)
       |> MapSet.new()
@@ -2018,6 +2020,10 @@ defmodule Lemieux.CLI.Runtime do
     []
     |> maybe_put(:base_url, options.base_url)
     |> Keyword.put(:base_urls, Config.provider_base_urls(options.config))
+    |> Keyword.put(
+      :configured_models,
+      options.config |> Config.preferred_models() |> Map.values()
+    )
     |> Keyword.put(:discover_context_window, Config.provider_context_discovery(options.config))
     |> maybe_put(:api_key_defaults, if(map_size(keys) == 0, do: nil, else: keys))
     |> Keyword.merge(
