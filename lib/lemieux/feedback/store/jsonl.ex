@@ -28,6 +28,7 @@ defmodule Lemieux.Feedback.Store.JSONL do
   @impl Lemieux.Feedback.Store
   def append(state, %Feedback{} = feedback) do
     with {:ok, path} <- path(state, feedback.id),
+         :ok <- regular_or_missing(path),
          {:ok, latest, separator} <- existing(path, feedback.id),
          :ok <- validate_revision(latest, feedback),
          :ok <- File.mkdir_p(Path.dirname(path)) do
@@ -40,6 +41,7 @@ defmodule Lemieux.Feedback.Store.JSONL do
   @impl Lemieux.Feedback.Store
   def read(state, id) do
     with {:ok, path} <- path(state, id),
+         :ok <- regular_or_missing(path),
          {:ok, contents} <- File.read(path) do
       decode(contents, id)
     else
@@ -52,14 +54,34 @@ defmodule Lemieux.Feedback.Store.JSONL do
 
   @impl Lemieux.Feedback.Store
   def list_feedback(%{dir: dir}) do
-    ids =
-      dir
-      |> Path.join("fb_*" <> @extension)
-      |> Path.wildcard()
-      |> Enum.map(&Path.basename(&1, @extension))
-      |> Enum.sort()
+    # A glob would count a different source for paths such as source[1]
+    # and could hide a directory read error behind an empty cohort.
+    case File.ls(dir) do
+      {:ok, entries} ->
+        ids =
+          for "fb_" <> _ = name <- entries,
+              String.ends_with?(name, @extension),
+              do: Path.basename(name, @extension)
 
-    {:ok, ids}
+        {:ok, Enum.sort(ids)}
+
+      {:error, :enoent} ->
+        {:ok, []}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # A link could import another source. A pipe could block the whole review.
+  # As with appends, the host must keep the directory under one owner.
+  defp regular_or_missing(path) do
+    case File.lstat(path) do
+      {:ok, %{type: :regular}} -> :ok
+      {:ok, _other} -> {:error, :non_regular_feedback_file}
+      {:error, :enoent} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   defp existing(path, id) do
