@@ -5,6 +5,7 @@
     "mix.exs",
     "LICENSE",
     "lib/portable_procedure.ex",
+    "lib/receiver.ex",
     "priv/learned/asset.json",
     "priv/learned/files/SKILL.md",
     "priv/learned/files/references/rules.json"
@@ -13,6 +14,7 @@
     "mix.exs": [],
     "LICENSE": [],
     "lib/portable_procedure.ex": ["priv/learned/asset.json"],
+    "lib/receiver.ex": ["lib/portable_procedure.ex", "priv/learned/asset.json"],
     "priv/learned/asset.json": ["priv/learned/files/SKILL.md"],
     "priv/learned/files/SKILL.md": ["priv/learned/files/references/rules.json"],
     "priv/learned/files/references/rules.json": []

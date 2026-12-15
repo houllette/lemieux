@@ -307,7 +307,8 @@ defmodule Lemieux.ExtensionConfirmationTest do
     source = Path.join(root, "typed-source")
     template = Path.expand("examples/extensions/portable_procedure")
 
-    for file <- ~w(mix.exs LICENSE lib/portable_procedure.ex lemieux-extension.json) do
+    for file <-
+          ~w(mix.exs LICENSE lib/portable_procedure.ex lib/receiver.ex lemieux-extension.json) do
       target = Path.join(source, file)
       File.mkdir_p!(Path.dirname(target))
       File.cp!(Path.join(template, file), target)

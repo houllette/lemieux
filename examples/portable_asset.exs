@@ -2,6 +2,7 @@
 # mix run examples/portable_asset.exs --output tmp/portable-asset-review
 # The output must be new; failures retain their evidence for inspection.
 Code.require_file("extensions/portable_procedure/lib/portable_procedure.ex", __DIR__)
+Code.require_file("portable_use.exs", __DIR__)
 
 defmodule PortableAssetDemo do
   @moduledoc false
@@ -25,7 +26,8 @@ defmodule PortableAssetDemo do
     :ok = File.mkdir(project)
 
     # Preserve owner-supplied code verbatim. Only data is materialized.
-    for file <- ~w(mix.exs LICENSE lib/portable_procedure.ex lemieux-extension.json) do
+    for file <-
+          ~w(mix.exs LICENSE lib/portable_procedure.ex lib/receiver.ex lemieux-extension.json) do
       target = Path.join(project, file)
       File.mkdir_p!(Path.dirname(target))
       File.cp!(Path.join(template, file), target)
@@ -77,7 +79,7 @@ defmodule PortableAssetDemo do
     [] = after_undo["assets"]
     [%{"id" => id, "sha256" => digest}] = applied["assets"]
     true = id == version.id and digest == version.digest
-    [2, 3, 2] = Enum.map([before, applied, after_undo], & &1["requests"])
+    [2, 4, 2] = Enum.map([before, applied, after_undo], & &1["requests"])
     installed = install(root, template, package, inventory, version, reuse_dependencies?)
     true = installed["records"] == applied["records"]
     true = installed["resolved_assets"] == applied["assets"]
@@ -88,6 +90,7 @@ defmodule PortableAssetDemo do
       "schema_version" => 1,
       "kind" => "portable_asset_mechanism",
       "driver_sha256" => Contract.sha256(File.read!(__ENV__.file)),
+      "observer_sha256" => Contract.sha256(File.read!(Path.join(__DIR__, "portable_use.exs"))),
       "qualification" => "unassessed",
       "independent_confirmation" => "not_run",
       "hosted_requests" => 0,
@@ -234,9 +237,17 @@ defmodule PortableAssetDemo do
 
     {:ok, result} = Build.run(build, input)
     true = result["rolled_back"]
+    records = JSON.decode!(File.read!(Path.join(cwd, "normalized.json")))
+
+    use =
+      case result["resolved_assets"] do
+        [] -> nil
+        [asset] -> PortableUse.observe!(result["transcript"], asset, records)
+      end
 
     %{
-      "records" => JSON.decode!(File.read!(Path.join(cwd, "normalized.json"))),
+      "records" => records,
+      "procedure_use" => use,
       "assets" => result["resolved_assets"],
       "requests" => result["tool_metrics"]["requests"],
       "harness_restored" => result["rolled_back"],

@@ -2,8 +2,9 @@
 
 An owner-supplied native Mix agent loads a typed procedure through Lemieux's
 ordinary session and skill tool, writes a verifiable artifact, and restores its
-original harness. It uses only `Lemieux.Providers.Scripted`; it cannot select a
-hosted provider. Installing the dependency starts no Lemieux runtime.
+original harness. The offline review uses only `Lemieux.Providers.Scripted`.
+The separate receiving extension uses the model and permissions its host
+already selected. Installing the dependency starts no Lemieux runtime.
 
 Run the complete review command from the repository root:
 
@@ -15,9 +16,11 @@ The output directory must be new. An interrupted or failed run keeps its evidenc
 The command copies this project's selected source files verbatim, materializes
 the procedure data, exports through `Lemieux.Learning.Extension.Export`, and
 freezes two builds of the exported package. Each episode executes in a fresh
-consumer process with its own session. The adapted episode reads
-`references/rules.json` through the actual skill tool before constructing its
-write call; changing or withholding that file changes the observed outcome.
+consumer process with its own session. The adapted episode reads the skill
+instructions and `references/rules.json` through the actual skill tool before
+constructing its write call. An owner-side observer checks the complete
+results against the request that produced the write and its active snapshot.
+Changing or withholding the policy changes the observed outcome.
 The command also creates a fresh Mix consumer with the exported project as a
 path dependency, resolves against the checkout's lock, compiles and runs it,
 and compares its installed result and asset identity with the frozen run.
@@ -26,7 +29,7 @@ Dependency resolution can use Hex; no step calls a hosted model.
 | Episode | Normalized records | Scripted requests | Active procedure |
 | --- | --- | ---: | --- |
 | Original harness | `["alpha","beta"]` | 2 | None |
-| Approved procedure | `["alpha","","beta"]` | 3 | Exact exported asset ID/digest |
+| Approved procedure | `["alpha","","beta"]` | 4 | Exact exported asset ID/digest |
 | Original harness after undo | `["alpha","beta"]` | 2 | None |
 
 `review.json` binds the exact driver, package inventory, frozen builds, observed
@@ -67,6 +70,79 @@ workspace containing `records.json` and the returned runtime options. Override
 `sessions_dir:` with storage owned by that invocation. See the
 [embedding/export contract](../../../docs/harness-learning.md#typed-candidates-and-portable-exports)
 for supplying a live host's own approval rather than this offline example policy.
+
+## Rehearse a local lmx installation
+
+Use only the owner-written source you have reviewed. Loading a native
+extension runs code with your user privileges. Keep the receiving profile
+and workspace disposable. Record the existing config, lock and output of
+`lmx explain` before installing. Use the same Elixir, OTP and Lemieux
+versions for review and the receiving host.
+
+From the checkout, inspect `review.json` and set `REVIEW_SHA` to its
+reviewed `sha256` field. Keep that pin separately. Both commands below
+operate offline with respect to models.
+
+```sh
+lmx extension inventory > tmp/receiving-host.json
+mix run --no-start examples/portable_archive.exs \
+  --review tmp/portable-asset-review --sha256 "$REVIEW_SHA" \
+  --host tmp/receiving-host.json --output tmp/portable-archive
+```
+
+The archive builder checks the frozen sources, both builds, installed Mix
+consumer, lock and observer. It compares the distributed BEAM chunks with
+the exercised consumer, checks every source and bundle file in the resulting
+Hex tarball, then installs into a private verification cache. A changed pin
+or incompatible host stops the rehearsal. Keep the failed directory for
+inspection. Compare `archive.json` with the tarball and the receiving host
+inventory before loading anything.
+
+Use a new shell and a fresh directory outside the workspace. Set `LMX_HOME`,
+`LMX_CONFIG`, `LMX_EXTENSIONS_DIR` and `LMX_SESSIONS_DIR` to dedicated
+locations. Configure only the intended local model and its loopback endpoint.
+Set `RECEIVING_MODEL` to its exact provider-qualified name and `WORKSPACE`
+to the absolute path of the empty receiving workspace. From the checkout
+compute the candidate identity without activating it.
+
+```sh
+mix run --no-start \
+  -r examples/extensions/portable_procedure/lib/portable_procedure.ex \
+  -r examples/extensions/portable_procedure/lib/receiver.ex -e '
+  {:ok, review} = PortableProcedure.Receiver.review(
+    "tmp/portable-archive/project/priv/learned",
+    System.fetch_env!("RECEIVING_MODEL"), System.fetch_env!("WORKSPACE"))
+  IO.puts(JSON.encode!(review))'
+
+lmx extension add portable_procedure@0.1.0 \
+  --archive tmp/portable-archive/portable_procedure-0.1.0.tar
+lmx extension info portable_procedure
+lmx extension doctor
+```
+
+Check that the lock's archive and bundle hashes agree with `archive.json`.
+Compare the candidate's `source_sha256` with the original `asset_sha256`.
+Review the new binding separately. In the disposable config, under
+`extension_options.portable_procedure`, supply `model`, `workspace_sha256`
+and `source_sha256` from that review. Set `approved_sha256` to the **new**
+`asset_sha256` only after approving this scope. A missing or copied source
+approval fails initialization. A changed model, workspace or missing tool
+denies the request. The receiver grants no new permissions.
+
+Run `lmx explain` inside `$WORKSPACE`. Verify the package hashes, active
+`PortableProcedure.Receiver` and enabled `skill` tool. A model run is a
+separate decision. The [local trial](../../../docs/qualification/2026-12-15-local-learning/README.md)
+records the trigger, withheld and unrelated controls, extra reads, actual
+write and removal. Check the active asset in the session's harness snapshot.
+Use `Lemieux.Store.read/2` to expand stored references before auditing
+request and tool-result digests.
+
+Remove with `lmx extension remove portable_procedure`. Remove the temporary
+options and restore the saved config and lock. Verify both files, run
+`lmx extension doctor` and compare `lmx explain` with the original selection.
+Recheck the same input in a fresh session. Removal leaves the cache and
+previously written files intact. See [extension packages](../../../docs/extension-packages.md)
+for interrupted changes and recovery.
 
 ## Qualification and review
 

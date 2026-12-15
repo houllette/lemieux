@@ -20,6 +20,7 @@ defmodule PortableProcedure do
   alias Lemieux.Learning.Asset.Extension
   alias Lemieux.Learning.Asset.Source
   alias Lemieux.Providers.Scripted
+  alias Lemieux.Request
   alias Lemieux.Tools.Read
   alias Lemieux.Tools.Write
 
@@ -96,7 +97,10 @@ defmodule PortableProcedure do
           provider: provider,
           model: "test:portable-procedure",
           sessions_dir: Keyword.fetch!(opts, :sessions_dir),
-          session_options: [harness: harness, max_requests: 3]
+          session_options: [
+            harness: if(opts[:enabled], do: audit(harness), else: harness),
+            max_requests: 4
+          ]
         ]
 
         options = Keyword.merge(options, Keyword.take(opts, [:supervisor]))
@@ -113,6 +117,32 @@ defmodule PortableProcedure do
         {Scripted, pid} = provider
         Agent.stop(pid)
       end
+    end
+  end
+
+  @doc """
+  Include the procedure's tool results in request audits. A later hook
+  can still withhold or replace them. Only the final snapshot establishes
+  which bytes reached the model before the write.
+  """
+  @spec audit(harness :: Harness.t()) :: Harness.t()
+  def audit(harness), do: Harness.append_hooks(harness, prepare_next_turn: &audit_entries/2)
+
+  defp audit_entries(%Request{} = request, _context) do
+    ids =
+      for %{
+            type: :tool_result,
+            id: id,
+            payload: %{"name" => "skill", "arguments" => %{"name" => "preserve-records"}}
+          } <-
+            request.entries,
+          do: id
+
+    if ids == [] do
+      {:ok, request}
+    else
+      context = Map.update(request.context, :audit_entry_ids, ids, &Enum.uniq(&1 ++ ids))
+      {:ok, %{request | context: context}}
     end
   end
 
@@ -141,6 +171,12 @@ defmodule PortableProcedure do
 
   defp script(records, true) do
     [
+      Scripted.tool_call(
+        "instructions",
+        "skill",
+        %{"name" => "preserve-records"},
+        usage: @usage
+      ),
       Scripted.tool_call(
         "policy",
         "skill",
