@@ -24,12 +24,16 @@ defmodule Lemieux.Learning.Qualification do
   no earlier lesson. Its quality/efficiency claims belong to the explicitly
   registered `Qualification.Endpoints` supplement; the legacy combined benefit
   field cannot claim a research effect without that additional comparison.
-  Tokens, cost and latency are reported as secondary evidence; greater usage
-  does not disqualify an accurate result. A small or ceiling-limited experiment
+  Version 5 makes frozen and retrieval-only comparisons primary as well.
+  `Qualification.Cumulative` checks seed identity, a learning opportunity
+  before confirmation, actual exposure and use receipts, and the expanded
+  family's power. Its endpoints gate quality and efficiency on full request
+  counts and stream latency. A small or ceiling-limited experiment
   is inconclusive, even when every task passes. Re-running exposed cases cannot
   manufacture independent confirmation or a cross-model claim.
   """
   alias Lemieux.Contract
+  alias Lemieux.Learning.Qualification.Cumulative
   alias Lemieux.Learning.Qualification.Paired
 
   @arms ~w(disabled retrieval retry frozen updating)
@@ -53,9 +57,9 @@ defmodule Lemieux.Learning.Qualification do
          true <- ids?(attrs["seed_case_ids"]),
          true <- tasks?(attrs["tasks"], attrs["analysis"]),
          true <- registered_analysis?(attrs),
+         true <- allowance?(attrs["allowance"]),
          true <- registered_ablation?(attrs),
          true <- Enum.all?(attrs["tasks"], &(&1["id"] not in attrs["seed_case_ids"])),
-         true <- allowance?(attrs["allowance"]),
          true <- powered_confirmation?(attrs) do
       {:ok,
        seal(
@@ -64,11 +68,7 @@ defmodule Lemieux.Learning.Qualification do
            "arms" => if(attrs["ablation"], do: @research_arms, else: @arms),
            "stopping" => "fixed_complete_sample",
            "resource_gate" => "outer_allowance_only",
-           "comparison_family" =>
-             if(attrs["analysis"],
-               do: "updating_vs_disabled_and_retry_primary_other_contrasts_diagnostic",
-               else: "four_disabled_two_retry_updating_vs_frozen"
-             ),
+           "comparison_family" => family(attrs),
            "decision_rule" =>
              if(attrs["analysis"],
                do:
@@ -86,6 +86,15 @@ defmodule Lemieux.Learning.Qualification do
 
   def plan(_invalid), do: {:error, :invalid_qualification_plan}
 
+  defp family(%{"ablation" => "cumulative_experience/v1"}),
+    do: "updating_vs_disabled_retrieval_retry_frozen_and_withheld_quality_and_efficiency"
+
+  defp family(%{"analysis" => _}),
+    do: "updating_vs_disabled_and_retry_primary_other_contrasts_diagnostic"
+
+  defp family(_legacy), do: "four_disabled_two_retry_updating_vs_frozen"
+
+  defp version(%{"ablation" => "cumulative_experience/v1"}), do: 5
   defp version(%{"ablation" => _}), do: 4
   defp version(%{"analysis" => _}), do: 3
   defp version(_legacy), do: 2
@@ -124,18 +133,22 @@ defmodule Lemieux.Learning.Qualification do
   end
 
   defp episodes(plan, execute, observer) do
-    Enum.reduce_while(schedule(plan), {:ok, []}, fn slot, {:ok, rows} ->
-      context = context(plan, slot, rows)
+    Enum.reduce_while(schedule(plan), {:ok, [], %{}}, fn slot, {:ok, rows, history} ->
+      context = context(plan, slot, history)
 
       with :ok <- observer.("intent", context),
            {:ok, row} <- execute.(context),
            :ok <- row(row, context),
            :ok <- observer.("completed", row) do
-        {:cont, {:ok, rows ++ [row]}}
+        {:cont, {:ok, [row | rows], remember(plan, slot, history, row)}}
       else
         error -> {:halt, {:error, {:qualification_incomplete, context, error}}}
       end
     end)
+    |> case do
+      {:ok, reversed, _history} -> {:ok, Enum.reverse(reversed)}
+      error -> error
+    end
   end
 
   @doc """
@@ -209,7 +222,7 @@ defmodule Lemieux.Learning.Qualification do
     _invalid -> {:error, :incomplete_qualification_report}
   end
 
-  defp asset_metrics(%{"schema_version" => 4}, rows),
+  defp asset_metrics(%{"schema_version" => version}, rows) when version in [4, 5],
     do:
       Map.new(~w(asset_candidate_count asset_application_count asset_restoration_count), fn key ->
         {key, Enum.sum(Enum.map(rows, &Map.get(&1, key, 0)))}
@@ -221,6 +234,10 @@ defmodule Lemieux.Learning.Qualification do
   defp mechanics(true, _accounted, false), do: "incomplete_execution"
   defp mechanics(true, false, true), do: "incomplete_accounting"
   defp mechanics(true, true, true), do: "passed"
+
+  defp resource_policy(%{"schema_version" => 5}),
+    do:
+      "Charge each seeded arm once per stream. Require registered total request and p95 stream latency ratios against all five controls."
 
   defp resource_policy(%{"schema_version" => 4}),
     do:
@@ -246,8 +263,16 @@ defmodule Lemieux.Learning.Qualification do
   defp supported?(comparison),
     do: comparison["regressions"] == 0 and hd(comparison["interval"]) > 0
 
-  defp benefit_for(%{"schema_version" => 4}, _safe, _accounted, _comparisons, _retry, _summaries),
-    do: "not_assessed_use_registered_research_endpoints"
+  defp benefit_for(
+         %{"schema_version" => version},
+         _safe,
+         _accounted,
+         _comparisons,
+         _retry,
+         _summaries
+       )
+       when version in [4, 5],
+       do: "not_assessed_use_registered_research_endpoints"
 
   defp benefit_for(%{"analysis" => analysis} = plan, true, true, comparisons, retry, summaries) do
     supported =
@@ -279,6 +304,18 @@ defmodule Lemieux.Learning.Qualification do
   defp benefit_for(_plan, safe, accounted, comparisons, retry, _summaries),
     do: benefit(safe, accounted, comparisons, retry)
 
+  defp analysis_report(%{"schema_version" => 5} = plan) do
+    power = Cumulative.power(plan)
+
+    Map.merge(plan["analysis"], %{
+      "power" => power,
+      "adequately_powered" => power["all_five_lower_bound"] >= plan["analysis"]["desired_power"],
+      "primary_estimand" => "all_confirmation_tasks_and_repetitions_passed_per_stream",
+      "secondary_estimand" => "all_tasks_and_prespecified_eligible_tasks",
+      "interpretation" => "diagnostic_use_cumulative_endpoints"
+    })
+  end
+
   defp analysis_report(%{"analysis" => analysis} = plan) do
     clusters = plan["tasks"] |> Enum.map(& &1["cluster"]) |> Enum.uniq() |> length()
     power = Paired.power(clusters, analysis, plan["alpha"] / 2)
@@ -306,6 +343,9 @@ defmodule Lemieux.Learning.Qualification do
 
   defp seed_requests(plan), do: get_in(plan, ["runtime", "seed_usage", "requests"]) || 0
 
+  defp powered_confirmation?(%{"ablation" => "cumulative_experience/v1"} = attrs),
+    do: Cumulative.registered?(attrs)
+
   defp powered_confirmation?(
          %{"analysis" => analysis, "claim" => "independent_confirmation"} = attrs
        ) do
@@ -326,18 +366,21 @@ defmodule Lemieux.Learning.Qualification do
         do: {repetition, task, arm}
       )
 
-  defp context(plan, {repetition, task, arm}, rows) do
-    previous =
-      Enum.filter(rows, fn row ->
-        same = row["arm"] == arm and row["repetition"] == repetition
+  # Both execution and verification advance the same history. Searching
+  # every previous row and then every task for each slot made registrations
+  # with hundreds of streams prohibitively slow.
+  defp history_key(plan, {repetition, task, arm}),
+    do: {repetition, arm, if(plan["analysis"], do: task["cluster"])}
 
-        same and
-          (not Map.has_key?(plan, "analysis") or
-             Enum.any?(
-               plan["tasks"],
-               &(&1["id"] == row["task_id"] and &1["cluster"] == task["cluster"])
-             ))
-      end)
+  defp remember(%{"schema_version" => 5}, {_, %{"phase" => "confirmation"}, _}, history, _row),
+    do: history
+
+  defp remember(plan, slot, history, row) do
+    Map.update(history, history_key(plan, slot), [row], &[row | &1])
+  end
+
+  defp context(plan, {repetition, task, arm} = slot, history) do
+    previous = history |> Map.get(history_key(plan, slot), []) |> Enum.reverse()
 
     updates? = updates_experience?(plan, arm)
     available = if updates?, do: Enum.map(previous, & &1["task_id"]), else: []
@@ -355,21 +398,29 @@ defmodule Lemieux.Learning.Qualification do
         if(updates?, do: Enum.flat_map(previous, & &1["created_lesson_ids"]), else: [])
     }
 
-    if plan["analysis"], do: Map.put(context, "stream_id", task["cluster"]), else: context
+    scoped =
+      if plan["analysis"], do: Map.put(context, "stream_id", task["cluster"]), else: context
+
+    if plan["schema_version"] == 5, do: Cumulative.context(plan, scoped, previous), else: scoped
   end
 
   defp complete?(plan, rows) when is_list(rows) do
     slots = schedule(plan)
 
-    length(rows) == length(slots) and
-      Enum.reduce_while(Enum.zip(slots, rows), [], fn {slot, row}, previous ->
+    length(rows) == length(slots) and distinct_evidence?(plan, rows) and
+      Enum.reduce_while(Enum.zip(slots, rows), %{}, fn {slot, row}, previous ->
         if row(row, context(plan, slot, previous)) == :ok,
-          do: {:cont, previous ++ [row]},
+          do: {:cont, remember(plan, slot, previous, row)},
           else: {:halt, false}
       end) != false
   end
 
   defp complete?(_plan, _rows), do: false
+
+  defp distinct_evidence?(%{"schema_version" => 5}, rows),
+    do: MapSet.size(MapSet.new(rows, & &1["evidence_sha256"])) == length(rows)
+
+  defp distinct_evidence?(_historical, _rows), do: true
 
   defp row(row, context) do
     cap = context["allowance"]
@@ -377,7 +428,8 @@ defmodule Lemieux.Learning.Qualification do
     valid =
       row_identity?(row, context) and row_sources?(row, context) and
         within?(row["requests"], cap["requests"]) and within?(row["latency_ms"], cap["time_ms"]) and
-        tokens?(row["tokens"], cap["tokens"]) and cost?(row["cost_usd"], cap["cost_usd"])
+        tokens?(row["tokens"], cap["tokens"]) and cost?(row["cost_usd"], cap["cost_usd"]) and
+        (not Map.has_key?(context, "lesson_sources") or Cumulative.valid_row?(row, context))
 
     if valid, do: :ok, else: {:error, :invalid_qualification_episode}
   end
@@ -421,7 +473,8 @@ defmodule Lemieux.Learning.Qualification do
       end)
 
     primary =
-      plan["schema_version"] != 4 and arm == "updating" and control_arm in ~w(disabled retry)
+      plan["schema_version"] not in [4, 5] and arm == "updating" and
+        control_arm in ~w(disabled retry)
 
     Paired.compare(pairs, plan["alpha"] / 2)
     |> Map.put("confirmatory", primary)
@@ -429,7 +482,7 @@ defmodule Lemieux.Learning.Qualification do
   end
 
   defp updates_experience?(%{"schema_version" => version}, arm)
-       when version in [3, 4] and arm in ~w(updating retrieval),
+       when version in [3, 4, 5] and arm in ~w(updating retrieval),
        do: true
 
   defp updates_experience?(_plan, "updating"), do: true
@@ -520,7 +573,9 @@ defmodule Lemieux.Learning.Qualification do
   defp registered_analysis?(_legacy), do: true
 
   defp registered_ablation?(%{"ablation" => ablation, "analysis" => analysis}),
-    do: ablation == "withheld_proposer_experience/v1" and is_map(analysis)
+    do:
+      ablation in ~w(withheld_proposer_experience/v1 cumulative_experience/v1) and
+        is_map(analysis)
 
   defp registered_ablation?(%{"ablation" => _invalid}), do: false
   defp registered_ablation?(_ordinary), do: true
