@@ -12,6 +12,7 @@ defmodule Lemieux.CLI.RuntimeTest do
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
   alias Lemieux.Tools
+  alias LemieuxTest.HTTPFixture
 
   @moduletag :tmp_dir
 
@@ -536,6 +537,88 @@ defmodule Lemieux.CLI.RuntimeTest do
     assert :sys.get_state(session).provider == expected
 
     Supervisor.stop(supervisor)
+  end
+
+  for {provider, field, discovery} <- [
+        {"mtplx", "context_length", %{}},
+        {"vllm", "max_model_len", %{}},
+        {"openai", "max_model_len", %{"discover_context_window" => true}}
+      ] do
+    @tag :served_context_window
+    test "the session uses the selected model's window from the configured #{provider} endpoint",
+         %{
+           tmp_dir: tmp_dir
+         } do
+      parent = self()
+      model_id = "mlx-community/windowed-test-model"
+      provider = unquote(provider)
+      field = unquote(field)
+      model = "#{provider}:#{model_id}"
+      other_model = "#{provider}:other-model"
+
+      {url, listener, server} =
+        HTTPFixture.server(
+          fn path, headers, body, _socket ->
+            send(parent, {:models_request, path, headers["authorization"], body})
+
+            data = [
+              %{"id" => "unrelated", "context_length" => 8_192},
+              %{"id" => "other-model"},
+              %{
+                "id" => model_id,
+                "meta" => %{"model_max_tokens" => 1_048_576},
+                field => 391_168
+              }
+            ]
+
+            %{status: 200, headers: [], body: JSON.encode!(%{"data" => data})}
+          end,
+          requests: 2
+        )
+
+      on_exit(fn ->
+        :gen_tcp.close(listener)
+        Process.exit(server, :kill)
+      end)
+
+      path = Path.join(tmp_dir, "config.json")
+
+      File.write!(
+        path,
+        JSON.encode!(%{
+          "version" => 1,
+          "model" => model,
+          "providers" => %{
+            provider =>
+              Map.merge(
+                %{"base_url" => url <> "/v1/", "api_key" => "local-key"},
+                unquote(Macro.escape(discovery))
+              )
+          }
+        })
+      )
+
+      File.chmod!(path, 0o600)
+
+      assert {:ok, options} = Options.parse(["--config", path])
+      supervisor = :"lemieux_cli_window_runtime_test_#{System.unique_integer([:positive])}"
+      start_supervised!({Lemieux.Supervisor, name: supervisor})
+
+      assert {:ok, session} =
+               Runtime.start_session(options,
+                 store: JSONL.new(tmp_dir),
+                 supervisor: supervisor,
+                 tools: []
+               )
+
+      assert %{context_window_known?: true, context: %{window: 391_168}} = Session.info(session)
+      assert_received {:models_request, "/v1/models", "Bearer local-key", ""}
+
+      assert {:ok, ^other_model} = Session.set_model(session, other_model)
+      assert %{context_window_known?: false} = Session.info(session)
+      assert_received {:models_request, "/v1/models", "Bearer local-key", ""}
+      GenServer.stop(session)
+    end
   end
 
   test "the streaming timeout policy survives switching from a hosted model to Ollama", %{

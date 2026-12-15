@@ -144,6 +144,7 @@ defmodule Lemieux.Providers.ReqLLM do
   alias Lemieux.Provider.Interrupted
   alias Lemieux.Provider.Priority
   alias Lemieux.Provider.Route
+  alias Lemieux.Providers.ModelList
   alias Lemieux.Providers.OllamaWindow
   alias Lemieux.Providers.ReqLLM.CodexObject
   alias Lemieux.Providers.ReqLLM.PriceBands
@@ -189,7 +190,13 @@ defmodule Lemieux.Providers.ReqLLM do
 
   # The options `req_llm` would see if anything named them: it refuses an
   # option it does not know, so these are this adapter's and stop here.
-  @adapter_options [:prompt_caching, :local_max_tokens, :local_idle_timeout, :ollama_window]
+  @adapter_options [
+    :prompt_caching,
+    :local_max_tokens,
+    :local_idle_timeout,
+    :ollama_window,
+    :discover_context_window
+  ]
 
   # Every name a request's generated-token limit goes by.
   @output_limits [:max_tokens, :max_completion_tokens, :max_output_tokens]
@@ -213,7 +220,8 @@ defmodule Lemieux.Providers.ReqLLM do
               response_metadata: %{headers: [], model_header: nil},
               local_max_tokens: nil,
               local_idle_timeout: nil,
-              ollama_window: true
+              ollama_window: true,
+              discover_context_window: %{}
 
     @type t :: %__MODULE__{
             route: Route.t() | nil,
@@ -226,7 +234,8 @@ defmodule Lemieux.Providers.ReqLLM do
             base_urls: %{String.t() => String.t()},
             local_max_tokens: pos_integer() | nil,
             local_idle_timeout: pos_integer() | nil,
-            ollama_window: boolean()
+            ollama_window: boolean(),
+            discover_context_window: %{optional(String.t()) => boolean()}
           }
   end
 
@@ -263,6 +272,8 @@ defmodule Lemieux.Providers.ReqLLM do
       may pin `:wire_protocol` to `"openai_chat"` or `"openai_responses"` so
       catalog changes cannot select a different endpoint or encoding. The
       pin retains catalog capabilities; unknown models remain unqualified.
+      `:discover_context_window` reads the model's served context window from
+      the route's `/models` list using the same base URL and API key as chat.
       A route with a `:model_provider` atom accepts IDs outside the catalog
       under that logical identity. `:default_api_key` supplies a route-specific
       fallback value for a transport that requires one on a keyless server.
@@ -313,6 +324,11 @@ defmodule Lemieux.Providers.ReqLLM do
       serves a model with (`Lemieux.Providers.OllamaWindow`). Defaults to
       `true`; with `false`, `context_window/2` answers `nil` for `ollama:`
       models and no `{:context_window, _}` event follows an answer.
+    * `:discover_context_window` — overrides model-list discovery by logical
+      provider name, for example `%{"openai" => true}`. Direct vLLM models and
+      transport routes that opt in are discovered by default. This uses the
+      selected connection's inference endpoint and credentials. Returns to
+      catalog metadata when the endpoint cannot supply the window.
     * any other option is passed to `req_llm` on every request.
   """
   @spec new(opts :: keyword()) :: Lemieux.Provider.t()
@@ -765,7 +781,8 @@ defmodule Lemieux.Providers.ReqLLM do
           :credential_provider,
           :wire_protocol,
           :default_api_key,
-          :model_provider
+          :model_provider,
+          :discover_context_window
         ])
         |> Keyword.merge(options)
         |> Keyword.put(:api_key, key)
@@ -1003,9 +1020,9 @@ defmodule Lemieux.Providers.ReqLLM do
   # answers `nil`, and the session says it is planning against a stated
   # fallback rather than presenting a guess as knowledge.
   #
-  # A model the local daemon serves is the exception: its window is a server
-  # setting, the catalog's number for it (when there is one) is only what it
-  # was trained on, and the daemon is the one thing that can say.
+  # A model served on a local or compatible backend can have a window set at
+  # load time. Ask endpoints that publish that limit instead of using the
+  # catalog's ceiling for the model.
   @impl Lemieux.Provider
   def context_window(%State{route: route}, spec) when not is_nil(route),
     do: Route.context_window(route, spec)
@@ -1013,9 +1030,9 @@ defmodule Lemieux.Providers.ReqLLM do
   def context_window(provider_state, spec) do
     state = normalize_state(provider_state)
 
-    case model(spec) do
+    case model(spec, state.options) do
       {:ok, %{provider: :ollama} = model} -> daemon_window(state, model)
-      {:ok, %{limits: %{context: context}}} when is_integer(context) and context > 0 -> context
+      {:ok, model} -> model_list_window(state, spec, model) || catalog_window(model.limits)
       _otherwise -> nil
     end
   rescue
@@ -1023,6 +1040,48 @@ defmodule Lemieux.Providers.ReqLLM do
     # not have started yet, and an accounting number is not worth a crash.
     _error -> nil
   end
+
+  defp model_list_window(state, spec, model) do
+    provider = ModelSpec.provider(spec)
+    route = get_in(state.options, [:transport_routes, provider])
+
+    with true <-
+           Map.get(state.discover_context_window, provider, model_list_default(provider, route)),
+         {:ok, options} <- options_for_model(state, model),
+         {:ok, base_url, key, model_id} when is_binary(base_url) <-
+           model_list_endpoint(route, spec, model, options) do
+      base_url
+      |> ModelList.entries(key)
+      |> ModelList.context_window(model_id)
+    else
+      _unavailable -> nil
+    end
+  end
+
+  defp model_list_default("vllm", nil), do: true
+
+  defp model_list_default(_provider, route) when is_list(route),
+    do: route[:discover_context_window] == true
+
+  defp model_list_default(_provider, _route), do: false
+
+  defp model_list_endpoint(nil, _spec, model, options) do
+    with {:ok, provider} <- ReqLLM.provider(model.provider),
+         {:ok, key, _source} <- ReqLLM.Keys.get(model, options) do
+      {:ok, ProviderOptions.effective_base_url(provider, model, options), key, wire_id(model)}
+    end
+  end
+
+  defp model_list_endpoint(route, spec, model, options) when is_list(route) do
+    with {:ok, key} <- route_api_key(model, route, options) do
+      {:ok, Keyword.get(options, :base_url, route[:base_url]), key, ModelSpec.model_id(spec)}
+    end
+  end
+
+  defp model_list_endpoint(_route, _spec, _model, _options), do: nil
+
+  defp catalog_window(%{context: window}) when is_integer(window) and window > 0, do: window
+  defp catalog_window(_limits), do: nil
 
   defp daemon_window(%State{ollama_window: true} = state, model) do
     options = endpoint_options(state, "ollama")
@@ -1611,7 +1670,8 @@ defmodule Lemieux.Providers.ReqLLM do
       api_key_provider: normalize_provider_name(Keyword.get(opts, :api_key_provider)),
       local_max_tokens: optional_positive(opts, :local_max_tokens, @local_max_tokens),
       local_idle_timeout: optional_positive(opts, :local_idle_timeout, @local_idle_timeout),
-      ollama_window: Keyword.get(opts, :ollama_window, true) == true
+      ollama_window: Keyword.get(opts, :ollama_window, true) == true,
+      discover_context_window: Keyword.get(opts, :discover_context_window, %{})
     }
   end
 
@@ -1633,7 +1693,8 @@ defmodule Lemieux.Providers.ReqLLM do
     :api_keys,
     :api_key_defaults,
     :api_key_provider,
-    :transport_routes
+    :transport_routes,
+    :discover_context_window
   ]
 
   # Unknown options are forwarded to req_llm on every request, so an `:ixway`

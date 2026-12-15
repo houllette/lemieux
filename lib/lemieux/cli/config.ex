@@ -165,7 +165,7 @@ defmodule Lemieux.CLI.Config do
   @modalities %{"text" => :text, "image" => :image, "pdf" => :pdf}
   @price_fields ~w(up_to input_per_million output_per_million cached_input_per_million cache_write_per_million)
   @ixway_fields ~w(enabled endpoint api_key model effort headers)
-  @provider_fields ~w(api_key base_url model effort usage_api_key usage_api_key_env usage_project_id)
+  @provider_fields ~w(api_key base_url model effort discover_context_window usage_api_key usage_api_key_env usage_project_id)
   @systemone_limits ~w(max_evaluations max_cost_usd reservation_per_call_usd)
   @systemone_fields ~w(mode provider economics) ++ @systemone_limits
   @inference_fields ~w(mode provider features timeout_ms) ++ @systemone_limits
@@ -501,6 +501,14 @@ defmodule Lemieux.CLI.Config do
         provider != "codex_pooler",
         into: %{},
         do: {provider, url}
+  end
+
+  @doc "Returns explicit overrides for context window discovery through provider model lists."
+  @spec provider_context_discovery(config :: t() | nil) :: %{optional(String.t()) => boolean()}
+  def provider_context_discovery(config) do
+    for {provider, %{"discover_context_window" => enabled}} <- get(config, "providers", %{}),
+        into: %{},
+        do: {provider, enabled}
   end
 
   @doc "Returns the private saved key for one search provider, without enabling search."
@@ -1279,6 +1287,9 @@ defmodule Lemieux.CLI.Config do
 
   defp provider_field(_provider, "base_url", url),
     do: expect(valid_base_url?(url), "It must be an absolute http(s) URL.")
+
+  defp provider_field(_provider, "discover_context_window", enabled),
+    do: expect(is_boolean(enabled), "It must be true or false.")
 
   defp provider_field(_provider, "usage_api_key", key),
     do: expect(key_text?(key), @key_expectation)

@@ -105,6 +105,19 @@ defmodule Lemieux.Providers.OllamaWindowTest do
       assert OllamaWindow.configured(url, "gemma4:12b") == 8_192
     end
 
+    @tag :served_context_window
+    test "uses the daemon's reported serving window before the model is loaded" do
+      response = %{
+        "serving_context_length" => 40_960,
+        "parameters" => "temperature 1",
+        "model_info" => %{"gemma4.context_length" => 262_144}
+      }
+
+      url = daemon(%{"/api/ps" => ps([]), "/api/show" => {200, response}}, 2)
+
+      assert OllamaWindow.window(url, "gemma4:12b") == 40_960
+    end
+
     # The trained length is a ceiling, not the window: the daemon sizes the
     # window from its own settings when the model loads, and nothing in the
     # API says what those are until it has.

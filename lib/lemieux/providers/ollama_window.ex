@@ -33,10 +33,10 @@ defmodule Lemieux.Providers.OllamaWindow do
       `/v1` request with no options reloads the model at the server default
       in that case, which is why a session keeps asking after its requests
       rather than trusting what it heard at startup.
-    * `/api/show` reports a Modelfile's `num_ctx`, which a `/v1` request
-      always gets, and the length the model was trained on, which the daemon
-      never exceeds (`configured/3`). Without a `num_ctx` it cannot say what
-      the server default will be.
+    * `/api/show` can publish `serving_context_length` for an explicitly
+      configured window. Older daemons report the Modelfile's `num_ctx`
+      and the length the model was trained on. An automatically sized window
+      can remain unknown until the model is loaded.
 
   Every lookup is best effort and quick: a daemon that is not running, is
   not Ollama, or answers something else yields `nil`, and the caller plans
@@ -48,7 +48,7 @@ defmodule Lemieux.Providers.OllamaWindow do
 
   @doc """
   The window `model` will be served with: what it is loaded with now, or
-  else what its Modelfile asks for, or `nil`.
+  else the configured window, or `nil`.
   """
   @spec window(base_url :: String.t(), model :: String.t()) :: pos_integer() | nil
   def window(base_url, model), do: loaded(base_url, model) || configured(base_url, model)
@@ -81,9 +81,8 @@ defmodule Lemieux.Providers.OllamaWindow do
   end
 
   @doc """
-  The window `/api/show` says `model` will load with — its Modelfile's
-  `num_ctx`, never more than the length it was trained on — or `nil` when
-  the Modelfile sets none.
+  The window `/api/show` says `model` will load with, or `nil`.
+  With older daemons, use the Modelfile's `num_ctx` capped at the trained length.
   """
   @spec configured(base_url :: String.t(), model :: String.t()) :: pos_integer() | nil
   def configured(base_url, model) when is_binary(base_url) and is_binary(model) do
@@ -92,13 +91,21 @@ defmodule Lemieux.Providers.OllamaWindow do
            [json: %{model: model}] ++ request_options()
          ) do
       {:ok, %Req.Response{status: 200, body: %{} = body}} ->
-        body |> Map.get("parameters") |> num_ctx() |> within(trained(body["model_info"]))
+        configured_window(body)
 
       _unknown ->
         nil
     end
   catch
     _kind, _reason -> nil
+  end
+
+  defp configured_window(%{"serving_context_length" => window})
+       when is_integer(window) and window > 0,
+       do: window
+
+  defp configured_window(body) do
+    body |> Map.get("parameters") |> num_ctx() |> within(trained(body["model_info"]))
   end
 
   @doc """
