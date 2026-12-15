@@ -1435,7 +1435,8 @@ lmx corpus review DRAFT_DIR --reference REPAIRED_DIR --allow SOURCE_PATH \
 lmx corpus promote DRAFT_DIR MANIFEST --cluster ID [--tag T]... \
   [--allow PATH]... [--expect pass] [--repos-dir D] [--allow-secret-files] \
   [--reference REPAIRED_DIR [--regression REGRESSED_DIR]] [--failure-exit-status N]
-lmx corpus cohort REGISTRATION DECISIONS --feedback-dir DIR [--manifest PATH]
+lmx corpus cohort REGISTRATION DECISIONS --feedback-dir DIR [--manifest PATH] \
+  [--registration-sha256 HEX]
 ```
 
 `review` runs the same public verifier on separate scratch copies of the
@@ -1471,7 +1472,11 @@ and explicitly records verification as `unassessed`. A bounded selection or
 `--regression` requires the reference. The regression must change a repaired
 implementation path and reproduce the expected failure. `cohort` checks
 the [first 20 reviews](reflection.md#review-consecutive-feedback) and reports
-aggregate counts without running a verifier.
+aggregate counts without running a verifier. To check the original registration
+on later runs, pass its separately saved SHA-256 once as 64 lowercase hex
+digits. The check covers the exact bytes used to read the start time.
+Read the report's `status` to distinguish an open review, a pass and a miss.
+A valid report can describe a missed target and still exit successfully.
 
 ### Harness-learning inspection
 

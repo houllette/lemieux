@@ -102,20 +102,26 @@ detect an arithmetic regression in a retained Pint artifact, with a passing
 reviewed reference. Its capped hosted calibration completed both arms, which
 both passed public verification; the frozen selector admitted no mechanism
 target. This is one exposed development case, with no demonstrated learning
-benefit. V2's consecutive-item review and V9's independent confirmation remain
-open, as do #47, #79, #80 and #81.
+benefit. Independent confirmation (V9) and #47, #79, #80 and #81 remain open.
 
 The [December 15 local study](qualification/2026-12-15-local-learning/README.md)
-found that every control already solved the exposed tasks. Keep bounded
-capture and recall, finish V2, and require a recurring public failure where
-updated guidance changes behavior before funding another adaptive study.
-The on-demand procedure and local archive are development demonstrations.
-Wider activation and a qualified export remain conditional on #79.
+found that every control already solved the exposed tasks. The on-demand
+procedure and local archive are development demonstrations. Wider activation
+and a qualified export remain conditional on #79.
+
+The [completed V2 review](qualification/2026-12-15-feedback-cohort/README.md)
+approved 3 of 20 consecutive items, below the required 10. All three caught
+their reintroduced defects. Median review time per approval was 5 minutes
+4 seconds. Retire mining every session as the proposed source of cases for
+this workflow. Keep bounded capture and recall. Review observed failures
+with reproducible checks, and register a fresh cohort before evaluating a
+different source. Resume #79 only when a recurring failure gives updated
+guidance a chance to change a later decision.
 
 | ID | What remains | What counts as done |
 | --- | --- | --- |
 | V1 | Independently confirm a revised recipe for the guided extension builder (`lmx --build-ext`). The current recipe was chosen on development cases and was never confirmed. | Freeze baseline, candidate, runtime, graders, fresh cases and budget before running; report both arms, failures, authoring cost, complete usage and exposure. See [confirmation](agent-extensions.md#confirmation-and-qualified-export). |
-| V2 | Review feedback-to-case curation (`lmx feedback draft-case`, `lmx corpus promote`) over real use. | Review 20 consecutive items; approve at least half as mechanical or environmental cases; median curation time per approved case at most 30 minutes; every approved case detects an intentionally reintroduced regression. |
+| V2 | The first prospective review missed its target. Qualify a redesigned source separately before relying on it for cases. | Register the source and review 20 consecutive items. Approve at least ten distinct mechanical or environmental cases. Require median curation time per approval of at most 30 minutes and a detected regression for every approval. |
 | V3 | Show that delegation helps on tasks that challenge a parent with iterative shell access, across served models. | Meet the correctness, latency, token, write-safety and fact-retention thresholds in [the delegation gate](subagents.md#evaluation-gate). |
 | V4 | Complete an MCP OAuth flow against hosted servers: consent, an authorized call, a warm restart and a token refresh, with an account entitled to the server. | Discovery and client registration alone do not establish consent or tool access. Keep sanitized observations under the [MCP authorization contract](mcp.md#oauth-ownership-and-security). |
 | V5 | Qualify each advertised provider/model path for a release. | Follow [provider validation](providers.md); label results by runtime, account and model, and unrun paths as unrun. |
@@ -128,8 +134,8 @@ The [November 6 feedback provenance audit](https://github.com/houllette/lemieux/
 found missing citations in two mined records and permissive legacy answer
 graders. The first 20 retained records were reviewed retrospectively, with no
 new case approvals or curation timings. The Requests development calibration
-admitted no mechanism trial. V2's ordinary-use curation and V9's independent
-confirmation remain open.
+admitted no mechanism trial. Those records were excluded from the December
+prospective review.
 
 A provider listing a model in its catalog proves neither account entitlement
 nor remaining subscription quota. Live work needs explicitly selected

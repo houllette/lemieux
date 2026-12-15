@@ -440,6 +440,12 @@ within the first 20 and median approved review time at most 1,800 seconds.
 Otherwise a complete review reports `missed`. Even a passing cohort is
 exposed development evidence. Reserve unseen work for confirmation.
 
+The [December 15 cohort](qualification/2026-12-15-feedback-cohort/README.md)
+finished with three approvals. All three caught their regressions. This
+source missed the ten-case minimum. Keep the first 20 decisions intact if
+you try a new source or selection rule, and register a new review before
+collecting its first item.
+
 ### Version and resolve assets
 
 `Lemieux.Asset.Version` identifies immutable content, scope, parent and

@@ -1,0 +1,19 @@
+{
+  "approved": 3,
+  "independent_confirmation": false,
+  "kind": "feedback_cohort/v1",
+  "median_approved_seconds": 304.126893,
+  "observed": 20,
+  "pending": 0,
+  "rejections": {
+    "duplicate": 1,
+    "incorrect": 6,
+    "scope": 4,
+    "subjective": 4,
+    "unsupported": 1,
+    "unverifiable": 1
+  },
+  "remaining": 0,
+  "sha256": "fff58ae762a4e4f548c6219ea93981688e19a6db69642fc3d693ed5d6d313e71",
+  "status": "missed"
+}
