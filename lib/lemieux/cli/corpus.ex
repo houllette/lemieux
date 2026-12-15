@@ -4,7 +4,8 @@ defmodule Lemieux.CLI.Corpus do
 
       lmx corpus promote DRAFT_DIR MANIFEST --cluster ID [--tag T]... [--allow PATH]...
                          [--expect pass] [--allow-secret-files] [--reference DIR]
-      lmx corpus review DRAFT_DIR --reference DIR --allow SOURCE_PATH...
+      lmx corpus review DRAFT_DIR --reference DIR [--regression DIR] --allow SOURCE_PATH...
+      lmx corpus cohort REGISTRATION DECISIONS --feedback-dir DIR [--manifest PATH]
 
   A draft is what `lmx feedback draft-case` froze. Promotion is the reviewed
   act of adding it to a manifest, and it proves the grader fails on the
@@ -14,7 +15,10 @@ defmodule Lemieux.CLI.Corpus do
   says the reviewer put it there on purpose. Nothing here runs a model.
   """
 
+  alias Lemieux.Benchmark.Corpus.Cohort
   alias Lemieux.Benchmark.Corpus.Promote
+  alias Lemieux.Benchmark.Manifest
+  alias Lemieux.Feedback.Store.JSONL
 
   @switches [
     cluster: :string,
@@ -24,11 +28,34 @@ defmodule Lemieux.CLI.Corpus do
     repos_dir: :string,
     allow_secret_files: :boolean,
     reference: :string,
+    regression: :string,
     failure_exit_status: :integer
   ]
 
   @doc "Runs a corpus command without halting the VM."
   @spec run(argv :: [String.t()], opts :: keyword()) :: :ok | {:error, pos_integer()}
+  def run(["cohort" | argv], _opts) do
+    with {parsed, [registration, ledger], []} <-
+           OptionParser.parse(argv, strict: [feedback_dir: :string, manifest: :string]),
+         dir when is_binary(dir) <- parsed[:feedback_dir],
+         true <- File.dir?(dir),
+         {:ok, %{"start" => at}} when is_binary(at) <- read_json(registration),
+         {:ok, start, _offset} <- DateTime.from_iso8601(at),
+         {:ok, decisions} when is_list(decisions) <- read_json(ledger),
+         {:ok, tasks} <- cohort_tasks(parsed[:manifest]),
+         {:ok, summary} <- Cohort.report(JSONL.new(dir), start, decisions, tasks) do
+      IO.puts(JSON.encode!(summary))
+    else
+      {:error, reason} when is_atom(reason) ->
+        fail("could not check cohort: #{reason}")
+
+      _ ->
+        fail(
+          "usage: lmx corpus cohort REGISTRATION DECISIONS --feedback-dir DIR [--manifest PATH]"
+        )
+    end
+  end
+
   def run(["review" | argv], _opts) do
     case OptionParser.parse(argv, strict: @switches) do
       {parsed, [draft_dir], []} ->
@@ -56,6 +83,16 @@ defmodule Lemieux.CLI.Corpus do
 
   def run(_argv, _opts), do: fail("usage: lmx corpus promote DRAFT_DIR MANIFEST --cluster ID ...")
 
+  defp read_json(path) do
+    with {:ok, bytes} <- File.read(path), do: JSON.decode(bytes)
+  end
+
+  defp cohort_tasks(nil), do: {:ok, []}
+
+  defp cohort_tasks(path) do
+    with {:ok, manifest} <- Manifest.read(path), do: {:ok, manifest.tasks}
+  end
+
   defp review(draft_dir, parsed) do
     case Keyword.fetch(parsed, :reference) do
       {:ok, reference} -> Promote.review(draft_dir, reference, promote_options(parsed))
@@ -80,7 +117,8 @@ defmodule Lemieux.CLI.Corpus do
       allow_secret_files: Keyword.get(parsed, :allow_secret_files, false)
     ] ++
       if(parsed[:repos_dir], do: [repos_dir: parsed[:repos_dir]], else: []) ++
-      if(parsed[:reference], do: [reference_dir: parsed[:reference]], else: [])
+      if(parsed[:reference], do: [reference_dir: parsed[:reference]], else: []) ++
+      if(parsed[:regression], do: [regression_dir: parsed[:regression]], else: [])
   end
 
   defp report({:ok, id}, manifest) do

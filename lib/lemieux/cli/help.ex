@@ -854,11 +854,19 @@ defmodule Lemieux.CLI.Help do
       lmx feedback draft-case ID --source DIR --output DIR --prompt P --verifier CMD
                                    Freeze a fixture and verifier beside a feedback
                                    record as an unapproved benchmark case
-      lmx corpus promote DRAFT_DIR MANIFEST --cluster ID [--tag T] [--allow PATH]
+          --include PATH           Repeat for each exact input in a bounded draft
+          --replay-image IMAGE     Pin a local image for these inputs. Requires
+                                   --include and matched review with --reference
+      lmx corpus promote DRAFT_DIR MANIFEST --cluster ID [--tag T] [--allow PATH] [--reference DIR]
                                    Promote a reviewed draft into a corpus manifest
       lmx corpus review DRAFT_DIR --reference DIR --allow SOURCE_PATH
                                    Check matched public failure/repair controls
                                    without changing the approved corpus
+          --regression DIR         Also check a reintroduced failure on repaired
+                                   paths during review or promotion
+      lmx corpus cohort REGISTRATION DECISIONS --feedback-dir DIR [--manifest PATH]
+                                   Check the first 20 feedback items in order
+                                   and print a summary without private records
       lmx harness verify TYPE FILE Verify a harness-learning contract
       lmx harness materialize B A D Materialize bundle B using artifact dir A into D
       lmx harness export CAMPAIGN_DIR CANDIDATE_ID [--to PATH]
@@ -874,6 +882,7 @@ defmodule Lemieux.CLI.Help do
           --feedback-dir D Dedicated feedback ledger directory
           --mine           Mine opportunities with the model instead of --text
           --model SPEC     Model for --mine (default: the ordinary CLI model)
+          --timeout-ms N   Reflection deadline in milliseconds (default 300000)
 
     Builder and profile options (lmx and lmx run):
           --build-ext      Optional guided builder (TUI or run); priced route

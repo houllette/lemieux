@@ -35,6 +35,69 @@ defmodule Lemieux.CLI.Learning.Container do
     end
   end
 
+  # Reuse the literal-argv command grader, including in a fresh consumer.
+  # Only a curator requests this. Resolve a local image once, then pin that
+  # identity and the same isolation on both controls. The timeout runs inside
+  # the container so a disconnected client cannot leave a busy verifier.
+  @spec verifier(image :: String.t(), command :: [String.t()]) ::
+          {:ok, String.t(), [String.t()]} | {:error, term()}
+  def verifier(image, [program | _] = command) when is_binary(image) and is_binary(program) do
+    with true <- image != "" and not String.starts_with?(image, "-"),
+         true <- program != "" and not String.starts_with?(program, "-"),
+         true <- Enum.all?(command, &literal?/1),
+         client when is_binary(client) <- System.find_executable("docker"),
+         {:ok, {__MODULE__, %{image: id, user: user}}} <- new(image),
+         true <-
+           Regex.match?(~r/\Asha256:[0-9a-f]{64}\z/, id) and not String.starts_with?(user, "0:") do
+      argv =
+        ["docker", "run", "--rm", "--pull=never", "--user", user] ++
+          isolation() ++
+          [
+            "--ulimit",
+            "fsize=2097152:2097152",
+            "--volume",
+            "{cwd}:/workspace:ro",
+            "--workdir",
+            "/workspace",
+            "--entrypoint",
+            "timeout",
+            id,
+            "-k",
+            "5",
+            "30"
+          ] ++ command
+
+      {:ok, id, argv}
+    else
+      _invalid -> {:error, :invalid_or_unavailable_replay_image_or_command}
+    end
+  end
+
+  def verifier(_, _), do: {:error, :invalid_verifier}
+
+  defp literal?(arg),
+    do: is_binary(arg) and not String.contains?(arg, ["{cwd}", "{answer}", "{task_id}", <<0>>])
+
+  defp isolation do
+    [
+      "--network",
+      "none",
+      "--read-only",
+      "--cap-drop",
+      "ALL",
+      "--security-opt",
+      "no-new-privileges",
+      "--pids-limit",
+      "128",
+      "--memory",
+      "512m",
+      "--cpus",
+      "1",
+      "--tmpfs",
+      "/tmp:rw,nosuid,size=64m"
+    ]
+  end
+
   @impl true
   def read_file(state, cwd, path), do: Local.read_file(nil, cwd, mapped(state, cwd, path))
   @impl true
@@ -103,27 +166,15 @@ defmodule Lemieux.CLI.Learning.Container do
         "--label",
         "lemieux.learning.qualification=true",
         "--label",
-        "lemieux.learning.workspace=" <> Contract.sha256(cwd),
-        "--network",
-        "none",
-        "--read-only",
-        "--cap-drop",
-        "ALL",
-        "--security-opt",
-        "no-new-privileges",
-        "--pids-limit",
-        "128",
-        "--memory",
-        "512m",
-        "--cpus",
-        "1",
-        "--tmpfs",
-        "/tmp:rw,nosuid,size=64m",
-        "--volume",
-        cwd <> ":" <> workdir <> ":rw",
-        "--workdir",
-        workdir
+        "lemieux.learning.workspace=" <> Contract.sha256(cwd)
       ] ++
+        isolation() ++
+        [
+          "--volume",
+          cwd <> ":" <> workdir <> ":rw",
+          "--workdir",
+          workdir
+        ] ++
         mounts ++
         [
           state.image,

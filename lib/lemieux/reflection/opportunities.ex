@@ -15,9 +15,10 @@ defmodule Lemieux.Reflection.Opportunities do
   the same human-reviewed steps as a person's feedback, and it can never
   become an asset directly.
 
-  The model is asked for JSON and read leniently: a reflection that answered
-  in prose is not an error, it is zero opportunities with the prose kept for
-  the operator.
+  A completed prose answer yields zero opportunities and retains the prose
+  for the operator. A failed, timed out or blank response is an incomplete
+  reflection. Counting it as an empty review undercounts missed feedback,
+  and recording a parseable prefix would admit an interrupted batch.
 
   Citation syntax is not provenance. A historical mined record named an entry
   absent from its source session. Mining now checks every citation against the
@@ -113,11 +114,14 @@ defmodule Lemieux.Reflection.Opportunities do
       }
 
       case AgentSession.run(input, agent_options) do
-        {:ok, observation} ->
+        {:ok, %{"status" => "completed"} = observation} ->
           mined(observation, evidence)
 
-        {:error, _reason, observation} when is_map(observation) ->
-          mined(observation, evidence)
+        {:ok, observation} ->
+          {:error, {:incomplete_reflection, observation["finish_reason"]}}
+
+        {:error, reason, _observation} ->
+          {:error, {:incomplete_reflection, reason}}
 
         {:error, reason} ->
           {:error, reason}
@@ -126,11 +130,17 @@ defmodule Lemieux.Reflection.Opportunities do
   end
 
   defp mined(observation, evidence) do
-    opportunities = parse(observation["answer"])
+    answer = observation["answer"]
+    opportunities = parse(answer)
     known = MapSet.new(evidence["events"], & &1["id"])
 
-    with :ok <- validate_ids(citations(opportunities), known),
-         do: {:ok, opportunities, observation}
+    with true <- is_binary(answer) and String.trim(answer) != "",
+         :ok <- validate_ids(citations(opportunities), known) do
+      {:ok, opportunities, observation}
+    else
+      false -> {:error, {:incomplete_reflection, :empty_answer}}
+      error -> error
+    end
   end
 
   @doc "Parses a model answer leniently into validated opportunities."

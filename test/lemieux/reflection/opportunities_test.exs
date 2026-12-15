@@ -116,6 +116,58 @@ defmodule Lemieux.Reflection.OpportunitiesTest do
     assert Keyword.fetch!(params, :max_tokens) == 2048
   end
 
+  test "an interrupted reflection cannot report a clean empty review or retain a partial list", %{
+    tmp_dir: dir
+  } do
+    for turn <- [
+          Scripted.complete(opportunity_answer(["e2"]), finish_reason: :length),
+          Scripted.complete("   "),
+          Scripted.error(:failed)
+        ] do
+      assert {:error, {:incomplete_reflection, _reason}} =
+               Opportunities.mine(transcript(),
+                 provider: Scripted.new([turn]),
+                 model: "test:model",
+                 sessions_dir: Path.join(dir, "sessions"),
+                 cwd: dir
+               )
+    end
+
+    assert {:ok, [], %{"answer" => "No changes suggested."}} =
+             Opportunities.mine(transcript(),
+               provider: Scripted.new([Scripted.complete("No changes suggested.")]),
+               model: "test:model",
+               sessions_dir: Path.join(dir, "sessions"),
+               cwd: dir
+             )
+  end
+
+  test "the CLI reports a missed reflection deadline without writing feedback", %{tmp_dir: dir} do
+    sessions = Path.join(dir, "sessions")
+    feedback = Path.join(dir, "feedback")
+    id = "01MINE00000000000000000003"
+    :ok = Lemieux.Store.append(Lemieux.Store.JSONL.new(sessions), id, transcript())
+
+    provider =
+      Scripted.new([
+        fn _request ->
+          Process.sleep(60_000)
+          Scripted.complete("[]")
+        end
+      ])
+
+    args = ["--mine", id, "--sessions-dir", sessions, "--feedback-dir", feedback, "--timeout-ms"]
+
+    for {limit, message} <- [{"0", "positive timer"}, {"50", "reflection incomplete (timeout)"}] do
+      assert ExUnit.CaptureIO.capture_io(:stderr, fn ->
+               assert {:error, 1} =
+                        FeedbackCLI.run(args ++ [limit], provider: provider, model: "test:model")
+             end) =~ message
+    end
+
+    refute File.exists?(feedback)
+  end
+
   test "mine refuses invented citations instead of turning them into feedback", %{tmp_dir: dir} do
     provider = Scripted.new([Scripted.complete(opportunity_answer(["e2", "invented"]))])
 

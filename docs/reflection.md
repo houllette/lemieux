@@ -339,6 +339,102 @@ not make it an independent fitness function. The person/process constructing
 a variant must not be allowed to redefine its decisive grader after seeing
 results.
 
+### Review a bounded case
+
+For a larger repository, choose the smallest set of public files that
+reproduces the defect. Keep the broken checkout, repaired reference and
+deliberate regression outside the draft and manifest directories. The
+reference and regression trees should contain exactly the selected files.
+Use a trusted local image containing `timeout`, the toolchain and dependencies.
+The following example uses an existing private ledger, a Makefile whose
+failure status is 2 and a new manifest.
+
+```sh
+umask 077
+review=$(mktemp -d "$HOME/lemieux-review.XXXXXXXX")
+printf '%s\n' '{"version":1,"tasks":[]}' > "$review/manifest.json"
+lmx feedback draft-case FB_ID --feedback-dir private/feedback \
+  --source broken --output "$review/drafts" \
+  --prompt 'Repair the parser and rerun make test.' --class mechanical \
+  --include Makefile --include parser.py --include test_parser.py \
+  --replay-image lemieux-learning-replay:1 --verifier 'make test'
+lmx corpus review "$review/drafts/case_ID" --reference repaired \
+  --allow parser.py --regression regressed --failure-exit-status 2
+lmx corpus promote "$review/drafts/case_ID" "$review/manifest.json" \
+  --cluster parser --allow parser.py --reference repaired \
+  --regression regressed --failure-exit-status 2
+```
+
+`--include` accepts up to 128 distinct relative file paths, 64 KiB each and
+256 KiB in total. Symlinks, secret-shaped paths, repository metadata and
+dependency trees are refused. Review contents separately for secrets.
+The draft binds the selected paths, modes, contents, prompt, grader and
+immutable image ID. No image is pulled. The verifier runs with the recorded
+non-root UID and GID, a read-only workspace, scratch space under `/tmp`,
+no network and a 30-second timeout. Review the Docker command and image
+before promotion. Ordinary drafts retain their host command behavior.
+
+Each control starts in a separate copy. The untouched input must fail,
+the repaired input must pass, and restoring a defect to one or more of the
+repaired paths must fail with the same expected status. For a selection or
+regression use an expected status from 1 through 123. Inspect the failure
+itself, since a missing dependency can also make a build exit 2. Any
+change to a test, prompt or grader invalidates the comparison. Promotion
+reruns the controls and binds its own receipt to the final task and fixture.
+Retain that receipt for the cohort. The preview from `review` describes a
+draft and has a different digest.
+
+### Review consecutive feedback
+
+Before collecting anything, freeze a private JSON registration containing a
+UTC `start` timestamp, the source, inclusion rule, reviewer procedure and
+stopping rule. Preserve a separate digest of this file. Use a dedicated
+feedback directory for that source. Record failed and empty mining attempts
+separately. `lmx feedback --mine` accepts `--timeout-ms` (default 300000).
+An interrupted or blank response records nothing and exits with an error.
+Do not use repeat attempts, rehearsals or curated examples to fill the cohort.
+
+Keep a JSON array of decisions in chronological order by first-revision
+`created_at`, then feedback ID. Each row has the following shape.
+
+```json
+{
+  "id": "fb_EXAMPLE",
+  "feedback_sha256": "digest of the first revision",
+  "reviewer": {"type": "human", "id": "local-reviewer"},
+  "opened_at": "2026-12-15T13:20:00Z",
+  "decided_at": "2026-12-15T13:22:00Z",
+  "status": "rejected",
+  "reason": "unverifiable"
+}
+```
+
+Compute the first revision's digest with
+`Lemieux.Contract.digest(Lemieux.Feedback.to_map(first))`. Use reviewer
+type `model` for automated review. Time one item at a time, including
+reproduction and promotion. Allowed rejection reasons are `unsupported`,
+`unverifiable`, `subjective`, `duplicate`, `unrelated`, `stale`, `incorrect`,
+`unsafe`, `scope` and `infrastructure`. For an approval set `status` to
+`approved` and replace `reason` with `class` (`mechanical` or `environmental`),
+`case_id` and `review_sha256` from the promoted task's
+`metadata.verification_review.sha256`. A later classification must exist
+in that item's revision history. Keep the original denominator.
+
+```sh
+lmx corpus cohort registration.json decisions.json --feedback-dir private/feedback \
+  --manifest "$review/manifest.json"
+```
+
+Omit `--manifest` until there is a promotion. The checker reads `start`,
+verifies a consecutive prefix, checks approval receipts and distinct fixtures,
+and prints only an aggregate. It cannot detect deleted ledger files,
+authenticate reviewers or judge the meaning of a test. Keep the registration,
+source ledger, timings and reviewed inputs private and auditable. `open`
+means fewer than 20 decisions. `passed` requires at least ten approvals
+within the first 20 and median approved review time at most 1,800 seconds.
+Otherwise a complete review reports `missed`. Even a passing cohort is
+exposed development evidence. Reserve unseen work for confirmation.
+
 ### Version and resolve assets
 
 `Lemieux.Asset.Version` identifies immutable content, scope, parent and
