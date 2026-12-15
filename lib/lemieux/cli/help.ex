@@ -867,6 +867,9 @@ defmodule Lemieux.CLI.Help do
       lmx corpus cohort REGISTRATION DECISIONS --feedback-dir DIR [--manifest PATH]
                                    Check the first 20 feedback items in order
                                    and print a summary without private records
+          --registration-sha256 HEX
+                                   Match the original registration file's SHA-256
+                                   before checking the decisions
       lmx harness verify TYPE FILE Verify a harness-learning contract
       lmx harness materialize B A D Materialize bundle B using artifact dir A into D
       lmx harness export CAMPAIGN_DIR CANDIDATE_ID [--to PATH]

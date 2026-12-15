@@ -388,7 +388,10 @@ draft and has a different digest.
 
 Before collecting anything, freeze a private JSON registration containing a
 UTC `start` timestamp, the source, inclusion rule, reviewer procedure and
-stopping rule. Preserve a separate digest of this file. Use a dedicated
+stopping rule. Save the original SHA-256 separately before the first session.
+Use `--registration-sha256` with that saved lowercase hex digest on later
+checks. It covers every byte, including whitespace. Recomputing the expected
+digest from a changed file at review time would hide that change. Use a dedicated
 feedback directory for that source. Record failed and empty mining attempts
 separately. `lmx feedback --mine` accepts `--timeout-ms` (default 300000).
 An interrupted or blank response records nothing and exits with an error.
@@ -422,9 +425,11 @@ in that item's revision history. Keep the original denominator.
 
 ```sh
 lmx corpus cohort registration.json decisions.json --feedback-dir private/feedback \
+  --registration-sha256 "$registration_sha256" \
   --manifest "$review/manifest.json"
 ```
 
+Set `registration_sha256` to the saved digest. The option is voluntary.
 Omit `--manifest` until there is a promotion. The checker reads `start`,
 verifies a consecutive prefix, checks approval receipts and distinct fixtures,
 and prints only an aggregate. It cannot detect deleted ledger files,

@@ -79,8 +79,54 @@ defmodule Lemieux.Benchmark.Corpus.CohortTest do
     decisions = Enum.map(insert(ctx, 21), &reject/1)
     assert {:error, :nonconsecutive_feedback} = Cohort.report(ctx.store, @start, decisions, [])
 
+    assert {:ok, %{"status" => "open", "observed" => 20, "remaining" => 0, "pending" => 1}} =
+             Cohort.report(ctx.store, @start, Enum.take(decisions, 19), [])
+
     assert {:ok, %{"status" => "missed", "observed" => 20, "approved" => 0}} =
              Cohort.report(ctx.store, @start, Enum.take(decisions, 20), [])
+  end
+
+  test "wall time includes rejections and never overlaps the previous review", ctx do
+    [one, two] = insert(ctx, 2)
+    first = reject(one)
+    second = Map.put(reject(two), "opened_at", first["decided_at"])
+    assert {:ok, %{"pending" => 0}} = Cohort.report(ctx.store, @start, [first, second], [])
+
+    {:ok, at, _} = DateTime.from_iso8601(first["decided_at"])
+    early = DateTime.add(at, -1, :microsecond) |> DateTime.to_iso8601()
+    overlapped = Map.put(second, "opened_at", early)
+
+    assert {:error, :invalid_review_decision} =
+             Cohort.report(ctx.store, @start, [first, overlapped], [])
+  end
+
+  test "an environmental classification can follow capture without moving the item", ctx do
+    [first, second] = insert(ctx, 2)
+
+    {:ok, revised} =
+      Feedback.revise(first, %{"note" => "isolated shell reproduction"},
+        verifiability: %{"class" => "environmental"}
+      )
+
+    :ok = Store.append(ctx.store, revised)
+    promote(ctx, revised)
+    {:ok, %{tasks: [task]}} = Manifest.read(ctx.manifest)
+    decision = Map.put(approve(first, task), "class", "environmental")
+
+    assert {:ok, %{"approved" => 1, "rejections" => %{"scope" => 1}, "observed" => 2}} =
+             Cohort.report(ctx.store, @start, [decision, reject(second)], [task])
+  end
+
+  test "one fixture cannot earn two approvals through different case ids", ctx do
+    [one, two] = insert(ctx, 2)
+    promote(ctx, one)
+    promote(ctx, two, one.id)
+    {:ok, %{tasks: [a, b]}} = Manifest.read(ctx.manifest)
+    assert a.id != b.id
+    assert a.metadata["fixture_digest"] == b.metadata["fixture_digest"]
+
+    assert {:error, :invalid_review_decision} =
+             Cohort.report(ctx.store, @start, [approve(one, a), approve(two, b)], [a, b])
   end
 
   test "the reviewed class and exact draft revision must exist under the original item", ctx do
@@ -178,10 +224,10 @@ defmodule Lemieux.Benchmark.Corpus.CohortTest do
     })
   end
 
-  defp promote(ctx, item) do
+  defp promote(ctx, item, value \\ nil) do
     source = Path.join(ctx.tmp_dir, item.id)
     File.mkdir!(source)
-    File.write!(Path.join(source, "value"), item.id)
+    File.write!(Path.join(source, "value"), value || item.id)
     ref = source <> "-fixed"
     File.mkdir!(ref)
     File.write!(Path.join(ref, "value"), "ok")
