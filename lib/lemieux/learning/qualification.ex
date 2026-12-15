@@ -27,8 +27,10 @@ defmodule Lemieux.Learning.Qualification do
   Version 5 makes frozen and retrieval-only comparisons primary as well.
   `Qualification.Cumulative` checks seed identity, a learning opportunity
   before confirmation, actual exposure and use receipts, and the expanded
-  family's power. Its endpoints gate quality and efficiency on full request
-  counts and stream latency. A small or ceiling-limited experiment
+  family's power. Independent plans first replay the aggregate rows of a
+  separate development run with observed transfer. No pilot records enter
+  the executor's context. The endpoints gate quality and efficiency on
+  request counts, cost and stream latency. A small or ceiling-limited experiment
   is inconclusive, even when every task passes. Re-running exposed cases cannot
   manufacture independent confirmation or a cross-model claim.
   """
@@ -133,12 +135,12 @@ defmodule Lemieux.Learning.Qualification do
   end
 
   defp episodes(plan, execute, observer) do
-    Enum.reduce_while(schedule(plan), {:ok, [], %{}}, fn slot, {:ok, rows, history} ->
+    Enum.reduce_while(schedule(plan), {:ok, [], history(plan)}, fn slot, {:ok, rows, history} ->
       context = context(plan, slot, history)
 
       with :ok <- observer.("intent", context),
            {:ok, row} <- execute.(context),
-           :ok <- row(row, context),
+           :ok <- row(row, context, history),
            :ok <- observer.("completed", row) do
         {:cont, {:ok, [row | rows], remember(plan, slot, history, row)}}
       else
@@ -344,7 +346,7 @@ defmodule Lemieux.Learning.Qualification do
   defp seed_requests(plan), do: get_in(plan, ["runtime", "seed_usage", "requests"]) || 0
 
   defp powered_confirmation?(%{"ablation" => "cumulative_experience/v1"} = attrs),
-    do: Cumulative.registered?(attrs)
+    do: Cumulative.registered?(attrs) and transfer_observed?(attrs)
 
   defp powered_confirmation?(
          %{"analysis" => analysis, "claim" => "independent_confirmation"} = attrs
@@ -356,6 +358,23 @@ defmodule Lemieux.Learning.Qualification do
   end
 
   defp powered_confirmation?(_development_or_legacy), do: true
+
+  defp transfer_observed?(%{"claim" => "development_qualification"}), do: true
+
+  # Recompute the pilot from retained rows. An affirmative summary alone
+  # would let a host relabel a successful control as evidence of learning.
+  # The prior plan must be development-only, so verification cannot recurse.
+  defp transfer_observed?(attrs) do
+    with %{
+           "plan" => %{"schema_version" => 5, "claim" => "development_qualification"} = pilot,
+           "rows" => rows
+         } <- attrs["runtime"]["research_protocol"]["mechanism"],
+         {:ok, %{"mechanics" => "passed"}} <- report(pilot, rows) do
+      Cumulative.matching_transfer?(attrs, pilot, rows)
+    else
+      _invalid -> false
+    end
+  end
 
   defp schedule(plan),
     do:
@@ -372,10 +391,20 @@ defmodule Lemieux.Learning.Qualification do
   defp history_key(plan, {repetition, task, arm}),
     do: {repetition, arm, if(plan["analysis"], do: task["cluster"])}
 
-  defp remember(%{"schema_version" => 5}, {_, %{"phase" => "confirmation"}, _}, history, _row),
-    do: history
+  # Keep the duplicate check outside the per-arm lesson history. It spans
+  # every arm, stream and repetition, including the prior development run.
+  defp history(%{"schema_version" => 5} = plan), do: Cumulative.history(plan)
+  defp history(_historical), do: %{}
 
-  defp remember(plan, slot, history, row) do
+  defp remember(plan, {_, task, _} = slot, %{evidence: seen} = history, row) do
+    lessons = Enum.reduce(row["created_lesson_ids"], history.lessons, &MapSet.put(&2, &1))
+    history = %{history | evidence: MapSet.put(seen, row["evidence_sha256"]), lessons: lessons}
+    if task["phase"] == "confirmation", do: history, else: append_row(plan, slot, history, row)
+  end
+
+  defp remember(plan, slot, history, row), do: append_row(plan, slot, history, row)
+
+  defp append_row(plan, slot, history, row) do
     Map.update(history, history_key(plan, slot), [row], &[row | &1])
   end
 
@@ -407,9 +436,9 @@ defmodule Lemieux.Learning.Qualification do
   defp complete?(plan, rows) when is_list(rows) do
     slots = schedule(plan)
 
-    length(rows) == length(slots) and distinct_evidence?(plan, rows) and
-      Enum.reduce_while(Enum.zip(slots, rows), %{}, fn {slot, row}, previous ->
-        if row(row, context(plan, slot, previous)) == :ok,
+    length(rows) == length(slots) and
+      Enum.reduce_while(Enum.zip(slots, rows), history(plan), fn {slot, row}, previous ->
+        if row(row, context(plan, slot, previous), previous) == :ok,
           do: {:cont, remember(plan, slot, previous, row)},
           else: {:halt, false}
       end) != false
@@ -417,21 +446,25 @@ defmodule Lemieux.Learning.Qualification do
 
   defp complete?(_plan, _rows), do: false
 
-  defp distinct_evidence?(%{"schema_version" => 5}, rows),
-    do: MapSet.size(MapSet.new(rows, & &1["evidence_sha256"])) == length(rows)
+  defp fresh?(%{evidence: seen, lessons: lessons}, row) do
+    not MapSet.member?(seen, row["evidence_sha256"]) and
+      Enum.all?(row["created_lesson_ids"], &(not MapSet.member?(lessons, &1)))
+  end
 
-  defp distinct_evidence?(_historical, _rows), do: true
+  defp fresh?(_historical, _row), do: true
 
-  defp row(row, context) do
-    cap = context["allowance"]
-
+  defp row(row, context, history) do
     valid =
-      row_identity?(row, context) and row_sources?(row, context) and
-        within?(row["requests"], cap["requests"]) and within?(row["latency_ms"], cap["time_ms"]) and
-        tokens?(row["tokens"], cap["tokens"]) and cost?(row["cost_usd"], cap["cost_usd"]) and
+      row_identity?(row, context) and row_sources?(row, context) and fresh?(history, row) and
+        within_allowance?(row, context["allowance"]) and
         (not Map.has_key?(context, "lesson_sources") or Cumulative.valid_row?(row, context))
 
     if valid, do: :ok, else: {:error, :invalid_qualification_episode}
+  end
+
+  defp within_allowance?(row, cap) do
+    within?(row["requests"], cap["requests"]) and within?(row["latency_ms"], cap["time_ms"]) and
+      tokens?(row["tokens"], cap["tokens"]) and cost?(row["cost_usd"], cap["cost_usd"])
   end
 
   defp row_identity?(row, context),

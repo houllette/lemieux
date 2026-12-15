@@ -49,6 +49,30 @@ contains one complete development plan and its rows.
    `cost_ratio` field is null when a charge is unknown or the divisor is
    zero. `within_cost_limit` reports the decision for known charges even
    when a ratio would be undefined.
+5. **Check transfer before an independent study.** A version 5
+   `independent_confirmation` plan needs a completed development run with
+   the same model, effort, host settings, policy and allowance. In both
+   plans set `runtime.configuration.inference` to `local` or `hosted`.
+   Include `runtime_sha256` for the build, isolation and selection settings
+   and `route_sha256` for the inference route in that configuration.
+   Hash a nonsecret description. Never store a credential. For every
+   episode bind `plan_sha256` and `initial_library_sha256`, including an
+   explicit null inventory for arms that see no seed.
+
+Put the pilot's sealed plan and complete evidence rows under
+`runtime.research_protocol.mechanism` in the new registration.
+
+```elixir
+%{"plan" => pilot_plan, "rows" => pilot_report["rows"]}
+```
+
+The planner recomputes the report. It requires complete, safe execution and
+evidence that updating used a newly verified lesson on a successful eligible
+later task. Register fresh streams, cases, sources and libraries. Reusing
+a lesson or episode digest across runs also fails. Pilot evidence stays
+outside the executor's inputs. Hosts still need to audit the records and
+check for related or rewritten material. Passing this check grants no
+permission to spend or dispatch work.
 
 Use `Lemieux.Learning.Qualification.Endpoints.preflight/1` before dispatch
 and `report/2` for the decision. Each independent stream counts once.

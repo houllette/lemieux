@@ -47,10 +47,131 @@ defmodule Lemieux.Learning.Qualification.CumulativeTest do
     assert {:error, :invalid_qualification_plan} = Qualification.plan(seal_runtime(no_ratio))
     assert {:ok, plan} = Qualification.plan(attrs)
     assert :ok = Endpoints.preflight(plan)
+    assert :ok = Endpoints.preflight(plan |> JSON.encode!() |> JSON.decode!())
     power = Cumulative.power(plan)
     assert power["alpha_per_test"] == 0.05 / 10
     assert power["all_five_lower_bound"] >= 0.8
     assert_in_delta power["all_five_lower_bound"], 5 * power["per_comparison"] - 4, 1.0e-10
+  end
+
+  test "independent dispatch requires a prior safe transfer in the same execution scope" do
+    assert {:error, :invalid_qualification_plan} =
+             Qualification.plan(independent(144, 0, "scripted"))
+
+    attrs = independent(144)
+    path = ["runtime", "research_protocol", "mechanism"]
+    pilot = get_in(attrs, path)
+    assert {:ok, plan} = Qualification.plan(attrs)
+    legacy = Enum.map(pilot["rows"], &Map.delete(&1, "initial_library_sha256"))
+    assert {:ok, %{"mechanics" => "passed"}} = Qualification.report(pilot["plan"], legacy)
+
+    for changed <- [
+          put_in(attrs, path, nil),
+          put_in(attrs, path, %{"mechanism_exercised" => true}),
+          put_in(attrs, path ++ ["plan"], plan),
+          put_in(attrs, path ++ ["rows"], tl(pilot["rows"])),
+          put_in(attrs, path ++ ["rows"], legacy),
+          put_in(attrs, ["runtime", "configuration", "host"], "interactive"),
+          put_in(attrs, ["runtime", "configuration", "runtime_sha256"], Contract.sha256("new")),
+          put_in(attrs, ["runtime", "configuration", "route_sha256"], Contract.sha256("new")),
+          put_in(attrs, ["runtime", "configuration", "inference"], "hosted"),
+          put_in(attrs, ["allowance", "requests"], 201)
+        ] do
+      assert {:error, :invalid_qualification_plan} = Qualification.plan(seal_runtime(changed))
+    end
+
+    for {arm, key, value} <- [
+          {"updating", "used_lesson_ids", []},
+          {"updating", "verified_lesson_ids", []},
+          {"updating", "qualification_complete", false},
+          {"updating", "plan_sha256", nil},
+          {"no_experience", "safety_failures", ["authority changed"]},
+          {"disabled", "tokens", nil}
+        ] do
+      rows = change(pilot["rows"], arm, &Map.put(&1, key, value))
+      changed = put_in(attrs, path ++ ["rows"], rows)
+      assert {:error, :invalid_qualification_plan} = Qualification.plan(seal_runtime(changed))
+    end
+
+    # A caller can recompute both digests. Recheck the actual evidence at
+    # the last boundary before the very first intent or inference call.
+    missing = plan |> put_in(path, nil) |> seal_runtime() |> Map.delete("sha256")
+    sealed = Map.put(missing, "sha256", Contract.digest(missing))
+    assert :ok = Contract.verify_digest(sealed, "sha256")
+    assert {:error, :unregistered_or_underpowered_endpoints} = Endpoints.preflight(sealed)
+
+    assert {:error, :invalid_qualification_plan} =
+             Qualification.run(sealed, fn _ -> flunk("dispatched") end,
+               observer: fn _, _ -> flunk("checkpointed") end
+             )
+  end
+
+  test "development inputs and evidence cannot be recycled for independent confirmation" do
+    attrs = independent(144)
+    pilot = get_in(attrs, ["runtime", "research_protocol", "mechanism"])
+    [first | rest] = attrs["tasks"]
+    [prior | _] = pilot["plan"]["tasks"]
+    seed = pilot["plan"]["runtime"]["seeds"]["pilot-one"]
+    created = Enum.flat_map(pilot["rows"], & &1["created_lesson_ids"])
+
+    for changed <- [
+          %{attrs | "tasks" => [Map.put(first, "id", prior["id"]) | rest]},
+          %{attrs | "tasks" => [Map.put(first, "source_sha256", seed["source_sha256"]) | rest]},
+          put_in(attrs, ["runtime", "seeds", "one", "source_sha256"], prior["source_sha256"]),
+          replace_library(attrs, seed["library_sha256"]),
+          put_in(attrs, ["runtime", "seeds", "one", "lesson_ids"], seed["lesson_ids"]),
+          put_in(attrs, ["runtime", "seeds", "one", "lesson_ids"], [hd(created)]),
+          put_in(
+            attrs,
+            ["runtime", "research_protocol", "registration_sha256"],
+            pilot["plan"]["runtime"]["research_protocol"]["registration_sha256"]
+          )
+        ] do
+      assert {:error, :invalid_qualification_plan} = Qualification.plan(seal_runtime(changed))
+    end
+
+    assert {:ok, plan} = Qualification.plan(attrs)
+    evidence = hd(pilot["rows"])["evidence_sha256"]
+
+    assert {:error, {:qualification_incomplete, _, {:error, :invalid_qualification_episode}}} =
+             Qualification.run(plan, fn ctx ->
+               assert ctx["arm"] == "disabled"
+               assert ctx["available_case_ids"] == []
+               refute JSON.encode!(ctx) =~ "pilot-"
+               {:ok, Map.merge(row(ctx), %{"cost_usd" => 0, "evidence_sha256" => evidence})}
+             end)
+
+    assert {:error, {:qualification_incomplete, %{"arm" => "retrieval"}, _}} =
+             Qualification.run(plan, fn ctx ->
+               result = Map.put(row(ctx), "cost_usd", 0)
+               ids = if ctx["arm"] == "retrieval", do: [hd(created)], else: []
+               {:ok, Map.put(result, "created_lesson_ids", ids)}
+             end)
+  end
+
+  test "each stream starts from distinct lessons and each new lesson belongs to one episode" do
+    attrs = registration(2)
+    seed = attrs["runtime"]["seeds"]["2"]
+
+    for changed <- [
+          replace_library(attrs, seed["library_sha256"]),
+          put_in(attrs, ["runtime", "seeds", "one", "lesson_ids"], seed["lesson_ids"])
+        ] do
+      assert {:error, :invalid_qualification_plan} = Qualification.plan(seal_runtime(changed))
+    end
+
+    {:ok, plan} = Qualification.plan(attrs)
+    {:ok, report} = Qualification.run(plan, &{:ok, row(&1)})
+
+    for id <- ["initial-2", "one-1-updating", "repeated"] do
+      rows =
+        change(report["rows"], "retrieval", fn
+          %{"created_lesson_ids" => []} = row -> row
+          row -> %{row | "created_lesson_ids" => [id]}
+        end)
+
+      assert {:error, :incomplete_qualification_report} = Qualification.report(plan, rows)
+    end
   end
 
   test "a saving of exactly one fifth qualifies, even after accounting for acquisition" do
@@ -92,7 +213,7 @@ defmodule Lemieux.Learning.Qualification.CumulativeTest do
   end
 
   test "a powered offline positive control must beat every comparator within budget" do
-    attrs = independent(144) |> put_in(["allowance", "cost_usd"], 1)
+    attrs = independent(144, 1)
     {:ok, plan} = Qualification.plan(attrs)
 
     {:ok, report} =
@@ -299,10 +420,35 @@ defmodule Lemieux.Learning.Qualification.CumulativeTest do
     Enum.map(rows, fn row -> if row["arm"] == arm, do: fun.(row), else: row end)
   end
 
-  defp independent(n) do
-    registration(n)
+  defp replace_library(attrs, digest) do
+    changed = put_in(attrs, ["runtime", "seeds", "one", "library_sha256"], digest)
+
+    inventory =
+      Map.new(changed["runtime"]["seeds"], fn {id, seed} -> {id, seed["library_sha256"]} end)
+
+    Map.put(changed, "initial_library_sha256", Contract.digest(inventory))
+  end
+
+  defp independent(n, price \\ 0, inference \\ "local") do
+    {:ok, pilot} = Qualification.plan(registered(2, "pilot-", price, inference))
+    {:ok, report} = Qualification.run(pilot, &{:ok, Map.put(row(&1), "cost_usd", 0)})
+
+    registered(n, "", price, inference)
     |> Map.put("claim", "independent_confirmation")
-    |> put_in(["allowance", "cost_usd"], 0)
+    |> put_in(["runtime", "research_protocol", "mechanism"], %{
+      "plan" => pilot,
+      "rows" => report["rows"]
+    })
+    |> seal_runtime()
+  end
+
+  # Synthetic host attestations for a positive control. No model is invoked.
+  defp registered(n, prefix, price, inference) do
+    registration(n, prefix)
+    |> put_in(["runtime", "configuration", "runtime_sha256"], Contract.sha256("runtime"))
+    |> put_in(["runtime", "configuration", "route_sha256"], Contract.sha256("route"))
+    |> put_in(["runtime", "configuration", "inference"], inference)
+    |> put_in(["allowance", "cost_usd"], price)
     |> put_in(["runtime", "research_protocol", "maximum_cost_ratio"], 1.1)
     |> update_in(["runtime", "seeds"], fn seeds ->
       Map.new(seeds, fn {id, seed} -> {id, Map.put(seed, "cost_usd", 0)} end)
@@ -310,8 +456,8 @@ defmodule Lemieux.Learning.Qualification.CumulativeTest do
     |> seal_runtime()
   end
 
-  defp registration(n) do
-    clusters = ["one" | Enum.map(2..n, &Integer.to_string/1)]
+  defp registration(n, prefix \\ "") do
+    clusters = Enum.map(["one" | Enum.map(2..n, &Integer.to_string/1)], &(prefix <> &1))
 
     seeds =
       Map.new(clusters, fn id ->
@@ -331,7 +477,7 @@ defmodule Lemieux.Learning.Qualification.CumulativeTest do
     runtime = %{
       "research_protocol" => %{
         "endpoints" => Cumulative.policy(),
-        "registration_sha256" => Contract.sha256("registration before acquisition")
+        "registration_sha256" => Contract.sha256(prefix <> "registration before acquisition")
       },
       "configuration" => %{
         "model" => "test:model",

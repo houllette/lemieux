@@ -173,9 +173,11 @@ tie in every comparison. These summaries and the explicit cost comparison
 were computed after the pilot. Recalculation subtracts integer request
 counts before division so that an exact 20% saving meets the threshold.
 The original registration, observations and decisions are unchanged.
-The missing local price leaves the cost
-comparison unknown. A future independent study must register the cost
-limit and supply actual charges before it can qualify.
+The missing local price leaves the cost comparison unknown. Neither pilot
+meets the [independent study requirements](../../learning-qualification.md#does-updating-help-on-a-later-task).
+They show no transfer of a newly verified change and predate the mandatory
+runtime and route digests for that check. A future independent study must
+also register a cost limit and supply actual charges.
 
 Earlier development prompts and separate diagnostics are excluded from
 those totals. One early seed piped verification through another command,

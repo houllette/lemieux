@@ -86,6 +86,78 @@ defmodule Lemieux.Learning.Qualification.Cumulative do
       power(attrs)["all_five_lower_bound"] >= attrs["analysis"]["desired_power"]
   end
 
+  @doc """
+  Checks a development sample after the runner has verified every row.
+
+  Require the same host and actual inference route. The host commits the
+  build, isolation and selection policy in the runtime digest. This cannot
+  authenticate that commitment or detect a case disguised by rewriting it.
+  """
+  @spec matching_transfer?(attrs :: map(), pilot :: map(), rows :: [map()]) :: boolean()
+  def matching_transfer?(attrs, pilot, rows) do
+    prior = pilot["runtime"]["research_protocol"]
+
+    inference?(attrs["runtime"]["configuration"]) and execution(attrs) === execution(pilot) and
+      not Map.has_key?(prior, "mechanism") and
+      prior["registration_sha256"] != attrs["runtime"]["research_protocol"]["registration_sha256"] and
+      MapSet.disjoint?(exposures(attrs), exposures(pilot)) and
+      MapSet.disjoint?(lessons(attrs, []), lessons(pilot, rows)) and
+      Enum.all?(rows, &bound_to_pilot?(&1, pilot)) and
+      summaries(pilot, rows)["updating"]["updated_guidance_used"] > 0
+  end
+
+  defp inference?(config) do
+    config["inference"] in ~w(local hosted) and digest?(config["runtime_sha256"]) and
+      digest?(config["route_sha256"])
+  end
+
+  # Development permits older observers to omit these bindings. A pilot
+  # used to justify another run must supply both on every arm, even a nil
+  # inventory for a control that sees no seed.
+  defp bound_to_pilot?(row, pilot) do
+    row["plan_sha256"] == pilot["sha256"] and Map.has_key?(row, "initial_library_sha256")
+  end
+
+  defp execution(plan) do
+    runtime =
+      plan["runtime"]
+      |> Map.drop(~w(sha256 seeds eligible_task_ids))
+      |> Map.update!("research_protocol", &Map.drop(&1, ~w(registration_sha256 mechanism)))
+
+    {plan["model"], plan["effort"], plan["allowance"], runtime}
+  end
+
+  defp exposures(plan) do
+    seeds = plan["runtime"]["seeds"]
+    sources = Map.values(seeds) ++ plan["tasks"]
+
+    MapSet.new(
+      Enum.map(Map.keys(seeds), &{:cluster, &1}) ++
+        Enum.map(Map.values(seeds), &{:library, &1["library_sha256"]}) ++
+        Enum.flat_map(sources, &[{:case, &1["id"]}, {:source, &1["source_sha256"]}])
+    )
+  end
+
+  @doc "Identities unavailable for a new episode, kept separate from the executor's inputs."
+  @spec history(plan :: map()) :: %{evidence: MapSet.t(), lessons: MapSet.t()}
+  def history(%{"claim" => "independent_confirmation"} = plan) do
+    %{"plan" => pilot, "rows" => rows} = plan["runtime"]["research_protocol"]["mechanism"]
+
+    %{
+      evidence: MapSet.new(rows, & &1["evidence_sha256"]),
+      lessons: MapSet.union(lessons(plan, []), lessons(pilot, rows))
+    }
+  end
+
+  def history(plan), do: %{evidence: MapSet.new(), lessons: lessons(plan, [])}
+
+  defp lessons(plan, rows) do
+    initial = seed_lessons(Map.values(plan["runtime"]["seeds"]))
+    MapSet.new(initial ++ Enum.flat_map(rows, & &1["created_lesson_ids"]))
+  end
+
+  defp seed_lessons(seeds), do: Enum.flat_map(seeds, & &1["lesson_ids"])
+
   defp configuration?(settings, attrs) when is_map(settings) do
     settings["model"] == attrs["model"] and settings["effort"] == attrs["effort"] and
       settings["host"] in ~w(headless interactive) and
@@ -109,7 +181,8 @@ defmodule Lemieux.Learning.Qualification.Cumulative do
     Enum.sort(Map.keys(seeds)) == Enum.sort(Map.keys(groups)) and
       Enum.sort(Enum.map(all, & &1["id"])) == Enum.sort(attrs["seed_case_ids"]) and
       Contract.digest(inventory) == attrs["initial_library_sha256"] and
-      unique?(sources) and Enum.all?(all, &seed?(&1, attrs["allowance"]))
+      unique?(sources) and unique?(Map.values(inventory)) and
+      Enum.all?(all, &seed?(&1, attrs["allowance"])) and unique?(seed_lessons(all))
   end
 
   defp seed?(seed, cap) do
