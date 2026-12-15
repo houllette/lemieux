@@ -138,6 +138,7 @@ defmodule Lemieux.Benchmark.Corpus.Review do
          true <- review["case_id"] == task.id,
          true <- review["task_sha256"] == task_digest(%{task | metadata: metadata}),
          true <- regression_passed?(review),
+         true <- reviewed_paths?(review, metadata),
          {:ok, snapshot} <- snapshot(task.cwd),
          true <- review["fixture_digest"] == WorkspaceSnapshot.digest(snapshot) do
       :ok
@@ -153,17 +154,51 @@ defmodule Lemieux.Benchmark.Corpus.Review do
            "regression" => broken
          },
          "expected_failure_exit_status" => expected,
+         "fixture_digest" => fixture,
          "reference_digest" => reference,
-         "regression_digest" => regression,
-         "regression_changed_paths" => [_ | _] = paths,
-         "changed_paths" => [_ | _] = changes
+         "regression_digest" => regression
        }) do
-    expected in 1..123 and reference != regression and paths -- changes == [] and
+    expected in 1..123 and sha256?(reference) and sha256?(regression) and
+      reference != fixture and reference != regression and
+      Enum.all?([untouched, repaired, broken], &measured?/1) and
       status(untouched, repaired, expected) == "passed" and
       status(broken, repaired, expected) == "passed"
   end
 
   defp regression_passed?(_), do: false
+
+  # A checksum can be recomputed after dropping a control's measurements.
+  # Enforce the same evidence shape the grader issued before trusting it.
+  defp measured?(%{
+         "exit_status" => exit,
+         "duration_ms" => duration,
+         "output_sha256" => output,
+         "output_bytes" => bytes
+       })
+       when is_integer(exit) and is_integer(duration) and duration >= 0 and
+              is_integer(bytes) and bytes >= 0,
+       do: sha256?(output)
+
+  defp measured?(_), do: false
+
+  defp sha256?(digest), do: is_binary(digest) and Regex.match?(~r/\A[0-9a-f]{64}\z/, digest)
+
+  # A regression may restore the untouched fixture, but it can only change
+  # paths the repair changed. The same limits apply when reading a receipt.
+  defp reviewed_paths?(
+         %{
+           "allowed_changed_paths" => recorded,
+           "changed_paths" => changes,
+           "regression_changed_paths" => paths
+         },
+         %{"status" => "promoted", "safety" => %{"allowed_changed_paths" => allowed}}
+       )
+       when is_list(changes) and is_list(paths) do
+    allowed_paths(allowed) == :ok and Enum.sort(allowed) == recorded and
+      approved_changes(changes, allowed) == :ok and approved_changes(paths, changes) == :ok
+  end
+
+  defp reviewed_paths?(_, _), do: false
 
   # GNU timeout reserves 124-127. Higher statuses can indicate signals
   # such as a container memory limit. None demonstrate a test failure.
