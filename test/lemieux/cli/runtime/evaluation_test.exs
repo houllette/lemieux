@@ -43,6 +43,9 @@ defmodule Lemieux.CLI.Runtime.EvaluationTest do
     assert evaluated.harness == ordinary.harness
     assert evaluated.qualification["lane"] == "effective_lmx"
     assert evaluated.qualification["control"]["system"] =~ "Always explain the test result."
+    code = evaluated.qualification["control"]["code"]
+    assert code == evaluated.qualification["effective"]["code"]
+    assert Enum.all?(~w(lemieux req_llm llm_db), &code[&1]["complete"])
     assert :ok == Evaluation.verify(evaluated.qualification)
     assert Evaluation.compatible?(evaluated.qualification, evaluated.qualification)
   end

@@ -140,14 +140,11 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
       options
       | web_search: nil,
         config: %Config{
-          # These five arms own their frozen lesson/exposure and refinement
+          # These arms own their frozen lesson/exposure and refinement
           # pipeline. Do not also run ordinary-use recall inside the disabled
           # control or a probe. The stock lane is measured by the separate
           # product stream using its actual private store and assembly.
-          settings: %{
-            "learning" => false,
-            "capture" => capture_settings(config, fixture)
-          }
+          settings: qualification_settings(config, fixture)
         }
     }
 
@@ -283,6 +280,18 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
       }),
       store
     )
+  end
+
+  defp qualification_settings(config, fixture) do
+    settings = %{"learning" => false, "capture" => capture_settings(config, fixture)}
+
+    # The lease is a copy without Git metadata. Asking the BEAM host for
+    # git status here can disclose the repository holding the private replay
+    # directory. An unrelated edit there once changed the control digest
+    # between lease acquisition and dispatch of the same probe.
+    if config.isolated,
+      do: Map.put(settings, "disabled_extensions", ["environment_context"]),
+      else: settings
   end
 
   defp capture_settings(config, fixture) do

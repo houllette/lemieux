@@ -52,6 +52,7 @@ defmodule Lemieux.CLI.Learning.Retention do
 
       {:ok,
        control
+       |> Map.delete("delivery")
        |> Map.put("blocked", Enum.uniq(control["blocked"] ++ ids))
        |> Map.put("last", receipt)}
     end

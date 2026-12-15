@@ -70,12 +70,7 @@ defmodule Lemieux.CLI.Learning.RefinementLesson do
                }
              ]
            }) do
-      options = receipt["selected_profile"]["options"]
-
-      guidance =
-        (options["system"] || "") <>
-          "\nTool descriptions: " <>
-          JSON.encode!(options["tool_descriptions"] || %{})
+      {applicability, mechanism} = description(receipt, opts[:applicability])
 
       Lesson.new(bundle, %{reference.sha256 => bytes}, %{
         "key" => "refinement-" <> receipt["sha256"],
@@ -86,10 +81,8 @@ defmodule Lemieux.CLI.Learning.RefinementLesson do
             do: "unconfirmed",
             else: "behavioral"
           ),
-        "applicability" => ["coding verification failure recovery repository workflow"],
-        "mechanism" =>
-          "Repeated task-local probes selected this profile under the recorded search policy. A verified tie is not a quality improvement. Recheck its assumptions on the new repository; it proves no transfer and grants no activation authority. Retained profile guidance: " <>
-            String.slice(guidance, 0, 2048),
+        "applicability" => applicability,
+        "mechanism" => mechanism,
         "supporting" => ["finding"],
         "contradicting" => [],
         "candidate_ids" => [],
@@ -104,5 +97,25 @@ defmodule Lemieux.CLI.Learning.RefinementLesson do
         "source_lessons" => Enum.map(Keyword.get(opts, :source_lessons, []), &Lesson.to_map/1)
       })
     end
+  end
+
+  # Ordinary recall projects the exact verified change from the artifact.
+  # Repeating a clipped profile here can cut a condition or negation in half.
+  defp description(_receipt, cues) when is_list(cues),
+    do:
+      {cues,
+       "Repeated local probes supported a change for one verification command. Check applicability."}
+
+  defp description(receipt, _) do
+    options = receipt["selected_profile"]["options"]
+
+    guidance =
+      (options["system"] || "") <>
+        "\nTool descriptions: " <>
+        JSON.encode!(options["tool_descriptions"] || %{})
+
+    {["coding verification failure recovery repository workflow"],
+     "Repeated task-local probes selected this profile under the recorded search policy. A verified tie is not a quality improvement. Recheck its assumptions on the new repository; it proves no transfer and grants no activation authority. Retained profile guidance: " <>
+       String.slice(guidance, 0, 2048)}
   end
 end

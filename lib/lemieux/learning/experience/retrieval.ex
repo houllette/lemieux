@@ -12,6 +12,9 @@ defmodule Lemieux.Learning.Experience.Retrieval do
   unique matching words, with fixed weights and id tie-breaking. Relevant
   rejected/contradicted lessons are counterexamples, never instructions; one
   result slot is reserved for the best counterexample when one exists.
+  With `:prefer_supported`, equally applicable lessons favor a supported
+  change over repeated observations before considering mechanism text. This
+  ranking has its own receipt identity. Frozen studies keep the original order.
 
   Inspection returns only a digested decision receipt. `retrieve/7` commits
   the complete source-case exposure before returning concise notes and bounded
@@ -108,7 +111,8 @@ defmodule Lemieux.Learning.Experience.Retrieval do
          {:ok, scan} <- scan(store, library, limits),
          {:ok, now} <- now(opts),
          {:ok, ranked, decisions} <- rank(scan.records, library["scope"], binding, terms, now) do
-      chosen = choose(ranked, limits[:max_results])
+      prefer_supported = Keyword.get(opts, :prefer_supported, false) == true
+      chosen = choose(ranked, limits[:max_results], prefer_supported)
       chosen_ids = Enum.map(chosen, & &1.lesson.id)
       decisions = Enum.map(decisions, &rank_decision(&1, chosen_ids))
       notes = Enum.map(chosen, &Evidence.note(&1.lesson, limits[:max_note_bytes]))
@@ -123,8 +127,8 @@ defmodule Lemieux.Learning.Experience.Retrieval do
 
         receipt =
           receipt(library, query, binding, limits, scan, chosen, decisions, content)
+          |> Map.put("retriever", retriever(prefer_supported))
           |> Map.put("at", DateTime.to_iso8601(now))
-          |> Map.delete("sha256")
           |> signed()
 
         result(receipt, notes, files, guards, chosen)
@@ -276,7 +280,7 @@ defmodule Lemieux.Learning.Experience.Retrieval do
                                                             {:ok, ranked, decisions} ->
       case qualify(record, scope, binding, terms, now, id in superseded) do
         {:ok, lesson, score, matches} ->
-          row = %{lesson: lesson, score: score}
+          row = %{lesson: lesson, score: score, matches: length(matches)}
           {:cont, {:ok, [row | ranked], [decision(id, "eligible", score, matches) | decisions]}}
 
         {:exclude, reason} ->
@@ -357,8 +361,16 @@ defmodule Lemieux.Learning.Experience.Retrieval do
 
   defp conflicts(error), do: error
 
-  defp choose(ranked, max_results) do
-    sorted = Enum.sort_by(ranked, &{-&1.score, &1.lesson.id})
+  defp retriever(false), do: "lemieux.lesson-retrieval/v1"
+  defp retriever(true), do: "lemieux.lesson-retrieval/supported-first/v1"
+
+  defp order(row, false), do: {-row.score, row.lesson.id}
+
+  defp order(row, true),
+    do: {-row.matches, row.lesson.outcome != "supported", -row.score, row.lesson.id}
+
+  defp choose(ranked, max_results, prefer_supported) do
+    sorted = Enum.sort_by(ranked, &order(&1, prefer_supported))
 
     case Enum.find(sorted, &(&1.lesson.outcome in ~w(rejected contradicted))) do
       nil ->
@@ -384,11 +396,10 @@ defmodule Lemieux.Learning.Experience.Retrieval do
   defp receipt(library, query, binding, limits, scan, chosen, decisions, files) do
     decisions = Enum.sort_by(decisions, & &1["id"])
 
-    signed(%{
+    %{
       "schema_version" => 1,
       "library_sha256" => library["sha256"],
       "scope" => library["scope"],
-      "retriever" => "lemieux.lesson-retrieval/v1",
       "query_sha256" => Contract.digest(query),
       "binding_sha256" => Contract.digest(binding),
       "status" => if(scan.stop, do: "incomplete", else: "complete"),
@@ -401,7 +412,7 @@ defmodule Lemieux.Learning.Experience.Retrieval do
       "omitted_decisions" => max(length(decisions) - limits[:max_decisions], 0),
       "selected" => Enum.map(chosen, &%{"id" => &1.lesson.id, "sha256" => &1.lesson.sha256}),
       "evidence_sha256" => Contract.digest(files)
-    })
+    }
   end
 
   defp complete(%{"status" => "complete"}), do: :ok

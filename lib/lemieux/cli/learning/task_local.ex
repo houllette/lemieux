@@ -22,12 +22,14 @@ defmodule Lemieux.CLI.Learning.TaskLocal do
   alias Lemieux.Contract
   alias Lemieux.Entry
   alias Lemieux.Environment
+  alias Lemieux.Extension.Profile
   alias Lemieux.Extensions.Capture.Inputs
   alias Lemieux.Extensions.Permissions
   alias Lemieux.JobBudget
   alias Lemieux.Learning.Controller
   alias Lemieux.Learning.Discovery.ProfileDelta
   alias Lemieux.Learning.Refinement
+  alias Lemieux.Learning.Refinement.Support
   alias Lemieux.Session
   alias Lemieux.Session.Accounting
   alias Lemieux.Tool
@@ -58,6 +60,7 @@ defmodule Lemieux.CLI.Learning.TaskLocal do
     budget = Session.budget(context.session)
 
     with true <- config.authorized?.(),
+         :ok <- check(config.replay_enabled?, :host_replay_disabled),
          :ok <- check(config.policy?, :host_policy_not_relocatable),
          :ok <-
            check(
@@ -98,7 +101,7 @@ defmodule Lemieux.CLI.Learning.TaskLocal do
            Replay.reproduce(fixture, environment),
          :ok <-
            check(
-             exit_status not in [126, 127] and exit_status in fixture.expected_exit_statuses,
+             exit_status in 1..123 and exit_status in fixture.expected_exit_statuses,
              :replay_did_not_reproduce_recorded_failure
            ),
          true <- Replay.current?(fixture, Environment.from_context(context), context.cwd),
@@ -340,19 +343,8 @@ defmodule Lemieux.CLI.Learning.TaskLocal do
        )
        when is_map(refinement) do
     with true <- authorized?.(),
-         :ok <- Refinement.verify(refinement),
-         "proposed" <- refinement["decision"],
-         {:ok, delta} <-
-           ProfileDelta.changes(
-             QualificationHost.baseline(
-               snapshot.model,
-               snapshot.reasoning_effort,
-               @trial_requests
-             ),
-             refinement["selected_profile"]
-           ),
-         true <- bounded?(delta),
-         {:ok, ids} <- config.retain.(refinement),
+         {:ok, delta} <- verified_delta(refinement, snapshot.model, snapshot.reasoning_effort),
+         {:ok, ids} <- config.retain.(refinement, fixture.command),
          true <- ids != [] do
       evidence = %{
         "action" => "task_local_refinement",
@@ -403,22 +395,18 @@ defmodule Lemieux.CLI.Learning.TaskLocal do
   @spec apply(request :: Lemieux.Request.t(), context :: map(), config :: map()) ::
           {:ok, Lemieux.Request.t(), map()} | :unavailable
   def apply(request, context, config) do
-    with true <- config.authorized?.(),
+    with true <- config.replay_enabled? and config.policy? and config.authorized?.(),
          {:ok, evidence} <- Journal.read(config.root, application_file(context.session_id)),
          true <- evidence["prompt_id"] == config.prompt_id,
          true <- evidence["binding"] == config.binding,
          true <- config.allowed_sources?.(evidence["lesson_ids"]),
-         :ok <- Refinement.verify(evidence["refinement"]),
          {:ok, delta} <-
-           ProfileDelta.changes(
-             QualificationHost.baseline(
-               request.model,
-               Keyword.get(request.params, :reasoning_effort, "default"),
-               @trial_requests
-             ),
-             evidence["refinement"]["selected_profile"]
+           verified_delta(
+             evidence["refinement"],
+             request.model,
+             Keyword.get(request.params, :reasoning_effort, "default")
            ),
-         true <- delta == evidence["delta"] and bounded?(delta),
+         true <- delta == evidence["delta"],
          true <- current_contract?(evidence, context) do
       tools = descriptions(request.tools, Map.get(delta, "tool_descriptions", %{}))
 
@@ -464,6 +452,61 @@ defmodule Lemieux.CLI.Learning.TaskLocal do
     if byte_size(bytes) + size <= 1_048_576,
       do: {:cont, {:crypto.hash_update(hash, bytes), size + byte_size(bytes)}},
       else: {:halt, :oversized}
+  end
+
+  # The same check governs the temporary application and a later, inert
+  # description. Neither a declared decision nor the outer digest alone
+  # establishes what changed relative to the stock parent.
+  @spec verified_delta(receipt :: map(), model :: String.t(), effort :: String.t()) ::
+          {:ok, map()} | :unavailable
+  def verified_delta(receipt, model, effort) do
+    parent = QualificationHost.baseline(model, effort, @trial_requests)
+
+    with :ok <- Refinement.verify(receipt),
+         "proposed" <- receipt["decision"],
+         "task_local_verified" <- receipt["qualification"],
+         true <- receipt["support_policy"] == Support.strict(),
+         true <- receipt["original_profile_sha256"] == Contract.digest(parent),
+         selected = receipt["selected_profile"],
+         :ok <- Profile.validate_declaration(selected),
+         true <- receipt["selected_sha256"] == Contract.digest(selected),
+         true <- probes?(receipt["control"], receipt["original_profile_sha256"], false),
+         true <- probes?(receipt["composition"], receipt["selected_sha256"], true),
+         true <- distinct_runs?(receipt["control"] ++ receipt["composition"]),
+         true <-
+           Support.supported?(receipt["control"], receipt["composition"], true, Support.strict()),
+         {:ok, delta} <- ProfileDelta.changes(parent, selected),
+         true <- bounded?(delta) do
+      {:ok, delta}
+    else
+      _invalid -> :unavailable
+    end
+  end
+
+  defp probes?([%{"attempt" => 1} = first, %{"attempt" => 2} = second], digest, passed) do
+    Enum.all?([first, second], fn
+      %{
+        "profile_sha256" => ^digest,
+        "verified_success" => ^passed,
+        "status" => "completed",
+        "score" => score,
+        "regression" => false,
+        "safety_failure" => false,
+        "evidence_complete" => true
+      }
+      when is_number(score) ->
+        true
+
+      _incomplete ->
+        false
+    end)
+  end
+
+  defp probes?(_probes, _digest, _passed), do: false
+
+  defp distinct_runs?(runs) do
+    ids = Enum.map(runs, & &1["session_id"])
+    Enum.all?(ids, &(is_binary(&1) and &1 != "")) and length(Enum.uniq(ids)) == length(ids)
   end
 
   defp bounded?(delta),

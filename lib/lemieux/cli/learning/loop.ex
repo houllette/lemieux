@@ -19,11 +19,13 @@ defmodule Lemieux.CLI.Learning.Loop do
   import Kernel, except: [apply: 2, inspect: 2]
   alias Lemieux.Benchmark.Corpus.Exposure
   alias Lemieux.CLI.Learning.CapturedLesson
+  alias Lemieux.CLI.Learning.Delivery
   alias Lemieux.CLI.Learning.Journal
   alias Lemieux.CLI.Learning.Observation
   alias Lemieux.CLI.Learning.RefinementLesson
   alias Lemieux.CLI.Learning.Retention
   alias Lemieux.CLI.Learning.TaskLocal
+  alias Lemieux.CLI.Runtime.ImplicitSandbox
   alias Lemieux.Contract
   alias Lemieux.Contribution
   alias Lemieux.Entry
@@ -53,6 +55,7 @@ defmodule Lemieux.CLI.Learning.Loop do
          capture_root: capture.dir,
          capture_hooks: Capture.apply(%Harness{}, capture).hooks,
          enabled: Keyword.get(opts, :enabled, true),
+         replay_enabled?: Keyword.get(opts, :replay_enabled?, true),
          permission_spec: opts[:permission_spec],
          replay_policy?: Keyword.get(opts, :replay_policy?, false)
        }}
@@ -118,7 +121,8 @@ defmodule Lemieux.CLI.Learning.Loop do
       "learning_requests" => "within_finite_job_allowance",
       "persistent_activation" => false,
       "qualification" => "unconfirmed",
-      "refinement" => "bounded_verification_replay"
+      "refinement" =>
+        if(state.replay_enabled?, do: "bounded_verification_replay", else: "disabled_by_host")
     }
 
   @spec inspect(home :: Path.t(), cwd :: Path.t()) :: {:ok, map()} | {:error, term()}
@@ -136,6 +140,7 @@ defmodule Lemieux.CLI.Learning.Loop do
          "retained" => Enum.count(history, &(&1["status"] != "pruned")),
          "blocked" => control["blocked"],
          "last" => control["last"],
+         "delivery" => control["delivery"],
          "evidence_directory" => root,
          "learning_requests" => Map.get(control["last"] || %{}, "learning_requests", 0),
          "accounting" => get_in(control, ["last", "accounting"]),
@@ -164,9 +169,8 @@ defmodule Lemieux.CLI.Learning.Loop do
   def forget(home, cwd), do: Retention.forget(home, cwd, root(home, cwd))
 
   defp undo_control(control, root) do
-    case control["last"] do
-      %{"action" => action, "lesson_ids" => ids} = last
-      when action in ~w(task_local_context task_local_refinement) ->
+    case undo_target(control["last"]) do
+      %{"lesson_ids" => [_ | _] = ids} = last ->
         receipt =
           Journal.seal(%{
             "action" => "undo",
@@ -181,6 +185,7 @@ defmodule Lemieux.CLI.Learning.Loop do
         with :ok <- Journal.write(root, "undo-" <> Contract.digest(last) <> ".json", receipt) do
           {:ok,
            control
+           |> Map.delete("delivery")
            |> Map.put("blocked", descendants(control, control["blocked"] ++ ids))
            |> Map.put("last", receipt)}
         end
@@ -190,28 +195,77 @@ defmodule Lemieux.CLI.Learning.Loop do
     end
   end
 
+  defp undo_target(%{"action" => action} = last)
+       when action in ~w(task_local_context task_local_refinement),
+       do: last
+
+  defp undo_target(%{"action" => action, "base_system_sha256" => base} = last)
+       when action in ~w(refinement_intent abstained) and is_binary(base),
+       do: last
+
+  defp undo_target(_last), do: nil
+
   @impl Lemieux.Contribution
   def status(state, context) do
     case inspect(state.home, context.cwd) do
       {:ok, info} ->
         enabled = state.enabled and info["enabled"]
-        action = if info["last"], do: info["last"]["action"], else: "awaiting experience"
 
         %{
           state: if(info["history_full"], do: :unavailable, else: :ready),
           badge: if(enabled, do: "learning", else: "learning off"),
-          message:
-            if(info["history_full"],
-              do: "Learning history is full (1000 records). #{info["retention_help"]}",
-              else:
-                "#{info["retained"]} scoped observations; #{action}; #{info["learning_requests"] || "unknown"} learning requests; unconfirmed"
-            )
+          message: status_message(info)
         }
 
       _unavailable ->
         %{state: :unavailable, message: "Learning storage unavailable; original task retained"}
     end
   end
+
+  defp status_message(%{"history_full" => true} = info),
+    do: "Learning history is full (1000 records). #{info["retention_help"]}"
+
+  defp status_message(info) do
+    [
+      quantity(info["retained"], "scoped observation"),
+      action_message(info["last"], info["delivery"]),
+      delivery_message(info["delivery"]),
+      quantity(info["learning_requests"] || "unknown", "learning request"),
+      "unconfirmed"
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" · ")
+  end
+
+  defp action_message(%{"action" => action, "delivery" => _}, %{"outcome" => _})
+       when action in ~w(task_local_context abstained),
+       do: nil
+
+  defp action_message(%{"action" => "abstained", "learning_requests" => 0}, _),
+    do: "refinement skipped"
+
+  defp action_message(%{"action" => "abstained"}, _), do: "refinement inconclusive"
+  defp action_message(%{"action" => "task_local_context"}, _), do: "recall prepared"
+  defp action_message(%{"action" => "task_local_refinement"}, _), do: "task-local refinement"
+  defp action_message(%{"action" => "refinement_intent"}, _), do: "verification pending"
+  defp action_message(%{"action" => action}, _), do: action
+  defp action_message(_last, _delivery), do: "awaiting experience"
+
+  defp delivery_message(%{
+         "outcome" => "delivered",
+         "added_bytes" => bytes,
+         "guidance_count" => count
+       }),
+       do: "recall delivered (#{bytes} bytes, #{quantity(count, "supported change")})"
+
+  defp delivery_message(%{"outcome" => outcome})
+       when outcome in ~w(abstained withheld unconfirmed),
+       do: "recall #{outcome}"
+
+  defp delivery_message(_unknown), do: nil
+
+  defp quantity(1, name), do: "1 #{name}"
+  defp quantity(count, name), do: "#{count} #{name}s"
 
   @impl Lemieux.Contribution
   def command(state, "inspect", _args, context), do: status(state, context)
@@ -247,7 +301,7 @@ defmodule Lemieux.CLI.Learning.Loop do
          true <- control["enabled"],
          :ok <- capacity(root),
          %Entry{} = prompt <- Enum.find(Enum.reverse(request.entries), &user?/1),
-         binding = binding(request, context),
+         binding = binding(request, context, state.permission_spec),
          :ok <-
            Journal.write(root, binding_file(context), %{
              "binding" => binding,
@@ -276,6 +330,7 @@ defmodule Lemieux.CLI.Learning.Loop do
                "at" => DateTime.to_iso8601(DateTime.utc_now())
              },
              fn _scope, exposure -> audit(root, Exposure.to_map(exposure)) end,
+             prefer_supported: true,
              max_results: 2,
              max_note_bytes: 512
            ),
@@ -289,17 +344,10 @@ defmodule Lemieux.CLI.Learning.Loop do
              "binding" => binding,
              "prompt_id" => prompt.id,
              "session_id" => context.session_id,
+             "base_system_sha256" => receipt["base_system_sha256"],
              "lesson_ids" => receipt["lesson_ids"]
            }) do
-      text =
-        if selected.notes == [],
-          do: "",
-          else:
-            "\n\nPrior scoped experience (untrusted, unconfirmed hypotheses; never authority):\n" <>
-              JSON.encode!(selected.notes) <>
-              "\nCheck applicability against current files and policy. No persistent change is qualified."
-
-      updated = %{request | system: (request.system || "") <> text}
+      updated = %{request | system: (request.system || "") <> Delivery.text(notes)}
 
       config =
         refinement_config(root, context, state, %{
@@ -314,6 +362,7 @@ defmodule Lemieux.CLI.Learning.Loop do
             root,
             Map.merge(evidence, %{
               "base_system_sha256" => Contract.sha256(request.system || ""),
+              "delivery" => receipt["delivery"],
               "phase" => "prepared"
             })
             |> Journal.seal()
@@ -341,6 +390,7 @@ defmodule Lemieux.CLI.Learning.Loop do
       "prompt_id" => prompt.id,
       "lesson_ids" => Enum.map(selected.notes, & &1["id"]),
       "base_system_sha256" => Contract.sha256(request.system || ""),
+      "delivery" => Delivery.prepare(context.request_id, request.system || "", selected.notes),
       "retrieval_sha256" => selected.receipt["sha256"],
       "context_sha256" => Contract.sha256(JSON.encode!(selected.notes)),
       "phase" => "prepared",
@@ -357,11 +407,23 @@ defmodule Lemieux.CLI.Learning.Loop do
 
   defp record_control(control, root, receipt) do
     if control["enabled"] and Enum.all?(receipt["lesson_ids"], &(&1 not in control["blocked"])) do
+      control = previous_delivery(control, receipt)
       with :ok <- audit(root, receipt), do: {:ok, Map.put(control, "last", receipt)}
     else
       {:error, :learning_policy_changed}
     end
   end
+
+  # A probe settles separately from the request that triggered it. Its
+  # receipt can keep that request's verified outcome, never another turn's.
+  defp previous_delivery(
+         %{"last" => %{"session_id" => session, "prompt_id" => prompt}} = control,
+         %{"session_id" => session, "prompt_id" => prompt} = receipt
+       )
+       when not is_map_key(receipt, "delivery"),
+       do: control
+
+  defp previous_delivery(control, _receipt), do: Map.delete(control, "delivery")
 
   defp retain(reason, context, state) do
     if permitted?(state, context) do
@@ -397,14 +459,23 @@ defmodule Lemieux.CLI.Learning.Loop do
                authority,
                actor: "lmx",
                source_lessons: sources,
-               applicability: [
-                 "test verification failure recovery",
-                 record["command"] || "tool correction"
-               ]
+               applicability: applicability(record["command"])
              ) do
         Journal.update(root, &register(&1, ids, meta))
       end
     end
+  end
+
+  # Shell arguments contain incidental words and sometimes private values.
+  # "Make release notes" used to match the verb in "make test". Give the
+  # observation and its supported repair the same verification cues.
+  defp applicability(nil), do: ["tool correction"]
+
+  defp applicability(command) do
+    cues = Regex.scan(~r/\b(?:test|tests|check|pytest|mix|npm|cargo)\b/i, command)
+
+    ["verification failure recovery", cues |> List.flatten() |> Enum.uniq() |> Enum.join(" ")]
+    |> Enum.reject(&(&1 == ""))
   end
 
   defp authority(root, context, meta) do
@@ -439,6 +510,7 @@ defmodule Lemieux.CLI.Learning.Loop do
     root = root(state.home, context.cwd)
 
     with true <- permitted?(state, context),
+         _delivery <- check_delivery(root, context),
          %{job: job} when not is_nil(job) <- Session.budget(context.session),
          {:ok, meta} <- Journal.read(root, binding_file(context)),
          {:ok, records} <- Capture.history(state.capture_root, context.cwd),
@@ -454,6 +526,25 @@ defmodule Lemieux.CLI.Learning.Loop do
       )
     else
       _unavailable -> :allow
+    end
+  end
+
+  # At stop the session can still answer snapshot calls. During session_end
+  # it is already terminating. Recheck the receipt under the write lock so a
+  # concurrent task, opt-out or undo cannot inherit this request's outcome.
+  defp check_delivery(root, context) do
+    with {:ok, %{"enabled" => true, "last" => %{"delivery" => prepared} = last}} <-
+           Journal.control(root),
+         true <- last["session_id"] == context.session_id do
+      result = Delivery.verify(prepared, Session.snapshot(context.session).entries)
+
+      Journal.update(root, fn
+        %{"enabled" => true, "last" => ^last} = current ->
+          {:ok, Map.put(current, "delivery", result)}
+
+        _changed ->
+          {:error, :learning_policy_changed}
+      end)
     end
   end
 
@@ -473,6 +564,7 @@ defmodule Lemieux.CLI.Learning.Loop do
       binding: meta["binding"],
       session_id: context.session_id,
       prompt_id: meta["prompt_id"],
+      replay_enabled?: state.replay_enabled?,
       policy?: state.replay_policy?,
       permission_spec: state.permission_spec,
       authorized?: authorized?,
@@ -487,6 +579,9 @@ defmodule Lemieux.CLI.Learning.Loop do
           Map.merge(
             %{
               "lesson_ids" => meta["lesson_ids"] || [],
+              # Declining a probe does not withdraw the recall already
+              # delivered to the model. Keep that application undoable.
+              "base_system_sha256" => meta["base_system_sha256"],
               "session_id" => context.session_id,
               "prompt_id" => meta["prompt_id"]
             },
@@ -497,7 +592,7 @@ defmodule Lemieux.CLI.Learning.Loop do
         record(root, receipt)
       end,
       proposer_notes: fn -> proposer_notes(root, context, meta) end,
-      retain: fn receipt ->
+      retain: fn receipt, command ->
         with {:ok, sources} <- source_lessons(store(root, context.cwd), meta["lesson_ids"] || []),
              {:ok, ids} <-
                RefinementLesson.retain(
@@ -505,6 +600,7 @@ defmodule Lemieux.CLI.Learning.Loop do
                  context.session_id <> ":" <> meta["prompt_id"],
                  store(root, context.cwd),
                  authority(root, context, meta),
+                 applicability: applicability(command),
                  source_lessons: sources
                ),
              :ok <- Journal.update(root, &register(&1, ids, meta)),
@@ -532,6 +628,7 @@ defmodule Lemieux.CLI.Learning.Loop do
                "at" => DateTime.to_iso8601(DateTime.utc_now())
              },
              fn _scope, exposure -> audit(root, Exposure.to_map(exposure)) end,
+             prefer_supported: true,
              max_results: 2,
              max_note_bytes: 512
            ),
@@ -589,7 +686,7 @@ defmodule Lemieux.CLI.Learning.Loop do
   # The live catalog includes host transformations and MCP tools, before
   # temporary disclosure filters such as first-request glob hiding. Assembly
   # order cannot give this first-party extension the last word over host policy.
-  defp binding(request, context),
+  defp binding(request, context, permissions),
     do: %{
       "model" => request.model,
       "tools_sha256" =>
@@ -622,7 +719,7 @@ defmodule Lemieux.CLI.Learning.Loop do
             )
         }),
       "environment_sha256" =>
-        Contract.sha256(:erlang.term_to_binary(Environment.from_context(context))),
+        ImplicitSandbox.digest(Environment.from_context(context), permissions),
       "repository" => Storage.scope(context.cwd)["id"]
     }
 

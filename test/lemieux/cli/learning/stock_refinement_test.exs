@@ -10,6 +10,7 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
+  alias Lemieux.Tool
   @moduletag :tmp_dir
   @moduletag skip: System.get_env("LEMIEUX_TEST_CONTAINERS") != "1"
   @moduletag timeout: :timer.minutes(3)
@@ -21,20 +22,7 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
     File.write!(Path.join(cwd, "value"), "broken")
     File.write!(Path.join(cwd, "Makefile"), "test:\n\t@test \"$$(cat value)\" = fixed\n")
 
-    {:ok, options} =
-      Options.parse([
-        "--model",
-        "test:model",
-        "--no-delegate",
-        "--no-web-fetch",
-        "--no-project-mcp",
-        "--no-sandbox",
-        "--permission-mode",
-        "off"
-      ])
-
-    options = %{options | config: %Config{settings: %{}}}
-    options = put_in(options.host.state_dir, Path.join(dir, "personal"))
+    options = options(:run, Path.join(dir, "personal"))
     supervisor = :"stock_refinement_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: supervisor})
 
@@ -50,12 +38,35 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
     %{options: options, host: host, cwd: cwd}
   end
 
+  defp options(command, home) do
+    {:ok, options} =
+      Options.parse(
+        [
+          "--config",
+          "none",
+          "--model",
+          "test:model",
+          "--no-delegate",
+          "--no-web-fetch",
+          "--no-project-mcp",
+          "--no-sandbox",
+          "--permission-mode",
+          "off"
+        ],
+        command: command
+      )
+
+    options = %{options | config: %Config{settings: %{}}}
+    put_in(options.host.state_dir, home)
+  end
+
   test "ordinary CLI and interactive assembly probe, apply, retain and undo one bounded refinement",
        ctx do
-    for interactive <- [false, true] do
+    for command <- [:run, :tui] do
+      interactive = command == :tui
       home = ctx.options.host.state_dir <> "-#{interactive}"
-      options = ctx.options
-      options = put_in(options.host.state_dir, home)
+      options = options(command, home)
+      assert options.host.agent_memory == if(interactive, do: :session, else: :off)
       File.write!(Path.join(ctx.cwd, "value"), "broken")
 
       training =
@@ -71,6 +82,7 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
         )
 
       assert {:ok, _} = Session.await(first, "Investigate the failing test", timeout: :infinity)
+      assert Enum.any?(Session.catalog(first), &(Tool.name(&1) == "agent_memory")) == interactive
       GenServer.stop(first)
       assert File.read!(Path.join(ctx.cwd, "value")) == "broken"
 
@@ -110,25 +122,69 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
       assert slots >= info["learning_requests"]
       GenServer.stop(second)
 
-      assert :ok = Loop.undo(home, ctx.cwd)
-      assert {:ok, undone} = Loop.inspect(home, ctx.cwd)
-      assert undone["blocked"] != []
-      provider = Scripted.new([Scripted.complete("ordinary", usage: usage())])
-
-      {:ok, third} =
-        Runtime.start_session(
-          options,
-          Keyword.merge(ctx.host, provider: provider, interactive?: interactive)
-        )
-
-      assert {:ok, _} =
-               Session.await(third, "Investigate the recurring failing test", timeout: :infinity)
-
-      assert [request] = Scripted.requests(provider)
-      refute request.system =~ @guidance
-      GenServer.stop(third)
+      verify_transfer(ctx, options, interactive)
       assert Lemieux.sessions(ctx.host[:supervisor]) == []
     end
+  end
+
+  defp verify_transfer(ctx, options, interactive) do
+    home = options.host.state_dir
+    value = Path.join(ctx.cwd, "value")
+    File.write!(value, "broken")
+    related = "Repair the next failing make test"
+    host = Keyword.put(ctx.host, :interactive?, interactive)
+
+    [unrelated] = follow_up(options, host, "Make a summary of the release notes")
+    refute unrelated.system =~ "Prior scoped experience"
+
+    assert :ok = Loop.set_enabled(home, ctx.cwd, false)
+    [withheld] = follow_up(options, host, related)
+    refute withheld.system =~ String.trim(@guidance)
+    assert File.read!(value) == "broken"
+    assert :ok = Loop.set_enabled(home, ctx.cwd, true)
+
+    [first | rest] = follow_up(options, host, related)
+    assert first.system =~ "Prior scoped experience"
+    assert first.system =~ String.trim(@guidance)
+    refute first.system =~ "Portable baseline"
+    refute first.system =~ @guidance
+    assert first.system =~ ~s("transfer":"unassessed")
+    assert File.read!(value) == "fixed"
+    assert {_, 0} = System.cmd("make", ["test"], cd: ctx.cwd)
+
+    assert Enum.any?(List.last(rest).entries, fn entry ->
+             entry.type == :tool_result and entry.payload["call_id"] == "verify-repair" and
+               entry.payload["error"] != true
+           end)
+
+    assert {:ok, info} = Loop.inspect(home, ctx.cwd)
+    assert info["last"]["action"] == "task_local_context"
+    assert info["last"]["learning_requests"] == 0
+    assert info["delivery"]["outcome"] == "delivered"
+    assert info["delivery"]["guidance_count"] == 1
+    assert :ok = Loop.undo(home, ctx.cwd)
+    assert {:ok, undone} = Loop.inspect(home, ctx.cwd)
+    assert undone["blocked"] != []
+    File.write!(value, "broken")
+    [withdrawn] = follow_up(options, host, related)
+    refute withdrawn.system =~ String.trim(@guidance)
+    assert File.read!(value) == "broken"
+  end
+
+  # The third task has no experiment allowance. Its only way to decide on a
+  # repair is the actual note visible at the provider boundary.
+  defp follow_up(options, host, prompt) do
+    response = fn request ->
+      if request.system =~ String.trim(@guidance),
+        do: guided(request),
+        else: Scripted.complete("ordinary", usage: usage())
+    end
+
+    provider = Scripted.new(List.duplicate(response, 5))
+    {:ok, session} = Runtime.start_session(options, Keyword.put(host, :provider, provider))
+    assert {:ok, _} = Session.await(session, prompt, timeout: :infinity)
+    GenServer.stop(session)
+    Scripted.requests(provider)
   end
 
   @tag capture_log: true
@@ -155,6 +211,17 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
 
     id = Session.id(session)
     assert :ok = Session.prompt(session, "Investigate the failing test")
+
+    assert_receive {:lemieux, ^id,
+                    {:entry,
+                     %{
+                       type: :extension_state,
+                       payload: %{
+                         "namespace" => "lmx.learning.refinement",
+                         "value" => %{"complete" => false}
+                       }
+                     }}}
+
     assert_receive {:probe_running, request}
     monitor = Process.monitor(request)
     assert :ok = Session.cancel(session)

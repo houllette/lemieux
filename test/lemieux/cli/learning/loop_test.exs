@@ -4,11 +4,25 @@ defmodule Lemieux.CLI.Learning.LoopTest do
   alias Lemieux.CLI.Learning.Loop
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
+  alias Lemieux.Environment.Sandbox
   alias Lemieux.Extensions.Capture
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
   @moduletag :tmp_dir
+
+  defmodule Withhold do
+    @behaviour Lemieux.Extension
+    @impl true
+    def apply(harness, _) do
+      Lemieux.Harness.append_hooks(harness,
+        prepare_next_turn: fn request, _ ->
+          base = request.system |> String.split("\n\nPrior scoped experience") |> hd()
+          {:ok, %{request | system: base}}
+        end
+      )
+    end
+  end
 
   setup %{tmp_dir: dir} do
     cwd = Path.join(dir, "workspace")
@@ -77,9 +91,80 @@ defmodule Lemieux.CLI.Learning.LoopTest do
       assert status["last"]["action"] == "task_local_context"
       assert status["last"]["learning_requests"] == 0
       assert status["last"]["exposure_sha256"]
+      assert status["delivery"]["outcome"] == "delivered"
+      assert status["delivery"]["request_id"] == request.context.request_id
+      assert status["delivery"]["added_bytes"] > 0
+      assert status["delivery"]["guidance_count"] == 0
+      refute JSON.encode!(status["delivery"]) =~ "make test"
+      assert %{message: message} = inspect_command(ctx)
+      assert message =~ "recall delivered"
+      refute message =~ "task_local_context"
+      assert message =~ "#{status["delivery"]["added_bytes"]} bytes"
+      refute message =~ "make test"
       assert second_result = List.last(Scripted.requests(second)).system
       assert String.contains?(second_result, "Observed verification_recovery")
     end
+  end
+
+  test "a common verb from the old command alone does not make a task relevant", ctx do
+    train(ctx)
+    provider = Scripted.new([Scripted.complete("summary")])
+    run(ctx, provider, "Make a release summary", false)
+    [request] = Scripted.requests(provider)
+    refute request.system =~ "Prior scoped experience"
+    assert %{message: message} = inspect_command(ctx)
+    assert message =~ "recall abstained"
+    refute message =~ "abstained · recall abstained"
+  end
+
+  test "fresh default permission handles can recall in the same sandbox but not under a changed policy",
+       ctx do
+    %{options: options} = ctx
+    options = put_in(options.host.sandbox, nil)
+    options = put_in(options.host.permission_mode, "auto")
+    ctx = %{ctx | options: options}
+    {:ok, prepared} = Runtime.prepare(options, Keyword.put(ctx.host, :provider, Scripted.new([])))
+
+    if Sandbox.sandboxed?(prepared.harness.environment) do
+      train(ctx)
+      provider = Scripted.new([Scripted.complete("answer")])
+      run(ctx, provider, "Investigate the next failing test", false)
+      assert [request] = Scripted.requests(provider)
+      assert request.system =~ "Prior scoped experience"
+
+      changed = put_in(ctx.options.host.permission_mode, "read_only")
+      denied = Scripted.new([Scripted.complete("ordinary")])
+      run(changed, denied, "Investigate the next failing test", false)
+      assert [request] = Scripted.requests(denied)
+      refute request.system =~ "Prior scoped experience"
+    else
+      assert Enum.any?(prepared.harness.notices, &String.contains?(&1, "No OS sandbox"))
+    end
+  end
+
+  test "a later hook can withhold prepared notes and inspection reports that loss", ctx do
+    train(ctx)
+    provider = Scripted.new([Scripted.complete("answer")])
+
+    run(
+      %{ctx | host: Keyword.put(ctx.host, :extensions, [Withhold])},
+      provider,
+      "Investigate the next failing test",
+      false
+    )
+
+    assert [request] = Scripted.requests(provider)
+    refute request.system =~ "Prior scoped experience"
+    assert {:ok, info} = Loop.inspect(ctx.options.host.state_dir, ctx.cwd)
+    assert info["last"]["action"] == "task_local_context"
+    assert info["delivery"]["outcome"] == "withheld"
+    assert info["delivery"]["added_bytes"] == 0
+    assert inspect_command(ctx).message =~ "recall withheld"
+  end
+
+  defp inspect_command(ctx) do
+    state = %{home: ctx.options.host.state_dir, enabled: true}
+    Loop.command(state, "inspect", "", %{cwd: ctx.cwd})
   end
 
   test "undo restores the exact request base and keeps exposure audit", ctx do
@@ -319,6 +404,49 @@ defmodule Lemieux.CLI.Learning.LoopTest do
     assert length(File.ls!(evidence)) == 1000
   end
 
+  test "an equal-budget recall-only host can decline active replay without losing delivery",
+       ctx do
+    train(ctx)
+    File.write!(Path.join(ctx.cwd, "value"), "broken")
+    usage = [usage: %{"input_tokens" => 2, "output_tokens" => 2}]
+
+    provider =
+      Scripted.new([
+        Scripted.tool_call("check", "bash", %{"command" => "make test"}, usage),
+        Scripted.complete("observed", usage)
+      ])
+
+    host =
+      Keyword.merge(ctx.host,
+        provider: provider,
+        job_limits: [max_requests: 192],
+        max_requests: 8,
+        learning_replay: false
+      )
+
+    assert {:ok, session} = Runtime.start_session(ctx.options, host)
+    await_prompt(session, "Investigate the next failing test")
+    [first, _] = Scripted.requests(provider)
+    assert first.system =~ "Prior scoped experience"
+    assert Session.budget(session).job.requests == 2
+    GenServer.stop(session)
+    assert {:ok, info} = Loop.inspect(ctx.options.host.state_dir, ctx.cwd)
+    assert info["last"]["reason"] == "host_replay_disabled"
+    assert info["delivery"]["outcome"] == "delivered"
+    assert info["learning_requests"] == 0
+    assert inspect_command(ctx).message =~ "refinement skipped"
+
+    # A later decision to skip probing must not erase the original
+    # application. In particular, the new failure is derived from it.
+    base = first.system |> String.split("\n\nPrior scoped experience") |> hd()
+    assert :ok = Loop.undo(ctx.options.host.state_dir, ctx.cwd)
+    assert {:ok, after_undo} = Loop.inspect(ctx.options.host.state_dir, ctx.cwd)
+    assert after_undo["last"]["restored_system_sha256"] == Lemieux.Contract.sha256(base)
+    assert length(after_undo["blocked"]) == info["retained"]
+    assert is_nil(after_undo["delivery"])
+    assert {:error, :no_task_local_adaptation} = Loop.undo(ctx.options.host.state_dir, ctx.cwd)
+  end
+
   test "small, dollar-limited and unmeasured jobs abstain without extra requests", ctx do
     for {limits, measured?, reason} <- [
           {[max_requests: 124], true, "insufficient_frozen_experiment_allowance"},
@@ -350,6 +478,8 @@ defmodule Lemieux.CLI.Learning.LoopTest do
       assert {:ok, info} = Loop.inspect(ctx.options.host.state_dir, ctx.cwd)
       assert info["last"]["reason"] == reason
       assert info["learning_requests"] == 0
+      assert inspect_command(ctx).message =~ "refinement skipped"
+      refute inspect_command(ctx).message =~ "abstained · recall abstained"
       assert Session.budget(session).job.requests == 2
       GenServer.stop(session)
     end

@@ -11,6 +11,46 @@ defmodule Lemieux.Learning.Experience.RetrievalTest do
   @now ~U[2026-10-17 01:00:00Z]
   @query %{"task" => "repair the failing parser", "failure_cues" => ["check parser"]}
 
+  test "the stock ranking reserves negative evidence and favors a probe over repeated observations",
+       %{tmp_dir: dir} do
+    store = LessonFiles.new(dir, F.scope())
+    supported = F.lesson(%{"mechanism" => "Check the grammar first."})
+    rejected = F.lesson(%{"key" => "rejected", "outcome" => "rejected"})
+
+    observations =
+      for i <- 1..3 do
+        F.lesson(%{
+          "key" => "parser-#{i}",
+          "outcome" => "insufficient_evidence",
+          "qualification" => "unconfirmed"
+        })
+      end
+
+    for lesson <- [supported, rejected | observations],
+        do: assert(:ok = Lessons.append(store, lesson))
+
+    assert {:ok, library} = Retrieval.freeze(store, F.scope())
+
+    inspect = fn opts ->
+      assert {:ok, result} =
+               Retrieval.inspect(
+                 store,
+                 library,
+                 @query,
+                 F.context(),
+                 [now: @now, max_results: 2] ++ opts
+               )
+
+      {result["retriever"], Enum.map(result["selected"], & &1["id"])}
+    end
+
+    {historical, prior} = inspect.([])
+    refute supported.id in prior
+    {current, selected} = inspect.(prefer_supported: true)
+    refute current == historical
+    assert selected == [rejected.id, supported.id]
+  end
+
   test "filters before ranking and qualifies negative evidence without releasing full history", %{
     tmp_dir: dir
   } do
