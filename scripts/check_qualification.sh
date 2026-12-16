@@ -21,5 +21,8 @@ mix test.fast test/lemieux/learning/qualification_test.exs test/lemieux/learning
 # Recompute the recorded local comparisons with the current evaluator.
 # The verifier accepts only the exposed development claim and runs offline.
 mix run --no-start docs/qualification/2026-12-15-local-learning/verify.exs
+# Check the completed review against the original registration and cutoff.
+# This uses only the anonymous records and never collects new feedback.
+mix run --no-start docs/qualification/2026-12-15-feedback-cohort/verify.exs
 mix run scripts/qualify_learning_study.exs --research --stage mechanism --plan-only \
   --output "$output/registration"

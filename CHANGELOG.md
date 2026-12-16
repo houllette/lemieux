@@ -18,6 +18,11 @@ API.
   pinned local image and a deliberate regression. `lmx corpus cohort` checks
   consecutive feedback decisions. `lmx feedback --mine` reports interrupted
   or empty responses and accepts `--timeout-ms`.
+- When all development cases pass, discovery now recommends waiting for a
+  recurring failure. [Record the specific entry](docs/cli.md#anchored-feedback)
+  without inference and check the failure, repair and regression before
+  promotion. `--mine` rejects `--entry`, `--text`, `--scope` and `--standing-rule`
+  because those options were silently ignored during model review.
 - The [experimental learning study](docs/learning-qualification.md#does-updating-help-on-a-later-task)
   can compare updating against both frozen guidance and ordinary retrieval.
   The local development run found no improvement over controls.

@@ -1,5 +1,5 @@
-# One routine self-improvement cycle: search on a two-model portfolio, confirm
-# the best frontier member on each confirmation model, recommend.
+# A bounded experiment with two search models and a separate confirmation.
+# Run only when the development cases still distinguish the candidates.
 #
 #     mix lemieux.discovery.cycle examples/discovery/cycle.exs --allow-live
 #
@@ -104,7 +104,6 @@ seed =
     minimum_effect: 0.1
   ],
   brier_hold: 0.25,
-  # Across cycles: the ledger's spend in the window plus this cycle's worst
-  # case may not pass these, so a scheduled run cannot overspend unattended.
+  # Count previous spend in the window and the worst case for this cycle.
   allowance: %{"maximum_cost_usd" => 8.0, "maximum_tokens" => 60_000_000, "window_days" => 30}
 ]

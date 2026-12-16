@@ -276,8 +276,9 @@ any bundle; summaries and nested findings expose their transitive sources.
 Acceptance: curator authority closes before proposal; cross-tenant artifacts
 and cases cannot enter a bundle; optimizer/analyzer cannot change approved
 cases or read holdouts; exposure closure is deterministic and cycle-safe;
-exposed cases cannot later be relabeled hidden. Apply the 20-item curation
-test in the [roadmap](roadmap.md#acceptance-and-experiments-still-to-run) (V2).
+exposed cases cannot later be relabeled hidden. To qualify a new source of
+feedback, register a [separate 20-item review](reflection.md#review-consecutive-feedback).
+The [V2 review](roadmap.md#learning-decision) missed its target.
 
 ### H3: Durable isolated confirmation before discovery
 

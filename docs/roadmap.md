@@ -11,7 +11,7 @@ as [Proposing larger changes](../CONTRIBUTING.md#proposing-larger-changes)
 describes.
 
 What already works is described in the guides and module documentation; this
-page holds only what remains.
+page lists outstanding work and the evidence needed to revisit retired proposals.
 
 ## Release scope and qualification
 
@@ -30,8 +30,6 @@ These broader feature issues remain open after the 1.1 implementation work:
 | [Repository context #44](https://github.com/houllette/lemieux/issues/44) | The bounded read-only extension and syntax index ship; additional adapters, integrations and matched benefit evaluations remain. |
 | [Browser verification #45](https://github.com/houllette/lemieux/issues/45) | A supported browser workflow beyond the experimental example. |
 | [Tool programs #46](https://github.com/houllette/lemieux/issues/46) | A bounded execution capability and its policy/effect qualification. |
-| [Learning #47](https://github.com/houllette/lemieux/issues/47) and [qualification #79](https://github.com/houllette/lemieux/issues/79) | The complete research objective remains open. #79 gates claims of improved outcomes or economics; the stable runtime does not depend on such a claim. |
-| [Typed assets #80](https://github.com/houllette/lemieux/issues/80) and [qualified exports #81](https://github.com/houllette/lemieux/issues/81) | Further qualification and productization of experimental assets and packages. |
 
 Windows remains experimental. Platform signing, Linux arm64 binaries and the
 research acceptance items below retain their own completion criteria.
@@ -57,78 +55,53 @@ research acceptance items below retain their own completion criteria.
   agent faster or more accurate before widening what they may do (V3).
 - **Research tools.** Evaluate web research quality on tasks it has not
   seen (V6).
-- **Harness learning.** Confirm that a learned harness overlay generalizes to
-  new tasks and models before recommending regular self-improvement
-  cycles (V9). Ordinary CLI/TUI sessions now reuse scoped, unconfirmed
-  experience with inspect/undo/opt-out controls. Supported verification failures
-  can trigger a fixed isolated refinement inside an existing finite job allowance.
-  Independent efficacy, qualified persistent promotion and automatic selection
-  of new typed assets remain separate gates; scripted task-local replay is not
-  their qualification evidence.
-  The [1.1 qualification workflow](learning-qualification.md#planning-the-11-learning-work)
-  adds provider-free registration review, complete execution binding, actual
-  per-kind usage evidence and embedded export dependency checks. These checks
-  prepare the remaining work in #79–#81; they do not supply hosted confirmation.
-  The [selective follow-up](qualification/2026-11-06-rsi-selective/README.md)
-  records complete synthetic and Pint calibration, public/private verification
-  disagreement and no eligible mechanism trial. Stronger observable feedback
-  and reviewed case curation (V2) precede the next mechanism campaign; fresh,
-  adequately powered independent confirmation remains V9 work.
-  The [hosted pilot](qualification/2026-10-20-default-learning/README.md) records
-  stock-path reuse and the unresolved efficacy and recovery work for V2/V9.
-  The [staged study](qualification/2026-10-20-learning-study/README.md) adds
-  calibration, seeded stream comparisons, a pinned repository supplement and
-  explicit power requirements. Independent efficacy remains unestablished.
-  The [research sequence](qualification/2026-10-21-research-sequence/README.md)
-  adds whole-record reflection, an experience-withheld improver control and
-  separate quality/efficiency endpoints. Its hosted profile mechanism passed;
-  reviewed skills were applied, while helper execution and setting changes
-  were not demonstrated. These observations do not establish efficacy.
-  The [repository qualification](qualification/2026-10-23-repository-learning/README.md)
-  adds complete learned-skill export, a fresh native consumer and rollback,
-  measured v5 text-skill use, and an interrupted Pint calibration. Its expanded
-  accumulated allowance and interrupted attempts remain historical evidence.
-  The later selective follow-up uses its own bounded allowance. Capability
-  improvement and independent confirmation remain pending.
 
-## Acceptance and experiments still to run
+## Learning decision
 
-Each item needs new evidence. A previous run or a passing offline test does
-not qualify another model, account, runtime or deployment.
+[Learning #47](https://github.com/houllette/lemieux/issues/47) ends with a
+narrower scope. Keep [scoped recall, inspection, undo and opt-out](harness-learning.md#ordinary-use-experience-and-controls)
+in ordinary sessions. When a failure recurs,
+[record its entry and verify the repair](reflection.md#review-a-bounded-case).
+Keep the three reviewed cases for development regression checks.
 
-The [public-feedback follow-up](qualification/2026-11-06-rsi-feedback/README.md)
-adds matched failure/repair controls to case curation. Additive public checks
-detect an arithmetic regression in a retained Pint artifact, with a passing
-reviewed reference. Its capped hosted calibration completed both arms, which
-both passed public verification; the frozen selector admitted no mechanism
-target. This is one exposed development case, with no demonstrated learning
-benefit. Independent confirmation (V9) and #47, #79, #80 and #81 remain open.
+**V2 concluded below target.** The [prospective review](qualification/2026-12-15-feedback-cohort/README.md)
+approved 3 of 20 consecutive items against a minimum of 10. All three
+caught the reintroduced defect. Median review time per approval was
+5 minutes 4 seconds. We retired mining every session as a source for this
+corpus. Evaluating a different source would require a [new registration](reflection.md#review-consecutive-feedback)
+before collection. Do not pool selected cases with the completed review.
 
-The [December 15 local study](qualification/2026-12-15-local-learning/README.md)
-found that every control already solved the exposed tasks. The on-demand
-procedure and local archive are development demonstrations. Wider activation
-and a qualified export remain conditional on #79.
+**V9 stops before independent confirmation.** In the
+[local study](qualification/2026-12-15-local-learning/README.md), Qwen4
+solved all 48 repairs across six arms and all eight with a fixed instruction.
+Updating used more requests than disabled and no newly verified change
+transferred. There is no evidence here to recommend recurring campaigns,
+automatic selection or a qualified export. The on-demand procedure and
+package remain development examples.
 
-The [completed V2 review](qualification/2026-12-15-feedback-cohort/README.md)
-approved 3 of 20 consecutive items, below the required 10. All three caught
-their reintroduced defects. Median review time per approval was 5 minutes
-4 seconds. Retire mining every session as the proposed source of cases for
-this workflow. Keep bounded capture and recall. Review observed failures
-with reproducible checks, and register a fresh cohort before evaluating a
-different source. Resume #79 only when a recurring failure gives updated
-guidance a chance to change a later decision.
+Reconsider these proposals only if the evidence changes.
 
-| ID | What remains | What counts as done |
-| --- | --- | --- |
-| V1 | Independently confirm a revised recipe for the guided extension builder (`lmx --build-ext`). The current recipe was chosen on development cases and was never confirmed. | Freeze baseline, candidate, runtime, graders, fresh cases and budget before running; report both arms, failures, authoring cost, complete usage and exposure. See [confirmation](agent-extensions.md#confirmation-and-qualified-export). |
-| V2 | The first prospective review missed its target. Qualify a redesigned source separately before relying on it for cases. | Register the source and review 20 consecutive items. Approve at least ten distinct mechanical or environmental cases. Require median curation time per approval of at most 30 minutes and a detected regression for every approval. |
-| V3 | Show that delegation helps on tasks that challenge a parent with iterative shell access, across served models. | Meet the correctness, latency, token, write-safety and fact-retention thresholds in [the delegation gate](subagents.md#evaluation-gate). |
-| V4 | Complete an MCP OAuth flow against hosted servers: consent, an authorized call, a warm restart and a token refresh, with an account entitled to the server. | Discovery and client registration alone do not establish consent or tool access. Keep sanitized observations under the [MCP authorization contract](mcp.md#oauth-ownership-and-security). |
-| V5 | Qualify each advertised provider/model path for a release. | Follow [provider validation](providers.md); label results by runtime, account and model, and unrun paths as unrun. |
-| V6 | Establish web research quality beyond selected development questions. | Use unseen tasks, independent source-support review, repetitions and account-side cost. Passage presence and fetched-URL citations do not prove entailment or source quality. See [web tools](web-tools.md). |
-| V7 | Run the assembled hosted-learning staging proof: Lemieux, an orchestrating host and Ixway analytics together. | Retain the evidence package [cross-system acceptance](acceptance.md) requires: restart, isolation, accounting and exact rollback. Separate repository CI is insufficient. |
-| V8 | Keep the test suite fast and race-free as coverage grows. | Measure the current revision, platform and toolchain; fix bottlenecks and reproducible races without weakening assertions or masking failures with retries. |
-| V9 | Confirm a learned harness candidate on fresh external tasks before recommending scheduled self-improvement cycles. | Keep the campaign archives and the cycle ledger. Confirm on unseen cases on every served model; cases the search inspected are development evidence. |
+- [Qualification #79](https://github.com/houllette/lemieux/issues/79) needs
+  a recurring failure that simpler controls still miss. First demonstrate
+  that a newly verified change alters a later repair. Then [register an
+  independent comparison](learning-qualification.md#does-updating-help-on-a-later-task)
+  on fresh streams, including acquisition costs, before claiming a benefit.
+- [Procedure #80](https://github.com/houllette/lemieux/issues/80) needs a
+  supported recurrence and measured value from using the procedure over
+  simpler guidance. Verify selection, use, abstention and withdrawal.
+- [Distribution #81](https://github.com/houllette/lemieux/issues/81) needs an
+  independently qualified improvement, review of the exact package and
+  authority from the receiving host. Verify installation and rollback there.
+
+Earlier studies remain available for comparison. The
+[hosted pilot](qualification/2026-10-20-default-learning/README.md),
+[staged study](qualification/2026-10-20-learning-study/README.md) and
+[research sequence](qualification/2026-10-21-research-sequence/README.md)
+document the original controls. The
+[repository study](qualification/2026-10-23-repository-learning/README.md),
+[selective follow-up](qualification/2026-11-06-rsi-selective/README.md)
+and [public feedback review](qualification/2026-11-06-rsi-feedback/README.md)
+explain why later work required stronger checks and evidence of actual use.
 
 The [November 6 feedback provenance audit](https://github.com/houllette/lemieux/blob/83236206769dd0e70689b5ab89d239eb53f05032/docs/qualification/2026-11-06-rsi-provenance/README.md)
 found missing citations in two mined records and permissive legacy answer
@@ -136,6 +109,21 @@ graders. The first 20 retained records were reviewed retrospectively, with no
 new case approvals or curation timings. The Requests development calibration
 admitted no mechanism trial. Those records were excluded from the December
 prospective review.
+
+## Acceptance and experiments still to run
+
+Each item needs new evidence. A previous run or a passing offline test does
+not qualify another model, account, runtime or deployment.
+
+| ID | What remains | What counts as done |
+| --- | --- | --- |
+| V1 | Independently confirm a revised recipe for the guided extension builder (`lmx --build-ext`). The current recipe was chosen on development cases and was never confirmed. | Freeze baseline, candidate, runtime, graders, fresh cases and budget before running; report both arms, failures, authoring cost, complete usage and exposure. See [confirmation](agent-extensions.md#confirmation-and-qualified-export). |
+| V3 | Show that delegation helps on tasks that challenge a parent with iterative shell access, across served models. | Meet the correctness, latency, token, write-safety and fact-retention thresholds in [the delegation gate](subagents.md#evaluation-gate). |
+| V4 | Complete an MCP OAuth flow against hosted servers: consent, an authorized call, a warm restart and a token refresh, with an account entitled to the server. | Discovery and client registration alone do not establish consent or tool access. Keep sanitized observations under the [MCP authorization contract](mcp.md#oauth-ownership-and-security). |
+| V5 | Qualify each advertised provider/model path for a release. | Follow [provider validation](providers.md); label results by runtime, account and model, and unrun paths as unrun. |
+| V6 | Establish web research quality beyond selected development questions. | Use unseen tasks, independent source-support review, repetitions and account-side cost. Passage presence and fetched-URL citations do not prove entailment or source quality. See [web tools](web-tools.md). |
+| V7 | Run the assembled hosted-learning staging proof: Lemieux, an orchestrating host and Ixway analytics together. | Retain the evidence package [cross-system acceptance](acceptance.md) requires: restart, isolation, accounting and exact rollback. Separate repository CI is insufficient. |
+| V8 | Keep the test suite fast and race-free as coverage grows. | Measure the current revision, platform and toolchain; fix bottlenecks and reproducible races without weakening assertions or masking failures with retries. |
 
 A provider listing a model in its catalog proves neither account entitlement
 nor remaining subscription quota. Live work needs explicitly selected
@@ -167,9 +155,8 @@ file (`.lmx/harness.json` or `~/.lmx/harness.json`).
 
 These proposals wait on evidence and have no scheduled implementation:
 
-- Broader prompt optimization, asset consolidation and discovery edit surfaces
-  wait on independent confirmation and reviewed feedback cases. Preserve
-  regression coverage and provenance.
+- Broader prompt optimization, asset consolidation and additional discovery
+  settings depend on the [learning evidence](#learning-decision).
 - Specialist scouts, clean-context verifiers and broader delegation topologies
   wait on V3. Local coordination and mutation reservations belong to an
   explicitly selected host; the library starts no coordination daemon.

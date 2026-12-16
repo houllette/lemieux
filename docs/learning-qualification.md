@@ -3,9 +3,16 @@
 ## Does updating help on a later task?
 
 The [December local study](qualification/2026-12-15-local-learning/README.md)
-found no gain over the controls. Keep adaptation experimental. Finish the
-[prospective review](reflection.md#review-consecutive-feedback) and find
-recurrent, reproducible failures before reserving fresh confirmation work.
+found no gain over the controls. The [completed feedback review](qualification/2026-12-15-feedback-cohort/README.md)
+yielded three regression cases out of 20 items. We retired mining every
+session for this workflow and stopped the planned expansion of automatic
+learning. Keep scoped recall and [review specific failures](reflection.md#review-a-bounded-case)
+as they recur.
+
+Use the protocol below if a recurring failure challenges the controls and a
+newly verified change affects a later repair. Independent confirmation still
+requires fresh evidence before claiming a benefit, choosing a procedure
+automatically or distributing it as a qualified improvement.
 
 Version 5 of `Lemieux.Learning.Qualification` is an opt-in design. Set
 `ablation` to `cumulative_experience/v1`. Earlier plans and decisions retain
@@ -689,9 +696,10 @@ or serialized authority. It assumes one host serializes operations, and file syn
 plus rename does not establish power-loss durability. `Promotion.Memory` remains
 in-memory; this rehearsal does not turn it into a durable deployment host.
 
-The broader default-on integration in issue #78 and independent qualification in
-issue #79 remain release gates. Shared editable assets (#80), exports (#81), durable
-production installation and default promotion are not enabled by this runner.
+Ordinary scoped recall ships independently of this research. The runner
+leaves automatic asset selection, durable production installation and default
+promotion disabled. The [decision on #47 and #79–81](roadmap.md#learning-decision)
+records what would justify reopening qualification.
 
 
 The isolated subscription-study host uses fresh HTTP/1 connections through

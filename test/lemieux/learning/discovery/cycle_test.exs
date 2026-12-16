@@ -167,6 +167,19 @@ defmodule Lemieux.Learning.Discovery.CycleTest do
     %{config: config, log: log, tmp_dir: tmp_dir}
   end
 
+  test "a saturated cycle directs the reviewer to a specific recurring failure", ctx do
+    path = ctx.config[:manifest]
+    File.write!(path, String.replace(File.read!(path), "(hard)", "(easy)"))
+    config = Keyword.update!(ctx.config, :budget, &Map.put(&1, "maximum_candidates", 1))
+    assert {:ok, entry} = Cycle.run(config)
+    assert entry["saturated"]
+    assert entry["recommendation"] == "grow-corpus"
+    refute entry["next"] =~ "--mine"
+    assert entry["next"] =~ "recurring failure"
+    assert entry["next"] =~ "lmx feedback SESSION --entry ID --text TEXT"
+    assert entry["next"] =~ "lmx corpus review"
+  end
+
   test "a cycle seeds from the active overlay, searches, confirms on each model and recommends",
        ctx do
     assert {:ok, entry} = Cycle.run(ctx.config)
