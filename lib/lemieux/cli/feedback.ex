@@ -57,6 +57,8 @@ defmodule Lemieux.CLI.Feedback do
   model actor and `reflection` provenance. Mined records enter the same
   triage and case-draft path as a person's feedback and never become assets
   on their own. The model connection is the ordinary CLI one, or `--model`.
+  Reject capture flags before reading a session. Silently ignoring an entry
+  selection would send a broader transcript to the model than requested.
   """
   @spec run(argv :: [String.t()], opts :: keyword()) :: :ok | {:error, pos_integer()}
   def run(["draft-case" | argv], opts), do: draft_case(argv, opts)
@@ -104,14 +106,15 @@ defmodule Lemieux.CLI.Feedback do
              verifier: command,
              selection: selection
            ) do
-      IO.puts("drafted case #{draft.id} at #{Path.dirname(draft.record_path)}")
+      directory = Path.dirname(draft.record_path)
+      IO.puts("drafted case #{draft.id} at #{directory}")
       Enum.each(draft.review_checklist, &IO.puts("  review: #{&1}"))
 
-      controls = if selection, do: " --reference REPAIRED_DIR --allow SOURCE_PATH", else: ""
-
-      IO.puts(
-        "  then: lmx corpus promote #{Path.dirname(draft.record_path)} MANIFEST --cluster ID#{controls}"
-      )
+      path = Lemieux.CLI.shell_quoted(directory)
+      controls = "--reference REPAIRED_DIR --regression REGRESSED_DIR --allow SOURCE_PATH"
+      IO.puts("  lmx corpus review #{path} #{controls}")
+      IO.puts("  After review passes and you approve the case, run")
+      IO.puts("  lmx corpus promote #{path} MANIFEST --cluster ID #{controls}")
 
       :ok
     else
@@ -279,9 +282,19 @@ defmodule Lemieux.CLI.Feedback do
   end
 
   defp mine(parsed, rest, opts) do
-    if Keyword.get(parsed, :timeout_ms, 1) in 1..4_294_967_295,
-      do: mine_session(parsed, rest, opts),
-      else: fail("--timeout-ms must be a positive timer interval in milliseconds")
+    cond do
+      Enum.any?([:entry, :text, :scope, :standing_rule], &Keyword.has_key?(parsed, &1)) ->
+        fail(
+          "--mine reviews a session and cannot be combined with --entry, --text, --scope or --standing-rule. " <>
+            "To record one observation, use lmx feedback SESSION --entry ID --text TEXT."
+        )
+
+      Keyword.get(parsed, :timeout_ms, 1) not in 1..4_294_967_295 ->
+        fail("--timeout-ms must be a positive timer interval in milliseconds")
+
+      true ->
+        mine_session(parsed, rest, opts)
+    end
   end
 
   defp mine_session(parsed, rest, opts) do

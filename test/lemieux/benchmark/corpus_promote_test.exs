@@ -480,7 +480,7 @@ defmodule Lemieux.Benchmark.CorpusPromoteTest do
       )
 
     :ok = FeedbackStore.append(store, mined)
-    output_dir = Path.join(tmp_dir, "drafts2")
+    output_dir = Path.join(tmp_dir, "review drafts")
 
     stderr =
       capture_io(:stderr, fn ->
@@ -531,11 +531,15 @@ defmodule Lemieux.Benchmark.CorpusPromoteTest do
       end)
 
     assert output =~ "drafted case"
-    assert output =~ "lmx corpus promote"
     assert {:ok, revised} = FeedbackStore.latest(store, mined.id)
     assert revised.revision == 2 and revised.status == :triaged
     assert revised.verifiability["class"] == "mechanical"
     [draft_dir] = File.ls!(output_dir) |> Enum.map(&Path.join(output_dir, &1))
+    directory = Lemieux.CLI.shell_quoted(draft_dir)
+    controls = "--reference REPAIRED_DIR --regression REGRESSED_DIR --allow SOURCE_PATH"
+    [review, promotion] = String.split(output, "lmx corpus promote")
+    assert review =~ "lmx corpus review #{directory} #{controls}"
+    assert promotion =~ "#{directory} MANIFEST --cluster ID #{controls}"
 
     promoted =
       capture_io(fn ->
@@ -615,7 +619,8 @@ defmodule Lemieux.Benchmark.CorpusPromoteTest do
       end)
 
     assert output_text =~ "drafted case"
-    assert output_text =~ "--reference"
+    assert output_text =~ "lmx corpus review"
+    assert output_text =~ "--reference REPAIRED_DIR --regression REGRESSED_DIR"
 
     [root] = Path.wildcard(Path.join(output, "case_*"))
     reference = Path.join(ctx.tmp_dir, "reference")

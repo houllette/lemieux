@@ -158,6 +158,10 @@ it.
 
 ## Mining opportunities as feedback
 
+Use this only when you want a model to review a selected session. For a
+known failure, [record the entry directly](#capture-feedback-without-changing-the-conversation).
+Ordinary scoped recall works without either step.
+
 Reflection has a second mode that asks for records instead of prose:
 
 ```elixir
@@ -198,6 +202,8 @@ anchored on its first evidence entry. From the command line:
 lmx feedback --mine SESSION [--model provider:model]
 ```
 
+The command rejects `--entry`, `--text`, `--scope` and `--standing-rule` before
+reading the session. These capture options cannot narrow a reflection request.
 Mining checks every citation against the bounded evidence actually shown to
 the model. An invented or omitted entry ID refuses the batch. The raw answer
 remains in its reflection transcript; no repair request is made. Direct callers
@@ -235,10 +241,13 @@ validation and host integration.
 
 ### Capture feedback without changing the conversation
 
+When a failure recurs, find its entry ID in the local log. Keep the failing
+inputs and the original check so the repair can be verified later. Neither
+command calls a model.
+
 ```sh
-lmx feedback wayne-gretzky \
-  --text "It should have run the formatter before finishing" \
-  --scope project --standing-rule
+lmx log SESSION --jsonl
+lmx feedback SESSION --entry ENTRY_ID --text "The parser dropped empty fields again."
 ```
 
 Use `--entry ENTRY_ID` for an explicit anchor. Otherwise capture selects the
@@ -260,22 +269,9 @@ A classification revision does not overwrite the user's words. Mechanical or
 environmental claims can become cases; style/taste and one-off corrections
 need an appropriate human decision rather than a fabricated quantitative gate.
 
-Use [session reflection](reflection.md) to ask the model to diagnose a session.
-Reflection is a separate budgeted conversation operation, not feedback capture,
-case approval or durable asset activation.
-
-A model can name opportunities too:
-
-```sh
-lmx feedback --mine SESSION [--model provider:model]
-```
-
-`--mine` runs one bounded, tool-less reflection over the stored transcript
-and records each opportunity the model names as a feedback record with a
-model actor and `reflection` provenance. Mined records enter the same triage
-and case-draft path as a person's feedback and never become assets on their
-own; see
-[Mining opportunities as feedback](reflection.md#mining-opportunities-as-feedback).
+Asking the model for a diagnosis or
+[opportunities](#mining-opportunities-as-feedback) consumes a separate request.
+Keep that choice explicit for each session.
 
 ### Prepare and review a case
 
@@ -284,20 +280,25 @@ outside the approved corpus. `Lemieux.Feedback.Flow.prepare/3` combines that
 case draft with an immutable, unapproved asset proposal without a model call.
 The host supplies source/output locations, asset content and provenance.
 
-From the command line the same path is two reviewed steps:
+For a small fixture with a trusted check that exits 1 on failure, draft the
+case and review all three inputs. Only run the last command after inspecting
+the results and deciding to keep the case.
 
 ```sh
 lmx feedback draft-case FB_ID --source DIR --output eval/drafts \
   --prompt "Fix value.txt and rerun the check." --verifier "sh check.sh" \
   --class mechanical
-lmx corpus review eval/drafts/case_ID --reference REPAIRED_DIR --allow value.txt
+lmx corpus review eval/drafts/case_ID --reference REPAIRED_DIR \
+  --regression REGRESSED_DIR --allow value.txt
 lmx corpus promote eval/drafts/case_ID eval/corpus/local/manifest.json \
-  --cluster value-repair --tag repair --allow value.txt --reference REPAIRED_DIR
+  --cluster value-repair --tag repair --allow value.txt \
+  --reference REPAIRED_DIR --regression REGRESSED_DIR
 ```
 
-Keep the same public checks in the repaired reference and change only the
-implementation paths you name. `corpus review` records matched failure/repair
-controls without publishing the case. Promotion with `--reference` reruns them
+Keep the same public checks in all three trees and change only the
+implementation paths you name. `corpus review` verifies the original failure,
+the repair and the reintroduced defect without publishing the case.
+Promotion with the same flags reruns the checks
 and refuses stale fixtures, unmatched verification files, unexpected exit codes,
 timeouts and grader writes. A failing reference means the case needs more
 curation, rather than qualifying an always-failing check. These are exposed
@@ -386,6 +387,14 @@ draft and has a different digest.
 
 ### Review consecutive feedback
 
+Use this protocol only to evaluate a new source of feedback. Individual
+regression cases can be reviewed directly. The
+[December review](qualification/2026-12-15-feedback-cohort/README.md)
+finished with three approvals in 20 consecutive items. All three caught
+their regressions. Mining every session missed the ten-case minimum, so
+we retired it as a way to build this corpus. Keep the first 20 decisions
+intact and the three cases in development.
+
 Before collecting anything, freeze a private JSON registration containing a
 UTC `start` timestamp, the source, inclusion rule, reviewer procedure and
 stopping rule. Save the original SHA-256 separately before the first session.
@@ -439,12 +448,6 @@ means fewer than 20 decisions. `passed` requires at least ten approvals
 within the first 20 and median approved review time at most 1,800 seconds.
 Otherwise a complete review reports `missed`. Even a passing cohort is
 exposed development evidence. Reserve unseen work for confirmation.
-
-The [December 15 cohort](qualification/2026-12-15-feedback-cohort/README.md)
-finished with three approvals. All three caught their regressions. This
-source missed the ten-case minimum. Keep the first 20 decisions intact if
-you try a new source or selection rule, and register a new review before
-collecting its first item.
 
 ### Version and resolve assets
 

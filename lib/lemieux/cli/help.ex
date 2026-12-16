@@ -847,23 +847,25 @@ defmodule Lemieux.CLI.Help do
     recording feedback about sessions, turning it into benchmark cases and
     applying tuned harnesses (#{docs_url("harness-learning.html")}).
 
-      lmx feedback SESSION [options]
-                                   Capture anchored feedback outside the transcript
-      lmx feedback --mine SESSION  Let the model record improvement opportunities
-                                   as feedback, without touching the transcript
+      lmx feedback SESSION --entry ID --text TEXT
+                                   Record a specific observation outside the
+                                   transcript without a model request
+      lmx feedback --mine SESSION  Ask the model to review one selected session
+                                   and record opportunities as feedback
       lmx feedback draft-case ID --source DIR --output DIR --prompt P --verifier CMD
                                    Freeze a fixture and verifier beside a feedback
                                    record as an unapproved benchmark case
           --include PATH           Repeat for each exact input in a bounded draft
           --replay-image IMAGE     Pin a local image for these inputs. Requires
                                    --include and matched review with --reference
-      lmx corpus promote DRAFT_DIR MANIFEST --cluster ID [--tag T] [--allow PATH] [--reference DIR]
-                                   Promote a reviewed draft into a corpus manifest
       lmx corpus review DRAFT_DIR --reference DIR --allow SOURCE_PATH
                                    Check matched public failure/repair controls
                                    without changing the approved corpus
+      lmx corpus promote DRAFT_DIR MANIFEST --cluster ID [--tag T] [--allow PATH] [--reference DIR]
+                                   Promote a reviewed draft into a corpus manifest
           --regression DIR         Also check a reintroduced failure on repaired
                                    paths during review or promotion
+          --failure-exit-status N  Expected failure code for the check (default 1)
       lmx corpus cohort REGISTRATION DECISIONS --feedback-dir DIR [--manifest PATH]
                                    Check the first 20 feedback items in order
                                    and print a summary without private records
@@ -883,7 +885,8 @@ defmodule Lemieux.CLI.Help do
           --scope SCOPE    task, project, tenant, or global (default project)
           --standing-rule  Mark this as behavior that should continue to apply
           --feedback-dir D Dedicated feedback ledger directory
-          --mine           Mine opportunities with the model instead of --text
+          --mine           You cannot combine --mine with --entry, --text,
+                           --scope or --standing-rule
           --model SPEC     Model for --mine (default: the ordinary CLI model)
           --timeout-ms N   Reflection deadline in milliseconds (default 300000)
 

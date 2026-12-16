@@ -128,8 +128,10 @@ defmodule Lemieux.CLI.HelpTest do
       learning = topic("learning")
 
       for text <- [
+            "lmx feedback SESSION --entry ID --text TEXT",
             "lmx feedback --mine",
             "draft-case",
+            "--failure-exit-status",
             "corpus promote",
             "harness export",
             "--build-ext",
@@ -141,6 +143,10 @@ defmodule Lemieux.CLI.HelpTest do
       end
 
       assert learning =~ "Experimental"
+      assert learning =~ "without a model request"
+      assert learning =~ "cannot combine --mine"
+      [review, _promotion] = String.split(learning, "lmx corpus promote")
+      assert review =~ "lmx corpus review"
     end
 
     test "mcp carries the OAuth flags" do

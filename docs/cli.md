@@ -1385,16 +1385,19 @@ as well as from a source checkout.
 
 ## Harness-learning and feedback commands
 
-**Experimental.** These commands serve harness learning and evaluation, not
-everyday work, and is outside the stable public API. The [learning
-guides](harness-learning.md) explain when to use them; `lmx help learning`
-lists them.
+**Experimental.** These harness learning and evaluation commands are outside
+the stable public API. The [learning guides](harness-learning.md) explain
+when to use them. Run `lmx help learning` to list them.
 
 ### Anchored feedback
 
+When a failure recurs, inspect the local transcript for the entry ID and
+record what failed. Both commands work without a model request. Keep the
+JSON lines private because they can include tool inputs and outputs.
+
 ```sh
-lmx feedback SESSION --text "It should have run the formatter" \
-  --scope project --standing-rule
+lmx log SESSION --jsonl
+lmx feedback SESSION --entry ID --text "The parser dropped empty fields again."
 ```
 
 Feedback is written to a ledger of its own, never to the transcript: a
@@ -1405,9 +1408,11 @@ line from standard input. Scopes are `task`, `project`, `tenant` and
 `global`. Recording feedback changes nothing by itself: it does not ask the
 agent to change, add a case to a corpus or activate anything.
 
-`lmx feedback --mine SESSION [--model SPEC]` lets the model record feedback
-instead: one tool-less request reviews the stored transcript and records each
-opportunity it names, marked as model-made. A reasoning model can spend its
+`lmx feedback --mine SESSION [--model SPEC]` explicitly asks the model to
+review bounded evidence from one selected session. That tool-less request
+can include multiple entries and records each opportunity as model-generated.
+It rejects `--entry`, `--text`, `--scope` and `--standing-rule` before inference.
+Ordinary scoped recall needs no mining pass. A reasoning model can spend its
 whole output budget thinking. `--max-tokens N` raises the budget,
 `--reasoning-effort LEVEL` sets the effort and `--timeout-ms N` sets the
 positive wall-time limit. An interrupted or blank response fails without
@@ -1428,6 +1433,11 @@ Use repeated `--include` with `--replay-image` to freeze exact paths and
 an already installed container image for [bounded review](reflection.md#review-a-bounded-case).
 
 ### Corpus promotion
+
+For an observed failure, freeze the original inputs. Check that the same
+verifier fails there, passes on the repair and fails on a deliberate regression.
+Inspect the causes of both failures. If the case merits keeping, repeat the
+same controls at promotion. See the [worked example](reflection.md#review-a-bounded-case).
 
 ```sh
 lmx corpus review DRAFT_DIR --reference REPAIRED_DIR --allow SOURCE_PATH \
