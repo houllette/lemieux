@@ -1,7 +1,7 @@
 Code.require_file("../../examples/portable_use.exs", __DIR__)
 
 defmodule Lemieux.PortableAssetExampleTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: true, group: :learning_runtime
   alias Lemieux.Contract
   alias Lemieux.Entry
   alias Lemieux.Learning.Extension.Export

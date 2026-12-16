@@ -1,5 +1,8 @@
 defmodule Lemieux.ExtensionConfirmationTest do
-  use ExUnit.Case, async: true
+  # Fresh consumers timed out before grading when these builds overlapped
+  # portable package compilation and host fingerprinting. Run the three
+  # workloads in sequence so each still exercises its own time limits.
+  use ExUnit.Case, async: true, group: :learning_runtime
 
   alias Lemieux.Benchmark.Corpus
   alias Lemieux.Benchmark.Manifest

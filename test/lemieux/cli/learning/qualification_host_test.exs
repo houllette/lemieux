@@ -1,5 +1,5 @@
 defmodule Lemieux.CLI.Learning.QualificationHostTest do
-  use LemieuxTest.QualificationHostCase, async: true
+  use LemieuxTest.QualificationHostCase, async: true, group: :learning_runtime
 
   alias Lemieux.CLI.Learning.Fixtures
   alias Lemieux.CLI.Learning.QualificationHost, as: Host
