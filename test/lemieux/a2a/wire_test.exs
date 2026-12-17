@@ -77,7 +77,12 @@ defmodule Lemieux.A2A.WireTest do
       result =
         if operation == :card,
           do: Lemieux.A2A.card(url, auth: {:bearer, "fixture-token"}),
-          else: apply(Lemieux.A2A, operation, [url, "id", [auth: {:bearer, "fixture-token"}]])
+          else:
+            apply(Lemieux.A2A, operation, [
+              url,
+              "independent-task",
+              [auth: {:bearer, "fixture-token"}]
+            ])
 
       assert {:ok, _} = result
       assert_receive {:headers, headers}

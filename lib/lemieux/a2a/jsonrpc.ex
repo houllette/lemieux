@@ -112,9 +112,10 @@ defmodule Lemieux.A2A.JSONRPC do
 
     cond do
       opts[:error_format] == :structured ->
-        {:error, %Lemieux.A2A.Error{kind: :rpc, code: code}}
+        reason = if Map.has_key?(@codes, name), do: Status.info(name)["reason"]
+        {:error, %Lemieux.A2A.Error{kind: :rpc, code: code, reason: reason}}
 
-      opts[:auth] || opts[:headers] ->
+      Enum.any?([:auth, :headers, :sensitive, :push_config], &opts[&1]) ->
         # A peer can echo credentials even in otherwise valid error text.
         {:error, "#{name}: peer returned error #{code}"}
 

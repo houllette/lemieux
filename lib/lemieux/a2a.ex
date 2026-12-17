@@ -1,7 +1,7 @@
 defmodule Lemieux.A2A do
   @moduledoc """
-  Explicit peer communication over A2A 1.0 JSON-RPC or trusted Erlang
-  distribution. Asking never starts a server. Hosts mount `A2A.Server` to
+  Explicit peer communication over A2A 1.0 JSON-RPC, HTTP+JSON, gRPC or
+  trusted Erlang distribution. Asking never starts a server. Hosts mount `A2A.Server` to
   export a bounded read-only repository service and `A2A.Handler` to attach
   their authenticated HTTP endpoint. See `docs/a2a.md` for policy and recovery.
 
@@ -14,6 +14,7 @@ defmodule Lemieux.A2A do
   Cookie-sharing BEAM peers have arbitrary RPC authority, not task isolation.
   """
 
+  alias Lemieux.A2A.Card
   alias Lemieux.A2A.Transport.Distribution
   alias Lemieux.A2A.Transport.HTTP
 
@@ -57,7 +58,7 @@ defmodule Lemieux.A2A do
   ## Options
 
     * `:stream` — a pid to send `{:a2a, task_id, event}` to as the answer is
-      written. Distribution only; over HTTP the events are on the response.
+      written. Network clients also return the reconstructed final response.
     * `:timeout` — how long to wait.
     * `:transport`, `:transports` — which binding, as described in the
       moduledoc.
@@ -134,6 +135,93 @@ defmodule Lemieux.A2A do
   def subscribe(address, task_id, opts \\ []) do
     with {:ok, transport} <- transport(address, opts),
          do: invoke(transport, :subscribe, [address, task_id], opts)
+  end
+
+  @doc """
+  Fetches a public Agent Card and selects a supported interface in preference
+  order. Returns the card, endpoint and options for later calls. Check that
+  the endpoint is trusted before adding credentials. No call follows it here.
+  """
+  @spec negotiate(address :: address(), opts :: keyword()) :: tuple()
+  def negotiate(address, opts \\ []) do
+    with {:ok, card} <- card(address, opts),
+         {:ok, endpoint, selected} <- Card.select(card, opts) do
+      {:ok, card, endpoint, selected}
+    end
+  end
+
+  @doc "Retrieves the extended card for the current authenticated identity."
+  @spec extended_card(address :: address(), opts :: keyword()) :: tuple()
+  def extended_card(address, opts \\ []),
+    do: operation(address, :get_extended_agent_card, %{}, opts)
+
+  @doc "Registers a notification destination on an existing task. Treat the config as secret."
+  @spec create_push_config(
+          address :: address(),
+          task_id :: String.t(),
+          config :: map(),
+          opts :: keyword()
+        ) :: tuple()
+  def create_push_config(address, task_id, config, opts \\ []),
+    do:
+      operation(
+        address,
+        :create_task_push_notification_config,
+        Map.put(config, "taskId", task_id),
+        opts
+      )
+
+  @doc "Retrieves a notification configuration by task and configuration ID."
+  @spec push_config(
+          address :: address(),
+          task_id :: String.t(),
+          id :: String.t(),
+          opts :: keyword()
+        ) :: tuple()
+  def push_config(address, task_id, id, opts \\ []),
+    do:
+      operation(
+        address,
+        :get_task_push_notification_config,
+        %{"taskId" => task_id, "id" => id},
+        opts
+      )
+
+  @doc "Lists a task's notification configurations with optional pageSize and pageToken."
+  @spec list_push_configs(
+          address :: address(),
+          task_id :: String.t(),
+          params :: map(),
+          opts :: keyword()
+        ) :: tuple()
+  def list_push_configs(address, task_id, params \\ %{}, opts \\ []),
+    do:
+      operation(
+        address,
+        :list_task_push_notification_configs,
+        Map.put(params, "taskId", task_id),
+        opts
+      )
+
+  @doc "Deletes a notification configuration idempotently."
+  @spec delete_push_config(
+          address :: address(),
+          task_id :: String.t(),
+          id :: String.t(),
+          opts :: keyword()
+        ) :: tuple()
+  def delete_push_config(address, task_id, id, opts \\ []),
+    do:
+      operation(
+        address,
+        :delete_task_push_notification_config,
+        %{"taskId" => task_id, "id" => id},
+        opts
+      )
+
+  defp operation(address, name, params, opts) do
+    with {:ok, transport} <- transport(address, opts),
+         do: invoke(transport, :operation, [address, name, params], opts)
   end
 
   defp invoke(module, function, args, opts) do

@@ -1,0 +1,247 @@
+defmodule Lemieux.A2A.ClientTest do
+  use ExUnit.Case, async: true
+  alias Lemieux.A2A
+  alias Lemieux.A2A.{Card, Error, Handler, JSONRPC, Message, REST, Server, SSE}
+  alias Lemieux.A2A.Task, as: A2ATask
+  alias Lemieux.Providers.Scripted
+  alias Lemieux.Store.JSONL
+  alias Lemieux.Tools.AskUser
+  alias LemieuxTest.HTTPAgent
+
+  @moduletag :tmp_dir
+  @tenant "red/blue & green"
+  @ext "urn:example:verify/v1"
+  @hook "https://hooks.example.org/client"
+
+  setup %{tmp_dir: dir} do
+    runtime = :"a2a_client_#{System.unique_integer([:positive])}"
+    start_supervised!({Lemieux.Supervisor, name: runtime})
+
+    question =
+      Scripted.tool_call("ask", "ask_user", %{
+        "question" => "Where?",
+        "options" => [%{"label" => "here"}, %{"label" => "there"}]
+      })
+
+    provider = Scripted.new([question, Scripted.complete("fine"), Scripted.complete("bye")])
+    parent = self()
+
+    push = fn
+      "alice", @hook -> {:ok, fn _, body -> send(parent, {:push, JSON.decode!(body)}) end}
+      _, _ -> :error
+    end
+
+    pid =
+      start_supervised!(
+        {Server,
+         [
+           supervisor: runtime,
+           server_name: nil,
+           provider: provider,
+           cwd: dir,
+           model: "test:model",
+           store: JSONL.new(dir),
+           tools: [AskUser],
+           interfaces: [{:http_json, "https://example.org/base"}],
+           tenant: @tenant,
+           extensions: [%{"uri" => @ext, "required" => true}],
+           extended_card: fn "alice", card -> {:ok, %{card | name: "Private"}} end,
+           push_target: push
+         ]}
+      )
+
+    opts = [server: pid, principal: "alice"]
+
+    url =
+      HTTPAgent.start(fn verb, target, body, headers ->
+        send(parent, {:request, verb, target, headers, body})
+        serve(verb, target, body, headers, opts)
+      end)
+
+    %{url: url <> "/base", provider: provider}
+  end
+
+  defp serve("GET", "/.well-known/agent-card.json", _, headers, opts),
+    do: REST.discovery(headers, opts)
+
+  defp serve("POST", "/base", body, headers, opts) do
+    request = JSON.decode!(body)
+    opts = Handler.service_options(headers, opts)
+
+    if request["method"] in ["SubscribeToTask", "SendStreamingMessage"] do
+      case Handler.open_stream(body, opts) do
+        %{"result" => first, "id" => id} ->
+          frames = Enum.map(Handler.responses(first, opts), &SSE.frame(JSONRPC.reply(id, &1)))
+          {200, "text/event-stream", frames, 0}
+
+        error ->
+          {200, error}
+      end
+    else
+      {200, Handler.dispatch(body, opts)}
+    end
+  end
+
+  defp serve(verb, "/base" <> target, body, headers, opts) do
+    case REST.dispatch(verb, target, body, headers, opts) do
+      {200, %{"content-type" => "text/event-stream"}, first} ->
+        {200, "text/event-stream", Enum.map(Handler.responses(first, opts), &SSE.frame/1), 0}
+
+      result ->
+        result
+    end
+  end
+
+  for binding <- [:jsonrpc, :http_json] do
+    @binding binding
+    test "#{binding} routes the full lifecycle and every optional operation", %{url: url} do
+      opts = [
+        binding: @binding,
+        auth: {:bearer, "client-secret"},
+        extensions: [@ext],
+        tenant: @tenant,
+        error_format: :structured
+      ]
+
+      assert {:ok, %Card{name: "Private"}} = A2A.extended_card(url, opts)
+      assert_receive {:request, _, _, headers, _}
+      assert headers["authorization"] == "Bearer client-secret"
+      assert headers["a2a-extensions"] == @ext
+      assert headers["a2a-version"] == "1.0"
+      config = %{"url" => @hook, "id" => "status:1#x+c"}
+
+      assert {:ok, task} =
+               A2A.ask(
+                 url,
+                 "ask",
+                 [
+                   history_length: 0,
+                   accepted_output_modes: ["text/plain"],
+                   metadata: %{"trace" => "test"}
+                 ] ++ opts
+               )
+
+      assert task.state == :input_required
+      assert task.history == []
+      assert {:ok, %{state: :input_required}} = A2A.subscribe(url, task.id, opts)
+      assert {:ok, %{history: [_]}} = A2A.task(url, task.id, [history_length: 1] ++ opts)
+
+      assert {:ok, %{"tasks" => [found]}} =
+               A2A.list(url, %{"contextId" => task.context_id, "includeArtifacts" => false}, opts)
+
+      assert found["id"] == task.id
+      refute Map.has_key?(found, "artifacts")
+      assert {:ok, saved} = A2A.create_push_config(url, task.id, config, opts)
+      assert {:ok, ^saved} = A2A.push_config(url, task.id, config["id"], opts)
+
+      assert {:ok, %{"configs" => [^saved]}} =
+               A2A.list_push_configs(url, task.id, %{"pageSize" => 1}, opts)
+
+      assert {:ok, %{}} = A2A.delete_push_config(url, task.id, config["id"], opts)
+      assert {:ok, %{"configs" => []}} = A2A.list_push_configs(url, task.id, %{}, opts)
+
+      assert {:ok, %{state: :canceled}} =
+               A2A.cancel(url, task.id, [metadata: %{"reason" => "test"}] ++ opts)
+
+      refute_receive {:push, _}, 20
+
+      assert {:ok, completed} =
+               A2A.ask(url, "again", [stream: self(), push_config: config] ++ opts)
+
+      assert completed.state == :completed
+      assert A2ATask.text(completed) == "fine"
+      assert_receive {:push, %{"task" => %{"status" => %{"state" => "TASK_STATE_COMPLETED"}}}}
+      assert_receive {:a2a, _, {:delta, "fine"}}
+      assert {:error, %Error{} = error} = A2A.subscribe(url, task.id, opts)
+      assert error.reason == "UNSUPPORTED_OPERATION"
+      refute inspect(error) =~ "client-secret"
+    end
+  end
+
+  test "negotiating does not forward credentials or follow card URLs", %{
+    url: url,
+    provider: provider
+  } do
+    assert {:ok, %Card{}, "https://example.org/base", opts} =
+             A2A.negotiate(url, extensions: [@ext], auth: {:bearer, "fixture"})
+
+    refute Keyword.has_key?(opts, :auth)
+    assert opts[:binding] == :http_json
+    assert opts[:tenant] == @tenant
+    assert {:ok, %{state: :input_required}} = A2A.ask(url, "work", opts)
+    assert length(Scripted.requests(provider)) == 1
+  end
+
+  test "no request leaves for a capability or version known to be unavailable", %{url: url} do
+    for opts <- [
+          [capabilities: %{}, stream: self()],
+          [version: "2.0"],
+          [binding: :unknown],
+          [extensions: ["bad\r\n"]]
+        ] do
+      assert {:error, %Error{kind: :invalid_request}} =
+               A2A.ask(url, "work", [error_format: :structured] ++ opts)
+    end
+
+    assert {:error, _} = A2A.extended_card(url, capabilities: %{})
+    assert {:error, _} = A2A.create_push_config(url, "a", %{"url" => @hook}, capabilities: %{})
+    refute_receive {:request, _, _, _, _}, 20
+  end
+
+  test "REST errors retain recognized A2A reasons without trusting messages or domains", %{
+    url: url
+  } do
+    opts = [binding: :http_json, extensions: [@ext], tenant: @tenant, error_format: :structured]
+
+    assert {:error, %Error{kind: :http, status: 404, reason: "TASK_NOT_FOUND"}} =
+             A2A.task(url, "x:cancel/a", opts)
+
+    assert_receive {:request, "GET", "/base/red%2Fblue%20%26%20green/tasks/x%3Acancel%2Fa", _, ""}
+
+    assert {:error, %Error{reason: "EXTENSION_SUPPORT_REQUIRED"}} =
+             A2A.list(url, %{}, Keyword.delete(opts, :extensions))
+
+    fake =
+      HTTPAgent.start(fn _, _ ->
+        {400,
+         %{
+           "error" => %{
+             "message" => "reflected secret",
+             "details" => [
+               %{
+                 "@type" => "type.googleapis.com/google.rpc.ErrorInfo",
+                 "reason" => "TASK_NOT_FOUND",
+                 "domain" => "example.org"
+               }
+             ]
+           }
+         }}
+      end)
+
+    assert {:error, %Error{reason: nil}} = A2A.task(fake, "x", opts)
+  end
+
+  test "a second stream identity or a frame after a direct reply is rejected" do
+    first = %{
+      "task" => %{"id" => "t", "contextId" => "c", "status" => %{"state" => "TASK_STATE_WORKING"}}
+    }
+
+    last = %{
+      "task" => %{
+        "id" => "other",
+        "contextId" => "c",
+        "status" => %{"state" => "TASK_STATE_COMPLETED"}
+      }
+    }
+
+    for event <- [first, %{"message" => Message.agent("direct")}] do
+      url =
+        HTTPAgent.start(fn _, _ ->
+          {200, "text/event-stream", [SSE.frame(event), SSE.frame(last)], 0}
+        end)
+
+      assert {:error, %Error{kind: :invalid_response}} =
+               A2A.ask(url, "hi", binding: :http_json, stream: self(), error_format: :structured)
+    end
+  end
+end

@@ -59,6 +59,14 @@ defmodule Lemieux.A2A.Transport.Distribution do
         Keyword.get(opts, :timeout, 30_000)
       )
 
+  @impl Lemieux.A2A.Transport
+  def operation(node, name, params, opts) do
+    case remote(node, :request, [name, params, opts], Keyword.get(opts, :timeout, 30_000)) do
+      {:error, kind, reason} -> {:error, kind <> ": " <> reason}
+      result -> result
+    end
+  end
+
   defp remote(node, function, args, timeout) do
     :erpc.call(node, Server, function, args, timeout)
   catch

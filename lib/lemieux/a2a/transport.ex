@@ -49,10 +49,14 @@ defmodule Lemieux.A2A.Transport do
   @callback cancel_task(address :: address(), task_id :: String.t(), opts :: keyword()) :: tuple()
   @callback list_tasks(address :: address(), params :: map(), opts :: keyword()) :: tuple()
   @callback subscribe(address :: address(), task_id :: String.t(), opts :: keyword()) :: tuple()
+  @doc "Optional extended-card and notification operations."
+  @callback operation(address :: address(), name :: atom(), params :: map(), opts :: keyword()) ::
+              tuple()
   @optional_callbacks handles?: 1,
                       card: 2,
                       get_task: 3,
                       cancel_task: 3,
                       list_tasks: 3,
+                      operation: 4,
                       subscribe: 3
 end

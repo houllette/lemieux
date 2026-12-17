@@ -302,21 +302,23 @@ defmodule Lemieux.A2A.Task do
     end)
   end
 
-  defp valid_artifacts?(artifacts) when is_list(artifacts) do
-    Enum.all?(artifacts, fn
-      %{"artifactId" => id, "parts" => parts} = artifact when is_binary(id) and is_list(parts) ->
-        id != "" and parts != [] and Enum.all?(parts, &Message.part?/1) and
-          Message.fields?(artifact, [
-            {"name", &is_binary/1},
-            {"description", &is_binary/1},
-            {"metadata", &is_map/1},
-            {"extensions", &Message.strings?/1}
-          ])
-
-      _ ->
-        false
-    end)
+  @doc "Checks a complete or streamed artifact, including every part and its optional fields."
+  @spec valid_artifact?(artifact :: term()) :: boolean()
+  def valid_artifact?(%{"artifactId" => id, "parts" => parts} = artifact)
+      when is_binary(id) and is_list(parts) do
+    id != "" and parts != [] and Enum.all?(parts, &Message.part?/1) and
+      Message.fields?(artifact, [
+        {"name", &is_binary/1},
+        {"description", &is_binary/1},
+        {"metadata", &is_map/1},
+        {"extensions", &Message.strings?/1}
+      ])
   end
+
+  def valid_artifact?(_), do: false
+
+  defp valid_artifacts?(artifacts) when is_list(artifacts),
+    do: Enum.all?(artifacts, &valid_artifact?/1)
 
   defp valid_artifacts?(_artifacts), do: false
 

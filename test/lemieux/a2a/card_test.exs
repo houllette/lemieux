@@ -60,7 +60,10 @@ defmodule Lemieux.A2A.CardTest do
     assert reason =~ "extension"
 
     assert {:ok, "https://example.org/v1", opts} =
-             Card.select(card, extensions: [@extension, "urn:unknown"])
+             Card.select(card,
+               extensions: [@extension, "urn:unknown"],
+               bindings: [:jsonrpc, :http_json]
+             )
 
     assert opts[:binding] == :http_json
     assert opts[:tenant] == "a/b"

@@ -7,6 +7,7 @@ defmodule Lemieux.Extensions.A2A do
   """
   @behaviour Lemieux.Extension
   import Kernel, except: [apply: 2]
+  alias Lemieux.A2A.Card
   alias Lemieux.A2A.Message
   alias Lemieux.A2A.PeerTool
   alias Lemieux.A2A.Transport.HTTP
@@ -56,20 +57,23 @@ defmodule Lemieux.Extensions.A2A do
          is_binary(name) and Regex.match?(~r/\A[a-zA-Z0-9_-]{1,64}\z/, name) and valid_peer?(peer)
        end),
        do: :ok,
-       else: {:error, "invalid A2A peer: use a name, http(s) url, and optional bearer_env"}
+       else:
+         {:error,
+          "invalid A2A peer: check name, http(s) url, binding, tenant, extensions and bearer_env"}
   end
 
   def validate(_peers),
     do: {:error, "a2a_peers must be an object with at most 32 configured peers"}
 
   defp valid_peer?(%{"url" => url} = peer) do
-    Enum.all?(Map.keys(peer), &(&1 in ["url", "bearer_env"])) and
+    Enum.all?(Map.keys(peer), &(&1 in ~w(url bearer_env binding tenant extensions))) and
       HTTP.valid_url?(url) and
-      Message.optional?(
-        peer,
-        "bearer_env",
-        &(is_binary(&1) and Regex.match?(~r/\A[A-Z_][A-Z0-9_]*\z/, &1))
-      )
+      Message.fields?(peer, [
+        {"binding", &(Card.binding(&1) in [:jsonrpc, :grpc, :http_json])},
+        {"tenant", &(is_binary(&1) and &1 != "")},
+        {"extensions", &Card.extension_uris?/1},
+        {"bearer_env", &(is_binary(&1) and Regex.match?(~r/\A[A-Z_][A-Z0-9_]*\z/, &1))}
+      ])
   end
 
   defp valid_peer?(_peer), do: false

@@ -109,6 +109,12 @@ defmodule Lemieux.A2A.PeerTool do
     with {:ok, peer} <- peer(tool, args["peer"]),
          :ok <- reserve(tool),
          {:ok, opts} <- authentication(peer, tool.timeout),
+         opts =
+           Keyword.merge(opts,
+             binding: Card.binding(Map.get(peer, "binding", "JSONRPC")),
+             tenant: peer["tenant"],
+             extensions: Map.get(peer, "extensions", [])
+           ),
          {:ok, result} <- perform(peer["url"], args, opts) do
       json = json(result)
 

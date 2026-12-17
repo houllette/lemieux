@@ -5,6 +5,7 @@ defmodule Lemieux.A2A.Card do
   distribution uses a custom binding URI and requires a trusted BEAM domain.
   """
 
+  alias Lemieux.A2A.GRPC
   alias Lemieux.A2A.Message
   alias Lemieux.A2A.Skill
 
@@ -324,28 +325,31 @@ defmodule Lemieux.A2A.Card do
 
   @doc """
   Selects the first compatible interface in card order. Pass supported
-  `:bindings` (defaults to the two HTTP bindings) and understood `:extensions`
-  by URI. Include `:grpc` only with a host binding. Pass the returned options
+  `:bindings` (defaults to all installed bindings) and understood `:extensions`
+  by URI. Pass the returned options
   to every operation after checking that the endpoint is trusted. No credentials
   are copied or requests made during selection.
   """
   @spec select(card :: t(), opts :: keyword()) ::
           {:ok, String.t(), keyword()} | {:error, String.t()}
   def select(%__MODULE__{} = card, opts \\ []) do
-    bindings = Keyword.get(opts, :bindings, [:jsonrpc, :http_json])
+    available =
+      if GRPC.available?(), do: [:jsonrpc, :http_json, :grpc], else: [:jsonrpc, :http_json]
+
+    bindings = Keyword.get(opts, :bindings, available)
     declarations = Map.get(card.capabilities, :extensions, [])
     supported = Keyword.get(opts, :extensions, [])
 
     interface =
       Enum.find(card.interfaces, fn entry ->
-        elem(entry, 0) in [:jsonrpc, :http_json, :grpc] and elem(entry, 0) in bindings
+        elem(entry, 0) in available and elem(entry, 0) in bindings
       end)
 
     cond do
       not compatible?(Keyword.get(opts, :version, "1.0")) or is_nil(interface) ->
         {:error, "no compatible A2A 1.0 interface"}
 
-      not supports?(declarations, supported) ->
+      not extension_uris?(supported) or not supports?(declarations, supported) ->
         {:error, "a required extension is unavailable"}
 
       true ->
@@ -363,6 +367,20 @@ defmodule Lemieux.A2A.Card do
          if(tenant, do: Keyword.put(options, :tenant, tenant), else: options)}
     end
   end
+
+  @doc false
+  @spec binding(name :: String.t()) :: atom() | nil
+  def binding(name), do: @bindings[name]
+
+  @doc false
+  @spec extension_uris?(uris :: term()) :: boolean()
+  def extension_uris?(uris) when is_list(uris) do
+    Enum.all?(uris, fn uri ->
+      is_binary(uri) and uri != "" and not Regex.match?(~r/[\x00-\x20,\x7f]/, uri)
+    end)
+  end
+
+  def extension_uris?(_), do: false
 
   @doc false
   @spec compatible?(version :: term()) :: boolean()

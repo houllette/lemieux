@@ -10,7 +10,7 @@ defmodule Lemieux.A2A.Handler do
   `SSE.event/3`. Both are synchronous preparation only, no HTTP dependency.
   `close_stream/2` removes a subscription when the HTTP client disconnects.
   """
-  alias Lemieux.A2A.{Bindings, Card, JSONRPC, Server, Task}
+  alias Lemieux.A2A.{Bindings, Card, JSONRPC, Server, SSE, Task}
 
   @doc """
   Answers one unary JSON-RPC request body with the response envelope to encode.
@@ -107,6 +107,44 @@ defmodule Lemieux.A2A.Handler do
     case Server.request(:subscribe_to_task, params, Keyword.put(opts, :stream, self())) do
       {:ok, task} -> {:ok, %{"task" => Task.to_json(task)}}
       result -> result
+    end
+  end
+
+  @doc """
+  Enumerates a raw StreamResponse and its subsequent updates on the process
+  that opened the stream. Use one process per connection. A direct message
+  ends immediately. Terminal and interrupted snapshots close the stream, as
+  does halting enumeration on a client disconnect. An idle timeout
+  (`:stream_timeout`, default 190 s) ends an incomplete stream without
+  inventing a final state.
+  """
+  @spec responses(first :: map(), opts :: keyword()) :: Enumerable.t()
+  def responses(%{"message" => _} = first, _opts), do: [first]
+
+  def responses(%{"task" => json} = first, opts) do
+    {:ok, task} = Task.from_json(json)
+    timeout = Keyword.get(opts, :stream_timeout, 190_000)
+
+    Stream.resource(
+      fn -> :first end,
+      fn
+        :first -> {[first], Task.active?(task)}
+        true -> next_event(task, timeout)
+        false -> {:halt, false}
+      end,
+      fn _ -> close_stream(task.id, opts) end
+    )
+  end
+
+  defp next_event(%Task{id: id} = task, timeout) do
+    receive do
+      {:a2a, ^id, {:status, updated} = event} ->
+        {[SSE.response(task, event)], Task.active?(updated)}
+
+      {:a2a, ^id, event} ->
+        {[SSE.response(task, event)], true}
+    after
+      timeout -> {:halt, false}
     end
   end
 
