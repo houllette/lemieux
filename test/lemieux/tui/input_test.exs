@@ -1322,13 +1322,13 @@ defmodule Lemieux.TUI.InputTest do
       assert suggestions(leaf) == nil
 
       argument =
-        tui(models: ["openai:gpt-5", "openai:o3:mini"])
+        tui(models: ["openai:fixture-chat", "openai:fixture:tools"])
         |> type("/mo")
         |> press("enter")
 
       assert typed(argument) == "/model "
       assert caret(argument) == {0, 7}
-      assert suggestions(argument).items == ["gpt-5", "o3:mini"]
+      assert suggestions(argument).items == ["fixture-chat", "fixture:tools"]
       assert suggestions(argument).selected == 0
     end
   end

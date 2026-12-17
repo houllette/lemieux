@@ -34,7 +34,7 @@ defmodule Lmx.MixProject do
       # mix deps.drift checks this revision against the checkout.
       {:req_llm,
        github: "agentjido/req_llm",
-       ref: "580b9dc16d55f7503e3a800c08d21cbcf23df7e6",
+       ref: "ecffa7988c2373042c348f4b832ec600a808fbd6",
        override: true},
       {:lemieux, path: "../..", override: true},
       # Bundled with lmx and disclosed in its README: it sends conversation

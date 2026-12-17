@@ -1873,7 +1873,7 @@ defmodule Lemieux.Providers.ReqLLM do
          nil <- get_in(options, [:transport_routes, provider]),
          atom when not is_nil(atom) <- provider_atom(provider),
          {:ok, _module} <- ReqLLM.provider(atom),
-         {:error, :not_found} <- LLMDB.Catalog.model(atom, id) do
+         {:error, :not_found} <- LLMDB.model({atom, id}) do
       ReqLLM.model(%{provider: atom, id: id})
     else
       _other -> model(spec, options)

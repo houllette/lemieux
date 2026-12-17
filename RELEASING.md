@@ -468,6 +468,20 @@ within the hour.
 
 ### Re-runs and mistakes
 
+- If a promoted tag run is green but `gh release download` reports
+  `release not found`, inspect **Attest build provenance** and **Draft release**
+  in the tag run. The driver requires both jobs to succeed. An older workflow
+  could skip both after a successful assembly. `--retry-failed` has no failed
+  jobs to retry, and a draft uploaded by hand would still lack provenance.
+- For that specific skip, first confirm the release is absent and save the
+  original candidate and promotion receipt. Keep the tag in place. Re-run
+  **Assemble complete candidate** in the **main rehearsal** named by the tag's
+  `Release-Candidate` line. Confirm its attempt number advanced past the
+  pinned attempt, then re-run **all jobs** in the original **tag push**.
+  The pinned attempt is now stale, so preflight selects a clean build.
+  Check that both tag jobs passed, compare the new draft with the new
+  candidate, and repeat [qualification](#qualification) for changed archives
+  before resuming the original release command.
 - Re-running a tag's workflow replaces every draft asset, signatures included.
   Check, sign and verify again, with the new run's id in step 4.
 - A published release is never rebuilt; the draft job refuses it. Fix a

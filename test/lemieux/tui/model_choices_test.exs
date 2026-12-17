@@ -32,14 +32,14 @@ defmodule Lemieux.TUI.ModelChoicesTest do
   test "preferences and recent selections lead, while exact search still wins" do
     choices =
       ModelChoices.prepare(
-        ["openai:gpt-4", "openai:gpt-4o", "openai:gpt-6-astra", "openai:gpt-6-sol"],
-        preferred: %{"openai" => "openai:gpt-4o"},
+        ["openai:gpt-4", "openai:gpt-4-fixture", "openai:gpt-6-astra", "openai:gpt-6-sol"],
+        preferred: %{"openai" => "openai:gpt-4-fixture"},
         recent: ["openai:gpt-4"],
         now: @catalog_now
       )
 
-    assert Enum.map(choices, & &1.id) == ["gpt-4o", "gpt-4", "gpt-6-sol", "gpt-6-astra"]
-    assert hd(choices).label == "gpt-4o · preferred"
+    assert Enum.map(choices, & &1.id) == ["gpt-4-fixture", "gpt-4", "gpt-6-sol", "gpt-6-astra"]
+    assert hd(choices).label == "gpt-4-fixture · preferred"
     assert Enum.at(choices, 1).label == "gpt-4 · recent · deprecated"
 
     assert ModelChoices.completions(choices, "/model gpt-4") == [
@@ -50,8 +50,8 @@ defmodule Lemieux.TUI.ModelChoicesTest do
                personal?: true
              },
              %{
-               label: "gpt-4o · preferred",
-               value: "/model gpt-4o",
+               label: "gpt-4-fixture · preferred",
+               value: "/model gpt-4-fixture",
                deprecated?: false,
                personal?: true
              }
