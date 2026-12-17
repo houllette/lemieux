@@ -112,30 +112,24 @@ defmodule Lemieux.ProviderLimiter do
   def handle_call({:checkout, key, root_id, tokens}, from, state) do
     {bucket, state} = bucket(state, key)
 
-    request = %{
-      id: make_ref(),
-      from: from,
-      owner: elem(from, 0),
-      root_id: root_id,
-      tokens: tokens
-    }
+    owner = elem(from, 0)
+    monitor = Process.monitor(owner)
+    request = %{from: from, owner: owner, root_id: root_id, tokens: tokens, monitor: monitor}
 
-    monitor = Process.monitor(request.owner)
-    request = Map.put(request, :monitor, monitor)
-    state = put_in(state.monitors[monitor], {:queued, key, request.id})
+    # There is exactly one map entry per nonempty root queue. Walking
+    # every queue for its length on each admission made a burst of N
+    # waiting sessions do quadratic work on this one shared process.
+    empty? = map_size(bucket.queues) == 0
 
-    cond do
-      grantable?(state, bucket, tokens) and queued_count(bucket) == 0 ->
-        {bucket, state, lease} = grant(state, bucket, key, request)
-        {:reply, {:ok, lease}, put_bucket(state, key, bucket)}
-
-      queued_count(bucket) == 0 ->
-        # First in line: nothing queued ahead of it will arm a wake-up.
-        bucket = bucket |> enqueue(request) |> then(&wake_for_tokens(state, &1, key, tokens))
-        {:noreply, put_bucket(state, key, bucket)}
-
-      true ->
-        {:noreply, put_bucket(state, key, enqueue(bucket, request))}
+    if empty? and grantable?(state, bucket, tokens) do
+      {bucket, state, lease} = grant(state, bucket, key, request)
+      {:reply, {:ok, lease}, put_bucket(state, key, bucket)}
+    else
+      state = put_in(state.monitors[monitor], {:queued, key, root_id})
+      bucket = enqueue(bucket, request)
+      # The first in line is responsible for arming the refill timer.
+      bucket = if empty?, do: wake_for_tokens(state, bucket, key, tokens), else: bucket
+      {:noreply, put_bucket(state, key, bucket)}
     end
   end
 
@@ -156,15 +150,15 @@ defmodule Lemieux.ProviderLimiter do
 
   @impl GenServer
   def handle_cast({:reconcile, %{id: id, key: key}, actual_tokens}, state) do
-    state =
-      update_bucket(state, key, fn bucket ->
-        update_in(bucket.active[id], fn
-          nil -> nil
-          lease -> %{lease | actual_tokens: actual_tokens}
-        end)
-      end)
+    # A late report must not insert a nil lease. Even a nil value counts
+    # against the concurrency limit and no owner remains to release it.
+    case state.buckets do
+      %{^key => %{active: %{^id => lease}}} ->
+        {:noreply, put_in(state.buckets[key].active[id], %{lease | actual_tokens: actual_tokens})}
 
-    {:noreply, state}
+      _released ->
+        {:noreply, state}
+    end
   end
 
   def handle_cast({:release, %{id: id, key: key}}, state) do
@@ -193,17 +187,19 @@ defmodule Lemieux.ProviderLimiter do
         state = %{state | monitors: monitors}
         {:noreply, state |> release(key, lease_id, false) |> dispatch(key)}
 
-      {{:queued, key, request_id}, monitors} ->
+      {{:queued, key, root_id}, monitors} ->
         state = %{state | monitors: monitors}
-        {:noreply, state |> remove_queued(key, request_id) |> dispatch(key)}
+        {:noreply, state |> remove_queued(key, root_id, monitor) |> dispatch(key)}
     end
   end
 
   defp dispatch(state, key) do
     {bucket, state} = bucket(state, key)
-    bucket = refill(state, bucket)
     do_dispatch(state, key, bucket)
   end
+
+  defp do_dispatch(state, key, bucket) when map_size(bucket.active) >= state.max_concurrency,
+    do: put_bucket(state, key, bucket)
 
   defp do_dispatch(state, key, bucket) do
     case next(bucket) do
@@ -216,8 +212,9 @@ defmodule Lemieux.ProviderLimiter do
           GenServer.reply(request.from, {:ok, lease})
           do_dispatch(state, key, remaining)
         else
-          bucket = wake_for_tokens(state, put_front(remaining, request), key, request.tokens)
-          put_bucket(state, key, bucket)
+          # Only a grant consumes a turn in the round-robin. Re-inserting
+          # the head on a failed attempt could move a whole root to the back.
+          put_bucket(state, key, wake_for_tokens(state, bucket, key, request.tokens))
         end
     end
   end
@@ -266,17 +263,21 @@ defmodule Lemieux.ProviderLimiter do
     end
   end
 
-  defp remove_queued(state, key, request_id) do
+  # The monitor indexes the affected root and is the request identity.
+  # A cancelled caller need not rebuild any other root's request queue.
+  defp remove_queued(state, key, root, monitor) do
     update_bucket(state, key, fn bucket ->
-      queues =
-        Map.new(bucket.queues, fn {root, queue} ->
-          kept =
-            queue |> :queue.to_list() |> Enum.reject(&(&1.id == request_id)) |> :queue.from_list()
+      queue = :queue.delete_with(&(&1.monitor == monitor), Map.fetch!(bucket.queues, root))
 
-          {root, kept}
-        end)
-
-      %{bucket | queues: queues} |> clean_roots()
+      if :queue.is_empty(queue) do
+        %{
+          bucket
+          | queues: Map.delete(bucket.queues, root),
+            roots: :queue.delete(root, bucket.roots)
+        }
+      else
+        %{bucket | queues: Map.put(bucket.queues, root, queue)}
+      end
     end)
   end
 
@@ -356,13 +357,6 @@ defmodule Lemieux.ProviderLimiter do
     %{bucket | queues: Map.put(bucket.queues, request.root_id, queue), roots: roots}
   end
 
-  defp put_front(bucket, request) do
-    new_root? = not Map.has_key?(bucket.queues, request.root_id)
-    queue = :queue.in_r(request, Map.get(bucket.queues, request.root_id, :queue.new()))
-    roots = if new_root?, do: :queue.in_r(request.root_id, bucket.roots), else: bucket.roots
-    %{bucket | queues: Map.put(bucket.queues, request.root_id, queue), roots: roots}
-  end
-
   defp next(bucket) do
     case :queue.out(bucket.roots) do
       {:empty, _roots} ->
@@ -379,18 +373,6 @@ defmodule Lemieux.ProviderLimiter do
            %{bucket | roots: :queue.in(root, roots), queues: Map.put(bucket.queues, root, queue)}}
         end
     end
-  end
-
-  defp clean_roots(bucket) do
-    queues = Map.reject(bucket.queues, fn {_root, queue} -> :queue.is_empty(queue) end)
-
-    roots =
-      bucket.roots
-      |> :queue.to_list()
-      |> Enum.filter(&Map.has_key?(queues, &1))
-      |> :queue.from_list()
-
-    %{bucket | queues: queues, roots: roots}
   end
 
   defp queued_count(bucket),

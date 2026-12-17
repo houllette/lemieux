@@ -70,6 +70,71 @@ defmodule Lemieux.ProviderLimiterTest do
     ProviderLimiter.release(second)
   end
 
+  test "a late reconciliation cannot reoccupy a released slot or amend the next reservation" do
+    clock = Manual.new()
+
+    limiter =
+      start_supervised!(
+        {ProviderLimiter, max_concurrency: 1, tokens_per_interval: 100, clock: clock}
+      )
+
+    {:ok, first} = ProviderLimiter.checkout(limiter, :provider, "a", 10)
+    ProviderLimiter.release(first)
+    {:ok, second} = ProviderLimiter.checkout(limiter, :provider, "b", 15)
+    ProviderLimiter.reconcile(first, 1)
+
+    assert %{active: 1, available_tokens: balance} =
+             ProviderLimiter.snapshot(limiter).buckets.provider
+
+    assert balance == 75
+    ProviderLimiter.release(second)
+    assert ProviderLimiter.snapshot(limiter).buckets.provider.active == 0
+  end
+
+  test "cancelling an unrelated root cannot rotate a blocked queue or strand its siblings" do
+    limiter = start_supervised!({ProviderLimiter, max_concurrency: 1})
+    {:ok, held} = ProviderLimiter.checkout(limiter, :provider, "held", 1)
+
+    # Queue in a known order and keep every granted lease alive until the
+    # test releases it. Selective receives alone would accept any ordering.
+    parent = self()
+
+    [a, dropped, a2, b, cancelled] =
+      for {{root, label}, count} <-
+            Enum.with_index(
+              [{"a", :first}, {"a", :dropped}, {"a", :second}, {"b", :other}, {"c", :cancel}],
+              1
+            ) do
+        task =
+          Task.async(fn ->
+            {:ok, lease} = ProviderLimiter.checkout(limiter, :provider, root, 1)
+            send(parent, {:lease, label})
+
+            receive do
+              :release -> ProviderLimiter.release(lease)
+            end
+          end)
+
+        LemieuxTest.Sync.state(limiter, &(snapshot_bucket(&1, :provider).queued == count))
+        task
+      end
+
+    Task.shutdown(dropped, :brutal_kill)
+    Task.shutdown(cancelled, :brutal_kill)
+    LemieuxTest.Sync.state(limiter, &(snapshot_bucket(&1, :provider).queued == 3))
+    ProviderLimiter.release(held)
+
+    for {task, label} <- [{a, :first}, {b, :other}, {a2, :second}] do
+      assert_receive {:lease, actual}
+      assert actual == label
+      send(task.pid, :release)
+      assert Task.await(task) == :ok
+    end
+
+    assert %{active: 0, queued: 0} = ProviderLimiter.snapshot(limiter).buckets.provider
+    assert :sys.get_state(limiter).monitors == %{}
+  end
+
   test "a dead owner releases its monitored lease" do
     limiter = start_supervised!({ProviderLimiter, max_concurrency: 1})
     parent = self()
