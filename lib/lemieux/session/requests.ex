@@ -304,16 +304,14 @@ defmodule Lemieux.Session.Requests do
     # Keep full history through hooks, budget admission and snapshotting.
     # Only the request captured by the task can shed audit-only records.
     request = Lemieux.Provider.task_request(provider, request)
-    route = provider_route(state)
+    route = provider_route(state, request_snapshot)
 
     task =
       Task.Supervisor.async(Sup.task_supervisor(state.supervisor), fn ->
         OpenTelemetry.with_context(route.id, :turn, request_id, fn ->
           Accounting.run_provider(
             provider,
-            route.limiter,
-            route.limit_key,
-            route.root_session_id,
+            route,
             request,
             provider_metadata,
             &send(session, {:provider_event, ref, &1})
@@ -339,14 +337,7 @@ defmodule Lemieux.Session.Requests do
     request = %{request | context: Map.put(request.context, :execution, route.execution)}
 
     OpenTelemetry.with_context(route.id, :compaction, request_id, fn ->
-      Compacting.summarise(
-        provider,
-        route.limiter,
-        route.limit_key,
-        route.root_session_id,
-        request,
-        metadata
-      )
+      Compacting.summarise(provider, route, request, metadata)
     end)
   end
 
@@ -354,9 +345,14 @@ defmodule Lemieux.Session.Requests do
   # named `state` copied the whole session into the task — every entry of the
   # transcript, every request snapshot — once per request, and once per tool
   # call when a wave ran them in parallel.
-  def provider_route(state) do
+  # Only the scalar measured for this dispatch crosses the process
+  # boundary. Provider.task_request/2 can drop audit records, which
+  # Request.input_bytes/1 already excludes from the provider input.
+  @spec provider_route(state :: map(), snapshot :: map()) :: map()
+  def provider_route(state, %{"input_bytes" => bytes}) do
     %{
       id: state.id,
+      input_bytes: bytes,
       execution: state.execution,
       limiter: state.provider_limiter,
       limit_key: Accounting.provider_limit_key(state),

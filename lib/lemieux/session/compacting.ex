@@ -458,7 +458,7 @@ defmodule Lemieux.Session.Compacting do
         provider_metadata =
           Instrumentation.telemetry_metadata(state, %{request_id: request_id, kind: :compaction})
 
-        route = Requests.provider_route(state)
+        route = Requests.provider_route(state, request_snapshot)
 
         task =
           Task.Supervisor.async(Sup.task_supervisor(state.supervisor), fn ->
@@ -481,7 +481,7 @@ defmodule Lemieux.Session.Compacting do
           forecast: state.compaction.forecast,
           started_at: compaction_started_at,
           retry_strategy: retry,
-          diagnostics: summary_diagnostics(state, request),
+          diagnostics: summary_diagnostics(state, request, route.input_bytes),
           retry: nil
         }
 
@@ -551,10 +551,9 @@ defmodule Lemieux.Session.Compacting do
 
   defp trim_summary_result(entry), do: entry
 
-  defp summary_diagnostics(state, request) do
+  defp summary_diagnostics(state, request, input_bytes) do
     {strategy, _config} = state.compaction.strategy
     effort = request.params[:reasoning_effort]
-    input_bytes = Request.input_bytes(request)
 
     %{
       "strategy" => inspect(strategy),
@@ -759,15 +758,19 @@ defmodule Lemieux.Session.Compacting do
   # can be drained in order once the request is over. An accumulator would need
   # somewhere mutable to live; the mailbox already is that, and messages a
   # process sends itself keep their order.
-  def summarise(provider, limiter, limit_key, root_session_id, request, provider_metadata) do
+  @spec summarise(
+          provider :: Provider.t(),
+          route :: map(),
+          request :: Request.t(),
+          provider_metadata :: map()
+        ) :: tuple()
+  def summarise(provider, route, request, provider_metadata) do
     me = self()
 
     outcome =
       Accounting.run_provider(
         provider,
-        limiter,
-        limit_key,
-        root_session_id,
+        route,
         request,
         provider_metadata,
         fn event ->

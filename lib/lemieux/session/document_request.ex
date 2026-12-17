@@ -59,7 +59,7 @@ defmodule Lemieux.Session.DocumentRequest do
 
     state = Core.append(state, {:request, snapshot, nil})
     request_id = RequestSnapshot.id(snapshot)
-    route = Requests.provider_route(%{state | model: request.model})
+    route = Requests.provider_route(%{state | model: request.model}, snapshot)
     provider = state.provider
 
     metadata =
@@ -77,9 +77,7 @@ defmodule Lemieux.Session.DocumentRequest do
         OpenTelemetry.with_context(route.id, :document, request_id, fn ->
           Accounting.run_provider(
             provider,
-            route.limiter,
-            route.limit_key,
-            route.root_session_id,
+            route,
             request,
             metadata,
             &send(session, {:document_event, ref, &1})

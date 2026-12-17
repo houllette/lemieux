@@ -3,8 +3,60 @@ defmodule Lemieux.RequestSnapshotTest do
 
   alias Lemieux.Context.Forecast
   alias Lemieux.Entry
+  alias Lemieux.Provider.Admission
+  alias Lemieux.Providers.Scripted
   alias Lemieux.Request
   alias Lemieux.RequestSnapshot
+  alias Lemieux.Store.JSONL
+
+  @tag :tmp_dir
+  test "forecast, snapshot and admission measure the whole dispatch just once", %{tmp_dir: dir} do
+    runtime = Module.concat(__MODULE__, "Measure#{System.unique_integer([:positive])}")
+    start_supervised!({Lemieux.Supervisor, name: runtime})
+    provider = Scripted.new([Scripted.complete("done")])
+
+    {:ok, session} =
+      Lemieux.start_session(
+        supervisor: runtime,
+        store: JSONL.new(dir),
+        provider: provider,
+        model: "test:model",
+        tools: [],
+        params: [max_tokens: 123],
+        context_window: 1_000_000
+      )
+
+    # The session forecasts and snapshots. Its supervised provider task
+    # checks out the lease. Trace only arities and scalar values in this
+    # runtime, so observing a large prompt never copies it into this process.
+    Code.ensure_loaded!(Request)
+    Code.ensure_loaded!(Admission)
+    trace = :trace.session_create(__MODULE__, self(), [])
+    supervisor = Process.whereis(Lemieux.Supervisor.task_supervisor(runtime))
+    size = {Request, :input_bytes, 1}
+    checkout = {Admission, :checkout, 4}
+
+    try do
+      :trace.process(trace, session, true, [:call, :arity])
+      :trace.process(trace, supervisor, true, [:call, :arity, :set_on_spawn])
+      :trace.function(trace, size, [{:_, [], [{:return_trace}]}], [:local])
+      :trace.function(trace, checkout, [{[:_, :_, :_, :"$1"], [], [{:message, :"$1"}]}], [])
+
+      assert {:ok, result} = Lemieux.Session.await(session, String.duplicate("x", 300_000))
+      [snapshot] = for entry <- result.entries, entry.type == :request, do: entry.payload
+      bytes = snapshot["input_bytes"]
+      assert bytes > 300_000
+      weight = bytes + 123
+
+      ref = :trace.delivered(trace, :all)
+      assert_receive {:trace_delivered, _, ^ref}
+      assert_received {:trace, ^session, :return_from, ^size, ^bytes}
+      assert_received {:trace, _, :call, ^checkout, ^weight}
+      refute_received {:trace, _, :return_from, ^size, ^bytes}
+    after
+      :trace.session_destroy(trace)
+    end
+  end
 
   test "a dispatch measurement is reusable only for the same system, entries and tools" do
     prefix = Entry.new(:tool_result, %{"output" => String.duplicate("long prefix", 30_000)})

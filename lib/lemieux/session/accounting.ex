@@ -99,10 +99,18 @@ defmodule Lemieux.Session.Accounting do
       else: {:error, payload}
   end
 
-  def run_provider(provider, nil, _key, _root_session_id, request, metadata, emit),
+  @spec run_provider(
+          provider :: Provider.t(),
+          route :: map(),
+          request :: Request.t(),
+          metadata :: map(),
+          emit :: Provider.emit()
+        ) :: :ok | {:error, term()}
+  def run_provider(provider, %{limiter: nil}, request, metadata, emit),
     do: run_provider_request(provider, request, metadata, emit)
 
-  def run_provider(provider, limiter, key, root_session_id, request, metadata, emit) do
+  def run_provider(provider, route, request, metadata, emit) do
+    %{limiter: limiter, limit_key: key, root_session_id: root_session_id} = route
     limiter_metadata = Map.put(metadata, :root_session_id, root_session_id)
     waiting_at = Telemetry.start([:provider_limiter, :wait], limiter_metadata)
 
@@ -111,7 +119,7 @@ defmodule Lemieux.Session.Accounting do
         limiter,
         key,
         root_session_id,
-        Request.estimated_tokens(request)
+        Request.admission_weight(route.input_bytes, request.params)
       )
 
     case checkout do
