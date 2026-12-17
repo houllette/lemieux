@@ -179,6 +179,100 @@ defmodule Lemieux.A2A.CapabilitiesTest do
     refute File.read!(Path.join(dir, "journal/tasks.json")) =~ "test-only"
   end
 
+  test "a rejected task sends its snapshot and a retry without an explicit config id reuses the registration",
+       %{tmp_dir: dir} do
+    opts =
+      mount(dir,
+        push_target: targets(self()),
+        prepare_message: fn _, _ -> {:reject, "no work"} end
+      )
+
+    config = @config |> Map.delete("id") |> Map.put("token", String.duplicate("x", 700))
+
+    params = %{
+      "message" => Message.new("go"),
+      "configuration" => %{"taskPushNotificationConfig" => config}
+    }
+
+    assert %{"result" => %{"task" => %{"id" => id} = task}} = call(opts, :send_message, params)
+    assert_receive {:delivered, headers, %{"task" => ^task} = event}
+    assert {:ok, ^event} = Push.verify(Map.put(config, "taskId", id), headers, event)
+    assert %{"result" => %{"task" => ^task}} = call(opts, :send_message, params)
+
+    assert %{"result" => %{"configs" => [%{"taskId" => ^id}]}} =
+             call(opts, @list, %{"taskId" => id})
+
+    refute File.read!(Path.join(dir, "journal/tasks.json")) =~ config["token"]
+  end
+
+  test "registering a webhook after completion delivers the current task", %{tmp_dir: dir} do
+    opts = mount(dir, push_target: targets(self()))
+
+    assert %{"result" => %{"task" => %{"id" => id} = task}} =
+             call(opts, :send_message, %{"message" => Message.new("go")})
+
+    assert %{"result" => %{"taskId" => ^id}} = call(opts, @create, Map.put(@config, "taskId", id))
+    assert_receive {:delivered, _, %{"task" => ^task}}
+  end
+
+  test "a blocked delivery stops on config deletion and on owner exit", %{tmp_dir: dir} do
+    owner = self()
+
+    target = fn _, _ ->
+      {:ok,
+       fn _, _ ->
+         send(owner, {:posting, self()})
+         Process.sleep(:timer.minutes(1))
+       end}
+    end
+
+    prepare = fn _, _ -> {:auth_required, "Approve", {:prompt, "go"}} end
+    opts = mount(dir, push_target: target, prepare_message: prepare)
+
+    params = %{
+      "message" => Message.new("go"),
+      "configuration" => %{"taskPushNotificationConfig" => @config}
+    }
+
+    assert %{"result" => %{"task" => %{"id" => id}}} = call(opts, :send_message, params)
+    assert_receive {:posting, pid}
+    ref = Process.monitor(pid)
+    assert %{"result" => %{}} = call(opts, @delete, %{"taskId" => id, "id" => "notify"})
+    assert_receive {:DOWN, ^ref, :process, ^pid, _}
+    assert %{"result" => _} = call(opts, @create, Map.put(@config, "taskId", id))
+    assert_receive {:posting, pid}
+    ref = Process.monitor(pid)
+    stop_supervised!(Server)
+    assert_receive {:DOWN, ^ref, :process, ^pid, _}
+  end
+
+  test "a failed host decision cannot crash the shared task server or leak diagnostics", %{
+    tmp_dir: dir
+  } do
+    opts =
+      mount(dir,
+        extended_card: fn _, _ -> raise "private reason" end,
+        prepare_message: fn _, _ -> throw("private reason") end,
+        push_target: fn _, _ -> exit("private reason") end
+      )
+
+    for {op, params} <- [
+          {:get_extended_agent_card, %{}},
+          {:send_message, %{"message" => Message.new("go")}},
+          {:send_message,
+           %{
+             "message" => Message.new("go"),
+             "configuration" => %{"taskPushNotificationConfig" => @config}
+           }}
+        ] do
+      assert %{"error" => error} = call(opts, op, params)
+      refute inspect(error) =~ "private reason"
+      assert Process.alive?(opts[:server])
+    end
+
+    assert :sys.get_state(opts[:server]).admitted == 0
+  end
+
   test "unapproved targets, conflicting task IDs and bad credentials fail before admission", %{
     tmp_dir: dir
   } do

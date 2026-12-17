@@ -147,6 +147,15 @@ defmodule Lemieux.A2A.ClientTest do
       assert found["id"] == task.id
       refute Map.has_key?(found, "artifacts")
       assert {:ok, saved} = A2A.create_push_config(url, task.id, config, opts)
+
+      assert_receive {:push,
+                      %{
+                        "task" => %{
+                          "id" => ^id,
+                          "status" => %{"state" => "TASK_STATE_INPUT_REQUIRED"}
+                        }
+                      }}
+
       assert {:ok, ^saved} = A2A.push_config(url, task.id, config["id"], opts)
 
       assert {:ok, %{"configs" => [^saved]}} =

@@ -7,8 +7,9 @@ defmodule Lemieux.A2A.Push do
   URL. Restrict destinations per caller and enforce egress policy at the host.
 
   Each live configuration has a serial worker. It receives snapshots on state
-  changes, including artifacts available at each change. Delivery never blocks
-  the agent loop. A failed POST is one attempt. The host can provide its own
+  changes, including artifacts available at each change. A new registration
+  on an existing task also gets its current snapshot. Delivery never blocks
+  the agent loop. A POST has one attempt and a 30 second limit. Hosts can provide a
   delivery queue and retry policy. Credentials stay in the worker, outside
   task histories, the journal and configuration responses. Terminal snapshots
   end the worker. Configurations are scoped to the lifetime of this server.
@@ -71,7 +72,7 @@ defmodule Lemieux.A2A.Push do
     expected = Map.delete(headers(config), "content-type")
     secret = config["token"] || get_in(config, ["authentication", "credentials"])
 
-    identifier?(secret) and is_map(headers) and
+    header?(secret) and is_map(headers) and
       Enum.all?(expected, fn {key, value} ->
         supplied = headers[key]
 
@@ -169,23 +170,34 @@ defmodule Lemieux.A2A.Push do
   end
 
   @doc false
-  @spec prepare(
-          config :: map() | nil,
-          task_id :: String.t() | nil,
-          owner :: String.t(),
-          opts :: keyword()
-        ) ::
+  @spec inline(config :: map() | nil, message :: map(), owner :: String.t(), opts :: keyword()) ::
           {:ok, prepared()} | {:error, String.t(), String.t()}
-  def prepare(nil, _id, _owner, _opts), do: {:ok, nil}
+  def inline(nil, _, _, _), do: {:ok, nil}
 
-  def prepare(config, id, owner, opts) do
+  def inline(config, message, owner, opts) do
+    # Replaying a send after losing its reply must not register a second
+    # destination or exhaust the per-task configuration limit.
+    config =
+      Map.put_new_lazy(config, "id", fn -> Lemieux.Contract.sha256(message["messageId"]) end)
+
+    prepare(config, message["taskId"], owner, opts)
+  end
+
+  defp prepare(config, id, owner, opts) do
     with true <- is_nil(config["taskId"]) or config["taskId"] == id,
          true <- is_nil(config["tenant"]) or config["tenant"] == opts[:tenant],
-         {:ok, deliver} when is_function(deliver, 2) <- opts[:push_target].(owner, config["url"]) do
+         {:ok, deliver} when is_function(deliver, 2) <-
+           target(opts[:push_target], owner, config["url"]) do
       {:ok, {Map.put_new_lazy(config, "id", &Lemieux.ID.generate/0), deliver}}
     else
       _ -> {:error, "InvalidParams", "unapproved webhook or mismatched notification routing"}
     end
+  end
+
+  defp target(resolve, owner, url) do
+    resolve.(owner, url)
+  catch
+    _, _ -> :error
   end
 
   @doc false
@@ -196,10 +208,12 @@ defmodule Lemieux.A2A.Push do
     do: map_size(configs) < @max_configs or Map.has_key?(configs, config["id"])
 
   @doc false
-  @spec attach(tracked :: map(), prepared :: prepared()) :: map()
-  def attach(tracked, nil), do: tracked
+  @spec attach(tracked :: map(), prepared :: prepared(), when_to_notify :: :snapshot | :on_change) ::
+          map()
+  def attach(tracked, prepared, when_to_notify \\ :on_change)
+  def attach(tracked, nil, _), do: tracked
 
-  def attach(tracked, {config, deliver}) do
+  def attach(tracked, {config, deliver}, when_to_notify) do
     id = config["id"]
 
     public =
@@ -212,13 +226,16 @@ defmodule Lemieux.A2A.Push do
 
     previous = remove(tracked, id)
 
-    pid =
-      unless Task.terminal?(tracked.task) do
-        owner = self()
-        headers = headers(config)
-        spawn(fn -> worker(Process.monitor(owner), deliver, headers) end)
-      end
+    owner = self()
+    headers = headers(config)
 
+    pid =
+      spawn(fn ->
+        Process.flag(:trap_exit, true)
+        worker(Process.monitor(owner), deliver, headers)
+      end)
+
+    if when_to_notify == :snapshot, do: notify(%{id => {public, pid}}, tracked.task)
     put_in(previous.push[id], {public, pid})
   end
 
@@ -228,8 +245,28 @@ defmodule Lemieux.A2A.Push do
         :ok
 
       {:snapshot, body, terminal} ->
-        attempt(deliver, headers, body)
-        unless terminal, do: worker(ref, deliver, headers)
+        active = post(ref, deliver, headers, body)
+        if active and not terminal, do: worker(ref, deliver, headers)
+    end
+  end
+
+  # Keep watching for server shutdown while a host callback is blocked.
+  # The link also cancels an in-flight delivery when its config is removed.
+  defp post(ref, deliver, headers, body) do
+    job = spawn_link(fn -> attempt(deliver, headers, body) end)
+
+    receive do
+      {:EXIT, ^job, _} ->
+        true
+
+      {:DOWN, ^ref, :process, _, _} ->
+        Process.exit(job, :kill)
+        false
+    after
+      30_000 ->
+        Process.unlink(job)
+        Process.exit(job, :kill)
+        true
     end
   end
 
@@ -271,7 +308,7 @@ defmodule Lemieux.A2A.Push do
   def request(:create_task_push_notification_config, params, tracked, opts) do
     with {:ok, {config, _} = prepared} <- prepare(params, tracked.task.id, tracked.owner, opts),
          true <- available?(tracked.push, prepared) do
-      updated = attach(tracked, prepared)
+      updated = attach(tracked, prepared, :snapshot)
       {:ok, elem(updated.push[config["id"]], 0), updated}
     else
       false -> {:error, "UnsupportedOperation", "task webhook limit reached"}

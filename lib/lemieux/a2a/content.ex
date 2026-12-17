@@ -87,8 +87,8 @@ defmodule Lemieux.A2A.Content do
       message,
       Keyword.put(opts, :accepted_output_modes, context.accepted_output_modes)
     )
-  rescue
-    _ -> invalid()
+  catch
+    _, _ -> invalid()
   end
 
   defp text(message, _) do
@@ -114,8 +114,8 @@ defmodule Lemieux.A2A.Content do
       _ ->
         invalid()
     end
-  rescue
-    _ -> invalid()
+  catch
+    _, _ -> invalid()
   end
 
   defp validate({:auth_required, reason, prompt}, message, opts)
@@ -185,8 +185,8 @@ defmodule Lemieux.A2A.Content do
          within_limit?(artifacts, opts),
        do: {%{tracked.task | artifacts: artifacts}, :completed, nil},
        else: {tracked.task, :failed, "Invalid or oversized task artifacts"}
-  rescue
-    _ -> {tracked.task, :failed, "Could not render task artifacts"}
+  catch
+    _, _ -> {tracked.task, :failed, "Could not render task artifacts"}
   end
 
   def render(tracked, ending, reason, _opts), do: {tracked.task, ending, reason}

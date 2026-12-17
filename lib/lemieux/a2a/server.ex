@@ -260,7 +260,7 @@ defmodule Lemieux.A2A.Server do
         failure(state, "UnsupportedOperation", "no extended card offered")
 
       resolve ->
-        case resolve.(principal(opts), describe(state)) do
+        case extended(resolve, principal(opts), describe(state)) do
           {:ok, %Card{} = card} ->
             {:reply, {:ok, card}, state}
 
@@ -270,6 +270,9 @@ defmodule Lemieux.A2A.Server do
               "ExtendedAgentCardNotConfigured",
               "no extended card configured for this caller"
             )
+
+          _ ->
+            failure(state, "InvalidAgentResponse", "invalid extended card")
         end
     end
   end
@@ -413,10 +416,22 @@ defmodule Lemieux.A2A.Server do
   defp perform(_operation, _params, _opts, _from, state),
     do: failure(state, "UnsupportedOperation", "operation not supported")
 
+  defp extended(resolve, principal, public) do
+    case resolve.(principal, public) do
+      {:ok, %Card{} = card} ->
+        with {:ok, _} <- Card.from_json(Card.to_json(card)), do: {:ok, card}
+
+      other ->
+        other
+    end
+  catch
+    _, _ -> :invalid
+  end
+
   defp prepare_message(state, message, config, opts, from) do
     {push, config} = Map.pop(config, "taskPushNotificationConfig")
 
-    case Push.prepare(push, message["taskId"], principal(opts), state.opts) do
+    case Push.inline(push, message, principal(opts), state.opts) do
       {:ok, notification} ->
         accept_message(
           state,
@@ -478,7 +493,7 @@ defmodule Lemieux.A2A.Server do
         failure(state, "UnsupportedOperation", "task subscriber limit reached")
 
       true ->
-        tracked = tracked |> watch_add(watcher) |> Push.attach(opts[:notification])
+        tracked = tracked |> watch_add(watcher) |> Push.attach(opts[:notification], :snapshot)
 
         {:reply, {:ok, history(tracked.task, config)},
          put_in(state.tasks[tracked.task.id], tracked)}
@@ -548,6 +563,7 @@ defmodule Lemieux.A2A.Server do
     {:ok, task} = A2ATask.transition(task, :rejected, reason)
     accepted = %{message["messageId"] => Lemieux.Contract.digest(message)}
     tracked = retained(task, principal(opts), accepted, expiry(state))
+    tracked = Push.attach(tracked, opts[:notification], :snapshot)
     state = put_in(state.tasks[task.id], tracked) |> persist()
     emit(task)
     {:reply, {:ok, history(task, config)}, state}
