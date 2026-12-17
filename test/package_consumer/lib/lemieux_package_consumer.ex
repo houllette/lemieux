@@ -4,6 +4,7 @@ defmodule LemieuxPackageConsumer do
   @spec version() :: String.t()
   def version, do: Lemieux.version()
 
+  alias Lemieux.A2A.{Card, GRPC}
   alias Lemieux.Benchmark.Corpus.Exposure
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
@@ -33,6 +34,8 @@ defmodule LemieuxPackageConsumer do
     # Recording is the contributor's toolchain, never an embedder's dependency.
     false = Code.ensure_loaded?(Temper.Formatter)
     false = Code.ensure_loaded?(ExRatatui)
+    false = Code.ensure_loaded?(Protobuf)
+    :ok = verify_a2a()
     false = Code.ensure_loaded?(:hex_core)
     false = Code.ensure_loaded?(LemieuxSystemOneCompaction)
     false = Code.ensure_loaded?(Ascii)
@@ -128,6 +131,23 @@ defmodule LemieuxPackageConsumer do
 
     Supervisor.stop(supervisor)
     IO.puts("verified packaged #{phase}: #{length(entries)} entries")
+    :ok
+  end
+
+  # The descriptor table also drives JSON parsing. It must work when the
+  # embedder has opted out of generating any binary message modules.
+  defp verify_a2a do
+    false = GRPC.available?()
+    {:error, :unavailable} = GRPC.encode(:get_task, :input, %{"id" => "task"})
+
+    card = %Card{
+      name: "Packaged agent",
+      interfaces: [{:grpc, "https://example.org"}, {:http_json, "https://example.org/a2a"}]
+    }
+
+    {:ok, decoded} = Card.from_json(Card.to_json(card))
+    {:ok, "https://example.org/a2a", opts} = Card.select(decoded)
+    :http_json = opts[:binding]
     :ok
   end
 
