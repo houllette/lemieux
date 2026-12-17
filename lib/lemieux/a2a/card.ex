@@ -7,6 +7,7 @@ defmodule Lemieux.A2A.Card do
 
   alias Lemieux.A2A.GRPC
   alias Lemieux.A2A.Message
+  alias Lemieux.A2A.ProtoJSON
   alias Lemieux.A2A.Skill
 
   @bindings %{
@@ -136,7 +137,9 @@ defmodule Lemieux.A2A.Card do
   """
   @spec from_json(json :: map()) :: {:ok, t()} | {:error, String.t()}
   def from_json(%{"name" => name} = json) when is_binary(name) do
-    with true <- valid_fields?(json),
+    with {:ok, json} <- ProtoJSON.output(:card, json),
+         {:ok, _} <- ProtoJSON.card(json, :validate),
+         true <- valid_fields?(json),
          {:ok, interfaces} <- interfaces(Map.get(json, "supportedInterfaces", [])),
          {:ok, capabilities} <- capabilities(Map.get(json, "capabilities", %{})) do
       {:ok,

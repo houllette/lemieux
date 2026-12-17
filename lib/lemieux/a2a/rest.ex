@@ -10,7 +10,7 @@ defmodule Lemieux.A2A.REST do
   the subscription with `Lemieux.A2A.Handler.close_stream/2` on disconnect.
   """
 
-  alias Lemieux.A2A.{Bindings, Card, Handler, Server, Status}
+  alias Lemieux.A2A.{Bindings, Card, Handler, ProtoJSON, Server, Status}
 
   @media "application/a2a+json"
   @json %{"content-type" => @media}
@@ -132,6 +132,7 @@ defmodule Lemieux.A2A.REST do
          {:ok, operation, ids} <- route(verb, parts),
          {:ok, filters, service} <- query(List.first(query, "")),
          {:ok, params} <- body(verb, body),
+         {:ok, params} <- ProtoJSON.input(operation, params),
          {:ok, params} <- merge(verb, ids, filters, params) do
       {:ok, operation, params, service}
     else
@@ -221,7 +222,7 @@ defmodule Lemieux.A2A.REST do
   defp body(_, body) when body in ["", nil], do: {:ok, %{}}
 
   defp body("POST", raw) do
-    case JSON.decode(raw) do
+    case ProtoJSON.decode(raw) do
       {:ok, map} when is_map(map) -> {:ok, map}
       _ -> @invalid
     end

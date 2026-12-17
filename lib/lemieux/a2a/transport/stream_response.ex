@@ -1,7 +1,7 @@
 defmodule Lemieux.A2A.Transport.StreamResponse do
   @moduledoc false
 
-  alias Lemieux.A2A.{GRPC, JSONRPC, Message, SSE, Task}
+  alias Lemieux.A2A.{GRPC, JSONRPC, Message, ProtoJSON, SSE, Task}
 
   @spec consume(state :: map(), chunk :: binary(), request :: map(), opts :: keyword()) :: tuple()
   def consume(state, chunk, request, opts) do
@@ -35,14 +35,20 @@ defmodule Lemieux.A2A.Transport.StreamResponse do
   defp notify(_, _, _), do: :ok
 
   @spec unwrap(frame :: map() | binary(), request :: map(), opts :: keyword()) :: tuple()
-  def unwrap(%{"id" => id} = envelope, %{binding: :jsonrpc, id: id}, opts),
-    do: JSONRPC.result(envelope, opts)
+  def unwrap(%{"id" => id} = envelope, %{binding: :jsonrpc, id: id, operation: op}, opts) do
+    with {:ok, value} <- JSONRPC.result(envelope, opts), do: output(op, value)
+  end
 
   def unwrap(_envelope, %{binding: :jsonrpc}, _),
     do: {:error, "JSON-RPC response id does not match request"}
 
   def unwrap(message, %{binding: :grpc, operation: op}, _), do: GRPC.decode(op, :output, message)
-  def unwrap(event, %{binding: :http_json}, _), do: {:ok, event}
+  def unwrap(event, %{binding: :http_json, operation: op}, _), do: output(op, event)
+
+  # Signatures cover the exact wire representation. Validate before projecting a card.
+  defp output(:get_extended_agent_card, json), do: {:ok, json}
+  defp output(:delete_task_push_notification_config, nil), do: {:ok, %{}}
+  defp output(operation, json), do: ProtoJSON.output(operation, json)
 
   @spec finished?(value :: term()) :: boolean()
   def finished?(%Task{} = task), do: not Task.active?(task)

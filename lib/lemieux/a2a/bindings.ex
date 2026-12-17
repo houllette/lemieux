@@ -109,4 +109,353 @@ defmodule Lemieux.A2A.Bindings do
       }
     ]
   end
+
+  @spec fields(message :: module()) :: [tuple()]
+  def fields(Lemieux.A2A.Proto.SendMessageConfiguration),
+    do: [
+      {"acceptedOutputModes", "accepted_output_modes", :implicit, {:list, :string}},
+      {"taskPushNotificationConfig", "task_push_notification_config", :optional,
+       Lemieux.A2A.Proto.TaskPushNotificationConfig},
+      {"historyLength", "history_length", :optional, :int32},
+      {"returnImmediately", "return_immediately", :implicit, :bool}
+    ]
+
+  def fields(Lemieux.A2A.Proto.Task),
+    do: [
+      {"id", nil, :required, :string},
+      {"contextId", "context_id", :implicit, :string},
+      {"status", nil, :required, Lemieux.A2A.Proto.TaskStatus},
+      {"artifacts", nil, :implicit, {:list, Lemieux.A2A.Proto.Artifact}},
+      {"history", nil, :implicit, {:list, Lemieux.A2A.Proto.Message}},
+      {"metadata", nil, :optional, :object}
+    ]
+
+  def fields(Lemieux.A2A.Proto.TaskStatus),
+    do: [
+      {"state", nil, :required, :enum},
+      {"message", nil, :optional, Lemieux.A2A.Proto.Message},
+      {"timestamp", nil, :optional, :timestamp}
+    ]
+
+  def fields(Lemieux.A2A.Proto.Part),
+    do: [
+      {"text", nil, :oneof, :string},
+      {"raw", nil, :oneof, :bytes},
+      {"url", nil, :oneof, :string},
+      {"data", nil, :oneof, :value},
+      {"metadata", nil, :optional, :object},
+      {"filename", nil, :implicit, :string},
+      {"mediaType", "media_type", :implicit, :string}
+    ]
+
+  def fields(Lemieux.A2A.Proto.Message),
+    do: [
+      {"messageId", "message_id", :required, :string},
+      {"contextId", "context_id", :implicit, :string},
+      {"taskId", "task_id", :implicit, :string},
+      {"role", nil, :required, :enum},
+      {"parts", nil, :required, {:list, Lemieux.A2A.Proto.Part}},
+      {"metadata", nil, :optional, :object},
+      {"extensions", nil, :implicit, {:list, :string}},
+      {"referenceTaskIds", "reference_task_ids", :implicit, {:list, :string}}
+    ]
+
+  def fields(Lemieux.A2A.Proto.Artifact),
+    do: [
+      {"artifactId", "artifact_id", :required, :string},
+      {"name", nil, :implicit, :string},
+      {"description", nil, :implicit, :string},
+      {"parts", nil, :required, {:list, Lemieux.A2A.Proto.Part}},
+      {"metadata", nil, :optional, :object},
+      {"extensions", nil, :implicit, {:list, :string}}
+    ]
+
+  def fields(Lemieux.A2A.Proto.TaskStatusUpdateEvent),
+    do: [
+      {"taskId", "task_id", :required, :string},
+      {"contextId", "context_id", :required, :string},
+      {"status", nil, :required, Lemieux.A2A.Proto.TaskStatus},
+      {"metadata", nil, :optional, :object}
+    ]
+
+  def fields(Lemieux.A2A.Proto.TaskArtifactUpdateEvent),
+    do: [
+      {"taskId", "task_id", :required, :string},
+      {"contextId", "context_id", :required, :string},
+      {"artifact", nil, :required, Lemieux.A2A.Proto.Artifact},
+      {"append", nil, :implicit, :bool},
+      {"lastChunk", "last_chunk", :implicit, :bool},
+      {"metadata", nil, :optional, :object}
+    ]
+
+  def fields(Lemieux.A2A.Proto.AuthenticationInfo),
+    do: [{"scheme", nil, :required, :string}, {"credentials", nil, :implicit, :string}]
+
+  def fields(Lemieux.A2A.Proto.AgentInterface),
+    do: [
+      {"url", nil, :required, :string},
+      {"protocolBinding", "protocol_binding", :required, :string},
+      {"tenant", nil, :implicit, :string},
+      {"protocolVersion", "protocol_version", :required, :string}
+    ]
+
+  def fields(Lemieux.A2A.Proto.AgentCard),
+    do: [
+      {"name", nil, :required, :string},
+      {"description", nil, :required, :string},
+      {"supportedInterfaces", "supported_interfaces", :required,
+       {:list, Lemieux.A2A.Proto.AgentInterface}},
+      {"provider", nil, :optional, Lemieux.A2A.Proto.AgentProvider},
+      {"version", nil, :required, :string},
+      {"documentationUrl", "documentation_url", :optional, :string},
+      {"capabilities", nil, :required, Lemieux.A2A.Proto.AgentCapabilities},
+      {"securitySchemes", "security_schemes", :implicit,
+       {:map, Lemieux.A2A.Proto.SecurityScheme}},
+      {"securityRequirements", "security_requirements", :implicit,
+       {:list, Lemieux.A2A.Proto.SecurityRequirement}},
+      {"defaultInputModes", "default_input_modes", :required, {:list, :string}},
+      {"defaultOutputModes", "default_output_modes", :required, {:list, :string}},
+      {"skills", nil, :required, {:list, Lemieux.A2A.Proto.AgentSkill}},
+      {"signatures", nil, :implicit, {:list, Lemieux.A2A.Proto.AgentCardSignature}},
+      {"iconUrl", "icon_url", :optional, :string}
+    ]
+
+  def fields(Lemieux.A2A.Proto.AgentProvider),
+    do: [{"url", nil, :required, :string}, {"organization", nil, :required, :string}]
+
+  def fields(Lemieux.A2A.Proto.AgentCapabilities),
+    do: [
+      {"streaming", nil, :optional, :bool},
+      {"pushNotifications", "push_notifications", :optional, :bool},
+      {"extensions", nil, :implicit, {:list, Lemieux.A2A.Proto.AgentExtension}},
+      {"extendedAgentCard", "extended_agent_card", :optional, :bool}
+    ]
+
+  def fields(Lemieux.A2A.Proto.AgentExtension),
+    do: [
+      {"uri", nil, :implicit, :string},
+      {"description", nil, :implicit, :string},
+      {"required", nil, :implicit, :bool},
+      {"params", nil, :optional, :object}
+    ]
+
+  def fields(Lemieux.A2A.Proto.AgentSkill),
+    do: [
+      {"id", nil, :required, :string},
+      {"name", nil, :required, :string},
+      {"description", nil, :required, :string},
+      {"tags", nil, :required, {:list, :string}},
+      {"examples", nil, :implicit, {:list, :string}},
+      {"inputModes", "input_modes", :implicit, {:list, :string}},
+      {"outputModes", "output_modes", :implicit, {:list, :string}},
+      {"securityRequirements", "security_requirements", :implicit,
+       {:list, Lemieux.A2A.Proto.SecurityRequirement}}
+    ]
+
+  def fields(Lemieux.A2A.Proto.AgentCardSignature),
+    do: [
+      {"protected", nil, :required, :string},
+      {"signature", nil, :required, :string},
+      {"header", nil, :optional, :object}
+    ]
+
+  def fields(Lemieux.A2A.Proto.TaskPushNotificationConfig),
+    do: [
+      {"tenant", nil, :implicit, :string},
+      {"id", nil, :implicit, :string},
+      {"taskId", "task_id", :implicit, :string},
+      {"url", nil, :required, :string},
+      {"token", nil, :implicit, :string},
+      {"authentication", nil, :optional, Lemieux.A2A.Proto.AuthenticationInfo}
+    ]
+
+  def fields(Lemieux.A2A.Proto.StringList), do: [{"list", nil, :implicit, {:list, :string}}]
+
+  def fields(Lemieux.A2A.Proto.SecurityRequirement),
+    do: [{"schemes", nil, :implicit, {:map, Lemieux.A2A.Proto.StringList}}]
+
+  def fields(Lemieux.A2A.Proto.SecurityScheme),
+    do: [
+      {"apiKeySecurityScheme", "api_key_security_scheme", :oneof,
+       Lemieux.A2A.Proto.APIKeySecurityScheme},
+      {"httpAuthSecurityScheme", "http_auth_security_scheme", :oneof,
+       Lemieux.A2A.Proto.HTTPAuthSecurityScheme},
+      {"oauth2SecurityScheme", "oauth2_security_scheme", :oneof,
+       Lemieux.A2A.Proto.OAuth2SecurityScheme},
+      {"openIdConnectSecurityScheme", "open_id_connect_security_scheme", :oneof,
+       Lemieux.A2A.Proto.OpenIdConnectSecurityScheme},
+      {"mtlsSecurityScheme", "mtls_security_scheme", :oneof,
+       Lemieux.A2A.Proto.MutualTlsSecurityScheme}
+    ]
+
+  def fields(Lemieux.A2A.Proto.APIKeySecurityScheme),
+    do: [
+      {"description", nil, :implicit, :string},
+      {"location", nil, :required, :string},
+      {"name", nil, :required, :string}
+    ]
+
+  def fields(Lemieux.A2A.Proto.HTTPAuthSecurityScheme),
+    do: [
+      {"description", nil, :implicit, :string},
+      {"scheme", nil, :required, :string},
+      {"bearerFormat", "bearer_format", :implicit, :string}
+    ]
+
+  def fields(Lemieux.A2A.Proto.OAuth2SecurityScheme),
+    do: [
+      {"description", nil, :implicit, :string},
+      {"flows", nil, :required, Lemieux.A2A.Proto.OAuthFlows},
+      {"oauth2MetadataUrl", "oauth2_metadata_url", :implicit, :string}
+    ]
+
+  def fields(Lemieux.A2A.Proto.OpenIdConnectSecurityScheme),
+    do: [
+      {"description", nil, :implicit, :string},
+      {"openIdConnectUrl", "open_id_connect_url", :required, :string}
+    ]
+
+  def fields(Lemieux.A2A.Proto.MutualTlsSecurityScheme),
+    do: [{"description", nil, :implicit, :string}]
+
+  def fields(Lemieux.A2A.Proto.OAuthFlows),
+    do: [
+      {"authorizationCode", "authorization_code", :oneof,
+       Lemieux.A2A.Proto.AuthorizationCodeOAuthFlow},
+      {"clientCredentials", "client_credentials", :oneof,
+       Lemieux.A2A.Proto.ClientCredentialsOAuthFlow},
+      {"implicit", nil, :oneof, Lemieux.A2A.Proto.ImplicitOAuthFlow},
+      {"password", nil, :oneof, Lemieux.A2A.Proto.PasswordOAuthFlow},
+      {"deviceCode", "device_code", :oneof, Lemieux.A2A.Proto.DeviceCodeOAuthFlow}
+    ]
+
+  def fields(Lemieux.A2A.Proto.AuthorizationCodeOAuthFlow),
+    do: [
+      {"authorizationUrl", "authorization_url", :required, :string},
+      {"tokenUrl", "token_url", :required, :string},
+      {"refreshUrl", "refresh_url", :implicit, :string},
+      {"scopes", nil, :required, {:map, :string}},
+      {"pkceRequired", "pkce_required", :implicit, :bool}
+    ]
+
+  def fields(Lemieux.A2A.Proto.ClientCredentialsOAuthFlow),
+    do: [
+      {"tokenUrl", "token_url", :required, :string},
+      {"refreshUrl", "refresh_url", :implicit, :string},
+      {"scopes", nil, :required, {:map, :string}}
+    ]
+
+  def fields(Lemieux.A2A.Proto.ImplicitOAuthFlow),
+    do: [
+      {"authorizationUrl", "authorization_url", :implicit, :string},
+      {"refreshUrl", "refresh_url", :implicit, :string},
+      {"scopes", nil, :implicit, {:map, :string}}
+    ]
+
+  def fields(Lemieux.A2A.Proto.PasswordOAuthFlow),
+    do: [
+      {"tokenUrl", "token_url", :implicit, :string},
+      {"refreshUrl", "refresh_url", :implicit, :string},
+      {"scopes", nil, :implicit, {:map, :string}}
+    ]
+
+  def fields(Lemieux.A2A.Proto.DeviceCodeOAuthFlow),
+    do: [
+      {"deviceAuthorizationUrl", "device_authorization_url", :required, :string},
+      {"tokenUrl", "token_url", :required, :string},
+      {"refreshUrl", "refresh_url", :implicit, :string},
+      {"scopes", nil, :required, {:map, :string}}
+    ]
+
+  def fields(Lemieux.A2A.Proto.SendMessageRequest),
+    do: [
+      {"tenant", nil, :implicit, :string},
+      {"message", nil, :required, Lemieux.A2A.Proto.Message},
+      {"configuration", nil, :optional, Lemieux.A2A.Proto.SendMessageConfiguration},
+      {"metadata", nil, :optional, :object}
+    ]
+
+  def fields(Lemieux.A2A.Proto.GetTaskRequest),
+    do: [
+      {"tenant", nil, :implicit, :string},
+      {"id", nil, :required, :string},
+      {"historyLength", "history_length", :optional, :int32}
+    ]
+
+  def fields(Lemieux.A2A.Proto.ListTasksRequest),
+    do: [
+      {"tenant", nil, :implicit, :string},
+      {"contextId", "context_id", :implicit, :string},
+      {"status", nil, :implicit, :enum},
+      {"pageSize", "page_size", :optional, :int32},
+      {"pageToken", "page_token", :implicit, :string},
+      {"historyLength", "history_length", :optional, :int32},
+      {"statusTimestampAfter", "status_timestamp_after", :optional, :timestamp},
+      {"includeArtifacts", "include_artifacts", :optional, :bool}
+    ]
+
+  def fields(Lemieux.A2A.Proto.ListTasksResponse),
+    do: [
+      {"tasks", nil, :required, {:list, Lemieux.A2A.Proto.Task}},
+      {"nextPageToken", "next_page_token", :required, :string},
+      {"pageSize", "page_size", :required, :int32},
+      {"totalSize", "total_size", :required, :int32}
+    ]
+
+  def fields(Lemieux.A2A.Proto.CancelTaskRequest),
+    do: [
+      {"tenant", nil, :implicit, :string},
+      {"id", nil, :required, :string},
+      {"metadata", nil, :optional, :object}
+    ]
+
+  def fields(Lemieux.A2A.Proto.GetTaskPushNotificationConfigRequest),
+    do: [
+      {"tenant", nil, :implicit, :string},
+      {"taskId", "task_id", :required, :string},
+      {"id", nil, :required, :string}
+    ]
+
+  def fields(Lemieux.A2A.Proto.DeleteTaskPushNotificationConfigRequest),
+    do: [
+      {"tenant", nil, :implicit, :string},
+      {"taskId", "task_id", :required, :string},
+      {"id", nil, :required, :string}
+    ]
+
+  def fields(Lemieux.A2A.Proto.SubscribeToTaskRequest),
+    do: [{"tenant", nil, :implicit, :string}, {"id", nil, :required, :string}]
+
+  def fields(Lemieux.A2A.Proto.ListTaskPushNotificationConfigsRequest),
+    do: [
+      {"tenant", nil, :implicit, :string},
+      {"taskId", "task_id", :required, :string},
+      {"pageSize", "page_size", :implicit, :int32},
+      {"pageToken", "page_token", :implicit, :string}
+    ]
+
+  def fields(Lemieux.A2A.Proto.GetExtendedAgentCardRequest),
+    do: [{"tenant", nil, :implicit, :string}]
+
+  def fields(Lemieux.A2A.Proto.SendMessageResponse),
+    do: [
+      {"task", nil, :oneof, Lemieux.A2A.Proto.Task},
+      {"message", nil, :oneof, Lemieux.A2A.Proto.Message}
+    ]
+
+  def fields(Lemieux.A2A.Proto.StreamResponse),
+    do: [
+      {"task", nil, :oneof, Lemieux.A2A.Proto.Task},
+      {"message", nil, :oneof, Lemieux.A2A.Proto.Message},
+      {"statusUpdate", "status_update", :oneof, Lemieux.A2A.Proto.TaskStatusUpdateEvent},
+      {"artifactUpdate", "artifact_update", :oneof, Lemieux.A2A.Proto.TaskArtifactUpdateEvent}
+    ]
+
+  def fields(Lemieux.A2A.Proto.ListTaskPushNotificationConfigsResponse),
+    do: [
+      {"configs", nil, :implicit, {:list, Lemieux.A2A.Proto.TaskPushNotificationConfig}},
+      {"nextPageToken", "next_page_token", :implicit, :string}
+    ]
+
+  def fields(Google.Protobuf.Empty), do: []
 end

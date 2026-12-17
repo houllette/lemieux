@@ -5,7 +5,7 @@ defmodule Lemieux.A2A.SSE do
   [`event/3`](Lemieux.A2A.SSE.html#event/3) for server mailbox updates. End the
   stream on a terminal or interrupted status. EOF alone is never completion.
   """
-  alias Lemieux.A2A.{JSONRPC, Task}
+  alias Lemieux.A2A.{JSONRPC, ProtoJSON, Task}
   @doc "The first frame of a stream: the whole task, answering request `id`."
   @spec snapshot(id :: term(), task :: Task.t()) :: String.t()
   def snapshot(id, task), do: frame(JSONRPC.reply(id, %{"task" => Task.to_json(task)}))
@@ -104,5 +104,5 @@ defmodule Lemieux.A2A.SSE do
 
   defp decode("", _), do: :empty
   defp decode(data, :jsonrpc), do: JSONRPC.decode(data)
-  defp decode(data, :http_json), do: JSON.decode(data)
+  defp decode(data, :http_json), do: ProtoJSON.decode(data)
 end

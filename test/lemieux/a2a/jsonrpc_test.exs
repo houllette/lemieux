@@ -55,6 +55,37 @@ defmodule Lemieux.A2A.JSONRPCTest do
     end
   end
 
+  test "accepts protobuf names within messages without rewriting application data" do
+    data = %{"task_id" => "data", "answer" => nil}
+
+    request = %{
+      "message" => %{
+        "message_id" => "once",
+        "role" => "ROLE_USER",
+        "parts" => [%{"media_type" => "application/json", "data" => data}],
+        "metadata" => data
+      },
+      "configuration" => %{"history_length" => "0", "return_immediately" => false}
+    }
+
+    run = fn params ->
+      JSONRPC.request(:send_message, params, "id")
+      |> JSONRPC.encode()
+      |> JSONRPC.dispatch(fn :send_message, payload -> {:ok, payload} end)
+    end
+
+    assert %{"result" => result} = run.(request)
+    assert result["message"]["messageId"] == "once"
+    assert result["message"]["parts"] == [%{"mediaType" => "application/json", "data" => data}]
+    assert result["message"]["metadata"] == data
+    assert result["configuration"] == %{"historyLength" => 0, "returnImmediately" => false}
+
+    assert %{"error" => %{"code" => -32_602}} =
+             run.(put_in(request, ["message", "messageId"], "different"))
+
+    assert {:error, _} = JSONRPC.decode(~S({"jsonrpc":"2.0","id":"1","id":"2"}))
+  end
+
   describe "results and failures" do
     test "a result comes back" do
       assert {:ok, %{"id" => "t1"}} = JSONRPC.result(JSONRPC.reply("req-1", %{"id" => "t1"}))

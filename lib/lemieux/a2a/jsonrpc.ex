@@ -6,6 +6,7 @@ defmodule Lemieux.A2A.JSONRPC do
   """
   alias Lemieux.A2A.Bindings
   alias Lemieux.A2A.Message
+  alias Lemieux.A2A.ProtoJSON
   alias Lemieux.A2A.Push
   alias Lemieux.A2A.Status
   alias Lemieux.A2A.Task
@@ -82,7 +83,7 @@ defmodule Lemieux.A2A.JSONRPC do
   """
   @spec decode(body :: binary()) :: {:ok, map()} | {:error, map()}
   def decode(body) do
-    case JSON.decode(body) do
+    case ProtoJSON.decode(body) do
       {:ok, %{"jsonrpc" => "2.0"} = envelope} -> {:ok, envelope}
       {:ok, _} -> {:error, error(nil, "InvalidRequest", "not a JSON-RPC 2.0 envelope")}
       {:error, _} -> {:error, error(nil, "ParseError", "invalid JSON")}
@@ -149,6 +150,7 @@ defmodule Lemieux.A2A.JSONRPC do
     params = Map.get(envelope, "params", %{})
 
     with {:ok, operation} <- from_method(name),
+         {:ok, params} <- ProtoJSON.input(operation, params),
          :ok <- validate_params(operation, params) do
       case handler.(operation, params) do
         {:ok, result} -> reply(id, result)

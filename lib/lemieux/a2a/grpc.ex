@@ -12,7 +12,7 @@ defmodule Lemieux.A2A.GRPC do
   `grpc-status-details-bin` trailer. Binary operations require the optional
   `:protobuf` dependency. No listener is started by Lemieux.
   """
-  alias Lemieux.A2A.{Bindings, Handler, JSONRPC, ProtoCodec, Status}
+  alias Lemieux.A2A.{Bindings, Handler, JSONRPC, ProtoCodec, ProtoJSON, Status}
 
   @type direction :: :input | :output
   @type result :: {:ok, map()} | {:error, map()}
@@ -98,8 +98,10 @@ defmodule Lemieux.A2A.GRPC do
   defp defaults(:list_task_push_notification_configs, :output, fields),
     do: Map.merge(%{"configs" => [], "nextPageToken" => ""}, fields)
 
-  defp defaults(:get_extended_agent_card, :output, fields),
-    do: Map.put_new(fields, "description", "")
+  defp defaults(:get_extended_agent_card, :output, fields) do
+    {:ok, card} = ProtoJSON.card(fields, :restore)
+    card
+  end
 
   defp defaults(_, _, fields), do: fields
 

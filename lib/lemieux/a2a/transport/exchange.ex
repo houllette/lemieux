@@ -1,6 +1,6 @@
 defmodule Lemieux.A2A.Transport.Exchange do
   @moduledoc false
-  alias Lemieux.A2A.{Card, Error, GRPC, Handler, JSONRPC, REST, Status}
+  alias Lemieux.A2A.{Card, Error, GRPC, Handler, JSONRPC, ProtoJSON, REST, Status}
   alias Lemieux.A2A.Transport.StreamResponse
 
   @reserved ~w(a2a-version a2a-extensions content-type accept te grpc-encoding grpc-accept-encoding)
@@ -298,7 +298,7 @@ defmodule Lemieux.A2A.Transport.Exchange do
     do: {:ok, %{}}
 
   defp decode(%{body: body}, request, opts) do
-    case JSON.decode(body || "") do
+    case ProtoJSON.decode(body || "") do
       {:ok, json} when request.operation == :card -> {:ok, json}
       {:ok, json} -> StreamResponse.unwrap(json, request, opts)
       _ -> {:error, "agent sent invalid JSON"}
