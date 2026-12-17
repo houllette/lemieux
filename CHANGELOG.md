@@ -23,6 +23,13 @@ API.
   lookup worker. Receipt consumers can distinguish `worker_failed` and
   `source_failed` from `unavailable`. Forecasting and audit reuse the same
   byte count for unchanged input.
+- [A2A 1.0.1](docs/a2a.md) adds HTTP+JSON and gRPC alongside JSON-RPC,
+  interface and tenant selection, signed and extended cards, conditional
+  discovery, push notifications and host-controlled authorization. Embedded
+  binary gRPC uses the optional `protobuf` dependency. The standalone build
+  includes it. Send `A2A-Version: 1.0` on each request. Missing or empty
+  versions now select unsupported 0.3. Use HTTPS for remote credentials,
+  custom headers and push configuration.
 - [A2A](docs/a2a.md) keeps accepted message IDs with retained tasks. Use a
   fresh ID for new work. Clients can opt into structured failures with
   `error_format: :structured`. The default still returns readable text.

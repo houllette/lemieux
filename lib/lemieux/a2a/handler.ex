@@ -1,14 +1,15 @@
 defmodule Lemieux.A2A.Handler do
   @moduledoc """
-  Host adapter for authenticated A2A 1.0 JSON-RPC. Call after authenticating
-  HTTP and pass `principal: stable_identity`, `server: pid_or_name` and the
-  `:version` header. The host owns HTTP status, body limits, TLS, cancellation
-  of disconnected streams and admission across server instances.
+  Host adapter for authenticated A2A 1.0 JSON-RPC. Use `http/3` with the
+  actual request headers, `principal: stable_identity` and `server: pid_or_name`.
+  The host owns body limits, TLS, authentication, authorization, socket writes
+  and admission across server instances.
 
-  `dispatch/2` handles unary operations. `open_stream/2` returns an initial
-  envelope; the host writes it as SSE, then forwards `{:a2a, id, event}` with
-  `SSE.event/3`. Both are synchronous preparation only, no HTTP dependency.
-  `close_stream/2` removes a subscription when the HTTP client disconnects.
+  The lower-level `dispatch/2` handles unary operations. `open_stream/2`
+  returns an initial envelope. Enumerate its result with `responses/2` to
+  frame all stream updates in order. Halting enumeration removes the
+  subscription. If a client disconnects before starting enumeration,
+  `close_stream/2` removes it explicitly.
   """
   alias Lemieux.A2A.{Bindings, Card, JSONRPC, Server, Signature, SSE, Task}
 
@@ -89,8 +90,9 @@ defmodule Lemieux.A2A.Handler do
   Starts `SendStreamingMessage` or `SubscribeToTask` for the calling process and
   returns the envelope to write as the stream's first frame.
 
-  Later updates arrive in the caller's mailbox as `{:a2a, id, event}`; write
-  each with `Lemieux.A2A.SSE.event/3`. Takes the options `dispatch/2` takes.
+  Takes the options `dispatch/2` takes. For an envelope with a result, pass
+  that result to `responses/2` on this process and frame each response with
+  the original request ID as described by `http/3`.
   """
   @spec open_stream(body :: binary(), opts :: keyword()) :: map()
   def open_stream(body, opts) do

@@ -5,9 +5,9 @@ defmodule Lemieux.A2A.GRPC do
   a single unframed protobuf message to `handle/4`. The host supplies the
   authenticated principal, tenant's server, metadata, size limits and TLS.
 
-  A successful stream begins with the returned response. For each subsequent
-  mailbox update, encode `Lemieux.A2A.SSE.response/2` with `encode/3` and
-  direction `:output`. Close the subscription on disconnect. For an error,
+  For a successful stream, enumerate `Lemieux.A2A.Handler.responses/2`
+  on the first decoded response. Encode each item with `encode/3` and
+  direction `:output`. Halt enumeration on disconnect. For an error,
   set the gRPC status code and use `encode_status/1` for the binary
   `grpc-status-details-bin` trailer. Binary operations require the optional
   `:protobuf` dependency. No listener is started by Lemieux.

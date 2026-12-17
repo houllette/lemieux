@@ -5,9 +5,9 @@ defmodule Lemieux.A2A.REST do
   host owns TLS, authentication, input limits, and socket cancellation.
 
   The result is `{status, headers, payload}`. Encode ordinary payloads as
-  JSON. For `text/event-stream`, write `Lemieux.A2A.SSE.frame/1` around the
-  initial payload and each subsequent `Lemieux.A2A.SSE.response/2`. Close
-  the subscription with `Lemieux.A2A.Handler.close_stream/2` on disconnect.
+  JSON. For `text/event-stream`, pass the payload to
+  `Lemieux.A2A.Handler.responses/2` and frame each item with
+  `Lemieux.A2A.SSE.frame/1`. Halt enumeration on disconnect.
   """
 
   alias Lemieux.A2A.{Bindings, Card, Handler, ProtoJSON, Server, Signature, Status}

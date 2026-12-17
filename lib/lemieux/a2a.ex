@@ -1,9 +1,10 @@
 defmodule Lemieux.A2A do
   @moduledoc """
   Explicit peer communication over A2A 1.0 JSON-RPC, HTTP+JSON, gRPC or
-  trusted Erlang distribution. Asking never starts a server. Hosts mount `A2A.Server` to
-  export a bounded read-only repository service and `A2A.Handler` to attach
-  their authenticated HTTP endpoint. See `docs/a2a.md` for policy and recovery.
+  trusted Erlang distribution. Asking never starts a server. Hosts mount
+  `Lemieux.A2A.Server` to export a bounded read-only repository service.
+  Attach a listener with `Lemieux.A2A.Handler`, `Lemieux.A2A.REST` or
+  `Lemieux.A2A.GRPC`. See `docs/a2a.md` for policy and recovery.
 
   For HTTP calls pass `error_format: :structured` to receive
   `{:error, %Lemieux.A2A.Error{}}` instead of a readable string.
@@ -45,9 +46,9 @@ defmodule Lemieux.A2A do
   @doc """
   Asks the agent at `address` something, and waits for the answer.
 
-  Returns the task in whatever state it reached. That is not always an ending:
-  an agent that needs something back answers `:input_required`, and the way to
-  continue is to ask again with the same task id —
+  Returns a direct Message map or a task in its current state. A task can
+  pause for out-of-band authorization (`:auth_required`) or for an answer
+  (`:input_required`). To answer, ask again with the same task id.
 
       {:ok, asking} = Lemieux.A2A.ask(agent, "is it deployed?")
       asking.state    #=> :input_required
@@ -78,7 +79,8 @@ defmodule Lemieux.A2A do
   do, and an agent that does not offer what you need is one you can skip
   without spending a turn on it.
 
-  `opts` are `:transport` and `:transports`, as described in the moduledoc.
+  `opts` can select a `:transport` or `:transports` and pass its options.
+  See `Lemieux.A2A.Transport.HTTP` for the standard bindings.
   """
   @spec card(address :: address(), opts :: keyword()) ::
           {:ok, Lemieux.A2A.Card.t()} | {:error, String.t() | Lemieux.A2A.Error.t()}
@@ -90,7 +92,8 @@ defmodule Lemieux.A2A do
   @doc """
   Where a task got to, without waiting on it.
 
-  `opts` are `:transport` and `:transports`, as described in the moduledoc.
+  `opts` can select a `:transport` or `:transports` and pass its options.
+  See `Lemieux.A2A.Transport.HTTP` for the standard bindings.
   """
   @spec task(address :: address(), task_id :: String.t(), opts :: keyword()) ::
           {:ok, Lemieux.A2A.Task.t()} | {:error, String.t() | Lemieux.A2A.Error.t()}
@@ -102,7 +105,8 @@ defmodule Lemieux.A2A do
   @doc """
   Asks an agent to stop working on something.
 
-  `opts` are `:transport` and `:transports`, as described in the moduledoc.
+  `opts` can select a `:transport` or `:transports` and pass its options.
+  See `Lemieux.A2A.Transport.HTTP` for the standard bindings.
   """
   @spec cancel(address :: address(), task_id :: String.t(), opts :: keyword()) ::
           {:ok, Lemieux.A2A.Task.t()} | {:error, String.t() | Lemieux.A2A.Error.t()}

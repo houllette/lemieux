@@ -1,9 +1,10 @@
 defmodule Lemieux.A2A.SSE do
   @moduledoc """
-  Incremental, bounded SSE framing for the A2A 1.0 JSON-RPC binding. A host
-  writes [`snapshot/2`](Lemieux.A2A.SSE.html#snapshot/2) first and
-  [`event/3`](Lemieux.A2A.SSE.html#event/3) for server mailbox updates. End the
-  stream on a terminal or interrupted status. EOF alone is never completion.
+  Incremental, bounded SSE framing for A2A JSON-RPC and HTTP+JSON. Enumerate
+  `Lemieux.A2A.Handler.responses/2` to manage task snapshots and artifact
+  chunks. Use `frame/1` directly for HTTP+JSON. For JSON-RPC first wrap each
+  response with `Lemieux.A2A.JSONRPC.reply/2`. EOF during an active task is
+  an incomplete response.
   """
   alias Lemieux.A2A.{JSONRPC, ProtoJSON, Task}
   @doc "The first frame of a stream: the whole task, answering request `id`."

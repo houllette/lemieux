@@ -12,7 +12,7 @@ defmodule Lemieux.A2A.Transport do
   @type address :: term()
 
   @doc """
-  Asks the agent at `address` something, and returns the task it started.
+  Asks the agent at `address` something and returns a task or a direct Message.
 
   The task comes back in whatever state it reached, which is not necessarily
   a terminal one: an agent that needs something from the caller answers
@@ -39,7 +39,7 @@ defmodule Lemieux.A2A.Transport do
   Optional. `Lemieux.A2A` tries each binding it was given in order and the
   first to answer `true` carries the call, so a binding should claim only the
   shape it owns: a node is distribution's, a string beginning `http` is the
-  JSON-RPC binding's. A binding that does not implement this is never chosen
+  HTTP transport's. A binding that does not implement this is never chosen
   by shape and is used only when a caller names it with `:transport`.
   """
   @callback handles?(address :: address()) :: boolean()
