@@ -42,6 +42,7 @@ defmodule Lmx.MixProject do
       {:lemieux_systemone_compaction, "== 0.1.0"},
       {:hex_core, "~> 0.22.0"},
       {:ex_ratatui, "~> 0.21"},
+      {:protobuf, "~> 0.17.1"},
       {:ascii, "~> 0.4.1"},
       {:castle, "~> 1.3"}
     ]

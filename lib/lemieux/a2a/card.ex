@@ -51,7 +51,7 @@ defmodule Lemieux.A2A.Card do
     :name,
     :description,
     version: "1.0",
-    skills: [Skill.text()],
+    skills: [],
     details: %{},
     interfaces: [],
     capabilities: %{streaming: true, push_notifications: false},
@@ -104,13 +104,18 @@ defmodule Lemieux.A2A.Card do
       "defaultOutputModes" => card.output_modes,
       "version" => card.version,
       "capabilities" => Map.new(card.capabilities, fn {key, value} -> {camel(key), value} end),
-      "skills" => Enum.map(card.skills, &Skill.to_json/1),
+      "skills" => Enum.map(skills(card.skills), &Skill.to_json/1),
       "supportedInterfaces" => Enum.map(card.interfaces, &encode_interface/1),
       "securitySchemes" => card.security_schemes,
       "securityRequirements" => card.security_requirements
     }
     |> Map.merge(Map.take(card.details, @details))
   end
+
+  # A wire card requires at least one skill. A manually built card without
+  # declared tools promises only the same text response as a no-tools server.
+  defp skills([]), do: [Skill.text()]
+  defp skills(skills), do: skills
 
   defp encode_interface({binding, address}), do: encode_interface({binding, address, %{}})
 

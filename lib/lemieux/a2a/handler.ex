@@ -10,7 +10,7 @@ defmodule Lemieux.A2A.Handler do
   `SSE.event/3`. Both are synchronous preparation only, no HTTP dependency.
   `close_stream/2` removes a subscription when the HTTP client disconnects.
   """
-  alias Lemieux.A2A.{Card, JSONRPC, Server, Task}
+  alias Lemieux.A2A.{Bindings, Card, JSONRPC, Server, Task}
 
   @doc """
   Answers one unary JSON-RPC request body with the response envelope to encode.
@@ -89,7 +89,7 @@ defmodule Lemieux.A2A.Handler do
 
   @doc "Whether this operation produces a stream of responses."
   @spec stream?(operation :: atom()) :: boolean()
-  def stream?(operation), do: operation in [:send_streaming_message, :subscribe_to_task]
+  def stream?(operation), do: match?(%{stream: true}, Bindings.operations()[operation])
 
   defp streaming(:send_streaming_message, params, opts) do
     params =

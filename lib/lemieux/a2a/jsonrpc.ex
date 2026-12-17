@@ -4,23 +4,12 @@ defmodule Lemieux.A2A.JSONRPC do
   principal passed to `Lemieux.A2A.Handler`. Numeric errors follow the pinned
   specification, including its -32_001 through -32_009 registry.
   """
+  alias Lemieux.A2A.Bindings
   alias Lemieux.A2A.Message
   alias Lemieux.A2A.Push
+  alias Lemieux.A2A.Status
   alias Lemieux.A2A.Task
 
-  @methods %{
-    send_message: "SendMessage",
-    send_streaming_message: "SendStreamingMessage",
-    subscribe_to_task: "SubscribeToTask",
-    get_task: "GetTask",
-    cancel_task: "CancelTask",
-    list_tasks: "ListTasks",
-    get_extended_agent_card: "GetExtendedAgentCard",
-    create_task_push_notification_config: "CreateTaskPushNotificationConfig",
-    get_task_push_notification_config: "GetTaskPushNotificationConfig",
-    list_task_push_notification_configs: "ListTaskPushNotificationConfigs",
-    delete_task_push_notification_config: "DeleteTaskPushNotificationConfig"
-  }
   @type method :: atom()
   @codes %{
     "ParseError" => -32_700,
@@ -43,11 +32,11 @@ defmodule Lemieux.A2A.JSONRPC do
   The wire name of an operation, such as `"SendMessage"` for `:send_message`.
   """
   @spec method(operation :: method()) :: String.t()
-  def method(operation), do: Map.fetch!(@methods, operation)
+  def method(operation), do: Keyword.fetch!(Bindings.operations(), operation).method
   @doc "The operation a wire method name stands for, or `:error` for an unknown one."
   @spec from_method(name :: term()) :: {:ok, method()} | :error
   def from_method(name) do
-    case Enum.find(@methods, fn {_key, wire} -> wire == name end) do
+    case Enum.find(Bindings.operations(), fn {_key, spec} -> spec.method == name end) do
       {operation, _wire} -> {:ok, operation}
       nil -> :error
     end
@@ -72,22 +61,13 @@ defmodule Lemieux.A2A.JSONRPC do
   @spec error(id :: term(), name :: String.t(), message :: String.t(), code :: integer() | nil) ::
           map()
   def error(id, name, message, code \\ nil) do
-    reason = name |> String.replace(~r/([a-z])([A-Z])/, "\\1_\\2") |> String.upcase()
-
     %{
       "jsonrpc" => "2.0",
       "id" => id,
       "error" => %{
         "code" => code || Map.get(@codes, name, -32_603),
         "message" => message,
-        "data" => [
-          %{
-            "@type" => "type.googleapis.com/google.rpc.ErrorInfo",
-            "reason" => reason,
-            "domain" => "a2a-protocol.org",
-            "metadata" => %{"name" => name}
-          }
-        ]
+        "data" => [Status.info(name)]
       }
     }
   end

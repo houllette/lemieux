@@ -23,7 +23,11 @@ defmodule Lemieux.A2A.Skill do
           details: map()
         }
 
-  defstruct [:id, :name, :description, tags: [], details: %{}]
+  defstruct id: "text",
+            name: "Answer a text question",
+            description: "Respond to a prompt using the information you supply.",
+            tags: ["text"],
+            details: %{}
 
   @details ~w(examples inputModes outputModes securityRequirements)
 
@@ -69,14 +73,7 @@ defmodule Lemieux.A2A.Skill do
 
   @doc "The basic skill of a model that receives text without access to repository files."
   @spec text() :: t()
-  def text do
-    %__MODULE__{
-      id: "text",
-      name: "Answer a text question",
-      description: "Respond to a prompt using the information you supply.",
-      tags: ["text"]
-    }
-  end
+  def text, do: %__MODULE__{}
 
   defp repository_skill(snapshot) do
     [

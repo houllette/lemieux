@@ -1,8 +1,7 @@
 defmodule Lemieux.A2A.JSONRPCTest do
   use ExUnit.Case, async: true
 
-  alias Lemieux.A2A.Card
-  alias Lemieux.A2A.JSONRPC
+  alias Lemieux.A2A.{Card, JSONRPC, Skill}
   alias Lemieux.A2A.Task, as: A2ATask
 
   describe "method names" do
@@ -143,6 +142,7 @@ defmodule Lemieux.A2A.JSONRPCTest do
 
     test "a card round-trips, with its interfaces as objects" do
       card = %Card{
+        skills: [Skill.text()],
         id: "agent-1",
         name: "the backend",
         description: "answers questions",
@@ -196,6 +196,7 @@ defmodule Lemieux.A2A.JSONRPCTest do
 
     test "encoded cards preserve the fields a peer needs to reach the agent" do
       card = %Card{
+        skills: [Skill.text()],
         name: "backend",
         description: "answers repository questions",
         interfaces: [{:jsonrpc, "https://example.com/a2a"}]

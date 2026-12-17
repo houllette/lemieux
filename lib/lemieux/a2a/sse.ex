@@ -16,32 +16,38 @@ defmodule Lemieux.A2A.SSE do
   artifact.
   """
   @spec event(id :: term(), task :: Task.t(), event :: term()) :: String.t()
-  def event(id, task, {:status, updated}) do
-    status = Task.to_json(updated)["status"]
+  def event(id, task, event), do: frame(JSONRPC.reply(id, response(task, event)))
 
-    frame(
-      JSONRPC.reply(id, %{
-        "statusUpdate" => %{
-          "taskId" => task.id,
-          "contextId" => task.context_id,
-          "status" => status,
-          "metadata" => updated.metadata
-        }
-      })
-    )
+  @doc "Converts a mailbox update to a StreamResponse for every standard binding."
+  @spec response(task :: Task.t(), event :: term()) :: map()
+  def response(task, {:status, updated}) do
+    json = Task.to_json(updated)
+
+    %{
+      "statusUpdate" => %{
+        "taskId" => task.id,
+        "contextId" => task.context_id,
+        "status" => json["status"],
+        "metadata" => json["metadata"]
+      }
+    }
   end
 
-  def event(id, task, {:delta, text}) do
-    frame(
-      JSONRPC.reply(id, %{
-        "artifactUpdate" => %{
-          "taskId" => task.id,
-          "contextId" => task.context_id,
-          "artifact" => %{"artifactId" => "#{task.id}:0", "parts" => [%{"text" => text}]},
-          "append" => true
-        }
-      })
-    )
+  def response(task, {:delta, text}) do
+    artifact = %{"artifactId" => "#{task.id}:0", "parts" => [%{"text" => text}]}
+    response(task, {:artifact, artifact, true, false})
+  end
+
+  def response(task, {:artifact, artifact, append, last}) do
+    %{
+      "artifactUpdate" => %{
+        "taskId" => task.id,
+        "contextId" => task.context_id,
+        "artifact" => artifact,
+        "append" => append,
+        "lastChunk" => last
+      }
+    }
   end
 
   @doc "One SSE `data:` frame holding `envelope`."
@@ -57,7 +63,12 @@ defmodule Lemieux.A2A.SSE do
   """
   @spec feed(buffer :: binary(), chunk :: binary(), max_bytes :: pos_integer()) ::
           {:ok, binary(), [map()]} | {:error, String.t()}
-  def feed(buffer, chunk, max_bytes) do
+  def feed(buffer, chunk, max_bytes), do: feed(buffer, chunk, max_bytes, :jsonrpc)
+
+  @doc "Parses SSE frames for JSON-RPC envelopes or raw HTTP+JSON stream responses."
+  @spec feed(buffer :: binary(), chunk :: binary(), max_bytes :: pos_integer(), binding :: atom()) ::
+          {:ok, binary(), [map()]} | {:error, String.t()}
+  def feed(buffer, chunk, max_bytes, binding) do
     # Preserve CR at a packet boundary until the following LF arrives.
     data = (buffer <> chunk) |> String.replace("\r\n", "\n")
     parts = String.split(data, "\n\n")
@@ -67,11 +78,14 @@ defmodule Lemieux.A2A.SSE do
     if byte_size(tail) > max_bytes or Enum.any?(frames, &(byte_size(&1) > max_bytes)) do
       {:error, "SSE frame exceeds limit"}
     else
-      Enum.reduce_while(frames, {:ok, tail, []}, &parse_frame/2)
+      case Enum.reduce_while(frames, {:ok, tail, []}, &parse_frame(&1, &2, binding)) do
+        {:ok, buffer, parsed} -> {:ok, buffer, Enum.reverse(parsed)}
+        error -> error
+      end
     end
   end
 
-  defp parse_frame(frame, {:ok, tail, parsed}) do
+  defp parse_frame(frame, {:ok, tail, parsed}, binding) do
     data =
       frame
       |> String.split("\n")
@@ -81,15 +95,14 @@ defmodule Lemieux.A2A.SSE do
       end)
       |> Enum.join("\n")
 
-    parsed_frame(data, tail, parsed)
-  end
-
-  defp parsed_frame("", tail, parsed), do: {:cont, {:ok, tail, parsed}}
-
-  defp parsed_frame(json, tail, parsed) do
-    case JSONRPC.decode(json) do
-      {:ok, envelope} -> {:cont, {:ok, tail, parsed ++ [envelope]}}
-      _ -> {:halt, {:error, "invalid SSE JSON-RPC frame"}}
+    case decode(data, binding) do
+      :empty -> {:cont, {:ok, tail, parsed}}
+      {:ok, event} when is_map(event) -> {:cont, {:ok, tail, [event | parsed]}}
+      _ -> {:halt, {:error, "invalid SSE frame"}}
     end
   end
+
+  defp decode("", _), do: :empty
+  defp decode(data, :jsonrpc), do: JSONRPC.decode(data)
+  defp decode(data, :http_json), do: JSON.decode(data)
 end
