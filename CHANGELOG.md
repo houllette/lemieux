@@ -7,7 +7,12 @@ Before 1.0, a minor release may change public APIs; each such change is listed
 with migration notes. [Support](docs/support.md) says what counts as public
 API.
 
-## Unreleased
+## 1.6.0 — 2026-12-17
+
+- Refresh the December LLMDB catalog and update the checkout and standalone
+  ReqLLM revision. The native release uses Erlang/OTP 29.2 and Elixir 1.20.5.
+  Linux includes OpenSSL 3.5.10. Updating the standalone client from 1.5.0
+  requires a restart.
 
 - The [agent loop](docs/embedding.md#running-many-sessions) reuses
   unchanged tool manifests and copies a queued turn to its worker only

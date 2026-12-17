@@ -55,6 +55,8 @@ class World:
         self.fail_after = None
         self.changed_draft = False
         self.new_attempt = False
+        self.tag_jobs = {"Assemble complete candidate": "success", "Attest build provenance": "success",
+                         "Draft release": "success", "Validate release candidate": "skipped"}
         self.latest_override = None
         self.version_file = "0.12.0"
         self.source_files = {"VERSION": "0.12.0\n", "LICENSE": "license", "NOTICE": "notice",
@@ -116,6 +118,8 @@ class World:
             event = "workflow_dispatch" if "event=workflow_dispatch" in endpoint else "push"
             runs = [self.run("release.yml", event, "main" if event == "workflow_dispatch" else "v0.12.0", 3 if event == "workflow_dispatch" else 4)]
             return {"workflow_runs": runs if (self.dispatched if event == "workflow_dispatch" else self.pushed) else []}
+        if endpoint.endswith("/actions/runs/4/jobs?filter=latest&per_page=100"):
+            return {"jobs": [{"name": name, "conclusion": result} for name, result in self.tag_jobs.items()]}
         if endpoint.endswith("/releases/latest"):
             return {"tag_name": self.latest_override or ("v0.12.0" if self.published else "v0.11.0")}
         if endpoint.endswith("/releases/tags/v0.12.0"):
@@ -286,6 +290,21 @@ class ReleaseDriverTest(unittest.TestCase):
         self.assertIn(("git", "config", "user.email", "123+maintainer@users.noreply.github.com"), self.world.calls)
         scratch = next(Path(c[-1]).parent for c in self.world.calls if c[:2] == ("git", "clone"))
         self.assertFalse(scratch.exists())
+
+    def test_green_tag_run_with_skipped_jobs_does_not_admit_a_stale_draft(self):
+        self.world.tagged = self.world.pushed = True
+        for name in ("Attest build provenance", "Draft release"):
+            with self.subTest(name=name), patch.dict(self.world.tag_jobs, {name: "skipped"}):
+                with self.assertRaisesRegex(driver.ReleaseError, name + ".*skipped.*actions/runs/4"):
+                    self.start()
+                self.assertNotIn("qualified_run_id", self.checkpoint())
+                self.assertFalse(self.world.signed or self.world.hex or self.world.published)
+                self.assertFalse(any(call[:3] == ("gh", "release", "download") for call in self.world.calls))
+
+        self.world.new_attempt = True
+        self.start()
+        self.assertEqual(self.checkpoint()["qualified_run_attempt"], 2)
+        self.assertTrue(self.world.published)
 
     def test_verified_draft_resolves_unpublished_release_without_tag_rest_lookup(self):
         release = self.release()

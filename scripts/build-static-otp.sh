@@ -78,7 +78,7 @@
 # Environment: JOBS, the number of parallel make jobs (default: every CPU).
 set -euo pipefail
 
-OPENSSL_VERSION=3.5.9
+OPENSSL_VERSION=3.5.10
 
 # SHA-256 of every file this script downloads. Take each value from its
 # publisher (the SHA256.txt asset of the OTP GitHub release, the .sha256 file
@@ -86,9 +86,9 @@ OPENSSL_VERSION=3.5.9
 # Elixir) and check that the download matches before adding it.
 pinned_sha256() {
   case $1 in
-    otp_src_29.1.1.tar.gz) echo 054e0143e39c780e091107fc9b345792a9c1a55f6bac1eca1c1101510fc06bf6 ;;
-    openssl-3.5.9.tar.gz) echo 603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a ;;
-    v1.20.4-otp-29.zip) echo 7863c546cda13fecc949e562e326042451dacf8fd8698a36783cb71eeb223b46 ;;
+    otp_src_29.2.tar.gz) echo b5d2a40c3503c0f2e930e69eb349b50cdf6a52dbcbc56c7efc8c0942dd27d0b1 ;;
+    openssl-3.5.10.tar.gz) echo 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03 ;;
+    v1.20.5-otp-29.zip) echo f424d6f0bb710a1d4898f2645d8ad6cab3f5eab8d71848c0dda2579d3a8e8a06 ;;
     *) return 1 ;;
   esac
 }

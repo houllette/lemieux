@@ -46,6 +46,24 @@ defmodule RepositoryRulesTest do
              ~w(deletion non_fast_forward update)
   end
 
+  test "promoted tags reach attestation and the draft only after their direct prerequisites pass" do
+    jobs = workflow("release")["jobs"]
+
+    for {id, prerequisites} <- [{"attest", ~w(assemble)}, {"draft", ~w(assemble attest)}] do
+      job = Map.fetch!(jobs, id)
+      assert List.wrap(job["needs"]) == prerequisites
+
+      # An implicit success() also considers the build jobs skipped by promotion.
+      assert job["if"] =~ "!cancelled()"
+      assert job["if"] =~ "github.event_name == 'push'"
+      assert job["if"] =~ "startsWith(github.ref, 'refs/tags/v')"
+
+      for name <- prerequisites do
+        assert job["if"] =~ "needs.#{name}.result == 'success'"
+      end
+    end
+  end
+
   defp read_json(path), do: path |> File.read!() |> JSON.decode!()
 
   defp workflow(name) do

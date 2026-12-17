@@ -412,6 +412,14 @@ class Release:
             self.command("git", "push", "origin", "refs/tags/" + self.tag)
         run = self.await_run("release.yml", "push", sha, self.tag)
         require(run.get("path") == ".github/workflows/release.yml", "Unexpected release workflow path")
+        # GitHub counts skipped jobs as a green run. A draft left by an
+        # earlier attempt cannot prove this run reached either tag job.
+        jobs = self.api(f"repos/{REPO}/actions/runs/{run['id']}/jobs?filter=latest&per_page=100")["jobs"]
+        results = {job["name"]: job["conclusion"] for job in jobs}
+        incomplete = [f"{name} ({results.get(name, 'missing')})"
+                      for name in ("Attest build provenance", "Draft release") if results.get(name) != "success"]
+        require(not incomplete, f"Tag workflow did not complete {', '.join(incomplete)}. Inspect {run['html_url']} "
+                "before resuming. Retrying failed jobs does not rerun skipped jobs on a successful workflow.")
         self.checkpoint("tag-run-passed", run_id=run["id"], run_attempt=run["run_attempt"], run_url=run["html_url"])
         return run
 

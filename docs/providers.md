@@ -79,10 +79,10 @@ and keeps the ordered output, including encrypted reasoning and timing
 items, in the local transcript for tool calls and resume. The Codex
 subscription route has its own options and does not offer this mode.
 
-The checkout and standalone host pin [ReqLLM source](https://github.com/agentjido/req_llm/commit/580b9dc16d55f7503e3a800c08d21cbcf23df7e6)
+The checkout and standalone host pin [ReqLLM source](https://github.com/agentjido/req_llm/commit/ecffa7988c2373042c348f4b832ec600a808fbd6)
 while the Hex library keeps its published dependency range. Embedders
 can select the same revision in their own Mix dependencies with
-`{:req_llm, github: "agentjido/req_llm", ref: "580b9dc16d55f7503e3a800c08d21cbcf23df7e6", override: true}`
+`{:req_llm, github: "agentjido/req_llm", ref: "ecffa7988c2373042c348f4b832ec600a808fbd6", override: true}`
 and start a session with `model: "openai:gpt-6.3-astra", reasoning_effort: "persistent"`.
 
 ### Which model lmx starts on

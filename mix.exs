@@ -3,7 +3,7 @@ defmodule Lemieux.MixProject do
 
   # Dependabot evaluates a temporary copy of mix.exs without copying VERSION.
   # Keep this literal in sync with VERSION; MixProjectTest enforces the pair.
-  @version "1.5.0"
+  @version "1.6.0"
   @source_url "https://github.com/houllette/lemieux"
   @description "The Elixir runtime behind the lmx coding agent: runs the model/tool loop " <>
                  "itself and records every session as an append-only transcript you can " <>
@@ -163,7 +163,7 @@ defmodule Lemieux.MixProject do
     else
       {:req_llm,
        github: "agentjido/req_llm",
-       ref: "580b9dc16d55f7503e3a800c08d21cbcf23df7e6",
+       ref: "ecffa7988c2373042c348f4b832ec600a808fbd6",
        override: true}
     end
   end

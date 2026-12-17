@@ -841,10 +841,16 @@ jobs:
   # Tag attestations bind the exact checked bytes delivered by this
   # workflow. A protected rehearsal must meet the same no-cache policy
   # before its qualified bytes are eligible for promotion.
+  #
+  # Promotion deliberately skips the build jobs. The implicit success()
+  # would propagate those skips past a successful assembly to both jobs
+  # below, leaving a green tag run with no attestations or draft.
   attest:
     name: Attest build provenance
     needs: assemble
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+          && needs.assemble.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -876,7 +882,9 @@ jobs:
   draft:
     name: Draft release
     needs: [assemble, attest]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+          && needs.assemble.result == 'success' && needs.attest.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

@@ -84,9 +84,9 @@ defmodule CIScriptsTest do
   test "static pins reject unsupported OTP releases and mismatched Elixir builds", %{
     tmp_dir: root
   } do
-    assert {output, 1} = static_pins(root, "erlang 29.0.99\nelixir 1.20.4-otp-29\n")
+    assert {output, 1} = static_pins(root, "erlang 29.0.99\nelixir 1.20.5-otp-29\n")
     assert output =~ "no pinned SHA-256 for otp_src_29.0.99.tar.gz"
-    assert {output, 1} = static_pins(root, "erlang 29.1.1\nelixir 1.20.4-otp-28\n")
+    assert {output, 1} = static_pins(root, "erlang 29.2\nelixir 1.20.5-otp-28\n")
     assert output =~ "not built for OTP 29"
   end
 
