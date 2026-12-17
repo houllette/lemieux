@@ -90,6 +90,22 @@ defmodule Lemieux.Request do
     request |> input(&Reference.estimable/1) |> JSON.encode!() |> byte_size() |> max(1)
   end
 
+  # Only the dispatch stack holds this measurement. Keeping it off the
+  # request prevents a hook or a retry from inheriting it, and avoids
+  # copying the transcript to the provider twice. Context-only annotations
+  # can change between preflight and recording.
+  @opaque measurement :: {term(), list(), list(), pos_integer()}
+
+  @doc false
+  @spec measure_input(request :: t()) :: measurement()
+  def measure_input(request),
+    do: {request.system, request.entries, request.tools, input_bytes(request)}
+
+  @doc false
+  @spec input_bytes(request :: t(), measurement :: measurement() | nil) :: pos_integer()
+  def input_bytes(%__MODULE__{system: s, entries: e, tools: t}, {s, e, t, bytes}), do: bytes
+  def input_bytes(request, _measurement), do: input_bytes(request)
+
   # The adapter sends the result and its attachments. Arguments already
   # appear in the assistant's call. Receipts, structured copies of the output
   # and timing data stay available to hooks and to the transcript audit.

@@ -26,7 +26,7 @@ defmodule Lemieux.Context.Forecast do
   def input(%Request{} = request, entries, opts \\ []) do
     case count(Keyword.get(opts, :counter), request) do
       {:ok, tokens} -> %{input_tokens: tokens, source: :exact}
-      :unknown -> estimate(request, entries)
+      :unknown -> estimate(request, entries, opts[:measurement])
     end
   end
 
@@ -67,8 +67,8 @@ defmodule Lemieux.Context.Forecast do
   defp reusable?(%{"single_use" => true}), do: false
   defp reusable?(_receipt), do: true
 
-  defp estimate(request, entries) do
-    bytes = Request.input_bytes(request)
+  defp estimate(request, entries, measurement) do
+    bytes = Request.input_bytes(request, measurement)
 
     case last_measurement(entries) do
       nil ->

@@ -5,6 +5,28 @@ defmodule Lemieux.RequestSnapshotTest do
   alias Lemieux.Request
   alias Lemieux.RequestSnapshot
 
+  test "a dispatch measurement is reusable only for the same system, entries and tools" do
+    prefix = Entry.new(:tool_result, %{"output" => String.duplicate("long prefix", 30_000)})
+    prompt = Entry.new(:user, %{"text" => "task"})
+    request = Request.new("test:model", entries: [prefix, prompt])
+    measured = Request.measure_input(request)
+
+    for final <- [
+          request,
+          %{request | system: "changed"},
+          %{request | tools: [Lemieux.Tools.Read]},
+          %{request | entries: [prefix, %{prompt | payload: %{"text" => "rewritten"}}]}
+        ] do
+      assert Request.input_bytes(final, measured) == Request.input_bytes(final)
+
+      assert Lemieux.Context.Forecast.input(final, [], measurement: measured) ==
+               Lemieux.Context.Forecast.input(final, [])
+
+      assert RequestSnapshot.build(final, id: "dispatch", measurement: measured) ==
+               RequestSnapshot.build(final, id: "dispatch")
+    end
+  end
+
   test "the dispatch snapshot identifies the final content of marked messages at every evidence level" do
     excerpt = Entry.new(:user, %{"text" => "mounted evidence"})
     transformed = %{excerpt | payload: %{"text" => "withheld by the host"}}

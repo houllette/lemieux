@@ -343,6 +343,10 @@ defmodule Lemieux.Extensions.AgentMemory do
 
   defp inject(request, ctx, state, lifetime, memory, keys) do
     scope = Memory.scope(memory)
+    # Worker.run copies the authorization closure onto a bounded heap. Even
+    # reading request.tools inside it brings along the entire transcript.
+    tool = state.tool
+    eligible = state.context_only or tool in request.tools
 
     SourceMemory.prepare(request, ctx,
       namespace: @namespace,
@@ -351,10 +355,9 @@ defmodule Lemieux.Extensions.AgentMemory do
       max_bytes: state.max_bytes,
       timeout_ms: state.timeout_ms,
       authorize: fn context ->
-        if (state.context_only or state.tool in request.tools) and
-             permitted?(state.tool, lifetime, keys, context),
-           do: {:ok, scope, "agent-memory-v1", nil},
-           else: :deny
+        if eligible and permitted?(tool, lifetime, keys, context),
+          do: {:ok, scope, "agent-memory-v1", nil},
+          else: :deny
       end,
       select: fn _trigger, _ctx -> {:ok, keys} end,
       lookup: fn ^scope, batch, nil -> Memory.recall(memory, batch) end

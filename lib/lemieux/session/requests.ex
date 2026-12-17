@@ -168,18 +168,20 @@ defmodule Lemieux.Session.Requests do
     do:
       state
       |> Window.notice()
-      |> dispatch(%{request | tools: [], output_schema: aside.output_schema})
+      |> dispatch(%{request | tools: [], output_schema: aside.output_schema}, nil)
 
   # What the window is, and whether it leaves room, is said here rather than
   # when the session starts: see `Lemieux.Session.Window`.
   def dispatch_request(state, request) do
+    measurement = if state.compaction.auto_compaction?, do: Request.measure_input(request)
+
     state =
       state
       |> Window.notice()
       |> Compacting.prune_advice(request)
-      |> Compacting.verify_room(request)
+      |> Compacting.verify_room(request, measurement)
 
-    case Compacting.due?(state, request) do
+    case Compacting.due?(state, request, measurement) do
       :length_limited ->
         Compacting.stop_at_context_limit(state)
 
@@ -190,21 +192,21 @@ defmodule Lemieux.Session.Requests do
           |> Core.put_compaction(:trigger, trigger)
           |> Core.put_compaction(:forecast, forecast)
 
-        Compacting.start_compacting(state, nil) || dispatch(state, request)
+        Compacting.start_compacting(state, nil) || dispatch(state, request, measurement)
 
       false ->
-        dispatch(state, request)
+        dispatch(state, request, measurement)
     end
   end
 
-  defp dispatch(state, request) do
+  defp dispatch(state, request, measurement) do
     request = classify_input(state, request)
 
     state =
       state |> Audit.note_request_hook_outcome(request) |> Audit.prepare_harness_snapshot(request)
 
     case Accounting.reserve_request(state, request) do
-      {:ok, state} -> start_provider(state, request)
+      {:ok, state} -> start_provider(state, request, measurement)
       {:error, payload} -> Accounting.budget_stop(state, payload)
     end
   end
@@ -245,7 +247,7 @@ defmodule Lemieux.Session.Requests do
     |> Prompts.finish_stop(:hook_failed)
   end
 
-  defp start_provider(state, request) do
+  defp start_provider(state, request, measurement) do
     session = self()
     ref = make_ref()
     provider = state.provider
@@ -258,6 +260,7 @@ defmodule Lemieux.Session.Requests do
       RequestSnapshot.build(
         request,
         Audit.request_snapshot_opts(state,
+          measurement: measurement,
           retry: state.retry_note,
           id: Map.get_lazy(request.context, :request_id, &Lemieux.ID.generate/0)
         )

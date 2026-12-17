@@ -321,6 +321,19 @@ defmodule Lemieux.Extensions.SourceMemoryTest do
     end
   end
 
+  test "optional recall distinguishes a lost worker from a source exception", c do
+    for {lookup, reason} <- [
+          {fn _, _, _ -> Process.exit(self(), :kill) end, "worker_failed"},
+          {fn _, _, _ -> raise "private error" end, "source_failed"}
+        ] do
+      h = mount(c.opts |> Keyword.delete(:index) |> Keyword.put(:lookup, lookup))
+      {result, [request]} = run(c, @task, [Scripted.complete("ok")], harness: h)
+      assert excerpt(request) == ""
+      assert {%{"outcome" => ^reason, "added_bytes" => 0}, _} = audit(result)
+      refute inspect(audit(result)) =~ "private error"
+    end
+  end
+
   test "host lookup validates the entire authorized response before injecting a byte", c do
     opts = Keyword.delete(c.opts, :index)
     {:ok, [row]} = Index.lookup(c.index, "project", [@key], nil)
