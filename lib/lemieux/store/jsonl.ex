@@ -210,19 +210,32 @@ defmodule Lemieux.Store.JSONL do
   defp write(path, entries) do
     lines = Enum.map(entries, &[Entry.encode!(&1), ?\n])
 
-    with :ok <- private_directory(Path.dirname(path)),
-         :ok <- seal(path) do
-      # One append per batch rather than one per entry: O_APPEND makes a
-      # single write atomic against other appenders, so a batch either lands
-      # whole or not at all.
-      File.write(path, lines, [:append])
+    with {:ok, size} <- prepare_file(path),
+         {:ok, fd} <- :file.open(path, [:read, :append, :binary, :raw]) do
+      write_and_close(fd, size, lines)
     end
+  end
+
+  # Every committed event checks the tail. Keep the same descriptor through
+  # repair and the single O_APPEND write, then release it even on an invalid
+  # record. A deferred close error must still reach the caller.
+  defp write_and_close(fd, size, lines) do
+    result =
+      try do
+        with :ok <- seal_tail(fd, size), do: :file.write(fd, lines)
+      catch
+        kind, reason ->
+          :file.close(fd)
+          :erlang.raise(kind, reason, __STACKTRACE__)
+      end
+
+    closed = :file.close(fd)
+    if result == :ok, do: closed, else: result
   end
 
   # The moduledoc's "readable by its owner alone": the directory is made
   # private when this is what makes it, and left as it is when it exists —
-  # it may be somebody's `/tmp`. One `mkdir` per write on the common path,
-  # where it already exists. Missing parents are made with the umask's mode,
+  # it may be somebody's `/tmp`. Missing parents are made with the umask's mode,
   # as `mkdir -p` would; only the store's own directory is private.
   defp private_directory(dir) do
     case File.mkdir(dir) do
@@ -240,26 +253,25 @@ defmodule Lemieux.Store.JSONL do
 
   defp posix?, do: match?({:unix, _flavour}, :os.type())
 
-  # The moduledoc's "sealed before the next append". A stat and a one-byte read
-  # per append is the whole cost on the path that has nothing to repair. A
-  # transcript is created empty and made 0600 before anything is written
-  # into it, so no line of it ever sits in a file the umask left readable.
-  defp seal(path) do
-    case File.stat(path) do
-      {:ok, %File.Stat{mode: mode} = stat} ->
+  # Check permissions before opening a legacy file, and create a new one
+  # empty so it is private before writing the first prompt. Steady-state
+  # appends need no mkdir or trips through the shared file server.
+  defp prepare_file(path) do
+    case :file.read_file_info(path, [:raw, time: :posix]) do
+      {:ok, info} ->
+        %File.Stat{mode: mode, size: size} = File.Stat.from_record(info)
         if (mode &&& 0o077) != 0, do: make_private(path, @file_mode)
-        seal(path, stat)
+        {:ok, size}
 
       {:error, :enoent} ->
-        create_private(path)
+        with :ok <- private_directory(Path.dirname(path)),
+             :ok <- create_private(path),
+             do: {:ok, 0}
 
       {:error, reason} ->
         {:error, reason}
     end
   end
-
-  defp seal(_path, %File.Stat{size: 0}), do: :ok
-  defp seal(path, %File.Stat{size: size}), do: with_file(path, &seal_tail(&1, size))
 
   defp create_private(path) do
     case File.write(path, "", [:exclusive]) do
@@ -277,6 +289,8 @@ defmodule Lemieux.Store.JSONL do
     :ok
   end
 
+  defp seal_tail(_fd, 0), do: :ok
+
   defp seal_tail(fd, size) do
     case read_exact(fd, size - 1, 1) do
       {:ok, "\n"} -> :ok
@@ -292,7 +306,7 @@ defmodule Lemieux.Store.JSONL do
     with {:ok, cut} <- last_line_end(fd, size),
          {:ok, tail} <- read_exact(fd, cut, size - cut) do
       case classify_tail(tail) do
-        {:ok, _entry} -> :file.pwrite(fd, size, "\n")
+        {:ok, _entry} -> :file.write(fd, "\n")
         :fragment -> truncate(fd, cut)
         {:error, reason} -> {:error, {:invalid_tail, reason}}
       end
@@ -333,20 +347,6 @@ defmodule Lemieux.Store.JSONL do
         [] -> last_line_end(fd, start)
         matches -> {:ok, start + (matches |> List.last() |> elem(0)) + 1}
       end
-    end
-  end
-
-  defp with_file(path, fun) do
-    case :file.open(path, [:read, :write, :binary, :raw]) do
-      {:ok, fd} ->
-        try do
-          fun.(fd)
-        after
-          :file.close(fd)
-        end
-
-      {:error, reason} ->
-        {:error, reason}
     end
   end
 

@@ -22,6 +22,43 @@ defmodule Lemieux.Store.JSONLTest do
       assert Store.read(store, "s1") == {:ok, [first, second]}
     end
 
+    test "the tail check and append share one raw descriptor on existing transcripts", %{
+      store: store,
+      tmp_dir: dir
+    } do
+      first = Entry.new(:user, %{"text" => "start"})
+      entries = for n <- 1..3, do: Entry.new(:user, %{"text" => "new #{n}"})
+      :ok = Store.append(store, "s1", [first])
+      trace = :trace.session_create(__MODULE__, self(), [])
+
+      try do
+        for op <- [:open, :pread, :write, :close] do
+          :trace.function(trace, {:file, op, :_}, true, [])
+        end
+
+        task =
+          Task.async(fn ->
+            :trace.process(trace, self(), true, [:call, :arity])
+            Store.append(store, "s1", entries)
+          end)
+
+        owner = task.pid
+        assert :ok = Task.await(task)
+        ref = :trace.delivered(trace, :all)
+        assert_receive {:trace_delivered, _, ^ref}
+        assert_received {:trace, ^owner, :call, {:file, :open, 2}}
+        assert_received {:trace, ^owner, :call, {:file, :pread, 3}}
+        assert_received {:trace, ^owner, :call, {:file, :write, 2}}
+        assert_received {:trace, ^owner, :call, {:file, :close, 1}}
+        refute_received {:trace, ^owner, :call, {:file, :open, 2}}
+      after
+        :trace.session_destroy(trace)
+      end
+
+      assert File.read!(Path.join(dir, "s1.jsonl")) ==
+               Enum.map_join([first | entries], &(Entry.encode!(&1) <> "\n"))
+    end
+
     test "a batch is appended in the order given", %{store: store} do
       entries = for n <- 1..5, do: Entry.new(:user, %{"text" => "#{n}"})
 
