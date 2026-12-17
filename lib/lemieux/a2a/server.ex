@@ -31,6 +31,11 @@ defmodule Lemieux.A2A.Server do
   a trusted runtime domain: cookie peers can execute arbitrary BEAM RPC, so
   neither principal checks nor read-only tools sandbox a cookie holder.
 
+  The first accepted user message binds its messageId to the entire message
+  for that principal until its task expires. Identical retries return the
+  current task immediately, including a later question or a restart failure.
+  The JSON-RPC id and delivery options can change between attempts.
+
   A journal restores terminal results and ownership. Executions lost across a
   restart become failed, never silently replayed. Durable workflow resumption,
   tenant quotas across instances and orchestration belong to an orchestrating
@@ -141,7 +146,7 @@ defmodule Lemieux.A2A.Server do
          session_opts = Policy.session_options(opts),
          :ok <- validate_session_options(session_opts),
          {:ok, data} <- Journal.load(opts[:task_directory]),
-         {:ok, tasks, admitted} <- recover(data) do
+         {:ok, tasks, admitted} <- recover(data, opts) do
       state = %State{
         opts: opts,
         tasks: tasks,
@@ -191,6 +196,9 @@ defmodule Lemieux.A2A.Server do
 
       config["acceptedOutputModes"] && "text/plain" not in config["acceptedOutputModes"] ->
         failure(state, "ContentTypeNotSupported", "text/plain output required")
+
+      tracked = accepted(state, principal(opts), message["messageId"]) ->
+        retry_message(state, tracked, message, config, opts[:stream])
 
       message["taskId"] ->
         continue(state, message, config, opts, from)
@@ -307,6 +315,32 @@ defmodule Lemieux.A2A.Server do
   defp perform(_operation, _params, _opts, _from, state),
     do: failure(state, "UnsupportedOperation", "operation not supported")
 
+  # Admission and continuation are serialized in this server. Keep the
+  # fingerprints on the retained task so pruning cannot leave a stale binding.
+  # History is a bounded view and may have dropped the first message.
+  defp accepted(state, owner, id) do
+    Enum.find_value(state.tasks, fn {_id, tracked} ->
+      if tracked.owner == owner and Map.has_key?(tracked.accepted, id), do: tracked
+    end)
+  end
+
+  defp retry_message(state, tracked, message, config, watcher) do
+    cond do
+      tracked.accepted[message["messageId"]] != Lemieux.Contract.digest(message) ->
+        failure(state, "InvalidParams", "messageId already used for a different message")
+
+      is_pid(watcher) and map_size(tracked.watchers) >= 16 and
+          watcher not in Map.values(tracked.watchers) ->
+        failure(state, "UnsupportedOperation", "task subscriber limit reached")
+
+      true ->
+        tracked = watch_add(tracked, watcher)
+
+        {:reply, {:ok, history(tracked.task, config)},
+         put_in(state.tasks[tracked.task.id], tracked)}
+    end
+  end
+
   defp start(state, message, config, opts, from) do
     reservation = Keyword.fetch!(state.session_opts, :max_requests)
 
@@ -362,6 +396,7 @@ defmodule Lemieux.A2A.Server do
           runtime: runtime,
           from: wait_for(config, from),
           owner: principal(opts),
+          accepted: %{message["messageId"] => Lemieux.Contract.digest(message)},
           awaiting: nil,
           question: nil,
           monitor: monitor,
@@ -419,8 +454,8 @@ defmodule Lemieux.A2A.Server do
   defp resume(state, tracked, message, config, opts, from) do
     with true <- is_nil(message["contextId"]) or message["contextId"] == tracked.task.context_id,
          {:ok, answer} <- answer(message, tracked.question),
-         :ok <- session_call(tracked.session, :answer, [tracked.awaiting, answer]),
-         {:ok, task} <- A2ATask.transition(tracked.task, :working) do
+         {:ok, task} <- A2ATask.transition(tracked.task, :working),
+         {:ok, tracked} <- accept_answer(state, tracked, message, answer) do
       task = %{task | history: Enum.take(tracked.task.history ++ [message], -64)}
 
       tracked =
@@ -432,6 +467,23 @@ defmodule Lemieux.A2A.Server do
       waiting_reply(state, tracked, config)
     else
       _ -> failure(state, "InvalidParams", "invalid or late answer; task was not resumed")
+    end
+  end
+
+  # Record the binding before unblocking the session. A crash between the
+  # answer and the next projection write must still recover a failed task
+  # for that message. A synchronous rejection releases the provisional id.
+  defp accept_answer(state, tracked, message, answer) do
+    pending = put_in(tracked.accepted[message["messageId"]], Lemieux.Contract.digest(message))
+    persist(put_in(state.tasks[tracked.task.id], pending))
+
+    case session_call(tracked.session, :answer, [tracked.awaiting, answer]) do
+      :ok ->
+        {:ok, pending}
+
+      {:error, _} = error ->
+        persist(state)
+        error
     end
   end
 
@@ -742,6 +794,7 @@ defmodule Lemieux.A2A.Server do
           %{
             "task" => A2ATask.to_json(tracked.task),
             "owner" => tracked.owner,
+            "accepted" => tracked.accepted,
             "expires" => tracked.expires
           }
         end)
@@ -753,22 +806,29 @@ defmodule Lemieux.A2A.Server do
     end
   end
 
-  defp recover(%{"tasks" => records, "admitted" => admitted})
+  defp recover(%{"tasks" => records, "admitted" => admitted}, opts)
        when is_list(records) and is_integer(admitted) and admitted >= 0 do
-    Enum.reduce_while(records, {:ok, %{}, admitted}, &recover_record/2)
+    Enum.reduce_while(records, {:ok, %{}, admitted}, &recover_record(&1, &2, opts))
   end
 
-  defp recover(_data), do: {:error, :invalid_task_journal}
+  defp recover(_data, _opts), do: {:error, :invalid_task_journal}
 
-  defp recover_record(record, {:ok, tasks, admitted}) do
+  defp recover_record(record, {:ok, tasks, admitted}, opts) do
     with %{"task" => json, "owner" => owner, "expires" => expires}
          when is_binary(owner) and is_integer(expires) <- record,
-         {:ok, task} <- A2ATask.from_json(json) do
+         {:ok, task} <- A2ATask.from_json(json),
+         accepted =
+           Map.get_lazy(record, "accepted", fn ->
+             Map.new(task.history, &{&1["messageId"], Lemieux.Contract.digest(&1)})
+           end),
+         true <- is_map(accepted) and Enum.all?(accepted, &valid_binding?/1) do
+      expires = if A2ATask.terminal?(task), do: expires, else: expiry(%{opts: opts})
       task = recover_task(task)
 
       tracked = %{
         task: task,
         owner: owner,
+        accepted: accepted,
         expires: expires,
         session: nil,
         from: nil,
@@ -785,6 +845,9 @@ defmodule Lemieux.A2A.Server do
       _ -> {:halt, {:error, :invalid_task_journal}}
     end
   end
+
+  defp valid_binding?({id, digest}),
+    do: is_binary(id) and id != "" and is_binary(digest) and byte_size(digest) == 64
 
   defp recover_task(task) do
     if A2ATask.terminal?(task),

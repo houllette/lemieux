@@ -106,6 +106,35 @@ Questionnaire answers follow the question order. Choice questions use
 questions use `text`. Incomplete or invalid answers leave the task waiting.
 Legacy single-question tasks can still accept a text continuation.
 
+### Retrying a message
+
+Before the first attempt, save the complete result of
+`Lemieux.A2A.Message.new/1`. Reuse that map and the same principal for a retry
+against a Lemieux server. This applies to answers too. A string alone gets a
+fresh ID on every call. A repeated `messageId` with different content,
+context or task is rejected. Delivery options and RPC IDs can change.
+An identical retry immediately returns the current task. It can still be
+working or waiting for a **different** answer. Use a fresh ID for that answer.
+
+The binding lives on one server while the task runs and for `retention_ms`
+after it ends (one hour by default). Retries do not extend retention. A
+private `task_directory` preserves accepted IDs across restart even if the
+history view was trimmed. Interrupted work becomes failed on recovery.
+Older journals can restore only the IDs still present in their history.
+After expiry, on another instance, or after a restart without a journal,
+sending again can create new work. Other implementations may omit deduplication.
+
+### Handling client failures
+
+HTTP operations return readable errors by default. With
+`error_format: :structured` they return `{:error, %Lemieux.A2A.Error{}}`.
+Match `kind: :rpc, code: -32001` for a missing task. Unknown integer codes
+also survive polling and SSE. Other kinds are `:http` (with `status`),
+`:transport`, `:deadline`, `:invalid_request`, `:invalid_response` (including
+a mismatched response ID), and `:incomplete_response` for premature stream
+EOF. Structured errors omit peer text and credentials. The host decides
+whether to retry.
+
 All client operations forward authentication and timeouts. Options also include
 `:history_length`, `:return_immediately`, `:max_response_bytes` (default 2 MB),
 and `:max_frame_bytes` (default 256 KB). Redirects and automatic retries are

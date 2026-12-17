@@ -5,6 +5,9 @@ defmodule Lemieux.A2A do
   export a bounded read-only repository service and `A2A.Handler` to attach
   their authenticated HTTP endpoint. See `docs/a2a.md` for policy and recovery.
 
+  For HTTP calls pass `error_format: :structured` to receive
+  `{:error, %Lemieux.A2A.Error{}}` instead of a readable string.
+
   Every operation forwards transport options such as HTTP authentication,
   timeout and history length. Existing custom transports with the original
   callbacks continue to work; optional callbacks add listing and subscription.
@@ -60,7 +63,7 @@ defmodule Lemieux.A2A do
       moduledoc.
   """
   @spec ask(address :: address(), message :: String.t() | map(), opts :: keyword()) ::
-          {:ok, Lemieux.A2A.Task.t() | map()} | {:error, String.t()}
+          {:ok, Lemieux.A2A.Task.t() | map()} | {:error, String.t() | Lemieux.A2A.Error.t()}
   def ask(address, message, opts \\ []) do
     with {:ok, transport} <- transport(address, opts) do
       transport.send_message(address, message, Keyword.drop(opts, @routing))
@@ -77,7 +80,7 @@ defmodule Lemieux.A2A do
   `opts` are `:transport` and `:transports`, as described in the moduledoc.
   """
   @spec card(address :: address(), opts :: keyword()) ::
-          {:ok, Lemieux.A2A.Card.t()} | {:error, String.t()}
+          {:ok, Lemieux.A2A.Card.t()} | {:error, String.t() | Lemieux.A2A.Error.t()}
   def card(address, opts \\ []) do
     with {:ok, transport} <- transport(address, opts),
          do: invoke(transport, :card, [address], opts)
@@ -89,7 +92,7 @@ defmodule Lemieux.A2A do
   `opts` are `:transport` and `:transports`, as described in the moduledoc.
   """
   @spec task(address :: address(), task_id :: String.t(), opts :: keyword()) ::
-          {:ok, Lemieux.A2A.Task.t()} | {:error, String.t()}
+          {:ok, Lemieux.A2A.Task.t()} | {:error, String.t() | Lemieux.A2A.Error.t()}
   def task(address, task_id, opts \\ []) do
     with {:ok, transport} <- transport(address, opts),
          do: invoke(transport, :get_task, [address, task_id], opts)
@@ -101,7 +104,7 @@ defmodule Lemieux.A2A do
   `opts` are `:transport` and `:transports`, as described in the moduledoc.
   """
   @spec cancel(address :: address(), task_id :: String.t(), opts :: keyword()) ::
-          {:ok, Lemieux.A2A.Task.t()} | {:error, String.t()}
+          {:ok, Lemieux.A2A.Task.t()} | {:error, String.t() | Lemieux.A2A.Error.t()}
   def cancel(address, task_id, opts \\ []) do
     with {:ok, transport} <- transport(address, opts),
          do: invoke(transport, :cancel_task, [address, task_id], opts)
@@ -160,9 +163,18 @@ defmodule Lemieux.A2A do
         transports = Keyword.get(opts, :transports, transports())
 
         case Enum.find(transports, &handles?(&1, address)) do
-          nil -> {:error, "#{inspect(address)} is not an agent address: #{shapes(transports)}"}
+          nil -> invalid_address(address, transports, opts)
           module -> {:ok, module}
         end
+    end
+  end
+
+  defp invalid_address(address, transports, opts) do
+    if opts[:error_format] == :structured do
+      {:error, %Lemieux.A2A.Error{kind: :invalid_request}}
+    else
+      label = if is_binary(address), do: "URL", else: inspect(address, limit: 5)
+      {:error, "#{label} is not an agent address: #{shapes(transports)}"}
     end
   end
 

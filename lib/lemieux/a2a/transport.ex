@@ -20,7 +20,7 @@ defmodule Lemieux.A2A.Transport do
   another message with the same `task_id`.
   """
   @callback send_message(address :: address(), message :: map(), opts :: keyword()) ::
-              {:ok, Task.t() | map()} | {:error, String.t()}
+              {:ok, Task.t() | map()} | {:error, String.t() | Lemieux.A2A.Error.t()}
 
   @doc "Where a task the caller already knows about has got to."
   @callback get_task(address :: address(), task_id :: String.t()) ::

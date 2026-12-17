@@ -13,7 +13,7 @@ defmodule Lemieux.A2A.Transport.HTTP do
   interface. Callers decide whether they trust a discovered endpoint.
   """
   @behaviour Lemieux.A2A.Transport
-  alias Lemieux.A2A.{Card, JSONRPC, Message, SSE}
+  alias Lemieux.A2A.{Card, Error, JSONRPC, Message, SSE}
   alias Lemieux.A2A.Task, as: A2ATask
 
   @impl Lemieux.A2A.Transport
@@ -41,7 +41,7 @@ defmodule Lemieux.A2A.Transport.HTTP do
   def send_message(url, message, opts \\ []) do
     message = Message.new(message)
 
-    with :ok <- Message.validate(message) do
+    with :ok <- checked(Message.validate(message), opts, :invalid_request) do
       params = %{"message" => message} |> configuration(opts)
 
       if is_pid(opts[:stream]),
@@ -58,7 +58,7 @@ defmodule Lemieux.A2A.Transport.HTTP do
     do:
       with(
         {:ok, json} <- call(url, :get_task, task_params(id, opts), opts),
-        do: A2ATask.from_json(json)
+        do: checked(A2ATask.from_json(json), opts)
       )
 
   @impl Lemieux.A2A.Transport
@@ -69,7 +69,7 @@ defmodule Lemieux.A2A.Transport.HTTP do
     do:
       with(
         {:ok, json} <- call(url, :cancel_task, %{"id" => id}, opts),
-        do: A2ATask.from_json(json)
+        do: checked(A2ATask.from_json(json), opts)
       )
 
   @impl Lemieux.A2A.Transport
@@ -83,8 +83,8 @@ defmodule Lemieux.A2A.Transport.HTTP do
       URI.to_string(%{uri | path: "/.well-known/agent-card.json", query: nil, fragment: nil})
 
     with {:ok, body} <- request(endpoint, nil, opts),
-         {:ok, json} <- decode_json(body),
-         do: Card.from_json(json)
+         {:ok, json} <- checked(decode_json(body), opts),
+         do: checked(Card.from_json(json), opts)
   end
 
   @doc """
@@ -92,16 +92,21 @@ defmodule Lemieux.A2A.Transport.HTTP do
   returning both. Whether to trust a discovered endpoint is the caller's call.
   """
   @spec discover(url :: String.t(), opts :: keyword()) ::
-          {:ok, Card.t(), String.t()} | {:error, String.t()}
+          {:ok, Card.t(), String.t()} | {:error, String.t() | Error.t()}
   def discover(url, opts \\ []) do
     with {:ok, card} <- card(url, opts),
          {:ok, endpoint} <- Card.reachable(card, :jsonrpc),
          true <- valid_url?(endpoint) do
       {:ok, card, endpoint}
     else
-      :error -> {:error, "card offers no compatible JSONRPC 1.0 interface"}
-      false -> {:error, "card offers an invalid endpoint"}
-      {:error, reason} -> {:error, reason}
+      :error ->
+        failure(opts, :invalid_response, "card offers no compatible JSONRPC 1.0 interface")
+
+      false ->
+        failure(opts, :invalid_response, "card offers an invalid endpoint")
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -134,9 +139,19 @@ defmodule Lemieux.A2A.Transport.HTTP do
     id = Lemieux.ID.generate()
 
     with {:ok, body} <- request(url, JSONRPC.encode(JSONRPC.request(method, params, id)), opts),
-         {:ok, envelope} <- decode_rpc(body),
-         :ok <- correlated(envelope, id),
-         do: JSONRPC.result(envelope)
+         {:ok, envelope} <- checked(decode_rpc(body), opts),
+         :ok <- checked(correlated(envelope, id), opts),
+         do: checked(JSONRPC.result(envelope, opts), opts)
+  end
+
+  defp checked(result, opts, kind \\ :invalid_response)
+  defp checked({:error, text}, opts, kind) when is_binary(text), do: failure(opts, kind, text)
+  defp checked(result, _opts, _kind), do: result
+
+  defp failure(opts, kind, text, status \\ nil) do
+    if opts[:error_format] == :structured,
+      do: {:error, %Error{kind: kind, status: status}},
+      else: {:error, text}
   end
 
   defp decode_json(body) do
@@ -200,13 +215,29 @@ defmodule Lemieux.A2A.Transport.HTTP do
       options = if body, do: Keyword.put(options, :body, body), else: options
 
       case bounded_request(options) do
-        {:ok, %{body: {:error, reason}}} -> {:error, "response rejected: #{reason}"}
-        {:ok, %{status: status, body: body}} when status in 200..299 -> {:ok, body}
-        {:ok, %{status: status}} -> {:error, "agent answered HTTP #{status}"}
-        {:error, _reason} -> {:error, "could not reach agent endpoint"}
+        {:ok, %{status: status}} when status not in 200..299 ->
+          failure(opts, :http, "agent answered HTTP #{status}", status)
+
+        {:ok, %{body: {:error, %Error{} = error}}} ->
+          {:error, error}
+
+        {:ok, %{body: {:error, reason}}} ->
+          failure(opts, :invalid_response, "response rejected: #{reason}")
+
+        {:ok, %{body: body}} ->
+          {:ok, body}
+
+        {:error, :deadline} ->
+          failure(opts, :deadline, "agent request timed out")
+
+        {:error, %{reason: :timeout}} ->
+          failure(opts, :deadline, "agent request timed out")
+
+        {:error, _reason} ->
+          failure(opts, :transport, "could not reach agent endpoint")
       end
     else
-      {:error, "invalid agent endpoint"}
+      failure(opts, :invalid_request, "invalid agent endpoint")
     end
   end
 
@@ -232,9 +263,10 @@ defmodule Lemieux.A2A.Transport.HTTP do
     into = fn {:data, chunk}, {req, resp} ->
       state = if is_map(resp.body), do: resp.body, else: %{buffer: "", bytes: 0, task: nil}
 
-      with true <- state.bytes + byte_size(chunk) <= max,
+      with true <- resp.status in 200..299,
+           true <- state.bytes + byte_size(chunk) <= max,
            {:ok, buffer, frames} <- SSE.feed(state.buffer, chunk, frame_max),
-           {:ok, task} <- consume(frames, state.task, id, opts[:stream]) do
+           {:ok, task} <- consume(frames, state.task, id, opts) do
         {:cont,
          {req,
           %{
@@ -242,6 +274,7 @@ defmodule Lemieux.A2A.Transport.HTTP do
             | body: %{state | buffer: buffer, bytes: state.bytes + byte_size(chunk), task: task}
           }}}
       else
+        {:error, %Error{}} = error -> {:halt, {req, %{resp | body: error}}}
         _ -> {:halt, {req, %{resp | body: {:error, :invalid_stream}}}}
       end
     end
@@ -262,18 +295,22 @@ defmodule Lemieux.A2A.Transport.HTTP do
         {:error, reason}
 
       _ ->
-        {:error,
-         "stream ended before a final or interrupted task status; retrieve or subscribe to the task"}
+        failure(
+          opts,
+          :incomplete_response,
+          "stream ended before a final or interrupted task status; retrieve or subscribe to the task"
+        )
     end
   end
 
   defp unary_send(url, params, opts) do
-    with {:ok, result} <- call(url, :send_message, params, opts), do: send_result(result)
+    with {:ok, result} <- call(url, :send_message, params, opts),
+         do: checked(send_result(result), opts)
   end
 
-  defp consume(frames, task, id, watcher) do
+  defp consume(frames, task, id, opts) do
     Enum.reduce_while(frames, {:ok, task}, fn envelope, {:ok, task} ->
-      consume_frame(envelope, task, id, watcher)
+      consume_frame(envelope, task, id, opts)
     end)
   end
 
@@ -283,13 +320,14 @@ defmodule Lemieux.A2A.Transport.HTTP do
   defp finished_response?(%{"messageId" => _id} = message), do: Message.validate(message) == :ok
   defp finished_response?(_response), do: false
 
-  defp consume_frame(envelope, task, id, watcher) do
+  defp consume_frame(envelope, task, id, opts) do
     with :ok <- correlated(envelope, id),
-         {:ok, result} <- JSONRPC.result(envelope),
+         {:ok, result} <- JSONRPC.result(envelope, opts),
          {:ok, updated, event} <- update(result, task) do
-      if is_pid(watcher), do: send(watcher, {:a2a, response_id(updated), event})
+      if is_pid(opts[:stream]), do: send(opts[:stream], {:a2a, response_id(updated), event})
       {:cont, {:ok, updated}}
     else
+      {:error, %Error{}} = error -> {:halt, error}
       _ -> {:halt, {:error, :invalid_stream}}
     end
   end

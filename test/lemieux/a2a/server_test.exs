@@ -231,6 +231,87 @@ defmodule Lemieux.A2A.ServerTest do
     assert {:ok, %A2ATask{state: :failed}} = Server.get_task(task.id, server: pid)
   end
 
+  test "concurrent sends and streaming retries share a reservation and recover the same task",
+       c do
+    dir = Path.join(c.dir, "journal")
+
+    {pid, provider} =
+      server(c, [Scripted.complete("first"), Scripted.complete("second")], task_directory: dir)
+
+    message = Message.new("hello")
+    opts = [server: pid, principal: "alice"]
+
+    ids =
+      1..8
+      |> Task.async_stream(fn n ->
+        body =
+          JSONRPC.request(:send_message, %{"message" => message}, to_string(n))
+          |> JSONRPC.encode()
+
+        Handler.dispatch(body, opts)["result"]["task"]["id"]
+      end)
+      |> Enum.map(fn {:ok, id} -> id end)
+
+    assert [id] = Enum.uniq(ids)
+    assert is_binary(id)
+    assert {:ok, other} = ask(pid, message, principal: "bob")
+    refute other.id == id
+
+    assert {:error, "InvalidParams", _} =
+             immediate(pid, Map.put(message, "taskId", other.id), principal: "alice")
+
+    assert {:error, "InvalidParams", _} =
+             immediate(pid, %{message | "parts" => [%{"text" => "changed"}]}, principal: "alice")
+
+    assert length(Scripted.requests(provider)) == 2
+    assert :sys.get_state(pid).admitted == 16
+    stop_supervised!(Server)
+    {recovered, unused} = server(c, [], task_directory: dir)
+
+    body =
+      JSONRPC.request(:send_streaming_message, %{"message" => message}, "retry")
+      |> JSONRPC.encode()
+
+    assert %{
+             "result" => %{
+               "task" => %{"id" => ^id, "status" => %{"state" => "TASK_STATE_COMPLETED"}}
+             }
+           } =
+             Handler.open_stream(body, server: recovered, principal: "alice")
+
+    assert Scripted.requests(unused) == []
+  end
+
+  test "an accepted answer cannot answer a later questionnaire or replay after recovery", c do
+    dir = Path.join(c.dir, "journal")
+
+    second =
+      List.update_at(question(), 0, fn {:tool_call, call} -> {:tool_call, %{call | id: "q2"}} end)
+
+    {pid, provider} =
+      server(c, [question(), second, Scripted.complete("ok")],
+        tools: [Lemieux.Tools.AskUser],
+        task_directory: dir
+      )
+
+    assert {:ok, task} = ask(pid, "ask twice")
+
+    answer =
+      Message.new(%{
+        "taskId" => task.id,
+        "parts" => [%{"data" => %{"answers" => [%{"text" => "prod"}, %{"text" => "v1"}]}}]
+      })
+
+    assert {:ok, %{state: :input_required} = pending} = ask(pid, answer)
+    assert {:ok, ^pending} = ask(pid, answer)
+    assert length(Scripted.requests(provider)) == 2
+    assert {:ok, %{state: :completed}} = ask(pid, Map.delete(answer, "messageId"))
+    stop_supervised!(Server)
+    {recovered, unused} = server(c, [], task_directory: dir)
+    assert {:ok, %{state: :completed}} = ask(recovered, answer)
+    assert Scripted.requests(unused) == []
+  end
+
   test "journal recovery preserves ownership and fails lost executions without replay", context do
     directory = Path.join(context.dir, "journal")
 
@@ -240,7 +321,8 @@ defmodule Lemieux.A2A.ServerTest do
         max_total_requests: 8
       )
 
-    assert {:ok, task} = immediate(pid, "hello", principal: "alice")
+    message = Message.new("hello")
+    assert {:ok, task} = immediate(pid, message, principal: "alice")
     GenServer.stop(pid)
     stop_supervised(Server)
 
@@ -253,6 +335,7 @@ defmodule Lemieux.A2A.ServerTest do
     assert {:ok, failed} = Server.get_task(task.id, server: recovered, principal: "alice")
     assert failed.state == :failed
     assert failed.message =~ "restart"
+    assert {:ok, ^failed} = ask(recovered, message, principal: "alice")
     assert {:error, _} = Server.get_task(task.id, server: recovered, principal: "bob")
     assert {:error, "UnsupportedOperation", _} = immediate(recovered, "new task")
     assert length(Scripted.requests(provider)) <= 1
@@ -266,10 +349,11 @@ defmodule Lemieux.A2A.ServerTest do
         retention_ms: 1
       )
 
-    assert {:ok, first} = ask(pid, "one")
+    message = Message.new("one")
+    assert {:ok, first} = ask(pid, message)
     Process.sleep(5)
     assert {:error, _} = Server.get_task(first.id, server: pid)
-    assert {:ok, second} = ask(pid, "two")
+    assert {:ok, second} = ask(pid, message)
     refute second.id == first.id
   end
 

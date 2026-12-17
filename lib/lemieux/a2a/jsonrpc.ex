@@ -113,21 +113,36 @@ defmodule Lemieux.A2A.JSONRPC do
   `"Name: message"` string. An envelope carrying both is refused as ambiguous.
   """
   @spec result(envelope :: term()) :: {:ok, term()} | {:error, String.t()}
-  def result(%{"jsonrpc" => "2.0", "result" => result} = envelope) do
+  def result(envelope), do: result(envelope, [])
+
+  @doc false
+  @spec result(envelope :: term(), opts :: keyword()) ::
+          {:ok, term()} | {:error, String.t() | Lemieux.A2A.Error.t()}
+  def result(%{"jsonrpc" => "2.0", "result" => result} = envelope, _opts) do
     if Map.has_key?(envelope, "error"),
       do: {:error, "ambiguous JSON-RPC response"},
       else: {:ok, result}
   end
 
-  def result(%{"jsonrpc" => "2.0", "error" => %{"message" => message, "code" => code}})
+  def result(%{"jsonrpc" => "2.0", "error" => %{"message" => message, "code" => code}}, opts)
       when is_binary(message) and is_integer(code) do
     name =
       Enum.find_value(@codes, "RPC error", fn {name, value} -> if value == code, do: name end)
 
-    {:error, "#{name}: #{message}"}
+    cond do
+      opts[:error_format] == :structured ->
+        {:error, %Lemieux.A2A.Error{kind: :rpc, code: code}}
+
+      opts[:auth] || opts[:headers] ->
+        # A peer can echo credentials even in otherwise valid error text.
+        {:error, "#{name}: peer returned error #{code}"}
+
+      true ->
+        {:error, "#{name}: " <> String.slice(message, 0, 512)}
+    end
   end
 
-  def result(_envelope), do: {:error, "the response was neither a result nor an error"}
+  def result(_envelope, _opts), do: {:error, "the response was neither a result nor an error"}
 
   @doc """
   Decodes `body`, checks its method and params, and calls `handler` with the
