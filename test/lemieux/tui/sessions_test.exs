@@ -91,7 +91,8 @@ defmodule Lemieux.TUI.SessionsTest do
       for theme <- ["dark", "light", "mono"] do
         state = tui(theme: theme) |> info({:tool_call, call}) |> info({:tool_call, call})
         assert [heading] = state.lines
-        assert {:tool_heading, "bash-1", :run, "Ran", _, [_ | _]} = heading
+        assert {:tool_heading, "bash-1", :run, "Running", _, [_ | _]} = heading
+        heading = put_elem(heading, 3, "Ran")
 
         view = %{
           theme: state.appearance.theme,
@@ -107,7 +108,7 @@ defmodule Lemieux.TUI.SessionsTest do
         assert [^heading, {:tool_output, "bash-1", :first, :ok, "ok"}] =
                  TranscriptPresentation.lines([result], view)
 
-        assert screen(state) =~ ~s(• Ran mix test --only "a  b")
+        assert screen(state) =~ ~s(• Running mix test --only "a  b")
       end
     end
 
@@ -200,12 +201,30 @@ defmodule Lemieux.TUI.SessionsTest do
       assert screen(state) =~ "web search failed: rate limited"
     end
 
+    test "quiet and multiline Bash calls show live state and keep interleaved output with its command" do
+      call = fn id, command ->
+        {:tool_call, %{id: id, name: "bash", arguments: %{"command" => command}}}
+      end
+
+      state =
+        tui() |> info(call.("a", "\n  \n  sleep 1\necho first")) |> info(call.("b", "sleep 2"))
+
+      assert screen(state) =~ "Running sleep 1"
+      assert screen(state) =~ "Running sleep 2"
+      state = info(state, {:tool_delta, %{name: "bash", call_id: "a", text: "started"}})
+      assert screen(state) =~ "Running sleep 1\n  └ started\n\n• Running sleep 2"
+      result = Entry.new(:tool_result, %{"name" => "bash", "call_id" => "a", "output" => "first"})
+      state = info(state, {:entry, result})
+      assert screen(state) =~ "Ran sleep 1\n  └ first\n\n• Running sleep 2"
+      refute screen(state) =~ "started"
+    end
+
     test "shell output is nested and dimmed under the command" do
       call = %{id: "bash-1", name: "bash", arguments: %{"command" => "mix test"}}
       state = info(tui(), {:tool_call, call})
       state = info(state, {:tool_delta, %{call_id: "bash-1", name: "bash", text: "12 tests"}})
 
-      assert screen(state) =~ "• Ran mix test"
+      assert screen(state) =~ "• Running mix test"
       assert screen(state) =~ "└ 12 tests"
 
       {%Paragraph{text: lines}, _rect} = Elixir.List.first(TUI.render(state, @frame))

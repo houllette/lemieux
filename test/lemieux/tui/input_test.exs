@@ -248,6 +248,55 @@ defmodule Lemieux.TUI.InputTest do
              ]
     end
 
+    test "a drag across wide cells and a wrap copies exactly the highlighted characters" do
+      state = selectable([{:lmx, String.duplicate("a", 74) <> "界bcdef"}])
+      drag = events(state, [{"down", 76, 1}, {"drag", 2, 2}])
+      assert {:noreply, released} = release(drag, {2, 2})
+      assert_receive {:copied, "界bc\nde"}
+
+      for state <- [drag, released] do
+        canvas = CellSession.new(80, 24)
+        :ok = CellSession.draw(canvas, TUI.render(state, @frame))
+        cells = CellSession.take_cells(canvas).cells
+        :ok = CellSession.close(canvas)
+        selected = cells |> Enum.slice(80, 160) |> Enum.filter(&(:reversed in &1.modifiers))
+        assert Enum.map_join(selected, & &1.symbol) == "界bcde"
+      end
+    end
+
+    test "wrapped text, tool progress, completion and activity height preserve the top row" do
+      busy = %{Lemieux.Conversation.new() | busy?: true}
+      state = sized(tui(lines: said(75), conversation: busy, started_at: 0))
+      state = press(state, "page_up")
+
+      top = fn state ->
+        [{%Paragraph{text: [row | _]}, _} | _] = TUI.render(state, @frame)
+        Enum.map_join(row.spans, & &1.content)
+      end
+
+      anchor = top.(state)
+      assert anchor =~ "line "
+      call = %{id: "job", name: "bash", arguments: %{"command" => "sleep 10"}}
+
+      result =
+        Entry.new(:tool_result, %{"name" => "bash", "call_id" => "job", "output" => "done"})
+
+      events = [
+        {:text_delta, String.duplicate("word ", 80)},
+        {:tool_call, call},
+        {:tool_delta, %{call_id: "job", name: "bash", text: "starting\n"}},
+        {:tool_delta, %{call_id: "job", name: "bash", text: "working"}},
+        {:entry, result},
+        {:finished, :stop}
+      ]
+
+      Enum.reduce(events, state, fn event, previous ->
+        next = info(previous, event)
+        assert top.(next) == anchor, "viewport shifted on #{inspect(event)}"
+        next
+      end)
+    end
+
     test "a click copies nothing and clears the last selection" do
       state = selectable([{:lmx, "lib/lemieux/session.ex"}])
       selected = picked(state, {1, 1}, {10, 1})
@@ -364,10 +413,7 @@ defmodule Lemieux.TUI.InputTest do
       assert dragged.scroll == 0
     end
 
-    # The one edit a depth cannot follow: rows vanishing from the middle move
-    # everything above them by an amount that depends on where they were, and
-    # the append count says nothing about that.
-    test "a tool result replacing its own rows drops the selection" do
+    test "a tool result preserves a selection on another line" do
       state = selectable([{:lmx, "the important path"}])
       selected = picked(state, {1, 1}, {18, 1})
       assert selected.selection
@@ -387,7 +433,11 @@ defmodule Lemieux.TUI.InputTest do
       announced = info(selected, {:tool_call, call})
       assert announced.selection
 
-      refute info(announced, {:entry, result}).selection
+      finished = info(announced, {:entry, result})
+      assert finished.selection
+      assert {:noreply, _} = release(finished, {18, 1})
+      assert_receive {:copied, "the important path"}
+      assert_receive {:copied, "the important path"}
     end
 
     test "a terminal with no clipboard says so rather than failing silently" do

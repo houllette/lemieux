@@ -570,6 +570,19 @@ defmodule Lemieux.Context do
     is_number(input) and input >= 0 and reported?
   end
 
+  # The display sees direct usage before the durable :context projection.
+  # Count each usage event once, with the same additive classes as spent/1.
+  @doc false
+  @spec display_tokens(usage :: map()) :: {non_neg_integer(), non_neg_integer(), boolean()}
+  def display_tokens(usage) do
+    counts = breakdown(usage)
+
+    complete =
+      measured_usage?(usage) and is_number(usage["output_tokens"]) and usage["output_tokens"] >= 0
+
+    {token_total(counts) - counts.output, counts.output, complete}
+  end
+
   defp breakdown(usage) do
     input = number(usage, "input_tokens")
     cached = number(usage, "cache_read_tokens", "cached_tokens")

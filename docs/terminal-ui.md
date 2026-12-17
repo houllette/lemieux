@@ -381,11 +381,16 @@ percentage points of that mark, the row shows the remaining distance.
 `"auto_compaction": false` in `~/.lmx/config.json` turns automatic compaction
 and its warning off.
 
-The status line shows the session's average output tokens per second once
-a provider reports output usage. Each measured request also gets its own
-`tok/s` row in the transcript. The rate includes provider latency from
-request start through usage reporting. The session average divides total
-measured output tokens by total measured request time.
+The `in` and `out` counters accumulate across the session, including delegated
+work. Input includes cache reads and writes once. Missing counts make the
+split partial or unmeasured. On narrow screens the counters rotate with
+the other statistics. The turn footer shows that turn's token breakdown.
+Both places keep known spend visible when some requests lack a price.
+A partial subtotal cannot establish how much budget remains.
+
+The status line also shows average output tokens per second. The session
+average divides total measured output tokens by total measured request
+time. The turn footer uses the same calculation for that turn.
 
 For an Ixway subscription route, a later receipt may update the **estimated
 cost** in the status line. `/context` shows its reference provider, source,

@@ -298,6 +298,8 @@ defmodule Lemieux.Conversation do
           context: Context.t(),
           spent_usd: number() | nil,
           measured_spent_usd: number(),
+          measured_decimal_usd: Estimate.t() | nil,
+          session_tokens: {non_neg_integer(), non_neg_integer(), boolean()} | nil,
           unmeasured_requests: non_neg_integer(),
           estimated_usd: Estimate.t() | nil,
           estimated_requests: non_neg_integer(),
@@ -343,6 +345,8 @@ defmodule Lemieux.Conversation do
             context: nil,
             spent_usd: 0.0,
             measured_spent_usd: 0.0,
+            measured_decimal_usd: nil,
+            session_tokens: nil,
             unmeasured_requests: 0,
             estimated_usd: nil,
             estimated_requests: 0,
@@ -461,7 +465,7 @@ defmodule Lemieux.Conversation do
         | measured_spent_usd: add_measured(conversation.measured_spent_usd, cost),
           unmeasured_requests: unmeasured_requests(conversation.unmeasured_requests, cost)
       }
-      |> note_cost_basis(usage)
+      |> note_usage(usage)
     end)
   end
 
@@ -735,7 +739,7 @@ defmodule Lemieux.Conversation do
          measured_spent_usd: add_measured(conversation.measured_spent_usd, cost),
          unmeasured_requests: unmeasured_requests(conversation.unmeasured_requests, cost)
      }
-     |> note_cost_basis(usage), []}
+     |> note_usage(usage), []}
   end
 
   # Child usage belongs in the bill a person sees for the root run but not in the
@@ -756,7 +760,7 @@ defmodule Lemieux.Conversation do
          delegated_spent_usd: add_cost(conversation.delegated_spent_usd, cost),
          delegated_usage?: true
      }
-     |> note_cost_basis(usage), []}
+     |> note_usage(usage), []}
   end
 
   def event(conversation, {:tool_call, call}),
@@ -886,7 +890,7 @@ defmodule Lemieux.Conversation do
             measured_spent_usd: add_measured(conversation.measured_spent_usd, cost),
             unmeasured_requests: unmeasured_requests(conversation.unmeasured_requests, cost)
         }
-        |> note_cost_basis(usage)
+        |> note_usage(usage)
       else
         %{conversation | context: context}
       end
@@ -1744,7 +1748,21 @@ defmodule Lemieux.Conversation do
   defp unmeasured_requests(count, cost) when is_number(cost), do: count
   defp unmeasured_requests(count, _cost), do: count + 1
 
-  defp note_cost_basis(conversation, usage) do
+  defp note_usage(conversation, usage) do
+    {input, output, complete} = Context.display_tokens(usage)
+    {previous_in, previous_out, previous_complete} = conversation.session_tokens || {0, 0, true}
+
+    # A floating-point subtotal like 0.1 + 0.2 can round up to $0.31.
+    # Keep decimal precision for presentation without touching the budget.
+    decimal =
+      case usage["cost_usd"] || usage[:cost_usd] do
+        amount when is_number(amount) and amount >= 0 ->
+          Estimate.add(conversation.measured_decimal_usd || {0, 0}, Estimate.from_number(amount))
+
+        _ ->
+          conversation.measured_decimal_usd
+      end
+
     bases =
       case usage["cost_basis"] do
         "api_equivalent" -> ["api_equivalent"]
@@ -1760,7 +1778,10 @@ defmodule Lemieux.Conversation do
 
     %{
       conversation
-      | cost_bases: Enum.sort(Enum.uniq(conversation.cost_bases ++ bases)),
+      | session_tokens:
+          {previous_in + input, previous_out + output, previous_complete and complete},
+        measured_decimal_usd: decimal,
+        cost_bases: Enum.sort(Enum.uniq(conversation.cost_bases ++ bases)),
         cost_references: Enum.uniq(conversation.cost_references ++ references)
     }
   end

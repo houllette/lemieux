@@ -48,6 +48,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
         when :erlang.map_get(id, ids) == :committed, do: {:noreply, state}
 
     def handle(state, event) do
+      project(state, event) |> Transcript.hold_viewport(state)
+    end
+
+    defp project(state, event) do
       {conversation, effects} = Conversation.event(state.conversation, event)
       state = sync_event(%{state | conversation: conversation}, event)
       {state, effects} = present_event(state, event, effects)
@@ -121,6 +125,18 @@ if Code.ensure_loaded?(ExRatatui.App) do
         state
         |> put_in([Access.key!(:conversation), Access.key!(:busy?)], true)
         |> Turn.start_processing()
+
+    # A deferred notification was persisted for the next prompt. No new
+    # turn started, so its :finished event must not summarize a fresh timer.
+    defp sync_event(
+           state,
+           {:entry,
+            %{
+              type: :user,
+              payload: %{"source" => "notification", "continuation" => "deferred_turn_limit"}
+            }}
+         ),
+         do: state
 
     defp sync_event(state, {:entry, %{type: :user, payload: %{"source" => "notification"}}}),
       do: Turn.start_processing(state)
@@ -429,6 +445,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       state =
         state
         |> announce(id, call)
+        |> shell_heading(call, id, "Running")
         |> put_in([Access.key!(:tools), :calls, id], call)
 
       {state, without(effects, :say)}
@@ -463,6 +480,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       state =
         state
         |> announce(id, call)
+        |> shell_heading(call, id, if(payload["error"], do: "Failed", else: "Ran"))
         |> present_result(id, call, payload)
         |> Pager.remember(id, field(call, :name, "name", "tool"), output_text(payload["output"]))
         |> WriteDiff.request(id, call, payload)
@@ -788,7 +806,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
             replace_answer(state, id, answer)
 
           {:replace, rows} ->
-            state |> remove_call_rows(id) |> Transcript.append_rows(rows)
+            Transcript.update_call(state, id, rows)
 
           {:update, rows} ->
             Transcript.update_call(state, id, rows)
@@ -820,16 +838,30 @@ if Code.ensure_loaded?(ExRatatui.App) do
           )
     end
 
-    defp remove_call_rows(state, id),
-      do: keeping(state, Enum.reject(state.lines, &(ToolText.call_id(&1) == id)))
+    defp shell_heading(state, %{name: "bash"}, id, verb) do
+      case Enum.split_while(state.lines, &(not match?({:tool_heading, ^id, :run, _, _, _}, &1))) do
+        {newer, [{:tool_heading, ^id, :run, old, _, _} = row | older]}
+        when old in ["Running", "Ran"] and old != verb ->
+          Transcript.splice(state, newer, [row], [put_elem(row, 3, verb)], older)
 
+        _ ->
+          state
+      end
+    end
+
+    defp shell_heading(state, _call, _id, _verb), do: state
+
+    # Keep output immediately below its announcement, even when a different
+    # command was announced more recently. Re-appending every growing preview
+    # counted the previous preview again in the reader's scroll offset.
     defp replace_output(state, id, output, tone \\ :ok) do
-      kept = Enum.reject(state.lines, &ToolText.output?(&1, id))
+      rows = ToolText.output_rows(id, output, Screen.columns(state), tone)
+      {newer, rest} = Enum.split_while(state.lines, &(ToolText.call_id(&1) != id))
+      {removed, older} = Enum.split_while(rest, &ToolText.output?(&1, id))
 
-      Transcript.append_rows(
-        keeping(state, kept),
-        ToolText.output_rows(id, output, Screen.columns(state), tone)
-      )
+      if rest == [],
+        do: Transcript.append_rows(state, rows),
+        else: Transcript.splice(state, newer, removed, Enum.reverse(rows), older)
     end
 
     defp replace_answer(state, id, answer) do
