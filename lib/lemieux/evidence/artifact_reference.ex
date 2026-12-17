@@ -68,13 +68,22 @@ defmodule Lemieux.Evidence.ArtifactReference do
   @spec from_bytes(kind :: String.t(), bytes :: iodata(), keyword()) :: t()
   def from_bytes(kind, bytes, opts \\ []) when is_binary(kind) do
     bytes = IO.iodata_to_binary(bytes)
-    digest = Contract.sha256(bytes)
+    reference(kind, byte_size(bytes), Contract.sha256(bytes), opts)
+  end
 
+  @doc false
+  @spec from_chunks(kind :: String.t(), chunks :: Enumerable.t(), opts :: keyword()) :: t()
+  def from_chunks(kind, chunks, opts) do
+    {size, digest} = measure(chunks)
+    reference(kind, size, digest, opts)
+  end
+
+  defp reference(kind, size, digest, opts) do
     %__MODULE__{
       id: Keyword.get(opts, :id, "artifact_" <> digest),
       kind: kind,
       sha256: digest,
-      size_bytes: byte_size(bytes),
+      size_bytes: size,
       media_type: Keyword.get(opts, :media_type, "application/octet-stream"),
       content_schema: Keyword.get(opts, :content_schema, "opaque/v1"),
       locator: Keyword.get(opts, :locator),
@@ -93,6 +102,28 @@ defmodule Lemieux.Evidence.ArtifactReference do
       Contract.sha256(bytes) != reference.sha256 -> {:error, :digest_mismatch}
       true -> :ok
     end
+  end
+
+  @doc false
+  @spec verify_chunks(reference :: t(), chunks :: Enumerable.t()) ::
+          :ok | {:error, :size_mismatch | :digest_mismatch}
+  def verify_chunks(reference, chunks) do
+    {size, digest} = measure(chunks)
+
+    cond do
+      size != reference.size_bytes -> {:error, :size_mismatch}
+      digest != reference.sha256 -> {:error, :digest_mismatch}
+      true -> :ok
+    end
+  end
+
+  defp measure(chunks) do
+    {size, hash} =
+      Enum.reduce(chunks, {0, :crypto.hash_init(:sha256)}, fn chunk, {size, hash} ->
+        {size + byte_size(chunk), :crypto.hash_update(hash, chunk)}
+      end)
+
+    {size, Base.encode16(:crypto.hash_final(hash), case: :lower)}
   end
 
   @doc "Returns the JSON-shaped reference."

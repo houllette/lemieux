@@ -226,7 +226,11 @@ defmodule Lemieux.Session.Audit do
   def finalize_run(state, stop_reason) do
     state = ensure_harness_snapshot(state)
     run = state.evidence.current_run
-    run_entries = state |> Core.entries() |> Enum.drop(run.start_seq)
+    # The session stores newest first. Only the current run belongs in
+    # this manifest, even after resuming a very long transcript.
+    run_entries =
+      state.reversed_entries |> Enum.take(state.next_seq - run.start_seq) |> Enum.reverse()
+
     latency_ms = max(System.monotonic_time(:millisecond) - run.started_at, 0)
 
     attrs = %{
@@ -235,7 +239,10 @@ defmodule Lemieux.Session.Audit do
       stop_reason: stop_reason,
       correlations: run.correlations,
       scope: Map.take(run.correlations, ~w(tenant_id project_id task_id)),
-      harness_snapshot: state.evidence.current_harness_snapshot,
+      # The session built and validated this immutable snapshot itself.
+      # Hand the run its committed reference. Run.from_entries still verifies
+      # both digests when a caller supplies an external snapshot.
+      harness_snapshot: RunEvidence.snapshot_reference(state.evidence.current_harness_snapshot),
       artifacts: state.evidence.evidence_artifacts,
       hook_outcomes: run.hook_outcomes,
       extensions: %{
