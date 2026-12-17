@@ -76,6 +76,27 @@ defmodule Lemieux.A2A.SignatureTest do
     assert {:error, _} = Signature.canonicalize(Map.delete(@card, "description"))
   end
 
+  test "signed cards retain the required scheme even when it takes no scopes", %{
+    signer: signer,
+    key: key
+  } do
+    card = %{
+      @card
+      | "securitySchemes" => %{"api" => %{"httpAuthSecurityScheme" => %{"scheme" => "Bearer"}}},
+        "securityRequirements" => [%{"schemes" => %{"api" => %{"list" => []}}}]
+    }
+
+    assert {:ok, signed} = Signature.sign(card, @protected, signer)
+    assert {:ok, canonical} = Signature.canonicalize(card)
+    assert JSON.decode!(canonical)["securityRequirements"] == [%{"schemes" => %{"api" => %{}}}]
+    assert {:ok, bytes} = GRPC.encode(:get_extended_agent_card, :output, signed)
+    assert {:ok, decoded} = GRPC.decode(:get_extended_agent_card, :output, bytes)
+    assert :ok = Signature.verify(decoded, %{"fixture" => key})
+
+    assert {:error, _} =
+             Signature.verify(Map.delete(decoded, "securityRequirements"), %{"fixture" => key})
+  end
+
   test "signatures survive protobuf, cover explicit false, and support rotation with pinned live keys",
        %{signer: signer, key: key} do
     assert {:ok, first} = Signature.sign(@card, %{@protected | "kid" => "old"}, signer)

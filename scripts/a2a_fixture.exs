@@ -44,7 +44,7 @@ defmodule Lemieux.A2AFixture do
 
           opts = [
             server: state.server,
-            principal: state.principal,
+            principal: identity(kit, state, headers),
             stream_timeout: 5_000,
             last_modified: started
           ]
@@ -56,7 +56,7 @@ defmodule Lemieux.A2AFixture do
     interfaces = [{:jsonrpc, url <> "/rpc"}, {:http_json, url <> "/rest"}, {:grpc, authority}]
 
     try do
-      {:ok, server} = start(fixture, root, interfaces, args)
+      {:ok, server} = start(fixture, root, interfaces, args, security(kit))
       Agent.update(fixture, &%{&1 | server: server})
 
       try do
@@ -78,6 +78,27 @@ defmodule Lemieux.A2AFixture do
       end
     end
   end
+
+  # The TLS fixture accepts the same two synthetic principals over every
+  # binding. The compatibility kit separately gets one identity per case.
+  defp identity(:sdk, _, %{"authorization" => "Bearer fixture-owner"}), do: "owner"
+  defp identity(:sdk, _, %{"authorization" => "Bearer fixture-other"}), do: "other"
+  defp identity(:sdk, _, _), do: nil
+  defp identity(_, state, _), do: state.principal
+
+  defp security(:sdk) do
+    # Only bearer validation is exercised. Clients get preissued fixture
+    # tokens and never contact the placeholder issuer.
+    flow = %{"tokenUrl" => "https://example.org/token", "scopes" => %{"tasks" => "Run tasks"}}
+    scheme = %{"oauth2SecurityScheme" => %{"flows" => %{"clientCredentials" => flow}}}
+
+    [
+      security_schemes: %{"auth" => scheme},
+      security_requirements: [%{"schemes" => %{"auth" => %{"list" => ["tasks"]}}}]
+    ]
+  end
+
+  defp security(_), do: []
 
   defp signing(:sdk) do
     {public, private} = :crypto.generate_key(:eddsa, :ed25519)
@@ -148,7 +169,7 @@ defmodule Lemieux.A2AFixture do
     end
   end
 
-  defp start(fixture, root, interfaces, args) do
+  defp start(fixture, root, interfaces, args, security) do
     capabilities =
       cond do
         "--minimal" in args ->
@@ -184,7 +205,7 @@ defmodule Lemieux.A2AFixture do
         tools: [Lemieux.Tools.AskUser],
         output_modes: ["text/plain", "application/json"],
         prepare_message: fn msg, _ -> scenario(msg["messageId"]) end
-      ] ++ capabilities
+      ] ++ capabilities ++ security
     )
   end
 
@@ -214,54 +235,89 @@ defmodule Lemieux.A2AFixture do
     {:ok, card} = A2A.card(node())
     true = card.interfaces == interfaces
 
-    for {binding, address} <- interfaces do
-      url = if binding == :grpc and is_nil(ca), do: "http://" <> address, else: address
-      opts = [binding: binding, timeout: 5_000, error_format: :structured]
+    task_ids =
+      for {binding, address} <- interfaces do
+        url = if binding == :grpc and is_nil(ca), do: "http://" <> address, else: address
+        opts = [binding: binding, timeout: 5_000, error_format: :structured]
 
-      opts =
-        if ca do
-          # An HTTP/2 pool reconnects after a rejected handshake and may
-          # report the deadline. The successful request below uses the same
-          # endpoint and the fixture CA as its only extra trust anchor.
-          IO.puts("Checking rejection of the untrusted #{binding} certificate")
+        opts =
+          if ca do
+            # An HTTP/2 pool reconnects after a rejected handshake and may
+            # report the deadline. The successful request below uses the same
+            # endpoint and the fixture CA as its only extra trust anchor.
+            IO.puts("Checking rejection of the untrusted #{binding} certificate")
 
-          {:error, %{kind: reason}} =
-            A2A.task(url, "untrusted", Keyword.put(opts, :timeout, 1_500))
+            {:error, %{kind: reason}} =
+              A2A.task(url, "untrusted", Keyword.put(opts, :timeout, 1_500))
 
-          true = reason == :transport or (binding == :grpc and reason == :deadline)
-          Keyword.put(opts, :tls, cacerts: [Base.decode64!(ca)])
-        else
-          opts
+            true = reason == :transport or (binding == :grpc and reason == :deadline)
+            opts = Keyword.put(opts, :tls, cacerts: [Base.decode64!(ca)])
+            expected = if binding == :grpc, do: 16, else: 401
+            {:error, %{status: ^expected}} = A2A.task(url, "missing-auth", opts)
+            Keyword.put(opts, :auth, {:bearer, "fixture-owner"})
+          else
+            opts
+          end
+
+        {:error, %{reason: "TASK_NOT_FOUND"}} = A2A.task(url, "absent", opts)
+        {:ok, _} = A2A.extended_card(url, opts)
+        {:ok, %{state: :completed} = done} = A2A.ask(url, "hello", [stream: self()] ++ opts)
+        @complete = A2A.Task.text(done)
+        id = "tck-input-required-smoke-#{binding}"
+
+        {:ok, %{id: task, state: :input_required}} =
+          A2A.ask(url, %{message_id: id, parts: [%{text: "ask"}]}, opts)
+
+        {:ok, %{state: :input_required}} = A2A.task(url, task, opts)
+        watcher = self()
+        subscription = Task.async(fn -> A2A.subscribe(url, task, [stream: watcher] ++ opts) end)
+
+        receive do
+          {:a2a, ^task, {:status, %{state: :input_required}}} -> :ok
+        after
+          5_000 -> raise "no initial subscription snapshot from #{binding}"
         end
 
-      {:error, %{reason: "TASK_NOT_FOUND"}} = A2A.task(url, "absent", opts)
-      {:ok, _} = A2A.extended_card(url, opts)
-      {:ok, %{state: :completed} = done} = A2A.ask(url, "hello", [stream: self()] ++ opts)
-      @complete = A2A.Task.text(done)
-      id = "tck-input-required-smoke-#{binding}"
+        {:ok, %{"tasks" => [_ | _]}} = A2A.list(url, %{}, opts)
 
-      {:ok, %{id: task, state: :input_required}} =
-        A2A.ask(url, %{message_id: id, parts: [%{text: "ask"}]}, opts)
+        {:ok, config} =
+          A2A.create_push_config(url, task, %{"id" => "config", "url" => @sink}, opts)
 
-      {:ok, %{state: :input_required}} = A2A.task(url, task, opts)
-      watcher = self()
-      subscription = Task.async(fn -> A2A.subscribe(url, task, [stream: watcher] ++ opts) end)
-
-      receive do
-        {:a2a, ^task, {:status, %{state: :input_required}}} -> :ok
-      after
-        5_000 -> raise "no initial subscription snapshot from #{binding}"
+        {:ok, ^config} = A2A.push_config(url, task, "config", opts)
+        {:ok, %{"configs" => [^config]}} = A2A.list_push_configs(url, task, %{}, opts)
+        {:ok, %{}} = A2A.delete_push_config(url, task, "config", opts)
+        {:ok, %{state: :canceled}} = A2A.cancel(url, task, opts)
+        {:ok, %{state: :canceled}} = Task.await(subscription)
+        IO.puts("All 11 client operations passed over #{binding}")
+        replay(url, opts)
       end
 
-      {:ok, %{"tasks" => [_ | _]}} = A2A.list(url, %{}, opts)
-      {:ok, config} = A2A.create_push_config(url, task, %{"id" => "config", "url" => @sink}, opts)
-      {:ok, ^config} = A2A.push_config(url, task, "config", opts)
-      {:ok, %{"configs" => [^config]}} = A2A.list_push_configs(url, task, %{}, opts)
-      {:ok, %{}} = A2A.delete_push_config(url, task, "config", opts)
-      {:ok, %{state: :canceled}} = A2A.cancel(url, task, opts)
-      {:ok, %{state: :canceled}} = Task.await(subscription)
-      IO.puts("All 11 client operations passed over #{binding}")
+    [_shared_task_id] = Enum.uniq(task_ids)
+    IO.puts("Cross-binding replay returned one task")
+  end
+
+  defp replay(url, opts) do
+    message = %{
+      message_id: "cross-binding",
+      parts: [%{text: "hi"}],
+      extensions: [],
+      metadata: %{"n" => 1}
+    }
+
+    {:ok, %{id: id, state: :completed}} = A2A.ask(url, message, opts)
+    {:ok, %{id: ^id}} = A2A.task(url, id, opts)
+
+    {:error, %{reason: "INVALID_PARAMS"}} =
+      A2A.ask(url, %{message | parts: [%{text: "changed"}]}, opts)
+
+    if opts[:auth] do
+      other = Keyword.put(opts, :auth, {:bearer, "fixture-other"})
+      {:error, %{reason: "TASK_NOT_FOUND"}} = A2A.task(url, id, other)
+      {:error, %{reason: "TASK_NOT_FOUND"}} = A2A.cancel(url, id, other)
+      {:ok, %{"tasks" => []}} = A2A.list(url, %{}, other)
     end
+
+    id
   end
 
   defp scenario("tck-input-required" <> _), do: {:prompt, "question"}

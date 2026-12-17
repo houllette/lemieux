@@ -7,12 +7,50 @@ if Code.ensure_loaded?(Protobuf) do
     @spec pack(type :: module(), fields :: map()) :: {:ok, binary()} | {:error, :encode}
     def pack(type, fields) do
       case Protobuf.JSON.from_decoded(fields, type, ignore_unknown_fields: true) do
-        {:ok, message} -> {:ok, Protobuf.encode(message)}
+        {:ok, message} -> {:ok, message |> restore_null_parts(fields) |> Protobuf.encode()}
         _ -> {:error, :encode}
       end
     rescue
       _ -> {:error, :encode}
     end
+
+    # protobuf 0.17.1 skips nil oneof members, including google.protobuf.Value.
+    # A2A Part.data explicitly includes null. Follow only paths to a Part,
+    # never arbitrary maps in metadata, and leave a missing oneof missing.
+    defp restore_null_parts(%Proto.Part{content: nil} = part, %{"data" => nil}) do
+      null = %Google.Protobuf.Value{kind: {:null_value, :NULL_VALUE}}
+      %{part | content: {:data, null}}
+    end
+
+    defp restore_null_parts(%{payload: {tag, data}} = wrapper, fields) do
+      name =
+        case tag do
+          :artifact_update -> "artifactUpdate"
+          :status_update -> "statusUpdate"
+          _ -> Atom.to_string(tag)
+        end
+
+      original = Map.get(fields, name, fields[Atom.to_string(tag)])
+      %{wrapper | payload: {tag, restore_null_parts(data, original)}}
+    end
+
+    defp restore_null_parts(message, fields) when is_struct(message) and is_map(fields) do
+      Enum.reduce(~w(tasks status message history artifacts artifact parts)a, message, fn key,
+                                                                                          acc ->
+        case {Map.get(acc, key), fields[Atom.to_string(key)]} do
+          {values, list} when is_list(values) and is_list(list) ->
+            Map.put(acc, key, Enum.zip_with(values, list, &restore_null_parts/2))
+
+          {child, original} when is_struct(child) and is_map(original) ->
+            Map.put(acc, key, restore_null_parts(child, original))
+
+          _ ->
+            acc
+        end
+      end)
+    end
+
+    defp restore_null_parts(message, _), do: message
 
     @spec unpack(type :: module(), data :: binary()) :: {:ok, map()} | {:error, :decode}
     def unpack(type, data) do

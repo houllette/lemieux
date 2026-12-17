@@ -65,7 +65,19 @@ defmodule Lemieux.A2A.Server do
     defstruct [:opts, :session_opts, tasks: %{}, replies: %{}, admitted: 0]
   end
 
-  alias Lemieux.A2A.{Card, Content, Journal, JSONRPC, Message, Page, Policy, Push, Skill}
+  alias Lemieux.A2A.{
+    Card,
+    Content,
+    Journal,
+    JSONRPC,
+    Message,
+    Page,
+    Policy,
+    ProtoJSON,
+    Push,
+    Skill
+  }
+
   alias Lemieux.A2A.Task, as: A2ATask
   alias Lemieux.Background.Completion
   alias Lemieux.Checkpoint.Git
@@ -473,7 +485,7 @@ defmodule Lemieux.A2A.Server do
   end
 
   defp retry_message(state, %{"digest" => digest, "message" => response}, message, _, _) do
-    if digest == Lemieux.Contract.digest(message),
+    if digest == ProtoJSON.fingerprint(message),
       do: {:reply, {:ok, response}, state},
       else: failure(state, "InvalidParams", "messageId already used for a different message")
   end
@@ -482,7 +494,7 @@ defmodule Lemieux.A2A.Server do
     watcher = opts[:stream]
 
     cond do
-      tracked.accepted[message["messageId"]] != Lemieux.Contract.digest(message) ->
+      tracked.accepted[message["messageId"]] != ProtoJSON.fingerprint(message) ->
         failure(state, "InvalidParams", "messageId already used for a different message")
 
       not Push.available?(tracked.push, opts[:notification]) ->
@@ -537,7 +549,7 @@ defmodule Lemieux.A2A.Server do
         receipt = %{
           "owner" => principal(opts),
           "id" => message["messageId"],
-          "digest" => Lemieux.Contract.digest(message),
+          "digest" => ProtoJSON.fingerprint(message),
           "message" => response,
           "expires" => expiry(state)
         }
@@ -561,7 +573,7 @@ defmodule Lemieux.A2A.Server do
     }
 
     {:ok, task} = A2ATask.transition(task, :rejected, reason)
-    accepted = %{message["messageId"] => Lemieux.Contract.digest(message)}
+    accepted = %{message["messageId"] => ProtoJSON.fingerprint(message)}
     tracked = retained(task, principal(opts), accepted, expiry(state))
     tracked = Push.attach(tracked, opts[:notification], :snapshot)
     state = put_in(state.tasks[task.id], tracked) |> persist()
@@ -624,7 +636,7 @@ defmodule Lemieux.A2A.Server do
           runtime: runtime,
           from: wait_for(config, from),
           owner: principal(opts),
-          accepted: %{message["messageId"] => Lemieux.Contract.digest(message)},
+          accepted: %{message["messageId"] => ProtoJSON.fingerprint(message)},
           awaiting: nil,
           question: nil,
           monitor: monitor,
@@ -715,7 +727,9 @@ defmodule Lemieux.A2A.Server do
     with true <- room?(tracked, opts) and map_size(tracked.accepted) < 64,
          true <- is_nil(message["contextId"]) or message["contextId"] == tracked.task.context_id,
          {:ok, decision} <- Content.discuss(tracked.task, message, state.opts) do
-      tracked = put_in(tracked.accepted[message["messageId"]], Lemieux.Contract.digest(message))
+      tracked =
+        put_in(tracked.accepted[message["messageId"]], ProtoJSON.fingerprint(message))
+
       tracked = tracked |> watch_add(opts[:stream]) |> Push.attach(opts[:notification])
       discussion_reply(state, tracked, decision, config)
     else
@@ -768,7 +782,9 @@ defmodule Lemieux.A2A.Server do
   # answer and the next projection write must still recover a failed task
   # for that message. A synchronous rejection releases the provisional id.
   defp accept_answer(state, tracked, message, answer) do
-    pending = put_in(tracked.accepted[message["messageId"]], Lemieux.Contract.digest(message))
+    pending =
+      put_in(tracked.accepted[message["messageId"]], ProtoJSON.fingerprint(message))
+
     persist(put_in(state.tasks[tracked.task.id], pending))
 
     case session_call(tracked.session, :answer, [tracked.awaiting, answer]) do
@@ -1136,7 +1152,7 @@ defmodule Lemieux.A2A.Server do
          {:ok, task} <- A2ATask.from_json(json),
          accepted =
            Map.get_lazy(record, "accepted", fn ->
-             Map.new(task.history, &{&1["messageId"], Lemieux.Contract.digest(&1)})
+             Map.new(task.history, &{&1["messageId"], ProtoJSON.fingerprint(&1)})
            end),
          true <- is_map(accepted) and Enum.all?(accepted, &valid_binding?/1) do
       expires = if A2ATask.terminal?(task), do: expires, else: expiry(%{opts: opts})

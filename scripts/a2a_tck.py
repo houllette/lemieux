@@ -40,7 +40,7 @@ def pytest_runtest_call(item):
 
 def serve(backend, method, request, context):
     headers = {name: value for name, value in context.invocation_metadata()
-               if name in ("a2a-version", "a2a-extensions")}
+               if name in ("a2a-version", "a2a-extensions", "authorization")}
     connection = http.client.HTTPConnection("127.0.0.1", backend.port, timeout=60)
     try:
         GetMessageClass(method.input_type).FromString(request)

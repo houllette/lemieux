@@ -1,7 +1,7 @@
 defmodule Lemieux.A2A.ProtoJSON do
   @moduledoc false
 
-  alias Lemieux.A2A.{Bindings, Proto}
+  alias Lemieux.A2A.{Bindings, CanonicalJSON, Proto}
 
   # Duplicate keys are ambiguous across JSON implementations, especially in
   # signed cards. Check before the decoder has discarded either occurrence.
@@ -33,6 +33,20 @@ defmodule Lemieux.A2A.ProtoJSON do
   def output(:card, fields), do: convert(Proto.AgentCard, fields, :read)
   def output(op, fields), do: convert(Bindings.operations()[op].output, fields, :read)
 
+  @spec fingerprint(message :: map()) :: String.t()
+  def fingerprint(message) do
+    # A replay can change bindings. A repeated field with no entries,
+    # unpadded bytes and a Struct number rendered as 1.0 instead of 1
+    # must still identify the same accepted message.
+    with {:ok, normalized} <- convert(Proto.Message, message, :fingerprint),
+         {:ok, bytes} <- CanonicalJSON.encode(normalized) do
+      Lemieux.Contract.sha256(bytes)
+    else
+      # Keep exact large integers even outside JCS's safe numeric domain.
+      _ -> Lemieux.Contract.digest(message)
+    end
+  end
+
   @spec card(fields :: map(), mode :: :sign | :restore | :validate) :: tuple()
   def card(fields, mode), do: convert(Proto.AgentCard, fields, mode)
 
@@ -44,6 +58,19 @@ defmodule Lemieux.A2A.ProtoJSON do
 
   # The descriptor tells us exactly where field names have meaning. The keys
   # of a Struct, Value, map or unknown extension are application data.
+  defp visit(:bytes, raw, :fingerprint) when is_binary(raw) do
+    case Base.decode64(raw, padding: false) do
+      {:ok, bytes} ->
+        Base.encode64(bytes)
+
+      :error ->
+        case Base.url_decode64(raw, padding: false) do
+          {:ok, bytes} -> Base.encode64(bytes)
+          :error -> throw(:invalid)
+        end
+    end
+  end
+
   defp visit(:value, value, _), do: value
   defp visit(:object, value, _) when is_map(value), do: value
   defp visit(:bool, value, _) when is_boolean(value), do: value
@@ -95,7 +122,7 @@ defmodule Lemieux.A2A.ProtoJSON do
       {:ok, value} ->
         item = visit(type, value, mode)
 
-        if mode == :sign and presence == :implicit and item == default(type),
+        if mode in [:sign, :fingerprint] and presence == :implicit and item == default(type),
           do: Map.delete(fields, key),
           else: Map.put(fields, key, item)
     end

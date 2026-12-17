@@ -1,7 +1,7 @@
 defmodule Lemieux.A2A.BindingsTest do
   use ExUnit.Case, async: true
 
-  alias Lemieux.A2A.{Bindings, GRPC, Handler, JSONRPC, Message, REST, Server, SSE}
+  alias Lemieux.A2A.{Bindings, GRPC, Handler, JSONRPC, Message, ProtoJSON, REST, Server, SSE}
   alias Lemieux.A2A.Task, as: A2ATask
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store.JSONL
@@ -88,6 +88,65 @@ defmodule Lemieux.A2A.BindingsTest do
 
     assert {404, _, _} = REST.dispatch("GET", "/unknown", nil, @headers, opts)
     assert {401, _, _} = REST.dispatch("GET", "/tasks", nil, @headers, [])
+  end
+
+  test "protobuf retains the explicit data null branch even in task histories and streamed artifacts" do
+    part = %{"data" => nil, "metadata" => %{"field" => nil}}
+    message = Message.new(%{parts: [part, %{"data" => false}]})
+    artifact = %{"artifactId" => "a", "parts" => [part]}
+
+    task = %{
+      "id" => "t",
+      "history" => [message],
+      "artifacts" => [artifact],
+      "status" => %{"state" => "TASK_STATE_COMPLETED", "message" => message}
+    }
+
+    for {op, direction, fields} <- [
+          {:send_message, :input, %{"message" => message}},
+          {:send_message, :output, %{"message" => message}},
+          {:get_task, :output, task},
+          {:list_tasks, :output,
+           %{"tasks" => [task], "nextPageToken" => "", "pageSize" => 1, "totalSize" => 1}},
+          {:subscribe_to_task, :output, %{"artifactUpdate" => %{"artifact" => artifact}}},
+          {:send_streaming_message, :output, %{"statusUpdate" => %{"status" => task["status"]}}}
+        ] do
+      assert {:ok, bytes} = GRPC.encode(op, direction, fields)
+      assert {:ok, ^fields} = GRPC.decode(op, direction, bytes)
+    end
+  end
+
+  test "the same message can be recovered on another binding despite protobuf defaults and numeric representation",
+       %{opts: opts} do
+    message =
+      Message.new(%{
+        parts: [%{text: "go", filename: ""}],
+        metadata: %{"key" => [1, false, nil]},
+        extensions: [],
+        reference_task_ids: []
+      })
+
+    fields = %{"message" => message}
+
+    assert {200, _, %{"task" => %{"id" => id}}} =
+             REST.dispatch("POST", "/message:send", JSON.encode!(fields), @headers, opts)
+
+    assert {:ok, bytes} = GRPC.encode(:send_message, :input, fields)
+    assert {:ok, result} = GRPC.handle("SendMessage", bytes, @headers, opts)
+    assert {:ok, %{"task" => %{"id" => ^id}}} = GRPC.decode(:send_message, :output, result)
+
+    changed = put_in(fields, ["message", "metadata", "key"], [2, false, nil])
+    assert {:ok, bytes} = GRPC.encode(:send_message, :input, changed)
+    assert {:error, %{"code" => 3}} = GRPC.handle("SendMessage", bytes, @headers, opts)
+    assert :sys.get_state(opts[:server]).admitted == 8
+  end
+
+  test "raw part fingerprints compare bytes and preserve different application data" do
+    message = Message.new(%{parts: [%{"raw" => "-_8"}]})
+    normalized = %{message | "parts" => [%{"raw" => "+/8="}]}
+    changed = %{message | "parts" => [%{"raw" => "AQ=="}]}
+    assert ProtoJSON.fingerprint(message) == ProtoJSON.fingerprint(normalized)
+    refute ProtoJSON.fingerprint(message) == ProtoJSON.fingerprint(changed)
   end
 
   test "HTTP and gRPC expose the same task and A2A ErrorInfo", %{opts: opts} do

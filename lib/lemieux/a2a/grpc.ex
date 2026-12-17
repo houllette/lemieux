@@ -83,27 +83,30 @@ defmodule Lemieux.A2A.GRPC do
           {:ok, map()} | {:error, :decode | :unavailable}
   def decode(operation, direction, data) do
     with {:ok, fields} <- codec(:unpack, [Bindings.operations()[operation][direction], data]) do
-      {:ok, defaults(operation, direction, fields)}
+      defaults(operation, direction, fields)
     end
   end
 
   # Proto3 omits implicit defaults on the wire even for required fields.
   defp defaults(:list_tasks, :output, fields),
     do:
-      Map.merge(
-        %{"tasks" => [], "nextPageToken" => "", "totalSize" => 0, "pageSize" => 0},
-        fields
-      )
+      {:ok,
+       Map.merge(
+         %{"tasks" => [], "nextPageToken" => "", "totalSize" => 0, "pageSize" => 0},
+         fields
+       )}
 
   defp defaults(:list_task_push_notification_configs, :output, fields),
-    do: Map.merge(%{"configs" => [], "nextPageToken" => ""}, fields)
+    do: {:ok, Map.merge(%{"configs" => [], "nextPageToken" => ""}, fields)}
 
   defp defaults(:get_extended_agent_card, :output, fields) do
-    {:ok, card} = ProtoJSON.card(fields, :restore)
-    card
+    case ProtoJSON.card(fields, :restore) do
+      {:ok, _} = result -> result
+      {:error, _} -> {:error, :decode}
+    end
   end
 
-  defp defaults(_, _, fields), do: fields
+  defp defaults(_, _, fields), do: {:ok, fields}
 
   @doc "Encodes a gRPC Status and packs its ErrorInfo detail as protobuf Any."
   @spec encode_status(status :: map()) :: {:ok, binary()} | {:error, :encode | :unavailable}

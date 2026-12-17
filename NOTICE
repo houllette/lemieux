@@ -4,6 +4,12 @@ Copyright 2026 Holden Oullette and contributors
 Licensed under the Apache License, Version 2.0. See LICENSE.
 Dependencies retain their own licenses and notices.
 
+A2A protocol bindings
+The Elixir bindings in lib/lemieux/a2a/bindings.ex and messages.pb.ex are
+generated adaptations of the A2A v1.0.1 specification (a2aproject/A2A)
+and google.rpc Status and ErrorInfo definitions (googleapis/googleapis,
+Copyright 2026 Google LLC). Both sources use the Apache License, Version 2.0.
+
 Session names
 lmx and the Lemieux library name each session after a hockey player. The
 name lists in lib/lemieux/id/data/nhl_players.tsv and

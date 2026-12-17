@@ -99,9 +99,16 @@ async def main(url, encoded_public, encoded_ca):
         assert addresses["JSONRPC"] == url + "/rpc"
         assert addresses["HTTP+JSON"] == url + "/rest"
         assert addresses["GRPC"].startswith("https://127.0.0.1:")
+        flow = card.security_schemes["auth"].oauth2_security_scheme.flows.client_credentials
+        assert "tasks" in flow.scopes
+        assert list(card.security_requirements[0].schemes["auth"].list) == ["tasks"]
+        http.headers["Authorization"] = "Bearer fixture-owner"
         await exercise(JsonRpcTransport(http, card, addresses["JSONRPC"]), "JSONRPC", verify)
         await exercise(RestTransport(http, card, addresses["HTTP+JSON"]), "HTTP+JSON", verify)
-        credentials = grpc.ssl_channel_credentials(root_certificates=ca.encode("ascii"))
+        credentials = grpc.composite_channel_credentials(
+            grpc.ssl_channel_credentials(root_certificates=ca.encode("ascii")),
+            grpc.access_token_call_credentials("fixture-owner"),
+        )
         async with grpc.aio.secure_channel(addresses["GRPC"].removeprefix("https://"), credentials) as channel:
             await exercise(GrpcTransport(channel, card), "GRPC", verify)
         failure = await http.post(url + "/rpc", json={"jsonrpc": "2.0", "id": "missing",
