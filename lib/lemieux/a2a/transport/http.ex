@@ -4,7 +4,8 @@ defmodule Lemieux.A2A.Transport.HTTP do
   `:http_json` or `:grpc`. The last uses HTTP/2 and the optional protobuf
   dependency. Set `:tenant` and `:extensions` per interface, or use
   `Lemieux.A2A.negotiate/2` and check the selected endpoint before sending
-  credentials.
+  credentials. Pass `:verify_card` with a trusted `Lemieux.A2A.Signature` key map
+  to require a valid signature on every fetched public or extended card.
 
   `:stream` selects streaming and receives snapshots, statuses and deltas.
   Sending also accepts `:metadata`, `:history_length`, `:accepted_output_modes`,
@@ -14,7 +15,7 @@ defmodule Lemieux.A2A.Transport.HTTP do
   """
 
   @behaviour Lemieux.A2A.Transport
-  alias Lemieux.A2A.{Card, Error, Message, Push, Task}
+  alias Lemieux.A2A.{Card, Error, Message, Push, Signature, Task}
   alias Lemieux.A2A.Transport.{Exchange, StreamResponse}
 
   @impl Lemieux.A2A.Transport
@@ -122,8 +123,14 @@ defmodule Lemieux.A2A.Transport.HTTP do
     opts = Keyword.put(opts, :sensitive, method == :create_task_push_notification_config)
 
     with {:ok, result} <- Exchange.call(url, method, params, opts),
+         :ok <- Error.check(check_card(method, result, opts), opts),
          do: Error.check(validate(method, result, params), opts)
   end
+
+  defp check_card(method, json, opts) when method in [:card, :get_extended_agent_card],
+    do: Signature.check(json, opts)
+
+  defp check_card(_, _, _), do: :ok
 
   defp validate(op, json, _) when op in [:card, :get_extended_agent_card],
     do: Card.from_json(json)

@@ -10,7 +10,7 @@ defmodule Lemieux.A2A.Handler do
   `SSE.event/3`. Both are synchronous preparation only, no HTTP dependency.
   `close_stream/2` removes a subscription when the HTTP client disconnects.
   """
-  alias Lemieux.A2A.{Bindings, Card, JSONRPC, Server, SSE, Task}
+  alias Lemieux.A2A.{Bindings, Card, JSONRPC, Server, Signature, SSE, Task}
 
   @json %{"content-type" => "application/json"}
 
@@ -238,7 +238,10 @@ defmodule Lemieux.A2A.Handler do
         {:ok, %{"message" => message}}
 
       {:ok, %Card{} = card} ->
-        {:ok, Card.to_json(card)}
+        case Signature.publish(Card.to_json(card), opts) do
+          {:ok, signed} -> {:ok, signed}
+          {:error, _} -> {:error, "InternalError", "agent card unavailable"}
+        end
 
       result ->
         result

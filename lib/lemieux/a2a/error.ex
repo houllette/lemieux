@@ -33,7 +33,7 @@ defmodule Lemieux.A2A.Error do
   end
 
   @doc false
-  @spec check(result :: tuple(), opts :: keyword(), kind :: kind()) :: tuple()
+  @spec check(result :: :ok | tuple(), opts :: keyword(), kind :: kind()) :: :ok | tuple()
   def check(result, opts, kind \\ :invalid_response)
   def check({:error, text}, opts, kind) when is_binary(text), do: fail(opts, kind, text)
   def check(result, _opts, _kind), do: result

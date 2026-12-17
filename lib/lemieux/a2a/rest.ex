@@ -10,7 +10,7 @@ defmodule Lemieux.A2A.REST do
   the subscription with `Lemieux.A2A.Handler.close_stream/2` on disconnect.
   """
 
-  alias Lemieux.A2A.{Bindings, Card, Handler, ProtoJSON, Server, Status}
+  alias Lemieux.A2A.{Bindings, Card, Handler, ProtoJSON, Server, Signature, Status}
 
   @media "application/a2a+json"
   @json %{"content-type" => @media}
@@ -67,19 +67,18 @@ defmodule Lemieux.A2A.REST do
   """
   @spec discovery(headers :: Enumerable.t(), opts :: keyword()) :: {integer(), map(), map() | nil}
   def discovery(headers, opts) do
-    case Server.card(opts) do
-      {:ok, card} ->
-        json = Card.to_json(card)
-        hash = :crypto.hash(:sha256, JSON.encode!(json)) |> Base.url_encode64(padding: false)
-        etag = ~s("#{hash}")
-        cache = "public, max-age=#{Keyword.get(opts, :max_age, 300)}"
-        fields = %{"content-type" => "application/json", "etag" => etag, "cache-control" => cache}
-        fields = last_modified(fields, opts[:last_modified])
+    with {:ok, card} <- Server.card(opts),
+         {:ok, json} <- Signature.publish(Card.to_json(card), opts) do
+      hash = :crypto.hash(:sha256, JSON.encode!(json)) |> Base.url_encode64(padding: false)
+      etag = ~s("#{hash}")
+      cache = "public, max-age=#{Keyword.get(opts, :max_age, 300)}"
+      fields = %{"content-type" => "application/json", "etag" => etag, "cache-control" => cache}
+      fields = last_modified(fields, opts[:last_modified])
 
-        if matches?(headers, etag, opts[:last_modified]),
-          do: {304, fields, nil},
-          else: {200, fields, json}
-
+      if matches?(headers, etag, opts[:last_modified]),
+        do: {304, fields, nil},
+        else: {200, fields, json}
+    else
       {:error, _} ->
         error("InternalError", "agent card unavailable")
     end

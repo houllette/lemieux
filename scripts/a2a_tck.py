@@ -73,10 +73,15 @@ def unary(serve_one, request, context):
 
 def main():
     backend = urlsplit(sys.argv[1])
-    sys.path.insert(0, sys.argv[2])
-    from specification.generated.a2a_pb2 import DESCRIPTOR
+    if sys.argv[2] == "sdk":
+        from a2a.types import AgentCard
+        descriptor = AgentCard.DESCRIPTOR.file
+    else:
+        sys.path.insert(0, sys.argv[2])
+        from specification.generated.a2a_pb2 import DESCRIPTOR
+        descriptor = DESCRIPTOR
 
-    service = DESCRIPTOR.services_by_name["A2AService"]
+    service = descriptor.services_by_name["A2AService"]
     methods = {}
     for method in service.methods:
         handler = functools.partial(serve, backend, method)
