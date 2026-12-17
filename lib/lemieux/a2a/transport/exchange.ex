@@ -27,7 +27,14 @@ defmodule Lemieux.A2A.Transport.Exchange do
 
   @spec call(url :: String.t(), operation :: atom(), params :: map(), opts :: keyword()) ::
           tuple()
-  def call(url, operation, params, opts) do
+  def call(url, operation, params, opts),
+    do: request(url, operation, params, opts, &result/3)
+
+  @spec discovery(url :: String.t(), opts :: keyword()) :: tuple()
+  def discovery(url, opts), do: request(url, :card, %{}, opts, &with_headers/3)
+
+  defp request(url, operation, params, opts, finish) when is_map(params) do
+    message = if is_map(params["message"]), do: params["message"], else: %{}
     binding = if operation == :card, do: :jsonrpc, else: Keyword.get(opts, :binding, :jsonrpc)
 
     request = %{
@@ -35,17 +42,33 @@ defmodule Lemieux.A2A.Transport.Exchange do
       operation: operation,
       stream: Handler.stream?(operation),
       binding: binding,
-      task_id: params["id"] || get_in(params, ["message", "taskId"]),
-      context_id: get_in(params, ["message", "contextId"])
+      task_id: params["id"] || message["taskId"],
+      context_id: message["contextId"]
     }
 
     with {:ok, params} <- Error.check(route(params, opts[:tenant]), opts, :invalid_request),
          :ok <- Error.check(validate(url, request, params, opts), opts, :invalid_request),
          {:ok, http} <- Error.check(encode(url, request, params), opts, :invalid_request),
-         {:ok, response} <- execute(http, request, opts),
-         :ok <- success(response, request, opts) do
-      Error.check(decode(response, request, opts), opts)
+         {:ok, response} <- execute(http, request, opts) do
+      finish.(response, request, opts)
     end
+  end
+
+  defp request(_, _, _, opts, _), do: Error.fail(opts, :invalid_request, "invalid parameters")
+
+  defp result(response, request, opts) do
+    with :ok <- success(response, request, opts),
+         do: Error.check(decode(response, request, opts), opts)
+  end
+
+  defp with_headers(%{status: 304, headers: headers}, _, _), do: {:ok, :unchanged, headers}
+
+  defp with_headers(%{status: status}, _, opts) when status in 201..299,
+    do: Error.fail(opts, :invalid_response, "unexpected discovery status")
+
+  defp with_headers(response, request, opts) do
+    with {:ok, card} <- result(response, request, opts),
+         do: {:ok, card, response.headers}
   end
 
   # Caller-supplied filters and configs must not change the selected interface.
