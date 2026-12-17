@@ -90,6 +90,7 @@ defmodule Lemieux.Store.JSONL do
   # How far back a torn tail is searched for per read. An entry is rarely more
   # than a few hundred kilobytes, and a tail is at most one entry.
   @tail_chunk 65_536
+  @read_chunk 1_024 * 1_024
 
   # Attempts at claiming a lock: one for the ordinary case, and a retry each
   # for a stale holder removed and a holder that released while we looked.
@@ -124,12 +125,12 @@ defmodule Lemieux.Store.JSONL do
   @impl Lemieux.Store
   def read(state, session_id) do
     with {:ok, path} <- path(state, session_id),
-         {:ok, contents} <- read_file(path) do
+         {:ok, stored} <- read_file(path) do
       # Large values written once and referenced after (see
       # `Lemieux.Transcript.Dedup`) are put back here, so every reader of this
       # store — resume, fork, `lmx log`, a front end's history — sees the
       # payloads that were built, not the references that were written.
-      case Dedup.expand_checked(decode(contents)) do
+      case Dedup.expand_checked(stored) do
         {:ok, entries} ->
           {:ok, entries}
 
@@ -627,32 +628,57 @@ defmodule Lemieux.Store.JSONL do
     end
   end
 
+  # JSON strings can be sub-binaries. Reading one large binary let a single
+  # retained message pin every unrelated byte in the file. Decode a chunk
+  # at a time, joining only a record that spans chunks. Take the size once
+  # so a busy writer cannot keep a history reader chasing a moving end.
   defp read_file(path) do
-    case File.read(path) do
-      {:ok, contents} -> {:ok, contents}
-      {:error, :enoent} -> {:error, :not_found}
-      {:error, reason} -> {:error, reason}
+    case :file.open(path, [:read, :raw, :binary]) do
+      {:ok, fd} ->
+        try do
+          with {:ok, info} <- :file.read_file_info(fd, time: :posix) do
+            read_chunks(fd, 0, File.Stat.from_record(info).size, [], [])
+          end
+        after
+          :file.close(fd)
+        end
+
+      {:error, :enoent} ->
+        {:error, :not_found}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
-  defp decode(contents) do
-    lines = String.split(contents, "\n", trim: false)
-    {prefix, [tail]} = Enum.split(lines, -1)
-    entries = prefix |> Enum.reject(&(&1 == "")) |> Enum.map(&Entry.decode!/1)
+  defp read_chunks(_fd, size, size, [], entries), do: {:ok, Enum.reverse(entries)}
 
-    case tail do
-      "" -> entries
-      line -> decode_tail(entries, line)
-    end
-  end
-
-  defp decode_tail(entries, line) do
-    case classify_tail(line) do
-      {:ok, entry} -> entries ++ [entry]
-      :fragment -> entries
+  defp read_chunks(_fd, size, size, parts, entries) do
+    case classify_tail(line(parts, "")) do
+      {:ok, entry} -> {:ok, Enum.reverse([entry | entries])}
+      :fragment -> {:ok, Enum.reverse(entries)}
       {:error, reason} -> raise ArgumentError, reason
     end
   end
+
+  defp read_chunks(fd, offset, size, parts, entries) do
+    count = min(@read_chunk, size - offset)
+
+    with {:ok, bytes} <- read_exact(fd, offset, count) do
+      {parts, entries} = decode_lines(:binary.split(bytes, "\n", [:global]), parts, entries)
+      read_chunks(fd, offset + count, size, parts, entries)
+    end
+  end
+
+  defp decode_lines([""], parts, entries), do: {parts, entries}
+  defp decode_lines([partial], parts, entries), do: {[partial | parts], entries}
+  defp decode_lines(["" | rest], [], entries), do: decode_lines(rest, [], entries)
+
+  defp decode_lines([last | rest], parts, entries),
+    do: decode_lines(rest, [], [Entry.decode!(line(parts, last)) | entries])
+
+  defp line([], last), do: last
+  defp line(parts, last), do: parts |> Enum.reverse([last]) |> IO.iodata_to_binary()
 
   defp path(%{dir: dir}, session_id) when is_binary(session_id) do
     if Regex.match?(@valid_id, session_id) do
