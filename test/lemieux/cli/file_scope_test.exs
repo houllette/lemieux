@@ -38,6 +38,8 @@ defmodule Lemieux.CLI.FileScopeTest do
        ctx do
     File.write!(Path.join(ctx.other, "denied"), "hidden")
     File.ln_s!("../lib/denied", Path.join(ctx.cwd, "alias"))
+    File.mkdir!(Path.join(ctx.other, "nested"))
+    File.ln_s!("../lib/nested", Path.join(ctx.cwd, "shortcut"))
 
     provider =
       Scripted.new([
@@ -52,6 +54,7 @@ defmodule Lemieux.CLI.FileScopeTest do
         }),
         Scripted.tool_call("write", "write", %{"path" => "../lib/new.txt", "content" => "saved"}),
         Scripted.tool_call("deny", "read", %{"path" => "alias"}),
+        Scripted.tool_call("nested", "read", %{"path" => "shortcut/../denied"}),
         Scripted.tool_call("outside", "read", %{"path" => "../../private"}),
         Scripted.complete("done"),
         Scripted.tool_call("narrow", "read", %{"path" => "../lib/sample.txt"}),
@@ -64,7 +67,7 @@ defmodule Lemieux.CLI.FileScopeTest do
     {:ok, session} = Runtime.start(prepared)
     assert {:ok, %{entries: entries}} = Lemieux.Testing.prompt(session, "Compare both projects")
     results = for %{type: :tool_result, payload: payload} <- entries, do: payload
-    assert [local, read, grep, glob, _, _, denied, outside] = results
+    assert [local, read, grep, glob, _, _, denied, nested, outside] = results
     assert local["output"] =~ "local"
     assert read["output"] =~ "sibling needle"
     assert grep["output"] =~ "../lib/sample.txt"
@@ -72,6 +75,7 @@ defmodule Lemieux.CLI.FileScopeTest do
     assert File.read!(Path.join(ctx.other, "sample.txt")) == "sibling result"
     assert File.read!(Path.join(ctx.other, "new.txt")) == "saved"
     assert denied["outcome"] == "denied"
+    assert nested["outcome"] == "denied"
     assert outside["output"] =~ "outside"
 
     first = hd(Scripted.requests(provider))

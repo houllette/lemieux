@@ -164,7 +164,7 @@ defmodule Lemieux.Extensions.Permissions.Rule do
   def covers?(rules, call, context) do
     rules = Enum.filter(rules, &applies?(&1, call, context))
 
-    case parts(call, context) do
+    case parts(call, context, :allow) do
       [] ->
         false
 
@@ -207,19 +207,25 @@ defmodule Lemieux.Extensions.Permissions.Rule do
   end
 
   defp deny_parts(call, context) do
-    case parts(call, context) do
+    case parts(call, context, :deny) do
       {:complex, command} -> [{:command, command}]
-      [{:path, _} | _] = paths -> paths ++ resolved_paths(paths, context)
       other -> other
     end
   end
 
-  # A sibling may also be reachable through an in-tree symlink. Match
-  # refusals against both names without broadening an allow rule.
+  # Check the spelling a rule names and the actual destination. Resolve
+  # the original argument before expansion can erase a symlink followed
+  # by "..". Do not widen allow rules to include aliases.
+  defp path_parts(paths, context, mode) do
+    cwd = Map.get_lazy(context, :cwd, &File.cwd!/0)
+    lexical = Enum.map(paths, &{:path, Path.expand(&1, cwd)})
+    if mode == :deny, do: lexical ++ resolved_paths(paths, context), else: lexical
+  end
+
   defp resolved_paths(paths, %{environment: env, cwd: cwd}) do
     case Environment.local_files(env) do
       {:ok, %Local{} = local} ->
-        for {:path, path} <- paths,
+        for path <- paths,
             {:ok, full} <- [Local.confined(local, cwd, path)],
             full != path,
             do: {:path, full}
@@ -253,11 +259,11 @@ defmodule Lemieux.Extensions.Permissions.Rule do
 
   # --- The parts of a call ----------------------------------------------------
 
-  defp parts(%{name: name, arguments: arguments}, context) do
+  defp parts(%{name: name, arguments: arguments}, context, mode) do
     cond do
       is_binary(arguments["command"]) and name == "bash" -> command_parts(arguments["command"])
       is_binary(arguments["url"]) -> url_parts(arguments["url"])
-      paths = paths(name, arguments, context) -> Enum.map(paths, &{:path, &1})
+      paths = paths(name, arguments) -> path_parts(paths, context, mode)
       true -> {:whole, name}
     end
   end
@@ -276,21 +282,19 @@ defmodule Lemieux.Extensions.Permissions.Rule do
     end
   end
 
-  # The files a call touches, absolute. `apply_patch` names its files inside
+  # The files a call touches, as supplied. `apply_patch` names its files inside
   # the patch; every other file tool takes a `path`, which for grep and glob
   # is the directory searched (the session directory when omitted).
-  defp paths(name, arguments, context) do
-    cwd = Map.get(context, :cwd, File.cwd!())
-
+  defp paths(name, arguments) do
     cond do
-      patch = patch_text(arguments) ->
-        patch |> patch_paths() |> Enum.map(&Path.expand(&1, cwd))
+      patch = name == "apply_patch" && patch_text(arguments) ->
+        patch_paths(patch)
 
       name in ["grep", "glob"] ->
-        [Path.expand(arguments["path"] || ".", cwd)]
+        [arguments["path"] || "."]
 
       is_binary(arguments["path"]) ->
-        [Path.expand(arguments["path"], cwd)]
+        [arguments["path"]]
 
       true ->
         nil

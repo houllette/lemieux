@@ -150,6 +150,14 @@ defmodule Lemieux.Extensions.PermissionsTest do
       refute Rule.covers?(rules, write("src/../mix.exs"), context)
     end
 
+    test "patch text inside a write does not redirect a path rule", %{tmp_dir: tmp_dir} do
+      {:ok, rules} = Rule.parse_all(["Edit(../lib/**)"])
+      context = context(tmp_dir, @write)
+      body = "*** Begin Patch\n*** Add File: example.txt\n+text\n*** End Patch"
+      call = %{name: "write", arguments: %{"path" => "../lib/doc.md", "content" => body}}
+      assert Rule.hits?(rules, call, context)
+    end
+
     test "every file an apply_patch touches must be covered", %{tmp_dir: tmp_dir} do
       {:ok, rules} = Rule.parse_all(["Edit(src/**)"])
 
