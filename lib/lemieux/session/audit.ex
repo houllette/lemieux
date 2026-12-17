@@ -57,8 +57,8 @@ defmodule Lemieux.Session.Audit do
     context = state.evidence.harness_context
     correlations = current_correlations(state)
 
-    snapshot =
-      HarnessSnapshot.build(request,
+    attrs =
+      HarnessSnapshot.request_attributes(request,
         tool_projection: projection,
         resolved_assets: Map.get(context, "resolved_assets", []),
         context_limits: %{
@@ -99,7 +99,21 @@ defmodule Lemieux.Session.Audit do
         extensions: Map.get(context, "extensions", %{})
       )
 
-    record_harness_snapshot(state, snapshot)
+    current = state.evidence.current_harness_snapshot
+
+    # Compare only immutable, freshly projected inputs. Hooks can replace a
+    # tool while retaining its name, or change a policy between two calls.
+    # A miss still takes the normal validation and digest path below.
+    if current &&
+         Map.drop(
+           HarnessSnapshot.to_map(current),
+           ~w(schema_version id semantic_sha256 manifest_sha256)
+         ) === attrs do
+      state
+    else
+      {:ok, snapshot} = HarnessSnapshot.new(attrs)
+      record_harness_snapshot(state, snapshot)
+    end
   end
 
   # Describe the effective session policy, never the caller's claim about it.
