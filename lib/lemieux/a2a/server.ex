@@ -197,21 +197,8 @@ defmodule Lemieux.A2A.Server do
       config["acceptedOutputModes"] && "text/plain" not in config["acceptedOutputModes"] ->
         failure(state, "ContentTypeNotSupported", "text/plain output required")
 
-      tracked = accepted(state, principal(opts), message["messageId"]) ->
-        retry_message(state, tracked, message, config, opts[:stream])
-
-      message["taskId"] ->
-        continue(state, message, config, opts, from)
-
-      not Message.text_only?(message) ->
-        failure(
-          state,
-          "ContentTypeNotSupported",
-          "new tasks accept text parts; files and URLs are not fetched"
-        )
-
       true ->
-        start(state, message, config, opts, from)
+        accept_message(state, message, config, opts, from)
     end
   end
 
@@ -318,6 +305,26 @@ defmodule Lemieux.A2A.Server do
   # Admission and continuation are serialized in this server. Keep the
   # fingerprints on the retained task so pruning cannot leave a stale binding.
   # History is a bounded view and may have dropped the first message.
+  defp accept_message(state, message, config, opts, from) do
+    cond do
+      tracked = accepted(state, principal(opts), message["messageId"]) ->
+        retry_message(state, tracked, message, config, opts[:stream])
+
+      message["taskId"] ->
+        continue(state, message, config, opts, from)
+
+      not Message.text_only?(message) ->
+        failure(
+          state,
+          "ContentTypeNotSupported",
+          "new tasks accept text parts; files and URLs are not fetched"
+        )
+
+      true ->
+        start(state, message, config, opts, from)
+    end
+  end
+
   defp accepted(state, owner, id) do
     Enum.find_value(state.tasks, fn {_id, tracked} ->
       if tracked.owner == owner and Map.has_key?(tracked.accepted, id), do: tracked

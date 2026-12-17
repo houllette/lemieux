@@ -1,6 +1,8 @@
 defmodule Lemieux.Providers.ModelList do
   @moduledoc false
 
+  alias Lemieux.RepositoryContext.Worker
+
   @timeout 350
 
   @spec entries(base_url :: String.t(), key :: String.t() | nil, opts :: keyword()) :: [term()]
@@ -8,7 +10,7 @@ defmodule Lemieux.Providers.ModelList do
     # A receive timeout bounds one idle interval. A queued request or a
     # response trickling in chunks could still block session boot. Give the
     # whole optional lookup one deadline and reap it on cancellation.
-    case Lemieux.RepositoryContext.Worker.run(fn -> fetch(base_url, key, opts) end, @timeout) do
+    case Worker.run(fn -> fetch(base_url, key, opts) end, @timeout) do
       {:ok, entries} when is_list(entries) -> entries
       _unavailable -> []
     end

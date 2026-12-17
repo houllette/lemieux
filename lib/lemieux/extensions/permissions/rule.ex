@@ -29,9 +29,9 @@ defmodule Lemieux.Extensions.Permissions.Rule do
   that keeps `safe && unsafe` from riding on the safe half's approval.
   """
 
-  alias Lemieux.Extensions.Permissions.Shell
   alias Lemieux.Environment
   alias Lemieux.Environment.Local
+  alias Lemieux.Extensions.Permissions.Shell
   alias Lemieux.Hooks.Claude
 
   @typedoc "What a rule says about a call's arguments."
@@ -217,13 +217,15 @@ defmodule Lemieux.Extensions.Permissions.Rule do
   # A sibling may also be reachable through an in-tree symlink. Match
   # refusals against both names without broadening an allow rule.
   defp resolved_paths(paths, %{environment: env, cwd: cwd}) do
-    with {:ok, %Local{} = local} <- Environment.local_files(env) do
-      for {:path, path} <- paths,
-          {:ok, full} <- [Local.confined(local, cwd, path)],
-          full != path,
-          do: {:path, full}
-    else
-      _ -> []
+    case Environment.local_files(env) do
+      {:ok, %Local{} = local} ->
+        for {:path, path} <- paths,
+            {:ok, full} <- [Local.confined(local, cwd, path)],
+            full != path,
+            do: {:path, full}
+
+      _ ->
+        []
     end
   end
 

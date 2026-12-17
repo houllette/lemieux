@@ -214,30 +214,34 @@ defmodule Lemieux.A2A.Transport.HTTP do
 
       options = if body, do: Keyword.put(options, :body, body), else: options
 
-      case bounded_request(options) do
-        {:ok, %{status: status}} when status not in 200..299 ->
-          failure(opts, :http, "agent answered HTTP #{status}", status)
-
-        {:ok, %{body: {:error, %Error{} = error}}} ->
-          {:error, error}
-
-        {:ok, %{body: {:error, reason}}} ->
-          failure(opts, :invalid_response, "response rejected: #{reason}")
-
-        {:ok, %{body: body}} ->
-          {:ok, body}
-
-        {:error, :deadline} ->
-          failure(opts, :deadline, "agent request timed out")
-
-        {:error, %{reason: :timeout}} ->
-          failure(opts, :deadline, "agent request timed out")
-
-        {:error, _reason} ->
-          failure(opts, :transport, "could not reach agent endpoint")
-      end
+      response(bounded_request(options), opts)
     else
       failure(opts, :invalid_request, "invalid agent endpoint")
+    end
+  end
+
+  defp response(result, opts) do
+    case result do
+      {:ok, %{status: status}} when status not in 200..299 ->
+        failure(opts, :http, "agent answered HTTP #{status}", status)
+
+      {:ok, %{body: {:error, %Error{} = error}}} ->
+        {:error, error}
+
+      {:ok, %{body: {:error, reason}}} ->
+        failure(opts, :invalid_response, "response rejected: #{reason}")
+
+      {:ok, %{body: body}} ->
+        {:ok, body}
+
+      {:error, :deadline} ->
+        failure(opts, :deadline, "agent request timed out")
+
+      {:error, %{reason: :timeout}} ->
+        failure(opts, :deadline, "agent request timed out")
+
+      {:error, _reason} ->
+        failure(opts, :transport, "could not reach agent endpoint")
     end
   end
 

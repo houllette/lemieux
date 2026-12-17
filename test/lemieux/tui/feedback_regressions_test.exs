@@ -4,6 +4,7 @@ defmodule Lemieux.TUI.FeedbackRegressionsTest do
   import Lemieux.TUI.TestSupport
 
   alias Lemieux.Conversation
+  alias Lemieux.Store.JSONL
   alias Lemieux.TUI.Cost
   alias Lemieux.TUI.Screen
   alias Lemieux.TUI.TranscriptSpacing
@@ -137,7 +138,7 @@ defmodule Lemieux.TUI.FeedbackRegressionsTest do
       Lemieux.start_session(
         supervisor: runtime,
         provider: provider,
-        store: Lemieux.Store.JSONL.new(dir),
+        store: JSONL.new(dir),
         model: "test:model",
         max_turns: 1,
         subscriber: self()
@@ -197,10 +198,12 @@ defmodule Lemieux.TUI.FeedbackRegressionsTest do
       Entry.new(:assistant, %{}, usage: later)
     ]
 
+    live = info(live, {:context, Context.position(entries)})
+
     resumed =
       Conversation.new()
-      |> Conversation.restore_usage(entries)
       |> Map.merge(%{context: Context.position(entries), spent_usd: nil})
+      |> Conversation.restore_usage(entries)
 
     for conversation <- [live.conversation, resumed] do
       assert is_nil(conversation.spent_usd)

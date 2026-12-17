@@ -23,7 +23,7 @@ defmodule Lemieux.TUI.Cost do
   def format(%Conversation{spent_usd: amount, cost_bases: bases} = conversation)
       when is_number(amount) do
     marker = if "api_equivalent" in bases, do: "~", else: ""
-    "cost: " <> marker <> money(conversation.measured_decimal_usd || amount)
+    "cost: " <> marker <> money(decimal(conversation) || amount)
   end
 
   def format(conversation), do: incomplete(conversation)
@@ -44,8 +44,11 @@ defmodule Lemieux.TUI.Cost do
 
   defp incomplete(_conversation), do: "cost: unknown"
 
+  defp decimal(%{context: nil}), do: nil
+  defp decimal(conversation), do: conversation.context.live_usage.measured_decimal_usd
+
   defp subtotal(conversation),
-    do: conversation.measured_decimal_usd || Estimate.from_number(conversation.measured_spent_usd)
+    do: decimal(conversation) || Estimate.from_number(conversation.measured_spent_usd)
 
   defp money({amount, scale}) do
     divisor = Integer.pow(10, scale)

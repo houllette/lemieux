@@ -137,8 +137,8 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
         priority: Map.get(snapshot, :priority),
         commands: previous.commands
       )
-      |> Conversation.restore_usage(snapshot.entries)
       |> Map.put(:context, snapshot.context)
+      |> Conversation.restore_usage(snapshot.entries)
       |> Map.put(
         :spent_usd,
         Map.get(snapshot, :inclusive_spent_usd, Map.get(snapshot, :spent_usd))

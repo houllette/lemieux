@@ -432,7 +432,8 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
       [context, session] = String.split(Conversation.status(conversation.context), " · ")
 
       [context: context] ++
-        session_items(conversation.session_tokens, session) ++ [cost: Cost.format(conversation)]
+        session_items(conversation.context.live_usage.tokens, session) ++
+        [cost: Cost.format(conversation)]
     end
 
     defp session_items(nil, session), do: [session: session]

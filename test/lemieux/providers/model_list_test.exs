@@ -1,6 +1,8 @@
 defmodule Lemieux.Providers.ModelListTest do
   use ExUnit.Case, async: true
 
+  alias Lemieux.Providers.ModelList
+
   test "a stalled metadata response cannot hold up startup indefinitely" do
     owner = self()
 
@@ -10,7 +12,7 @@ defmodule Lemieux.Providers.ModelListTest do
     end
 
     task =
-      Task.async(fn -> Lemieux.Providers.ModelList.entries("http://localhost", nil, get: get) end)
+      Task.async(fn -> ModelList.entries("http://localhost", nil, get: get) end)
 
     assert_receive {:fetching, pid}
     assert [] = Task.await(task)

@@ -1,6 +1,7 @@
 defmodule Lemieux.RequestSnapshotTest do
   use ExUnit.Case, async: true
 
+  alias Lemieux.Context.Forecast
   alias Lemieux.Entry
   alias Lemieux.Request
   alias Lemieux.RequestSnapshot
@@ -19,8 +20,8 @@ defmodule Lemieux.RequestSnapshotTest do
         ] do
       assert Request.input_bytes(final, measured) == Request.input_bytes(final)
 
-      assert Lemieux.Context.Forecast.input(final, [], measurement: measured) ==
-               Lemieux.Context.Forecast.input(final, [])
+      assert Forecast.input(final, [], measurement: measured) ==
+               Forecast.input(final, [])
 
       assert RequestSnapshot.build(final, id: "dispatch", measurement: measured) ==
                RequestSnapshot.build(final, id: "dispatch")

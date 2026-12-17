@@ -58,7 +58,9 @@ defmodule Lemieux.CLI.FileScopeTest do
         Scripted.complete("done")
       ])
 
-    prepared = prepare(ctx, provider, ["--permission-mode", "full_auto"])
+    prepared =
+      prepare(ctx, provider, ["--permission-mode", "full_auto", "--system", "Compare files."])
+
     {:ok, session} = Runtime.start(prepared)
     assert {:ok, %{entries: entries}} = Lemieux.Testing.prompt(session, "Compare both projects")
     results = for %{type: :tool_result, payload: payload} <- entries, do: payload
@@ -72,18 +74,24 @@ defmodule Lemieux.CLI.FileScopeTest do
     assert denied["outcome"] == "denied"
     assert outside["output"] =~ "outside"
 
-    assert hd(Scripted.requests(provider)).system =~
-             "File and search root is #{JSON.encode!(ctx.root)}"
+    first = hd(Scripted.requests(provider))
+    assert first.system == "Compare files."
+    assert read_description(first) =~ "File and search root is #{JSON.encode!(ctx.root)}"
 
     :ok = Permissions.set_mode(prepared.permissions, :auto)
     assert {:ok, %{entries: entries}} = Lemieux.Testing.prompt(session, "Read again")
     narrow = entries |> Enum.filter(&(&1.type == :tool_result)) |> List.last()
     assert narrow.payload["output"] =~ "outside"
 
-    assert List.last(Scripted.requests(provider)).system =~
-             "File and search root is #{JSON.encode!(ctx.cwd)}"
+    last = List.last(Scripted.requests(provider))
+    assert last.system == "Compare files."
+    assert read_description(last) == Read.description()
 
     Runtime.stop_sessions(ctx.opts[:supervisor])
+  end
+
+  defp read_description(request) do
+    request.tools |> Enum.find(&(Lemieux.Tool.name(&1) == "read")) |> Lemieux.Tool.description()
   end
 
   test "a live switch from auto widens only the original local workspace", ctx do

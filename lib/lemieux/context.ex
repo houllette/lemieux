@@ -120,6 +120,10 @@ defmodule Lemieux.Context do
           planning_window: pos_integer() | nil,
           compact_at: float() | nil,
           price_compaction?: boolean(),
+          live_usage: %{
+            tokens: {non_neg_integer(), non_neg_integer(), boolean()} | nil,
+            measured_decimal_usd: {non_neg_integer(), non_neg_integer()} | nil
+          },
           cache_reporting: map(),
           cache_coverage: map(),
           fraction: float() | nil,
@@ -165,6 +169,9 @@ defmodule Lemieux.Context do
             planning_window: nil,
             compact_at: nil,
             price_compaction?: false,
+            # A conversation can see usage before the corresponding durable
+            # entry. Its display totals are independent of spend and limits.
+            live_usage: %{tokens: nil, measured_decimal_usd: nil},
             cache_reporting: %{},
             cache_coverage: %{},
             fraction: nil,

@@ -101,6 +101,9 @@ defmodule Lemieux.Extensions.Permissions do
   alias Lemieux.Harness
   alias Lemieux.Hooks.Claude
 
+  alias Lemieux.Tool
+  alias Lemieux.Tool.Descriptor
+
   @typedoc "How much the agent may do unasked."
   @type mode :: :ask | :accept_edits | :auto | :full_auto | :read_only
 
@@ -254,26 +257,31 @@ defmodule Lemieux.Extensions.Permissions do
   end
 
   defp file_scope(request, %{environment: env, cwd: cwd}) do
-    with true <-
-           Enum.any?(
-             request.tools,
-             &(Lemieux.Tool.name(&1) in ~w(read write edit apply_patch grep glob))
-           ),
-         {:ok, %Local{parent_access: {_, _}} = local} <- Environment.local_files(env) do
-      root = Local.file_root(local, cwd)
-
+    with {:ok, %Local{parent_access: {_, _}} = local} <- Environment.local_files(env),
+         root when root != cwd <- Local.file_root(local, cwd) do
       instruction =
         "File and search root is #{JSON.encode!(root)}. Resolve relative paths from #{JSON.encode!(cwd)}. " <>
           "For paths outside this root, ask the user to launch in an authorized workspace. Do not retry with other tools."
 
-      {:ok, %{request | system: Enum.join([request.system || "", instruction], "\n\n")}}
+      {:ok, %{request | tools: Enum.map(request.tools, &scoped_tool(&1, instruction))}}
     else
-      _ ->
-        {:ok, request}
+      _ -> {:ok, request}
     end
   end
 
   defp file_scope(request, _context), do: {:ok, request}
+
+  # Scope belongs to this request's tool catalog. The user's --system
+  # is verbatim and the next request may have a different permission mode.
+  defp scoped_tool(tool, instruction) do
+    if Tool.name(tool) in ~w(read write edit apply_patch grep glob) do
+      Descriptor.new(tool,
+        interface: %{description: Tool.description(tool) <> "\n" <> instruction}
+      )
+    else
+      tool
+    end
+  end
 
   @impl Lemieux.Extension
   def describe(state) do

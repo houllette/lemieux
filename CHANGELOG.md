@@ -9,6 +9,23 @@ API.
 
 ## Unreleased
 
+- [Full auto](docs/configuration.md#permissions) can read, search and edit
+  sibling projects under the starting directory's parent. An explicit sandbox
+  keeps its boundary. Switch back to `auto` for workspace-only file tools.
+- The [terminal UI](docs/terminal-ui.md) keeps partial costs and cumulative
+  input and output visible, skips empty summaries on deferred follow-ups,
+  tracks selection across wrapped wide text, holds scrollback steady and
+  shows which shell command is running.
+- A fresh session can start while recent history refreshes. Local metadata
+  discovery has a wall-clock deadline. The Unix launcher loads modules on
+  demand for `lmx --version`.
+- Session recall after compaction avoids copying the active request into the
+  lookup worker. Receipt consumers can distinguish `worker_failed` and
+  `source_failed` from `unavailable`. Forecasting and audit reuse the same
+  byte count for unchanged input.
+- [A2A](docs/a2a.md) keeps accepted message IDs with retained tasks. Use a
+  fresh ID for new work. Clients can opt into structured failures with
+  `error_format: :structured`. The default still returns readable text.
 - Inspect [delivery of scoped guidance](docs/harness-learning.md#ordinary-use-experience-and-controls)
   on a later task. Recall now survives a fresh process with the same default
   sandbox. Undo remains available when a probe is skipped. Replay accepts
