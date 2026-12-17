@@ -1,6 +1,6 @@
 defmodule Lemieux.A2A.Transport.Exchange do
   @moduledoc false
-  alias Lemieux.A2A.{Card, Error, GRPC, Handler, JSONRPC, ProtoJSON, REST, Status}
+  alias Lemieux.A2A.{Card, Error, GRPC, Handler, JSONRPC, ProtoJSON, Request, REST, Status}
   alias Lemieux.A2A.Transport.StreamResponse
 
   @reserved ~w(a2a-version a2a-extensions content-type accept te grpc-encoding grpc-accept-encoding)
@@ -46,7 +46,8 @@ defmodule Lemieux.A2A.Transport.Exchange do
       context_id: message["contextId"]
     }
 
-    with {:ok, params} <- Error.check(route(params, opts[:tenant]), opts, :invalid_request),
+    with {:ok, params} <-
+           Error.check(Request.route(params, opts[:tenant]), opts, :invalid_request),
          :ok <- Error.check(validate(url, request, params, opts), opts, :invalid_request),
          {:ok, http} <- Error.check(encode(url, request, params), opts, :invalid_request),
          {:ok, response} <- execute(http, request, opts) do
@@ -70,13 +71,6 @@ defmodule Lemieux.A2A.Transport.Exchange do
     with {:ok, card} <- result(response, request, opts),
          do: {:ok, card, response.headers}
   end
-
-  # Caller-supplied filters and configs must not change the selected interface.
-  defp route(%{"tenant" => other}, tenant) when other != tenant,
-    do: {:error, "tenant does not match the selected interface"}
-
-  defp route(params, nil), do: {:ok, Map.delete(params, "tenant")}
-  defp route(params, tenant), do: {:ok, Map.put(params, "tenant", tenant)}
 
   defp tls?(url, opts) do
     case Keyword.fetch(opts, :tls) do

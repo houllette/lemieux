@@ -12,6 +12,8 @@ defmodule Lemieux.A2A.Transport.HTTP do
   `:push_config` and `:return_immediately`. All operations accept `:headers`,
   `:auth` (Req authentication), `:timeout`, `:max_response_bytes` and
   `:max_frame_bytes`. Redirects and automatic retries are disabled.
+  Credentials, custom headers and push registration require HTTPS outside
+  local development on loopback.
   For private CAs and mutual TLS, `:tls` accepts `:cacerts` or `:cacertfile`
   and client `:certfile` and `:keyfile` on HTTPS endpoints. Peer verification
   stays enabled. Use a dedicated `:finch` pool instead for host-managed
@@ -19,7 +21,7 @@ defmodule Lemieux.A2A.Transport.HTTP do
   """
 
   @behaviour Lemieux.A2A.Transport
-  alias Lemieux.A2A.{Card, Error, Message, Push, Signature, Task}
+  alias Lemieux.A2A.{Card, Error, Message, Push, Request, Signature, Task}
   alias Lemieux.A2A.Transport.{Exchange, StreamResponse}
 
   @impl Lemieux.A2A.Transport
@@ -31,8 +33,8 @@ defmodule Lemieux.A2A.Transport.HTTP do
 
   @impl Lemieux.A2A.Transport
   def send_message(url, message, opts \\ []) do
-    message = Message.new(message)
-    params = metadata(%{"message" => message, "configuration" => configuration(opts)}, opts)
+    params = Request.send_message(message, opts)
+    message = params["message"]
 
     if is_pid(opts[:stream]) do
       Exchange.call(url, :send_streaming_message, params, opts)
@@ -58,10 +60,7 @@ defmodule Lemieux.A2A.Transport.HTTP do
 
   @spec get_task(url :: String.t(), id :: String.t(), opts :: keyword()) :: tuple()
   @impl Lemieux.A2A.Transport
-  def get_task(url, id, opts) do
-    params = Map.take(configuration(opts), ["historyLength"]) |> Map.put("id", id)
-    task(url, :get_task, params, opts)
-  end
+  def get_task(url, id, opts), do: task(url, :get_task, Request.get_task(id, opts), opts)
 
   @impl Lemieux.A2A.Transport
   def cancel_task(url, id), do: cancel_task(url, id, [])
@@ -69,7 +68,7 @@ defmodule Lemieux.A2A.Transport.HTTP do
   @spec cancel_task(url :: String.t(), id :: String.t(), opts :: keyword()) :: tuple()
   @impl Lemieux.A2A.Transport
   def cancel_task(url, id, opts),
-    do: task(url, :cancel_task, metadata(%{"id" => id}, opts), opts)
+    do: task(url, :cancel_task, Request.cancel_task(id, opts), opts)
 
   defp task(url, method, params, opts) do
     with {:ok, json} <- Exchange.call(url, method, params, opts),
@@ -189,21 +188,4 @@ defmodule Lemieux.A2A.Transport.HTTP do
   end
 
   defp send_result(_), do: invalid()
-
-  defp configuration(opts) do
-    mapping = [
-      return_immediately: "returnImmediately",
-      history_length: "historyLength",
-      accepted_output_modes: "acceptedOutputModes",
-      push_config: "taskPushNotificationConfig"
-    ]
-
-    for {key, field} <- mapping, Keyword.has_key?(opts, key), into: %{}, do: {field, opts[key]}
-  end
-
-  defp metadata(params, opts) do
-    if Keyword.has_key?(opts, :metadata),
-      do: Map.put(params, "metadata", opts[:metadata]),
-      else: params
-  end
 end

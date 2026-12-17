@@ -75,6 +75,7 @@ defmodule Lemieux.A2A.Server do
     Policy,
     ProtoJSON,
     Push,
+    Request,
     Skill
   }
 
@@ -108,18 +109,20 @@ defmodule Lemieux.A2A.Server do
 
   @doc """
   Sends a user message, a string or a partial message `Lemieux.A2A.Message.new/1`
-  completes, and returns the task it started or continued. Options as for
-  `request/3`.
+  completes, and returns the task it started or continued or a direct reply.
+  Set `:tenant` for a tenant-specific server. Send options include
+  `:history_length`, `:metadata`, `:accepted_output_modes`, `:push_config` and
+  `:return_immediately`. Other options are described under `request/3`.
   """
   @spec ask(message :: String.t() | map(), opts :: keyword()) ::
           {:ok, A2ATask.t() | map()} | {:error, String.t()}
   def ask(message, opts \\ []) do
-    public(request(:send_message, %{"message" => Message.new(message)}, opts))
+    local(:send_message, Request.send_message(message, opts), opts)
   end
 
   @doc "Task `id`, when the caller's principal owns it. Options as for `request/3`."
   @spec get_task(id :: String.t(), opts :: keyword()) :: {:ok, A2ATask.t()} | {:error, String.t()}
-  def get_task(id, opts \\ []), do: public(request(:get_task, %{"id" => id}, opts))
+  def get_task(id, opts \\ []), do: local(:get_task, Request.get_task(id, opts), opts)
 
   @doc """
   Cancels task `id` when the caller's principal owns it and it is still running.
@@ -127,14 +130,14 @@ defmodule Lemieux.A2A.Server do
   """
   @spec cancel_task(id :: String.t(), opts :: keyword()) ::
           {:ok, A2ATask.t()} | {:error, String.t()}
-  def cancel_task(id, opts \\ []), do: public(request(:cancel_task, %{"id" => id}, opts))
+  def cancel_task(id, opts \\ []), do: local(:cancel_task, Request.cancel_task(id, opts), opts)
 
   @doc """
   The caller's tasks, filtered and paged by `params` as `ListTasks` takes them.
   Options as for `request/3`.
   """
   @spec list_tasks(params :: map(), opts :: keyword()) :: {:ok, map()} | {:error, String.t()}
-  def list_tasks(params \\ %{}, opts \\ []), do: public(request(:list_tasks, params, opts))
+  def list_tasks(params \\ %{}, opts \\ []), do: local(:list_tasks, params, opts)
 
   @doc """
   Sends `watcher` the updates of task `id` as `{:a2a, id, event}` messages, and
@@ -143,7 +146,14 @@ defmodule Lemieux.A2A.Server do
   @spec subscribe(id :: String.t(), watcher :: pid(), opts :: keyword()) ::
           {:ok, A2ATask.t()} | {:error, String.t()}
   def subscribe(id, watcher, opts \\ []),
-    do: public(request(:subscribe_to_task, %{"id" => id}, Keyword.put(opts, :stream, watcher)))
+    do: local(:subscribe_to_task, %{"id" => id}, Keyword.put(opts, :stream, watcher))
+
+  # Only local and distribution callers build params from trusted options.
+  # The wire adapters must always validate the tenant provided on the wire.
+  defp local(operation, params, opts) do
+    with {:ok, routed} <- Request.route(params, opts[:tenant]),
+         do: public(request(operation, routed, opts))
+  end
 
   @doc """
   Typed host entry point.
