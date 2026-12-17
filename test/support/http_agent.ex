@@ -123,12 +123,18 @@ defmodule LemieuxTest.HTTPAgent do
       "HTTP/1.1 200 OK\r\ncontent-type: #{type}\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n"
     )
 
-    result = Enum.reduce_while(chunks, :ok, fn chunk, :ok ->
-      case :gen_tcp.send(socket, [Integer.to_string(byte_size(chunk), 16), "\r\n", chunk, "\r\n"]) do
-        :ok -> {:cont, :ok}
-        {:error, _} -> {:halt, :closed}
-      end
-    end)
+    result =
+      Enum.reduce_while(chunks, :ok, fn chunk, :ok ->
+        case :gen_tcp.send(socket, [
+               Integer.to_string(byte_size(chunk), 16),
+               "\r\n",
+               chunk,
+               "\r\n"
+             ]) do
+          :ok -> {:cont, :ok}
+          {:error, _} -> {:halt, :closed}
+        end
+      end)
 
     if result == :ok, do: :gen_tcp.send(socket, "0\r\n\r\n")
   end
