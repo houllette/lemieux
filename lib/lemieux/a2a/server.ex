@@ -31,6 +31,27 @@ defmodule Lemieux.A2A.Server do
   a trusted runtime domain: cookie peers can execute arbitrary BEAM RPC, so
   neither principal checks nor read-only tools sandbox a cookie holder.
 
+  The first accepted user message binds its messageId to the entire message
+  for that principal until its task expires. Identical retries return the
+  current task immediately, including a later question or a restart failure.
+  The JSON-RPC id and delivery options can change between attempts.
+
+  Mount one server and journal per `:tenant`. The tenant is advertised on all
+  interfaces. `:extensions` lists AgentExtension declarations implemented by
+  the host. Required extension URIs are checked before admission. Set
+  `:streaming` to false to disable streaming. An `:extended_card` callback
+  receives the authenticated principal and public card and returns
+  `{:ok, card}` or `:error`. Only configure `:push_target` for allowlisted
+  delivery as described in `Lemieux.A2A.Push`. These callbacks run during
+  admission and must be fast, local policy decisions.
+
+  The optional `:prepare_message` callback described in `Lemieux.A2A.Content`
+  supports direct replies, explicit rejections, out-of-band authorization
+  and formatted artifacts. Authorization consumes the task's normal capacity,
+  request reservation and deadline. Cancellation and restart revoke the
+  pending prompt. No grant or private prompt is serialized to the journal.
+  Direct replies share the same retention and retry limits as tasks.
+
   A journal restores terminal results and ownership. Executions lost across a
   restart become failed, never silently replayed. Durable workflow resumption,
   tenant quotas across instances and orchestration belong to an orchestrating
@@ -41,15 +62,31 @@ defmodule Lemieux.A2A.Server do
   defmodule State do
     @moduledoc false
     @derive {Inspect, only: [:admitted]}
-    defstruct [:opts, :session_opts, tasks: %{}, admitted: 0]
+    defstruct [:opts, :session_opts, tasks: %{}, replies: %{}, admitted: 0]
   end
 
-  alias Lemieux.A2A.{Card, Journal, JSONRPC, Message, Policy, Skill}
+  alias Lemieux.A2A.{
+    Card,
+    Content,
+    Journal,
+    JSONRPC,
+    Message,
+    Page,
+    Policy,
+    ProtoJSON,
+    Push,
+    Request,
+    Skill
+  }
+
   alias Lemieux.A2A.Task, as: A2ATask
   alias Lemieux.Background.Completion
   alias Lemieux.Checkpoint.Git
   alias Lemieux.{Session, Usage}
   alias Lemieux.Tools.AskUser.Questionnaire
+
+  @push_ops ~w(create_task_push_notification_config get_task_push_notification_config
+                list_task_push_notification_configs delete_task_push_notification_config)a
 
   @doc """
   Starts a server with the options the module documentation lists.
@@ -72,18 +109,20 @@ defmodule Lemieux.A2A.Server do
 
   @doc """
   Sends a user message, a string or a partial message `Lemieux.A2A.Message.new/1`
-  completes, and returns the task it started or continued. Options as for
-  `request/3`.
+  completes, and returns the task it started or continued or a direct reply.
+  Set `:tenant` for a tenant-specific server. Send options include
+  `:history_length`, `:metadata`, `:accepted_output_modes`, `:push_config` and
+  `:return_immediately`. Other options are described under `request/3`.
   """
   @spec ask(message :: String.t() | map(), opts :: keyword()) ::
-          {:ok, A2ATask.t()} | {:error, String.t()}
+          {:ok, A2ATask.t() | map()} | {:error, String.t()}
   def ask(message, opts \\ []) do
-    public(request(:send_message, %{"message" => Message.new(message)}, opts))
+    local(:send_message, Request.send_message(message, opts), opts)
   end
 
   @doc "Task `id`, when the caller's principal owns it. Options as for `request/3`."
   @spec get_task(id :: String.t(), opts :: keyword()) :: {:ok, A2ATask.t()} | {:error, String.t()}
-  def get_task(id, opts \\ []), do: public(request(:get_task, %{"id" => id}, opts))
+  def get_task(id, opts \\ []), do: local(:get_task, Request.get_task(id, opts), opts)
 
   @doc """
   Cancels task `id` when the caller's principal owns it and it is still running.
@@ -91,14 +130,14 @@ defmodule Lemieux.A2A.Server do
   """
   @spec cancel_task(id :: String.t(), opts :: keyword()) ::
           {:ok, A2ATask.t()} | {:error, String.t()}
-  def cancel_task(id, opts \\ []), do: public(request(:cancel_task, %{"id" => id}, opts))
+  def cancel_task(id, opts \\ []), do: local(:cancel_task, Request.cancel_task(id, opts), opts)
 
   @doc """
   The caller's tasks, filtered and paged by `params` as `ListTasks` takes them.
   Options as for `request/3`.
   """
   @spec list_tasks(params :: map(), opts :: keyword()) :: {:ok, map()} | {:error, String.t()}
-  def list_tasks(params \\ %{}, opts \\ []), do: public(request(:list_tasks, params, opts))
+  def list_tasks(params \\ %{}, opts \\ []), do: local(:list_tasks, params, opts)
 
   @doc """
   Sends `watcher` the updates of task `id` as `{:a2a, id, event}` messages, and
@@ -107,7 +146,14 @@ defmodule Lemieux.A2A.Server do
   @spec subscribe(id :: String.t(), watcher :: pid(), opts :: keyword()) ::
           {:ok, A2ATask.t()} | {:error, String.t()}
   def subscribe(id, watcher, opts \\ []),
-    do: public(request(:subscribe_to_task, %{"id" => id}, Keyword.put(opts, :stream, watcher)))
+    do: local(:subscribe_to_task, %{"id" => id}, Keyword.put(opts, :stream, watcher))
+
+  # Only local and distribution callers build params from trusted options.
+  # The wire adapters must always validate the tenant provided on the wire.
+  defp local(operation, params, opts) do
+    with {:ok, routed} <- Request.route(params, opts[:tenant]),
+         do: public(request(operation, routed, opts))
+  end
 
   @doc """
   Typed host entry point.
@@ -119,9 +165,25 @@ defmodule Lemieux.A2A.Server do
   """
   @spec request(operation :: atom(), params :: map(), opts :: keyword()) :: tuple()
   def request(operation, params, opts \\ []) do
+    call({operation, params, opts}, opts)
+  end
+
+  @doc """
+  Delivers a trusted host decision for a task awaiting external authorization.
+  Pass the task owner's explicit `:principal` and tenant's `:server`. The host
+  authenticates the approval, checks its scope and keeps the actual credential
+  outside the task. A grant releases the original prompt once. Denial rejects
+  the task. Never expose this local call as a peer operation.
+  """
+  @spec resolve_authorization(id :: String.t(), decision :: :granted | :denied, opts :: keyword()) ::
+          {:ok, A2ATask.t()} | {:error, String.t()}
+  def resolve_authorization(id, decision, opts) when decision in [:granted, :denied],
+    do: public(call({:authorization, id, decision, opts}, opts))
+
+  defp call(request, opts) do
     GenServer.call(
       Keyword.get(opts, :server, __MODULE__),
-      {operation, params, opts},
+      request,
       Keyword.get(opts, :timeout, 190_000)
     )
   catch
@@ -138,13 +200,16 @@ defmodule Lemieux.A2A.Server do
   @impl GenServer
   def init(opts) do
     with :ok <- validate_options(opts),
+         :ok <- validate_capabilities(opts),
          session_opts = Policy.session_options(opts),
          :ok <- validate_session_options(session_opts),
          {:ok, data} <- Journal.load(opts[:task_directory]),
-         {:ok, tasks, admitted} <- recover(data) do
+         {:ok, tasks, admitted} <- recover(data, opts),
+         {:ok, replies} <- recover_replies(Map.get(data, "replies", [])) do
       state = %State{
         opts: opts,
         tasks: tasks,
+        replies: replies,
         admitted: admitted,
         session_opts: session_opts
       }
@@ -160,12 +225,26 @@ defmodule Lemieux.A2A.Server do
   def handle_call({:card, _params, _opts}, _from, state),
     do: {:reply, {:ok, describe(state)}, state}
 
+  def handle_call({:authorization, id, decision, opts}, _from, state) do
+    principal = opts[:principal]
+
+    case state.tasks[id] do
+      %{owner: owner} when owner != principal -> missing(state)
+      %{awaiting: {:authorization, _}} = tracked -> authorization(state, tracked, decision)
+      nil -> missing(state)
+      _ -> failure(state, "UnsupportedOperation", "task is not awaiting authorization")
+    end
+  end
+
   def handle_call({operation, params, opts}, from, state) do
     state = prune(state)
 
-    case validate_call(operation, params, opts) do
-      :ok -> perform(operation, params, opts, from, state)
-      {:error, reason} -> {:reply, {:error, "InvalidParams", reason}, state}
+    with :ok <- validate_call(operation, params, opts),
+         :ok <- allowed(operation, params, opts, state.opts) do
+      perform(operation, params, opts, from, state)
+    else
+      {:error, reason} -> failure(state, "InvalidParams", reason)
+      {:error, name, reason} -> failure(state, name, reason)
     end
   end
 
@@ -174,6 +253,61 @@ defmodule Lemieux.A2A.Server do
          (is_nil(opts[:stream]) or is_pid(opts[:stream])),
        do: JSONRPC.validate_params(operation, params),
        else: {:error, "invalid caller identity or watcher"}
+  end
+
+  defp allowed(:unsubscribe, _, _, _), do: :ok
+
+  defp allowed(operation, params, opts, server) do
+    cond do
+      params["tenant"] != server[:tenant] ->
+        {:error, "InvalidParams", "tenant does not match this interface"}
+
+      not Card.supports?(Keyword.get(server, :extensions, []), Keyword.get(opts, :extensions, [])) ->
+        {:error, "ExtensionSupportRequired", "declare all required extensions"}
+
+      (is_pid(opts[:stream]) or operation == :subscribe_to_task) and server[:streaming] == false ->
+        {:error, "UnsupportedOperation", "streaming is disabled"}
+
+      operation in @push_ops and is_nil(server[:push_target]) ->
+        {:error, "PushNotificationNotSupported", "push notifications are disabled"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp perform(:get_extended_agent_card, _params, opts, _from, state) do
+    case state.opts[:extended_card] do
+      nil ->
+        failure(state, "UnsupportedOperation", "no extended card offered")
+
+      resolve ->
+        case extended(resolve, principal(opts), describe(state)) do
+          {:ok, %Card{} = card} ->
+            {:reply, {:ok, card}, state}
+
+          :error ->
+            failure(
+              state,
+              "ExtendedAgentCardNotConfigured",
+              "no extended card configured for this caller"
+            )
+
+          _ ->
+            failure(state, "InvalidAgentResponse", "invalid extended card")
+        end
+    end
+  end
+
+  defp perform(operation, %{"taskId" => id} = params, opts, _from, state)
+       when operation in @push_ops do
+    with {:ok, tracked} <- owned(state, id, opts),
+         {:ok, result, tracked} <- Push.request(operation, params, tracked, state.opts) do
+      {:reply, {:ok, result}, put_in(state.tasks[id], tracked)}
+    else
+      :error -> missing(state)
+      {:error, name, reason} -> failure(state, name, reason)
+    end
   end
 
   defp perform(:send_message, %{"message" => message} = params, opts, from, state) do
@@ -186,24 +320,27 @@ defmodule Lemieux.A2A.Server do
       byte_size(JSON.encode!(message)) > limit(state, :max_input_bytes, 64_000) ->
         failure(state, "InvalidParams", "message exceeds input limit")
 
-      Map.has_key?(config, "taskPushNotificationConfig") ->
+      Map.has_key?(config, "taskPushNotificationConfig") and is_nil(state.opts[:push_target]) ->
         failure(state, "PushNotificationNotSupported", "use task streaming")
 
-      config["acceptedOutputModes"] && "text/plain" not in config["acceptedOutputModes"] ->
-        failure(state, "ContentTypeNotSupported", "text/plain output required")
-
-      message["taskId"] ->
-        continue(state, message, config, opts, from)
-
-      not Message.text_only?(message) ->
+      not Content.accepts?(message, state.opts) ->
         failure(
           state,
           "ContentTypeNotSupported",
-          "new tasks accept text parts; files and URLs are not fetched"
+          "unsupported content; files and URLs are not fetched"
         )
 
+      not Content.supports?(config["acceptedOutputModes"], state.opts) ->
+        failure(state, "ContentTypeNotSupported", "no mutually supported output mode")
+
       true ->
-        start(state, message, config, opts, from)
+        prepare_message(
+          state,
+          message,
+          config,
+          Keyword.put(opts, :metadata, Map.get(params, "metadata", %{})),
+          from
+        )
     end
   end
 
@@ -239,7 +376,10 @@ defmodule Lemieux.A2A.Server do
 
       {{:ok, tracked}, watcher} when is_pid(watcher) ->
         tracked = watch_add(tracked, watcher)
-        send(watcher, {:a2a, tracked.task.id, {:status, tracked.task}})
+
+        unless opts[:snapshot],
+          do: send(watcher, {:a2a, tracked.task.id, {:status, tracked.task}})
+
         {:reply, {:ok, tracked.task}, put_in(state.tasks[tracked.task.id], tracked)}
 
       {:error, _} ->
@@ -267,45 +407,189 @@ defmodule Lemieux.A2A.Server do
   end
 
   defp perform(:list_tasks, params, opts, _from, state) do
-    token = Map.get(params, "pageToken", "")
+    after_time =
+      params["statusTimestampAfter"] && Message.nanoseconds(params["statusTimestampAfter"])
 
     tasks =
-      state.tasks
-      |> Map.values()
-      |> Enum.filter(fn tracked ->
-        tracked.owner == principal(opts) and
-          (is_nil(params["contextId"]) or tracked.task.context_id == params["contextId"]) and
-          (is_nil(params["status"]) or
-             {:ok, tracked.task.state} == A2ATask.from_wire(params["status"])) and
-          updated_after?(tracked.task.timestamp, params["statusTimestampAfter"])
-      end)
-      |> Enum.sort_by(& &1.task.id)
+      for {_, tracked} <- state.tasks,
+          tracked.owner == principal(opts),
+          task = tracked.task,
+          is_nil(params["contextId"]) or task.context_id == params["contextId"],
+          is_nil(params["status"]) or {:ok, task.state} == A2ATask.from_wire(params["status"]),
+          is_nil(after_time) or status_time(task) >= after_time,
+          do: task
 
-    page =
-      tasks |> Enum.filter(&(&1.task.id > token)) |> Enum.take(Map.get(params, "pageSize", 50))
+    case Page.fetch(tasks, params, &{status_time(&1), &1.id}) do
+      {:ok, page, next} ->
+        {:reply,
+         {:ok,
+          %{
+            "tasks" => Enum.map(page, &project(&1, params)),
+            "nextPageToken" => next,
+            "pageSize" => Map.get(params, "pageSize", 50),
+            "totalSize" => length(tasks)
+          }}, state}
 
-    next =
-      if page != [] and List.last(page).task.id != last_id(tasks),
-        do: List.last(page).task.id,
-        else: ""
-
-    {:reply,
-     {:ok,
-      %{
-        "tasks" =>
-          Enum.map(page, fn tracked ->
-            task = history(tracked.task, params)
-            task = if params["includeArtifacts"] == true, do: task, else: %{task | artifacts: []}
-            A2ATask.to_json(task)
-          end),
-        "nextPageToken" => next,
-        "pageSize" => Map.get(params, "pageSize", 50),
-        "totalSize" => length(tasks)
-      }}, state}
+      {:error, reason} ->
+        failure(state, "InvalidParams", reason)
+    end
   end
 
   defp perform(_operation, _params, _opts, _from, state),
     do: failure(state, "UnsupportedOperation", "operation not supported")
+
+  defp extended(resolve, principal, public) do
+    case resolve.(principal, public) do
+      {:ok, %Card{} = card} ->
+        with {:ok, _} <- Card.from_json(Card.to_json(card)), do: {:ok, card}
+
+      other ->
+        other
+    end
+  catch
+    _, _ -> :invalid
+  end
+
+  defp prepare_message(state, message, config, opts, from) do
+    {push, config} = Map.pop(config, "taskPushNotificationConfig")
+
+    case Push.inline(push, message, principal(opts), state.opts) do
+      {:ok, notification} ->
+        accept_message(
+          state,
+          message,
+          config,
+          Keyword.put(opts, :notification, notification),
+          from
+        )
+
+      {:error, name, reason} ->
+        failure(state, name, reason)
+    end
+  end
+
+  # Admission and continuation are serialized in this server. Keep the
+  # fingerprints on the retained task so pruning cannot leave a stale binding.
+  # History is a bounded view and may have dropped the first message.
+  defp accept_message(state, message, config, opts, from) do
+    cond do
+      tracked = accepted(state, principal(opts), message["messageId"]) ->
+        retry_message(state, tracked, message, config, opts)
+
+      message["taskId"] ->
+        continue(state, message, config, opts, from)
+
+      map_size(state.tasks) + map_size(state.replies) >= limit(state, :max_tasks, 128) ->
+        failure(state, "UnsupportedOperation", "task retention is at capacity")
+
+      true ->
+        prepare_content(state, message, config, opts, from)
+    end
+  end
+
+  defp accepted(state, owner, id) do
+    state.replies[{owner, id}] ||
+      Enum.find_value(state.tasks, fn {_id, tracked} ->
+        if tracked.owner == owner and Map.has_key?(tracked.accepted, id), do: tracked
+      end)
+  end
+
+  defp retry_message(state, %{"digest" => digest, "message" => response}, message, _, _) do
+    if digest == ProtoJSON.fingerprint(message),
+      do: {:reply, {:ok, response}, state},
+      else: failure(state, "InvalidParams", "messageId already used for a different message")
+  end
+
+  defp retry_message(state, tracked, message, config, opts) do
+    watcher = opts[:stream]
+
+    cond do
+      tracked.accepted[message["messageId"]] != ProtoJSON.fingerprint(message) ->
+        failure(state, "InvalidParams", "messageId already used for a different message")
+
+      not Push.available?(tracked.push, opts[:notification]) ->
+        failure(state, "UnsupportedOperation", "task webhook limit reached")
+
+      is_pid(watcher) and map_size(tracked.watchers) >= 16 and
+          watcher not in Map.values(tracked.watchers) ->
+        failure(state, "UnsupportedOperation", "task subscriber limit reached")
+
+      true ->
+        tracked = tracked |> watch_add(watcher) |> Push.attach(opts[:notification], :snapshot)
+
+        {:reply, {:ok, history(tracked.task, config)},
+         put_in(state.tasks[tracked.task.id], tracked)}
+    end
+  end
+
+  defp prepare_content(state, message, config, opts, from) do
+    active =
+      for %{"uri" => uri} <- Keyword.get(state.opts, :extensions, []),
+          uri in Keyword.get(opts, :extensions, []),
+          do: uri
+
+    context = %{
+      principal: principal(opts),
+      tenant: state.opts[:tenant],
+      extensions: active,
+      metadata: opts[:metadata],
+      accepted_output_modes: Map.get(config, "acceptedOutputModes", [])
+    }
+
+    case Content.prepare(message, context, state.opts) do
+      {:prompt, text, render} ->
+        start(
+          state,
+          message,
+          config,
+          Keyword.merge(opts, prompt: text, render: render, challenge: nil),
+          from
+        )
+
+      {:auth_required, reason, text, render} ->
+        start(
+          state,
+          message,
+          config,
+          Keyword.merge(opts, prompt: text, render: render, challenge: reason),
+          from
+        )
+
+      {:message, response} ->
+        receipt = %{
+          "owner" => principal(opts),
+          "id" => message["messageId"],
+          "digest" => ProtoJSON.fingerprint(message),
+          "message" => response,
+          "expires" => expiry(state)
+        }
+
+        key = {principal(opts), message["messageId"]}
+        {:reply, {:ok, response}, persist(put_in(state.replies[key], receipt))}
+
+      {:reject, reason} ->
+        reject(state, message, config, opts, reason)
+
+      {:error, name, reason} ->
+        failure(state, name, reason)
+    end
+  end
+
+  defp reject(state, message, config, opts, reason) do
+    task = %A2ATask{
+      id: Lemieux.ID.generate(),
+      context_id: message["contextId"] || Lemieux.ID.generate(),
+      history: [Message.project(message)]
+    }
+
+    {:ok, task} = A2ATask.transition(task, :rejected, reason)
+    accepted = %{message["messageId"] => ProtoJSON.fingerprint(message)}
+    tracked = retained(task, principal(opts), accepted, expiry(state))
+    tracked = Push.attach(tracked, opts[:notification], :snapshot)
+    state = put_in(state.tasks[task.id], tracked) |> persist()
+    emit(task)
+    {:reply, {:ok, history(task, config)}, state}
+  end
 
   defp start(state, message, config, opts, from) do
     reservation = Keyword.fetch!(state.session_opts, :max_requests)
@@ -314,9 +598,6 @@ defmodule Lemieux.A2A.Server do
       Enum.count(state.tasks, fn {_id, t} -> t.session != nil end) >=
           limit(state, :max_concurrency, 4) ->
         failure(state, "UnsupportedOperation", "agent is at capacity")
-
-      map_size(state.tasks) >= limit(state, :max_tasks, 128) ->
-        failure(state, "UnsupportedOperation", "task retention is at capacity")
 
       state.admitted + reservation > limit(state, :max_total_requests, 128) ->
         failure(state, "UnsupportedOperation", "server request allowance exhausted")
@@ -335,7 +616,7 @@ defmodule Lemieux.A2A.Server do
           id: id,
           context_id: message["contextId"] || Lemieux.ID.generate(),
           state: :working,
-          history: [message],
+          history: [Message.project(message)],
           timestamp: now(),
           metadata: %{
             "lemieux" => %{
@@ -359,19 +640,25 @@ defmodule Lemieux.A2A.Server do
         tracked = %{
           task: task,
           session: session,
+          output: "",
+          render: opts[:render],
+          accepted_modes: config["acceptedOutputModes"],
           runtime: runtime,
           from: wait_for(config, from),
           owner: principal(opts),
+          accepted: %{message["messageId"] => ProtoJSON.fingerprint(message)},
           awaiting: nil,
           question: nil,
           monitor: monitor,
           guard: guard,
           timer: timer,
           watchers: %{},
+          push: %{},
           expires: expiry(state)
         }
 
-        tracked = watch_add(tracked, opts[:stream])
+        tracked = challenge(tracked, opts[:challenge], opts[:prompt])
+        tracked = tracked |> watch_add(opts[:stream]) |> Push.attach(opts[:notification])
 
         state =
           %{
@@ -381,11 +668,36 @@ defmodule Lemieux.A2A.Server do
           }
           |> persist()
 
-        prompted(state, tracked, config, session_call(session, :prompt, [Message.text(message)]))
+        if tracked.awaiting do
+          prompted(state, tracked, config, :ok)
+        else
+          prompted(state, tracked, config, session_call(session, :prompt, [opts[:prompt]]))
+        end
 
       {:error, _reason} ->
         failure(state, "InternalError", "could not create a task session")
     end
+  end
+
+  # Allocate the task and start its deadline before asking for approval.
+  # No provider request can run until the host releases this private prompt.
+  defp challenge(tracked, nil, _), do: tracked
+
+  defp challenge(tracked, reason, prompt) do
+    {:ok, task} = A2ATask.transition(tracked.task, :auth_required, reason)
+    %{tracked | task: task, from: nil, awaiting: {:authorization, prompt}}
+  end
+
+  defp authorization(state, %{task: %{id: id}}, :denied) do
+    state = finish(state, id, :rejected, "Authorization declined")
+    {:reply, {:ok, state.tasks[id].task}, state}
+  end
+
+  defp authorization(state, %{awaiting: {:authorization, prompt}} = tracked, :granted) do
+    {:ok, task} = A2ATask.transition(tracked.task, :working)
+    tracked = %{tracked | task: task, awaiting: nil}
+    state = put_in(state.tasks[task.id], tracked) |> persist()
+    prompted(state, tracked, %{}, session_call(tracked.session, :prompt, [prompt]))
   end
 
   defp prompted(state, tracked, config, :ok) do
@@ -408,6 +720,9 @@ defmodule Lemieux.A2A.Server do
       :error ->
         missing(state)
 
+      {:ok, %{awaiting: {:authorization, _}} = tracked} ->
+        discuss(state, tracked, message, config, opts)
+
       {:ok, %{awaiting: nil}} ->
         failure(state, "UnsupportedOperation", "task does not accept a continuation")
 
@@ -416,22 +731,79 @@ defmodule Lemieux.A2A.Server do
     end
   end
 
+  # Clients may negotiate or decline. Even a host callback cannot grant
+  # authority on the basis of a wire message. Keep only its retry fingerprint.
+  defp discuss(state, tracked, message, config, opts) do
+    with true <- room?(tracked, opts) and map_size(tracked.accepted) < 64,
+         true <- is_nil(message["contextId"]) or message["contextId"] == tracked.task.context_id,
+         {:ok, decision} <- Content.discuss(tracked.task, message, state.opts) do
+      tracked =
+        put_in(tracked.accepted[message["messageId"]], ProtoJSON.fingerprint(message))
+
+      tracked = tracked |> watch_add(opts[:stream]) |> Push.attach(opts[:notification])
+      discussion_reply(state, tracked, decision, config)
+    else
+      _ -> failure(state, "InvalidParams", "invalid authorization follow-up")
+    end
+  end
+
+  defp discussion_reply(state, tracked, :deny, config) do
+    state = put_in(state.tasks[tracked.task.id], tracked)
+    {:reply, {:ok, task}, state} = authorization(state, tracked, :denied)
+    {:reply, {:ok, history(task, config)}, state}
+  end
+
+  defp discussion_reply(state, tracked, {:wait, text}, config) do
+    {:ok, task} = A2ATask.transition(tracked.task, :auth_required, text)
+    tracked = %{tracked | task: task}
+    state = put_in(state.tasks[task.id], tracked) |> persist()
+    broadcast(tracked, {:status, task})
+    {:reply, {:ok, history(task, config)}, state}
+  end
+
+  defp room?(tracked, opts) do
+    Push.available?(tracked.push, opts[:notification]) and
+      (is_nil(opts[:stream]) or map_size(tracked.watchers) < 16 or
+         opts[:stream] in Map.values(tracked.watchers))
+  end
+
   defp resume(state, tracked, message, config, opts, from) do
-    with true <- is_nil(message["contextId"]) or message["contextId"] == tracked.task.context_id,
+    with true <- room?(tracked, opts),
+         true <- is_nil(message["contextId"]) or message["contextId"] == tracked.task.context_id,
          {:ok, answer} <- answer(message, tracked.question),
-         :ok <- session_call(tracked.session, :answer, [tracked.awaiting, answer]),
-         {:ok, task} <- A2ATask.transition(tracked.task, :working) do
-      task = %{task | history: Enum.take(tracked.task.history ++ [message], -64)}
+         {:ok, task} <- A2ATask.transition(tracked.task, :working),
+         {:ok, tracked} <- accept_answer(state, tracked, message, answer) do
+      task = %{task | history: Enum.take(tracked.task.history ++ [Message.project(message)], -64)}
 
       tracked =
         %{tracked | task: task, awaiting: nil, question: nil, from: wait_for(config, from)}
         |> watch_add(opts[:stream])
+        |> Push.attach(opts[:notification])
 
       state = put_in(state.tasks[task.id], tracked) |> persist()
       broadcast(tracked, {:status, task})
       waiting_reply(state, tracked, config)
     else
       _ -> failure(state, "InvalidParams", "invalid or late answer; task was not resumed")
+    end
+  end
+
+  # Record the binding before unblocking the session. A crash between the
+  # answer and the next projection write must still recover a failed task
+  # for that message. A synchronous rejection releases the provisional id.
+  defp accept_answer(state, tracked, message, answer) do
+    pending =
+      put_in(tracked.accepted[message["messageId"]], ProtoJSON.fingerprint(message))
+
+    persist(put_in(state.tasks[tracked.task.id], pending))
+
+    case session_call(tracked.session, :answer, [tracked.awaiting, answer]) do
+      :ok ->
+        {:ok, pending}
+
+      {:error, _} = error ->
+        persist(state)
+        error
     end
   end
 
@@ -456,17 +828,23 @@ defmodule Lemieux.A2A.Server do
       else: {:error, :invalid_answer}
   end
 
+  defp append_output(%{render: nil} = tracked, chunk) do
+    broadcast(tracked, {:delta, chunk})
+    %{tracked | task: %{tracked.task | artifacts: [%{"text" => tracked.output}]}}
+  end
+
+  defp append_output(tracked, _chunk), do: tracked
+
   @impl GenServer
   def handle_info({:lemieux, id, {:text_delta, %{text: chunk}}}, state) do
     case state.tasks[id] do
       %{session: session} = tracked when is_pid(session) ->
-        text = A2ATask.text(tracked.task) <> chunk
+        text = tracked.output <> chunk
 
         if byte_size(text) > limit(state, :max_output_bytes, 256_000) do
           {:noreply, finish(state, id, :failed, "Task output limit exceeded")}
         else
-          tracked = %{tracked | task: %{tracked.task | artifacts: [%{"text" => text}]}}
-          broadcast(tracked, {:delta, chunk})
+          tracked = append_output(%{tracked | output: text}, chunk)
           {:noreply, put_in(state.tasks[id], tracked)}
         end
 
@@ -605,7 +983,8 @@ defmodule Lemieux.A2A.Server do
   defp finish(state, id, ending, message) do
     case state.tasks[id] do
       %{session: session} = tracked when is_pid(session) ->
-        {:ok, task} = A2ATask.transition(tracked.task, ending, message)
+        {task, ending, message} = Content.render(tracked, ending, message, state.opts)
+        {:ok, task} = A2ATask.transition(task, ending, message)
         task = complete_usage(task)
         cleanup(tracked)
 
@@ -613,6 +992,8 @@ defmodule Lemieux.A2A.Server do
           tracked
           | task: task,
             session: nil,
+            output: "",
+            render: nil,
             from: nil,
             awaiting: nil,
             question: nil,
@@ -624,6 +1005,10 @@ defmodule Lemieux.A2A.Server do
         }
 
         state = put_in(state.tasks[id], finished) |> persist()
+
+        if tracked.render,
+          do: Enum.each(task.artifacts, &broadcast(tracked, {:artifact, &1, false, true}))
+
         broadcast(tracked, {:status, task})
         respond(tracked, task)
         emit(task)
@@ -681,9 +1066,10 @@ defmodule Lemieux.A2A.Server do
 
   defp watch_add(tracked, _watcher), do: tracked
 
-  defp broadcast(tracked, event),
-    do:
-      Enum.each(tracked.watchers, fn {_ref, pid} -> send(pid, {:a2a, tracked.task.id, event}) end)
+  defp broadcast(tracked, event) do
+    if match?({:status, _}, event), do: Push.notify(tracked.push, elem(event, 1))
+    Enum.each(tracked.watchers, fn {_ref, pid} -> send(pid, {:a2a, tracked.task.id, event}) end)
+  end
 
   defp owned(state, id, opts) do
     case state.tasks[id] do
@@ -706,17 +1092,14 @@ defmodule Lemieux.A2A.Server do
     :exit, _ -> {:error, :session_unavailable}
   end
 
-  defp updated_after?(_timestamp, nil), do: true
-  defp updated_after?(nil, _after), do: false
+  defp status_time(%{timestamp: nil}), do: -1
+  defp status_time(task), do: Message.nanoseconds(task.timestamp)
 
-  defp updated_after?(timestamp, after_time) do
-    {:ok, actual, _} = DateTime.from_iso8601(timestamp)
-    {:ok, requested, _} = DateTime.from_iso8601(after_time)
-    DateTime.compare(actual, requested) in [:eq, :gt]
+  defp project(task, params) do
+    json = history(task, params) |> A2ATask.to_json()
+    if params["includeArtifacts"] == true, do: json, else: Map.delete(json, "artifacts")
   end
 
-  defp last_id([]), do: ""
-  defp last_id(tasks), do: List.last(tasks).task.id
   defp missing(state), do: failure(state, "TaskNotFound", "no task here for this caller")
   defp failure(state, name, reason), do: {:reply, {:error, name, reason}, state}
   defp limit(state, key, default), do: Keyword.get(state.opts, key, default)
@@ -731,17 +1114,27 @@ defmodule Lemieux.A2A.Server do
         tracked.session == nil and tracked.expires <= System.system_time(:millisecond)
       end)
 
-    if tasks == state.tasks, do: state, else: persist(%{state | tasks: tasks})
+    replies =
+      Map.reject(state.replies, fn {_key, receipt} ->
+        receipt["expires"] <= System.system_time(:millisecond)
+      end)
+
+    if tasks == state.tasks and replies == state.replies,
+      do: state,
+      else: persist(%{state | tasks: tasks, replies: replies})
   end
 
   defp persist(state) do
     data = %{
       "admitted" => state.admitted,
+      "replies" => Map.values(state.replies),
+      "tenant" => state.opts[:tenant],
       "tasks" =>
         Enum.map(state.tasks, fn {_id, tracked} ->
           %{
             "task" => A2ATask.to_json(tracked.task),
             "owner" => tracked.owner,
+            "accepted" => tracked.accepted,
             "expires" => tracked.expires
           }
         end)
@@ -753,44 +1146,131 @@ defmodule Lemieux.A2A.Server do
     end
   end
 
-  defp recover(%{"tasks" => records, "admitted" => admitted})
+  defp recover(%{"tasks" => records, "admitted" => admitted} = data, opts)
        when is_list(records) and is_integer(admitted) and admitted >= 0 do
-    Enum.reduce_while(records, {:ok, %{}, admitted}, &recover_record/2)
+    if (records == [] and admitted == 0 and data["replies"] in [nil, []]) or
+         data["tenant"] == opts[:tenant],
+       do: Enum.reduce_while(records, {:ok, %{}, admitted}, &recover_record(&1, &2, opts)),
+       else: {:error, :task_journal_tenant_mismatch}
   end
 
-  defp recover(_data), do: {:error, :invalid_task_journal}
+  defp recover(_data, _opts), do: {:error, :invalid_task_journal}
 
-  defp recover_record(record, {:ok, tasks, admitted}) do
+  defp recover_record(record, {:ok, tasks, admitted}, opts) do
     with %{"task" => json, "owner" => owner, "expires" => expires}
          when is_binary(owner) and is_integer(expires) <- record,
-         {:ok, task} <- A2ATask.from_json(json) do
+         {:ok, task} <- A2ATask.from_json(json),
+         accepted =
+           Map.get_lazy(record, "accepted", fn ->
+             Map.new(task.history, &{&1["messageId"], ProtoJSON.fingerprint(&1)})
+           end),
+         true <- is_map(accepted) and Enum.all?(accepted, &valid_binding?/1) do
+      expires = if A2ATask.terminal?(task), do: expires, else: expiry(%{opts: opts})
       task = recover_task(task)
 
-      tracked = %{
-        task: task,
-        owner: owner,
-        expires: expires,
-        session: nil,
-        from: nil,
-        awaiting: nil,
-        question: nil,
-        monitor: nil,
-        guard: nil,
-        timer: nil,
-        watchers: %{}
-      }
-
+      tracked = retained(task, owner, accepted, expires)
       {:cont, {:ok, Map.put(tasks, task.id, tracked), admitted}}
     else
       _ -> {:halt, {:error, :invalid_task_journal}}
     end
   end
 
+  defp retained(task, owner, accepted, expires) do
+    %{
+      task: task,
+      owner: owner,
+      accepted: accepted,
+      expires: expires,
+      session: nil,
+      output: "",
+      render: nil,
+      from: nil,
+      awaiting: nil,
+      question: nil,
+      monitor: nil,
+      guard: nil,
+      timer: nil,
+      watchers: %{},
+      push: %{}
+    }
+  end
+
+  defp recover_replies(replies) when is_list(replies) do
+    Enum.reduce_while(replies, {:ok, %{}}, fn receipt, {:ok, acc} ->
+      with %{
+             "owner" => owner,
+             "id" => id,
+             "expires" => expires,
+             "message" => msg,
+             "digest" => digest
+           }
+           when is_binary(owner) and is_integer(expires) <- receipt,
+           true <- valid_binding?({id, digest}),
+           :ok <- Message.validate(msg) do
+        {:cont, {:ok, Map.put(acc, {owner, id}, receipt)}}
+      else
+        _ -> {:halt, {:error, :invalid_task_journal}}
+      end
+    end)
+  end
+
+  defp recover_replies(_), do: {:error, :invalid_task_journal}
+
+  defp valid_binding?({id, digest}),
+    do: is_binary(id) and id != "" and is_binary(digest) and byte_size(digest) == 64
+
   defp recover_task(task) do
     if A2ATask.terminal?(task),
       do: task,
       else: elem(A2ATask.transition(task, :failed, "Execution lost across server restart"), 1)
   end
+
+  defp validate_capabilities(opts) do
+    checks = [
+      tenant: &(is_binary(&1) and &1 != ""),
+      interfaces: &valid_interfaces?(&1, opts[:tenant]),
+      extensions: &Card.extensions?/1,
+      streaming: &is_boolean/1,
+      extended_card: &is_function(&1, 2),
+      push_target: &is_function(&1, 2),
+      authorization_message: &is_function(&1, 2),
+      prepare_message: &is_function(&1, 2),
+      input_modes: &(&1 != [] and Message.strings?(&1)),
+      output_modes: &(&1 != [] and Message.strings?(&1))
+    ]
+
+    case Enum.find(checks, fn {key, check} ->
+           Keyword.has_key?(opts, key) and not check.(opts[key])
+         end) do
+      nil -> :ok
+      {key, _} -> {:error, {:invalid_a2a_option, key}}
+    end
+  end
+
+  # A server accepts one tenant. Do not advertise another one or let
+  # supplemental interface fields override the selected binding or URL.
+  defp valid_interfaces?(entries, tenant) do
+    is_list(entries) and entries != [] and Enum.all?(entries, &valid_interface?(&1, tenant))
+  end
+
+  defp valid_interface?({binding, address}, tenant),
+    do: valid_interface?({binding, address, %{}}, tenant)
+
+  defp valid_interface?({binding, address, fields}, tenant) when is_map(fields) do
+    address?(binding, address) and
+      Map.drop(fields, ["tenant", "protocolVersion"]) == %{} and
+      Message.optional?(fields, "tenant", &(is_binary(&1) and &1 == tenant)) and
+      Message.optional?(fields, "protocolVersion", &Card.compatible?/1)
+  end
+
+  defp valid_interface?(_, _), do: false
+
+  defp address?(:distribution, node) when is_atom(node), do: node not in [nil, false, true]
+
+  defp address?(binding, address),
+    do:
+      (is_atom(binding) or is_binary(binding)) and binding not in [nil, false, true, ""] and
+        is_binary(address) and address != ""
 
   defp validate_options(opts) do
     limits =
@@ -875,6 +1355,21 @@ defmodule Lemieux.A2A.Server do
         state: task.state
       })
 
+  defp interfaces(opts) do
+    entries = Keyword.get(opts, :interfaces, [{:distribution, node()}])
+
+    case opts[:tenant] do
+      nil ->
+        entries
+
+      tenant ->
+        Enum.map(entries, fn
+          {binding, url} -> {binding, url, %{"tenant" => tenant}}
+          {binding, url, fields} -> {binding, url, Map.put(fields, "tenant", tenant)}
+        end)
+    end
+  end
+
   defp describe(state) do
     Card.for_session(
       %{
@@ -891,7 +1386,17 @@ defmodule Lemieux.A2A.Server do
             tools: state.session_opts[:tools]
           })
         end),
-      interfaces: Keyword.get(state.opts, :interfaces, [{:distribution, node()}]),
+      interfaces: interfaces(state.opts),
+      capabilities: %{
+        streaming: Keyword.get(state.opts, :streaming, true),
+        push_notifications: not is_nil(state.opts[:push_target]),
+        extended_agent_card: not is_nil(state.opts[:extended_card]),
+        extensions: Keyword.get(state.opts, :extensions, [])
+      },
+      input_modes: Keyword.get(state.opts, :input_modes, ["text/plain", "application/json"]),
+      output_modes: Keyword.get(state.opts, :output_modes, ["text/plain"]),
+      details: Keyword.get(state.opts, :card_details, %{}),
+      version: Keyword.get(state.opts, :card_version, "1.0"),
       security_schemes: Keyword.get(state.opts, :security_schemes, %{}),
       security_requirements: Keyword.get(state.opts, :security_requirements, [])
     )

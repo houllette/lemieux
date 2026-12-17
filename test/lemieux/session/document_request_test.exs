@@ -79,9 +79,12 @@ defmodule Lemieux.Session.DocumentRequestTest do
     assert {:ok, %{revision: 1, value: %{"text" => "Final label"}}} =
              Session.generate_document(session, "label", 0, request(), &build/1)
 
-    assert [%{tools: []}] = Scripted.requests(provider)
+    assert [%{tools: []} = sent] = Scripted.requests(provider)
+    entries = Session.snapshot(session).entries
+    assert [snapshot] = for(entry <- entries, entry.type == :request, do: entry.payload)
+    assert snapshot["input_bytes"] == Request.input_bytes(sent)
     assert %{requests: 1, spent_usd: 0.002} = Session.budget(session)
-    refute Enum.any?(Session.snapshot(session).entries, &(&1.type in [:user, :assistant]))
+    refute Enum.any?(entries, &(&1.type in [:user, :assistant]))
   end
 
   test "cancellation kills the request and keeps unknown spend after resume", %{tmp_dir: dir} do

@@ -1,6 +1,6 @@
 defmodule Lemieux.Tools.Search.Scope do
   @moduledoc """
-  Where a search looks: the model's `path`, confined to the working directory
+  Where a search looks: the model's `path`, confined to the active file root
   and classified as a file or a directory.
 
   The local machine uses `Path.safe_relative/2` before any helper command,
@@ -18,6 +18,8 @@ defmodule Lemieux.Tools.Search.Scope do
   """
 
   alias Lemieux.Environment
+
+  alias Lemieux.Environment.Local
 
   @typedoc "A search location; `relative` may be an absolute custom-environment path, or empty for cwd."
   @type t :: %{relative: String.t(), kind: :directory | :file}
@@ -55,17 +57,17 @@ defmodule Lemieux.Tools.Search.Scope do
   defp given(_path), do: {:error, "path must be a string"}
 
   defp confine(environment, cwd, given) do
-    if Environment.name(environment) == "Lemieux.Environment.Local",
-      do: confine_local(cwd, given),
-      else: {:ok, if(given == ".", do: "", else: given)}
+    case Environment.local_files(environment) do
+      {:ok, state} -> confine_local(state, cwd, given)
+      :custom -> {:ok, if(given == ".", do: "", else: given)}
+    end
   end
 
-  defp confine_local(cwd, given) do
-    relative = relativize(cwd, given)
-
-    case Path.safe_relative(relative, cwd) do
-      {:ok, confined} -> {:ok, confined}
-      :error -> {:error, "#{given}: is outside the working directory"}
+  defp confine_local(state, cwd, given) do
+    case Local.confined(state, cwd, given) do
+      {:ok, ^cwd} -> {:ok, ""}
+      {:ok, full} -> {:ok, Path.relative_to(full, cwd, force: true)}
+      {:error, _reason} -> {:error, "#{given}: is outside the working directory"}
     end
   end
 

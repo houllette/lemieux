@@ -80,6 +80,7 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
     alias Lemieux.TUI.Cost
     alias Lemieux.TUI.Responsive
     alias Lemieux.TUI.Theme
+    alias Lemieux.TUI.Turn
     alias Lemieux.TUI.Width
 
     @typedoc """
@@ -429,7 +430,22 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
       # This producer emits exactly two stats. Split its known format here,
       # rather than splitting arbitrary activity text or a host's labels.
       [context, session] = String.split(Conversation.status(conversation.context), " · ")
-      [context: context, session: session, cost: Cost.format(conversation)]
+
+      [context: context] ++
+        session_items(conversation.context.live_usage.tokens, session) ++
+        [cost: Cost.format(conversation)]
+    end
+
+    defp session_items(nil, session), do: [session: session]
+    defp session_items({0, 0, false}, _session), do: [session: "tokens unmeasured"]
+
+    defp session_items({input, output, complete}, _session) do
+      prefix = if complete, do: "", else: "partial "
+
+      [
+        session: "#{prefix}#{Turn.compact_number(input)} in",
+        output: "#{prefix}#{Turn.compact_number(output)} out"
+      ]
     end
 
     @doc """

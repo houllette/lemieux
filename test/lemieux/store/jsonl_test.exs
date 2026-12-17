@@ -22,6 +22,43 @@ defmodule Lemieux.Store.JSONLTest do
       assert Store.read(store, "s1") == {:ok, [first, second]}
     end
 
+    test "the tail check and append share one raw descriptor on existing transcripts", %{
+      store: store,
+      tmp_dir: dir
+    } do
+      first = Entry.new(:user, %{"text" => "start"})
+      entries = for n <- 1..3, do: Entry.new(:user, %{"text" => "new #{n}"})
+      :ok = Store.append(store, "s1", [first])
+      trace = :trace.session_create(__MODULE__, self(), [])
+
+      try do
+        for op <- [:open, :pread, :write, :close] do
+          :trace.function(trace, {:file, op, :_}, true, [])
+        end
+
+        task =
+          Task.async(fn ->
+            :trace.process(trace, self(), true, [:call, :arity])
+            Store.append(store, "s1", entries)
+          end)
+
+        owner = task.pid
+        assert :ok = Task.await(task)
+        ref = :trace.delivered(trace, :all)
+        assert_receive {:trace_delivered, _, ^ref}
+        assert_received {:trace, ^owner, :call, {:file, :open, 2}}
+        assert_received {:trace, ^owner, :call, {:file, :pread, 3}}
+        assert_received {:trace, ^owner, :call, {:file, :write, 2}}
+        assert_received {:trace, ^owner, :call, {:file, :close, 1}}
+        refute_received {:trace, ^owner, :call, {:file, :open, 2}}
+      after
+        :trace.session_destroy(trace)
+      end
+
+      assert File.read!(Path.join(dir, "s1.jsonl")) ==
+               Enum.map_join([first | entries], &(Entry.encode!(&1) <> "\n"))
+    end
+
     test "a batch is appended in the order given", %{store: store} do
       entries = for n <- 1..5, do: Entry.new(:user, %{"text" => "#{n}"})
 
@@ -39,6 +76,53 @@ defmodule Lemieux.Store.JSONLTest do
       :ok = Store.append(store, "s1", [entry])
 
       assert Store.read(JSONL.new(tmp_dir), "s1") == {:ok, [entry]}
+    end
+
+    test "keeping one field does not retain the full transcript binary", %{store: store} do
+      text = String.duplicate("abc", 50)
+      first = Entry.new(:user, %{"text" => text})
+      large = Entry.new(:user, %{"text" => String.duplicate("雪", 700_000)})
+      last = Entry.new(:user, %{"text" => "tail"})
+      :ok = Store.append(store, "s1", [first, large, last])
+
+      assert {:ok, [^first, ^large, ^last] = entries} = Store.read(store, "s1")
+      assert :binary.referenced_byte_size(hd(entries).payload["text"]) <= 1_048_576
+    end
+
+    test "blank lines, split records and an unterminated tail preserve order", %{
+      store: store,
+      tmp_dir: dir
+    } do
+      head = Entry.new(:user, %{"text" => "a"})
+      tail = Entry.new(:user, %{"text" => String.duplicate("雪", 401_000)})
+      path = Path.join(dir, "s1.jsonl")
+      File.write!(path, ["\n", Entry.encode!(head), "\n\n", Entry.encode!(tail)])
+      assert Store.read(store, "s1") == {:ok, [head, tail]}
+
+      File.write!(
+        path,
+        ["\n\n", ~s({"v":2,"payload":{"text":"), String.duplicate("x", 1_100_000)],
+        [:append]
+      )
+
+      assert Store.read(store, "s1") == {:ok, [head, tail]}
+    end
+
+    test "newlines just before, on and after a chunk boundary keep all entries", %{
+      store: store,
+      tmp_dir: dir
+    } do
+      empty = Entry.new(:user, %{"text" => ""})
+      size = byte_size(Entry.encode!(empty))
+      last = Entry.new(:user, %{"text" => "end"})
+
+      for offset <- -1..1 do
+        text = String.duplicate("x", 1_048_576 + offset - size)
+        first = %{empty | payload: %{"text" => text}}
+        path = Path.join(dir, "s1.jsonl")
+        File.write!(path, [Entry.encode!(first), "\n", Entry.encode!(last), "\n"])
+        assert Store.read(store, "s1") == {:ok, [first, last]}
+      end
     end
 
     test "only an incomplete entry can be discarded on repair", %{store: store, tmp_dir: dir} do

@@ -180,6 +180,9 @@ defmodule Lemieux.MixProject do
       # dependency works right up until the package that brought it swaps it
       # out.
       {:req, "~> 0.7"},
+      # Only the binary A2A gRPC binding needs generated protobuf messages.
+      # JSON-RPC, HTTP+JSON and the runtime work without a codec.
+      {:protobuf, "~> 0.17.1", optional: true},
       # Agent Skills use YAML frontmatter. This is a direct runtime dependency
       # rather than an accidental ride through mix_audit: lmx reads SKILL.md in
       # production, where development-only transitive dependencies do not

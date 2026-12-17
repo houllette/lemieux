@@ -35,6 +35,30 @@ defmodule Lemieux.CLI.Runtime.ImplicitSandboxTest do
     assert digest(next) == key
   end
 
+  @tag :tmp_dir
+  test "parent access keeps an equivalent recall identity and avoids broad roots", %{tmp_dir: dir} do
+    {:ok, handle} = Permissions.new(mode: :full_auto)
+    {:ok, other} = Permissions.new(mode: :full_auto)
+
+    for path <- [
+          "/",
+          "/project",
+          "/tmp/project",
+          System.user_home!(),
+          Path.join(System.user_home!(), "project")
+        ] do
+      assert ImplicitSandbox.parent_access(handle, path) == nil
+    end
+
+    local = fn h -> Local.new(parent_access: ImplicitSandbox.parent_access(h, dir)) end
+    assert {Local, %{parent_access: {^dir, _}}} = local.(handle)
+    identity = fn h -> ImplicitSandbox.digest(local.(h), {Permissions, handle: h}) end
+    assert identity.(handle) == identity.(other)
+    assert digest(handle, inner: local.(handle)) == digest(other, inner: local.(other))
+    :ok = Permissions.set_mode(other, :ask)
+    refute identity.(handle) == identity.(other)
+  end
+
   test "unmatched activation callbacks and explicit policies keep their complete identity" do
     {:ok, first} = Permissions.new(mode: :auto)
     {:ok, other} = Permissions.new(mode: :auto)

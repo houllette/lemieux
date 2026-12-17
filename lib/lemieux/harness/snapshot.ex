@@ -90,11 +90,19 @@ defmodule Lemieux.Harness.Snapshot do
   @doc "Builds a snapshot from an effective request and host-supplied identifiers."
   @spec build(request :: Request.t(), opts :: keyword()) :: t()
   def build(%Request{} = request, opts \\ []) do
-    descriptors = Enum.map(request.tools, &tool_descriptor/1)
+    attrs = request_attributes(request, opts)
+    {:ok, snapshot} = new(Map.put(attrs, "id", Keyword.get_lazy(opts, :id, &new_id/0)))
+    snapshot
+  end
+
+  @doc false
+  @spec request_attributes(request :: Request.t(), opts :: keyword()) :: map()
+  def request_attributes(%Request{} = request, opts) do
+    visible = Descriptor.resolve(request.tools, opts[:tool_projection])
+    descriptors = Enum.zip_with(request.tools, visible, &tool_descriptor/2)
     descriptor_bytes = JSON.encode!(descriptors)
 
-    attrs = %{
-      "id" => Keyword.get(opts, :id, "harness_" <> Lemieux.ID.generate()),
+    %{
       "resolved_assets" => Keyword.get(opts, :resolved_assets, []),
       "system_prompt_sha256" => Contract.sha256(request.system || ""),
       "model" => request.model,
@@ -118,10 +126,9 @@ defmodule Lemieux.Harness.Snapshot do
       "correlations" => Keyword.get(opts, :correlations, %{}),
       "extensions" => Keyword.get(opts, :extensions, %{})
     }
-
-    {:ok, snapshot} = new(attrs)
-    snapshot
   end
+
+  defp new_id, do: "harness_" <> Lemieux.ID.generate()
 
   @doc "Builds a validated snapshot from JSON-shaped attributes."
   @spec new(attrs :: map()) :: {:ok, t()} | {:error, term()}
@@ -136,7 +143,7 @@ defmodule Lemieux.Harness.Snapshot do
       base =
         attrs
         |> Map.take(@behavior_fields ++ ~w(id correlations extensions))
-        |> Map.put_new("id", "harness_" <> Lemieux.ID.generate())
+        |> Map.put_new_lazy("id", &new_id/0)
         |> Map.put_new("effort", nil)
         |> Map.put_new("correlations", %{})
         |> Map.put_new("extensions", %{})
@@ -225,14 +232,12 @@ defmodule Lemieux.Harness.Snapshot do
     Contract.digest(map, ~w(id correlations semantic_sha256 manifest_sha256))
   end
 
-  defp tool_descriptor(tool) do
-    descriptor = tool |> Tool.descriptor() |> Descriptor.to_map()
-
+  defp tool_descriptor(tool, descriptor) do
     %{
       "name" => Tool.name(tool),
       "description" => Tool.description(tool),
       "schema" => Tool.schema(tool),
-      "descriptor" => descriptor
+      "descriptor" => Descriptor.to_map(descriptor)
     }
   end
 

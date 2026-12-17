@@ -43,13 +43,21 @@ defmodule Lemieux.Background.Completion do
   @doc "Revokes completion admission and cancels this bounded agent's owned commands."
   @spec cancel(supervisor :: atom(), id :: String.t()) :: :ok
   def cancel(supervisor, id) do
-    case Registry.lookup(Sup.background_registry(supervisor), {:background_completion, id}) do
+    case completion(supervisor, id) do
       [{server, _}] -> stop(server)
       [] -> :ok
     end
 
     Enum.each(Background.list(supervisor, id), &Background.cancel(supervisor, id, &1.id))
     :ok
+  end
+
+  # A peer guard can outlive the runtime during shutdown. The registry can
+  # disappear even between a liveness check and this lookup.
+  defp completion(supervisor, id) do
+    Registry.lookup(Sup.background_registry(supervisor), {:background_completion, id})
+  rescue
+    ArgumentError -> []
   end
 
   defp stop(server) do

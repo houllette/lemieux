@@ -92,7 +92,7 @@ defmodule Lemieux.Memory.RetrievalTest do
     for {strategy, question, outcome} <- [
           {:lexical, "press checks", "unqualified"},
           {{:embedding, "v1", fn _ -> {:error, :offline} end}, "press", "unavailable"},
-          {{:embedding, "v1", fn _ -> exit(:interrupted) end}, "press", "unavailable"}
+          {{:embedding, "v1", fn _ -> exit(:interrupted) end}, "press", "source_failed"}
         ] do
       {result, [_]} = run(c, strategy, question, [&answer/1])
       assert receipt(result)["outcome"] == outcome

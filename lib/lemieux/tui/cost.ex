@@ -9,22 +9,46 @@ defmodule Lemieux.TUI.Cost do
   def format(%Conversation{estimated_usd: {_amount, _scale}} = conversation) do
     if conversation.estimate_unknown_reasons == [] and
          conversation.estimated_requests >= conversation.unmeasured_requests do
-      measured = decimal(conversation.measured_spent_usd)
+      measured = subtotal(conversation)
       total = Estimate.add(conversation.estimated_usd, measured)
       "cost: ~" <> money(total)
     else
-      "cost: unknown"
+      incomplete(conversation)
     end
   end
 
-  def format(%Conversation{estimate_unknown_reasons: [_ | _]}), do: "cost: unknown"
+  def format(%Conversation{estimate_unknown_reasons: [_ | _]} = conversation),
+    do: incomplete(conversation)
 
-  def format(%Conversation{spent_usd: amount, cost_bases: bases}) when is_number(amount) do
+  def format(%Conversation{spent_usd: amount, cost_bases: bases} = conversation)
+      when is_number(amount) do
     marker = if "api_equivalent" in bases, do: "~", else: ""
-    "cost: " <> marker <> money(amount)
+    "cost: " <> marker <> money(decimal(conversation) || amount)
   end
 
-  def format(%Conversation{}), do: "cost: unknown"
+  def format(conversation), do: incomplete(conversation)
+
+  defp incomplete(%{measured_spent_usd: amount} = conversation) when amount > 0 do
+    count = conversation.unmeasured_requests
+    marker = if "api_equivalent" in conversation.cost_bases, do: "~", else: ""
+
+    missing =
+      case count do
+        0 -> "partial"
+        1 -> "1 unpriced req"
+        n -> "#{n} unpriced reqs"
+      end
+
+    "cost: " <> marker <> money(subtotal(conversation)) <> " known · " <> missing
+  end
+
+  defp incomplete(_conversation), do: "cost: unknown"
+
+  defp decimal(%{context: nil}), do: nil
+  defp decimal(conversation), do: conversation.context.live_usage.measured_decimal_usd
+
+  defp subtotal(conversation),
+    do: decimal(conversation) || Estimate.from_number(conversation.measured_spent_usd)
 
   defp money({amount, scale}) do
     divisor = Integer.pow(10, scale)
@@ -35,23 +59,7 @@ defmodule Lemieux.TUI.Cost do
   # Multiply the shortest decimal representation as integers. Multiplying a
   # float first makes an exact $0.07 look like a fractional cent; rounding
   # with an epsilon instead discards sufficiently small real fractions.
-  defp money(amount), do: amount |> decimal() |> money()
-
-  defp decimal(amount) when is_integer(amount), do: {amount, 0}
-
-  defp decimal(amount) do
-    {mantissa, exponent} =
-      case String.split(Float.to_string(amount), "e") do
-        [mantissa] -> {mantissa, 0}
-        [mantissa, exponent] -> {mantissa, String.to_integer(exponent)}
-      end
-
-    {:ok, {digits, scale}} = Estimate.parse(mantissa)
-
-    if scale >= exponent,
-      do: {digits, scale - exponent},
-      else: {digits * Integer.pow(10, exponent - scale), 0}
-  end
+  defp money(amount), do: amount |> Estimate.from_number() |> money()
 
   defp dollars(cents),
     do: "$#{div(cents, 100)}." <> String.pad_leading(Integer.to_string(rem(cents, 100)), 2, "0")

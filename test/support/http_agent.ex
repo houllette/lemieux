@@ -16,7 +16,7 @@ defmodule LemieuxTest.HTTPAgent do
   paths instead of replacing them asks for a URL that exists nowhere.
 
   It speaks exactly enough HTTP/1.1 to be answered by `Req`, and nothing more:
-  no keep-alive, no chunking, no TLS.
+  one request per connection, optionally chunked responses and no TLS.
   """
 
   @doc """
@@ -25,8 +25,9 @@ defmodule LemieuxTest.HTTPAgent do
   `handler` is called as `handler.(path, body)` and returns `{status, json}`.
   The server stops with the test that started it.
   """
-  @spec start(handler :: (String.t(), binary() -> {non_neg_integer(), term()})) :: String.t()
-  def start(handler) when is_function(handler, 2) or is_function(handler, 3) do
+  @spec start(handler :: function()) :: String.t()
+  def start(handler)
+      when is_function(handler, 2) or is_function(handler, 3) or is_function(handler, 4) do
     {:ok, listen} =
       :gen_tcp.listen(0, [
         :binary,
@@ -72,23 +73,70 @@ defmodule LemieuxTest.HTTPAgent do
   defp serve(socket, handler) do
     with {:ok, request} <- read_request(socket) do
       result =
-        if is_function(handler, 3),
-          do: handler.(request.path, request.body, request.headers),
-          else: handler.(request.path, request.body)
+        cond do
+          is_function(handler, 4) ->
+            handler.(request.method, request.target, request.body, request.headers)
 
-      case result do
-        {status, body} ->
-          :gen_tcp.send(socket, response(status, JSON.encode!(body)))
+          is_function(handler, 3) ->
+            handler.(request.path, request.body, request.headers)
 
-        {status, content_type, chunks, delay} ->
-          body = IO.iodata_to_binary(chunks)
-          :gen_tcp.send(socket, response_head(status, byte_size(body), content_type))
+          true ->
+            handler.(request.path, request.body)
+        end
 
-          Enum.each(chunks, &send_chunk(socket, &1, delay))
-      end
+      write_response(socket, result)
     end
 
     :gen_tcp.close(socket)
+  end
+
+  defp write_response(socket, result) do
+    case result do
+      {:chunked, type, chunks} ->
+        stream_response(socket, type, chunks)
+
+      {status, body} ->
+        :gen_tcp.send(socket, response(status, JSON.encode!(body)))
+
+      {status, fields, payload} when is_map(fields) ->
+        body = if is_nil(payload), do: "", else: JSON.encode!(payload)
+        headers = Enum.map(fields, fn {k, v} -> [k, ": ", v, "\r\n"] end)
+
+        :gen_tcp.send(socket, [
+          "HTTP/1.1 #{status} #{reason(status)}\r\n",
+          headers,
+          "content-length: #{byte_size(body)}\r\nconnection: close\r\n\r\n",
+          body
+        ])
+
+      {status, content_type, chunks, delay} ->
+        body = IO.iodata_to_binary(chunks)
+        :gen_tcp.send(socket, response_head(status, byte_size(body), content_type))
+
+        Enum.each(chunks, &send_chunk(socket, &1, delay))
+    end
+  end
+
+  defp stream_response(socket, type, chunks) do
+    :gen_tcp.send(
+      socket,
+      "HTTP/1.1 200 OK\r\ncontent-type: #{type}\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n"
+    )
+
+    result =
+      Enum.reduce_while(chunks, :ok, fn chunk, :ok ->
+        case :gen_tcp.send(socket, [
+               Integer.to_string(byte_size(chunk), 16),
+               "\r\n",
+               chunk,
+               "\r\n"
+             ]) do
+          :ok -> {:cont, :ok}
+          {:error, _} -> {:halt, :closed}
+        end
+      end)
+
+    if result == :ok, do: :gen_tcp.send(socket, "0\r\n\r\n")
   end
 
   defp send_chunk(socket, chunk, delay) do
@@ -107,12 +155,18 @@ defmodule LemieuxTest.HTTPAgent do
   defp read_request(socket) do
     with {:ok, head, rest} <- read_head(socket, "") do
       [request_line | header_lines] = head |> String.split("\r\n") |> Enum.reject(&(&1 == ""))
-      [_method, target | _version] = String.split(request_line, " ")
+      [method, target | _version] = String.split(request_line, " ")
       headers = Map.new(header_lines, &header/1)
       length = headers |> Map.get("content-length", "0") |> String.to_integer()
 
       {:ok,
-       %{path: URI.parse(target).path, headers: headers, body: read_body(socket, length, rest)}}
+       %{
+         method: method,
+         target: target,
+         path: URI.parse(target).path,
+         headers: headers,
+         body: read_body(socket, length, rest)
+       }}
     end
   end
 

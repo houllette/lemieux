@@ -7,6 +7,7 @@ defmodule Lemieux.SessionTest do
   alias Lemieux.Session
   alias Lemieux.Store
   alias Lemieux.Store.JSONL
+  alias Lemieux.Store.Memory
   alias Lemieux.Tool.Descriptor
   alias Lemieux.Tool.Receipt
   alias Lemieux.Tool.Result, as: ToolResult
@@ -43,6 +44,57 @@ defmodule Lemieux.SessionTest do
       message ->
         send(parent, {:forwarded, message})
         forward_events(parent)
+    end
+  end
+
+  test "idle sessions and memory stores wake with the same transcript and lock", context do
+    {:ok, {Memory, writer} = store} = Memory.new(hibernate_after: 1)
+
+    {session, _provider} =
+      start_session(
+        %{context | store: store},
+        [
+          Scripted.complete("first"),
+          Scripted.complete("second")
+        ],
+        hibernate_after: 1
+      )
+
+    id = Session.id(session)
+    assert {:ok, %{text: "first"}} = Session.await(session, "one")
+
+    trace = :trace.session_create(__MODULE__, self(), [])
+
+    try do
+      for pid <- [session, writer], do: :trace.process(trace, pid, true, [:running])
+      assert ^id = Session.id(session)
+      assert {:ok, [^id]} = Store.list_sessions(store)
+
+      for pid <- [session, writer] do
+        assert_receive {:trace, ^pid, :out, {_, function, _}}
+                       when function in [:loop_hibernate, :hibernate, :wake_hib]
+      end
+    after
+      :trace.session_destroy(trace)
+    end
+
+    assert {:error, {:locked, _}} = Store.lock(store, id)
+    assert {:ok, %{text: "second"}} = Session.await(session, "two")
+    assert {:ok, entries} = Store.read(store, id)
+    assert for(%{type: :user, payload: payload} <- entries, do: payload["text"]) == ["one", "two"]
+    GenServer.stop(session)
+    assert :ok = Memory.close(store)
+  end
+
+  test "an invalid idle timeout fails in the caller before starting a process", context do
+    for invalid <- [-1, 4_294_967_296, nil] do
+      assert_raise ArgumentError, ~r/:hibernate_after/, fn ->
+        start_session(context, [], hibernate_after: invalid)
+      end
+
+      assert_raise ArgumentError, ~r/:hibernate_after/, fn ->
+        Memory.new(hibernate_after: invalid)
+      end
     end
   end
 

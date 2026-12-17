@@ -282,10 +282,9 @@ defmodule Lemieux.Extensions.SourceMemory do
 
   defp resolve(opts, context, trigger) do
     case Worker.run(fn -> lookup(opts, context, trigger) end, opts.timeout_ms) do
-      {:ok, {:error, :source_failed}} -> {:error, :unavailable}
       {:ok, result} -> result
       {:error, :timeout} -> {:error, :timeout}
-      {:error, _} -> {:error, :unavailable}
+      {:error, _} -> {:error, :worker_failed}
     end
   end
 

@@ -461,7 +461,7 @@ defmodule Lemieux.Conversation do
         | measured_spent_usd: add_measured(conversation.measured_spent_usd, cost),
           unmeasured_requests: unmeasured_requests(conversation.unmeasured_requests, cost)
       }
-      |> note_cost_basis(usage)
+      |> note_usage(usage)
     end)
   end
 
@@ -735,7 +735,7 @@ defmodule Lemieux.Conversation do
          measured_spent_usd: add_measured(conversation.measured_spent_usd, cost),
          unmeasured_requests: unmeasured_requests(conversation.unmeasured_requests, cost)
      }
-     |> note_cost_basis(usage), []}
+     |> note_usage(usage), []}
   end
 
   # Child usage belongs in the bill a person sees for the root run but not in the
@@ -756,7 +756,7 @@ defmodule Lemieux.Conversation do
          delegated_spent_usd: add_cost(conversation.delegated_spent_usd, cost),
          delegated_usage?: true
      }
-     |> note_cost_basis(usage), []}
+     |> note_usage(usage), []}
   end
 
   def event(conversation, {:tool_call, call}),
@@ -833,8 +833,12 @@ defmodule Lemieux.Conversation do
 
   # Kept rather than announced: the status line belongs after the turn's
   # output, next to the prompt, not in the middle of it.
-  def event(conversation, {:context, context}),
-    do: note_unmeasured(%{conversation | context: context})
+  def event(conversation, {:context, context}) do
+    # The durable projection replaces the position, even while a child
+    # is still settling. Keep the front end's running usage across it.
+    context = %{context | live_usage: conversation.context.live_usage}
+    note_unmeasured(%{conversation | context: context})
+  end
 
   # Elixir mode is "the file tools are gone and `elixir` is here", not an exact
   # list. It was an exact list, and then delegation arrived beside `elixir` and
@@ -886,7 +890,7 @@ defmodule Lemieux.Conversation do
             measured_spent_usd: add_measured(conversation.measured_spent_usd, cost),
             unmeasured_requests: unmeasured_requests(conversation.unmeasured_requests, cost)
         }
-        |> note_cost_basis(usage)
+        |> note_usage(usage)
       else
         %{conversation | context: context}
       end
@@ -1744,7 +1748,31 @@ defmodule Lemieux.Conversation do
   defp unmeasured_requests(count, cost) when is_number(cost), do: count
   defp unmeasured_requests(count, _cost), do: count + 1
 
-  defp note_cost_basis(conversation, usage) do
+  defp token_total(conversation, usage) do
+    {input, output, complete} = Context.display_tokens(usage)
+
+    {previous_in, previous_out, previous_complete} =
+      conversation.context.live_usage.tokens || {0, 0, true}
+
+    {previous_in + input, previous_out + output, previous_complete and complete}
+  end
+
+  defp decimal_total(conversation, usage) do
+    # A floating-point subtotal like 0.1 + 0.2 can round up to $0.31.
+    # Keep decimal precision for presentation without touching the budget.
+    case usage["cost_usd"] || usage[:cost_usd] do
+      amount when is_number(amount) and amount >= 0 ->
+        Estimate.add(
+          conversation.context.live_usage.measured_decimal_usd || {0, 0},
+          Estimate.from_number(amount)
+        )
+
+      _ ->
+        conversation.context.live_usage.measured_decimal_usd
+    end
+  end
+
+  defp note_usage(conversation, usage) do
     bases =
       case usage["cost_basis"] do
         "api_equivalent" -> ["api_equivalent"]
@@ -1758,9 +1786,15 @@ defmodule Lemieux.Conversation do
         _none -> []
       end
 
+    live = %{
+      tokens: token_total(conversation, usage),
+      measured_decimal_usd: decimal_total(conversation, usage)
+    }
+
     %{
       conversation
-      | cost_bases: Enum.sort(Enum.uniq(conversation.cost_bases ++ bases)),
+      | context: %{conversation.context | live_usage: live},
+        cost_bases: Enum.sort(Enum.uniq(conversation.cost_bases ++ bases)),
         cost_references: Enum.uniq(conversation.cost_references ++ references)
     }
   end

@@ -48,8 +48,10 @@ defmodule Lemieux.Session.Core do
   # model, which is answering the same request again. Dropped here as well as
   # by `Lemieux.Compaction.applied/2` so a host's own compaction cannot resend it.
   def behavior_entries(state) do
-    Enum.reject(entries(state), fn entry ->
-      entry.type in [:harness_snapshot, :run_evidence, :guidance] or Compaction.partial?(entry)
+    Enum.reduce(state.reversed_entries, [], fn entry, kept ->
+      if entry.type in [:harness_snapshot, :run_evidence, :guidance] or Compaction.partial?(entry),
+        do: kept,
+        else: [entry | kept]
     end)
   end
 
@@ -139,14 +141,14 @@ defmodule Lemieux.Session.Core do
     # already written are still on disk.
     # What is written may refer to large values written before; what is kept
     # in memory, and sent to subscribers, is always the whole entry.
-    {stored, seen} = stored_form(entry, state.transcript_seen)
+    {entry, stored, writer} = stored_form(entry, state.transcript_writer)
 
     case Store.append(state.store, state.id, [stored]) do
       :ok ->
         %{
           state
           | reversed_entries: [entry | state.reversed_entries],
-            transcript_seen: seen,
+            transcript_writer: writer,
             next_seq: state.next_seq + 1,
             request_count: state.request_count + if(type == :request, do: 1, else: 0)
         }
@@ -158,8 +160,8 @@ defmodule Lemieux.Session.Core do
     end
   end
 
-  defp stored_form(entry, nil), do: {entry, nil}
-  defp stored_form(entry, seen), do: Dedup.compact(entry, seen)
+  defp stored_form(entry, nil), do: {entry, entry, nil}
+  defp stored_form(entry, writer), do: Dedup.append(entry, writer)
 
   def emit(state, event) do
     Subscribers.broadcast(state.subscribers, state.id, event)

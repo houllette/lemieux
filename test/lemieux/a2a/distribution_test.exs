@@ -71,6 +71,25 @@ defmodule Lemieux.A2A.DistributionTest do
       assert {:ok, ^task} = Distribution.get_task(agent, task.id)
     end
 
+    test "the selected tenant and history limits also apply over distribution", %{
+      agent: agent,
+      tmp_dir: tmp_dir
+    } do
+      :ok = serving(agent, tmp_dir, {:says, "done"}, tenant: "team")
+      opts = [tenant: "team", history_length: 0]
+
+      assert {:error, _} = Distribution.send_message(agent, "go", tenant: "someone-else")
+      assert {:ok, %{id: id, history: []}} = Distribution.send_message(agent, "go", opts)
+      assert {:ok, %{id: ^id, history: [_]}} = Distribution.get_task(agent, id, tenant: "team")
+      assert {:ok, %{history: []}} = Distribution.get_task(agent, id, opts)
+      assert {:ok, %{"tasks" => [%{"id" => ^id}]}} = Distribution.list_tasks(agent, %{}, opts)
+      assert {:error, _} = Distribution.list_tasks(agent, %{"tenant" => "other"}, opts)
+      assert {:error, "TaskNotCancelable" <> _} = Distribution.cancel_task(agent, id, opts)
+
+      assert {:error, "UnsupportedOperation" <> _} =
+               Distribution.operation(agent, :get_extended_agent_card, %{}, opts)
+    end
+
     test "a plain string is accepted as well as parts", %{agent: agent, tmp_dir: tmp_dir} do
       :ok = serving(agent, tmp_dir, {:says, "fine"})
 

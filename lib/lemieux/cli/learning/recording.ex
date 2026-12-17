@@ -5,6 +5,7 @@ defmodule Lemieux.CLI.Learning.Recording do
   alias Lemieux.Contract
   alias Lemieux.Provider
   alias Lemieux.Provider.Error
+  alias Lemieux.Request
   alias Lemieux.Session.Accounting
   alias Lemieux.Usage
 
@@ -24,13 +25,19 @@ defmodule Lemieux.CLI.Learning.Recording do
 
   @impl true
   def run(%{admission: {limiter, key, root}} = state, request, emit) do
+    # This physical call has no session snapshot to supply the byte count.
+    route = %{
+      limiter: limiter,
+      limit_key: key,
+      root_session_id: root,
+      input_bytes: Request.input_bytes(request)
+    }
+
     # Admission can wait. Check revocation inside its lease, immediately before
     # physical dispatch, rather than caching approval while in the queue.
     Accounting.run_provider(
       {__MODULE__, %{state | admission: nil}},
-      limiter,
-      key,
-      root,
+      route,
       request,
       %{},
       emit

@@ -27,6 +27,24 @@ defmodule Lemieux.Conversation.Estimate do
 
   def parse(_amount), do: :error
 
+  @doc "Preserves the shortest decimal representation before adding displayed costs."
+  @spec from_number(amount :: number()) :: t()
+  def from_number(amount) when is_integer(amount), do: {amount, 0}
+
+  def from_number(amount) do
+    {mantissa, exponent} =
+      case String.split(Float.to_string(amount), "e") do
+        [mantissa] -> {mantissa, 0}
+        [mantissa, exponent] -> {mantissa, String.to_integer(exponent)}
+      end
+
+    {:ok, {digits, scale}} = parse(mantissa)
+
+    if scale >= exponent,
+      do: {digits, scale - exponent},
+      else: {digits * Integer.pow(10, exponent - scale), 0}
+  end
+
   @doc "Adds two parsed amounts at their greatest precision."
   @spec add(left :: t(), right :: t()) :: t()
   def add({left, left_scale}, {right, right_scale}) do

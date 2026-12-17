@@ -20,6 +20,7 @@ defmodule Lemieux.Session.Requests do
   alias Lemieux.Session.Window
   alias Lemieux.Supervisor, as: Sup
   alias Lemieux.Telemetry
+  alias Lemieux.Tool.Descriptor
   alias Lemieux.Turn
 
   # A request made while startup servers are still connecting would tell the
@@ -168,18 +169,20 @@ defmodule Lemieux.Session.Requests do
     do:
       state
       |> Window.notice()
-      |> dispatch(%{request | tools: [], output_schema: aside.output_schema})
+      |> dispatch(%{request | tools: [], output_schema: aside.output_schema}, nil)
 
   # What the window is, and whether it leaves room, is said here rather than
   # when the session starts: see `Lemieux.Session.Window`.
   def dispatch_request(state, request) do
+    measurement = if state.compaction.auto_compaction?, do: Request.measure_input(request)
+
     state =
       state
       |> Window.notice()
       |> Compacting.prune_advice(request)
-      |> Compacting.verify_room(request)
+      |> Compacting.verify_room(request, measurement)
 
-    case Compacting.due?(state, request) do
+    case Compacting.due?(state, request, measurement) do
       :length_limited ->
         Compacting.stop_at_context_limit(state)
 
@@ -190,21 +193,25 @@ defmodule Lemieux.Session.Requests do
           |> Core.put_compaction(:trigger, trigger)
           |> Core.put_compaction(:forecast, forecast)
 
-        Compacting.start_compacting(state, nil) || dispatch(state, request)
+        Compacting.start_compacting(state, nil) || dispatch(state, request, measurement)
 
       false ->
-        dispatch(state, request)
+        dispatch(state, request, measurement)
     end
   end
 
-  defp dispatch(state, request) do
+  defp dispatch(state, request, measurement) do
     request = classify_input(state, request)
 
+    projection = Descriptor.project(request.tools)
+
     state =
-      state |> Audit.note_request_hook_outcome(request) |> Audit.prepare_harness_snapshot(request)
+      state
+      |> Audit.note_request_hook_outcome(request)
+      |> Audit.prepare_harness_snapshot(request, projection)
 
     case Accounting.reserve_request(state, request) do
-      {:ok, state} -> start_provider(state, request)
+      {:ok, state} -> start_provider(state, request, measurement, projection)
       {:error, payload} -> Accounting.budget_stop(state, payload)
     end
   end
@@ -245,7 +252,7 @@ defmodule Lemieux.Session.Requests do
     |> Prompts.finish_stop(:hook_failed)
   end
 
-  defp start_provider(state, request) do
+  defp start_provider(state, request, measurement, projection) do
     session = self()
     ref = make_ref()
     provider = state.provider
@@ -258,6 +265,8 @@ defmodule Lemieux.Session.Requests do
       RequestSnapshot.build(
         request,
         Audit.request_snapshot_opts(state,
+          tool_projection: projection,
+          measurement: measurement,
           retry: state.retry_note,
           id: Map.get_lazy(request.context, :request_id, &Lemieux.ID.generate/0)
         )
@@ -298,22 +307,25 @@ defmodule Lemieux.Session.Requests do
           })
     }
 
-    # Keep full history through hooks, budget admission and snapshotting.
-    # Only the request captured by the task can shed audit-only records.
+    # Keep the exact post-hook request here until admission. A task closure
+    # capturing it duplicates the entire history for every queued session,
+    # even if it is cancelled before a slot opens. The provider task still
+    # owns the lease, so a crash or cancellation releases it as before.
     request = Lemieux.Provider.task_request(provider, request)
-    route = provider_route(state)
+    params = request.params
+    route = state |> provider_route(request_snapshot) |> Map.delete(:execution)
+
+    fetch = fn -> GenServer.call(session, {:take_request, ref}, :infinity) end
 
     task =
       Task.Supervisor.async(Sup.task_supervisor(state.supervisor), fn ->
         OpenTelemetry.with_context(route.id, :turn, request_id, fn ->
-          Accounting.run_provider(
-            provider,
-            route.limiter,
-            route.limit_key,
-            route.root_session_id,
-            request,
+          Accounting.run_admitted(
+            route,
+            params,
             provider_metadata,
-            &send(session, {:provider_event, ref, &1})
+            &send(session, {:provider_event, ref, &1}),
+            fetch
           )
         end)
       end)
@@ -327,6 +339,7 @@ defmodule Lemieux.Session.Requests do
         turn_started_at: turn_started_at,
         first_delta_emitted?: false,
         task: task,
+        pending_dispatch: {provider, request},
         turns_taken: state.turns_taken + 1,
         request_cost_pending?: true
     }
@@ -336,14 +349,7 @@ defmodule Lemieux.Session.Requests do
     request = %{request | context: Map.put(request.context, :execution, route.execution)}
 
     OpenTelemetry.with_context(route.id, :compaction, request_id, fn ->
-      Compacting.summarise(
-        provider,
-        route.limiter,
-        route.limit_key,
-        route.root_session_id,
-        request,
-        metadata
-      )
+      Compacting.summarise(provider, route, request, metadata)
     end)
   end
 
@@ -351,9 +357,14 @@ defmodule Lemieux.Session.Requests do
   # named `state` copied the whole session into the task — every entry of the
   # transcript, every request snapshot — once per request, and once per tool
   # call when a wave ran them in parallel.
-  def provider_route(state) do
+  # Only the scalar measured for this dispatch crosses the process
+  # boundary. Provider.task_request/2 can drop audit records, which
+  # Request.input_bytes/1 already excludes from the provider input.
+  @spec provider_route(state :: map(), snapshot :: map()) :: map()
+  def provider_route(state, %{"input_bytes" => bytes}) do
     %{
       id: state.id,
+      input_bytes: bytes,
       execution: state.execution,
       limiter: state.provider_limiter,
       limit_key: Accounting.provider_limit_key(state),

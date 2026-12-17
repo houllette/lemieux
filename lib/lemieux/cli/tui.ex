@@ -665,24 +665,21 @@ defmodule Lemieux.CLI.TUI do
     options =
       boot_step(app, :model, "Resolve startup model", fn -> resolve_model(options, opts) end)
 
-    # The recent-session picker reads up to fifty transcripts. It needs no
-    # workspace or provider state, so overlap that disk work with harness
-    # preparation instead of making "Starting session..." wait for both in
-    # sequence. The result is still checked before the session becomes ready.
-    history =
-      Task.Supervisor.async_nolink(tasks, fn ->
-        boot_step(app, :history, "Read recent sessions", list_sessions)
-      end)
-
     # A route the start model is on — Ixway checking its instance and
     # catalogue, an extension's route doing its own discovery — asks over
     # HTTP. Start those requests before local workspace assembly so their
     # latency overlaps the work needed for every session.
     provider_task =
       Task.Supervisor.async_nolink(tasks, fn ->
-        boot_step(app, :provider, "Discover provider", fn ->
-          discover_startup_provider(options, opts)
-        end)
+        discovered =
+          boot_step(app, :provider, "Discover provider", fn ->
+            discover_startup_provider(options, opts)
+          end)
+
+        with {:ok, provider} <- discovered,
+             :ok <- boot_step(app, :catalog, "Load model catalog", &load_catalog/0) do
+          {:ok, provider}
+        end
       end)
 
     try do
@@ -699,8 +696,6 @@ defmodule Lemieux.CLI.TUI do
              boot_step(app, :harness, "Prepare harness", fn ->
                Runtime.prepare(options, Keyword.put(opts, :provider, provider))
              end),
-           {:ok, sessions} <-
-             Task.await(history, :infinity),
            {:ok, session} <-
              boot_step(app, :session, "Start session", fn ->
                started(Runtime.start(prepared, subscriber: subscribers(app, opts)))
@@ -715,7 +710,7 @@ defmodule Lemieux.CLI.TUI do
         ready =
           app_options(options, opts,
             harness: prepared.harness,
-            sessions: sessions,
+            refresh_sessions: true,
             list_sessions: list_sessions,
             list_resume_sessions: fn -> SessionIndex.recent(store, limit: :infinity) end,
             resume_session: resume_session(options, opts, prepared),
@@ -733,9 +728,19 @@ defmodule Lemieux.CLI.TUI do
         {:ok, session, ready}
       end
     after
-      Task.shutdown(history, :brutal_kill)
       Task.shutdown(provider_task, :brutal_kill)
     end
+  end
+
+  # The first query validates the whole bundled snapshot, even for a local
+  # model with an explicit window. Run it alongside workspace discovery.
+  # Otherwise the session's first snapshot or the screen's own model picker
+  # can spend seconds doing it. A query also respects a host's loaded catalog.
+  defp load_catalog do
+    _ = LLMDB.providers()
+    :ok
+  rescue
+    LLMDB.LoadError -> {:error, "could not load the model catalog"}
   end
 
   defp discover_startup_provider(options, opts) do

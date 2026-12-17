@@ -1,8 +1,7 @@
 defmodule Lemieux.A2A.JSONRPCTest do
   use ExUnit.Case, async: true
 
-  alias Lemieux.A2A.Card
-  alias Lemieux.A2A.JSONRPC
+  alias Lemieux.A2A.{Card, JSONRPC, Skill}
   alias Lemieux.A2A.Task, as: A2ATask
 
   describe "method names" do
@@ -54,6 +53,37 @@ defmodule Lemieux.A2A.JSONRPCTest do
 
       assert failure["error"]["code"] == -32_600
     end
+  end
+
+  test "accepts protobuf names within messages without rewriting application data" do
+    data = %{"task_id" => "data", "answer" => nil}
+
+    request = %{
+      "message" => %{
+        "message_id" => "once",
+        "role" => "ROLE_USER",
+        "parts" => [%{"media_type" => "application/json", "data" => data}],
+        "metadata" => data
+      },
+      "configuration" => %{"history_length" => "0", "return_immediately" => false}
+    }
+
+    run = fn params ->
+      JSONRPC.request(:send_message, params, "id")
+      |> JSONRPC.encode()
+      |> JSONRPC.dispatch(fn :send_message, payload -> {:ok, payload} end)
+    end
+
+    assert %{"result" => result} = run.(request)
+    assert result["message"]["messageId"] == "once"
+    assert result["message"]["parts"] == [%{"mediaType" => "application/json", "data" => data}]
+    assert result["message"]["metadata"] == data
+    assert result["configuration"] == %{"historyLength" => 0, "returnImmediately" => false}
+
+    assert %{"error" => %{"code" => -32_602}} =
+             run.(put_in(request, ["message", "messageId"], "different"))
+
+    assert {:error, _} = JSONRPC.decode(~S({"jsonrpc":"2.0","id":"1","id":"2"}))
   end
 
   describe "results and failures" do
@@ -143,6 +173,7 @@ defmodule Lemieux.A2A.JSONRPCTest do
 
     test "a card round-trips, with its interfaces as objects" do
       card = %Card{
+        skills: [Skill.text()],
         id: "agent-1",
         name: "the backend",
         description: "answers questions",
@@ -196,6 +227,7 @@ defmodule Lemieux.A2A.JSONRPCTest do
 
     test "encoded cards preserve the fields a peer needs to reach the agent" do
       card = %Card{
+        skills: [Skill.text()],
         name: "backend",
         description: "answers repository questions",
         interfaces: [{:jsonrpc, "https://example.com/a2a"}]

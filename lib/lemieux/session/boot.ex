@@ -282,8 +282,8 @@ defmodule Lemieux.Session.Boot do
            # to a thousand entries would otherwise walk the whole transcript twice
            # per entry.
            reversed_entries: Enum.reverse(entries),
-           transcript_seen:
-             if(Keyword.get(opts, :transcript_dedup, true), do: Dedup.seen(entries)),
+           transcript_writer:
+             if(Keyword.get(opts, :transcript_dedup, true), do: Dedup.writer(entries)),
            next_seq: length(entries),
            recorded_config: recorded,
            turn: nil,

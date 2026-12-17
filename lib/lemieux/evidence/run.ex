@@ -143,12 +143,11 @@ defmodule Lemieux.Evidence.Run do
     snapshot = Map.get(attrs, :harness_snapshot, Map.get(attrs, "harness_snapshot"))
 
     with :ok <- verify_snapshot(snapshot) do
-      attrs = Contract.json(attrs)
-      transcript_bytes = Enum.map_join(entries, "\n", &Entry.encode!/1)
+      attrs = attrs |> Map.drop([:harness_snapshot, "harness_snapshot"]) |> Contract.json()
       scope = Map.get(attrs, "scope", %{})
 
       transcript =
-        ArtifactReference.from_bytes("transcript", transcript_bytes,
+        ArtifactReference.from_chunks("transcript", transcript_chunks(entries),
           id: "transcript_" <> Map.fetch!(attrs, "id"),
           media_type: "application/x-ndjson",
           content_schema: "lemieux-transcript/v2",
@@ -160,7 +159,6 @@ defmodule Lemieux.Evidence.Run do
       usage = usage_fact(usages)
       cost = cost_fact(usages, entries)
       artifacts = [transcript | Map.get(attrs, "artifacts", [])]
-      snapshot = Map.fetch!(attrs, "harness_snapshot")
 
       evidence_attrs = %{
         "id" => Map.fetch!(attrs, "id"),
@@ -260,13 +258,19 @@ defmodule Lemieux.Evidence.Run do
   def verify_transcript(run, entries) when is_map(run) and is_list(entries) do
     with :ok <- verify(run) do
       ids = run["transcript"]["entry_ids"]
-      decoded = Enum.map(entries, &decode_entry/1)
-      selected = Enum.filter(decoded, &(&1.id in ids))
+      wanted = MapSet.new(ids)
+
+      selected =
+        for entry <- entries,
+            decoded = decode_entry(entry),
+            MapSet.member?(wanted, decoded.id),
+            do: decoded
+
       artifact = Enum.find(run["artifacts"], &(&1["id"] == run["transcript"]["artifact_id"]))
 
       with true <- Enum.map(selected, & &1.id) == ids,
            {:ok, reference} <- ArtifactReference.from_map(artifact) do
-        ArtifactReference.verify_bytes(reference, Enum.map_join(selected, "\n", &Entry.encode!/1))
+        ArtifactReference.verify_chunks(reference, transcript_chunks(selected))
       else
         _invalid -> {:error, :invalid_transcript_source}
       end
@@ -276,6 +280,13 @@ defmodule Lemieux.Evidence.Run do
   end
 
   def verify_transcript(_run, _entries), do: {:error, :invalid_transcript_source}
+
+  # Exactly Enum.map_join(entries, "\n", &Entry.encode!/1), with no
+  # trailing newline. The digest covers expanded entries, so even a short
+  # file can otherwise require a second, much larger binary at turn end.
+  defp transcript_chunks(entries) do
+    entries |> Stream.map(&Entry.encode!/1) |> Stream.intersperse("\n")
+  end
 
   defp decode_entry(%Entry{} = entry), do: entry
   defp decode_entry(entry), do: Entry.decode!(JSON.encode!(entry))
@@ -553,7 +564,9 @@ defmodule Lemieux.Evidence.Run do
   defp artifact_map(%ArtifactReference{} = reference), do: ArtifactReference.to_map(reference)
   defp artifact_map(reference) when is_map(reference), do: Contract.json(reference)
 
-  defp snapshot_reference(%Snapshot{} = snapshot) do
+  @doc false
+  @spec snapshot_reference(snapshot :: Snapshot.t() | map()) :: map()
+  def snapshot_reference(%Snapshot{} = snapshot) do
     %{
       "id" => snapshot.id,
       "semantic_sha256" => snapshot.semantic_sha256,
@@ -561,7 +574,7 @@ defmodule Lemieux.Evidence.Run do
     }
   end
 
-  defp snapshot_reference(reference) when is_map(reference) do
+  def snapshot_reference(reference) when is_map(reference) do
     Map.take(reference, ~w(id semantic_sha256 manifest_sha256))
   end
 

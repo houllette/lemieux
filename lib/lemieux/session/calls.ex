@@ -42,6 +42,17 @@ defmodule Lemieux.Session.Calls do
                 (is_tuple(request) and elem(request, 0) == :set_tool_access)),
       do: {:noreply, %{state | mcp_waiters: [{request, from} | state.mcp_waiters]}}
 
+  # A cancellation can beat this call to the mailbox. Only the supervised
+  # task for this particular turn may take the prepared request, once.
+  def call(
+        {:take_request, ref},
+        {pid, _tag},
+        %{turn_ref: ref, task: %Task{pid: pid}, pending_dispatch: {provider, request}} = state
+      ),
+      do: {:reply, {:ok, provider, request}, %{state | pending_dispatch: nil}}
+
+  def call({:take_request, _stale}, _from, state), do: {:reply, {:error, :cancelled}, state}
+
   def call(:contribution_context, _from, state),
     do: {:reply, {state.contribution_runtime, Boot.contribution_context(state)}, state}
 
@@ -669,17 +680,14 @@ defmodule Lemieux.Session.Calls do
   def call({:prompt, text, contexts, opts}, from, state),
     do: call({:prompt, text, contexts, opts, nil}, from, state)
 
-  def call({:prompt, text, contexts, opts, relay}, from, state) do
+  def call({:prompt, text, contexts, opts, waiter}, {caller, _tag} = from, state) do
     {literal?, opts} = Keyword.pop(opts, :literal, false)
 
     with false <- Core.busy?(state),
          true <- is_boolean(literal?),
          opts = if(literal?, do: Keyword.put_new(opts, :authored_ranges, []), else: opts),
          {:ok, attestation} <- Input.attest(state, from, :prompt, text, opts) do
-      state =
-        if is_pid(relay),
-          do: %{state | subscribers: Subscribers.add(state.subscribers, relay)},
-          else: state
+      state = %{state | subscribers: Subscribers.watch(state.subscribers, caller, waiter)}
 
       OpenTelemetry.bind_prompt_parent(state.id, contexts)
       Prompts.start_prompt_hook(state, from, text, attestation, literal?)
@@ -826,6 +834,9 @@ defmodule Lemieux.Session.Calls do
         {:reply, :ok, state}
     end
   end
+
+  def cast({:end_wait, tag}, state),
+    do: {:noreply, %{state | subscribers: Subscribers.unwatch(state.subscribers, tag)}}
 
   def cast({:publish_subagent_event, event}, state),
     do: {:noreply, Diagnostics.child(state, event)}

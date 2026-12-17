@@ -72,6 +72,11 @@ defmodule Lemieux.BackgroundCompletionTest do
     %{runtime: runtime, parent: parent, dir: dir}
   end
 
+  test "cancellation is idempotent when a peer guard outlives its runtime", %{runtime: runtime} do
+    :ok = stop_supervised(Lemieux.Supervisor)
+    assert :ok = Completion.cancel(runtime, "finished")
+  end
+
   defp spawn_child(ctx, limit \\ 5, turns \\ 10) do
     provider =
       Map.get_lazy(ctx, :provider, fn ->

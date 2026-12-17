@@ -477,7 +477,7 @@ links to the docs, issues and questions at the end.
 | `/subagents [on \| off]` | Offer or withhold the [repository scout](#delegated-repository-investigation) for this session |
 | `/tools` | Open the tools tray: filter local and MCP tools, inspect their descriptions, and toggle them while idle |
 | `/mcp` | Open the MCP server panel; `/mcp list`, `add PATH`, `remove NAME` and `reconnect [NAME]` are the text forms |
-| `/prompts` | List the prompts your MCP servers offer; each runs as `/mcp__SERVER__PROMPT [ARGS]` |
+| `/prompts` | Browse [MCP prompts](mcp.md#prompts-and-resources) and insert `/mcp__SERVER__PROMPT` for editing |
 | `/name [TEXT]` | Show or change the session's label on screen, until you quit |
 | `/color [COLOUR]` | Show or change the accent colour |
 | `/theme [NAME]` | Show or switch the palette: `dark`, `light`, `mono` or one of yours |

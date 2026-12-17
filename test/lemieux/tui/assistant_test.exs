@@ -54,8 +54,15 @@ defmodule Lemieux.TUI.AssistantTest do
         |> info({:tool_delta, %{call_id: "call", text: "Hello"}})
         |> info({:entry, entry})
 
-      assert [{:tool_output, "call", _, _, "Hello"} | lines] = live.lines
-      assert lines == replay(live, [entry])
+      assert [
+               {:tool_output, "call", _, _, "Hello"},
+               {:tool_heading, "call", :run, "Running", _, _} | _
+             ] = live.lines
+
+      result =
+        Entry.new(:tool_result, %{"name" => "bash", "call_id" => "call", "output" => "Hello"})
+
+      assert info(live, {:entry, result}).lines == replay(live, [entry, result])
     end
   end
 

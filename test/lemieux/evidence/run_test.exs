@@ -70,6 +70,56 @@ defmodule Lemieux.Evidence.RunTest do
     assert {:ok, ^run} = run |> Run.encode!() |> Run.decode()
   end
 
+  test "streamed transcript evidence matches canonical bytes across entry and UTF-8 boundaries" do
+    snapshot = Snapshot.build(Request.new("test:model", tools: Lemieux.Tools.default()))
+
+    attrs = %{
+      id: "run-bytes",
+      created_at: "2026-01-01T00:00:00Z",
+      model: "test:model",
+      stop_reason: :stop,
+      correlations: %{session_id: "s", root_session_id: "s", run_id: "run-bytes"},
+      harness_snapshot: snapshot
+    }
+
+    first = Entry.new(:user, %{"text" => "test\nexample"})
+
+    second =
+      Entry.new(:assistant, %{"text" => String.duplicate("é 🎵", 256_000)}, parent: first, seq: 1)
+
+    for entries <- [[], [first], [first, second]] do
+      assert {:ok, run} = Run.from_entries(entries, attrs)
+
+      assert {:ok, ^run} =
+               Run.from_entries(entries, %{
+                 attrs
+                 | harness_snapshot: Run.snapshot_reference(snapshot)
+               })
+
+      [artifact] = run.artifacts
+
+      assert :ok =
+               ArtifactReference.verify_bytes(
+                 artifact,
+                 Enum.map_join(entries, "\n", &Entry.encode!/1)
+               )
+
+      assert :ok = Run.verify_transcript(run, entries)
+    end
+
+    assert {:ok, run} = Run.from_entries([first, second], attrs)
+    assert {:error, :invalid_transcript_source} = Run.verify_transcript(run, [second, first])
+
+    assert {:error, :invalid_transcript_source} =
+             Run.verify_transcript(run, [first, first, second])
+
+    assert {:error, :size_mismatch} =
+             Run.verify_transcript(run, [first, %{second | payload: %{}}])
+
+    assert {:error, :digest_mismatch} =
+             Run.verify_transcript(run, [%{first | payload: %{"text" => "TEST\nexample"}}, second])
+  end
+
   test "canceled and missing evidence remains an observation with explicit unknowns" do
     snapshot = Snapshot.build(Request.new("test:model"))
     entries = [Entry.new(:cancelled, %{"reason" => "operator"})]

@@ -120,6 +120,10 @@ defmodule Lemieux.Context do
           planning_window: pos_integer() | nil,
           compact_at: float() | nil,
           price_compaction?: boolean(),
+          live_usage: %{
+            tokens: {non_neg_integer(), non_neg_integer(), boolean()} | nil,
+            measured_decimal_usd: {non_neg_integer(), non_neg_integer()} | nil
+          },
           cache_reporting: map(),
           cache_coverage: map(),
           fraction: float() | nil,
@@ -165,6 +169,9 @@ defmodule Lemieux.Context do
             planning_window: nil,
             compact_at: nil,
             price_compaction?: false,
+            # A conversation can see usage before the corresponding durable
+            # entry. Its display totals are independent of spend and limits.
+            live_usage: %{tokens: nil, measured_decimal_usd: nil},
             cache_reporting: %{},
             cache_coverage: %{},
             fraction: nil,
@@ -568,6 +575,19 @@ defmodule Lemieux.Context do
 
     input = Map.get(usage, "input_tokens")
     is_number(input) and input >= 0 and reported?
+  end
+
+  # The display sees direct usage before the durable :context projection.
+  # Count each usage event once, with the same additive classes as spent/1.
+  @doc false
+  @spec display_tokens(usage :: map()) :: {non_neg_integer(), non_neg_integer(), boolean()}
+  def display_tokens(usage) do
+    counts = breakdown(usage)
+
+    complete =
+      measured_usage?(usage) and is_number(usage["output_tokens"]) and usage["output_tokens"] >= 0
+
+    {token_total(counts) - counts.output, counts.output, complete}
   end
 
   defp breakdown(usage) do

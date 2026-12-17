@@ -876,7 +876,15 @@ defmodule Lemieux.SessionCompactionTest do
       assert %{"summary_finish_reason" => "length", "recovery" => "shorter_summary"} =
                failure.payload
 
-      assert failure.payload["summary_request"]["input_bytes"] > 1_000
+      measured =
+        for %{type: :request, payload: %{"kind" => "compaction"} = payload} <-
+              Session.snapshot(session).entries,
+            do: payload["input_bytes"]
+
+      assert measured == Enum.map([first, retry], &Request.input_bytes/1)
+      assert [failed_size, retry_size] = measured
+      assert failed_size > 1_000 and failed_size != retry_size
+      assert failure.payload["summary_request"]["input_bytes"] == failed_size
       assert failure.usage["output_tokens"] == 8_192
     end
 

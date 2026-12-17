@@ -11,6 +11,18 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.TranscriptSpacing
     alias Lemieux.TUI.Window
 
+    # Depth is measured from the bottom. If the live strip takes another
+    # row, keep the top row in place by moving the bottom up one as well.
+    @doc false
+    @spec hold_viewport(reply :: tuple(), previous :: map()) :: tuple()
+    def hold_viewport({:noreply, %{scroll: scroll} = state}, %{scroll: before} = previous)
+        when before > 0 and scroll > 0 do
+      delta = Screen.visible(previous) - Screen.visible(state)
+      {:noreply, %{state | scroll: max(scroll + delta, 0)}}
+    end
+
+    def hold_viewport(reply, _previous), do: reply
+
     # Streamed text extends the answer being written: the fragments are arbitrary,
     # and one row each would be unreadable. A fragment's own newlines are the model's
     # though — the paragraphs of the answer — so concatenating through them would

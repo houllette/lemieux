@@ -112,7 +112,7 @@ defmodule Lemieux.Session.State do
   #   * `clock` is where the session's timers and deadlines come from —
   #     `Lemieux.Clock`; nil is the real one.
   #   * `store_lock` is the claim `Lemieux.Store.lock/2` returned, released in
-  #     `terminate/2`; `transcript_seen` the digests of the large values already
+  #     `terminate/2`; `transcript_writer` tracks repeats of large values already
   #     written in full (`Lemieux.Transcript.Dedup`), or nil when the host
   #     turned references off; `request_count` is how many `:request` entries the
   #     transcript holds, kept as a count because the budget and the compaction
@@ -152,7 +152,7 @@ defmodule Lemieux.Session.State do
     job_tool_leases: %{},
     store: nil,
     store_lock: nil,
-    transcript_seen: nil,
+    transcript_writer: nil,
     clock: nil,
     request_count: 0,
     context_window_fallback: nil,
@@ -230,6 +230,7 @@ defmodule Lemieux.Session.State do
     turn_started_at: nil,
     first_delta_emitted?: false,
     task: nil,
+    pending_dispatch: nil,
     hook_task: nil,
     stop_hook_active: false,
     turns_taken: 0,

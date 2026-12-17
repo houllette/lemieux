@@ -156,6 +156,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.PlanInspector
     alias Lemieux.TUI.Pointer
     alias Lemieux.TUI.ProgramStatus
+    alias Lemieux.TUI.PromptPicker
     alias Lemieux.TUI.QuestionInteraction
     alias Lemieux.TUI.QuestionSelection
     alias Lemieux.TUI.Renderer
@@ -994,6 +995,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp route_info({:tasks_tick, session, token}, state),
       do: {:noreply, TaskPanel.tick(state, session, token)}
 
+    defp route_info({:prompt_picker_result, session, token, result}, state),
+      do: {:noreply, PromptPicker.loaded(state, session, token, result)}
+
     defp route_info({:tools_panel_result, session, token, result}, state),
       do: {:noreply, ToolsPanel.answer(state, session, token, result)}
 
@@ -1117,6 +1121,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp route_info({:resume_result, _reference, {:ok, details, sessions}}, state),
       do: {:noreply, Lifecycle.switched(state, details, sessions, "resumed")}
+
+    defp route_info({:recent_sessions, session, sessions}, %__MODULE__{session: session} = state) do
+      models = for %{model: model} <- sessions, is_binary(model), do: model
+      recent = Enum.uniq(state.catalog.recent_models ++ models)
+
+      {:noreply,
+       %{
+         state
+         | resume: %{state.resume | sessions: sessions},
+           catalog: %{state.catalog | recent_models: recent}
+       }}
+    end
+
+    defp route_info({:recent_sessions, _, _}, state), do: {:noreply, state}
 
     defp route_info({:resume_picker_index, ref, result}, state),
       do: {:noreply, ResumePicker.loaded(state, ref, result)}

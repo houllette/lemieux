@@ -20,8 +20,8 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
 
     `depth` is the row's distance from the newest row of the transcript, as
     `Lemieux.TUI.Window.view/5` reports it: depth `0` is the newest wrapped
-    row, and larger is further back. `column` is counted in graphemes, which
-    is what `Lemieux.TUI.RichText` wraps by.
+    row, and larger is further back. `column` counts terminal cells. Both
+    painting and copying include the whole grapheme at either endpoint.
 
     Storing the screen row instead is the obvious thing and it makes a
     selection that only means anything until the next frame. Scrolling moves
@@ -33,10 +33,8 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
     drag can start, scroll a page, and finish somewhere the pane was not
     showing when it began.
 
-    What depth cannot absorb is rows *removed* from the middle — a tool
-    result replacing its own placeholder rows — because how far that moves a
-    point depends on where the point was. `Lemieux.TUI` drops the selection
-    there rather than guessing.
+    A splice adjusts the depth of points above it. Only a replacement
+    intersecting selected text invalidates the selection.
 
     ## Views, not lines
 
@@ -281,10 +279,26 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
       {line |> plain() |> slice(from, to) |> String.trim_trailing(), false}
     end
 
-    defp slice(text, from, :end), do: String.slice(text, from..-1//1)
-    defp slice(text, from, to), do: String.slice(text, from..to//1)
+    defp slice(text, from, :end), do: String.slice(text, cell_index(text, from)..-1//1)
+
+    defp slice(text, from, to),
+      do: String.slice(text, cell_index(text, from)..cell_index(text, to)//1)
 
     defp plain(%Line{spans: spans}), do: Enum.map_join(spans, & &1.content)
+
+    defp restyle(%{copy: :decoration} = line, _from, _to, _style), do: line
+
+    # A displayed tab is one source character, just like a wide glyph.
+    defp restyle(%{copy: %{cells: cells}} = line, from, to, style) do
+      {spans, _column} =
+        Enum.map_reduce(cells, 0, fn cell, column ->
+          selected = column + cell.width > from and (to == :end or column <= to)
+          paint = if selected, do: merge(cell.style, style), else: cell.style
+          {Span.new(cell.display, style: paint), column + cell.width}
+        end)
+
+      %{line | spans: spans}
+    end
 
     defp restyle(%Line{spans: spans} = line, from, to, style) do
       {restyled, _column} =

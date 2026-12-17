@@ -361,6 +361,10 @@ defmodule Lemieux.Session do
     * `:id` — the session id, defaulting to a fresh `Lemieux.ID`. A host that
       has its own identifiers passes one.
     * `:supervisor` — the mounted `Lemieux.Supervisor`'s name.
+    * `:hibernate_after` — after this many milliseconds without a message,
+      OTP compacts the session heap. Defaults to 60,000. The next message
+      wakes the session, including a provider response or a deadline.
+      Use `:infinity` to avoid the extra collections on sleep and wake.
     * `:subscriber` — a pid or list of pids to send events to, or `nil`.
     * `:system` — the system prompt, defaulting to `Lemieux.Prompt.default/0`.
     * `:params` — generation parameters passed through to the provider.
@@ -667,7 +671,8 @@ defmodule Lemieux.Session do
       GenServer.start_link(
         __MODULE__,
         Keyword.merge(opts, id: id, supervisor: supervisor),
-        name: name
+        name: name,
+        hibernate_after: Lemieux.Hibernation.after_ms!(opts)
       )
 
     # Bind only after init succeeds: a rejected child must not leave a parent
@@ -1214,8 +1219,8 @@ defmodule Lemieux.Session do
   The call an embedder usually wants: `prompt/2` returns as soon as a turn has
   started and leaves the rest to a subscriber, which is the right shape for a
   screen and too much ceremony for a job that wants an answer. This subscribes
-  a private collector before prompting, so nothing is missed and the caller's
-  mailbox receives nothing, and returns when `{:finished, _}` arrives:
+  privately as the prompt starts and returns when `{:finished, _}` arrives.
+  The wait leaves no subscription or tagged events in the caller's mailbox:
 
     * `:text` — the last assistant answer's text, `""` when there was none;
     * `:stop_reason` — what `{:finished, _}` carried;

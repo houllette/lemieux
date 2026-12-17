@@ -351,7 +351,7 @@ defmodule Lemieux.TUI.ViewTest do
       state =
         info(tui(), {:subagent, ["root", "child"], {:usage, %{"input_tokens" => 9_000}}})
 
-      assert screen(state) =~ "session 9.0k tok"
+      assert screen(state) =~ "partial 9.0k in"
     end
 
     test "reports where the session stands once there is anything to report" do

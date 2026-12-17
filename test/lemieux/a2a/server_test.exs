@@ -195,6 +195,24 @@ defmodule Lemieux.A2A.ServerTest do
     assert Process.alive?(pid)
   end
 
+  test "text streaming creates one artifact, appends deltas, and closes it before the final status",
+       context do
+    {pid, _} = server(context, [Scripted.complete("", fragments: ["one", "two"])])
+    opts = [server: pid, principal: "client", version: "1.0"]
+    params = %{"message" => Message.new("ask")}
+    assert {:ok, first} = Handler.request(:send_streaming_message, params, opts)
+    frames = Handler.responses(first, opts) |> Enum.to_list()
+    assert List.last(frames)["statusUpdate"]["status"]["state"] == "TASK_STATE_COMPLETED"
+    chunks = for %{"artifactUpdate" => chunk} <- frames, do: chunk
+    assert [%{"append" => false, "lastChunk" => false} | rest] = chunks
+    assert Enum.all?(rest, & &1["append"])
+    assert Enum.count(chunks, & &1["lastChunk"]) == 1
+    assert List.last(chunks)["lastChunk"]
+    assert [id] = Enum.uniq(Enum.map(chunks, & &1["artifact"]["artifactId"]))
+    assert id == first["task"]["id"] <> ":0"
+    assert Enum.map_join(chunks, "", &hd(&1["artifact"]["parts"])["text"]) == "onetwo"
+  end
+
   test "multiple subscribers receive updates and disconnect cleanly", context do
     {pid, _} = server(context, [[{:delay, 100}, {:text_delta, "hello"}, {:done, :stop}]])
     assert {:ok, task} = immediate(pid, "hello", stream: self())
@@ -231,6 +249,113 @@ defmodule Lemieux.A2A.ServerTest do
     assert {:ok, %A2ATask{state: :failed}} = Server.get_task(task.id, server: pid)
   end
 
+  test "a mounted server advertises only its own tenant and a compatible version", c do
+    for {invalid, n} <-
+          Enum.with_index([
+            [],
+            [:malformed],
+            [{:jsonrpc, "https://example.org", %{"tenant" => "wrong"}}],
+            [{:grpc, "https://example.org", %{"protocolVersion" => "0.3"}}],
+            [{:http_json, "https://example.org", %{"url" => "https://unexpected.example.org"}}]
+          ]) do
+      assert {:error, {{:invalid_a2a_option, :interfaces}, _}} =
+               start_supervised({Server, [server_name: nil, tenant: "team", interfaces: invalid]},
+                 id: n
+               )
+    end
+
+    {pid, _} =
+      server(c, [],
+        tenant: "team",
+        interfaces: [{:jsonrpc, "https://example.org", %{"protocolVersion" => "1.0.1"}}]
+      )
+
+    assert {:ok, card} = Server.card(server: pid)
+    assert {:ok, "https://example.org", opts} = Card.select(card)
+    assert opts[:tenant] == "team"
+  end
+
+  test "concurrent sends and streaming retries share a reservation and recover the same task",
+       c do
+    dir = Path.join(c.dir, "journal")
+
+    {pid, provider} =
+      server(c, [Scripted.complete("first"), Scripted.complete("second")], task_directory: dir)
+
+    message = Message.new("hello")
+    opts = [server: pid, principal: "alice", version: "1.0"]
+
+    ids =
+      1..8
+      |> Task.async_stream(fn n ->
+        body =
+          JSONRPC.request(:send_message, %{"message" => message}, to_string(n))
+          |> JSONRPC.encode()
+
+        Handler.dispatch(body, opts)["result"]["task"]["id"]
+      end)
+      |> Enum.map(fn {:ok, id} -> id end)
+
+    assert [id] = Enum.uniq(ids)
+    assert is_binary(id)
+    assert {:ok, other} = ask(pid, message, principal: "bob")
+    refute other.id == id
+
+    assert {:error, "InvalidParams", _} =
+             immediate(pid, Map.put(message, "taskId", other.id), principal: "alice")
+
+    assert {:error, "InvalidParams", _} =
+             immediate(pid, %{message | "parts" => [%{"text" => "changed"}]}, principal: "alice")
+
+    assert length(Scripted.requests(provider)) == 2
+    assert :sys.get_state(pid).admitted == 16
+    stop_supervised!(Server)
+    {recovered, unused} = server(c, [], task_directory: dir)
+
+    body =
+      JSONRPC.request(:send_streaming_message, %{"message" => message}, "retry")
+      |> JSONRPC.encode()
+
+    assert %{
+             "result" => %{
+               "task" => %{"id" => ^id, "status" => %{"state" => "TASK_STATE_COMPLETED"}}
+             }
+           } =
+             Handler.open_stream(body, server: recovered, principal: "alice", version: "1.0")
+
+    assert Scripted.requests(unused) == []
+  end
+
+  test "an accepted answer cannot answer a later questionnaire or replay after recovery", c do
+    dir = Path.join(c.dir, "journal")
+
+    second =
+      List.update_at(question(), 0, fn {:tool_call, call} -> {:tool_call, %{call | id: "q2"}} end)
+
+    {pid, provider} =
+      server(c, [question(), second, Scripted.complete("ok")],
+        tools: [Lemieux.Tools.AskUser],
+        task_directory: dir
+      )
+
+    assert {:ok, task} = ask(pid, "ask twice")
+
+    answer =
+      Message.new(%{
+        "taskId" => task.id,
+        "parts" => [%{"data" => %{"answers" => [%{"text" => "prod"}, %{"text" => "v1"}]}}]
+      })
+
+    assert {:ok, %{state: :input_required} = pending} = ask(pid, answer)
+    assert {:ok, ^pending} = ask(pid, answer)
+    assert length(Scripted.requests(provider)) == 2
+    assert {:ok, %{state: :completed}} = ask(pid, Map.delete(answer, "messageId"))
+    stop_supervised!(Server)
+    {recovered, unused} = server(c, [], task_directory: dir)
+    assert {:ok, %{state: :completed}} = ask(recovered, answer)
+    assert Scripted.requests(unused) == []
+  end
+
   test "journal recovery preserves ownership and fails lost executions without replay", context do
     directory = Path.join(context.dir, "journal")
 
@@ -240,7 +365,8 @@ defmodule Lemieux.A2A.ServerTest do
         max_total_requests: 8
       )
 
-    assert {:ok, task} = immediate(pid, "hello", principal: "alice")
+    message = Message.new("hello")
+    assert {:ok, task} = immediate(pid, message, principal: "alice")
     GenServer.stop(pid)
     stop_supervised(Server)
 
@@ -253,6 +379,7 @@ defmodule Lemieux.A2A.ServerTest do
     assert {:ok, failed} = Server.get_task(task.id, server: recovered, principal: "alice")
     assert failed.state == :failed
     assert failed.message =~ "restart"
+    assert {:ok, ^failed} = ask(recovered, message, principal: "alice")
     assert {:error, _} = Server.get_task(task.id, server: recovered, principal: "bob")
     assert {:error, "UnsupportedOperation", _} = immediate(recovered, "new task")
     assert length(Scripted.requests(provider)) <= 1
@@ -266,10 +393,11 @@ defmodule Lemieux.A2A.ServerTest do
         retention_ms: 1
       )
 
-    assert {:ok, first} = ask(pid, "one")
+    message = Message.new("one")
+    assert {:ok, first} = ask(pid, message)
     Process.sleep(5)
     assert {:error, _} = Server.get_task(first.id, server: pid)
-    assert {:ok, second} = ask(pid, "two")
+    assert {:ok, second} = ask(pid, message)
     refute second.id == first.id
   end
 
@@ -300,19 +428,32 @@ defmodule Lemieux.A2A.ServerTest do
              "code"
            ] == -32_009
 
-    assert Handler.dispatch(body, server: pid, principal: "alice")["result"]["task"]["status"][
+    for version <- [nil, "", "0.3", "1.1", "1.0.1.0"] do
+      assert Handler.dispatch(body, server: pid, principal: "alice", version: version)["error"][
+               "code"
+             ] == -32_009
+    end
+
+    assert Handler.dispatch(body, server: pid, principal: "alice")["error"]["code"] == -32_009
+
+    assert Handler.dispatch(body, server: pid, principal: "alice", version: "1.0.1")["result"][
+             "task"
+           ]["status"][
              "state"
            ] == "TASK_STATE_COMPLETED"
 
     body = JSONRPC.request(:get_extended_agent_card, %{}, "2") |> JSONRPC.encode()
-    assert Handler.dispatch(body, server: pid, principal: "alice")["error"]["code"] == -32_007
+
+    assert Handler.dispatch(body, server: pid, principal: "alice", version: "1.0")["error"][
+             "code"
+           ] == -32_004
   end
 
   test "cards omit operator route and absolute paths and have valid defaults", context do
     {pid, _} = server(context, [], harness: %Lemieux.Harness{tools: []})
     assert {:ok, card} = Server.card(server: pid)
     assert is_binary(card.name)
-    assert card.skills == []
+    assert [%{id: "text", tags: ["text"]}] = card.skills
     encoded = Card.to_json(card) |> JSON.encode!()
     refute encoded =~ context.dir
     refute encoded =~ "test:model"
@@ -336,15 +477,323 @@ defmodule Lemieux.A2A.ServerTest do
     assert unknown.metadata["lemieux"]["usage_complete"] == false
   end
 
+  test "list cursor tracks status time even when the older task finishes last", context do
+    {pid, _} =
+      server(context, [question(), Scripted.complete("done")], tools: [Lemieux.Tools.AskUser])
+
+    assert {:ok, pending} = ask(pid, "one")
+    assert {:ok, other} = ask(pid, "two")
+    assert {:ok, last} = Server.cancel_task(pending.id, server: pid)
+    assert {:ok, %{"tasks" => [first, second]}} = Server.list_tasks(%{}, server: pid)
+    assert [first["id"], second["id"]] == [last.id, other.id]
+
+    filter = %{"statusTimestampAfter" => last.timestamp}
+    assert {:ok, %{"tasks" => [only]}} = Server.list_tasks(filter, server: pid)
+    assert only["id"] == last.id
+
+    assert {:error, _} =
+             Server.list_tasks(%{"statusTimestampAfter" => "2020-05-01T01:00:00+01:00"},
+               server: pid
+             )
+  end
+
+  test "wire history ignores unknown fields and preserves application metadata", context do
+    {pid, _} = server(context, [Scripted.complete("done")])
+
+    message =
+      Message.new(%{
+        message_id: "mine",
+        parts: [%{text: "hi", future: 1}],
+        future: "unused",
+        metadata: %{"custom_key" => "kept"}
+      })
+
+    body = JSONRPC.request(:send_message, %{"message" => message}, 1) |> JSONRPC.encode()
+    opts = [server: pid, principal: "agent", version: "1.0"]
+    task = Handler.dispatch(body, opts)["result"]["task"]
+    assert [entry] = task["history"]
+    assert entry["messageId"] == "mine"
+    refute Map.has_key?(entry, "future")
+    assert entry["parts"] == [%{"text" => "hi"}]
+    assert entry["metadata"]["custom_key"] == "kept"
+    assert task["metadata"]["lemieux"]["requestsStarted"] == 1
+    assert Map.has_key?(task["metadata"]["lemieux"]["usage"], "inputTokens")
+    assert {:ok, decoded} = A2ATask.from_json(task)
+    assert decoded.metadata["lemieux"]["requests_started"] == 1
+  end
+
+  test "a direct reply is a single Message, idempotent and scoped, with no task or reservation",
+       context do
+    dir = Path.join(context.dir, "replies")
+
+    callback = fn message, info ->
+      assert info.principal == "alice"
+      assert info.metadata == %{"hint" => "test"}
+      assert info.extensions == ["urn:example"]
+      {:message, Message.agent(Message.text(message))}
+    end
+
+    extra = [
+      task_directory: dir,
+      prepare_message: callback,
+      extensions: [%{"uri" => "urn:example"}]
+    ]
+
+    {pid, provider} = server(context, [], extra)
+    message = Message.new("short")
+    params = %{"message" => message, "metadata" => %{"hint" => "test"}}
+
+    opts = [
+      server: pid,
+      principal: "alice",
+      version: "1.0",
+      extensions: ["urn:example", "urn:other"]
+    ]
+
+    assert {:ok, %{"message" => direct} = first} =
+             Handler.request(:send_streaming_message, params, opts)
+
+    assert [^first] = Enum.to_list(Handler.responses(first, opts))
+    assert is_binary(direct["contextId"])
+    refute Map.has_key?(direct, "taskId")
+    assert Message.text(direct) == "short"
+    assert {:ok, ^first} = Handler.request(:send_message, params, opts)
+    assert {:ok, %{"tasks" => []}} = Server.list_tasks(%{}, opts)
+    assert :sys.get_state(pid).admitted == 0
+    assert Scripted.requests(provider) == []
+    stop_supervised!(Server)
+    {pid, _} = server(context, [], task_directory: dir)
+    assert {:ok, ^first} = Handler.request(:send_message, params, Keyword.put(opts, :server, pid))
+
+    assert {:error, "InvalidParams" <> _} =
+             ask(pid, %{message | "parts" => [%{"text" => "changed"}]}, principal: "alice")
+  end
+
+  test "host media conversion delivers structured artifacts without leaking intermediate text",
+       context do
+    parent = self()
+
+    prepare = fn message, info ->
+      send(parent, {:prepared, message, info.accepted_output_modes})
+
+      {:prompt, "supplied document",
+       fn text ->
+         [%{"artifactId" => "answer", "parts" => [%{"data" => %{"length" => byte_size(text)}}]}]
+       end}
+    end
+
+    {pid, _} =
+      server(context, [Scripted.complete("private")],
+        prepare_message: prepare,
+        input_modes: ["application/octet-stream"],
+        output_modes: ["application/json"]
+      )
+
+    message = Message.new(%{parts: [%{raw: "AQI=", filename: "in.bin"}]})
+
+    params = %{
+      "message" => message,
+      "configuration" => %{"acceptedOutputModes" => ["application/json"]}
+    }
+
+    opts = [server: pid, principal: "caller", version: "1.0"]
+    unsupported = Message.new(%{parts: [%{raw: "AQI=", media_type: "image/png"}]})
+
+    assert {:error, "ContentTypeNotSupported", _} =
+             Handler.request(:send_message, %{params | "message" => unsupported}, opts)
+
+    refute_receive {:prepared, _, _}, 20
+
+    assert {:ok, first} = Handler.request(:send_streaming_message, params, opts)
+    assert_receive {:prepared, ^message, ["application/json"]}
+    frames = Enum.to_list(Handler.responses(first, opts))
+    refute JSON.encode!(frames) =~ "private"
+
+    assert %{
+             "artifactUpdate" => %{"lastChunk" => true, "append" => false, "artifact" => artifact}
+           } =
+             Enum.find(frames, & &1["artifactUpdate"])
+
+    assert artifact["parts"] == [%{"data" => %{"length" => 7}}]
+    assert {:ok, %{artifacts: [^artifact]}} = Server.get_task(first["task"]["id"], opts)
+    assert {:ok, card} = Server.card(opts)
+    assert card.output_modes == ["application/json"]
+  end
+
+  test "only an out-of-band decision can authorize the original task and its live stream",
+       context do
+    dir = Path.join(context.dir, "private-ledger")
+    prepare = fn _, _ -> {:auth_required, "Approve in the app", {:prompt, "authorized work"}} end
+
+    {pid, provider} =
+      server(context, [Scripted.complete("done")],
+        task_directory: dir,
+        prepare_message: prepare,
+        authorization_message: fn _task, message ->
+          if Message.text(message) == "decline", do: :deny, else: {:wait, "Still waiting"}
+        end
+      )
+
+    opts = [server: pid, principal: "alice", version: "1.0"]
+    message = Message.new("read private resource")
+
+    assert {:ok, %{"task" => first} = response} =
+             Handler.request(:send_streaming_message, %{"message" => message}, opts)
+
+    id = first["id"]
+    assert first["status"]["state"] == "TASK_STATE_AUTH_REQUIRED"
+    assert Message.text(first["status"]["message"]) == "Approve in the app"
+    assert {:ok, %{id: ^id, state: :auth_required}} = Server.ask(message, opts)
+
+    assert {:error, "TaskNotFound" <> _} =
+             Server.resolve_authorization(id, :granted, Keyword.put(opts, :principal, "bob"))
+
+    assert {:error, "TaskNotFound" <> _} = Server.resolve_authorization(id, :granted, server: pid)
+
+    assert {:error, "MethodNotFound", _} =
+             Handler.request(:resolve_authorization, %{"id" => id}, opts)
+
+    assert {:error, "InvalidParams" <> _} =
+             Server.ask(%{task_id: id, context_id: "other", parts: [%{text: "spoof"}]}, opts)
+
+    followup = Message.new(%{task_id: id, parts: [%{text: "untrusted in-band token"}]})
+
+    assert {:ok, %{state: :auth_required, message: "Still waiting"} = paused} =
+             Server.ask(followup, opts)
+
+    assert {:ok, ^paused} = Server.ask(followup, opts)
+    assert Scripted.requests(provider) == []
+    journal = File.read!(Path.join(dir, "tasks.json"))
+    refute journal =~ "untrusted in-band token"
+    refute journal =~ "authorized work"
+    assert {:ok, %{state: :working}} = Server.resolve_authorization(id, :granted, opts)
+    frames = Handler.responses(response, opts) |> Enum.to_list()
+    assert List.last(frames)["statusUpdate"]["status"]["state"] == "TASK_STATE_COMPLETED"
+    assert {:ok, %{state: :completed, history: [^message]}} = Server.get_task(id, opts)
+    assert [request] = Scripted.requests(provider)
+    assert List.last(request.entries).payload["text"] == "authorized work"
+
+    assert {:error, "UnsupportedOperation" <> _} =
+             Server.resolve_authorization(id, :granted, opts)
+
+    assert {:ok, %{state: :auth_required, id: denied}} = Server.ask("next", opts)
+    assert {:ok, %{state: :rejected}} = Server.resolve_authorization(denied, :denied, opts)
+    assert {:ok, %{state: :auth_required, id: declined}} = Server.ask("again", opts)
+
+    assert {:ok, %{state: :rejected}} =
+             Server.ask(%{task_id: declined, parts: [%{text: "decline"}]}, opts)
+
+    assert length(Scripted.requests(provider)) == 1
+  end
+
+  test "authorization is revoked by cancellation and restart", context do
+    dir = Path.join(context.dir, "ledger")
+    opts = [principal: "alice"]
+    prepare = fn _, _ -> {:auth_required, "Visit the secure portal", {:prompt, "pending"}} end
+    {pid, provider} = server(context, [], task_directory: dir, prepare_message: prepare)
+    assert {:ok, %{state: :auth_required, id: canceled}} = ask(pid, "first", opts)
+    assert {:ok, %{state: :canceled}} = Server.cancel_task(canceled, [server: pid] ++ opts)
+    assert {:error, _} = Server.resolve_authorization(canceled, :granted, [server: pid] ++ opts)
+    assert {:ok, %{state: :auth_required, id: lost}} = ask(pid, "second", opts)
+
+    assert {:ok, %{state: :auth_required}} =
+             ask(pid, %{task_id: lost, parts: [%{text: "ready"}]}, opts)
+
+    assert Scripted.requests(provider) == []
+    stop_supervised!(Server)
+    {pid, provider} = server(context, [], task_directory: dir, prepare_message: prepare)
+    assert {:ok, %{state: :failed}} = Server.get_task(lost, [server: pid] ++ opts)
+    assert {:error, _} = Server.resolve_authorization(lost, :granted, [server: pid] ++ opts)
+    assert Scripted.requests(provider) == []
+  end
+
+  test "host output must match the negotiated media type", context do
+    prepare = fn msg, _ ->
+      case Message.text(msg) do
+        "direct" ->
+          {:message, Message.agent("no")}
+
+        "artifact" ->
+          {:prompt, "no",
+           fn _ ->
+             [%{"artifactId" => "mismatch", "parts" => [%{"text" => "no"}]}]
+           end}
+
+        "stream" ->
+          {:prompt, "no"}
+      end
+    end
+
+    {pid, provider} =
+      server(context, [Scripted.complete("private")],
+        prepare_message: prepare,
+        output_modes: ["text/plain", "application/json"]
+      )
+
+    call = fn text ->
+      Server.request(
+        :send_message,
+        %{
+          "message" => Message.new(text),
+          "configuration" => %{"acceptedOutputModes" => ["Application/JSON"]}
+        },
+        server: pid
+      )
+    end
+
+    assert {:error, "InvalidAgentResponse", _} = call.("direct")
+    assert {:error, "ContentTypeNotSupported", _} = call.("stream")
+    assert {:ok, %{state: :failed, artifacts: []}} = call.("artifact")
+    assert length(Scripted.requests(provider)) == 1
+  end
+
+  test "host rejection is terminal, malformed or oversized host output fails closed", context do
+    prepare = fn msg, _info ->
+      case Message.text(msg) do
+        "reject" ->
+          {:reject, "out of scope"}
+
+        "bad" ->
+          {:message, msg}
+
+        "large" ->
+          {:prompt, "ok",
+           fn _ ->
+             [%{"artifactId" => "a", "parts" => [%{"text" => String.duplicate("x", 500)}]}]
+           end}
+      end
+    end
+
+    {pid, provider} =
+      server(context, [Scripted.complete("ok")], prepare_message: prepare, max_output_bytes: 250)
+
+    assert {:ok, %{id: id, state: :rejected}} = ask(pid, "reject")
+    assert {:ok, %{state: :rejected}} = Server.get_task(id, server: pid)
+    assert {:error, "InvalidAgentResponse" <> _} = ask(pid, "bad")
+    assert {:ok, %{state: :failed, artifacts: []}} = ask(pid, "large")
+    assert length(Scripted.requests(provider)) == 1
+  end
+
   test "list pagination, history and artifact projection follow protocol defaults", context do
     {pid, _} = server(context, [Scripted.complete("one"), Scripted.complete("two")])
     assert {:ok, one} = ask(pid, "one")
     assert {:ok, two} = ask(pid, "two")
     assert {:ok, page} = Server.list_tasks(%{"pageSize" => 1, "historyLength" => 0}, server: pid)
     [first] = page["tasks"]
-    assert first["artifacts"] == []
-    assert first["history"] == []
-    assert page["nextPageToken"] != ""
+    assert first["id"] == two.id
+    refute Map.has_key?(first, "artifacts")
+    refute Map.has_key?(first, "history")
+    assert page["totalSize"] == 2
+    assert page["nextPageToken"] not in ["", two.id]
+
+    assert {:error, "InvalidParams" <> _} =
+             Server.list_tasks(%{"pageToken" => "invalid"}, server: pid)
+
+    assert {:ok, %{"tasks" => []}} =
+             Server.list_tasks(%{"pageToken" => page["nextPageToken"]},
+               server: pid,
+               principal: "bob"
+             )
 
     assert {:ok, next} =
              Server.list_tasks(
@@ -374,7 +823,7 @@ defmodule Lemieux.A2A.ServerTest do
       JSONRPC.request(:send_streaming_message, %{"message" => Message.new("hello")}, "stream")
       |> JSONRPC.encode()
 
-    envelope = Handler.open_stream(body, server: pid, principal: "host")
+    envelope = Handler.open_stream(body, server: pid, principal: "host", version: "1.0")
     id = envelope["result"]["task"]["id"]
     assert is_binary(id)
     assert map_size(:sys.get_state(pid).tasks[id].watchers) == 1
@@ -406,7 +855,7 @@ defmodule Lemieux.A2A.ServerTest do
   test "cards follow profile and disabled tool restrictions", context do
     {pid, provider} = server(context, [Scripted.complete("hello")], disabled_tools: ["read"])
     assert {:ok, card} = Server.card(server: pid)
-    assert card.skills == []
+    assert [%{id: "text", tags: ["text"]}] = card.skills
     assert {:ok, _} = ask(pid, "hello")
     assert hd(Scripted.requests(provider)).tools == []
   end

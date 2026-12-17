@@ -9,6 +9,39 @@ API.
 
 ## Unreleased
 
+- The [agent loop](docs/embedding.md#running-many-sessions) reuses
+  unchanged tool manifests and copies a queued turn to its worker only
+  when a slot opens. Sessions and memory stores shrink their heaps after
+  a minute without messages. Set `hibernate_after: :infinity` to opt out.
+  JSONL uses one handle to check and append an existing transcript and
+  reads large histories in chunks. An offline benchmark exercises one VM.
+- `/prompts` opens a searchable [MCP prompt picker](docs/mcp.md#prompts-and-resources)
+  in the terminal. Choose a command, fill in its arguments and submit when ready.
+- [Full auto](docs/configuration.md#permissions) can read, search and edit
+  sibling projects under the starting directory's parent. An explicit sandbox
+  keeps its boundary. Switch back to `auto` for workspace-only file tools.
+- The [terminal UI](docs/terminal-ui.md) keeps partial costs and cumulative
+  input and output visible, skips empty summaries on deferred follow-ups,
+  tracks selection across wrapped wide text, holds scrollback steady and
+  shows which shell command is running.
+- The terminal loads the model catalog alongside workspace discovery and
+  shows that step in the boot log. A fresh session can start while recent
+  history refreshes. Local metadata discovery has a wall-clock deadline.
+  The Unix launcher loads modules on demand for `lmx --version`.
+- Session recall after compaction avoids copying the active request into the
+  lookup worker. Receipt consumers can distinguish `worker_failed` and
+  `source_failed` from `unavailable`. Forecasting and audit reuse the same
+  byte count for unchanged input.
+- [A2A 1.0.1](docs/a2a.md) adds HTTP+JSON and gRPC alongside JSON-RPC,
+  interface and tenant selection, signed and extended cards, conditional
+  discovery, push notifications and host-controlled authorization. Embedded
+  binary gRPC uses the optional `protobuf` dependency. The standalone build
+  includes it. Send `A2A-Version: 1.0` on each request. Missing or empty
+  versions now select unsupported 0.3. Use HTTPS for remote credentials,
+  custom headers and push configuration.
+- [A2A](docs/a2a.md) keeps accepted message IDs with retained tasks. Use a
+  fresh ID for new work. Clients can opt into structured failures with
+  `error_format: :structured`. The default still returns readable text.
 - Inspect [delivery of scoped guidance](docs/harness-learning.md#ordinary-use-experience-and-controls)
   on a later task. Recall now survives a fresh process with the same default
   sandbox. Undo remains available when a probe is skipped. Replay accepts

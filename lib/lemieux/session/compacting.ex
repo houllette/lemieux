@@ -40,25 +40,25 @@ defmodule Lemieux.Session.Compacting do
   # input to an admission decision. Compaction still runs between turns.
   def continue(state), do: Requests.start_turn(state)
 
-  def due?(%{compaction: %{auto_compaction?: false}}, _request), do: false
+  def due?(%{compaction: %{auto_compaction?: false}}, _request, _measurement), do: false
   # After a failed summary the threshold waits out a backoff counted in
   # requests. It used to stop for the rest of the session, so one gateway
   # hiccup during a summary left a long session to run into the provider's
   # own limit with nothing standing in the way.
-  def due?(%{compaction: %{retry_at: at}, request_count: count} = state, request)
+  def due?(%{compaction: %{retry_at: at}, request_count: count} = state, request, measurement)
       when is_integer(at) and count < at,
-      do: if(length_limited?(state, request), do: :length_limited, else: false)
+      do: if(length_limited?(state, request, measurement), do: :length_limited, else: false)
 
-  def due?(%{compaction: %{preflight_attempted?: true}}, _request), do: false
+  def due?(%{compaction: %{preflight_attempted?: true}}, _request, _measurement), do: false
 
-  def due?(state, request) do
-    forecast = forecast(state, request)
+  def due?(state, request, measurement) do
+    forecast = forecast(state, request, measurement)
 
     cond do
       threshold_due?(state, forecast.input_tokens) ->
         {:threshold, %{input_tokens: forecast.input_tokens, source: forecast.source}}
 
-      decision = price_due?(state, request, forecast.input_tokens) ->
+      decision = price_due?(state, request, forecast.input_tokens, measurement) ->
         decision
 
       advice_due?(state, request) ->
@@ -73,12 +73,13 @@ defmodule Lemieux.Session.Compacting do
   # for each prompt because its input and the host's request hooks can change.
   defp length_limited?(
          %{compaction: %{last_failure: :length}, context_window: window} = state,
-         request
+         request,
+         measurement
        )
        when is_integer(window),
-       do: forecast(state, request).input_tokens >= window
+       do: forecast(state, request, measurement).input_tokens >= window
 
-  defp length_limited?(_state, _request), do: false
+  defp length_limited?(_state, _request, _measurement), do: false
 
   @spec stop_at_context_limit(state :: map()) :: map()
   def stop_at_context_limit(state) do
@@ -127,9 +128,12 @@ defmodule Lemieux.Session.Compacting do
 
   def prune_advice(state, _request), do: state
 
-  defp forecast(state, request),
+  defp forecast(state, request, measurement),
     do:
-      Forecast.input(request, Core.entries(state), counter: state.compaction.input_token_counter)
+      Forecast.input(request, {:newest_first, state.reversed_entries},
+        measurement: measurement,
+        counter: state.compaction.input_token_counter
+      )
 
   # A session whose own instructions and tools forecast past the threshold
   # cannot be brought under it by summarising the conversation, so it is not
@@ -159,9 +163,9 @@ defmodule Lemieux.Session.Compacting do
   # the session says so, rather than paying for a summary every few requests
   # on a window its own instructions nearly fill. Measured on a 4,096-token
   # window: two summaries in eight requests and no answer.
-  def verify_room(%{compaction: %{verify_room?: true}} = state, request) do
+  def verify_room(%{compaction: %{verify_room?: true}} = state, request, measurement) do
     state = Core.put_compaction(state, :verify_room?, false)
-    tokens = forecast(state, request).input_tokens
+    tokens = forecast(state, request, measurement).input_tokens
 
     case threshold(state) do
       threshold when is_number(threshold) and tokens >= threshold ->
@@ -183,13 +187,13 @@ defmodule Lemieux.Session.Compacting do
     end
   end
 
-  def verify_room(state, _request), do: state
+  def verify_room(state, _request, _measurement), do: state
 
-  defp price_due?(state, request, before) do
+  defp price_due?(state, request, before, measurement) do
     prices = prices_for(state, request)
 
     Price.above_first_band?(prices, request.model, before) and
-      price_plan(state, request, before, prices)
+      price_plan(state, request, before, prices, measurement)
   end
 
   # Resolve after request hooks. A model change, transport override or a
@@ -203,7 +207,7 @@ defmodule Lemieux.Session.Compacting do
 
   defp prices_for(state, _request), do: state.compaction.price_tiers || %{}
 
-  defp price_plan(state, request, before, prices) do
+  defp price_plan(state, request, before, prices, measurement) do
     sendable = sendable(state, Core.behavior_entries(state), Requests.request_opts(state))
 
     # A different summary model needs its own rates. Two requests for
@@ -225,13 +229,16 @@ defmodule Lemieux.Session.Compacting do
       elder = MapSet.new(plan.elder, & &1.id)
       kept = Enum.reject(request.entries, &MapSet.member?(elder, &1.id))
       after_bytes = Request.input_bytes(%{request | entries: kept})
-      after_tokens = round(before * after_bytes / Request.input_bytes(request)) + summary_output
+
+      after_tokens =
+        round(before * after_bytes / Request.input_bytes(request, measurement)) + summary_output
 
       opts = [
         model: request.model,
         summary_model: summary.model,
         expected_output_tokens: state.compaction.price_expected_output_tokens,
-        cached_input_tokens: Forecast.reusable_tokens(request, Core.entries(state)),
+        cached_input_tokens:
+          Forecast.reusable_tokens(request, {:newest_first, state.reversed_entries}),
         minimum_savings_usd: state.compaction.price_minimum_savings_usd
       ]
 
@@ -452,7 +459,7 @@ defmodule Lemieux.Session.Compacting do
         provider_metadata =
           Instrumentation.telemetry_metadata(state, %{request_id: request_id, kind: :compaction})
 
-        route = Requests.provider_route(state)
+        route = Requests.provider_route(state, request_snapshot)
 
         task =
           Task.Supervisor.async(Sup.task_supervisor(state.supervisor), fn ->
@@ -475,7 +482,7 @@ defmodule Lemieux.Session.Compacting do
           forecast: state.compaction.forecast,
           started_at: compaction_started_at,
           retry_strategy: retry,
-          diagnostics: summary_diagnostics(state, request),
+          diagnostics: summary_diagnostics(state, request, route.input_bytes),
           retry: nil
         }
 
@@ -545,10 +552,9 @@ defmodule Lemieux.Session.Compacting do
 
   defp trim_summary_result(entry), do: entry
 
-  defp summary_diagnostics(state, request) do
+  defp summary_diagnostics(state, request, input_bytes) do
     {strategy, _config} = state.compaction.strategy
     effort = request.params[:reasoning_effort]
-    input_bytes = Request.input_bytes(request)
 
     %{
       "strategy" => inspect(strategy),
@@ -753,15 +759,19 @@ defmodule Lemieux.Session.Compacting do
   # can be drained in order once the request is over. An accumulator would need
   # somewhere mutable to live; the mailbox already is that, and messages a
   # process sends itself keep their order.
-  def summarise(provider, limiter, limit_key, root_session_id, request, provider_metadata) do
+  @spec summarise(
+          provider :: Provider.t(),
+          route :: map(),
+          request :: Request.t(),
+          provider_metadata :: map()
+        ) :: tuple()
+  def summarise(provider, route, request, provider_metadata) do
     me = self()
 
     outcome =
       Accounting.run_provider(
         provider,
-        limiter,
-        limit_key,
-        root_session_id,
+        route,
         request,
         provider_metadata,
         fn event ->

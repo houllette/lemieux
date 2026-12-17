@@ -19,20 +19,28 @@ defmodule Lemieux.A2A.Skill do
           id: String.t(),
           name: String.t(),
           description: String.t(),
-          tags: [String.t()]
+          tags: [String.t()],
+          details: map()
         }
 
-  defstruct [:id, :name, :description, tags: []]
+  defstruct id: "text",
+            name: "Answer a text question",
+            description: "Respond to a prompt using the information you supply.",
+            tags: ["text"],
+            details: %{}
+
+  @details ~w(examples inputModes outputModes securityRequirements)
 
   @doc "The skill as JSON."
   @spec to_json(skill :: t()) :: map()
   def to_json(%__MODULE__{} = skill),
-    do: %{
-      "id" => skill.id,
-      "name" => skill.name,
-      "description" => skill.description,
-      "tags" => skill.tags
-    }
+    do:
+      Map.merge(Map.take(skill.details, @details), %{
+        "id" => skill.id,
+        "name" => skill.name,
+        "description" => skill.description,
+        "tags" => skill.tags
+      })
 
   @doc "A skill a peer published."
   @spec from_json(json :: map()) :: t()
@@ -41,14 +49,15 @@ defmodule Lemieux.A2A.Skill do
       id: json["id"],
       name: json["name"],
       description: json["description"],
-      tags: Map.get(json, "tags", [])
+      tags: Map.get(json, "tags", []),
+      details: Map.take(json, @details)
     }
 
   @doc """
   The skills a session offers other agents.
 
-  One skill, deliberately, and it is the honest one: this agent will answer
-  questions about the repository it is working in, by reading it. Enumerating
+  A read-capable agent answers questions about the working tree. Without
+  read access the only advertised skill is responding to supplied text. Enumerating
   the underlying tools instead would describe the mechanism rather than the
   service, and a caller does not want to know that `read` exists — it wants to
   know whether asking is worth its time.
@@ -57,10 +66,14 @@ defmodule Lemieux.A2A.Skill do
   def from_tools(%{tools: tools} = snapshot) do
     if Enum.any?(tools, &(Lemieux.Tool.name(&1) == "read")),
       do: repository_skill(snapshot),
-      else: []
+      else: [text()]
   end
 
   def from_tools(snapshot), do: repository_skill(snapshot)
+
+  @doc "The basic skill of a model that receives text without access to repository files."
+  @spec text() :: t()
+  def text, do: %__MODULE__{}
 
   defp repository_skill(snapshot) do
     [

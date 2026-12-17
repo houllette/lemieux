@@ -90,6 +90,7 @@ defmodule Lemieux.Store.JSONL do
   # How far back a torn tail is searched for per read. An entry is rarely more
   # than a few hundred kilobytes, and a tail is at most one entry.
   @tail_chunk 65_536
+  @read_chunk 1_024 * 1_024
 
   # Attempts at claiming a lock: one for the ordinary case, and a retry each
   # for a stale holder removed and a holder that released while we looked.
@@ -124,12 +125,12 @@ defmodule Lemieux.Store.JSONL do
   @impl Lemieux.Store
   def read(state, session_id) do
     with {:ok, path} <- path(state, session_id),
-         {:ok, contents} <- read_file(path) do
+         {:ok, stored} <- read_file(path) do
       # Large values written once and referenced after (see
       # `Lemieux.Transcript.Dedup`) are put back here, so every reader of this
       # store — resume, fork, `lmx log`, a front end's history — sees the
       # payloads that were built, not the references that were written.
-      case Dedup.expand_checked(decode(contents)) do
+      case Dedup.expand_checked(stored) do
         {:ok, entries} ->
           {:ok, entries}
 
@@ -210,19 +211,32 @@ defmodule Lemieux.Store.JSONL do
   defp write(path, entries) do
     lines = Enum.map(entries, &[Entry.encode!(&1), ?\n])
 
-    with :ok <- private_directory(Path.dirname(path)),
-         :ok <- seal(path) do
-      # One append per batch rather than one per entry: O_APPEND makes a
-      # single write atomic against other appenders, so a batch either lands
-      # whole or not at all.
-      File.write(path, lines, [:append])
+    with {:ok, size} <- prepare_file(path),
+         {:ok, fd} <- :file.open(path, [:read, :append, :binary, :raw]) do
+      write_and_close(fd, size, lines)
     end
+  end
+
+  # Every committed event checks the tail. Keep the same descriptor through
+  # repair and the single O_APPEND write, then release it even on an invalid
+  # record. A deferred close error must still reach the caller.
+  defp write_and_close(fd, size, lines) do
+    result =
+      try do
+        with :ok <- seal_tail(fd, size), do: :file.write(fd, lines)
+      catch
+        kind, reason ->
+          :file.close(fd)
+          :erlang.raise(kind, reason, __STACKTRACE__)
+      end
+
+    closed = :file.close(fd)
+    if result == :ok, do: closed, else: result
   end
 
   # The moduledoc's "readable by its owner alone": the directory is made
   # private when this is what makes it, and left as it is when it exists —
-  # it may be somebody's `/tmp`. One `mkdir` per write on the common path,
-  # where it already exists. Missing parents are made with the umask's mode,
+  # it may be somebody's `/tmp`. Missing parents are made with the umask's mode,
   # as `mkdir -p` would; only the store's own directory is private.
   defp private_directory(dir) do
     case File.mkdir(dir) do
@@ -240,26 +254,25 @@ defmodule Lemieux.Store.JSONL do
 
   defp posix?, do: match?({:unix, _flavour}, :os.type())
 
-  # The moduledoc's "sealed before the next append". A stat and a one-byte read
-  # per append is the whole cost on the path that has nothing to repair. A
-  # transcript is created empty and made 0600 before anything is written
-  # into it, so no line of it ever sits in a file the umask left readable.
-  defp seal(path) do
-    case File.stat(path) do
-      {:ok, %File.Stat{mode: mode} = stat} ->
+  # Check permissions before opening a legacy file, and create a new one
+  # empty so it is private before writing the first prompt. Steady-state
+  # appends need no mkdir or trips through the shared file server.
+  defp prepare_file(path) do
+    case :file.read_file_info(path, [:raw, time: :posix]) do
+      {:ok, info} ->
+        %File.Stat{mode: mode, size: size} = File.Stat.from_record(info)
         if (mode &&& 0o077) != 0, do: make_private(path, @file_mode)
-        seal(path, stat)
+        {:ok, size}
 
       {:error, :enoent} ->
-        create_private(path)
+        with :ok <- private_directory(Path.dirname(path)),
+             :ok <- create_private(path),
+             do: {:ok, 0}
 
       {:error, reason} ->
         {:error, reason}
     end
   end
-
-  defp seal(_path, %File.Stat{size: 0}), do: :ok
-  defp seal(path, %File.Stat{size: size}), do: with_file(path, &seal_tail(&1, size))
 
   defp create_private(path) do
     case File.write(path, "", [:exclusive]) do
@@ -277,6 +290,8 @@ defmodule Lemieux.Store.JSONL do
     :ok
   end
 
+  defp seal_tail(_fd, 0), do: :ok
+
   defp seal_tail(fd, size) do
     case read_exact(fd, size - 1, 1) do
       {:ok, "\n"} -> :ok
@@ -292,7 +307,7 @@ defmodule Lemieux.Store.JSONL do
     with {:ok, cut} <- last_line_end(fd, size),
          {:ok, tail} <- read_exact(fd, cut, size - cut) do
       case classify_tail(tail) do
-        {:ok, _entry} -> :file.pwrite(fd, size, "\n")
+        {:ok, _entry} -> :file.write(fd, "\n")
         :fragment -> truncate(fd, cut)
         {:error, reason} -> {:error, {:invalid_tail, reason}}
       end
@@ -333,20 +348,6 @@ defmodule Lemieux.Store.JSONL do
         [] -> last_line_end(fd, start)
         matches -> {:ok, start + (matches |> List.last() |> elem(0)) + 1}
       end
-    end
-  end
-
-  defp with_file(path, fun) do
-    case :file.open(path, [:read, :write, :binary, :raw]) do
-      {:ok, fd} ->
-        try do
-          fun.(fd)
-        after
-          :file.close(fd)
-        end
-
-      {:error, reason} ->
-        {:error, reason}
     end
   end
 
@@ -627,32 +628,57 @@ defmodule Lemieux.Store.JSONL do
     end
   end
 
+  # JSON strings can be sub-binaries. Reading one large binary let a single
+  # retained message pin every unrelated byte in the file. Decode a chunk
+  # at a time, joining only a record that spans chunks. Take the size once
+  # so a busy writer cannot keep a history reader chasing a moving end.
   defp read_file(path) do
-    case File.read(path) do
-      {:ok, contents} -> {:ok, contents}
-      {:error, :enoent} -> {:error, :not_found}
-      {:error, reason} -> {:error, reason}
+    case :file.open(path, [:read, :raw, :binary]) do
+      {:ok, fd} ->
+        try do
+          with {:ok, info} <- :file.read_file_info(fd, time: :posix) do
+            read_chunks(fd, 0, File.Stat.from_record(info).size, [], [])
+          end
+        after
+          :file.close(fd)
+        end
+
+      {:error, :enoent} ->
+        {:error, :not_found}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
-  defp decode(contents) do
-    lines = String.split(contents, "\n", trim: false)
-    {prefix, [tail]} = Enum.split(lines, -1)
-    entries = prefix |> Enum.reject(&(&1 == "")) |> Enum.map(&Entry.decode!/1)
+  defp read_chunks(_fd, size, size, [], entries), do: {:ok, Enum.reverse(entries)}
 
-    case tail do
-      "" -> entries
-      line -> decode_tail(entries, line)
-    end
-  end
-
-  defp decode_tail(entries, line) do
-    case classify_tail(line) do
-      {:ok, entry} -> entries ++ [entry]
-      :fragment -> entries
+  defp read_chunks(_fd, size, size, parts, entries) do
+    case classify_tail(line(parts, "")) do
+      {:ok, entry} -> {:ok, Enum.reverse([entry | entries])}
+      :fragment -> {:ok, Enum.reverse(entries)}
       {:error, reason} -> raise ArgumentError, reason
     end
   end
+
+  defp read_chunks(fd, offset, size, parts, entries) do
+    count = min(@read_chunk, size - offset)
+
+    with {:ok, bytes} <- read_exact(fd, offset, count) do
+      {parts, entries} = decode_lines(:binary.split(bytes, "\n", [:global]), parts, entries)
+      read_chunks(fd, offset + count, size, parts, entries)
+    end
+  end
+
+  defp decode_lines([""], parts, entries), do: {parts, entries}
+  defp decode_lines([partial], parts, entries), do: {[partial | parts], entries}
+  defp decode_lines(["" | rest], [], entries), do: decode_lines(rest, [], entries)
+
+  defp decode_lines([last | rest], parts, entries),
+    do: decode_lines(rest, [], [Entry.decode!(line(parts, last)) | entries])
+
+  defp line([], last), do: last
+  defp line(parts, last), do: parts |> Enum.reverse([last]) |> IO.iodata_to_binary()
 
   defp path(%{dir: dir}, session_id) when is_binary(session_id) do
     if Regex.match?(@valid_id, session_id) do

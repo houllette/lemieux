@@ -41,6 +41,45 @@ defmodule Lemieux.A2A.PeerToolTest do
     refute inspect(tool) =~ peers["backend"]["url"]
   end
 
+  test "the configured binding, tenant and extensions cannot be changed by the model" do
+    parent = self()
+
+    url =
+      LemieuxTest.HTTPAgent.start(fn method, target, body, headers ->
+        send(parent, {:route, method, target, JSON.decode!(body), headers["a2a-extensions"]})
+        {200, %{"task" => fixture()}}
+      end)
+
+    peer = %{
+      "url" => url,
+      "binding" => "HTTP+JSON",
+      "tenant" => "team/one",
+      "extensions" => ["urn:example:1"]
+    }
+
+    assert {:ok, state} = A2AExtension.init(peers: %{"fixed" => peer})
+
+    assert {:ok, _} =
+             Tool.invoke(
+               state.tool,
+               %{"peer" => "fixed", "message" => "hi", "tenant" => "other"},
+               %{}
+             )
+
+    assert_receive {:route, "POST", "/team%2Fone/message:send", %{"message" => _},
+                    "urn:example:1"}
+
+    assert :ok = A2AExtension.validate(%{"fixed" => %{peer | "binding" => "GRPC"}})
+
+    for invalid <- [
+          %{peer | "binding" => "unknown"},
+          %{peer | "extensions" => ["a\nb"]},
+          %{peer | "tenant" => ""}
+        ] do
+      assert {:error, _} = A2AExtension.validate(%{"bad" => invalid})
+    end
+  end
+
   test "credentials are resolved at use and excluded from descriptor provenance" do
     # Fixture credential lives in the environment only for this process-independent
     # test name, avoiding mutation of a real host credential.

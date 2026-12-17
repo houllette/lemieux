@@ -99,10 +99,29 @@ defmodule Lemieux.Session.Accounting do
       else: {:error, payload}
   end
 
-  def run_provider(provider, nil, _key, _root_session_id, request, metadata, emit),
-    do: run_provider_request(provider, request, metadata, emit)
+  @spec run_provider(
+          provider :: Provider.t(),
+          route :: map(),
+          request :: Request.t(),
+          metadata :: map(),
+          emit :: Provider.emit()
+        ) :: :ok | {:error, term()}
+  def run_provider(provider, route, request, metadata, emit) do
+    run_admitted(route, request.params, metadata, emit, fn -> {:ok, provider, request} end)
+  end
 
-  def run_provider(provider, limiter, key, root_session_id, request, metadata, emit) do
+  @spec run_admitted(
+          route :: map(),
+          params :: keyword(),
+          metadata :: map(),
+          emit :: Provider.emit(),
+          fetch :: (-> {:ok, Provider.t(), Request.t()} | {:error, term()})
+        ) :: :ok | {:error, term()}
+  def run_admitted(%{limiter: nil}, _params, metadata, emit, fetch),
+    do: dispatch(fetch, metadata, emit)
+
+  def run_admitted(route, params, metadata, emit, fetch) do
+    %{limiter: limiter, limit_key: key, root_session_id: root_session_id} = route
     limiter_metadata = Map.put(metadata, :root_session_id, root_session_id)
     waiting_at = Telemetry.start([:provider_limiter, :wait], limiter_metadata)
 
@@ -111,7 +130,7 @@ defmodule Lemieux.Session.Accounting do
         limiter,
         key,
         root_session_id,
-        Request.estimated_tokens(request)
+        Request.admission_weight(route.input_bytes, params)
       )
 
     case checkout do
@@ -124,7 +143,7 @@ defmodule Lemieux.Session.Accounting do
 
         try do
           result =
-            run_provider_request(provider, request, metadata, fn event ->
+            dispatch(fetch, metadata, fn event ->
               penalize_provider(limiter, key, event)
               reconcile_provider_usage(limiter, lease, event)
               emit.(event)
@@ -145,6 +164,11 @@ defmodule Lemieux.Session.Accounting do
 
         {:error, {:provider_admission, reason}}
     end
+  end
+
+  defp dispatch(fetch, metadata, emit) do
+    with {:ok, provider, request} <- fetch.(),
+         do: run_provider_request(provider, request, metadata, emit)
   end
 
   defp run_provider_request(provider, request, metadata, emit) do

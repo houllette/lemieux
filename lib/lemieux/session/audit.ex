@@ -52,13 +52,14 @@ defmodule Lemieux.Session.Audit do
     end
   end
 
-  def prepare_harness_snapshot(state, request) do
+  def prepare_harness_snapshot(state, request, projection \\ nil) do
     state = remember_pending_request(state, request)
     context = state.evidence.harness_context
     correlations = current_correlations(state)
 
-    snapshot =
-      HarnessSnapshot.build(request,
+    attrs =
+      HarnessSnapshot.request_attributes(request,
+        tool_projection: projection,
         resolved_assets: Map.get(context, "resolved_assets", []),
         context_limits: %{
           "context_window" => state.context_window,
@@ -98,7 +99,21 @@ defmodule Lemieux.Session.Audit do
         extensions: Map.get(context, "extensions", %{})
       )
 
-    record_harness_snapshot(state, snapshot)
+    current = state.evidence.current_harness_snapshot
+
+    # Compare only immutable, freshly projected inputs. Hooks can replace a
+    # tool while retaining its name, or change a policy between two calls.
+    # A miss still takes the normal validation and digest path below.
+    if current &&
+         Map.drop(
+           HarnessSnapshot.to_map(current),
+           ~w(schema_version id semantic_sha256 manifest_sha256)
+         ) === attrs do
+      state
+    else
+      {:ok, snapshot} = HarnessSnapshot.new(attrs)
+      record_harness_snapshot(state, snapshot)
+    end
   end
 
   # Describe the effective session policy, never the caller's claim about it.
@@ -225,7 +240,11 @@ defmodule Lemieux.Session.Audit do
   def finalize_run(state, stop_reason) do
     state = ensure_harness_snapshot(state)
     run = state.evidence.current_run
-    run_entries = state |> Core.entries() |> Enum.drop(run.start_seq)
+    # The session stores newest first. Only the current run belongs in
+    # this manifest, even after resuming a very long transcript.
+    run_entries =
+      state.reversed_entries |> Enum.take(state.next_seq - run.start_seq) |> Enum.reverse()
+
     latency_ms = max(System.monotonic_time(:millisecond) - run.started_at, 0)
 
     attrs = %{
@@ -234,7 +253,10 @@ defmodule Lemieux.Session.Audit do
       stop_reason: stop_reason,
       correlations: run.correlations,
       scope: Map.take(run.correlations, ~w(tenant_id project_id task_id)),
-      harness_snapshot: state.evidence.current_harness_snapshot,
+      # The session built and validated this immutable snapshot itself.
+      # Hand the run its committed reference. Run.from_entries still verifies
+      # both digests when a caller supplies an external snapshot.
+      harness_snapshot: RunEvidence.snapshot_reference(state.evidence.current_harness_snapshot),
       artifacts: state.evidence.evidence_artifacts,
       hook_outcomes: run.hook_outcomes,
       extensions: %{

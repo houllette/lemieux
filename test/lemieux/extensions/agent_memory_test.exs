@@ -76,6 +76,66 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
     refute has_injection?(req)
   end
 
+  test "after compaction, recall dispatches the decision without copying retained tool output into the worker",
+       c do
+    parent = self()
+    # A distinctive ref-counted binary lets us detect the copy without relying
+    # on the VM's heap growth or garbage collection schedule.
+    grow = fn req, _ ->
+      output = String.duplicate("z", 1_234_567)
+
+      entry =
+        Lemieux.Entry.new(:tool_result, %{
+          "output" => output,
+          "name" => "read",
+          "call_id" => "big"
+        })
+
+      {:ok, %{req | entries: [entry | req.entries]}}
+    end
+
+    check = fn
+      %{arguments: %{"action" => "recall"}}, _ ->
+        {:binary, binaries} = Process.info(self(), :binary)
+        send(parent, {:copied, Enum.any?(binaries, &(elem(&1, 1) == 1_234_567))})
+        :allow
+
+      _, _ ->
+        :allow
+    end
+
+    base =
+      Harness.append_hooks(Harness.new(tools: []),
+        prepare_next_turn: grow,
+        before_tool_call: check
+      )
+
+    {:ok, h} = Harness.assemble(base, [{AgentMemory, [mode: :session]}])
+
+    provider =
+      Scripted.new([memory("record", "session", excerpt: @old) | List.duplicate(done(), 6)])
+
+    {:ok, session} = Lemieux.start_session(Keyword.put(opts(c, provider, []), :harness, h))
+    {:ok, _} = Session.await(session, @old)
+    for prompt <- ~w(check order print), do: assert({:ok, _} = Session.await(session, prompt))
+    assert {:ok, _} = Session.compact(session)
+    assert {:ok, result} = Session.await(session, "Prepare the export.")
+    assert has_injection?(List.last(Scripted.requests(provider)))
+
+    receipt =
+      List.last(
+        for e <- result.entries,
+            e.payload["namespace"] == "agent_memory.recall",
+            do: e.payload["value"]
+      )
+
+    snapshot = List.last(for e <- result.entries, e.type == :request, do: e.payload)
+    assert SourceMemory.delivered?(receipt, snapshot)
+    assert_receive {:copied, copied}
+    refute copied
+    GenServer.stop(session)
+  end
+
   test "a session quote survives compaction and resume, but neither fresh nor forked sessions inherit it",
        c do
     provider =

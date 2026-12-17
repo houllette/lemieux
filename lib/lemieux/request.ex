@@ -87,8 +87,30 @@ defmodule Lemieux.Request do
   @doc "Returns the encoded size of the provider-neutral input used for forecasting."
   @spec input_bytes(request :: t()) :: pos_integer()
   def input_bytes(%__MODULE__{} = request) do
-    request |> input(&Reference.estimable/1) |> JSON.encode!() |> byte_size() |> max(1)
+    # Count the encoder's output without copying long tool results into
+    # a second contiguous binary just to ask for its length.
+    request
+    |> input(&Reference.estimable/1)
+    |> JSON.encode_to_iodata!()
+    |> IO.iodata_length()
+    |> max(1)
   end
+
+  # Only the dispatch stack holds this measurement. Keeping it off the
+  # request prevents a hook or a retry from inheriting it, and avoids
+  # copying the transcript to the provider twice. Context-only annotations
+  # can change between preflight and recording.
+  @opaque measurement :: {term(), list(), list(), pos_integer()}
+
+  @doc false
+  @spec measure_input(request :: t()) :: measurement()
+  def measure_input(request),
+    do: {request.system, request.entries, request.tools, input_bytes(request)}
+
+  @doc false
+  @spec input_bytes(request :: t(), measurement :: measurement() | nil) :: pos_integer()
+  def input_bytes(%__MODULE__{system: s, entries: e, tools: t}, {s, e, t, bytes}), do: bytes
+  def input_bytes(request, _measurement), do: input_bytes(request)
 
   # The adapter sends the result and its attachments. Arguments already
   # appear in the assistant's call. Receipts, structured copies of the output
@@ -121,9 +143,11 @@ defmodule Lemieux.Request do
     %{
       "system" => request.system,
       "entries" =>
-        request.entries
-        |> Enum.filter(&(&1.type in @sent_types))
-        |> Enum.map(&%{"type" => &1.type, "payload" => transform.(message_payload(&1))}),
+        for(
+          entry <- request.entries,
+          entry.type in @sent_types,
+          do: %{"type" => entry.type, "payload" => transform.(message_payload(entry))}
+        ),
       "tools" =>
         Enum.map(request.tools, fn tool ->
           %{
@@ -137,7 +161,11 @@ defmodule Lemieux.Request do
 
   @doc "Returns a pessimistic, provider-neutral token weight for admission."
   @spec estimated_tokens(request :: t()) :: pos_integer()
-  def estimated_tokens(%__MODULE__{} = request) do
-    max(input_bytes(request) + Keyword.get(request.params, :max_tokens, 0), 1)
-  end
+  def estimated_tokens(%__MODULE__{} = request),
+    do: admission_weight(input_bytes(request), request.params)
+
+  @doc false
+  @spec admission_weight(input_bytes :: pos_integer(), params :: keyword()) :: pos_integer()
+  def admission_weight(input_bytes, params),
+    do: max(input_bytes + Keyword.get(params, :max_tokens, 0), 1)
 end

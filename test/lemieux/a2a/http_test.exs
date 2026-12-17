@@ -84,6 +84,73 @@ defmodule Lemieux.A2A.HTTPTest do
     end
   end
 
+  test "structured polling and streaming errors preserve only correlated codes" do
+    opts = [error_format: :structured, auth: {:bearer, "private"}]
+
+    for code <- [-32_001, 42_123], wrong <- [false, true] do
+      url =
+        LemieuxTest.HTTPAgent.start(fn _, body ->
+          request = JSON.decode!(body)
+          id = if wrong, do: "wrong", else: request["id"]
+          envelope = JSONRPC.error(id, "TaskNotFound", String.duplicate("private", 1000), code)
+
+          if request["method"] == "GetTask",
+            do: {200, envelope},
+            else: {200, "text/event-stream", [A2A.SSE.frame(envelope)], 0}
+        end)
+
+      for call <- [&A2A.task/3, &A2A.subscribe/3] do
+        assert {:error, error} = call.(url, "task", opts)
+
+        if wrong do
+          assert %{kind: :invalid_response, code: nil} = error
+        else
+          assert %{kind: :rpc, code: ^code} = error
+        end
+
+        refute inspect(error) =~ "private"
+      end
+    end
+  end
+
+  test "only an exact SSE media type carries a correlated error, regardless of case" do
+    for {media, kind} <- [
+          {"Text/Event-Stream; charset=utf-8", :rpc},
+          {"text/event-streaming", :incomplete_response}
+        ] do
+      url =
+        LemieuxTest.HTTPAgent.start(fn _, body ->
+          id = JSON.decode!(body)["id"]
+          envelope = JSONRPC.error(id, "TaskNotFound", "absent")
+          {200, media, ["data: " <> JSON.encode!(envelope) <> "\r\r"], 0}
+        end)
+
+      assert {:error, %{kind: ^kind} = error} =
+               A2A.subscribe(url, "task", error_format: :structured)
+
+      if kind == :rpc, do: assert(error.code == -32_001)
+    end
+  end
+
+  test "structured HTTP, deadline, transport, invalid and incomplete responses are distinct" do
+    opts = [error_format: :structured]
+    failed = LemieuxTest.HTTPAgent.start(fn _, _ -> {503, %{}} end)
+
+    truncated =
+      LemieuxTest.HTTPAgent.start(fn _, _ -> {200, "text/event-stream", ["data: {"], 0} end)
+
+    slow =
+      LemieuxTest.HTTPAgent.start(fn _, _ ->
+        {200, "text/event-stream", ["data: {", "}"], 150}
+      end)
+
+    assert {:error, %{kind: :http, status: 503}} = A2A.subscribe(failed, "task", opts)
+    assert {:error, %{kind: :incomplete_response}} = A2A.subscribe(truncated, "task", opts)
+    assert {:error, %{kind: :invalid_response}} = A2A.task(truncated, "task", opts)
+    assert {:error, %{kind: :deadline}} = A2A.subscribe(slow, "task", [timeout: 20] ++ opts)
+    assert {:error, %{kind: :transport}} = A2A.task("http://127.0.0.1:1", "task", opts)
+  end
+
   describe "the card" do
     test "is fetched from the well-known path, not from under the endpoint" do
       assert {:ok, card} = HTTP.card(agent() <> "/a2a/rpc")

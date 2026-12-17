@@ -68,6 +68,21 @@ defmodule Lemieux.Tool.Descriptor do
   ]
   defstruct @enforce_keys
 
+  # Resolve tool metadata after hooks and once for this dispatch. The
+  # catalog and the harness must describe the same implementation. Keeping
+  # this on the stack also keeps executor state out of request contexts,
+  # provider tasks and subsequent turns (including after a code upgrade).
+  @opaque projection :: {[Tool.t()], [t()]}
+
+  @doc false
+  @spec project(tools :: [Tool.t()]) :: projection()
+  def project(tools), do: {tools, Enum.map(tools, &Tool.descriptor/1)}
+
+  @doc false
+  @spec resolve(tools :: [Tool.t()], projection :: projection() | nil) :: [t()]
+  def resolve(tools, {tools, descriptors}), do: descriptors
+  def resolve(tools, _other), do: Enum.map(tools, &Tool.descriptor/1)
+
   @doc "Wraps an executor in descriptor v1, applying declared host metadata."
   @spec new(executor :: Tool.t(), opts :: keyword() | map()) :: t()
   def new(executor, opts \\ [])

@@ -4,11 +4,21 @@ Lemieux can ask configured agents and export a bounded, read-only repository
 service. A2A is opt-in at both ends. Loading the library or launching `lmx`
 starts no A2A server, discovers no remote HTTP peers and spends no peer quota.
 
-The HTTP contract is pinned to [A2A 1.0.0](https://a2a-protocol.org/v1.0.0/specification/).
-JSON-RPC and SSE are implemented; Erlang distribution is a custom binding for
-trusted runtimes. HTTP listeners, TLS, authentication, tenant routing and budgets
-shared across instances belong to the embedding host, so the library takes no
-web or database dependency for any of it.
+Both the client and server support the eleven operations in
+[A2A 1.0.1](https://a2a-protocol.org/v1.0.1/specification/) across JSON-RPC,
+HTTP+JSON and gRPC. The wire version is `1.0`. The HTTP bindings stream with
+Server-Sent Events (SSE). gRPC uses HTTP/2. Erlang distribution is a separate
+custom binding for trusted runtimes.
+
+The embedding host operates the listener, terminates TLS, authenticates and
+authorizes each call, and selects the server for that tenant. Use HTTPS for
+all production endpoints, including discovery and gRPC. The library starts
+no listener and requires no web framework or database.
+
+For binary gRPC in an Elixir host, include `{:protobuf, "~> 0.17.1"}` alongside
+`:lemieux`. The standalone `lmx` build already includes it. With the dependency
+absent, JSON-RPC and HTTP+JSON work as usual and negotiation skips gRPC.
+The server can also accept decoded requests from a host's generated stubs.
 
 Host-selected read-only tools can use native background tasks. A peer's task
 stays working until command results are consumed, under its original request
@@ -26,7 +36,9 @@ Add this to your personal configuration (`~/.lmx/config.json`, or `--config`):
   "version": 1,
   "a2a_peers": {
     "backend": {
-      "url": "https://backend.example.org/rpc",
+      "url": "https://backend.example.org/a2a",
+      "binding": "HTTP+JSON",
+      "tenant": "engineering",
       "bearer_env": "BACKEND_A2A_TOKEN"
     }
   }
@@ -35,8 +47,11 @@ Add this to your personal configuration (`~/.lmx/config.json`, or `--config`):
 
 Set the credential environment variable separately. `bearer_env` is optional
 for endpoints that require no credential. Endpoints cannot contain credentials,
-query strings or fragments. Only configured names are available to the model;
-it cannot invent an endpoint or authentication option.
+query strings or fragments. Set `binding` to `JSONRPC` (the default),
+`HTTP+JSON` or `GRPC`. Copy `url` and any `tenant` from the same interface.
+Omit `tenant` if absent. The optional `extensions` array lists the extension
+URIs this host implements. Only configured names are available to the model.
+The host controls the route and credentials.
 
 `/a2a` lists the configured names without a network call. `/a2a ask backend
 where is request authentication enforced?` submits a normal prompt that uses
@@ -76,21 +91,106 @@ Hosts that use slash commands also pass
 `commands: [Lemieux.Conversation.Command.A2A]` to this extension. The CLI does
 that itself; the protocol layer depends on no terminal host.
 
-## Direct client operations
+## Discovery and trust
+
+`Lemieux.A2A.card/2` fetches `/.well-known/agent-card.json` at the supplied
+origin. `negotiate/2` selects the first usable interface in the agent's order.
+Pass `bindings: [:http_json, :jsonrpc]` to restrict the choices and
+`extensions: [uri]` for supported extensions. An unmet required extension
+fails selection. The returned options include the binding, advertised
+capabilities, matching extensions and any tenant. They carry no credentials.
 
 ```elixir
-opts = [auth: {:bearer, token}, timeout: 30_000]
-{:ok, card} = Lemieux.A2A.card("https://backend.example.org/rpc", opts)
-{:ok, task} = Lemieux.A2A.ask("https://backend.example.org/rpc", "Where is auth checked?", opts)
-answer = Lemieux.A2A.Task.text(task)
-{:ok, current} = Lemieux.A2A.task("https://backend.example.org/rpc", task.id, opts)
+alias Lemieux.A2A
+
+origin = "https://backend.example.org"
+{:ok, _card, endpoint, route} = A2A.negotiate(origin, verify_card: trusted_keys)
+true = endpoint in allowed_endpoints
+opts = [auth: {:bearer, token}, timeout: 30_000, verify_card: trusted_keys] ++ route
+
+{:ok, result} = A2A.ask(endpoint, "Where is auth checked?", opts)
+
+case result do
+  %A2A.Task{state: :completed} = task -> A2A.Task.text(task)
+  %A2A.Task{} = task -> {task.id, task.state, task.message}
+  %{"messageId" => _} = reply -> A2A.Message.text(reply)
+end
 ```
 
-`SendMessage` can return a task or a direct Message map. Check task status:
-`input_required` is a pause, while `completed`, `failed`, `canceled` and
-`rejected` are final. Unknown task IDs are errors. Terminal tasks never accept
-continuations. Legacy in-memory text artifacts remain readable through
-`Lemieux.A2A.Task.text/1`; HTTP uses canonical `artifactId` and `parts` objects.
+Check the exact endpoint against host policy before attaching credentials.
+The client never follows a discovered URL automatically. For known routes
+you can also set `:binding`, `:tenant` and `:extensions` directly. The older
+`Lemieux.A2A.Transport.HTTP.discover/2` returns just the card and JSON-RPC URL.
+Use `negotiate/2` to retain routing and capability checks.
+
+Use `A2A.Discovery.fetch(origin, verify_card: trusted_keys)` for conditional
+public discovery. Keep the third element of `{:ok, card, entry}` in the calling
+VM and supply it as `previous: entry` on the next fetch. The client honors
+`max-age`, revalidates stale entries using ETag or Last-Modified, and checks
+the signature again on reuse. Private, varying and authenticated responses
+bypass storage. Discard the entry on an error or policy change. For an
+authenticated session use the extended card when offered. Replace it after
+a version change and discard it at sign-out.
+
+### Card signatures
+
+To require a valid signature, pass `verify_card: trusted_keys` on **each**
+public or extended card fetch. Keep key material and algorithm choices under
+host control. For example, with a pinned Ed25519 public key and a signing
+callback held separately on the server, use the following options.
+
+```elixir
+verify = fn input, signature ->
+  :crypto.verify(:eddsa, :none, input, signature, [public_key, :ed25519])
+end
+trusted_keys = %{"current" => %{alg: "EdDSA", verify: verify}}
+sign_card = {%{"alg" => "EdDSA", "kid" => "current"}, sign_bytes}
+```
+
+The server adapter takes `sign_card: sign_card`. The signer receives JWS input
+and returns raw signature bytes. `A2A.Signature` uses RFC 8785 canonical JSON
+and the schema's field presence rules. Verification requires one trusted,
+active signature. Update the key map for rotation, expiry (`:not_before` and
+`:expires_at` as UTC DateTimes) and revocation (`revoked: true`). It never
+fetches a peer's key URL. Without `:verify_card` signatures are unchecked.
+
+When testing peers, include cards with empty values. For example, the
+[Python SDK 1.4.1 verifier](https://github.com/a2aproject/a2a-python/blob/v1.4.1/src/a2a/utils/signing.py)
+removes empty maps recursively. It can reject a signed security requirement
+with an empty scope list. Lemieux preserves the required scheme even when it
+takes no scopes. Dropping that entry could allow a change to authentication
+requirements to go undetected.
+
+## Direct client operations
+
+| A2A operation | Call on `Lemieux.A2A` |
+| --- | --- |
+| SendMessage | `ask(endpoint, message, opts)` |
+| SendStreamingMessage | `ask(endpoint, message, [stream: watcher] ++ opts)` |
+| GetTask | `task(endpoint, id, opts)` |
+| ListTasks | `list(endpoint, filters, opts)` |
+| CancelTask | `cancel(endpoint, id, opts)` |
+| SubscribeToTask | `subscribe(endpoint, id, [stream: watcher] ++ opts)` |
+| CreateTaskPushNotificationConfig | `create_push_config(endpoint, id, config, opts)` |
+| GetTaskPushNotificationConfig | `push_config(endpoint, id, config_id, opts)` |
+| ListTaskPushNotificationConfigs | `list_push_configs(endpoint, id, filters, opts)` |
+| DeleteTaskPushNotificationConfig | `delete_push_config(endpoint, id, config_id, opts)` |
+| GetExtendedAgentCard | `extended_card(endpoint, opts)` |
+
+Use string keys for protocol maps. For example,
+`%{"contextId" => context, "pageSize" => 20, "includeArtifacts" => true}`
+lists a context with artifacts. Task listings also support `status`,
+`statusTimestampAfter` and `historyLength`. Pass the opaque `nextPageToken`
+as `pageToken` with the same filters until it is empty. A task page defaults
+to 50 entries and omits artifacts unless requested. `"historyLength" => 0`
+omits history.
+
+A send can return a task or a direct Message. `:input_required` pauses for
+an answer. `:auth_required` pauses for authorization through the trusted
+host. Never put credentials in the conversation. `:completed`, `:failed`,
+`:canceled` and `:rejected` are final. Unknown IDs are errors. Terminal
+tasks never accept continuations. To answer a questionnaire, send a new
+message to its task.
 
 ```elixir
 {:ok, done} = Lemieux.A2A.ask(endpoint, %{
@@ -106,23 +206,58 @@ Questionnaire answers follow the question order. Choice questions use
 questions use `text`. Incomplete or invalid answers leave the task waiting.
 Legacy single-question tasks can still accept a text continuation.
 
-All client operations forward authentication and timeouts. Options also include
-`:history_length`, `:return_immediately`, `:max_response_bytes` (default 2 MB),
+### Retrying a message
+
+Before the first attempt, save the complete result of
+`Lemieux.A2A.Message.new/1`. Reuse that map and the same principal for a retry
+against a Lemieux server. This applies to answers too. A string alone gets a
+fresh ID on every call. A repeated `messageId` with different content,
+context or task is rejected. Delivery options and RPC IDs can change.
+An identical retry returns the current task or the retained direct reply,
+even across bindings. A task may already be waiting for a **different**
+answer. Use a fresh ID for that answer. The server compares the message
+with protobuf defaults, byte encodings and equivalent JSON numbers normalized.
+Use strings for exact numbers outside the safe IEEE 754 integer range.
+
+The binding lives on one server while the task runs and for `retention_ms`
+after it ends (one hour by default). Retries do not extend retention. A
+private `task_directory` preserves accepted IDs across restart even if the
+history view was trimmed. Interrupted work becomes failed on recovery.
+Older journals can restore only the IDs still present in their history.
+After expiry, on another instance, or after a restart without a journal,
+sending again can create new work. Other implementations may omit deduplication.
+
+### Handling client failures
+
+The standard clients return readable errors by default. With
+`error_format: :structured` they return `{:error, %Lemieux.A2A.Error{}}`.
+Match `kind: :rpc, code: -32001` for a missing task over JSON-RPC. Unknown
+integer codes survive polling and SSE. HTTP and gRPC use `:http` or `:grpc`
+with their respective `status`. Recognized A2A details carry a shared `reason`
+such as `"TASK_NOT_FOUND"`. Other kinds include `:transport`, `:deadline`,
+`:invalid_request`, `:invalid_response` and `:incomplete_response`. Structured
+errors omit peer text and credentials. The host decides whether to retry.
+
+Client options include `:history_length`, `:return_immediately`, `:metadata`,
+`:accepted_output_modes`, `:push_config`, `:max_response_bytes` (default 2 MB)
 and `:max_frame_bytes` (default 256 KB). Redirects and automatic retries are
-both disabled. HTTP deadlines bound the whole request as well as inactivity.
+disabled. `:timeout` bounds the whole request including streaming. Use HTTPS
+for credentials, custom headers and push setup. Plaintext development calls
+with these options are restricted to local endpoints. For private CAs use
+`tls: [cacertfile: path]` or `tls: [cacerts: der_certificates]`. Client
+certificates use `:certfile` and `:keyfile` in the same list. Peer verification
+stays enabled. A host-managed `:finch` pool must support HTTP/2 for gRPC.
 
-`Lemieux.A2A.Transport.HTTP.discover/2` fetches
-`/.well-known/agent-card.json` and selects a JSONRPC interface advertising 1.0,
-skipping unsupported bindings and versions. The caller decides whether to
-trust the returned URL and whether to apply its credential there. `ask/3`
-uses the supplied endpoint directly and does not silently switch origins.
+### Streaming and reconnection
 
-`ask(endpoint, message, stream: self())` uses SendStreamingMessage. Updates
-arrive as `{:a2a, task_id, {:status, task}}` and `{:a2a, task_id, {:delta, text}}`;
-the call returns on a terminal or interrupted status. Direct streaming Message
-replies use `{:message, message}`. Premature EOF is an error. Reconnect with
-`Lemieux.A2A.subscribe(endpoint, task_id, stream: self())`, or retrieve the
-current task first. Reconnection never resends a message automatically.
+Run streaming calls in a separate process to consume events concurrently.
+The watcher receives `{:a2a, id, event}`. Events include `{:status, task}`,
+`{:delta, text}`, `{:artifact, artifact, append?, last?}` and a direct
+`{:message, reply}`. The call returns the accumulated result when the stream
+closes. A task can pause for input. A subscription opened during that pause
+can remain open for the answer. Authorization can also complete while a stream
+is open. Premature EOF during active work is an error. Retrieve the task or
+subscribe again after disconnect. Reconnection never resends a message.
 
 ## Export a repository service
 
@@ -140,7 +275,12 @@ children = [
    model: model,
    cwd: "/work/backend",
    name: "Backend source guide",
-   interfaces: [{:jsonrpc, "https://backend.example.org/rpc"}],
+   interfaces: [
+     {:jsonrpc, "https://backend.example.org/rpc"},
+     {:http_json, "https://backend.example.org/a2a"},
+     {:grpc, "https://backend.example.org"}
+   ],
+   tenant: "engineering",
    task_directory: "/private/a2a/tasks",
    read_paths: ["lib/**", "docs/**", "mix.exs"],
    max_requests: 8,
@@ -175,7 +315,7 @@ Defaults are four concurrent tasks, 128 retained tasks, one-hour terminal
 retention, a three-minute execution deadline (including time awaiting answers),
 64 KB input, 256 KB output, sixteen subscribers per task, eight provider
 requests per task, twelve turns, and a server-wide 128-request allowance.
-All limits are configurable except the subscriber ceiling. Admission reserves
+The subscriber ceiling is fixed. Admission reserves
 the full request allowance and never refunds it, including after failures. This
 conservative ledger survives restart when a journal is configured. Session
 `:max_cost_usd` retains its refusal to spend when pricing is unknown. Budgets,
@@ -197,43 +337,153 @@ Use `:server_name` to select registration, or nil for an anonymous server, and
 `:server` on direct client/server calls to select an instance. When mounting
 multiple children, give each an explicit `Supervisor.child_spec/2` ID.
 
-## Attach the host's authenticated HTTP endpoint
+## Attach a host listener
 
-Authenticate the incoming request in the host, derive a stable opaque caller
-identity, and pass it to `Lemieux.A2A.Handler`:
+Advertise only the interfaces you actually mount, in preference order. Use one
+server and journal per tenant. Choose it from the authenticated request and
+trusted routing policy. The public card carries `:tenant` on each interface.
+The server checks the selected tenant on every operation. Omit the server
+option for a single agent without tenant routing.
+
+Authenticate and authorize **every** operation in the host. Pass the resulting
+stable, opaque identity as `:principal`. An unknown task and another caller's
+task both return `TaskNotFound`. This also applies to subscriptions and push
+configuration. Define `:security_schemes` and `:security_requirements` using
+the [wire schema](https://github.com/a2aproject/A2A/blob/v1.0.1/specification/a2a.proto).
+They describe credentials. The host handles challenges, OAuth grants, scope
+checks, certificate verification, access revocation, request size limits and
+quotas shared across instances. Use one request process per stream.
+
+Clients send `A2A-Version: 1.0`. Missing and empty versions mean 0.3 under
+the specification, so these adapters return `VersionNotSupported`. For gRPC
+use lowercase metadata names. Pass incoming headers as string pairs. Retain
+duplicates for validation. `A2A-Extensions` carries comma-separated URIs.
+Set `:extensions` on the server to a list of AgentExtension maps, for example
+`[%{"uri" => "urn:example:citations:1", "required" => true}]`. Declare only
+extensions the host implements. Missing required extensions fail before
+admission. Unknown optional extensions are ignored.
+
+### Public discovery and extended cards
+
+Serve `GET /.well-known/agent-card.json` with
+`A2A.REST.discovery(headers, server: server)`. It returns
+`{status, response_headers, payload}`. Send no body on a 304. The public
+card omits filesystem paths, model routes and credentials. The ETag covers
+the full card. `:max_age` defaults to 300 seconds. Set `:last_modified`
+only if the host tracks changes to the entire published representation,
+including signatures.
+
+Configure `extended_card: fn principal, public_card -> ... end` on the
+server to enable GetExtendedAgentCard. Resolve the caller's permitted card
+as `{:ok, %A2A.Card{}}` or return `:error` for `ExtendedAgentCardNotConfigured`.
+Without the callback the server advertises no extended card and reports
+`UnsupportedOperation`. Extended HTTP responses have `private, no-store`
+cache policy. Set `:sign_card` on the discovery and request adapters to sign
+both representations.
+
+### JSON-RPC
 
 ```elixir
-response = Lemieux.A2A.Handler.dispatch(body,
-  server: server,
-  principal: authenticated_identity,
-  version: a2a_version_header
-)
-# Write JSON.encode!(response) as application/json.
+opts = [server: server, principal: authenticated_identity]
+{status, fields, envelope} = A2A.Handler.http(body, headers, opts)
+
+output =
+  if fields["content-type"] == "text/event-stream" do
+    envelope["result"]
+    |> A2A.Handler.responses(opts)
+    |> Stream.map(&A2A.SSE.frame(A2A.JSONRPC.reply(envelope["id"], &1)))
+  else
+    [JSON.encode!(envelope)]
+  end
 ```
 
-A missing principal is rejected. Clients cannot provide the principal in their
-message. Send, get, cancel, subscribe and list all enforce owner scope; an
-unknown task and another owner's task return the same TaskNotFound response.
-The host enforces HTTP body limits, tenant routing, TLS, authentication and
-quotas shared across processes or machines. Public cards can declare
-`:security_schemes` and `:security_requirements`; these describe authentication
-and do not implement it. No HTTP listener is started here.
+Write `status` and `fields`, then each chunk of `output` as it arrives.
+Protocol errors use the JSON-RPC envelope even on HTTP 200. An initial
+error is an ordinary JSON response. Lower-level `Handler.dispatch/2` and
+`Handler.open_stream/2` take the parsed service options, including `:version`.
 
-For SSE, call `Handler.open_stream/2` with the authenticated options. Write its
-successful initial envelope through `SSE.frame/1`, then receive task mailbox
-updates and write `SSE.event(request_id, initial_task, event)`. Close on an
-interrupted or terminal status. On disconnect call `Handler.close_stream/2`;
-this removes the subscription while the bounded task remains retrievable. An
-initial error is an ordinary JSON-RPC error, not an SSE success. Serve the
-public card separately with `Server.card/1` and `Card.to_json/1`. Public cards
-omit filesystem paths, model routes and credentials.
+### HTTP+JSON
 
-`ListTasks` supports caller-scoped pagination, context/status/timestamp filters,
-history limits and opt-in artifacts. Push notifications return the registered
-PushNotificationNotSupported error. Extended cards return
-ExtendedAgentCardNotConfigured. The card advertises streaming and no push
-notifications. HTTP+JSON, gRPC and OAuth negotiation are not claimed; hosts can
-add bindings through `Lemieux.A2A.Transport` without changing the agent loop.
+Use `A2A.REST.dispatch(verb, target, body, headers, opts)` with the uppercase
+method, raw path and query **after** the base URL, and the same authenticated
+options. Write the returned status, headers and JSON payload. For SSE,
+enumerate `A2A.Handler.responses(payload, opts)` and frame each item with
+`A2A.SSE.frame/1`. HTTP+JSON uses `application/a2a+json`. The subscription
+client follows the schema's GET mapping. The server also accepts POST as
+described by the specification text.
+
+### gRPC
+
+Mount `lf.a2a.v1.A2AService` over HTTP/2 with TLS. A server using generated
+stubs can call `A2A.GRPC.dispatch(method, fields, metadata, opts)` with
+ProtoJSON maps. For binary requests, pass one unframed protobuf message to
+`A2A.GRPC.handle(method, bytes, metadata, opts)`. On success write the returned
+protobuf bytes. For server streaming, use `A2A.GRPC.decode(op, :output, bytes)`
+to obtain the initial response, enumerate `A2A.Handler.responses(first, opts)`
+and encode **each** response once with `A2A.GRPC.encode(op, :output, item)`.
+The host's gRPC library owns framing and trailers. On error use the returned
+status code and `A2A.GRPC.encode_status/1` for `grpc-status-details-bin`.
+The bundled client uses uncompressed messages.
+
+For any binding, enumerate on the process that opened the stream. On a write
+failure halt enumeration. If it never starts, call `A2A.Handler.close_stream/2`
+for the task. Closing a stream leaves the task available for retrieval.
+The stream helper emits a snapshot, ordered artifact and status changes, and
+a last-chunk marker for streamed text. Set `streaming: false` on the server
+to disable sending and subscribing over streams.
+
+### Message content and authorization
+
+The repository service handles text and structured questionnaire answers.
+It never downloads a peer's URL. Use `:prepare_message` to support more input
+types and declare `:input_modes` and `:output_modes` accordingly. The callback
+gets a validated Message and context including the principal, metadata,
+active extensions and accepted output modes. Return a prompt, direct Message,
+rejection or a function to render structured artifacts as described by
+`Lemieux.A2A.Content`. These callbacks run within the server. Keep them fast
+and local. A renderer keeps intermediate model text private.
+
+A host can hold work for a separate credential flow by returning
+`{:auth_required, "Approve in the portal", {:prompt, text}}`. The task
+retains its capacity reservation and deadline. Authenticate the grant and
+verify its scope outside the protocol. Only then call the local
+`A2A.Server.resolve_authorization(id, :granted, opts)` with the original
+owner's principal and server. Use `:denied` to reject. The optional
+`:authorization_message` callback may discuss or decline a request.
+A peer message cannot grant access. Never expose the local grant function
+as a peer method. Cancellation, restart or expiry of the deadline prevents
+release of the held prompt.
+
+### Push notifications
+
+Push is off by default. To enable it, install a fast, principal-specific
+`:push_target` policy on the server. For example, pin the complete URL.
+
+```elixir
+push_target = fn
+  "team-a", "https://hooks.example.org/tasks" = url -> A2A.Push.https(url)
+  _, _ -> :error
+end
+```
+
+Apply network egress controls, including DNS and private address restrictions.
+Never turn an arbitrary peer URL into a destination. `Push.https/1` disables
+redirects and automatic retries. A host can instead return `{:ok, deliver}`
+where `deliver.(headers, json_body)` enqueues a delivery. Each live config has
+a serial worker. Registration on an existing task sends its current snapshot.
+Task state changes send snapshots with available artifacts. The worker makes
+one bounded attempt per event. A custom queue can provide durable retries.
+
+Pass a TaskPushNotificationConfig as `:push_config` when sending, or
+register it on an existing task. Use a separate random token per config.
+Keep it and any authentication credentials with the recipient. Readback
+omits them. The receiver can call `A2A.Push.verify(config, headers, payload)`
+with the expected `taskId`, its private config, lowercase headers with
+duplicates rejected, and the decoded StreamResponse. Validate the sender,
+rate-limit deliveries, handle duplicates idempotently and acknowledge
+accepted payloads with HTTP 2xx. The server allows eight configs per task.
+Delete a config to stop delivery. Registrations live only in the running
+server and credentials never enter the journal.
 
 ## Recovery and ownership of durable workflows
 
@@ -260,23 +510,58 @@ atoms from unrelated epmd advertisements.
 
 ## Validation
 
-The local server regressions exercise capability filtering, private context,
-structured continuation, cancellation, session death, deadlines, ownership,
-retention, admission, private stores and restart recovery. Independently authored
-1.0 fixtures and real TCP tests check field names, authentication, correlation,
-response limits and fragmented SSE. The distributed suite uses real BEAM peers.
+Run `mix test test/lemieux/a2a` and `mix test.distributed` for local and
+trusted-node coverage. The following optional checks use loopback listeners,
+ephemeral keys and a scripted provider. Installation needs network access.
+The checks make no hosted model requests.
 
-An optional check uses the official Python SDK with a scripted provider:
+### Official SDK and compatibility kit
+
+From the checkout root with the pinned Elixir toolchain and dependencies
+installed, create two isolated Python environments.
 
 ```sh
-python3 -m venv /tmp/a2a-sdk-check
-/tmp/a2a-sdk-check/bin/pip install a2a-sdk==1.0.0
-MIX_ENV=test LMX_CONFIG=none mise exec -- mix run scripts/a2a_sdk_smoke.exs /tmp/a2a-sdk-check/bin/python
+work=$(mktemp -d)
+python3 -m venv "$work/sdk"
+"$work/sdk/bin/python" -m pip install 'a2a-sdk[grpc,signing]==1.4.1'
+MIX_ENV=test LMX_CONFIG=none mise exec -- mix run scripts/a2a_sdk_smoke.exs "$work/sdk/bin/python"
+
+git clone https://github.com/a2aproject/a2a-tck.git "$work/kit"
+git -C "$work/kit" checkout --detach 5e6f37c2d38eb3d7684686243c34d365c83df49b
+python3 -m venv "$work/tck"
+"$work/tck/bin/python" -m pip install -e "$work/kit"
+run_a2a_kit() {
+  MIX_ENV=test LMX_CONFIG=none mise exec -- mix run scripts/a2a_tck.exs "$work/tck/bin/python" "$work/kit" "$@"
+}
+run_a2a_kit -- -rs
+run_a2a_kit --minimal -- -rs
+run_a2a_kit --required-extension -- -k missing_required_extension
+run_a2a_kit --unconfigured -- -k extended_card_not_configured
 ```
 
-This checks card parsing, SendMessage, GetTask, streaming and numeric errors
-through the SDK's actual JSON-RPC transport. It makes no provider calls and adds
-no dependency to the library. It does not establish compatibility with every
-SDK or deployed peer, nor does it establish a production host's authentication
-or provider behavior. Contributors changing the A2A code run `mix precommit`
-and `mix test.distributed` before opening a pull request.
+The [kit](https://github.com/a2aproject/a2a-tck) overwrites its `reports`
+directory on each run. Preserve `compatibility.json` between runs to compare
+requirement IDs. The profiles exercise mutually exclusive capabilities.
+The fixture assigns a fresh synthetic principal to each pytest case because
+unrelated cases reuse message IDs. Calls within a case share that principal
+across bindings. Only the kit's local webhook receiver can receive a POST.
+The placeholder CRUD destination is a no-op.
+
+The kit also lists manual requirements and some with no automated test.
+Use the following additional evidence and check real hosts separately.
+
+| Area | Additional check |
+| --- | --- |
+| Discovery, versions and card signatures | ExUnit verifies selection, caching, unknown versions, key rotation, validity and revocation. The SDK check verifies signatures in both directions. |
+| Binding equivalence and transport security | Both clients exercise all 11 methods over HTTPS and gRPC over TLS. The Elixir probe rejects an unknown CA and missing credentials, checks owner isolation and recovers the same task across bindings. TLS alerts from the negative probe are expected. |
+| Authorization and scoping | ExUnit covers task visibility, notification management, auth-required discussion, grant, denial, restart and cancellation. Production certificate policy, token issuance, scope enforcement and egress controls belong to the host. |
+| Custom binding | The distributed suite exercises `urn:lemieux:a2a:distribution`. A breaking change to a custom binding requires a new URI. |
+
+For schema updates, review the pinned proto digest in `scripts/a2a_bindings.py`
+and the upstream notices. With `protoc` on PATH, regenerate both the operation
+table and Elixir messages from the pinned kit and inspect the diff.
+
+```sh
+mise exec -- mix deps.compile protobuf
+mise exec -- "$work/tck/bin/python" scripts/a2a_bindings.py "$work/kit"
+```

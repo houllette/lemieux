@@ -1,31 +1,88 @@
 defmodule Lemieux.A2A.Handler do
   @moduledoc """
-  Host adapter for authenticated A2A 1.0 JSON-RPC. Call after authenticating
-  HTTP and pass `principal: stable_identity`, `server: pid_or_name` and the
-  `:version` header. The host owns HTTP status, body limits, TLS, cancellation
-  of disconnected streams and admission across server instances.
+  Host adapter for authenticated A2A 1.0 JSON-RPC. Use `http/3` with the
+  actual request headers, `principal: stable_identity` and `server: pid_or_name`.
+  The host owns body limits, TLS, authentication, authorization, socket writes
+  and admission across server instances.
 
-  `dispatch/2` handles unary operations. `open_stream/2` returns an initial
-  envelope; the host writes it as SSE, then forwards `{:a2a, id, event}` with
-  `SSE.event/3`. Both are synchronous preparation only, no HTTP dependency.
-  `close_stream/2` removes a subscription when the HTTP client disconnects.
+  The lower-level `dispatch/2` handles unary operations. `open_stream/2`
+  returns an initial envelope. Enumerate its result with `responses/2` to
+  frame all stream updates in order. Halting enumeration removes the
+  subscription. If a client disconnects before starting enumeration,
+  `close_stream/2` removes it explicitly.
   """
-  alias Lemieux.A2A.{Card, JSONRPC, Server, Task}
+  alias Lemieux.A2A.{Bindings, Card, JSONRPC, Server, Signature, SSE, Task}
+
+  @json %{"content-type" => "application/json"}
+
+  @doc """
+  Serves one JSON-RPC HTTP POST. Returns the status, response headers and
+  JSON envelope. For an SSE response, enumerate `responses/2` on the result
+  and wrap each item with `JSONRPC.reply/2` using the original ID. The host
+  must authenticate the caller and enforce a body size limit before dispatch.
+  """
+  @spec http(body :: binary(), headers :: Enumerable.t(), opts :: keyword()) ::
+          {integer(), map(), map()}
+  def http(body, headers, opts) do
+    with :ok <- authorized(opts),
+         :ok <- media_type(headers, ["application/json"]),
+         {:ok, envelope} <- JSONRPC.decode(body) do
+      opts = service_options(headers, opts)
+      reply = JSONRPC.perform(envelope, &request(&1, &2, opts))
+      {200, http_headers(envelope["method"], reply), reply}
+    else
+      {:error, "InvalidRequest", reason} ->
+        {401, @json, JSONRPC.error(nil, "InvalidRequest", reason)}
+
+      {:error, name, reason} ->
+        {200, @json, JSONRPC.error(nil, name, reason)}
+
+      {:error, envelope} ->
+        {200, @json, envelope}
+    end
+  end
+
+  defp http_headers("GetExtendedAgentCard", _),
+    do: Map.put(@json, "cache-control", "private, no-store")
+
+  defp http_headers(method, %{"result" => _})
+       when method in ["SendStreamingMessage", "SubscribeToTask"],
+       do: %{"content-type" => "text/event-stream"}
+
+  defp http_headers(_, _), do: @json
+
+  @doc false
+  @spec media_type(headers :: Enumerable.t(), accepted :: [String.t()]) :: :ok | tuple()
+  def media_type(headers, accepted) do
+    values =
+      for {name, value} <- headers,
+          String.downcase(name, :ascii) == "content-type",
+          do:
+            value
+            |> String.split(";", parts: 2)
+            |> hd()
+            |> String.trim()
+            |> String.downcase(:ascii)
+
+    if values == [] or (length(values) == 1 and hd(values) in accepted),
+      do: :ok,
+      else: {:error, "ContentTypeNotSupported", "unsupported request media type"}
+  end
 
   @doc """
   Answers one unary JSON-RPC request body with the response envelope to encode.
 
   Requires `:principal`, the authenticated caller's stable identity. `:server`
   names the server to call (`Lemieux.A2A.Server` by default), and a
-  `:version` other than `"1.0"` is refused. Streaming methods are refused here
+  missing or incompatible `:version` is refused. Streaming methods are refused here
   and go through `open_stream/2`.
   """
   @spec dispatch(body :: binary(), opts :: keyword()) :: map()
   def dispatch(body, opts) do
     JSONRPC.dispatch(body, fn operation, params ->
-      with :ok <- authorized(opts), :ok <- version(opts) do
-        perform(operation, params, opts)
-      end
+      if stream?(operation),
+        do: {:error, "UnsupportedOperation", "use open_stream for SSE"},
+        else: request(operation, params, opts)
     end)
   end
 
@@ -33,16 +90,70 @@ defmodule Lemieux.A2A.Handler do
   Starts `SendStreamingMessage` or `SubscribeToTask` for the calling process and
   returns the envelope to write as the stream's first frame.
 
-  Later updates arrive in the caller's mailbox as `{:a2a, id, event}`; write
-  each with `Lemieux.A2A.SSE.event/3`. Takes the options `dispatch/2` takes.
+  Takes the options `dispatch/2` takes. For an envelope with a result, pass
+  that result to `responses/2` on this process and frame each response with
+  the original request ID as described by `http/3`.
   """
   @spec open_stream(body :: binary(), opts :: keyword()) :: map()
   def open_stream(body, opts) do
     JSONRPC.dispatch(body, fn operation, params ->
-      with :ok <- authorized(opts), :ok <- version(opts) do
-        streaming(operation, params, opts)
-      end
+      if stream?(operation),
+        do: request(operation, params, opts),
+        else: {:error, "UnsupportedOperation", "use a streaming method"}
     end)
+  end
+
+  @doc """
+  Resolves the A2A service parameters in a header or metadata collection.
+  Use the headers of the current request. An absent version means 0.3.
+  """
+  @spec service_options(headers :: Enumerable.t(), opts :: keyword()) :: keyword()
+  def service_options(headers, opts \\ []) do
+    fields = Enum.group_by(headers, fn {key, _} -> String.downcase(key, :ascii) end, &elem(&1, 1))
+
+    version =
+      case fields["a2a-version"] do
+        [value] -> value
+        _ -> nil
+      end
+
+    extensions =
+      for value <- Map.get(fields, "a2a-extensions", []),
+          uri <- String.split(value, ","),
+          trimmed = String.trim(uri),
+          trimmed != "",
+          do: trimmed
+
+    Keyword.merge(opts, version: version, extensions: extensions)
+  end
+
+  @doc """
+  Authenticated ProtoJSON entry point for all bindings. A streaming operation
+  returns its first response and subscribes the caller to subsequent events.
+  """
+  @spec request(operation :: atom(), params :: map(), opts :: keyword()) :: tuple()
+  def request(operation, params, opts) do
+    with :ok <- authorized(opts),
+         :ok <- version(opts),
+         :ok <- supported(operation),
+         :ok <- JSONRPC.validate_params(operation, params) do
+      if stream?(operation),
+        do: streaming(operation, params, opts),
+        else: perform(operation, params, opts)
+    else
+      {:error, reason} -> {:error, "InvalidParams", reason}
+      error -> error
+    end
+  end
+
+  @doc "Whether this operation produces a stream of responses."
+  @spec stream?(operation :: atom()) :: boolean()
+  def stream?(operation), do: match?(%{stream: true}, Bindings.operations()[operation])
+
+  defp supported(operation) do
+    if Keyword.has_key?(Bindings.operations(), operation),
+      do: :ok,
+      else: {:error, "MethodNotFound", "unknown operation"}
   end
 
   defp streaming(:send_streaming_message, params, opts) do
@@ -58,14 +169,74 @@ defmodule Lemieux.A2A.Handler do
   end
 
   defp streaming(:subscribe_to_task, params, opts) do
-    case Server.request(:subscribe_to_task, params, Keyword.put(opts, :stream, self())) do
+    # The operation already returns the initial snapshot. Repeating its
+    # status would close a fresh subscription to an interrupted task.
+    case Server.request(
+           :subscribe_to_task,
+           params,
+           Keyword.merge(opts, stream: self(), snapshot: true)
+         ) do
       {:ok, task} -> {:ok, %{"task" => Task.to_json(task)}}
       result -> result
     end
   end
 
-  defp streaming(_operation, _params, _opts),
-    do: {:error, "UnsupportedOperation", "use a streaming method"}
+  @doc """
+  Enumerates a raw StreamResponse and its subsequent updates on the process
+  that opened the stream. Use one process per connection. A direct message
+  ends immediately. A subscription opened while waiting for input stays
+  open for the answer. Terminal or newly interrupted states end the stream, as
+  does halting enumeration on a client disconnect. An idle timeout
+  (`:stream_timeout`, default 190 s) ends an incomplete stream without
+  inventing a final state.
+  """
+  @spec responses(first :: map(), opts :: keyword()) :: Enumerable.t()
+  def responses(%{"message" => _} = first, _opts), do: [first]
+
+  def responses(%{"task" => json} = first, opts) do
+    {:ok, task} = Task.from_json(json)
+    timeout = Keyword.get(opts, :stream_timeout, 190_000)
+
+    Stream.resource(
+      fn -> :first end,
+      fn
+        :first -> {[first], start_stream(task)}
+        :closed -> {:halt, :closed}
+        stage -> next_event(task, timeout, stage)
+      end,
+      fn _ -> close_stream(task.id, opts) end
+    )
+  end
+
+  defp start_stream(task) do
+    cond do
+      Task.terminal?(task) -> :closed
+      Enum.any?(Task.artifacts(task), &(&1["artifactId"] == task.id <> ":0")) -> :append
+      true -> :new
+    end
+  end
+
+  defp next_event(%Task{id: id} = task, timeout, stage) do
+    receive do
+      {:a2a, ^id, {:status, updated} = event} ->
+        status = SSE.response(task, event)
+        close = Task.terminal?(updated) or updated.state == :input_required
+        {finish_artifact(task, stage, close) ++ [status], if(close, do: :closed, else: stage)}
+
+      {:a2a, ^id, {:delta, text}} ->
+        {[SSE.response(task, {:delta, text, stage == :append, false})], :append}
+
+      {:a2a, ^id, event} ->
+        {[SSE.response(task, event)], stage}
+    after
+      timeout -> {:halt, :closed}
+    end
+  end
+
+  # A provider can pause indefinitely before the next token. Emit every
+  # delta immediately, then mark the artifact complete with an empty append.
+  defp finish_artifact(task, :append, true), do: [SSE.response(task, {:delta, "", true, true})]
+  defp finish_artifact(_, _, _), do: []
 
   @doc """
   Removes the calling process's subscription to task `id`, for when the HTTP
@@ -75,22 +246,6 @@ defmodule Lemieux.A2A.Handler do
   def close_stream(id, opts),
     do: Server.request(:unsubscribe, %{"id" => id}, Keyword.put(opts, :stream, self()))
 
-  defp perform(:get_extended_agent_card, _params, _opts),
-    do: {:error, "ExtendedAgentCardNotConfigured", "no extended card configured"}
-
-  defp perform(operation, _params, _opts)
-       when operation in [:send_streaming_message, :subscribe_to_task],
-       do: {:error, "UnsupportedOperation", "use open_stream for SSE"}
-
-  defp perform(operation, _params, _opts)
-       when operation in [
-              :create_task_push_notification_config,
-              :get_task_push_notification_config,
-              :list_task_push_notification_configs,
-              :delete_task_push_notification_config
-            ],
-       do: {:error, "PushNotificationNotSupported", "use task streaming"}
-
   defp perform(operation, params, opts) do
     case Server.request(operation, params, opts) do
       {:ok, %Task{} = task} when operation == :send_message ->
@@ -99,8 +254,14 @@ defmodule Lemieux.A2A.Handler do
       {:ok, %Task{} = task} ->
         {:ok, Task.to_json(task)}
 
+      {:ok, %{"messageId" => _} = message} when operation == :send_message ->
+        {:ok, %{"message" => message}}
+
       {:ok, %Card{} = card} ->
-        {:ok, Card.to_json(card)}
+        case Signature.publish(Card.to_json(card), opts) do
+          {:ok, signed} -> {:ok, signed}
+          {:error, _} -> {:error, "InternalError", "agent card unavailable"}
+        end
 
       result ->
         result
@@ -114,7 +275,7 @@ defmodule Lemieux.A2A.Handler do
   end
 
   defp version(opts) do
-    if Keyword.get(opts, :version, "1.0") == "1.0",
+    if Card.compatible?(opts[:version]),
       do: :ok,
       else: {:error, "VersionNotSupported", "this agent supports A2A 1.0"}
   end

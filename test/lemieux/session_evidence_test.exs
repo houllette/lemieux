@@ -132,6 +132,55 @@ defmodule Lemieux.SessionEvidenceTest do
     assert evidence.transcript["last_seq"] == 3
   end
 
+  test "a tool loop builds one manifest per effective harness, including a mid-run hook change",
+       context do
+    File.write!(Path.join(context.tmp_dir, "fixture"), "data")
+
+    hook = fn request, _context ->
+      if Enum.count(request.entries, &(&1.type == :tool_result)) == 2,
+        do: {:ok, %{request | system: "final instructions", tools: []}},
+        else: {:ok, request}
+    end
+
+    {session, _provider} =
+      start_session(
+        context,
+        [
+          Scripted.tool_call("a", "read", %{"path" => "fixture"}),
+          Scripted.tool_call("b", "read", %{"path" => "fixture"}),
+          Scripted.complete("done")
+        ],
+        cwd: context.tmp_dir,
+        tools: Lemieux.Tools.default(),
+        hooks: [prepare_next_turn: hook]
+      )
+
+    Code.ensure_loaded!(Snapshot)
+    trace = :trace.session_create(__MODULE__, self(), [])
+    build = {Snapshot, :new, 1}
+
+    try do
+      :trace.process(trace, session, true, [:call, :arity])
+      :trace.function(trace, build, true, [:local])
+      assert {:ok, %{entries: entries, text: "done"}} = Session.await(session, "read twice")
+      [a, b] = for %{type: :harness_snapshot, payload: snapshot} <- entries, do: snapshot
+      assert :ok == Snapshot.verify(a)
+      assert :ok == Snapshot.verify(b)
+      assert b["system_prompt_sha256"] == Contract.sha256("final instructions")
+      assert b["tools"]["descriptors"] == []
+
+      ids = for %{type: :request, payload: req} <- entries, do: req["harness_snapshot_id"]
+      assert ids == [a["id"], a["id"], b["id"]]
+      ref = :trace.delivered(trace, session)
+      assert_receive {:trace_delivered, _, ^ref}
+      assert_received {:trace, ^session, :call, ^build}
+      assert_received {:trace, ^session, :call, ^build}
+      refute_received {:trace, ^session, :call, ^build}
+    after
+      :trace.session_destroy(trace)
+    end
+  end
+
   test "invalid host artifact evidence is rejected before a session starts", context do
     assert {:error, {:invalid_evidence_artifact, :missing_schema_version}} =
              Lemieux.start_session(

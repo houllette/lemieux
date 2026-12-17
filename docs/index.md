@@ -143,8 +143,8 @@ behind the examples.
 - [MCP](mcp.md): remote tools, prompts, resources, trust and authentication.
 - [Web search and page fetch](web-tools.md): research tools and their network
   and accounting boundaries.
-- [Agent-to-agent communication](a2a.md): configured peers and read-only
-  services.
+- [Agent-to-agent communication](a2a.md) covers configured peers and
+  read-only A2A 1.0.1 services over JSON-RPC, HTTP+JSON and gRPC.
 
 ## Releases and support
 

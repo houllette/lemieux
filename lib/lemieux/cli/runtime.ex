@@ -1529,9 +1529,19 @@ defmodule Lemieux.CLI.Runtime do
   end
 
   defp local_environment(options, opts, store) do
-    local = Local.new(credentials: credential_policy(options, opts))
+    settings = sandbox_settings(options)
 
-    case sandbox_settings(options) do
+    access =
+      if settings in [nil, :auto] do
+        ImplicitSandbox.parent_access(
+          opts[:permissions],
+          Keyword.get_lazy(opts, :cwd, &File.cwd!/0)
+        )
+      end
+
+    local = Local.new(credentials: credential_policy(options, opts), parent_access: access)
+
+    case settings do
       nil ->
         {:ok, local}
 

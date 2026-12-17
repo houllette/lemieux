@@ -9,7 +9,7 @@ defmodule Lemieux.A2A.Transport.Distribution do
 
   @behaviour Lemieux.A2A.Transport
 
-  alias Lemieux.A2A.Server
+  alias Lemieux.A2A.{Request, Server}
 
   # Any atom: a node name is one, and nothing else addresses an agent as one.
   @impl Lemieux.A2A.Transport
@@ -58,6 +58,16 @@ defmodule Lemieux.A2A.Transport.Distribution do
         [id, Keyword.get(opts, :stream, self()), opts],
         Keyword.get(opts, :timeout, 30_000)
       )
+
+  @impl Lemieux.A2A.Transport
+  def operation(node, name, params, opts) do
+    with {:ok, routed} <- Request.route(params, opts[:tenant]) do
+      case remote(node, :request, [name, routed, opts], Keyword.get(opts, :timeout, 30_000)) do
+        {:error, kind, reason} -> {:error, kind <> ": " <> reason}
+        result -> result
+      end
+    end
+  end
 
   defp remote(node, function, args, timeout) do
     :erpc.call(node, Server, function, args, timeout)

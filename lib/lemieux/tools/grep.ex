@@ -70,7 +70,7 @@ defmodule Lemieux.Tools.Grep do
     """
     Search file contents with a regular expression. Respects .gitignore and
     skips binary files. Prefer this to grep or rg in bash: results are capped,
-    confined to the working directory and read-only.
+    confined to the active file root and read-only.
 
     output_mode "content" (the default) returns matching lines as
     path:line:text, context lines as path-line-text, and "--" between

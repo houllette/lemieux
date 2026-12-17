@@ -222,6 +222,58 @@ defmodule Lemieux.SessionRobustnessTest do
       refute_received {:lemieux, _id, _event}
     end
 
+    test "a result-only wait keeps the caller's normal subscription independent", context do
+      fragments = List.duplicate("a", 256)
+      {session, _provider} = start_session(context, [Scripted.complete("", fragments: fragments)])
+      id = Session.id(session)
+
+      assert {:ok, result} = Session.await(session, "stream")
+      assert result.stop_reason == :stop
+      assert result.text == Enum.join(fragments)
+      subscribers = :sys.get_state(session).subscribers
+      assert subscribers.pids == MapSet.new([self()])
+      assert subscribers.waiters == %{}
+      {:messages, messages} = Process.info(self(), :messages)
+      assert Enum.count(messages, &match?({:lemieux, ^id, {:text_delta, _}}, &1)) == 256
+      assert_receive {:lemieux, ^id, {:finished, :stop}}
+    end
+
+    test "aborted callbacks clean up before the next prompt and callers keep their own events",
+         context do
+      {session, _} = start_session(context, [Scripted.complete("one"), Scripted.complete("two")])
+
+      assert_raise RuntimeError, "observer stopped", fn ->
+        Session.await(session, "first",
+          on_event: fn
+            {:text_delta, _} -> raise "observer stopped"
+            _event -> :ok
+          end
+        )
+      end
+
+      assert_receive {:lemieux, _, {:finished, :stop}}
+      assert %{waiters: waiters} = :sys.get_state(session).subscribers
+      assert map_size(waiters) == 0
+      assert {:ok, %{text: "two"}} = Session.await(session, "second")
+      assert_receive {:lemieux, _, {:finished, :stop}}
+      {:messages, messages} = Process.info(self(), :messages)
+      refute Enum.any?(messages, &match?({tag, _, _} when is_reference(tag), &1))
+    end
+
+    test "a dead waiter is removed while its session is still working", context do
+      {session, _} =
+        start_session(context, [Scripted.delayed(:timer.minutes(1), Scripted.complete("later"))])
+
+      task = Task.async(fn -> Session.await(session, "start") end)
+      assert_receive {:lemieux, _, {:entry, %Entry{type: :user}}}
+      assert %{waiters: waiters} = :sys.get_state(session).subscribers
+      assert map_size(waiters) == 1
+      Task.shutdown(task, :brutal_kill)
+      LemieuxTest.Sync.state(session, &(map_size(&1.subscribers.waiters) == 0))
+      assert :ok = Session.cancel(session)
+      assert_receive {:lemieux, _, {:finished, :cancelled}}
+    end
+
     # Nothing else would ever send the `:finished` the wait is for, so a
     # session that dies mid-prompt must end the wait rather than hang it.
     test "await returns session_down when the session dies during the wait", context do

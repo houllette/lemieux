@@ -70,6 +70,71 @@ defmodule Lemieux.ProviderLimiterTest do
     ProviderLimiter.release(second)
   end
 
+  test "a late reconciliation cannot reoccupy a released slot or amend the next reservation" do
+    clock = Manual.new()
+
+    limiter =
+      start_supervised!(
+        {ProviderLimiter, max_concurrency: 1, tokens_per_interval: 100, clock: clock}
+      )
+
+    {:ok, first} = ProviderLimiter.checkout(limiter, :provider, "a", 10)
+    ProviderLimiter.release(first)
+    {:ok, second} = ProviderLimiter.checkout(limiter, :provider, "b", 15)
+    ProviderLimiter.reconcile(first, 1)
+
+    assert %{active: 1, available_tokens: balance} =
+             ProviderLimiter.snapshot(limiter).buckets.provider
+
+    assert balance == 75
+    ProviderLimiter.release(second)
+    assert ProviderLimiter.snapshot(limiter).buckets.provider.active == 0
+  end
+
+  test "cancelling an unrelated root cannot rotate a blocked queue or strand its siblings" do
+    limiter = start_supervised!({ProviderLimiter, max_concurrency: 1})
+    {:ok, held} = ProviderLimiter.checkout(limiter, :provider, "held", 1)
+
+    # Queue in a known order and keep every granted lease alive until the
+    # test releases it. Selective receives alone would accept any ordering.
+    parent = self()
+
+    [a, dropped, a2, b, cancelled] =
+      for {{root, label}, count} <-
+            Enum.with_index(
+              [{"a", :first}, {"a", :dropped}, {"a", :second}, {"b", :other}, {"c", :cancel}],
+              1
+            ) do
+        task =
+          Task.async(fn ->
+            {:ok, lease} = ProviderLimiter.checkout(limiter, :provider, root, 1)
+            send(parent, {:lease, label})
+
+            receive do
+              :release -> ProviderLimiter.release(lease)
+            end
+          end)
+
+        LemieuxTest.Sync.state(limiter, &(snapshot_bucket(&1, :provider).queued == count))
+        task
+      end
+
+    Task.shutdown(dropped, :brutal_kill)
+    Task.shutdown(cancelled, :brutal_kill)
+    LemieuxTest.Sync.state(limiter, &(snapshot_bucket(&1, :provider).queued == 3))
+    ProviderLimiter.release(held)
+
+    for {task, label} <- [{a, :first}, {b, :other}, {a2, :second}] do
+      assert_receive {:lease, actual}
+      assert actual == label
+      send(task.pid, :release)
+      assert Task.await(task) == :ok
+    end
+
+    assert %{active: 0, queued: 0} = ProviderLimiter.snapshot(limiter).buckets.provider
+    assert :sys.get_state(limiter).monitors == %{}
+  end
+
   test "a dead owner releases its monitored lease" do
     limiter = start_supervised!({ProviderLimiter, max_concurrency: 1})
     parent = self()
@@ -114,13 +179,55 @@ defmodule Lemieux.ProviderLimiterTest do
         tools: []
       )
 
-    assert :ok = Session.prompt(session, "wait")
+    text = String.duplicate("x", 200_003)
+    assert :ok = Session.prompt(session, text)
     LemieuxTest.Sync.state(limiter, fn state -> queued(state) == 1 end)
     assert Session.snapshot(session).status == :busy
 
+    # The session owns this binary. A queued worker has no use for the
+    # prepared request until it holds a lease, even on the custom-provider
+    # path that is entitled to see the whole history.
+    %{task: %{pid: worker}, turn_ref: ref} = :sys.get_state(session)
+    assert holds_binary?(session, byte_size(text))
+    refute holds_binary?(worker, byte_size(text))
+    assert {:error, :cancelled} = GenServer.call(session, {:take_request, ref})
+
     assert :ok = Session.cancel(session)
     LemieuxTest.Sync.state(limiter, fn state -> queued(state) == 0 end)
+    assert :sys.get_state(session).pending_dispatch == nil
     ProviderLimiter.release(held)
+
+    assert {:ok, %{text: "late"}} = Session.await(session, "next")
+    assert :sys.get_state(session).pending_dispatch == nil
+  end
+
+  defp holds_binary?(pid, bytes) do
+    {:binary, binaries} = Process.info(pid, :binary)
+    Enum.any?(binaries, fn {_address, size, _references} -> size == bytes end)
+  end
+
+  @tag :tmp_dir
+  test "an admission refusal drops the prepared request without starting the provider", context do
+    runtime = Module.concat(__MODULE__, "Rejected#{System.unique_integer([:positive])}")
+
+    start_supervised!(
+      {Lemieux.Supervisor, name: runtime, provider_limiter: [tokens_per_interval: 1]}
+    )
+
+    provider = Scripted.new([Scripted.complete("unexpected")])
+
+    {:ok, session} =
+      Lemieux.start_session(
+        supervisor: runtime,
+        provider: provider,
+        store: JSONL.new(context.tmp_dir),
+        model: "test:model"
+      )
+
+    assert {:ok, %{error: reason}} = Session.await(session, "more than a single token")
+    assert reason != nil
+    assert Scripted.requests(provider) == []
+    assert %{pending_dispatch: nil, task: nil} = :sys.get_state(session)
   end
 
   @tag :tmp_dir
