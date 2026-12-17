@@ -1218,6 +1218,7 @@ defmodule Lemieux.A2A.Server do
   defp validate_capabilities(opts) do
     checks = [
       tenant: &(is_binary(&1) and &1 != ""),
+      interfaces: &valid_interfaces?(&1, opts[:tenant]),
       extensions: &Card.extensions?/1,
       streaming: &is_boolean/1,
       extended_card: &is_function(&1, 2),
@@ -1235,6 +1236,31 @@ defmodule Lemieux.A2A.Server do
       {key, _} -> {:error, {:invalid_a2a_option, key}}
     end
   end
+
+  # A server accepts one tenant. Do not advertise another one or let
+  # supplemental interface fields override the selected binding or URL.
+  defp valid_interfaces?(entries, tenant) do
+    is_list(entries) and entries != [] and Enum.all?(entries, &valid_interface?(&1, tenant))
+  end
+
+  defp valid_interface?({binding, address}, tenant),
+    do: valid_interface?({binding, address, %{}}, tenant)
+
+  defp valid_interface?({binding, address, fields}, tenant) when is_map(fields) do
+    address?(binding, address) and
+      Map.drop(fields, ["tenant", "protocolVersion"]) == %{} and
+      Message.optional?(fields, "tenant", &(is_binary(&1) and &1 == tenant)) and
+      Message.optional?(fields, "protocolVersion", &Card.compatible?/1)
+  end
+
+  defp valid_interface?(_, _), do: false
+
+  defp address?(:distribution, node) when is_atom(node), do: node not in [nil, false, true]
+
+  defp address?(binding, address),
+    do:
+      (is_atom(binding) or is_binary(binding)) and binding not in [nil, false, true, ""] and
+        is_binary(address) and address != ""
 
   defp validate_options(opts) do
     limits =
@@ -1322,10 +1348,16 @@ defmodule Lemieux.A2A.Server do
   defp interfaces(opts) do
     entries = Keyword.get(opts, :interfaces, [{:distribution, node()}])
 
-    if opts[:tenant],
-      do:
-        Enum.map(entries, fn {binding, url} -> {binding, url, %{"tenant" => opts[:tenant]}} end),
-      else: entries
+    case opts[:tenant] do
+      nil ->
+        entries
+
+      tenant ->
+        Enum.map(entries, fn
+          {binding, url} -> {binding, url, %{"tenant" => tenant}}
+          {binding, url, fields} -> {binding, url, Map.put(fields, "tenant", tenant)}
+        end)
+    end
   end
 
   defp describe(state) do

@@ -9,6 +9,7 @@ defmodule Lemieux.A2A.Card do
   alias Lemieux.A2A.Message
   alias Lemieux.A2A.ProtoJSON
   alias Lemieux.A2A.Skill
+  alias Lemieux.A2A.Transport.Exchange
 
   @bindings %{
     "urn:lemieux:a2a:distribution" => :distribution,
@@ -293,7 +294,7 @@ defmodule Lemieux.A2A.Card do
     do:
       maps?(values) and
         Enum.all?(values, fn value ->
-          nonempty?(value["uri"]) and
+          extension_uris?([value["uri"]]) and
             Message.fields?(
               value,
               [{"required", &is_boolean/1}, {"description", &is_binary/1}, {"params", &is_map/1}]
@@ -336,15 +337,13 @@ defmodule Lemieux.A2A.Card do
   @spec select(card :: t(), opts :: keyword()) ::
           {:ok, String.t(), keyword()} | {:error, String.t()}
   def select(%__MODULE__{} = card, opts \\ []) do
-    available = available_bindings()
-
-    bindings = Keyword.get(opts, :bindings, available)
+    bindings = compatible_bindings(opts)
     declarations = Map.get(card.capabilities, :extensions, [])
     supported = Keyword.get(opts, :extensions, [])
 
     interface =
       Enum.find(card.interfaces, fn entry ->
-        elem(entry, 0) in available and elem(entry, 0) in bindings
+        elem(entry, 0) in bindings and Exchange.valid_url?(elem(entry, 1))
       end)
 
     cond do
@@ -370,8 +369,12 @@ defmodule Lemieux.A2A.Card do
     end
   end
 
-  defp available_bindings do
-    if GRPC.available?(), do: [:jsonrpc, :http_json, :grpc], else: [:jsonrpc, :http_json]
+  defp compatible_bindings(opts) do
+    available =
+      if GRPC.available?(), do: [:jsonrpc, :http_json, :grpc], else: [:jsonrpc, :http_json]
+
+    requested = Keyword.get(opts, :bindings, available)
+    Enum.filter(available, &(&1 in requested))
   end
 
   @doc false

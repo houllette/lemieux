@@ -79,6 +79,13 @@ defmodule Lemieux.A2A.CardTest do
     assert {:error, _} = Card.select(card, extensions: [@extension], bindings: [:distribution])
   end
 
+  test "selection skips unusable interfaces without carrying credentials from the card" do
+    unusable = %{@interface | "url" => "https://secret@example.org"}
+    usable = %{@interface | "url" => "https://example.org/next"}
+    assert {:ok, parsed} = Card.from_json(%{@card | "supportedInterfaces" => [unusable, usable]})
+    assert {:ok, "https://example.org/next", _} = Card.select(parsed, extensions: [@extension])
+  end
+
   test "rejects malformed nested declarations without accepting partial capabilities" do
     for invalid <- [
           Map.delete(@card, "capabilities"),

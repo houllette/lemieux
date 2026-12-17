@@ -184,6 +184,22 @@ defmodule Lemieux.A2A.ClientTest do
     end
   end
 
+  test "the standard client refuses to send secrets to a nonlocal plaintext endpoint" do
+    url = "http://example.invalid"
+    opts = [error_format: :structured]
+
+    for options <- [
+          [auth: {:bearer, "fixture"}],
+          [headers: [{"x-api-key", "fixture"}]],
+          [push_config: %{"url" => @hook, "token" => "fixture"}]
+        ] do
+      assert {:error, %Error{kind: :invalid_request}} = A2A.ask(url, "go", opts ++ options)
+    end
+
+    assert {:error, %Error{kind: :invalid_request}} =
+             A2A.create_push_config(url, "task", %{"url" => @hook, "token" => "fixture"}, opts)
+  end
+
   test "negotiating does not forward credentials or follow card URLs", %{
     url: url,
     provider: provider

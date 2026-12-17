@@ -249,6 +249,32 @@ defmodule Lemieux.A2A.ServerTest do
     assert {:ok, %A2ATask{state: :failed}} = Server.get_task(task.id, server: pid)
   end
 
+  test "a mounted server advertises only its own tenant and a compatible version", c do
+    for {invalid, n} <-
+          Enum.with_index([
+            [],
+            [:malformed],
+            [{:jsonrpc, "https://example.org", %{"tenant" => "wrong"}}],
+            [{:grpc, "https://example.org", %{"protocolVersion" => "0.3"}}],
+            [{:http_json, "https://example.org", %{"url" => "https://unexpected.example.org"}}]
+          ]) do
+      assert {:error, {{:invalid_a2a_option, :interfaces}, _}} =
+               start_supervised({Server, [server_name: nil, tenant: "team", interfaces: invalid]},
+                 id: n
+               )
+    end
+
+    {pid, _} =
+      server(c, [],
+        tenant: "team",
+        interfaces: [{:jsonrpc, "https://example.org", %{"protocolVersion" => "1.0.1"}}]
+      )
+
+    assert {:ok, card} = Server.card(server: pid)
+    assert {:ok, "https://example.org", opts} = Card.select(card)
+    assert opts[:tenant] == "team"
+  end
+
   test "concurrent sends and streaming retries share a reservation and recover the same task",
        c do
     dir = Path.join(c.dir, "journal")
