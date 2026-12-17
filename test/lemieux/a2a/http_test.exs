@@ -113,6 +113,25 @@ defmodule Lemieux.A2A.HTTPTest do
     end
   end
 
+  test "only an exact SSE media type carries a correlated error, regardless of case" do
+    for {media, kind} <- [
+          {"Text/Event-Stream; charset=utf-8", :rpc},
+          {"text/event-streaming", :incomplete_response}
+        ] do
+      url =
+        LemieuxTest.HTTPAgent.start(fn _, body ->
+          id = JSON.decode!(body)["id"]
+          envelope = JSONRPC.error(id, "TaskNotFound", "absent")
+          {200, media, ["data: " <> JSON.encode!(envelope) <> "\r\r"], 0}
+        end)
+
+      assert {:error, %{kind: ^kind} = error} =
+               A2A.subscribe(url, "task", error_format: :structured)
+
+      if kind == :rpc, do: assert(error.code == -32_001)
+    end
+  end
+
   test "structured HTTP, deadline, transport, invalid and incomplete responses are distinct" do
     opts = [error_format: :structured]
     failed = LemieuxTest.HTTPAgent.start(fn _, _ -> {503, %{}} end)

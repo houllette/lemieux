@@ -281,12 +281,12 @@ defmodule Lemieux.A2A.Transport.Exchange do
 
   defp streaming?(_, %{binding: :grpc}), do: true
 
-  defp streaming?(resp, _),
-    do:
-      Enum.any?(
-        Req.Response.get_header(resp, "content-type"),
-        &String.starts_with?(&1, "text/event-stream")
-      )
+  defp streaming?(resp, _) do
+    case Req.Response.get_header(resp, "content-type") do
+      [type] -> Handler.media_type([{"content-type", type}], ["text/event-stream"]) == :ok
+      _ -> false
+    end
+  end
 
   defp success(%{status: status} = resp, request, opts) when status not in 200..299 do
     reason = if request.binding == :http_json, do: http_reason(resp.body)

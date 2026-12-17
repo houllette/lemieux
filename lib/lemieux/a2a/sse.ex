@@ -57,6 +57,15 @@ defmodule Lemieux.A2A.SSE do
   @spec frame(envelope :: map()) :: String.t()
   def frame(envelope), do: "data: " <> JSON.encode!(envelope) <> "\n\n"
 
+  # CRLF is one line ending. Every other pair of CR, LF and CRLF
+  # terminates an event. Splitting the wire bytes leaves a single trailing
+  # CR intact until it is clear whether the next packet starts with LF.
+  @lines ["\r\n", "\r", "\n"]
+  @boundaries for first <- @lines,
+                  second <- @lines,
+                  first <> second != "\r\n",
+                  do: first <> second
+
   @doc """
   Parses SSE input as it arrives.
 
@@ -72,10 +81,10 @@ defmodule Lemieux.A2A.SSE do
   @spec feed(buffer :: binary(), chunk :: binary(), max_bytes :: pos_integer(), binding :: atom()) ::
           {:ok, binary(), [map()]} | {:error, String.t()}
   def feed(buffer, chunk, max_bytes, binding) do
-    # Preserve CR at a packet boundary until the following LF arrives.
-    data = (buffer <> chunk) |> String.replace("\r\n", "\n")
-    parts = String.split(data, "\n\n")
-    tail = List.last(parts)
+    parts = :binary.split(buffer <> chunk, @boundaries, [:global])
+    # A packet may start with the LF completing an already dispatched
+    # blank line. A leading empty line contributes no event data.
+    tail = parts |> List.last() |> String.trim_leading("\n")
     frames = Enum.drop(parts, -1)
 
     if byte_size(tail) > max_bytes or Enum.any?(frames, &(byte_size(&1) > max_bytes)) do
@@ -91,9 +100,11 @@ defmodule Lemieux.A2A.SSE do
   defp parse_frame(frame, {:ok, tail, parsed}, binding) do
     data =
       frame
-      |> String.split("\n")
+      |> String.replace_prefix("\uFEFF", "")
+      |> :binary.split(@lines, [:global])
       |> Enum.flat_map(fn
-        "data:" <> value -> [String.trim_leading(value, " ")]
+        "data" -> [""]
+        "data:" <> value -> [String.replace_prefix(value, " ", "")]
         _ -> []
       end)
       |> Enum.join("\n")

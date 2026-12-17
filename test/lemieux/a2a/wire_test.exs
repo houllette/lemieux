@@ -213,6 +213,22 @@ defmodule Lemieux.A2A.WireTest do
     assert frame["id"] == 1
   end
 
+  test "SSE recognizes a UTF-8 byte order mark and CR, LF or CRLF across packet boundaries" do
+    event = %{"message" => %{"messageId" => "one"}}
+
+    for ending <- ["\r", "\n", "\r\n"] do
+      packet =
+        "\uFEFFdata: {" <> ending <> ~s(data: "message":{"messageId":"one"}}) <> ending <> ending
+
+      for cut <- 0..byte_size(packet) do
+        <<head::binary-size(^cut), rest::binary>> = packet
+        assert {:ok, buffer, first} = SSE.feed("", head, 1_000, :http_json)
+        assert {:ok, "", last} = SSE.feed(buffer, rest, 1_000, :http_json)
+        assert first ++ last == [event]
+      end
+    end
+  end
+
   test "malformed peer data and requests return errors instead of raising" do
     for bad <- [
           nil,
