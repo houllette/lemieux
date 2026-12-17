@@ -361,6 +361,10 @@ defmodule Lemieux.Session do
     * `:id` — the session id, defaulting to a fresh `Lemieux.ID`. A host that
       has its own identifiers passes one.
     * `:supervisor` — the mounted `Lemieux.Supervisor`'s name.
+    * `:hibernate_after` — after this many milliseconds without a message,
+      OTP compacts the session heap. Defaults to 60,000. The next message
+      wakes the session, including a provider response or a deadline.
+      Use `:infinity` to avoid the extra collections on sleep and wake.
     * `:subscriber` — a pid or list of pids to send events to, or `nil`.
     * `:system` — the system prompt, defaulting to `Lemieux.Prompt.default/0`.
     * `:params` — generation parameters passed through to the provider.
@@ -667,7 +671,8 @@ defmodule Lemieux.Session do
       GenServer.start_link(
         __MODULE__,
         Keyword.merge(opts, id: id, supervisor: supervisor),
-        name: name
+        name: name,
+        hibernate_after: Lemieux.Hibernation.after_ms!(opts)
       )
 
     # Bind only after init succeeds: a rejected child must not leave a parent

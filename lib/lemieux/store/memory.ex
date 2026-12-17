@@ -14,6 +14,10 @@ defmodule Lemieux.Store.Memory do
   would exceed the limit returns `{:error, :limit_exceeded}` without appending
   any of its entries. A session that hits a store error stops to avoid
   working from an incomplete transcript.
+
+  `:hibernate_after` defaults to 60,000 milliseconds without a message.
+  OTP reclaims unused heap space while preserving the data and locks.
+  Set it to `:infinity` to keep the store awake.
   """
   use GenServer
 
@@ -33,7 +37,9 @@ defmodule Lemieux.Store.Memory do
       raise ArgumentError, ":max_bytes must be a positive integer"
     end
 
-    with {:ok, pid} <- GenServer.start(__MODULE__, {self(), max_bytes}),
+    idle = Lemieux.Hibernation.after_ms!(opts)
+
+    with {:ok, pid} <- GenServer.start(__MODULE__, {self(), max_bytes}, hibernate_after: idle),
          do: {:ok, {__MODULE__, pid}}
   end
 

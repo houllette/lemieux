@@ -141,7 +141,8 @@ defmodule Lemieux do
   Raises `ArgumentError` when no runtime is mounted under `:supervisor`
   (`Lemieux.Supervisor` when it is not given), when `:provider` or `:store` is
   missing or is not a `{module, state}` pair, or when a session that is not
-  continuing a transcript has no `:model`. These are checked here, in the
+  continuing a transcript has no `:model`. An invalid `:hibernate_after` also
+  raises `ArgumentError`. These are checked here, in the
   caller, for the reason `Lemieux.Supervisor.start_link/1` checks its own
   options there: the same mistakes found inside the session's `init` come back
   as an exit about `...SessionSupervisor` or an `{:error, {%KeyError{}, stack}}`
@@ -320,6 +321,7 @@ defmodule Lemieux do
     pair!(opts, :provider)
     pair!(opts, :store)
     model!(opts)
+    Lemieux.Hibernation.after_ms!(opts)
   end
 
   # Providers and stores carry credentials and connections in their state, so
