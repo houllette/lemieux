@@ -42,6 +42,17 @@ defmodule Lemieux.Session.Calls do
                 (is_tuple(request) and elem(request, 0) == :set_tool_access)),
       do: {:noreply, %{state | mcp_waiters: [{request, from} | state.mcp_waiters]}}
 
+  # A cancellation can beat this call to the mailbox. Only the supervised
+  # task for this particular turn may take the prepared request, once.
+  def call(
+        {:take_request, ref},
+        {pid, _tag},
+        %{turn_ref: ref, task: %Task{pid: pid}, pending_dispatch: {provider, request}} = state
+      ),
+      do: {:reply, {:ok, provider, request}, %{state | pending_dispatch: nil}}
+
+  def call({:take_request, _stale}, _from, state), do: {:reply, {:error, :cancelled}, state}
+
   def call(:contribution_context, _from, state),
     do: {:reply, {state.contribution_runtime, Boot.contribution_context(state)}, state}
 

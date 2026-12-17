@@ -307,20 +307,25 @@ defmodule Lemieux.Session.Requests do
           })
     }
 
-    # Keep full history through hooks, budget admission and snapshotting.
-    # Only the request captured by the task can shed audit-only records.
+    # Keep the exact post-hook request here until admission. A task closure
+    # capturing it duplicates the entire history for every queued session,
+    # even if it is cancelled before a slot opens. The provider task still
+    # owns the lease, so a crash or cancellation releases it as before.
     request = Lemieux.Provider.task_request(provider, request)
-    route = provider_route(state, request_snapshot)
+    params = request.params
+    route = state |> provider_route(request_snapshot) |> Map.delete(:execution)
+
+    fetch = fn -> GenServer.call(session, {:take_request, ref}, :infinity) end
 
     task =
       Task.Supervisor.async(Sup.task_supervisor(state.supervisor), fn ->
         OpenTelemetry.with_context(route.id, :turn, request_id, fn ->
-          Accounting.run_provider(
-            provider,
+          Accounting.run_admitted(
             route,
-            request,
+            params,
             provider_metadata,
-            &send(session, {:provider_event, ref, &1})
+            &send(session, {:provider_event, ref, &1}),
+            fetch
           )
         end)
       end)
@@ -334,6 +339,7 @@ defmodule Lemieux.Session.Requests do
         turn_started_at: turn_started_at,
         first_delta_emitted?: false,
         task: task,
+        pending_dispatch: {provider, request},
         turns_taken: state.turns_taken + 1,
         request_cost_pending?: true
     }

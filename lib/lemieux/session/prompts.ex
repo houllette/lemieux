@@ -701,6 +701,7 @@ defmodule Lemieux.Session.Prompts do
         turn_ref: nil,
         current_request_id: nil,
         task: nil,
+        pending_dispatch: nil,
         hook_task: nil,
         compaction: %{state.compaction | compacting: nil},
         mcp_wait: nil,

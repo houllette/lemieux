@@ -179,13 +179,55 @@ defmodule Lemieux.ProviderLimiterTest do
         tools: []
       )
 
-    assert :ok = Session.prompt(session, "wait")
+    text = String.duplicate("x", 200_003)
+    assert :ok = Session.prompt(session, text)
     LemieuxTest.Sync.state(limiter, fn state -> queued(state) == 1 end)
     assert Session.snapshot(session).status == :busy
 
+    # The session owns this binary. A queued worker has no use for the
+    # prepared request until it holds a lease, even on the custom-provider
+    # path that is entitled to see the whole history.
+    %{task: %{pid: worker}, turn_ref: ref} = :sys.get_state(session)
+    assert holds_binary?(session, byte_size(text))
+    refute holds_binary?(worker, byte_size(text))
+    assert {:error, :cancelled} = GenServer.call(session, {:take_request, ref})
+
     assert :ok = Session.cancel(session)
     LemieuxTest.Sync.state(limiter, fn state -> queued(state) == 0 end)
+    assert :sys.get_state(session).pending_dispatch == nil
     ProviderLimiter.release(held)
+
+    assert {:ok, %{text: "late"}} = Session.await(session, "next")
+    assert :sys.get_state(session).pending_dispatch == nil
+  end
+
+  defp holds_binary?(pid, bytes) do
+    {:binary, binaries} = Process.info(pid, :binary)
+    Enum.any?(binaries, fn {_address, size, _references} -> size == bytes end)
+  end
+
+  @tag :tmp_dir
+  test "an admission refusal drops the prepared request without starting the provider", context do
+    runtime = Module.concat(__MODULE__, "Rejected#{System.unique_integer([:positive])}")
+
+    start_supervised!(
+      {Lemieux.Supervisor, name: runtime, provider_limiter: [tokens_per_interval: 1]}
+    )
+
+    provider = Scripted.new([Scripted.complete("unexpected")])
+
+    {:ok, session} =
+      Lemieux.start_session(
+        supervisor: runtime,
+        provider: provider,
+        store: JSONL.new(context.tmp_dir),
+        model: "test:model"
+      )
+
+    assert {:ok, %{error: reason}} = Session.await(session, "more than a single token")
+    assert reason != nil
+    assert Scripted.requests(provider) == []
+    assert %{pending_dispatch: nil, task: nil} = :sys.get_state(session)
   end
 
   @tag :tmp_dir

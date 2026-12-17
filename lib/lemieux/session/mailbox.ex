@@ -214,7 +214,7 @@ defmodule Lemieux.Session.Mailbox do
   def message({ref, result}, %{task: %Task{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])
 
-    {:noreply, Recovery.close(%{state | task: nil}, result)}
+    {:noreply, Recovery.close(%{state | task: nil, pending_dispatch: nil}, result)}
   end
 
   # A provider task that died is a crash, unless what killed it was the
@@ -234,7 +234,10 @@ defmodule Lemieux.Session.Mailbox do
       end
 
     {:noreply,
-     Recovery.close(%{state | task: nil}, {:error, ProviderError.recognize_crash(reason)})}
+     Recovery.close(
+       %{state | task: nil, pending_dispatch: nil},
+       {:error, ProviderError.recognize_crash(reason)}
+     )}
   end
 
   def message({ref, result}, state) when is_map_key(state.wave.tool_tasks, ref) do

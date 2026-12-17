@@ -230,6 +230,7 @@ defmodule Lemieux.Session.State do
     turn_started_at: nil,
     first_delta_emitted?: false,
     task: nil,
+    pending_dispatch: nil,
     hook_task: nil,
     stop_hook_active: false,
     turns_taken: 0,
