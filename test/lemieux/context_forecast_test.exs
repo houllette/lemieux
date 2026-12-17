@@ -29,6 +29,27 @@ defmodule Lemieux.ContextForecastTest do
     end
   end
 
+  test "forecasting directly over newest-first session history agrees after a reply or a cut" do
+    user = Entry.new(:user, %{"text" => String.duplicate("hi!", 20_000)})
+    previous = Request.new("test:model", entries: [user])
+    {snapshot, reply} = measured(previous)
+    pending = %{previous | entries: [user, reply, Entry.new(:user, %{"text" => "again"})]}
+    history = [user, snapshot, reply, Entry.new(:run_evidence, %{})]
+
+    for entries <- [
+          [],
+          history,
+          history ++ [Entry.new(:assistant, %{})],
+          history ++ [Entry.new(:compaction, %{})]
+        ] do
+      reversed = {:newest_first, Enum.reverse(entries)}
+      assert Forecast.input(pending, reversed) == Forecast.input(pending, entries)
+
+      assert Forecast.reusable_tokens(pending, reversed) ==
+               Forecast.reusable_tokens(pending, entries)
+    end
+  end
+
   test "a moving reminder does not invalidate the durable prefix or hide the new reminder" do
     user = Entry.new(:user, %{"text" => String.duplicate("abcde", 10_000)})
 

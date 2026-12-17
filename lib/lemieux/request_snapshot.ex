@@ -42,7 +42,7 @@ defmodule Lemieux.RequestSnapshot do
       "system_sha256" => digest(request.system || ""),
       "system_bytes" => byte_size(request.system || ""),
       "input_bytes" => Request.input_bytes(request, opts[:measurement]),
-      "entry_ids" => request.entries |> Enum.filter(&conversation_entry?/1) |> Enum.map(& &1.id),
+      "entry_ids" => for(entry <- request.entries, conversation_entry?(entry), do: entry.id),
       "tools" => tools,
       "catalog" => catalog,
       "params" => safe_params(request.params),

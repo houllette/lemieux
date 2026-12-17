@@ -21,8 +21,11 @@ defmodule Lemieux.Context.Forecast do
 
   @type t :: %{input_tokens: pos_integer(), source: :exact | :measured_delta | :bytes}
 
+  @typedoc "Chronological entries or the session's native newest-first history."
+  @type history :: [Entry.t()] | {:newest_first, [Entry.t()]}
+
   @doc "Forecasts input tokens for `request`, using an optional host counter."
-  @spec input(Request.t(), [Entry.t()], keyword()) :: t()
+  @spec input(Request.t(), history(), keyword()) :: t()
   def input(%Request{} = request, entries, opts \\ []) do
     case count(Keyword.get(opts, :counter), request) do
       {:ok, tokens} -> %{input_tokens: tokens, source: :exact}
@@ -49,7 +52,7 @@ defmodule Lemieux.Context.Forecast do
   Only for comparing an optional summary with continuing. A cache can be
   evicted at any time, and hits still occupy the full context window.
   """
-  @spec reusable_tokens(request :: Request.t(), entries :: [Entry.t()]) :: non_neg_integer()
+  @spec reusable_tokens(request :: Request.t(), entries :: history()) :: non_neg_integer()
   def reusable_tokens(request, entries) do
     with false <- request.context[:single_use] == true,
          %{reply: reply, current: current} = measurement <- last_measurement(entries),
@@ -110,8 +113,11 @@ defmodule Lemieux.Context.Forecast do
 
   # Stop at the most recent conversation answer or compaction, even when
   # there is no usage. An intervening title or guidance has its own meter.
-  defp last_measurement(entries) do
-    with {reply, current, tokens, history} <- latest_input(Enum.reverse(entries)),
+  defp last_measurement(entries) when is_list(entries),
+    do: last_measurement({:newest_first, Enum.reverse(entries)})
+
+  defp last_measurement({:newest_first, reversed}) do
+    with {reply, current, tokens, history} <- latest_input(reversed),
          %{"request_id" => id} <- reply.usage,
          %Entry{payload: %{"input_bytes" => bytes} = snapshot} <-
            Enum.find(history, &(&1.type == :request and &1.payload["id"] == id)),

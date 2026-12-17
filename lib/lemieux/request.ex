@@ -87,7 +87,13 @@ defmodule Lemieux.Request do
   @doc "Returns the encoded size of the provider-neutral input used for forecasting."
   @spec input_bytes(request :: t()) :: pos_integer()
   def input_bytes(%__MODULE__{} = request) do
-    request |> input(&Reference.estimable/1) |> JSON.encode!() |> byte_size() |> max(1)
+    # Count the encoder's output without copying long tool results into
+    # a second contiguous binary just to ask for its length.
+    request
+    |> input(&Reference.estimable/1)
+    |> JSON.encode_to_iodata!()
+    |> IO.iodata_length()
+    |> max(1)
   end
 
   # Only the dispatch stack holds this measurement. Keeping it off the
@@ -137,9 +143,11 @@ defmodule Lemieux.Request do
     %{
       "system" => request.system,
       "entries" =>
-        request.entries
-        |> Enum.filter(&(&1.type in @sent_types))
-        |> Enum.map(&%{"type" => &1.type, "payload" => transform.(message_payload(&1))}),
+        for(
+          entry <- request.entries,
+          entry.type in @sent_types,
+          do: %{"type" => entry.type, "payload" => transform.(message_payload(entry))}
+        ),
       "tools" =>
         Enum.map(request.tools, fn tool ->
           %{

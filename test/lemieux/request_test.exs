@@ -50,6 +50,21 @@ defmodule Lemieux.RequestTest do
              RequestSnapshot.entry_digest(recorded)
   end
 
+  test "input sizing counts the exact JSON bytes of escaped strings and large tool output" do
+    entries = [
+      Entry.new(:user, %{"text" => "escaped \"title\"\n\t 🎵"}),
+      Entry.new(:request, %{"catalog" => String.duplicate("x", 4096)}),
+      Entry.new(:tool_result, %{
+        "output" => String.duplicate("λ\n", 120_000),
+        "name" => "read",
+        "error" => false
+      })
+    ]
+
+    request = Request.new("test:model", entries: entries, tools: Lemieux.Tools.default())
+    assert Request.input_bytes(request) == byte_size(JSON.encode!(Request.input(request)))
+  end
+
   describe "estimated_tokens/1" do
     test "grows with the conversation it is weighing" do
       short = request([Entry.new(:user, %{"text" => "hi"})])

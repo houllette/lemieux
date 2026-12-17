@@ -712,9 +712,10 @@ defmodule Lemieux.Compaction do
   def summary(_state, entries), do: summary(entries)
 
   defp newest(entries) do
-    entries
-    |> Enum.reverse()
-    |> Enum.find(&(&1.type == :compaction))
+    Enum.reduce(entries, nil, fn
+      %{type: :compaction} = entry, _previous -> entry
+      _entry, previous -> previous
+    end)
   end
 
   @doc "The headings the four sections are asked for under, in order."

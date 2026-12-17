@@ -48,8 +48,10 @@ defmodule Lemieux.Session.Core do
   # model, which is answering the same request again. Dropped here as well as
   # by `Lemieux.Compaction.applied/2` so a host's own compaction cannot resend it.
   def behavior_entries(state) do
-    Enum.reject(entries(state), fn entry ->
-      entry.type in [:harness_snapshot, :run_evidence, :guidance] or Compaction.partial?(entry)
+    Enum.reduce(state.reversed_entries, [], fn entry, kept ->
+      if entry.type in [:harness_snapshot, :run_evidence, :guidance] or Compaction.partial?(entry),
+        do: kept,
+        else: [entry | kept]
     end)
   end
 

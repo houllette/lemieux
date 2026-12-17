@@ -130,7 +130,7 @@ defmodule Lemieux.Session.Compacting do
 
   defp forecast(state, request, measurement),
     do:
-      Forecast.input(request, Core.entries(state),
+      Forecast.input(request, {:newest_first, state.reversed_entries},
         measurement: measurement,
         counter: state.compaction.input_token_counter
       )
@@ -237,7 +237,8 @@ defmodule Lemieux.Session.Compacting do
         model: request.model,
         summary_model: summary.model,
         expected_output_tokens: state.compaction.price_expected_output_tokens,
-        cached_input_tokens: Forecast.reusable_tokens(request, Core.entries(state)),
+        cached_input_tokens:
+          Forecast.reusable_tokens(request, {:newest_first, state.reversed_entries}),
         minimum_savings_usd: state.compaction.price_minimum_savings_usd
       ]
 
