@@ -36,6 +36,15 @@ defmodule Lemieux.A2A.Server do
   current task immediately, including a later question or a restart failure.
   The JSON-RPC id and delivery options can change between attempts.
 
+  Mount one server and journal per `:tenant`. The tenant is advertised on all
+  interfaces. `:extensions` lists AgentExtension declarations implemented by
+  the host. Required extension URIs are checked before admission. Set
+  `:streaming` to false to disable streaming. An `:extended_card` callback
+  receives the authenticated principal and public card and returns
+  `{:ok, card}` or `:error`. Only configure `:push_target` for allowlisted
+  delivery as described in `Lemieux.A2A.Push`. These callbacks run during
+  admission and must be fast, local policy decisions.
+
   A journal restores terminal results and ownership. Executions lost across a
   restart become failed, never silently replayed. Durable workflow resumption,
   tenant quotas across instances and orchestration belong to an orchestrating
@@ -49,12 +58,15 @@ defmodule Lemieux.A2A.Server do
     defstruct [:opts, :session_opts, tasks: %{}, admitted: 0]
   end
 
-  alias Lemieux.A2A.{Card, Journal, JSONRPC, Message, Page, Policy, Skill}
+  alias Lemieux.A2A.{Card, Journal, JSONRPC, Message, Page, Policy, Push, Skill}
   alias Lemieux.A2A.Task, as: A2ATask
   alias Lemieux.Background.Completion
   alias Lemieux.Checkpoint.Git
   alias Lemieux.{Session, Usage}
   alias Lemieux.Tools.AskUser.Questionnaire
+
+  @push_ops ~w(create_task_push_notification_config get_task_push_notification_config
+                list_task_push_notification_configs delete_task_push_notification_config)a
 
   @doc """
   Starts a server with the options the module documentation lists.
@@ -143,6 +155,7 @@ defmodule Lemieux.A2A.Server do
   @impl GenServer
   def init(opts) do
     with :ok <- validate_options(opts),
+         :ok <- validate_capabilities(opts),
          session_opts = Policy.session_options(opts),
          :ok <- validate_session_options(session_opts),
          {:ok, data} <- Journal.load(opts[:task_directory]),
@@ -168,9 +181,12 @@ defmodule Lemieux.A2A.Server do
   def handle_call({operation, params, opts}, from, state) do
     state = prune(state)
 
-    case validate_call(operation, params, opts) do
-      :ok -> perform(operation, params, opts, from, state)
-      {:error, reason} -> {:reply, {:error, "InvalidParams", reason}, state}
+    with :ok <- validate_call(operation, params, opts),
+         :ok <- allowed(operation, params, opts, state.opts) do
+      perform(operation, params, opts, from, state)
+    else
+      {:error, reason} -> failure(state, "InvalidParams", reason)
+      {:error, name, reason} -> failure(state, name, reason)
     end
   end
 
@@ -179,6 +195,58 @@ defmodule Lemieux.A2A.Server do
          (is_nil(opts[:stream]) or is_pid(opts[:stream])),
        do: JSONRPC.validate_params(operation, params),
        else: {:error, "invalid caller identity or watcher"}
+  end
+
+  defp allowed(:unsubscribe, _, _, _), do: :ok
+
+  defp allowed(operation, params, opts, server) do
+    cond do
+      params["tenant"] != server[:tenant] ->
+        {:error, "InvalidParams", "tenant does not match this interface"}
+
+      not Card.supports?(Keyword.get(server, :extensions, []), Keyword.get(opts, :extensions, [])) ->
+        {:error, "ExtensionSupportRequired", "declare all required extensions"}
+
+      (is_pid(opts[:stream]) or operation == :subscribe_to_task) and server[:streaming] == false ->
+        {:error, "UnsupportedOperation", "streaming is disabled"}
+
+      operation in @push_ops and is_nil(server[:push_target]) ->
+        {:error, "PushNotificationNotSupported", "push notifications are disabled"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp perform(:get_extended_agent_card, _params, opts, _from, state) do
+    case state.opts[:extended_card] do
+      nil ->
+        failure(state, "UnsupportedOperation", "no extended card offered")
+
+      resolve ->
+        case resolve.(principal(opts), describe(state)) do
+          {:ok, %Card{} = card} ->
+            {:reply, {:ok, card}, state}
+
+          :error ->
+            failure(
+              state,
+              "ExtendedAgentCardNotConfigured",
+              "no extended card configured for this caller"
+            )
+        end
+    end
+  end
+
+  defp perform(operation, %{"taskId" => id} = params, opts, _from, state)
+       when operation in @push_ops do
+    with {:ok, tracked} <- owned(state, id, opts),
+         {:ok, result, tracked} <- Push.request(operation, params, tracked, state.opts) do
+      {:reply, {:ok, result}, put_in(state.tasks[id], tracked)}
+    else
+      :error -> missing(state)
+      {:error, name, reason} -> failure(state, name, reason)
+    end
   end
 
   defp perform(:send_message, %{"message" => message} = params, opts, from, state) do
@@ -191,14 +259,15 @@ defmodule Lemieux.A2A.Server do
       byte_size(JSON.encode!(message)) > limit(state, :max_input_bytes, 64_000) ->
         failure(state, "InvalidParams", "message exceeds input limit")
 
-      Map.has_key?(config, "taskPushNotificationConfig") ->
+      Map.has_key?(config, "taskPushNotificationConfig") and is_nil(state.opts[:push_target]) ->
         failure(state, "PushNotificationNotSupported", "use task streaming")
 
-      config["acceptedOutputModes"] && "text/plain" not in config["acceptedOutputModes"] ->
+      config["acceptedOutputModes"] not in [nil, []] and
+          "text/plain" not in config["acceptedOutputModes"] ->
         failure(state, "ContentTypeNotSupported", "text/plain output required")
 
       true ->
-        accept_message(state, message, config, opts, from)
+        prepare_message(state, message, config, opts, from)
     end
   end
 
@@ -293,13 +362,31 @@ defmodule Lemieux.A2A.Server do
   defp perform(_operation, _params, _opts, _from, state),
     do: failure(state, "UnsupportedOperation", "operation not supported")
 
+  defp prepare_message(state, message, config, opts, from) do
+    {push, config} = Map.pop(config, "taskPushNotificationConfig")
+
+    case Push.prepare(push, message["taskId"], principal(opts), state.opts) do
+      {:ok, notification} ->
+        accept_message(
+          state,
+          message,
+          config,
+          Keyword.put(opts, :notification, notification),
+          from
+        )
+
+      {:error, name, reason} ->
+        failure(state, name, reason)
+    end
+  end
+
   # Admission and continuation are serialized in this server. Keep the
   # fingerprints on the retained task so pruning cannot leave a stale binding.
   # History is a bounded view and may have dropped the first message.
   defp accept_message(state, message, config, opts, from) do
     cond do
       tracked = accepted(state, principal(opts), message["messageId"]) ->
-        retry_message(state, tracked, message, config, opts[:stream])
+        retry_message(state, tracked, message, config, opts)
 
       message["taskId"] ->
         continue(state, message, config, opts, from)
@@ -322,17 +409,22 @@ defmodule Lemieux.A2A.Server do
     end)
   end
 
-  defp retry_message(state, tracked, message, config, watcher) do
+  defp retry_message(state, tracked, message, config, opts) do
+    watcher = opts[:stream]
+
     cond do
       tracked.accepted[message["messageId"]] != Lemieux.Contract.digest(message) ->
         failure(state, "InvalidParams", "messageId already used for a different message")
+
+      not Push.available?(tracked.push, opts[:notification]) ->
+        failure(state, "UnsupportedOperation", "task webhook limit reached")
 
       is_pid(watcher) and map_size(tracked.watchers) >= 16 and
           watcher not in Map.values(tracked.watchers) ->
         failure(state, "UnsupportedOperation", "task subscriber limit reached")
 
       true ->
-        tracked = watch_add(tracked, watcher)
+        tracked = tracked |> watch_add(watcher) |> Push.attach(opts[:notification])
 
         {:reply, {:ok, history(tracked.task, config)},
          put_in(state.tasks[tracked.task.id], tracked)}
@@ -401,10 +493,11 @@ defmodule Lemieux.A2A.Server do
           guard: guard,
           timer: timer,
           watchers: %{},
+          push: %{},
           expires: expiry(state)
         }
 
-        tracked = watch_add(tracked, opts[:stream])
+        tracked = tracked |> watch_add(opts[:stream]) |> Push.attach(opts[:notification])
 
         state =
           %{
@@ -450,7 +543,8 @@ defmodule Lemieux.A2A.Server do
   end
 
   defp resume(state, tracked, message, config, opts, from) do
-    with true <- is_nil(message["contextId"]) or message["contextId"] == tracked.task.context_id,
+    with true <- Push.available?(tracked.push, opts[:notification]),
+         true <- is_nil(message["contextId"]) or message["contextId"] == tracked.task.context_id,
          {:ok, answer} <- answer(message, tracked.question),
          {:ok, task} <- A2ATask.transition(tracked.task, :working),
          {:ok, tracked} <- accept_answer(state, tracked, message, answer) do
@@ -459,6 +553,7 @@ defmodule Lemieux.A2A.Server do
       tracked =
         %{tracked | task: task, awaiting: nil, question: nil, from: wait_for(config, from)}
         |> watch_add(opts[:stream])
+        |> Push.attach(opts[:notification])
 
       state = put_in(state.tasks[task.id], tracked) |> persist()
       broadcast(tracked, {:status, task})
@@ -731,9 +826,10 @@ defmodule Lemieux.A2A.Server do
 
   defp watch_add(tracked, _watcher), do: tracked
 
-  defp broadcast(tracked, event),
-    do:
-      Enum.each(tracked.watchers, fn {_ref, pid} -> send(pid, {:a2a, tracked.task.id, event}) end)
+  defp broadcast(tracked, event) do
+    if match?({:status, _}, event), do: Push.notify(tracked.push, elem(event, 1))
+    Enum.each(tracked.watchers, fn {_ref, pid} -> send(pid, {:a2a, tracked.task.id, event}) end)
+  end
 
   defp owned(state, id, opts) do
     case state.tasks[id] do
@@ -784,6 +880,7 @@ defmodule Lemieux.A2A.Server do
   defp persist(state) do
     data = %{
       "admitted" => state.admitted,
+      "tenant" => state.opts[:tenant],
       "tasks" =>
         Enum.map(state.tasks, fn {_id, tracked} ->
           %{
@@ -801,9 +898,11 @@ defmodule Lemieux.A2A.Server do
     end
   end
 
-  defp recover(%{"tasks" => records, "admitted" => admitted}, opts)
+  defp recover(%{"tasks" => records, "admitted" => admitted} = data, opts)
        when is_list(records) and is_integer(admitted) and admitted >= 0 do
-    Enum.reduce_while(records, {:ok, %{}, admitted}, &recover_record(&1, &2, opts))
+    if (records == [] and admitted == 0) or data["tenant"] == opts[:tenant],
+      do: Enum.reduce_while(records, {:ok, %{}, admitted}, &recover_record(&1, &2, opts)),
+      else: {:error, :task_journal_tenant_mismatch}
   end
 
   defp recover(_data, _opts), do: {:error, :invalid_task_journal}
@@ -832,7 +931,8 @@ defmodule Lemieux.A2A.Server do
         monitor: nil,
         guard: nil,
         timer: nil,
-        watchers: %{}
+        watchers: %{},
+        push: %{}
       }
 
       {:cont, {:ok, Map.put(tasks, task.id, tracked), admitted}}
@@ -848,6 +948,23 @@ defmodule Lemieux.A2A.Server do
     if A2ATask.terminal?(task),
       do: task,
       else: elem(A2ATask.transition(task, :failed, "Execution lost across server restart"), 1)
+  end
+
+  defp validate_capabilities(opts) do
+    checks = [
+      tenant: &(is_binary(&1) and &1 != ""),
+      extensions: &Card.extensions?/1,
+      streaming: &is_boolean/1,
+      extended_card: &is_function(&1, 2),
+      push_target: &is_function(&1, 2)
+    ]
+
+    case Enum.find(checks, fn {key, check} ->
+           Keyword.has_key?(opts, key) and not check.(opts[key])
+         end) do
+      nil -> :ok
+      {key, _} -> {:error, {:invalid_a2a_option, key}}
+    end
   end
 
   defp validate_options(opts) do
@@ -933,6 +1050,15 @@ defmodule Lemieux.A2A.Server do
         state: task.state
       })
 
+  defp interfaces(opts) do
+    entries = Keyword.get(opts, :interfaces, [{:distribution, node()}])
+
+    if opts[:tenant],
+      do:
+        Enum.map(entries, fn {binding, url} -> {binding, url, %{"tenant" => opts[:tenant]}} end),
+      else: entries
+  end
+
   defp describe(state) do
     Card.for_session(
       %{
@@ -949,7 +1075,15 @@ defmodule Lemieux.A2A.Server do
             tools: state.session_opts[:tools]
           })
         end),
-      interfaces: Keyword.get(state.opts, :interfaces, [{:distribution, node()}]),
+      interfaces: interfaces(state.opts),
+      capabilities: %{
+        streaming: Keyword.get(state.opts, :streaming, true),
+        push_notifications: not is_nil(state.opts[:push_target]),
+        extended_agent_card: not is_nil(state.opts[:extended_card]),
+        extensions: Keyword.get(state.opts, :extensions, [])
+      },
+      details: Keyword.get(state.opts, :card_details, %{}),
+      version: Keyword.get(state.opts, :card_version, "1.0"),
       security_schemes: Keyword.get(state.opts, :security_schemes, %{}),
       security_requirements: Keyword.get(state.opts, :security_requirements, [])
     )

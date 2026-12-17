@@ -17,15 +17,15 @@ defmodule Lemieux.A2A.Handler do
 
   Requires `:principal`, the authenticated caller's stable identity. `:server`
   names the server to call (`Lemieux.A2A.Server` by default), and a
-  `:version` other than `"1.0"` is refused. Streaming methods are refused here
+  missing or incompatible `:version` is refused. Streaming methods are refused here
   and go through `open_stream/2`.
   """
   @spec dispatch(body :: binary(), opts :: keyword()) :: map()
   def dispatch(body, opts) do
     JSONRPC.dispatch(body, fn operation, params ->
-      with :ok <- authorized(opts), :ok <- version(opts) do
-        perform(operation, params, opts)
-      end
+      if stream?(operation),
+        do: {:error, "UnsupportedOperation", "use open_stream for SSE"},
+        else: request(operation, params, opts)
     end)
   end
 
@@ -39,11 +39,57 @@ defmodule Lemieux.A2A.Handler do
   @spec open_stream(body :: binary(), opts :: keyword()) :: map()
   def open_stream(body, opts) do
     JSONRPC.dispatch(body, fn operation, params ->
-      with :ok <- authorized(opts), :ok <- version(opts) do
-        streaming(operation, params, opts)
-      end
+      if stream?(operation),
+        do: request(operation, params, opts),
+        else: {:error, "UnsupportedOperation", "use a streaming method"}
     end)
   end
+
+  @doc """
+  Resolves the A2A service parameters in a header or metadata collection.
+  Use the headers of the current request. An absent version means 0.3.
+  """
+  @spec service_options(headers :: Enumerable.t(), opts :: keyword()) :: keyword()
+  def service_options(headers, opts \\ []) do
+    fields = Enum.group_by(headers, fn {key, _} -> String.downcase(key, :ascii) end, &elem(&1, 1))
+
+    version =
+      case fields["a2a-version"] do
+        [value] -> value
+        _ -> nil
+      end
+
+    extensions =
+      for value <- Map.get(fields, "a2a-extensions", []),
+          uri <- String.split(value, ","),
+          trimmed = String.trim(uri),
+          trimmed != "",
+          do: trimmed
+
+    Keyword.merge(opts, version: version, extensions: extensions)
+  end
+
+  @doc """
+  Authenticated ProtoJSON entry point for all bindings. A streaming operation
+  returns its first response and subscribes the caller to subsequent events.
+  """
+  @spec request(operation :: atom(), params :: map(), opts :: keyword()) :: tuple()
+  def request(operation, params, opts) do
+    with :ok <- authorized(opts),
+         :ok <- version(opts),
+         :ok <- JSONRPC.validate_params(operation, params) do
+      if stream?(operation),
+        do: streaming(operation, params, opts),
+        else: perform(operation, params, opts)
+    else
+      {:error, reason} -> {:error, "InvalidParams", reason}
+      error -> error
+    end
+  end
+
+  @doc "Whether this operation produces a stream of responses."
+  @spec stream?(operation :: atom()) :: boolean()
+  def stream?(operation), do: operation in [:send_streaming_message, :subscribe_to_task]
 
   defp streaming(:send_streaming_message, params, opts) do
     params =
@@ -64,9 +110,6 @@ defmodule Lemieux.A2A.Handler do
     end
   end
 
-  defp streaming(_operation, _params, _opts),
-    do: {:error, "UnsupportedOperation", "use a streaming method"}
-
   @doc """
   Removes the calling process's subscription to task `id`, for when the HTTP
   client disconnects. Takes the options `dispatch/2` takes.
@@ -74,22 +117,6 @@ defmodule Lemieux.A2A.Handler do
   @spec close_stream(id :: String.t(), opts :: keyword()) :: tuple()
   def close_stream(id, opts),
     do: Server.request(:unsubscribe, %{"id" => id}, Keyword.put(opts, :stream, self()))
-
-  defp perform(:get_extended_agent_card, _params, _opts),
-    do: {:error, "UnsupportedOperation", "no extended card offered"}
-
-  defp perform(operation, _params, _opts)
-       when operation in [:send_streaming_message, :subscribe_to_task],
-       do: {:error, "UnsupportedOperation", "use open_stream for SSE"}
-
-  defp perform(operation, _params, _opts)
-       when operation in [
-              :create_task_push_notification_config,
-              :get_task_push_notification_config,
-              :list_task_push_notification_configs,
-              :delete_task_push_notification_config
-            ],
-       do: {:error, "PushNotificationNotSupported", "use task streaming"}
 
   defp perform(operation, params, opts) do
     case Server.request(operation, params, opts) do
@@ -114,7 +141,7 @@ defmodule Lemieux.A2A.Handler do
   end
 
   defp version(opts) do
-    if is_binary(opts[:version]) and Regex.match?(~r/^1\.0(?:\.\d+)?\z/, opts[:version]),
+    if Card.compatible?(opts[:version]),
       do: :ok,
       else: {:error, "VersionNotSupported", "this agent supports A2A 1.0"}
   end

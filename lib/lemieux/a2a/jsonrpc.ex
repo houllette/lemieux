@@ -5,6 +5,7 @@ defmodule Lemieux.A2A.JSONRPC do
   specification, including its -32_001 through -32_009 registry.
   """
   alias Lemieux.A2A.Message
+  alias Lemieux.A2A.Push
   alias Lemieux.A2A.Task
 
   @methods %{
@@ -184,7 +185,12 @@ defmodule Lemieux.A2A.JSONRPC do
   well-formed message, a task id, or valid list filters and pagination.
   """
   @spec validate_params(operation :: method(), params :: term()) :: :ok | {:error, String.t()}
-  def validate_params(operation, params) when is_map(params), do: parameters(operation, params)
+  def validate_params(operation, params) when is_map(params) do
+    if Message.optional?(params, "tenant", &identifier?/1),
+      do: parameters(operation, params),
+      else: {:error, "invalid tenant"}
+  end
+
   def validate_params(_operation, _params), do: {:error, "params must be an object"}
 
   defp parameters(operation, params) when operation in [:send_message, :send_streaming_message] do
@@ -199,8 +205,8 @@ defmodule Lemieux.A2A.JSONRPC do
 
   defp parameters(operation, params)
        when operation in [:get_task, :cancel_task, :subscribe_to_task] do
-    if is_binary(params["id"]) and params["id"] != "" and
-         Message.optional?(params, "historyLength", &nonnegative?/1),
+    if identifier?(params["id"]) and
+         Message.fields?(params, [{"historyLength", &nonnegative?/1}, {"metadata", &is_map/1}]),
        do: :ok,
        else: {:error, "id and nonnegative historyLength required"}
   end
@@ -221,17 +227,41 @@ defmodule Lemieux.A2A.JSONRPC do
       else: {:error, "invalid task filters or pagination"}
   end
 
+  defp parameters(:create_task_push_notification_config, params) do
+    if identifier?(params["taskId"]) and Push.valid?(params),
+      do: :ok,
+      else: {:error, "invalid push notification configuration"}
+  end
+
+  defp parameters(operation, params)
+       when operation in [
+              :get_task_push_notification_config,
+              :delete_task_push_notification_config
+            ] do
+    if identifier?(params["taskId"]) and identifier?(params["id"]),
+      do: :ok,
+      else: {:error, "taskId and notification id required"}
+  end
+
+  defp parameters(:list_task_push_notification_configs, params) do
+    if identifier?(params["taskId"]),
+      do: parameters(:list_tasks, Map.take(params, ["pageSize", "pageToken"])),
+      else: {:error, "taskId required"}
+  end
+
   defp parameters(_operation, _params), do: :ok
 
   defp configuration?(config) when is_map(config) do
     Message.fields?(config, [
       {"returnImmediately", &is_boolean/1},
       {"historyLength", &nonnegative?/1},
-      {"acceptedOutputModes", &Message.strings?/1}
+      {"acceptedOutputModes", &Message.strings?/1},
+      {"taskPushNotificationConfig", &Push.valid?/1}
     ])
   end
 
   defp configuration?(_config), do: false
 
-  defp nonnegative?(value), do: is_integer(value) and value >= 0
+  defp identifier?(value), do: is_binary(value) and byte_size(value) > 0
+  defp nonnegative?(value), do: is_integer(value) and value in 0..2_147_483_647
 end
