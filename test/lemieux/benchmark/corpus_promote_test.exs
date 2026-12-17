@@ -114,6 +114,67 @@ defmodule Lemieux.Benchmark.CorpusPromoteTest do
     assert :ok = Contract.verify_digest(review, "sha256")
   end
 
+  test "a reintroduced regression must fail under the same verifier and allowlist", ctx do
+    repaired = reference(ctx)
+    path = Path.join(ctx.tmp_dir, "regression")
+    File.cp_r!(repaired, path)
+    opts = [cluster_id: "regression", allowed_changed_paths: ["value.txt"], regression_dir: path]
+    assert {:error, :reference_required} = Promote.promote(ctx.draft_dir, ctx.manifest, opts)
+    assert {:error, :regression_unchanged} = Promote.review(ctx.draft_dir, repaired, opts)
+
+    File.write!(Path.join(path, "value.txt"), "fixed")
+
+    assert {:error,
+            {:verification_not_demonstrated,
+             %{"controls" => %{"regression" => %{"exit_status" => 0}}}}} =
+             Promote.promote(ctx.draft_dir, ctx.manifest, [reference_dir: repaired] ++ opts)
+
+    File.write!(Path.join(path, "check.sh"), "exit 1")
+
+    assert {:error, {:reference_changed_unapproved_paths, ["check.sh"]}} =
+             Promote.review(ctx.draft_dir, repaired, opts)
+
+    File.cp!(Path.join(repaired, "check.sh"), Path.join(path, "check.sh"))
+    File.write!(Path.join(path, "value.txt"), "broken again\n")
+
+    args = ["--allow", "value.txt", "--reference", repaired, "--regression", path]
+
+    report =
+      capture_io(fn -> assert :ok = CorpusCLI.run(["review", ctx.draft_dir] ++ args, []) end)
+      |> JSON.decode!()
+
+    assert report["kind"] == "public_verification_review/v3"
+    assert report["controls"]["regression"]["exit_status"] == 1
+    assert report["regression_changed_paths"] == ["value.txt"]
+    assert report["regression_digest"] != report["fixture_digest"]
+    assert :ok = Contract.verify_digest(report, "sha256")
+
+    capture_io(fn ->
+      assert :ok =
+               CorpusCLI.run(
+                 ["promote", ctx.draft_dir, ctx.manifest, "--cluster", "regression"] ++ args,
+                 []
+               )
+    end)
+
+    assert {:ok, %{tasks: [_, task]}} = Manifest.read(ctx.manifest)
+
+    assert task.metadata["verification_review"]["regression_digest"] ==
+             report["regression_digest"]
+
+    assert :ok = Review.verify_regression(task)
+
+    assert {:error, :invalid_regression_review} =
+             Review.verify_regression(%{task | prompt: "Different"})
+
+    broken =
+      put_in(task.metadata["verification_review"]["controls"]["regression"]["exit_status"], 0)
+
+    assert {:error, :invalid_regression_review} = Review.verify_regression(broken)
+    File.write!(Path.join(task.cwd, "check.sh"), "exit 1")
+    assert {:error, :invalid_regression_review} = Review.verify_regression(task)
+  end
+
   test "a verifier that fails on its reference cannot enter the reviewed corpus", ctx do
     reference = reference(ctx, "still broken\n")
 
@@ -419,7 +480,7 @@ defmodule Lemieux.Benchmark.CorpusPromoteTest do
       )
 
     :ok = FeedbackStore.append(store, mined)
-    output_dir = Path.join(tmp_dir, "drafts2")
+    output_dir = Path.join(tmp_dir, "review drafts")
 
     stderr =
       capture_io(:stderr, fn ->
@@ -470,11 +531,15 @@ defmodule Lemieux.Benchmark.CorpusPromoteTest do
       end)
 
     assert output =~ "drafted case"
-    assert output =~ "lmx corpus promote"
     assert {:ok, revised} = FeedbackStore.latest(store, mined.id)
     assert revised.revision == 2 and revised.status == :triaged
     assert revised.verifiability["class"] == "mechanical"
     [draft_dir] = File.ls!(output_dir) |> Enum.map(&Path.join(output_dir, &1))
+    directory = Lemieux.CLI.shell_quoted(draft_dir)
+    controls = "--reference REPAIRED_DIR --regression REGRESSED_DIR --allow SOURCE_PATH"
+    [review, promotion] = String.split(output, "lmx corpus promote")
+    assert review =~ "lmx corpus review #{directory} #{controls}"
+    assert promotion =~ "#{directory} MANIFEST --cluster ID #{controls}"
 
     promoted =
       capture_io(fn ->
@@ -498,6 +563,87 @@ defmodule Lemieux.Benchmark.CorpusPromoteTest do
     assert promoted =~ "promoted case"
     assert {:ok, manifest} = Manifest.read(ctx.manifest)
     assert Enum.any?(manifest.tasks, &(&1.metadata["tags"] == ["promoted", "mined"]))
+  end
+
+  test "incomplete source selections never fall back to copying the repository", ctx do
+    args = [
+      "draft-case",
+      ctx.feedback.id,
+      "--source",
+      ctx.source,
+      "--output",
+      Path.join(ctx.tmp_dir, "selected"),
+      "--prompt",
+      "Fix it.",
+      "--verifier",
+      "make test"
+    ]
+
+    for partial <- [["--include", "check.sh"], ["--replay-image", "image"]] do
+      assert capture_io(:stderr, fn ->
+               assert {:error, 1} = Lemieux.CLI.Feedback.run(args ++ partial, [])
+             end) =~ "needs both"
+    end
+  end
+
+  @tag skip: System.get_env("LEMIEUX_TEST_CONTAINERS") != "1"
+  test "a bounded CLI draft pins the image, survives promotion and detects a reintroduced fault",
+       ctx do
+    store = FeedbackJSONL.new(Path.join(ctx.tmp_dir, "feedback"))
+    :ok = FeedbackStore.append(store, ctx.feedback)
+    output = Path.join(ctx.tmp_dir, "selected")
+    File.write!(Path.join(ctx.source, "unrelated"), "out of scope")
+
+    args = [
+      "draft-case",
+      ctx.feedback.id,
+      "--source",
+      ctx.source,
+      "--output",
+      output,
+      "--prompt",
+      "Fix the failing check.",
+      "--verifier",
+      "sh check.sh",
+      "--include",
+      "check.sh",
+      "--include",
+      "value.txt",
+      "--replay-image",
+      "lemieux-learning-replay:1"
+    ]
+
+    output_text =
+      capture_io(fn ->
+        assert :ok = Lemieux.CLI.Feedback.run(args, feedback_store: store)
+      end)
+
+    assert output_text =~ "drafted case"
+    assert output_text =~ "lmx corpus review"
+    assert output_text =~ "--reference REPAIRED_DIR --regression REGRESSED_DIR"
+
+    [root] = Path.wildcard(Path.join(output, "case_*"))
+    reference = Path.join(ctx.tmp_dir, "reference")
+    File.cp_r!(Path.join(root, "fixture"), reference)
+    refute File.exists?(Path.join(reference, "unrelated"))
+    File.write!(Path.join(reference, "value.txt"), "fixed\n")
+
+    opts = [
+      cluster_id: "verification",
+      allowed_changed_paths: ["value.txt"],
+      reference_dir: reference
+    ]
+
+    assert {:ok, %{"status" => "passed"}} = Promote.review(root, reference, opts)
+    assert {:ok, _} = Promote.promote(root, ctx.manifest, opts)
+    assert {:ok, %{tasks: [_, task]}} = Manifest.read(ctx.manifest)
+    assert "sha256:" <> digest = task.metadata["source_selection"]["image"]
+    assert byte_size(digest) == 64
+    assert ("sha256:" <> digest) in task.grader.command
+    assert "--pull=never" in task.grader.command
+
+    File.write!(Path.join(reference, "value.txt"), "broken again\n")
+    assert {:ok, %{"status" => "not_demonstrated"}} = Promote.review(root, reference, opts)
   end
 
   defp reference(ctx, value \\ "fixed\n") do

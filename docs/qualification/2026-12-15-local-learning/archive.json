@@ -1,0 +1,61 @@
+{
+  "adapted_build_sha256": "c8e85c836367023418320f6bbb4b703eec2a9b98c5d83bdfb496206186de2ee5",
+  "archive_sha256": "edd55b2e4ff9f0cee94686efaa4b331d67304b4d7b72df8c2859a4e3afafa472",
+  "asset_sha256": "bcdd4053674b3622b3af3323a031870ee1387ab25d1d559175c63882a10fa61a",
+  "baseline_build_sha256": "a86591927237d94b6d4e4e8c11390b0b2439e7e8b161c2e68e6fc6990a647df7",
+  "bundle_files": {
+    "extension.json": "bfdcc671e6d53c67a2cc02519004d4d0682cfee4f2a4a1c8238bcb8b2fa4924e",
+    "lib/portable_procedure/ebin/Elixir.PortableProcedure.Receiver.beam": "2409168d3259f3c253aaff52881ff7e503f1bc875bbd95b89effa7f886eb08d9",
+    "lib/portable_procedure/ebin/Elixir.PortableProcedure.beam": "a50a2a0c8a2a3975709ed35c92fa82995c7255a35fb21e86caea5fc801fd9adc",
+    "lib/portable_procedure/ebin/portable_procedure.app": "067dfbd3137c2a6cca5fc10e6d8f885e21a0b0e288a2e7e88d74b54cee0dfe0b",
+    "lib/portable_procedure/priv/learned/asset.json": "4fd2524f040b647c0da4000924d329da014265c526eefc97f76493c980c82256",
+    "lib/portable_procedure/priv/learned/files/SKILL.md": "71dec9a6117734aa8902e5a9a7bcb4d52aef2c85c49049406f44a6564af9192a",
+    "lib/portable_procedure/priv/learned/files/references/rules.json": "af9d835711665feb7f1cbd56f7b79629e9c9f953695ce00277956fdc133a02b2"
+  },
+  "bundle_sha256": "3576a40a45deee9604e8954f5de9f2334d0e207c2cee24ace6735b4831475bb4",
+  "consumer_lock_sha256": "30b893430ef62a24362f38739cde49cb05a68db463c90552e3bc7827e3680828",
+  "driver_sha256": "f48317d1bfaeb0915a1818947f3f2ea4485e71037227a11435abda7e7801de55",
+  "ebin": {
+    "Elixir.PortableProcedure.Receiver.beam": "4a7b3ea7318004112e60f057754e1b3f3968b3aa472b23fe69c4089d26c146e0",
+    "Elixir.PortableProcedure.beam": "89e7d29c1e5313419cca337d9fc501f3174407cdd936ad1a13fc1b73621155ee",
+    "portable_procedure.app": "067dfbd3137c2a6cca5fc10e6d8f885e21a0b0e288a2e7e88d74b54cee0dfe0b"
+  },
+  "host_sha256": "e94bf6d28976f72a8da70ac4588c0d7ede2a92c2df5bdac0b2720e17266776df",
+  "independent_confirmation": false,
+  "kind": "portable_archive_rehearsal",
+  "manifest": {
+    "ebin": [
+      "lib/portable_procedure/ebin"
+    ],
+    "extension_api": 1,
+    "module": "PortableProcedure.Receiver",
+    "name": "portable_procedure",
+    "package": {
+      "lemieux": "~> 1.5",
+      "name": "portable_procedure",
+      "requires": {},
+      "version": "0.1.0"
+    },
+    "schema_version": 1,
+    "versions": {
+      "elixir": "1.20.4",
+      "lemieux": "1.5.0",
+      "otp": "29"
+    }
+  },
+  "missing_code_gate_evidence": [
+    "clean_worktree",
+    "microvm",
+    "pinned_base",
+    "precommit",
+    "safety",
+    "compatibility",
+    "held_out"
+  ],
+  "production_active": false,
+  "qualification": "unassessed",
+  "review_sha256": "bce239e9131463f511d4c356cf60e1e1ccdf64a885d3b0604ff49f4acd7e1814",
+  "schema_version": 1,
+  "sha256": "21c802e1ae86c8a14b37586d0bdca5471c6b9136afe5c2ded52c06704bb1bb5b",
+  "source_sha256": "41e8ebd64f71bc30a6a572d76e8409dc0b0c3a5c854209fc602d18a37a1de263"
+}

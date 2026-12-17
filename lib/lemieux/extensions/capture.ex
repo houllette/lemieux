@@ -11,8 +11,9 @@ defmodule Lemieux.Extensions.Capture do
   Terminal capture reads authoritative entries, including explicit verification
   documents, rather than assuming best-effort tool callbacks saw every outcome.
   A passing command is an observed recovery, never proof of overall correctness.
-  Corrections remain review drafts. Inputs with omissions, unavailable artifacts
-  or no independent replay check are ineligible for corpus promotion.
+  Corrections remain review drafts. A source-only replay may omit the root
+  Git database. Other omissions, unavailable artifacts or a missing independent
+  replay check preclude a case draft from this capture.
 
   `validate_replay/3` requires an explicit host-supplied local validator. Merely
   loading a record never executes its command, restores authority or calls a
@@ -466,11 +467,14 @@ defmodule Lemieux.Extensions.Capture do
            "exit_status" => status,
            "input_sha256" => sha
          },
-         "inputs" => %{"complete" => true, "sha256" => sha},
+         "kind" => kind,
+         "inputs" => %{"sha256" => sha} = inputs,
          "command" => command,
          "observations" => [%{"exit_status" => status} | _]
        })
-       when is_binary(command) and is_integer(status) and status > 0, do: true
+       when is_binary(command) and kind in ~w(verification_failure verification_recovery) and
+              status in 1..123,
+       do: Inputs.replayable?(inputs)
 
   defp valid_replay?(_invalid), do: false
 
@@ -483,7 +487,7 @@ defmodule Lemieux.Extensions.Capture do
          do: Inputs.materialize(record["inputs"], destination)
   end
 
-  @doc "Explicitly validates replay in host-supplied isolation; corrections and incomplete inputs stay ineligible."
+  @doc "Validates a recorded failure in host-supplied isolation on the same source-only inputs as replay."
   @spec validate_replay(
           record :: map(),
           destination :: Path.t(),
@@ -491,11 +495,12 @@ defmodule Lemieux.Extensions.Capture do
         ) :: {:ok, map()} | {:error, term()}
   def validate_replay(record, destination, validator) when is_function(validator, 2) do
     with :ok <- verify(record),
-         true <- record["inputs"]["complete"] and is_binary(record["command"]),
+         true <- record["kind"] in ~w(verification_failure verification_recovery),
+         true <- Inputs.replayable?(record["inputs"]) and is_binary(record["command"]),
+         [%{"exit_status" => status} | _] when status in 1..123 <-
+           record["observations"],
          {:ok, path} <- materialize(record, destination),
-         {:ok, status} when is_integer(status) and status > 0 <-
-           validator.(path, record["command"]),
-         true <- status == hd(record["observations"])["exit_status"] do
+         {:ok, ^status} <- validator.(path, record["command"]) do
       base =
         record
         |> Map.drop(~w(id sha256))

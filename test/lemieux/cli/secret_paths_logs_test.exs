@@ -60,6 +60,36 @@ defmodule Lemieux.CLI.SecretPathsLogsTest do
     assert real(dir) in paths(config, dir, context)
   end
 
+  test "a first learning turn keeps its dedicated profile private on the next launch", context do
+    dir = Path.join(context.root, "lmx")
+    config = config_file(dir)
+    original = paths(config, dir, context)
+    assert real(dir) in original
+
+    for name <- ~w(capture capture-locks learning watches feedback) do
+      put(dir, "#{name}/private.json")
+      assert paths(config, dir, context) == original
+    end
+
+    put(dir, "other/config")
+    shared = paths(config, dir, context)
+    refute real(dir) in shared
+
+    for name <- ~w(capture capture-locks learning watches feedback) do
+      assert real(Path.join(dir, name)) in shared
+    end
+  end
+
+  test "state in the workspace does not hide ordinary project directories", context do
+    config = config_file(context.work)
+    for name <- ~w(capture learning watches feedback), do: put(context.work, "#{name}/source")
+    hidden = paths(config, context.work, context)
+
+    for name <- ~w(capture learning watches feedback) do
+      refute real(Path.join(context.work, name)) in hidden
+    end
+  end
+
   test "beside other things, the logs and crash directories are hidden with the rest", context do
     shared = Path.join(context.root, "dot-config")
     config = config_file(shared, "lmx.json")

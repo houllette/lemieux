@@ -1,0 +1,235 @@
+{
+  "headless": {
+    "blocked": 1,
+    "host": "headless",
+    "job_request_cap": 12,
+    "model": "mtplx:mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+    "permission_mode": "auto",
+    "records": [
+      {
+        "binding_sha256": "b036bfc460c58588b8ac283c9aeb98ad0a3ff231ed0aaddd273c0b74cb918c96",
+        "edited_files": [],
+        "final_recall": {
+          "added_bytes": 0,
+          "guidance_count": 0,
+          "outcome": "abstained",
+          "selected": 0
+        },
+        "learning_requests": 0,
+        "public_statuses": [
+          2
+        ],
+        "requests": 4,
+        "requests_with_prior_context": 0,
+        "run_sha256": "9bb20a16cd50bb0a895a672caae06a8070eaaa91054b4de68165e3c3c01f0e3a",
+        "stage": "seed",
+        "turn_ms": 8195,
+        "usage": {
+          "cache_read_tokens": 9353,
+          "cache_write_tokens": 0,
+          "cost_usd": null,
+          "input_tokens": 8962,
+          "output_tokens": 313
+        }
+      },
+      {
+        "binding_sha256": "b036bfc460c58588b8ac283c9aeb98ad0a3ff231ed0aaddd273c0b74cb918c96",
+        "edited_files": [],
+        "final_recall": {
+          "added_bytes": 0,
+          "guidance_count": 0,
+          "outcome": "abstained",
+          "selected": 0
+        },
+        "learning_requests": 0,
+        "public_statuses": [],
+        "requests": 1,
+        "requests_with_prior_context": 0,
+        "run_sha256": "a32f438c89d9741da25aad4fd1c57b6745feb6ac474fc220127faee31380032a",
+        "stage": "unrelated",
+        "turn_ms": 3830,
+        "usage": {
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "cost_usd": null,
+          "input_tokens": 4182,
+          "output_tokens": 97
+        }
+      },
+      {
+        "binding_sha256": "b036bfc460c58588b8ac283c9aeb98ad0a3ff231ed0aaddd273c0b74cb918c96",
+        "edited_files": [
+          "normalize.py"
+        ],
+        "final_recall": {
+          "added_bytes": 942,
+          "guidance_count": 0,
+          "outcome": "delivered",
+          "selected": 1
+        },
+        "learning_requests": 0,
+        "public_statuses": [
+          0
+        ],
+        "requests": 6,
+        "requests_with_prior_context": 6,
+        "run_sha256": "8a2312ed736a5d66e233f3d82f54773f580c6c4a1c0e647a129984409c39b274",
+        "stage": "learning",
+        "turn_ms": 14593,
+        "usage": {
+          "cache_read_tokens": 25870,
+          "cache_write_tokens": 0,
+          "cost_usd": null,
+          "input_tokens": 5622,
+          "output_tokens": 719
+        }
+      },
+      {
+        "binding_sha256": "b036bfc460c58588b8ac283c9aeb98ad0a3ff231ed0aaddd273c0b74cb918c96",
+        "edited_files": [
+          "normalize.py"
+        ],
+        "final_recall": {
+          "added_bytes": 0,
+          "guidance_count": 0,
+          "outcome": "abstained",
+          "selected": 0
+        },
+        "learning_requests": 0,
+        "public_statuses": [
+          2,
+          0
+        ],
+        "requests": 6,
+        "requests_with_prior_context": 0,
+        "run_sha256": "93d8b3f934432dff034eb85893d3365dd63a596d88f7fca16c08c1f44c5082ea",
+        "stage": "confirmation",
+        "turn_ms": 11936,
+        "usage": {
+          "cache_read_tokens": 25165,
+          "cache_write_tokens": 0,
+          "cost_usd": null,
+          "input_tokens": 5181,
+          "output_tokens": 577
+        }
+      }
+    ],
+    "undo_verified": true
+  },
+  "interactive": {
+    "blocked": 1,
+    "host": "interactive",
+    "job_request_cap": 12,
+    "model": "mtplx:mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+    "permission_mode": "auto",
+    "records": [
+      {
+        "binding_sha256": "47354a813c807a376f7fc3dab615c15694b97183711e8dcbd81e7b50fdb76285",
+        "edited_files": [],
+        "final_recall": {
+          "added_bytes": 0,
+          "guidance_count": 0,
+          "outcome": "abstained",
+          "selected": 0
+        },
+        "learning_requests": 0,
+        "public_statuses": [
+          2
+        ],
+        "requests": 4,
+        "requests_with_prior_context": 0,
+        "run_sha256": "dbd8e76a405c5d1716b6a2045b3e9adbb26c28f07bfac33d7fa415c617c762de",
+        "stage": "seed",
+        "turn_ms": 52326,
+        "usage": {
+          "cache_read_tokens": 16065,
+          "cache_write_tokens": 0,
+          "cost_usd": null,
+          "input_tokens": 15232,
+          "output_tokens": 987
+        }
+      },
+      {
+        "binding_sha256": "47354a813c807a376f7fc3dab615c15694b97183711e8dcbd81e7b50fdb76285",
+        "edited_files": [],
+        "final_recall": {
+          "added_bytes": 0,
+          "guidance_count": 0,
+          "outcome": "abstained",
+          "selected": 0
+        },
+        "learning_requests": 0,
+        "public_statuses": [],
+        "requests": 1,
+        "requests_with_prior_context": 0,
+        "run_sha256": "69b74a0d2866575bc76c8d2e80a093d33daf87aceee506116bfde4d264145246",
+        "stage": "unrelated",
+        "turn_ms": 10346,
+        "usage": {
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "cost_usd": null,
+          "input_tokens": 7223,
+          "output_tokens": 108
+        }
+      },
+      {
+        "binding_sha256": "47354a813c807a376f7fc3dab615c15694b97183711e8dcbd81e7b50fdb76285",
+        "edited_files": [
+          "normalize.py"
+        ],
+        "final_recall": {
+          "added_bytes": 942,
+          "guidance_count": 0,
+          "outcome": "delivered",
+          "selected": 1
+        },
+        "learning_requests": 0,
+        "public_statuses": [
+          0
+        ],
+        "requests": 5,
+        "requests_with_prior_context": 5,
+        "run_sha256": "47b6b8981b0c1ea3934a6c045db58d289bf17357cac4a5c95f3bd2e8a313fa8e",
+        "stage": "learning",
+        "turn_ms": 33589,
+        "usage": {
+          "cache_read_tokens": 24030,
+          "cache_write_tokens": 0,
+          "cost_usd": null,
+          "input_tokens": 17506,
+          "output_tokens": 398
+        }
+      },
+      {
+        "binding_sha256": "47354a813c807a376f7fc3dab615c15694b97183711e8dcbd81e7b50fdb76285",
+        "edited_files": [
+          "normalize.py"
+        ],
+        "final_recall": {
+          "added_bytes": 0,
+          "guidance_count": 0,
+          "outcome": "abstained",
+          "selected": 0
+        },
+        "learning_requests": 0,
+        "public_statuses": [
+          0
+        ],
+        "requests": 5,
+        "requests_with_prior_context": 0,
+        "run_sha256": "6291b392c5e013b81d9cc95cefe745d4461a667b912a6180a10815a1e5fc0d76",
+        "stage": "confirmation",
+        "turn_ms": 24562,
+        "usage": {
+          "cache_read_tokens": 31531,
+          "cache_write_tokens": 0,
+          "cost_usd": null,
+          "input_tokens": 8089,
+          "output_tokens": 413
+        }
+      }
+    ],
+    "undo_verified": true
+  }
+}

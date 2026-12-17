@@ -9,6 +9,23 @@ API.
 
 ## Unreleased
 
+- Inspect [delivery of scoped guidance](docs/harness-learning.md#ordinary-use-experience-and-controls)
+  on a later task. Recall now survives a fresh process with the same default
+  sandbox. Undo remains available when a probe is skipped. Replay accepts
+  a bounded checkout when only its root
+  Git directory was omitted and requires the recorded failure to reproduce.
+- [Review selected files](docs/reflection.md#review-a-bounded-case) with a
+  pinned local image and a deliberate regression. `lmx corpus cohort` checks
+  consecutive feedback decisions. `lmx feedback --mine` reports interrupted
+  or empty responses and accepts `--timeout-ms`.
+- When all development cases pass, discovery now recommends waiting for a
+  recurring failure. [Record the specific entry](docs/cli.md#anchored-feedback)
+  without inference and check the failure, repair and regression before
+  promotion. `--mine` rejects `--entry`, `--text`, `--scope` and `--standing-rule`
+  because those options were silently ignored during model review.
+- The [experimental learning study](docs/learning-qualification.md#does-updating-help-on-a-later-task)
+  can compare updating against both frozen guidance and ordinary retrieval.
+  The local development run found no improvement over controls.
 - Select [Baseten and configured OpenAI-compatible models](docs/configuration.md#baseten-and-openai-compatible-chat)
   from the terminal provider and model pickers. A configured vLLM key takes
   precedence over the shared `OPENAI_API_KEY`. Existing extension routes

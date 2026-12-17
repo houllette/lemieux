@@ -66,7 +66,11 @@ defmodule Lemieux.CLI.Runtime.SecretPaths do
   # dedicated config directory from ever being hidden whole after its first
   # run, with `logs/lmx.log` in reach (found in review, 2026-10).
   @lmx_only_entries ~w(history.jsonl trusted-mcp.json permissions agent-memory)
-  @state_entries @lmx_only_entries ++ ~w(state.json checkpoints plugins logs crash)
+  # After one task, an otherwise dedicated profile also holds private
+  # captures and lessons. Omitting them here both exposed those directories
+  # and changed the environment used to scope recall on the next launch.
+  @state_entries @lmx_only_entries ++
+                   ~w(state.json checkpoints plugins logs crash capture capture-locks learning watches feedback)
 
   # lmx's own files in those two, for a state directory that is the work or
   # the home directory, whose `logs/` may well be somebody else's: the log

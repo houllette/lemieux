@@ -10,6 +10,7 @@ defmodule Lemieux.CLI.Feedback do
   """
 
   alias Lemieux.CLI.BugReport
+  alias Lemieux.CLI.Learning.Container
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
   alias Lemieux.Feedback, as: FeedbackRecord
@@ -31,6 +32,7 @@ defmodule Lemieux.CLI.Feedback do
     scope: :string,
     standing_rule: :boolean,
     mine: :boolean,
+    timeout_ms: :integer,
     model: :string,
     max_tokens: :integer,
     reasoning_effort: :string
@@ -55,6 +57,8 @@ defmodule Lemieux.CLI.Feedback do
   model actor and `reflection` provenance. Mined records enter the same
   triage and case-draft path as a person's feedback and never become assets
   on their own. The model connection is the ordinary CLI one, or `--model`.
+  Reject capture flags before reading a session. Silently ignoring an entry
+  selection would send a broader transcript to the model than requested.
   """
   @spec run(argv :: [String.t()], opts :: keyword()) :: :ok | {:error, pos_integer()}
   def run(["draft-case" | argv], opts), do: draft_case(argv, opts)
@@ -76,6 +80,8 @@ defmodule Lemieux.CLI.Feedback do
     output: :string,
     prompt: :string,
     verifier: :string,
+    include: [:string, :keep],
+    replay_image: :string,
     class: :string
   ]
 
@@ -90,20 +96,25 @@ defmodule Lemieux.CLI.Feedback do
          {:ok, output} <- required(parsed, :output),
          {:ok, prompt} <- required(parsed, :prompt),
          {:ok, verifier} <- required(parsed, :verifier),
+         {:ok, command, selection} <- draft_inputs(parsed, OptionParser.split(verifier)),
          store = feedback_store(parsed, opts),
          {:ok, feedback} <- FeedbackStore.latest(store, id),
          {:ok, feedback} <- classify(feedback, parsed[:class], store, opts),
          {:ok, draft} <-
            CaseDraft.create(feedback, source, output,
              prompt: prompt,
-             verifier: OptionParser.split(verifier)
+             verifier: command,
+             selection: selection
            ) do
-      IO.puts("drafted case #{draft.id} at #{Path.dirname(draft.record_path)}")
+      directory = Path.dirname(draft.record_path)
+      IO.puts("drafted case #{draft.id} at #{directory}")
       Enum.each(draft.review_checklist, &IO.puts("  review: #{&1}"))
 
-      IO.puts(
-        "  then: lmx corpus promote #{Path.dirname(draft.record_path)} MANIFEST --cluster ID"
-      )
+      path = Lemieux.CLI.shell_quoted(directory)
+      controls = "--reference REPAIRED_DIR --regression REGRESSED_DIR --allow SOURCE_PATH"
+      IO.puts("  lmx corpus review #{path} #{controls}")
+      IO.puts("  After review passes and you approve the case, run")
+      IO.puts("  lmx corpus promote #{path} MANIFEST --cluster ID #{controls}")
 
       :ok
     else
@@ -117,6 +128,20 @@ defmodule Lemieux.CLI.Feedback do
 
       {:error, reason} ->
         fail(describe(reason))
+    end
+  end
+
+  defp draft_inputs(parsed, command) do
+    case {Keyword.get_values(parsed, :include), parsed[:replay_image]} do
+      {[], nil} ->
+        {:ok, command, nil}
+
+      {[_ | _] = paths, image} when is_binary(image) ->
+        with {:ok, digest, argv} <- Container.verifier(image, command),
+             do: {:ok, argv, %{paths: paths, image: digest}}
+
+      _incomplete ->
+        {:error, :incomplete_selection}
     end
   end
 
@@ -257,6 +282,22 @@ defmodule Lemieux.CLI.Feedback do
   end
 
   defp mine(parsed, rest, opts) do
+    cond do
+      Enum.any?([:entry, :text, :scope, :standing_rule], &Keyword.has_key?(parsed, &1)) ->
+        fail(
+          "--mine reviews a session and cannot be combined with --entry, --text, --scope or --standing-rule. " <>
+            "To record one observation, use lmx feedback SESSION --entry ID --text TEXT."
+        )
+
+      Keyword.get(parsed, :timeout_ms, 1) not in 1..4_294_967_295 ->
+        fail("--timeout-ms must be a positive timer interval in milliseconds")
+
+      true ->
+        mine_session(parsed, rest, opts)
+    end
+  end
+
+  defp mine_session(parsed, rest, opts) do
     with {:ok, reference} <- session_reference(rest),
          transcript_store = transcript_store(parsed, opts),
          {:ok, session_id} <- resolve(transcript_store, reference),
@@ -304,7 +345,7 @@ defmodule Lemieux.CLI.Feedback do
   # module default is generous, and these raise it further for a long transcript.
   # Absent options are not passed, so that default stands.
   defp mine_tuning(parsed) do
-    Enum.reduce([:max_tokens, :reasoning_effort], [], fn key, acc ->
+    Enum.reduce([:max_tokens, :reasoning_effort, :timeout_ms], [], fn key, acc ->
       case Keyword.fetch(parsed, key) do
         {:ok, value} -> [{key, value} | acc]
         :error -> acc
@@ -456,6 +497,9 @@ defmodule Lemieux.CLI.Feedback do
     end)
   end
 
+  defp describe(:incomplete_selection),
+    do: "a bounded draft needs both --include PATH and --replay-image LOCAL_IMAGE"
+
   defp describe(:session_required),
     do: "feedback needs a session id: lmx feedback SESSION, or lmx feedback --mine SESSION"
 
@@ -465,6 +509,9 @@ defmodule Lemieux.CLI.Feedback do
 
   defp describe({:invalid_evidence_entry_ids, _ids}),
     do: "reflection cited entries outside its source evidence; no feedback was recorded"
+
+  defp describe({:incomplete_reflection, reason}),
+    do: "reflection incomplete (#{reason}). No feedback was recorded."
 
   defp describe({:entry_not_found, id}), do: "no entry #{id} in that session"
   defp describe({:invalid_option, flag}), do: "unrecognised feedback option #{flag}"

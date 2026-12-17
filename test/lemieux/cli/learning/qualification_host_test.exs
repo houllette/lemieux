@@ -1,5 +1,5 @@
 defmodule Lemieux.CLI.Learning.QualificationHostTest do
-  use LemieuxTest.QualificationHostCase, async: true
+  use LemieuxTest.QualificationHostCase, async: true, group: :learning_runtime
 
   alias Lemieux.CLI.Learning.Fixtures
   alias Lemieux.CLI.Learning.QualificationHost, as: Host
@@ -99,7 +99,11 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
     assert row["passed"]
     assert row["workspace_evidence_complete"]
     old = "1-#{ctx.fixture.id}-disabled"
-    assert File.exists?(Path.join([config.root, Contract.sha256(old), "evidence.json"]))
+    path = Path.join([config.root, Contract.sha256(old), "evidence.json"])
+    evidence = path |> File.read!() |> JSON.decode!()
+    control = evidence["original"]["runtime_qualification"]["control"]
+    refute control["system"] =~ "<!-- lmx-environment:start -->"
+    assert "environment_context" in control["disabled_extensions"]
     refute File.exists?(Path.join(config.root, old))
     assert [artifact] = Path.wildcard(Path.join([config.root, "workspaces", "*.json"]))
     workspace = artifact |> File.read!() |> JSON.decode!()

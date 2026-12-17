@@ -35,18 +35,85 @@ defmodule Lemieux.CLI.Learning.Container do
     end
   end
 
-  @impl true
-  def read_file(state, cwd, path), do: Local.read_file(nil, cwd, mapped(state, cwd, path))
-  @impl true
-  def stream_file(state, cwd, path), do: Local.stream_file(nil, cwd, mapped(state, cwd, path))
-  @impl true
-  def list_dir(state, cwd, path), do: Local.list_dir(nil, cwd, mapped(state, cwd, path))
-  @impl true
-  def write_file(state, cwd, path, bytes),
-    do: Local.write_file(nil, cwd, mapped(state, cwd, path), bytes)
+  # Reuse the literal-argv command grader, including in a fresh consumer.
+  # Only a curator requests this. Resolve a local image once, then pin that
+  # identity and the same isolation on both controls. The timeout runs inside
+  # the container so a disconnected client cannot leave a busy verifier.
+  @spec verifier(image :: String.t(), command :: [String.t()]) ::
+          {:ok, String.t(), [String.t()]} | {:error, term()}
+  def verifier(image, [program | _] = command) when is_binary(image) and is_binary(program) do
+    with true <- image != "" and not String.starts_with?(image, "-"),
+         true <- program != "" and not String.starts_with?(program, "-"),
+         true <- Enum.all?(command, &literal?/1),
+         client when is_binary(client) <- System.find_executable("docker"),
+         {:ok, {__MODULE__, %{image: id, user: user}}} <- new(image),
+         true <-
+           Regex.match?(~r/\Asha256:[0-9a-f]{64}\z/, id) and not String.starts_with?(user, "0:") do
+      argv =
+        ["docker", "run", "--rm", "--pull=never", "--user", user] ++
+          isolation() ++
+          [
+            "--ulimit",
+            "fsize=2097152:2097152",
+            "--volume",
+            "{cwd}:/workspace:ro",
+            "--workdir",
+            "/workspace",
+            "--entrypoint",
+            "timeout",
+            id,
+            "-k",
+            "5",
+            "30"
+          ] ++ command
+
+      {:ok, id, argv}
+    else
+      _invalid -> {:error, :invalid_or_unavailable_replay_image_or_command}
+    end
+  end
+
+  def verifier(_, _), do: {:error, :invalid_verifier}
+
+  defp literal?(arg),
+    do: is_binary(arg) and not String.contains?(arg, ["{cwd}", "{answer}", "{task_id}", <<0>>])
+
+  defp isolation do
+    [
+      "--network",
+      "none",
+      "--read-only",
+      "--cap-drop",
+      "ALL",
+      "--security-opt",
+      "no-new-privileges",
+      "--pids-limit",
+      "128",
+      "--memory",
+      "512m",
+      "--cpus",
+      "1",
+      "--tmpfs",
+      "/tmp:rw,nosuid,size=64m"
+    ]
+  end
 
   @impl true
-  def delete_file(state, cwd, path), do: Local.delete_file(nil, cwd, mapped(state, cwd, path))
+  def read_file(state, cwd, path), do: Local.read_file(nil, cwd, workspace_path(state, cwd, path))
+  @impl true
+  def stream_file(state, cwd, path),
+    do: Local.stream_file(nil, cwd, workspace_path(state, cwd, path))
+
+  @impl true
+  def list_dir(state, cwd, path), do: Local.list_dir(nil, cwd, workspace_path(state, cwd, path))
+  @impl true
+  def write_file(state, cwd, path, bytes),
+    do: Local.write_file(nil, cwd, workspace_path(state, cwd, path), bytes)
+
+  @impl true
+  def delete_file(state, cwd, path),
+    do: Local.delete_file(nil, cwd, workspace_path(state, cwd, path))
+
   @impl true
   def credentials(_state), do: {:scrub, []}
 
@@ -62,7 +129,9 @@ defmodule Lemieux.CLI.Learning.Container do
 
   # Logical container paths must refer to the same workspace as file tools.
   # Local still performs symlink-aware confinement after this translation.
-  defp mapped(state, cwd, path) when is_binary(path) do
+  @impl true
+  @spec workspace_path(state :: map(), cwd :: Path.t(), path :: Path.t()) :: Path.t()
+  def workspace_path(state, cwd, path) when is_binary(path) do
     workdir = Map.get(state, :workdir, "/workspace")
 
     if path == workdir or String.starts_with?(path, workdir <> "/"),
@@ -70,7 +139,7 @@ defmodule Lemieux.CLI.Learning.Container do
       else: path
   end
 
-  defp mapped(_state, _cwd, path), do: path
+  def workspace_path(_state, _cwd, path), do: path
 
   # Each command gets a fresh unprivileged container with only its workspace
   # mounted. No host home, socket, token, grader, other arm or network is visible.
@@ -103,27 +172,15 @@ defmodule Lemieux.CLI.Learning.Container do
         "--label",
         "lemieux.learning.qualification=true",
         "--label",
-        "lemieux.learning.workspace=" <> Contract.sha256(cwd),
-        "--network",
-        "none",
-        "--read-only",
-        "--cap-drop",
-        "ALL",
-        "--security-opt",
-        "no-new-privileges",
-        "--pids-limit",
-        "128",
-        "--memory",
-        "512m",
-        "--cpus",
-        "1",
-        "--tmpfs",
-        "/tmp:rw,nosuid,size=64m",
-        "--volume",
-        cwd <> ":" <> workdir <> ":rw",
-        "--workdir",
-        workdir
+        "lemieux.learning.workspace=" <> Contract.sha256(cwd)
       ] ++
+        isolation() ++
+        [
+          "--volume",
+          cwd <> ":" <> workdir <> ":rw",
+          "--workdir",
+          workdir
+        ] ++
         mounts ++
         [
           state.image,

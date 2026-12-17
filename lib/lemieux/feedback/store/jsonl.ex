@@ -3,10 +3,14 @@ defmodule Lemieux.Feedback.Store.JSONL do
   **Experimental.** Not part of the stable public API.
   Local append-only JSONL feedback storage, one file per feedback id.
 
-  Each line is a complete `Lemieux.Feedback` revision. Before append, the
-  existing history is checked so revision numbers cannot skip and immutable
-  raw text/provenance cannot be rewritten. The implementation has no process;
-  standalone capture is one writer, while database hosts provide their own
+  Each line is a complete `Lemieux.Feedback` revision. A history is valid only
+  when, read in file order, revisions are numbered `1..n` with no gaps or
+  duplicates, every record carries the file's feedback id, and the original
+  `created_at`, `actor`, `raw_text` and `provenance` are identical across the
+  whole chain. The same linear check runs before `read` returns history and
+  before `append` extends it, so a corrupt file is never counted by a later
+  cohort check or silently extended. The implementation has no process.
+  Standalone capture has one writer, while database hosts provide their own
   transactional implementation.
   """
 
@@ -24,10 +28,11 @@ defmodule Lemieux.Feedback.Store.JSONL do
   @impl Lemieux.Feedback.Store
   def append(state, %Feedback{} = feedback) do
     with {:ok, path} <- path(state, feedback.id),
-         {:ok, revisions} <- existing(path),
-         :ok <- validate_append(revisions, feedback),
+         :ok <- regular_or_missing(path),
+         {:ok, latest, separator} <- existing(path, feedback.id),
+         :ok <- validate_revision(latest, feedback),
          :ok <- File.mkdir_p(Path.dirname(path)) do
-      File.write(path, [Feedback.encode!(feedback), ?\n], [:append])
+      File.write(path, [separator, Feedback.encode!(feedback), ?\n], [:append])
     end
   rescue
     error -> {:error, {:unreadable, feedback.id, Exception.message(error)}}
@@ -36,8 +41,9 @@ defmodule Lemieux.Feedback.Store.JSONL do
   @impl Lemieux.Feedback.Store
   def read(state, id) do
     with {:ok, path} <- path(state, id),
+         :ok <- regular_or_missing(path),
          {:ok, contents} <- File.read(path) do
-      decode(contents)
+      decode(contents, id)
     else
       {:error, :enoent} -> {:error, :not_found}
       error -> error
@@ -48,43 +54,78 @@ defmodule Lemieux.Feedback.Store.JSONL do
 
   @impl Lemieux.Feedback.Store
   def list_feedback(%{dir: dir}) do
-    ids =
-      dir
-      |> Path.join("fb_*" <> @extension)
-      |> Path.wildcard()
-      |> Enum.map(&Path.basename(&1, @extension))
-      |> Enum.sort()
+    # A glob would count a different source for paths such as source[1]
+    # and could hide a directory read error behind an empty cohort.
+    case File.ls(dir) do
+      {:ok, entries} ->
+        ids =
+          for "fb_" <> _ = name <- entries,
+              String.ends_with?(name, @extension),
+              do: Path.basename(name, @extension)
 
-    {:ok, ids}
+        {:ok, Enum.sort(ids)}
+
+      {:error, :enoent} ->
+        {:ok, []}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
-  defp existing(path) do
-    case File.read(path) do
-      {:ok, contents} -> decode(contents)
-      {:error, :enoent} -> {:ok, []}
+  # A link could import another source. A pipe could block the whole review.
+  # As with appends, the host must keep the directory under one owner.
+  defp regular_or_missing(path) do
+    case File.lstat(path) do
+      {:ok, %{type: :regular}} -> :ok
+      {:ok, _other} -> {:error, :non_regular_feedback_file}
+      {:error, :enoent} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp existing(path, id) do
+    with {:ok, contents} <- File.read(path),
+         {:ok, revisions} <- decode(contents, id) do
+      # A complete last JSON value is readable without a trailing newline.
+      # Separate it from the next record so the append stays readable too.
+      separator = if String.ends_with?(contents, "\n"), do: "", else: "\n"
+      {:ok, List.last(revisions), separator}
+    else
+      {:error, :enoent} -> {:ok, nil, ""}
       error -> error
     end
   end
 
-  defp decode(contents) do
-    revisions =
-      contents
-      |> String.split("\n", trim: true)
-      |> Enum.map(&Feedback.decode!/1)
-
-    {:ok, revisions}
+  defp decode(contents, id) do
+    contents
+    |> String.split("\n", trim: true)
+    |> Enum.reduce_while([], fn line, acc ->
+      with %Feedback{id: ^id} = next <- Feedback.decode!(line),
+           :ok <- validate_revision(List.first(acc), next) do
+        {:cont, [next | acc]}
+      else
+        %Feedback{} -> {:halt, {:error, :foreign_revision}}
+        error -> {:halt, error}
+      end
+    end)
+    |> case do
+      [] -> {:error, :empty_history}
+      [_ | _] = revisions -> {:ok, Enum.reverse(revisions)}
+      error -> error
+    end
   end
 
-  defp validate_append([], %Feedback{revision: 1}), do: :ok
-  defp validate_append([], %Feedback{}), do: {:error, :first_revision_must_be_one}
+  defp validate_revision(nil, %Feedback{revision: 1}), do: :ok
+  defp validate_revision(nil, %Feedback{}), do: {:error, :first_revision_must_be_one}
 
-  defp validate_append(revisions, %Feedback{} = next) do
-    latest = List.last(revisions)
-
+  defp validate_revision(previous, next) do
     cond do
-      latest.raw_text != next.raw_text -> {:error, :raw_text_changed}
-      latest.provenance != next.provenance -> {:error, :provenance_changed}
-      next.revision != latest.revision + 1 -> {:error, :non_sequential_revision}
+      next.revision !== previous.revision + 1 -> {:error, :non_sequential_revision}
+      next.created_at !== previous.created_at -> {:error, :created_at_changed}
+      next.actor !== previous.actor -> {:error, :actor_changed}
+      next.raw_text !== previous.raw_text -> {:error, :raw_text_changed}
+      next.provenance !== previous.provenance -> {:error, :provenance_changed}
       true -> :ok
     end
   end

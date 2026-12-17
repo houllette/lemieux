@@ -31,11 +31,15 @@ defmodule Lemieux.Benchmark.Corpus.Promote do
   alias Lemieux.Benchmark.SecretFiles
   alias Lemieux.Benchmark.Task
   alias Lemieux.Benchmark.WorkspaceSnapshot
+  alias Lemieux.Contract
+  alias Lemieux.Feedback.CaseDraft
+  alias Lemieux.Feedback.SourceSelection
 
   @typedoc """
   Options: `:cluster_id` (required), `:tags`, `:allowed_changed_paths`,
   `:expect` (`:fail` default, or `:pass` for read-only and refusal cases),
-  `:repos_dir`, `:reference_dir` for matched public-verifier review, and
+  `:repos_dir`, `:reference_dir` for matched public-verifier review,
+  `:regression_dir` for the additional reintroduced-defect check, and
   `:allow_secret_files` (default false) to accept a fixture that holds
   secret-shaped files. Reference review requires exact `:allowed_changed_paths`
   and an unchanged frozen draft. Without a reference, verification remains
@@ -104,17 +108,26 @@ defmodule Lemieux.Benchmark.Corpus.Promote do
   end
 
   defp verification_review(task, draft, opts) do
+    required? =
+      Map.has_key?(task.metadata, "source_selection") or Keyword.has_key?(opts, :regression_dir)
+
     case Keyword.fetch(opts, :reference_dir) do
+      :error when required? ->
+        {:error, :reference_required}
+
       :error ->
         with :ok <- discriminates(task, Keyword.get(opts, :expect, :fail)),
              do: {:ok, %{"status" => "unassessed", "reason" => "no_reference_control"}}
 
       {:ok, reference} ->
-        with :ok <- frozen_fixture(task, draft),
-             {:ok, report} <- Review.review(task, reference, opts) do
-          reviewed_report(report)
-        end
+        matched(task, draft, reference, opts)
     end
+  end
+
+  defp matched(task, draft, reference, opts) do
+    with :ok <- frozen_fixture(task, draft),
+         {:ok, report} <- Review.review(task, reference, opts),
+         do: reviewed_report(report)
   end
 
   defp reviewed_report(%{"status" => "passed"} = report), do: {:ok, report}
@@ -139,8 +152,18 @@ defmodule Lemieux.Benchmark.Corpus.Promote do
   defp frozen_fixture(task, draft) do
     # Version 1 drafts already exist with digests over file bytes alone. Their
     # matched review still compares current modes and produces a v2 receipt.
-    format = if draft["schema_version"] == 2, do: :file_modes, else: :contents
-    verify_snapshot(task.cwd, format, draft["fixture_digest"], :draft_fixture_changed)
+    format = if draft["schema_version"] in [2, 3], do: :file_modes, else: :contents
+
+    with {:ok, snapshot} <- WorkspaceSnapshot.capture(task.cwd, format),
+         true <- WorkspaceSnapshot.digest(snapshot) == draft["fixture_digest"] do
+      case Map.fetch(task.metadata, "source_selection") do
+        {:ok, selection} -> SourceSelection.verify(selection, snapshot, task.grader.command)
+        :error -> :ok
+      end
+    else
+      false -> {:error, :draft_fixture_changed}
+      error -> error
+    end
   end
 
   defp verify_snapshot(path, format, expected, mismatch) do
@@ -191,8 +214,10 @@ defmodule Lemieux.Benchmark.Corpus.Promote do
 
   defp read_draft(dir) do
     with {:ok, bytes} <- File.read(Path.join(dir, "draft.json")),
-         {:ok, %{"id" => id, "task" => %{} = fragment} = draft} when is_binary(id) <-
-           JSON.decode(bytes) do
+         {:ok, %{"id" => id, "task" => %{"id" => id} = fragment} = draft} when is_binary(id) <-
+           JSON.decode(bytes),
+         :ok <- CaseDraft.validate_id(id),
+         :ok <- check_selection(draft) do
       {:ok, Map.put(draft, "manifest_fragment", fragment)}
     else
       {:ok, _other} -> {:error, :invalid_draft}
@@ -201,16 +226,36 @@ defmodule Lemieux.Benchmark.Corpus.Promote do
     end
   end
 
+  defp check_selection(%{"schema_version" => 3, "task" => task} = draft) do
+    if is_map(get_in(task, ["metadata", "source_selection"])) and
+         draft["task_sha256"] == Contract.digest(task),
+       do: :ok,
+       else: {:error, :selection_changed}
+  end
+
+  defp check_selection(%{"schema_version" => version}) when version in [1, 2], do: :ok
+  defp check_selection(_invalid), do: {:error, :invalid_draft}
+
   defp read_manifest(path) do
     with {:ok, bytes} <- File.read(path),
          {:ok, %{"version" => 1, "tasks" => tasks} = map} when is_list(tasks) <-
            JSON.decode(bytes),
-         {:ok, _manifest} <- Manifest.decode(bytes, Path.dirname(Path.expand(path))) do
+         :ok <- existing_manifest(map, Path.dirname(Path.expand(path))) do
       {:ok, map}
     else
       {:ok, _other} -> {:error, :invalid_manifest}
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  # A new review cohort starts empty. A manifest used for execution must
+  # still contain a task. Validate the complete result before replacing it.
+  defp existing_manifest(%{"tasks" => []} = map, _) do
+    if is_map(Map.get(map, "metadata", %{})), do: :ok, else: {:error, :invalid_metadata}
+  end
+
+  defp existing_manifest(map, dir) do
+    with {:ok, _manifest} <- Manifest.from_map(map, dir), do: :ok
   end
 
   defp write_manifest(path, map, task) do

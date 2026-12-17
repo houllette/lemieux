@@ -339,6 +339,7 @@ jobs:
           LEMIEUX_TEST_CONTAINERS: "1"
         run: >-
           mix test test/lemieux/cli/learning/stock_refinement_test.exs
+          test/lemieux/benchmark/corpus_promote_test.exs
           test/lemieux/cli/learning/container_test.exs --warnings-as-errors --max-cases 1
       - name: Check the offline corpus, grader controls and frozen plan
         run: sh scripts/check_qualification.sh tmp/qualification-preflight

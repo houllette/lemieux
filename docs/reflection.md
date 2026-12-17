@@ -158,6 +158,10 @@ it.
 
 ## Mining opportunities as feedback
 
+Use this only when you want a model to review a selected session. For a
+known failure, [record the entry directly](#capture-feedback-without-changing-the-conversation).
+Ordinary scoped recall works without either step.
+
 Reflection has a second mode that asks for records instead of prose:
 
 ```elixir
@@ -198,6 +202,8 @@ anchored on its first evidence entry. From the command line:
 lmx feedback --mine SESSION [--model provider:model]
 ```
 
+The command rejects `--entry`, `--text`, `--scope` and `--standing-rule` before
+reading the session. These capture options cannot narrow a reflection request.
 Mining checks every citation against the bounded evidence actually shown to
 the model. An invented or omitted entry ID refuses the batch. The raw answer
 remains in its reflection transcript; no repair request is made. Direct callers
@@ -235,10 +241,13 @@ validation and host integration.
 
 ### Capture feedback without changing the conversation
 
+When a failure recurs, find its entry ID in the local log. Keep the failing
+inputs and the original check so the repair can be verified later. Neither
+command calls a model.
+
 ```sh
-lmx feedback wayne-gretzky \
-  --text "It should have run the formatter before finishing" \
-  --scope project --standing-rule
+lmx log SESSION --jsonl
+lmx feedback SESSION --entry ENTRY_ID --text "The parser dropped empty fields again."
 ```
 
 Use `--entry ENTRY_ID` for an explicit anchor. Otherwise capture selects the
@@ -260,22 +269,9 @@ A classification revision does not overwrite the user's words. Mechanical or
 environmental claims can become cases; style/taste and one-off corrections
 need an appropriate human decision rather than a fabricated quantitative gate.
 
-Use [session reflection](reflection.md) to ask the model to diagnose a session.
-Reflection is a separate budgeted conversation operation, not feedback capture,
-case approval or durable asset activation.
-
-A model can name opportunities too:
-
-```sh
-lmx feedback --mine SESSION [--model provider:model]
-```
-
-`--mine` runs one bounded, tool-less reflection over the stored transcript
-and records each opportunity the model names as a feedback record with a
-model actor and `reflection` provenance. Mined records enter the same triage
-and case-draft path as a person's feedback and never become assets on their
-own; see
-[Mining opportunities as feedback](reflection.md#mining-opportunities-as-feedback).
+Asking the model for a diagnosis or
+[opportunities](#mining-opportunities-as-feedback) consumes a separate request.
+Keep that choice explicit for each session.
 
 ### Prepare and review a case
 
@@ -284,20 +280,25 @@ outside the approved corpus. `Lemieux.Feedback.Flow.prepare/3` combines that
 case draft with an immutable, unapproved asset proposal without a model call.
 The host supplies source/output locations, asset content and provenance.
 
-From the command line the same path is two reviewed steps:
+For a small fixture with a trusted check that exits 1 on failure, draft the
+case and review all three inputs. Only run the last command after inspecting
+the results and deciding to keep the case.
 
 ```sh
 lmx feedback draft-case FB_ID --source DIR --output eval/drafts \
   --prompt "Fix value.txt and rerun the check." --verifier "sh check.sh" \
   --class mechanical
-lmx corpus review eval/drafts/case_ID --reference REPAIRED_DIR --allow value.txt
+lmx corpus review eval/drafts/case_ID --reference REPAIRED_DIR \
+  --regression REGRESSED_DIR --allow value.txt
 lmx corpus promote eval/drafts/case_ID eval/corpus/local/manifest.json \
-  --cluster value-repair --tag repair --allow value.txt --reference REPAIRED_DIR
+  --cluster value-repair --tag repair --allow value.txt \
+  --reference REPAIRED_DIR --regression REGRESSED_DIR
 ```
 
-Keep the same public checks in the repaired reference and change only the
-implementation paths you name. `corpus review` records matched failure/repair
-controls without publishing the case. Promotion with `--reference` reruns them
+Keep the same public checks in all three trees and change only the
+implementation paths you name. `corpus review` verifies the original failure,
+the repair and the reintroduced defect without publishing the case.
+Promotion with the same flags reruns the checks
 and refuses stale fixtures, unmatched verification files, unexpected exit codes,
 timeouts and grader writes. A failing reference means the case needs more
 curation, rather than qualifying an always-failing check. These are exposed
@@ -338,6 +339,115 @@ appropriate environment verifier. A plausible story or LLM agreement does
 not make it an independent fitness function. The person/process constructing
 a variant must not be allowed to redefine its decisive grader after seeing
 results.
+
+### Review a bounded case
+
+For a larger repository, choose the smallest set of public files that
+reproduces the defect. Keep the broken checkout, repaired reference and
+deliberate regression outside the draft and manifest directories. The
+reference and regression trees should contain exactly the selected files.
+Use a trusted local image containing `timeout`, the toolchain and dependencies.
+The following example uses an existing private ledger, a Makefile whose
+failure status is 2 and a new manifest.
+
+```sh
+umask 077
+review=$(mktemp -d "$HOME/lemieux-review.XXXXXXXX")
+printf '%s\n' '{"version":1,"tasks":[]}' > "$review/manifest.json"
+lmx feedback draft-case FB_ID --feedback-dir private/feedback \
+  --source broken --output "$review/drafts" \
+  --prompt 'Repair the parser and rerun make test.' --class mechanical \
+  --include Makefile --include parser.py --include test_parser.py \
+  --replay-image lemieux-learning-replay:1 --verifier 'make test'
+lmx corpus review "$review/drafts/case_ID" --reference repaired \
+  --allow parser.py --regression regressed --failure-exit-status 2
+lmx corpus promote "$review/drafts/case_ID" "$review/manifest.json" \
+  --cluster parser --allow parser.py --reference repaired \
+  --regression regressed --failure-exit-status 2
+```
+
+`--include` accepts up to 128 distinct relative file paths, 64 KiB each and
+256 KiB in total. Symlinks, secret-shaped paths, repository metadata and
+dependency trees are refused. Review contents separately for secrets.
+The draft binds the selected paths, modes, contents, prompt, grader and
+immutable image ID. No image is pulled. The verifier runs with the recorded
+non-root UID and GID, a read-only workspace, scratch space under `/tmp`,
+no network and a 30-second timeout. Review the Docker command and image
+before promotion. Ordinary drafts retain their host command behavior.
+
+Each control starts in a separate copy. The untouched input must fail,
+the repaired input must pass, and restoring a defect to one or more of the
+repaired paths must fail with the same expected status. For a selection or
+regression use an expected status from 1 through 123. Inspect the failure
+itself, since a missing dependency can also make a build exit 2. Any
+change to a test, prompt or grader invalidates the comparison. Promotion
+reruns the controls and binds its own receipt to the final task and fixture.
+Retain that receipt for the cohort. The preview from `review` describes a
+draft and has a different digest.
+
+### Review consecutive feedback
+
+Use this protocol only to evaluate a new source of feedback. Individual
+regression cases can be reviewed directly. The
+[December review](qualification/2026-12-15-feedback-cohort/README.md)
+finished with three approvals in 20 consecutive items. All three caught
+their regressions. Mining every session missed the ten-case minimum, so
+we retired it as a way to build this corpus. Keep the first 20 decisions
+intact and the three cases in development.
+
+Before collecting anything, freeze a private JSON registration containing a
+UTC `start` timestamp, the source, inclusion rule, reviewer procedure and
+stopping rule. Save the original SHA-256 separately before the first session.
+Use `--registration-sha256` with that saved lowercase hex digest on later
+checks. It covers every byte, including whitespace. Recomputing the expected
+digest from a changed file at review time would hide that change. Use a dedicated
+feedback directory for that source. Record failed and empty mining attempts
+separately. `lmx feedback --mine` accepts `--timeout-ms` (default 300000).
+An interrupted or blank response records nothing and exits with an error.
+Do not use repeat attempts, rehearsals or curated examples to fill the cohort.
+
+Keep a JSON array of decisions in chronological order by first-revision
+`created_at`, then feedback ID. Each row has the following shape.
+
+```json
+{
+  "id": "fb_EXAMPLE",
+  "feedback_sha256": "digest of the first revision",
+  "reviewer": {"type": "human", "id": "local-reviewer"},
+  "opened_at": "2026-12-15T13:20:00Z",
+  "decided_at": "2026-12-15T13:22:00Z",
+  "status": "rejected",
+  "reason": "unverifiable"
+}
+```
+
+Compute the first revision's digest with
+`Lemieux.Contract.digest(Lemieux.Feedback.to_map(first))`. Use reviewer
+type `model` for automated review. Time one item at a time, including
+reproduction and promotion. Allowed rejection reasons are `unsupported`,
+`unverifiable`, `subjective`, `duplicate`, `unrelated`, `stale`, `incorrect`,
+`unsafe`, `scope` and `infrastructure`. For an approval set `status` to
+`approved` and replace `reason` with `class` (`mechanical` or `environmental`),
+`case_id` and `review_sha256` from the promoted task's
+`metadata.verification_review.sha256`. A later classification must exist
+in that item's revision history. Keep the original denominator.
+
+```sh
+lmx corpus cohort registration.json decisions.json --feedback-dir private/feedback \
+  --registration-sha256 "$registration_sha256" \
+  --manifest "$review/manifest.json"
+```
+
+Set `registration_sha256` to the saved digest. The option is voluntary.
+Omit `--manifest` until there is a promotion. The checker reads `start`,
+verifies a consecutive prefix, checks approval receipts and distinct fixtures,
+and prints only an aggregate. It cannot detect deleted ledger files,
+authenticate reviewers or judge the meaning of a test. Keep the registration,
+source ledger, timings and reviewed inputs private and auditable. `open`
+means fewer than 20 decisions. `passed` requires at least ten approvals
+within the first 20 and median approved review time at most 1,800 seconds.
+Otherwise a complete review reports `missed`. Even a passing cohort is
+exposed development evidence. Reserve unseen work for confirmation.
 
 ### Version and resolve assets
 

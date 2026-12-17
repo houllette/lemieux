@@ -1,5 +1,8 @@
 defmodule Lemieux.ExtensionConfirmationTest do
-  use ExUnit.Case, async: true
+  # Fresh consumers timed out before grading when these builds overlapped
+  # portable package compilation and host fingerprinting. Run the three
+  # workloads in sequence so each still exercises its own time limits.
+  use ExUnit.Case, async: true, group: :learning_runtime
 
   alias Lemieux.Benchmark.Corpus
   alias Lemieux.Benchmark.Manifest
@@ -307,7 +310,8 @@ defmodule Lemieux.ExtensionConfirmationTest do
     source = Path.join(root, "typed-source")
     template = Path.expand("examples/extensions/portable_procedure")
 
-    for file <- ~w(mix.exs LICENSE lib/portable_procedure.ex lemieux-extension.json) do
+    for file <-
+          ~w(mix.exs LICENSE lib/portable_procedure.ex lib/receiver.ex lemieux-extension.json) do
       target = Path.join(source, file)
       File.mkdir_p!(Path.dirname(target))
       File.cp!(Path.join(template, file), target)

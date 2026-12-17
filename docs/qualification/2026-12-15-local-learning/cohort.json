@@ -1,0 +1,16 @@
+{
+  "approved": 0,
+  "independent_confirmation": false,
+  "kind": "feedback_cohort/v1",
+  "median_approved_seconds": null,
+  "observed": 4,
+  "pending": 0,
+  "rejections": {
+    "incorrect": 1,
+    "scope": 1,
+    "subjective": 2
+  },
+  "remaining": 16,
+  "sha256": "9e1eb4d820f3b37e5bab869ccba4b003b975bd890eabd304f45c47dd9aaf695e",
+  "status": "open"
+}

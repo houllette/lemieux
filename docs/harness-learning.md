@@ -9,6 +9,13 @@ is required. The library still starts no Lemieux processes when installed.
 `--config none` without `LMX_HOME` has no personal state and disables this lane.
 Explicit profiles and the extension builder retain their selected behavior.
 
+Ordinary recall does not mine sessions for feedback. The
+[December review](qualification/2026-12-15-feedback-cohort/README.md)
+found only three usable cases in 20 consecutive items from mining every
+session. We retired that collection method for this workflow. When a failure
+recurs, [record the specific entry and test a repair](#growing-the-corpus).
+There is no need to run a reflection or start a discovery campaign.
+
 Recall selects at most two bounded hypotheses, commits source-case exposure
 before disclosure, and inserts untrusted context before ordinary admission.
 When a task records a reproducible verification failure, the stock host can
@@ -32,16 +39,40 @@ The local image name resolves to an immutable image ID for each experiment.
 Reproduction uses a disposable copy, so verifier cache writes cannot change
 the frozen inputs used by later probes.
 Commands run in fresh unprivileged, networkless, read-only containers with only
-the isolated workspace mounted. Replay requires complete captured input bytes
-within the configured capture bounds; larger or incomplete captures abstain. Verification files and instructions stay fixed.
+the isolated workspace mounted. Replay accepts complete bounded captures or
+a tree whose only omission is the root `.git` directory. The latter still
+records the omission and `complete: false`. A worktree pointer, nested
+checkout, skipped dependency or oversized file prevents replay. The same
+verifier must reproduce the recorded failure status (1 through 123).
+Timeouts and container errors cannot supply that evidence. Isolated trials
+omit the host environment block. Otherwise Git could discover the repository
+containing a temporary directory and put unrelated paths into model requests.
+Verification files and instructions stay fixed. Larger projects can use
+[explicit file selection](reflection.md#review-a-bounded-case) for manual review.
 Dollar-limited jobs abstain until the complete experiment can be priced.
 
 A supported result appends at most 2 KiB of prompt/tool-description data to a
-retry of the same task and retains a scoped lesson for later tasks. Each trial permits four requests for reading, editing, verification and completion.
+retry of the same task and retains a scoped lesson for later tasks. Each trial
+permits four requests for reading, editing, verification and completion.
 Both the unchanged controls and candidate execute repeated fresh probes and composition
 checks. A command pass establishes that replay's observed outcome; it proves
 neither overall correctness nor transfer. New asset kinds, generated code and
 persistent activation remain qualification-gated. No scheduler is installed.
+
+For later tasks, the host checks the recorded controls, candidate, profile
+and composition before projecting the change into a note. It includes the
+entire change as untrusted data when the JSON fits 512 bytes. A larger or
+unsupported change gets an explicit withholding reason. Recall cannot
+replace tools, policies or system instructions. A supported lesson can win
+a retrieval tie. Negative feedback and scope checks still apply.
+
+Recall is scoped to the repository, model, generation settings, tool catalog
+and environment. A fresh `lmx` process can match a previous one with the
+same implicit sandbox. It compares the current permission mode, rule store
+path, configured rules and sandbox settings, including hidden and writable
+paths. Each tool still checks its current permissions. Other activation
+callbacks retain their own identity. A change in the environment digest can
+leave older observations in history without selecting them.
 
 ```sh
 lmx learning inspect              # no provider is created or contacted
@@ -55,9 +86,20 @@ The same live session exposes `/status learning inspect`,
 `/status learning undo` and `/status learning off`. Inspection reports scope,
 retained/blocked identities, qualification, evidence directory, the latest
 decision, physical learning requests and inclusive measured usage (or unknown). The standalone command works
-without provider credentials. `undo` restores the next request's original
+without provider credentials. Its `delivery` field reconciles the latest
+prepared recall with the recorded request at the end of a turn. A
+`delivered` result counts the bytes at the expected insertion point, or an
+exact system digest when the transcript omits text. `guidance_count` counts
+complete supported changes. `withheld`, `abstained` and `unconfirmed` distinguish
+changed text, no selection and insufficient evidence. A request receipt
+alone cannot establish that the model followed a suggestion or fixed a task.
+The terminal reports the outcome, bytes and number of supported changes.
+An observation alone can add context with zero supported changes.
+
+`undo` restores the next request's original
 system prompt and blocks the recalled lessons; it cannot retract a request
-already sent. Exposure receipts remain immutable evidence. Separate reviewed
+already sent. It still works when the same turn received context but had
+too little budget for active refinement. Exposure receipts remain immutable evidence. Separate reviewed
 overlays and explicitly promoted persistent assets keep their own rollback.
 
 Personal `"learning": false` and `"disabled_extensions": ["learning"]`
@@ -107,7 +149,13 @@ LEMIEUX_TEST_CONTAINERS=1 mix test test/lemieux/cli/learning/stock_refinement_te
 ```
 
 It covers the stock headless and interactive assembly, supported adaptation,
-outer accounting, exact undo, consumed-allocation recovery and cancellation.
+outer accounting, a third related task before undo, unrelated and disabled
+controls, exact undo, consumed-allocation recovery and cancellation.
+Embedding hosts using `Lemieux.CLI.Runtime.start_session/2` can pass
+`learning_replay: false` to retain capture and recall under the same budget
+while withholding active probes. See the
+[local development results](qualification/2026-12-15-local-learning/README.md)
+for separate measurements of delivery and actual use.
 Its scripted provider is a mechanism fixture, not efficacy evidence. Captures,
 exposures, request snapshots, fixed-verifier grades, controller checkpoints and
 rollback records remain under that test's `tmp/` evidence directory. CI retains
@@ -1054,16 +1102,15 @@ campaign archive; it receives `experiment-plan.json`, `exposure.json`,
 
 ### Mining a transcript for opportunities
 
-`lmx feedback --mine SESSION` runs one bounded, tool-less reflection over a
-stored transcript and records each opportunity the model names as a
+For an explicit model review, `lmx feedback --mine SESSION` runs one
+bounded, tool-less reflection over a stored transcript and records
+each opportunity the model names as a
 `Lemieux.Feedback` record with a model actor and `reflection` provenance.
 `Lemieux.Reflection.reflect(session, mode: :opportunities)` does the same inside a
 running session, and `Lemieux.Reflection.Opportunities` is the library seam.
-A mined record enters the same triage and case-draft path as a person's
-feedback; it can propose a mechanical case, and it can never become an asset
-on its own. RHO shows self-preference is trustworthy when grounded in
-re-solving real failures, which is why a mined lesson goes through the same
-case gate as a person's.
+For a single observation, use `lmx feedback SESSION --entry ID --text TEXT`.
+The two modes are mutually exclusive. A model suggestion needs the same
+review and reproducible evidence as a person's report.
 
 ### The recursive step
 
@@ -1178,9 +1225,10 @@ when no frontier member was eligible and the mean Brier is at most
 default 0.25, so it is worse than predicting no change and the next spend
 belongs to a meta campaign) or `grow-corpus` (the seed passed every
 development case on every model, so no edit can rank above it until there
-are failures to fix). It never writes the
-overlay. Run it nightly, per release, or whenever the corpus has grown; the
-ledger is the generation history.
+are failures to fix). The cycle records its recommendation in the ledger
+and leaves the overlay unchanged. Pause when the seed solves every case.
+Only reconsider a run when a new, reproducible failure lets you compare
+the proposed improvement with simpler alternatives.
 
 The overlay a cycle seeds from is the file its configuration's
 `:overlay_path` names, `.lmx/harness.json` by default, applied whole, tool
@@ -1188,9 +1236,9 @@ descriptions included. The example cycle searches with `LMX_DISCOVERY_MODEL`
 and adds `LMX_DISCOVERY_SECOND_MODEL` (default `openai:gpt-5-mini`, metered
 and capped per session) to its portfolio.
 
-### Leaving it running
+### Checking the allowance
 
-A cycle can run unattended because of one line in its configuration:
+Set the spending limits for a reviewed experiment in its configuration.
 
 ```elixir
 allowance: %{"maximum_cost_usd" => 10.0, "maximum_tokens" => 40_000_000, "window_days" => 30}
@@ -1203,18 +1251,9 @@ exceeded the cycle is refused, exits non-zero, and writes nothing: a
 clamped campaign would be a different experiment from the configured one.
 `mix lemieux.discovery.cycle CONFIG --status` prints the generation count,
 the last verdict, the spend in the window and whether the next cycle would
-be admitted, without running anything. A scheduler needs nothing else:
-
-```sh
-# crontab: one generation a night, refused automatically once the month's allowance is used
-15 2 * * * cd /path/to/repo && mix lemieux.discovery.cycle examples/discovery/cycle.exs --allow-live >> tmp/discovery/cycle.log 2>&1
-```
-
-Read the ledger in the morning. `export` means one review of a candidate
-under `lmx harness export`; `retarget-proposer` means the next scheduled
-spend should be `--meta`; `grow-corpus` means the next spend is a person's
-hour on cases, not a model's; a run of `hold` verdicts with inconclusive
-confirmations means the holdout needs clusters, not the search more budget.
+be admitted, without running anything. An available allowance gives no
+evidence that repeating the experiment would be useful. Review the ledger
+before deciding whether to run again.
 
 ### What the workspace does and does not contain
 
@@ -1238,16 +1277,29 @@ choose, so a candidate that only helps one vendor is a `hold`.
 
 ### Growing the corpus
 
-The corpus is the binding constraint. Cases arrive through feedback:
+Start with a recurring failure in real work. Keep the original input and
+check, find the failing entry in your private log and record what happened.
+Use a small fixture you have inspected, or [select exact files and a pinned
+local image](reflection.md#review-a-bounded-case) from a larger checkout.
+The example assumes a trusted check that exits 1 on failure.
 
 ```sh
-lmx feedback --mine SESSION                                  # a model names opportunities
-lmx feedback SESSION --text "It never reran the check"       # a person names one
-lmx feedback draft-case FB_ID --source DIR --output eval/drafts \
+lmx log SESSION --jsonl
+lmx feedback SESSION --entry ENTRY_ID --text "The check failed on value.txt again."
+lmx feedback draft-case FB_ID --source BROKEN_DIR --output eval/drafts \
   --prompt "Fix value.txt and rerun the check." --verifier "sh check.sh" --class mechanical
-lmx corpus review eval/drafts/case_ID --reference REPAIRED_DIR --allow value.txt
+lmx corpus review eval/drafts/case_ID --reference REPAIRED_DIR \
+  --regression REGRESSED_DIR --allow value.txt
+```
+
+Verify that the original fails, the repair passes and a reintroduced defect
+fails for the expected reason. Keep the public checks identical across all
+three inputs. If you approve the case, rerun those controls at promotion.
+
+```sh
 lmx corpus promote eval/drafts/case_ID eval/corpus/local/manifest.json \
-  --cluster value-repair --allow value.txt --reference REPAIRED_DIR
+  --cluster value-repair --allow value.txt --reference REPAIRED_DIR \
+  --regression REGRESSED_DIR
 ```
 
 `corpus review` checks a frozen draft against a repaired reference using the same
@@ -1256,16 +1308,15 @@ It preserves a report even when the controls fail to discriminate; it does not
 approve a case or an improvement. `promote --reference` reruns the controls and
 retains the report in metadata before adding the case. Review the requirement,
 checks and source allowlist yourself. Promotion without a reference remains
-available, with verification explicitly marked unassessed. See
+available for whole-directory drafts without a regression control.
+Their verification is marked unassessed. See
 [corpus review and promotion](cli.md#corpus-promotion) for limits and exit status.
 
 `draft-case` freezes a fixture and a verifier beside the record and records
-your verifiability judgment as a revision; a mined record is not eligible
-until a person classifies it. `promote` copies the reviewed fixture beside
+your verifiability judgment as a revision. `promote` copies the reviewed fixture beside
 the manifest, appends the task with its cluster and allowlist, and refuses a
-mutation case whose grader already passes untouched: such a case can never
-tell a candidate from the seed. Allowlists must include what the
-verification command itself produces (`dist/**` for a `make` target).
+mutation case whose grader already passes untouched. For matched review,
+use exact implementation paths and keep verifier output out of the fixture.
 
 A corpus is meant to be committed, so neither step copies secret-shaped
 files. `draft-case` leaves them out of the fixture by name (`.env`, private

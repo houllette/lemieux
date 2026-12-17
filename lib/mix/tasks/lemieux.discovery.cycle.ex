@@ -1,7 +1,8 @@
 defmodule Mix.Tasks.Lemieux.Discovery.Cycle do
   @moduledoc """
   **Experimental.** Not part of the stable public API.
-  Runs one generation of routine harness improvement.
+  Runs one bounded harness experiment. If the seed already solves every
+  development case, wait for a reproducible failure before repeating it.
 
       mix lemieux.discovery.cycle examples/discovery/cycle.exs --allow-live
       mix lemieux.discovery.cycle examples/discovery/cycle.exs --status
@@ -18,8 +19,7 @@ defmodule Mix.Tasks.Lemieux.Discovery.Cycle do
   `--status` reads the ledger and the configuration's `:allowance`, prints
   the generation count, the last verdict, the spend inside the allowance
   window, and whether the next cycle would be admitted, and runs nothing.
-  A refused cycle exits non-zero with the reason, which is what a scheduler
-  should see when the allowance is used up.
+  A refused cycle exits non-zero and reports the reason.
   """
 
   use Mix.Task

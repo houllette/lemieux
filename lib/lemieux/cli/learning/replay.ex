@@ -29,7 +29,7 @@ defmodule Lemieux.CLI.Learning.Replay do
     with :ok <- Capture.verify(record),
          true <- record["kind"] in ~w(verification_failure verification_recovery),
          command when is_binary(command) and byte_size(command) in 1..4096 <- record["command"],
-         true <- replayable?(record["inputs"]),
+         true <- Inputs.replayable?(record["inputs"]),
          %Entry{payload: %{"text" => prompt}} <-
            Enum.find(
              entries,
@@ -89,11 +89,6 @@ defmodule Lemieux.CLI.Learning.Replay do
     else
       _refused -> {:error, :replay_inputs_unavailable_or_unbound}
     end
-  end
-
-  defp replayable?(inputs) do
-    Inputs.verify(inputs) == :ok and
-      Enum.all?(inputs["skipped"], &(&1["reason"] == "excluded_directory"))
   end
 
   defp fixed?(path),

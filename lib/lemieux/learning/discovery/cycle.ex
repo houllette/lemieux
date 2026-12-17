@@ -1,11 +1,11 @@
 defmodule Lemieux.Learning.Discovery.Cycle do
   @moduledoc """
   **Experimental.** Not part of the stable public API.
-  One generation of routine self-improvement: search, confirm, recommend.
+  One bounded experiment in search and confirmation.
 
-  A campaign on its own is an experiment somebody remembers to run. What
-  makes self-improvement routine is a unit of work small enough to schedule
-  and honest enough to leave unattended. A cycle is that unit:
+  A perfect baseline leaves no room to improve the success rate. A
+  `grow-corpus` recommendation means to wait for a recurring failure and
+  review a reproducible case before trying again. A cycle works as follows.
 
     1. the seed is the configured base profile with the overlay file
        (`:overlay_path`, `.lmx/harness.json` by default) applied whole, so
@@ -31,15 +31,12 @@ defmodule Lemieux.Learning.Discovery.Cycle do
   must map deltas from the cycle's seeded profile, including the selected
   overlay; the default lane remains explicitly profile-only.
 
-  The recommendation is the whole of the automation's authority. A cycle
-  never writes the overlay: `lmx harness export` does, and a person's review
-  of that file in version control is the activation. What lets a cycle run
-  on a schedule with nobody watching is the allowance: a cap on what the
-  ledger may show spent over a window, checked before the campaign starts
-  against the cycle's own worst case. A cycle that could take the ledger
-  past the line is refused rather than clamped, because a clamped campaign
-  is a different experiment from the one that was configured and its
-  frontier would not mean what the last one meant. A confirmation that
+  A cycle stops at a recommendation. A person reviews the candidate and
+  decides whether to write the overlay with `lmx harness export`.
+  Before the campaign starts, the allowance check compares the cycle's
+  worst case plus the ledger's spend over a window against a configured cap.
+  A cycle that could exceed the cap is refused. Cutting the budget would
+  change the experiment and make its results hard to compare. A confirmation that
   passes on one configured model and fails on another is a `hold`, because
   the harness belongs to whoever runs it, on whatever model they choose.
   When the proposer's calibration is worse than predicting no change, the
@@ -49,7 +46,7 @@ defmodule Lemieux.Learning.Discovery.Cycle do
   case on every model, no edit can rank above it and the proposer's
   calibration is measured on nothing but risk; the second live cycle read
   that as a bad proposer when the corpus had simply run out of failures, so
-  a saturated seed recommends growing the corpus before either.
+  a saturated seed now signals that the search should pause.
   """
 
   alias Lemieux.Contract
@@ -474,14 +471,17 @@ defmodule Lemieux.Learning.Discovery.Cycle do
 
   defp next_step("grow-corpus", _dir, _selected),
     do:
-      "the seed passes every development case on every model, so nothing here can rank an edit: add cases (lmx feedback --mine, lmx corpus promote) before the next cycle"
+      "The seed passes every development case on every model. Pause until you see a recurring failure. " <>
+        "Record it with lmx feedback SESSION --entry ID --text TEXT. Draft a case and use lmx corpus review " <>
+        "to check the failure, repair and regression before promotion."
 
   defp next_step("retarget-proposer", _dir, _selected),
     do:
       "the proposer's calibration is worse than predicting no change: run a meta campaign before the next cycle"
 
   defp next_step("hold", _dir, nil),
-    do: "no eligible frontier member; grow the corpus or widen the budget"
+    do:
+      "No eligible frontier member. Review the campaign results before deciding whether to retry."
 
   defp next_step("hold", dir, selected),
     do:

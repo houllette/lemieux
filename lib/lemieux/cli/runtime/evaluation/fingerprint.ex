@@ -149,7 +149,7 @@ defmodule Lemieux.CLI.Runtime.Evaluation.Fingerprint do
   defp code do
     Map.new([:lemieux, :req_llm, :llm_db], fn app ->
       modules = Application.spec(app, :modules) || []
-      identities = Map.new(modules, &{inspect(&1), module_identity(&1)})
+      identities = identities(modules)
 
       {to_string(app),
        %{
@@ -162,6 +162,23 @@ defmodule Lemieux.CLI.Runtime.Evaluation.Fingerprint do
     end)
     |> Map.merge(%{"elixir" => System.version(), "otp" => System.otp_release()})
   end
+
+  # Preparing a probe fingerprints both the control and the edited host.
+  # Hundreds of unloaded modules require disk reads. Serial scans exhausted
+  # lease acquisition on a busy laptop. Bound concurrency and keep the full
+  # scan on both sides so a changed beam still invalidates the comparison.
+  defp identities(modules) do
+    modules
+    |> Enum.chunk_every(40)
+    |> Task.async_stream(&identities_for_chunk/1,
+      max_concurrency: min(4, System.schedulers_online()),
+      ordered: false,
+      timeout: :infinity
+    )
+    |> Enum.reduce(%{}, fn {:ok, chunk}, acc -> Map.merge(acc, chunk) end)
+  end
+
+  defp identities_for_chunk(modules), do: Map.new(modules, &{inspect(&1), module_identity(&1)})
 
   defp complete_code?(code),
     do: code["lemieux"]["complete"] and code["req_llm"]["complete"] and code["llm_db"]["complete"]

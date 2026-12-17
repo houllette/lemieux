@@ -38,6 +38,7 @@ defmodule Lemieux.Tool.FileState do
 
   use GenServer, restart: :temporary
 
+  alias Lemieux.Environment
   alias Lemieux.Supervisor, as: Sup
 
   @typedoc "A content fingerprint: the lowercase hex SHA-256 of the file's bytes."
@@ -107,10 +108,13 @@ defmodule Lemieux.Tool.FileState do
   def handle_info({:DOWN, _ref, :process, _session, _reason}, seen),
     do: {:stop, :normal, seen}
 
-  # Keyed by the absolute path, so `lib/a.ex`, `./lib/a.ex` and the absolute
-  # spelling of the same file are one record. Symlinks are not resolved: two
-  # names for one file cost at most an extra read, never a missed refusal.
-  defp key(context, path), do: Path.expand(path, context.cwd)
+  # A tool may read /workspace/lib/a.ex and write lib/a.ex. Translate the
+  # mount first so both names refer to the same fingerprint. Symlinks are
+  # left unresolved, which can cost an extra read.
+  defp key(context, path) do
+    environment = Map.get(context, :environment, Environment.local())
+    Path.expand(Environment.workspace_path(environment, context.cwd, path), context.cwd)
+  end
 
   defp server(%{session: session, session_id: session_id, supervisor: supervisor}, mode)
        when is_pid(session) and is_binary(session_id) and is_atom(supervisor) do

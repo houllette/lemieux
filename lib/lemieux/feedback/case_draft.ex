@@ -22,7 +22,9 @@ defmodule Lemieux.Feedback.CaseDraft do
   alias Lemieux.Benchmark.SecretFiles
   alias Lemieux.Benchmark.Task
   alias Lemieux.Benchmark.WorkspaceSnapshot
+  alias Lemieux.Contract
   alias Lemieux.Feedback
+  alias Lemieux.Feedback.SourceSelection
 
   @version 2
 
@@ -81,19 +83,38 @@ defmodule Lemieux.Feedback.CaseDraft do
          {:ok, prompt} <- required_string(opts, :prompt),
          {:ok, verifier} <- verifier(opts),
          :ok <- source_directory(source_dir),
-         :ok <- separate_paths(source_dir, output_dir) do
-      id = Keyword.get(opts, :id, "case_" <> String.trim_leading(feedback.id, "fb_"))
+         :ok <- separate_paths(source_dir, output_dir),
+         id = Keyword.get(opts, :id, "case_" <> String.trim_leading(feedback.id, "fb_")),
+         :ok <- validate_id(id) do
       root = Path.join(output_dir, id)
       fixture = Path.join(root, "fixture")
 
       with :ok <- unused(root),
-           :ok <- File.mkdir_p(root),
-           {:ok, skipped} <- SecretFiles.copy(source_dir, fixture),
+           {:ok, skipped, metadata} <- copy(source_dir, fixture, opts[:selection], verifier),
            {:ok, snapshot} <- WorkspaceSnapshot.capture(fixture, :file_modes),
-           {:ok, task} <- task(id, feedback.id, prompt, fixture, verifier, opts) do
+           {:ok, task} <- task(id, feedback, prompt, fixture, verifier, opts) do
+        task = %{task | metadata: Map.merge(task.metadata, metadata)}
         finalize(feedback, id, root, task, snapshot, skipped)
       end
     end
+  end
+
+  @doc false
+  @spec validate_id(id :: term()) :: :ok | {:error, :invalid_case_id}
+  def validate_id(id) do
+    if is_binary(id) and id not in ["", ".", ".."] and String.valid?(id) and
+         not String.contains?(id, ["/", "\\", <<0>>]),
+       do: :ok,
+       else: {:error, :invalid_case_id}
+  end
+
+  defp copy(source, fixture, nil, _command) do
+    with {:ok, skipped} <- SecretFiles.copy(source, fixture), do: {:ok, skipped, %{}}
+  end
+
+  defp copy(source, fixture, selection, command) do
+    with {:ok, manifest} <- SourceSelection.copy(source, fixture, selection, command),
+         do: {:ok, [], %{"source_selection" => manifest}}
   end
 
   defp finalize(feedback, id, root, task, snapshot, skipped) do
@@ -101,6 +122,8 @@ defmodule Lemieux.Feedback.CaseDraft do
 
     draft =
       %__MODULE__{
+        schema_version:
+          if(Map.has_key?(task.metadata, "source_selection"), do: 3, else: @version),
         id: id,
         feedback_id: feedback.id,
         fixture_digest: WorkspaceSnapshot.digest(snapshot),
@@ -173,7 +196,7 @@ defmodule Lemieux.Feedback.CaseDraft do
     if File.exists?(path), do: {:error, {:draft_exists, path}}, else: :ok
   end
 
-  defp task(id, feedback_id, prompt, fixture, verifier, opts) do
+  defp task(id, feedback, prompt, fixture, verifier, opts) do
     task = %{
       "id" => id,
       "prompt" => prompt,
@@ -185,7 +208,8 @@ defmodule Lemieux.Feedback.CaseDraft do
       },
       "metadata" => %{
         "status" => "draft",
-        "feedback_id" => feedback_id
+        "feedback_id" => feedback.id,
+        "feedback_revision_sha256" => Contract.digest(Feedback.to_map(feedback))
       }
     }
 
@@ -221,5 +245,14 @@ defmodule Lemieux.Feedback.CaseDraft do
       "review_checklist" => draft.review_checklist,
       "skipped" => Enum.map(draft.skipped_files, &%{"path" => &1, "reason" => "secret"})
     }
+    |> freeze_selection(draft)
   end
+
+  # Seal the whole fragment, including grader environment and prompt. Losing
+  # the metadata alone must never turn a bounded case into an ordinary draft
+  # that can be promoted without the repaired control.
+  defp freeze_selection(record, %{schema_version: 3}),
+    do: Map.put(record, "task_sha256", Contract.digest(record["task"]))
+
+  defp freeze_selection(record, _draft), do: record
 end

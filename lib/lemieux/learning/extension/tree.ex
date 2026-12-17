@@ -8,7 +8,12 @@ defmodule Lemieux.Learning.Extension.Tree do
 
   @spec copy(source :: Path.t(), target :: Path.t()) :: :ok | {:error, term()}
   def copy(source, target) do
-    with {:ok, files} <- files(source) do
+    # The inventory includes the root and every directory. Sorted paths create
+    # parents before children. Only a standalone file needs a parent outside
+    # the inventory. Repeating mkdir_p for every BEAM walked back to the
+    # filesystem root thousands of times while freezing a single runtime.
+    with {:ok, files} <- files(source),
+         :ok <- File.mkdir_p(Path.dirname(target)) do
       files |> Enum.sort() |> Enum.reduce_while(:ok, &copy_entry(&1, &2, source, target))
     end
   end
@@ -24,9 +29,7 @@ defmodule Lemieux.Learning.Extension.Tree do
     with :ok <- File.mkdir_p(target), do: File.chmod(target, mode)
   end
 
-  defp copy_path(source, target, _metadata) do
-    with :ok <- File.mkdir_p(Path.dirname(target)), do: File.cp(source, target)
-  end
+  defp copy_path(source, target, _metadata), do: File.cp(source, target)
 
   @spec seal(root :: Path.t(), name :: String.t(), metadata :: map()) ::
           {:ok, map()} | {:error, term()}

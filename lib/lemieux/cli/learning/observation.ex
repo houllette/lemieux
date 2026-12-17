@@ -1,5 +1,6 @@
 defmodule Lemieux.CLI.Learning.Observation do
   @moduledoc false
+  alias Lemieux.CLI.Learning.TaskLocal
   alias Lemieux.Contract
   alias Lemieux.Extensions.Capture
   alias Lemieux.Learning.Experience.Lessons
@@ -38,7 +39,7 @@ defmodule Lemieux.CLI.Learning.Observation do
     end
   end
 
-  defp observation(record, %{provenance: %{"refinement_sha256" => digest}}) do
+  defp observation(record, %{provenance: %{"refinement_sha256" => digest}, binding: binding}) do
     with :ok <- Refinement.verify(record), true <- record["sha256"] == digest do
       {:ok,
        %{
@@ -46,12 +47,29 @@ defmodule Lemieux.CLI.Learning.Observation do
          "sha256" => digest,
          "task_correctness" => "unassessed",
          "transfer" => "unassessed",
-         "decision" => record["decision"]
+         "decision" => record["decision"],
+         "guidance" => guidance(record, binding["model"])
        }}
     end
   end
 
   defp observation(_record, _lesson), do: {:error, :unsupported_observation}
+
+  # The generic excerpt can end halfway through a warning, before the
+  # instruction even starts. Reconstruct a complete change from the retained
+  # bytes, including for earlier receipts. Never execute it on a later task.
+  @spec guidance(receipt :: map(), model :: String.t()) :: map()
+  def guidance(receipt, model) do
+    with %{"options" => %{"reasoning_effort" => effort}} when is_binary(effort) <-
+           receipt["selected_profile"],
+         {:ok, change} <- TaskLocal.verified_delta(receipt, model, effort) do
+      if byte_size(JSON.encode!(change)) <= 512,
+        do: change,
+        else: %{"withheld" => "change_exceeds_note_limit"}
+    else
+      _unsupported -> %{"withheld" => "unsupported_change"}
+    end
+  end
 
   defp excerpt(nil), do: nil
 

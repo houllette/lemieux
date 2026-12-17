@@ -59,7 +59,8 @@ defmodule Lemieux.Extensions.Capture.Inputs do
 
     cond do
       not safe_name?(name) -> skip(state, parent, "invalid_path")
-      name in @skip -> skip(state, path, "excluded_directory")
+      name in @skip and type == :directory -> skip(state, path, "excluded_directory")
+      name in @skip -> skip(state, path, "excluded_path")
       SecretFiles.secret?(name) -> skip(state, path, "credential_name")
       type == :directory -> walk(environment, cwd, path, limits, state)
       type == :file -> file(environment, cwd, path, limits, state)
@@ -108,6 +109,16 @@ defmodule Lemieux.Extensions.Capture.Inputs do
     do:
       is_binary(name) and String.valid?(name) and name not in ["", ".", ".."] and
         not String.contains?(name, ["/", "\\", <<0>>])
+
+  # Both automatic replay and case review reconstruct a source tree with
+  # no Git database. Keep "complete" literal and retain the exact omission in
+  # the digest. A dependency tree, nested checkout or truncated walk can
+  # change a verifier's result, even when the exit code happens to match.
+  @spec replayable?(input :: map()) :: boolean()
+  def replayable?(input) do
+    verify(input) == :ok and
+      input["skipped"] in [[], [%{"path" => ".git", "reason" => "excluded_directory"}]]
+  end
 
   @doc false
   @spec stream_file(environment :: Environment.t(), cwd :: Path.t(), path :: Path.t()) ::

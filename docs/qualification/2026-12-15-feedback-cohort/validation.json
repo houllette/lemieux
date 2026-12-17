@@ -1,0 +1,102 @@
+{
+  "challenge": {
+    "cohort_sha256": "fff58ae762a4e4f548c6219ea93981688e19a6db69642fc3d693ed5d6d313e71",
+    "open_prefixes": 20,
+    "order_violations_rejected": 7,
+    "rehashed_receipts_rejected": 39,
+    "sha256": "c295f2ea574c2c72aac749fe18d91eb63fecf7a39bf24ab31bd9d72e36c56bc9"
+  },
+  "control_replays": [
+    {
+      "final": {
+        "exits": [
+          2,
+          0,
+          2
+        ],
+        "status": "passed"
+      },
+      "fresh": {
+        "exits": [
+          2,
+          0,
+          2
+        ],
+        "status": "passed"
+      },
+      "review_sha256": "22b305c149ee02b995b47e0e11b9cec4f9fbbba78137b98ee607fe517b53f7ea",
+      "whitespace": {
+        "exits": [
+          2,
+          0,
+          0
+        ],
+        "status": "not_demonstrated"
+      }
+    },
+    {
+      "final": {
+        "exits": [
+          2,
+          0,
+          2
+        ],
+        "status": "passed"
+      },
+      "fresh": {
+        "exits": [
+          2,
+          0,
+          2
+        ],
+        "status": "passed"
+      },
+      "review_sha256": "fa16de2785dcd5d5f390fb166e4590e40a60273c16c9b3913a0ec07facf5da3d",
+      "whitespace": {
+        "exits": [
+          2,
+          0,
+          0
+        ],
+        "status": "not_demonstrated"
+      }
+    },
+    {
+      "final": {
+        "exits": [
+          2,
+          0,
+          2
+        ],
+        "status": "passed"
+      },
+      "fresh": {
+        "exits": [
+          2,
+          0,
+          2
+        ],
+        "status": "passed"
+      },
+      "review_sha256": "31a26bcc679f69237b439bb26065ecc95aae025aa5852a7b42e7bb5d428ed094",
+      "whitespace": {
+        "exits": [
+          2,
+          0,
+          0
+        ],
+        "status": "not_demonstrated"
+      }
+    }
+  ],
+  "flow_sha256": "2e6c688c026cc14e7e931a5116e06212dad80b3b3aab94d9c80eaf86b8f94237",
+  "independent_confirmation": false,
+  "kind": "feedback_cohort_validation/v1",
+  "separate_check": {
+    "model": "mtplx:mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+    "requests": 8,
+    "verify": "passed"
+  },
+  "sha256": "29ae47a8a77ad4ef3cbc0e2258426936195773b5be5497e5c97b04893f24b8c3",
+  "total_review_seconds": 995.058075
+}

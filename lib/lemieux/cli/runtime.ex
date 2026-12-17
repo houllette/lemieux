@@ -149,6 +149,7 @@ defmodule Lemieux.CLI.Runtime do
   alias Lemieux.CLI.ProviderMux
   alias Lemieux.CLI.Routes
   alias Lemieux.CLI.Runtime.Assembly
+  alias Lemieux.CLI.Runtime.ImplicitSandbox
   alias Lemieux.CLI.Runtime.Inputs
   alias Lemieux.CLI.Runtime.SecretPaths
   alias Lemieux.CLI.Skills
@@ -355,6 +356,9 @@ defmodule Lemieux.CLI.Runtime do
       the recorded one;
     * `:interactive?` — somebody is attached to answer, so
       `Lemieux.Extensions.Interactive` applies;
+    * `:learning_replay` — set to `false` to retain bounded capture and recall
+      while withholding isolated refinement, including on resume. This veto
+      never enables a disabled extension or grants permission to replay.
     * `:workspace` — a `Lemieux.Extensions.Workspace.Discovery` the host
       discovered, so `Lemieux.Extensions.Workspace` applies;
     * `:profile` — a `{Lemieux.Extension.Profile, opts}` from
@@ -1021,6 +1025,7 @@ defmodule Lemieux.CLI.Runtime do
          home: options.host.state_dir,
          capture: capture,
          enabled: settings != false,
+         replay_enabled?: Keyword.get(opts, :learning_replay, true) == true,
          permission_spec: permissions_spec(options, context),
          # Arbitrary hooks, executable extensions and remote environments need
          # their own relocation contract. A stock replay must not silently drop
@@ -1076,7 +1081,7 @@ defmodule Lemieux.CLI.Runtime do
       web: web,
       elixir: elixir,
       workspace: workspace(opts),
-      environment_context: personal?,
+      environment_context: environment_context(personal?, context.environment),
       # Reads nothing from the machine, so unlike verify it does not need a
       # state directory: `--config none` runs keep it too.
       continuation: if(not profile?, do: continuation(options)),
@@ -1090,6 +1095,15 @@ defmodule Lemieux.CLI.Runtime do
       scout_model: Config.get(options.config, "scout_model")
     )
   end
+
+  # Keep context.cwd for host storage and tool dispatch. A model copied that
+  # path into a shell command and lost a turn because only the bind mount
+  # exists inside the container. The prompt needs the path the shell sees.
+  defp environment_context(true, {Lemieux.CLI.Learning.Container, %{workdir: cwd}})
+       when cwd in ["/workspace", "/app"],
+       do: [tool_cwd: cwd]
+
+  defp environment_context(personal?, _environment), do: personal?
 
   # The Elixir profile replaces the catalog with the evaluation tool; the
   # search and plan tools beside it would widen the one narrow mode.
@@ -1522,22 +1536,15 @@ defmodule Lemieux.CLI.Runtime do
         {:ok, local}
 
       :auto ->
-        case sandbox_environment(options, opts, store, local, implicit_activation(opts)) do
+        activation = ImplicitSandbox.activation(opts[:permissions])
+
+        case sandbox_environment(options, opts, store, local, activation) do
           {:ok, sandbox} -> {:ok, sandbox}
           {:error, _unavailable} -> {:ok, local}
         end
 
       settings ->
         sandbox_environment(options, opts, store, local, settings)
-    end
-  end
-
-  # Only the CLI's implicit sandbox follows its shared permission handle.
-  # An explicit sandbox or caller-supplied environment retains host authority.
-  defp implicit_activation(opts) do
-    case opts[:permissions] do
-      %Permissions.Handle{} = handle -> [active: fn -> Permissions.mode(handle) != :full_auto end]
-      _none -> []
     end
   end
 

@@ -415,7 +415,18 @@ defmodule Lemieux.Learning.Refinement do
              "profile_sha256" => Contract.digest(profile)
            })}
         else
-          _failed -> {:error, :probe_incomplete}
+          {:error, reason}
+          when reason in [
+                 :invalid_runtime_evidence,
+                 :incomplete_probe_evidence,
+                 :lease_inputs_changed,
+                 :isolation_or_inputs_changed,
+                 :invalid_assessment
+               ] ->
+            {:error, reason}
+
+          _failed ->
+            {:error, :probe_incomplete}
         end
       after
         :ok = Resource.release(guardian)

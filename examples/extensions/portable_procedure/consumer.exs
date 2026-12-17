@@ -29,8 +29,16 @@ options = Keyword.put(options, :sessions_dir, Path.join(File.cwd!(), "sessions")
 
 records = JSON.decode!(File.read!(Path.join(cwd, "normalized.json")))
 
+ebin = Application.app_dir(:portable_procedure, "ebin")
+
+compiled =
+  Map.new(File.ls!(ebin), fn file ->
+    {file, Lemieux.Contract.sha256(File.read!(Path.join(ebin, file)))}
+  end)
+
 report =
   Map.take(result, ~w(resolved_assets rolled_back tool_metrics))
+  |> Map.put("ebin", compiled)
   |> Map.put("records", records)
   |> Map.put("library_application_callback", false)
   |> Map.put("runtime", %{

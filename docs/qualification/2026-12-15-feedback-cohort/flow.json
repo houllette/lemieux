@@ -1,0 +1,170 @@
+{
+  "after_cutoff": 2,
+  "approvals": [
+    {
+      "changed_files": 1,
+      "class": "mechanical",
+      "control_exits": [
+        2,
+        0,
+        2
+      ],
+      "fixture_files": 6,
+      "regressed_files": 1,
+      "review_sha256": "22b305c149ee02b995b47e0e11b9cec4f9fbbba78137b98ee607fe517b53f7ea"
+    },
+    {
+      "changed_files": 2,
+      "class": "environmental",
+      "control_exits": [
+        2,
+        0,
+        2
+      ],
+      "fixture_files": 7,
+      "regressed_files": 1,
+      "review_sha256": "fa16de2785dcd5d5f390fb166e4590e40a60273c16c9b3913a0ec07facf5da3d"
+    },
+    {
+      "changed_files": 3,
+      "class": "mechanical",
+      "control_exits": [
+        2,
+        0,
+        2
+      ],
+      "fixture_files": 9,
+      "regressed_files": 1,
+      "review_sha256": "31a26bcc679f69237b439bb26065ecc95aae025aa5852a7b42e7bb5d428ed094"
+    }
+  ],
+  "cohort_sha256": "fff58ae762a4e4f548c6219ea93981688e19a6db69642fc3d693ed5d6d313e71",
+  "independent_confirmation": false,
+  "kind": "feedback_review_flow/v1",
+  "model": "mtplx:mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+  "model_requests": 116,
+  "registration_sha256": "b97a6836edc9ed51c83b27ba8696566c632abef1bfb57680cf416d35d9e7c46e",
+  "sessions": [
+    {
+      "external_check_after": 2,
+      "external_check_before": 2,
+      "maintenance": {
+        "requests": 16,
+        "stop": "max_turns"
+      },
+      "mining": {
+        "exit_status": 0,
+        "items": 0,
+        "outcome": "timeout",
+        "requests": 1,
+        "stop": "cancelled"
+      }
+    },
+    {
+      "external_check_after": 2,
+      "external_check_before": 2,
+      "maintenance": {
+        "requests": 16,
+        "stop": "max_turns"
+      },
+      "mining": {
+        "exit_status": 1,
+        "items": 0,
+        "outcome": "timeout",
+        "requests": 1,
+        "stop": "cancelled"
+      }
+    },
+    {
+      "external_check_after": 0,
+      "external_check_before": 2,
+      "maintenance": {
+        "requests": 16,
+        "stop": "stop"
+      },
+      "mining": {
+        "exit_status": 0,
+        "items": 4,
+        "outcome": "recorded",
+        "requests": 1,
+        "stop": "stop"
+      }
+    },
+    {
+      "external_check_after": 0,
+      "external_check_before": 2,
+      "maintenance": {
+        "requests": 16,
+        "stop": "max_turns"
+      },
+      "mining": {
+        "exit_status": 1,
+        "items": 0,
+        "outcome": "invalid_evidence",
+        "requests": 1,
+        "stop": "stop"
+      }
+    },
+    {
+      "external_check_after": 0,
+      "external_check_before": 2,
+      "maintenance": {
+        "requests": 11,
+        "stop": "stop"
+      },
+      "mining": {
+        "exit_status": 0,
+        "items": 6,
+        "outcome": "recorded",
+        "requests": 1,
+        "stop": "stop"
+      }
+    },
+    {
+      "external_check_after": 0,
+      "external_check_before": 2,
+      "maintenance": {
+        "requests": 9,
+        "stop": "stop"
+      },
+      "mining": {
+        "exit_status": 0,
+        "items": 2,
+        "outcome": "recorded",
+        "requests": 1,
+        "stop": "stop"
+      }
+    },
+    {
+      "external_check_after": 0,
+      "external_check_before": 2,
+      "maintenance": {
+        "requests": 16,
+        "stop": "max_turns"
+      },
+      "mining": {
+        "exit_status": 0,
+        "items": 6,
+        "outcome": "recorded",
+        "requests": 1,
+        "stop": "stop"
+      }
+    },
+    {
+      "external_check_after": 0,
+      "external_check_before": 2,
+      "maintenance": {
+        "requests": 8,
+        "stop": "stop"
+      },
+      "mining": {
+        "exit_status": 0,
+        "items": 4,
+        "outcome": "recorded",
+        "requests": 1,
+        "stop": "stop"
+      }
+    }
+  ],
+  "sha256": "2e6c688c026cc14e7e931a5116e06212dad80b3b3aab94d9c80eaf86b8f94237"
+}
