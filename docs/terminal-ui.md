@@ -373,6 +373,13 @@ environment value that looks secret is saved as a `${NAME}` reference and
 exported for this process, never written as typed. Results stay in the panel;
 Esc returns to the conversation.
 
+`/prompts` browses [MCP prompts](mcp.md#prompts-and-resources). Type to
+filter by command, description or argument. Move with ↑/↓, Page Up/Down
+or Home/End. The highlighted prompt shows required and optional arguments.
+Enter puts the command in the input box for editing. For example, select a
+review prompt, add `path="my file.ex"`, then press Enter to send it. Esc
+closes the picker without sending anything.
+
 The status line below the input box reports the context position, the
 session's usage and its cost as each becomes known, the permission mode when
 permissions are on, and `req N/M` when the host set a request cap. It is

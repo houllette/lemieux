@@ -9,6 +9,8 @@ API.
 
 ## Unreleased
 
+- `/prompts` opens a searchable [MCP prompt picker](docs/mcp.md#prompts-and-resources)
+  in the terminal. Choose a command, fill in its arguments and submit when ready.
 - [Full auto](docs/configuration.md#permissions) can read, search and edit
   sibling projects under the starting directory's parent. An explicit sandbox
   keeps its boundary. Switch back to `auto` for workspace-only file tools.

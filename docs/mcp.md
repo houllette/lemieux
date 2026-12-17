@@ -271,8 +271,14 @@ requires; one whose arguments are not an object is left out with a reason.
 `resource/2` read a server's prompts and resources; `prompt_command/2` names a
 prompt as a slash command (`mcp__server__prompt`). A server that did not
 declare the capability has none and is not asked. In the terminal UI,
-`/prompts` lists them, and `/mcp__SERVER__PROMPT [ARGS]` (named `name=value`
-arguments or positional ones) sends the prompt as your message.
+`/prompts` opens a searchable list with descriptions and required and optional
+arguments. Enter inserts `/mcp__SERVER__PROMPT ` in the composer. Fill in
+`name=value` pairs or positional arguments, quoting values that contain
+spaces. Press Enter again to send the filled prompt as your message.
+
+You can still select a prompt when another server fails to respond. If the
+list is empty, the picker distinguishes a failed lookup from servers with
+no prompts. Esc closes the picker, including while it loads.
 
 A server that offers only prompts or resources, and no tools, connects and is
 listed like any other: `/prompts` finds servers through

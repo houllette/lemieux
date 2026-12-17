@@ -24,6 +24,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Keys
     alias Lemieux.TUI.Lifecycle
     alias Lemieux.TUI.PriorityPicker
+    alias Lemieux.TUI.PromptPicker
     alias Lemieux.TUI.ResumePicker
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.SkillLoading
@@ -207,6 +208,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp perform(state, {:set_theme, name}), do: Appearance.set_theme(state, name)
     defp perform(state, :toggle_elixir_mode), do: Choices.toggle_elixir_mode(state)
     defp perform(state, :habs), do: Lifecycle.start_habs(state)
+
+    defp perform(%{session: session} = state, :mcp_prompts) when not is_nil(session),
+      do: PromptPicker.open(state, host(state))
+
     defp perform(state, :resume_status), do: ResumePicker.open(state, :here)
     defp perform(state, :priority_status), do: PriorityPicker.open(state)
     defp perform(state, {:resume_list, :all}), do: ResumePicker.open(state, :all)

@@ -287,6 +287,8 @@ def dispatch(request, headers=None):
         return ok(request_id, {"tools": [] if MODE == "empty" else TOOLS}, modern=modern)
 
     if method == "prompts/list":
+        if "--fail-prompts" in sys.argv:
+            return err(request_id, -32000, "Prompt service unavailable")
         return ok(request_id, {"prompts": PROMPTS}, modern=modern)
 
     if method == "prompts/get":

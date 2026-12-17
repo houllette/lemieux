@@ -67,23 +67,35 @@ defmodule Lemieux.Conversation.Command.Prompts do
   end
 
   @doc """
-  Every prompt the session's connected servers offer. A server that fails to
-  answer is left out rather than failing the listing: one broken server is
-  not a reason to hide the others' prompts.
+  Every prompt the session's connected servers offer. Keep usable prompts
+  if another server fails. When no prompts are available, a failed lookup
+  must be distinguishable from a successful empty listing.
   """
-  @spec list(session :: pid()) :: {:ok, [prompt()]}
+  @spec list(session :: pid()) :: {:ok, [prompt()]} | {:error, String.t()}
   def list(session) do
-    prompts =
-      session
-      |> clients()
-      |> Enum.flat_map(fn {server, client} ->
-        case MCP.list_prompts(client) do
-          {:ok, prompts} -> Enum.map(prompts, &prompt(server, &1))
-          {:error, _reason} -> []
-        end
-      end)
+    session |> clients() |> Enum.map(&listing/1) |> collect()
+  catch
+    :exit, {_reason, {GenServer, :call, _args}} -> {:error, "session unavailable"}
+  end
 
-    {:ok, prompts}
+  # A client can go away after the session reported its capabilities.
+  # Only include server names in the error, never untrusted response bodies.
+  defp listing({server, client}) do
+    case MCP.list_prompts(client) do
+      {:ok, prompts} -> {:ok, Enum.map(prompts, &prompt(server, &1))}
+      {:error, _reason} -> {:failed, server}
+    end
+  catch
+    :exit, {_reason, {GenServer, :call, _args}} -> {:failed, server}
+  end
+
+  defp collect(results) do
+    prompts = for {:ok, items} <- results, item <- items, do: item
+    failed = for {:failed, server} <- results, do: server
+
+    if prompts == [] and failed != [],
+      do: {:error, "could not load prompts from #{Enum.join(failed, ", ")}"},
+      else: {:ok, prompts}
   end
 
   # The session's connected clients, rather than its tools: a server that
