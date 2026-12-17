@@ -239,7 +239,7 @@ defmodule Lemieux.A2A.ServerTest do
       server(c, [Scripted.complete("first"), Scripted.complete("second")], task_directory: dir)
 
     message = Message.new("hello")
-    opts = [server: pid, principal: "alice"]
+    opts = [server: pid, principal: "alice", version: "1.0"]
 
     ids =
       1..8
@@ -277,7 +277,7 @@ defmodule Lemieux.A2A.ServerTest do
                "task" => %{"id" => ^id, "status" => %{"state" => "TASK_STATE_COMPLETED"}}
              }
            } =
-             Handler.open_stream(body, server: recovered, principal: "alice")
+             Handler.open_stream(body, server: recovered, principal: "alice", version: "1.0")
 
     assert Scripted.requests(unused) == []
   end
@@ -384,19 +384,32 @@ defmodule Lemieux.A2A.ServerTest do
              "code"
            ] == -32_009
 
-    assert Handler.dispatch(body, server: pid, principal: "alice")["result"]["task"]["status"][
+    for version <- [nil, "", "0.3", "1.1", "1.0.1.0"] do
+      assert Handler.dispatch(body, server: pid, principal: "alice", version: version)["error"][
+               "code"
+             ] == -32_009
+    end
+
+    assert Handler.dispatch(body, server: pid, principal: "alice")["error"]["code"] == -32_009
+
+    assert Handler.dispatch(body, server: pid, principal: "alice", version: "1.0.1")["result"][
+             "task"
+           ]["status"][
              "state"
            ] == "TASK_STATE_COMPLETED"
 
     body = JSONRPC.request(:get_extended_agent_card, %{}, "2") |> JSONRPC.encode()
-    assert Handler.dispatch(body, server: pid, principal: "alice")["error"]["code"] == -32_007
+
+    assert Handler.dispatch(body, server: pid, principal: "alice", version: "1.0")["error"][
+             "code"
+           ] == -32_004
   end
 
   test "cards omit operator route and absolute paths and have valid defaults", context do
     {pid, _} = server(context, [], harness: %Lemieux.Harness{tools: []})
     assert {:ok, card} = Server.card(server: pid)
     assert is_binary(card.name)
-    assert card.skills == []
+    assert [%{id: "text", tags: ["text"]}] = card.skills
     encoded = Card.to_json(card) |> JSON.encode!()
     refute encoded =~ context.dir
     refute encoded =~ "test:model"
@@ -420,15 +433,71 @@ defmodule Lemieux.A2A.ServerTest do
     assert unknown.metadata["lemieux"]["usage_complete"] == false
   end
 
+  test "list cursor tracks status time even when the older task finishes last", context do
+    {pid, _} =
+      server(context, [question(), Scripted.complete("done")], tools: [Lemieux.Tools.AskUser])
+
+    assert {:ok, pending} = ask(pid, "one")
+    assert {:ok, other} = ask(pid, "two")
+    assert {:ok, last} = Server.cancel_task(pending.id, server: pid)
+    assert {:ok, %{"tasks" => [first, second]}} = Server.list_tasks(%{}, server: pid)
+    assert [first["id"], second["id"]] == [last.id, other.id]
+
+    filter = %{"statusTimestampAfter" => last.timestamp}
+    assert {:ok, %{"tasks" => [only]}} = Server.list_tasks(filter, server: pid)
+    assert only["id"] == last.id
+
+    assert {:error, _} =
+             Server.list_tasks(%{"statusTimestampAfter" => "2020-05-01T01:00:00+01:00"},
+               server: pid
+             )
+  end
+
+  test "wire history ignores unknown fields and preserves application metadata", context do
+    {pid, _} = server(context, [Scripted.complete("done")])
+
+    message =
+      Message.new(%{
+        message_id: "mine",
+        parts: [%{text: "hi", future: 1}],
+        future: "unused",
+        metadata: %{"custom_key" => "kept"}
+      })
+
+    body = JSONRPC.request(:send_message, %{"message" => message}, 1) |> JSONRPC.encode()
+    opts = [server: pid, principal: "agent", version: "1.0"]
+    task = Handler.dispatch(body, opts)["result"]["task"]
+    assert [entry] = task["history"]
+    assert entry["messageId"] == "mine"
+    refute Map.has_key?(entry, "future")
+    assert entry["parts"] == [%{"text" => "hi"}]
+    assert entry["metadata"]["custom_key"] == "kept"
+    assert task["metadata"]["lemieux"]["requestsStarted"] == 1
+    assert Map.has_key?(task["metadata"]["lemieux"]["usage"], "inputTokens")
+    assert {:ok, decoded} = A2ATask.from_json(task)
+    assert decoded.metadata["lemieux"]["requests_started"] == 1
+  end
+
   test "list pagination, history and artifact projection follow protocol defaults", context do
     {pid, _} = server(context, [Scripted.complete("one"), Scripted.complete("two")])
     assert {:ok, one} = ask(pid, "one")
     assert {:ok, two} = ask(pid, "two")
     assert {:ok, page} = Server.list_tasks(%{"pageSize" => 1, "historyLength" => 0}, server: pid)
     [first] = page["tasks"]
-    assert first["artifacts"] == []
-    assert first["history"] == []
-    assert page["nextPageToken"] != ""
+    assert first["id"] == two.id
+    refute Map.has_key?(first, "artifacts")
+    refute Map.has_key?(first, "history")
+    assert page["totalSize"] == 2
+    assert page["nextPageToken"] not in ["", two.id]
+
+    assert {:error, "InvalidParams" <> _} =
+             Server.list_tasks(%{"pageToken" => "invalid"}, server: pid)
+
+    assert {:ok, %{"tasks" => []}} =
+             Server.list_tasks(%{"pageToken" => page["nextPageToken"]},
+               server: pid,
+               principal: "bob"
+             )
 
     assert {:ok, next} =
              Server.list_tasks(
@@ -458,7 +527,7 @@ defmodule Lemieux.A2A.ServerTest do
       JSONRPC.request(:send_streaming_message, %{"message" => Message.new("hello")}, "stream")
       |> JSONRPC.encode()
 
-    envelope = Handler.open_stream(body, server: pid, principal: "host")
+    envelope = Handler.open_stream(body, server: pid, principal: "host", version: "1.0")
     id = envelope["result"]["task"]["id"]
     assert is_binary(id)
     assert map_size(:sys.get_state(pid).tasks[id].watchers) == 1
@@ -490,7 +559,7 @@ defmodule Lemieux.A2A.ServerTest do
   test "cards follow profile and disabled tool restrictions", context do
     {pid, provider} = server(context, [Scripted.complete("hello")], disabled_tools: ["read"])
     assert {:ok, card} = Server.card(server: pid)
-    assert card.skills == []
+    assert [%{id: "text", tags: ["text"]}] = card.skills
     assert {:ok, _} = ask(pid, "hello")
     assert hd(Scripted.requests(provider)).tools == []
   end

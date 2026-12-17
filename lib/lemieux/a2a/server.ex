@@ -49,7 +49,7 @@ defmodule Lemieux.A2A.Server do
     defstruct [:opts, :session_opts, tasks: %{}, admitted: 0]
   end
 
-  alias Lemieux.A2A.{Card, Journal, JSONRPC, Message, Policy, Skill}
+  alias Lemieux.A2A.{Card, Journal, JSONRPC, Message, Page, Policy, Skill}
   alias Lemieux.A2A.Task, as: A2ATask
   alias Lemieux.Background.Completion
   alias Lemieux.Checkpoint.Git
@@ -262,41 +262,32 @@ defmodule Lemieux.A2A.Server do
   end
 
   defp perform(:list_tasks, params, opts, _from, state) do
-    token = Map.get(params, "pageToken", "")
+    after_time =
+      params["statusTimestampAfter"] && Message.nanoseconds(params["statusTimestampAfter"])
 
     tasks =
-      state.tasks
-      |> Map.values()
-      |> Enum.filter(fn tracked ->
-        tracked.owner == principal(opts) and
-          (is_nil(params["contextId"]) or tracked.task.context_id == params["contextId"]) and
-          (is_nil(params["status"]) or
-             {:ok, tracked.task.state} == A2ATask.from_wire(params["status"])) and
-          updated_after?(tracked.task.timestamp, params["statusTimestampAfter"])
-      end)
-      |> Enum.sort_by(& &1.task.id)
+      for {_, tracked} <- state.tasks,
+          tracked.owner == principal(opts),
+          task = tracked.task,
+          is_nil(params["contextId"]) or task.context_id == params["contextId"],
+          is_nil(params["status"]) or {:ok, task.state} == A2ATask.from_wire(params["status"]),
+          is_nil(after_time) or status_time(task) >= after_time,
+          do: task
 
-    page =
-      tasks |> Enum.filter(&(&1.task.id > token)) |> Enum.take(Map.get(params, "pageSize", 50))
+    case Page.fetch(tasks, params, &{status_time(&1), &1.id}) do
+      {:ok, page, next} ->
+        {:reply,
+         {:ok,
+          %{
+            "tasks" => Enum.map(page, &project(&1, params)),
+            "nextPageToken" => next,
+            "pageSize" => Map.get(params, "pageSize", 50),
+            "totalSize" => length(tasks)
+          }}, state}
 
-    next =
-      if page != [] and List.last(page).task.id != last_id(tasks),
-        do: List.last(page).task.id,
-        else: ""
-
-    {:reply,
-     {:ok,
-      %{
-        "tasks" =>
-          Enum.map(page, fn tracked ->
-            task = history(tracked.task, params)
-            task = if params["includeArtifacts"] == true, do: task, else: %{task | artifacts: []}
-            A2ATask.to_json(task)
-          end),
-        "nextPageToken" => next,
-        "pageSize" => Map.get(params, "pageSize", 50),
-        "totalSize" => length(tasks)
-      }}, state}
+      {:error, reason} ->
+        failure(state, "InvalidParams", reason)
+    end
   end
 
   defp perform(_operation, _params, _opts, _from, state),
@@ -376,7 +367,7 @@ defmodule Lemieux.A2A.Server do
           id: id,
           context_id: message["contextId"] || Lemieux.ID.generate(),
           state: :working,
-          history: [message],
+          history: [Message.project(message)],
           timestamp: now(),
           metadata: %{
             "lemieux" => %{
@@ -463,7 +454,7 @@ defmodule Lemieux.A2A.Server do
          {:ok, answer} <- answer(message, tracked.question),
          {:ok, task} <- A2ATask.transition(tracked.task, :working),
          {:ok, tracked} <- accept_answer(state, tracked, message, answer) do
-      task = %{task | history: Enum.take(tracked.task.history ++ [message], -64)}
+      task = %{task | history: Enum.take(tracked.task.history ++ [Message.project(message)], -64)}
 
       tracked =
         %{tracked | task: task, awaiting: nil, question: nil, from: wait_for(config, from)}
@@ -765,17 +756,14 @@ defmodule Lemieux.A2A.Server do
     :exit, _ -> {:error, :session_unavailable}
   end
 
-  defp updated_after?(_timestamp, nil), do: true
-  defp updated_after?(nil, _after), do: false
+  defp status_time(%{timestamp: nil}), do: -1
+  defp status_time(task), do: Message.nanoseconds(task.timestamp)
 
-  defp updated_after?(timestamp, after_time) do
-    {:ok, actual, _} = DateTime.from_iso8601(timestamp)
-    {:ok, requested, _} = DateTime.from_iso8601(after_time)
-    DateTime.compare(actual, requested) in [:eq, :gt]
+  defp project(task, params) do
+    json = history(task, params) |> A2ATask.to_json()
+    if params["includeArtifacts"] == true, do: json, else: Map.delete(json, "artifacts")
   end
 
-  defp last_id([]), do: ""
-  defp last_id(tasks), do: List.last(tasks).task.id
   defp missing(state), do: failure(state, "TaskNotFound", "no task here for this caller")
   defp failure(state, name, reason), do: {:reply, {:error, name, reason}, state}
   defp limit(state, key, default), do: Keyword.get(state.opts, key, default)

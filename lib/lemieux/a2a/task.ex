@@ -152,7 +152,7 @@ defmodule Lemieux.A2A.Task do
            task
            | state: to,
              message: message,
-             status_message: nil,
+             status_message: message && Message.agent(message),
              timestamp: DateTime.utc_now() |> DateTime.to_iso8601()
          }}
     end
@@ -173,6 +173,33 @@ defmodule Lemieux.A2A.Task do
   def from_finish(:max_turns), do: :failed
   def from_finish(:no_progress), do: :failed
   def from_finish(_other), do: :failed
+
+  # Only translate Lemieux's own metering fields. Metadata from applications
+  # and extensions is arbitrary JSON, including identifiers with underscores.
+  @to_wire Map.new(
+             ~w(requests_started requests_reserved usage_complete usage_reports
+                      input_tokens output_tokens cache_read_tokens cache_write_tokens
+                      cost_usd cost_basis cost_reference usage_reported cache_reporting),
+             fn key ->
+               {key, Regex.replace(~r/_([a-z])/, key, fn _, letter -> String.upcase(letter) end)}
+             end
+           )
+  @from_wire Map.new(@to_wire, fn {key, value} -> {value, key} end)
+
+  defp metadata(%{"lemieux" => info} = map, keys) when is_map(info) do
+    info =
+      case info do
+        %{"usage" => usage} when is_map(usage) -> %{info | "usage" => rename(usage, keys)}
+        _ -> info
+      end
+
+    %{map | "lemieux" => rename(info, keys)}
+  end
+
+  defp metadata(map, _keys), do: map
+
+  defp rename(map, keys),
+    do: Map.new(map, fn {k, v} -> {Map.get(keys, k, k), v} end)
 
   @doc """
   The task as JSON, in the protocol's shape.
@@ -209,9 +236,11 @@ defmodule Lemieux.A2A.Task do
       "id" => task.id,
       "status" => status,
       "artifacts" => artifacts(task),
-      "history" => task.history,
-      "metadata" => task.metadata
+      "metadata" => metadata(task.metadata, @to_wire)
     }
+    |> then(fn json ->
+      if task.history == [], do: json, else: Map.put(json, "history", task.history)
+    end)
     |> then(fn json ->
       if task.context_id, do: Map.put(json, "contextId", task.context_id), else: json
     end)
@@ -240,7 +269,7 @@ defmodule Lemieux.A2A.Task do
          timestamp: status["timestamp"],
          artifacts: Map.get(json, "artifacts", []),
          history: Map.get(json, "history", []),
-         metadata: Map.get(json, "metadata", %{})
+         metadata: metadata(Map.get(json, "metadata", %{}), @from_wire)
        }}
     else
       _ -> {:error, "the peer sent an invalid task status, message, artifacts or history"}
@@ -275,8 +304,14 @@ defmodule Lemieux.A2A.Task do
 
   defp valid_artifacts?(artifacts) when is_list(artifacts) do
     Enum.all?(artifacts, fn
-      %{"artifactId" => id, "parts" => parts} when is_binary(id) and is_list(parts) ->
-        id != "" and parts != [] and Enum.all?(parts, &Message.part?/1)
+      %{"artifactId" => id, "parts" => parts} = artifact when is_binary(id) and is_list(parts) ->
+        id != "" and parts != [] and Enum.all?(parts, &Message.part?/1) and
+          Message.fields?(artifact, [
+            {"name", &is_binary/1},
+            {"description", &is_binary/1},
+            {"metadata", &is_map/1},
+            {"extensions", &Message.strings?/1}
+          ])
 
       _ ->
         false

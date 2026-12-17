@@ -8,7 +8,19 @@ defmodule Lemieux.A2A.Card do
   alias Lemieux.A2A.Message
   alias Lemieux.A2A.Skill
 
-  @bindings %{"urn:lemieux:a2a:distribution" => :distribution, "JSONRPC" => :jsonrpc}
+  @bindings %{
+    "urn:lemieux:a2a:distribution" => :distribution,
+    "JSONRPC" => :jsonrpc,
+    "HTTP+JSON" => :http_json,
+    "GRPC" => :grpc
+  }
+  @details ~w(provider iconUrl documentationUrl signatures)
+  @capabilities %{
+    "streaming" => :streaming,
+    "pushNotifications" => :push_notifications,
+    "extendedAgentCard" => :extended_agent_card,
+    "extensions" => :extensions
+  }
 
   @typedoc """
   How to reach an agent: the binding, and the address under it.
@@ -16,7 +28,7 @@ defmodule Lemieux.A2A.Card do
   `{:distribution, :"myapp@host"}` is a node. An HTTP binding would be
   `{:jsonrpc, "https://..."}`.
   """
-  @type interface :: {atom(), term()}
+  @type interface :: {atom(), term()} | {atom(), term(), map()}
 
   @type t :: %__MODULE__{
           id: String.t(),
@@ -25,7 +37,8 @@ defmodule Lemieux.A2A.Card do
           version: String.t(),
           skills: [Skill.t()],
           interfaces: [interface()],
-          capabilities: %{optional(atom()) => boolean()},
+          capabilities: %{optional(atom()) => boolean() | [map()]},
+          details: map(),
           metadata: map(),
           security_schemes: map(),
           security_requirements: [map()],
@@ -38,7 +51,8 @@ defmodule Lemieux.A2A.Card do
     :name,
     :description,
     version: "1.0",
-    skills: [],
+    skills: [Skill.text()],
+    details: %{},
     interfaces: [],
     capabilities: %{streaming: true, push_notifications: false},
     metadata: %{},
@@ -64,6 +78,12 @@ defmodule Lemieux.A2A.Card do
       skills: Keyword.get_lazy(opts, :skills, fn -> Skill.from_tools(snapshot) end),
       interfaces: Keyword.get(opts, :interfaces, [{:distribution, node()}]),
       metadata: %{},
+      details: Keyword.get(opts, :details, %{}),
+      capabilities:
+        Keyword.get(opts, :capabilities, %{streaming: true, push_notifications: false}),
+      version: Keyword.get(opts, :version, "1.0"),
+      input_modes: Keyword.get(opts, :input_modes, ["text/plain", "application/json"]),
+      output_modes: Keyword.get(opts, :output_modes, ["text/plain"]),
       security_schemes: Keyword.get(opts, :security_schemes, %{}),
       security_requirements: Keyword.get(opts, :security_requirements, [])
     }
@@ -85,17 +105,24 @@ defmodule Lemieux.A2A.Card do
       "version" => card.version,
       "capabilities" => Map.new(card.capabilities, fn {key, value} -> {camel(key), value} end),
       "skills" => Enum.map(card.skills, &Skill.to_json/1),
-      "supportedInterfaces" =>
-        Enum.map(card.interfaces, fn {binding, address} ->
-          %{
-            "protocolBinding" => binding_name(binding),
-            "protocolVersion" => "1.0",
-            "url" => to_string(address)
-          }
-        end),
+      "supportedInterfaces" => Enum.map(card.interfaces, &encode_interface/1),
       "securitySchemes" => card.security_schemes,
       "securityRequirements" => card.security_requirements
     }
+    |> Map.merge(Map.take(card.details, @details))
+  end
+
+  defp encode_interface({binding, address}), do: encode_interface({binding, address, %{}})
+
+  defp encode_interface({binding, address, fields}) do
+    Map.merge(
+      %{
+        "protocolBinding" => binding_name(binding),
+        "protocolVersion" => "1.0",
+        "url" => to_string(address)
+      },
+      fields
+    )
   end
 
   @doc """
@@ -110,6 +137,7 @@ defmodule Lemieux.A2A.Card do
        %__MODULE__{
          id: json["id"],
          name: name,
+         details: Map.take(json, @details),
          description: json["description"],
          version: Map.get(json, "version", "1.0"),
          skills: json |> Map.get("skills", []) |> Enum.map(&Skill.from_json/1),
@@ -146,18 +174,29 @@ defmodule Lemieux.A2A.Card do
   defp interfaces(_interfaces),
     do: {:error, "the peer sent an agent card with invalid interfaces"}
 
-  defp interface(%{
-         "protocolBinding" => transport,
-         "protocolVersion" => version,
-         "url" => address
-       })
-       when is_binary(transport) and is_binary(version) and is_binary(address) do
-    # Transport names cross an untrusted JSON boundary. Converting an unknown
-    # name with String.to_atom/1 would permanently consume one VM atom per
-    # novel value, so only bindings this build can actually use become atoms.
-    case {version, Map.fetch(@bindings, transport)} do
-      {"1.0", {:ok, binding}} -> {:ok, {binding, address}}
-      _ -> {:ok, {:unsupported, address}}
+  defp interface(
+         %{
+           "protocolBinding" => transport,
+           "protocolVersion" => version,
+           "url" => address
+         } = interface
+       )
+       when is_binary(transport) and transport != "" and is_binary(version) and is_binary(address) and
+              address != "" do
+    fields = Map.take(interface, ["tenant", "protocolVersion", "protocolBinding"])
+
+    with true <- Message.optional?(interface, "tenant", &nonempty?/1),
+         true <- compatible?(version),
+         {:ok, binding} <- Map.fetch(@bindings, transport) do
+      case fields do
+        %{"protocolVersion" => "1.0"} when map_size(fields) == 2 -> {:ok, {binding, address}}
+        _ -> {:ok, {binding, address, Map.delete(fields, "protocolBinding")}}
+      end
+    else
+      _ ->
+        if Message.optional?(interface, "tenant", &nonempty?/1),
+          do: {:ok, {:unsupported, address, fields}},
+          else: {:error, "invalid agent-card tenant"}
     end
   end
 
@@ -165,11 +204,19 @@ defmodule Lemieux.A2A.Card do
     do: {:error, "the peer sent an agent-card interface without a transport and URL"}
 
   defp capabilities(capabilities) when is_map(capabilities) do
-    streaming = Map.get(capabilities, "streaming", false)
-    push_notifications = Map.get(capabilities, "pushNotifications", false)
-
-    if is_boolean(streaming) and is_boolean(push_notifications) do
-      {:ok, %{streaming: streaming, push_notifications: push_notifications}}
+    if Message.fields?(capabilities, [
+         {"streaming", &is_boolean/1},
+         {"pushNotifications", &is_boolean/1},
+         {"extendedAgentCard", &is_boolean/1},
+         {"extensions", &extensions?/1}
+       ]) do
+      {:ok,
+       for(
+         {key, name} <- @capabilities,
+         Map.has_key?(capabilities, key),
+         into: %{},
+         do: {name, capabilities[key]}
+       )}
     else
       {:error, "the peer sent invalid agent-card capabilities"}
     end
@@ -181,11 +228,12 @@ defmodule Lemieux.A2A.Card do
   defp valid_fields?(json) do
     required = [
       {"description", &is_binary/1},
-      {"version", &is_binary/1},
+      {"version", &nonempty?/1},
+      {"capabilities", &is_map/1},
       {"skills", &skills?/1},
       {"supportedInterfaces", &nonempty_list?/1},
-      {"defaultInputModes", &Message.strings?/1},
-      {"defaultOutputModes", &Message.strings?/1}
+      {"defaultInputModes", &modes?/1},
+      {"defaultOutputModes", &modes?/1}
     ]
 
     Enum.all?(required, fn {key, predicate} ->
@@ -193,26 +241,67 @@ defmodule Lemieux.A2A.Card do
     end) and
       Message.fields?(json, [
         {"metadata", &is_map/1},
+        {"provider", &provider?/1},
+        {"iconUrl", &is_binary/1},
+        {"documentationUrl", &is_binary/1},
+        {"signatures", &signatures?/1},
         {"securitySchemes", &is_map/1},
         {"securityRequirements", &maps?/1}
       ])
   end
 
-  defp skills?(skills) when is_list(skills), do: Enum.all?(skills, &skill?/1)
+  defp skills?(skills) when is_list(skills) and skills != [], do: Enum.all?(skills, &skill?/1)
   defp skills?(_skills), do: false
 
-  defp skill?(%{"id" => id, "name" => name, "description" => desc, "tags" => tags}),
-    do: is_binary(id) and is_binary(name) and is_binary(desc) and Message.strings?(tags)
+  defp skill?(%{"id" => id, "name" => name, "description" => desc, "tags" => tags} = skill),
+    do:
+      nonempty?(id) and nonempty?(name) and is_binary(desc) and modes?(tags) and
+        Message.fields?(skill, [
+          {"examples", &Message.strings?/1},
+          {"inputModes", &Message.strings?/1},
+          {"outputModes", &Message.strings?/1},
+          {"securityRequirements", &maps?/1}
+        ])
 
   defp skill?(_skill), do: false
+  defp nonempty?(s), do: is_binary(s) and s != ""
+  defp modes?(list), do: list != [] and Message.strings?(list)
+
+  defp provider?(%{"organization" => org, "url" => url}), do: nonempty?(org) and nonempty?(url)
+  defp provider?(_), do: false
+
+  defp signatures?(values),
+    do:
+      maps?(values) and
+        Enum.all?(values, fn value ->
+          nonempty?(value["protected"]) and nonempty?(value["signature"]) and
+            Message.optional?(value, "header", &is_map/1)
+        end)
+
+  @doc false
+  @spec extensions?(declarations :: term()) :: boolean()
+  def extensions?(values),
+    do:
+      maps?(values) and
+        Enum.all?(values, fn value ->
+          nonempty?(value["uri"]) and
+            Message.fields?(
+              value,
+              [{"required", &is_boolean/1}, {"description", &is_binary/1}, {"params", &is_map/1}]
+            )
+        end)
+
   defp maps?(values) when is_list(values), do: Enum.all?(values, &is_map/1)
   defp maps?(_values), do: false
   defp nonempty_list?(value), do: is_list(value) and value != []
 
+  defp binding_name(:http_json), do: "HTTP+JSON"
+  defp binding_name(:grpc), do: "GRPC"
   defp binding_name(:jsonrpc), do: "JSONRPC"
   defp binding_name(:distribution), do: "urn:lemieux:a2a:distribution"
   defp binding_name(binding), do: to_string(binding)
 
+  defp camel(:extended_agent_card), do: "extendedAgentCard"
   defp camel(:push_notifications), do: "pushNotifications"
   defp camel(key), do: Atom.to_string(key)
 
@@ -223,7 +312,63 @@ defmodule Lemieux.A2A.Card do
   def reachable(%__MODULE__{interfaces: interfaces}, binding) do
     case List.keyfind(interfaces, binding, 0) do
       {^binding, address} -> {:ok, address}
+      {^binding, address, _} -> {:ok, address}
       nil -> :error
     end
+  end
+
+  @doc """
+  Selects the first compatible interface in card order. Pass supported
+  `:bindings` (defaults to the two HTTP bindings) and understood `:extensions`
+  by URI. Include `:grpc` only with a host binding. Pass the returned options
+  to every operation after checking that the endpoint is trusted. No credentials
+  are copied or requests made during selection.
+  """
+  @spec select(card :: t(), opts :: keyword()) ::
+          {:ok, String.t(), keyword()} | {:error, String.t()}
+  def select(%__MODULE__{} = card, opts \\ []) do
+    bindings = Keyword.get(opts, :bindings, [:jsonrpc, :http_json])
+    declarations = Map.get(card.capabilities, :extensions, [])
+    supported = Keyword.get(opts, :extensions, [])
+
+    interface =
+      Enum.find(card.interfaces, fn entry ->
+        elem(entry, 0) in [:jsonrpc, :http_json, :grpc] and elem(entry, 0) in bindings
+      end)
+
+    cond do
+      not compatible?(Keyword.get(opts, :version, "1.0")) or is_nil(interface) ->
+        {:error, "no compatible A2A 1.0 interface"}
+
+      not supports?(declarations, supported) ->
+        {:error, "a required extension is unavailable"}
+
+      true ->
+        active = for %{"uri" => uri} <- declarations, uri in supported, do: uri
+
+        options = [
+          binding: elem(interface, 0),
+          extensions: active,
+          capabilities: card.capabilities
+        ]
+
+        tenant = encode_interface(interface)["tenant"]
+
+        {:ok, elem(interface, 1),
+         if(tenant, do: Keyword.put(options, :tenant, tenant), else: options)}
+    end
+  end
+
+  @doc false
+  @spec compatible?(version :: term()) :: boolean()
+  def compatible?(version),
+    do: is_binary(version) and Regex.match?(~r/^1\.0(?:\.\d+)?\z/, version)
+
+  @doc false
+  @spec supports?(declarations :: [map()], supported :: [String.t()]) :: boolean()
+  def supports?(declarations, supported) do
+    Enum.all?(declarations, fn declaration ->
+      declaration["required"] != true or declaration["uri"] in supported
+    end)
   end
 end

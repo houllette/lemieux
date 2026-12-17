@@ -76,7 +76,7 @@ defmodule Lemieux.A2A.Handler do
     do: Server.request(:unsubscribe, %{"id" => id}, Keyword.put(opts, :stream, self()))
 
   defp perform(:get_extended_agent_card, _params, _opts),
-    do: {:error, "ExtendedAgentCardNotConfigured", "no extended card configured"}
+    do: {:error, "UnsupportedOperation", "no extended card offered"}
 
   defp perform(operation, _params, _opts)
        when operation in [:send_streaming_message, :subscribe_to_task],
@@ -114,7 +114,7 @@ defmodule Lemieux.A2A.Handler do
   end
 
   defp version(opts) do
-    if Keyword.get(opts, :version, "1.0") == "1.0",
+    if is_binary(opts[:version]) and Regex.match?(~r/^1\.0(?:\.\d+)?\z/, opts[:version]),
       do: :ok,
       else: {:error, "VersionNotSupported", "this agent supports A2A 1.0"}
   end

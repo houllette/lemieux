@@ -20,7 +20,7 @@ provider = Scripted.new(List.duplicate(Scripted.complete("SDK interoperability a
     interfaces: [{:jsonrpc, "https://example.org/rpc"}]
   )
 
-opts = [server: server, principal: "python-sdk"]
+opts = [server: server, principal: "python-sdk", version: "1.0"]
 
 url =
   LemieuxTest.HTTPAgent.start(fn
