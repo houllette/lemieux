@@ -22,9 +22,9 @@ defmodule Lemieux.CLI.SessionIndex do
   directory — still needs the transcript, so it is kept in `index.json` in the
   sessions directory, keyed by the transcript's size and modification time: a
   session that has not changed since it was indexed is not read again, and one
-  that has is read once and re-indexed. Starting `lmx` used to decode fifty
-  transcripts before the first session was ready; now it decodes the ones
-  that changed. The index is a cache: missing, stale or unreadable, it is
+  that has is read once and re-indexed. The TUI refreshes those summaries in the
+  background once the composer is ready. An explicit continuation still
+  waits for the index so it can select the right session. The index is a cache: missing, stale or unreadable, it is
   rebuilt from the transcripts, lazily, as sessions are asked for — which is
   also how sessions written before it existed are picked up.
 

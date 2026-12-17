@@ -1118,6 +1118,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp route_info({:resume_result, _reference, {:ok, details, sessions}}, state),
       do: {:noreply, Lifecycle.switched(state, details, sessions, "resumed")}
 
+    defp route_info({:recent_sessions, session, sessions}, %__MODULE__{session: session} = state) do
+      models = for %{model: model} <- sessions, is_binary(model), do: model
+      recent = Enum.uniq(state.catalog.recent_models ++ models)
+
+      {:noreply,
+       %{
+         state
+         | resume: %{state.resume | sessions: sessions},
+           catalog: %{state.catalog | recent_models: recent}
+       }}
+    end
+
+    defp route_info({:recent_sessions, _, _}, state), do: {:noreply, state}
+
     defp route_info({:resume_picker_index, ref, result}, state),
       do: {:noreply, ResumePicker.loaded(state, ref, result)}
 

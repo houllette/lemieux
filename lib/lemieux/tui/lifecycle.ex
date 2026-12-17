@@ -242,10 +242,26 @@ if Code.ensure_loaded?(ExRatatui.App) do
         |> Composer.start_cursor_blink()
         |> Updates.start()
 
+      # Even one changed transcript can take seconds to decode. Only an
+      # explicit continuation needs the index before the session can start.
+      if opts[:refresh_sessions], do: refresh_sessions(ready)
+
       # What was staged while the session was starting — the host's
       # `:prompt`, and what was typed and queued — goes now, unless an
       # opening question holds it (`Lemieux.TUI.History.hold/2`).
       Submission.continue_queued(ready)
+    end
+
+    defp refresh_sessions(%TUI{session: session, resume: %{list: list, task_supervisor: tasks}}) do
+      app = self()
+
+      Task.Supervisor.start_child(tasks, fn ->
+        # This is a prefetch. Opening the picker retries and reports any
+        # store failure, even when the prefetch has not finished.
+        with {:ok, sessions} <- list.() do
+          send(app, {:recent_sessions, session, sessions})
+        end
+      end)
     end
 
     # Hydration can republish a carried notice with new setup/MCP items under

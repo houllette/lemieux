@@ -130,6 +130,12 @@ export LMX_RESTART_FILE
 if [ "$#" -gt 0 ]; then printf '%s\000' "$@" > "$LMX_ARGV_FILE"; fi
 # Each CLI owns a node, with no distribution socket. Updates use local SASL calls.
 export RELEASE_DISTRIBUTION=none
+# A version query exits before it can update or run a session. Avoid
+# eagerly loading the entire release for it. Keep the release default for
+# long-lived commands and respect an explicit mode for diagnostics.
+if [ "$#" -eq 1 ] && [ "$1" = "--version" ]; then
+  export RELEASE_MODE="${RELEASE_MODE:-interactive}"
+fi
 # File names are UTF-8 whatever the locale says. vm.args says +fnu for the
 # VM a command runs in, but the release script also boots a short-lived VM
 # of its own on the first start after an install (Castle's preboot, which

@@ -64,6 +64,28 @@ defmodule Lmx.InheritedTest do
     end)
   end
 
+  @tag :tmp_dir
+  test "only a standalone version query defaults to lazy module loading", %{tmp_dir: dir} do
+    bin = Path.join(dir, "bin")
+    File.mkdir!(bin)
+    launcher = Path.join(bin, "lmx")
+    File.cp!("priv/launcher.sh", launcher)
+    release = Path.join(bin, "lmx-release")
+    File.write!(release, "#!/bin/sh\nprintf '%s' \"$RELEASE_MODE\"\n")
+    File.chmod!(release, 0o700)
+
+    run = fn args, mode ->
+      System.cmd("/bin/sh", [launcher | args],
+        env: [{"HOME", dir}, {"LMX_INSTALL_HOME", nil}, {"RELEASE_MODE", mode}]
+      )
+    end
+
+    assert {"interactive", 0} = run.(["--version"], nil)
+    assert {"embedded", 0} = run.(["--version"], "embedded")
+    assert {"", 0} = run.([], nil)
+    assert {"", 0} = run.(["run", "--version"], nil)
+  end
+
   test "a command gets the person's environment back, and nothing lmx added" do
     vm = vm(@person, records(@person))
     child = child(vm, Lmx.CLI.inherited(vm))

@@ -27,6 +27,65 @@ defmodule Lemieux.CLI.TUIStartupTest do
     def apply(harness, _opts), do: harness
   end
 
+  defmodule HeldHistory do
+    @behaviour Lemieux.Store
+
+    @impl true
+    def append({_, store}, id, entries), do: Lemieux.Store.append(store, id, entries)
+    @impl true
+    def read({_, store}, id), do: Lemieux.Store.read(store, id)
+    @impl true
+    def list_sessions({owner, store}) do
+      send(owner, {:reading_history, self()})
+
+      receive do
+        :continue -> Lemieux.Store.list_sessions(store)
+      end
+    end
+  end
+
+  test "a stale picker can finish after the composer is ready", %{tmp_dir: dir} do
+    {:ok, options} = Options.parse(["--config", "none", "--model", "test:model", "--no-delegate"])
+    runtime = :"lmx_history_#{System.unique_integer([:positive])}"
+    start_supervised!({Lemieux.Supervisor, name: runtime})
+    tasks = Lemieux.Supervisor.task_supervisor(runtime)
+    store = JSONL.new(Path.join(dir, "sessions"))
+
+    :ok =
+      Lemieux.Store.append(store, "HISTORY", [Lemieux.Entry.new(:user, %{"text" => "previous"})])
+
+    opts = [
+      provider: Scripted.new([]),
+      cwd: dir,
+      store: {HeldHistory, {self(), store}},
+      supervisor: runtime
+    ]
+
+    {:ok, app} =
+      TUI.start_link(
+        test_mode: {80, 24},
+        name: nil,
+        task_supervisor: tasks,
+        start_async: fn app -> Host.prepare_start(options, opts, app, tasks) end
+      )
+
+    assert_receive {:reading_history, reader}
+    assert :ok = LemieuxTest.Sync.state(app, &(&1.user_state.resume.startup_status == :ready))
+    assert :sys.get_state(app).user_state.resume.sessions == []
+
+    assert :ok =
+             LemieuxTest.Sync.state(
+               app,
+               fn state ->
+                 match?([%{id: "HISTORY"}], state.user_state.resume.sessions)
+               end,
+               fn -> send(reader, :continue) end
+             )
+
+    GenServer.stop(app)
+    Runtime.stop_sessions(runtime)
+  end
+
   test "--continue distinguishes failed history from a new workspace", %{tmp_dir: dir} do
     {:ok, options} = Options.parse(["--config", "none", "-c"], command: :tui)
     provider = Scripted.new([])

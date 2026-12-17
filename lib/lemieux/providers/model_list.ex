@@ -5,6 +5,16 @@ defmodule Lemieux.Providers.ModelList do
 
   @spec entries(base_url :: String.t(), key :: String.t() | nil, opts :: keyword()) :: [term()]
   def entries(base_url, key, opts \\ []) do
+    # A receive timeout bounds one idle interval. A queued request or a
+    # response trickling in chunks could still block session boot. Give the
+    # whole optional lookup one deadline and reap it on cancellation.
+    case Lemieux.RepositoryContext.Worker.run(fn -> fetch(base_url, key, opts) end, @timeout) do
+      {:ok, entries} when is_list(entries) -> entries
+      _unavailable -> []
+    end
+  end
+
+  defp fetch(base_url, key, opts) do
     get = Keyword.get(opts, :get, &Req.get/2)
     headers = if key, do: [{"authorization", "Bearer " <> key}], else: []
 
@@ -18,9 +28,6 @@ defmodule Lemieux.Providers.ModelList do
       {:ok, %{status: 200, body: %{"data" => entries}}} when is_list(entries) -> entries
       _unavailable -> []
     end
-  catch
-    # An invalid URL or an unreachable server leaves metadata unavailable.
-    :exit, _reason -> []
   end
 
   @spec context_window(entries :: [term()], model_id :: String.t()) :: pos_integer() | nil
