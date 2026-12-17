@@ -379,6 +379,9 @@ defmodule Lemieux.Session.Mailbox do
      }}
   end
 
+  def message({{:waiter_down, tag}, _ref, :process, _pid, _reason}, state),
+    do: {:noreply, %{state | subscribers: Subscribers.unwatch(state.subscribers, tag)}}
+
   def message({:DOWN, ref, :process, subscriber, _reason}, state) do
     case Subscribers.down(state.subscribers, ref, subscriber) do
       {:ok, subscribers} -> {:noreply, %{state | subscribers: subscribers}}

@@ -9,13 +9,11 @@ defmodule Lemieux.Session.Await do
   their own process kept receiving that session's events long after they had
   stopped caring.
 
-  So the waiting is done through a relay: a process linked to the caller that
-  subscribes in the same session call that admits the prompt. A separate
-  subscribe call can capture the end of a competing prompt before this one
-  starts. The relay forwards each event tagged with a reference,
-  and is unsubscribed and stopped when the wait ends. Whatever the session
-  sends afterwards goes to a process that no longer exists rather than into
-  the caller's mailbox.
+  Prompt admission and the private subscription are one session call. A
+  separate subscribe call could collect the end of a competing prompt.
+  The session sends results directly to a fresh process alias. Revoking it
+  cuts off delivery even if the session is busy when the caller returns.
+  A permanent subscription by the same caller is independent of this one.
   """
 
   alias Lemieux.Background.Completion
@@ -63,28 +61,34 @@ defmodule Lemieux.Session.Await do
   defp watch(session, text, opts, deadline_at) do
     monitor = Process.monitor(session)
     tag = :erlang.alias()
-    relay = spawn_link(fn -> relay(tag) end)
+    timeout = Keyword.get(opts, :timeout, :infinity)
+    on_event = Keyword.get(opts, :on_event)
+    background? = Keyword.get(opts, :background, false) == true
+    # An inactivity timeout resets on *every* event. Background cancellation
+    # also needs the session id as soon as the first event arrives.
+    delivery =
+      if is_nil(on_event) and timeout == :infinity and not background?, do: :result, else: :events
 
     try do
       input = Keyword.take(opts, [:attestation, :authored_ranges, :literal])
-      request = {:prompt, text, OpenTelemetry.capture_contexts(), input, relay}
+      request = {:prompt, text, OpenTelemetry.capture_contexts(), input, {tag, delivery}}
 
       with :ok <- before_deadline(deadline_at, &GenServer.call(session, request, &1)) do
         collect(tag, monitor, %{
           deadline_at: deadline_at,
-          timeout: Keyword.get(opts, :timeout, :infinity),
-          on_event: Keyword.get(opts, :on_event),
+          timeout: timeout,
+          on_event: on_event,
           entries: [],
           error: nil,
           id: nil,
           session: session,
-          background?: Keyword.get(opts, :background, false) == true
+          background?: background?
         })
       end
     after
       Process.demonitor(monitor, [:flush])
       :erlang.unalias(tag)
-      send(relay, :stop)
+      GenServer.cast(session, {:end_wait, tag})
       flush(tag)
     end
   end
@@ -109,17 +113,6 @@ defmodule Lemieux.Session.Await do
 
     :exit, {reason, {GenServer, :call, _args}} ->
       {:error, {:session_down, reason}}
-  end
-
-  defp relay(tag) do
-    receive do
-      {:lemieux, id, event} ->
-        send(tag, {tag, id, event})
-        relay(tag)
-
-      :stop ->
-        :ok
-    end
   end
 
   defp flush(tag) do

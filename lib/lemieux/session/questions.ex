@@ -6,6 +6,7 @@ defmodule Lemieux.Session.Questions do
   alias Lemieux.Session.Approvals
   alias Lemieux.Session.Core
   alias Lemieux.Session.Prompts
+  alias Lemieux.Session.Subscribers
 
   # One attention surface per session. A pending receipt answers the provider
   # tool call immediately; the eventual human input is a separate, identified
@@ -16,7 +17,7 @@ defmodule Lemieux.Session.Questions do
       occupied?(state) ->
         {:reply, {:error, "another question is still awaiting an answer"}, state}
 
-      MapSet.size(state.subscribers.pids) == 0 ->
+      Subscribers.empty?(state.subscribers) ->
         {:reply, {:error, "no human channel is attached"}, state}
 
       true ->

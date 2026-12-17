@@ -3,9 +3,42 @@ defmodule Lemieux.Session.Subscribers do
 
   @max_transient_queue 1_000
 
-  defstruct pids: MapSet.new(), refs: %{}
+  defstruct pids: MapSet.new(), refs: %{}, waiters: %{}
 
-  @type t :: %__MODULE__{pids: MapSet.t(pid()), refs: %{optional(pid()) => reference()}}
+  @typep delivery :: :result | :events
+  @type t :: %__MODULE__{
+          pids: MapSet.t(pid()),
+          refs: %{optional(pid()) => reference()},
+          waiters: %{optional(reference()) => {reference(), delivery()}}
+        }
+
+  @spec empty?(subscribers :: t()) :: boolean()
+  def empty?(subscribers),
+    do: map_size(subscribers.refs) == 0 and map_size(subscribers.waiters) == 0
+
+  # Awaiters use a private alias, even when the same process is already
+  # subscribed to this session. Monitor its owner in case it dies without
+  # reaching Await's cleanup clause.
+  @spec watch(subscribers :: t(), owner :: pid(), waiter :: nil | {reference(), delivery()}) ::
+          t()
+  def watch(subscribers, _owner, nil), do: subscribers
+
+  def watch(subscribers, owner, {tag, mode}) do
+    monitor = Process.monitor(owner, tag: {:waiter_down, tag})
+    put_in(subscribers.waiters[tag], {monitor, mode})
+  end
+
+  @spec unwatch(subscribers :: t(), tag :: reference()) :: t()
+  def unwatch(subscribers, tag) do
+    case Map.pop(subscribers.waiters, tag) do
+      {nil, _waiters} ->
+        subscribers
+
+      {{monitor, _mode}, waiters} ->
+        Process.demonitor(monitor, [:flush])
+        %{subscribers | waiters: waiters}
+    end
+  end
 
   @spec new(pid() | [pid()] | nil) :: t()
   def new(subscriber) do
@@ -55,8 +88,22 @@ defmodule Lemieux.Session.Subscribers do
   end
 
   @spec broadcast(t(), String.t(), term()) :: :ok
-  def broadcast(%__MODULE__{pids: pids}, session_id, event) do
-    Enum.each(pids, &deliver(&1, session_id, event))
+  def broadcast(%__MODULE__{pids: pids, refs: refs, waiters: waiters}, session_id, event) do
+    if map_size(refs) > 0, do: Enum.each(pids, &deliver(&1, session_id, event))
+    notify(waiters, session_id, event)
+  end
+
+  defp notify(waiters, _id, _event) when map_size(waiters) == 0, do: :ok
+
+  defp notify(waiters, id, event) do
+    result? = match?({kind, _} when kind in [:entry, :error, :finished], event)
+
+    :maps.foreach(
+      fn tag, {_ref, mode} ->
+        if result? or mode == :events, do: send(tag, {tag, id, event})
+      end,
+      waiters
+    )
   end
 
   defp deliver(subscriber, session_id, {kind, _payload} = event)

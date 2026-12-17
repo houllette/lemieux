@@ -1214,8 +1214,8 @@ defmodule Lemieux.Session do
   The call an embedder usually wants: `prompt/2` returns as soon as a turn has
   started and leaves the rest to a subscriber, which is the right shape for a
   screen and too much ceremony for a job that wants an answer. This subscribes
-  a private collector before prompting, so nothing is missed and the caller's
-  mailbox receives nothing, and returns when `{:finished, _}` arrives:
+  privately as the prompt starts and returns when `{:finished, _}` arrives.
+  The wait leaves no subscription or tagged events in the caller's mailbox:
 
     * `:text` — the last assistant answer's text, `""` when there was none;
     * `:stop_reason` — what `{:finished, _}` carried;

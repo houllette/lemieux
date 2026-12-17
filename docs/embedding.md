@@ -888,10 +888,10 @@ state under `mcp`), and whether the model's context window is known
 
 ### Waiting for an answer
 
-A job that wants an answer rather than a stream calls
-`Lemieux.Session.await/3`. It subscribes a private collector before
-prompting, so nothing is missed and none of the session's events land in the
-caller's mailbox, and returns when the prompt's work is finished:
+A job can call `Lemieux.Session.await/3` for the completed answer. It starts
+a private subscription with the prompt and removes it when the wait ends.
+By default, only transcript entries, errors and completion cross into the
+waiting process. Use `:on_event` to observe the full stream.
 
 ```elixir
 {:ok, %{text: text, stop_reason: :stop, usage: usage, entries: entries}} =
