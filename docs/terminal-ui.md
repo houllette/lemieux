@@ -267,12 +267,17 @@ entries it missed.
 
 ## Interaction model
 
-The screen opens with a Habs-coloured marquee (GO HABS GO) and a real boot log while
-workspace discovery, Ixway discovery and the recent-session list run in
-supervised tasks. Once the session and its skills, commands and status
-settings are ready, the startup screen gives way to the conversation at once.
-Extension loading and initialization add their own milestones to the log;
-session-state loading stays pending until the screen is ready. A selected Ixway model
+The screen opens with a Habs-coloured marquee (GO HABS GO) and a boot log.
+Supervised tasks discover the workspace and provider and load the bundled model
+catalog. The first catalog lookup can take time even with a local model and
+an explicit context window. Look for **Load model catalog** in the log.
+A fresh session refreshes the recent-session list after the composer is ready.
+`--continue` needs the list first so it can choose the right session.
+
+Once the session and its skills, commands and status settings are ready, the
+startup screen gives way to the conversation. Extension loading and initialization
+add their own milestones to the log. Session-state loading stays pending
+until the screen is ready. A selected Ixway model
 still needs its key-scoped catalogue first, and a start that fails shows the
 error instead. The hidden `/habs` plays it again. The screen never
 waits on MCP servers: they connect in the background, and the session's
@@ -469,10 +474,10 @@ Mono and `NO_COLOR` remove colours; the dark blue background keeps the white
 Habs lettering readable on a light terminal too. A host supplies the same
 map as `startup_animation:` or through `Lemieux.Harness`.
 
-The boot log follows actual configuration, model, workspace, tool, provider,
-harness, history, session and MCP milestones. Waiting is marked busy;
-completion comes from the task's answer. It stays outside the durable
-conversation, and actionable notices and sign-in links keep their notice box.
+The boot log follows configuration, model, workspace, tool, provider, catalog,
+harness, session and MCP milestones. A step stays busy until its task answers.
+The log stays outside the durable conversation. Actionable notices and
+sign-in links keep their notice box.
 
 Hosts can append milestones with `{:startup_step, id, text, status}` sent to
 the TUI process. IDs are atoms or strings of at most 160 bytes; statuses are

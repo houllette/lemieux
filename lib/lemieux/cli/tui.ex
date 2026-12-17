@@ -671,9 +671,15 @@ defmodule Lemieux.CLI.TUI do
     # latency overlaps the work needed for every session.
     provider_task =
       Task.Supervisor.async_nolink(tasks, fn ->
-        boot_step(app, :provider, "Discover provider", fn ->
-          discover_startup_provider(options, opts)
-        end)
+        discovered =
+          boot_step(app, :provider, "Discover provider", fn ->
+            discover_startup_provider(options, opts)
+          end)
+
+        with {:ok, provider} <- discovered,
+             :ok <- boot_step(app, :catalog, "Load model catalog", &load_catalog/0) do
+          {:ok, provider}
+        end
       end)
 
     try do
@@ -724,6 +730,17 @@ defmodule Lemieux.CLI.TUI do
     after
       Task.shutdown(provider_task, :brutal_kill)
     end
+  end
+
+  # The first query validates the whole bundled snapshot, even for a local
+  # model with an explicit window. Run it alongside workspace discovery.
+  # Otherwise the session's first snapshot or the screen's own model picker
+  # can spend seconds doing it. A query also respects a host's loaded catalog.
+  defp load_catalog do
+    _ = LLMDB.providers()
+    :ok
+  rescue
+    LLMDB.LoadError -> {:error, "could not load the model catalog"}
   end
 
   defp discover_startup_provider(options, opts) do

@@ -10,6 +10,13 @@ defmodule Lemieux.CLI.TUIStartupTest do
 
   @moduletag :tmp_dir
 
+  setup_all do
+    # Both held handoffs use the suite's receive deadline. Validate the
+    # bundled catalog once outside it, whichever test runs first.
+    _ = LLMDB.providers()
+    :ok
+  end
+
   defmodule HeldExtension do
     @behaviour Lemieux.Extension
     import Kernel, except: [apply: 2]
@@ -71,7 +78,11 @@ defmodule Lemieux.CLI.TUIStartupTest do
 
     assert_receive {:reading_history, reader}
     assert :ok = LemieuxTest.Sync.state(app, &(&1.user_state.resume.startup_status == :ready))
-    assert :sys.get_state(app).user_state.resume.sessions == []
+    ready = :sys.get_state(app).user_state
+    assert ready.resume.sessions == []
+
+    assert %{text: "Load model catalog", status: "ok"} =
+             Enum.find(ready.terminal.boot.steps, &(&1.id == :catalog))
 
     assert :ok =
              LemieuxTest.Sync.state(
@@ -103,10 +114,6 @@ defmodule Lemieux.CLI.TUIStartupTest do
   test "the real host surfaces each extension initialization and opens immediately when done", %{
     tmp_dir: dir
   } do
-    # Validate the held extension handoff separately from the first lazy load
-    # of the bundled model catalog during screen hydration.
-    _ = LLMDB.models()
-
     File.mkdir_p!(Path.join(dir, ".git"))
     {:ok, options} = Options.parse(["--config", "none", "--model", "test:model", "--no-delegate"])
     runtime = :"lmx_startup_#{System.unique_integer([:positive])}"
