@@ -6,9 +6,8 @@ defmodule Lemieux.A2A.Task do
   agents, where MCP is the protocol for an agent talking to tools. lemieux is
   already an MCP client; this is the other axis.
 
-  The serving projection reaches working, input-required and terminal task
-  states. Authentication is performed by the HTTP host before admission;
-  auth-required and rejected remain readable states for foreign peers. A task
+  The HTTP host authenticates callers before admission. A task may separately
+  wait for the host to authorize a particular operation out of band. A task
   is a protocol projection over a fresh session, not a durable workflow engine.
 
   ## The states, and why the distinction that matters is not "done"

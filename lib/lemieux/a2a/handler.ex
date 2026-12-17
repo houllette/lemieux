@@ -133,6 +133,7 @@ defmodule Lemieux.A2A.Handler do
   def request(operation, params, opts) do
     with :ok <- authorized(opts),
          :ok <- version(opts),
+         :ok <- supported(operation),
          :ok <- JSONRPC.validate_params(operation, params) do
       if stream?(operation),
         do: streaming(operation, params, opts),
@@ -146,6 +147,12 @@ defmodule Lemieux.A2A.Handler do
   @doc "Whether this operation produces a stream of responses."
   @spec stream?(operation :: atom()) :: boolean()
   def stream?(operation), do: match?(%{stream: true}, Bindings.operations()[operation])
+
+  defp supported(operation) do
+    if Keyword.has_key?(Bindings.operations(), operation),
+      do: :ok,
+      else: {:error, "MethodNotFound", "unknown operation"}
+  end
 
   defp streaming(:send_streaming_message, params, opts) do
     params =
@@ -202,7 +209,7 @@ defmodule Lemieux.A2A.Handler do
   defp next_event(%Task{id: id} = task, timeout) do
     receive do
       {:a2a, ^id, {:status, updated} = event} ->
-        {[SSE.response(task, event)], Task.active?(updated)}
+        {[SSE.response(task, event)], Task.active?(updated) or updated.state == :auth_required}
 
       {:a2a, ^id, event} ->
         {[SSE.response(task, event)], true}

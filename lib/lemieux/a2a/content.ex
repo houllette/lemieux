@@ -12,6 +12,12 @@ defmodule Lemieux.A2A.Content do
     * `{:prompt, text}` to run a bounded session and stream text.
     * `{:prompt, text, render}` to turn the completed model text into a list
       of A2A artifacts. Intermediate text stays private in this mode.
+    * `{:auth_required, reason, {:prompt, text}}` to require out-of-band
+      authorization before releasing a prompt. The prompt can include a
+      renderer. Explain the secure action in `reason`. The optional
+      `:authorization_message` callback receives the task and a follow-up
+      Message and can return `:deny` or `{:wait, public_explanation}`.
+      Only `Lemieux.A2A.Server.resolve_authorization/3` can grant approval.
     * `{:message, agent_message}` for a direct answer with no task or model call.
     * `{:reject, reason}` for a terminal rejected task.
     * `:unsupported` to decline an unsupported media type.
@@ -27,6 +33,7 @@ defmodule Lemieux.A2A.Content do
   @type result ::
           {:prompt, String.t()}
           | {:prompt, String.t(), render()}
+          | {:auth_required, String.t(), {:prompt, String.t()} | {:prompt, String.t(), render()}}
           | {:message, map()}
           | {:reject, String.t()}
           | :unsupported
@@ -45,11 +52,20 @@ defmodule Lemieux.A2A.Content do
   defp media(_), do: "application/octet-stream"
 
   defp matches?(media, modes) do
-    type =
-      media |> String.split(";", parts: 2) |> hd() |> String.trim() |> String.downcase(:ascii)
-
+    type = normalize(media)
     [group | _] = String.split(type, "/")
-    Enum.any?([type, group <> "/*", "*/*"], &(&1 in modes))
+    Enum.any?(modes, &(normalize(&1) in [type, group <> "/*", "*/*"]))
+  end
+
+  defp normalize(media),
+    do: media |> String.split(";", parts: 2) |> hd() |> String.trim() |> String.downcase(:ascii)
+
+  defp allowed?(part, opts) do
+    accepted = opts[:accepted_output_modes]
+    type = media(part)
+
+    matches?(type, Keyword.get(opts, :output_modes, ["text/plain"])) and
+      (accepted in [nil, []] or matches?(type, accepted))
   end
 
   @doc false
@@ -65,16 +81,51 @@ defmodule Lemieux.A2A.Content do
   def prepare(message, context, opts) do
     prepare = Keyword.get(opts, :prepare_message, &text/2)
     choice = prepare.(Message.project(message), context)
-    validate(choice, message, opts)
+
+    validate(
+      choice,
+      message,
+      Keyword.put(opts, :accepted_output_modes, context.accepted_output_modes)
+    )
   rescue
     _ -> invalid()
   end
 
   defp text(message, _) do
     if Message.text_only?(message) and
-         Enum.all?(message["parts"], &(Map.get(&1, "mediaType", "text/plain") == "text/plain")),
+         Enum.all?(message["parts"], &(normalize(media(&1)) == "text/plain")),
        do: {:prompt, Message.text(message)},
        else: :unsupported
+  end
+
+  @doc false
+  @spec discuss(task :: Task.t(), message :: map(), opts :: keyword()) :: tuple()
+  def discuss(task, message, opts) do
+    reply =
+      Keyword.get(opts, :authorization_message, fn current, _ -> {:wait, current.message} end)
+
+    case reply.(task, Message.project(message)) do
+      :deny ->
+        {:ok, :deny}
+
+      {:wait, text} when is_binary(text) and text != "" ->
+        if within_limit?(text, opts), do: {:ok, {:wait, text}}, else: invalid()
+
+      _ ->
+        invalid()
+    end
+  rescue
+    _ -> invalid()
+  end
+
+  defp validate({:auth_required, reason, prompt}, message, opts)
+       when is_binary(reason) and reason != "" and elem(prompt, 0) == :prompt do
+    with true <- within_limit?(reason, opts),
+         {:prompt, text, render} <- validate(prompt, message, opts) do
+      {:auth_required, reason, text, render}
+    else
+      _ -> invalid()
+    end
   end
 
   defp validate({:prompt, text}, message, opts),
@@ -82,9 +133,16 @@ defmodule Lemieux.A2A.Content do
 
   defp validate({:prompt, text, render}, _msg, opts)
        when is_binary(text) and (is_nil(render) or is_function(render, 1)) do
-    if byte_size(text) <= Keyword.get(opts, :max_input_bytes, 64_000) and String.valid?(text),
-      do: {:prompt, text, render},
-      else: {:error, "InvalidParams", "prompt exceeds input limit"}
+    cond do
+      byte_size(text) > Keyword.get(opts, :max_input_bytes, 64_000) or not String.valid?(text) ->
+        {:error, "InvalidParams", "prompt exceeds input limit"}
+
+      is_nil(render) and not allowed?(%{"text" => ""}, opts) ->
+        {:error, "ContentTypeNotSupported", "text output not accepted"}
+
+      true ->
+        {:prompt, text, render}
+    end
   end
 
   defp validate({:message, %{"role" => "ROLE_AGENT"} = response}, message, opts) do
@@ -92,6 +150,7 @@ defmodule Lemieux.A2A.Content do
     response = Map.put_new(response, "contextId", context)
 
     if Message.validate(response) == :ok and response["contextId"] == context and
+         Enum.all?(response["parts"], &allowed?(&1, opts)) and
          not Map.has_key?(response, "taskId") and within_limit?(response, opts),
        do: {:message, Message.project(response)},
        else: invalid()
@@ -120,8 +179,9 @@ defmodule Lemieux.A2A.Content do
   def render(%{render: render} = tracked, :completed, _reason, opts)
       when is_function(render, 1) do
     artifacts = render.(tracked.output)
+    opts = Keyword.put(opts, :accepted_output_modes, tracked.accepted_modes)
 
-    if is_list(artifacts) and artifacts != [] and Enum.all?(artifacts, &Task.valid_artifact?/1) and
+    if is_list(artifacts) and artifacts != [] and Enum.all?(artifacts, &valid_artifact?(&1, opts)) and
          within_limit?(artifacts, opts),
        do: {%{tracked.task | artifacts: artifacts}, :completed, nil},
        else: {tracked.task, :failed, "Invalid or oversized task artifacts"}
@@ -130,4 +190,7 @@ defmodule Lemieux.A2A.Content do
   end
 
   def render(tracked, ending, reason, _opts), do: {tracked.task, ending, reason}
+
+  defp valid_artifact?(artifact, opts),
+    do: Task.valid_artifact?(artifact) and Enum.all?(artifact["parts"], &allowed?(&1, opts))
 end

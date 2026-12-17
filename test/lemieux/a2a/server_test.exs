@@ -576,6 +576,131 @@ defmodule Lemieux.A2A.ServerTest do
     assert card.output_modes == ["application/json"]
   end
 
+  test "only an out-of-band decision can authorize the original task and its live stream",
+       context do
+    dir = Path.join(context.dir, "private-ledger")
+    prepare = fn _, _ -> {:auth_required, "Approve in the app", {:prompt, "authorized work"}} end
+
+    {pid, provider} =
+      server(context, [Scripted.complete("done")],
+        task_directory: dir,
+        prepare_message: prepare,
+        authorization_message: fn _task, message ->
+          if Message.text(message) == "decline", do: :deny, else: {:wait, "Still waiting"}
+        end
+      )
+
+    opts = [server: pid, principal: "alice", version: "1.0"]
+    message = Message.new("read private resource")
+
+    assert {:ok, %{"task" => first} = response} =
+             Handler.request(:send_streaming_message, %{"message" => message}, opts)
+
+    id = first["id"]
+    assert first["status"]["state"] == "TASK_STATE_AUTH_REQUIRED"
+    assert Message.text(first["status"]["message"]) == "Approve in the app"
+    assert {:ok, %{id: ^id, state: :auth_required}} = Server.ask(message, opts)
+
+    assert {:error, "TaskNotFound" <> _} =
+             Server.resolve_authorization(id, :granted, Keyword.put(opts, :principal, "bob"))
+
+    assert {:error, "TaskNotFound" <> _} = Server.resolve_authorization(id, :granted, server: pid)
+
+    assert {:error, "MethodNotFound", _} =
+             Handler.request(:resolve_authorization, %{"id" => id}, opts)
+
+    assert {:error, "InvalidParams" <> _} =
+             Server.ask(%{task_id: id, context_id: "other", parts: [%{text: "spoof"}]}, opts)
+
+    followup = Message.new(%{task_id: id, parts: [%{text: "untrusted in-band token"}]})
+
+    assert {:ok, %{state: :auth_required, message: "Still waiting"} = paused} =
+             Server.ask(followup, opts)
+
+    assert {:ok, ^paused} = Server.ask(followup, opts)
+    assert Scripted.requests(provider) == []
+    journal = File.read!(Path.join(dir, "tasks.json"))
+    refute journal =~ "untrusted in-band token"
+    refute journal =~ "authorized work"
+    assert {:ok, %{state: :working}} = Server.resolve_authorization(id, :granted, opts)
+    frames = Handler.responses(response, opts) |> Enum.to_list()
+    assert List.last(frames)["statusUpdate"]["status"]["state"] == "TASK_STATE_COMPLETED"
+    assert {:ok, %{state: :completed, history: [^message]}} = Server.get_task(id, opts)
+    assert [request] = Scripted.requests(provider)
+    assert List.last(request.entries).payload["text"] == "authorized work"
+
+    assert {:error, "UnsupportedOperation" <> _} =
+             Server.resolve_authorization(id, :granted, opts)
+
+    assert {:ok, %{state: :auth_required, id: denied}} = Server.ask("next", opts)
+    assert {:ok, %{state: :rejected}} = Server.resolve_authorization(denied, :denied, opts)
+    assert {:ok, %{state: :auth_required, id: declined}} = Server.ask("again", opts)
+
+    assert {:ok, %{state: :rejected}} =
+             Server.ask(%{task_id: declined, parts: [%{text: "decline"}]}, opts)
+
+    assert length(Scripted.requests(provider)) == 1
+  end
+
+  test "authorization is revoked by cancellation and restart", context do
+    dir = Path.join(context.dir, "ledger")
+    opts = [principal: "alice"]
+    prepare = fn _, _ -> {:auth_required, "Visit the secure portal", {:prompt, "pending"}} end
+    {pid, provider} = server(context, [], task_directory: dir, prepare_message: prepare)
+    assert {:ok, %{state: :auth_required, id: canceled}} = ask(pid, "first", opts)
+    assert {:ok, %{state: :canceled}} = Server.cancel_task(canceled, [server: pid] ++ opts)
+    assert {:error, _} = Server.resolve_authorization(canceled, :granted, [server: pid] ++ opts)
+    assert {:ok, %{state: :auth_required, id: lost}} = ask(pid, "second", opts)
+
+    assert {:ok, %{state: :auth_required}} =
+             ask(pid, %{task_id: lost, parts: [%{text: "ready"}]}, opts)
+
+    assert Scripted.requests(provider) == []
+    stop_supervised!(Server)
+    {pid, provider} = server(context, [], task_directory: dir, prepare_message: prepare)
+    assert {:ok, %{state: :failed}} = Server.get_task(lost, [server: pid] ++ opts)
+    assert {:error, _} = Server.resolve_authorization(lost, :granted, [server: pid] ++ opts)
+    assert Scripted.requests(provider) == []
+  end
+
+  test "host output must match the negotiated media type", context do
+    prepare = fn msg, _ ->
+      case Message.text(msg) do
+        "direct" ->
+          {:message, Message.agent("no")}
+
+        "artifact" ->
+          {:prompt, "no",
+           fn _ ->
+             [%{"artifactId" => "mismatch", "parts" => [%{"text" => "no"}]}]
+           end}
+
+        "stream" ->
+          {:prompt, "no"}
+      end
+    end
+
+    {pid, provider} =
+      server(context, [Scripted.complete("private")],
+        prepare_message: prepare,
+        output_modes: ["text/plain", "application/json"]
+      )
+
+    call = fn text ->
+      Server.request(
+        :send_message,
+        %{
+          "message" => Message.new(text),
+          "configuration" => %{"acceptedOutputModes" => ["Application/JSON"]}
+        }, server: pid)
+    end
+
+    assert {:error, "InvalidAgentResponse", _} = call.("direct")
+    assert {:error, "ContentTypeNotSupported", _} = call.("stream")
+    assert {:ok, %{state: :failed, artifacts: []}} = call.("artifact")
+    assert length(Scripted.requests(provider)) == 1
+  end
+
   test "host rejection is terminal, malformed or oversized host output fails closed", context do
     prepare = fn msg, _info ->
       case Message.text(msg) do

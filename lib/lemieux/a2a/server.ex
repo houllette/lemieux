@@ -46,7 +46,10 @@ defmodule Lemieux.A2A.Server do
   admission and must be fast, local policy decisions.
 
   The optional `:prepare_message` callback described in `Lemieux.A2A.Content`
-  supports direct replies, explicit rejections and formatted artifacts.
+  supports direct replies, explicit rejections, out-of-band authorization
+  and formatted artifacts. Authorization consumes the task's normal capacity,
+  request reservation and deadline. Cancellation and restart revoke the
+  pending prompt. No grant or private prompt is serialized to the journal.
   Direct replies share the same retention and retry limits as tasks.
 
   A journal restores terminal results and ownership. Executions lost across a
@@ -97,7 +100,7 @@ defmodule Lemieux.A2A.Server do
   `request/3`.
   """
   @spec ask(message :: String.t() | map(), opts :: keyword()) ::
-          {:ok, A2ATask.t()} | {:error, String.t()}
+          {:ok, A2ATask.t() | map()} | {:error, String.t()}
   def ask(message, opts \\ []) do
     public(request(:send_message, %{"message" => Message.new(message)}, opts))
   end
@@ -140,9 +143,25 @@ defmodule Lemieux.A2A.Server do
   """
   @spec request(operation :: atom(), params :: map(), opts :: keyword()) :: tuple()
   def request(operation, params, opts \\ []) do
+    call({operation, params, opts}, opts)
+  end
+
+  @doc """
+  Delivers a trusted host decision for a task awaiting external authorization.
+  Pass the task owner's explicit `:principal` and tenant's `:server`. The host
+  authenticates the approval, checks its scope and keeps the actual credential
+  outside the task. A grant releases the original prompt once. Denial rejects
+  the task. Never expose this local call as a peer operation.
+  """
+  @spec resolve_authorization(id :: String.t(), decision :: :granted | :denied, opts :: keyword()) ::
+          {:ok, A2ATask.t()} | {:error, String.t()}
+  def resolve_authorization(id, decision, opts) when decision in [:granted, :denied],
+    do: public(call({:authorization, id, decision, opts}, opts))
+
+  defp call(request, opts) do
     GenServer.call(
       Keyword.get(opts, :server, __MODULE__),
-      {operation, params, opts},
+      request,
       Keyword.get(opts, :timeout, 190_000)
     )
   catch
@@ -183,6 +202,17 @@ defmodule Lemieux.A2A.Server do
   @impl GenServer
   def handle_call({:card, _params, _opts}, _from, state),
     do: {:reply, {:ok, describe(state)}, state}
+
+  def handle_call({:authorization, id, decision, opts}, _from, state) do
+    principal = opts[:principal]
+
+    case state.tasks[id] do
+      %{owner: owner} when owner != principal -> missing(state)
+      %{awaiting: {:authorization, _}} = tracked -> authorization(state, tracked, decision)
+      nil -> missing(state)
+      _ -> failure(state, "UnsupportedOperation", "task is not awaiting authorization")
+    end
+  end
 
   def handle_call({operation, params, opts}, from, state) do
     state = prune(state)
@@ -471,7 +501,22 @@ defmodule Lemieux.A2A.Server do
 
     case Content.prepare(message, context, state.opts) do
       {:prompt, text, render} ->
-        start(state, message, config, Keyword.merge(opts, prompt: text, render: render), from)
+        start(
+          state,
+          message,
+          config,
+          Keyword.merge(opts, prompt: text, render: render, challenge: nil),
+          from
+        )
+
+      {:auth_required, reason, text, render} ->
+        start(
+          state,
+          message,
+          config,
+          Keyword.merge(opts, prompt: text, render: render, challenge: reason),
+          from
+        )
 
       {:message, response} ->
         receipt = %{
@@ -559,6 +604,7 @@ defmodule Lemieux.A2A.Server do
           session: session,
           output: "",
           render: opts[:render],
+          accepted_modes: config["acceptedOutputModes"],
           runtime: runtime,
           from: wait_for(config, from),
           owner: principal(opts),
@@ -573,6 +619,7 @@ defmodule Lemieux.A2A.Server do
           expires: expiry(state)
         }
 
+        tracked = challenge(tracked, opts[:challenge], opts[:prompt])
         tracked = tracked |> watch_add(opts[:stream]) |> Push.attach(opts[:notification])
 
         state =
@@ -583,11 +630,36 @@ defmodule Lemieux.A2A.Server do
           }
           |> persist()
 
-        prompted(state, tracked, config, session_call(session, :prompt, [opts[:prompt]]))
+        if tracked.awaiting do
+          prompted(state, tracked, config, :ok)
+        else
+          prompted(state, tracked, config, session_call(session, :prompt, [opts[:prompt]]))
+        end
 
       {:error, _reason} ->
         failure(state, "InternalError", "could not create a task session")
     end
+  end
+
+  # Allocate the task and start its deadline before asking for approval.
+  # No provider request can run until the host releases this private prompt.
+  defp challenge(tracked, nil, _), do: tracked
+
+  defp challenge(tracked, reason, prompt) do
+    {:ok, task} = A2ATask.transition(tracked.task, :auth_required, reason)
+    %{tracked | task: task, from: nil, awaiting: {:authorization, prompt}}
+  end
+
+  defp authorization(state, %{task: %{id: id}}, :denied) do
+    state = finish(state, id, :rejected, "Authorization declined")
+    {:reply, {:ok, state.tasks[id].task}, state}
+  end
+
+  defp authorization(state, %{awaiting: {:authorization, prompt}} = tracked, :granted) do
+    {:ok, task} = A2ATask.transition(tracked.task, :working)
+    tracked = %{tracked | task: task, awaiting: nil}
+    state = put_in(state.tasks[task.id], tracked) |> persist()
+    prompted(state, tracked, %{}, session_call(tracked.session, :prompt, [prompt]))
   end
 
   defp prompted(state, tracked, config, :ok) do
@@ -610,6 +682,9 @@ defmodule Lemieux.A2A.Server do
       :error ->
         missing(state)
 
+      {:ok, %{awaiting: {:authorization, _}} = tracked} ->
+        discuss(state, tracked, message, config, opts)
+
       {:ok, %{awaiting: nil}} ->
         failure(state, "UnsupportedOperation", "task does not accept a continuation")
 
@@ -618,8 +693,42 @@ defmodule Lemieux.A2A.Server do
     end
   end
 
+  # Clients may negotiate or decline. Even a host callback cannot grant
+  # authority on the basis of a wire message. Keep only its retry fingerprint.
+  defp discuss(state, tracked, message, config, opts) do
+    with true <- room?(tracked, opts) and map_size(tracked.accepted) < 64,
+         true <- is_nil(message["contextId"]) or message["contextId"] == tracked.task.context_id,
+         {:ok, decision} <- Content.discuss(tracked.task, message, state.opts) do
+      tracked = put_in(tracked.accepted[message["messageId"]], Lemieux.Contract.digest(message))
+      tracked = tracked |> watch_add(opts[:stream]) |> Push.attach(opts[:notification])
+      discussion_reply(state, tracked, decision, config)
+    else
+      _ -> failure(state, "InvalidParams", "invalid authorization follow-up")
+    end
+  end
+
+  defp discussion_reply(state, tracked, :deny, config) do
+    state = put_in(state.tasks[tracked.task.id], tracked)
+    {:reply, {:ok, task}, state} = authorization(state, tracked, :denied)
+    {:reply, {:ok, history(task, config)}, state}
+  end
+
+  defp discussion_reply(state, tracked, {:wait, text}, config) do
+    {:ok, task} = A2ATask.transition(tracked.task, :auth_required, text)
+    tracked = %{tracked | task: task}
+    state = put_in(state.tasks[task.id], tracked) |> persist()
+    broadcast(tracked, {:status, task})
+    {:reply, {:ok, history(task, config)}, state}
+  end
+
+  defp room?(tracked, opts) do
+    Push.available?(tracked.push, opts[:notification]) and
+      (is_nil(opts[:stream]) or map_size(tracked.watchers) < 16 or
+         opts[:stream] in Map.values(tracked.watchers))
+  end
+
   defp resume(state, tracked, message, config, opts, from) do
-    with true <- Push.available?(tracked.push, opts[:notification]),
+    with true <- room?(tracked, opts),
          true <- is_nil(message["contextId"]) or message["contextId"] == tracked.task.context_id,
          {:ok, answer} <- answer(message, tracked.question),
          {:ok, task} <- A2ATask.transition(tracked.task, :working),
@@ -1081,6 +1190,7 @@ defmodule Lemieux.A2A.Server do
       streaming: &is_boolean/1,
       extended_card: &is_function(&1, 2),
       push_target: &is_function(&1, 2),
+      authorization_message: &is_function(&1, 2),
       prepare_message: &is_function(&1, 2),
       input_modes: &(&1 != [] and Message.strings?(&1)),
       output_modes: &(&1 != [] and Message.strings?(&1))
