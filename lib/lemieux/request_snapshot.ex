@@ -180,19 +180,25 @@ defmodule Lemieux.RequestSnapshot do
 
   defp catalog(request, model_tools, opts) do
     serialized = JSON.encode!(model_tools)
-    visible = MapSet.new(request.tools, &Tool.name/1)
+    descriptors = Descriptor.resolve(request.tools, opts[:tool_projection])
+
+    visible =
+      Map.new(Enum.zip(request.tools, descriptors), fn {tool, descriptor} ->
+        {Tool.name(tool), {tool, descriptor}}
+      end)
 
     tools =
       opts
       |> Keyword.get(:catalog, request.tools)
       |> merge_catalog(request.tools)
       |> Enum.map(fn tool ->
-        enabled? = MapSet.member?(visible, Tool.name(tool))
+        offered = Map.get(visible, Tool.name(tool))
+        enabled? = not is_nil(offered)
 
         %{
           "enabled" => enabled?,
           "disabled_reason" => disabled_reason(enabled?, tool, request),
-          "descriptor" => tool |> Tool.descriptor() |> Descriptor.to_map()
+          "descriptor" => tool |> catalog_descriptor(offered) |> Descriptor.to_map()
         }
       end)
 
@@ -212,9 +218,14 @@ defmodule Lemieux.RequestSnapshot do
       "tools" => tools
     }
     |> Map.merge(
-      Attribution.catalog(request.tools, model_tools, Keyword.get(opts, :tool_owners, []))
+      Attribution.catalog(descriptors, model_tools, Keyword.get(opts, :tool_owners, []))
     )
   end
+
+  # A hook can replace a tool while retaining its name. The session catalog
+  # records the original, while attribution follows the visible replacement.
+  defp catalog_descriptor(tool, {tool, descriptor}), do: descriptor
+  defp catalog_descriptor(tool, _other), do: Tool.descriptor(tool)
 
   defp disabled_reason(true, _tool, _request), do: nil
 

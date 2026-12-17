@@ -52,13 +52,14 @@ defmodule Lemieux.Session.Audit do
     end
   end
 
-  def prepare_harness_snapshot(state, request) do
+  def prepare_harness_snapshot(state, request, projection \\ nil) do
     state = remember_pending_request(state, request)
     context = state.evidence.harness_context
     correlations = current_correlations(state)
 
     snapshot =
       HarnessSnapshot.build(request,
+        tool_projection: projection,
         resolved_assets: Map.get(context, "resolved_assets", []),
         context_limits: %{
           "context_window" => state.context_window,

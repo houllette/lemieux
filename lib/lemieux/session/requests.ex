@@ -20,6 +20,7 @@ defmodule Lemieux.Session.Requests do
   alias Lemieux.Session.Window
   alias Lemieux.Supervisor, as: Sup
   alias Lemieux.Telemetry
+  alias Lemieux.Tool.Descriptor
   alias Lemieux.Turn
 
   # A request made while startup servers are still connecting would tell the
@@ -202,11 +203,15 @@ defmodule Lemieux.Session.Requests do
   defp dispatch(state, request, measurement) do
     request = classify_input(state, request)
 
+    projection = Descriptor.project(request.tools)
+
     state =
-      state |> Audit.note_request_hook_outcome(request) |> Audit.prepare_harness_snapshot(request)
+      state
+      |> Audit.note_request_hook_outcome(request)
+      |> Audit.prepare_harness_snapshot(request, projection)
 
     case Accounting.reserve_request(state, request) do
-      {:ok, state} -> start_provider(state, request, measurement)
+      {:ok, state} -> start_provider(state, request, measurement, projection)
       {:error, payload} -> Accounting.budget_stop(state, payload)
     end
   end
@@ -247,7 +252,7 @@ defmodule Lemieux.Session.Requests do
     |> Prompts.finish_stop(:hook_failed)
   end
 
-  defp start_provider(state, request, measurement) do
+  defp start_provider(state, request, measurement, projection) do
     session = self()
     ref = make_ref()
     provider = state.provider
@@ -260,6 +265,7 @@ defmodule Lemieux.Session.Requests do
       RequestSnapshot.build(
         request,
         Audit.request_snapshot_opts(state,
+          tool_projection: projection,
           measurement: measurement,
           retry: state.retry_note,
           id: Map.get_lazy(request.context, :request_id, &Lemieux.ID.generate/0)

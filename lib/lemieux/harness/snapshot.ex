@@ -90,7 +90,8 @@ defmodule Lemieux.Harness.Snapshot do
   @doc "Builds a snapshot from an effective request and host-supplied identifiers."
   @spec build(request :: Request.t(), opts :: keyword()) :: t()
   def build(%Request{} = request, opts \\ []) do
-    descriptors = Enum.map(request.tools, &tool_descriptor/1)
+    visible = Descriptor.resolve(request.tools, opts[:tool_projection])
+    descriptors = Enum.zip_with(request.tools, visible, &tool_descriptor/2)
     descriptor_bytes = JSON.encode!(descriptors)
 
     attrs = %{
@@ -225,14 +226,12 @@ defmodule Lemieux.Harness.Snapshot do
     Contract.digest(map, ~w(id correlations semantic_sha256 manifest_sha256))
   end
 
-  defp tool_descriptor(tool) do
-    descriptor = tool |> Tool.descriptor() |> Descriptor.to_map()
-
+  defp tool_descriptor(tool, descriptor) do
     %{
       "name" => Tool.name(tool),
       "description" => Tool.description(tool),
       "schema" => Tool.schema(tool),
-      "descriptor" => descriptor
+      "descriptor" => Descriptor.to_map(descriptor)
     }
   end
 

@@ -3,11 +3,14 @@ defmodule Lemieux.RequestSnapshotTest do
 
   alias Lemieux.Context.Forecast
   alias Lemieux.Entry
+  alias Lemieux.Harness.Snapshot
   alias Lemieux.Provider.Admission
   alias Lemieux.Providers.Scripted
   alias Lemieux.Request
   alias Lemieux.RequestSnapshot
+  alias Lemieux.Session
   alias Lemieux.Store.JSONL
+  alias Lemieux.Tool.Descriptor
 
   @tag :tmp_dir
   test "forecast, snapshot and admission measure the whole dispatch just once", %{tmp_dir: dir} do
@@ -56,6 +59,86 @@ defmodule Lemieux.RequestSnapshotTest do
     after
       :trace.session_destroy(trace)
     end
+  end
+
+  @tag :tmp_dir
+  test "the harness, request and attribution share one descriptor per tool per dispatch", %{
+    tmp_dir: dir
+  } do
+    runtime = Module.concat(__MODULE__, "Tools#{System.unique_integer([:positive])}")
+    start_supervised!({Lemieux.Supervisor, name: runtime})
+    provider = Scripted.new([Scripted.complete("first"), Scripted.complete("second")])
+    tools = Lemieux.Tools.default()
+
+    {:ok, session} =
+      Lemieux.start_session(
+        supervisor: runtime,
+        provider: provider,
+        tools: tools,
+        model: "test:model",
+        store: JSONL.new(dir)
+      )
+
+    # Ensure startup work has finished before observing the two dispatches.
+    assert Session.info(session).ready?
+    trace = :trace.session_create(__MODULE__, self(), [])
+    build = {Descriptor, :new, 2}
+
+    try do
+      :trace.process(trace, session, true, [:call, :arity])
+      :trace.function(trace, build, true, [:local])
+
+      for text <- ["one", "two"] do
+        assert {:ok, result} = Session.await(session, text)
+        [snapshot] = for %{type: :request, payload: payload} <- result.entries, do: payload
+
+        [harness] =
+          for %{type: :harness_snapshot, payload: payload} <- result.entries, do: payload
+
+        assert :ok == RequestSnapshot.verify(snapshot)
+        assert :ok == Snapshot.verify(harness)
+
+        assert Enum.map(snapshot["catalog"]["tools"], & &1["descriptor"]) ==
+                 Enum.map(harness["tools"]["descriptors"], & &1["descriptor"])
+
+        ref = :trace.delivered(trace, session)
+        assert_receive {:trace_delivered, _, ^ref}
+        for _ <- tools, do: assert_received({:trace, ^session, :call, ^build})
+        refute_received {:trace, ^session, :call, ^build}
+      end
+
+      assert Enum.map(Scripted.requests(provider), & &1.tools) == [tools, tools]
+    after
+      :trace.session_destroy(trace)
+    end
+  end
+
+  test "a host rewrite with the same tool name keeps the visible schema and the catalog identity" do
+    tool = Lemieux.Tools.Read
+    replacement = Descriptor.new(tool, interface: %{description: "for one request"})
+    request = Request.new("test:model", tools: [replacement])
+
+    owner = %{
+      "module" => "extension",
+      "tool_ownership" => [%{"name" => "read", "digest" => replacement.digest}]
+    }
+
+    snapshot = RequestSnapshot.build(request, catalog: [tool], tool_owners: [owner])
+    assert [%{"name" => "read", "description" => "for one request"}] = snapshot["tools"]
+    assert [%{"enabled" => true, "descriptor" => descriptor}] = snapshot["catalog"]["tools"]
+    assert descriptor["digest"] == Lemieux.Tool.descriptor(tool).digest
+    assert descriptor["digest"] != replacement.digest
+    assert [%{"name" => "read", "extension" => "extension"}] = snapshot["catalog"]["per_tool"]
+  end
+
+  test "a projection from another tool list cannot leak an old descriptor" do
+    original = [Lemieux.Tools.Read]
+    changed = [Descriptor.new(hd(original), policy: %{approval: "always"})]
+    projection = Descriptor.project(original)
+    request = Request.new("test:visible", tools: changed)
+    opts = [id: "fixed", tool_projection: projection]
+    assert RequestSnapshot.build(request, opts) == RequestSnapshot.build(request, id: "fixed")
+    assert Snapshot.build(request, opts) == Snapshot.build(request, id: "fixed")
   end
 
   test "a dispatch measurement is reusable only for the same system, entries and tools" do
