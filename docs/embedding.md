@@ -231,6 +231,89 @@ before your application starts
 `Lemieux.CLI.configure/0`. Passing `:provider_pool` or
 `:max_concurrent_streams` to the mount raises an `ArgumentError`.
 
+## Running many sessions
+
+For hundreds of agents in one application, mount one runtime and give each
+session its own ID. Use separate mounts for isolation when you need them.
+Each `lmx` process starts its own VM, supervisor and HTTP pool, so a test
+of sessions sharing one VM cannot size a fleet of terminal processes.
+
+Start by deciding how many requests the model can serve at once. A local
+model may have room for only one or two. For example, this mount lets two
+provider requests run at a time per rate domain and caps delegated children
+separately.
+
+```elixir
+{Lemieux.Supervisor,
+ name: MyApp.Agents,
+ provider_limiter: [max_concurrency: 2],
+ subagents: [max_active_runtime: 8, max_active_root: 3]}
+```
+
+The default limiter grants up to eight requests **per key**. It separates
+provider modules, provider names and models. If multiple models share a
+device, give the sessions a common `provider_limit_key: :local_gpu`. Use
+opaque IDs for separate credential pools and keep secrets out of keys.
+Requests wait in round-robin order by root session. A waiting turn keeps
+its prepared request in the session until a slot opens. Limit the number
+of jobs your host admits, too. A queue of long transcripts still costs
+memory. Size the [HTTP pool](#2-configure-reqllm-before-it-starts) for the
+combined in-flight requests across domains and mounts.
+
+Use `Lemieux.Session.await/3` when you only need the result. The default
+wait skips delivery of transient deltas. Supplying `:on_event` or a finite
+inactivity timeout keeps the stream active. Prefer `Lemieux.Session.info/1` for a
+status poll. A full snapshot also copies the conversation to the caller.
+
+After 60 seconds without a message, sessions and `Lemieux.Store.Memory`
+stores let OTP shrink their heaps. They retain live entries and locks,
+and wake on the next message, including a deadline. Each has its own
+`:hibernate_after` option in milliseconds. Set it to `:infinity` to avoid
+the extra collections. Stop sessions you no longer need. An in-memory
+store retains its transcripts until the owner exits or closes the store.
+For durable sessions, resume from the store when the next job arrives.
+
+Compare [telemetry](telemetry.md) for provider admission, provider requests,
+tools and compaction. Time to the first delta includes admission. If wait
+time grows while provider service time stays flat, check concurrency and
+rate limits. If the wait is short and service time grows, inspect model
+load and context length before raising concurrency.
+
+### Measure a local workload
+
+From a checkout, run the same workload several times in fresh VMs.
+These examples fix the number of schedulers for comparisons.
+
+```sh
+ERL_FLAGS="+S 8:8" mix run --no-start scripts/bench_sessions.exs --sessions 512 --turns 6
+ERL_FLAGS="+S 8:8" mix run --no-start scripts/bench_sessions.exs --sessions 256 --workload read --store jsonl
+ERL_FLAGS="+S 8:8" mix run --no-start scripts/bench_sessions.exs --sessions 256 --turns 32 --probe queue
+```
+
+The offline provider emits fixed text without recording requests. Each
+wave prompts every session once and waits for all replies. The benchmark
+uses the ordinary tools, evidence and admission paths. It checks the
+answers, tool results and total request count. It creates a temporary
+workspace and disables ReqLLM dotenv loading. No model or API key is needed.
+
+| Option | Default | What changes |
+| --- | --- | --- |
+| `--sessions`, `--turns` | 128, 4 | Sessions in one runtime and prompt waves |
+| `--workload` | `text` | `read` reads a fixture with the built-in tool, then makes a second provider call |
+| `--store` | `memory` | One store per session, `shared` for one memory store, or `jsonl` for files. The benchmark sets a 256 MiB limit per memory store. |
+| `--fragments` | 4 | Four-byte text deltas per answer |
+| `--delay-ms`, `--provider-slots` | 0, 8 | Delay per provider call and maximum simultaneous calls |
+| `--probe` | `none` | `queue` holds all slots until every worker queues. `idle` waits 61 seconds and measures the next wave. |
+
+Read the last JSON line. `elapsed_us` covers the waves, excluding startup,
+warmup and optional probes. `p50_us` and `p95_us` time individual awaits.
+Reductions and garbage collection counts cover the VM. Process memory
+figures are averages for session processes or queued provider workers.
+`collected_session_bytes` follows an explicit collection after any probe.
+`vm_growth_bytes` compares VM allocations before startup and after the
+timed waves, including stores and binaries. Peak memory and OS resident size require separate monitoring. A real model, a different tool mix or a slower disk
+can change throughput substantially.
+
 ## Adding Lemieux to an existing app
 
 Lemieux runs inside Phoenix, Ash and plain OTP applications, and in

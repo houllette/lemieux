@@ -9,6 +9,12 @@ API.
 
 ## Unreleased
 
+- The [agent loop](docs/embedding.md#running-many-sessions) reuses
+  unchanged tool manifests and copies a queued turn to its worker only
+  when a slot opens. Sessions and memory stores shrink their heaps after
+  a minute without messages. Set `hibernate_after: :infinity` to opt out.
+  JSONL uses one handle to check and append an existing transcript and
+  reads large histories in chunks. An offline benchmark exercises one VM.
 - `/prompts` opens a searchable [MCP prompt picker](docs/mcp.md#prompts-and-resources)
   in the terminal. Choose a command, fill in its arguments and submit when ready.
 - [Full auto](docs/configuration.md#permissions) can read, search and edit
