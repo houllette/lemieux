@@ -142,8 +142,10 @@ defmodule Lemieux.A2A.JSONRPC do
     end
   end
 
-  defp perform(%{"method" => name, "id" => id} = envelope, handler)
-       when is_binary(name) and (is_binary(id) or is_integer(id)) do
+  @doc false
+  @spec perform(envelope :: map(), handler :: (method(), map() -> tuple())) :: map()
+  def perform(%{"method" => name, "id" => id} = envelope, handler)
+      when is_binary(name) and (is_binary(id) or is_integer(id)) do
     params = Map.get(envelope, "params", %{})
 
     with {:ok, operation} <- from_method(name),
@@ -158,7 +160,7 @@ defmodule Lemieux.A2A.JSONRPC do
     end
   end
 
-  defp perform(envelope, _handler),
+  def perform(envelope, _handler),
     do: error(envelope["id"], "InvalidRequest", "invalid method or id")
 
   @doc """

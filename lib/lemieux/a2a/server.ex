@@ -45,6 +45,10 @@ defmodule Lemieux.A2A.Server do
   delivery as described in `Lemieux.A2A.Push`. These callbacks run during
   admission and must be fast, local policy decisions.
 
+  The optional `:prepare_message` callback described in `Lemieux.A2A.Content`
+  supports direct replies, explicit rejections and formatted artifacts.
+  Direct replies share the same retention and retry limits as tasks.
+
   A journal restores terminal results and ownership. Executions lost across a
   restart become failed, never silently replayed. Durable workflow resumption,
   tenant quotas across instances and orchestration belong to an orchestrating
@@ -55,10 +59,10 @@ defmodule Lemieux.A2A.Server do
   defmodule State do
     @moduledoc false
     @derive {Inspect, only: [:admitted]}
-    defstruct [:opts, :session_opts, tasks: %{}, admitted: 0]
+    defstruct [:opts, :session_opts, tasks: %{}, replies: %{}, admitted: 0]
   end
 
-  alias Lemieux.A2A.{Card, Journal, JSONRPC, Message, Page, Policy, Push, Skill}
+  alias Lemieux.A2A.{Card, Content, Journal, JSONRPC, Message, Page, Policy, Push, Skill}
   alias Lemieux.A2A.Task, as: A2ATask
   alias Lemieux.Background.Completion
   alias Lemieux.Checkpoint.Git
@@ -159,10 +163,12 @@ defmodule Lemieux.A2A.Server do
          session_opts = Policy.session_options(opts),
          :ok <- validate_session_options(session_opts),
          {:ok, data} <- Journal.load(opts[:task_directory]),
-         {:ok, tasks, admitted} <- recover(data, opts) do
+         {:ok, tasks, admitted} <- recover(data, opts),
+         {:ok, replies} <- recover_replies(Map.get(data, "replies", [])) do
       state = %State{
         opts: opts,
         tasks: tasks,
+        replies: replies,
         admitted: admitted,
         session_opts: session_opts
       }
@@ -262,12 +268,24 @@ defmodule Lemieux.A2A.Server do
       Map.has_key?(config, "taskPushNotificationConfig") and is_nil(state.opts[:push_target]) ->
         failure(state, "PushNotificationNotSupported", "use task streaming")
 
-      config["acceptedOutputModes"] not in [nil, []] and
-          "text/plain" not in config["acceptedOutputModes"] ->
-        failure(state, "ContentTypeNotSupported", "text/plain output required")
+      not Content.accepts?(message, state.opts) ->
+        failure(
+          state,
+          "ContentTypeNotSupported",
+          "unsupported content; files and URLs are not fetched"
+        )
+
+      not Content.supports?(config["acceptedOutputModes"], state.opts) ->
+        failure(state, "ContentTypeNotSupported", "no mutually supported output mode")
 
       true ->
-        prepare_message(state, message, config, opts, from)
+        prepare_message(
+          state,
+          message,
+          config,
+          Keyword.put(opts, :metadata, Map.get(params, "metadata", %{})),
+          from
+        )
     end
   end
 
@@ -303,7 +321,10 @@ defmodule Lemieux.A2A.Server do
 
       {{:ok, tracked}, watcher} when is_pid(watcher) ->
         tracked = watch_add(tracked, watcher)
-        send(watcher, {:a2a, tracked.task.id, {:status, tracked.task}})
+
+        unless opts[:snapshot],
+          do: send(watcher, {:a2a, tracked.task.id, {:status, tracked.task}})
+
         {:reply, {:ok, tracked.task}, put_in(state.tasks[tracked.task.id], tracked)}
 
       {:error, _} ->
@@ -391,22 +412,25 @@ defmodule Lemieux.A2A.Server do
       message["taskId"] ->
         continue(state, message, config, opts, from)
 
-      not Message.text_only?(message) ->
-        failure(
-          state,
-          "ContentTypeNotSupported",
-          "new tasks accept text parts; files and URLs are not fetched"
-        )
+      map_size(state.tasks) + map_size(state.replies) >= limit(state, :max_tasks, 128) ->
+        failure(state, "UnsupportedOperation", "task retention is at capacity")
 
       true ->
-        start(state, message, config, opts, from)
+        prepare_content(state, message, config, opts, from)
     end
   end
 
   defp accepted(state, owner, id) do
-    Enum.find_value(state.tasks, fn {_id, tracked} ->
-      if tracked.owner == owner and Map.has_key?(tracked.accepted, id), do: tracked
-    end)
+    state.replies[{owner, id}] ||
+      Enum.find_value(state.tasks, fn {_id, tracked} ->
+        if tracked.owner == owner and Map.has_key?(tracked.accepted, id), do: tracked
+      end)
+  end
+
+  defp retry_message(state, %{"digest" => digest, "message" => response}, message, _, _) do
+    if digest == Lemieux.Contract.digest(message),
+      do: {:reply, {:ok, response}, state},
+      else: failure(state, "InvalidParams", "messageId already used for a different message")
   end
 
   defp retry_message(state, tracked, message, config, opts) do
@@ -431,6 +455,59 @@ defmodule Lemieux.A2A.Server do
     end
   end
 
+  defp prepare_content(state, message, config, opts, from) do
+    active =
+      for %{"uri" => uri} <- Keyword.get(state.opts, :extensions, []),
+          uri in Keyword.get(opts, :extensions, []),
+          do: uri
+
+    context = %{
+      principal: principal(opts),
+      tenant: state.opts[:tenant],
+      extensions: active,
+      metadata: opts[:metadata],
+      accepted_output_modes: Map.get(config, "acceptedOutputModes", [])
+    }
+
+    case Content.prepare(message, context, state.opts) do
+      {:prompt, text, render} ->
+        start(state, message, config, Keyword.merge(opts, prompt: text, render: render), from)
+
+      {:message, response} ->
+        receipt = %{
+          "owner" => principal(opts),
+          "id" => message["messageId"],
+          "digest" => Lemieux.Contract.digest(message),
+          "message" => response,
+          "expires" => expiry(state)
+        }
+
+        key = {principal(opts), message["messageId"]}
+        {:reply, {:ok, response}, persist(put_in(state.replies[key], receipt))}
+
+      {:reject, reason} ->
+        reject(state, message, config, opts, reason)
+
+      {:error, name, reason} ->
+        failure(state, name, reason)
+    end
+  end
+
+  defp reject(state, message, config, opts, reason) do
+    task = %A2ATask{
+      id: Lemieux.ID.generate(),
+      context_id: message["contextId"] || Lemieux.ID.generate(),
+      history: [Message.project(message)]
+    }
+
+    {:ok, task} = A2ATask.transition(task, :rejected, reason)
+    accepted = %{message["messageId"] => Lemieux.Contract.digest(message)}
+    tracked = retained(task, principal(opts), accepted, expiry(state))
+    state = put_in(state.tasks[task.id], tracked) |> persist()
+    emit(task)
+    {:reply, {:ok, history(task, config)}, state}
+  end
+
   defp start(state, message, config, opts, from) do
     reservation = Keyword.fetch!(state.session_opts, :max_requests)
 
@@ -438,9 +515,6 @@ defmodule Lemieux.A2A.Server do
       Enum.count(state.tasks, fn {_id, t} -> t.session != nil end) >=
           limit(state, :max_concurrency, 4) ->
         failure(state, "UnsupportedOperation", "agent is at capacity")
-
-      map_size(state.tasks) >= limit(state, :max_tasks, 128) ->
-        failure(state, "UnsupportedOperation", "task retention is at capacity")
 
       state.admitted + reservation > limit(state, :max_total_requests, 128) ->
         failure(state, "UnsupportedOperation", "server request allowance exhausted")
@@ -483,6 +557,8 @@ defmodule Lemieux.A2A.Server do
         tracked = %{
           task: task,
           session: session,
+          output: "",
+          render: opts[:render],
           runtime: runtime,
           from: wait_for(config, from),
           owner: principal(opts),
@@ -507,7 +583,7 @@ defmodule Lemieux.A2A.Server do
           }
           |> persist()
 
-        prompted(state, tracked, config, session_call(session, :prompt, [Message.text(message)]))
+        prompted(state, tracked, config, session_call(session, :prompt, [opts[:prompt]]))
 
       {:error, _reason} ->
         failure(state, "InternalError", "could not create a task session")
@@ -601,17 +677,23 @@ defmodule Lemieux.A2A.Server do
       else: {:error, :invalid_answer}
   end
 
+  defp append_output(%{render: nil} = tracked, chunk) do
+    broadcast(tracked, {:delta, chunk})
+    %{tracked | task: %{tracked.task | artifacts: [%{"text" => tracked.output}]}}
+  end
+
+  defp append_output(tracked, _chunk), do: tracked
+
   @impl GenServer
   def handle_info({:lemieux, id, {:text_delta, %{text: chunk}}}, state) do
     case state.tasks[id] do
       %{session: session} = tracked when is_pid(session) ->
-        text = A2ATask.text(tracked.task) <> chunk
+        text = tracked.output <> chunk
 
         if byte_size(text) > limit(state, :max_output_bytes, 256_000) do
           {:noreply, finish(state, id, :failed, "Task output limit exceeded")}
         else
-          tracked = %{tracked | task: %{tracked.task | artifacts: [%{"text" => text}]}}
-          broadcast(tracked, {:delta, chunk})
+          tracked = append_output(%{tracked | output: text}, chunk)
           {:noreply, put_in(state.tasks[id], tracked)}
         end
 
@@ -750,7 +832,8 @@ defmodule Lemieux.A2A.Server do
   defp finish(state, id, ending, message) do
     case state.tasks[id] do
       %{session: session} = tracked when is_pid(session) ->
-        {:ok, task} = A2ATask.transition(tracked.task, ending, message)
+        {task, ending, message} = Content.render(tracked, ending, message, state.opts)
+        {:ok, task} = A2ATask.transition(task, ending, message)
         task = complete_usage(task)
         cleanup(tracked)
 
@@ -758,6 +841,8 @@ defmodule Lemieux.A2A.Server do
           tracked
           | task: task,
             session: nil,
+            output: "",
+            render: nil,
             from: nil,
             awaiting: nil,
             question: nil,
@@ -769,6 +854,10 @@ defmodule Lemieux.A2A.Server do
         }
 
         state = put_in(state.tasks[id], finished) |> persist()
+
+        if tracked.render,
+          do: Enum.each(task.artifacts, &broadcast(tracked, {:artifact, &1, false, true}))
+
         broadcast(tracked, {:status, task})
         respond(tracked, task)
         emit(task)
@@ -874,12 +963,20 @@ defmodule Lemieux.A2A.Server do
         tracked.session == nil and tracked.expires <= System.system_time(:millisecond)
       end)
 
-    if tasks == state.tasks, do: state, else: persist(%{state | tasks: tasks})
+    replies =
+      Map.reject(state.replies, fn {_key, receipt} ->
+        receipt["expires"] <= System.system_time(:millisecond)
+      end)
+
+    if tasks == state.tasks and replies == state.replies,
+      do: state,
+      else: persist(%{state | tasks: tasks, replies: replies})
   end
 
   defp persist(state) do
     data = %{
       "admitted" => state.admitted,
+      "replies" => Map.values(state.replies),
       "tenant" => state.opts[:tenant],
       "tasks" =>
         Enum.map(state.tasks, fn {_id, tracked} ->
@@ -900,9 +997,10 @@ defmodule Lemieux.A2A.Server do
 
   defp recover(%{"tasks" => records, "admitted" => admitted} = data, opts)
        when is_list(records) and is_integer(admitted) and admitted >= 0 do
-    if (records == [] and admitted == 0) or data["tenant"] == opts[:tenant],
-      do: Enum.reduce_while(records, {:ok, %{}, admitted}, &recover_record(&1, &2, opts)),
-      else: {:error, :task_journal_tenant_mismatch}
+    if (records == [] and admitted == 0 and data["replies"] in [nil, []]) or
+         data["tenant"] == opts[:tenant],
+       do: Enum.reduce_while(records, {:ok, %{}, admitted}, &recover_record(&1, &2, opts)),
+       else: {:error, :task_journal_tenant_mismatch}
   end
 
   defp recover(_data, _opts), do: {:error, :invalid_task_journal}
@@ -919,27 +1017,53 @@ defmodule Lemieux.A2A.Server do
       expires = if A2ATask.terminal?(task), do: expires, else: expiry(%{opts: opts})
       task = recover_task(task)
 
-      tracked = %{
-        task: task,
-        owner: owner,
-        accepted: accepted,
-        expires: expires,
-        session: nil,
-        from: nil,
-        awaiting: nil,
-        question: nil,
-        monitor: nil,
-        guard: nil,
-        timer: nil,
-        watchers: %{},
-        push: %{}
-      }
-
+      tracked = retained(task, owner, accepted, expires)
       {:cont, {:ok, Map.put(tasks, task.id, tracked), admitted}}
     else
       _ -> {:halt, {:error, :invalid_task_journal}}
     end
   end
+
+  defp retained(task, owner, accepted, expires) do
+    %{
+      task: task,
+      owner: owner,
+      accepted: accepted,
+      expires: expires,
+      session: nil,
+      output: "",
+      render: nil,
+      from: nil,
+      awaiting: nil,
+      question: nil,
+      monitor: nil,
+      guard: nil,
+      timer: nil,
+      watchers: %{},
+      push: %{}
+    }
+  end
+
+  defp recover_replies(replies) when is_list(replies) do
+    Enum.reduce_while(replies, {:ok, %{}}, fn receipt, {:ok, acc} ->
+      with %{
+             "owner" => owner,
+             "id" => id,
+             "expires" => expires,
+             "message" => msg,
+             "digest" => digest
+           }
+           when is_binary(owner) and is_integer(expires) <- receipt,
+           true <- valid_binding?({id, digest}),
+           :ok <- Message.validate(msg) do
+        {:cont, {:ok, Map.put(acc, {owner, id}, receipt)}}
+      else
+        _ -> {:halt, {:error, :invalid_task_journal}}
+      end
+    end)
+  end
+
+  defp recover_replies(_), do: {:error, :invalid_task_journal}
 
   defp valid_binding?({id, digest}),
     do: is_binary(id) and id != "" and is_binary(digest) and byte_size(digest) == 64
@@ -956,7 +1080,10 @@ defmodule Lemieux.A2A.Server do
       extensions: &Card.extensions?/1,
       streaming: &is_boolean/1,
       extended_card: &is_function(&1, 2),
-      push_target: &is_function(&1, 2)
+      push_target: &is_function(&1, 2),
+      prepare_message: &is_function(&1, 2),
+      input_modes: &(&1 != [] and Message.strings?(&1)),
+      output_modes: &(&1 != [] and Message.strings?(&1))
     ]
 
     case Enum.find(checks, fn {key, check} ->
@@ -1082,6 +1209,8 @@ defmodule Lemieux.A2A.Server do
         extended_agent_card: not is_nil(state.opts[:extended_card]),
         extensions: Keyword.get(state.opts, :extensions, [])
       },
+      input_modes: Keyword.get(state.opts, :input_modes, ["text/plain", "application/json"]),
+      output_modes: Keyword.get(state.opts, :output_modes, ["text/plain"]),
       details: Keyword.get(state.opts, :card_details, %{}),
       version: Keyword.get(state.opts, :card_version, "1.0"),
       security_schemes: Keyword.get(state.opts, :security_schemes, %{}),

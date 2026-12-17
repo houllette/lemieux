@@ -478,6 +478,131 @@ defmodule Lemieux.A2A.ServerTest do
     assert decoded.metadata["lemieux"]["requests_started"] == 1
   end
 
+  test "a direct reply is a single Message, idempotent and scoped, with no task or reservation",
+       context do
+    dir = Path.join(context.dir, "replies")
+
+    callback = fn message, info ->
+      assert info.principal == "alice"
+      assert info.metadata == %{"hint" => "test"}
+      assert info.extensions == ["urn:example"]
+      {:message, Message.agent(Message.text(message))}
+    end
+
+    extra = [
+      task_directory: dir,
+      prepare_message: callback,
+      extensions: [%{"uri" => "urn:example"}]
+    ]
+
+    {pid, provider} = server(context, [], extra)
+    message = Message.new("short")
+    params = %{"message" => message, "metadata" => %{"hint" => "test"}}
+
+    opts = [
+      server: pid,
+      principal: "alice",
+      version: "1.0",
+      extensions: ["urn:example", "urn:other"]
+    ]
+
+    assert {:ok, %{"message" => direct} = first} =
+             Handler.request(:send_streaming_message, params, opts)
+
+    assert [^first] = Enum.to_list(Handler.responses(first, opts))
+    assert is_binary(direct["contextId"])
+    refute Map.has_key?(direct, "taskId")
+    assert Message.text(direct) == "short"
+    assert {:ok, ^first} = Handler.request(:send_message, params, opts)
+    assert {:ok, %{"tasks" => []}} = Server.list_tasks(%{}, opts)
+    assert :sys.get_state(pid).admitted == 0
+    assert Scripted.requests(provider) == []
+    stop_supervised!(Server)
+    {pid, _} = server(context, [], task_directory: dir)
+    assert {:ok, ^first} = Handler.request(:send_message, params, Keyword.put(opts, :server, pid))
+
+    assert {:error, "InvalidParams" <> _} =
+             ask(pid, %{message | "parts" => [%{"text" => "changed"}]}, principal: "alice")
+  end
+
+  test "host media conversion delivers structured artifacts without leaking intermediate text",
+       context do
+    parent = self()
+
+    prepare = fn message, info ->
+      send(parent, {:prepared, message, info.accepted_output_modes})
+
+      {:prompt, "supplied document",
+       fn text ->
+         [%{"artifactId" => "answer", "parts" => [%{"data" => %{"length" => byte_size(text)}}]}]
+       end}
+    end
+
+    {pid, _} =
+      server(context, [Scripted.complete("private")],
+        prepare_message: prepare,
+        input_modes: ["application/octet-stream"],
+        output_modes: ["application/json"]
+      )
+
+    message = Message.new(%{parts: [%{raw: "AQI=", filename: "in.bin"}]})
+
+    params = %{
+      "message" => message,
+      "configuration" => %{"acceptedOutputModes" => ["application/json"]}
+    }
+
+    opts = [server: pid, principal: "caller", version: "1.0"]
+    unsupported = Message.new(%{parts: [%{raw: "AQI=", media_type: "image/png"}]})
+
+    assert {:error, "ContentTypeNotSupported", _} =
+             Handler.request(:send_message, %{params | "message" => unsupported}, opts)
+
+    refute_receive {:prepared, _, _}, 20
+
+    assert {:ok, first} = Handler.request(:send_streaming_message, params, opts)
+    assert_receive {:prepared, ^message, ["application/json"]}
+    frames = Enum.to_list(Handler.responses(first, opts))
+    refute JSON.encode!(frames) =~ "private"
+
+    assert %{
+             "artifactUpdate" => %{"lastChunk" => true, "append" => false, "artifact" => artifact}
+           } =
+             Enum.find(frames, & &1["artifactUpdate"])
+
+    assert artifact["parts"] == [%{"data" => %{"length" => 7}}]
+    assert {:ok, %{artifacts: [^artifact]}} = Server.get_task(first["task"]["id"], opts)
+    assert {:ok, card} = Server.card(opts)
+    assert card.output_modes == ["application/json"]
+  end
+
+  test "host rejection is terminal, malformed or oversized host output fails closed", context do
+    prepare = fn msg, _info ->
+      case Message.text(msg) do
+        "reject" ->
+          {:reject, "out of scope"}
+
+        "bad" ->
+          {:message, msg}
+
+        "large" ->
+          {:prompt, "ok",
+           fn _ ->
+             [%{"artifactId" => "a", "parts" => [%{"text" => String.duplicate("x", 500)}]}]
+           end}
+      end
+    end
+
+    {pid, provider} =
+      server(context, [Scripted.complete("ok")], prepare_message: prepare, max_output_bytes: 250)
+
+    assert {:ok, %{id: id, state: :rejected}} = ask(pid, "reject")
+    assert {:ok, %{state: :rejected}} = Server.get_task(id, server: pid)
+    assert {:error, "InvalidAgentResponse" <> _} = ask(pid, "bad")
+    assert {:ok, %{state: :failed, artifacts: []}} = ask(pid, "large")
+    assert length(Scripted.requests(provider)) == 1
+  end
+
   test "list pagination, history and artifact projection follow protocol defaults", context do
     {pid, _} = server(context, [Scripted.complete("one"), Scripted.complete("two")])
     assert {:ok, one} = ask(pid, "one")

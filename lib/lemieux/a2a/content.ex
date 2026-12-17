@@ -1,0 +1,133 @@
+defmodule Lemieux.A2A.Content do
+  @moduledoc """
+  Host choices at the A2A message boundary. A server can set
+  `:prepare_message` to a fast local function of the validated initial
+  Message and a context map. The map has `:principal`, `:tenant`, active
+  `:extensions`, request `:metadata` and `:accepted_output_modes`. It never
+  contains push credentials. Declare the corresponding `:input_modes` and
+  `:output_modes` on the server.
+
+  Return one of the following.
+
+    * `{:prompt, text}` to run a bounded session and stream text.
+    * `{:prompt, text, render}` to turn the completed model text into a list
+      of A2A artifacts. Intermediate text stays private in this mode.
+    * `{:message, agent_message}` for a direct answer with no task or model call.
+    * `{:reject, reason}` for a terminal rejected task.
+    * `:unsupported` to decline an unsupported media type.
+
+  Keep these transformations pure. They run inside admission and completion.
+  User-supplied parts and metadata are untrusted. No URL is dereferenced by
+  Lemieux. The default accepts text and the server handles questionnaire
+  continuations separately.
+  """
+  alias Lemieux.A2A.{Message, Task}
+
+  @type render :: (String.t() -> [map()])
+  @type result ::
+          {:prompt, String.t()}
+          | {:prompt, String.t(), render()}
+          | {:message, map()}
+          | {:reject, String.t()}
+          | :unsupported
+  @type prepare :: (map(), map() -> result())
+
+  @doc false
+  @spec accepts?(message :: map(), opts :: keyword()) :: boolean()
+  def accepts?(message, opts) do
+    modes = Keyword.get(opts, :input_modes, ["text/plain", "application/json"])
+    Enum.all?(message["parts"], &matches?(media(&1), modes))
+  end
+
+  defp media(%{"mediaType" => type}) when type != "", do: type
+  defp media(%{"text" => _}), do: "text/plain"
+  defp media(%{"data" => _}), do: "application/json"
+  defp media(_), do: "application/octet-stream"
+
+  defp matches?(media, modes) do
+    type =
+      media |> String.split(";", parts: 2) |> hd() |> String.trim() |> String.downcase(:ascii)
+
+    [group | _] = String.split(type, "/")
+    Enum.any?([type, group <> "/*", "*/*"], &(&1 in modes))
+  end
+
+  @doc false
+  @spec supports?(modes :: [String.t()] | nil, opts :: keyword()) :: boolean()
+  def supports?(modes, _opts) when modes in [nil, []], do: true
+
+  def supports?(modes, opts) do
+    Enum.any?(Keyword.get(opts, :output_modes, ["text/plain"]), &matches?(&1, modes))
+  end
+
+  @doc false
+  @spec prepare(message :: map(), context :: map(), opts :: keyword()) :: tuple()
+  def prepare(message, context, opts) do
+    prepare = Keyword.get(opts, :prepare_message, &text/2)
+    choice = prepare.(Message.project(message), context)
+    validate(choice, message, opts)
+  rescue
+    _ -> invalid()
+  end
+
+  defp text(message, _) do
+    if Message.text_only?(message) and
+         Enum.all?(message["parts"], &(Map.get(&1, "mediaType", "text/plain") == "text/plain")),
+       do: {:prompt, Message.text(message)},
+       else: :unsupported
+  end
+
+  defp validate({:prompt, text}, message, opts),
+    do: validate({:prompt, text, nil}, message, opts)
+
+  defp validate({:prompt, text, render}, _msg, opts)
+       when is_binary(text) and (is_nil(render) or is_function(render, 1)) do
+    if byte_size(text) <= Keyword.get(opts, :max_input_bytes, 64_000) and String.valid?(text),
+      do: {:prompt, text, render},
+      else: {:error, "InvalidParams", "prompt exceeds input limit"}
+  end
+
+  defp validate({:message, %{"role" => "ROLE_AGENT"} = response}, message, opts) do
+    context = message["contextId"] || response["contextId"] || Lemieux.ID.generate()
+    response = Map.put_new(response, "contextId", context)
+
+    if Message.validate(response) == :ok and response["contextId"] == context and
+         not Map.has_key?(response, "taskId") and within_limit?(response, opts),
+       do: {:message, Message.project(response)},
+       else: invalid()
+  end
+
+  defp validate({:reject, reason}, _message, opts) when is_binary(reason) do
+    if within_limit?(reason, opts), do: {:reject, reason}, else: invalid()
+  end
+
+  defp validate(:unsupported, _, _),
+    do: {:error, "ContentTypeNotSupported", "unsupported content; files and URLs are not fetched"}
+
+  defp validate(_, _, _), do: invalid()
+  defp invalid, do: {:error, "InvalidAgentResponse", "invalid host response"}
+
+  defp within_limit?(value, opts),
+    do: byte_size(JSON.encode!(value)) <= Keyword.get(opts, :max_output_bytes, 256_000)
+
+  @doc false
+  @spec render(
+          tracked :: map(),
+          ending :: Task.state(),
+          reason :: String.t() | nil,
+          opts :: keyword()
+        ) :: tuple()
+  def render(%{render: render} = tracked, :completed, _reason, opts)
+      when is_function(render, 1) do
+    artifacts = render.(tracked.output)
+
+    if is_list(artifacts) and artifacts != [] and Enum.all?(artifacts, &Task.valid_artifact?/1) and
+         within_limit?(artifacts, opts),
+       do: {%{tracked.task | artifacts: artifacts}, :completed, nil},
+       else: {tracked.task, :failed, "Invalid or oversized task artifacts"}
+  rescue
+    _ -> {tracked.task, :failed, "Could not render task artifacts"}
+  end
+
+  def render(tracked, ending, reason, _opts), do: {tracked.task, ending, reason}
+end

@@ -33,9 +33,10 @@ defmodule Lemieux.A2A.REST do
     do: discovery(headers, opts)
 
   def dispatch(verb, target, body, headers, opts) do
-    with {:ok, operation, params, service} <- decode(verb, target, body),
+    with :ok <- authenticate(opts),
+         :ok <- Handler.media_type(headers, [@media, "application/json"]),
+         {:ok, operation, params, service} <- decode(verb, target, body),
          opts = Handler.service_options(Enum.to_list(headers) ++ service, opts),
-         :ok <- authenticate(opts),
          {:ok, result} <- Handler.request(operation, params, opts) do
       {200, content_headers(operation), result}
     else

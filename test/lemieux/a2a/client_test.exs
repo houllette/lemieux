@@ -65,31 +65,43 @@ defmodule Lemieux.A2A.ClientTest do
     do: REST.discovery(headers, opts)
 
   defp serve("POST", "/base", body, headers, opts) do
-    request = JSON.decode!(body)
-    opts = Handler.service_options(headers, opts)
+    case Handler.http(body, headers, opts) do
+      {200, %{"content-type" => "text/event-stream"}, %{"result" => first, "id" => id}} ->
+        {:chunked, "text/event-stream",
+         Stream.map(Handler.responses(first, opts), &SSE.frame(JSONRPC.reply(id, &1)))}
 
-    if request["method"] in ["SubscribeToTask", "SendStreamingMessage"] do
-      case Handler.open_stream(body, opts) do
-        %{"result" => first, "id" => id} ->
-          frames = Enum.map(Handler.responses(first, opts), &SSE.frame(JSONRPC.reply(id, &1)))
-          {200, "text/event-stream", frames, 0}
-
-        error ->
-          {200, error}
-      end
-    else
-      {200, Handler.dispatch(body, opts)}
+      result ->
+        result
     end
   end
 
   defp serve(verb, "/base" <> target, body, headers, opts) do
     case REST.dispatch(verb, target, body, headers, opts) do
       {200, %{"content-type" => "text/event-stream"}, first} ->
-        {200, "text/event-stream", Enum.map(Handler.responses(first, opts), &SSE.frame/1), 0}
+        {:chunked, "text/event-stream", Stream.map(Handler.responses(first, opts), &SSE.frame/1)}
 
       result ->
         result
     end
+  end
+
+  test "HTTP adapters check authentication and media before executing a request" do
+    opts = [principal: "alice"]
+    assert {401, _, _} = Handler.http("", [], [])
+    assert {401, _, _} = REST.dispatch("POST", "/message:send", "{}", [], [])
+
+    for headers <- [
+          [{"Content-Type", "text/plain"}],
+          [{"content-type", "application/json"}, {"Content-Type", "text/plain"}]
+        ] do
+      assert {200, _, %{"error" => %{"code" => -32_005}}} = Handler.http("", headers, opts)
+
+      assert {400, _, %{"error" => %{"details" => [%{"reason" => "CONTENT_TYPE_NOT_SUPPORTED"}]}}} =
+               REST.dispatch("POST", "/message:send", "{}", headers, opts)
+    end
+
+    assert {200, _, %{"error" => %{"code" => -32_700}}} =
+             Handler.http("{", [{"Content-Type", "Application/JSON; charset=utf-8"}], opts)
   end
 
   for binding <- [:jsonrpc, :http_json] do
@@ -123,7 +135,10 @@ defmodule Lemieux.A2A.ClientTest do
 
       assert task.state == :input_required
       assert task.history == []
-      assert {:ok, %{state: :input_required}} = A2A.subscribe(url, task.id, opts)
+      watcher = self()
+      id = task.id
+      subscription = Task.async(fn -> A2A.subscribe(url, id, [stream: watcher] ++ opts) end)
+      assert_receive {:a2a, ^id, {:status, %{state: :input_required}}}
       assert {:ok, %{history: [_]}} = A2A.task(url, task.id, [history_length: 1] ++ opts)
 
       assert {:ok, %{"tasks" => [found]}} =
@@ -143,6 +158,8 @@ defmodule Lemieux.A2A.ClientTest do
       assert {:ok, %{state: :canceled}} =
                A2A.cancel(url, task.id, [metadata: %{"reason" => "test"}] ++ opts)
 
+      assert {:ok, %{id: ^id, state: :canceled}} = Task.await(subscription)
+      assert_receive {:a2a, ^id, {:status, %{state: :canceled}}}
       refute_receive {:push, _}, 20
 
       assert {:ok, completed} =

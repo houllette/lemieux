@@ -12,6 +12,62 @@ defmodule Lemieux.A2A.Handler do
   """
   alias Lemieux.A2A.{Bindings, Card, JSONRPC, Server, SSE, Task}
 
+  @json %{"content-type" => "application/json"}
+
+  @doc """
+  Serves one JSON-RPC HTTP POST. Returns the status, response headers and
+  JSON envelope. For an SSE response, enumerate `responses/2` on the result
+  and wrap each item with `JSONRPC.reply/2` using the original ID. The host
+  must authenticate the caller and enforce a body size limit before dispatch.
+  """
+  @spec http(body :: binary(), headers :: Enumerable.t(), opts :: keyword()) ::
+          {integer(), map(), map()}
+  def http(body, headers, opts) do
+    with :ok <- authorized(opts),
+         :ok <- media_type(headers, ["application/json"]),
+         {:ok, envelope} <- JSONRPC.decode(body) do
+      opts = service_options(headers, opts)
+      reply = JSONRPC.perform(envelope, &request(&1, &2, opts))
+      {200, http_headers(envelope["method"], reply), reply}
+    else
+      {:error, "InvalidRequest", reason} ->
+        {401, @json, JSONRPC.error(nil, "InvalidRequest", reason)}
+
+      {:error, name, reason} ->
+        {200, @json, JSONRPC.error(nil, name, reason)}
+
+      {:error, envelope} ->
+        {200, @json, envelope}
+    end
+  end
+
+  defp http_headers("GetExtendedAgentCard", _),
+    do: Map.put(@json, "cache-control", "private, no-store")
+
+  defp http_headers(method, %{"result" => _})
+       when method in ["SendStreamingMessage", "SubscribeToTask"],
+       do: %{"content-type" => "text/event-stream"}
+
+  defp http_headers(_, _), do: @json
+
+  @doc false
+  @spec media_type(headers :: Enumerable.t(), accepted :: [String.t()]) :: :ok | tuple()
+  def media_type(headers, accepted) do
+    values =
+      for {name, value} <- headers,
+          String.downcase(name, :ascii) == "content-type",
+          do:
+            value
+            |> String.split(";", parts: 2)
+            |> hd()
+            |> String.trim()
+            |> String.downcase(:ascii)
+
+    if values == [] or (length(values) == 1 and hd(values) in accepted),
+      do: :ok,
+      else: {:error, "ContentTypeNotSupported", "unsupported request media type"}
+  end
+
   @doc """
   Answers one unary JSON-RPC request body with the response envelope to encode.
 
@@ -104,7 +160,13 @@ defmodule Lemieux.A2A.Handler do
   end
 
   defp streaming(:subscribe_to_task, params, opts) do
-    case Server.request(:subscribe_to_task, params, Keyword.put(opts, :stream, self())) do
+    # The operation already returns the initial snapshot. Repeating its
+    # status would close a fresh subscription to an interrupted task.
+    case Server.request(
+           :subscribe_to_task,
+           params,
+           Keyword.merge(opts, stream: self(), snapshot: true)
+         ) do
       {:ok, task} -> {:ok, %{"task" => Task.to_json(task)}}
       result -> result
     end
@@ -113,7 +175,8 @@ defmodule Lemieux.A2A.Handler do
   @doc """
   Enumerates a raw StreamResponse and its subsequent updates on the process
   that opened the stream. Use one process per connection. A direct message
-  ends immediately. Terminal and interrupted snapshots close the stream, as
+  ends immediately. A subscription opened while waiting for input stays
+  open for the answer. Terminal or newly interrupted states end the stream, as
   does halting enumeration on a client disconnect. An idle timeout
   (`:stream_timeout`, default 190 s) ends an incomplete stream without
   inventing a final state.
@@ -128,7 +191,7 @@ defmodule Lemieux.A2A.Handler do
     Stream.resource(
       fn -> :first end,
       fn
-        :first -> {[first], Task.active?(task)}
+        :first -> {[first], not Task.terminal?(task)}
         true -> next_event(task, timeout)
         false -> {:halt, false}
       end,
@@ -163,6 +226,9 @@ defmodule Lemieux.A2A.Handler do
 
       {:ok, %Task{} = task} ->
         {:ok, Task.to_json(task)}
+
+      {:ok, %{"messageId" => _} = message} when operation == :send_message ->
+        {:ok, %{"message" => message}}
 
       {:ok, %Card{} = card} ->
         {:ok, Card.to_json(card)}

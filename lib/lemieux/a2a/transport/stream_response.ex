@@ -67,10 +67,15 @@ defmodule Lemieux.A2A.Transport.StreamResponse do
        else: {:error, "invalid message identity"}
   end
 
+  # An interrupted snapshot can be the start of a subscription. The next
+  # status may arrive when a different connection answers the question.
+  defp closed?(%Task{} = task), do: Task.terminal?(task)
+  defp closed?(other), do: finished?(other)
+
   defp update(event, previous) when is_map(event) do
     payload = Map.take(event, ~w(task message statusUpdate artifactUpdate))
 
-    if map_size(payload) == 1 and not finished?(previous),
+    if map_size(payload) == 1 and not closed?(previous),
       do: apply_event(payload, previous),
       else: {:error, :invalid_stream_event}
   end

@@ -333,8 +333,7 @@ defmodule Lemieux.A2A.Card do
   @spec select(card :: t(), opts :: keyword()) ::
           {:ok, String.t(), keyword()} | {:error, String.t()}
   def select(%__MODULE__{} = card, opts \\ []) do
-    available =
-      if GRPC.available?(), do: [:jsonrpc, :http_json, :grpc], else: [:jsonrpc, :http_json]
+    available = available_bindings()
 
     bindings = Keyword.get(opts, :bindings, available)
     declarations = Map.get(card.capabilities, :extensions, [])
@@ -366,6 +365,10 @@ defmodule Lemieux.A2A.Card do
         {:ok, elem(interface, 1),
          if(tenant, do: Keyword.put(options, :tenant, tenant), else: options)}
     end
+  end
+
+  defp available_bindings do
+    if GRPC.available?(), do: [:jsonrpc, :http_json, :grpc], else: [:jsonrpc, :http_json]
   end
 
   @doc false
