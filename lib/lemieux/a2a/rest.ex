@@ -60,7 +60,11 @@ defmodule Lemieux.A2A.REST do
     {status["code"], @json, %{"error" => status}}
   end
 
-  @doc "The public card with a content-derived ETag. Set the cache lifetime with `:max_age`."
+  @doc """
+  The public card with a content-derived ETag. Set the cache lifetime with
+  `:max_age`. An optional UTC `:last_modified` DateTime must reflect changes
+  to the entire representation, including signatures.
+  """
   @spec discovery(headers :: Enumerable.t(), opts :: keyword()) :: {integer(), map(), map() | nil}
   def discovery(headers, opts) do
     case Server.card(opts) do
@@ -70,19 +74,45 @@ defmodule Lemieux.A2A.REST do
         etag = ~s("#{hash}")
         cache = "public, max-age=#{Keyword.get(opts, :max_age, 300)}"
         fields = %{"content-type" => "application/json", "etag" => etag, "cache-control" => cache}
-        if matches?(headers, etag), do: {304, fields, nil}, else: {200, fields, json}
+        fields = last_modified(fields, opts[:last_modified])
+
+        if matches?(headers, etag, opts[:last_modified]),
+          do: {304, fields, nil},
+          else: {200, fields, json}
 
       {:error, _} ->
         error("InternalError", "agent card unavailable")
     end
   end
 
-  defp matches?(headers, etag) do
-    Enum.any?(headers, fn {key, value} ->
-      String.downcase(key, :ascii) == "if-none-match" and
-        Enum.any?(String.split(value, ","), &(String.trim(&1) in [etag, "W/" <> etag, "*"]))
-    end)
+  defp last_modified(fields, nil), do: fields
+
+  defp last_modified(fields, %DateTime{} = modified),
+    do: Map.put(fields, "last-modified", Req.Utils.format_http_date(modified))
+
+  defp matches?(headers, etag, modified) do
+    names =
+      Enum.group_by(headers, fn {name, _} -> String.downcase(name, :ascii) end, &elem(&1, 1))
+
+    case names["if-none-match"] do
+      nil ->
+        unchanged?(names["if-modified-since"], modified)
+
+      values ->
+        Enum.any?(values, fn value ->
+          Enum.any?(String.split(value, ","), &(String.trim(&1) in [etag, "W/" <> etag, "*"]))
+        end)
+    end
   end
+
+  defp unchanged?([date], %DateTime{} = modified) do
+    case Req.Utils.parse_http_date(date) do
+      {:ok, since} -> DateTime.compare(DateTime.truncate(modified, :second), since) != :gt
+      _ -> false
+    end
+  end
+
+  defp unchanged?(_, _), do: false
 
   @doc "Maps an operation to its HTTP verb, relative target and optional JSON body."
   @spec encode(operation :: atom(), params :: map()) ::

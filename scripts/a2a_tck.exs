@@ -1,0 +1,319 @@
+# Offline interoperability runner. See docs/a2a.md for the pinned kit and setup.
+defmodule Lemieux.A2ATCK do
+  @moduledoc false
+
+  alias Lemieux.A2A
+  alias Lemieux.A2A.{GRPC, Handler, JSONRPC, Message, REST, Server, SSE}
+  alias Lemieux.Providers.Scripted
+  alias LemieuxTest.HTTPAgent
+
+  @sink "https://example.com/tck-push-webhook"
+  @variants ~w(--minimal --required-extension --unconfigured)
+  @complete "Hello from TCK"
+
+  def run([python, kit | args]) do
+    root = Path.join(System.tmp_dir!(), "a2a-tck-" <> Lemieux.ID.generate())
+    File.mkdir!(root)
+    {:ok, runtime} = Lemieux.Supervisor.start_link(name: LemieuxA2ATCK)
+    {:ok, fixture} = Agent.start_link(fn -> %{server: nil, principal: "smoke", hook: nil} end)
+
+    try do
+      run(fixture, root, Path.expand(python), Path.expand(kit), args)
+    after
+      Agent.stop(fixture)
+      Supervisor.stop(runtime)
+      File.rm_rf!(root)
+    end
+  end
+
+  defp run(fixture, root, python, kit, args) do
+    control = "/fixture/" <> Lemieux.ID.generate()
+    started = DateTime.utc_now(:second)
+
+    url =
+      HTTPAgent.start(fn
+        "POST", ^control, body, _ ->
+          hook = JSON.decode!(body)["hook"]
+          Agent.update(fixture, &%{&1 | principal: Lemieux.ID.generate(), hook: hook})
+          {200, %{}}
+
+        verb, target, body, headers ->
+          state = Agent.get(fixture, & &1)
+
+          opts = [
+            server: state.server,
+            principal: state.principal,
+            stream_timeout: 5_000,
+            last_modified: started
+          ]
+
+          route(verb, target, body, headers, opts)
+      end)
+
+    {port, authority} = listener(url, python, kit)
+    interfaces = [{:jsonrpc, url <> "/rpc"}, {:http_json, url <> "/rest"}, {:grpc, authority}]
+
+    try do
+      {:ok, server} = start(fixture, root, interfaces, args)
+      Agent.update(fixture, &%{&1 | server: server})
+
+      try do
+        if Enum.all?(@variants, &(&1 not in args)), do: smoke(interfaces)
+        check(python, kit, url, control, args)
+      after
+        GenServer.stop(server)
+      end
+    after
+      Port.command(port, "\n")
+
+      receive do
+        {^port, {:exit_status, 0}} -> :ok
+      after
+        5_000 -> Port.close(port)
+      end
+    end
+  end
+
+  defp check(_python, _kit, _url, _control, ["--smoke-only"]), do: 0
+
+  defp check(python, kit, url, control, args) do
+    command = ["run_tck.py", "--sut-host", url, "--media-type-spec-version", "1.0.1"]
+
+    {_, status} =
+      System.cmd(python, command ++ (args -- @variants),
+        cd: kit,
+        stderr_to_stdout: true,
+        into: IO.stream(),
+        env: [
+          {"PYTHONDONTWRITEBYTECODE", "1"},
+          {"PYTEST_PLUGINS", "a2a_tck"},
+          {"PYTHONPATH", Path.expand("scripts")},
+          {"LMX_TCK_CONTROL", url <> control}
+        ]
+      )
+
+    status
+  end
+
+  defp listener(url, python, kit) do
+    port =
+      Port.open(
+        {:spawn_executable, python},
+        [:binary, :exit_status, {:line, 1024}, args: ["scripts/a2a_tck.py", url, kit]]
+      )
+
+    receive do
+      {^port, {:data, {:eol, number}}} -> {port, "127.0.0.1:" <> String.trim(number)}
+      {^port, {:exit_status, status}} -> raise "gRPC listener exited with #{status}"
+    after
+      10_000 -> raise "gRPC listener unavailable"
+    end
+  end
+
+  defp start(fixture, root, interfaces, args) do
+    capabilities =
+      cond do
+        "--minimal" in args ->
+          [streaming: false]
+
+        "--unconfigured" in args ->
+          [extended_card: fn _, _ -> :error end]
+
+        "--required-extension" in args ->
+          [extensions: [%{"uri" => "urn:a2a:tck:required-extension", "required" => true}]]
+
+        true ->
+          [
+            push_target: fn _, url -> approve(fixture, url) end,
+            extended_card: fn _, card -> {:ok, %{card | description: "Extended TCK agent"}} end
+          ]
+      end
+
+    Server.start_link(
+      [
+        server_name: Server,
+        supervisor: LemieuxA2ATCK,
+        provider: Scripted.new(List.duplicate(&turn/1, 1200)),
+        store: Lemieux.Store.JSONL.new(root),
+        cwd: root,
+        model: "test:model",
+        name: "Lemieux TCK",
+        interfaces:
+          if("--minimal" in args, do: interfaces ++ [{:distribution, node()}], else: interfaces),
+        max_tasks: 1200,
+        max_concurrency: 120,
+        max_total_requests: 10000,
+        tools: [Lemieux.Tools.AskUser],
+        output_modes: ["text/plain", "application/json"],
+        prepare_message: fn msg, _ -> scenario(msg["messageId"]) end
+      ] ++ capabilities
+    )
+  end
+
+  # The kit uses a placeholder URL for CRUD. No delivery ever leaves loopback.
+  defp approve(_, @sink), do: {:ok, fn _, _ -> :ok end}
+
+  defp approve(fixture, url) do
+    with ^url <- Agent.get(fixture, & &1.hook),
+         %URI{scheme: "http", host: host, path: "/webhook", port: port, userinfo: nil}
+         when host in ["127.0.0.1", "localhost"] <- URI.parse(url) do
+      {:ok,
+       fn headers, body ->
+         Req.post("http://127.0.0.1:#{port}/webhook",
+           headers: headers,
+           body: body,
+           redirect: false,
+           retry: false,
+           receive_timeout: 5_000
+         )
+       end}
+    else
+      _ -> :error
+    end
+  end
+
+  defp smoke(interfaces) do
+    {:ok, card} = A2A.card(node())
+    true = card.interfaces == interfaces
+
+    for {binding, address} <- interfaces do
+      url = if binding == :grpc, do: "http://" <> address, else: address
+      opts = [binding: binding, timeout: 5_000, error_format: :structured]
+      {:error, %{reason: "TASK_NOT_FOUND"}} = A2A.task(url, "absent", opts)
+      {:ok, _} = A2A.extended_card(url, opts)
+      {:ok, %{state: :completed} = done} = A2A.ask(url, "hello", [stream: self()] ++ opts)
+      @complete = A2A.Task.text(done)
+      id = "tck-input-required-smoke-#{binding}"
+
+      {:ok, %{id: task, state: :input_required}} =
+        A2A.ask(url, %{message_id: id, parts: [%{text: "ask"}]}, opts)
+
+      {:ok, %{state: :input_required}} = A2A.task(url, task, opts)
+      watcher = self()
+      subscription = Task.async(fn -> A2A.subscribe(url, task, [stream: watcher] ++ opts) end)
+
+      receive do
+        {:a2a, ^task, {:status, %{state: :input_required}}} -> :ok
+      after
+        5_000 -> raise "no initial subscription snapshot from #{binding}"
+      end
+
+      {:ok, %{"tasks" => [_ | _]}} = A2A.list(url, %{}, opts)
+      {:ok, config} = A2A.create_push_config(url, task, %{"id" => "config", "url" => @sink}, opts)
+      {:ok, ^config} = A2A.push_config(url, task, "config", opts)
+      {:ok, %{"configs" => [^config]}} = A2A.list_push_configs(url, task, %{}, opts)
+      {:ok, %{}} = A2A.delete_push_config(url, task, "config", opts)
+      {:ok, %{state: :canceled}} = A2A.cancel(url, task, opts)
+      {:ok, %{state: :canceled}} = Task.await(subscription)
+      IO.puts("All 11 client operations passed over #{binding}")
+    end
+  end
+
+  defp scenario("tck-input-required" <> _), do: {:prompt, "question"}
+
+  defp scenario("tck-message-response" <> _),
+    do: {:message, Message.agent("Direct message response")}
+
+  defp scenario("tck-reject-task" <> _), do: {:reject, "rejected"}
+  defp scenario("tck-artifact-text" <> _), do: {:prompt, "Generated text content"}
+
+  defp scenario("tck-artifact-data" <> _),
+    do: artifact(%{"data" => %{"key" => "value", "count" => 42}})
+
+  defp scenario("tck-artifact-file-url" <> _),
+    do: file(%{"url" => "https://example.com/output.txt"})
+
+  defp scenario("tck-artifact-file" <> _), do: file(%{"raw" => Base.encode64("example")})
+  defp scenario("tck-stream-artifact-file" <> _), do: scenario("tck-artifact-file")
+  defp scenario("tck-stream-artifact-chunked" <> _), do: {:prompt, "chunks"}
+  defp scenario("tck-stream-artifact-text" <> _), do: {:prompt, "Streamed text content"}
+  defp scenario("tck-stream-001" <> _), do: {:prompt, "Stream hello from TCK"}
+  defp scenario("tck-stream-003" <> _), do: {:prompt, "Stream task lifecycle"}
+  defp scenario("tck-stream-ordering-001" <> _), do: {:prompt, "Ordered output"}
+  defp scenario("test-resubscribe-message-id" <> _), do: {:prompt, "wait"}
+  defp scenario(_), do: {:prompt, @complete}
+
+  defp file(part),
+    do: artifact(Map.merge(part, %{"filename" => "output.txt", "mediaType" => "text/plain"}))
+
+  defp artifact(part),
+    do: {:prompt, "render", fn _ -> [%{"artifactId" => "result", "parts" => [part]}] end}
+
+  defp turn(req) do
+    case List.last(req.entries) do
+      %{type: :user, payload: %{"text" => text}} ->
+        answer(text)
+
+      %{payload: %{"name" => "ask_user", "output" => "TCK history message " <> _}} ->
+        answer("question")
+
+      _ ->
+        Scripted.complete(@complete)
+    end
+  end
+
+  defp answer("question"),
+    do:
+      Scripted.tool_call(Lemieux.ID.generate(), "ask_user", %{
+        "question" => "Continue?",
+        "options" => [%{"label" => "yes"}, %{"label" => "no"}]
+      })
+
+  defp answer("chunks"), do: Scripted.complete("", fragments: ["chunk-1 ", "chunk-2"])
+  defp answer("wait"), do: Scripted.delayed(20_000, Scripted.complete(@complete))
+  defp answer(text), do: Scripted.complete(text)
+
+  defp route("GET", "/.well-known/agent-card.json", _, headers, opts),
+    do: REST.discovery(headers, opts)
+
+  defp route("POST", path, body, headers, opts) when path in ["/rpc", "/rpc/"] do
+    case Handler.http(body, headers, opts) do
+      {200, %{"content-type" => "text/event-stream"}, %{"id" => id, "result" => first}} ->
+        {:chunked, "text/event-stream",
+         Stream.map(Handler.responses(first, opts), &SSE.frame(JSONRPC.reply(id, &1)))}
+
+      response ->
+        response
+    end
+  end
+
+  defp route(verb, "/rest" <> target, body, headers, opts) do
+    case REST.dispatch(verb, target, body, headers, opts) do
+      {200, %{"content-type" => "text/event-stream"}, first} ->
+        {:chunked, "text/event-stream", Stream.map(Handler.responses(first, opts), &SSE.frame/1)}
+
+      response ->
+        response
+    end
+  end
+
+  defp route("POST", "/grpc/" <> method, body, headers, opts) do
+    {:ok, op} = JSONRPC.from_method(method)
+
+    case GRPC.handle(method, body, headers, opts) do
+      {:ok, bytes} ->
+        if Handler.stream?(op) do
+          {:ok, first} = GRPC.decode(op, :output, bytes)
+
+          {:chunked, "application/octet-stream",
+           Stream.map(Handler.responses(first, opts), fn resp ->
+             {:ok, data} = GRPC.encode(op, :output, resp)
+             GRPC.frame(data)
+           end)}
+        else
+          {:chunked, "application/octet-stream", [GRPC.frame(bytes)]}
+        end
+
+      {:error, status} ->
+        {:ok, data} = GRPC.encode_status(status)
+        {400, %{status: Base.encode64(data)}}
+    end
+  end
+
+  defp route(_, _, _, _, _), do: {404, %{}}
+end
+
+case Lemieux.A2ATCK.run(System.argv()) do
+  0 -> :ok
+  status -> System.stop(status)
+end

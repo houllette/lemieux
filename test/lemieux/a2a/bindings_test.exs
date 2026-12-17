@@ -181,6 +181,21 @@ defmodule Lemieux.A2A.BindingsTest do
     assert_receive {:a2a, ^other, {:status, %A2ATask{state: :completed}}}
   end
 
+  test "discovery prefers validators over dates and never invents a change date", %{opts: opts} do
+    assert {200, headers, _} = REST.discovery([], opts)
+    refute Map.has_key?(headers, "last-modified")
+    modified = ~U[2026-05-30 05:20:02Z]
+    opts = Keyword.put(opts, :last_modified, modified)
+    assert {200, %{"last-modified" => date}, _} = REST.discovery([], opts)
+    assert date == "Sat, 30 May 2026 05:20:02 GMT"
+    assert {304, _, nil} = REST.discovery([{"If-Modified-Since", date}], opts)
+
+    assert {200, _, _} =
+             REST.discovery([{"If-Modified-Since", date}, {"If-None-Match", "old"}], opts)
+
+    assert {200, _, _} = REST.discovery([{"If-Modified-Since", "invalid"}], opts)
+  end
+
   test "public discovery supplies revalidation headers without authenticating extended access", %{
     opts: opts
   } do
