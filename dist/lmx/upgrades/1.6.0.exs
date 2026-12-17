@@ -12,15 +12,18 @@
     },
     "macos" => %{
       mode: :restart,
-      reason: "Reload the dependency tree and start a fresh terminal with the revised picker and input state."
+      reason:
+        "Reload the dependency tree and start a fresh terminal with the revised picker and input state."
     },
     "macos_silicon" => %{
       mode: :restart,
-      reason: "Reload the dependency tree and start a fresh terminal with the revised picker and input state."
+      reason:
+        "Reload the dependency tree and start a fresh terminal with the revised picker and input state."
     },
     "windows" => %{
       mode: :restart,
-      reason: "Install the archive manually and restart to load the revised session and terminal code."
+      reason:
+        "Install the archive manually and restart to load the revised session and terminal code."
     }
   }
 }
