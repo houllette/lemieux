@@ -33,9 +33,11 @@ defmodule Lemieux.A2A.SSE do
     }
   end
 
-  def response(task, {:delta, text}) do
+  def response(task, {:delta, text}), do: response(task, {:delta, text, true, false})
+
+  def response(task, {:delta, text, append, last}) do
     artifact = %{"artifactId" => "#{task.id}:0", "parts" => [%{"text" => text}]}
-    response(task, {:artifact, artifact, true, false})
+    response(task, {:artifact, artifact, append, last})
   end
 
   def response(task, {:artifact, artifact, append, last}) do

@@ -198,25 +198,43 @@ defmodule Lemieux.A2A.Handler do
     Stream.resource(
       fn -> :first end,
       fn
-        :first -> {[first], not Task.terminal?(task)}
-        true -> next_event(task, timeout)
-        false -> {:halt, false}
+        :first -> {[first], start_stream(task)}
+        :closed -> {:halt, :closed}
+        stage -> next_event(task, timeout, stage)
       end,
       fn _ -> close_stream(task.id, opts) end
     )
   end
 
-  defp next_event(%Task{id: id} = task, timeout) do
-    receive do
-      {:a2a, ^id, {:status, updated} = event} ->
-        {[SSE.response(task, event)], Task.active?(updated) or updated.state == :auth_required}
-
-      {:a2a, ^id, event} ->
-        {[SSE.response(task, event)], true}
-    after
-      timeout -> {:halt, false}
+  defp start_stream(task) do
+    cond do
+      Task.terminal?(task) -> :closed
+      Enum.any?(Task.artifacts(task), &(&1["artifactId"] == task.id <> ":0")) -> :append
+      true -> :new
     end
   end
+
+  defp next_event(%Task{id: id} = task, timeout, stage) do
+    receive do
+      {:a2a, ^id, {:status, updated} = event} ->
+        status = SSE.response(task, event)
+        close = Task.terminal?(updated) or updated.state == :input_required
+        {finish_artifact(task, stage, close) ++ [status], if(close, do: :closed, else: stage)}
+
+      {:a2a, ^id, {:delta, text}} ->
+        {[SSE.response(task, {:delta, text, stage == :append, false})], :append}
+
+      {:a2a, ^id, event} ->
+        {[SSE.response(task, event)], stage}
+    after
+      timeout -> {:halt, :closed}
+    end
+  end
+
+  # A provider can pause indefinitely before the next token. Emit every
+  # delta immediately, then mark the artifact complete with an empty append.
+  defp finish_artifact(task, :append, true), do: [SSE.response(task, {:delta, "", true, true})]
+  defp finish_artifact(_, _, _), do: []
 
   @doc """
   Removes the calling process's subscription to task `id`, for when the HTTP

@@ -195,6 +195,24 @@ defmodule Lemieux.A2A.ServerTest do
     assert Process.alive?(pid)
   end
 
+  test "text streaming creates one artifact, appends deltas, and closes it before the final status",
+       context do
+    {pid, _} = server(context, [Scripted.complete("", fragments: ["one", "two"])])
+    opts = [server: pid, principal: "client", version: "1.0"]
+    params = %{"message" => Message.new("ask")}
+    assert {:ok, first} = Handler.request(:send_streaming_message, params, opts)
+    frames = Handler.responses(first, opts) |> Enum.to_list()
+    assert List.last(frames)["statusUpdate"]["status"]["state"] == "TASK_STATE_COMPLETED"
+    chunks = for %{"artifactUpdate" => chunk} <- frames, do: chunk
+    assert [%{"append" => false, "lastChunk" => false} | rest] = chunks
+    assert Enum.all?(rest, & &1["append"])
+    assert Enum.count(chunks, & &1["lastChunk"]) == 1
+    assert List.last(chunks)["lastChunk"]
+    assert [id] = Enum.uniq(Enum.map(chunks, & &1["artifact"]["artifactId"]))
+    assert id == first["task"]["id"] <> ":0"
+    assert Enum.map_join(chunks, "", &hd(&1["artifact"]["parts"])["text"]) == "onetwo"
+  end
+
   test "multiple subscribers receive updates and disconnect cleanly", context do
     {pid, _} = server(context, [[{:delay, 100}, {:text_delta, "hello"}, {:done, :stop}]])
     assert {:ok, task} = immediate(pid, "hello", stream: self())
@@ -692,7 +710,9 @@ defmodule Lemieux.A2A.ServerTest do
         %{
           "message" => Message.new(text),
           "configuration" => %{"acceptedOutputModes" => ["Application/JSON"]}
-        }, server: pid)
+        },
+        server: pid
+      )
     end
 
     assert {:error, "InvalidAgentResponse", _} = call.("direct")

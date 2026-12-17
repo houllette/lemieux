@@ -29,6 +29,8 @@ defmodule Lemieux.A2A.Transport.StreamResponse do
     end)
   end
 
+  defp notify(_, _, {:delta, ""}), do: :ok
+
   defp notify(pid, updated, event) when is_pid(pid),
     do: send(pid, {:a2a, response_id(updated), event})
 
@@ -158,6 +160,10 @@ defmodule Lemieux.A2A.Transport.StreamResponse do
 
     %{task | artifacts: updated}
   end
+
+  defp combine(previous, %{"parts" => [%{"text" => ""} = part]} = artifact)
+       when map_size(part) == 1,
+       do: Map.merge(previous, Map.delete(artifact, "parts"))
 
   defp combine(previous, artifact) do
     previous |> Map.merge(artifact) |> Map.put("parts", previous["parts"] ++ artifact["parts"])
