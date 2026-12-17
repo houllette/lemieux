@@ -15,6 +15,14 @@ defmodule Lemieux.UsageTest do
     assert Lemieux.Context.with_usage(%Lemieux.Context{}, measured).measured?
   end
 
+  test "nested delegated totals keep missing counters distinct from measured zero" do
+    measured = Usage.normalize(%{input_tokens: 12, output_tokens: 2}, "test:model")
+    missing = Usage.normalize(%{output_tokens: 3}, "test:model")
+    combined = Usage.sum([Usage.sum([missing, measured]), measured])
+    assert Lemieux.Context.display_tokens(combined) == {24, 7, false}
+    assert Lemieux.Context.display_tokens(Usage.sum([measured])) == {12, 2, true}
+  end
+
   test "cache shares count inclusive and disjoint writes exactly once" do
     split = %{"input_tokens" => 500, "cache_read_tokens" => 9000, "cache_write_tokens" => 500}
     inclusive = Map.merge(split, %{"input_tokens" => 10_000, "input_includes_cached" => true})

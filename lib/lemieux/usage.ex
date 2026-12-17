@@ -45,8 +45,26 @@ defmodule Lemieux.Usage do
     |> add_count(left, right, "cache_read_tokens")
     |> add_count(left, right, "cache_write_tokens")
     |> Map.put("cost_usd", add_cost(cost_usd(left), cost_usd(right)))
+    |> reporting(left, right)
     |> cost_basis(left, right)
   end
+
+  # Delegated results are summed again at the group boundary. Preserve
+  # missing meters through both folds, even when other requests reported
+  # nonzero counts.
+  defp reporting(total, left, right) do
+    missing =
+      for key <- ~w(input output),
+          missing?(left["usage_reported"], key) or missing?(right["usage_reported"], key),
+          into: %{},
+          do: {key, false}
+
+    if map_size(missing) == 0, do: total, else: Map.put(total, "usage_reported", missing)
+  end
+
+  defp missing?(false, _key), do: true
+  defp missing?(flags, key) when is_map(flags), do: flags[key] == false
+  defp missing?(_flags, _key), do: false
 
   defp cost_basis(total, left, right) do
     bases =
