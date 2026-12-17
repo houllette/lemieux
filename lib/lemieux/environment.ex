@@ -65,6 +65,7 @@ defmodule Lemieux.Environment do
   """
 
   alias Lemieux.Environment.Credentials
+  alias Lemieux.Environment.Local
   alias Lemieux.Environment.Sandbox
 
   @typedoc "An environment module, or a module paired with host-owned state."
@@ -150,6 +151,13 @@ defmodule Lemieux.Environment do
   @spec name(environment :: t()) :: String.t()
   def name({module, _state}) when is_atom(module), do: inspect(module)
   def name(module) when is_atom(module), do: inspect(module)
+
+  @doc false
+  @spec local_files(environment :: t()) :: {:ok, term()} | :custom
+  def local_files({Sandbox, %{inner: inner}}), do: local_files(inner)
+  def local_files({Local, state}), do: {:ok, state}
+  def local_files(Local), do: {:ok, nil}
+  def local_files(_environment), do: :custom
 
   @doc """
   The launching user's machine, with file tools confined to the working directory.

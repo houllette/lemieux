@@ -78,6 +78,10 @@ defmodule Lemieux.CLI.PermissionSandboxTransitionTest do
          ) do
       {:ok, prepared} ->
         :ok = Permissions.set_mode(prepared.permissions, :full_auto)
+
+        assert {:error, :outside_worktree} =
+                 Environment.read_file(prepared.harness.environment, dir, "../sibling")
+
         assert Sandbox.sandboxed?(prepared.harness.environment)
 
       {:error, reason} ->

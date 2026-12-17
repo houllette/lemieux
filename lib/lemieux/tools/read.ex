@@ -88,8 +88,8 @@ defmodule Lemieux.Tools.Read do
     directory entries are numbered; directories end in `/` and symlinks end in
     `@`.
 
-    Paths are relative to the working directory and cannot escape it; an
-    absolute path inside it works too. Use offset and limit to read a window of
+    Paths are relative to the working directory. Absolute paths within the
+    active file root work too. Use offset and limit to read a window of
     a large file or directory. Directory listings are one level deep. Long
     output stops at a line boundary and says which offset to continue from.
     Images (PNG, JPEG, GIF, WebP) and PDFs are attached for you to look at

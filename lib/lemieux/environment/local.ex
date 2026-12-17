@@ -2,7 +2,7 @@ defmodule Lemieux.Environment.Local do
   @moduledoc """
   The default environment: confined files and local command processes.
 
-  File paths are relative to the session working directory. `..` and
+  File paths are relative to the session working directory. By default, `..` and
   symlinks that escape that directory are rejected with `:outside_worktree`.
   `Path.safe_relative/2` performs the symlink-aware check; a lexical
   `Path.expand/2` check would approve `worktree/link/secret` when `link`
@@ -70,10 +70,13 @@ defmodule Lemieux.Environment.Local do
   @hard_cap 8_000_000
   @chunk_bytes 65_536
 
-  @typedoc "Local environment state: the credential policy commands run under."
-  @type t :: %__MODULE__{credentials: Credentials.policy()}
+  @typedoc "Host policy for credentials and optional access to sibling workspaces."
+  @type t :: %__MODULE__{
+          credentials: Credentials.policy(),
+          parent_access: nil | {Path.t(), (-> boolean())}
+        }
 
-  defstruct credentials: :inherit
+  defstruct credentials: :inherit, parent_access: nil
 
   @doc """
   An environment on this machine with explicit options.
@@ -82,14 +85,22 @@ defmodule Lemieux.Environment.Local do
       `true`/`false` as shorthand for `{:scrub, []}`/`:inherit`. Defaults to
       `:inherit`.
 
+    * `:parent_access` — an optional pair of the starting directory and a
+      host predicate sampled on each file operation. When true, files under
+      its parent are accessible from that directory. A different cwd, for
+      example in a delegated session, never inherits the wider boundary.
+
   Raises on an invalid policy: an environment that quietly fell back to
   inheriting would hand out exactly the keys the caller asked it to withhold.
   """
   @spec new(opts :: keyword()) :: {module(), t()}
   def new(opts \\ []) when is_list(opts) do
     case Credentials.policy(Keyword.get(opts, :credentials, :inherit)) do
-      {:ok, policy} -> {__MODULE__, %__MODULE__{credentials: policy}}
-      {:error, message} -> raise ArgumentError, message
+      {:ok, policy} ->
+        {__MODULE__, %__MODULE__{credentials: policy, parent_access: opts[:parent_access]}}
+
+      {:error, message} ->
+        raise ArgumentError, message
     end
   end
 
@@ -202,8 +213,8 @@ defmodule Lemieux.Environment.Local do
   end
 
   @impl Lemieux.Environment
-  def read_file(_state, cwd, path) do
-    with {:ok, full} <- confined(cwd, path) do
+  def read_file(state, cwd, path) do
+    with {:ok, full} <- confined(state, cwd, path) do
       File.read(full)
     end
   end
@@ -212,8 +223,8 @@ defmodule Lemieux.Environment.Local do
   # consume the stream and is closed when that process stops pulling — or
   # dies, since an open file is linked to its opener.
   @impl Lemieux.Environment
-  def stream_file(_state, cwd, path) do
-    with {:ok, full} <- confined(cwd, path),
+  def stream_file(state, cwd, path) do
+    with {:ok, full} <- confined(state, cwd, path),
          :ok <- regular(full),
          {:ok, device} <- File.open(full, [:read, :binary, :raw]) do
       {:ok, chunks(device)}
@@ -221,8 +232,8 @@ defmodule Lemieux.Environment.Local do
   end
 
   @impl Lemieux.Environment
-  def list_dir(_state, cwd, path) do
-    with {:ok, full} <- confined(cwd, path),
+  def list_dir(state, cwd, path) do
+    with {:ok, full} <- confined(state, cwd, path),
          {:ok, names} <- File.ls(full) do
       entries =
         names
@@ -234,14 +245,14 @@ defmodule Lemieux.Environment.Local do
   end
 
   @impl Lemieux.Environment
-  def write_file(_state, cwd, path, contents) do
-    with {:ok, full} <- confined(cwd, path),
+  def write_file(state, cwd, path, contents) do
+    with {:ok, full} <- confined(state, cwd, path),
          existed? = File.regular?(full),
          :ok <- File.mkdir_p(Path.dirname(full)),
          # Parent creation changes the path graph. Check it again immediately
          # before mutation so a symlinked ancestor introduced concurrently is
          # not trusted on the strength of the earlier lookup.
-         {:ok, checked} <- confined(cwd, path),
+         {:ok, checked} <- confined(state, cwd, path),
          :ok <- File.write(checked, contents) do
       {:ok, if(existed?, do: :overwritten, else: :created)}
     end
@@ -252,14 +263,14 @@ defmodule Lemieux.Environment.Local do
   # directory under it: this removes files, the way `rm -f` without `-r`
   # does, and an absent file is already what the caller asked for.
   @impl Lemieux.Environment
-  def delete_file(_state, cwd, path) when is_binary(path) do
+  def delete_file(state, cwd, path) when is_binary(path) do
     # The directory is confined, the last name is not resolved: deleting a
     # symbolic link removes the link. `confined/2` resolves every link on the
     # way, the last one too, so confining the whole path made deleting
     # `link -> README` delete README and leave the link (found in the launch
     # review, 2026-10). A link that points outside the tree is removed the
     # same way; what it points at is never touched.
-    with {:ok, directory} <- confined(cwd, Path.dirname(path)),
+    with {:ok, directory} <- confined(state, cwd, Path.dirname(path)),
          full = Path.join(directory, Path.basename(path)),
          :ok <- deletable(full, cwd) do
       absent_is_deleted(File.rm(full))
@@ -324,6 +335,31 @@ defmodule Lemieux.Environment.Local do
   end
 
   def confined(_cwd, _path), do: {:error, :invalid_path}
+
+  @doc false
+  @spec file_root(state :: term(), cwd :: Path.t()) :: Path.t()
+  def file_root(%__MODULE__{parent_access: {cwd, allowed?}}, cwd) do
+    if allowed?.(), do: Path.dirname(cwd), else: cwd
+  end
+
+  def file_root(_state, cwd), do: cwd
+
+  # Prefix relative paths before checking them. Expanding ../ first would
+  # erase the order in which a symlink and the next component are traversed.
+  @doc false
+  @spec confined(state :: term(), cwd :: Path.t(), path :: term()) ::
+          {:ok, Path.t()} | {:error, :outside_worktree | :invalid_path}
+  def confined(state, cwd, path) when is_binary(path) do
+    root = file_root(state, cwd)
+
+    if root != cwd and Path.type(path) == :relative do
+      confined(root, Path.join(Path.basename(cwd), path))
+    else
+      confined(root, path)
+    end
+  end
+
+  def confined(_state, _cwd, _path), do: {:error, :invalid_path}
 
   # Lexical on purpose. The symlink-aware judgement stays with
   # `Path.safe_relative/2`, which sees the relative path this produces; all

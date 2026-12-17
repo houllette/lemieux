@@ -717,6 +717,17 @@ already started keep their original execution policy. An explicit `--sandbox`,
 config-file sandbox, or host-supplied environment retains its own authority;
 the mode-change message says when the OS sandbox remains active.
 
+With the CLI's default local environment, `full_auto` lets file and search
+tools reach the parent of the starting directory. From `projects/app`, you can
+read or edit `../lib/file.ex`. Relative paths still start in `app`. Switching
+back confines subsequent calls to `app`. Deny rules still apply. An explicit
+sandbox keeps its original boundary. The model sees the active file root.
+
+The CLI keeps the starting directory as the boundary if widening would expose
+your home, a filesystem root or a top-level directory, or if a symlink makes
+the parent ambiguous. To authorize work elsewhere, launch a session from the
+intended workspace. This file scope does not constrain unsandboxed commands.
+
 Claude Code's mode names (`default`, `acceptEdits`, `bypassPermissions`,
 `plan`) are accepted too. Rules use Claude Code's syntax (`Bash(npm test:*)`,
 `Edit(src/**)`, `Read`, `mcp__server__tool`), and deny always wins. On an

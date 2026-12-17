@@ -30,6 +30,8 @@ defmodule Lemieux.Extensions.Permissions.Rule do
   """
 
   alias Lemieux.Extensions.Permissions.Shell
+  alias Lemieux.Environment
+  alias Lemieux.Environment.Local
   alias Lemieux.Hooks.Claude
 
   @typedoc "What a rule says about a call's arguments."
@@ -181,6 +183,8 @@ defmodule Lemieux.Extensions.Permissions.Rule do
   The first rule in `rules` that matches any part of `call`, or `nil`.
   """
   @spec hit(rules :: [t()], call :: map(), context :: map()) :: t() | nil
+  def hit([], _call, _context), do: nil
+
   def hit(rules, call, context) do
     candidates = deny_parts(call, context)
 
@@ -205,9 +209,25 @@ defmodule Lemieux.Extensions.Permissions.Rule do
   defp deny_parts(call, context) do
     case parts(call, context) do
       {:complex, command} -> [{:command, command}]
+      [{:path, _} | _] = paths -> paths ++ resolved_paths(paths, context)
       other -> other
     end
   end
+
+  # A sibling may also be reachable through an in-tree symlink. Match
+  # refusals against both names without broadening an allow rule.
+  defp resolved_paths(paths, %{environment: env, cwd: cwd}) do
+    with {:ok, %Local{} = local} <- Environment.local_files(env) do
+      for {:path, path} <- paths,
+          {:ok, full} <- [Local.confined(local, cwd, path)],
+          full != path,
+          do: {:path, full}
+    else
+      _ -> []
+    end
+  end
+
+  defp resolved_paths(_paths, _context), do: []
 
   @doc "Whether any rule in `rules` matches any part of `call`."
   @spec hits?(rules :: [t()], call :: map(), context :: map()) :: boolean()

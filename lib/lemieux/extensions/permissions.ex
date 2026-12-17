@@ -92,6 +92,8 @@ defmodule Lemieux.Extensions.Permissions do
   @behaviour Lemieux.Extension
   import Kernel, except: [apply: 2]
 
+  alias Lemieux.Environment
+  alias Lemieux.Environment.Local
   alias Lemieux.Environment.Sandbox
   alias Lemieux.Extensions.Permissions.Rule
   alias Lemieux.Extensions.Permissions.Shell
@@ -236,11 +238,42 @@ defmodule Lemieux.Extensions.Permissions do
   end
 
   @impl Lemieux.Extension
-  def apply(%Harness{} = harness, state),
-    do:
+  def apply(%Harness{} = harness, state) do
+    harness =
       Harness.append_hooks(harness,
         before_tool_call: fn call, context -> check(state, call, context) end
       )
+
+    case Environment.local_files(harness.environment) do
+      {:ok, %Local{parent_access: {_, _}}} ->
+        Harness.append_hooks(harness, prepare_next_turn: &file_scope/2)
+
+      _ ->
+        harness
+    end
+  end
+
+  defp file_scope(request, %{environment: env, cwd: cwd}) do
+    with true <-
+           Enum.any?(
+             request.tools,
+             &(Lemieux.Tool.name(&1) in ~w(read write edit apply_patch grep glob))
+           ),
+         {:ok, %Local{parent_access: {_, _}} = local} <- Environment.local_files(env) do
+      root = Local.file_root(local, cwd)
+
+      instruction =
+        "File and search root is #{JSON.encode!(root)}. Resolve relative paths from #{JSON.encode!(cwd)}. " <>
+          "For paths outside this root, ask the user to launch in an authorized workspace. Do not retry with other tools."
+
+      {:ok, %{request | system: Enum.join([request.system || "", instruction], "\n\n")}}
+    else
+      _ ->
+        {:ok, request}
+    end
+  end
+
+  defp file_scope(request, _context), do: {:ok, request}
 
   @impl Lemieux.Extension
   def describe(state) do
