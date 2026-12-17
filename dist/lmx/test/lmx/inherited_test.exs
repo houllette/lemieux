@@ -64,6 +64,7 @@ defmodule Lmx.InheritedTest do
     end)
   end
 
+  @tag :unix
   @tag :tmp_dir
   test "only a standalone version query defaults to lazy module loading", %{tmp_dir: dir} do
     bin = Path.join(dir, "bin")
