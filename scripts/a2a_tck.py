@@ -92,6 +92,11 @@ def main():
         methods[method.name] = rpc
     server = grpc.server(ThreadPoolExecutor(max_workers=16))
     server.add_generic_rpc_handlers((grpc.method_handlers_generic_handler(service.full_name, methods),))
+    if sys.argv[2] == "sdk":
+        import asyncio
+        import a2a_tls
+        asyncio.run(a2a_tls.run(server, backend.port))
+        return
     port = server.add_insecure_port("127.0.0.1:0")
     server.start()
     print(port, flush=True)

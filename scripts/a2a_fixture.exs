@@ -52,7 +52,7 @@ defmodule Lemieux.A2AFixture do
           route(verb, target, body, headers, opts ++ signing)
       end)
 
-    {port, authority} = listener(url, python, kit)
+    {port, url, authority, ca} = listener(url, python, kit)
     interfaces = [{:jsonrpc, url <> "/rpc"}, {:http_json, url <> "/rest"}, {:grpc, authority}]
 
     try do
@@ -60,8 +60,11 @@ defmodule Lemieux.A2AFixture do
       Agent.update(fixture, &%{&1 | server: server})
 
       try do
-        if Enum.all?(@variants, &(&1 not in args)), do: smoke(interfaces)
-        if kit == :sdk, do: sdk(python, url, public), else: check(python, kit, url, control, args)
+        if Enum.all?(@variants, &(&1 not in args)), do: smoke(interfaces, ca)
+
+        if kit == :sdk,
+          do: sdk(python, url, public, ca),
+          else: check(python, kit, url, control, args)
       after
         GenServer.stop(server)
       end
@@ -84,8 +87,8 @@ defmodule Lemieux.A2AFixture do
 
   defp signing(_), do: {nil, []}
 
-  defp sdk(python, url, public) do
-    {output, 0} = System.cmd(python, ["scripts/a2a_sdk_smoke.py", url, public])
+  defp sdk(python, url, public, ca) do
+    {output, 0} = System.cmd(python, ["scripts/a2a_sdk_smoke.py", url, public, ca])
     %{"card" => card, "public" => raw_key, "version" => version} = JSON.decode!(output)
     key = Base.decode64!(raw_key)
 
@@ -127,12 +130,19 @@ defmodule Lemieux.A2AFixture do
     port =
       Port.open(
         {:spawn_executable, python},
-        [:binary, :exit_status, {:line, 1024}, args: ["scripts/a2a_tck.py", url, to_string(kit)]]
+        [:binary, :exit_status, {:line, 8192}, args: ["scripts/a2a_tck.py", url, to_string(kit)]]
       )
 
     receive do
-      {^port, {:data, {:eol, number}}} -> {port, "127.0.0.1:" <> String.trim(number)}
-      {^port, {:exit_status, status}} -> raise "gRPC listener exited with #{status}"
+      {^port, {:data, {:eol, fields}}} when kit == :sdk ->
+        %{"grpc" => grpc, "https" => https, "ca" => ca} = JSON.decode!(fields)
+        {port, "https://127.0.0.1:#{https}", "https://127.0.0.1:#{grpc}", ca}
+
+      {^port, {:data, {:eol, number}}} ->
+        {port, url, "127.0.0.1:" <> String.trim(number), nil}
+
+      {^port, {:exit_status, status}} ->
+        raise "gRPC listener exited with #{status}"
     after
       10_000 -> raise "gRPC listener unavailable"
     end
@@ -200,13 +210,30 @@ defmodule Lemieux.A2AFixture do
     end
   end
 
-  defp smoke(interfaces) do
+  defp smoke(interfaces, ca) do
     {:ok, card} = A2A.card(node())
     true = card.interfaces == interfaces
 
     for {binding, address} <- interfaces do
-      url = if binding == :grpc, do: "http://" <> address, else: address
+      url = if binding == :grpc and is_nil(ca), do: "http://" <> address, else: address
       opts = [binding: binding, timeout: 5_000, error_format: :structured]
+
+      opts =
+        if ca do
+          # An HTTP/2 pool reconnects after a rejected handshake and may
+          # report the deadline. The successful request below uses the same
+          # endpoint and the fixture CA as its only extra trust anchor.
+          IO.puts("Checking rejection of the untrusted #{binding} certificate")
+
+          {:error, %{kind: reason}} =
+            A2A.task(url, "untrusted", Keyword.put(opts, :timeout, 1_500))
+
+          true = reason == :transport or (binding == :grpc and reason == :deadline)
+          Keyword.put(opts, :tls, cacerts: [Base.decode64!(ca)])
+        else
+          opts
+        end
+
       {:error, %{reason: "TASK_NOT_FOUND"}} = A2A.task(url, "absent", opts)
       {:ok, _} = A2A.extended_card(url, opts)
       {:ok, %{state: :completed} = done} = A2A.ask(url, "hello", [stream: self()] ++ opts)

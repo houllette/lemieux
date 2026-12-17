@@ -12,6 +12,10 @@ defmodule Lemieux.A2A.Transport.HTTP do
   `:push_config` and `:return_immediately`. All operations accept `:headers`,
   `:auth` (Req authentication), `:timeout`, `:max_response_bytes` and
   `:max_frame_bytes`. Redirects and automatic retries are disabled.
+  For private CAs and mutual TLS, `:tls` accepts `:cacerts` or `:cacertfile`
+  and client `:certfile` and `:keyfile` on HTTPS endpoints. Peer verification
+  stays enabled. Use a dedicated `:finch` pool instead for host-managed
+  configuration. The pool must support HTTP/2 for gRPC.
   """
 
   @behaviour Lemieux.A2A.Transport

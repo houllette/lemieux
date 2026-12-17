@@ -7,6 +7,7 @@ in-memory keys. The Elixir host supplies loopback addresses for every binding.
 import asyncio
 import base64
 import json
+import ssl
 import sys
 from importlib.metadata import version
 
@@ -79,7 +80,7 @@ async def exercise(transport, binding, verify):
     print(f"Python SDK passed all 11 operations over {binding}", file=sys.stderr)
 
 
-async def main(url, encoded_public):
+async def main(url, encoded_public, encoded_ca):
     key = Ed25519PublicKey.from_public_bytes(base64.b64decode(encoded_public))
 
     def trusted_key(kid, jku):
@@ -87,18 +88,21 @@ async def main(url, encoded_public):
         return key
 
     verify = create_signature_verifier(trusted_key, ["EdDSA"])
+    ca = ssl.DER_cert_to_PEM_cert(base64.b64decode(encoded_ca))
+    context = ssl.create_default_context(cadata=ca)
     async with httpx.AsyncClient(timeout=10, headers={"A2A-Version": "1.0"},
-                                 trust_env=False) as http:
+                                 trust_env=False, verify=context) as http:
         card_json = (await http.get(url + "/.well-known/agent-card.json")).json()
         card = ParseDict(card_json, types.AgentCard(), ignore_unknown_fields=False)
         verify(card)
         addresses = {entry.protocol_binding: entry.url for entry in card.supported_interfaces}
         assert addresses["JSONRPC"] == url + "/rpc"
         assert addresses["HTTP+JSON"] == url + "/rest"
-        assert addresses["GRPC"].startswith("127.0.0.1:")
+        assert addresses["GRPC"].startswith("https://127.0.0.1:")
         await exercise(JsonRpcTransport(http, card, addresses["JSONRPC"]), "JSONRPC", verify)
         await exercise(RestTransport(http, card, addresses["HTTP+JSON"]), "HTTP+JSON", verify)
-        async with grpc.aio.insecure_channel(addresses["GRPC"]) as channel:
+        credentials = grpc.ssl_channel_credentials(root_certificates=ca.encode("ascii"))
+        async with grpc.aio.secure_channel(addresses["GRPC"].removeprefix("https://"), credentials) as channel:
             await exercise(GrpcTransport(channel, card), "GRPC", verify)
         failure = await http.post(url + "/rpc", json={"jsonrpc": "2.0", "id": "missing",
                                   "method": "GetTask", "params": {"id": "missing"}})

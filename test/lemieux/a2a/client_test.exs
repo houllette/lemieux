@@ -205,6 +205,24 @@ defmodule Lemieux.A2A.ClientTest do
     refute_receive {:request, _, _, _, _}, 20
   end
 
+  test "tenant and TLS policy cannot be overridden by request data", %{url: url} do
+    for opts <- [[], [tenant: "pinned"]] do
+      assert {:error, %Error{kind: :invalid_request}} =
+               A2A.list(url, %{"tenant" => "injected"}, [error_format: :structured] ++ opts)
+    end
+
+    for {address, tls} <- [
+          {url, [certfile: "/private"]},
+          {"https://example.org", [verify: :verify_none]},
+          {"https://example.org", [server_name_indication: :disable]}
+        ] do
+      assert {:error, %Error{kind: :invalid_request}} =
+               A2A.card(address, tls: tls, error_format: :structured)
+    end
+
+    refute_receive {:request, _, _, _, _}, 20
+  end
+
   test "REST errors retain recognized A2A reasons without trusting messages or domains", %{
     url: url
   } do

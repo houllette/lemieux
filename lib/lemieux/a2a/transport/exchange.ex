@@ -4,6 +4,7 @@ defmodule Lemieux.A2A.Transport.Exchange do
   alias Lemieux.A2A.Transport.StreamResponse
 
   @reserved ~w(a2a-version a2a-extensions content-type accept te grpc-encoding grpc-accept-encoding)
+  @tls_options ~w(cacerts cacertfile certfile keyfile)a
   @media %{
     jsonrpc: "application/json",
     http_json: "application/a2a+json",
@@ -27,7 +28,6 @@ defmodule Lemieux.A2A.Transport.Exchange do
   @spec call(url :: String.t(), operation :: atom(), params :: map(), opts :: keyword()) ::
           tuple()
   def call(url, operation, params, opts) do
-    params = if opts[:tenant], do: Map.put(params, "tenant", opts[:tenant]), else: params
     binding = if operation == :card, do: :jsonrpc, else: Keyword.get(opts, :binding, :jsonrpc)
 
     request = %{
@@ -39,7 +39,8 @@ defmodule Lemieux.A2A.Transport.Exchange do
       context_id: get_in(params, ["message", "contextId"])
     }
 
-    with :ok <- Error.check(validate(url, request, params, opts), opts, :invalid_request),
+    with {:ok, params} <- Error.check(route(params, opts[:tenant]), opts, :invalid_request),
+         :ok <- Error.check(validate(url, request, params, opts), opts, :invalid_request),
          {:ok, http} <- Error.check(encode(url, request, params), opts, :invalid_request),
          {:ok, response} <- execute(http, request, opts),
          :ok <- success(response, request, opts) do
@@ -47,10 +48,31 @@ defmodule Lemieux.A2A.Transport.Exchange do
     end
   end
 
+  # Caller-supplied filters and configs must not change the selected interface.
+  defp route(%{"tenant" => other}, tenant) when other != tenant,
+    do: {:error, "tenant does not match the selected interface"}
+
+  defp route(params, nil), do: {:ok, Map.delete(params, "tenant")}
+  defp route(params, tenant), do: {:ok, Map.put(params, "tenant", tenant)}
+
+  defp tls?(url, opts) do
+    case Keyword.fetch(opts, :tls) do
+      :error ->
+        true
+
+      {:ok, tls} ->
+        URI.parse(url).scheme == "https" and not Keyword.has_key?(opts, :finch) and
+          Keyword.keyword?(tls) and Keyword.drop(tls, @tls_options) == []
+    end
+  end
+
   defp validate(url, request, params, opts) do
     cond do
       not valid_url?(url) ->
         {:error, "invalid agent endpoint"}
+
+      not tls?(url, opts) ->
+        {:error, "TLS options require HTTPS and a supported trust or client certificate setting"}
 
       not Map.has_key?(@media, request.binding) ->
         {:error, "unsupported protocol binding"}
@@ -104,8 +126,7 @@ defmodule Lemieux.A2A.Transport.Exchange do
          [
            method: :post,
            url: String.trim_trailing(url, "/") <> GRPC.path(op),
-           body: GRPC.frame(encoded),
-           connect_options: [protocols: [:http2]]
+           body: GRPC.frame(encoded)
          ]}
 
       {:error, :unavailable} ->
@@ -134,13 +155,34 @@ defmodule Lemieux.A2A.Transport.Exchange do
           compressed: false,
           decode_body: false,
           into: into
-        ] ++ Keyword.take(opts, [:auth, :finch])
+        ] ++ Keyword.take(opts, [:auth]) ++ connection(request.binding, opts)
 
     case bounded_request(options, timeout) do
       {:ok, _} = ok -> ok
       {:error, :deadline} -> Error.fail(opts, :deadline, "agent request timed out")
       {:error, %{reason: :timeout}} -> Error.fail(opts, :deadline, "agent request timed out")
       _ -> Error.fail(opts, :transport, "could not reach agent endpoint")
+    end
+  end
+
+  defp connection(binding, opts) do
+    protocols = if binding == :grpc, do: [protocols: [:http2]], else: []
+
+    cond do
+      opts[:finch] ->
+        [finch: opts[:finch]]
+
+      opts[:tls] ->
+        [
+          connect_options:
+            Keyword.put(protocols, :transport_opts, [verify: :verify_peer] ++ opts[:tls])
+        ]
+
+      binding == :grpc ->
+        [connect_options: protocols]
+
+      true ->
+        []
     end
   end
 
