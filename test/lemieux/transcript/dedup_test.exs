@@ -70,6 +70,35 @@ defmodule Lemieux.Transcript.DedupTest do
     assert :ok = Lemieux.RequestSnapshot.verify(expanded.payload)
   end
 
+  test "a live writer shares repeated fields without changing the stored bytes or the reader's view" do
+    first = request()
+    copy = request(@system, JSON.decode!(JSON.encode!(@tools)))
+    refute :erts_debug.same(first.payload["tools"], copy.payload["tools"])
+    harness = Entry.new(:harness_snapshot, %{"tools" => %{"descriptors" => @tools}})
+    previous = [first, harness]
+    {live, stored, writer} = Dedup.append(copy, Dedup.writer(previous))
+    assert :erts_debug.same(first.payload["tools"], live.payload["tools"])
+    assert live == copy
+    assert {expected, _} = Dedup.compact(copy, Dedup.seen(previous))
+    assert Entry.encode!(stored) == Entry.encode!(expected)
+
+    changed = request(@system, [%{"name" => "extra"} | @tools])
+    {^changed, different, writer} = Dedup.append(changed, writer)
+    assert different.payload["tools"] == changed.payload["tools"]
+    {^copy, returned, _writer} = Dedup.append(copy, writer)
+    assert returned == stored
+    assert {:ok, restored} = Dedup.expand_checked(previous ++ [stored, different, returned])
+    assert restored == previous ++ [copy, changed, copy]
+  end
+
+  test "cached keys distinguish integer and floating point values" do
+    first = request(@system, [%{"n" => 1} | @tools])
+    next = request(@system, [%{"n" => 1.0} | @tools])
+    {live, stored, _writer} = Dedup.append(next, Dedup.writer([first]))
+    assert live === next
+    assert stored.payload["tools"] === next.payload["tools"]
+  end
+
   test "a changed value is written in full again" do
     [_first, second] =
       Dedup.compact_all([request(), request(@system <> " And one more rule.")])

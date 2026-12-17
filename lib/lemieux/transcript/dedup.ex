@@ -52,15 +52,24 @@ defmodule Lemieux.Transcript.Dedup do
   @typedoc "Digests of every compactable value already written in full."
   @type seen :: MapSet.t({boolean(), String.t()})
 
-  @doc "The digests written in full by `entries`, which must be expanded."
-  @spec seen(entries :: [Entry.t()]) :: seen()
-  def seen(entries) when is_list(entries) do
-    Enum.reduce(entries, MapSet.new(), fn entry, seen ->
-      entry
-      |> candidates()
-      |> Enum.reduce(seen, fn {_field, key}, seen -> MapSet.put(seen, key) end)
+  # A single previous value for each of the six fields above. The session
+  # already retains these immutable terms in its entries. Sharing them keeps
+  # a live transcript from growing by a whole catalog on every tool call.
+  # Never put a host tool or its executor in this table, only committed data.
+  @opaque writer :: {seen(), map()}
+
+  @doc false
+  @spec writer(entries :: [Entry.t()]) :: writer()
+  def writer(entries) do
+    Enum.reduce(entries, {MapSet.new(), %{}}, fn entry, writer ->
+      {_live, _stored, writer} = append(entry, writer)
+      writer
     end)
   end
+
+  @doc "The digests written in full by `entries`, which must be expanded."
+  @spec seen(entries :: [Entry.t()]) :: seen()
+  def seen(entries) when is_list(entries), do: elem(writer(entries), 0)
 
   @doc """
   The form of `entry` to write, given the digests already written in full.
@@ -70,19 +79,44 @@ defmodule Lemieux.Transcript.Dedup do
   """
   @spec compact(entry :: Entry.t(), seen :: seen()) :: {Entry.t(), seen()}
   def compact(%Entry{} = entry, seen) do
-    {payload, seen, compacted?} =
-      entry
-      |> candidates()
-      |> Enum.reduce({entry.payload, seen, false}, fn {field, {_, digest} = key},
-                                                      {payload, seen, any?} ->
-        if entry.v == @expanded_version and reusable?(seen, key),
-          do: {Map.put(payload, field, %{@ref_key => digest}), seen, true},
-          else: {payload, MapSet.put(seen, key), any?}
-      end)
+    {_live, stored, {seen, _previous}} = append(entry, {seen, %{}})
+    {stored, seen}
+  end
 
-    if compacted?,
-      do: {%{entry | payload: payload, v: Entry.compacted_version()}, seen},
-      else: {entry, seen}
+  @doc false
+  @spec append(entry :: Entry.t(), writer :: writer()) :: {Entry.t(), Entry.t(), writer()}
+  def append(%Entry{type: type} = entry, writer) when is_map_key(@fields, type) do
+    # Check eligibility against all previous writes even on a cache hit.
+    # A later cross-type collision can make a formerly safe reference unsafe.
+    Enum.reduce(Map.fetch!(@fields, type), {entry, entry, writer}, &field/2)
+  end
+
+  def append(entry, writer), do: {entry, entry, writer}
+
+  defp field(field, {%Entry{type: type} = live, stored, {seen, previous}} = acc) do
+    value = Map.get(live.payload, field)
+    slot = {type, field}
+
+    case previous do
+      %{^slot => {shared, key}} when shared === value ->
+        live = %{live | payload: Map.put(live.payload, field, shared)}
+        reference(field, key, live, stored, seen, previous)
+
+      _miss ->
+        case candidate(value) do
+          nil -> acc
+          key -> reference(field, key, live, stored, seen, Map.put(previous, slot, {value, key}))
+        end
+    end
+  end
+
+  defp reference(field, {_, digest} = key, live, stored, seen, previous) do
+    if live.v == @expanded_version and reusable?(seen, key) do
+      payload = Map.put(stored.payload, field, %{@ref_key => digest})
+      {live, %{stored | payload: payload, v: Entry.compacted_version()}, {seen, previous}}
+    else
+      {live, stored, {MapSet.put(seen, key), previous}}
+    end
   end
 
   # Version 5 hashes raw strings but JSON-encodes other values. A prompt
@@ -94,7 +128,12 @@ defmodule Lemieux.Transcript.Dedup do
   @doc "Compacts a whole run of entries written together, oldest first."
   @spec compact_all(entries :: [Entry.t()]) :: [Entry.t()]
   def compact_all(entries) when is_list(entries) do
-    {compacted, _seen} = Enum.map_reduce(entries, MapSet.new(), &compact/2)
+    {compacted, _writer} =
+      Enum.map_reduce(entries, writer([]), fn entry, writer ->
+        {_live, stored, writer} = append(entry, writer)
+        {stored, writer}
+      end)
+
     compacted
   end
 
@@ -187,25 +226,8 @@ defmodule Lemieux.Transcript.Dedup do
     end
   end
 
-  # The fields of `entry` large enough to be worth a reference, whole values
-  # only: a reference inside a reference-able value would make one field's
-  # meaning depend on another's.
-  defp candidates(%Entry{type: type, payload: payload}) when is_map_key(@fields, type) do
-    @fields
-    |> Map.fetch!(type)
-    |> Enum.flat_map(&candidate(&1, Map.get(payload, &1)))
-  end
-
-  defp candidates(_entry), do: []
-
-  defp candidate(_field, %{@ref_key => _digest}), do: []
-
-  defp candidate(field, value) do
-    case key(value) do
-      nil -> []
-      key -> [{field, key}]
-    end
-  end
+  defp candidate(%{@ref_key => _digest}), do: nil
+  defp candidate(value), do: key(value)
 
   defp key(nil), do: nil
   defp key(value) when is_binary(value), do: key(true, value)
