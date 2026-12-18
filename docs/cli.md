@@ -1012,7 +1012,11 @@ value applies.
 `lmx explain` shows the limits in effect under `settings`.
 
 - `max_turns` (default 400) bounds one prompt's model requests, including its
-  in-turn provider retries. The repeat and cycle guard is independent. A
+  in-turn provider retries and any progress review. A suspected cycle
+  can trigger one tool-free review per prompt with the selected model.
+  It requires a price estimate of at most $0.10, allows 512 output tokens
+  and times out after ten seconds. Clear progress allows up to three more
+  requests within the existing limits while the repetition continues. A
   turn that reaches the ceiling reports the used and allowed request counts.
   A late result whose continuation shares a spent allowance stays in the
   session for your next prompt. For a larger task, reopen with

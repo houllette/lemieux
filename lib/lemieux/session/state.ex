@@ -65,7 +65,8 @@ defmodule Lemieux.Session.State.Wave do
             tool_batches: [],
             last_wave: nil,
             repeats: 0,
-            recent_calls: []
+            recent_calls: [],
+            review_until: nil
 end
 
 defmodule Lemieux.Session.State.Evidence do

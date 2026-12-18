@@ -107,7 +107,7 @@ defmodule Lemieux.Messages do
   @callback stuck(repeats :: pos_integer()) :: String.t()
 
   @doc """
-  Why the loop stopped: most of the last `calls` tool calls repeated an
+  Why the loop stopped: at least half of the last `calls` tool calls repeated an
   earlier one, answer and all — the alternating loop identical rounds never
   catch.
   """
@@ -245,7 +245,7 @@ defmodule Lemieux.Messages do
 
   @impl true
   def cycling(calls) do
-    "stopped because most of the last #{calls} calls repeated an earlier call " <>
+    "stopped because at least half of the last #{calls} calls repeated an earlier call " <>
       "and got the same answer"
   end
 

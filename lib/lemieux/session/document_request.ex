@@ -1,6 +1,7 @@
 defmodule Lemieux.Session.DocumentRequest do
   @moduledoc false
 
+  alias Lemieux.Clock
   alias Lemieux.OpenTelemetry
   alias Lemieux.RequestSnapshot
   alias Lemieux.Session.Accounting
@@ -27,7 +28,7 @@ defmodule Lemieux.Session.DocumentRequest do
 
     with true <- available?(state),
          {:ok, %{revision: ^revision}} <- Document.read(state.reversed_entries, namespace),
-         {:ok, state} <- Accounting.reserve_request(state, request) do
+         {:ok, state} <- Accounting.reserve_request(state, request, opts[:max_estimated_cost_usd]) do
       dispatch(state, from, namespace, revision, request, build, opts)
     else
       false -> {:reply, {:error, :busy}, state}
@@ -86,7 +87,8 @@ defmodule Lemieux.Session.DocumentRequest do
       end)
 
     timer =
-      Process.send_after(
+      Clock.send_after(
+        state.clock,
         session,
         {:document_timeout, ref},
         Keyword.get(opts, :timeout_ms, 30_000)
@@ -137,7 +139,7 @@ defmodule Lemieux.Session.DocumentRequest do
 
   def finish(state, returned) do
     pending = state.document_request
-    Process.cancel_timer(pending.timer)
+    Clock.cancel(state.clock, pending.timer)
     result = outcome(pending, returned)
     value = build(pending.build, result)
     # A missing price never becomes free after resume. Even a crash or invalid
@@ -153,8 +155,20 @@ defmodule Lemieux.Session.DocumentRequest do
     state = Core.append(state, {:extension_state, stored, usage})
     # This usage changes cumulative spend, not the current conversation's
     # measured context position. Consumers refresh from the durable entry.
-    GenServer.reply(pending.from, reply)
-    %{state | document_request: nil}
+    deliver(%{state | document_request: nil}, pending.from, reply, returned)
+  end
+
+  # Internal reviews have a continuation in place of a blocked caller.
+  # Cancellation owns the terminal event, so checkpoint the receipt above
+  # without restarting the loop or emitting a second stop.
+  defp deliver(state, resume, _reply, {:error, :cancelled}) when is_function(resume, 2), do: state
+
+  defp deliver(state, resume, reply, _returned) when is_function(resume, 2),
+    do: resume.(state, reply)
+
+  defp deliver(state, from, reply, _returned) do
+    GenServer.reply(from, reply)
+    state
   end
 
   defp checkpoint({:ok, value}, %{revision: revision}, %{revision: revision} = pending),

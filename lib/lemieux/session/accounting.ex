@@ -40,14 +40,25 @@ defmodule Lemieux.Session.Accounting do
          do: JobBudget.check(state.job_budget, estimate, 1)
   end
 
-  def reserve_request(state, request) do
-    estimate = estimate(state, request)
+  def reserve_request(state, request, limit \\ nil) do
+    estimate =
+      if is_nil(limit),
+        do: estimate(state, request),
+        else: Provider.reservation(state.provider, request)
 
-    with :ok <- session_budget(state, request.model, estimate),
+    with :ok <- within_limit(estimate, limit),
+         :ok <- session_budget(state, request.model, estimate),
          {:ok, lease} <- JobBudget.reserve(state.job_budget, estimate, 1) do
       {:ok, checkpoint_job(%{state | job_lease: lease, request_estimate: estimate})}
     end
   end
+
+  defp within_limit(_estimate, nil), do: :ok
+
+  defp within_limit(estimate, limit)
+       when is_number(estimate) and estimate >= 0 and estimate <= limit, do: :ok
+
+  defp within_limit(_estimate, _limit), do: {:error, :estimate_unavailable_or_too_high}
 
   defp estimate(%{max_cost_usd: nil, job_budget: nil}, _request), do: 0
   defp estimate(state, request), do: Provider.reservation(state.provider, request)

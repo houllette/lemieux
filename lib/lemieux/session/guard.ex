@@ -26,13 +26,29 @@ defmodule Lemieux.Session.Guard do
       one with the same answer. That is the alternating loop (`a, b, a, b, …`)
       which is never the same round twice, so the first rule never fires on
       it, and it is the loop a weaker model actually falls into.
-      `Lemieux.Progress.repeating?/1` is the rule, shared with the check a
+      `Lemieux.Progress.repeating?/1` is the signal, shared with the check a
       delegated child gets.
+
+  The session reviews a suspected cycle before stopping. Repeated reads can
+  surround distinct successful writes. Once per prompt, the selected model
+  gets a tool-free request with the objective, the latest direction and the
+  last six to eight settled calls, including which ones repeated. The
+  provider runs in a supervised task so cancellation still works. A review
+  counts toward the turn, session and shared job budgets. It requires a
+  price estimate of at most $0.10, allows 512 output tokens and times out
+  after ten seconds. An unpriced, refused, inconclusive or failed review
+  leaves the stop in place.
+
+  Clear progress defers the cycle stop for up to three more requests within
+  the existing limits. If the cycle persists or returns after that allowance,
+  it stops. The stuck rule applies throughout. The `lemieux.progress_guard`
+  transcript document records the trigger, verdict and action. A direct
+  `decide/2` call remains a synchronous assessment of the supplied view.
+  Only the session's built-in guard initiates a review.
 
   Asking twice is not the problem — re-running the tests after an edit is
   exactly right — which is why the answer is half of each test, and why a
-  detector keying on the call alone would kill good work. Only after both
-  rules pass does the turn budget count.
+  detector keying on the call alone would kill good work.
 
   Neither rule sees a result that says what it reports on is still in
   progress: `structured_content` whose `"status"` is `running`, `pending`,
@@ -116,15 +132,29 @@ defmodule Lemieux.Session.Guard do
   """
   @callback decide(state :: term(), view :: view()) :: decision()
 
+  # Only the built-in cycling signal is provisional. A host may use
+  # :no_progress for a completely different reason, including an immediate
+  # policy stop. Preserve that decision and the synchronous callback contract.
+  @doc false
+  @spec check(guard :: {module(), term()}, view :: view()) :: decision() | {:review, String.t()}
+  def check({__MODULE__, _state}, view), do: default(view)
+  def check({module, state}, view), do: module.decide(state, view)
+
   @impl true
   def decide(_state, view) do
+    case default(view) do
+      {:review, message} -> {:stop, :no_progress, message}
+      decision -> decision
+    end
+  end
+
+  defp default(view) do
     cond do
       view.repeats >= @max_repeats ->
         {:stop, :no_progress, Messages.render(view.messages, :stuck, [view.repeats])}
 
       Progress.repeating?(view.recent_calls) ->
-        {:stop, :no_progress,
-         Messages.render(view.messages, :cycling, [length(view.recent_calls)])}
+        {:review, Messages.render(view.messages, :cycling, [length(view.recent_calls)])}
 
       view.turns_taken >= view.max_turns ->
         {:stop, :max_turns, Messages.render(view.messages, :turn_budget_spent, [view.max_turns])}

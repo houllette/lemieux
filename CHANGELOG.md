@@ -9,6 +9,10 @@ API.
 
 ## Unreleased
 
+- The progress guard checks suspected cycles for useful work. A tool-free
+  review can allow up to three more requests within the existing budgets.
+  [Review limits](docs/embedding.md#what-the-loop-says-and-when-it-stops) include a $0.10 estimated cost cap.
+
 - Switching providers, models and effort reuses the terminal's model catalog.
   You can keep choosing while the provider looks up the context window.
 

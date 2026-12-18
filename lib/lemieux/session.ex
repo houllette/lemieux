@@ -169,11 +169,11 @@ defmodule Lemieux.Session do
   asks `Lemieux.Session.Guard` whether to go on, handing it what it remembers
   of recent rounds — see `note_wave/2` for why what came back is half of that
   record — and the shipped rule stops at `:no_progress` when three consecutive
-  rounds asked for the same thing and got the same answer, and when half of
-  the last eight calls repeated an earlier one with the same answer, which is
-  the alternating loop (`a, b, a, b, …`) that identical rounds never catch.
-  Those two rules, with the cost and request budgets, are what bound a
-  runaway; `:guard` replaces them. The turn count is only a budget, and it is
+  rounds asked for the same thing and got the same answer. When at least
+  half the recent calls repeated earlier results, the session can ask the
+  selected model for one bounded, tool-free progress review before stopping.
+  See `Lemieux.Session.Guard` for the limits and fallback. The `:guard`
+  option replaces both rules. The turn count is only a budget, and it is
   set high enough that a session working well does not meet it.
 
   ## One request, on somebody's behalf
@@ -468,8 +468,8 @@ defmodule Lemieux.Session do
     * `:guard` — what decides, after each round of tool calls, whether the
       loop goes on: a module implementing `Lemieux.Session.Guard`, or
       `{module, state}`. The default stops a round that has come back the
-      same three times, a window whose calls mostly repeat earlier ones, and
-      a prompt that has spent `:max_turns`. Neither recorded nor restored.
+      same three times, reviews suspected cycles within the remaining
+      budget and enforces `:max_turns`. Neither recorded nor restored.
     * `:hooks` — policy, see `Lemieux.Hooks`.
     * `:cwd` — the directory tools run in, defaulting to the current one.
     * `:environment` — the `Lemieux.Environment` used by bundled tools,
