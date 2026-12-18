@@ -188,6 +188,19 @@ defmodule Lemieux.Extensions.Continuity.CompactionTest do
     GenServer.stop(resumed)
   end
 
+  test "digest-only retention keeps answers produced after a clear", c do
+    script = [Scripted.complete("old"), Scripted.complete("fresh context")] ++ answers(1)
+    {session, provider} = managed(c, script, evidence: :digests)
+    say(session, c.original)
+    assert {:ok, _} = Session.clear(session)
+    say(session, c.unrelated)
+    say(session, "Continue")
+    last = List.last(Scripted.requests(provider))
+    refute input(last) =~ c.original
+    assert input(last) =~ "fresh context"
+    GenServer.stop(session)
+  end
+
   test "a managed cut needs its complete manifest and original summarizer request", c do
     {session, _} = managed(c, answers(4) ++ [Scripted.complete(c.summary)])
     source = say(session, c.original)
@@ -290,12 +303,25 @@ defmodule Lemieux.Extensions.Continuity.CompactionTest do
     say(session, c.task)
     cut(session)
     assert {:error, :stale} = Index.lookup(index, c.scope, [c.key], nil)
+    assert input(hd(Scripted.requests(provider))) =~ c.original
 
     for request <- tl(Scripted.requests(provider)) do
       refute input(request) =~ c.original
       assert Enum.any?(request.entries, &(&1.id == source.id))
     end
 
+    GenServer.stop(session)
+  end
+
+  test "a denied grant prevents a new summary call and leaves the session usable", c do
+    {session, provider} = managed(c, answers(5), authorize: fn _ -> :deny end)
+    for prompt <- ~w(first second third fourth), do: say(session, prompt)
+    assert {:error, :stale_compaction} = Session.compact(session)
+    assert Session.snapshot(session).status == :idle
+    assert summaries(session) == []
+    say(session, c.unrelated)
+    assert length(Scripted.requests(provider)) == 5
+    assert input(List.last(Scripted.requests(provider))) =~ c.unrelated
     GenServer.stop(session)
   end
 

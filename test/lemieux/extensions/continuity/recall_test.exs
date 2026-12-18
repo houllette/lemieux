@@ -13,8 +13,6 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
   setup :setup_host
 
   setup c do
-    index = start_supervised!(Index)
-
     {:ok, policy} =
       Agent.start_link(fn -> %{grant: {:ok, c.scope, "grant-1", nil}, task: :export} end)
 
@@ -25,8 +23,7 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
       if attrs, do: {:keep, c.scope, attrs}, else: :skip
     end
 
-    capture =
-      start_supervised!({Capture, store: c.store, index: index, approve: approve, tools: []})
+    {index, capture} = start_capture(c, approve)
 
     authorize = fn session ->
       if session == c.id, do: Agent.get(policy, & &1.grant), else: :deny
@@ -43,16 +40,20 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
     %{
       index: index,
       capture: capture,
+      approve: approve,
       approvals: approvals,
       policy: policy,
       options: [authorize: authorize, focus: focus, capture: capture]
     }
   end
 
+  @tag :disk_index
   test "two real cuts and authenticated resume deliver one pinned citation without a memory tool",
        c do
     {source, _} = write(c, c.summary)
-    {session, provider} = reader(c, answers(2))
+    c = restart_capture(c)
+    {session, provider} = reader(c, [Scripted.complete(c.original)])
+    assert {:ok, _} = Capture.recover(c.capture, c.id)
     say(session, c.task)
     [request] = Scripted.requests(provider)
     assert request.tools == []
@@ -79,8 +80,68 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
     assert {:ok, nil} = SourceMemory.receipt(session, "agent_memory.recall")
 
     assert :ok = Index.forget(c.index, c.scope, source.id)
+    GenServer.stop(session)
+    c = restart_capture(c)
+    {session, provider} = reader(c, answers(5))
+    assert {:ok, _} = Capture.recover(c.capture, c.id)
     say(session, c.task)
     assert_miss(session, provider, c.original)
+    assert cut(session) == "ok"
+    for later <- Scripted.requests(provider), do: refute(input(later) =~ c.original)
+
+    last =
+      Session.snapshot(session).entries |> Enum.filter(&(&1.type == :compaction)) |> List.last()
+
+    assert %{"sources" => [], "previous" => nil} = last.payload["provenance"]
+    GenServer.stop(session)
+  end
+
+  test "an authenticated local checkpoint can supply focus without a capture process", c do
+    {session, _} = start(c, answers(5), [capture: nil], subscriber: nil)
+    source = say(session, c.original)
+    row = record(c, session, source)
+    cut(session)
+    GenServer.stop(session)
+
+    {resumed, provider} = reader(c, answers(2), [capture: nil], subscriber: nil)
+    say(resumed, c.task)
+    assert [quote] = injected(hd(Scripted.requests(provider)))
+    assert quote =~ row["revision"]
+    assert verified(resumed)["delivered"]
+    assert :ok = withdraw(c, resumed, source)
+    say(resumed, c.task)
+    assert_miss(resumed, provider, c.original)
+    GenServer.stop(resumed)
+  end
+
+  test "an explicit project batch wins over session focus and keeps its own read grant", c do
+    {source, _} = write(c)
+    {:ok, access} = Agent.start_link(fn -> :allow end)
+    permit = fn _, _, _ -> Agent.get(access, & &1) end
+
+    {:ok, memory} =
+      Memory.new(
+        directory: Path.join(c.tmp_dir, "decisions"),
+        scope: {:project, c.scope},
+        authorize: permit
+      )
+
+    {:ok, row} =
+      Memory.record(memory, {c.id, source}, %{key: "export.mode", excerpt: "use amber"})
+
+    project = [mode: :project, memory: memory, recall_keys: ["export.mode"]]
+    {session, provider} = reader(c, answers(2), agent_memory: project)
+    say(session, c.task)
+    assert [quote] = injected(hd(Scripted.requests(provider)))
+    assert quote =~ row["revision"]
+    assert quote =~ "export.mode"
+    refute quote =~ c.key
+    assert verified(session)["reason"] == "explicit_keys"
+
+    Agent.update(access, fn _ -> :deny end)
+    say(session, c.task)
+    assert_miss(session, provider, c.original)
+    assert verified(session)["outcome"] == "unauthorized"
     GenServer.stop(session)
   end
 
@@ -148,6 +209,22 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
     say(session, c.task)
     assert_miss(session, provider, c.original)
     refute_receive {:selected, _}, 30
+    GenServer.stop(session)
+  end
+
+  test "an answer that echoed an injection cannot carry the old grant into a new request", c do
+    write(c, c.summary)
+    {session, provider} = reader(c, [Scripted.complete(c.original)] ++ answers(2))
+    say(session, c.task)
+    assert [_] = injected(hd(Scripted.requests(provider)))
+    Agent.update(c.policy, &%{&1 | grant: {:ok, c.scope, "replacement", nil}})
+
+    say(session, c.unrelated)
+    assert_miss(session, provider, c.original)
+    say(session, c.task)
+    last = List.last(Scripted.requests(provider))
+    assert [_] = injected(last)
+    assert length(:binary.matches(input(last), c.original)) == 1
     GenServer.stop(session)
   end
 
@@ -417,6 +494,29 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
     GenServer.stop(session)
   end
 
+  test "a combined project tool can deliver a live result but cannot replay it after withdrawal",
+       c do
+    {:ok, memory} =
+      Memory.new(directory: Path.join(c.tmp_dir, "decisions"), scope: {:project, c.scope})
+
+    source = Entry.new(:user, %{"text" => c.original})
+    {:ok, _} = Memory.record(memory, {"previous", source}, %{key: c.key, excerpt: c.original})
+    args = %{"action" => "recall", "key" => c.key, "lifetime" => "project"}
+
+    calls =
+      [Scripted.tool_call("live", "agent_memory", args), Scripted.complete(c.original)] ++
+        answers(5)
+
+    {session, provider} = start(c, calls, agent_memory: [mode: :project, memory: memory])
+    say(session, c.unrelated)
+    assert input(List.last(Scripted.requests(provider))) =~ c.original
+    :ok = Memory.forget(memory, c.key, source.id)
+    say(session, c.unrelated)
+    cut(session)
+    for later <- Enum.drop(Scripted.requests(provider), 2), do: refute(input(later) =~ c.original)
+    GenServer.stop(session)
+  end
+
   test "large original and hook-added tool results never reach the lookup worker", c do
     parent = self()
     write(c)
@@ -471,6 +571,23 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
         Harness.assemble(Harness.new(), pair)
       end
     end
+  end
+
+  defp start_capture(c, approve) do
+    opts = if c[:disk_index], do: [path: Path.join(c.tmp_dir, "index")], else: []
+    index = start_supervised!({Index, opts})
+
+    capture =
+      start_supervised!({Capture, store: c.store, index: index, approve: approve, tools: []})
+
+    {index, capture}
+  end
+
+  defp restart_capture(c) do
+    stop_supervised!(Capture)
+    stop_supervised!(Index)
+    {index, capture} = start_capture(c, c.approve)
+    %{c | index: index, capture: capture, options: Keyword.put(c.options, :capture, capture)}
   end
 
   defp write(c, summary \\ "Export discussed") do

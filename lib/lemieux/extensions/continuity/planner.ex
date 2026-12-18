@@ -67,21 +67,24 @@ defmodule Lemieux.Extensions.Continuity.Planner do
     )
   end
 
-  defp query(entries, ctx, policy) do
-    trigger = entries |> Enum.reverse() |> Enum.find(&(&1.type == :user))
+  defp query(entries, %{prompt_entry: %{id: id}} = ctx, policy) do
+    case Enum.find(Enum.reverse(entries), &(&1.type == :user)) do
+      %{id: ^id} = trigger -> input(trigger, ctx, policy.keys)
+      _ -> :skip
+    end
+  end
 
-    cond do
-      is_nil(trigger) or is_nil(ctx.prompt_entry) or trigger.id != ctx.prompt_entry.id ->
-        :skip
+  defp query(_, _, _), do: :skip
 
-      policy.keys != [] ->
-        if ctx.original_entry?.(trigger), do: :explicit, else: :skip
+  defp input(%{meta: %{"continuity_withheld" => true}}, _, _), do: :skip
 
-      true ->
-        case Retrieval.query(trigger, ctx) do
-          {:ok, text} -> {:ok, :binary.copy(text)}
-          :skip -> :skip
-        end
+  defp input(trigger, ctx, [_ | _]),
+    do: if(ctx.original_entry?.(trigger), do: :explicit, else: :skip)
+
+  defp input(trigger, ctx, []) do
+    case Retrieval.query(trigger, ctx) do
+      {:ok, text} -> {:ok, :binary.copy(text)}
+      :skip -> :skip
     end
   end
 

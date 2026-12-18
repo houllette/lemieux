@@ -5,6 +5,7 @@ defmodule Lemieux.Extensions.Continuity.Dependencies do
   alias Lemieux.Extensions.AgentMemory.Storage
   alias Lemieux.Extensions.Continuity.Redaction
   alias Lemieux.Extensions.SourceMemory
+  alias Lemieux.Memory
   alias Lemieux.Session.Document
 
   @spec collect(recent :: [Entry.t()], session_id :: String.t(), captured :: map()) ::
@@ -18,6 +19,34 @@ defmodule Lemieux.Extensions.Continuity.Dependencies do
   defp merge(:withheld, _), do: :withheld
   defp merge(_, :withheld), do: :withheld
   defp merge(first, second), do: first ++ second
+
+  # The durable grant can retire one key without retiring all the others.
+  # Recheck exact live revisions under that grant. An empty slot after a
+  # withdrawal must still identify the affected original and its answers.
+  @spec project(refs :: map(), checks :: {Memory.t(), [map()]} | nil) :: map()
+  def project(refs, nil), do: refs
+
+  def project(refs, {memory, claims}) do
+    Enum.reduce(claims, refs, fn claim, acc ->
+      ref = check_project(memory, claim)
+      Map.update(acc, claim["entry_id"], ref, &merge(&1, ref))
+    end)
+  end
+
+  defp check_project(memory, %{"key" => key, "entry_id" => id} = claim) do
+    with {:ok, [%{"entry_id" => ^id, "revision" => revision}]} <- Memory.recall(memory, [key]),
+         true <- claim["revision"] in [nil, revision] do
+      [
+        Map.merge(claim, %{
+          "store" => "project",
+          "scope" => Memory.scope(memory),
+          "revision" => revision
+        })
+      ]
+    else
+      _ -> :withheld
+    end
+  end
 
   # The newest checkpoint decides validity. Earlier checkpoints identify
   # retired sources even after pruning has discarded their fingerprints.
@@ -73,9 +102,13 @@ defmodule Lemieux.Extensions.Continuity.Dependencies do
   # assistant may echo it again in prose. Follow the request that actually
   # produced each answer. Matching words would miss paraphrases. Never treat
   # the derived answer itself as a new citation.
-  @spec link_answers(recent :: [Entry.t()], refs :: map(), summaries :: map()) ::
-          map()
-  def link_answers(recent, refs, summaries) do
+  @spec link_answers(
+          recent :: [Entry.t()],
+          refs :: map(),
+          summaries :: map(),
+          grant :: String.t()
+        ) :: map()
+  def link_answers(recent, refs, summaries, grant) do
     cut = Enum.find(recent, &(&1.type == :compaction))
     boundary = cut && cut.payload["to"]
     tail = Enum.take_while(recent, &(&1.type != :fork and &1.id != boundary))
@@ -85,17 +118,15 @@ defmodule Lemieux.Extensions.Continuity.Dependencies do
           into: %{},
           do: {request, id}
 
-    receipts =
-      for %{
-            type: :extension_state,
-            payload: %{"value" => %{"request_id" => request, "sources" => [_ | _]} = receipt}
-          } <- tail,
-          reduce: %{} do
-        acc -> Map.update(acc, request, [receipt], &[receipt | &1])
-      end
-
     entries = Map.new(tail, &{&1.id, &1})
-    inputs = %{answers: answers, receipts: receipts, entries: entries}
+
+    inputs = %{
+      answers: answers,
+      receipts: receipts(recent, answers),
+      entries: entries,
+      grant: grant
+    }
+
     # A retained answer may predate the most recent cut. Use the summary in
     # effect at its own dispatch, including any inherited revisions.
     {linked, _} =
@@ -118,14 +149,33 @@ defmodule Lemieux.Extensions.Continuity.Dependencies do
     linked
   end
 
+  # An injected message is request-local and can reuse its ID on a retry.
+  # Bind it to the actual dispatch, even if a cut split the receipt from the
+  # answer. An already visible source is checked directly by entry ID.
+  defp receipts(recent, answers) do
+    for %{
+          type: :extension_state,
+          payload: %{
+            "value" =>
+              %{
+                "request_id" => id,
+                "context_entry_id" => entry,
+                "sources" => [%{"entry_id" => _} | _]
+              } = receipt
+          }
+        } <- recent,
+        is_binary(entry) and Map.has_key?(answers, id),
+        into: %{},
+        do: {{id, entry}, receipt}
+  end
+
   defp link(%{"id" => id, "entry_ids" => ids} = snapshot, refs, cut, inputs, summaries) do
     if answer = inputs.answers[id] do
       summary = from_summary(snapshot, cut, summaries)
-      delivered = injected(Map.get(inputs.receipts, id, []), snapshot)
 
       sources =
-        Enum.reduce(delivered ++ ids, summary, fn source, acc ->
-          merge(visible(refs[source], inputs.entries[source], snapshot), acc)
+        Enum.reduce(ids, summary, fn source, acc ->
+          merge(dependency(inputs, refs, source, snapshot), acc)
         end)
 
       attach(refs, answer, sources)
@@ -140,6 +190,18 @@ defmodule Lemieux.Extensions.Continuity.Dependencies do
   defp attach(refs, id, :withheld), do: Map.put(refs, id, :withheld)
   defp attach(refs, id, sources), do: Map.put(refs, id, Enum.uniq(sources))
 
+  defp dependency(inputs, refs, source, snapshot) do
+    case inputs.receipts[{snapshot["id"], source}] do
+      nil ->
+        visible(refs[source], inputs.entries[source], snapshot)
+
+      receipt ->
+        if receipt["grant_sha256"] == inputs.grant and SourceMemory.delivered?(receipt, snapshot),
+          do: cited(refs, receipt["sources"]),
+          else: :withheld
+    end
+  end
+
   defp visible(nil, _, _), do: []
 
   defp visible(refs, entry, snapshot) do
@@ -147,6 +209,7 @@ defmodule Lemieux.Extensions.Continuity.Dependencies do
   end
 
   defp from_summary(_, nil, _), do: []
+  defp from_summary(_, %{"summary" => nil}, _), do: []
 
   defp from_summary(snapshot, cut, summaries) do
     # With digest-only request retention, absence of the summary cannot be
@@ -157,10 +220,21 @@ defmodule Lemieux.Extensions.Continuity.Dependencies do
        else: []
   end
 
-  defp injected(receipts, snapshot) do
-    for receipt <- receipts,
-        SourceMemory.delivered?(receipt, snapshot),
-        %{"entry_id" => id} <- receipt["sources"],
-        do: id
+  @spec cited(refs :: map(), rows :: [map()]) :: [map()] | :withheld
+  def cited(_, []), do: :withheld
+
+  def cited(refs, rows) do
+    Enum.reduce_while(rows, [], fn row, acc ->
+      case current(refs, row) do
+        nil -> {:halt, :withheld}
+        ref -> {:cont, [ref | acc]}
+      end
+    end)
   end
+
+  defp current(refs, %{"entry_id" => id, "key" => key, "revision" => revision}) do
+    Enum.find(List.wrap(refs[id]), &match?(%{"key" => ^key, "revision" => ^revision}, &1))
+  end
+
+  defp current(_, _), do: nil
 end

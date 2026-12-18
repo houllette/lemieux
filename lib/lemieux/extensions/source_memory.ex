@@ -372,15 +372,14 @@ defmodule Lemieux.Extensions.SourceMemory do
     with {:ok, context} <- bind(opts.bind, context),
          {:ok, keys, pins} <- selection(opts.select.(trigger, context)),
          true <- valid_keys?(keys),
-         {:ok, scope, epoch, revision} = grant <-
+         {:ok, scope, _epoch, revision} = grant <-
            opts.authorize.(Map.merge(context, %{memory_keys: keys, recall_trigger: trigger})),
          true <- valid_grant?(grant),
          :ok <- check_binding(context[:recall_grant], grant),
          {:ok, records} <- opts.lookup.(scope, keys, revision),
          true <- valid_records?(records, keys, scope, revision),
          :ok <- check_pins(pins, records) do
-      grant = Contract.sha256(JSON.encode!([context.session_id, scope, epoch, revision]))
-      {:ok, grant, records}
+      {:ok, grant_digest(context.session_id, grant), records}
     else
       :skip ->
         {:error, :unqualified}
@@ -418,6 +417,14 @@ defmodule Lemieux.Extensions.SourceMemory do
     do: identifier?(scope) and identifier?(epoch) and (is_nil(revision) or identifier?(revision))
 
   def valid_grant?(_), do: false
+
+  @doc false
+  @spec grant_digest(
+          session_id :: String.t(),
+          binding :: {:ok, String.t(), String.t(), String.t() | nil}
+        ) :: String.t()
+  def grant_digest(session_id, {:ok, scope, epoch, revision}),
+    do: Contract.sha256(JSON.encode!([session_id, scope, epoch, revision]))
 
   defp check_binding(nil, _grant), do: :ok
   defp check_binding(grant, grant), do: :ok

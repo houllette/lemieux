@@ -346,6 +346,8 @@ defmodule Lemieux.Session.Compacting do
 
   # A host can rotate the data a strategy sees. Render the summary and tail
   # against one view so a request cannot contain halves of two projections.
+  @spec render(state :: map(), entries :: [Lemieux.Entry.t()], opts :: keyword()) ::
+          {String.t() | nil, [Lemieux.Entry.t()]}
   def render(state, entries, opts) do
     {module, cstate} = projection(state, entries)
     system = module.with_summary(cstate, state.system, module.summary(cstate, entries))

@@ -73,7 +73,9 @@ The cursor acknowledges a contiguous prefix including skips. A gap, policy
 error, capacity error or interrupted write keeps affected reads pending.
 Use `Capture.ready?/2` or `Capture.lookup/5` with the writer's committed
 sequence, never the worker's own cursor. A cursor can be behind a correction
-the writer already committed. Continuity passes this position automatically.
+the writer already committed. Reads check the cursors before and after the
+index operation. A change to a participating writer withholds the result.
+Continuity passes this position automatically.
 On detach call `Lemieux.Session.unsubscribe(session, worker)` and then
 `Capture.release(worker, session_id)`. The host stops the supervisor when it
 no longer needs the projection.
@@ -130,7 +132,12 @@ Session keys resolve against the captured index when configured, otherwise
 against session memory. An explicit project batch inside `:agent_memory`
 is exclusive with top-level keys and takes priority over focus. A combined
 mount keeps the stricter budgets and the tool's access checks. Automatic
-project search remains a separate AgentMemory configuration.
+project search remains a separate AgentMemory configuration. For a project
+tool already offered by the host, the validity worker can recheck up to
+eight recent tool citations with exact reads under the existing durable
+grant. These checks share the projection deadline. Keep the grant callbacks
+local and independent of the session. Document passages carry their own
+locators and remain under the knowledge source's disclosure policy.
 
 ## Dispatch and revocation
 
@@ -178,6 +185,10 @@ Independent summaries and summary-only configurations keep the strategy's
 ordinary framing. A withdrawn message is replaced as a whole while retaining
 its entry ID and any tool-call pairing. This can withhold other information in
 the same message. Split material with different disclosure rules at capture.
+The first dispatch keeps the current user's instructions even if a retained
+copy has already expired. Answers inherit the sources and grants of the
+summary, tool result or delivered quote they received. A verified redaction
+breaks that dependency for answers generated after withdrawal.
 
 ## Alternatives and compatibility
 
