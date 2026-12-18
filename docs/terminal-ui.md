@@ -939,6 +939,13 @@ the editor, where Enter or Tab saves the revision in its slot and Esc restores
 the original; Alt-U discards it. A cancelled or failed turn leaves the queue
 staged and marks an undelivered steer plainly.
 
+The first prompt stays in the queue until the session accepts it. While it
+is being sent, you can still edit later items. If a notification starts a
+follow-up first, the prompt waits for that turn to finish successfully.
+Only an accepted prompt appears in the transcript and input history. A
+refusal leaves it staged with an error message. Revise it if needed, then
+press Enter on an empty line to retry.
+
 ### Mouse, links and copying
 
 Mouse capture is on by default: drag to select and copy transcript text (the

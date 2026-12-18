@@ -760,8 +760,18 @@ defmodule Lemieux.Session do
   @spec prompt(session :: session(), text :: String.t(), opts :: keyword()) ::
           :ok | {:error, term()}
   def prompt(session, text, opts) when is_binary(text) and is_list(opts) do
-    GenServer.call(session, {:prompt, text, OpenTelemetry.capture_contexts(), opts}, :infinity)
+    GenServer.call(session, prompt_call(text, opts), :infinity)
   end
+
+  # The caller can keep handling events during prompt hooks and reference
+  # expansion. The session replies before emitting the turn's first entry.
+  @doc false
+  @spec prompt_request(session :: pid(), text :: String.t(), opts :: keyword()) ::
+          :gen_server.request_id()
+  def prompt_request(session, text, opts) when is_binary(text) and is_list(opts),
+    do: :gen_server.send_request(session, prompt_call(text, opts))
+
+  defp prompt_call(text, opts), do: {:prompt, text, OpenTelemetry.capture_contexts(), opts}
 
   @doc false
   @spec submit_prompt(session :: session(), text :: String.t(), timeout :: timeout()) ::

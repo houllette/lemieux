@@ -46,6 +46,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
             Flash.show(state, "the session stopped · Enter on an empty line resumes it")}
     end
 
+    defp sending("", %{history: %{queue_failed?: true}, conversation: %{busy?: false}} = state),
+      do: continue_queued(%{state | history: Map.delete(state.history, :queue_failed?)})
+
     defp sending("", state), do: {:noreply, state}
 
     # `a`, `a2`, `always` on a waiting approval card take one of the
@@ -78,9 +81,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
         else: send_input(typed, state)
     end
 
+    defp sending_ordinary(_typed, %{history: %{dispatch: %{}}} = state),
+      do: {:noreply, Flash.show(state, "waiting for the session to accept the prompt")}
+
     defp sending_ordinary(typed, state), do: send_input(typed, state)
 
-    defp send_input("/mcp", state) do
+    defp send_input(typed, state, parsed \\ nil)
+
+    defp send_input("/mcp", state, _parsed) do
       :ok = Editor.replace(state.input, "")
 
       case Conversation.command_decision(Choices.command_policy(state), :mcp_status) do
@@ -108,10 +116,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
-    defp send_input("/mcp " <> _arguments, state), do: send_input("/mcp", state)
+    defp send_input("/mcp " <> _arguments, state, _parsed), do: send_input("/mcp", state)
 
-    defp send_input(typed, state) do
-      {conversation, effects} = conversation_input(state, typed)
+    defp send_input(typed, state, parsed) do
+      {conversation, effects} = parsed || conversation_input(state, typed)
       effects = command_effects(typed, effects)
 
       case Enum.find(effects, &match?({:steer, _text}, &1)) do
@@ -336,7 +344,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # opening question still to be answered (`History.hold/2`).
     @doc false
     @spec continue_queued(TUI.t()) :: reply()
-    def continue_queued(%{history: %{queued: []}} = state), do: {:noreply, state}
+    def continue_queued(%{history: %{queued: [], revising: nil}} = state), do: {:noreply, state}
+    def continue_queued(%{history: %{queue_failed?: true}} = state), do: {:noreply, state}
+    def continue_queued(%{history: %{dispatch: _pending}} = state), do: {:noreply, state}
+    def continue_queued(%{references: %{skill_load: %{}}} = state), do: {:noreply, state}
+
+    def continue_queued(%{resume: %{down: down}} = state) when not is_nil(down),
+      do: {:noreply, state}
 
     def continue_queued(state) do
       if state.conversation.busy? or state.resume.busy? or
@@ -346,23 +360,32 @@ if Code.ensure_loaded?(ExRatatui.App) do
          else: submit_queued(state)
     end
 
-    defp submit_queued(state) do
+    defp submit_queued(%{history: %{revising: 1}} = state),
+      do: {:noreply, History.hold(state, :revision)}
+
+    defp submit_queued(%{history: %{queued: [next | _]}} = state) do
+      case conversation_input(state, next) do
+        {conversation, [{:prompt, _text}] = effects} ->
+          # Keep the head in place, including its untrimmed text. Only the
+          # session's acknowledgement can spend the input and its context.
+          notes = state.conversation.pending_context -- conversation.pending_context
+
+          Effects.run(
+            %{state | conversation: conversation},
+            effects,
+            {:queued, String.trim(next), notes}
+          )
+
+        command ->
+          submit_queued_command(state, next, command)
+      end
+    end
+
+    defp submit_queued_command(state, next, command) do
       draft = Composer.typed_value(state)
-      [next | rest] = state.history.queued
-      state = put_in(state.history.queued, rest)
+      state = %{state | history: History.advance(state.history)}
 
-      state =
-        put_in(
-          state.history.queued_selected,
-          max(min(state.history.queued_selected, length(rest)), 1)
-        )
-
-      state =
-        if state.history.revising,
-          do: put_in(state.history.revising, max(state.history.revising - 1, 1)),
-          else: state
-
-      case sending(next, state) do
+      case send_input(next, state, command) do
         {:noreply, sent} ->
           :ok = Editor.replace(sent.input, draft)
           continue_queued(sent)

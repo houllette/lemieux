@@ -407,8 +407,11 @@ below it.
   after the turn: up to nine, sent in order, one after each successful turn.
   They appear as numbered previews above the input. Alt-1 to Alt-9 selects
   one, Alt-E returns it to the input box for revision, and Alt-U discards it.
-  A cancelled turn keeps the queue; a full queue leaves the current draft
-  alone.
+  A prompt stays first until the session accepts it. If a late result starts
+  a follow-up, the prompt waits for that turn to finish. If the session
+  refuses the prompt, fix the problem and press Enter with an empty input
+  box to retry it. A cancelled turn keeps the queue. A full queue leaves
+  the current draft alone.
 
 ### Mouse, selection and copying
 

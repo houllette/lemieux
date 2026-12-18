@@ -26,6 +26,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Pager
     alias Lemieux.TUI.PlanPanel
     alias Lemieux.TUI.Policy
+    alias Lemieux.TUI.PromptDispatch
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.SessionHydration
     alias Lemieux.TUI.Setup
@@ -397,6 +398,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec session_down(TUI.t(), term()) :: TUI.t()
     def session_down(state, reason) do
       state
+      |> PromptDispatch.cancel()
       |> put_in([Access.key!(:resume), :monitor], nil)
       |> put_in([Access.key!(:resume), :down], reason)
       |> Submission.settle_steer(:not_sent)
@@ -554,7 +556,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec switched(TUI.t(), map(), list(), String.t() | nil) :: TUI.t()
     def switched(state, details, sessions, verb) do
-      state = SkillLoading.cancel(state)
+      state = state |> SkillLoading.cancel() |> PromptDispatch.cancel()
       previous = state.session
 
       if is_pid(previous) and previous != details.session do
@@ -905,6 +907,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     def terminate(_reason, state) do
+      PromptDispatch.cancel(state)
       SkillLoading.cancel(state)
       closed(state)
       release_traps(state)

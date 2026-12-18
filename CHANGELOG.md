@@ -9,6 +9,9 @@ API.
 
 ## Unreleased
 
+- Queued prompts wait for the session to accept them, even when a late
+  subagent result starts a follow-up. If sending fails, Enter on an empty
+  line retries the first prompt.
 - Drag across a draft in the terminal to select and replace text, including
   across wrapped lines. Transcript drags still copy on release.
 - A parent can assign single-file lookups to an optional `scout_light_model`.

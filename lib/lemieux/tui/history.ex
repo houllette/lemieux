@@ -18,8 +18,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @typep reply :: {:noreply, TUI.t()}
 
-    @typedoc "A question a sitting can open with, which the staged queue waits for."
-    @type question :: :trust | :first_run
+    @typedoc "An opening question or a draft revision the staged queue waits for."
+    @type question :: :trust | :first_run | :revision
 
     @doc false
     @spec limit() :: pos_integer()
@@ -231,6 +231,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
            |> put_in([Access.key!(:history), :queued_selected], number)
            |> put_in([Access.key!(:history), :revising], nil)
            |> put_in([Access.key!(:history), :revising_original], nil)
+           |> answered(:revision)
            |> Composer.edited()}
 
         true ->
@@ -271,7 +272,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
         Map.merge(history, Map.take(from, ~w(queued queued_selected revising revising_original)a))
 
     @doc """
-    Holds the staged queue until `question` is answered: `:trust`, the
+    Holds the staged queue until a revision of its first item is finished
+    (`:revision`) or an opening question is answered. These are `:trust`, the
     question about a repository's MCP servers (`Lemieux.TUI.Trust`), or
     `:first_run`, the provider setup (`Lemieux.TUI.FirstRun`).
 
@@ -289,7 +291,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     anything else staged, once no panel holds the keyboard.
     """
     @spec hold(state :: TUI.t(), question :: question()) :: TUI.t()
-    def hold(state, question) when question in [:trust, :first_run],
+    def hold(state, question) when question in [:trust, :first_run, :revision],
       do: put_held(state, Enum.uniq([question | held_for(state.history)]))
 
     @doc """
@@ -341,6 +343,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     def revise_queued(%{history: %{queued: []}} = state), do: {:noreply, state}
 
+    def revise_queued(%{history: %{queued_selected: 1, dispatch: %{queued?: true}}} = state),
+      do: {:noreply, Flash.show(state, "sending queued #1 · wait for the session")}
+
     def revise_queued(state) do
       if String.trim(Composer.typed_value(state)) == "" do
         selected = state.history.queued_selected
@@ -365,8 +370,27 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     def unstage_queued(%{history: %{queued: []}} = state), do: {:noreply, state}
 
+    def unstage_queued(%{history: %{queued_selected: 1, dispatch: %{queued?: true}}} = state),
+      do: {:noreply, Flash.show(state, "sending queued #1 · wait for the session")}
+
+    def unstage_queued(%{history: %{queued_selected: 1, queue_failed?: true}} = state),
+      do:
+        {:noreply,
+         remove_queued(%{state | history: Map.delete(state.history, :queue_failed?)}, 1)}
+
     def unstage_queued(state),
       do: {:noreply, remove_queued(state, state.history.queued_selected)}
+
+    @doc false
+    @spec advance(history :: TUI.history()) :: TUI.history()
+    def advance(%{queued: [_first | rest]} = history) do
+      %{
+        history
+        | queued: rest,
+          queued_selected: max(history.queued_selected - 1, 1),
+          revising: history.revising && max(history.revising - 1, 1)
+      }
+    end
 
     @doc false
     @spec restore_revising(TUI.t()) :: TUI.t()
@@ -381,6 +405,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       |> put_in([Access.key!(:history), :queued_selected], number)
       |> put_in([Access.key!(:history), :revising], nil)
       |> put_in([Access.key!(:history), :revising_original], nil)
+      |> answered(:revision)
     end
 
     defp remove_queued(state, number) do

@@ -156,6 +156,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.PlanInspector
     alias Lemieux.TUI.Pointer
     alias Lemieux.TUI.ProgramStatus
+    alias Lemieux.TUI.PromptDispatch
     alias Lemieux.TUI.PromptPicker
     alias Lemieux.TUI.QuestionInteraction
     alias Lemieux.TUI.QuestionSelection
@@ -1165,6 +1166,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp route_info({:config_reload_notice, session, kind, texts}, %{session: session} = state),
       do: {:noreply, Notices.replace(state, :config_reload, kind, texts)}
+
+    defp route_info(message, %{history: %{dispatch: %{}}} = state),
+      do: {:noreply, PromptDispatch.receive_reply(state, message)}
 
     defp route_info(_message, state), do: {:noreply, state}
 

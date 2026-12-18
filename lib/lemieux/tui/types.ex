@@ -67,8 +67,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
       * `:queued` — up to nine messages staged in send order. They remain
         editable and are never persisted. The selected number is the target
         of Alt+E and Alt+U; Alt+1 through Alt+9 change that selection.
-      * `:held_for` — the opening questions the queue waits for before
-        anything in it is sent; see `Lemieux.TUI.History.hold/2`.
+      * `:dispatch` tracks preparation and the reply to one prompt. While
+        the queue head is being sent it stays in its slot, locked for editing.
+      * `:queue_failed?` holds a refused prompt for an explicit retry.
+      * `:held_for` — opening questions or a revision of the first message
+        can hold the queue. See `Lemieux.TUI.History.hold/2`.
     """
     @type history :: %{
             required(:entries) => [String.t()],
@@ -76,11 +79,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
             required(:draft) => String.t() | nil,
             required(:queued) => [String.t()],
             required(:queued_selected) => pos_integer(),
+            optional(:dispatch) => Lemieux.TUI.PromptDispatch.t(),
+            optional(:queue_failed?) => boolean(),
             required(:revising) => pos_integer() | nil,
             required(:revising_original) => String.t() | nil,
             optional(:file) => Path.t() | nil,
             optional(:global) => [String.t()],
-            optional(:held_for) => [:trust | :first_run]
+            optional(:held_for) => [:trust | :first_run | :revision]
           }
 
     @typedoc """

@@ -1,0 +1,163 @@
+if Code.ensure_loaded?(ExRatatui.App) do
+  defmodule Lemieux.TUI.PromptDispatch do
+    @moduledoc false
+
+    alias Lemieux.Conversation
+    alias Lemieux.Session
+    alias Lemieux.TUI
+    alias Lemieux.TUI.History
+    alias Lemieux.TUI.Transcript
+    alias Lemieux.TUI.Turn
+
+    @type t :: %{
+            session: pid(),
+            queued?: boolean(),
+            notes: [String.t()],
+            waiting: {:prepare, Task.t()} | {:reply, :gen_server.request_id()}
+          }
+
+    @spec start(
+            state :: TUI.t(),
+            text :: String.t(),
+            opts :: keyword(),
+            queued_notes :: [String.t()] | nil
+          ) :: TUI.t()
+    def start(state, text, opts, queued_notes) do
+      session = state.session
+      dispatch = %{session: session, queued?: is_list(queued_notes), notes: queued_notes || []}
+
+      case state.references.before_prompt do
+        nil ->
+          finish(state, dispatch, submit(session, text, opts))
+
+        prepare ->
+          work = fn -> prepare(prepare, session, text, opts) end
+
+          task =
+            case state.resume.task_supervisor do
+              nil -> Task.async(work)
+              supervisor -> Task.Supervisor.async_nolink(supervisor, work)
+            end
+
+          put_in(state.history[:dispatch], Map.put(dispatch, :waiting, {:prepare, task}))
+      end
+    end
+
+    defp submit(session, text, opts) do
+      Session.prompt(session, text, opts)
+    catch
+      :exit, _gone -> {:error, :not_running}
+    end
+
+    # A host callback can exit (for example, a configuration watcher went
+    # away). Report that at this boundary without losing the queued input.
+    defp prepare(callback, session, text, opts) do
+      case callback.(session) do
+        :ok -> {:ok, text, opts}
+        {:error, reason} -> {:error, reason}
+        _other -> {:error, "prompt preparation failed"}
+      end
+    catch
+      _kind, _reason -> {:error, "prompt preparation failed"}
+    end
+
+    @spec receive_reply(state :: TUI.t(), message :: term()) :: TUI.t()
+    def receive_reply(
+          %{history: %{dispatch: %{waiting: {:prepare, task}} = dispatch}} = state,
+          message
+        ),
+        do: prepared(state, dispatch, task.ref, message)
+
+    def receive_reply(
+          %{history: %{dispatch: %{waiting: {:reply, request}} = dispatch}} = state,
+          message
+        ) do
+      case :gen_server.check_response(message, request) do
+        {:reply, result} -> finish(state, dispatch, result)
+        {:error, _gone} -> finish(state, dispatch, {:error, :not_running})
+        :no_reply -> state
+      end
+    end
+
+    @spec cancel(state :: TUI.t()) :: TUI.t()
+    def cancel(%{history: %{dispatch: %{waiting: waiting} = dispatch}} = state) do
+      case waiting do
+        {:prepare, task} -> Task.shutdown(task, :brutal_kill)
+        {:reply, request} -> :gen_server.receive_response(request, 0)
+      end
+
+      finish(state, dispatch, {:error, :cancelled})
+    end
+
+    def cancel(state), do: state
+
+    defp prepared(state, dispatch, ref, {ref, result}) do
+      Process.demonitor(ref, [:flush])
+
+      # Have the session reply to the subscriber directly. A worker forwarding
+      # :busy can be overtaken by :finished, stranding the queue. A forwarded
+      # :ok can even arrive after the answer that should follow its echo.
+      case result do
+        {:ok, text, opts} ->
+          request = Session.prompt_request(dispatch.session, text, opts)
+          put_in(state.history.dispatch.waiting, {:reply, request})
+
+        {:error, _reason} = error ->
+          finish(state, dispatch, error)
+      end
+    end
+
+    defp prepared(state, dispatch, ref, {:DOWN, ref, :process, _pid, _reason}),
+      do: finish(state, dispatch, {:error, "prompt preparation stopped"})
+
+    defp prepared(state, _dispatch, _ref, _message), do: state
+
+    defp finish(state, dispatch, result) do
+      state = %{state | history: Map.delete(state.history, :dispatch)}
+      settle(state, dispatch, result)
+    end
+
+    defp settle(state, %{queued?: true}, :ok) do
+      [typed | _rest] = state.history.queued
+      history = state.history |> History.advance() |> History.record(typed)
+      state = %{state | history: history}
+      state |> Transcript.say(:you, typed) |> started()
+    end
+
+    defp settle(state, _dispatch, :ok), do: started(state)
+
+    defp settle(state, dispatch, {:error, reason}) do
+      conversation = %{
+        state.conversation
+        | busy?: not is_nil(state.turn.started_at),
+          pending_context: state.conversation.pending_context ++ dispatch.notes
+      }
+
+      state = %{state | conversation: conversation}
+
+      cond do
+        dispatch.queued? and reason == :busy ->
+          state
+
+        dispatch.queued? ->
+          Transcript.say(
+            put_in(state.history[:queue_failed?], true),
+            :lmx,
+            "could not send queued #1: #{describe(reason)} · Enter on an empty line retries it"
+          )
+
+        true ->
+          Transcript.say(state, :lmx, "could not send prompt: #{describe(reason)}")
+      end
+    end
+
+    defp started(state) do
+      state
+      |> put_in([Access.key!(:conversation), Access.key!(:busy?)], true)
+      |> Turn.start_processing()
+    end
+
+    defp describe({:hook_denied, reason}), do: Conversation.describe(reason)
+    defp describe(reason), do: Conversation.describe(reason)
+  end
+end
