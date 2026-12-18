@@ -65,6 +65,10 @@ path uses the definition's declared tools. It ignores the personal memory
 default. You can explicitly supply a required set of read-only inputs to a
 definition without adding a tool. See [Named agents](#named-agents).
 
+Embedding hosts can also approve committed sources without a tool call.
+The [session continuity decision](session-continuity.md) explains authority,
+recovery and withdrawal across compaction.
+
 ## Getting a memory back
 
 - **After compaction**, the extension can supply up to two current session
