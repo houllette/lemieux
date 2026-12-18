@@ -9,6 +9,20 @@ API.
 
 ## Unreleased
 
+- The progress guard checks suspected cycles for useful work. A tool-free
+  review can allow up to three more requests within the existing budgets.
+  [Review limits](docs/embedding.md#what-the-loop-says-and-when-it-stops)
+  include a $0.10 estimated cost cap.
+- Switching providers, models and effort reuses the terminal's model catalog.
+  You can keep choosing while the provider looks up the context window.
+  Hosts that read `Session.info/1` immediately after a model change can see
+  an unknown window. To display the resolved size, handle the session's
+  `{:context, context}` event after `{:model_changed, old, new}`.
+- Queued prompts wait for the session to accept them, even when a late
+  subagent result starts a follow-up. If sending fails, Enter on an empty
+  line retries the first prompt.
+- Drag across a draft in the terminal to select and replace text, including
+  across wrapped lines. Transcript drags still copy on release.
 - A parent can assign single-file lookups to an optional `scout_light_model`.
   Broader investigations and independent reviews follow the current parent
   model or an explicit scout or workspace setting. See

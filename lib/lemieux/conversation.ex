@@ -921,7 +921,11 @@ defmodule Lemieux.Conversation do
   # `/provider`, a provider picked in a first-run panel — so a placeholder
   # the conversation started on stops being one (`unchosen/1`).
   def event(conversation, {:model_changed, _old, model}) do
-    {%{conversation | model: model, model_chosen?: true, noted_window?: false},
+    # The new window may still be in flight. Keep usage totals, but do
+    # not show the old model's remaining space under the new model's name.
+    context = %{conversation.context | window: nil, planning_window: nil, fraction: nil}
+
+    {%{conversation | model: model, model_chosen?: true, noted_window?: false, context: context},
      [{:say, "switched to #{model}"}]}
   end
 

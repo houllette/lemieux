@@ -7,21 +7,23 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias ExRatatui.Style
     alias ExRatatui.Widgets.Textarea
 
-    @doc "Moves the caret to a cell in the textarea's visible inner rectangle."
+    @doc "Moves the caret to a visible cell, optionally extending the native selection."
     @spec place_cursor(
             input :: reference(),
             width :: pos_integer(),
             height :: pos_integer(),
             x :: non_neg_integer(),
-            y :: non_neg_integer()
+            y :: non_neg_integer(),
+            mode :: :move | :select
           ) :: :ok
-    def place_cursor(input, width, height, x, y) do
+    def place_cursor(input, width, height, x, y, mode \\ :move) do
       # The NIF exposes neither hit testing nor its viewport offset. Ask its
       # renderer instead: the same editor reference retains the real scroll
       # position and handles word wrapping, tabs and Unicode. Arrow movement
       # preserves the draft and undo history. Work is limited to the visible
       # viewport, rather than walking from the beginning of a long draft.
-      align_grapheme(input, "right")
+      modifiers = if mode == :select, do: ["shift"], else: []
+      align_grapheme(input, "right", modifiers)
       session = CellSession.new(width, height)
 
       widget = %Textarea{
@@ -35,7 +37,24 @@ if Code.ensure_loaded?(ExRatatui.App) do
       try do
         position = caret(session, widget, rect)
         direction = if position > {y, x}, do: "left", else: "right"
-        seek(session, widget, rect, {y, x}, position, direction, width * height * 4 + 1)
+
+        if mode == :move and position == {y, x} do
+          # Even a click at the existing caret must clear a keyboard or
+          # mouse selection. The editor cancels it on plain arrow motion.
+          before = ExRatatui.textarea_cursor(input)
+          ExRatatui.textarea_handle_key(input, "left")
+
+          if ExRatatui.textarea_cursor(input) != before,
+            do: ExRatatui.textarea_handle_key(input, "right")
+        else
+          seek(
+            {session, widget, rect, modifiers},
+            {y, x},
+            position,
+            direction,
+            width * height * 4 + 1
+          )
+        end
       after
         CellSession.close(session)
       end
@@ -43,13 +62,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
       :ok
     end
 
-    defp seek(_session, _widget, _rect, target, target, _direction, _remaining), do: :ok
-    defp seek(_session, _widget, _rect, _target, _position, _direction, 0), do: :ok
+    defp seek(_view, target, target, _direction, _remaining), do: :ok
+    defp seek(_view, _target, _position, _direction, 0), do: :ok
 
-    defp seek(session, widget, rect, target, position, direction, remaining) do
+    defp seek({session, widget, rect, modifiers} = view, target, position, direction, remaining) do
       before = ExRatatui.textarea_cursor(widget.state)
-      ExRatatui.textarea_handle_key(widget.state, direction)
-      align_grapheme(widget.state, direction)
+      ExRatatui.textarea_handle_key(widget.state, direction, modifiers)
+      align_grapheme(widget.state, direction, modifiers)
       next = caret(session, widget, rect)
       after_cursor = ExRatatui.textarea_cursor(widget.state)
 
@@ -62,19 +81,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
         overshot?(direction, next, target, position) ->
           reverse = if direction == "right", do: "left", else: "right"
-          ExRatatui.textarea_handle_key(widget.state, reverse)
-          align_grapheme(widget.state, reverse)
+          ExRatatui.textarea_handle_key(widget.state, reverse, modifiers)
+          align_grapheme(widget.state, reverse, modifiers)
 
           :ok
 
         true ->
-          seek(session, widget, rect, target, next, direction, remaining - 1)
+          seek(view, target, next, direction, remaining - 1)
       end
     end
 
     # The native cursor counts code points. Never leave a click between a
     # base and its combining mark, or inside an emoji sequence.
-    defp align_grapheme(input, direction) do
+    defp align_grapheme(input, direction, modifiers) do
       {row, column} = ExRatatui.textarea_cursor(input)
       text = input |> ExRatatui.textarea_get_value() |> String.split("\n") |> Enum.at(row)
 
@@ -89,7 +108,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       if boundary != column do
         Enum.each(1..abs(boundary - column), fn _ ->
-          ExRatatui.textarea_handle_key(input, direction)
+          ExRatatui.textarea_handle_key(input, direction, modifiers)
         end)
       end
     end

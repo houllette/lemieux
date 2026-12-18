@@ -69,19 +69,9 @@ defmodule Lemieux.Conversation.Command.Provider do
   end
 
   defp select_provider(host, provider) do
-    current = Session.snapshot(host.session).model
     preferred = Map.get(host.preferred_models, provider)
-
-    cond do
-      ModelSpec.provider(current) == provider ->
-        Session.set_provider(host.session, provider)
-
-      preferred in Session.available_models(host.session, provider) ->
-        Session.set_model(host.session, preferred)
-
-      true ->
-        Session.set_provider(host.session, provider)
-    end
+    offered = Map.get(host.models_by_provider, provider)
+    Session.select_provider(host.session, provider, preferred, offered)
   end
 
   defp select_discovered(acc, host, provider) do

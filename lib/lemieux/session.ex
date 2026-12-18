@@ -169,11 +169,11 @@ defmodule Lemieux.Session do
   asks `Lemieux.Session.Guard` whether to go on, handing it what it remembers
   of recent rounds — see `note_wave/2` for why what came back is half of that
   record — and the shipped rule stops at `:no_progress` when three consecutive
-  rounds asked for the same thing and got the same answer, and when half of
-  the last eight calls repeated an earlier one with the same answer, which is
-  the alternating loop (`a, b, a, b, …`) that identical rounds never catch.
-  Those two rules, with the cost and request budgets, are what bound a
-  runaway; `:guard` replaces them. The turn count is only a budget, and it is
+  rounds asked for the same thing and got the same answer. When at least
+  half the recent calls repeated earlier results, the session can ask the
+  selected model for one bounded, tool-free progress review before stopping.
+  See `Lemieux.Session.Guard` for the limits and fallback. The `:guard`
+  option replaces both rules. The turn count is only a budget, and it is
   set high enough that a session working well does not meet it.
 
   ## One request, on somebody's behalf
@@ -232,6 +232,7 @@ defmodule Lemieux.Session do
   alias Lemieux.Session.Mailbox
   alias Lemieux.Session.Notification
   alias Lemieux.Session.Prompts
+  alias Lemieux.Session.Window
   alias Lemieux.Supervisor, as: Sup
   alias Lemieux.Tool
   alias Lemieux.Tool.Profile
@@ -467,8 +468,8 @@ defmodule Lemieux.Session do
     * `:guard` — what decides, after each round of tool calls, whether the
       loop goes on: a module implementing `Lemieux.Session.Guard`, or
       `{module, state}`. The default stops a round that has come back the
-      same three times, a window whose calls mostly repeat earlier ones, and
-      a prompt that has spent `:max_turns`. Neither recorded nor restored.
+      same three times, reviews suspected cycles within the remaining
+      budget and enforces `:max_turns`. Neither recorded nor restored.
     * `:hooks` — policy, see `Lemieux.Hooks`.
     * `:cwd` — the directory tools run in, defaulting to the current one.
     * `:environment` — the `Lemieux.Environment` used by bundled tools,
@@ -760,8 +761,18 @@ defmodule Lemieux.Session do
   @spec prompt(session :: session(), text :: String.t(), opts :: keyword()) ::
           :ok | {:error, term()}
   def prompt(session, text, opts) when is_binary(text) and is_list(opts) do
-    GenServer.call(session, {:prompt, text, OpenTelemetry.capture_contexts(), opts}, :infinity)
+    GenServer.call(session, prompt_call(text, opts), :infinity)
   end
+
+  # The caller can keep handling events during prompt hooks and reference
+  # expansion. The session replies before emitting the turn's first entry.
+  @doc false
+  @spec prompt_request(session :: pid(), text :: String.t(), opts :: keyword()) ::
+          :gen_server.request_id()
+  def prompt_request(session, text, opts) when is_binary(text) and is_list(opts),
+    do: :gen_server.send_request(session, prompt_call(text, opts))
+
+  defp prompt_call(text, opts), do: {:prompt, text, OpenTelemetry.capture_contexts(), opts}
 
   @doc false
   @spec submit_prompt(session :: session(), text :: String.t(), timeout :: timeout()) ::
@@ -878,6 +889,11 @@ defmodule Lemieux.Session do
   part of the turn that produced it, and changing providers between those two
   requests would split one turn across two models. Successful changes are
   persisted as session configuration and restored on resume.
+
+  After a change, the provider's context window is looked up asynchronously.
+  Until the `{:context, context}` event arrives, `info/1` can report an unknown
+  window. The next prompt waits for that lookup, up to five seconds, before
+  planning its request. An explicit `:context_window` takes effect immediately.
   """
   @spec set_model(session :: session(), model :: String.t()) ::
           {:ok, String.t()} | {:error, :busy | term()}
@@ -900,7 +916,22 @@ defmodule Lemieux.Session do
   @spec set_provider(session :: session(), provider :: String.t()) ::
           {:ok, String.t()} | {:error, :busy | term()}
   def set_provider(session, provider) when is_binary(provider),
-    do: GenServer.call(session, {:set_provider, provider})
+    do: select_provider(session, provider, nil, nil)
+
+  @doc false
+  @spec select_provider(
+          session :: session(),
+          provider :: String.t(),
+          preferred :: String.t() | nil,
+          offered :: [String.t()] | nil
+        ) ::
+          {:ok, String.t()} | {:error, term()}
+  def select_provider(session, provider, preferred, offered),
+    do: GenServer.call(session, {:set_provider, provider, preferred, offered})
+
+  @doc false
+  @spec model_options(session :: session()) :: map()
+  def model_options(session), do: GenServer.call(session, :model_options)
 
   @doc "Lists faster service modes for the current model and provider."
   @spec fast_modes(session :: session()) :: [String.t()]
@@ -1761,6 +1792,7 @@ defmodule Lemieux.Session do
   @impl GenServer
   def terminate(reason, state) do
     ContributionRuntime.close(state.contribution_runtime)
+    Window.cancel_lookup(state)
     DocumentRequest.cancel(state, :cancelled)
     Hooks.session_end(state.hooks, reason, Prompts.hook_context(state))
     :ok

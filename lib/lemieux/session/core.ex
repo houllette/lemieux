@@ -23,6 +23,8 @@ defmodule Lemieux.Session.Core do
 
   def busy?(state), do: status(state) == :busy
 
+  def status(%{window_lookup: %{waiting?: true}}), do: :busy
+
   def status(%{
         turn: nil,
         wave: %{tool_tasks: tasks},
@@ -109,7 +111,10 @@ defmodule Lemieux.Session.Core do
       )
 
   def forget_wave(state),
-    do: %{state | wave: %{state.wave | last_wave: nil, repeats: 0, recent_calls: []}}
+    do: %{
+      state
+      | wave: %{state.wave | last_wave: nil, repeats: 0, recent_calls: [], review_until: nil}
+    }
 
   def forget_context_recovery(state) do
     %{

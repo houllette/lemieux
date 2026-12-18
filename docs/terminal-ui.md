@@ -271,6 +271,10 @@ The screen opens with a Habs-coloured marquee (GO HABS GO) and a boot log.
 Supervised tasks discover the workspace and provider and load the bundled model
 catalog. The first catalog lookup can take time even with a local model and
 an explicit context window. Look for **Load model catalog** in the log.
+The `/provider`, `/model` and `/effort` pickers reuse this catalog. After you
+change models the session looks up the new context window in the background.
+You can keep choosing or submit a prompt. The first request waits up to five
+seconds for that lookup, then uses the usual fallback for an unknown window.
 A fresh session refreshes the recent-session list after the composer is ready.
 `--continue` needs the list first so it can choose the right session.
 
@@ -939,6 +943,15 @@ the editor, where Enter or Tab saves the revision in its slot and Esc restores
 the original; Alt-U discards it. A cancelled or failed turn leaves the queue
 staged and marks an undelivered steer plainly.
 
+The first prompt stays in the queue until the session accepts it. While it
+is being sent, you can still edit later items. If a notification starts a
+follow-up first, the prompt waits for that turn to finish successfully.
+Only an accepted prompt appears in the transcript and input history. A
+refusal leaves it staged with an error message. Revise it if needed, then
+press Enter on an empty line to retry. If the session stops, resuming that
+same session in the open terminal keeps the staged prompts for a retry.
+Switching sessions or closing the terminal discards the queue.
+
 ### Mouse, links and copying
 
 Mouse capture is on by default: drag to select and copy transcript text (the
@@ -949,6 +962,11 @@ it; dragging past the top or bottom edge scrolls and keeps selecting, and
 releasing copies the whole range, including the part no longer visible. It is
 linear, not rectangular. The one edit that clears it is a tool result
 replacing the rows its own progress line held.
+
+In the input box, click to place the caret or drag to select draft text.
+The editor highlights the same range that Shift+arrow selects, including
+across soft wraps. Typing replaces it. A drag stays with the pane where it
+started, so releasing a draft selection over the transcript copies nothing.
 
 Clicking and releasing a code snippet copies its source, including an
 unfinished block. Frames and fence labels stay out of the clipboard; tabs,

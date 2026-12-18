@@ -24,6 +24,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Keys
     alias Lemieux.TUI.Lifecycle
     alias Lemieux.TUI.PriorityPicker
+    alias Lemieux.TUI.PromptDispatch
     alias Lemieux.TUI.PromptPicker
     alias Lemieux.TUI.ResumePicker
     alias Lemieux.TUI.Screen
@@ -43,7 +44,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def run(state, effects), do: run(state, effects, nil)
 
     @doc false
-    @spec run(state :: TUI.t(), effects :: list(), typed :: binary() | nil) :: reply()
+    @spec run(
+            state :: TUI.t(),
+            effects :: list(),
+            typed :: binary() | nil | {:queued, binary(), [binary()]}
+          ) :: reply()
     def run(state, effects, typed) do
       Enum.reduce_while(effects, {:noreply, state}, fn
         effect, {:noreply, state} -> run_effect(state, effect, typed)
@@ -77,12 +82,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       effect =
         case effect do
-          {:prompt, text} -> {:prompt, text, prompt_options(text, typed)}
+          {:prompt, text} -> prompt_effect(text, typed)
           other -> other
         end
 
       apply_command_decision(state, effect, decision)
     end
+
+    defp prompt_effect(text, {:queued, typed, notes}),
+      do: {:prompt, text, prompt_options(text, typed), notes}
+
+    defp prompt_effect(text, typed), do: {:prompt, text, prompt_options(text, typed), nil}
 
     defp apply_command_decision(state, effect, :allow) do
       case perform(state, effect) do
@@ -222,6 +232,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp perform(state, :unsteer), do: Submission.unsteer(state)
     defp perform(state, :update), do: Updates.request(state)
 
+    defp perform(%{history: %{dispatch: %{waiting: {:prepare, _task}}}} = state, :cancel) do
+      state = PromptDispatch.cancel(state)
+      if state.conversation.busy?, do: Dispatch.perform(state, host(state), :cancel), else: state
+    end
+
     # Everything else — the session calls, `:say`, `:write` — is the table both
     # front ends share, and `Lemieux.Conversation.Dispatch` performs it through
     # the callbacks in `host/1`. What is above is only what a screen does
@@ -229,24 +244,22 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # come back from the dispatcher untouched, which is right: they are a
     # terminal reprinting its prompt, and a screen redrawn after every message
     # has nothing to do with either.
-    defp perform(%{references: %{before_prompt: prepare}} = state, {:prompt, text, opts})
-         when is_function(prepare, 1) do
-      app = self()
-      session = state.session
+    defp perform(state, {:prompt, text, opts, queued_notes}),
+      do: PromptDispatch.start(state, text, opts, queued_notes)
 
-      work = fn ->
-        :ok = prepare.(session)
-        :ok = Session.prompt(session, text, opts)
-        {:prompt_dispatched, session}
+    # A daemon can answer an earlier /provider long after the person has
+    # selected another model. Only the current attempt may switch the session.
+    defp perform(state, {:set_provider, _provider} = effect) do
+      host = host(state)
+      ref = make_ref()
+
+      run = fn state, work ->
+        state = put_in(state.catalog.discovery_ref, ref)
+        host.run.(state, fn -> {:provider_lookup, ref, work.()} end)
       end
 
-      :ok = start_work(state, answering(app, session, work))
-      react(state, :turn_started)
-    end
-
-    defp perform(state, {:prompt, text, opts}) do
-      :ok = Session.prompt(state.session, text, opts)
-      react(state, :turn_started)
+      state = put_in(state.catalog.discovery_ref, nil)
+      Dispatch.perform(state, %{host | run: run}, effect)
     end
 
     defp perform(state, effect), do: Dispatch.perform(state, host(state), effect)
@@ -279,6 +292,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         clipboard: state.terminal.clipboard,
         discovered: state.catalog.discovered,
         discover: state.catalog.discover,
+        models_by_provider: state.catalog.models_by_provider,
         preferred_models: Choices.selection_preferences(state),
         preferred_efforts: state.catalog.preferred_efforts,
         feedback: Feedback,
@@ -361,12 +375,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp react(state, {:model_set, selected}) do
       state
-      |> Choices.refresh_choices(ModelSpec.provider(selected))
+      |> Choices.selected(selected)
       |> Choices.open_effort_completions()
     end
 
     defp react(state, {:provider_set, selected}),
-      do: Choices.open_model_completions(state, ModelSpec.provider(selected))
+      do: state |> Choices.selected(selected) |> Choices.open_model_completions()
 
     defp react(state, {:fast_mode_set, mode}) do
       %{state | conversation: %{state.conversation | fast_mode: mode, priority: nil}}
@@ -374,7 +388,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp react(state, {:priority_set, tier}), do: put_in(state.conversation.priority, tier)
 
-    defp react(state, {:reasoning_effort_set, _effort}), do: Choices.refresh_choices(state)
+    defp react(state, {:reasoning_effort_set, effort}) do
+      state = put_in(state.catalog.discovery_ref, nil)
+      put_in(state.conversation.reasoning_effort, effort)
+    end
+
     defp react(state, {:tool_statuses, statuses}), do: Choices.put_tool_statuses(state, statuses)
 
     defp react(state, :tools_changed),

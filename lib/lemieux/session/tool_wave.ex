@@ -13,6 +13,8 @@ defmodule Lemieux.Session.ToolWave do
   alias Lemieux.Session.Audit
   alias Lemieux.Session.Compacting
   alias Lemieux.Session.Core
+  alias Lemieux.Session.CycleReview
+  alias Lemieux.Session.Guard
   alias Lemieux.Session.Instrumentation
   alias Lemieux.Session.Prompts
   alias Lemieux.Session.Questions
@@ -497,6 +499,9 @@ defmodule Lemieux.Session.ToolWave do
       :continue ->
         Compacting.continue(state)
 
+      {:review, message} ->
+        CycleReview.check(state, message)
+
       {:stop, reason, message} ->
         stop(state, reason, message)
     end
@@ -506,9 +511,7 @@ defmodule Lemieux.Session.ToolWave do
   # holds the rule; this holds the record it reads, and hands over the
   # messages module so a stop is worded the way the host asked.
   defp guard(state) do
-    {module, gstate} = state.guard
-
-    module.decide(gstate, %{
+    Guard.check(state.guard, %{
       recent_calls: state.wave.recent_calls,
       repeats: state.wave.repeats,
       last_wave: state.wave.last_wave,

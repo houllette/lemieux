@@ -10,6 +10,7 @@ defmodule Lemieux.Session.Catalog do
   alias Lemieux.Session.Compacting
   alias Lemieux.Session.Core
   alias Lemieux.Session.Setup
+  alias Lemieux.Session.Window
   alias Lemieux.Tool
   alias Lemieux.Tool.Descriptor
   alias Lemieux.Tool.Profile
@@ -171,8 +172,6 @@ defmodule Lemieux.Session.Catalog do
           state
           |> Map.put(:model, model)
           |> Map.put(:params, params)
-          |> Map.put(:context_window, model_context_window(state, model))
-          |> forget_served_window()
           |> Core.forget_compaction_failures()
           |> Setup.record_config()
           |> Core.emit({:model_changed, previous, model})
@@ -180,10 +179,7 @@ defmodule Lemieux.Session.Catalog do
         state = maybe_emit_effort_change(state, previous_effort, reasoning_effort(state))
         state = emit_priority_changes(state, previous_params)
 
-        state = Setup.notice_unknown_window(state)
-        state = Core.emit(state, {:context, Compacting.context(state)})
-
-        {:reply, {:ok, model}, state}
+        {:reply, {:ok, model}, Window.refresh(state)}
 
       {:error, _reason} = error ->
         {:reply, error, state}
@@ -206,19 +202,6 @@ defmodule Lemieux.Session.Catalog do
     end
   end
 
-  defp model_context_window(%{context_window_source: :configured} = state, _model),
-    do: state.context_window
-
-  defp model_context_window(state, model), do: Provider.context_window(state.provider, model)
-
-  # What a server reported serving belongs to the model it served, and the
-  # new model's window was just asked of the provider.
-  defp forget_served_window(%{context_window_source: :configured} = state),
-    do: %{state | served_window: nil}
-
-  defp forget_served_window(state),
-    do: %{state | served_window: nil, context_window_source: :provider}
-
   def models(state) do
     requirements =
       if state.tools == [], do: [chat: true], else: [chat: true, tools: true]
@@ -231,6 +214,28 @@ defmodule Lemieux.Session.Catalog do
 
     discovered = Provider.available_models(state.provider, require: requirements)
     Enum.uniq(current ++ discovered)
+  end
+
+  # Compare against the current model and apply the choice in one call. A
+  # picker may already have the compatible list. It is a hint only: the
+  # selected model still goes through change_model/2 and its validation.
+  def select_provider(state, provider, preferred, offered) do
+    case offered || models_for(state, provider) do
+      [first | _rest] = models ->
+        model = if preferred in models, do: preferred, else: first
+        change_model(state, model)
+
+      [] ->
+        {:reply, {:error, {:provider_unavailable, provider}}, state}
+    end
+  end
+
+  def model_options(state) do
+    %{
+      reasoning_efforts: Provider.reasoning_efforts(state.provider, state.model),
+      fast_modes: Provider.fast_modes(state.provider, state.model),
+      priority_tiers: Provider.priority_tiers(state.provider, state.model)
+    }
   end
 
   def models_for(state, provider) do
@@ -313,7 +318,8 @@ defmodule Lemieux.Session.Catalog do
           List.keymember?(Provider.priority_tiers(provider, model), tier, 0)
 
         :error ->
-          Keyword.get(params, :fast_mode, "off") in ["off" | Provider.fast_modes(provider, model)]
+          mode = Keyword.get(params, :fast_mode, "off")
+          mode == "off" or mode in Provider.fast_modes(provider, model)
       end
 
     if supported?, do: params, else: Priority.clear(params)

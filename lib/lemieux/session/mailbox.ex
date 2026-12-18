@@ -28,6 +28,22 @@ defmodule Lemieux.Session.Mailbox do
   def message({:DOWN, ref, :process, _pid, _reason}, %{assessment: %{monitor: ref}} = state),
     do: {:noreply, Assessment.settle(state)}
 
+  def message({ref, result}, %{window_lookup: %{task: %Task{ref: ref}}} = state) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, Window.resolved(state, result)}
+  end
+
+  def message(
+        {:DOWN, ref, :process, _pid, _reason},
+        %{window_lookup: %{task: %Task{ref: ref}}} = state
+      ),
+      do: {:noreply, Window.resolved(state, nil)}
+
+  def message({:window_timeout, ref}, %{window_lookup: %{task: %Task{ref: ref}}} = state) do
+    Task.shutdown(state.window_lookup.task, :brutal_kill)
+    {:noreply, Window.resolved(state, nil)}
+  end
+
   def message({:document_event, ref, event}, %{document_request: %{ref: ref}} = state),
     do: {:noreply, DocumentRequest.event(state, event)}
 

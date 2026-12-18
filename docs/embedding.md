@@ -1168,12 +1168,22 @@ Lemieux.start_session(supervisor: MyApp.Agents, messages: MyApp.Messages, ...)
 ```
 
 `:guard` is what decides, after each round of tool calls, whether the loop
-goes on. The shipped `Lemieux.Session.Guard` stops a round that has come back
-identical three times, a window whose calls mostly repeat earlier ones with
-the same answer, and a prompt that has spent `:max_turns`; the session keeps
-that record whichever guard reads it. A host running a legitimately
-repetitive job, or one with its own notion of progress, passes a module or
-`{module, state}`:
+goes on. The shipped `Lemieux.Session.Guard` stops three identical rounds
+and enforces `:max_turns`. When at least half of the last six to eight calls
+repeat earlier calls with identical answers, the session checks whether
+the repeated work surrounds real progress.
+
+The selected model can review the current objective and recent results
+once per prompt. The review has no tools, a ten-second timeout and a
+512-token output limit. It requires a provider estimate at or below $0.10
+and counts against the turn, session and job budgets. Clear progress allows
+up to three more requests within those budgets while repetition persists.
+An unavailable or inconclusive review leaves the stop in place.
+`Lemieux.Session.document(session, "lemieux.progress_guard")` returns the
+latest trigger, verdict and decision. Earlier decisions remain in the transcript.
+
+A custom guard keeps full control over repetition stops. For example, a
+host running a deliberately repetitive job can supply its own rule.
 
 ```elixir
 defmodule MyApp.Guard do

@@ -156,6 +156,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.PlanInspector
     alias Lemieux.TUI.Pointer
     alias Lemieux.TUI.ProgramStatus
+    alias Lemieux.TUI.PromptDispatch
     alias Lemieux.TUI.PromptPicker
     alias Lemieux.TUI.QuestionInteraction
     alias Lemieux.TUI.QuestionSelection
@@ -410,6 +411,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               chrome_since: integer(),
               chrome_timer: %{timer: reference(), token: reference(), deadline: integer()} | nil,
               status_rotation: %{anchor: atom() | nil, next_at: integer() | nil},
+              draft_press: {non_neg_integer(), non_neg_integer()} | nil,
               link_press: {String.t(), {non_neg_integer(), non_neg_integer()}} | nil,
               hover: %{
                 enabled?: boolean(),
@@ -484,7 +486,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               index: %{files: [String.t()], at: integer()} | :loading | nil,
               fuzzy: %{query: String.t(), matches: [String.t()]} | nil,
               config_path: Path.t() | nil,
-              before_prompt: (pid() -> :ok) | nil,
+              before_prompt: (pid() -> :ok | {:error, term()}) | nil,
               skill_load: %{task: Task.t(), session: Session.session()} | nil
             },
             status: %{
@@ -532,6 +534,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
               catalog: %{
                 providers: [],
                 models: [],
+                models_by_provider: %{},
+                choice_model: nil,
+                discovery_ref: nil,
                 model_choices: [],
                 model_tabs: [],
                 model_tab_rows: 0,
@@ -1064,14 +1069,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp route_info({tag, _result} = message, state) when tag in @answers,
       do: {:noreply, Effects.answer(state, message)}
 
-    # The answers that carry what was asked beside the result: a `!cmd` and
-    # the command line it ran, an MCP prompt and the server it came from, and
-    # the models `/provider NAME` found for the provider it named.
+    defp route_info({:provider_lookup, ref, answer}, %{catalog: %{discovery_ref: ref}} = state)
+         when is_reference(ref) do
+      state = put_in(state.catalog.discovery_ref, nil)
+      {:noreply, Effects.answer(state, answer)}
+    end
+
+    defp route_info({:provider_lookup, _stale, _answer}, state), do: {:noreply, state}
+
+    # Answers carrying what was asked beside the result, such as a `!cmd`
+    # and the command line it ran or an MCP prompt and its server.
     defp route_info({tag, _first, _second} = message, state)
          when tag in [
                 :shell_result,
                 :mcp_prompt_result,
-                :provider_discovered,
                 :account_usage_result
               ],
          do: {:noreply, Effects.answer(state, message)}
@@ -1164,6 +1175,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp route_info({:config_reload_notice, session, kind, texts}, %{session: session} = state),
       do: {:noreply, Notices.replace(state, :config_reload, kind, texts)}
+
+    defp route_info(message, %{history: %{dispatch: %{}}} = state),
+      do: {:noreply, PromptDispatch.receive_reply(state, message)}
 
     defp route_info(_message, state), do: {:noreply, state}
 

@@ -1398,7 +1398,7 @@ defmodule Lemieux.SessionTest do
 
       assert Enum.any?(entries, fn entry ->
                entry.type == :error and
-                 entry.payload["reason"] =~ "most of the last 6 calls repeated"
+                 entry.payload["reason"] =~ "at least half of the last 6 calls repeated"
              end)
     end
 

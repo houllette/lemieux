@@ -398,6 +398,13 @@ results. Request and spend budgets still apply. A `no_progress` stop comes
 from the repetition or cycle detector, which also applies with a larger
 turn allowance.
 
+Three identical rounds stop immediately. If repeated calls are interleaved
+with other work, the selected model can review the recent results once.
+Clear progress lets the task continue within its remaining budget. If the
+review finds a loop, cannot run or gives no clear answer, the stop message
+explains why. The transcript records the calls and decision under
+`lemieux.progress_guard`.
+
 ### Automatic compaction hits a length limit
 
 Automatic compaction can try one shorter summary within the original

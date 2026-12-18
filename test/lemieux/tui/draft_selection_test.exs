@@ -6,7 +6,72 @@ defmodule Lemieux.TUI.DraftSelectionTest do
   alias ExRatatui.CellSession
   alias ExRatatui.Frame
   alias Lemieux.TUI
+  alias Lemieux.TUI.Screen
   alias Lemieux.TUI.TaskPanel
+
+  test "a composer drag highlights and replaces exactly the selected text without copying" do
+    parent = self()
+
+    state =
+      tui(clipboard: fn text -> send(parent, {:copied, text}) end)
+      |> sized()
+      |> type("hello world")
+
+    %{x: x, y: y} = Screen.panes(state).input
+    selected = events(state, [{"down", x + 3, y + 1}, {"drag", x + 6, y + 1}])
+
+    assert caret(selected) == {0, 5}
+    cells = drawn_cells(selected)
+    background = fn col -> Enum.find(cells, &(&1.row == y + 1 and &1.col == col)).bg end
+    assert background.(x + 3) != background.(x + 2)
+    assert background.(x + 3) == background.(x + 5)
+
+    released = events(selected, [{"up", x + 6, y + 1}])
+    assert released.selection == nil
+    assert typed(type(released, "X")) == "heX world"
+    refute_received {:copied, _text}
+  end
+
+  test "a drag can reverse across a soft wrap and end on a different cell on release" do
+    state = tui() |> sized()
+    state = put_in(state.terminal.width, 20)
+    :ok = ExRatatui.textarea_insert_str(state.input, String.duplicate("a", 18) <> "0123456789")
+    %{x: x, y: y} = Screen.panes(draw(state)).input
+
+    selected =
+      events(state, [
+        {"down", x + 4, y + 2},
+        {"drag", x + 8, y + 2},
+        {"drag", x + 16, y + 1},
+        {"up", x + 15, y + 1}
+      ])
+
+    assert typed(type(selected, "X")) == String.duplicate("a", 14) <> "X3456789"
+  end
+
+  test "a draft drag stays in the editor across pane boundaries and keeps graphemes intact" do
+    state = tui(lines: said(100)) |> sized()
+    :ok = ExRatatui.textarea_insert_str(state.input, "aé中\nlast")
+    %{x: x, y: y} = Screen.panes(draw(state)).input
+
+    selected =
+      events(state, [
+        {"down", x + 3, y + 2},
+        {"drag", x + 2, 1},
+        {"up", x + 2, 1}
+      ])
+
+    assert selected.selection == nil
+    assert selected.scroll == 0
+    assert typed(type(selected, "X")) == "aXst"
+  end
+
+  test "clicking at the moving end of a selection collapses it" do
+    state = tui() |> sized() |> type("abcdef") |> press("left", ["shift"])
+    %{x: x, y: y} = Screen.panes(state).input
+    clicked = events(state, [{"down", x + 6, y + 1}, {"up", x + 6, y + 1}])
+    assert typed(type(clicked, "X")) == "abcdeXf"
+  end
 
   test "Shift+Up and Down extend and reverse selection across explicit draft lines" do
     draft = "first\nsecond\nthird"
@@ -67,10 +132,16 @@ defmodule Lemieux.TUI.DraftSelectionTest do
   end
 
   defp draw(state) do
+    drawn_cells(state)
+    state
+  end
+
+  defp drawn_cells(state) do
     cells = CellSession.new(state.terminal.width, state.terminal.height)
     frame = %Frame{width: state.terminal.width, height: state.terminal.height}
     :ok = CellSession.draw(cells, TUI.render(state, frame))
+    snapshot = CellSession.take_cells(cells)
     :ok = CellSession.close(cells)
-    state
+    snapshot.cells
   end
 end

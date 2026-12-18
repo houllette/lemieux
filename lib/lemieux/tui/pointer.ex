@@ -65,11 +65,24 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # selection with it, and a transcript you cannot copy an error message out
     # of is a bad trade however good the scrolling is.
     def mouse(%ExRatatui.Event.Mouse{kind: "down", button: "left"} = event, state) do
+      state = %{state | terminal: %{state.terminal | draft_press: nil, link_press: nil}}
+
       if covered?(state, event) do
         {:noreply, state}
       else
         click(state, event, target_at(state, event))
       end
+    end
+
+    # The pane that took the press owns the gesture through release. Only the
+    # textarea owns the range, so editing it works just like Shift+arrow.
+    def mouse(
+          %ExRatatui.Event.Mouse{kind: kind, button: "left"} = event,
+          %{terminal: %{draft_press: point}} = state
+        )
+        when kind in ["drag", "up"] and not is_nil(point) do
+      state = if point == {event.x, event.y}, do: state, else: move_draft(state, event, :select)
+      {:noreply, if(kind == "up", do: put_in(state.terminal.draft_press, nil), else: state)}
     end
 
     def mouse(%ExRatatui.Event.Mouse{kind: "drag", button: "left"} = event, state) do
@@ -132,21 +145,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp click(state, event, nil) do
       if input_at?(state, event) do
-        pane = Screen.panes(state).input
-
-        :ok =
-          Editor.place_cursor(
-            state.input,
-            pane.width - 2,
-            pane.height - 2,
-            event.x - pane.x - 1,
-            event.y - pane.y - 1
-          )
-
-        {:noreply, Composer.reveal_cursor(%{state | selection: nil})}
+        {:noreply, move_draft(%{state | selection: nil}, event, :move)}
       else
         {:noreply, begin_selection(state, event)}
       end
+    end
+
+    defp move_draft(state, event, mode) do
+      pane = Screen.panes(state).input
+      width = max(pane.width - 2, 1)
+      height = max(pane.height - 2, 1)
+      x = (event.x - pane.x - 1) |> max(0) |> min(width)
+      y = (event.y - pane.y - 1) |> max(0) |> min(height - 1)
+      :ok = Editor.place_cursor(state.input, width, height, x, y, mode)
+      Composer.reveal_cursor(put_in(state.terminal.draft_press, {event.x, event.y}))
     end
 
     @doc "The enabled visible click action at a cell, shared with hover."

@@ -145,6 +145,8 @@ defmodule Lemieux.Conversation.Dispatch do
       `:discovered` has a model for `NAME`: a host that looked once, at
       start, found nothing from a local daemon that was not yet running,
       and the switch kept failing until a restart.
+    * `:models_by_provider` — compatible session choices already loaded by a picker.
+      A missing provider is looked up in the session.
     * `:preferred_models` — provider-scoped model specs chosen by the host or
       remembered from earlier selections. A valid preference is used before
       the provider catalog's first model on `/provider NAME`.
@@ -188,6 +190,7 @@ defmodule Lemieux.Conversation.Dispatch do
           clipboard: (String.t() -> :ok | {:error, term()}) | nil,
           discovered: [String.t()],
           discover: %{optional(String.t()) => (-> [String.t() | {:preferred, String.t()}])},
+          models_by_provider: %{optional(String.t()) => [String.t()]},
           preferred_models: %{optional(String.t()) => String.t()},
           preferred_efforts: %{optional(String.t()) => String.t()},
           feedback: module() | nil,
@@ -213,6 +216,7 @@ defmodule Lemieux.Conversation.Dispatch do
             clipboard: nil,
             discovered: [],
             discover: %{},
+            models_by_provider: %{},
             preferred_models: %{},
             preferred_efforts: %{},
             feedback: nil,

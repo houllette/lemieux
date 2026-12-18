@@ -98,14 +98,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp sync_event(state, {:model_changed, _old, model}) do
       state
       |> reset_access_program()
-      |> Choices.remember_model(model)
-      |> Choices.refresh_choices()
+      |> Choices.selected(model)
     end
 
-    defp sync_event(state, {:reasoning_effort_changed, _old, _effort}),
-      do: Choices.refresh_choices(state)
-
-    defp sync_event(state, {:tools_changed, _old, names}), do: Choices.elixir_mode(state, names)
+    defp sync_event(state, {:tools_changed, _old, names}) do
+      state
+      |> Choices.elixir_mode(names)
+      |> Choices.put_tool_statuses(Session.tool_status(state.session))
+    end
 
     defp sync_event(
            state,

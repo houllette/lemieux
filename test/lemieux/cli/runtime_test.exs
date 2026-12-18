@@ -573,7 +573,7 @@ defmodule Lemieux.CLI.RuntimeTest do
 
             %{status: 200, headers: [], body: JSON.encode!(%{"data" => data})}
           end,
-          requests: 2
+          requests: 3
         )
 
       on_exit(fn ->
@@ -614,9 +614,16 @@ defmodule Lemieux.CLI.RuntimeTest do
       assert %{context_window_known?: true, context: %{window: 391_168}} = Session.info(session)
       assert_received {:models_request, "/v1/models", "Bearer local-key", ""}
 
+      id = Session.id(session)
       assert {:ok, ^other_model} = Session.set_model(session, other_model)
+      assert_receive {:models_request, "/v1/models", "Bearer local-key", ""}
+      assert_receive {:lemieux, ^id, {:context, %{window: nil}}}
       assert %{context_window_known?: false} = Session.info(session)
-      assert_received {:models_request, "/v1/models", "Bearer local-key", ""}
+
+      assert {:ok, ^model} = Session.set_model(session, model)
+      assert_receive {:models_request, "/v1/models", "Bearer local-key", ""}
+      assert_receive {:lemieux, ^id, {:context, %{window: 391_168}}}
+      assert %{context_window_known?: true, context: %{window: 391_168}} = Session.info(session)
       GenServer.stop(session)
     end
   end

@@ -23,6 +23,11 @@ defmodule Lemieux.Session.Requests do
   alias Lemieux.Tool.Descriptor
   alias Lemieux.Turn
 
+  # A slow catalog lookup must not freeze the menus, but the next request
+  # still needs the right window before admission and compaction.
+  def start_turn(%{window_lookup: %{} = lookup} = state),
+    do: %{state | window_lookup: %{lookup | waiting?: true}}
+
   # A request made while startup servers are still connecting would tell the
   # model it has none of their tools, and it would plan around that. So the
   # turn waits, within the grace `:mcp_grace_ms` allows from the session's

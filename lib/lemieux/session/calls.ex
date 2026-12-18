@@ -116,6 +116,8 @@ defmodule Lemieux.Session.Calls do
     {:reply, Enum.uniq(providers), state}
   end
 
+  def call(:model_options, _from, state), do: {:reply, Catalog.model_options(state), state}
+
   def call(:fast_modes, _from, state),
     do: {:reply, Provider.fast_modes(state.provider, state.model), state}
 
@@ -178,24 +180,13 @@ defmodule Lemieux.Session.Calls do
     end
   end
 
-  def call({:set_provider, _provider}, _from, state) when not is_nil(state.turn),
-    do: {:reply, {:error, :busy}, state}
-
-  def call({:set_provider, provider}, _from, state) do
+  def call({:set_provider, provider, preferred, offered}, _from, state) do
     provider = provider |> String.trim() |> String.downcase()
 
     cond do
-      Core.busy?(state) ->
-        {:reply, {:error, :busy}, state}
-
-      provider == ModelSpec.provider(state.model) ->
-        {:reply, {:ok, state.model}, state}
-
-      true ->
-        case Catalog.models_for(state, provider) do
-          [model | _rest] -> Catalog.change_model(state, model)
-          [] -> {:reply, {:error, {:provider_unavailable, provider}}, state}
-        end
+      Core.busy?(state) -> {:reply, {:error, :busy}, state}
+      provider == ModelSpec.provider(state.model) -> {:reply, {:ok, state.model}, state}
+      true -> Catalog.select_provider(state, provider, preferred, offered)
     end
   end
 
@@ -322,11 +313,8 @@ defmodule Lemieux.Session.Calls do
       model: state.model,
       provider: ModelSpec.provider(state.model),
       reasoning_effort: Catalog.reasoning_effort(state) || "default",
-      reasoning_efforts: Provider.reasoning_efforts(state.provider, state.model),
       fast_mode: Priority.fast_mode(state.params),
-      fast_modes: Provider.fast_modes(state.provider, state.model),
       priority: Priority.requested(state.params),
-      priority_tiers: Provider.priority_tiers(state.provider, state.model),
       tools: Catalog.local_tool_names(state),
       cwd: state.cwd,
       pending: Core.pending(state),
@@ -352,7 +340,7 @@ defmodule Lemieux.Session.Calls do
       supervisor: state.supervisor
     }
 
-    {:reply, snapshot, state}
+    {:reply, Map.merge(snapshot, Catalog.model_options(state)), state}
   end
 
   def call(:info, _from, state) do
@@ -364,11 +352,8 @@ defmodule Lemieux.Session.Calls do
       model: state.model,
       provider: ModelSpec.provider(state.model),
       reasoning_effort: Catalog.reasoning_effort(state) || "default",
-      reasoning_efforts: Provider.reasoning_efforts(state.provider, state.model),
       fast_mode: Priority.fast_mode(state.params),
-      fast_modes: Provider.fast_modes(state.provider, state.model),
       priority: Priority.requested(state.params),
-      priority_tiers: Provider.priority_tiers(state.provider, state.model),
       tools: Catalog.local_tool_names(state),
       cwd: state.cwd,
       pending: Core.pending(state),
@@ -390,7 +375,7 @@ defmodule Lemieux.Session.Calls do
       mcp: MCPServers.mcp_server_statuses(state)
     }
 
-    {:reply, info, state}
+    {:reply, Map.merge(info, Catalog.model_options(state)), state}
   end
 
   def call(:tool_catalog, _from, state), do: {:reply, state.tools, state}

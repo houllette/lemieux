@@ -26,6 +26,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Pager
     alias Lemieux.TUI.PlanPanel
     alias Lemieux.TUI.Policy
+    alias Lemieux.TUI.PromptDispatch
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.SessionHydration
     alias Lemieux.TUI.Setup
@@ -397,6 +398,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec session_down(TUI.t(), term()) :: TUI.t()
     def session_down(state, reason) do
       state
+      |> PromptDispatch.cancel()
       |> put_in([Access.key!(:resume), :monitor], nil)
       |> put_in([Access.key!(:resume), :down], reason)
       |> Submission.settle_steer(:not_sent)
@@ -554,7 +556,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec switched(TUI.t(), map(), list(), String.t() | nil) :: TUI.t()
     def switched(state, details, sessions, verb) do
-      state = SkillLoading.cancel(state)
+      state = state |> SkillLoading.cancel() |> PromptDispatch.cancel()
       previous = state.session
 
       if is_pid(previous) and previous != details.session do
@@ -565,6 +567,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         state
         |> put_in([Access.key!(:resume), :sessions], sessions)
         |> hydrate(details)
+        |> recover_queue(state)
         |> still_unchosen(state.conversation, verb)
         # A `/name` belonged to the session that was open, so it goes with it.
         |> put_in([Access.key!(:appearance), :name], nil)
@@ -575,6 +578,21 @@ if Code.ensure_loaded?(ExRatatui.App) do
         do: Transcript.say(switched, :lmx, "#{verb} #{Shorthand.of(switched.id)}"),
         else: switched
     end
+
+    # A stopped session can die before acknowledging the queued head. Its
+    # queue is local to this screen. Keep it for an explicit retry only when
+    # returning to the very same session, never when opening another one.
+    defp recover_queue(%{id: id} = state, %{id: id, resume: %{down: down}} = previous)
+         when not is_nil(down) and previous.history.queued != [] do
+      state = carry_queue(state, previous)
+      state = put_in(state.conversation.pending_context, previous.conversation.pending_context)
+
+      state
+      |> put_in([Access.key!(:history), :queue_failed?], true)
+      |> Transcript.say(:lmx, "queued prompts kept · Enter on an empty line retries the first")
+    end
+
+    defp recover_queue(state, _previous), do: state
 
     # `/new` starts on the startup model ("the startup configuration",
     # `docs/cli.md`), and when that is a placeholder nobody chose
@@ -693,23 +711,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
       provider = Map.get(snapshot, :provider) || ModelSpec.provider(snapshot.model)
       info = info(session)
 
-      %{
+      Map.merge(Choices.catalog(session, provider), %{
         session: session,
         snapshot: snapshot,
         info: info,
-        providers: Session.available_providers(session),
-        models: Choices.models_for(session, provider),
-        model_metadata: Session.model_metadata(session),
-        efforts: Session.reasoning_efforts(session),
-        fast_modes: Session.fast_modes(session),
-        priority_tiers: Session.priority_tiers(session),
+        efforts: info.reasoning_efforts,
+        fast_modes: Map.get(info, :fast_modes, []),
+        priority_tiers: Map.get(info, :priority_tiers, []),
         tool_statuses: tool_statuses(session, info),
         mcp: mcp_statuses(session, info),
         # Asked once, because a host profile is fixed for the life of a
         # session — `Lemieux.Tool.Profile` is explicit that it is authority
         # granted at start, not state that drifts.
         elixir: Session.tool_decision(session, Tools.Eval)
-      }
+      })
     end
 
     # `info/2` answers at once; `tool_status/1` and `mcp_status/2` wait until
@@ -742,7 +757,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           idle_turn: Turn.idle_turn(),
           history_limit: History.limit()
         })
-        |> Choices.put_tool_statuses(details.tool_statuses)
+        |> Choices.install_tool_statuses(details.tool_statuses)
         |> put_in([Access.key!(:tool_choices), :elixir], details.elixir)
         |> session_view(details)
         |> MCPStatus.watch()
@@ -905,6 +920,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     def terminate(_reason, state) do
+      PromptDispatch.cancel(state)
       SkillLoading.cancel(state)
       closed(state)
       release_traps(state)

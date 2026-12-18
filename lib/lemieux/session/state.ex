@@ -65,7 +65,8 @@ defmodule Lemieux.Session.State.Wave do
             tool_batches: [],
             last_wave: nil,
             repeats: 0,
-            recent_calls: []
+            recent_calls: [],
+            review_until: nil
 end
 
 defmodule Lemieux.Session.State.Evidence do
@@ -157,6 +158,7 @@ defmodule Lemieux.Session.State do
     request_count: 0,
     context_window_fallback: nil,
     window_notice: nil,
+    window_lookup: nil,
     served_window: nil,
     window_checked: nil,
     mcp_pending: %{},

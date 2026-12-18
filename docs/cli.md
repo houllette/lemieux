@@ -407,8 +407,11 @@ below it.
   after the turn: up to nine, sent in order, one after each successful turn.
   They appear as numbered previews above the input. Alt-1 to Alt-9 selects
   one, Alt-E returns it to the input box for revision, and Alt-U discards it.
-  A cancelled turn keeps the queue; a full queue leaves the current draft
-  alone.
+  A prompt stays first until the session accepts it. If a late result starts
+  a follow-up, the prompt waits for that turn to finish. If the session
+  refuses the prompt, fix the problem and press Enter with an empty input
+  box to retry it. A cancelled turn keeps the queue. A full queue leaves
+  the current draft alone.
 
 ### Mouse, selection and copying
 
@@ -416,6 +419,9 @@ The mouse is captured by default, so the wheel scrolls the transcript. Left
 uncaptured, terminals turn the wheel into arrow keys, which the input box
 reads as history.
 
+- **Click in a draft** to place the caret. Drag to select text, including
+  across wrapped lines. Typing replaces the highlighted range and leaves
+  the clipboard alone.
 - **Drag across the transcript** to select; the range highlights, follows its
   text as the transcript scrolls or streams, and is copied when you release
   (the status line shows how many characters). Dragging past the top or
@@ -1006,7 +1012,11 @@ value applies.
 `lmx explain` shows the limits in effect under `settings`.
 
 - `max_turns` (default 400) bounds one prompt's model requests, including its
-  in-turn provider retries. The repeat and cycle guard is independent. A
+  in-turn provider retries and any progress review. A suspected cycle
+  can trigger one tool-free review per prompt with the selected model.
+  It requires a price estimate of at most $0.10, allows 512 output tokens
+  and times out after ten seconds. Clear progress allows up to three more
+  requests within the existing limits while the repetition continues. A
   turn that reaches the ceiling reports the used and allowed request counts.
   A late result whose continuation shares a spent allowance stays in the
   session for your next prompt. For a larger task, reopen with

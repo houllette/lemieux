@@ -78,6 +78,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           chrome_since: clock.(),
           chrome_timer: nil,
           status_rotation: %{anchor: nil, next_at: nil},
+          draft_press: nil,
           link_press: nil,
           hover: %{
             enabled?:
@@ -127,6 +128,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
           account_usage: Keyword.get(opts, :account_usage),
           providers: Keyword.get(opts, :providers, []),
           models: Keyword.get(opts, :models, []),
+          models_by_provider: %{},
+          choice_model: nil,
+          discovery_ref: nil,
           model_choices: [],
           model_tabs: [],
           model_tab_rows: 0,

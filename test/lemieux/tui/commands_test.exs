@@ -285,7 +285,9 @@ defmodule Lemieux.TUI.CommandsTest do
 
       assert_receive {:set_provider, "anthropic"}
       assert typed(state) == "/model "
-      assert suggestions(state).items == ["claude-opus-5", "claude-sonnet-5"]
+      assert state.conversation.model == "anthropic:claude-opus-5"
+      assert [%ExRatatui.Text{lines: [first, _gap]}, "claude-sonnet-5"] = suggestions(state).items
+      assert [%{content: "claude-opus-5 · recent"}] = first.spans
     end
 
     test "the model menu leads with current models and leaves deprecated ids selectable" do
