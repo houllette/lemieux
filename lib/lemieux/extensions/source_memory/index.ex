@@ -45,6 +45,7 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
   @type attributes :: %{
           required(:key) => String.t(),
           required(:excerpt) => String.t(),
+          optional(:range) => [non_neg_integer()],
           optional(:supersedes) => [String.t()],
           optional(:workspace_revision) => String.t() | nil,
           optional(:expires_at) => integer() | nil
@@ -66,6 +67,13 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
   @doc "Whether this type of committed entry can provide original evidence. The host still approves the specific source."
   @spec eligible?(entry :: Entry.t()) :: boolean()
   def eligible?(%Entry{meta: %{"synthetic" => flag}}) when flag not in [nil, false], do: false
+  def eligible?(%Entry{meta: %{"canonical" => canonical}}) when canonical != true, do: false
+
+  def eligible?(%Entry{type: :user, meta: %{"attribution" => role}}) when role != "user",
+    do: false
+
+  def eligible?(%Entry{type: :tool_result, meta: %{"attribution" => role}}) when role != "tool",
+    do: false
 
   def eligible?(%Entry{meta: %{"authored_ranges" => []}}), do: false
   def eligible?(%Entry{type: :tool_result, payload: %{"name" => "agent_memory"}}), do: false
@@ -93,6 +101,8 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
   Expiry is an absolute Unix time in seconds. `:supersedes` names original
   entry IDs for this key within the same scope. Supply a list of up to
   eight claims for one atomic approval. Withdrawal covers the whole source.
+  Pass `:range` as `[offset, length]` in UTF-8 bytes to distinguish identical
+  occurrences. By default the first match within an authored range wins.
   """
   @spec put(
           index :: server(),
@@ -101,11 +111,25 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
           entry :: Entry.t(),
           attrs :: attributes() | [attributes()]
         ) :: result()
-  def put(index, scope, session_id, entry, attrs) do
+  def put(index, scope, session_id, entry, attrs),
+    do: project(index, scope, session_id, entry, attrs, entry.seq)
+
+  # The physical offset also orders older, unlinked transcripts where every
+  # entry has seq=0. Changing the entry to carry the offset would break its pin.
+  @doc false
+  @spec project(
+          index :: server(),
+          scope :: String.t(),
+          session_id :: String.t(),
+          entry :: Entry.t(),
+          attrs :: attributes() | [attributes()],
+          position :: non_neg_integer()
+        ) :: result()
+  def project(index, scope, session_id, entry, attrs, position) do
     batch = List.wrap(attrs)
 
     if length(batch) in 1..@max_keys do
-      case Enum.map(batch, &prepare(scope, session_id, entry, &1))
+      case Enum.map(batch, &prepare(scope, session_id, entry, &1, position))
            |> Enum.split_with(&match?({:ok, _}, &1)) do
         {results, []} -> GenServer.call(index, {:put, Enum.map(results, &elem(&1, 1))})
         {_, [error | _]} -> error
@@ -166,10 +190,13 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
   @impl true
   def handle_call({:put, [first | _] = batch}, _from, state) do
     current = source_rows(state, first["scope"], first["entry_id"])
-    pending = batch -- current
+    pending = Enum.reject(batch, fn row -> Enum.any?(current, &same_claim?(&1, row)) end)
     merged = current ++ pending
 
     cond do
+      Enum.any?(current, &changed?(&1, first)) ->
+        {:reply, {:error, :source_changed}, state}
+
       pending == [] or Enum.any?(current, & &1["forgotten"]) ->
         {:reply, :ok, state}
 
@@ -195,7 +222,9 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
       rows ->
         withdrawn =
           Enum.map(rows, fn row ->
-            row |> Map.take(~w(scope key entry_id supersedes)) |> Map.put("forgotten", true)
+            row
+            |> Map.take(~w(scope key session_id entry_id revision supersedes))
+            |> Map.put("forgotten", true)
           end)
 
         write(withdrawn, state)
@@ -253,6 +282,18 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
 
   defp public(record), do: Map.delete(record, "supersedes")
 
+  # Version 1 documents written before capture recorded locators can be
+  # replayed without rewriting them. Older tombstones have no source digest.
+  defp same_claim?(%{"range" => _} = current, row), do: current == row
+
+  defp same_claim?(current, row),
+    do: current == Map.drop(row, ~w(range position occurred_at attribution))
+
+  defp changed?(%{"revision" => revision, "session_id" => origin}, row),
+    do: row["revision"] != revision or row["session_id"] != origin
+
+  defp changed?(_legacy, _row), do: false
+
   defp compatible?(rows) do
     keys = Enum.map(rows, & &1["key"])
 
@@ -300,11 +341,12 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
     }
   end
 
-  defp prepare(scope, session_id, entry, attrs) do
+  defp prepare(scope, session_id, entry, attrs, position) do
     with true <- eligible?(entry) or {:error, :ineligible},
          true <- id?(scope) and id?(session_id) and id?(entry.id),
          %{excerpt: text, key: key} <- attrs,
-         true <- id?(key) and valid_excerpt?(text, entry),
+         true <- id?(key),
+         [_, _] = range <- locate(text, entry, attrs[:range]),
          parents = Map.get(attrs, :supersedes, []),
          true <- keys?(parents) and entry.id not in parents,
          revision = attrs[:workspace_revision],
@@ -318,6 +360,10 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
          "session_id" => session_id,
          "entry_id" => entry.id,
          "revision" => Contract.sha256(Entry.encode!(entry)),
+         "position" => position,
+         "occurred_at" => DateTime.to_iso8601(entry.at),
+         "attribution" => if(entry.type == :user, do: "user", else: "tool"),
+         "range" => range,
          "excerpt" => text,
          "supersedes" => Enum.sort(parents),
          "expires_at" => expires,
@@ -333,31 +379,42 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
 
   @doc "Checks a quote against the original parts of an eligible transcript message."
   @spec valid_excerpt?(text :: term(), entry :: Entry.t()) :: boolean()
-  def valid_excerpt?(text, entry) when is_binary(text) and byte_size(text) in 1..@max_bytes do
+  def valid_excerpt?(text, entry), do: eligible?(entry) and not is_nil(locate(text, entry, nil))
+
+  defp locate(text, entry, wanted) when is_binary(text) and byte_size(text) in 1..@max_bytes do
     field = if entry.type == :user, do: "text", else: "output"
     source = entry.payload[field]
+    ranges = Map.get(entry.meta, "authored_ranges", [[0, byte_size(source)]])
 
-    eligible?(entry) and is_binary(source) and String.valid?(text) and
-      contains_span?(source, text, entry.meta["authored_ranges"])
+    if String.valid?(text) and is_list(ranges) do
+      Enum.find_value(ranges, &match_range(&1, source, text, wanted))
+    end
   end
 
-  def valid_excerpt?(_text, _entry), do: false
+  defp locate(_text, _entry, _wanted), do: nil
 
-  defp contains_span?(source, text, nil), do: String.contains?(source, text)
-
-  defp contains_span?(source, text, ranges) when is_list(ranges) do
-    Enum.any?(ranges, fn
-      [offset, length]
-      when is_integer(offset) and is_integer(length) and offset >= 0 and length > 0 and
-             offset + length <= byte_size(source) ->
-        String.contains?(binary_part(source, offset, length), text)
-
-      _ ->
-        false
-    end)
+  defp match_range([offset, size], source, text, wanted)
+       when is_integer(offset) and is_integer(size) and offset >= 0 and size > 0 and
+              offset + size <= byte_size(source) do
+    find_span(wanted, source, text, offset, size)
   end
 
-  defp contains_span?(_, _, _), do: false
+  defp match_range(_, _, _, _), do: nil
+
+  defp find_span(nil, source, text, offset, size) do
+    case :binary.match(source, text, scope: {offset, size}) do
+      :nomatch -> nil
+      {start, len} -> [start, len]
+    end
+  end
+
+  defp find_span([start, len] = wanted, source, text, offset, size)
+       when is_integer(start) and start >= offset and len === byte_size(text) and
+              start + len <= offset + size do
+    if binary_part(source, start, len) == text, do: wanted
+  end
+
+  defp find_span(_, _, _, _, _), do: nil
   defp valid_revision?(:tool_result, revision), do: id?(revision)
   defp valid_revision?(_user, revision), do: optional_id?(revision)
   defp optional_id?(nil), do: true
