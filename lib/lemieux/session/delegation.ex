@@ -9,6 +9,12 @@ defmodule Lemieux.Session.Delegation do
   alias Lemieux.Transcript
   alias Lemieux.Usage
 
+  # On resume the process has its own root id. The durable child marker
+  # still applies to every coordinator a host can start with this parent.
+  @spec top_level(context :: map()) :: :ok | {:error, :delegated_parent}
+  def top_level(%{id: id, root_session_id: id, delegated?: false}), do: :ok
+  def top_level(_context), do: {:error, :delegated_parent}
+
   # The root pid and authorization callback are live authority, never
   # restored. A child's own id is only a constraint. Record it before
   # the first prompt, since a crash can leave no result envelope.

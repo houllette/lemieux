@@ -575,8 +575,9 @@ had in hand.
 Each child has an ordinary transcript in the parent's store. You can inspect
 it with `lmx log` or replay it. `Lemieux.Transcript.delegated?/2`
 uses the child's own id recorded before its first prompt, or its result
-envelope on older transcripts. A resumed child keeps the depth limit. A
-fork has a new id and inherits no control authority.
+envelope on older transcripts. A resumed child cannot start
+scouts or coordinate writers, even with a new job allowance. A fork has
+a new id and inherits no control authority.
 
 `Lemieux.CLI.SessionIndex` leaves delegated transcripts out of what `/resume`
 offers. Out of the offer and nothing else — resuming a child by id still

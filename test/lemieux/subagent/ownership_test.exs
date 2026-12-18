@@ -11,6 +11,7 @@ defmodule Lemieux.Subagent.OwnershipTest do
   alias Lemieux.Subagent.Replay
   alias Lemieux.Subagent.Request
   alias Lemieux.Supervisor, as: Sup
+  alias Lemieux.Writers
   alias LemieuxTest.Sync
 
   # Hold the acknowledgement after a durable write. This lets a test
@@ -396,12 +397,28 @@ defmodule Lemieux.Subagent.OwnershipTest do
       assert Lemieux.Transcript.delegated?(entries, held.id)
       refute Lemieux.Transcript.delegated?(entries, "independent-fork")
 
-      assert {:ok, resumed} = Lemieux.resume_session(Keyword.put(ctx.opts, :resume, held.id))
+      assert {:ok, resumed} =
+               Lemieux.resume_session(
+                 Keyword.merge(ctx.opts, resume: held.id, job_limits: [max_requests: 5])
+               )
 
       assert {:error, :delegated_parent} =
                Subagent.spawn_many(resumed, [req("nested")],
                  max_cost_usd: 1,
                  providers: %{"nested" => finished()}
+               )
+
+      # A fresh budget and a new PID do not turn a child into a top-level
+      # writer coordinator. Reject this before asking the host to authorize.
+      plan = Writers.Plan.new(id: "one", task: "Implement", paths: ["a.ex"], tools: ["write"])
+
+      assert {:error, :delegated_parent} =
+               Writers.start(resumed, [plan],
+                 workspace: {Writers.Worktree, %{}},
+                 authorize: fn _, _, _ -> {:error, :reached_writer_authorization} end,
+                 factory: fn _, _ -> flunk("writer started") end,
+                 verify: fn _, _, _ -> flunk("writer verified") end,
+                 checks: fn _ -> flunk("writer integrated") end
                )
 
       GenServer.stop(resumed)

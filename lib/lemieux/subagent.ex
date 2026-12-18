@@ -102,7 +102,7 @@ defmodule Lemieux.Subagent do
          :ok <- request_budget(Keyword.get(opts, :max_requests)),
          {:ok, parent} <- resolve_parent(parent, opts),
          context <- Session.delegation_context(parent),
-         :ok <- top_level(context) do
+         :ok <- Session.Delegation.top_level(context) do
       start_group(parent, context, requests, max_cost_usd, opts)
     end
   rescue
@@ -345,9 +345,6 @@ defmodule Lemieux.Subagent do
 
   defp target(%Ref{} = ref), do: {ref.group_id, ref.id}
   defp target(%GroupRef{} = ref), do: {ref.id, nil}
-
-  defp top_level(%{id: id, root_session_id: id, delegated?: false}), do: :ok
-  defp top_level(_delegated), do: {:error, :delegated_parent}
 
   defp start_group(parent, context, requests, max_cost_usd, opts) do
     supervisor = context.supervisor
