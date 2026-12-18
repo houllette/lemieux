@@ -19,6 +19,7 @@ defmodule Lemieux.Subagent do
   alias Lemieux.OpenTelemetry
   alias Lemieux.Session
   alias Lemieux.Store
+  alias Lemieux.Subagent.Access
   alias Lemieux.Subagent.Definition
   alias Lemieux.Subagent.Group
   alias Lemieux.Subagent.Group.Ref, as: GroupRef
@@ -63,6 +64,12 @@ defmodule Lemieux.Subagent do
       effective deadline is the shorter of the two, it is persisted in each
       spawn intent with its source, and every child's hard clock is clamped
       to what is left of it. A definition's own `timeout` cannot extend it.
+    * `:check_sources` — when true, recheck local files cited in observed
+      read windows at group settlement. Off for direct calls, enabled by
+      the shipped delegation extension. Other environments stay unverified.
+    * `:acceptance_checks` — criterion strings mapped to functions for
+      `Lemieux.Subagent.Acceptance.assess/3`. Checks share up to 250 ms per
+      completed scout. Missing checks and timeouts remain unverified.
     * `:progress` — who decides at a child's soft deadline, which fires
       every `progress_interval` of its definition. `assess: :model` (the
       default) settles the clear cases from the transcript and asks a model
@@ -92,10 +99,11 @@ defmodule Lemieux.Subagent do
   def spawn_many(parent, requests, opts \\ []) when is_list(requests) and is_list(opts) do
     with :ok <- validate_batch(requests, opts),
          {:ok, max_cost_usd} <- tree_budget(opts),
+         :ok <- request_budget(Keyword.get(opts, :max_requests)),
          {:ok, parent} <- resolve_parent(parent, opts),
          context <- Session.delegation_context(parent),
-         {:ok, group} <- start_group(parent, context.supervisor, requests, max_cost_usd, opts) do
-      {:ok, Group.group_ref(group)}
+         :ok <- Session.Delegation.top_level(context) do
+      start_group(parent, context, requests, max_cost_usd, opts)
     end
   rescue
     error in ArgumentError -> {:error, Exception.message(error)}
@@ -140,41 +148,40 @@ defmodule Lemieux.Subagent do
   @doc "Lists child refs in the same order the group request used."
   @spec children(group_ref :: GroupRef.t()) :: {:ok, [Ref.t()]} | {:error, term()}
   def children(%GroupRef{} = ref) do
-    with {:ok, group} <- group(ref) do
-      Group.child_refs(group, ref.control_token)
-    end
+    dispatch(ref, :child_refs, &Group.child_refs(&1, ref.control_token), fn access, _store ->
+      refs =
+        Enum.map(access.children, fn {id, _definition} ->
+          %Ref{
+            id: id,
+            group_id: ref.id,
+            parent_id: ref.parent_id,
+            supervisor: ref.supervisor,
+            control_token: ref.control_token
+          }
+        end)
+
+      {:ok, refs}
+    end)
   end
 
-  @doc "Awaits a child or group terminal result without owning its lifetime."
+  @doc """
+  Awaits a child or group result. An observation timeout returns
+  `{:error, :timeout}` and leaves the assignment running.
+  """
   @spec await(ref :: Ref.t() | GroupRef.t(), timeout()) :: {:ok, term()} | {:error, term()}
   def await(ref, timeout \\ :infinity)
 
   def await(%GroupRef{} = ref, timeout) do
-    case group(ref) do
-      {:ok, group} ->
-        live_call(group, fn -> Group.await(group, ref.control_token, timeout) end, fn ->
-          durable_group_result(ref)
-        end)
-
-      {:error, :not_running} ->
-        durable_group_result(ref)
-    end
+    dispatch(ref, :await, &Group.await(&1, ref.control_token, timeout), fn _access, store ->
+      Replay.group_result(store, ref.parent_id, ref.id)
+    end)
   end
 
   def await(%Ref{} = ref, timeout) do
-    case group(ref) do
-      {:ok, group} ->
-        live_call(
-          group,
-          fn -> Group.await_child(group, ref.control_token, ref.id, timeout) end,
-          fn ->
-            durable_child_result(ref)
-          end
-        )
-
-      {:error, :not_running} ->
-        durable_child_result(ref)
-    end
+    dispatch(ref, :await, &Group.await_child(&1, ref.control_token, ref.id, timeout), fn _access,
+                                                                                         store ->
+      Replay.child_result(store, ref.parent_id, ref.id)
+    end)
   end
 
   @doc "Returns a bounded child snapshot. Live lists may set `include_entries: false` to fetch metadata without copying the transcript."
@@ -184,19 +191,14 @@ defmodule Lemieux.Subagent do
     include_entries? = Keyword.get(opts, :include_entries, true) != false
 
     result =
-      case group(ref) do
-        {:ok, group} ->
-          live_call(
-            group,
-            fn -> Group.inspect_child(group, ref.control_token, ref.id, include_entries?) end,
-            fn ->
-              durable_snapshot(ref)
-            end
-          )
-
-        {:error, :not_running} ->
-          durable_snapshot(ref)
-      end
+      dispatch(
+        ref,
+        :inspect,
+        &Group.inspect_child(&1, ref.control_token, ref.id, include_entries?),
+        fn _access, store ->
+          durable_snapshot(ref, store)
+        end
+      )
 
     omit_entries(result, include_entries?)
   end
@@ -209,9 +211,12 @@ defmodule Lemieux.Subagent do
   @doc "Durably steers one running child without changing its authority."
   @spec steer(ref :: Ref.t(), instruction :: String.t()) :: :ok | {:error, term()}
   def steer(%Ref{} = ref, instruction) when is_binary(instruction) do
-    with {:ok, group} <- group(ref) do
-      Group.steer_child(group, ref.control_token, ref.id, instruction)
-    end
+    dispatch(
+      ref,
+      :steer,
+      &Group.steer_child(&1, ref.control_token, ref.id, instruction),
+      fn _access, _store -> {:error, :not_running} end
+    )
   end
 
   @doc """
@@ -227,15 +232,13 @@ defmodule Lemieux.Subagent do
   def cancel(ref, reason \\ :cancelled)
 
   def cancel(%GroupRef{} = ref, reason) do
-    with {:ok, group} <- group(ref) do
-      Group.cancel(group, ref.control_token, reason)
-    end
+    dispatch(ref, :cancel, &Group.cancel(&1, ref.control_token, reason), fn _, _ -> :ok end)
   end
 
   def cancel(%Ref{} = ref, reason) do
-    with {:ok, group} <- group(ref) do
-      Group.cancel_child(group, ref.control_token, ref.id, reason)
-    end
+    dispatch(ref, :cancel, &Group.cancel_child(&1, ref.control_token, ref.id, reason), fn _, _ ->
+      :ok
+    end)
   end
 
   @doc false
@@ -250,21 +253,10 @@ defmodule Lemieux.Subagent do
     end
   end
 
-  defp durable_group_result(ref) do
-    with {:ok, store} <- parent_store(ref.supervisor, ref.parent_id) do
-      Replay.group_result(store, ref.parent_id, ref.id)
-    end
-  end
+  defp durable_snapshot(ref, store) do
+    with {:ok, result} <- Replay.child_result(store, ref.parent_id, ref.id) do
+      entries = read_entries(store, ref.id)
 
-  defp durable_child_result(ref) do
-    with {:ok, store} <- parent_store(ref.supervisor, ref.parent_id) do
-      Replay.child_result(store, ref.parent_id, ref.id)
-    end
-  end
-
-  defp durable_snapshot(ref) do
-    with {:ok, store} <- parent_store(ref.supervisor, ref.parent_id),
-         {:ok, result} <- Replay.child_result(store, ref.parent_id, ref.id) do
       {:ok,
        %Snapshot{
          id: ref.id,
@@ -273,16 +265,15 @@ defmodule Lemieux.Subagent do
          status: result.status,
          definition_id: result.definition_id,
          transcript_id: result.transcript_id,
-         input: durable_input(store, ref),
-         session: running_child_snapshot(ref),
+         input: durable_input(store, ref, entries),
+         session: %{id: ref.id, status: :idle, entries: entries},
          result: result
        }}
     end
   end
 
-  defp durable_input(store, ref) do
+  defp durable_input(store, ref, child_entries) do
     parent_entries = read_entries(store, ref.parent_id)
-    child_entries = read_entries(store, ref.id)
 
     spawn =
       Enum.find(parent_entries, fn entry ->
@@ -296,7 +287,8 @@ defmodule Lemieux.Subagent do
     %{
       "definition_id" => payload(spawn, "definition_id"),
       "definition_digest" => payload(spawn, "definition_digest"),
-      "model" => payload(session, "model"),
+      "model" => payload(spawn, "model") || payload(session, "model"),
+      "route" => payload(spawn, "route"),
       "tools" => payload(session, "tools"),
       "task" => payload(spawn, "task"),
       "system_prompt" => payload(session, "system"),
@@ -309,7 +301,7 @@ defmodule Lemieux.Subagent do
 
   defp read_entries(store, id) do
     case Store.read(store, id) do
-      {:ok, entries} -> entries
+      {:ok, entries} -> Lemieux.Transcript.expand(entries)
       {:error, _reason} -> []
     end
   end
@@ -317,27 +309,45 @@ defmodule Lemieux.Subagent do
   defp payload(nil, _key), do: nil
   defp payload(entry, key), do: entry.payload[key]
 
+  # A nil child id would otherwise select group-level authorization and
+  # register the caller as an observer of the whole batch.
+  defp dispatch(%Ref{id: id}, _action, _live, _historical) when not is_binary(id),
+    do: {:error, :unauthorized}
+
+  defp dispatch(ref, action, live, historical) do
+    case group(ref) do
+      {:ok, pid} -> live_call(pid, live, fn -> history(ref, action, historical) end)
+      {:error, :not_running} -> history(ref, action, historical)
+    end
+  end
+
   defp live_call(group, call, fallback) do
-    call.()
+    call.(group)
   catch
-    :exit, reason -> if(Process.alive?(group), do: exit(reason), else: fallback.())
+    :exit, {:timeout, _call} -> {:error, :timeout}
+    :exit, reason -> if(Process.alive?(group), do: {:error, reason}, else: fallback.())
   end
 
-  defp parent_store(supervisor, parent_id) do
-    case Lemieux.session(supervisor, parent_id) do
-      {:ok, parent} -> {:ok, Session.delegation_context(parent).store}
+  defp history(ref, action, read) do
+    {group_id, child_id} = target(ref)
+
+    with {:ok, parent} <- Lemieux.session(ref.supervisor, ref.parent_id),
+         {:ok, access, store} <- Session.subagent_access(parent, group_id, ref.control_token),
+         :ok <- Access.allow(access, action, child_id) do
+      read.(access, store)
+    else
       :error -> {:error, :not_running}
+      {:error, _} = error -> error
     end
+  catch
+    :exit, _gone -> {:error, :not_running}
   end
 
-  defp running_child_snapshot(ref) do
-    case Lemieux.session(ref.supervisor, ref.id) do
-      {:ok, session} -> Session.snapshot(session)
-      :error -> nil
-    end
-  end
+  defp target(%Ref{} = ref), do: {ref.group_id, ref.id}
+  defp target(%GroupRef{} = ref), do: {ref.id, nil}
 
-  defp start_group(parent, supervisor, requests, max_cost_usd, opts) do
+  defp start_group(parent, context, requests, max_cost_usd, opts) do
+    supervisor = context.supervisor
     id_generator = Keyword.get(opts, :id_generator, &Lemieux.ID.generate/0)
     group_id = id_generator.()
     child_ids = Enum.map(requests, fn _request -> id_generator.() end)
@@ -357,7 +367,21 @@ defmodule Lemieux.Subagent do
         open_telemetry_parent_contexts: OpenTelemetry.capture_contexts()
       )
 
-    DynamicSupervisor.start_child(Sup.subagent_group_supervisor(supervisor), {Group, group_opts})
+    # The last child can settle before start_child returns to its caller.
+    # All parts of the handle are already known without another live call.
+    with {:ok, _group} <-
+           DynamicSupervisor.start_child(
+             Sup.subagent_group_supervisor(supervisor),
+             {Group, group_opts}
+           ) do
+      {:ok,
+       %GroupRef{
+         id: group_id,
+         parent_id: context.id,
+         supervisor: supervisor,
+         control_token: control_token
+       }}
+    end
   end
 
   defp resolve_parent(parent, _opts) when is_pid(parent) do
@@ -404,6 +428,10 @@ defmodule Lemieux.Subagent do
 
     :ok
   end
+
+  defp request_budget(nil), do: :ok
+  defp request_budget(n) when is_integer(n) and n > 0, do: :ok
+  defp request_budget(other), do: {:error, {:invalid_tree_request_budget, other}}
 
   defp tree_budget(opts) do
     case Keyword.fetch(opts, :max_cost_usd) do

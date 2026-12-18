@@ -74,6 +74,8 @@ defmodule Lemieux.Subagent.DelegateTest do
       end
 
       assert properties["objective"]["description"] =~ "has not seen this conversation"
+      assert "lookup" in properties["kind"]["enum"]
+      assert get_in(properties, ["references", "items", "properties", "path", "type"]) == "string"
     end
   end
 
@@ -180,18 +182,16 @@ defmodule Lemieux.Subagent.DelegateTest do
     assert child_request.system =~ "The parent owns the decision and every write"
     assert Enum.map(child_request.tools, &Tool.name/1) == ["read"]
 
-    # A finished parent going away ends the group as a shutdown, not a crash:
-    # every completed delegation used to log an error report at this point.
-    [group] =
-      Registry.select(Lemieux.Supervisor.registry(runtime), [
-        {{{:subagent_group, :_}, :"$1", :_}, [], [:"$1"]}
-      ])
+    # Closing a parent must not be required to retire an investigator.
+    group_id = JSON.decode!(delegate_result["output"])["group_id"]
 
-    monitor = Process.monitor(group)
-    :ok = GenServer.stop(session)
+    LemieuxTest.Sync.unregistered(
+      Lemieux.Supervisor.registry(runtime),
+      {:subagent_group, group_id}
+    )
 
-    assert_receive {:DOWN, ^monitor, :process, ^group, {:shutdown, {:parent_down, _reason}}},
-                   5_000
+    assert {:ok, []} = Lemieux.Subagent.current(session)
+    assert Session.info(session).status == :idle
   end
 
   # The mistake is named where it is made — at construction, by the host —

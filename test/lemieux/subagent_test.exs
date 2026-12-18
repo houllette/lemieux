@@ -100,13 +100,12 @@ defmodule Lemieux.SubagentTest do
     assert {:ok, %{groups: [%{status: :ok, children: [%{status: :ok}]}]}} =
              Replay.tree(context.store, child_ref.parent_id)
 
-    {:ok, group} = Subagent.group(child_ref)
+    LemieuxTest.Sync.unregistered(
+      Lemieux.Supervisor.registry(context.runtime),
+      {:subagent_group, child_ref.group_id}
+    )
 
-    :ok =
-      DynamicSupervisor.terminate_child(
-        Lemieux.Supervisor.subagent_group_supervisor(context.runtime),
-        group
-      )
+    assert :error = Lemieux.session(context.runtime, child_ref.id)
 
     assert {:ok, durable_result} = Subagent.await(child_ref, 100)
     assert durable_result.answer == "The cancellation owner is Session."

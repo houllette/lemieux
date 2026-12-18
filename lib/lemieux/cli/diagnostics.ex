@@ -13,6 +13,9 @@ defmodule Lemieux.CLI.Diagnostics do
   alias Lemieux.Extensions.Workspace.Discovery
   alias Lemieux.ModelSpec
   alias Lemieux.Providers.ReqLLM, as: ReqLLMProvider
+  alias Lemieux.Subagent.Delegate
+  alias Lemieux.Tool.Exposure
+  alias Lemieux.Tool.Profile
 
   @spec report(options :: Lemieux.CLI.Options.t(), prepared :: map()) :: map()
   def report(options, prepared) do
@@ -35,6 +38,7 @@ defmodule Lemieux.CLI.Diagnostics do
       "systemone_compaction" => systemone_compaction(options.config, prepared.harness),
       "systemone_inference" => systemone_inference(options.config, prepared.harness),
       "agent_memory" => agent_memory(prepared.harness),
+      "repository_scout" => repository_scout(prepared.harness),
       "configuration" => configuration(options),
       "tui_module_available" => Code.ensure_loaded?(ExRatatui),
       "mcp" => mcp(options, prepared),
@@ -50,6 +54,30 @@ defmodule Lemieux.CLI.Diagnostics do
       "notices" => prepared.harness.notices,
       "terminal" => terminal()
     }
+  end
+
+  # Report only the installed stock role. A host can replace the tool, and
+  # the provider and policy options on a delegate are private.
+  defp repository_scout(harness) do
+    Enum.find_value(harness.tools || [], %{"enabled" => false}, fn
+      %Delegate{name: "subagents", definitions: %{"repository-scout" => scout}} = tool ->
+        if routing = tool.options[:routing] do
+          pending = Exposure.pending(harness.hooks || [], 0, MapSet.new())
+
+          %{
+            "enabled" =>
+              tool.name not in (harness.disabled_tools || []) and
+                Profile.allowed?(Profile.new(harness.tool_profile), tool),
+            "model" => scout.model,
+            "model_source" => scout.metadata["model_source"],
+            "scout_light_model" => routing.light_model,
+            "expose_after_requests" => Map.get(pending, tool.name, 0)
+          }
+        end
+
+      _other ->
+        nil
+    end)
   end
 
   @inference Lemieux.Extensions.SystemOne.Inference

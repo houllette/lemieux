@@ -143,6 +143,11 @@ defmodule Lemieux.Extensions.GoalTest do
              Goal.verify(config, session, 1, context)
 
     assert List.last(assessment["checks"])["child_session_id"]
-    assert Session.snapshot(session).inclusive_spent_usd == 0.01
+    snapshot = Session.snapshot(session)
+    assert snapshot.inclusive_spent_usd == 0.01
+    [brief] = for e <- snapshot.entries, e.type == :subagent_spawn, do: e.payload["task"]
+    assert brief["kind"] == "review"
+    assert brief["challenge"] =~ "counterexample"
+    assert brief["stop_when"] =~ "criterion"
   end
 end

@@ -1092,7 +1092,9 @@ defmodule Lemieux.CLI.Runtime do
       delegate: delegate?(options, context),
       cwd: context.cwd,
       subagent_options: Keyword.get(opts, :subagent_options, []),
-      scout_model: Config.get(options.config, "scout_model")
+      scout_model: Config.get(options.config, "scout_model"),
+      scout_light_model: Config.get(options.config, "scout_light_model"),
+      scout_exposure: scout_exposure(options)
     )
   end
 
@@ -1435,6 +1437,17 @@ defmodule Lemieux.CLI.Runtime do
   # command opening a new session rather than to a transcript being continued.
   # `:subagent_options` is this host's own option — scripted child providers
   # in tests, a policy map — folded into the tool rather than passed on.
+  defp scout_exposure(options) do
+    configured =
+      Enum.any?(
+        ~w(delegate scout_model scout_light_model),
+        &(Config.get(options.config, &1) not in [false, nil])
+      )
+
+    if options.given[:delegate] == true or configured or
+         System.get_env("LMX_DELEGATE") in ~w(1 true yes), do: 0, else: 3
+  end
+
   defp delegate?(%Options{delegate: delegate?}, %{new?: true}), do: delegate?
   defp delegate?(%Options{given: given}, _context), do: given[:delegate] == true
 

@@ -19,33 +19,60 @@ defmodule Lemieux.Session.Accounting do
   alias Lemieux.Telemetry
   alias Lemieux.Usage
 
-  def request_budget(state, request) do
-    requests = state.request_count
+  @spec request?(entry :: Entry.t()) :: boolean()
+  def request?(%Entry{type: :request}), do: true
 
-    if is_integer(state.max_requests) and requests >= state.max_requests do
-      {:error,
-       %{
-         kind: :requests,
-         spent: requests,
-         estimate: 1,
-         cap: state.max_requests,
-         model: request.model
-       }}
-    else
-      with :ok <- cost_budget(state, request),
-           do: JobBudget.check(state.job_budget, job_estimate(state, request), 1)
-    end
+  def request?(%Entry{
+        type: :extension_state,
+        payload: %{
+          "namespace" => "lemieux.subagent.progress",
+          "charge_started" => _
+        }
+      }),
+      do: true
+
+  def request?(_entry), do: false
+
+  def request_budget(state, request) do
+    estimate = estimate(state, request)
+
+    with :ok <- session_budget(state, request.model, estimate),
+         do: JobBudget.check(state.job_budget, estimate, 1)
   end
 
   def reserve_request(state, request) do
-    with :ok <- request_budget(state, request),
-         {:ok, lease} <- JobBudget.reserve(state.job_budget, job_estimate(state, request), 1) do
-      {:ok, checkpoint_job(%{state | job_lease: lease})}
+    estimate = estimate(state, request)
+
+    with :ok <- session_budget(state, request.model, estimate),
+         {:ok, lease} <- JobBudget.reserve(state.job_budget, estimate, 1) do
+      {:ok, checkpoint_job(%{state | job_lease: lease, request_estimate: estimate})}
     end
   end
 
-  defp job_estimate(%{job_budget: nil}, _request), do: 0
-  defp job_estimate(state, request), do: Provider.reservation(state.provider, request)
+  defp estimate(%{max_cost_usd: nil, job_budget: nil}, _request), do: 0
+  defp estimate(state, request), do: Provider.reservation(state.provider, request)
+
+  # The worker and a progress assessment can both be in flight. The child
+  # serializes reservations and counts each dispatch exactly once, including
+  # failed calls that never produced output.
+  @spec session_budget(state :: map(), model :: String.t(), estimate :: number() | nil) ::
+          :ok | {:error, map()}
+  def session_budget(%{request_count: n, max_requests: cap}, model, _estimate)
+      when is_integer(cap) and n >= cap,
+      do: {:error, %{kind: :requests, spent: n, estimate: 1, cap: cap, model: model}}
+
+  def session_budget(%{max_cost_usd: nil}, _model, _estimate), do: :ok
+
+  def session_budget(state, model, estimate) do
+    spent = spent(state)
+    pending = if state.request_cost_pending?, do: state.request_estimate, else: 0
+    assessment = if is_map(state.assessment), do: state.assessment.estimate, else: 0
+
+    if is_number(spent) and is_number(estimate) and is_number(pending) and
+         is_number(assessment) and spent + pending + assessment + estimate <= state.max_cost_usd,
+       do: :ok,
+       else: {:error, %{spent: spent, estimate: estimate, cap: state.max_cost_usd, model: model}}
+  end
 
   def checkpoint_job(%{job_budget_owned?: false} = state) do
     JobBudget.checkpoint(state.job_budget)
@@ -81,22 +108,6 @@ defmodule Lemieux.Session.Accounting do
   defp settle_request(state, usage) do
     JobBudget.settle(state.job_budget, state.job_lease, Usage.cost_usd(usage))
     checkpoint_job(%{state | job_lease: nil})
-  end
-
-  defp cost_budget(%{max_cost_usd: nil}, _request), do: :ok
-
-  # The model rides along so the stop can name it: a session whose first
-  # request stops on `estimate: nil` is otherwise told only that its cost
-  # cannot be estimated, with nothing to say whether the model is unknown,
-  # unpriced, or served by a route that does not estimate.
-  defp cost_budget(state, request) do
-    spent = spent(state)
-    estimate = Provider.reservation(state.provider, request)
-    payload = %{spent: spent, estimate: estimate, cap: state.max_cost_usd, model: request.model}
-
-    if is_number(spent) and is_number(estimate) and spent + estimate <= state.max_cost_usd,
-      do: :ok,
-      else: {:error, payload}
   end
 
   @spec run_provider(
@@ -279,6 +290,16 @@ defmodule Lemieux.Session.Accounting do
     do: {elem(provider, 0), ModelSpec.provider(model), model}
 
   def measured_spend(entries) do
+    case receipts(entries) do
+      {:complete, cost} -> cost
+      :missing -> nil
+    end
+  end
+
+  # Providers without prices may still report every token. A missing
+  # receipt also makes the token totals incomplete.
+  @spec receipts(entries :: [Entry.t()]) :: {:complete, number() | nil} | :missing
+  def receipts(entries) do
     # Every dispatched request can incur cost even if the stream ended before
     # its first word. Older assistant/summary usage may only identify the
     # preceding request by position.
@@ -304,11 +325,7 @@ defmodule Lemieux.Session.Accounting do
           acc
       end)
 
-    if MapSet.size(missing) > 0 do
-      nil
-    else
-      known_spend(entries)
-    end
+    if MapSet.size(missing) > 0, do: :missing, else: {:complete, known_spend(entries)}
   end
 
   defp known_spend(entries) do

@@ -164,6 +164,11 @@ defmodule Lemieux.Tools.Read do
     do: {:error, "#{path}: is outside the working directory"}
 
   defp unreadable(:enoent, _args, path, _context), do: {:error, "#{path}: no such file"}
+  # Apply the one-file restriction at the point where a directory would
+  # become a listing. A prior stat can race a rename or a second read.
+  defp unreadable(:eisdir, _args, path, %{read_file_only: true}),
+    do: {:error, "#{path}: the assigned lookup requires a file"}
+
   defp unreadable(:eisdir, args, path, context), do: list_directory(args, context, path)
 
   defp unreadable(reason, _args, path, context),
@@ -291,11 +296,38 @@ defmodule Lemieux.Tools.Read do
 
     state = finish(state)
 
-    if record? and state.complete? and not state.binary?,
-      do: FileState.record(context, path, state.hash |> :crypto.hash_final() |> hex())
+    digest =
+      if record? and state.complete? and not state.binary?,
+        do: state.hash |> :crypto.hash_final() |> hex()
 
-    render(state, path)
+    if digest, do: FileState.record(context, path, digest)
+
+    text = render(state, path)
+
+    if record? and state.window != [] and not state.binary?,
+      do: observed(context, state, text, digest),
+      else: text
   end
+
+  # A scout can cite only the window it received. The file fingerprint and
+  # the displayed bytes are separate. If a hook rewrites the text or the
+  # session truncates it further, the original window can no longer vouch
+  # for what reached the model.
+  defp observed(%{session_id: child, root_session_id: root}, state, text, digest)
+       when is_binary(root) and root != child do
+    window = %{
+      "first" => state.offset,
+      "last" => state.offset + length(state.window) - 1,
+      "sha256" => digest,
+      "bytes" => state.bytes,
+      "output_sha256" => FileState.fingerprint(text),
+      "partial_lines" => state.partial_lines
+    }
+
+    Result.new(text, metadata: %{"read_window" => window})
+  end
+
+  defp observed(_context, _state, text, _digest), do: text
 
   defp scan(offset, limit) do
     %{
@@ -307,6 +339,7 @@ defmodule Lemieux.Tools.Read do
       partial_bytes: 0,
       window: [],
       window_bytes: 0,
+      partial_lines: [],
       cut_at: nil,
       crlf?: false,
       binary?: false,
@@ -376,9 +409,19 @@ defmodule Lemieux.Tools.Read do
     {text, crlf?} = state.partial |> IO.iodata_to_binary() |> carriage_return(length)
     state = %{state | line: line, partial: [], partial_bytes: 0, crlf?: state.crlf? or crlf?}
 
-    if line >= state.offset and line <= state.last and is_nil(state.cut_at),
-      do: show(state, line, display(text, if(crlf?, do: length - 1, else: length))),
-      else: state
+    if line >= state.offset and line <= state.last and is_nil(state.cut_at) do
+      size = if crlf?, do: length - 1, else: length
+      shown = display(text, size)
+
+      state =
+        if size > @max_line_bytes or text != shown,
+          do: %{state | partial_lines: [line | state.partial_lines]},
+          else: state
+
+      show(state, line, shown)
+    else
+      state
+    end
   end
 
   # Only a line held whole can have its `\r` seen and removed; the end of a

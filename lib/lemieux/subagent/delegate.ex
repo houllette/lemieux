@@ -96,6 +96,14 @@ defmodule Lemieux.Subagent.Delegate do
   `:deadline_ms` allowance — is handed to `Lemieux.Subagent.spawn_many/3` as
   the group's options on every call.
 
+  `:prepare_batch` receives the tool and session and returns the tool for
+  this invocation. `:select_definition` receives that tool, a configured
+  definition and a validated brief and returns the effective definition.
+  Both callbacks are trusted host policy. `:child_options` may be a
+  keyword list or a function receiving each selected request. The optional
+  `:acceptance_checks` map runs deterministic checks against listed criteria.
+  `:check_sources` enables bounded freshness checks on cited local reads.
+
   Raises `ArgumentError` for what cannot work: no definitions, duplicate ids,
   a missing or empty snapshot, a non-positive budget, or a definition whose
   own request budget the tree could never admit. Configuration is where a
@@ -212,10 +220,16 @@ defmodule Lemieux.Subagent.Delegate do
     Do not use it for anything you could answer with a few reads, a search, or \
     one command — read it yourself instead. A child starts with none of this \
     conversation, so every task has to be briefed from scratch, and what comes \
-    back is its prose rather than the files. Measured over thirty read-heavy \
-    tasks, delegating reached the same answers as reading directly and spent \
-    about five times the tokens. When it is a close call, read it yourself.
+    back is a summary with the sources it observed. On thirty small historical \
+    tasks, delegating earned the same scores and spent about five times the tokens. When it is a close call, read it yourself.
 
+    For an independent review, ask one reviewer a neutral question and give \
+    a concrete failure to look for. Split larger investigations by decision, \
+    name non-goals and a stopping rule, and avoid duplicate searches. Ask \
+    for one decisive read per finding. Recheck stale or unsupported claims \
+    and reconcile disagreements before acting. A successful call says the \
+    scout finished. It cannot establish correctness.
+    #{Keyword.get(tool.options, :routing_guidance, "")}
     Available definitions: #{definitions}\
     """
   end
@@ -257,6 +271,21 @@ defmodule Lemieux.Subagent.Delegate do
                   "What this child must find out, written for somebody who has " <>
                     "not seen this conversation. It is all the child gets."
               },
+              "kind" => %{
+                "type" => "string",
+                "enum" => ~w(investigation lookup review),
+                "description" =>
+                  "Default investigation. Use review for an independent challenge, lookup for a single fact at a known path."
+              },
+              "challenge" => %{
+                "type" => "string",
+                "description" => "A failure mode or counterexample to test independently."
+              },
+              "stop_when" => %{
+                "type" => "string",
+                "description" =>
+                  "A concrete condition for returning the finding or reporting what could not be established."
+              },
               "non_goals" => %{
                 "type" => "array",
                 "items" => %{"type" => "string"},
@@ -282,15 +311,23 @@ defmodule Lemieux.Subagent.Delegate do
               "branch" => %{
                 "type" => "string",
                 "description" =>
-                  "A sibling branch this child owns, when it is not reading the " <>
-                    "working tree."
+                  "Optional label for a host-prepared branch. This field creates no checkout."
               },
               "references" => %{
                 "type" => "array",
-                "items" => %{"type" => "object"},
+                "items" => %{
+                  "type" => "object",
+                  "properties" => %{
+                    "path" => %{
+                      "type" => "string",
+                      "description" => "Relative file path, for example lib/importer.ex."
+                    },
+                    "digest" => %{"type" => "string", "description" => "Known file digest."},
+                    "entry_id" => %{"type" => "string", "description" => "Transcript entry id."}
+                  }
+                },
                 "description" =>
-                  "JSON pointers to things the child should start from — a path " <>
-                    "with a digest, a transcript entry id. Facts, not prose."
+                  "Starting sources for the child. For a lookup supply one object with path."
               }
             }
           }
@@ -327,10 +364,8 @@ defmodule Lemieux.Subagent.Delegate do
   def outcome(%Result{status: status} = result, budget) when status in [:ok, :partial],
     do: {:ok, Result.render(result, budget)}
 
-  def outcome(%Result{} = result, budget) do
-    heading = nothing_returned(result) <> "\n\n"
-    {:error, heading <> Result.render(result, max(budget - byte_size(heading), 1_024))}
-  end
+  def outcome(%Result{} = result, budget),
+    do: {:error, Result.render(result, budget, nothing_returned(result))}
 
   # The bound the session will apply to this call's result, so the rendering
   # fits it by design rather than by having its JSON cut afterwards.
@@ -340,20 +375,14 @@ defmodule Lemieux.Subagent.Delegate do
   defp budget(_context), do: @max_output_bytes
 
   defp nothing_returned(%Result{results: results}) do
-    reasons =
-      results
-      |> Enum.flat_map(& &1.uncertainties)
-      |> Enum.uniq()
-      |> Enum.reject(&(&1 == ""))
-
     count = length(results)
     plural = if count == 1, do: "investigation", else: "investigations"
 
-    "no findings: all #{count} #{plural} ended without an answer" <>
-      case reasons do
-        [] -> "."
-        reasons -> " (#{Enum.join(reasons, "; ")})."
-      end
+    if Enum.any?(results, &(&1.answer not in [nil, ""])) do
+      "All #{count} #{plural} stopped. Any surviving text is incomplete and requires verification."
+    else
+      "no findings: all #{count} #{plural} ended without an answer."
+    end
   end
 
   @impl Lemieux.Tool.Configured
@@ -376,12 +405,21 @@ defmodule Lemieux.Subagent.Delegate do
 
   @impl Lemieux.Tool.Configured
   def run(%__MODULE__{} = tool, %{"tasks" => tasks}, context) when is_list(tasks) do
+    # The host may refresh model and workspace identity once for the whole
+    # batch. Task selection sees only the host's definitions and policy.
+    tool =
+      case tool.options[:prepare_batch] do
+        nil -> tool
+        prepare -> prepare.(tool, context.session)
+      end
+
     with {:ok, requests} <- requests(tool, tasks),
          {:ok, group_ref} <-
            Subagent.spawn_many(
              context.session,
              requests,
              tool.options
+             |> Keyword.drop([:prepare_batch, :select_definition, :routing_guidance, :routing])
              |> Keyword.put(:max_cost_usd, tool.max_cost_usd)
              |> Keyword.put(:max_requests, tool.max_requests)
              |> within_call_deadline(context)
@@ -429,6 +467,9 @@ defmodule Lemieux.Subagent.Delegate do
         task =
           Task.new(
             objective: objective,
+            kind: Map.get(task, "kind", "investigation"),
+            challenge: Map.get(task, "challenge"),
+            stop_when: Map.get(task, "stop_when"),
             non_goals: listed(task, "non_goals"),
             expected_evidence: listed(task, "expected_evidence"),
             acceptance_criteria: listed(task, "acceptance_criteria"),
@@ -438,7 +479,13 @@ defmodule Lemieux.Subagent.Delegate do
             context: tool.context
           )
 
-        {:ok, Request.new(definition, task)}
+        selected =
+          case tool.options[:select_definition] do
+            nil -> definition
+            select -> select.(tool, definition, task)
+          end
+
+        {:ok, Request.new(selected, task)}
 
       :error ->
         {:error, {:unknown_definition, definition_id, Map.keys(tool.definitions) |> Enum.sort()}}

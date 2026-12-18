@@ -865,8 +865,15 @@ certified read-only tools, separate transcripts, and individual turn/time/cost
 limits. The parent remains the only writer and receives one bounded,
 input-ordered, all-settled structured result.
 
-The host owns the definitions, immutable snapshot, rate-domain identity, and a
-mandatory tree cost budget; none are model-selectable. The tool is never
+With the stock `Lemieux.Extensions.Delegation` extension, set
+`:scout_light_model` to allow a smaller model for narrowly bounded file
+lookups. A parent can request a lookup and an independent review in one
+batch. With no override, both use the current parent model. See
+[model selection](subagents.md#choosing-a-model-for-each-assignment).
+
+The host owns the definitions, snapshot descriptor, rate-domain identity and
+mandatory tree budget. Freeze inputs in the host if the workspace must stay
+immutable. The tool is never
 restored from a transcript: it is a struct holding functions and authority,
 so pass it again when resuming. What only the session knows, the tool reads
 from its context when it runs, which is why the same struct is good in any

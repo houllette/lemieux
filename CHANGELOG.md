@@ -7,6 +7,22 @@ Before 1.0, a minor release may change public APIs; each such change is listed
 with migration notes. [Support](docs/support.md) says what counts as public
 API.
 
+## Unreleased
+
+- A parent can assign single-file lookups to an optional `scout_light_model`.
+  Broader investigations and independent reviews follow the current parent
+  model or an explicit scout or workspace setting. See
+  [delegated investigations](docs/subagents.md).
+- Explicit delegation is visible on the first request. Scout results retain
+  stop reasons, partial text, observed citations, freshness and optional
+  acceptance checks. Bounded tool output stays valid JSON.
+- Child and coordinator failures preserve settled siblings. Workers retire
+  after settlement. Stored inspection honors the host's authorization.
+  Waiting past an observation timeout returns `{:error, :timeout}`.
+- Scout reservations settle against actual requests and persist across
+  resume. Progress checks share provider capacity and spending limits.
+  Missing receipts keep conservative charges.
+
 ## 1.6.0 — 2026-12-17
 
 - Refresh the December LLMDB catalog and update the checkout and standalone

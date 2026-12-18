@@ -267,7 +267,8 @@ defmodule Lemieux.CLI.Help do
 
       model                 the model new sessions start with
       providers.NAME        api_key, base_url, model, effort for one provider
-      scout_model           the model the repository scout runs on
+      scout_model           optional model override for the repository scout
+      scout_light_model     optional model for small, single-file lookups
       permissions           see lmx help permissions (auto by default)
       sandbox               see lmx help sandbox (off by default)
       hooks                 command hooks, lmx's format or Claude Code's

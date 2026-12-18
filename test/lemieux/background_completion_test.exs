@@ -140,8 +140,8 @@ defmodule Lemieux.BackgroundCompletionTest do
     assert length(Scripted.requests(provider)) == 3
     request = List.last(Scripted.requests(provider))
     assert Enum.any?(request.entries, &(&1.type == :user and &1.payload["text"] =~ "COUNT=3"))
-    assert {:ok, child_session} = Lemieux.session(ctx.runtime, child.id)
-    assert Completion.settle(child_session) == :done
+    assert :error = Lemieux.session(ctx.runtime, child.id)
+    assert {:ok, %{result: ^result}} = Subagent.inspect(child)
     assert length(Scripted.requests(provider)) == 3
   end
 

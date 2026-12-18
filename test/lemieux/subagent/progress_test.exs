@@ -22,7 +22,6 @@ defmodule Lemieux.Subagent.ProgressTest do
   alias Lemieux.Subagent.Delegate
   alias Lemieux.Subagent.Request
   alias Lemieux.Subagent.Task
-  alias Lemieux.Supervisor, as: Sup
   alias Lemieux.Tools
 
   @moduletag :tmp_dir
@@ -292,7 +291,10 @@ defmodule Lemieux.Subagent.ProgressTest do
 
     turn = fn path ->
       :counters.add(counter, 1, 1)
-      Scripted.tool_call("c#{:counters.get(counter, 1)}", "read", %{"path" => path})
+
+      Scripted.tool_call("c#{:counters.get(counter, 1)}", "read", %{"path" => path},
+        usage: %{"cost_usd" => 0.0}
+      )
     end
 
     gated =
@@ -350,7 +352,12 @@ defmodule Lemieux.Subagent.ProgressTest do
       Subagent.spawn_many(ctx.parent, [Request.new(definition, task("look"))], opts)
 
     {:ok, [child_ref]} = Subagent.children(group_ref)
-    [{group, _}] = Registry.lookup(Sup.registry(ctx.runtime), {:subagent_group, group_ref.id})
+
+    group =
+      case Subagent.group(group_ref) do
+        {:ok, pid} -> pid
+        {:error, _retired} -> nil
+      end
 
     {group, child_ref}
   end

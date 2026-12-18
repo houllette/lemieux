@@ -12,10 +12,12 @@ defmodule Lemieux.Session.Calls do
   alias Lemieux.Session.Accounting
   alias Lemieux.Session.Approvals
   alias Lemieux.Session.Aside
+  alias Lemieux.Session.Assessment
   alias Lemieux.Session.Boot
   alias Lemieux.Session.Catalog
   alias Lemieux.Session.Compacting
   alias Lemieux.Session.Core
+  alias Lemieux.Session.Delegation
   alias Lemieux.Session.Diagnostics
   alias Lemieux.Session.Document
   alias Lemieux.Session.DocumentRequest
@@ -28,6 +30,7 @@ defmodule Lemieux.Session.Calls do
   alias Lemieux.Session.Setup
   alias Lemieux.Session.Subscribers
   alias Lemieux.Session.ToolWave
+  alias Lemieux.Subagent.Budget
   alias Lemieux.Tool
   alias Lemieux.Tool.Profile
 
@@ -468,10 +471,15 @@ defmodule Lemieux.Session.Calls do
     end
   end
 
+  def call({:assessment, action}, {owner, _tag}, state),
+    do: Assessment.handle(state, owner, action)
+
   def call(:delegation_context, _from, state) do
     context = %{
+      model: state.model,
       id: state.id,
       root_session_id: state.root_session_id,
+      delegated?: state.delegated?,
       supervisor: state.supervisor,
       provider: state.provider,
       provider_limiter: state.provider_limiter,
@@ -507,13 +515,54 @@ defmodule Lemieux.Session.Calls do
 
   def call({:append_subagent_entry, type, payload}, _from, state) do
     state = Core.append(state, {type, payload, nil})
-    state = Accounting.checkpoint_job(state)
+    entry = hd(state.reversed_entries)
 
-    {:reply, {:ok, List.first(state.reversed_entries)}, Catalog.delegated_settled(state, type)}
+    state =
+      state
+      |> Accounting.checkpoint_job()
+      |> Catalog.delegated_settled(type)
+      |> Delegation.recorded(type, payload)
+
+    {:reply, {:ok, entry}, state}
   end
 
-  def call({:register_subagent_group, group_id, group}, _from, state) do
-    {:reply, :ok, put_in(state.subagent_groups[group_id], group)}
+  def call({:remember_subagent, token, access}, {pid, _}, state) do
+    id = access.group_id
+
+    cond do
+      state.subagent_groups[id] != pid ->
+        {:reply, {:error, :owner_changed}, state}
+
+      Map.has_key?(state.subagent_access, id) ->
+        {:reply, {:error, :duplicate_group}, state}
+
+      true ->
+        grant = %{owner: pid, token: token, access: access}
+        {:reply, :ok, put_in(state.subagent_access[id], grant)}
+    end
+  end
+
+  def call(:subagent_budget, _from, state),
+    do: {:reply, Budget.history(state.reversed_entries, state.id), state}
+
+  def call({:subagent_policy, id}, _from, state) do
+    policy =
+      case state.subagent_access[id] do
+        %{access: access} -> {:ok, access}
+        nil -> {:error, :no_live_policy}
+      end
+
+    {:reply, policy, state}
+  end
+
+  def call({:subagent_access, id, token}, _from, state) do
+    case state.subagent_access[id] do
+      %{token: ^token, access: access} ->
+        {:reply, {:ok, access, state.store}, Delegation.reconcile(state, id)}
+
+      _missing ->
+        {:reply, {:error, :unauthorized}, state}
+    end
   end
 
   def call({:register_work_owner, id, _owner}, _from, %{subagent_groups: groups} = state)
@@ -548,10 +597,6 @@ defmodule Lemieux.Session.Calls do
 
   def call({:unregister_work_owner, _id, _owner}, _from, state),
     do: {:reply, {:error, :owner_changed}, state}
-
-  def call({:unregister_subagent_group, group_id}, _from, state) do
-    {:reply, :ok, %{state | subagent_groups: Map.delete(state.subagent_groups, group_id)}}
-  end
 
   def call({:inspect_mcp, name}, _from, state),
     do: {:reply, MCPServers.inspect_server(state, name), state}

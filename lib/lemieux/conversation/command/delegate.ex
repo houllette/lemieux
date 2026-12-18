@@ -50,9 +50,17 @@ defmodule Lemieux.Conversation.Command.Delegate do
   def perform(acc, host, :delegate_status) do
     message =
       case delegate(host.session) do
-        nil -> absent()
-        %{enabled?: true} -> "subagents on · the agent may send read-only investigations"
-        %{enabled?: false} -> "subagents off · /subagents on to allow it"
+        nil ->
+          absent()
+
+        %{enabled?: true, deferred_until: count} ->
+          "subagents on · shown after #{count} requests or when mentioned · /subagents on shows them now"
+
+        %{enabled?: true} ->
+          "subagents on · the agent may send read-only investigations"
+
+        %{enabled?: false} ->
+          "subagents off · /subagents on to allow it"
       end
 
     Dispatch.say(acc, host, message)

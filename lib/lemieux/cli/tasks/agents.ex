@@ -6,6 +6,7 @@ defmodule Lemieux.CLI.Tasks.Agents do
   alias Lemieux.ID.Shorthand
   alias Lemieux.Session
   alias Lemieux.Subagent
+  alias Lemieux.Subagent.Access
   alias Lemieux.Subagent.Result
   alias Lemieux.Writers
   alias Lemieux.Writers.Artifact
@@ -27,7 +28,13 @@ defmodule Lemieux.CLI.Tasks.Agents do
       |> Enum.filter(&(&1.type == :subagent_spawn))
       |> Enum.take(-128)
       |> Enum.map(
-        &delegate(&1, results[&1.payload["child_id"]], live[&1.payload["child_id"]], context)
+        &delegate(
+          &1,
+          results[&1.payload["child_id"]],
+          live[&1.payload["child_id"]],
+          context,
+          parent
+        )
       )
 
     delegates ++ writer_rows(context)
@@ -131,17 +138,16 @@ defmodule Lemieux.CLI.Tasks.Agents do
     end)
   end
 
-  defp delegate(spawn, result, live, context) do
+  defp delegate(spawn, result, live, context, parent) do
     payload = spawn.payload
-    task = payload["task"] || %{}
+    restricted? = is_nil(live) and restricted?(payload, parent)
 
-    status =
-      cond do
-        live -> Atom.to_string(live.status)
-        result -> result.payload["status"]
-        Map.has_key?(context.owners, payload["group_id"]) -> "restricted"
-        true -> "unavailable"
-      end
+    task =
+      if restricted?,
+        do: %{"objective" => "Restricted investigation"},
+        else: payload["task"] || %{}
+
+    status = delegate_status(live, restricted?, result, context.owners, payload["group_id"])
 
     row =
       base(
@@ -158,13 +164,41 @@ defmodule Lemieux.CLI.Tasks.Agents do
       group_id: payload["group_id"],
       role: payload["definition_id"],
       instructions: brief(task),
-      statistics: statistics(live),
-      result_text: if(result, do: result_text(result.payload)),
+      statistics: statistics(restricted?, payload, result, live),
+      result_text: visible_answer(restricted?, result),
       steerable?: row.running?,
       cancel_label: "Cancel agent",
-      active?: row.active? or status == "restricted"
+      active?:
+        row.active? or
+          (status == "restricted" and is_nil(result) and
+             Map.has_key?(context.owners, payload["group_id"]))
     })
   end
+
+  defp visible_answer(false, %{payload: payload}), do: result_text(payload)
+  defp visible_answer(_restricted, _entry), do: nil
+
+  defp delegate_status(nil, true, _result, _owners, _id), do: "restricted"
+  defp delegate_status(%{status: status}, _, _, _, _), do: Atom.to_string(status)
+  defp delegate_status(_, _, %{payload: payload}, _, _), do: payload["status"]
+  defp delegate_status(_, _, _, owners, id) when is_map_key(owners, id), do: "restricted"
+  defp delegate_status(_, _, _, _, _), do: "unavailable"
+
+  # A privileged transcript reader can always see its own entries. Task
+  # history is a projection for operators, so applying a live inspection
+  # policy there is still required once the coordinator has retired. Resume
+  # cannot recover a host callback from durable data.
+  defp restricted?(%{"host_authorization" => true} = payload, parent) do
+    with {:ok, access} <- Session.subagent_policy(parent, payload["group_id"]),
+         :ok <- Access.allow(access, :child_refs, nil),
+         :ok <- Access.allow(access, :inspect, payload["child_id"]) do
+      false
+    else
+      _denied -> true
+    end
+  end
+
+  defp restricted?(_payload, _parent), do: false
 
   defp writer_rows(context) do
     context.entries
@@ -281,7 +315,9 @@ defmodule Lemieux.CLI.Tasks.Agents do
 
   defp brief(task) do
     [
-      task["objective"]
+      task["objective"],
+      task["challenge"],
+      task["stop_when"]
       | Enum.map(~w(non_goals expected_evidence acceptance_criteria), fn key ->
           case task[key] do
             [_ | _] = values ->
@@ -296,11 +332,79 @@ defmodule Lemieux.CLI.Tasks.Agents do
     |> Enum.join("\n\n")
   end
 
-  defp statistics(%{session: %{context: context}}) do
+  defp statistics(true, _payload, _result, _live), do: nil
+
+  defp statistics(false, payload, result, live) do
+    [
+      payload["model"],
+      route(payload["route"]),
+      meters(payload, result),
+      position(live)
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" · ")
+  end
+
+  defp route(%{"kind" => kind, "reason" => reason, "source" => source})
+       when is_binary(kind) and is_binary(reason) and is_binary(source) do
+    label = String.replace(reason, "_", " ")
+
+    choice =
+      case source do
+        "parent" -> "parent model"
+        "workspace" -> "workspace model"
+        key -> key
+      end
+
+    assignment = if String.contains?(label, kind), do: label, else: "#{kind} (#{label})"
+    "#{assignment} via #{choice}"
+  end
+
+  defp route(_other), do: nil
+
+  defp meters(spawn, %{payload: result}) do
+    usage = result["usage"] || %{}
+    requests = usage["requests"]
+
+    [
+      if(is_integer(requests),
+        do: plural(requests, "request"),
+        else: retained(spawn["reserved_requests"])
+      ),
+      case usage["cost_usd"] do
+        cost when is_number(cost) -> "$#{cost} measured"
+        _ -> unknown_cost(spawn["reserved_cost_usd"])
+      end,
+      if(label = get_in(result, ["evidence", "status"]), do: "sources #{label}"),
+      if(label = get_in(result, ["acceptance", "status"]), do: "acceptance #{label}")
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" · ")
+  end
+
+  defp meters(spawn, nil) do
+    [
+      if(n = spawn["reserved_requests"], do: "#{plural(n, "request")} reserved"),
+      if(cost = spawn["reserved_cost_usd"], do: "$#{cost} reserved")
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" · ")
+  end
+
+  defp retained(n) when is_integer(n), do: "usage unknown (#{plural(n, "request")} charged)"
+  defp retained(_), do: "usage unknown"
+
+  defp unknown_cost(n) when is_number(n), do: "cost unknown ($#{n} charged to budget)"
+  defp unknown_cost(_), do: "cost unknown"
+
+  defp plural(1, label), do: "1 #{label}"
+  defp plural(n, label), do: "#{n} #{label}s"
+
+  defp position(%{session: %{context: context}}) do
     "#{Context.abbreviate(Context.cumulative(context))} tokens used · #{Context.abbreviate(context.tokens)} context"
   end
 
-  defp statistics(_snapshot), do: nil
+  defp position(_snapshot), do: nil
 
   defp result_text(payload) do
     case Result.from_map(payload) do

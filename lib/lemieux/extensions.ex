@@ -13,7 +13,8 @@ defmodule Lemieux.Extensions do
   the host can answer. Network tools and workspace discovery are never
   implicit: supply extension specifications under `:web` and `:workspace`.
   `:hooks`, `:mcp`, `:profile` and `:elixir` likewise accept specifications.
-  `:cwd`, `:subagent_options` and `:scout_model` configure the scout.
+  `:cwd`, `:subagent_options`, `:scout_model` and `:scout_light_model` configure
+  scout assignments. Set `:scout_exposure` to zero for immediate access.
 
   Ordinary coding sessions include local repeat encoding and automatic
   discovery for large MCP catalogs. Use `systemone_inference: false` to
@@ -68,6 +69,8 @@ defmodule Lemieux.Extensions do
         :cwd,
         :subagent_options,
         :scout_model,
+        :scout_light_model,
+        :scout_exposure,
         :hooks,
         :mcp,
         :mcp_discovery,
@@ -92,8 +95,13 @@ defmodule Lemieux.Extensions do
     delegation =
       if Keyword.get(opts, :delegate, true) do
         {Delegation,
-         [model: model, provider: provider, options: Keyword.get(opts, :subagent_options, [])] ++
-           Keyword.take(opts, [:cwd, :scout_model])}
+         [
+           model: model,
+           provider: provider,
+           options: Keyword.get(opts, :subagent_options, []),
+           expose_after_requests: Keyword.get(opts, :scout_exposure, 3)
+         ] ++
+           Keyword.take(opts, [:cwd, :scout_model, :scout_light_model])}
       end
 
     [

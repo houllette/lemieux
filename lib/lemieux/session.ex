@@ -283,6 +283,7 @@ defmodule Lemieux.Session do
 
   @typedoc "A tool currently available to this session and whether the model may call it."
   @type tool_status :: %{
+          optional(:deferred_until) => pos_integer(),
           optional(:description) => String.t(),
           name: String.t(),
           source: :local | {:mcp, String.t()},
@@ -1430,18 +1431,26 @@ defmodule Lemieux.Session do
   end
 
   @doc false
-  @spec register_subagent_group(session :: session(), group_id :: String.t(), group :: pid()) ::
-          :ok
-  def register_subagent_group(session, group_id, group)
-      when is_binary(group_id) and is_pid(group) do
-    GenServer.call(session, {:register_subagent_group, group_id, group})
-  end
+  @spec remember_subagent(session :: session(), token :: reference(), access :: map()) ::
+          :ok | {:error, atom()}
+  def remember_subagent(session, token, access),
+    do: GenServer.call(session, {:remember_subagent, token, access})
 
   @doc false
-  @spec unregister_subagent_group(session :: session(), group_id :: String.t()) :: :ok
-  def unregister_subagent_group(session, group_id) when is_binary(group_id) do
-    GenServer.call(session, {:unregister_subagent_group, group_id})
-  end
+  @spec subagent_budget(session :: session()) :: map()
+  def subagent_budget(session), do: GenServer.call(session, :subagent_budget)
+
+  @doc false
+  @spec subagent_policy(session :: session(), group_id :: String.t()) ::
+          {:ok, map()} | {:error, atom()}
+  def subagent_policy(session, group_id),
+    do: GenServer.call(session, {:subagent_policy, group_id})
+
+  @doc false
+  @spec subagent_access(session :: session(), group_id :: String.t(), token :: reference()) ::
+          {:ok, map(), Lemieux.Store.t()} | {:error, :unauthorized}
+  def subagent_access(session, group_id, token),
+    do: GenServer.call(session, {:subagent_access, group_id, token})
 
   @doc """
   Reports each configured MCP server and how many tools it currently offers.

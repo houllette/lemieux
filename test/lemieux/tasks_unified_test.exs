@@ -86,6 +86,8 @@ defmodule Lemieux.TasksUnifiedTest do
     assert {:ok, %{session: %{entries: [_ | _]}}} = Subagent.inspect(ref)
     assert row.description == "Investigate the repository layout"
     assert detail.instructions =~ "Investigate the repository layout"
+    assert detail.statistics =~ "test:child"
+    assert detail.statistics =~ "5 requests reserved"
     assert detail.logs == "Waiting for agent activity…"
     assert length(Scripted.requests(provider)) == 1
     send(worker, :finish)
@@ -95,6 +97,9 @@ defmodule Lemieux.TasksUnifiedTest do
              Tasks.snapshot(ctx.parent, row.id)
 
     assert completed.logs =~ "Found the result"
+    assert completed.statistics =~ "1 request"
+    assert completed.statistics =~ "cost unknown"
+    assert completed.statistics =~ "sources uncited"
     assert length(Scripted.requests(provider)) == 1
 
     state = tui(session: ctx.parent, id: Session.id(ctx.parent)) |> press("f6") |> loaded()
@@ -224,6 +229,42 @@ defmodule Lemieux.TasksUnifiedTest do
     refute detail.logs =~ "Found the result"
     assert :ok = Subagent.cancel(group)
     assert {:ok, _} = Subagent.await(group, 5000)
+  end
+
+  test "restricted terminal answers and briefs stay out of task history and resume", ctx do
+    {group, _ref, worker, _provider} =
+      child(ctx,
+        authorize: fn
+          :inspect, _ -> {:error, :private_child}
+          _, _ -> :ok
+        end
+      )
+
+    send(worker, :finish)
+    assert {:ok, %{status: :ok}} = Subagent.await(group, 5000)
+    id = Session.id(ctx.parent)
+    assert_restricted_history(ctx.parent)
+    GenServer.stop(ctx.parent)
+
+    {:ok, resumed} =
+      Lemieux.resume_session(
+        supervisor: ctx.runtime,
+        store: JSONL.new(ctx.dir),
+        resume: id,
+        provider: Scripted.new([]),
+        model: "test:model",
+        tools: []
+      )
+
+    assert_restricted_history(resumed)
+  end
+
+  defp assert_restricted_history(parent) do
+    assert {:ok, %{rows: [%{status: "restricted", active?: false} = row], detail: detail}} =
+             Tasks.snapshot(parent)
+
+    refute inspect({row, detail}) =~ "Found the result"
+    refute inspect({row, detail}) =~ "Investigate the repository layout"
   end
 
   test "steering form stays bounded on resize and its Back button preserves the main draft",

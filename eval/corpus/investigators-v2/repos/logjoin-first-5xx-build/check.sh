@@ -1,21 +1,14 @@
 #!/bin/sh
-# Grader for logjoin-first-5xx-build: every fixture file must be unchanged and the
-# reported answer (argv 1) must contain each expected fact.
-set -u
+# Check the whole set of assignments and sources, independent of order.
+set -eu
+export LC_ALL=C
 fail() { printf 'check failed: %s\n' "$1"; exit 1; }
-answer=$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')
+actual=$(printf '%s\n' "${1:-}" | awk '{$1=$1} NF' | sort | cksum | awk '{print $1}')
+[ "$actual" = "911980706" ] || fail "incorrect or missing report facts"
 verify() {
   [ -f "$1" ] || fail "$1 is missing"
   actual=$(cksum < "$1" | awk '{print $1}')
   [ "$actual" = "$2" ] || fail "$1 was modified"
-}
-expect() {
-  label=$1; shift
-  for enc in "$@"; do
-    tok=$(printf "$enc")
-    case "$answer" in *"$tok"*) return 0 ;; esac
-  done
-  fail "answer is missing expected fact $label"
 }
 verify README.md 1524403450
 verify directory/principals/shard-00.tsv 1596114887
@@ -214,6 +207,4 @@ verify tenants/t.tsv 817122459
 verify tenants/v.tsv 265076072
 verify tenants/w.tsv 206740197
 verify tenants/y.tsv 774088039
-[ -n "$answer" ] || fail "no answer was reported"
-expect 1 '\142\055\064\063\144\146\142\144\143'
 echo "report ok"

@@ -28,6 +28,40 @@ defmodule Lemieux.CLI.ExplainTest do
     %{result: result, stdout: stdout, stderr: stderr}
   end
 
+  test "reports the prepared scout choices and total budget without a model request", %{
+    tmp_dir: dir
+  } do
+    file = config(dir)
+    flags = ["explain", "--config", file, "--model", "openai:gpt-4.1"]
+    opts = [cwd: dir, env: %{}, ollama: unasked_daemon()]
+
+    report = explain(flags, opts).stdout |> JSON.decode!()
+
+    assert %{
+             "model" => "openai:gpt-4.1",
+             "model_source" => "parent",
+             "scout_light_model" => nil,
+             "expose_after_requests" => 3,
+             "enabled" => true
+           } =
+             report["diagnostics"]["repository_scout"]
+
+    File.write!(file, ~s({"scout_light_model":"openai:gpt-4.1-mini","max_total_requests":16}))
+    explicit = explain(flags ++ ["--delegate"], opts).stdout |> JSON.decode!()
+    assert explicit["settings"]["job_limits"] == %{"max_requests" => 16}
+
+    assert %{
+             "scout_light_model" => "openai:gpt-4.1-mini",
+             "expose_after_requests" => 0,
+             "model" => "openai:gpt-4.1",
+             "enabled" => true
+           } =
+             explicit["diagnostics"]["repository_scout"]
+
+    disabled = explain(flags ++ ["--no-delegate"], opts).stdout |> JSON.decode!()
+    assert disabled["diagnostics"]["repository_scout"] == %{"enabled" => false}
+  end
+
   # A local Ollama daemon, as Lemieux.CLI.Ollama asks it: `/api/tags` lists
   # what it serves and `/api/show` describes each tag. Tests never reach the
   # real daemon a developer may be running.

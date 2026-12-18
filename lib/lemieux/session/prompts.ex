@@ -17,6 +17,7 @@ defmodule Lemieux.Session.Prompts do
   alias Lemieux.Session.Accounting
   alias Lemieux.Session.Approvals
   alias Lemieux.Session.Aside
+  alias Lemieux.Session.Assessment
   alias Lemieux.Session.Audit
   alias Lemieux.Session.Compacting
   alias Lemieux.Session.Core
@@ -639,7 +640,11 @@ defmodule Lemieux.Session.Prompts do
   end
 
   def do_cancel(state, reason) do
-    state = state |> DocumentRequest.cancel(:cancelled) |> Questions.cancel()
+    state =
+      state
+      |> Assessment.cancel()
+      |> DocumentRequest.cancel(:cancelled)
+      |> Questions.cancel()
 
     Telemetry.event(
       [:session, :cancel],
@@ -651,7 +656,14 @@ defmodule Lemieux.Session.Prompts do
       send(group, {:parent_cancel, reason})
     end)
 
-    Enum.each(state.work_owner_monitors, fn {ref, _id} -> Process.demonitor(ref, [:flush]) end)
+    # A child group can die while checkpointing a cancellation. Its monitor
+    # still owes the parent a terminal result even after the turn has ended.
+    {settling, removed} =
+      Enum.split_with(state.work_owner_monitors, fn {_ref, id} ->
+        Map.has_key?(state.subagent_access, id)
+      end)
+
+    Enum.each(removed, fn {ref, _id} -> Process.demonitor(ref, [:flush]) end)
 
     # A timeout-zero shutdown is still an exit signal, not a mailbox request:
     # provider HTTP reads and tools blocked in commands stop immediately. The
@@ -722,7 +734,7 @@ defmodule Lemieux.Session.Prompts do
         reversed_steers: [],
         reversed_follow_ups: [],
         subagent_groups: %{},
-        work_owner_monitors: %{}
+        work_owner_monitors: Map.new(settling)
     }
     |> Audit.ensure_harness_snapshot()
     |> Core.append({:cancelled, %{"reason" => Atom.to_string(reason)}, nil})

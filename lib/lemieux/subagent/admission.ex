@@ -26,6 +26,7 @@ defmodule Lemieux.Subagent.Admission do
 
   use GenServer
 
+  alias Lemieux.Subagent.Budget
   alias Lemieux.Subagent.Money
 
   @type child_spec :: %{
@@ -69,9 +70,40 @@ defmodule Lemieux.Subagent.Admission do
       when is_binary(root_id) and is_pid(parent) and is_binary(group_id) and is_pid(group) and
              is_list(children) and is_number(root_budget_usd) and root_budget_usd > 0 and
              is_request_ceiling(requests) do
+    reserve_group(
+      server,
+      {root_id, parent},
+      {group_id, group},
+      children,
+      root_budget_usd,
+      requests,
+      nil
+    )
+  end
+
+  @doc false
+  @spec reserve_group(
+          server :: GenServer.server(),
+          root :: {String.t(), pid()},
+          group :: {String.t(), pid()},
+          children :: [child_spec()],
+          budget :: number(),
+          requests :: pos_integer() | nil,
+          recorded :: map() | nil
+        ) :: :ok | {:error, term()}
+  def reserve_group(
+        server,
+        {root_id, parent},
+        {group_id, group},
+        children,
+        root_budget_usd,
+        requests,
+        recorded
+      )
+      when is_request_ceiling(requests) do
     GenServer.call(
       server,
-      {:reserve, root_id, parent, group_id, group, children, root_budget_usd, requests}
+      {:reserve, root_id, parent, group_id, group, children, root_budget_usd, requests, recorded}
     )
   end
 
@@ -79,11 +111,13 @@ defmodule Lemieux.Subagent.Admission do
   @spec release(
           server :: GenServer.server(),
           child_id :: String.t(),
-          actual_cost_usd :: number() | nil
+          actual_cost_usd :: number() | nil,
+          actual_requests :: non_neg_integer() | nil
         ) ::
           :ok
-  def release(server, child_id, actual_cost_usd) when is_binary(child_id) do
-    GenServer.cast(server, {:release, child_id, actual_cost_usd})
+  def release(server, child_id, actual_cost_usd, actual_requests \\ nil)
+      when is_binary(child_id) do
+    GenServer.call(server, {:release, child_id, actual_cost_usd, actual_requests})
   end
 
   @doc "Drops every queued or active admission record owned by a group."
@@ -116,10 +150,13 @@ defmodule Lemieux.Subagent.Admission do
 
   @impl GenServer
   def handle_call(
-        {:reserve, root_id, parent, group_id, group, children, root_budget, root_requests},
+        {:reserve, root_id, parent, group_id, group, children, root_budget, root_requests,
+         recorded},
         _from,
         state
       ) do
+    state = restore(state, root_id, parent, recorded)
+
     with :ok <- validate_children(children),
          :ok <- unique_group(state, group_id),
          :ok <- root_capacity(state, root_id, length(children)),
@@ -144,6 +181,8 @@ defmodule Lemieux.Subagent.Admission do
            budget_usd: Money.to_usd(account.budget_micros),
            reserved_usd: Money.to_usd(account.reserved_micros),
            spent_usd: Money.to_usd(account.spent_micros),
+           measured_usd: Money.to_usd(account.spent_micros - account.unmeasured_micros),
+           unmeasured_usd: Money.to_usd(account.unmeasured_micros),
            budget_micros: account.budget_micros,
            reserved_micros: account.reserved_micros,
            spent_micros: account.spent_micros,
@@ -168,12 +207,12 @@ defmodule Lemieux.Subagent.Admission do
      }, state}
   end
 
-  @impl GenServer
-  def handle_cast({:release, child_id, actual_cost}, state) do
-    state = state |> release_child(child_id, actual_cost) |> dispatch()
-    {:noreply, state}
+  def handle_call({:release, child_id, actual_cost, actual_requests}, _from, state) do
+    state = state |> release_child(child_id, actual_cost, actual_requests) |> dispatch()
+    {:reply, :ok, state}
   end
 
+  @impl GenServer
   def handle_cast({:release_group, group_id}, state) do
     state = state |> do_release_group(group_id) |> dispatch()
     {:noreply, state}
@@ -207,9 +246,9 @@ defmodule Lemieux.Subagent.Admission do
 
     root_account = %{
       root_account
-      | budget_micros: min(root_account.budget_micros, budget_micros),
+      | budget_micros: Budget.narrowest(root_account.budget_micros, budget_micros),
         reserved_micros: root_account.reserved_micros + total,
-        budget_requests: narrowest(root_account.budget_requests, root_requests),
+        budget_requests: Budget.narrowest(root_account.budget_requests, root_requests),
         reserved_requests: root_account.reserved_requests + requests,
         children: MapSet.union(root_account.children, child_ids)
     }
@@ -240,12 +279,6 @@ defmodule Lemieux.Subagent.Admission do
 
   defp reserved_requests(%{reserved_requests: n}) when is_integer(n) and n > 0, do: n
   defp reserved_requests(_child), do: 0
-
-  # A ceiling only ever narrows, the way `budget_micros` does: a later group
-  # cannot widen what an earlier one declared.
-  defp narrowest(nil, declared), do: declared
-  defp narrowest(existing, nil), do: existing
-  defp narrowest(existing, declared), do: min(existing, declared)
 
   defp dispatch(state) when map_size(state.active) >= state.max_active_runtime, do: state
 
@@ -296,7 +329,7 @@ defmodule Lemieux.Subagent.Admission do
     %{state | root_queues: Map.put(state.root_queues, root_id, queue), roots: roots}
   end
 
-  defp release_child(state, child_id, actual_cost) do
+  defp release_child(state, child_id, actual_cost, actual_requests \\ nil) do
     record = state.active[child_id] || state.queued[child_id]
 
     if record do
@@ -304,18 +337,19 @@ defmodule Lemieux.Subagent.Admission do
       measured? = Money.to_micros(actual_cost) != :unknown
       account = Map.fetch!(state.root_accounts, record.root_id)
 
-      # Requests are charged at their reservation rather than measured, for the
-      # same reason an unmeasured cost is: the child's own request count is not
-      # reported back here, and an upper bound is the honest ceiling to hold a
-      # tree to. `spent_micros` carries the same caveat.
+      # Before this count was returned, six one-request scouts could
+      # consume a 2,880-request allowance. Only missing receipts now cost
+      # the full reservation.
       reserved_requests = Map.get(record, :reserved_requests, 0)
+      charged_requests = actual_requests || reserved_requests
 
       account = %{
         account
         | reserved_micros: max(account.reserved_micros - record.reserved_micros, 0),
           spent_micros: account.spent_micros + charged,
+          unmeasured_micros: account.unmeasured_micros + if(measured?, do: 0, else: charged),
           reserved_requests: max(account.reserved_requests - reserved_requests, 0),
-          spent_requests: account.spent_requests + reserved_requests,
+          spent_requests: account.spent_requests + charged_requests,
           unmeasured: account.unmeasured + if(measured?, do: 0, else: 1),
           children: MapSet.delete(account.children, child_id)
       }
@@ -402,6 +436,38 @@ defmodule Lemieux.Subagent.Admission do
     end
   end
 
+  defp restore(state, _root_id, _parent, nil), do: state
+
+  defp restore(state, root_id, parent, recorded) do
+    case state.root_accounts[root_id] do
+      %{parent: ^parent} ->
+        state
+
+      nil ->
+        seed(state, root_id, parent, recorded)
+
+      previous ->
+        if Process.alive?(previous.parent) do
+          state
+        else
+          Process.demonitor(previous.monitor, [:flush])
+
+          state
+          |> update_in([:root_monitors], &Map.delete(&1, previous.monitor))
+          |> release_root(root_id)
+          |> seed(root_id, parent, recorded)
+        end
+    end
+  end
+
+  defp seed(state, _id, _parent, %{budget_micros: nil, spent_micros: 0, spent_requests: 0}),
+    do: state
+
+  defp seed(state, root_id, parent, recorded) do
+    {state, account} = root_account(state, root_id, parent, recorded.budget_micros)
+    put_in(state.root_accounts[root_id], Map.merge(account, recorded))
+  end
+
   defp root_account(state, root_id, parent, budget_micros) do
     case state.root_accounts[root_id] do
       nil ->
@@ -413,6 +479,7 @@ defmodule Lemieux.Subagent.Admission do
           budget_micros: budget_micros,
           reserved_micros: 0,
           spent_micros: 0,
+          unmeasured_micros: 0,
           # The same accounting in requests, for a route that cannot price a
           # child. `nil` means no request ceiling was declared, which is the
           # ordinary metered case.
@@ -483,13 +550,21 @@ defmodule Lemieux.Subagent.Admission do
   # No declared ceiling is no constraint: an unpriced route that named no tree bound
   # is exactly the state this dimension exists to make expressible, and refusing
   # there would be worse than the dollar cap it replaces.
-  defp request_capacity(_state, _root_id, _children, nil), do: :ok
+  defp request_capacity(state, root_id, children, nil) do
+    case state.root_accounts[root_id] do
+      %{budget_requests: ceiling} when is_integer(ceiling) ->
+        request_capacity(state, root_id, children, ceiling)
+
+      _unbounded ->
+        :ok
+    end
+  end
 
   defp request_capacity(state, root_id, children, root_requests) do
     account = state.root_accounts[root_id]
     reserved = if account, do: account.reserved_requests, else: 0
     spent = if account, do: account.spent_requests, else: 0
-    ceiling = narrowest(account && account.budget_requests, root_requests)
+    ceiling = Budget.narrowest(account && account.budget_requests, root_requests)
     incoming = Enum.sum(Enum.map(children, &reserved_requests/1))
 
     if spent + reserved + incoming <= ceiling,
@@ -505,7 +580,7 @@ defmodule Lemieux.Subagent.Admission do
     budget = Money.to_micros(root_budget)
     reserved = if account, do: account.reserved_micros, else: 0
     spent = if account, do: account.spent_micros, else: 0
-    ceiling = if account, do: min(account.budget_micros, budget), else: budget
+    ceiling = Budget.narrowest(account && account.budget_micros, budget)
     incoming = children |> Enum.map(&reserved_micros/1) |> Money.sum()
 
     if spent + reserved + incoming <= ceiling,

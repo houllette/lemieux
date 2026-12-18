@@ -1334,36 +1334,40 @@ lmx                      # the scout is there by default
 lmx --no-delegate        # and this is how you decline it
 ```
 
-A new session gets a `subagents` tool with one definition, the repository
-scout: a read-only helper session the model can send to investigate the
-repository while it keeps working. The model may run one to three at once.
-The terminal UI groups their activity under `Subagents:`. Each player's
-name has a cumulative reported token count in parentheses, including input,
-output and cache tokens. Counts update as usage arrives and restore from the
-child's recorded result; missing usage is labeled pending or unavailable.
-The group ends with a compact completion summary. Ctrl-O opens the full
-tool response.
-Each scout uses the session's model (or `"scout_model"`), gets only `read`,
-`grep` and `glob`, and stops when it runs out of turns (400), when a progress
-check every two minutes finds it stalled, or after an hour. Spending is
-capped: $3.00 per scout on routes that can price a request (480 requests
-otherwise) and $9.00 or 2,880 requests for all of a session's scouts
-together. On priced routes each scout response is capped at 8,192 tokens.
+New sessions include the read-only `subagents` tool. To save prompt
+space, the default catalog normally shows it to the model after three
+requests. Explicit `--delegate` exposes it immediately. A direct mention of
+subagents in your prompt can also bring it forward. Use `--no-delegate`,
+`LMX_DELEGATE=0` or `"delegate": false` to withhold it. `/subagents off` and
+`/subagents on` switch it in a session that has the tool. `/delegate` is an
+alias. On resume, pass `--delegate` to supply the tool again.
 
-The scout is on so that a request to "use a subagent" gets one rather than
-"no subagent tools are available". It costs tokens: on read-heavy questions,
-sessions that delegated spent about five times the tokens for answers no
-better. `--no-delegate`, `LMX_DELEGATE=0` or `"delegate": false` declines
-it, in that precedence; `/subagents off` and `/subagents on` switch it for the
-current session. `/delegate` remains an alias for `/subagents`. A resumed
-session gets it only with `--delegate`, because
-definitions are not restored from a transcript. `--elixir` keeps it.
+A call starts one to three scouts and waits for their ordered results
+before the parent model continues. You can still inspect, steer or cancel
+them. The terminal groups activity and reported token counts under
+`Subagents:`. Ctrl-O opens the full tool response. Task details show the
+model choice, budget and evidence status.
 
-Claude Code agent definitions (`.claude/agents/*.md` in the repository or
-`~/.claude/agents`, and a selected plugin's agents) are offered through the
-same tool as more read-only investigators. A definition that asks for a tool
-that could change things has that tool refused, with a notice. Scouts never
-delegate further, run commands or write.
+A standard scout can use `read`, `grep`, `glob` and sandboxed read-only
+`bash`. Its investigation allows up to 400 turns and one hour with progress
+checks every two minutes. Scouts cannot write or delegate. Discovered
+workspace agents have their own prompts and the same read-only restrictions.
+
+For a second opinion, ask for an independent review of one specific
+failure mode. For a larger investigation involving a few simple facts,
+`"scout_light_model"` lets the parent assign single-file lookups to a
+smaller model. Reviews and broader work use the current parent model unless
+`"scout_model"` or a workspace role specifies a different one. A question
+you can answer with one read usually needs no scout. Check the prepared
+models and disclosure timing in `lmx explain` under
+`diagnostics.repository_scout`.
+
+Priced scouts have a $3 cap each, $9 across the session, and 8,192 output
+tokens per response. An unpriced investigation has up to 480 requests.
+The session's scout tree has 2,880 requests in total. Use
+`--max-total-requests` or `--max-total-cost-usd` to bound the entire job.
+See [model selection and limits](subagents.md#choosing-a-model-for-each-assignment)
+for the shorter lookup and review limits and a worked example.
 
 ## Elixir-only mode
 

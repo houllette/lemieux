@@ -136,7 +136,7 @@ defmodule Lemieux.CLI.Config do
              auto_compaction compaction_window_cap compaction_price_tiers keep_recent_tokens summary_model summary_sections systemone_compaction systemone_inference
              systemone_provider systemone_providers max_turns max_requests max_cost_usd max_total_requests max_total_cost_usd scrub_credentials credential_allowlist hooks
              permissions sandbox mcp_servers mcp_discovery plugin_dirs marketplaces plugins
-             extension_options scout_model verify continuation input_modalities notifications program_status_title rex_tab_name
+             extension_options scout_model scout_light_model verify continuation input_modalities notifications program_status_title rex_tab_name
              skills capture watches learning agent_memory)
   # A misspelling of one of these is refused rather than ignored: ignoring it
   # could send a request somewhere other than where the file meant, or
@@ -1158,7 +1158,9 @@ defmodule Lemieux.CLI.Config do
   defp valid_field?("mcp_servers", value), do: is_map(value)
   defp valid_field?("mcp_discovery", value), do: value in ~w(auto on off)
   defp valid_field?("extension_options", value), do: is_map(value)
-  defp valid_field?("scout_model", value), do: valid_model?(value)
+
+  defp valid_field?(key, value) when key in ~w(scout_model scout_light_model),
+    do: valid_model?(value)
 
   defp valid_field?("input_modalities", value),
     do: is_list(value) and value != [] and Enum.all?(value, &Map.has_key?(@modalities, &1))

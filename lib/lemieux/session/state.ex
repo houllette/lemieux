@@ -114,7 +114,7 @@ defmodule Lemieux.Session.State do
   #   * `store_lock` is the claim `Lemieux.Store.lock/2` returned, released in
   #     `terminate/2`; `transcript_writer` tracks repeats of large values already
   #     written in full (`Lemieux.Transcript.Dedup`), or nil when the host
-  #     turned references off; `request_count` is how many `:request` entries the
+  #     turned references off; `request_count` is how many provider requests the
   #     transcript holds, kept as a count because the budget and the compaction
   #     backoff both ask on every request.
   #   * `context_window_fallback` is what the trigger sizes against when the
@@ -177,6 +177,7 @@ defmodule Lemieux.Session.State do
     host_tools: [],
     local_tools: [],
     disabled_tools: MapSet.new(),
+    explicit_tools: MapSet.new(),
     tools: [],
     tool_profile: nil,
     tool_timeout_ms: nil,
@@ -207,6 +208,8 @@ defmodule Lemieux.Session.State do
     spent_usd: nil,
     external_charges: %{},
     request_cost_pending?: false,
+    request_estimate: 0,
+    assessment: nil,
     context_window: nil,
     context_window_source: :provider,
     compaction: %Compaction{},
@@ -245,6 +248,8 @@ defmodule Lemieux.Session.State do
     reversed_steers: [],
     reversed_follow_ups: [],
     subagent_groups: %{},
+    subagent_access: %{},
+    delegated?: false,
     work_owner_monitors: %{}
   ]
 

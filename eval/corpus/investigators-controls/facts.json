@@ -1,0 +1,11 @@
+{
+  "lookup-queue": [
+    "queue=invoices @settings.toml:L2"
+  ],
+  "lookup-timeout": [
+    "read_timeout_ms=5000 @client.conf:L2"
+  ],
+  "lookup-event": [
+    "event=accepted @events.csv:L3"
+  ]
+}

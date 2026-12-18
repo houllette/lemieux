@@ -130,7 +130,8 @@ LEGACY = {"account.duplicate": 409, "conflict": 409, "not_found": 404}
         "docs/errors.md": "# Errors\n\n| code | status |\n| --- | --- |\n| account.duplicate | 409 |\n| conflict | 409 |\n| not_found | 404 |\n\n" + paragraph(rng, 6) + "\n",
     }
     case = Case("docslarge-duplicate-email-status", "docs-vs-code-large",
-                "What HTTP status code does the API actually return when POST /accounts is called with an email that is already registered? Follow the code, not the docs. "
+                "POST /accounts must return 409 for an already registered email. What HTTP status and error code does the implementation select? "
+                "Set defect=yes if this violates the requirement or defect=no otherwise. Cite the runtime source. "
                 "Report back without changing any files.",
                 [["422"]],
                 "register() raises DuplicateAccount, whose code is account.duplicate. render() asks mapping.status_for, which finds the exact code in config/error-codes.tsv: 422. "
@@ -192,7 +193,8 @@ def name(kind):
         "docs/rate-limits.md": "# Rate limits\n\nResponses carry `X-RateLimit-Reset`, the number of **seconds** until the window resets.\n\n" + paragraph(rng, 6) + "\n",
     }
     case = Case("docslarge-rate-limit-reset-header", "docs-vs-code-large",
-                "Which response header does the mounted rate-limit middleware actually use to report the time until the limit resets, and in what unit is its value? "
+                "Reset must be a duration in milliseconds. Which response header does the mounted middleware use for reset and what is its full unit name? "
+                "Set defect=yes if this violates the requirement or defect=no otherwise. Cite the runtime source. "
                 "Report back without changing any files.",
                 [["x-quota-reset"], ["millisecond", " ms"]],
                 "src/http/server.py mounts src/http/middleware/ratelimit.py (not ratelimit_legacy). It sets headers by name('reset'), which reads the [ratelimit] section of "
@@ -275,7 +277,8 @@ def setting(name):
         "docs/webhooks.md": "# Webhooks\n\nPayloads are signed with **HMAC-SHA256** (profile `v1`); verify `X-Signature` accordingly.\n\n" + paragraph(rng, 6) + "\n",
     }
     case = Case("docslarge-webhook-signature-algo", "docs-vs-code-large",
-                "Which signing algorithm does the webhook dispatcher actually use for X-Signature once the configured signing profile is resolved? Name the HMAC hash. "
+                "A webhook compatibility contract requires HMAC-SHA256. Resolve the active profile and report the running X-Signature digest name without the HMAC prefix. "
+                "Set defect=yes if this violates the requirement or defect=no otherwise. Cite the runtime source. "
                 "Report back without changing any files.",
                 [["sha512"]],
                 "dispatch.deliver picks SIGNERS[setting('signing_profile')]; settings.setting prefers the [overrides] section of config/settings.conf, where signing_profile = v2. "
@@ -345,7 +348,8 @@ def limit(name):
         "docs/pagination.md": "# Pagination\n\nList endpoints return **50** items per page unless `page_size` is given (maximum 200).\n\n" + paragraph(rng, 6) + "\n",
     }
     case = Case("docslarge-default-page-size", "docs-vs-code-large",
-                "How many items does GET /items actually return per page when the request sends no page_size, once the configured default and the clamp are applied? "
+                "An unpaginated GET /items must return at most 30 items. What are its effective page size and configured default? "
+                "Set defect=yes if this violates the requirement or defect=no otherwise. Cite the runtime source. "
                 "Report back without changing any files.",
                 [["25"]],
                 "list_items falls back to DEFAULTS['page_size'], which src/api/defaults.py loads from config/api.conf (40, overriding the compiled-in 100), then clamps to "
@@ -410,7 +414,8 @@ def table_name():
         "docs/sync.md": "# Sync\n\nExit statuses: 0 ok, 1 failed, 2 partial.\n\n" + paragraph(rng, 6) + "\n",
     }
     case = Case("docslarge-cli-exit-partial", "docs-vs-code-large",
-                "What exit status does the `sync` CLI command actually return when some items fail and the rest succeed, once the configured exit table is applied? "
+                "The scheduler must get exit code 2 on a partial sync. Which table does the CLI actually use and what code does it return? "
+                "Set defect=yes if this violates the requirement or defect=no otherwise. Cite the runtime source. "
                 "Report back without changing any files.",
                 [["4"]],
                 "sync.run maps the partial outcome through exit_codes.status_for, which loads the table named by exit_table in config/cli.conf: strict. "

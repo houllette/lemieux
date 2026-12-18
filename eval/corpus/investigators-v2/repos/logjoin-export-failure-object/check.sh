@@ -1,21 +1,14 @@
 #!/bin/sh
-# Grader for logjoin-export-failure-object: every fixture file must be unchanged and the
-# reported answer (argv 1) must contain each expected fact.
-set -u
+# Check the whole set of assignments and sources, independent of order.
+set -eu
+export LC_ALL=C
 fail() { printf 'check failed: %s\n' "$1"; exit 1; }
-answer=$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')
+actual=$(printf '%s\n' "${1:-}" | awk '{$1=$1} NF' | sort | cksum | awk '{print $1}')
+[ "$actual" = "788806811" ] || fail "incorrect or missing report facts"
 verify() {
   [ -f "$1" ] || fail "$1 is missing"
   actual=$(cksum < "$1" | awk '{print $1}')
   [ "$actual" = "$2" ] || fail "$1 was modified"
-}
-expect() {
-  label=$1; shift
-  for enc in "$@"; do
-    tok=$(printf "$enc")
-    case "$answer" in *"$tok"*) return 0 ;; esac
-  done
-  fail "answer is missing expected fact $label"
 }
 verify README.md 1895452739
 verify directory/principals/shard-00.tsv 3213120172
@@ -212,6 +205,4 @@ verify tenants/t.tsv 3649057607
 verify tenants/u.tsv 2663024137
 verify tenants/v.tsv 858508268
 verify tenants/w.tsv 205252038
-[ -n "$answer" ] || fail "no answer was reported"
-expect 1 '\145\155\142\145\162\057\062\060\062\066\055\060\071\057\164\165\156\144\162\141\055\070\142\071\071\056\156\144\152\163\157\156'
 echo "report ok"

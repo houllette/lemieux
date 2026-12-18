@@ -3,6 +3,7 @@ defmodule Lemieux.Session.Core do
 
   alias Lemieux.Compaction
   alias Lemieux.Entry
+  alias Lemieux.Session.Accounting
   alias Lemieux.Session.Diagnostics
   alias Lemieux.Session.Questions
   alias Lemieux.Session.Subscribers
@@ -150,7 +151,7 @@ defmodule Lemieux.Session.Core do
           | reversed_entries: [entry | state.reversed_entries],
             transcript_writer: writer,
             next_seq: state.next_seq + 1,
-            request_count: state.request_count + if(type == :request, do: 1, else: 0)
+            request_count: state.request_count + if(Accounting.request?(entry), do: 1, else: 0)
         }
         |> Diagnostics.observe(entry)
         |> emit({:entry, entry})

@@ -17,6 +17,42 @@ defmodule Lemieux.Subagent.ResultTest do
     )
   end
 
+  test "lost receipts keep reported token counts without declaring complete usage" do
+    worker = Entry.new(:request, %{"id" => "worker"})
+    assessment = Entry.new(:extension_state, %{"charge_started" => "judge"})
+
+    receipt =
+      Entry.new(:assistant, %{"request_id" => "worker"},
+        usage: %{
+          "input_tokens" => 42,
+          "output_tokens" => 3,
+          "cost_usd" => 0.0
+        }
+      )
+
+    assert %{"cost_usd" => zero, "input_tokens" => 42} = Result.usage([worker, receipt])
+    assert zero == 0
+    assert %{"cost_usd" => nil, "usage_reported" => false} = Result.usage([worker])
+
+    assert %{"cost_usd" => nil, "usage_reported" => false, "input_tokens" => 42} =
+             Result.usage([worker, assessment, receipt])
+
+    closed =
+      Entry.new(:extension_state, %{"charge_closed" => "judge"},
+        usage: %{
+          "input_tokens" => 10,
+          "output_tokens" => 1,
+          "cost_usd" => 0.01
+        }
+      )
+
+    assert %{"cost_usd" => 0.01, "input_tokens" => 52} =
+             Result.usage([worker, assessment, closed, receipt])
+
+    assert %{"cost_usd" => nil, "usage_reported" => false, "input_tokens" => 10} =
+             Result.usage([worker, assessment, closed])
+  end
+
   defp body(answer) do
     %{
       "answer" => answer,
@@ -270,6 +306,37 @@ defmodule Lemieux.Subagent.ResultTest do
   # session received three answers as one blob, invalid from the second child
   # onward, with 6 KB gone and a note where the JSON should have closed. What
   # is cut is now said, and what remains parses.
+  test "three legal structured replies stay decodable at the normal output ceiling" do
+    body = %{
+      "answer" => String.duplicate("x", 32_768),
+      "findings" =>
+        for i <- 1..24 do
+          %{
+            "claim" => "Finding #{i}. " <> String.duplicate("a", 255),
+            "confidence" => "high",
+            "evidence" => [%{"ref" => "lib/a.ex", "locator" => "L#{i}"}]
+          }
+        end
+    }
+
+    entry =
+      Lemieux.Entry.new(:assistant, %{
+        "content" => [%{"type" => "text", "text" => JSON.encode!(body)}]
+      })
+
+    results =
+      for i <- 1..3 do
+        Result.from_session("child-#{i}", definition(), :ok, [entry], %{})
+      end
+
+    assert Enum.all?(results, &(&1.format == :structured))
+    encoded = Group.Result.render(Group.Result.new("g", "p", results))
+    assert byte_size(encoded) <= 120_000
+    assert {:ok, %{"results" => decoded}} = JSON.decode(encoded)
+    assert Enum.map(decoded, &length(&1["findings"])) == [24, 24, 24]
+    assert Enum.all?(decoded, &(&1["answer"] =~ "clipped"))
+  end
+
   describe "rendering a group result to a budget" do
     defp child(id, answer) do
       Result.from_session(id, definition(), :ok, entries(answer), %{})
@@ -294,6 +361,33 @@ defmodule Lemieux.Subagent.ResultTest do
       assert a["answer"] =~ "clipped by lemieux"
       assert Enum.any?(a["uncertainties"], &(&1 =~ "bytes of the answer were clipped"))
       assert byte_size(b["answer"]) <= 8_000 + 100
+    end
+
+    test "the encoded budget covers escaped characters, UTF-8, metadata and tiny limits" do
+      noisy = child("a", String.duplicate("🫐\n\"\\", 4_000))
+      group = Group.Result.new("g", "p", [noisy, child("b", "small")])
+
+      for bytes <- [1, 2, 8, 80, 512, 1_024, 4_096, 32_768] do
+        rendered = Group.Result.render(group, bytes)
+        assert byte_size(rendered) <= bytes
+        assert {:ok, _} = JSON.decode(rendered)
+      end
+
+      assert %{"results" => [a, %{"answer" => "small"}]} =
+               JSON.decode!(Group.Result.render(group, 4_096))
+
+      assert String.valid?(a["answer"])
+      refute String.contains?(a["answer"], "�")
+
+      oversized = %{noisy | answer: "short", findings: List.duplicate(hd(noisy.findings), 1500)}
+      result = Group.Result.new("g", "p", [oversized])
+      rendered = Group.Result.render(result, 4_096)
+      assert byte_size(rendered) <= 4_096
+
+      assert %{"results" => [%{"transcript_id" => "a", "answer" => "short", "clipped" => true}]} =
+               JSON.decode!(rendered)
+
+      assert length(hd(result.results).findings) == 1500
     end
 
     test "renders untouched when it fits" do

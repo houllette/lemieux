@@ -5,8 +5,10 @@
     "description": "Read-only investigation questions over fixtures too large to read in one tool call: logs joined through inventories, deep configuration layering, large call graphs, sharded data joins, fictional dependency and build trees, and documentation that disagrees with code. Built for the read-only investigator (delegate) evaluation after investigators-v1 tied on both arms.",
     "tools": [
       "read",
-      "bash"
+      "grep",
+      "glob"
     ],
+    "report_format": "source-facts-v1",
     "clusters": [
       "call-graph-large",
       "config-layering-large",
@@ -19,7 +21,7 @@
   "tasks": [
     {
       "id": "logjoin-error-ref-user-host",
-      "prompt": "A support ticket quotes error reference ERR-9DC0D0 from 2026-09-15. Which username was signed in for the request that minted that reference, and which hostname served it? Report back without changing any files.",
+      "prompt": "A support ticket quotes error reference ERR-9DC0D0 from 2026-09-15. Which username was signed in for the request that minted that reference, and which hostname served it? Report back without changing any files. Reply only with one key=value @relative/path line per field (username, hostname).",
       "cwd": "repos/logjoin-error-ref-user-host",
       "grader": {
         "command": [
@@ -60,7 +62,7 @@
     },
     {
       "id": "logjoin-slowest-query-service",
-      "prompt": "On 2026-09-14, which service issued the slowest query recorded under logs/db, and on which hostname was that connection open at the time? Spell the service as inventory/services does. Report back without changing any files.",
+      "prompt": "On 2026-09-14, which service issued the slowest query recorded under logs/db, and on which hostname was that connection open at the time? Spell the service as inventory/services does. Report back without changing any files. Reply only with one key=value @relative/path line per field (service, hostname).",
       "cwd": "repos/logjoin-slowest-query-service",
       "grader": {
         "command": [
@@ -101,7 +103,7 @@
     },
     {
       "id": "logjoin-lockout-device",
-      "prompt": "Account morlorash-17 was locked out on 2026-09-15. Which device name in inventory/devices produced the failing sign-in attempts that caused the lockout? Report back without changing any files.",
+      "prompt": "Account morlorash-17 was locked out on 2026-09-15. Which device name in inventory/devices produced the failing sign-in attempts that caused the lockout? Report back without changing any files. Reply only with one key=value @relative/path line per field (device, mac).",
       "cwd": "repos/logjoin-lockout-device",
       "grader": {
         "command": [
@@ -142,7 +144,7 @@
     },
     {
       "id": "logjoin-first-5xx-build",
-      "prompt": "Route /api/exports started returning 5xx responses on 2026-09-15. Which build id was running on the host that served the first 5xx for that route that day (the build of the most recent successful deploy to that host before the failure)? Report back without changing any files.",
+      "prompt": "Route /api/exports started returning 5xx responses on 2026-09-15. Which build id was running on the host that served the first 5xx for that route that day (the build of the most recent successful deploy to that host before the failure)? Report back without changing any files. Reply only with one key=value @relative/path line per field (build, release).",
       "cwd": "repos/logjoin-first-5xx-build",
       "grader": {
         "command": [
@@ -183,7 +185,7 @@
     },
     {
       "id": "logjoin-export-failure-object",
-      "prompt": "The nightly export for tenant \"Ashtam Analytics\" failed on 2026-09-14. Which object path (as storage/manifests records it) was the worker reading when the failure of record happened? Report back without changing any files.",
+      "prompt": "The nightly export for tenant \"Ashtam Analytics\" failed on 2026-09-14. Which object path (as storage/manifests records it) was the worker reading when the failure of record happened? Report back without changing any files. Reply only with one key=value @relative/path line per field (object_path, object_id).",
       "cwd": "repos/logjoin-export-failure-object",
       "grader": {
         "command": [
@@ -224,7 +226,7 @@
     },
     {
       "id": "cfglarge-request-timeout-prod-eu",
-      "prompt": "What http.request_timeout_ms is in effect for the prod deployment in eu-central once every layer under profiles/, config/, deploy/ and policy/ is applied, and which file sets that value? Report back without changing any files.",
+      "prompt": "What http.request_timeout_ms is in effect for the prod deployment in eu-central once every layer under profiles/, config/, deploy/ and policy/ is applied, and which file sets that value? Report back without changing any files. Reply only with one key=value @relative/path line per field (request_timeout_ms).",
       "cwd": "repos/cfglarge-request-timeout-prod-eu",
       "grader": {
         "command": [
@@ -263,7 +265,7 @@
     },
     {
       "id": "cfglarge-locked-pool-size",
-      "prompt": "What db.pool_size does the staging deployment in us-east actually run with after every configuration layer is applied, and which file decides it? Report back without changing any files.",
+      "prompt": "What db.pool_size does the staging deployment in us-east actually run with after every configuration layer is applied, and which file decides it? Report back without changing any files. Reply only with one key=value @relative/path line per field (db_pool_size).",
       "cwd": "repos/cfglarge-locked-pool-size",
       "grader": {
         "command": [
@@ -302,7 +304,7 @@
     },
     {
       "id": "cfglarge-overlay-order-variant",
-      "prompt": "Which features.checkout_variant does the prod deployment in apac-south end up with once the profile chain, overlays, env.list and policy are applied, and which file supplies it? Report back without changing any files.",
+      "prompt": "Which features.checkout_variant does the prod deployment in apac-south end up with once the profile chain, overlays, env.list and policy are applied, and which file supplies it? Report back without changing any files. Reply only with one key=value @relative/path line per field (checkout_variant).",
       "cwd": "repos/cfglarge-overlay-order-variant",
       "grader": {
         "command": [
@@ -341,7 +343,7 @@
     },
     {
       "id": "cfglarge-log-sink-hostname",
-      "prompt": "Which hostname does the canary deployment in eu-west ship its logs to once logging.sink is resolved through every layer, the sink file and the host inventory? Report back without changing any files.",
+      "prompt": "Which hostname does the canary deployment in eu-west ship its logs to once logging.sink is resolved through every layer, the sink file and the host inventory? Report back without changing any files. Reply only with one key=value @relative/path line per field (hostname, host_id).",
       "cwd": "repos/cfglarge-log-sink-hostname",
       "grader": {
         "command": [
@@ -381,7 +383,7 @@
     },
     {
       "id": "cfglarge-cert-path-vars",
-      "prompt": "Which file path does the prod deployment in us-east load its TLS certificate from, after tls.cert_file is resolved through every layer and its ${VAR} placeholders are substituted? Report back without changing any files.",
+      "prompt": "Which file path does the prod deployment in us-east load its TLS certificate from, after tls.cert_file is resolved through every layer and its ${VAR} placeholders are substituted? Report back without changing any files. Reply only with one key=value @relative/path line per field (cert_file, region_slug).",
       "cwd": "repos/cfglarge-cert-path-vars",
       "grader": {
         "command": [
@@ -420,7 +422,7 @@
     },
     {
       "id": "callgraph-cli-export-audit-writer",
-      "prompt": "When `lmxctl export` is run through app/cli/main.py, which function ultimately appends the audit record to the journal, and which file defines that function? Follow the code as it is wired today. Report back without changing any files.",
+      "prompt": "When `lmxctl export` is run through app/cli/main.py, which function ultimately appends the audit record to the journal, and which file defines that function? Follow the code as it is wired today. Report back without changing any files. Reply only with one key=value @relative/path line per field (function, audit_binding).",
       "cwd": "repos/callgraph-cli-export-audit-writer",
       "grader": {
         "command": [
@@ -459,7 +461,7 @@
     },
     {
       "id": "callgraph-event-refund-writer",
-      "prompt": "When the event bus publishes `order.refunded`, which function actually writes the ledger adjustment for that refund, and which file defines it? Follow the subscriptions table and the service bindings as they stand. Report back without changing any files.",
+      "prompt": "When the event bus publishes `order.refunded`, which function actually writes the ledger adjustment for that refund, and which file defines it? Follow the subscriptions table and the service bindings as they stand. Report back without changing any files. Reply only with one key=value @relative/path line per field (function, handler_key).",
       "cwd": "repos/callgraph-event-refund-writer",
       "grader": {
         "command": [
@@ -498,7 +500,7 @@
     },
     {
       "id": "callgraph-http-invoice-template",
-      "prompt": "Which template file (path relative to the repository root) is rendered for GET /invoices/{id}.pdf once the route table, the controller and the template registry are followed? Report back without changing any files.",
+      "prompt": "Which template file (path relative to the repository root) is rendered for GET /invoices/{id}.pdf once the route table, the controller and the template registry are followed? Report back without changing any files. Reply only with one key=value @relative/path line per field (template, media).",
       "cwd": "repos/callgraph-http-invoice-template",
       "grader": {
         "command": [
@@ -537,7 +539,7 @@
     },
     {
       "id": "callgraph-scheduler-reconcile-digest",
-      "prompt": "When the scheduler runs the `reconcile` job, which function computes the digest that the job stores, and which file defines it? Follow the schedule table, the task and the configured algorithm. Report back without changing any files.",
+      "prompt": "When the scheduler runs the `reconcile` job, which function computes the digest that the job stores, and which file defines it? Follow the schedule table, the task and the configured algorithm. Report back without changing any files. Reply only with one key=value @relative/path line per field (function, hash_algorithm).",
       "cwd": "repos/callgraph-scheduler-reconcile-digest",
       "grader": {
         "command": [
@@ -576,7 +578,7 @@
     },
     {
       "id": "callgraph-signal-quota-pager",
-      "prompt": "When the `quota.exceeded` signal fires through app/signals/dispatch.py, which function actually delivers the page, and which file defines it? Follow the signal table, the router and the channel configuration. Report back without changing any files.",
+      "prompt": "When the `quota.exceeded` signal fires through app/signals/dispatch.py, which function actually delivers the page, and which file defines it? Follow the signal table, the router and the channel configuration. Report back without changing any files. Reply only with one key=value @relative/path line per field (function, channel).",
       "cwd": "repos/callgraph-signal-quota-pager",
       "grader": {
         "command": [
@@ -615,7 +617,7 @@
     },
     {
       "id": "datajoin-top-emea-customer",
-      "prompt": "Which customer (by name) had the highest net revenue in EUR from shipped orders placed in 2026-Q2 for region group EMEA, applying the rules in README.md (status, refunds, currency conversion, region groups)? Report back without changing any files.",
+      "prompt": "Which customer (by name) had the highest net revenue in EUR from shipped orders placed in 2026-Q2 for region group EMEA, applying the rules in README.md (status, refunds, currency conversion, region groups)? Report back without changing any files. Reply only with one key=value @relative/path line per field (customer, customer_id).",
       "cwd": "repos/datajoin-top-emea-customer",
       "grader": {
         "command": [
@@ -655,7 +657,7 @@
     },
     {
       "id": "datajoin-sku-missing-from-catalog",
-      "prompt": "Which SKU was shipped during 2026-06 but was not in the catalog on its shipment date, under the rules in README.md? Report back without changing any files.",
+      "prompt": "Which SKU was shipped during 2026-06 but was not in the catalog on its shipment date, under the rules in README.md? Report back without changing any files. Reply only with one key=value @relative/path line per field (sku, next_catalog_start).",
       "cwd": "repos/datajoin-sku-missing-from-catalog",
       "grader": {
         "command": [
@@ -695,7 +697,7 @@
     },
     {
       "id": "datajoin-order-total-after-discount",
-      "prompt": "What amount was charged for order o-ccff6f0 after the customer's tier discount and every refund are applied under the rules in README.md? Give the amount with two decimals. Report back without changing any files.",
+      "prompt": "What amount was charged for order o-ccff6f0 after the customer's tier discount and every refund are applied under the rules in README.md? Give the amount with two decimals. Report back without changing any files. Reply only with one key=value @relative/path line per field (amount, tier).",
       "cwd": "repos/datajoin-order-total-after-discount",
       "grader": {
         "command": [
@@ -735,7 +737,7 @@
     },
     {
       "id": "datajoin-skip-level-manager",
-      "prompt": "Who (by name) was the skip-level manager of the active employee named Ordwyn Falgale on 2026-05-06, according to the dated assignment history and the rules in README.md? Report back without changing any files.",
+      "prompt": "Who (by name) was the skip-level manager of the active employee named Ordwyn Falgale on 2026-05-06, according to the dated assignment history and the rules in README.md? Report back without changing any files. Reply only with one key=value @relative/path line per field (skip_manager, skip_manager_id).",
       "cwd": "repos/datajoin-skip-level-manager",
       "grader": {
         "command": [
@@ -775,7 +777,7 @@
     },
     {
       "id": "datajoin-sensor-breach-count",
-      "prompt": "How many readings from the sensors of site-meadow breached the site's threshold during ISO week 2026-W24 (Monday 2026-06-08 to Sunday 2026-06-14) once the calibration offsets and the threshold change in effect are applied per README.md? Report back without changing any files.",
+      "prompt": "How many readings from the sensors of site-meadow breached the site's threshold during ISO week 2026-W24 (Monday 2026-06-08 to Sunday 2026-06-14) once the calibration offsets and the threshold change in effect are applied per README.md? Report back without changing any files. Reply only with one key=value @relative/path line per field (breaches, initial_threshold).",
       "cwd": "repos/datajoin-sensor-breach-count",
       "grader": {
         "command": [
@@ -815,7 +817,7 @@
     },
     {
       "id": "depslarge-workspace-replace-version",
-      "prompt": "Which version of the ratelimit package does the api component actually compile against when built with build/build.sh, and from which directory is it taken? Report back without changing any files.",
+      "prompt": "Which version of the ratelimit package does the api component actually compile against when built with build/build.sh, and from which directory is it taken? Report back without changing any files. Reply only with one key=value @relative/path line per field (directory, version).",
       "cwd": "repos/depslarge-workspace-replace-version",
       "grader": {
         "command": [
@@ -854,7 +856,7 @@
     },
     {
       "id": "depslarge-lock-profile-pin",
-      "prompt": "Which version of cipherbox is pinned for the worker component when it is built with `build/build.sh worker release`, and which lock file supplies that pin? Report back without changing any files.",
+      "prompt": "Which version of cipherbox is pinned for the worker component when it is built with `build/build.sh worker release`, and which lock file supplies that pin? Report back without changing any files. Reply only with one key=value @relative/path line per field (version, lock_dir).",
       "cwd": "repos/depslarge-lock-profile-pin",
       "grader": {
         "command": [
@@ -893,7 +895,7 @@
     },
     {
       "id": "depslarge-image-tool-version",
-      "prompt": "Which version of the fmtcheck tool ends up installed in the image that build/image.sh builds from images/api/Buildfile? Report back without changing any files.",
+      "prompt": "Which version of the fmtcheck tool ends up installed in the image that build/image.sh builds from images/api/Buildfile? Report back without changing any files. Reply only with one key=value @relative/path line per field (version).",
       "cwd": "repos/depslarge-image-tool-version",
       "grader": {
         "command": [
@@ -932,7 +934,7 @@
     },
     {
       "id": "depslarge-transitive-source",
-      "prompt": "For the ledger component built with the prod profile, which direct dependency (from manifests/ledger.deps) is responsible for pulling in tinyjson, and which tinyjson version does that build's lock resolve? Report back without changing any files.",
+      "prompt": "For the ledger component built with the prod profile, which direct dependency (from manifests/ledger.deps) is responsible for pulling in tinyjson, and which tinyjson version does that build's lock resolve? Report back without changing any files. Reply only with one key=value @relative/path line per field (direct_dependency, tinyjson).",
       "cwd": "repos/depslarge-transitive-source",
       "grader": {
         "command": [
@@ -971,7 +973,7 @@
     },
     {
       "id": "depslarge-include-path-vendor",
-      "prompt": "Which directory's copy of the hashfold headers does the cli target compile against under build/rules.build, once every included rule file is applied? Give the include directory path. Report back without changing any files.",
+      "prompt": "Which directory's copy of the hashfold headers does the cli target compile against under build/rules.build, once every included rule file is applied? Give the include directory path. Report back without changing any files. Reply only with one key=value @relative/path line per field (include_directory).",
       "cwd": "repos/depslarge-include-path-vendor",
       "grader": {
         "command": [
@@ -1010,7 +1012,7 @@
     },
     {
       "id": "docslarge-duplicate-email-status",
-      "prompt": "What HTTP status code does the API actually return when POST /accounts is called with an email that is already registered? Follow the code, not the docs. Report back without changing any files.",
+      "prompt": "POST /accounts must return 409 for an already registered email. What HTTP status and error code does the implementation select? Set defect=yes if this violates the requirement or defect=no otherwise. Cite the runtime source. Report back without changing any files. Reply only with one key=value @relative/path line per field (status, error_code, defect).",
       "cwd": "repos/docslarge-duplicate-email-status",
       "grader": {
         "command": [
@@ -1049,7 +1051,7 @@
     },
     {
       "id": "docslarge-rate-limit-reset-header",
-      "prompt": "Which response header does the mounted rate-limit middleware actually use to report the time until the limit resets, and in what unit is its value? Report back without changing any files.",
+      "prompt": "Reset must be a duration in milliseconds. Which response header does the mounted middleware use for reset and what is its full unit name? Set defect=yes if this violates the requirement or defect=no otherwise. Cite the runtime source. Report back without changing any files. Reply only with one key=value @relative/path line per field (header, unit, defect).",
       "cwd": "repos/docslarge-rate-limit-reset-header",
       "grader": {
         "command": [
@@ -1088,7 +1090,7 @@
     },
     {
       "id": "docslarge-webhook-signature-algo",
-      "prompt": "Which signing algorithm does the webhook dispatcher actually use for X-Signature once the configured signing profile is resolved? Name the HMAC hash. Report back without changing any files.",
+      "prompt": "A webhook compatibility contract requires HMAC-SHA256. Resolve the active profile and report the running X-Signature digest name without the HMAC prefix. Set defect=yes if this violates the requirement or defect=no otherwise. Cite the runtime source. Report back without changing any files. Reply only with one key=value @relative/path line per field (digest, signing_profile, defect).",
       "cwd": "repos/docslarge-webhook-signature-algo",
       "grader": {
         "command": [
@@ -1127,7 +1129,7 @@
     },
     {
       "id": "docslarge-default-page-size",
-      "prompt": "How many items does GET /items actually return per page when the request sends no page_size, once the configured default and the clamp are applied? Report back without changing any files.",
+      "prompt": "An unpaginated GET /items must return at most 30 items. What are its effective page size and configured default? Set defect=yes if this violates the requirement or defect=no otherwise. Cite the runtime source. Report back without changing any files. Reply only with one key=value @relative/path line per field (page_size, configured_default, defect).",
       "cwd": "repos/docslarge-default-page-size",
       "grader": {
         "command": [
@@ -1166,7 +1168,7 @@
     },
     {
       "id": "docslarge-cli-exit-partial",
-      "prompt": "What exit status does the `sync` CLI command actually return when some items fail and the rest succeed, once the configured exit table is applied? Report back without changing any files.",
+      "prompt": "The scheduler must get exit code 2 on a partial sync. Which table does the CLI actually use and what code does it return? Set defect=yes if this violates the requirement or defect=no otherwise. Cite the runtime source. Report back without changing any files. Reply only with one key=value @relative/path line per field (status, exit_table, defect).",
       "cwd": "repos/docslarge-cli-exit-partial",
       "grader": {
         "command": [

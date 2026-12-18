@@ -1,0 +1,123 @@
+{
+  "config-effective-log-level": [
+    "log_level=warn @config/env/production.local.yaml:L2",
+    "allow_env_override=false @config/env/production.yaml:L3"
+  ],
+  "config-profile-inherit-chain": [
+    "pool_size=32 @config/profiles/web-hot.toml:L4",
+    "app_profile=web-eu @deploy/eu.env:L1"
+  ],
+  "config-locked-flag": [
+    "checkout_variant=classic @flags/defaults.json:L3",
+    "locked=true @flags/defaults.json:L4"
+  ],
+  "config-ini-include-order": [
+    "ttl_seconds=900 @conf.d/20-cache.ini:L2",
+    "include=conf.d/*.ini @app.ini:L9"
+  ],
+  "config-port-precedence-script": [
+    "port=9090 @deploy/service.env:L1",
+    "env_file=/srv/ping/deploy/service.env @deploy/app.service:L6"
+  ],
+  "deps-nested-lock-version": [
+    "api=1.2.9 @package-lock.json:L39",
+    "web=1.3.2 @package-lock.json:L21"
+  ],
+  "deps-mix-lock-drift": [
+    "package=telemetry @apps/core/mix.exs:L21",
+    "locked_version=0.4.3 @mix.lock:L8"
+  ],
+  "deps-pip-constraint-conflict": [
+    "package=urllib3 @requirements/prod.txt:L2",
+    "pinned_version=2.7.0 @constraints.txt:L2"
+  ],
+  "deps-image-pnpm-version": [
+    "pnpm=9.1.0 @package.json:L5",
+    "build_arg=PNPM_VERSION @deploy/build.sh:L7"
+  ],
+  "deps-go-workspace-replace": [
+    "directory=forks/ratelimit-fast @go.work:L8",
+    "version=1.4.3-fast @forks/ratelimit-fast/VERSION:L1"
+  ],
+  "callgraph-shell-sync-download": [
+    "function=download_with_curl @lib/transport.sh:L2",
+    "caller=fetch_remote @lib/net.sh:L5"
+  ],
+  "callgraph-python-error-renderer": [
+    "function=render_order_error @app/errors.py:L15",
+    "exception=OrderError @app/errors.py:L22"
+  ],
+  "callgraph-js-journal-writer": [
+    "function=appendEntry @src/ledger/journal.js:L10",
+    "caller=settle @src/ledger/settle.js:L3"
+  ],
+  "callgraph-elixir-unauthorized-response": [
+    "function=unauthorized @lib/shop/auth/responses.ex:L6",
+    "caller_module=Shop.Auth.Verify @lib/shop/auth/verify.ex:L1"
+  ],
+  "callgraph-make-deploy-uploader": [
+    "function=upload_gcs @scripts/lib/storage.sh:L6",
+    "store=gcs @deploy/target.env:L1"
+  ],
+  "logs-error-reference-query": [
+    "query=orders.summary_by_month @logs/db.log:L5",
+    "host=web-2 @logs/gateway.log:L5",
+    "db_session=sess-4471 @logs/web-2.log:L2"
+  ],
+  "logs-deploy-regression-version": [
+    "version=v2.8.1 @logs/deploys.log:L4",
+    "first_error_time=07:41:12 @logs/api-2026-03-05.log:L2"
+  ],
+  "logs-nightly-export-root-cause": [
+    "host=batch-03 @logs/cron.log:L8",
+    "clock_skew_seconds=1830 @logs/auth.log:L3"
+  ],
+  "logs-lockout-device": [
+    "device=ws-ops-12 @logs/dhcp.log:L5",
+    "ip=10.8.4.17 @logs/auth.log:L3"
+  ],
+  "logs-search-latency-cache-node": [
+    "node=cache-b @logs/cache.log:L3",
+    "restart_reason=out of memory @logs/cache.log:L3"
+  ],
+  "contract-duplicate-email-code": [
+    "code=email_taken @api/errors.py:L19",
+    "documented_code=user_exists @docs/API.md:L11"
+  ],
+  "contract-rate-limit-header": [
+    "header=X-RateLimit-Reset @config/headers.json:L3",
+    "unit=milliseconds @middleware/ratelimit.py:L13"
+  ],
+  "contract-webhook-signature": [
+    "digest=sha1 @config/webhooks.ini:L2",
+    "header=X-Hook-Signature @lib/webhooks/headers.sh:L3"
+  ],
+  "contract-default-page-size": [
+    "page_size=15 @api/constants.py:L2",
+    "configured_default=25 @config/limits.toml:L2"
+  ],
+  "contract-cli-exit-status": [
+    "status=75 @lib/codes.local.sh:L3",
+    "base_status=64 @lib/codes.sh:L4"
+  ],
+  "data-top-emea-customer": [
+    "customer=Halvorsen Marine @data/customers.csv:L2",
+    "paid_cents=960000 @data/orders.csv:L15"
+  ],
+  "data-sku-missing-from-catalog": [
+    "sku=SKU-4471 @data/inventory-eu.csv:L8",
+    "us_quantity=9 @data/inventory-us.csv:L7"
+  ],
+  "data-order-total-after-discount": [
+    "amount_eur=2292.40 @data/orders.csv:L4",
+    "tier=gold @data/customers.csv:L3"
+  ],
+  "data-skip-level-manager": [
+    "skip_manager=Amara Osei @data/employees.csv:L5",
+    "skip_manager_id=6 @data/transfers.csv:L3"
+  ],
+  "data-sensor-breach-count": [
+    "location=loading-dock @data/sensors.json:L4",
+    "breaches=6 @data/readings-day2.csv:L6"
+  ]
+}

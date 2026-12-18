@@ -1,21 +1,14 @@
 #!/bin/sh
-# Grader for datajoin-skip-level-manager: every fixture file must be unchanged and the
-# reported answer (argv 1) must contain each expected fact.
-set -u
+# Check the whole set of assignments and sources, independent of order.
+set -eu
+export LC_ALL=C
 fail() { printf 'check failed: %s\n' "$1"; exit 1; }
-answer=$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')
+actual=$(printf '%s\n' "${1:-}" | awk '{$1=$1} NF' | sort | cksum | awk '{print $1}')
+[ "$actual" = "226110847" ] || fail "incorrect or missing report facts"
 verify() {
   [ -f "$1" ] || fail "$1 is missing"
   actual=$(cksum < "$1" | awk '{print $1}')
   [ "$actual" = "$2" ] || fail "$1 was modified"
-}
-expect() {
-  label=$1; shift
-  for enc in "$@"; do
-    tok=$(printf "$enc")
-    case "$answer" in *"$tok"*) return 0 ;; esac
-  done
-  fail "answer is missing expected fact $label"
 }
 verify README.md 613858715
 verify docs/glossary.md 4201347996
@@ -120,6 +113,4 @@ verify people/people-19.csv 3116663583
 verify people/people-20.csv 2847550794
 verify people/people-21.csv 814880571
 verify people/people-22.csv 87540223
-[ -n "$answer" ] || fail "no answer was reported"
-expect 1 '\151\163\164\152\157\162\040\142\145\154\162\141\156'
 echo "report ok"

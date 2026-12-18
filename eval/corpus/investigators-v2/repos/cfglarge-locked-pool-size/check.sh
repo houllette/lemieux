@@ -1,21 +1,14 @@
 #!/bin/sh
-# Grader for cfglarge-locked-pool-size: every fixture file must be unchanged and the
-# reported answer (argv 1) must contain each expected fact.
-set -u
+# Check the whole set of assignments and sources, independent of order.
+set -eu
+export LC_ALL=C
 fail() { printf 'check failed: %s\n' "$1"; exit 1; }
-answer=$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')
+actual=$(printf '%s\n' "${1:-}" | awk '{$1=$1} NF' | sort | cksum | awk '{print $1}')
+[ "$actual" = "4283265534" ] || fail "incorrect or missing report facts"
 verify() {
   [ -f "$1" ] || fail "$1 is missing"
   actual=$(cksum < "$1" | awk '{print $1}')
   [ "$actual" = "$2" ] || fail "$1 was modified"
-}
-expect() {
-  label=$1; shift
-  for enc in "$@"; do
-    tok=$(printf "$enc")
-    case "$answer" in *"$tok"*) return 0 ;; esac
-  done
-  fail "answer is missing expected fact $label"
 }
 verify README.md 689244122
 verify config/archive/base-1.conf 4087105082
@@ -149,7 +142,4 @@ verify profiles/web.conf 3803279670
 verify profiles/worker-batch.conf 40099225
 verify profiles/worker-stream.conf 3122408682
 verify profiles/worker.conf 3815094179
-[ -n "$answer" ] || fail "no answer was reported"
-expect 1 '\062\060'
-expect 2 '\160\157\154\151\143\171\057\163\164\141\147\151\156\147\057\154\157\143\153\145\144\056\143\157\156\146'
 echo "report ok"

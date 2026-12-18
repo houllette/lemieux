@@ -9,6 +9,7 @@ across runs; README.md is hand-written and left alone.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -28,6 +29,8 @@ GENERATORS = [gen_log_join, gen_config_layering, gen_call_graph, gen_data_join, 
 
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "facts.json"), encoding="utf-8") as fh:
+        rubrics = json.load(fh)
     for sub in ("repos", "answers"):
         path = os.path.join(root, sub)
         if os.path.isdir(path):
@@ -36,7 +39,7 @@ def main():
     tasks, clusters = [], []
     for module in GENERATORS:
         for case in module.cases():
-            tasks.append(common.emit(case, root))
+            tasks.append(common.emit(case, root, rubrics[case.id]))
             if case.cluster not in clusters:
                 clusters.append(case.cluster)
             print("%-42s %4d files %7d bytes" % (case.id, len(case.files), case.total_bytes()))
@@ -47,7 +50,8 @@ def main():
             "description": "Read-only investigation questions over fixtures too large to read in one tool call: logs joined through inventories, deep configuration layering, "
                            "large call graphs, sharded data joins, fictional dependency and build trees, and documentation that disagrees with code. Built for the read-only "
                            "investigator (delegate) evaluation after investigators-v1 tied on both arms.",
-            "tools": ["read", "bash"],
+            "tools": ["read", "grep", "glob"],
+            "report_format": "source-facts-v1",
             "clusters": sorted(clusters),
         },
         "tasks": tasks,

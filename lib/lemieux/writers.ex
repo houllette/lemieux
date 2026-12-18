@@ -60,7 +60,7 @@ defmodule Lemieux.Writers do
     with :ok <- validate(plans, opts),
          parent when is_pid(parent) <- GenServer.whereis(parent),
          context = Session.delegation_context(parent),
-         :ok <- top_level(context),
+         :ok <- Session.Delegation.top_level(context),
          true <- is_pid(context.job_budget) and Process.alive?(context.job_budget),
          :ok <-
            opts[:authorize].(:start, %{parent_id: context.id, plans: plans}, opts[:authority]) do
@@ -842,9 +842,6 @@ defmodule Lemieux.Writers do
   end
 
   defp accepted(_state, _digests), do: {:error, :unreviewed_artifact}
-
-  defp top_level(%{id: id, root_session_id: id}), do: :ok
-  defp top_level(_context), do: {:error, :delegated_parent}
 
   defp validate(plans, opts) when is_list(plans) and length(plans) in 1..4 do
     with :ok <- validate_plans(plans), do: validate_options(opts)
