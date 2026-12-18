@@ -67,48 +67,64 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def put_mcp_names(state, statuses),
       do: put_in(state.catalog.mcp, CatalogState.server_names(statuses))
 
+    # A single compatible list supplies both menus. The presentation metadata
+    # also belongs to the catalog, not to each effort or selected model.
     @doc false
-    @spec refresh_choices(TUI.t()) :: TUI.t()
-    def refresh_choices(%TUI{session: nil} = state), do: state
+    @spec catalog(session :: pid(), provider :: String.t() | nil) :: map()
+    def catalog(session, provider) do
+      models = Session.available_models(session)
+      grouped = Enum.group_by(models, &ModelSpec.provider/1)
 
-    def refresh_choices(state),
-      do: refresh_choices(state, ModelSpec.provider(state.conversation.model))
-
-    @doc false
-    @spec refresh_choices(TUI.t(), String.t() | nil) :: TUI.t()
-    def refresh_choices(state, provider) do
-      state =
-        state
-        |> put_in([Access.key!(:catalog), :efforts], Session.reasoning_efforts(state.session))
-        |> put_in([Access.key!(:catalog), :fast_modes], Session.fast_modes(state.session))
-        |> put_in([Access.key!(:catalog), :priority_tiers], Session.priority_tiers(state.session))
-        |> put_in([Access.key!(:catalog), :model_metadata], Session.model_metadata(state.session))
-
-      merge_discovered_choices(
-        state,
-        provider,
-        Session.available_providers(state.session),
-        models_for(state.session, provider)
-      )
+      %{
+        models_by_provider: grouped,
+        providers:
+          models |> Enum.map(&ModelSpec.provider/1) |> Enum.reject(&is_nil/1) |> Enum.uniq(),
+        models: if(provider, do: Map.get(grouped, provider, []), else: models),
+        model_metadata: Session.model_metadata(session)
+      }
     end
 
     @doc false
-    @spec models_for(pid(), String.t() | nil) :: [String.t()]
-    def models_for(session, provider) when is_binary(provider),
-      do: Session.available_models(session, provider)
+    @spec refresh_choices(state :: TUI.t()) :: TUI.t()
+    def refresh_choices(%TUI{session: nil} = state), do: state
 
-    def models_for(session, nil), do: Session.available_models(session)
+    def refresh_choices(state) do
+      model = state.conversation.model
+      details = catalog(state.session, ModelSpec.provider(model))
+      catalog = Map.merge(state.catalog, details)
 
-    # A provider switch uses a preferred or recent model when one is available,
-    # then puts the refreshed choices directly in front of the person. Changing
-    # provider and inspecting its models stays one continuous completion flow.
+      %{
+        state
+        | catalog: CatalogState.select(catalog, model, Session.model_options(state.session))
+      }
+    end
+
+    # The command acknowledgement opens the next menu immediately. A matching
+    # event can then arrive, or another host can be the one changing the model.
     @doc false
-    @spec open_model_completions(TUI.t(), String.t() | nil) :: TUI.t()
-    def open_model_completions(state, provider) do
-      state = %{refresh_choices(state, provider) | model_tab: "Automatic"}
-      :ok = Editor.replace(state.input, "/model ")
+    @spec selected(state :: TUI.t(), model :: String.t()) :: TUI.t()
+    def selected(state, model) do
+      state = put_in(state.catalog.discovery_ref, nil)
 
-      Composer.edited(state)
+      cond do
+        state.catalog.choice_model == model or is_nil(state.session) ->
+          state
+
+        is_nil(state.catalog.choice_model) ->
+          refresh_choices(put_in(state.conversation.model, model))
+
+        true ->
+          options = Session.model_options(state.session)
+          catalog = CatalogState.select(state.catalog, model, options)
+          %{state | catalog: catalog, conversation: %{state.conversation | model: model}}
+      end
+    end
+
+    @doc false
+    @spec open_model_completions(state :: TUI.t()) :: TUI.t()
+    def open_model_completions(state) do
+      :ok = Editor.replace(state.input, "/model ")
+      Composer.edited(%{state | model_tab: "Automatic"})
     end
 
     # The model ends the flow: the levels belong to it, so a switch both changes
@@ -136,12 +152,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
       provider = ModelSpec.provider(state.conversation.model)
       catalog = CatalogState.discover(state.catalog, models, provider)
       %{state | catalog: catalog}
-    end
-
-    @doc false
-    @spec remember_model(TUI.t(), String.t()) :: TUI.t()
-    def remember_model(state, model) do
-      %{state | catalog: CatalogState.remember(state.catalog, model)}
     end
 
     @doc false
@@ -178,10 +188,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
             "could not switch tool mode: #{Conversation.describe(reason)}"
           )
       end
-    end
-
-    defp merge_discovered_choices(state, provider, providers, models) do
-      %{state | catalog: CatalogState.merge(state.catalog, provider, providers, models)}
     end
 
     # What `/elixir` off goes back to. The `delegate` tool is a struct the host

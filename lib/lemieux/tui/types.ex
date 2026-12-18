@@ -158,6 +158,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
         the session's own lists merged with whatever was discovered. `:mcp` is
         the configured server names, which is what `/mcp remove` and
         `/mcp reconnect` take.
+      * `:models_by_provider` — the session's compatible models, grouped once
+        when attaching. `:choice_model` identifies the model whose effort and
+        priority menus are current. `:discovery_ref` identifies a pending
+        provider switch so a late daemon reply cannot change a newer selection.
       * `:model_choices` — model metadata prepared when the catalog changes,
         so rendering the menu only filters already ranked choices.
       * `:model_tabs` — route tabs prepared with those choices, so rendering
@@ -183,6 +187,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @type catalog :: %{
             providers: [String.t()],
             models: [String.t()],
+            models_by_provider: %{optional(String.t() | nil) => [String.t()]},
+            choice_model: String.t() | nil,
+            discovery_ref: reference() | nil,
             model_choices: [ModelChoices.choice()],
             model_tabs: [String.t()],
             model_tab_rows: non_neg_integer(),

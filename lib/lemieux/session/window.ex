@@ -26,10 +26,65 @@ defmodule Lemieux.Session.Window do
   # tokens" note zero times. Before the first request every host that will
   # ever listen is listening, and the request is what the notice is about.
 
+  alias Lemieux.Clock
   alias Lemieux.Context.Forecast
+  alias Lemieux.Provider
   alias Lemieux.Request
+  alias Lemieux.Session.Compacting
   alias Lemieux.Session.Core
+  alias Lemieux.Session.Requests
   alias Lemieux.Session.Setup
+  alias Lemieux.Supervisor, as: Sup
+
+  # Some routes ask a daemon over HTTP. Let the person keep choosing a model
+  # and effort during that round trip. Only the latest task's reference can
+  # settle a lookup, even if the person switches away and back to the same model.
+  @lookup_timeout_ms 5_000
+
+  def refresh(%{context_window_source: :configured} = state),
+    do: publish(%{state | served_window: nil})
+
+  def refresh(%{provider: provider, model: model} = state) do
+    cancel_lookup(state)
+
+    task =
+      Task.Supervisor.async_nolink(Sup.task_supervisor(state.supervisor), fn ->
+        Provider.context_window(provider, model)
+      end)
+
+    timer = Clock.send_after(state.clock, self(), {:window_timeout, task.ref}, @lookup_timeout_ms)
+
+    %{
+      state
+      | context_window: nil,
+        context_window_source: :provider,
+        served_window: nil,
+        window_lookup: %{task: task, timer: timer, waiting?: false}
+    }
+  end
+
+  def cancel_lookup(%{window_lookup: nil}), do: :ok
+
+  def cancel_lookup(%{window_lookup: lookup} = state) do
+    Clock.cancel(state.clock, lookup.timer)
+    Task.shutdown(lookup.task, :brutal_kill)
+    :ok
+  end
+
+  def cancel_wait(%{window_lookup: nil} = state), do: state
+  def cancel_wait(state), do: put_in(state.window_lookup.waiting?, false)
+
+  def resolved(%{window_lookup: lookup} = state, window) do
+    Clock.cancel(state.clock, lookup.timer)
+    window = if is_integer(window) and window > 0, do: window
+    state = publish(%{state | window_lookup: nil, context_window: window})
+    if lookup.waiting?, do: Requests.start_turn(state), else: state
+  end
+
+  defp publish(state) do
+    state = Setup.notice_unknown_window(state)
+    Core.emit(state, {:context, Compacting.context(state)})
+  end
 
   # What a session needs beyond its own instructions and tools to do any
   # work: the prompt, a file or two and the answers. lmx's instructions and

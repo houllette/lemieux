@@ -695,23 +695,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
       provider = Map.get(snapshot, :provider) || ModelSpec.provider(snapshot.model)
       info = info(session)
 
-      %{
+      Map.merge(Choices.catalog(session, provider), %{
         session: session,
         snapshot: snapshot,
         info: info,
-        providers: Session.available_providers(session),
-        models: Choices.models_for(session, provider),
-        model_metadata: Session.model_metadata(session),
-        efforts: Session.reasoning_efforts(session),
-        fast_modes: Session.fast_modes(session),
-        priority_tiers: Session.priority_tiers(session),
+        efforts: info.reasoning_efforts,
+        fast_modes: Map.get(info, :fast_modes, []),
+        priority_tiers: Map.get(info, :priority_tiers, []),
         tool_statuses: tool_statuses(session, info),
         mcp: mcp_statuses(session, info),
         # Asked once, because a host profile is fixed for the life of a
         # session — `Lemieux.Tool.Profile` is explicit that it is authority
         # granted at start, not state that drifts.
         elixir: Session.tool_decision(session, Tools.Eval)
-      }
+      })
     end
 
     # `info/2` answers at once; `tool_status/1` and `mcp_status/2` wait until

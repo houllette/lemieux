@@ -102,7 +102,8 @@ defmodule Lemieux.TUI.CatalogState do
 
     catalog = %{
       catalog
-      | discovered: Enum.filter(catalog.discovered, other) ++ found,
+      | models_by_provider: Map.delete(catalog.models_by_provider, name),
+        discovered: Enum.filter(catalog.discovered, other) ++ found,
         models: Enum.filter(catalog.models, other) ++ current_models,
         providers: List.delete(catalog.providers, name)
     }
@@ -125,7 +126,10 @@ defmodule Lemieux.TUI.CatalogState do
   def hydrate(catalog, details, model, provider) do
     %{
       catalog
-      | model_metadata: details.model_metadata,
+      | models_by_provider: Map.get(details, :models_by_provider, %{}),
+        choice_model: model,
+        discovery_ref: nil,
+        model_metadata: details.model_metadata,
         recent_models: recent(model, catalog.recent_models),
         efforts: details.efforts,
         fast_modes: Map.get(details, :fast_modes, []),
@@ -133,6 +137,25 @@ defmodule Lemieux.TUI.CatalogState do
         mcp: server_names(details.mcp)
     }
     |> merge(provider, details.providers, details.models)
+  end
+
+  @doc "Reuses the provider catalog and updates just the selected model's controls."
+  @spec select(catalog :: map(), model :: String.t(), options :: map()) :: map()
+  def select(catalog, model, options) do
+    provider = ModelSpec.provider(model)
+    models = Map.get(catalog.models_by_provider, provider, [])
+
+    models = if model in models or model in catalog.discovered, do: models, else: [model | models]
+
+    %{
+      catalog
+      | choice_model: model,
+        efforts: options.reasoning_efforts,
+        fast_modes: options.fast_modes,
+        priority_tiers: Priority.choices(options.priority_tiers)
+    }
+    |> remember(model)
+    |> merge(provider, catalog.providers, models)
   end
 
   @doc "Promotes a selected model to the recent choices."

@@ -410,6 +410,8 @@ defmodule Lemieux.TUI.TestSupport do
       provider: Map.get(snapshot, :provider),
       reasoning_effort: Map.get(snapshot, :reasoning_effort, "default"),
       reasoning_efforts: state.efforts,
+      fast_modes: state.fast_modes,
+      priority_tiers: state.priorities,
       tools: for(%{source: :local, name: name} <- state.tool_statuses, do: name),
       cwd: Map.get(snapshot, :cwd),
       pending: Map.get(snapshot, :pending, []),
@@ -426,6 +428,23 @@ defmodule Lemieux.TUI.TestSupport do
       ready?: true,
       mcp: state.mcp_statuses
     }
+  end
+
+  defp fake_provider(state, provider, preferred, models) do
+    cond do
+      provider in state.unavailable_providers ->
+        send(state.owner, {:set_provider, provider})
+        {:error, {:provider_unavailable, provider}}
+
+      preferred in models ->
+        send(state.owner, {:set_model, preferred})
+        {:ok, preferred}
+
+      true ->
+        send(state.owner, {:set_provider, provider})
+        first = Enum.find(models, &(Lemieux.ModelSpec.provider(&1) == provider))
+        {:ok, first || "#{provider}:model"}
+    end
   end
 
   defp fake_session_loop(state) do
@@ -497,6 +516,15 @@ defmodule Lemieux.TUI.TestSupport do
         GenServer.reply(from, state.models)
         fake_session_loop(state)
 
+      {:"$gen_call", from, :model_options} ->
+        GenServer.reply(from, %{
+          reasoning_efforts: state.efforts,
+          fast_modes: state.fast_modes,
+          priority_tiers: state.priorities
+        })
+
+        fake_session_loop(state)
+
       {:"$gen_call", from, :fast_modes} ->
         GenServer.reply(from, state.fast_modes)
         fake_session_loop(state)
@@ -539,14 +567,8 @@ defmodule Lemieux.TUI.TestSupport do
         GenServer.reply(from, Map.get(state, :tools, []))
         fake_session_loop(state)
 
-      {:"$gen_call", from, {:set_provider, provider}} ->
-        send(state.owner, {:set_provider, provider})
-
-        reply =
-          if provider in state.unavailable_providers,
-            do: {:error, {:provider_unavailable, provider}},
-            else: {:ok, "#{provider}:model"}
-
+      {:"$gen_call", from, {:set_provider, provider, preferred, offered}} ->
+        reply = fake_provider(state, provider, preferred, offered || state.models)
         GenServer.reply(from, reply)
         fake_session_loop(state)
 

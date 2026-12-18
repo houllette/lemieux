@@ -271,6 +271,10 @@ The screen opens with a Habs-coloured marquee (GO HABS GO) and a boot log.
 Supervised tasks discover the workspace and provider and load the bundled model
 catalog. The first catalog lookup can take time even with a local model and
 an explicit context window. Look for **Load model catalog** in the log.
+The `/provider`, `/model` and `/effort` pickers reuse this catalog. After you
+change models the session looks up the new context window in the background.
+You can keep choosing or submit a prompt. The first request waits up to five
+seconds for that lookup, then uses the usual fallback for an unknown window.
 A fresh session refreshes the recent-session list after the composer is ready.
 `--continue` needs the list first so it can choose the right session.
 

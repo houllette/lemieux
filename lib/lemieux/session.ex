@@ -232,6 +232,7 @@ defmodule Lemieux.Session do
   alias Lemieux.Session.Mailbox
   alias Lemieux.Session.Notification
   alias Lemieux.Session.Prompts
+  alias Lemieux.Session.Window
   alias Lemieux.Supervisor, as: Sup
   alias Lemieux.Tool
   alias Lemieux.Tool.Profile
@@ -910,7 +911,22 @@ defmodule Lemieux.Session do
   @spec set_provider(session :: session(), provider :: String.t()) ::
           {:ok, String.t()} | {:error, :busy | term()}
   def set_provider(session, provider) when is_binary(provider),
-    do: GenServer.call(session, {:set_provider, provider})
+    do: select_provider(session, provider, nil, nil)
+
+  @doc false
+  @spec select_provider(
+          session :: session(),
+          provider :: String.t(),
+          preferred :: String.t() | nil,
+          offered :: [String.t()] | nil
+        ) ::
+          {:ok, String.t()} | {:error, term()}
+  def select_provider(session, provider, preferred, offered),
+    do: GenServer.call(session, {:set_provider, provider, preferred, offered})
+
+  @doc false
+  @spec model_options(session :: session()) :: map()
+  def model_options(session), do: GenServer.call(session, :model_options)
 
   @doc "Lists faster service modes for the current model and provider."
   @spec fast_modes(session :: session()) :: [String.t()]
@@ -1771,6 +1787,7 @@ defmodule Lemieux.Session do
   @impl GenServer
   def terminate(reason, state) do
     ContributionRuntime.close(state.contribution_runtime)
+    Window.cancel_lookup(state)
     DocumentRequest.cancel(state, :cancelled)
     Hooks.session_end(state.hooks, reason, Prompts.hook_context(state))
     :ok

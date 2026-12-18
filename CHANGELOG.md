@@ -9,6 +9,9 @@ API.
 
 ## Unreleased
 
+- Switching providers, models and effort reuses the terminal's model catalog.
+  You can keep choosing while the provider looks up the context window.
+
 - Queued prompts wait for the session to accept them, even when a late
   subagent result starts a follow-up. If sending fails, Enter on an empty
   line retries the first prompt.

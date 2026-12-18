@@ -36,7 +36,7 @@ defmodule Lemieux.Conversation.Command.Effort do
 
   def perform(acc, host, {:set_reasoning_effort, effort}) do
     case Session.set_reasoning_effort(host.session, effort) do
-      {:ok, _effort} ->
+      {:ok, effort} ->
         Dispatch.react(acc, host, {:reasoning_effort_set, effort})
 
       {:error, reason} ->

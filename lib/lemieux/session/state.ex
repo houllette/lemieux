@@ -157,6 +157,7 @@ defmodule Lemieux.Session.State do
     request_count: 0,
     context_window_fallback: nil,
     window_notice: nil,
+    window_lookup: nil,
     served_window: nil,
     window_checked: nil,
     mcp_pending: %{},

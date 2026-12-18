@@ -30,6 +30,7 @@ defmodule Lemieux.Session.Prompts do
   alias Lemieux.Session.Requests
   alias Lemieux.Session.State
   alias Lemieux.Session.ToolWave
+  alias Lemieux.Session.Window
   alias Lemieux.Supervisor, as: Sup
   alias Lemieux.Telemetry
   alias Lemieux.Tool
@@ -642,6 +643,7 @@ defmodule Lemieux.Session.Prompts do
   def do_cancel(state, reason) do
     state =
       state
+      |> Window.cancel_wait()
       |> Assessment.cancel()
       |> DocumentRequest.cancel(:cancelled)
       |> Questions.cancel()

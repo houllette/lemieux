@@ -247,6 +247,21 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp perform(state, {:prompt, text, opts, queued_notes}),
       do: PromptDispatch.start(state, text, opts, queued_notes)
 
+    # A daemon can answer an earlier /provider long after the person has
+    # selected another model. Only the current attempt may switch the session.
+    defp perform(state, {:set_provider, _provider} = effect) do
+      host = host(state)
+      ref = make_ref()
+
+      run = fn state, work ->
+        state = put_in(state.catalog.discovery_ref, ref)
+        host.run.(state, fn -> {:provider_lookup, ref, work.()} end)
+      end
+
+      state = put_in(state.catalog.discovery_ref, nil)
+      Dispatch.perform(state, %{host | run: run}, effect)
+    end
+
     defp perform(state, effect), do: Dispatch.perform(state, host(state), effect)
 
     # What this screen is to the shared dispatcher. Built per effect rather
@@ -277,6 +292,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         clipboard: state.terminal.clipboard,
         discovered: state.catalog.discovered,
         discover: state.catalog.discover,
+        models_by_provider: state.catalog.models_by_provider,
         preferred_models: Choices.selection_preferences(state),
         preferred_efforts: state.catalog.preferred_efforts,
         feedback: Feedback,
@@ -359,12 +375,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp react(state, {:model_set, selected}) do
       state
-      |> Choices.refresh_choices(ModelSpec.provider(selected))
+      |> Choices.selected(selected)
       |> Choices.open_effort_completions()
     end
 
     defp react(state, {:provider_set, selected}),
-      do: Choices.open_model_completions(state, ModelSpec.provider(selected))
+      do: state |> Choices.selected(selected) |> Choices.open_model_completions()
 
     defp react(state, {:fast_mode_set, mode}) do
       %{state | conversation: %{state.conversation | fast_mode: mode, priority: nil}}
@@ -372,7 +388,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp react(state, {:priority_set, tier}), do: put_in(state.conversation.priority, tier)
 
-    defp react(state, {:reasoning_effort_set, _effort}), do: Choices.refresh_choices(state)
+    defp react(state, {:reasoning_effort_set, effort}) do
+      state = put_in(state.catalog.discovery_ref, nil)
+      put_in(state.conversation.reasoning_effort, effort)
+    end
+
     defp react(state, {:tool_statuses, statuses}), do: Choices.put_tool_statuses(state, statuses)
 
     defp react(state, :tools_changed),

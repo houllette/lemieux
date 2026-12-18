@@ -534,6 +534,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
               catalog: %{
                 providers: [],
                 models: [],
+                models_by_provider: %{},
+                choice_model: nil,
+                discovery_ref: nil,
                 model_choices: [],
                 model_tabs: [],
                 model_tab_rows: 0,
@@ -1066,14 +1069,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp route_info({tag, _result} = message, state) when tag in @answers,
       do: {:noreply, Effects.answer(state, message)}
 
-    # The answers that carry what was asked beside the result: a `!cmd` and
-    # the command line it ran, an MCP prompt and the server it came from, and
-    # the models `/provider NAME` found for the provider it named.
+    defp route_info({:provider_lookup, ref, answer}, %{catalog: %{discovery_ref: ref}} = state)
+         when is_reference(ref) do
+      state = put_in(state.catalog.discovery_ref, nil)
+      {:noreply, Effects.answer(state, answer)}
+    end
+
+    defp route_info({:provider_lookup, _stale, _answer}, state), do: {:noreply, state}
+
+    # Answers carrying what was asked beside the result, such as a `!cmd`
+    # and the command line it ran or an MCP prompt and its server.
     defp route_info({tag, _first, _second} = message, state)
          when tag in [
                 :shell_result,
                 :mcp_prompt_result,
-                :provider_discovered,
                 :account_usage_result
               ],
          do: {:noreply, Effects.answer(state, message)}
