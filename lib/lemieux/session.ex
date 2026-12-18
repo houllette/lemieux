@@ -889,6 +889,11 @@ defmodule Lemieux.Session do
   part of the turn that produced it, and changing providers between those two
   requests would split one turn across two models. Successful changes are
   persisted as session configuration and restored on resume.
+
+  After a change, the provider's context window is looked up asynchronously.
+  Until the `{:context, context}` event arrives, `info/1` can report an unknown
+  window. The next prompt waits for that lookup, up to five seconds, before
+  planning its request. An explicit `:context_window` takes effect immediately.
   """
   @spec set_model(session :: session(), model :: String.t()) ::
           {:ok, String.t()} | {:error, :busy | term()}
