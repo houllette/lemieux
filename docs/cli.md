@@ -416,6 +416,9 @@ The mouse is captured by default, so the wheel scrolls the transcript. Left
 uncaptured, terminals turn the wheel into arrow keys, which the input box
 reads as history.
 
+- **Click in a draft** to place the caret. Drag to select text, including
+  across wrapped lines. Typing replaces the highlighted range and leaves
+  the clipboard alone.
 - **Drag across the transcript** to select; the range highlights, follows its
   text as the transcript scrolls or streams, and is copied when you release
   (the status line shows how many characters). Dragging past the top or

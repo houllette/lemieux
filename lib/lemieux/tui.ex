@@ -410,6 +410,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               chrome_since: integer(),
               chrome_timer: %{timer: reference(), token: reference(), deadline: integer()} | nil,
               status_rotation: %{anchor: atom() | nil, next_at: integer() | nil},
+              draft_press: {non_neg_integer(), non_neg_integer()} | nil,
               link_press: {String.t(), {non_neg_integer(), non_neg_integer()}} | nil,
               hover: %{
                 enabled?: boolean(),

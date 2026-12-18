@@ -9,6 +9,8 @@ API.
 
 ## Unreleased
 
+- Drag across a draft in the terminal to select and replace text, including
+  across wrapped lines. Transcript drags still copy on release.
 - A parent can assign single-file lookups to an optional `scout_light_model`.
   Broader investigations and independent reviews follow the current parent
   model or an explicit scout or workspace setting. See

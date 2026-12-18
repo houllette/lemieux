@@ -950,6 +950,11 @@ releasing copies the whole range, including the part no longer visible. It is
 linear, not rectangular. The one edit that clears it is a tool result
 replacing the rows its own progress line held.
 
+In the input box, click to place the caret or drag to select draft text.
+The editor highlights the same range that Shift+arrow selects, including
+across soft wraps. Typing replaces it. A drag stays with the pane where it
+started, so releasing a draft selection over the transcript copies nothing.
+
 Clicking and releasing a code snippet copies its source, including an
 unfinished block. Frames and fence labels stay out of the clipboard; tabs,
 blank lines and source spacing are retained, and visual wraps are rejoined.
