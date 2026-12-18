@@ -105,8 +105,23 @@ defmodule Lemieux.Subagent.Replay do
   end
 
   defp terminal_child?(entries) do
-    Enum.any?(entries, &(&1.type in [:assistant, :error, :cancelled, :subagent_result]))
+    # An assistant message containing a tool call opens another round. Even a
+    # final answer can be followed by a fresh request after a background task.
+    entries
+    |> Enum.reverse()
+    |> Enum.find(
+      &(&1.type in [:assistant, :request, :user, :error, :cancelled, :subagent_result])
+    )
+    |> terminal_entry?()
   end
+
+  defp terminal_entry?(%{type: :assistant, payload: payload}),
+    do: List.wrap(payload["tool_calls"]) == []
+
+  defp terminal_entry?(%{type: type}) when type in [:error, :cancelled, :subagent_result],
+    do: true
+
+  defp terminal_entry?(_entry), do: false
 
   defp replay_group_status(%{} = entry, _children) do
     case GroupResult.from_map(entry.payload) do

@@ -85,6 +85,14 @@ defmodule Lemieux.Harness.Explanation do
   defp setting(_key, :default), do: "session_default"
   defp setting(key, nil) when key in [:compact_at, :reasoning_effort], do: nil
   defp setting(_key, nil), do: "session_default"
+
+  defp setting(:job_limits, limits) when is_list(limits) do
+    for {key, value} <- limits,
+        key in [:max_requests, :max_cost_usd],
+        into: %{},
+        do: {Atom.to_string(key), setting(key, value)}
+  end
+
   defp setting(_key, value) when is_number(value), do: value
   defp setting(:reasoning_effort, value) when is_binary(value), do: value
   defp setting(_key, _value), do: "invalid"

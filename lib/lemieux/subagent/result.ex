@@ -37,6 +37,7 @@ defmodule Lemieux.Subagent.Result do
   """
 
   alias Lemieux.Entry
+  alias Lemieux.Session.Accounting
   alias Lemieux.Subagent.Definition
   alias Lemieux.Usage
 
@@ -57,12 +58,16 @@ defmodule Lemieux.Subagent.Result do
           definition_id: String.t(),
           definition_digest: String.t(),
           status: status(),
+          stop_reason: String.t() | nil,
+          model: String.t() | nil,
+          route: map(),
           format: format(),
           answer: String.t(),
           findings: [map()],
           artifacts: [map()],
           uncertainties: [String.t()],
           coverage: map(),
+          evidence: map(),
           acceptance: map() | nil,
           usage: map(),
           transcript_id: String.t()
@@ -80,6 +85,9 @@ defmodule Lemieux.Subagent.Result do
             definition_id: nil,
             definition_digest: nil,
             status: nil,
+            stop_reason: nil,
+            model: nil,
+            route: %{},
             # `:structured` when the body satisfied the definition's schema,
             # `:prose` when it did not and was kept anyway. Never inferred by
             # a reader from an empty findings list: a child can legitimately
@@ -90,6 +98,7 @@ defmodule Lemieux.Subagent.Result do
             artifacts: [],
             uncertainties: [],
             coverage: %{"searched" => [], "skipped" => []},
+            evidence: %{},
             acceptance: nil,
             usage: %{},
             transcript_id: nil
@@ -223,6 +232,8 @@ defmodule Lemieux.Subagent.Result do
       child_id: child_id,
       definition_id: definition.id,
       definition_digest: Definition.digest(definition),
+      model: definition.model,
+      route: Map.get(definition.metadata, "route", %{}),
       status: status,
       usage: usage,
       transcript_id: child_id
@@ -268,6 +279,10 @@ defmodule Lemieux.Subagent.Result do
       ) do
     with {:ok, status} <- status(status),
          {:ok, format} <- format(Map.get(map, "format", "structured")),
+         true <- is_nil(map["model"]) or is_binary(map["model"]),
+         true <- is_map(Map.get(map, "route", %{})),
+         true <- is_nil(map["stop_reason"]) or is_binary(map["stop_reason"]),
+         true <- is_map(Map.get(map, "evidence", %{})),
          true <- is_nil(map["acceptance"]) or is_map(map["acceptance"]),
          true <-
            is_binary(answer) and is_list(findings) and is_list(artifacts) and
@@ -278,6 +293,9 @@ defmodule Lemieux.Subagent.Result do
          definition_id: definition_id,
          definition_digest: definition_digest,
          status: status,
+         stop_reason: map["stop_reason"],
+         model: map["model"],
+         route: Map.get(map, "route", %{}),
          format: format,
          answer: answer,
          findings: findings,
@@ -285,6 +303,7 @@ defmodule Lemieux.Subagent.Result do
          uncertainties: uncertainties,
          coverage: coverage,
          usage: usage,
+         evidence: Map.get(map, "evidence", %{}),
          acceptance: map["acceptance"],
          transcript_id: transcript_id
        }}
@@ -299,12 +318,16 @@ defmodule Lemieux.Subagent.Result do
   @doc "Sums direct request usage in one child transcript, preserving unknown cost."
   @spec usage(entries :: [Entry.t()]) :: map()
   def usage(entries) when is_list(entries) do
-    entries
-    |> Enum.flat_map(fn
-      %Entry{usage: usage} when is_map(usage) -> [usage]
-      _entry -> []
-    end)
-    |> Usage.sum()
+    usages = for %Entry{usage: usage} when is_map(usage) <- entries, do: usage
+
+    # Summing present receipts alone silently calls an interrupted first
+    # request free. Share the session's missing-receipt and paid tool rules.
+    total = Usage.sum(usages)
+
+    case Accounting.receipts(entries) do
+      {:complete, cost} -> Map.put(total, "cost_usd", cost)
+      :missing -> Map.merge(total, %{"cost_usd" => nil, "usage_reported" => false})
+    end
   end
 
   # A child that ran out of turns or died has nothing to report; a child that
@@ -357,7 +380,7 @@ defmodule Lemieux.Subagent.Result do
   defp clip(text) when byte_size(text) <= @max_answer_bytes, do: {text, []}
 
   defp clip(text) do
-    {binary_slice(text, 0, @max_answer_bytes),
+    {String.byte_slice(text, 0, @max_answer_bytes),
      ["the answer was longer than #{@max_answer_bytes} bytes and was clipped"]}
   end
 

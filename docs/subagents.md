@@ -4,33 +4,95 @@ For opt-in implementation sessions with separate workspaces and reviewed
 patch integration, see [Isolated parallel writers](writers.md). The scouts
 described here keep their read-only contract.
 
-A **subagent** is a separate, temporary session a parent session starts to
-answer one question. Lemieux supports one deliberately narrow kind: a parent
-may run one to three read-only investigators at a time, one level deep, over
-an explicit snapshot of the work tree. Every child has a fresh context, a
-separate transcript, read-only tools, a model/turn/time/cost budget, and a
-structured result. The parent is the only writer and the only process that
-decides what to do with the findings.
+A **subagent** is a temporary session with a fresh context and a separate
+transcript. The parent chooses a question and decides what to do with the
+answer. The host chooses the available roles, models, tools and limits.
 
-This is useful for independent repository searches, alternative explanations,
-or a clean-context review. It is intentionally not a general agent team:
-children cannot delegate, edit a checkout, run unrestricted commands, message
-each other, outlive their bounded assignment, or widen the authority the host
-chose. Sandboxed read-only analysis commands can run in the background within
-that assignment.
+In `lmx` the `subagents` tool can send one to three read-only scouts in a
+single call. They run concurrently as capacity permits. The parent model
+waits for the batch and receives the results in assignment order. You can
+inspect, steer or cancel live work during the wait. Scouts cannot delegate
+again. Only the parent can change the checkout.
 
-In `lmx`, the model gets this as the `subagents` tool, with one definition by
-default: the **repository scout**, which reads with `read`, `grep`, `glob`
-and sandboxed read-only `bash`. Each scout may spend up to $3, and all of a session's scouts together
-up to $9; on a route `lmx` cannot price, the bounds are 480 requests a scout
-and 2,880 for the session. `"scout_model"` in `~/.lmx/config.json` runs
-scouts on a cheaper model than the parent's, and `--no-delegate` (or
-`"delegate": false`, or `LMX_DELEGATE=0`) leaves the tool out. Measured on
-read-heavy tasks, delegating cost several times the tokens of reading
-directly and solved no more tasks ([Evaluation gate](#evaluation-gate)),
-and the tool's description tells the model so.
+Keep simple questions local. One direct read usually costs less than a
+second session. For a change with a subtle failure mode, a useful first
+step is one fresh review. For a large investigation, split by decision and
+give each scout a stopping rule. Verify the important conclusions yourself,
+especially when two scouts disagree.
 
-The rest of this page is the contract for hosts that embed Lemieux.
+## Choosing a model for each assignment
+
+The default for a repository scout is the parent's **current** model.
+To allow a smaller model for narrow lookups, put a model you already use
+and trust in `~/.lmx/config.json`. Replace the illustrative identifier
+with a model on your provider.
+
+```json
+{
+  "scout_light_model": "provider:small-model"
+}
+```
+
+The delegator selects a kind of work. It cannot supply an arbitrary model
+or choose a credential. Here is one possible `subagents` call within a
+larger review.
+
+```json
+{
+  "tasks": [
+    {
+      "definition_id": "repository-scout",
+      "kind": "lookup",
+      "objective": "Which timeout does the importer use by default?",
+      "references": [{"path": "lib/importer.ex"}],
+      "stop_when": "Cite the declaration or say that another file determines it."
+    },
+    {
+      "definition_id": "repository-scout",
+      "kind": "review",
+      "objective": "What happens to work in flight when an import times out?",
+      "challenge": "Find a path that leaves a worker alive.",
+      "stop_when": "Identify the decisive branch and one test that could disprove your reading."
+    }
+  ]
+}
+```
+
+| Assignment | Model | Scope and default ceilings |
+| --- | --- | --- |
+| `lookup` meeting the conditions below | `scout_light_model` when supported, otherwise the regular scout model | `read` on the assigned path only, 6 turns, 8 requests, 2 minutes |
+| `investigation`, the default, or a broader lookup | Regular scout model | Search, read and sandboxed analysis, 400 turns, 1 hour |
+| `review` | Regular scout model | Independent counterexample search, 24 turns, 32 requests, 5 minutes |
+| Workspace role | Role's explicit model or its regular scout fallback | Role's own read-only tool list and instructions |
+
+A small lookup needs one concrete relative path, a nonempty `stop_when`,
+an objective of at most 512 bytes, and a stopping condition of at most 256
+bytes. The serialized brief must fit in 2 KiB before the host adds the
+workspace description. It may have at most one expected evidence item and one
+acceptance criterion, with no context packet, branch or challenge. A short
+question alone never selects the lighter model. The host chooses what
+“lighter” means. Lemieux does not infer price or capability from names.
+
+`scout_model` still overrides the regular scout model. Configuring just
+`scout_light_model` keeps reviews and investigations on the current parent
+model, even after a model switch. A rejected light route falls back before
+dispatch. No failed lookup automatically spends another model call on an
+escalation. If a scout reports a gap, the parent can read the source or
+issue a new brief. Task details and the spawn and result records show the
+selected model, assignment kind, source of the choice and routing reason.
+
+Run `lmx explain` to check `diagnostics.repository_scout` before starting.
+It shows the initial regular model, its source, the optional light model
+and when the tool will appear. `settings.job_limits` shows shared ceilings
+when set. A configured model still needs a usable provider at dispatch.
+
+New sessions install the tool by default. Its schema is normally deferred
+until the fourth model request. An explicit `--delegate`, positive setting,
+configured scout model, `/subagents on` or direct user mention can bring it
+forward. `--no-delegate`, `"delegate": false` or `LMX_DELEGATE=0` withholds
+the tool. Resuming a session requires `--delegate` to equip it again.
+
+The rest of this page covers the host APIs.
 
 ## Mounting admission
 
@@ -73,19 +135,35 @@ takes `max_concurrent_streams: n` for a host running many parents per
 runtime, and `mode: :off` to decline. `lmx` calls it from
 `Lemieux.CLI.configure/0`.
 
-Every tree also needs a positive cost budget. Child definitions reserve their
-maximum cost before any child starts, so an over-budget group fails atomically
-— **before** any spawn intent is written, so a refused fan-out leaves no
-record of children that never existed. The refusal itself is recorded as an
-empty group result on the parent transcript, because the parent asked and the
-answer was no.
+### Which limit applies
 
-Money is counted in integer micro-dollars (`Lemieux.Subagent.Money`).
-Reservations round up, so a tree cannot drift past its cap over hundreds of
-children, and unknown actual cost is charged at the reservation instead of
-being treated as free. `Admission.snapshot/1` reports both micros and dollars,
-and says how many children were never priced, because a total that includes
-reservations for unmeasured work is an upper bound rather than a measurement.
+| Scope | Controls | Covered work |
+| --- | --- | --- |
+| Parent | `--max-requests`, `--max-cost-usd` | Direct session activity |
+| Scout tree | `:max_requests`, `:max_cost_usd` on the delegate or group | Active reservations and settled child work, including model progress checks |
+| Whole job | `--max-total-requests`, `--max-total-cost-usd` or `:job_limits` | Participating parent, scout, auxiliary and priced tool activity |
+
+For a hard limit across parent and scouts, set a **whole-job limit**.
+Stock settings allow up to $3 per priced scout and $9 across the root.
+Priced responses have an 8,192-token output bound. An unpriced investigation
+has up to 480 requests. The stock tree ceiling is 2,880 requests, including
+priced requests. Short assignments can have tighter limits.
+
+Every tree needs a positive dollar ceiling. Each definition needs a cost
+or request ceiling. Admission reserves the entire batch before writing
+spawn intents. A refused batch has an empty group result and no child
+intents. A tree request ceiling also applies to dollar-only roles. They
+split the remaining requests after explicit reservations.
+
+Settlement releases unused capacity. An unstarted child costs zero. A
+dispatched request without a receipt has unknown cost, so its reservation
+stays charged. Missing request counts also keep the full request reservation.
+`Admission.snapshot/1` separates active reservations, measured spend and
+unmeasured charges. Dollar arithmetic uses integer micro-dollars. Spawn
+records retain each ceiling and result records retain actual requests.
+Later calls and resume retain the narrowest recorded limits, including
+when a later call omits one. Old transcripts can preserve only the limits
+and receipts they actually recorded.
 
 ### Deadlines compose, and are soft until the ceiling
 
@@ -115,7 +193,11 @@ envelope's uncertainties and `stalled` as the reason in its own transcript.
 The judge is the child's own provider and model unless the group's
 `:progress` option names another (`provider:`, `model:`), one judge request
 is bounded by `timeout_ms:` (a minute), and its usage is billed to the child.
-A judge that fails, times out or answers unreadably lets the child continue,
+The check uses the provider limiter and the same child, tree and job
+allowances as the worker. An in-flight call counts before the check may
+start. The hard child deadline stays armed while a judge waits or runs.
+Finishing or cancelling a child also stops a pending check. A judge
+that cannot be admitted, fails, times out or answers unreadably lets the child continue,
 with `by: "error"` on the event, because an unanswered question must not kill
 a child that may be working. `assess: :activity` never asks a model,
 `assess: false` arms no checks at all so the hard deadline is the only clock,
@@ -194,17 +276,12 @@ child transcript are preserved in the result's uncertainties.
 
 ### The scout and workspace agents
 
-`Lemieux.Extensions.Delegation` — what `lmx` applies — builds the `subagents`
-tool around one definition, the repository scout. The scout reads with `read`,
-`grep`, `glob` and sandboxed read-only `bash` (every one certified read-only), so it can search a tree
-rather than walk it a directory at a time. It runs on the parent's model unless
-`:scout_model` names another; a cheaper, faster model is the ordinary choice,
-since the scout reads and reports and the parent does the reasoning that
-matters. A child is bounded in dollars where its route can price a request,
-and in requests where it cannot. The snapshot the scout is briefed on names
-the repository's current commit (read without running anything the
-repository configures; see [Checkpoints](tool-contracts.md#checkpoints)), or
-`unversioned` where there is no commit to name.
+`Lemieux.Extensions.Delegation` builds the stock tool. Pass `:model`,
+`:provider` and optionally `:scout_light_model` or `:scout_model` to the
+extension. The regular scout gets `read`, `grep`, `glob` and sandboxed
+read-only `bash`. Before each batch, the host refreshes the parent model
+and the mutable workspace descriptor with its directory and current commit
+(or `unversioned`). See [Checkpoints](tool-contracts.md#checkpoints).
 
 When `Lemieux.Extensions.Workspace` ran first, the delegate tool also offers the
 Claude-compatible subagent definitions it discovered — `.claude/agents/*.md`
@@ -214,9 +291,10 @@ Each keeps its own description and prompt. Each is still read-only: the tools a
 file asks for that read (`Read`, `Grep`, `Glob`) are granted. `Bash` selects
 `Lemieux.Tools.ReadOnlyBash`; mutation tools such as `Edit` and `Write` are
 named in a startup notice rather than granted. A
-definition whose `model` is a Lemieux `provider:model` runs on that model,
-bounded in requests; Claude aliases (`sonnet`, `opus`, `haiku`) and `inherit`
-mean the scout's model and budget.
+definition naming a Lemieux `provider:model` keeps that model.
+Claude aliases (`sonnet`, `opus`, `haiku`) and `inherit` use the regular scout
+model. The provider's ability to price the selected model determines
+whether the role gets a dollar or request bound.
 
 ### Background analysis
 
@@ -344,6 +422,10 @@ checkpoint their work, and terminated after it; `cancel/2` returns when the
 last one is terminal or when that interval expires. Cancelling one child waits
 for that child, not for its siblings.
 
+`await(ref, timeout)` returns `{:error, :timeout}` when the observer runs
+out of time. The assignment continues until explicitly cancelled, settled
+or stopped by its own limits. A child session cannot start another group.
+
 Group results preserve request order even when children finish out of order,
 and one timeout, cancellation, provider error, budget stop, or unstructured
 answer does not discard successful siblings. Nor does a malformed provider:
@@ -367,6 +449,30 @@ pretending the child complied, and different again from discarding what it
 found, which a strict envelope would do to a child that read the right files
 and answered in prose.
 
+### Checking a handoff
+
+Treat these as three separate questions.
+
+1. **Did it finish?** Read `status` and `stop_reason`. A length stop keeps
+   the partial answer under a failed result. A group can be `partial`.
+2. **Was the source observed?** `evidence.claims` links numbered findings
+   to successful `read` windows with paths, entry IDs, line ranges and file
+   fingerprints. Use `{"ref": "lib/a.ex", "locator": "L12-L16"}` in a finding.
+   A search result, rewritten output, a partial line or a range outside
+   those windows cannot establish the citation.
+3. **Does the evidence establish the claim?** A digest cannot decide this.
+   Inspect the reasoning, run a behavior test or supply an acceptance check.
+
+The stock tool rechecks cited local files at settlement. A host can opt in
+with `check_sources: true`. `review.sources` labels a checked digest
+`current` or `stale` and leaves unchecked sources `unverified`. Checks are
+bounded to 16 files, 8 MiB total and 250 ms. The evidence summary retains
+the latest 64 reads, up to 64 claims and 8 references per claim. The child
+transcript keeps the original entries. `review.overlap` flags intersecting
+reads and `review.compare` flags different claims about the same lines.
+Overlap can be intentional. Reopen stale or unverified sources before
+acting. The commit ID alone cannot pin uncommitted changes.
+
 ### Optional host authorization
 
 The unforgeable control token in a ref remains the boundary. A host whose
@@ -375,6 +481,12 @@ contract distinguishes *inspecting* a child from *cancelling* it can pass
 the token on every control call. `Lemieux.Subagent.Group.authorized_actions/0`
 is the closed vocabulary; the context carries ids only, never the brief or the
 transcript. A callback that raises or answers anything else denies.
+
+Once a group settles, its child sessions and coordinator retire. While
+the parent remains live, a valid ref can still retrieve the stored result
+or inspect a child under the same authorization callback. A resumed task
+view with no live callback hides restricted inspection data. Protect the
+underlying store separately. A ref does not govern direct store reads.
 
 Inspection deliberately exposes the effective model input rather than only the
 model-authored result. The parent transcript persists the JSON-shaped task on
@@ -403,6 +515,13 @@ session transcript under its own id. `Lemieux.Subagent.Replay.tree/2`
 reconstructs lineage and distinguishes live-work crashes from terminal work
 whose parent reconciliation was interrupted. `Lemieux.Subagent.Artifact`
 rejects a file result after its recorded digest becomes stale.
+
+A child crash yields a failed envelope based on available entries. If the
+coordinator dies, the parent preserves recorded siblings and fills missing
+outcomes with failures. It records only one terminal group result. No
+provider request is repeated to reconstruct history. An assistant tool call
+alone is still unfinished work. When the parent itself dies, the group's
+lifetime ends and replay can identify interrupted work.
 
 Live subscribers receive nested events shaped as:
 
@@ -453,10 +572,12 @@ definition id and the objective alongside the child id so that row can be
 drawn without reading the parent's transcript back for facts the coordinator
 had in hand.
 
-A child's session is an ordinary session in the parent's store, which is what
-makes `lmx log` and replay work on one without a second mechanism. It also
-means a session picker would offer it: `Lemieux.Transcript.delegated?/2`
-answers that question from the child's own result envelope, and
+Each child has an ordinary transcript in the parent's store. You can inspect
+it with `lmx log` or replay it. `Lemieux.Transcript.delegated?/2`
+uses the child's own id recorded before its first prompt, or its result
+envelope on older transcripts. A resumed child keeps the depth limit. A
+fork has a new id and inherits no control authority.
+
 `Lemieux.CLI.SessionIndex` leaves delegated transcripts out of what `/resume`
 offers. Out of the offer and nothing else — resuming a child by id still
 works, which is how you go and read what one actually did.
@@ -472,9 +593,16 @@ budget shortens its longest answers first, each with a note and a pointer to
 the child transcript, and is always a complete JSON document. Duplicate live
 work over the same definition, brief, and snapshot is rejected. Parent
 cancellation propagates to the foreground group, and monitored leases and
-admission reservations are released after crashes. When a finished parent
-goes away, the group stops with `{:shutdown, {:parent_down, reason}}` rather
-than a logged crash.
+admission reservations settle after crashes. A coordinator retires after
+publishing its result and replying to waiters.
+
+If the coordinator dies, the live parent closes the group. If the parent
+itself dies, resuming the same transcript closes interrupted groups created
+with this settlement protocol. Completed sibling results survive. A missing
+result becomes a failure with incomplete evidence and unknown usage, even
+if a child wrote a separate transcript. Its reservation remains charged.
+Recovery appends once and does not repeat a provider call. Read-only replay
+still shows the original incomplete state before a resume.
 
 The types deliberately keep role definition, task brief, topology, admission,
 result schema, provider rate domain, and presentation separate. That leaves
@@ -502,6 +630,12 @@ Packets reject missing IDs, duplicate IDs, altered payload digests and more than
 accepts `context: packet`; the model cannot replace it through tool arguments.
 Packet content participates in the task digest and is retained in spawn facts.
 
+To assess during settlement, pass `acceptance_checks: checks` on the
+tool or group, keyed by the brief's exact criteria. Use fast deterministic
+checks. Settlement limits them to 250 ms and the remaining allowance.
+Missing, failing-to-run or slow checks stay unverified. No criteria means
+there is no assessment. For longer work, use the separate API below.
+
 After awaiting the child, a host can assess evidence independently of execution
 status and output format:
 
@@ -521,30 +655,50 @@ through bounded sessions with their usage included in the host's budget.
 
 ## Evaluation gate
 
-Delegation has not shown that it makes the parent better, and a working child
-lifecycle is not evidence that it does. The measurement so far: on the thirty
-read-heavy cases of `eval/corpus/investigators-v1`, run on two models, the
-parent alone and the parent with `delegate` both solved 30 of 30, and
-delegation spent 4.6 to 5.1 times the tokens. That is why the tool's
-description tells the model the cost.
+On the original 30 cases of `eval/corpus/investigators-v1`, both models
+tested scored 30/30 with and without delegation. Delegation used 4.6–5.1×
+the tokens. The old substring grader accepted some reversed answers.
+Those historical numbers do not establish correctness under the current
+rubric or the economics of a lighter model.
 
-Wider delegation waits on this gate: compared with the same parent alone,
-under matched models and total allowances, one to three read-only
-investigators must give at least **15 percentage points** more grounded
-correctness or recall, or **30% less wall time at equal quality**, with at
-most **3× total tokens**, **zero unauthorized writes**, and critical child
-facts lost in **fewer than 5% of runs**. A pattern that misses the gate is a
-reason to reconsider it, not to relax the threshold.
+The current experiment uses 30 larger cases and three direct-lookup
+controls. It rotates the same parent through four strategies. The parent
+can work alone, choose scouts, start with a required batch or request one
+independent review after reading evidence. All parents have `read`, `grep`
+and `glob`, five minutes and 32 shared requests. Metered runs also have
+a $0.30 whole-job ceiling per attempt. Setting
+`LMX_INVESTIGATORS_LIGHT_MODEL` adds a fifth treatment compared only with
+optional same-model delegation.
 
-The experiment is `examples/experiments/investigators.exs`, run through the
-experimental `mix lemieux.extension.eval` task. Every attempt is a live,
-billed or quota-consuming call, so it requires the model to be named and
-picks none for you:
+The paired verdict checks exact fact assignments and their source paths.
+A grounded fact needs the decisive line in a successful parent read or a
+matching, current child observation. The cited finding itself must name
+the assignment, and a conflicting value cancels that support.
+A correct partial scout finding lost
+at synthesis counts even if no child solved the entire question. Inspect
+the per-family effects, review false positives and misses, overlap,
+repeated reads, parent input tokens, total tokens, median and p95 latency.
+The statistical decision uses task families as the unit of evidence.
 
-```sh
-LMX_INVESTIGATORS_MODEL=anthropic:claude-sonnet-5 \
-  mise exec -- mix lemieux.extension.eval examples/experiments/investigators.exs --allow-live
-```
+Wider rollout requires **15 percentage points** more grounded correctness
+or recall, or **30% less mean time at equal quality**, with **at most 3×
+total tokens**, **zero unauthorized writes** and critical facts lost in
+**fewer than 5% of delegating runs**. The local runner checks workspace
+changes only. Independent confinement qualification is still necessary.
+Incomplete pairs, missing token observations, missing metered costs or a
+smoke run cannot pass. Keep the model and job budgets fixed across reports.
+The light treatment requires a distinct model and the verdict refuses to
+pool different light models. The numerical gate and the statistical decision
+are separate. An inconclusive decision still needs more evidence.
+
+`examples/experiments/investigators.exs` is billed or quota-consuming live
+configuration for `mix lemieux.extension.eval`. It requires an explicit
+model and live authorization. The default metered run cap is $1.40 and
+may stop a run partway through. Set an appropriate cap before a planned
+comparison. Score compatible reports with
+`examples/experiments/investigators_verdict.exs`. The offline corpus and
+scripted session tests under `test/lemieux/benchmark/investigators*` exercise
+the wiring without making provider requests.
 
 `examples/experiments/delegate_budget.exs`, which measures whether a child
 finishes inside the budget it is given, likewise requires

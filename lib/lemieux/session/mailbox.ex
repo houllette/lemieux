@@ -7,9 +7,11 @@ defmodule Lemieux.Session.Mailbox do
   alias Lemieux.Provider.Error, as: ProviderError
   alias Lemieux.Session.Accounting
   alias Lemieux.Session.Approvals
+  alias Lemieux.Session.Assessment
   alias Lemieux.Session.Catalog
   alias Lemieux.Session.Compacting
   alias Lemieux.Session.Core
+  alias Lemieux.Session.Delegation
   alias Lemieux.Session.DocumentRequest
   alias Lemieux.Session.MCPServers
   alias Lemieux.Session.Prompts
@@ -22,6 +24,9 @@ defmodule Lemieux.Session.Mailbox do
   alias Lemieux.Usage
 
   def message({:input_expired, id, token}, state), do: {:noreply, Input.expire(state, id, token)}
+
+  def message({:DOWN, ref, :process, _pid, _reason}, %{assessment: %{monitor: ref}} = state),
+    do: {:noreply, Assessment.settle(state)}
 
   def message({:document_event, ref, event}, %{document_request: %{ref: ref}} = state),
     do: {:noreply, DocumentRequest.event(state, event)}
@@ -373,6 +378,7 @@ defmodule Lemieux.Session.Mailbox do
       )
       when is_map_key(monitors, ref) do
     {id, monitors} = Map.pop(monitors, ref)
+    state = Delegation.reconcile(state, id)
 
     {:noreply,
      %{

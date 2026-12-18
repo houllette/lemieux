@@ -322,6 +322,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       {label, colour} =
         cond do
           not Map.get(row, :allowed?, true) -> {"⊘ Unavailable", theme.children.warn}
+          row.enabled? and is_integer(row[:deferred_until]) -> {"◷ Deferred", theme.children.warn}
           row.enabled? -> {"✓ Active", theme.children.ok}
           true -> {"○ Inactive", theme.text.muted}
         end

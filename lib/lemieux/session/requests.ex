@@ -87,6 +87,8 @@ defmodule Lemieux.Session.Requests do
         state
         |> Prompts.hook_context()
         |> Map.put(:prompt_entry, prompt_entry(state.reversed_entries))
+        |> Map.put(:explicit_tools, state.explicit_tools)
+        |> Map.put(:request_count, state.request_count)
         |> Map.put(:retry, state.retry_note)
         |> Map.put(:hooks, hooks)
 

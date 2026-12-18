@@ -5,14 +5,18 @@ defmodule Lemieux.Subagent.Task do
   A task contains the facts a child is meant to receive instead of copying an
   arbitrary suffix of the parent transcript. `references` are JSON-shaped,
   versioned pointers such as paths plus content digests or transcript entry
-  ids. `snapshot` names the immutable view the investigator is expected to
-  read; it also participates in live duplicate-work detection.
+  ids. `snapshot` identifies the intended workspace. A working tree can
+  change during a call. Hosts that require immutable inputs must provide
+  them. The snapshot also participates in live duplicate-work detection.
   """
 
   alias Lemieux.Subagent.Context
 
   @type t :: %__MODULE__{
           objective: String.t(),
+          kind: String.t(),
+          stop_when: String.t() | nil,
+          challenge: String.t() | nil,
           non_goals: [String.t()],
           expected_evidence: [String.t()],
           acceptance_criteria: [String.t()],
@@ -24,6 +28,9 @@ defmodule Lemieux.Subagent.Task do
 
   @enforce_keys [:objective, :snapshot]
   defstruct objective: nil,
+            kind: "investigation",
+            stop_when: nil,
+            challenge: nil,
             non_goals: [],
             expected_evidence: [],
             acceptance_criteria: [],
@@ -46,6 +53,8 @@ defmodule Lemieux.Subagent.Task do
     unless is_binary(task.objective) and byte_size(String.trim(task.objective)) > 0,
       do: invalid!(:objective, task.objective)
 
+    validate_assignment!(task)
+
     Enum.each(
       [:non_goals, :expected_evidence, :acceptance_criteria],
       &validate_strings!(&1, Map.fetch!(task, &1))
@@ -61,6 +70,13 @@ defmodule Lemieux.Subagent.Task do
 
     validate_json!(:references, task.references)
     validate_json!(:snapshot, task.snapshot)
+    # The context packet has its own bound. References and free text must
+    # not become a second unbounded channel for the parent's history.
+    brief = task |> Map.from_struct() |> Map.drop([:context, :snapshot])
+
+    if byte_size(JSON.encode!(brief)) > 32_768,
+      do: raise(ArgumentError, "subagent brief exceeds 32768 bytes")
+
     task
   end
 
@@ -90,10 +106,13 @@ defmodule Lemieux.Subagent.Task do
 
     [
       "Objective:\n#{task.objective}",
+      "Assignment type\n#{task.kind}",
+      if(task.challenge, do: "Try to disprove\n#{task.challenge}"),
+      if(task.stop_when, do: "Stop when\n#{task.stop_when}"),
       section("Non-goals", task.non_goals),
       section("Expected evidence", task.expected_evidence),
       section("Acceptance criteria", task.acceptance_criteria),
-      if(task.branch, do: "Sibling branch owned by this child:\n#{task.branch}"),
+      if(task.branch, do: "Branch label (no checkout is created)\n#{task.branch}"),
       "Snapshot:\n#{JSON.encode!(task.snapshot)}",
       if(task.context,
         do:
@@ -103,6 +122,17 @@ defmodule Lemieux.Subagent.Task do
     ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join("\n\n")
+  end
+
+  defp validate_assignment!(task) do
+    unless task.kind in ~w(lookup investigation review), do: invalid!(:kind, task.kind)
+
+    Enum.each([:stop_when, :challenge], fn field ->
+      value = Map.get(task, field)
+
+      unless is_nil(value) or (is_binary(value) and String.trim(value) != ""),
+        do: invalid!(field, value)
+    end)
   end
 
   defp section(_name, []), do: nil

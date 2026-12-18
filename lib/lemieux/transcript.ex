@@ -90,25 +90,30 @@ defmodule Lemieux.Transcript do
   work on one without a second mechanism, and what made a session picker
   offer three scouts nobody had a conversation with for every delegation.
 
-  The signal is structural rather than a recorded flag: a child's coordinator
-  writes the child's own result envelope into the child's own transcript, so
-  a transcript naming *itself* as the child of a delegation is one. That
-  reads a fact already there, which is why it is preferred to recording the
-  root id in the session's configuration entry — identity is not something a
-  resume restores, and putting it there made every fork record a
-  configuration change.
+  The child records its own id before its first prompt. Older transcripts
+  carry that id in the result envelope. A fork has a new identity, so it
+  inherits neither the restriction nor any control capability. Keeping the
+  origin separate from session configuration avoids a configuration change
+  on every fork.
 
-  Best-effort in one direction, on purpose: a child whose session died before
-  it could take its envelope has nothing to find, and answers false. So this
-  is the right question for *what to offer* somebody, and the wrong one for
-  authorization. Resuming a child by id deliberately still works — that is
-  how you go and look at one.
+  Older children that died before writing an envelope have no durable
+  signal. Always authorize access to the underlying store independently.
+  Resuming a child by id still allows inspection.
   """
   @spec delegated?(entries :: [Entry.t()], id :: String.t()) :: boolean()
   def delegated?(entries, id) when is_list(entries) and is_binary(id) do
-    Enum.any?(entries, fn entry ->
-      entry.type == :subagent_result and
-        (entry.payload["child_id"] == id or entry.payload["transcript_id"] == id)
+    Enum.any?(entries, fn
+      %{
+        type: :extension_state,
+        payload: %{"namespace" => "lemieux.subagent.origin", "value" => %{"child_id" => ^id}}
+      } ->
+        true
+
+      %{type: :subagent_result, payload: payload} ->
+        payload["child_id"] == id or payload["transcript_id"] == id
+
+      _entry ->
+        false
     end)
   end
 

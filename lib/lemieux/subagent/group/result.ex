@@ -2,7 +2,6 @@ defmodule Lemieux.Subagent.Group.Result do
   @moduledoc "The ordered, all-settled result of one delegated fan-out."
 
   alias Lemieux.Subagent.Result
-  alias Lemieux.Tool
   alias Lemieux.Usage
 
   @type status :: :ok | :partial | :failed | :cancelled | :timeout
@@ -11,11 +10,12 @@ defmodule Lemieux.Subagent.Group.Result do
           parent_id: String.t(),
           status: status(),
           results: [Result.t()],
+          review: map(),
           usage: map()
         }
 
   @enforce_keys [:group_id, :parent_id, :status, :results, :usage]
-  defstruct [:group_id, :parent_id, :status, :results, :usage]
+  defstruct [:group_id, :parent_id, :status, :results, :usage, review: %{}]
 
   @doc "Builds an aggregate without discarding failed siblings or input ordering."
   @spec new(group_id :: String.t(), parent_id :: String.t(), results :: [Result.t()]) :: t()
@@ -37,21 +37,25 @@ defmodule Lemieux.Subagent.Group.Result do
       "parent_id" => result.parent_id,
       "status" => Atom.to_string(result.status),
       "results" => Enum.map(result.results, &Result.to_map/1),
+      "review" => result.review,
       "usage" => result.usage
     }
   end
 
   @doc "Reconstructs a persisted all-settled aggregate."
   @spec from_map(map()) :: {:ok, t()} | {:error, term()}
-  def from_map(%{
-        "group_id" => group_id,
-        "parent_id" => parent_id,
-        "status" => status,
-        "results" => results,
-        "usage" => usage
-      })
+  def from_map(
+        %{
+          "group_id" => group_id,
+          "parent_id" => parent_id,
+          "status" => status,
+          "results" => results,
+          "usage" => usage
+        } = map
+      )
       when is_list(results) and is_map(usage) do
     with {:ok, status} <- persisted_status(status),
+         :ok <- validate_review(Map.get(map, "review", %{})),
          {:ok, results} <- persisted_results(results) do
       {:ok,
        %__MODULE__{
@@ -59,6 +63,7 @@ defmodule Lemieux.Subagent.Group.Result do
          parent_id: parent_id,
          status: status,
          results: results,
+         review: Map.get(map, "review", %{}),
          usage: usage
        }}
     end
@@ -66,92 +71,118 @@ defmodule Lemieux.Subagent.Group.Result do
 
   def from_map(_map), do: {:error, :invalid_persisted_group_result}
 
-  # Where the answer text is when the rendering is over budget: the whole
-  # budget's worth of children with a short envelope each is well under a
-  # kilobyte, so nearly all of it is answers, and it is answers that give.
+  defp validate_review(review) when is_map(review), do: :ok
+  defp validate_review(_), do: {:error, :invalid_review}
+
   @default_budget 120_000
-  @clip_note " … [clipped by lemieux; the full answer is in the child's transcript]"
+  @clip_note " … [clipped by lemieux. See the child transcript for the full answer.]"
 
   @doc """
-  Renders the one bounded tool result inserted into the parent model context.
+  Renders one bounded JSON document for the parent.
 
-  Fits `max_bytes` by shortening the longest answers first, each with a note
-  saying so, and never by cutting the JSON. The renderer used to cut the
-  encoded document down the middle — in one session on 2026-09-18 three
-  answers came back as one blob with 6 KB missing from the second child and
-  a note where the JSON should have closed. The parent model coped, which is
-  the only reason it was noticed. What is cut is now visible in the
-  envelope, and what remains is always a document.
+  The limit applies after escaping text and adding clipping notices. Shorten
+  the longest answers first. If the metadata alone is too large, keep whole
+  findings and transcript references, then fall back to a group summary.
+  Even a one-byte limit yields valid JSON (the number zero). This changes
+  only the tool view. The complete envelopes remain available for replay.
   """
-  @spec render(result :: t(), max_bytes :: pos_integer()) :: String.t()
-  def render(%__MODULE__{} = result, max_bytes \\ @default_budget) do
-    encoded = result |> to_map() |> JSON.encode!()
+  @spec render(result :: t(), max_bytes :: pos_integer(), error :: String.t() | nil) :: String.t()
+  def render(%__MODULE__{} = result, max_bytes \\ @default_budget, error \\ nil)
+      when is_integer(max_bytes) and max_bytes > 0 do
+    document = to_map(result)
+    document = if error, do: Map.put(document, "error", error), else: document
 
-    if byte_size(encoded) <= max_bytes,
-      do: encoded,
-      else:
-        result
-        |> fit(max_bytes, byte_size(encoded) - max_bytes)
-        |> to_map()
-        |> JSON.encode!()
-        |> Tool.truncate(max_bytes)
+    encode(document, max_bytes) ||
+      shorten(document, max_bytes) ||
+      compact(document, max_bytes) ||
+      summary(document, max_bytes)
   end
 
-  # Takes `excess` bytes out of the answers, longest first, so a short
-  # answer beside a long one is never the one that loses words.
-  defp fit(result, _max_bytes, excess) do
-    answers =
-      result.results
-      |> Enum.with_index()
-      |> Enum.map(fn {r, i} -> {i, byte_size(r.answer || "")} end)
-
-    budgets = shrink(Map.new(answers), excess + byte_size(@clip_note) * length(answers))
-
-    results =
-      result.results
-      |> Enum.with_index()
-      |> Enum.map(fn {child, index} -> clip_answer(child, Map.fetch!(budgets, index)) end)
-
-    %{result | results: results}
+  defp encode(document, budget) do
+    encoded = JSON.encode!(document)
+    if byte_size(encoded) <= budget, do: encoded
   end
 
-  # Water-filling in reverse: level the longest answers down together until
-  # the excess is paid, so the shortest keep their length.
-  defp shrink(sizes, excess) when excess <= 0, do: sizes
+  # A claim can consume the whole budget even when every answer is empty.
+  # Search a bounded range measured on the final JSON, with no retry loop
+  # proportional to the size of a field that cannot shrink.
+  defp shorten(document, budget) do
+    longest =
+      document["results"] |> Enum.map(&byte_size(&1["answer"] || "")) |> Enum.max(fn -> 0 end)
 
-  defp shrink(sizes, excess) do
-    longest = sizes |> Map.values() |> Enum.max()
-    at_top = sizes |> Enum.filter(fn {_i, size} -> size == longest end) |> Enum.map(&elem(&1, 0))
-    next = sizes |> Map.values() |> Enum.reject(&(&1 == longest)) |> Enum.max(fn -> 0 end)
-    per_answer = min(longest - next, div(excess + length(at_top) - 1, length(at_top)))
-    per_answer = max(per_answer, 1)
-
-    sizes =
-      Enum.reduce(at_top, sizes, fn i, acc -> Map.update!(acc, i, &max(&1 - per_answer, 0)) end)
-
-    shrink(sizes, excess - per_answer * length(at_top))
+    fit(0, min(longest, budget), nil, fn limit ->
+      document
+      |> Map.update!("results", &Enum.map(&1, fn child -> clip_answer(child, limit) end))
+      |> encode(budget)
+    end)
   end
 
-  defp clip_answer(%Result{answer: answer} = child, _budget) when not is_binary(answer), do: child
+  defp fit(low, high, best, _render) when low > high, do: best
 
-  defp clip_answer(%Result{answer: answer} = child, budget) when byte_size(answer) <= budget,
-    do: child
+  defp fit(low, high, best, render) do
+    mid = div(low + high, 2)
 
-  defp clip_answer(%Result{answer: answer} = child, budget) do
-    kept =
-      answer
-      |> binary_part(0, budget)
-      |> then(&if(String.valid?(&1), do: &1, else: String.replace_invalid(&1)))
+    case render.(mid) do
+      nil -> fit(low, mid - 1, best, render)
+      encoded -> fit(mid + 1, high, encoded, render)
+    end
+  end
 
-    %{
-      child
-      | answer: kept <> @clip_note,
-        uncertainties:
-          child.uncertainties ++
-            [
-              "#{byte_size(answer) - budget} bytes of the answer were clipped to fit the parent's tool result"
-            ]
-    }
+  defp clip_answer(%{"answer" => answer} = child, limit)
+       when is_binary(answer) and byte_size(answer) > limit do
+    prefix = String.byte_slice(answer, 0, limit)
+
+    note =
+      "#{byte_size(answer) - byte_size(prefix)} bytes of the answer were clipped to fit the parent's tool result"
+
+    child
+    |> Map.put("answer", prefix <> @clip_note)
+    |> Map.update!("uncertainties", &(&1 ++ [note]))
+  end
+
+  defp clip_answer(child, _limit), do: child
+
+  defp compact(document, budget) do
+    results = document["results"]
+    limit = min(512, div(budget, max(length(results), 1) * 4))
+
+    children =
+      Enum.map(results, fn child ->
+        child
+        |> Map.take(
+          ~w(child_id definition_id transcript_id status stop_reason format answer findings model route)
+        )
+        |> Map.put("evidence_status", get_in(child, ["evidence", "status"]))
+        |> Map.put("acceptance_status", get_in(child, ["acceptance", "status"]))
+        |> Map.merge(%{
+          "clipped" => true,
+          "uncertainties" => ["Some details are only in the child transcript."]
+        })
+        |> clip_answer(limit)
+      end)
+
+    fit(0, 64, nil, fn count ->
+      kept =
+        Enum.map(
+          children,
+          &Map.update!(&1, "findings", fn findings -> Enum.take(findings, count) end)
+        )
+
+      document
+      |> Map.take(~w(group_id status error))
+      |> Map.put("results", kept)
+      |> encode(budget)
+    end)
+  end
+
+  defp summary(document, budget) do
+    children = Enum.map(document["results"], &Map.take(&1, ~w(transcript_id status)))
+    view = document |> Map.take(~w(group_id status)) |> Map.put("clipped", true)
+
+    encode(Map.put(view, "results", children), budget) ||
+      encode(view, budget) ||
+      encode(Map.take(view, ["status"]), budget) ||
+      if(budget >= 2, do: "{}", else: "0")
   end
 
   defp status([]), do: :failed
@@ -169,7 +200,9 @@ defmodule Lemieux.Subagent.Group.Result do
   end
 
   defp usage(results) do
-    results |> Enum.map(& &1.usage) |> Usage.sum()
+    requests = Enum.map(results, & &1.usage["requests"])
+    count = if Enum.all?(requests, &is_integer/1), do: Enum.sum(requests)
+    results |> Enum.map(& &1.usage) |> Usage.sum() |> Map.put("requests", count)
   end
 
   defp persisted_results(results) do

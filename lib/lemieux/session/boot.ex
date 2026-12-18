@@ -15,6 +15,7 @@ defmodule Lemieux.Session.Boot do
   alias Lemieux.Session.Audit
   alias Lemieux.Session.Catalog
   alias Lemieux.Session.Configuration
+  alias Lemieux.Session.Delegation
   alias Lemieux.Session.MCPServers
   alias Lemieux.Session.Prompts
   alias Lemieux.Session.Questions
@@ -33,9 +34,10 @@ defmodule Lemieux.Session.Boot do
   # its guardian from inside the initializing child, before any host callback.
   # Guardian loss also covers acquisition timeout while the caller stays alive. This option
   # is live host authority and is never recorded or restored from transcripts.
-  defp own_lifetime(nil), do: :ok
+  @spec own_lifetime(owner :: pid() | nil) :: :ok
+  def own_lifetime(nil), do: :ok
 
-  defp own_lifetime(owner) when is_pid(owner) do
+  def own_lifetime(owner) when is_pid(owner) do
     session = self()
 
     spawn(fn ->
@@ -155,7 +157,7 @@ defmodule Lemieux.Session.Boot do
            job_budget: job_budget(opts, supervisor, entries),
            job_budget_owned?: not is_nil(opts[:job_limits]) and is_nil(opts[:job_budget]),
            store: Keyword.fetch!(opts, :store),
-           request_count: Enum.count(entries, &(&1.type == :request)),
+           request_count: Enum.count(entries, &Accounting.request?/1),
            context_window_fallback:
              Keyword.get(opts, :context_window_fallback, Provider.fallback_context_window()),
            mcp_connect_opts: Keyword.get(opts, :mcp_connect_opts, []),
@@ -372,6 +374,7 @@ defmodule Lemieux.Session.Boot do
       |> Questions.restore()
 
     source = if state.next_seq == 1, do: :startup, else: :resume
+    state = Delegation.open(state, source)
     hooks = state.hooks
     context = Prompts.hook_context(state)
 

@@ -114,7 +114,10 @@ defmodule Lemieux.Extensions.Goal.Verification do
   defp review(reviewer, config, goal, snapshot, context) do
     task =
       SubagentTask.new(
-        objective: "Independently verify: " <> goal["objective"],
+        kind: "review",
+        objective: "Independently verify " <> goal["objective"],
+        challenge: "Look for a counterexample to each success criterion.",
+        stop_when: "Give evidence for each criterion or identify the first unresolved gap.",
         acceptance_criteria: goal["criteria"],
         snapshot: snapshot,
         non_goals: ["Do not change files or accept the parent's assertion as evidence."]

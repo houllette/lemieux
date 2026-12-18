@@ -8,9 +8,9 @@ defmodule Lemieux.Subagent.Group do
   duplicates the model/tool loop. It monitors rather than links its parent and
   children; one failed investigation cannot take down its siblings or writer.
 
-  Completed groups remain addressable until their runtime stops. Their durable
-  truth is still the parent and child transcripts, so a coordinator crash is
-  never restarted and cannot repeat paid work.
+  Child sessions retire on settlement. The coordinator retires after the
+  aggregate is recorded. A live parent retains the capability and host policy
+  for reads from the transcript. A crash never repeats paid work.
 
   ## Reserve, then record
 
@@ -68,8 +68,11 @@ defmodule Lemieux.Subagent.Group do
   alias Lemieux.OpenTelemetry
   alias Lemieux.Progress
   alias Lemieux.Session
+  alias Lemieux.Subagent.Access
   alias Lemieux.Subagent.Admission
+  alias Lemieux.Subagent.Budget
   alias Lemieux.Subagent.Definition
+  alias Lemieux.Subagent.Evidence
   alias Lemieux.Subagent.Group.Result, as: GroupResult
   alias Lemieux.Subagent.Request, as: SubagentRequest
   alias Lemieux.Subagent.Result
@@ -136,7 +139,7 @@ defmodule Lemieux.Subagent.Group do
   @doc false
   @spec await(group :: GenServer.server(), token :: reference(), timeout()) ::
           {:ok, GroupResult.t()} | {:error, term()}
-  def await(group, token, timeout), do: GenServer.call(group, {:await, token}, timeout)
+  def await(group, token, timeout), do: observe(group, token, nil, timeout)
 
   @doc false
   @spec await_child(
@@ -147,7 +150,22 @@ defmodule Lemieux.Subagent.Group do
         ) ::
           {:ok, Result.t()} | {:error, term()}
   def await_child(group, token, child_id, timeout),
-    do: GenServer.call(group, {:await_child, token, child_id}, timeout)
+    do: observe(group, token, child_id, timeout)
+
+  # GenServer.call drops a late reply but the server still retains its
+  # address. Let a polling observer withdraw immediately. Messages from the
+  # same process reach the group in order, including a zero-timeout poll.
+  defp observe(group, token, id, timeout) do
+    tag = make_ref()
+
+    try do
+      GenServer.call(group, {:await, token, id, tag}, timeout)
+    catch
+      :exit, {:timeout, _} ->
+        GenServer.cast(group, {:withdraw, tag})
+        {:error, :timeout}
+    end
+  end
 
   @doc false
   @spec inspect_child(
@@ -195,7 +213,9 @@ defmodule Lemieux.Subagent.Group do
     requests = Keyword.fetch!(opts, :requests)
     child_ids = Keyword.fetch!(opts, :child_ids)
     root_budget = Keyword.fetch!(opts, :max_cost_usd)
-    root_requests = Keyword.get(opts, :max_requests)
+    history = Session.subagent_budget(parent)
+    root_requests = Budget.narrowest(history.budget_requests, Keyword.get(opts, :max_requests))
+    bounds = Budget.request_bounds(requests, history, root_requests)
     context = Session.delegation_context(parent)
     parent_monitor = Process.monitor(parent)
     # Every deadline, check and grace period this group keeps is measured on
@@ -207,17 +227,19 @@ defmodule Lemieux.Subagent.Group do
     group_timer = Clock.send_after(clock, self(), :group_timeout, deadline.budget_ms)
 
     children =
-      requests
-      |> Enum.zip(child_ids)
+      [requests, child_ids, bounds]
+      |> Enum.zip()
       |> Enum.with_index()
-      |> Map.new(fn {{request, child_id}, index} ->
+      |> Map.new(fn {{request, child_id, max_requests}, index} ->
         {child_id,
          %{
            id: child_id,
            index: index,
+           max_requests: max_requests,
            request: request,
            status: :queued,
            session: nil,
+           provider: nil,
            monitor: nil,
            timer: nil,
            result: nil,
@@ -241,6 +263,7 @@ defmodule Lemieux.Subagent.Group do
            checks: 0,
            checked_seq: nil,
            check_ref: nil,
+           check_pid: nil,
            check_monitor: nil,
            assessment_usage: []
          }}
@@ -260,7 +283,6 @@ defmodule Lemieux.Subagent.Group do
       status: :running,
       result: nil,
       waiters: [],
-      child_waiters: %{},
       cancel_waiters: [],
       # The children this cancellation is still waiting on. `cancel_child/4` waits for
       # that child, not for every sibling: the whole-group version held its caller
@@ -277,7 +299,12 @@ defmodule Lemieux.Subagent.Group do
       deadline: deadline,
       group_timer: group_timer,
       progress: progress_policy(opts),
+      evidence: %{
+        check_sources: Keyword.get(opts, :check_sources, false) == true,
+        acceptance_checks: Keyword.get(opts, :acceptance_checks, %{})
+      },
       root_budget: root_budget,
+      root_requests: root_requests,
       authorize: Keyword.get(opts, :authorize),
       provider_factory: Keyword.get(opts, :provider_factory),
       providers: Keyword.get(opts, :providers, %{}),
@@ -286,7 +313,7 @@ defmodule Lemieux.Subagent.Group do
       clock: clock
     }
 
-    :ok = Session.register_subagent_group(parent, id, self())
+    :ok = Session.register_work_owner(parent, id, self())
 
     admission_children =
       Enum.map(child_ids, fn child_id ->
@@ -299,24 +326,24 @@ defmodule Lemieux.Subagent.Group do
           # not the currency on the route it runs on. It reserves requests
           # instead, against the tree's own request ceiling.
           reserved_cost_usd: child.request.definition.max_cost_usd || 0.0,
-          reserved_requests: child.request.definition.max_requests
+          reserved_requests: child.max_requests
         }
       end)
 
     # Reserve first. Spawn intents written before admission described children
     # that a refusal then prevented from existing, and a replay of that prefix
     # reconstructed a fan-out nobody had admitted.
-    case Admission.reserve(
+    case Admission.reserve_group(
            Sup.subagent_admission(supervisor),
-           state.root_id,
-           parent,
-           id,
-           self(),
+           {state.root_id, parent},
+           {id, self()},
            admission_children,
            root_budget,
-           root_requests
+           root_requests,
+           history
          ) do
       :ok ->
+        :ok = Session.remember_subagent(parent, token, Access.new(state))
         state = persist_spawn_intents(state)
 
         bind_child_parent_contexts(
@@ -338,7 +365,7 @@ defmodule Lemieux.Subagent.Group do
 
       {:error, reason} ->
         record_refusal(state, reason)
-        Session.unregister_subagent_group(parent, id)
+        Session.unregister_work_owner(parent, id)
         {:stop, reason}
     end
   end
@@ -448,30 +475,21 @@ defmodule Lemieux.Subagent.Group do
     end
   end
 
-  def handle_call({:await, token}, from, state) do
-    case allowed(state, token, :await, nil) do
+  def handle_call({:await, token, child_id, tag}, {pid, _} = from, state) do
+    case allowed(state, token, :await, child_id) do
       {:error, _reason} = error ->
         {:reply, error, state}
 
       :ok ->
-        if state.result,
-          do: {:reply, {:ok, state.result}, state},
-          else: {:noreply, %{state | waiters: [from | state.waiters]}}
-    end
-  end
+        result = if child_id, do: state.children[child_id].result, else: state.result
 
-  def handle_call({:await_child, token, child_id}, from, state) do
-    with :ok <- allowed(state, token, :await, child_id),
-         {:ok, child} <- Map.fetch(state.children, child_id) do
-      if child.result do
-        {:reply, {:ok, child.result}, state}
-      else
-        waiters = Map.update(state.child_waiters, child_id, [from], &[from | &1])
-        {:noreply, %{state | child_waiters: waiters}}
-      end
-    else
-      {:error, _reason} = error -> {:reply, error, state}
-      :error -> {:reply, {:error, :not_found}, state}
+        if result do
+          {:reply, {:ok, result}, state}
+        else
+          monitor = Process.monitor(pid, tag: {:observer_down, tag})
+          waiter = {tag, child_id, from, monitor}
+          {:noreply, %{state | waiters: [waiter | state.waiters]}}
+        end
     end
   end
 
@@ -521,9 +539,15 @@ defmodule Lemieux.Subagent.Group do
   end
 
   @impl GenServer
+  def handle_cast({:withdraw, tag}, state), do: {:noreply, withdraw(state, tag)}
+
+  @impl GenServer
+  def handle_info({{:observer_down, tag}, _, :process, _, _}, state),
+    do: {:noreply, withdraw(state, tag)}
+
   def handle_info({:subagent_admitted, child_id}, state) do
     case state.children[child_id] do
-      %{status: :queued} = child -> {:noreply, start_child(state, child)}
+      %{status: :queued} = child -> {:noreply, if_active(state, &start_child(&1, child))}
       _terminal_or_unknown -> {:noreply, state}
     end
   end
@@ -568,7 +592,9 @@ defmodule Lemieux.Subagent.Group do
   def handle_info({:child_verdict, child_id, ref, verdict, last_seq}, state) do
     case state.children[child_id] do
       %{status: :running, cancel_status: nil, check_ref: ^ref} = child ->
-        {:noreply, conclude_check(state, child, verdict, last_seq)}
+        if Clock.now_ms(state.clock) >= child.deadline_at,
+          do: {:noreply, begin_cancel(state, [child], :timeout, :child_deadline, nil)},
+          else: {:noreply, conclude_check(state, child, verdict, last_seq)}
 
       _stale_cancelling_or_terminal ->
         {:noreply, state}
@@ -649,7 +675,8 @@ defmodule Lemieux.Subagent.Group do
       # A check that died before answering must not leave the child without
       # a clock. It falls open, as a judge that could not answer does, and
       # the next interval is armed.
-      {_child_id, %{check_monitor: ^ref, status: :running, check_ref: check} = child}
+      {_child_id,
+       %{check_monitor: ^ref, status: :running, cancel_status: nil, check_ref: check} = child}
       when is_reference(check) ->
         verdict = %Progress.Verdict{
           outcome: :progressing,
@@ -664,6 +691,8 @@ defmodule Lemieux.Subagent.Group do
         {:noreply, state}
     end
   end
+
+  def handle_info(:retire, %{result: %GroupResult{}} = state), do: {:stop, :normal, state}
 
   def handle_info(_message, state), do: {:noreply, state}
 
@@ -684,14 +713,27 @@ defmodule Lemieux.Subagent.Group do
 
     Admission.release_group(Sup.subagent_admission(state.supervisor), state.id)
 
-    if state.parent && Process.alive?(state.parent),
-      do: Session.unregister_subagent_group(state.parent, state.id)
-
     Enum.each(state.children, fn {_child_id, child} ->
       OpenTelemetry.drop_prompt_parent(child.id)
     end)
 
     :ok
+  end
+
+  # An admission message can be ahead of a timeout or a parent DOWN in
+  # this mailbox. Session setup can take time too. Recheck the authority
+  # to start both before acquiring a session and before sending its prompt.
+  defp if_active(state, run) do
+    cond do
+      remaining(state) == 0 ->
+        cancel_all(state, :timeout, {:deadline, state.deadline.source}, nil)
+
+      is_nil(state.parent) or not Process.alive?(state.parent) ->
+        cancel_all(%{state | parent: nil}, :cancelled, :parent_down, nil)
+
+      true ->
+        run.(state)
+    end
   end
 
   defp start_child(state, child) do
@@ -720,12 +762,13 @@ defmodule Lemieux.Subagent.Group do
       environment: state.context.environment,
       max_turns: definition.max_turns,
       max_cost_usd: definition.max_cost_usd,
-      max_requests: definition.max_requests,
+      max_requests: child.max_requests,
       # One time for the whole tree. A test that drives the group on a
       # `Lemieux.Clock.Manual` drives its children's deadlines and retry
       # backoff with the same clock, rather than leaving them on the real
       # clock, which no amount of advancing reaches.
       clock: state.clock,
+      lifetime_owner: self(),
       subscriber: self()
     ]
 
@@ -741,6 +784,7 @@ defmodule Lemieux.Subagent.Group do
             child
             | status: :running,
               session: session,
+              provider: provider,
               monitor: monitor,
               started_at: now,
               deadline_at: now + child_timeout(state, definition)
@@ -761,9 +805,11 @@ defmodule Lemieux.Subagent.Group do
           }
         )
 
-        state = publish(state, :child_started, %{"child_id" => child.id})
-        prompt_child(state, child)
-        pressure(state)
+        if_active(state, fn active ->
+          active = publish(active, :child_started, %{"child_id" => child.id})
+          prompt_child(active, child)
+          pressure(active)
+        end)
 
       {:error, reason} ->
         fail_child(state, child.id, {:start_failed, reason})
@@ -854,6 +900,8 @@ defmodule Lemieux.Subagent.Group do
   end
 
   defp remember_cancel(state, child, status, reason) do
+    stop_check(child)
+
     state
     |> put_in([:children, child.id, :cancel_reason], reason)
     |> put_in([:children, child.id, :cancel_status], status)
@@ -902,18 +950,28 @@ defmodule Lemieux.Subagent.Group do
   @force_snapshot_ms 250
 
   defp force_complete(state, child) do
-    complete_child(state, child, child.cancel_status || :cancelled, entries(child))
+    complete_child(state, child, child.cancel_status || :cancelled, entries(state, child))
   end
 
-  defp entries(%{session: session}) when is_pid(session) do
-    if Process.alive?(session),
-      do: Session.snapshot(session, @force_snapshot_ms).entries,
-      else: []
+  defp stop_check(%{check_pid: pid}) when is_pid(pid), do: Process.exit(pid, :kill)
+  defp stop_check(_child), do: :ok
+
+  defp entries(state, %{session: session} = child) when is_pid(session) do
+    stop_check(child)
+    GenServer.call(session, {:assessment, :close}, @force_snapshot_ms)
+    Session.snapshot(session, @force_snapshot_ms).entries
   catch
-    :exit, _reason -> []
+    :exit, _reason -> stored_entries(state, child.id)
   end
 
-  defp entries(_child), do: []
+  defp entries(_state, _child), do: []
+
+  defp stored_entries(state, child_id) do
+    case Lemieux.Store.read(state.context.store, child_id) do
+      {:ok, entries} -> Lemieux.Transcript.expand(entries)
+      {:error, _reason} -> []
+    end
+  end
 
   defp finish_cancel(state) do
     terminated = state.cancel_terminated
@@ -988,14 +1046,16 @@ defmodule Lemieux.Subagent.Group do
     group = self()
     definition = child.request.definition
     progress = state.progress
+    session = child.session
+    id = child.id
 
     judge = [
       assess: progress.assess,
-      provider: progress.provider || provider(state, child.request),
+      provider: progress.provider || child.provider,
       model: progress.model || definition.model,
       timeout_ms: progress.timeout_ms,
       clock: state.clock,
-      job_budget: state.context.job_budget
+      runner: &Session.Assessment.run(session, &1, &2, &3)
     ]
 
     evidence_opts = [
@@ -1011,19 +1071,26 @@ defmodule Lemieux.Subagent.Group do
       }
     ]
 
-    session = child.session
-
     {:ok, task} =
       Task.Supervisor.start_child(Sup.task_supervisor(state.supervisor), fn ->
+        Session.Boot.own_lifetime(group)
         {verdict, last_seq} = check(session, evidence_opts, judge)
-        send(group, {:child_verdict, child.id, ref, verdict, last_seq})
+        send(group, {:child_verdict, id, ref, verdict, last_seq})
       end)
 
-    # Monitored, so a check that crashes still answers — see the `:DOWN`
-    # clause. Without it the child kept running with no clock armed at all.
+    # A slow judge or a full provider queue cannot borrow time from the
+    # child's hard deadline. Its independent timer stays armed until a verdict.
     monitor = Process.monitor(task)
+    remaining = max(child.deadline_at - Clock.now_ms(state.clock), 0)
+    timer = Clock.send_after(state.clock, self(), {:child_clock, id}, remaining)
 
-    put_in(state.children[child.id], %{child | timer: nil, check_ref: ref, check_monitor: monitor})
+    put_in(state.children[id], %{
+      child
+      | timer: timer,
+        check_pid: task,
+        check_ref: ref,
+        check_monitor: monitor
+    })
   end
 
   # Runs in the check's own task. A child that will not answer a snapshot is
@@ -1031,7 +1098,10 @@ defmodule Lemieux.Subagent.Group do
   # and a verdict built on nothing would be a guess dressed as a finding.
   defp check(session, evidence_opts, judge) do
     entries = Session.snapshot(session, @check_snapshot_ms).entries
-    evidence = Progress.evidence(entries, evidence_opts)
+
+    evidence =
+      Progress.evidence(Enum.reject(entries, &Session.Assessment.receipt?/1), evidence_opts)
+
     {Progress.assess(evidence, judge), evidence.last_seq}
   catch
     :exit, reason ->
@@ -1048,13 +1118,20 @@ defmodule Lemieux.Subagent.Group do
     elapsed = Clock.now_ms(state.clock) - child.started_at
     if child.check_monitor, do: Process.demonitor(child.check_monitor, [:flush])
 
+    cancel_timer(state, child.timer)
+    # Model verdicts have durable receipts in the child transcript. A host
+    # assessor may report its own usage outside the provider path.
+    reported = if verdict.by == :host, do: List.wrap(verdict.usage), else: []
+    Enum.each(reported, &publish_child_event(state, child.id, {:usage, &1}))
+
     child = %{
       child
       | check_ref: nil,
+        check_pid: nil,
         check_monitor: nil,
         checks: child.checks + 1,
         checked_seq: last_seq,
-        assessment_usage: List.wrap(verdict.usage) ++ child.assessment_usage
+        assessment_usage: reported ++ child.assessment_usage
     }
 
     Telemetry.event([:subagent, :progress], %{elapsed_ms: elapsed, checks: child.checks}, %{
@@ -1093,14 +1170,15 @@ defmodule Lemieux.Subagent.Group do
 
       %{session: session} = child ->
         if reason == :stop and child.cancel_status == nil and
-             Completion.settle(session) == :waiting do
+             background_waiting?(session) do
           state
         else
-          entries = Session.snapshot(session).entries
+          entries = entries(state, child)
           # A session that was asked to stop reports `:cancelled` whatever the
           # reason was, so the status the group asked for wins over the one the
           # session reports: a child killed by its own deadline is a timeout.
-          complete_child(state, child, child.cancel_status || terminal_status(reason), entries)
+          status = child.cancel_status || terminal_status(reason)
+          complete_child(state, child, status, entries, child.cancel_status || reason)
         end
 
       nil ->
@@ -1108,19 +1186,24 @@ defmodule Lemieux.Subagent.Group do
     end
   end
 
+  defp background_waiting?(session) do
+    Completion.settle(session) == :waiting
+  catch
+    :exit, _gone -> false
+  end
+
   defp fail_child(state, child_id, reason) do
     case state.children[child_id] do
-      %{status: status} when status in @terminal ->
-        state
+      %{status: status} = child when status not in @terminal ->
+        complete_child(
+          state,
+          child,
+          child.cancel_status || :failed,
+          entries(state, child),
+          reason
+        )
 
-      %{session: session} = child when is_pid(session) ->
-        entries = Session.snapshot(session).entries
-        complete_child(state, child, :failed, entries, inspect(reason))
-
-      child when is_map(child) ->
-        complete_child(state, child, :failed, [], inspect(reason))
-
-      nil ->
+      _terminal_or_unknown ->
         state
     end
   end
@@ -1131,14 +1214,21 @@ defmodule Lemieux.Subagent.Group do
     cancel_timer(state, child.timer)
     if child.monitor, do: Process.demonitor(child.monitor, [:flush])
     if child.check_monitor, do: Process.demonitor(child.check_monitor, [:flush])
-    # The checks' own requests are part of what this child cost, so they are
-    # billed to it: a fan-out whose assessments were free would understate
-    # the tree's spend by exactly the overhead this feature adds.
-    usage = Usage.sum([Result.usage(entries) | child.assessment_usage])
+    usage = child_usage(child, entries)
     result = Result.from_session(child.id, child.request.definition, status, entries, usage)
 
+    stop = Session.Instrumentation.telemetry_stop_reason(reason || status)
+    result = %{result | stop_reason: Atom.to_string(stop)}
+
     result =
-      if reason, do: %{result | uncertainties: [reason | result.uncertainties]}, else: result
+      if status == :failed and stop not in [:max_turns, :no_progress, :hook_failed, :error] do
+        %{
+          result
+          | uncertainties: ["child stopped with #{inspect(reason)}" | result.uncertainties]
+        }
+      else
+        result
+      end
 
     # The caller's own words for why this child was stopped, kept in the
     # envelope the parent reads. Dropping it at the boundary left every
@@ -1156,12 +1246,26 @@ defmodule Lemieux.Subagent.Group do
           }
       end
 
+    result =
+      Evidence.attach(result, child.request, entries, state.context, evidence_options(state))
+
     append_child_result(child, result)
+    if child.session, do: terminate_session(state, child.session)
 
     parent_payload = Result.to_map(result) |> Map.put("group_id", state.id)
-    append_parent(state, :subagent_result, parent_payload)
+    # The worker has stopped and its receipt is known. Settle before
+    # waiting on the parent store so a coordinator lost during that write
+    # cannot turn measured usage into a full, unknown reservation.
     actual_cost = result.usage["cost_usd"]
-    Admission.release(Sup.subagent_admission(state.supervisor), child.id, actual_cost)
+
+    Admission.release(
+      Sup.subagent_admission(state.supervisor),
+      child.id,
+      actual_cost,
+      result.usage["requests"]
+    )
+
+    append_parent(state, :subagent_result, parent_payload)
 
     child = %{child | status: result.status, result: result, timer: nil, monitor: nil}
 
@@ -1170,15 +1274,20 @@ defmodule Lemieux.Subagent.Group do
       |> put_in([:children, child.id], child)
       |> Map.update!(:cancel_pending, &MapSet.delete(&1, child.id))
 
-    state = reply_child_waiters(state, child.id, result)
+    state |> reply_waiters(child.id, result) |> pressure() |> maybe_finish()
+  end
 
-    state =
-      publish(state, :child_finished, %{
-        "child_id" => child.id,
-        "status" => Atom.to_string(result.status)
-      })
+  # A session we could neither contact nor read may have dispatched work.
+  # No reservation can safely be refunded. A queued child never ran at all.
+  defp child_usage(%{session: pid}, []) when is_pid(pid),
+    do:
+      Map.merge(Usage.empty(), %{"cost_usd" => nil, "requests" => nil, "usage_reported" => false})
 
-    state |> pressure() |> maybe_finish()
+  defp child_usage(child, entries) do
+    requests =
+      Enum.count(entries, &Session.Accounting.request?/1) + length(child.assessment_usage)
+
+    Usage.sum([Result.usage(entries) | child.assessment_usage]) |> Map.put("requests", requests)
   end
 
   # The child's own copy of its envelope is a convenience; the parent's is the
@@ -1198,21 +1307,29 @@ defmodule Lemieux.Subagent.Group do
     Enum.each(child_ids, &OpenTelemetry.bind_prompt_parent(&1, contexts))
   end
 
+  # Cancelling an entirely queued batch can settle its last child from
+  # inside begin_cancel. The outer call still owes the canceller a reply.
+  defp evidence_options(state), do: Map.put(state.evidence, :remaining, remaining(state))
+
+  defp maybe_finish(%{result: %GroupResult{}} = state), do: settled(state)
+
   defp maybe_finish(state) do
     if Enum.all?(state.children, fn {_id, child} -> child.status in @terminal end) do
       results = Enum.map(state.order, &state.children[&1].result)
       result = GroupResult.new(state.id, state.parent_id, results)
+      review = Evidence.review(results, state.context, evidence_options(state))
+      result = %{result | review: review}
       append_parent(state, :subagent_group_result, GroupResult.to_map(result))
       cancel_timer(state, state.group_timer)
 
       if state.parent && Process.alive?(state.parent),
-        do: Session.unregister_subagent_group(state.parent, state.id)
+        do: Session.unregister_work_owner(state.parent, state.id)
 
-      Enum.each(state.waiters, &GenServer.reply(&1, {:ok, result}))
+      send(self(), :retire)
 
       state
-      |> Map.merge(%{status: result.status, result: result, waiters: [], group_timer: nil})
-      |> publish(:group_finished, %{"status" => Atom.to_string(result.status)})
+      |> reply_waiters(nil, result)
+      |> Map.merge(%{status: result.status, result: result, group_timer: nil})
       |> settled()
     else
       settled(state)
@@ -1236,19 +1353,45 @@ defmodule Lemieux.Subagent.Group do
 
   defp maybe_settled(state), do: settled(state)
 
-  defp reply_child_waiters(state, child_id, result) do
-    {waiters, child_waiters} = Map.pop(state.child_waiters, child_id, [])
-    Enum.each(waiters, &GenServer.reply(&1, {:ok, result}))
-    %{state | child_waiters: child_waiters}
+  defp reply_waiters(state, child_id, result) do
+    {done, kept} = Enum.split_with(state.waiters, &(elem(&1, 1) == child_id))
+
+    Enum.each(done, fn {_, _, from, monitor} ->
+      Process.demonitor(monitor, [:flush])
+      GenServer.reply(from, {:ok, result})
+    end)
+
+    %{state | waiters: kept}
+  end
+
+  defp withdraw(state, tag) do
+    case List.keytake(state.waiters, tag, 0) do
+      {{_, _, _, monitor}, kept} ->
+        Process.demonitor(monitor, [:flush])
+        %{state | waiters: kept}
+
+      nil ->
+        state
+    end
+  end
+
+  defp session_view(state, %{status: status} = child, true) when status in @terminal do
+    %{id: child.id, status: :idle, entries: stored_entries(state, child.id)}
+  end
+
+  defp session_view(_state, %{status: status} = child, false) when status in @terminal,
+    do: %{id: child.id, status: :idle}
+
+  defp session_view(_state, %{session: nil}, _include_entries?), do: nil
+
+  defp session_view(_state, child, include_entries?) do
+    if include_entries?, do: Session.snapshot(child.session), else: Session.info(child.session)
+  catch
+    :exit, _gone -> nil
   end
 
   defp snapshot(state, child, include_entries?) do
-    session =
-      if child.session && Process.alive?(child.session) do
-        if include_entries?,
-          do: Session.snapshot(child.session),
-          else: Session.info(child.session)
-      end
+    session = session_view(state, child, include_entries?)
 
     %Snapshot{
       id: child.id,
@@ -1276,8 +1419,12 @@ defmodule Lemieux.Subagent.Group do
         "parent_session_id" => state.parent_id,
         "root_session_id" => state.root_id,
         "depth" => 1,
+        "settlement_version" => 1,
+        "host_authorization" => not is_nil(state.authorize),
         "definition_id" => definition.id,
         "definition_digest" => Definition.digest(definition),
+        "model" => definition.model,
+        "route" => Map.get(definition.metadata, "route", %{}),
         "brief_digest" => SubagentTask.digest(request.task),
         "task" => SubagentTask.to_map(request.task),
         "snapshot_digest" => snapshot_digest,
@@ -1296,7 +1443,10 @@ defmodule Lemieux.Subagent.Group do
         # whether it is still progressing, and who answers.
         "progress_interval_ms" => definition.progress_interval,
         "assess" => assess_label(state.progress),
-        "reserved_cost_usd" => definition.max_cost_usd
+        "reserved_cost_usd" => definition.max_cost_usd,
+        "reserved_requests" => child.max_requests,
+        "tree_requests" => state.root_requests,
+        "tree_cost_usd" => state.root_budget
       }
 
       append_parent(state, :subagent_spawn, payload)
@@ -1309,6 +1459,8 @@ defmodule Lemieux.Subagent.Group do
       publish(state, :child_queued, %{
         "child_id" => child_id,
         "definition_id" => definition.id,
+        "model" => definition.model,
+        "route" => Map.get(definition.metadata, "route", %{}),
         "objective" => request.task.objective
       })
     end)
@@ -1380,6 +1532,7 @@ defmodule Lemieux.Subagent.Group do
       "definition_id" => request.definition.id,
       "definition_digest" => Definition.digest(request.definition),
       "model" => request.definition.model,
+      "route" => Map.get(request.definition.metadata, "route", %{}),
       "tools" => Enum.map(request.definition.tools, &Tool.name/1),
       "task" => SubagentTask.to_map(request.task),
       "system_prompt" => system_prompt(state, request, child.id),
@@ -1415,10 +1568,10 @@ defmodule Lemieux.Subagent.Group do
   defp terminal_status({:budget, _payload}), do: :budget_exhausted
   defp terminal_status(:cancelled), do: :cancelled
 
-  defp terminal_status(reason) when reason in [:error, :hook_failed, :max_turns, :no_progress],
-    do: :failed
-
-  defp terminal_status(_stop), do: :ok
+  # Only an explicit normal completion can validate an answer. In particular,
+  # a provider can deliver text before it hits a length or content limit.
+  defp terminal_status(reason) when reason in [:stop, :ok, :end_turn], do: :ok
+  defp terminal_status(_other), do: :failed
 
   defp build_group_ref(state) do
     %Lemieux.Subagent.Group.Ref{
@@ -1453,42 +1606,10 @@ defmodule Lemieux.Subagent.Group do
   # host's own tool layer, before the delegation starts. Raising, exiting, or
   # answering anything but `:ok` denies, because a policy hook that fails open is
   # not a policy.
-  defp allowed(state, token, action, child_id) do
-    cond do
-      token != state.token -> {:error, :unauthorized}
-      is_nil(state.authorize) -> :ok
-      true -> host_decision(state, action, child_id)
-    end
-  end
+  defp allowed(%{token: token} = state, token, action, child_id),
+    do: Access.allow(Access.new(state), action, child_id)
 
-  defp host_decision(state, action, child_id) do
-    context = %{
-      group_id: state.id,
-      parent_session_id: state.parent_id,
-      root_session_id: state.root_id,
-      child_id: child_id,
-      definition_id: definition_id(state, child_id)
-    }
-
-    case state.authorize.(action, context) do
-      :ok -> :ok
-      {:error, reason} -> {:error, {:denied, reason}}
-      other -> {:error, {:denied, other}}
-    end
-  rescue
-    error -> {:error, {:denied, Exception.message(error)}}
-  catch
-    _kind, _reason -> {:error, {:denied, :authorize_failed}}
-  end
-
-  defp definition_id(_state, nil), do: nil
-
-  defp definition_id(state, child_id) do
-    case state.children[child_id] do
-      nil -> nil
-      child -> child.request.definition.id
-    end
-  end
+  defp allowed(_state, _token, _action, _child_id), do: {:error, :unauthorized}
 
   # The coordinator's own pressure, which existing usage summaries cannot
   # report: a fan-out that outruns its group shows up here as a growing

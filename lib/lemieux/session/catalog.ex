@@ -40,6 +40,8 @@ defmodule Lemieux.Session.Catalog do
   end
 
   def tool_statuses(state) do
+    deferred = Tool.Exposure.pending(state.hooks, state.request_count, state.explicit_tools)
+
     Enum.map(tool_catalog(state), fn tool ->
       allowed? = Profile.allowed?(state.tool_profile, tool)
 
@@ -50,8 +52,15 @@ defmodule Lemieux.Session.Catalog do
         allowed?: allowed?,
         enabled?: allowed? and not MapSet.member?(state.disabled_tools, Tool.name(tool))
       }
+      |> deferred_status(deferred)
     end)
   end
+
+  defp deferred_status(%{name: name, enabled?: true} = status, deferred)
+       when is_map_key(deferred, name),
+       do: Map.put(status, :deferred_until, Map.fetch!(deferred, name))
+
+  defp deferred_status(status, _deferred), do: status
 
   # Paired with the name, because `{:tools_disallowed, _}` is the only thing a
   # host or a person ever sees about a refusal and "not authorized" on its own
@@ -81,7 +90,11 @@ defmodule Lemieux.Session.Catalog do
   def change_tool_access(state, _catalog, names, disabled_tools, enabled?)
       when disabled_tools == state.disabled_tools do
     action = if enabled?, do: :enabled, else: :disabled
-    state = Core.emit(state, {:tool_access_changed, action, names, local_tool_names(state)})
+
+    state =
+      state
+      |> record_choice(names, enabled?)
+      |> Core.emit({:tool_access_changed, action, names, local_tool_names(state)})
 
     {:reply, {:ok, names}, state}
   end
@@ -95,6 +108,7 @@ defmodule Lemieux.Session.Catalog do
 
       state =
         state
+        |> record_choice(names, enabled?)
         |> Map.put(:disabled_tools, disabled_tools)
         |> Map.put(:tools, tools)
         |> Setup.record_config()
@@ -105,6 +119,11 @@ defmodule Lemieux.Session.Catalog do
     else
       {:error, _reason} = error -> {:reply, error, state}
     end
+  end
+
+  defp record_choice(state, names, enabled?) do
+    explicit = update_disabled_tools(state.explicit_tools, names, not enabled?)
+    %{state | explicit_tools: explicit}
   end
 
   # A child's result envelope is the durable record of what it was billed, so the

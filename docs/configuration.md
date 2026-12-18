@@ -26,7 +26,8 @@ Every key `~/.lmx/config.json` accepts, and what applies when it is absent.
 | `base_url` | none | A provider-compatible API gateway ([API gateways](#api-gateways)) |
 | `ixway` | off | The Ixway route: `enabled`, `endpoint`, `api_key`, `model`, `effort` and routing `headers` ([Ixway](ixway.md)) |
 | `system` | the library's default prompt | The base system prompt for new sessions ([System prompts](#system-prompts)) |
-| `scout_model` | the session's model | The model the repository scout runs on ([Delegated investigations](#delegated-investigations)) |
+| `scout_model` | the session's model | Optional override for the repository scout and roles that inherit it ([Delegated investigations](#delegated-investigations)) |
+| `scout_light_model` | unset | Optional model for bounded, single-file lookups within a larger task |
 | `version` | `1` | The file's schema version |
 
 **Limits** ([Session limits](cli.md#session-limits))
@@ -1835,10 +1836,19 @@ search backend.
 
 ## Delegated investigations
 
-`lmx` gives a new session a `subagents` tool with one definition, the read-only
-repository scout; [CLI](cli.md#delegated-repository-investigation) has its
-limits and how to decline it. `"scout_model"` runs scouts on another model, and
-`"delegate": false` withholds the tool. Claude Code agent definitions
+New sessions offer a read-only repository scout. See
+[CLI](cli.md#delegated-repository-investigation) for limits and controls.
+`"delegate": false` withholds the tool. Leave both model settings unset
+to follow the current parent model.
+
+- `"scout_light_model"` names an optional `provider:model` for single-file
+  lookups that meet the [assignment criteria](subagents.md#choosing-a-model-for-each-assignment).
+  A wider question stays on the regular model.
+- `"scout_model"` overrides the regular scout model for investigations,
+  reviews and roles without an explicit model. A supported light route
+  takes precedence for eligible stock lookups only.
+
+Claude Code agent definitions
 (`.claude/agents/*.md` in the repository and `~/.claude/agents`, and a selected
 plugin's `agents/`) are offered beside the scout, but only as read-only
 investigators: a tool that could change things is refused, with a notice

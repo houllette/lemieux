@@ -246,7 +246,7 @@ defmodule Lemieux.ConfigurationTest do
       end)
 
       assert [request] = Scripted.requests(provider)
-      assert request.tools == []
+      assert Enum.map(request.tools, &Lemieux.Tool.name/1) == ["subagents"]
       assert_received {:resumed_tools, configured}
       assert Enum.map(configured, &Lemieux.Tool.name/1) == ["read", "subagents"]
     end
@@ -380,13 +380,19 @@ defmodule Lemieux.ConfigurationTest do
     test "an unpriced child is not given an output bound it has no gate for", context do
       delegate = List.last(configured(context, []))
 
-      assert get_in(delegate.options, [:child_options, :params, :max_tokens]) == nil
+      opts =
+        delegate.options[:child_options].(%{definition: delegate.definitions["repository-scout"]})
+
+      assert get_in(opts, [:params, :max_tokens]) == nil
     end
 
     test "a priced child keeps the bound its gate needs", context do
       delegate = List.last(configured(context, [], estimated_cost_usd: 0.001))
 
-      assert get_in(delegate.options, [:child_options, :params, :max_tokens]) == 8_192
+      opts =
+        delegate.options[:child_options].(%{definition: delegate.definitions["repository-scout"]})
+
+      assert get_in(opts, [:params, :max_tokens]) == 8_192
     end
 
     test "and in dollars when it can", context do
@@ -398,7 +404,7 @@ defmodule Lemieux.ConfigurationTest do
       assert scout.max_requests == nil
     end
 
-    test "--delegate configures one bounded repository scout for later exposure", context do
+    test "--delegate immediately exposes one bounded repository scout", context do
       offered = configured(context, ["--delegate"])
 
       assert Enum.map(offered, &Lemieux.Tool.name/1) == @lmx_tools ++ ["subagents"]
@@ -436,8 +442,10 @@ defmodule Lemieux.ConfigurationTest do
 
               tools = Session.tools(session)
 
-              expected_visible =
-                Enum.reject(tools, &(Lemieux.Tool.name(&1) in ["glob", "delegate", "subagents"]))
+              deferred =
+                if "--delegate" in flags, do: ["glob"], else: ["glob", "delegate", "subagents"]
+
+              expected_visible = Enum.reject(tools, &(Lemieux.Tool.name(&1) in deferred))
 
               assert request.tools == expected_visible
               send(parent, {:configured_tools, tools})

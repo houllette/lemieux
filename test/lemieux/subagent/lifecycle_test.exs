@@ -148,10 +148,12 @@ defmodule Lemieux.Subagent.LifecycleTest do
     assert {:ok, group} = Subagent.group(group_ref)
     waiter = Elixir.Task.async(fn -> Subagent.await(group_ref) end)
     Sync.state(group, &(&1.result != nil or &1.waiters != []))
+    group_monitor = Process.monitor(group)
     monitor = Process.monitor(parent)
     Process.exit(parent, :kill)
     assert_receive {:DOWN, ^monitor, :process, ^parent, :killed}
     assert {:ok, result} = Elixir.Task.await(waiter, :infinity)
+    assert_receive {:DOWN, ^group_monitor, :process, ^group, _}
     assert_one_terminal_result(result, children, "parent died")
     assert Enum.map(result.results, & &1.status) == [:cancelled, :cancelled]
 
@@ -161,6 +163,63 @@ defmodule Lemieux.Subagent.LifecycleTest do
 
     assert_reservations_released(context.runtime, "parent died")
     assert_replayable_prefixes(context, parent_id, "parent died")
+  end
+
+  test "a settled sibling survives either process dying in both submission orders", context do
+    for outcome <- [:answers, :prose, :errors],
+        target <- [:session, :group],
+        order <- [:first, :last] do
+      crash_case(context, outcome, target, order)
+    end
+  end
+
+  defp crash_case(context, outcome, target, order) do
+    parent = start_parent(context)
+    id = Lemieux.Session.id(parent)
+    owner = self()
+
+    held =
+      Scripted.new(
+        [
+          fn _ ->
+            send(owner, {:started, self()})
+            Scripted.delayed(60_000, Scripted.complete("never"))
+          end
+        ],
+        estimated_cost_usd: 0.01
+      )
+
+    one = Request.new(definition("answer", outcome), task("check a sibling"))
+
+    two =
+      Request.new(%{definition("held", :hangs) | timeout: 60_000}, task("wait for interruption"))
+
+    requests = if order == :first, do: [one, two], else: [two, one]
+
+    {:ok, ref} =
+      Subagent.spawn_many(parent, requests,
+        max_cost_usd: 1.0,
+        providers: %{"answer" => provider(outcome), "held" => held}
+      )
+
+    {:ok, children} = Subagent.children(ref)
+    [done, pending] = if order == :first, do: children, else: Enum.reverse(children)
+    assert_receive {:started, worker}
+    {:ok, preserved} = Subagent.await(done, 5000)
+    {:ok, session} = Lemieux.session(context.runtime, pending.id)
+    {:ok, group} = Subagent.group(ref)
+    down = Process.monitor(worker)
+    Process.exit(if(target == :session, do: session, else: group), :kill)
+    assert_receive {:DOWN, ^down, :process, ^worker, _}
+    assert {:ok, result} = Subagent.await(ref, 5000)
+    label = "#{outcome} #{target} #{order}"
+    assert_one_terminal_result(result, children, label)
+    assert preserved in result.results
+    assert {:ok, ^result} = Replay.group_result(context.store, id, ref.id)
+    assert_replayable_prefixes(context, id, label)
+    Sync.state(Sup.subagent_admission(context.runtime), &(map_size(&1.active) == 0))
+    assert_reservations_released(context.runtime, label)
+    GenServer.stop(parent)
   end
 
   defp run(context, behaviours, action) do
@@ -330,9 +389,10 @@ defmodule Lemieux.Subagent.LifecycleTest do
   # The same completion delivered twice, which a monitor and a session event
   # can both produce for one child.
   defp perform(:duplicate_finish, group_ref, [first | _rest], _parent) do
-    {:ok, group} = Subagent.group(group_ref)
-    send(group, {:lemieux, first.id, {:finished, :stop}})
-    send(group, {:lemieux, first.id, {:finished, :stop}})
+    with {:ok, group} <- Subagent.group(group_ref) do
+      send(group, {:lemieux, first.id, {:finished, :stop}})
+      send(group, {:lemieux, first.id, {:finished, :stop}})
+    end
   end
 
   defp perform(:parent_cancel, _group_ref, _children, parent),
