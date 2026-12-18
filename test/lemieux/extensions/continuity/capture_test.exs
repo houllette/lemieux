@@ -10,6 +10,22 @@ defmodule Lemieux.Extensions.Continuity.CaptureTest do
   @moduletag :tmp_dir
   setup :setup_host
 
+  defmodule PausedIndex do
+    @moduledoc false
+
+    # Pause between the readiness check and the real index read.
+    @spec whereis_name({index :: pid(), owner :: pid()}) :: pid()
+    def whereis_name({index, owner}) do
+      send(owner, {:looking_up, self()})
+
+      receive do
+        :read -> index
+      after
+        :timer.minutes(1) -> exit(:timeout)
+      end
+    end
+  end
+
   test "one committed authored occurrence is indexed without a tool or a model decision", c do
     parent = self()
     text = c.original <> "\n" <> c.original
@@ -110,6 +126,32 @@ defmodule Lemieux.Extensions.Continuity.CaptureTest do
              Index.lookup(index, c.scope, ["result"], "rev")
 
     assert {:error, :stale} = Index.lookup(index, c.scope, ["result"], "wrong")
+  end
+
+  test "two projects with job 17 require both the matching scope and the authorized writer", c do
+    grants = %{c.id => c.scope, c.other_id => c.other}
+
+    {worker, _} =
+      capture(c, fn origin, entry ->
+        {:keep, Map.fetch!(grants, origin), %{key: c.key, excerpt: entry.payload["text"]}}
+      end)
+
+    for {origin, text} <- [{c.id, c.original}, {c.other_id, c.other_constraint}] do
+      {writer, _} = open(c, answers(1), id: origin, subscriber: worker)
+      source = say(writer, text)
+
+      assert {:ok, [row]} =
+               Capture.lookup(worker, %{origin => source.seq}, grants[origin], [c.key], nil)
+
+      assert row["entry_id"] == source.id
+      assert row["excerpt"] == text
+      GenServer.stop(writer)
+    end
+
+    assert {:error, :not_found} = Capture.lookup(worker, %{c.id => 0}, c.other, [c.key], nil)
+
+    assert {:error, :not_found} =
+             Capture.lookup(worker, %{c.other_id => 0}, c.scope, [c.key], nil)
   end
 
   test "a gap holds back the entire grant until the correction is acknowledged, regardless of occurrence time",
@@ -217,6 +259,28 @@ defmodule Lemieux.Extensions.Continuity.CaptureTest do
     assert {:error, :capacity} = Capture.recover(worker, c.id)
     assert {:error, :capture_pending} = lookup(worker, c, 0)
     assert :ok = Index.forget(index, c.scope, first.id)
+  end
+
+  test "a gap noticed during an outstanding read withholds the stale result", c do
+    [first, change, later] =
+      chain(for text <- [c.original, c.corrected, c.task], do: {:user, %{"text" => text}, %{}})
+
+    :ok = Store.append(c.store, c.id, [first, change, later])
+    index = start_supervised!(Index)
+    :ok = Index.put(index, c.scope, c.id, first, %{key: c.key, excerpt: c.original})
+    paused = {:via, PausedIndex, {index, self()}}
+
+    worker =
+      start_supervised!({Capture, index: paused, store: c.store, approve: fn _, _ -> :skip end})
+
+    deliver(worker, c.id, first)
+    assert {:ok, 0} = Capture.position(worker, c.id)
+    reading = Task.async(fn -> lookup(worker, c, first.seq) end)
+    assert_receive {:looking_up, reader}
+    deliver(worker, c.id, later)
+    assert {:pending, 0} = Capture.position(worker, c.id)
+    send(reader, :read)
+    assert {:error, :capture_pending} = Task.await(reading)
   end
 
   defp capture(c, approve, opts \\ []) do

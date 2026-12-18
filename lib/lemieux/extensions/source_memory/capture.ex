@@ -85,8 +85,9 @@ defmodule Lemieux.Extensions.SourceMemory.Capture do
         ) ::
           {:ok, [Index.evidence()]} | {:error, atom()}
   def lookup(worker, through, scope, keys, revision) when is_map(through) do
-    with {:ok, index} <- GenServer.call(worker, {:index, through}),
-         {:ok, rows} <- Index.lookup(index, scope, keys, revision) do
+    read = &Index.lookup(&1, scope, keys, revision)
+
+    with {:ok, rows} <- read_through(worker, through, read) do
       if Enum.all?(rows, &Map.has_key?(through, &1["session_id"])),
         do: {:ok, rows},
         else: {:error, :not_found}
@@ -102,8 +103,19 @@ defmodule Lemieux.Extensions.SourceMemory.Capture do
           revision :: String.t() | nil
         ) :: {:ok, map()} | {:error, atom()}
   def references(worker, origin, through, scope, revision) do
-    with {:ok, index} <- GenServer.call(worker, {:index, %{origin => through}}),
-         do: Index.references(index, origin, scope, revision)
+    read_through(worker, %{origin => through}, &Index.references(&1, origin, scope, revision))
+  end
+
+  # The subscriber can notice a gap, release a writer or commit a correction
+  # while the index is answering. A read that straddled that change must not
+  # publish the earlier result. Ignore activity on unrelated writers.
+  defp read_through(worker, through, read) do
+    with {:ok, index, _cursor} = before <- GenServer.call(worker, {:index, through}),
+         {:ok, _} = result <- read.(index) do
+      if GenServer.call(worker, {:index, through}) == before,
+        do: result,
+        else: {:error, :capture_pending}
+    end
   end
 
   @doc "Replays an authorized source's missing entries and returns the acknowledged sequence."
@@ -183,9 +195,12 @@ defmodule Lemieux.Extensions.SourceMemory.Capture do
   end
 
   def handle_call({:index, through}, _from, state) do
-    if complete?(state, through),
-      do: {:reply, {:ok, state.index}, state},
-      else: {:reply, {:error, :capture_pending}, state}
+    if complete?(state, through) do
+      cursor = {self(), Map.take(state.positions, Map.keys(through))}
+      {:reply, {:ok, state.index, cursor}, state}
+    else
+      {:reply, {:error, :capture_pending}, state}
+    end
   end
 
   def handle_call({:release, session}, _from, state),
