@@ -113,7 +113,7 @@ defmodule Lemieux.Session.CycleReview do
 
   defp verdict({:ok, text}), do: Progress.cycle_verdict(text)
   defp verdict({:error, :timeout}), do: {"timeout", "The progress review timed out."}
-  defp verdict({:error, :cancelled}), do: {"cancelled", "The turn was cancelled."}
+  defp verdict(:cancelled), do: {"cancelled", "The turn was cancelled."}
   defp verdict({:error, reason}), do: {"unavailable", unavailable(reason)}
 
   defp unavailable(:estimate_unavailable_or_too_high),

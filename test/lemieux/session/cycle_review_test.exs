@@ -176,6 +176,7 @@ defmodule Lemieux.Session.CycleReviewTest do
           review("progressing", ""),
           answer("definitely not progressing"),
           Scripted.error("offline"),
+          Scripted.error(:cancelled),
           Scripted.tool_call("side", "write", %{"path" => "forbidden", "content" => "bad"})
         ] do
       {session, provider} = start(ctx, alternating(6) ++ [reply])

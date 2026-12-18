@@ -159,9 +159,9 @@ defmodule Lemieux.Session.DocumentRequest do
   end
 
   # Internal reviews have a continuation in place of a blocked caller.
-  # Cancellation owns the terminal event, so checkpoint the receipt above
-  # without restarting the loop or emitting a second stop.
-  defp deliver(state, resume, _reply, {:error, :cancelled}) when is_function(resume, 2), do: state
+  # Only a session cancellation owns the terminal event. A provider can
+  # itself return {:error, :cancelled}, which still needs a decision.
+  defp deliver(state, resume, _reply, :cancelled) when is_function(resume, 2), do: state
 
   defp deliver(state, resume, reply, _returned) when is_function(resume, 2),
     do: resume.(state, reply)
@@ -199,6 +199,9 @@ defmodule Lemieux.Session.DocumentRequest do
     _kind, _reason -> {:error, :invalid_document}
   end
 
+  defp outcome(%{from: resume}, :cancelled) when is_function(resume, 2), do: :cancelled
+  defp outcome(_pending, :cancelled), do: {:error, :cancelled}
+  defp outcome(_pending, :timeout), do: {:error, :timeout}
   defp outcome(%{outcome: {:error, reason}}, _returned), do: {:error, reason}
   defp outcome(_pending, {:error, reason}), do: {:error, reason}
 
@@ -222,6 +225,6 @@ defmodule Lemieux.Session.DocumentRequest do
 
   def cancel(state, reason) do
     Task.shutdown(state.document_request.task, 0)
-    finish(state, {:error, reason})
+    finish(state, reason)
   end
 end
