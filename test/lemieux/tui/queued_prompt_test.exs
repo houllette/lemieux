@@ -227,6 +227,52 @@ defmodule Lemieux.TUI.QueuedPromptTest do
     assert Scripted.requests(provider) == []
   end
 
+  test "resuming a stopped session retains a prompt that was still being prepared", ctx do
+    owner = self()
+    provider = Scripted.new([Scripted.complete("answered")])
+
+    resume = fn id, subscriber ->
+      Lemieux.resume_session(
+        supervisor: ctx.runtime,
+        provider: provider,
+        model: "test:model",
+        store: JSONL.new(ctx.tmp_dir),
+        resume: id,
+        subscriber: subscriber
+      )
+    end
+
+    {app, session} =
+      screen_with_session(ctx, provider,
+        before_prompt: fn _session -> hold(owner, :preparing) end,
+        resume_session: resume,
+        prompt: "recover me"
+      )
+
+    assert_receive {:preparing, task}
+    monitor = Process.monitor(task)
+    :ok = GenServer.stop(session)
+    assert_receive {:DOWN, ^monitor, :process, ^task, _reason}
+    :ok = Sync.state(app, &(not is_nil(&1.user_state.resume.down)))
+    inject(app, "enter")
+    :ok = Sync.state(app, &(&1.user_state.session != session and not &1.user_state.resume.busy?))
+    assert state(app).history.queued == ["recover me"]
+    assert state(app).history[:queue_failed?]
+    assert Scripted.requests(provider) == []
+    inject(app, "enter")
+    assert_receive {:preparing, retry}
+    send(retry, :release)
+
+    :ok =
+      Sync.state(
+        app,
+        &(&1.user_state.history.queued == [] and not &1.user_state.conversation.busy?)
+      )
+
+    assert [request] = Scripted.requests(provider)
+    assert latest_input(request) == "recover me"
+  end
+
   test "a head being revised stays before later items when a turn ends", ctx do
     provider = Scripted.new([Scripted.complete("one"), Scripted.complete("two")])
     session = session(ctx, provider, [])

@@ -948,7 +948,9 @@ is being sent, you can still edit later items. If a notification starts a
 follow-up first, the prompt waits for that turn to finish successfully.
 Only an accepted prompt appears in the transcript and input history. A
 refusal leaves it staged with an error message. Revise it if needed, then
-press Enter on an empty line to retry.
+press Enter on an empty line to retry. If the session stops, resuming that
+same session in the open terminal keeps the staged prompts for a retry.
+Switching sessions or closing the terminal discards the queue.
 
 ### Mouse, links and copying
 

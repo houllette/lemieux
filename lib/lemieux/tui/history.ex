@@ -260,7 +260,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     A session's details rebuild the history from its transcript, and with it
     the queue (`Lemieux.TUI.SessionHydration`), which is right for `/new`
-    and `/resume`: what was staged was for the session being left. At
+    and `/resume` to another session. Recovering the same stopped session
+    keeps its pending queue so the person can retry it. At
     startup there was no session to leave, and the queue is what was staged
     before there was one — the host's `:prompt`, and what was typed while it
     started — so it is carried over. Before this, a draft typed and queued

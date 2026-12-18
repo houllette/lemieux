@@ -486,7 +486,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               index: %{files: [String.t()], at: integer()} | :loading | nil,
               fuzzy: %{query: String.t(), matches: [String.t()]} | nil,
               config_path: Path.t() | nil,
-              before_prompt: (pid() -> :ok) | nil,
+              before_prompt: (pid() -> :ok | {:error, term()}) | nil,
               skill_load: %{task: Task.t(), session: Session.session()} | nil
             },
             status: %{

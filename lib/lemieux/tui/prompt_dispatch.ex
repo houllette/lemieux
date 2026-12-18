@@ -1,6 +1,12 @@
 if Code.ensure_loaded?(ExRatatui.App) do
   defmodule Lemieux.TUI.PromptDispatch do
-    @moduledoc false
+    @moduledoc """
+    Tracks one prompt from host preparation to session acknowledgement.
+
+    A staged prompt keeps its queue position and attached notes until the
+    session accepts it. Its acknowledgement goes to the screen that
+    subscribes to the session, preserving order with the turn's events.
+    """
 
     alias Lemieux.Conversation
     alias Lemieux.Session

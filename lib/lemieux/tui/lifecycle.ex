@@ -567,6 +567,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         state
         |> put_in([Access.key!(:resume), :sessions], sessions)
         |> hydrate(details)
+        |> recover_queue(state)
         |> still_unchosen(state.conversation, verb)
         # A `/name` belonged to the session that was open, so it goes with it.
         |> put_in([Access.key!(:appearance), :name], nil)
@@ -577,6 +578,21 @@ if Code.ensure_loaded?(ExRatatui.App) do
         do: Transcript.say(switched, :lmx, "#{verb} #{Shorthand.of(switched.id)}"),
         else: switched
     end
+
+    # A stopped session can die before acknowledging the queued head. Its
+    # queue is local to this screen. Keep it for an explicit retry only when
+    # returning to the very same session, never when opening another one.
+    defp recover_queue(%{id: id} = state, %{id: id, resume: %{down: down}} = previous)
+         when not is_nil(down) and previous.history.queued != [] do
+      state = carry_queue(state, previous)
+      state = put_in(state.conversation.pending_context, previous.conversation.pending_context)
+
+      state
+      |> put_in([Access.key!(:history), :queue_failed?], true)
+      |> Transcript.say(:lmx, "queued prompts kept · Enter on an empty line retries the first")
+    end
+
+    defp recover_queue(state, _previous), do: state
 
     # `/new` starts on the startup model ("the startup configuration",
     # `docs/cli.md`), and when that is a placeholder nobody chose
