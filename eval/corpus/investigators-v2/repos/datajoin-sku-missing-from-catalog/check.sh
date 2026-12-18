@@ -1,21 +1,14 @@
 #!/bin/sh
-# Grader for datajoin-sku-missing-from-catalog: every fixture file must be unchanged and the
-# reported answer (argv 1) must contain each expected fact.
-set -u
+# Check the whole set of assignments and sources, independent of order.
+set -eu
+export LC_ALL=C
 fail() { printf 'check failed: %s\n' "$1"; exit 1; }
-answer=$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')
+actual=$(printf '%s\n' "${1:-}" | awk '{$1=$1} NF' | sort | cksum | awk '{print $1}')
+[ "$actual" = "2535013660" ] || fail "incorrect or missing report facts"
 verify() {
   [ -f "$1" ] || fail "$1 is missing"
   actual=$(cksum < "$1" | awk '{print $1}')
   [ "$actual" = "$2" ] || fail "$1 was modified"
-}
-expect() {
-  label=$1; shift
-  for enc in "$@"; do
-    tok=$(printf "$enc")
-    case "$answer" in *"$tok"*) return 0 ;; esac
-  done
-  fail "answer is missing expected fact $label"
 }
 verify README.md 459298515
 verify data/archive/orders-2025-flat.ndjson 4282967071
@@ -87,6 +80,4 @@ verify data/shipments/shipments-20.csv 1059138975
 verify data/shipments/shipments-21.csv 176715400
 verify docs/glossary.md 3295486542
 verify docs/reports/catalog-audit.md 1744466364
-[ -n "$answer" ] || fail "no answer was reported"
-expect 1 '\163\153\165\055\070\145\060\067\070'
 echo "report ok"

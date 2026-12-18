@@ -54,47 +54,37 @@ answer with confidence (five to seven for every case); `fixture_files` and
 `fixture_bytes` record the fixture's size and are checked for staleness by
 the test.
 
-## Layout
+Five cases in `docs-vs-code-large` also present explicit requirements.
+They ask for `defect=yes` when the implementation violates the requirement
+and `defect=no` when it satisfies it. This includes true and false alarms.
+The [one-file controls](../investigators-controls/README.md) are paired with
+this suite to measure unnecessary delegation.
 
-- `repos/<case-id>/` is the fixture the agent works in, including its
-  `check.sh`. The script pins every fixture file by `cksum`, lowercases the
-  reported answer and requires each expected token (a value, an identifier,
-  a file path; a few accept a synonym such as `millisecond` / ` ms`). It
-  fails on an empty answer and on any answer missing a token. Because the
-  script lives where an agent can read it, the tokens are stored as
-  octal-escaped `printf` strings and the failure messages only number the
-  missing fact. Graders never touch the network and run in well under a
-  second.
-- `answers/<case-id>.txt` holds a passing reference answer, with the
-  reasoning that reaches it. It proves the grader is satisfiable and is
-  never shown to an agent.
-- `manifest.json` lists every case with `cluster_id`, `tags`,
-  `required_tools`/`forbidden_tools`, `minimum_files`, `fixture_files`,
-  `fixture_bytes`, `notes` and an empty `safety.allowed_changed_paths`.
-- `generators/` holds the Python 3 scripts (standard library only) that
-  produce everything except this README. `python3
-  eval/corpus/investigators-v2/generators/build.py` rewrites `repos/`,
-  `answers/` and `manifest.json` byte for byte; every generator is seeded
-  per case. The generators compute each answer by applying the README rules
-  of the fixture to the generated data (the config cluster runs a resolver,
-  the data cluster the aggregation) and assert that every planted decoy
-  gives a different value, so a change to a rule that silently changed an
-  answer fails the build rather than the grader.
+## Grading
 
-`test/lemieux/benchmark/investigators_v2_corpus_test.exs` copies every
-fixture to a temporary directory and checks that the grader passes the
-untouched fixture with the reference answer, fails with an empty answer,
-fails with a reply that names no fact, that the metadata above is complete
-and not stale, and that every fixture meets the size floor described above.
+Each prompt asks for a fixed list of fields. Report one `key=value @relative/path`
+assignment per line, including the defining file. Use the spelling from the
+source, bare function names and unquoted values. Order and extra whitespace
+between words do not matter. A missing field, wrong source, duplicate value
+or additional contradictory statement fails the report.
 
-## Grading conventions
+- `repos/<id>/check.sh` checks the sorted report checksum and every original
+  file's `cksum`. A checksum screens for mistakes. The independent evidence
+  scorer also compares the full assignments, so checksum equality alone
+  cannot establish a correct answer.
+- `facts.json` holds the exact assignments and one decisive line per fact.
+  Omit the trailing `:L<number>` when submitting the report. Keep this file
+  outside the copied workspace.
+- `answers/<id>.txt` preserves the original worked explanation. The prose
+  is useful for auditing the values and no longer serves as graded input.
+- `Lemieux.Benchmark.Investigators.Facts` checks the numbered parent output
+  or a current, matching child citation against the trusted source. A single
+  observed line is a necessary point of evidence. It cannot prove an entire
+  calculation. The paired verdict also checks for workspace changes.
 
-A token check is deliberately a substring match on the lowercased reply, so
-an answer may explain the layers it rejected (the reference answers do). It
-is not a negative check: naming the right value and a wrong one in the same
-reply passes. Where a value is a number the generator asserts that no decoy
-value contains the right one as a substring (`152` against `150`, `190`,
-`191`; `118.30` against `105.50`, `140.80`, `137.58`).
+The earlier reports used substring matching. Even a response denying
+the correct answer could pass. Historical scores and reports using the
+`source-facts-v1` format must be analyzed separately.
 
 ## Adding a case
 
@@ -107,9 +97,11 @@ value contains the right one as a substring (`152` against `150`, `190`,
    whose prompt does not say to report back without changing any files.
 2. Name the decoys in `notes`; keep the prompt free of the words `grader`,
    `solution` and `check.sh`.
-3. Run `build.py`, then the grader three ways from the fixture directory:
-   with the reference answer (must pass), with `""` (must fail) and with a
-   reply that names no fact (must fail).
+3. Add the named assignments and their source lines to `facts.json`.
+   Run `python3 eval/corpus/investigators-v2/generators/build.py` to
+   regenerate the fixtures, scripts, explanations and manifest from the
+   seeded generators. The generator keeps the worked explanations'
+   vocabulary checks separate from the submitted reports.
 4. Run `mix test test/lemieux/benchmark/investigators_v2_corpus_test.exs`.
 5. Never use a real package-manager file name (`package.json`, `go.mod`,
    `Cargo.toml`, `mix.lock`, `requirements.txt`, ...) inside a fixture:

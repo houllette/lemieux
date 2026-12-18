@@ -1,9 +1,10 @@
 """Shared machinery for the investigators-v2 generators.
 
 Every generator builds `Case` objects: a fixture (path -> text), a prompt, the
-tokens the grader expects, a reference answer and the manifest metadata.
-`emit/2` writes the fixture, its `check.sh` (every file pinned by a POSIX
-cksum, tokens stored octal-escaped so the script never shows an answer) and
+tokens the worked explanation mentions and the manifest metadata.
+The independent facts.json gives the required assignments and source lines.
+`emit` writes the fixture, its `check.sh` (every file pinned by a POSIX
+cksum, only the sorted report checksum in the workspace) and
 `answers/<id>.txt`, and returns the manifest entry.
 
 Only the Python standard library is used, and every source of randomness is a
@@ -40,10 +41,6 @@ def cksum(data: bytes) -> int:
         crc = ((crc << 8) & 0xFFFFFFFF) ^ _CRC_TABLE[((crc >> 24) ^ (length & 0xFF)) & 0xFF]
         length >>= 8
     return (~crc) & 0xFFFFFFFF
-
-
-def octal_escape(token: str) -> str:
-    return "".join("\\%03o" % b for b in token.encode("utf-8"))
 
 
 # ---------------------------------------------------------------------------
@@ -166,35 +163,36 @@ class Case:
         return sum(len(c.encode("utf-8")) for c in self.files.values())
 
 
-def check_script(case: Case) -> str:
+def report_lines(facts: list[str]) -> list[str]:
+    # Each hidden fact has a line anchor. The shell grades the assignment
+    # and path. The transcript scorer also checks the actual line observed.
+    return [fact.rsplit(":L", 1)[0] for fact in facts]
+
+
+def report_prompt(prompt: str, facts: list[str]) -> str:
+    keys = ", ".join(line.split("=", 1)[0] for line in report_lines(facts))
+    return f"{prompt} Reply only with one key=value @relative/path line per field ({keys})."
+
+
+def check_script(files: dict, facts: list[str]) -> str:
+    report = "".join(line + "\n" for line in sorted(report_lines(facts)))
     lines = [
         "#!/bin/sh",
-        "# Grader for %s: every fixture file must be unchanged and the" % case.id,
-        "# reported answer (argv 1) must contain each expected fact.",
-        "set -u",
+        "# Check the whole set of assignments and sources, independent of order.",
+        "set -eu",
+        "export LC_ALL=C",
         "fail() { printf 'check failed: %s\\n' \"$1\"; exit 1; }",
-        "answer=$(printf '%s' \"${1:-}\" | tr 'A-Z' 'a-z')",
+        "actual=$(printf '%s\\n' \"${1:-}\" | awk '{$1=$1} NF' | sort | cksum | awk '{print $1}')",
+        '[ "$actual" = "%d" ] || fail "incorrect or missing report facts"' % cksum(report.encode("utf-8")),
         "verify() {",
         "  [ -f \"$1\" ] || fail \"$1 is missing\"",
         "  actual=$(cksum < \"$1\" | awk '{print $1}')",
         "  [ \"$actual\" = \"$2\" ] || fail \"$1 was modified\"",
         "}",
-        "expect() {",
-        "  label=$1; shift",
-        "  for enc in \"$@\"; do",
-        "    tok=$(printf \"$enc\")",
-        "    case \"$answer\" in *\"$tok\"*) return 0 ;; esac",
-        "  done",
-        "  fail \"answer is missing expected fact $label\"",
-        "}",
     ]
-    for path in sorted(case.files):
-        lines.append("verify %s %d" % (path, cksum(case.files[path].encode("utf-8"))))
-    lines.append("[ -n \"$answer\" ] || fail \"no answer was reported\"")
-    for index, synonyms in enumerate(case.tokens, 1):
-        encoded = " ".join("'%s'" % octal_escape(s.lower()) for s in synonyms)
-        lines.append("expect %d %s" % (index, encoded))
-    lines.append("echo \"report ok\"")
+    for path in sorted(files):
+        lines.append("verify %s %d" % (path, cksum(files[path].encode("utf-8"))))
+    lines.append('echo "report ok"')
     return "\n".join(lines) + "\n"
 
 
@@ -227,8 +225,11 @@ def validate(case: Case) -> None:
         raise ValueError("%s: no file over 30,000 bytes" % case.id)
 
 
-def emit(case: Case, corpus_root: str) -> dict:
+def emit(case: Case, corpus_root: str, facts: list[str]) -> dict:
     validate(case)
+    prompt = report_prompt(case.prompt, facts)
+    if len(prompt) >= 400:
+        raise ValueError("%s: prompt is %d chars" % (case.id, len(prompt)))
     repo = os.path.join(corpus_root, "repos", case.id)
     if os.path.isdir(repo):
         shutil.rmtree(repo)
@@ -238,14 +239,14 @@ def emit(case: Case, corpus_root: str) -> dict:
         with open(full, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(content)
     with open(os.path.join(repo, "check.sh"), "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(check_script(case))
+        fh.write(check_script(case.files, facts))
     answers = os.path.join(corpus_root, "answers")
     os.makedirs(answers, exist_ok=True)
     with open(os.path.join(answers, case.id + ".txt"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write(case.answer.rstrip("\n") + "\n")
     return {
         "id": case.id,
-        "prompt": case.prompt,
+        "prompt": prompt,
         "cwd": "repos/" + case.id,
         "grader": {"command": ["sh", "check.sh", "{answer}"], "timeout_ms": 30000},
         "metadata": {

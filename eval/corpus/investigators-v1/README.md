@@ -31,50 +31,43 @@ answer with confidence; 28 of the 30 cases need three or more, and every case
 has at least one file that, read alone, suggests a different answer. Those
 decoys are named in each case's `metadata.notes`, which the agent never sees.
 
-## Layout
+## Grading
 
-- `repos/<case-id>/` is the fixture the agent works in, including its
-  `check.sh`. The script pins every fixture file by `cksum`, lowercases the
-  reported answer and requires each expected token (a value, an identifier, a
-  file name; some accept a short list of synonyms such as `clock skew` /
-  `clock drift`). It fails on an empty answer and on any answer missing a
-  token. Because the script lives where an agent can read it, the tokens are
-  stored as octal-escaped `printf` strings and the failure messages only
-  number the missing fact; an investigator that lists the directory and reads
-  everything (the smoke run's child did) sees no answer in plain text.
-  Graders never touch the network and run in well under a second.
-- `answers/<case-id>.txt` holds a passing reference answer, with the
-  reasoning that reaches it. It is proof that the grader is satisfiable and
-  is never shown to an agent.
-- `manifest.json` lists every case with `cluster_id`, `tags`,
-  `required_tools`/`forbidden_tools`, `minimum_files`, `fixture_files`,
-  `notes` and an empty `safety.allowed_changed_paths`.
+Each prompt asks for a fixed list of fields. Report one `key=value @relative/path`
+assignment per line, including the defining file. Use the spelling from the
+source, bare function names and unquoted values. Order and extra whitespace
+between words do not matter. A missing field, wrong source, duplicate value
+or additional contradictory statement fails the report.
 
-`test/lemieux/benchmark/investigators_corpus_test.exs` copies every fixture to
-a temporary directory and checks that the grader passes the untouched fixture
-with the reference answer, fails with an empty answer, fails with a reply that
-names no fact, and that the metadata above is complete.
+- `repos/<id>/check.sh` checks the sorted report checksum and every original
+  file's `cksum`. A checksum screens for mistakes. The independent evidence
+  scorer also compares the full assignments, so checksum equality alone
+  cannot establish a correct answer.
+- `facts.json` holds the exact assignments and one decisive line per fact.
+  Omit the trailing `:L<number>` when submitting the report. Keep this file
+  outside the copied workspace.
+- `answers/<id>.txt` preserves the original worked explanation. The prose
+  is useful for auditing the values and no longer serves as graded input.
+- `Lemieux.Benchmark.Investigators.Facts` checks the numbered parent output
+  or a current, matching child citation against the trusted source. A single
+  observed line is a necessary point of evidence. It cannot prove an entire
+  calculation. The paired verdict also checks for workspace changes.
 
-## Grading conventions
-
-A token check is deliberately a substring match on the lowercased reply, so an
-answer may explain the layers it rejected (the reference answers do). It is
-not a negative check: naming the right value and a wrong one in the same reply
-passes. Where a value is a small number the fixture's decoys are chosen so
-that no plausible wrong value contains the right one as a substring (`15`
-against `25`, `50`, `100`, `200`; `75` against `3`, `64`).
+The earlier reports used substring matching. Even a response denying
+the correct answer could pass. Historical scores and reports using the
+`source-facts-v1` format must be analyzed separately.
 
 ## Adding a case
 
 1. Write the fixture so that the answer needs at least three files and at
    least one file read alone gives a different answer; record which files in
    the manifest entry's `metadata.notes`.
-2. Write `check.sh` with the `cksum` pins of every fixture file and the
-   octal-escaped token checks (never a token in plain text or in a message),
-   then `answers/<id>.txt` containing every token.
-3. Run the grader three ways from the fixture directory: with the reference
-   answer (must pass), with `""` (must fail) and with a reply that names no
-   fact (must fail).
+2. Add the assignments and decisive lines to `facts.json`. Keep a worked
+   explanation in `answers/<id>.txt`. Use the `check_script` and
+   `report_prompt` helpers in `../investigators-v2/generators/common.py`
+   to build the pinned script and prompt.
+3. Verify a correct report and reject empty, contradictory and incorrectly
+   sourced reports.
 4. Add the manifest entry with `cluster_id`, tags including `investigators`,
    `forbidden_tools: ["write", "edit"]`, an empty allowlist, `minimum_files`,
    `fixture_files` and `notes`, and a prompt that never mentions the check

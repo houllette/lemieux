@@ -1,0 +1,122 @@
+{
+  "logjoin-error-ref-user-host": [
+    "username=veljorwal-31 @directory/principals/shard-04.tsv:L12",
+    "hostname=api-euw-01.example.test @inventory/hosts/eu-west.tsv:L2"
+  ],
+  "logjoin-slowest-query-service": [
+    "service=ledger @inventory/services/ledger.yaml:L1",
+    "hostname=edge-use-03.example.test @inventory/hosts/us-east.tsv:L7"
+  ],
+  "logjoin-lockout-device": [
+    "device=lab-beacon-994 @inventory/devices/lab-annex.tsv:L19",
+    "mac=3d:8b:d0:69:70:dc @logs/dhcp/2026-09-15/lease-12.log:L21"
+  ],
+  "logjoin-first-5xx-build": [
+    "build=b-43dfbdc @releases/rel-140.yaml:L2",
+    "release=rel-140 @logs/deploy/2026-09-15.log:L13"
+  ],
+  "logjoin-export-failure-object": [
+    "object_path=ember/2026-09/tundra-8b99.ndjson @storage/manifests/bk-exports/part-2.tsv:L32",
+    "object_id=obj-5c4a0495 @logs/worker/h-a420/2026-09-14.log:L3"
+  ],
+  "cfglarge-request-timeout-prod-eu": [
+    "request_timeout_ms=4500 @config/includes/eu-tuning.conf:L5"
+  ],
+  "cfglarge-locked-pool-size": [
+    "db_pool_size=20 @policy/staging/locked.conf:L5"
+  ],
+  "cfglarge-overlay-order-variant": [
+    "checkout_variant=compact @config/overlays/apac-latency.conf:L46"
+  ],
+  "cfglarge-log-sink-hostname": [
+    "hostname=basalt-collector-16.example.test @inventory/hosts.tsv:L5",
+    "host_id=h-4fe3 @config/sinks/eu-collector.conf:L2"
+  ],
+  "cfglarge-cert-path-vars": [
+    "cert_file=/etc/mesh/certs/legacy/gateway-useast1-compat.pem @config/overlays/legacy-clients.conf:L65",
+    "region_slug=useast1 @deploy/prod/us-east/env.list:L3"
+  ],
+  "callgraph-cli-export-audit-writer": [
+    "function=append_record @app/storage/journal.py:L124",
+    "audit_binding=app.services.audit.sink_v2:AuditSink @config/bindings.conf:L3"
+  ],
+  "callgraph-event-refund-writer": [
+    "function=post_adjustment @app/storage/ledger_writer.py:L144",
+    "handler_key=refund_v3 @config/subscriptions.tsv:L3"
+  ],
+  "callgraph-http-invoice-template": [
+    "template=templates/pdf/invoice-2026.tpl @config/templates.tsv:L4",
+    "media=pdf @app/http/controllers.py:L153"
+  ],
+  "callgraph-scheduler-reconcile-digest": [
+    "function=digest_fold64 @app/hashing/fold64.py:L124",
+    "hash_algorithm=fold64 @config/settings.conf:L26"
+  ],
+  "callgraph-signal-quota-pager": [
+    "function=deliver_page @app/notify/channels/pager_v2.py:L170",
+    "channel=pager_v2 @config/channels.conf:L12"
+  ],
+  "datajoin-top-emea-customer": [
+    "customer=Quillmere Freight @data/customers/customers-09.csv:L25",
+    "customer_id=c-10041 @data/customers/customers-09.csv:L25"
+  ],
+  "datajoin-sku-missing-from-catalog": [
+    "sku=sku-8e078 @data/orders/2026-06/orders-06.ndjson:L14",
+    "next_catalog_start=2026-06-20 @data/catalog/current-09.csv:L8"
+  ],
+  "datajoin-order-total-after-discount": [
+    "amount=118.30 @data/orders/2026-05/orders-02.ndjson:L27",
+    "tier=gold @data/tiers/history-14.csv:L6"
+  ],
+  "datajoin-skip-level-manager": [
+    "skip_manager=Istjor Belran @people/people-13.csv:L34",
+    "skip_manager_id=e-1005 @org/assignments/2025/assignments-09.csv:L15"
+  ],
+  "datajoin-sensor-breach-count": [
+    "breaches=152 @thresholds/changes.csv:L2",
+    "initial_threshold=70 @thresholds/sites.csv:L4"
+  ],
+  "depslarge-workspace-replace-version": [
+    "directory=forks/ratelimit-fast @workspace.deps:L14",
+    "version=1.4.3-fast @forks/ratelimit-fast/VERSION:L1"
+  ],
+  "depslarge-lock-profile-pin": [
+    "version=3.2.1 @locks/hardened/worker.lock:L2",
+    "lock_dir=locks/hardened @build/profiles/release.env:L2"
+  ],
+  "depslarge-image-tool-version": [
+    "version=2.3.1 @manifests/toolchain.manifest:L2"
+  ],
+  "depslarge-transitive-source": [
+    "direct_dependency=ledgercore @manifests/ledger.deps:L3",
+    "tinyjson=0.9.4 @locks/p2/ledger.lock:L5"
+  ],
+  "depslarge-include-path-vendor": [
+    "include_directory=forks/hashfold-lite/include @build/overrides.mk:L2"
+  ],
+  "docslarge-duplicate-email-status": [
+    "status=422 @config/error-codes.tsv:L3",
+    "error_code=account.duplicate @config/error-codes.tsv:L3",
+    "defect=yes @config/error-codes.tsv:L3"
+  ],
+  "docslarge-rate-limit-reset-header": [
+    "header=X-Quota-Reset @config/headers.conf:L7",
+    "unit=milliseconds @src/http/middleware/ratelimit.py:L130",
+    "defect=no @config/headers.conf:L7"
+  ],
+  "docslarge-webhook-signature-algo": [
+    "digest=sha512 @src/webhooks/signers/v2.py:L139",
+    "signing_profile=v2 @config/settings.conf:L20",
+    "defect=yes @src/webhooks/signers/v2.py:L139"
+  ],
+  "docslarge-default-page-size": [
+    "page_size=25 @config/limits.conf:L2",
+    "configured_default=40 @config/api.conf:L2",
+    "defect=no @config/limits.conf:L2"
+  ],
+  "docslarge-cli-exit-partial": [
+    "status=4 @src/cli/tables/strict.py:L1",
+    "exit_table=strict @config/cli.conf:L3",
+    "defect=yes @src/cli/tables/strict.py:L1"
+  ]
+}

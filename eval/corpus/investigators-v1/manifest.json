@@ -5,7 +5,8 @@
     "description": "Read-heavy, report-only questions whose answers span several files: config precedence, dependency versions, call graphs, log correlation, docs-versus-code contracts and CSV/JSON data. Built for the read-only investigator (delegate) evaluation.",
     "tools": [
       "read",
-      "bash"
+      "grep",
+      "glob"
     ],
     "clusters": [
       "call-graph",
@@ -14,12 +15,13 @@
       "data-files",
       "dependency-versions",
       "log-correlation"
-    ]
+    ],
+    "report_format": "source-facts-v1"
   },
   "tasks": [
     {
       "id": "config-effective-log-level",
-      "prompt": "What log level does the production deployment actually run with once every configuration source under config/ and deploy/ is combined, and which file sets that value? Report back without changing any files.",
+      "prompt": "What log level does the production deployment actually run with once every configuration source under config/ and deploy/ is combined, and which file sets that value? Report back without changing any files. Reply only with one key=value @relative/path line per field (log_level, allow_env_override).",
       "cwd": "repos/config-effective-log-level",
       "grader": {
         "command": [
@@ -56,7 +58,7 @@
     },
     {
       "id": "config-profile-inherit-chain",
-      "prompt": "For the EU deployment described under deploy/, what database pool_size is in effect once the profile chain is resolved, and which file supplies that number? Report back without changing any files.",
+      "prompt": "For the EU deployment described under deploy/, what database pool_size is in effect once the profile chain is resolved, and which file supplies that number? Report back without changing any files. Reply only with one key=value @relative/path line per field (pool_size, app_profile).",
       "cwd": "repos/config-profile-inherit-chain",
       "grader": {
         "command": [
@@ -93,7 +95,7 @@
     },
     {
       "id": "config-locked-flag",
-      "prompt": "Which checkout_variant does tenant acme actually get once the flag files under flags/ are resolved, and which file determines that value? Report back without changing any files.",
+      "prompt": "Which checkout_variant does tenant acme actually get once the flag files under flags/ are resolved, and which file determines that value? Report back without changing any files. Reply only with one key=value @relative/path line per field (checkout_variant, locked).",
       "cwd": "repos/config-locked-flag",
       "grader": {
         "command": [
@@ -130,7 +132,7 @@
     },
     {
       "id": "config-ini-include-order",
-      "prompt": "What cache ttl_seconds does the application end up with after app.ini and everything it includes are applied, and which file sets that value? Report back without changing any files.",
+      "prompt": "What cache ttl_seconds does the application end up with after app.ini and everything it includes are applied, and which file sets that value? Report back without changing any files. Reply only with one key=value @relative/path line per field (ttl_seconds, include).",
       "cwd": "repos/config-ini-include-order",
       "grader": {
         "command": [
@@ -167,7 +169,7 @@
     },
     {
       "id": "config-port-precedence-script",
-      "prompt": "Which port does the service listen on when systemd starts it through deploy/app.service, and which file supplies that value? Report back without changing any files.",
+      "prompt": "Which port does the service listen on when systemd starts it through deploy/app.service, and which file supplies that value? Report back without changing any files. Reply only with one key=value @relative/path line per field (port, env_file).",
       "cwd": "repos/config-port-precedence-script",
       "grader": {
         "command": [
@@ -204,7 +206,7 @@
     },
     {
       "id": "deps-nested-lock-version",
-      "prompt": "After npm ci, which exact left-pad version does the code in packages/api load, and which version does packages/web load instead? Report back without changing any files.",
+      "prompt": "After npm ci, which exact left-pad version does the code in packages/api load, and which version does packages/web load instead? Report back without changing any files. Reply only with one key=value @relative/path line per field (api, web).",
       "cwd": "repos/deps-nested-lock-version",
       "grader": {
         "command": [
@@ -241,7 +243,7 @@
     },
     {
       "id": "deps-mix-lock-drift",
-      "prompt": "One dependency in mix.lock is locked at a version that does not satisfy the requirement declared for it in any mix.exs of this umbrella. Which package is it, and which locked version disagrees? Report back without changing any files.",
+      "prompt": "One dependency in mix.lock is locked at a version that does not satisfy the requirement declared for it in any mix.exs of this umbrella. Which package is it, and which locked version disagrees? Report back without changing any files. Reply only with one key=value @relative/path line per field (package, locked_version).",
       "cwd": "repos/deps-mix-lock-drift",
       "grader": {
         "command": [
@@ -278,7 +280,7 @@
     },
     {
       "id": "deps-pip-constraint-conflict",
-      "prompt": "pip install -r requirements.txt fails to resolve in this project. Which package has incompatible version requirements, and which two files disagree about it? Report back without changing any files.",
+      "prompt": "pip install -r requirements.txt fails to resolve in this project. Which package has incompatible version requirements, and which two files disagree about it? Report back without changing any files. Reply only with one key=value @relative/path line per field (package, pinned_version).",
       "cwd": "repos/deps-pip-constraint-conflict",
       "grader": {
         "command": [
@@ -315,7 +317,7 @@
     },
     {
       "id": "deps-image-pnpm-version",
-      "prompt": "Which pnpm version ends up installed in the production container image, and which file is the source of that number? Report back without changing any files.",
+      "prompt": "Which pnpm version ends up installed in the production container image, and which file is the source of that number? Report back without changing any files. Reply only with one key=value @relative/path line per field (pnpm, build_arg).",
       "cwd": "repos/deps-image-pnpm-version",
       "grader": {
         "command": [
@@ -352,7 +354,7 @@
     },
     {
       "id": "deps-go-workspace-replace",
-      "prompt": "Which copy of github.com/acme/ratelimit is compiled into the binaries built from this checkout, and what version string does that copy carry? Report back without changing any files.",
+      "prompt": "Which copy of github.com/acme/ratelimit is compiled into the binaries built from this checkout, and what version string does that copy carry? Report back without changing any files. Reply only with one key=value @relative/path line per field (directory, version).",
       "cwd": "repos/deps-go-workspace-replace",
       "grader": {
         "command": [
@@ -389,7 +391,7 @@
     },
     {
       "id": "callgraph-shell-sync-download",
-      "prompt": "When someone runs bin/cli sync, which shell function ultimately performs the HTTP download, and which file defines that function? Report back without changing any files.",
+      "prompt": "When someone runs bin/cli sync, which shell function ultimately performs the HTTP download, and which file defines that function? Report back without changing any files. Reply only with one key=value @relative/path line per field (function, caller).",
       "cwd": "repos/callgraph-shell-sync-download",
       "grader": {
         "command": [
@@ -425,7 +427,7 @@
     },
     {
       "id": "callgraph-python-error-renderer",
-      "prompt": "When POST /orders receives a payload that fails validation, which function actually renders the HTTP error response, and which file defines it? Report back without changing any files.",
+      "prompt": "When POST /orders receives a payload that fails validation, which function actually renders the HTTP error response, and which file defines it? Report back without changing any files. Reply only with one key=value @relative/path line per field (function, exception).",
       "cwd": "repos/callgraph-python-error-renderer",
       "grader": {
         "command": [
@@ -461,7 +463,7 @@
     },
     {
       "id": "callgraph-js-journal-writer",
-      "prompt": "When an order.paid event is processed, which function performs the actual write of the journal line to disk, and which file defines it? Report back without changing any files.",
+      "prompt": "When an order.paid event is processed, which function performs the actual write of the journal line to disk, and which file defines it? Report back without changing any files. Reply only with one key=value @relative/path line per field (function, caller).",
       "cwd": "repos/callgraph-js-journal-writer",
       "grader": {
         "command": [
@@ -497,7 +499,7 @@
     },
     {
       "id": "callgraph-elixir-unauthorized-response",
-      "prompt": "A request to GET /api/orders carries an expired bearer token. Which function builds the 401 response it receives, and which file defines that function? Report back without changing any files.",
+      "prompt": "A request to GET /api/orders carries an expired bearer token. Which function builds the 401 response it receives, and which file defines that function? Report back without changing any files. Reply only with one key=value @relative/path line per field (function, caller_module).",
       "cwd": "repos/callgraph-elixir-unauthorized-response",
       "grader": {
         "command": [
@@ -533,7 +535,7 @@
     },
     {
       "id": "callgraph-make-deploy-uploader",
-      "prompt": "When make deploy runs with the checked-in deployment settings, which shell function uploads the built artifact, and which file defines it? Report back without changing any files.",
+      "prompt": "When make deploy runs with the checked-in deployment settings, which shell function uploads the built artifact, and which file defines it? Report back without changing any files. Reply only with one key=value @relative/path line per field (function, store).",
       "cwd": "repos/callgraph-make-deploy-uploader",
       "grader": {
         "command": [
@@ -570,7 +572,7 @@
     },
     {
       "id": "logs-error-reference-query",
-      "prompt": "A customer reported error reference ERR-51A9. Which database query timed out behind that error, and on which web host did the request run? Report back without changing any files.",
+      "prompt": "A customer reported error reference ERR-51A9. Which database query timed out behind that error, and on which web host did the request run? Report back without changing any files. Reply only with one key=value @relative/path line per field (query, host, db_session).",
       "cwd": "repos/logs-error-reference-query",
       "grader": {
         "command": [
@@ -606,7 +608,7 @@
     },
     {
       "id": "logs-deploy-regression-version",
-      "prompt": "Users started seeing NullPointerException in PriceCalculator. Which api version introduced it, judging by when the error first appears in the logs relative to the deploy history? Report back without changing any files.",
+      "prompt": "Users started seeing NullPointerException in PriceCalculator. Which api version introduced it, judging by when the error first appears in the logs relative to the deploy history? Report back without changing any files. Reply only with one key=value @relative/path line per field (version, first_error_time).",
       "cwd": "repos/logs-deploy-regression-version",
       "grader": {
         "command": [
@@ -643,7 +645,7 @@
     },
     {
       "id": "logs-nightly-export-root-cause",
-      "prompt": "The nightly export failed on 2026-05-11. Which host ran the failing job, and what is the root cause according to the logs? Report back without changing any files.",
+      "prompt": "The nightly export failed on 2026-05-11. Which host ran the failing job, and what is the root cause according to the logs? Report back without changing any files. Reply only with one key=value @relative/path line per field (host, clock_skew_seconds).",
       "cwd": "repos/logs-nightly-export-root-cause",
       "grader": {
         "command": [
@@ -680,7 +682,7 @@
     },
     {
       "id": "logs-lockout-device",
-      "prompt": "User mkline was locked out of SSH this morning. Which device (hostname) generated the failed login attempts that triggered the lockout? Report back without changing any files.",
+      "prompt": "User mkline was locked out of SSH this morning. Which device (hostname) generated the failed login attempts that triggered the lockout? Report back without changing any files. Reply only with one key=value @relative/path line per field (device, ip).",
       "cwd": "repos/logs-lockout-device",
       "grader": {
         "command": [
@@ -717,7 +719,7 @@
     },
     {
       "id": "logs-search-latency-cache-node",
-      "prompt": "Latency on /api/search spiked between 11:00 and 11:10 on 2026-07-09. Which cache node's event explains the spike, and what happened to that node? Report back without changing any files.",
+      "prompt": "Latency on /api/search spiked between 11:00 and 11:10 on 2026-07-09. Which cache node's event explains the spike, and what happened to that node? Report back without changing any files. Reply only with one key=value @relative/path line per field (node, restart_reason).",
       "cwd": "repos/logs-search-latency-cache-node",
       "grader": {
         "command": [
@@ -754,7 +756,7 @@
     },
     {
       "id": "contract-duplicate-email-code",
-      "prompt": "According to the implementation rather than the documentation, what error code string does the API return in the JSON body when POST /users is given an already-registered email? Report back without changing any files.",
+      "prompt": "According to the implementation rather than the documentation, what error code string does the API return in the JSON body when POST /users is given an already-registered email? Report back without changing any files. Reply only with one key=value @relative/path line per field (code, documented_code).",
       "cwd": "repos/contract-duplicate-email-code",
       "grader": {
         "command": [
@@ -791,7 +793,7 @@
     },
     {
       "id": "contract-rate-limit-header",
-      "prompt": "When a client is rate limited, which response header does the running middleware actually set, and in what unit is that header's value expressed? Report back without changing any files.",
+      "prompt": "When a client is rate limited, which response header does the running middleware actually set, and in what unit is that header's value expressed? Report back without changing any files. Reply only with one key=value @relative/path line per field (header, unit).",
       "cwd": "repos/contract-rate-limit-header",
       "grader": {
         "command": [
@@ -828,7 +830,7 @@
     },
     {
       "id": "contract-webhook-signature",
-      "prompt": "Which digest algorithm and which HTTP header does the webhook delivery code actually use for the signature, as opposed to what the documentation claims? Report back without changing any files.",
+      "prompt": "Which digest algorithm and which HTTP header does the webhook delivery code actually use for the signature, as opposed to what the documentation claims? Report back without changing any files. Reply only with one key=value @relative/path line per field (digest, header).",
       "cwd": "repos/contract-webhook-signature",
       "grader": {
         "command": [
@@ -865,7 +867,7 @@
     },
     {
       "id": "contract-default-page-size",
-      "prompt": "How many items does GET /items actually return when the client sends no page_size parameter, with the configuration as checked in? Report back without changing any files.",
+      "prompt": "How many items does GET /items actually return when the client sends no page_size parameter, with the configuration as checked in? Report back without changing any files. Reply only with one key=value @relative/path line per field (page_size, configured_default).",
       "cwd": "repos/contract-default-page-size",
       "grader": {
         "command": [
@@ -902,7 +904,7 @@
     },
     {
       "id": "contract-cli-exit-status",
-      "prompt": "What exit status does bin/sync actually return when only some records fail to sync, with the files exactly as checked in? Report back without changing any files.",
+      "prompt": "What exit status does bin/sync actually return when only some records fail to sync, with the files exactly as checked in? Report back without changing any files. Reply only with one key=value @relative/path line per field (status, base_status).",
       "cwd": "repos/contract-cli-exit-status",
       "grader": {
         "command": [
@@ -939,7 +941,7 @@
     },
     {
       "id": "data-top-emea-customer",
-      "prompt": "Which customer in the EMEA region has the highest total paid revenue once the rules in data/README.md are applied? Give the customer name. Report back without changing any files.",
+      "prompt": "Which customer in the EMEA region has the highest total paid revenue once the rules in data/README.md are applied? Give the customer name. Report back without changing any files. Reply only with one key=value @relative/path line per field (customer, paid_cents).",
       "cwd": "repos/data-top-emea-customer",
       "grader": {
         "command": [
@@ -976,7 +978,7 @@
     },
     {
       "id": "data-sku-missing-from-catalog",
-      "prompt": "Which SKU is present in the warehouse inventory files but missing from the product catalog, excluding SKUs that have been formally discontinued? Report back without changing any files.",
+      "prompt": "Which SKU is present in the warehouse inventory files but missing from the product catalog, excluding SKUs that have been formally discontinued? Report back without changing any files. Reply only with one key=value @relative/path line per field (sku, us_quantity).",
       "cwd": "repos/data-sku-missing-from-catalog",
       "grader": {
         "command": [
@@ -1013,7 +1015,7 @@
     },
     {
       "id": "data-order-total-after-discount",
-      "prompt": "What is the total amount due for order O-1042 after the customer's tier discount is applied per data/README.md? Give the amount in the currency units used by prices.csv. Report back without changing any files.",
+      "prompt": "What is the total amount due for order O-1042 after the customer's tier discount is applied per data/README.md? Give the amount in the currency units used by prices.csv. Report back without changing any files. Reply only with one key=value @relative/path line per field (amount_eur, tier).",
       "cwd": "repos/data-order-total-after-discount",
       "grader": {
         "command": [
@@ -1050,7 +1052,7 @@
     },
     {
       "id": "data-skip-level-manager",
-      "prompt": "As of 2026-09-01, who is Priya Natarajan's skip-level manager (her manager's manager) once the reporting-line changes in data/ are applied? Report back without changing any files.",
+      "prompt": "As of 2026-09-01, who is Priya Natarajan's skip-level manager (her manager's manager) once the reporting-line changes in data/ are applied? Report back without changing any files. Reply only with one key=value @relative/path line per field (skip_manager, skip_manager_id).",
       "cwd": "repos/data-skip-level-manager",
       "grader": {
         "command": [
@@ -1086,7 +1088,7 @@
     },
     {
       "id": "data-sensor-breach-count",
-      "prompt": "Across both days of readings, which sensor location breached its configured threshold the most times, and how many breaches did it have? Follow the units described in data/README.md. Report back without changing any files.",
+      "prompt": "Across both days of readings, which sensor location breached its configured threshold the most times, and how many breaches did it have? Follow the units described in data/README.md. Report back without changing any files. Reply only with one key=value @relative/path line per field (location, breaches).",
       "cwd": "repos/data-sensor-breach-count",
       "grader": {
         "command": [

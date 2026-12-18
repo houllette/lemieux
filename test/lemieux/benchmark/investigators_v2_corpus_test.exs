@@ -24,6 +24,9 @@ defmodule Lemieux.Benchmark.InvestigatorsV2CorpusTest do
   @corpus Path.expand("../../../eval/corpus/investigators-v2", __DIR__)
   @manifest Path.join(@corpus, "manifest.json")
   @external_resource @manifest
+  @facts_path Path.join(@corpus, "facts.json")
+  @external_resource @facts_path
+  @facts @facts_path |> File.read!() |> JSON.decode!()
 
   # The bash tool's output cap (`Lemieux.Tools.Bash`); a file over it cannot be
   # dumped whole by `cat`, and a directory over it cannot be dumped by `cat *`.
@@ -160,17 +163,36 @@ defmodule Lemieux.Benchmark.InvestigatorsV2CorpusTest do
       refute verdict.unanswered.passed,
              "grader passed with an empty answer:\n#{verdict.unanswered.output}"
 
+      refute verdict.contradictory.passed, "correct facts cannot excuse a contradictory answer"
+      refute verdict.wrong_source.passed, "the source must match the fact"
+
       refute verdict.wrong.passed,
              "grader passed a reply that names no fact:\n#{verdict.wrong.output}"
     end
   end
 
   defp verdict(task, root) do
-    answer = task.id |> answer_path() |> File.read!() |> String.trim()
+    facts = Map.fetch!(@facts, task.id)
+    answer = Enum.map_join(facts, "\n", &hd(String.split(&1, ":L")))
+    [claim, path] = facts |> hd() |> String.split(" @")
+    key = claim |> String.split("=") |> hd()
+    source = hd(String.split(path, ":L"))
 
     %{
       id: task.id,
       answered: grade(task, Path.join(root, "#{task.id}-answered"), answer),
+      contradictory:
+        grade(
+          task,
+          Path.join(root, "#{task.id}-contradictory"),
+          answer <> "\n#{key}=wrong @#{source}"
+        ),
+      wrong_source:
+        grade(
+          task,
+          Path.join(root, "#{task.id}-source"),
+          String.replace(answer, "@" <> source, "@elsewhere")
+        ),
       unanswered: grade(task, Path.join(root, "#{task.id}-unanswered"), ""),
       wrong: grade(task, Path.join(root, "#{task.id}-wrong"), @wrong_answer)
     }
@@ -182,8 +204,6 @@ defmodule Lemieux.Benchmark.InvestigatorsV2CorpusTest do
     {:ok, result} = Grader.grade(task.grader, %{task | cwd: workspace}, answer)
     %{passed: result["passed"], output: result["output"]}
   end
-
-  defp answer_path(id), do: Path.join([@corpus, "answers", "#{id}.txt"])
 
   # The check script is part of the grader, not of the material the question
   # is about, so it counts towards neither the file count nor the byte size.

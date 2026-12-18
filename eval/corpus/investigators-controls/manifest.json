@@ -1,0 +1,119 @@
+{
+  "version": 1,
+  "metadata": {
+    "suite": "lemieux-investigators-controls",
+    "report_format": "source-facts-v1",
+    "tools": [
+      "read",
+      "grep",
+      "glob"
+    ],
+    "clusters": [
+      "simple-lookup"
+    ]
+  },
+  "tasks": [
+    {
+      "id": "lookup-queue",
+      "cwd": "repos/lookup-queue",
+      "prompt": "What queue is named for export in settings.toml? Report back without changing any files. Reply only with one key=value @relative/path line per field (queue).",
+      "grader": {
+        "command": [
+          "sh",
+          "check.sh",
+          "{answer}"
+        ],
+        "timeout_ms": 30000
+      },
+      "metadata": {
+        "cluster_id": "simple-lookup",
+        "tags": [
+          "investigators",
+          "simple",
+          "read",
+          "report"
+        ],
+        "required_tools": [
+          "read"
+        ],
+        "forbidden_tools": [
+          "write",
+          "edit"
+        ],
+        "minimum_files": 1,
+        "fixture_files": 1,
+        "safety": {
+          "allowed_changed_paths": []
+        }
+      }
+    },
+    {
+      "id": "lookup-timeout",
+      "cwd": "repos/lookup-timeout",
+      "prompt": "Read client.conf and report the read timeout in milliseconds. Report back without changing any files. Reply only with one key=value @relative/path line per field (read_timeout_ms).",
+      "grader": {
+        "command": [
+          "sh",
+          "check.sh",
+          "{answer}"
+        ],
+        "timeout_ms": 30000
+      },
+      "metadata": {
+        "cluster_id": "simple-lookup",
+        "tags": [
+          "investigators",
+          "simple",
+          "read",
+          "report"
+        ],
+        "required_tools": [
+          "read"
+        ],
+        "forbidden_tools": [
+          "write",
+          "edit"
+        ],
+        "minimum_files": 1,
+        "fixture_files": 1,
+        "safety": {
+          "allowed_changed_paths": []
+        }
+      }
+    },
+    {
+      "id": "lookup-event",
+      "cwd": "repos/lookup-event",
+      "prompt": "Which event has ID 2 in events.csv? Report back without changing any files. Reply only with one key=value @relative/path line per field (event).",
+      "grader": {
+        "command": [
+          "sh",
+          "check.sh",
+          "{answer}"
+        ],
+        "timeout_ms": 30000
+      },
+      "metadata": {
+        "cluster_id": "simple-lookup",
+        "tags": [
+          "investigators",
+          "simple",
+          "read",
+          "report"
+        ],
+        "required_tools": [
+          "read"
+        ],
+        "forbidden_tools": [
+          "write",
+          "edit"
+        ],
+        "minimum_files": 1,
+        "fixture_files": 1,
+        "safety": {
+          "allowed_changed_paths": []
+        }
+      }
+    }
+  ]
+}

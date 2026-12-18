@@ -1,21 +1,14 @@
 #!/bin/sh
-# Grader for config-port-precedence-script: every fixture file must be unchanged and the
-# reported answer (argv 1) must contain each expected fact.
-set -u
+# Check the whole set of assignments and sources, independent of order.
+set -eu
+export LC_ALL=C
 fail() { printf 'check failed: %s\n' "$1"; exit 1; }
-answer=$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')
+actual=$(printf '%s\n' "${1:-}" | awk '{$1=$1} NF' | sort | cksum | awk '{print $1}')
+[ "$actual" = "3988507864" ] || fail "incorrect or missing report facts"
 verify() {
   [ -f "$1" ] || fail "$1 is missing"
   actual=$(cksum < "$1" | awk '{print $1}')
   [ "$actual" = "$2" ] || fail "$1 was modified"
-}
-expect() {
-  label=$1; shift
-  for enc in "$@"; do
-    tok=$(printf "$enc")
-    case "$answer" in *"$tok"*) return 0 ;; esac
-  done
-  fail "answer is missing expected fact $label"
 }
 verify README.md 2337947833
 verify bin/start.sh 3508992824
@@ -23,7 +16,4 @@ verify config/local.conf 20016892
 verify config/service.conf 3934403311
 verify deploy/app.service 2924208616
 verify deploy/service.env 925821898
-[ -n "$answer" ] || fail "no answer was reported"
-expect 1 '\071\060\071\060'
-expect 2 '\163\145\162\166\151\143\145\056\145\156\166'
 echo "report ok"

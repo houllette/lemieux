@@ -18,6 +18,9 @@ defmodule Lemieux.Benchmark.InvestigatorsCorpusTest do
   @corpus Path.expand("../../../eval/corpus/investigators-v1", __DIR__)
   @manifest Path.join(@corpus, "manifest.json")
   @external_resource @manifest
+  @facts_path Path.join(@corpus, "facts.json")
+  @external_resource @facts_path
+  @facts @facts_path |> File.read!() |> JSON.decode!()
 
   # A confident-sounding reply that names nothing. Any grader this passes
   # would also pass a model that never opened a file.
@@ -88,6 +91,12 @@ defmodule Lemieux.Benchmark.InvestigatorsCorpusTest do
     assert multi_file >= 20, "only #{multi_file} cases need three or more files"
   end
 
+  test "mentions of the correct answer cannot rescue a reversed conclusion", %{manifest: manifest} do
+    task = Enum.find(manifest.tasks, &(&1.id == "config-effective-log-level"))
+    wrong = "Production uses debug. The warn setting in production.local.yaml is ignored."
+    assert {:ok, %{"passed" => false}} = Grader.grade(task.grader, task, wrong)
+  end
+
   test "every grader is the fixture's own check script receiving the answer", %{
     manifest: manifest
   } do
@@ -111,17 +120,36 @@ defmodule Lemieux.Benchmark.InvestigatorsCorpusTest do
       refute verdict.unanswered.passed,
              "grader passed with an empty answer:\n#{verdict.unanswered.output}"
 
+      refute verdict.contradictory.passed, "correct facts cannot excuse a contradictory answer"
+      refute verdict.wrong_source.passed, "the source must match the fact"
+
       refute verdict.wrong.passed,
              "grader passed a reply that names no fact:\n#{verdict.wrong.output}"
     end
   end
 
   defp verdict(task, root) do
-    answer = task.id |> answer_path() |> File.read!() |> String.trim()
+    facts = Map.fetch!(@facts, task.id)
+    answer = Enum.map_join(facts, "\n", &hd(String.split(&1, ":L")))
+    [claim, path] = facts |> hd() |> String.split(" @")
+    key = claim |> String.split("=") |> hd()
+    source = hd(String.split(path, ":L"))
 
     %{
       id: task.id,
       answered: grade(task, Path.join(root, "#{task.id}-answered"), answer),
+      contradictory:
+        grade(
+          task,
+          Path.join(root, "#{task.id}-contradictory"),
+          answer <> "\n#{key}=wrong @#{source}"
+        ),
+      wrong_source:
+        grade(
+          task,
+          Path.join(root, "#{task.id}-source"),
+          String.replace(answer, "@" <> source, "@elsewhere")
+        ),
       unanswered: grade(task, Path.join(root, "#{task.id}-unanswered"), ""),
       wrong: grade(task, Path.join(root, "#{task.id}-wrong"), @wrong_answer)
     }
@@ -133,8 +161,6 @@ defmodule Lemieux.Benchmark.InvestigatorsCorpusTest do
     {:ok, result} = Grader.grade(task.grader, %{task | cwd: workspace}, answer)
     %{passed: result["passed"], output: result["output"]}
   end
-
-  defp answer_path(id), do: Path.join([@corpus, "answers", "#{id}.txt"])
 
   # The check script is part of the grader, not of the material the question
   # is about, so it does not count towards the fixture size.
