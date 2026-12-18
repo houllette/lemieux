@@ -101,7 +101,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
       |> Choices.selected(model)
     end
 
-    defp sync_event(state, {:tools_changed, _old, names}), do: Choices.elixir_mode(state, names)
+    defp sync_event(state, {:tools_changed, _old, names}) do
+      state
+      |> Choices.elixir_mode(names)
+      |> Choices.put_tool_statuses(Session.tool_status(state.session))
+    end
 
     defp sync_event(
            state,

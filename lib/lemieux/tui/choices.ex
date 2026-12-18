@@ -52,11 +52,28 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec put_tool_statuses(TUI.t(), [Session.tool_status()]) :: TUI.t()
-    def put_tool_statuses(state, statuses),
-      do:
+    def put_tool_statuses(state, statuses) do
+      previous = tool_statuses(state)
+      state = install_tool_statuses(state, statuses)
+
+      # Catalog.models/1 requires tool support exactly when at least one
+      # tool is enabled. Changing between two nonempty sets costs no lookup.
+      if state.catalog.choice_model && enabled?(previous) != enabled?(statuses) do
+        provider = ModelSpec.provider(state.conversation.model)
+        lists = model_lists(state.session, provider)
+        catalog = %{state.catalog | models_by_provider: lists.models_by_provider}
+        %{state | catalog: CatalogState.merge(catalog, provider, lists.providers, lists.models)}
+      else
         state
-        |> put_in([Access.key!(:tool_choices), :statuses], statuses)
-        |> ToolsPanel.sync()
+      end
+    end
+
+    defp enabled?(statuses), do: Enum.any?(statuses, & &1.enabled?)
+
+    @doc false
+    @spec install_tool_statuses(state :: TUI.t(), statuses :: [Session.tool_status()]) :: TUI.t()
+    def install_tool_statuses(state, statuses),
+      do: state |> put_in([Access.key!(:tool_choices), :statuses], statuses) |> ToolsPanel.sync()
 
     # `/mcp remove` and `/mcp reconnect` take a configured server's name, and
     # nobody types one from memory. Kept in the catalog with the other menu
@@ -72,6 +89,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec catalog(session :: pid(), provider :: String.t() | nil) :: map()
     def catalog(session, provider) do
+      Map.put(model_lists(session, provider), :model_metadata, Session.model_metadata(session))
+    end
+
+    defp model_lists(session, provider) do
       models = Session.available_models(session)
       grouped = Enum.group_by(models, &ModelSpec.provider/1)
 
@@ -79,8 +100,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         models_by_provider: grouped,
         providers:
           models |> Enum.map(&ModelSpec.provider/1) |> Enum.reject(&is_nil/1) |> Enum.uniq(),
-        models: if(provider, do: Map.get(grouped, provider, []), else: models),
-        model_metadata: Session.model_metadata(session)
+        models: if(provider, do: Map.get(grouped, provider, []), else: models)
       }
     end
 

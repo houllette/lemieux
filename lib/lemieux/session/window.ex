@@ -47,8 +47,10 @@ defmodule Lemieux.Session.Window do
   def refresh(%{provider: provider, model: model} = state) do
     cancel_lookup(state)
 
+    # The session traps exits. Link the worker so a killed session cannot
+    # strand a daemon request after its timeout owner disappears.
     task =
-      Task.Supervisor.async_nolink(Sup.task_supervisor(state.supervisor), fn ->
+      Task.Supervisor.async(Sup.task_supervisor(state.supervisor), fn ->
         Provider.context_window(provider, model)
       end)
 

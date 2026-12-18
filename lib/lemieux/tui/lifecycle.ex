@@ -757,7 +757,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           idle_turn: Turn.idle_turn(),
           history_limit: History.limit()
         })
-        |> Choices.put_tool_statuses(details.tool_statuses)
+        |> Choices.install_tool_statuses(details.tool_statuses)
         |> put_in([Access.key!(:tool_choices), :elixir], details.elixir)
         |> session_view(details)
         |> MCPStatus.watch()

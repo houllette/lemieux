@@ -6,16 +6,21 @@ defmodule Lemieux.TUI.PickerTest do
   alias Lemieux.Clock.Manual
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
+  alias Lemieux.Tools.Read
   alias Lemieux.TUI
+  alias LemieuxTest.Sync
 
   defmodule Catalog do
     @moduledoc false
     @behaviour Lemieux.Provider
 
     @impl true
-    def available_models(owner, _opts) do
+    def available_models(owner, opts) do
       send(owner, :listed)
-      ["local:one", "cloud:one", "cloud:two"]
+
+      if opts[:require][:tools],
+        do: ["local:one", "cloud:two"],
+        else: ["local:one", "cloud:one", "cloud:two"]
     end
 
     @impl true
@@ -76,12 +81,7 @@ defmodule Lemieux.TUI.PickerTest do
   test "one catalog serves all three pickers while slow window lookups are outstanding", %{
     session: session
   } do
-    start = fn ->
-      :ok = Session.subscribe(session, self())
-      {:ok, session}
-    end
-
-    app = start_supervised!({TUI, test_mode: {80, 24}, name: nil, start: start})
+    app = screen_with_session(session)
     assert state(app).catalog.models == ["local:one"]
     assert_received :listed
     assert_received :metadata
@@ -146,6 +146,58 @@ defmodule Lemieux.TUI.PickerTest do
     assert_receive {:lemieux, _, {:context, %{window: 20_000}}}
     assert Session.snapshot(session).status == :idle
     refute_received {:request, _}
+  end
+
+  test "killing the session stops the outstanding metadata request", %{session: session} do
+    assert {:ok, "cloud:one"} = Session.set_model(session, "cloud:one")
+    assert_receive {:lookup, "cloud:one", worker}
+    on_exit(fn -> Process.exit(worker, :kill) end)
+    monitor = Process.monitor(worker)
+    Process.exit(session, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}
+  end
+
+  test "a superseded reply cannot set the window after switching away and back", %{
+    session: session
+  } do
+    assert {:ok, "cloud:one"} = Session.set_model(session, "cloud:one")
+    assert_receive {:lookup, "cloud:one", first}
+    old_ref = :sys.get_state(session).window_lookup.task.ref
+    assert {:ok, "cloud:two"} = Session.set_model(session, "cloud:two")
+    assert {:ok, "cloud:one"} = Session.set_model(session, "cloud:one")
+    assert_receive {:lookup, "cloud:one", current}
+    refute first == current
+    send(session, {old_ref, 12_345})
+    send(session, {:window_timeout, old_ref})
+    assert Session.snapshot(session).context.window == nil
+    send(current, {:window, 32_000})
+    assert_receive {:lemieux, _, {:context, %{window: 32_000}}}
+    assert Session.snapshot(session).context.window == 32_000
+  end
+
+  test "adding tools replaces the chat-only catalog before a provider switch", %{session: session} do
+    app = screen_with_session(session)
+    assert state(app).catalog.models_by_provider["cloud"] == ["cloud:one", "cloud:two"]
+    assert_received :listed
+    assert_received :metadata
+    assert {:ok, ["read"]} = Session.set_tools(session, [Read])
+    :ok = Sync.state(app, &(&1.user_state.catalog.models_by_provider["cloud"] == ["cloud:two"]))
+    assert_received :listed
+    assert select(app, "/provider cloud").conversation.model == "cloud:two"
+    assert_receive {:lookup, "cloud:two", worker}
+    send(worker, {:window, 40_000})
+    assert_receive {:lemieux, _, {:context, %{window: 40_000}}}
+    refute_received :listed
+    refute_received :metadata
+  end
+
+  defp screen_with_session(session) do
+    start = fn ->
+      :ok = Session.subscribe(session, self())
+      {:ok, session}
+    end
+
+    start_supervised!({TUI, test_mode: {80, 24}, name: nil, start: start})
   end
 
   defp state(app), do: :sys.get_state(app).user_state
