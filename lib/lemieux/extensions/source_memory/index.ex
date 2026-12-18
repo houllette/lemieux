@@ -162,6 +162,19 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
     if id?(scope), do: GenServer.call(index, {:list, scope}), else: {:error, :invalid_scope}
   end
 
+  @doc false
+  @spec references(
+          index :: server(),
+          origin :: String.t(),
+          scope :: String.t(),
+          revision :: String.t() | nil
+        ) :: {:ok, map()} | {:error, :invalid_query}
+  def references(index, origin, scope, revision) do
+    if id?(origin) and id?(scope) and optional_id?(revision),
+      do: GenServer.call(index, {:references, origin, scope, revision}),
+      else: {:error, :invalid_query}
+  end
+
   @doc """
   Withdraws one indexed source in its grant. A successful call survives
   identical redelivery. A missing source returns `{:error, :not_found}`.
@@ -262,6 +275,40 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
 
     {:reply, {:ok, Enum.sort_by(rows, &{&1["key"], &1["entry_id"]})}, state}
   end
+
+  # A summary depends on the original entries it could read. Returning only
+  # live heads would make a withdrawn entry indistinguishable from an ordinary
+  # message. Return opaque refusals for those IDs, never another grant's data.
+  def handle_call({:references, origin, scope, revision}, _from, state) do
+    now = System.system_time(:second)
+
+    current =
+      for {^scope, key} <- Map.keys(state.heads),
+          {:ok, row} <- [select(state, scope, key, revision, now)],
+          into: %{},
+          do: {key, row["entry_id"]}
+
+    references =
+      Enum.reduce(state.rows, %{}, fn {{grant, key, id}, row}, acc ->
+        cond do
+          row["session_id"] != origin and not (grant == scope and is_nil(row["session_id"])) ->
+            acc
+
+          grant != scope or current[key] != id ->
+            Map.put(acc, id, :withheld)
+
+          true ->
+            ref = Map.take(row, ~w(key entry_id revision))
+
+            Map.update(acc, id, [ref], &add_reference(&1, ref))
+        end
+      end)
+
+    {:reply, {:ok, references}, state}
+  end
+
+  defp add_reference(:withheld, _), do: :withheld
+  defp add_reference(refs, ref), do: [ref | refs]
 
   defp select(state, scope, key, revision, now) do
     heads = Map.get(state.heads, {scope, key}, MapSet.new())

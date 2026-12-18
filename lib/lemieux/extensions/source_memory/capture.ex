@@ -84,8 +84,27 @@ defmodule Lemieux.Extensions.SourceMemory.Capture do
           workspace_revision :: String.t() | nil
         ) ::
           {:ok, [Index.evidence()]} | {:error, atom()}
-  def lookup(worker, through, scope, keys, revision) when is_map(through),
-    do: GenServer.call(worker, {:lookup, through, scope, keys, revision})
+  def lookup(worker, through, scope, keys, revision) when is_map(through) do
+    with {:ok, index} <- GenServer.call(worker, {:index, through}),
+         {:ok, rows} <- Index.lookup(index, scope, keys, revision) do
+      if Enum.all?(rows, &Map.has_key?(through, &1["session_id"])),
+        do: {:ok, rows},
+        else: {:error, :not_found}
+    end
+  end
+
+  @doc false
+  @spec references(
+          worker :: GenServer.server(),
+          origin :: String.t(),
+          through :: integer(),
+          scope :: String.t(),
+          revision :: String.t() | nil
+        ) :: {:ok, map()} | {:error, atom()}
+  def references(worker, origin, through, scope, revision) do
+    with {:ok, index} <- GenServer.call(worker, {:index, %{origin => through}}),
+         do: Index.references(index, origin, scope, revision)
+  end
 
   @doc "Replays an authorized source's missing entries and returns the acknowledged sequence."
   @spec recover(worker :: GenServer.server(), session :: Store.session_id()) ::
@@ -163,16 +182,10 @@ defmodule Lemieux.Extensions.SourceMemory.Capture do
     {:reply, position, state}
   end
 
-  def handle_call({:lookup, through, scope, keys, revision}, _from, state) do
-    result =
-      with true <- complete?(state, through) or {:error, :capture_pending},
-           {:ok, rows} <- Index.lookup(state.index, scope, keys, revision) do
-        if Enum.all?(rows, &Map.has_key?(through, &1["session_id"])),
-          do: {:ok, rows},
-          else: {:error, :not_found}
-      end
-
-    {:reply, result, state}
+  def handle_call({:index, through}, _from, state) do
+    if complete?(state, through),
+      do: {:reply, {:ok, state.index}, state},
+      else: {:reply, {:error, :capture_pending}, state}
   end
 
   def handle_call({:release, session}, _from, state),

@@ -68,6 +68,7 @@ defmodule Lemieux.Session.Requests do
     state = state |> Recovery.drain_steers() |> Questions.drain()
 
     entries = Core.behavior_entries(state)
+    {system, sendable} = Compacting.render(state, entries, request_opts(state))
 
     # Both halves come from the same list, so a resumed session and a live one
     # build the same request from the same transcript — which is the property
@@ -75,8 +76,8 @@ defmodule Lemieux.Session.Requests do
     request = %Request{
       model: state.model,
       context: %{execution: state.execution},
-      system: Compacting.with_summary(state, entries),
-      entries: Compacting.sendable(state, entries, request_opts(state)),
+      system: system,
+      entries: sendable,
       tools: state.tools,
       params: state.params,
       output_schema: state.output_schema
