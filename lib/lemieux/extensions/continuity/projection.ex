@@ -2,13 +2,13 @@ defmodule Lemieux.Extensions.Continuity.Projection do
   @moduledoc false
 
   alias Lemieux.{Contract, Entry, RequestSnapshot}
-  alias Lemieux.Extensions.Continuity.Dependencies
+  alias Lemieux.Extensions.Continuity.{Dependencies, Redaction}
+  alias Lemieux.Extensions.SourceMemory
   alias Lemieux.Extensions.SourceMemory.Capture
   alias Lemieux.RepositoryContext.Worker
 
   @max_sources 128
   @version 1
-  @withheld "[Historical evidence withheld]"
 
   @type t :: %{
           refs: map(),
@@ -37,7 +37,10 @@ defmodule Lemieux.Extensions.Continuity.Projection do
     with {:ok, {:ok, grant, captured}} <- authorized(policy, context),
          {:ok, refs} <- Dependencies.collect(recent, context.session_id, captured) do
       view = %{base | refs: refs, grant: grant}
-      %{view | previous: previous(recent, view)}
+      {previous, summaries} = history(entries, view)
+      refs = link_results(recent, view)
+      linked = Dependencies.link_answers(recent, refs, summaries)
+      %{view | refs: linked, previous: previous}
     else
       _unavailable -> base
     end
@@ -48,51 +51,70 @@ defmodule Lemieux.Extensions.Continuity.Projection do
 
     Worker.run(
       fn ->
-        with {:ok, scope, epoch, revision} <- authorize.(id),
-             true <-
-               valid_id?(scope) and valid_id?(epoch) and (is_nil(revision) or valid_id?(revision)),
+        with {:ok, scope, epoch, revision} = binding <- authorize.(id),
+             true <- SourceMemory.valid_grant?(binding),
              {:ok, refs} <- captured(capture, id, through, scope, revision) do
           grant = Contract.sha256(JSON.encode!([id, scope, epoch, not is_nil(capture)]))
           {:ok, grant, refs}
+        else
+          _ -> :unavailable
         end
       end,
       timeout
     )
   end
 
-  defp valid_id?(id), do: is_binary(id) and byte_size(id) in 1..256 and String.valid?(id)
-
   defp captured(nil, _, _, _, _), do: {:ok, %{}}
 
   defp captured(worker, id, through, scope, revision),
     do: Capture.references(worker, id, through, scope, revision)
 
-  defp previous(recent, view) do
-    with %{type: :compaction, payload: cut} <-
-           Enum.find(recent, &(&1.type in [:fork, :compaction])),
-         %{"summary" => text, "request_id" => request, "provenance" => provenance}
-         when is_binary(text) and is_binary(request) <- cut,
-         :ok <- Contract.verify_digest(cut, "provenance_sha256"),
-         true <- valid_manifest?(provenance, view),
-         true <- known_request?(recent, request, provenance["generator"]) do
-      cut
+  # Validate the chain in commit order. A new, independent summary after a
+  # refusal can start again. A summary claiming a parent has to carry every
+  # dependency of that immediately preceding, verified cut.
+  defp history(entries, view) do
+    requests =
+      for %{type: :request, payload: %{"kind" => "compaction", "id" => id} = request} <- entries,
+          into: %{},
+          do: {id, request}
+
+    Enum.reduce(entries, {nil, %{}}, fn
+      %{type: :fork}, _ ->
+        {nil, %{}}
+
+      %{type: :compaction, payload: cut}, {previous, summaries} ->
+        check_cut(cut, view, requests[cut["request_id"]], previous, summaries)
+
+      _, acc ->
+        acc
+    end)
+  end
+
+  defp check_cut(cut, view, request, previous, summaries) do
+    manifest = cut["provenance"]
+
+    if is_binary(cut["summary"]) and is_binary(cut["from"]) and is_binary(cut["to"]) and
+         Contract.verify_digest(cut, "provenance_sha256") == :ok and
+         valid_manifest?(manifest, view) and inherited?(manifest, previous) and
+         known_request?(request, cut["to"], manifest["generator"]) do
+      {cut, Map.put(summaries, cut["request_id"], manifest["sources"])}
     else
-      _ -> nil
+      {nil, summaries}
     end
   end
 
-  defp known_request?(entries, id, model) do
-    Enum.any?(entries, fn
-      %{
-        type: :request,
-        payload: %{"kind" => "compaction", "id" => ^id, "model" => ^model} = request
-      } ->
-        RequestSnapshot.verify(request) == :ok
+  defp inherited?(%{"previous" => nil}, _), do: true
 
-      _ ->
-        false
-    end)
-  end
+  defp inherited?(%{"previous" => id, "sources" => sources}, %{"request_id" => id} = prior),
+    do: prior["provenance"]["sources"] -- sources == []
+
+  defp inherited?(_, _), do: false
+
+  defp known_request?(%{"model" => model, "entry_ids" => ids} = request, last, model)
+       when is_list(ids),
+       do: List.last(ids) == last <> "-summarise" and RequestSnapshot.verify(request) == :ok
+
+  defp known_request?(_, _, _), do: false
 
   defp valid_manifest?(
          %{
@@ -155,28 +177,37 @@ defmodule Lemieux.Extensions.Continuity.Projection do
     do: %{e | payload: %{}}
 
   defp project(view, %{type: type} = entry) when type in [:user, :tool_result, :assistant] do
-    if withheld?(view, entry), do: redact(entry), else: entry
+    if withheld?(view, entry), do: Redaction.replace(entry), else: entry
   end
 
   defp project(_, entry), do: entry
 
   defp withheld?(%{grant: nil, prompt: id}, entry), do: entry.id != id
 
-  defp withheld?(view, entry) do
-    view.refs[entry.id] == :withheld or derived_withheld?(view, entry)
-  end
+  defp withheld?(view, entry), do: view.refs[entry.id] == :withheld
 
-  defp derived_withheld?(view, %{type: :tool_result, payload: payload}) do
-    if payload["name"] == "agent_memory" or
-         get_in(payload, ["metadata", "evidence_origin"]) == "derived" do
-      rows = citations(payload)
-      rows == [] or Enum.any?(rows, &(not current?(view, &1)))
-    else
-      false
+  # A model can quote a tool result even when the original user message
+  # already fell outside the tail. Attach those dependencies to the result
+  # before walking the requests that consumed it.
+  defp link_results(recent, view) do
+    for %{type: :tool_result, id: id, payload: payload} <- recent,
+        payload["name"] == "agent_memory" or
+          get_in(payload, ["metadata", "evidence_origin"]) == "derived",
+        reduce: view.refs do
+      refs -> Map.put_new(refs, id, result_refs(view, payload))
     end
   end
 
-  defp derived_withheld?(_, _), do: false
+  defp result_refs(_, %{"name" => "agent_memory", "structured_content" => %{"action" => action}})
+       when action in ["record", "forget", "list"], do: []
+
+  defp result_refs(view, payload) do
+    rows = citations(payload)
+
+    if rows != [] and Enum.all?(rows, &current?(view, &1)),
+      do: Enum.flat_map(rows, &view.refs[&1["entry_id"]]),
+      else: :withheld
+  end
 
   defp current?(view, %{"entry_id" => id, "key" => key, "revision" => revision}) do
     Enum.any?(List.wrap(view.refs[id]), &match?(%{"key" => ^key, "revision" => ^revision}, &1))
@@ -189,23 +220,6 @@ defmodule Lemieux.Extensions.Continuity.Projection do
   defp citations(_), do: []
 
   defp dependencies(view, entry) do
-    ids = [entry.id | for(%{"entry_id" => id} <- citations(entry.payload), do: id)]
-    for id <- ids, ref when is_map(ref) <- List.wrap(view.refs[id]), do: ref
-  end
-
-  defp redact(%{type: :user} = entry), do: %{entry | payload: %{"text" => @withheld}}
-
-  defp redact(%{type: :tool_result} = entry) do
-    payload = Map.take(entry.payload, ~w(name call_id error))
-    %{entry | payload: Map.put(payload, "output", @withheld)}
-  end
-
-  defp redact(%{type: :assistant} = entry) do
-    calls = for call <- entry.payload["tool_calls"] || [], do: Map.put(call, "arguments", %{})
-
-    %{
-      entry
-      | payload: %{"content" => [%{"type" => "text", "text" => @withheld}], "tool_calls" => calls}
-    }
+    for ref when is_map(ref) <- List.wrap(view.refs[entry.id]), do: ref
   end
 end

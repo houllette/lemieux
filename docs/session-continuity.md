@@ -29,7 +29,9 @@ different scopes for material with different readers. Bind the current
 permission epoch and workspace revision before selecting anything. Rotate
 the epoch on access changes. Never accept a scope from model arguments.
 
-The proposed mount for a passive session is
+For passive capture and recall, mount `Continuity` after choosing the
+compaction strategy. The host owns the supervisor and both callbacks that
+decide what to keep and what to disclose.
 
 ```elixir
 children = [
@@ -39,26 +41,57 @@ children = [
    tools: ["read"]}
 ]
 
+{:ok, supervisor} = Supervisor.start_link(children, strategy: :rest_for_one)
+
 {:ok, harness} =
   Lemieux.Harness.assemble(base, [
     {Lemieux.Extensions.Continuity,
-     capture: MyCapture, authorize: &Host.authorize/1, focus: &Host.focus/2}
+     capture: MyCapture, authorize: &Host.authorize/1, focus: &Host.focus/2,
+     max_bytes: 2048, max_tokens: 1024, timeout_ms: 150}
   ])
 ```
 
-- Supervise the index and subscriber in the host. Pass the subscriber pid to
-  the session. Live capture uses committed `{:entry, entry}` events. Subscribe
-  before recovery. Reconcile lost delivery with `Capture.recover/2`, then
-  check `Capture.ready?/2` against the writer's committed position. A cursor
-  acknowledges a contiguous prefix, including explicit skips. On a gap,
-  policy error, capacity error or interrupted write, affected reads wait for
-  recovery or abstain. Unsubscribe and release the cursor on detach.
+Pass `harness: harness, subscriber: Process.whereis(MyCapture)` when starting
+or resuming the session. Use a private POSIX directory for `private_path`.
+Omit `:path` for an in-memory index. Restart the subscriber with the index
+so a replacement projection cannot inherit an old readiness cursor.
+After a restart, subscribe the new pid to each authorized live writer
+**before** recovery. On resume, recover the existing prefix before the first
+request. The host can do the same for a suspected delivery gap.
+
+```elixir
+alias Lemieux.Extensions.SourceMemory.Capture
+
+worker = Process.whereis(MyCapture)
+:ok = Lemieux.Session.subscribe(session, worker)
+{:ok, _through} = Capture.recover(worker, session_id)
+true = Capture.ready?(worker, %{session_id => committed_seq})
+```
+
+Live capture consumes the session's persisted `{:entry, entry}` notifications.
+The cursor acknowledges a contiguous prefix including skips. A gap, policy
+error, capacity error or interrupted write keeps affected reads pending.
+Use `Capture.ready?/2` or `Capture.lookup/5` with the writer's committed
+sequence, never the worker's own cursor. A cursor can be behind a correction
+the writer already committed. Continuity passes this position automatically.
+On detach call `Lemieux.Session.unsubscribe(session, worker)` and then
+`Capture.release(worker, session_id)`. The host stops the supervisor when it
+no longer needs the projection.
+
+## Approval and disclosure
+
 - Approval receives the origin and committed entry. Return `:skip`,
   `{:error, reason}` or `{:keep, scope, attributes}`. Keep approval stable on
   replay. Record consent changes and disabled intervals in host policy so a
   rebuild cannot admit previously skipped text. Corrections name the displaced
   entry IDs. Withdrawal leaves a tombstone. A volatile projection needs an
   independent durable withdrawal ledger before it can be rebuilt.
+  For example, keep only the authorized occurrence with
+  `{:keep, scope, %{key: "job.17.format", excerpt: "For job 17 use amber", range: [0, 20]}}`.
+  Offsets and lengths count bytes. A correction adds `supersedes: [prior_entry_id]`.
+  Use `Lemieux.Extensions.SourceMemory.Index.forget(MyIndex, scope, entry_id)`
+  even when admissions are disabled. Separately withdraw a decision that
+  was also recorded through `Memory`.
 - External streams use the same immutable entries. The host reconciles fragments
   and supplies a canonical ID, commit sequence, occurrence time and verified
   attribution. Arrival order and timestamps cannot resolve corrections. Only
@@ -66,7 +99,12 @@ children = [
   prompts, interim speech, unplayed output, assistant messages and summaries
   confer no user authority. A successful allowlisted tool can support an
   observation tied to a workspace revision. Read current job status from the
-  host. Historical observations cannot authorize actions.
+  host. Historical observations cannot authorize actions. Set
+  `external: true` on the subscriber for a host-reconciled stream. Supply
+  `"canonical" => true`, `"attribution" => "user"` or `"tool"` and an explicit
+  list of `"authored_ranges"` for user entries in their metadata. Use
+  `tools: []` for decisions alone. Omitting `:tools` preserves the existing
+  host allowlist in `:approve`.
 - `authorize.(session_id)` returns `{:ok, scope, epoch, workspace_revision}`
   (revision may be `nil`), `:deny` or an error. Use a bounded local view.
   Compaction runs in the session process. Calling the session from a validity
@@ -80,6 +118,19 @@ children = [
   questions. A host can mount only the summary policy by omitting focus and
   explicit keys. Supplying `recall_keys` selects an exclusive batch of up to
   eight exact keys. `required: true` blocks the affected dispatch on any miss.
+  Optionally pin `recall_revisions` in the same order. The context contains
+  `:session_id`, `:scope`, `:epoch` and `:workspace_revision`. A selector
+  receives only a single authored query up to 1,024 bytes. Never infer focus
+  from a bare task number. Recheck the host's authenticated active reference.
+  Selection and fetch must agree on the same grant.
+
+Pass `agent_memory: [mode: :session]` inside the extension to offer the
+existing model-selected tool. Separate mounts are rejected in either order.
+Session keys resolve against the captured index when configured, otherwise
+against session memory. An explicit project batch inside `:agent_memory`
+is exclusive with top-level keys and takes priority over focus. A combined
+mount keeps the stricter budgets and the tool's access checks. Automatic
+project search remains a separate AgentMemory configuration.
 
 ## Dispatch and revocation
 
@@ -93,30 +144,52 @@ redaction from a cut. Ask `Session.summarized_entry_ids/2` for positive evidence
 Model-selected learning retains its separate dispatched-source audit. A combined
 mount has one planner and one input allowance.
 
-Charge added encoded bytes, a conservative token bound and a host-priced cost
-bound under one deadline. The session's ordinary admission checks still apply
+The default added-input allowance is 2,048 encoded bytes for focus and 16,384
+for an explicit batch. Set `:max_bytes` up to 65,536. `:max_tokens` counts one
+token per added byte conservatively. For a cost ceiling, supply both
+`:max_cost_usd` and the host's `:input_usd_per_million` tokens. The tightest
+limit wins. The 150 ms default deadline starts before projection and includes
+the preceding preparation hooks, authorization, selection and lookup.
+The session's ordinary admission checks still apply
 to the final request. Optional failures add zero bytes. Receipt persistence
 failure denies dispatch. Check the preparation receipt against the final
 request's audited digests with `Memory.receipt/3` or
 `SourceMemory.delivered?/2`. A proposal can be removed by another hook.
-Record identifiers, revisions, outcome, latency and size without excerpts.
+Use `Memory.receipt(session, request_id, "continuity.recall")` to read
+delivery, identifiers, revisions, reason, latency and size without excerpts.
+Other mounts keep their own receipt namespaces.
 
 Revocation applies at the next request's validity check, including a retry.
 An already dispatched provider request cannot be recalled. Wrap the existing
 compaction strategy to check the visible tail and the previous summary for
 ordinary requests **and** the summarizer. Keep a bounded manifest with each
 managed cut, including inherited dependencies, policy, generator, request
-and source revisions. Withhold an unverifiable summary in full. Revalidate
+and source revisions. The manifest holds at most 128 distinct dependencies
+and 65,536 encoded bytes. Withhold an unverifiable summary in full. Revalidate
 saved inputs after backoff and check again before accepting a late result.
 Leave original transcripts, prior requests, answers, logs and backups under
 their own retention controls.
+
+With focus or explicit keys, the ordinary prompt omits summaries that
+depend on managed evidence. A summary can paraphrase a constraint or repeat
+it verbatim. Including it before selection would bypass abstention and the
+allowance. The next authorized summarizer can still use a valid summary.
+Independent summaries and summary-only configurations keep the strategy's
+ordinary framing. A withdrawn message is replaced as a whole while retaining
+its entry ID and any tool-call pairing. This can withhold other information in
+the same message. Split material with different disclosure rules at capture.
 
 ## Alternatives and compatibility
 
 A preparation hook alone misses the summarizer. Invalidating every summary
 after every edit destroys unrelated work. Matching words in generated prose
 misses paraphrases. Track the inputs to derivation instead. Keep any new
-compaction callback optional and independent of memory policy. A host that
+compaction callback optional and independent of memory policy. Existing
+strategies need no changes. The optional `snapshot/3` and `prepare_summary/2`
+callbacks bind a view and validate an in-flight cut. On first opt-in, recover
+the source index before serving requests. Old summaries lack verifiable
+provenance and are withheld. Existing version 1 index documents remain
+readable without rewriting them. A host that
 removes the extension returns to the original projection semantics, including
 historical summaries. Clear the context or start a fresh session before a
 rollback if that history cannot be disclosed.

@@ -33,7 +33,13 @@ defmodule LemieuxTest.ContinuityFixtures do
     provider = Scripted.new(script)
     {extensions, opts} = Keyword.pop(opts, :extensions, [])
     {base, opts} = Keyword.pop(opts, :base, Harness.new(tools: []))
+    {after_hook, opts} = Keyword.pop(opts, :after_hook)
     {:ok, harness} = Harness.assemble(base, extensions)
+
+    harness =
+      if after_hook,
+        do: Harness.append_hooks(harness, prepare_next_turn: after_hook),
+        else: harness
 
     options =
       Keyword.merge(

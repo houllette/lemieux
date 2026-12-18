@@ -11,7 +11,11 @@ defmodule Lemieux.Extensions.Continuity.Strategy do
         do: module.snapshot(state, own_history(entries), context),
         else: state
 
-    %{strategy: {module, inner}, view: Projection.new(policy, entries, context)}
+    %{
+      strategy: {module, inner},
+      view: Projection.new(policy, entries, context),
+      focused?: not is_nil(policy.focus) or policy.keys != []
+    }
   end
 
   @impl true
@@ -55,6 +59,21 @@ defmodule Lemieux.Extensions.Continuity.Strategy do
     do: module.instructions(state, previous, opts)
 
   @impl true
+  # A derived summary can quote a source verbatim or paraphrase it. With a
+  # task selector, inserting the summary before selection would bypass both
+  # abstention and the evidence allowance. It remains available to the next
+  # authorized summarizer. Independent summaries keep their usual framing.
+  def with_summary(
+        %{
+          focused?: true,
+          view: %{previous: %{"provenance" => %{"sources" => [_ | _]}}},
+          strategy: {module, state}
+        },
+        system,
+        _summary
+      ),
+      do: module.with_summary(state, system, nil)
+
   def with_summary(%{strategy: {module, state}}, system, summary),
     do: module.with_summary(state, system, summary)
 

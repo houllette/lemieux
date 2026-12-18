@@ -5,7 +5,10 @@ defmodule Lemieux.Extensions.Continuity.CompactionTest do
 
   alias Lemieux.Clock.Manual
   alias Lemieux.Compaction
+  alias Lemieux.Contract
+  alias Lemieux.Extensions.AgentMemory.Storage
   alias Lemieux.Extensions.Continuity
+  alias Lemieux.Extensions.Continuity.Projection
   alias Lemieux.Extensions.SourceMemory.{Capture, Index}
   alias Lemieux.Harness
   alias Lemieux.Memory
@@ -38,7 +41,9 @@ defmodule Lemieux.Extensions.Continuity.CompactionTest do
   end
 
   test "withdrawing the exact key removes the summary from resume and the next summarizer", c do
-    {session, provider} = managed(c, answers(4) ++ [Scripted.complete(c.summary)] ++ answers(1))
+    {session, provider} =
+      managed(c, answers(4) ++ [Scripted.complete(c.summary), Scripted.complete(c.original)])
+
     source = say(session, c.original)
     row = record(c, session, source)
     assert cut(session) == c.summary
@@ -47,6 +52,11 @@ defmodule Lemieux.Extensions.Continuity.CompactionTest do
     valid = List.last(Scripted.requests(provider))
     assert valid.system =~ c.summary
     refute Enum.any?(valid.entries, &(&1.id == source.id))
+
+    assert Enum.any?(
+             Session.snapshot(session).entries,
+             &(&1.type == :assistant and JSON.encode!(&1.payload) =~ c.original)
+           )
 
     [cut] = cuts(session)
     assert cut["request_id"] == List.last(summaries(session))["id"]
@@ -80,6 +90,24 @@ defmodule Lemieux.Extensions.Continuity.CompactionTest do
     {:ok, history} = Store.read(c.store, c.id)
     assert source in history
     assert Enum.any?(history, &(&1.type == :compaction and &1.payload == cut))
+  end
+
+  test "a redacted source does not retire answers generated after withdrawal", c do
+    {session, provider} =
+      managed(
+        c,
+        [Scripted.complete(c.original), Scripted.complete("Seats are available")] ++ answers(1)
+      )
+
+    source = say(session, c.original)
+    record(c, session, source)
+    assert :ok = withdraw(c, session, source)
+    say(session, c.unrelated)
+    say(session, "How many?")
+    last = List.last(Scripted.requests(provider))
+    refute input(last) =~ c.original
+    assert input(last) =~ "Seats are available"
+    GenServer.stop(session)
   end
 
   test "a second cut inherits dependencies and survives an unrelated edit but not a correction",
@@ -160,6 +188,59 @@ defmodule Lemieux.Extensions.Continuity.CompactionTest do
     GenServer.stop(resumed)
   end
 
+  test "a managed cut needs its complete manifest and original summarizer request", c do
+    {session, _} = managed(c, answers(4) ++ [Scripted.complete(c.summary)])
+    source = say(session, c.original)
+    record(c, session, source)
+    cut(session)
+    entries = Session.snapshot(session).entries
+    [cut] = cuts(session)
+    GenServer.stop(session)
+    {:ok, policy} = Continuity.init(authorize: fn _ -> {:ok, c.scope, "one", nil} end)
+    context = %{model: "test:scripted", session_id: c.id, through: List.last(entries).seq}
+    assert Projection.new(policy, entries, context).previous == cut
+    request = Enum.find(entries, &(&1.type == :request and &1.payload["kind"] == "compaction"))
+    assert Projection.new(policy, List.delete(entries, request), context).previous == nil
+
+    for damaged <- [
+          Map.delete(cut, "provenance"),
+          Map.put(cut, "summary", "rewritten"),
+          edit_cut(cut, ["provenance", "sources"], nil),
+          edit_cut(cut, ["provenance", "previous"], "missing"),
+          edit_cut(cut, ["to"], "missing")
+        ] do
+      copy =
+        Enum.map(entries, fn
+          %{type: :compaction} = entry -> %{entry | payload: damaged}
+          entry -> entry
+        end)
+
+      assert Projection.new(policy, copy, context).previous == nil
+    end
+  end
+
+  test "expiry after a successful cut invalidates it before the next dispatch", c do
+    {session, provider} = managed(c, answers(4) ++ [Scripted.complete(c.summary)] ++ answers(2))
+    source = say(session, c.original)
+    record(c, session, source)
+    cut(session)
+    say(session, c.task)
+    assert List.last(Scripted.requests(provider)).system =~ c.original
+
+    name = Storage.namespace(c.id)
+    {:ok, doc} = Session.document(session, name)
+    expired = put_in(doc.value, ["slots", c.key, "active", "expires_at"], 1)
+    assert {:ok, _} = Session.put_document(session, name, doc.revision, expired)
+    say(session, c.task)
+    refute input(List.last(Scripted.requests(provider))) =~ c.original
+    GenServer.stop(session)
+  end
+
+  defp edit_cut(cut, keys, value) do
+    changed = cut |> Map.delete("provenance_sha256") |> put_in(keys, value)
+    Map.put(changed, "provenance_sha256", Contract.digest(changed))
+  end
+
   test "a withdrawn visible source and its derived tool output are withheld without orphaning a call",
        c do
     args = %{"action" => "recall", "key" => c.key, "lifetime" => "session"}
@@ -234,6 +315,7 @@ defmodule Lemieux.Extensions.Continuity.CompactionTest do
     {session, provider} = managed(c, script, agent_memory: [mode: :session])
     source = say(session, c.original)
     assert {:ok, [_]} = Memory.recall(grant(session), [c.key])
+    assert input(List.last(Scripted.requests(provider))) =~ "recorded"
     assert :ok = withdraw(c, session, source)
     say(session, c.unrelated)
     last = List.last(Scripted.requests(provider))

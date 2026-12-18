@@ -1,0 +1,517 @@
+defmodule Lemieux.Extensions.Continuity.RecallTest do
+  use ExUnit.Case, async: true
+
+  import LemieuxTest.ContinuityFixtures
+
+  alias Lemieux.{Contract, Entry, Harness, Memory, Request, Session, Transcript}
+  alias Lemieux.Extensions.{AgentMemory, Continuity, SourceMemory}
+  alias Lemieux.Extensions.SourceMemory.{Capture, Index}
+  alias Lemieux.Providers.Scripted
+
+  @moduletag :tmp_dir
+  @namespace "continuity.recall"
+  setup :setup_host
+
+  setup c do
+    index = start_supervised!(Index)
+
+    {:ok, policy} =
+      Agent.start_link(fn -> %{grant: {:ok, c.scope, "grant-1", nil}, task: :export} end)
+
+    {:ok, approvals} = Agent.start_link(fn -> %{} end)
+
+    approve = fn _, entry ->
+      attrs = Agent.get(approvals, &Map.get(&1, entry.payload["text"]))
+      if attrs, do: {:keep, c.scope, attrs}, else: :skip
+    end
+
+    capture =
+      start_supervised!({Capture, store: c.store, index: index, approve: approve, tools: []})
+
+    authorize = fn session ->
+      if session == c.id, do: Agent.get(policy, & &1.grant), else: :deny
+    end
+
+    focus = fn query, context ->
+      if query == c.task and context.scope == c.scope and Agent.get(policy, & &1.task) == :export,
+        do: {:ok, [c.key]},
+        else: :skip
+    end
+
+    Agent.update(approvals, &Map.put(&1, c.original, %{key: c.key, excerpt: c.original}))
+
+    %{
+      index: index,
+      capture: capture,
+      approvals: approvals,
+      policy: policy,
+      options: [authorize: authorize, focus: focus, capture: capture]
+    }
+  end
+
+  test "two real cuts and authenticated resume deliver one pinned citation without a memory tool",
+       c do
+    {source, _} = write(c, c.summary)
+    {session, provider} = reader(c, answers(2))
+    say(session, c.task)
+    [request] = Scripted.requests(provider)
+    assert request.tools == []
+    assert [quote] = injected(request)
+    assert quote =~ c.original
+    assert quote =~ c.id
+    assert quote =~ source.id
+    assert length(:binary.matches(input(request), c.original)) == 1
+    assert request.system =~ "Follow the current request."
+    refute Enum.any?(request.entries, &(&1.id == source.id))
+    receipt = verified(session)
+    assert receipt["delivered"]
+    assert receipt["reason"] == "active_task"
+    assert receipt["outcome"] == "selected"
+    assert receipt["latency_us"] > 0
+    assert [ref] = receipt["sources"]
+    assert ref["session_id"] == c.id
+    assert ref["entry_id"] == source.id
+    assert ref["revision"] == Contract.sha256(Entry.encode!(source))
+    refute JSON.encode!(receipt) =~ c.original
+    plain = %{request | entries: tl(request.entries)}
+    assert Request.input_bytes(request) - Request.input_bytes(plain) == receipt["added_bytes"]
+    assert {:ok, nil} = SourceMemory.receipt(session)
+    assert {:ok, nil} = SourceMemory.receipt(session, "agent_memory.recall")
+
+    assert :ok = Index.forget(c.index, c.scope, source.id)
+    say(session, c.task)
+    assert_miss(session, provider, c.original)
+    GenServer.stop(session)
+  end
+
+  test "unrelated, ambiguous, wrong project, denied and rotated focus never select by job number",
+       c do
+    write(c, c.summary)
+    {session, provider} = reader(c, answers(6))
+    say(session, c.unrelated)
+    assert_miss(session, provider, c.original)
+
+    for task <- [:ambiguous, :other_task] do
+      Agent.update(c.policy, &%{&1 | task: task})
+      say(session, c.task)
+      assert_miss(session, provider, c.original)
+    end
+
+    for grant <- [{:ok, c.other, "grant-1", nil}, :deny, {:error, :capture_pending}] do
+      Agent.update(c.policy, &%{&1 | task: :export, grant: grant})
+      say(session, c.task)
+      assert_miss(session, provider, c.original)
+    end
+
+    GenServer.stop(session)
+  end
+
+  test "a source removed by a hook has no positive cut, and visible evidence is never doubled",
+       c do
+    {session, provider} = start(c, answers(2))
+    source = say(session, c.original)
+    say(session, c.task)
+    last = List.last(Scripted.requests(provider))
+    assert injected(last) == []
+    assert verified(session)["outcome"] == "already_visible"
+    assert verified(session)["delivered"]
+    GenServer.stop(session)
+
+    hide = fn request, _ ->
+      {:ok, %{request | entries: Enum.reject(request.entries, &(&1.id == source.id))}}
+    end
+
+    base = Harness.append_hooks(Harness.new(tools: []), prepare_next_turn: hide)
+    {reader, provider} = reader(c, answers(1), [], base: base)
+    say(reader, c.task)
+    assert_miss(reader, provider, c.original)
+    GenServer.stop(reader)
+  end
+
+  test "focus sees only an authenticated binding and cannot switch grants during selection", c do
+    write(c)
+    parent = self()
+
+    rotate = fn _, bound ->
+      send(parent, {:selected, bound.epoch})
+      Agent.update(c.policy, &%{&1 | grant: {:ok, c.scope, "grant-2", nil}})
+      {:ok, [c.key]}
+    end
+
+    {session, provider} = reader(c, answers(2), focus: rotate)
+    say(session, c.task)
+    assert_receive {:selected, "grant-1"}
+    assert_miss(session, provider, c.original)
+    assert verified(session)["outcome"] == "stale"
+
+    Agent.update(c.policy, &%{&1 | grant: {:ok, "", "invalid", nil}})
+    say(session, c.task)
+    assert_miss(session, provider, c.original)
+    refute_receive {:selected, _}, 30
+    GenServer.stop(session)
+  end
+
+  test "several pinned spans in one compacted entry form one required batch", c do
+    key = "job.17.number"
+    spans = [%{key: c.key, excerpt: "use amber"}, %{key: key, excerpt: "job 17"}]
+    Agent.update(c.approvals, &Map.put(&1, c.original, spans))
+    {source, _} = write(c)
+    {session, provider} = reader(c, answers(1), recall_keys: [key, c.key], required: true)
+    say(session, c.task)
+    assert [block] = injected(hd(Scripted.requests(provider)))
+    assert block =~ "use amber" and block =~ "job 17"
+    assert Enum.map(verified(session)["sources"], & &1["entry_id"]) == [source.id, source.id]
+    GenServer.stop(session)
+  end
+
+  test "cleared sources and a copied prefix stay out even with the parent's scope", c do
+    write(c)
+    {:ok, fork} = Transcript.fork(c.store, c.id)
+    authorize = fn _ -> {:ok, c.scope, "grant-1", nil} end
+    assert {:ok, _} = Capture.recover(c.capture, fork)
+    {child, child_provider} = reader(c, answers(1), [authorize: authorize], resume: fork)
+    say(child, c.task)
+    assert_miss(child, child_provider, c.original)
+    GenServer.stop(child)
+
+    {session, provider} = reader(c, answers(1))
+    assert {:ok, _} = Session.clear(session)
+    say(session, c.task)
+    assert_miss(session, provider, c.original)
+    GenServer.stop(session)
+  end
+
+  test "a pending correction cannot leak the earlier quote and recovery selects the corrected citation",
+       c do
+    {source, _} = write(c)
+
+    Agent.update(
+      c.approvals,
+      &Map.put(&1, c.corrected, %{key: c.key, excerpt: c.corrected, supersedes: [source.id]})
+    )
+
+    {session, provider} = reader(c, answers(2), [], subscriber: nil)
+    correction = say(session, c.corrected)
+    say(session, c.task)
+    assert_miss(session, provider, c.original)
+    assert verified(session)["outcome"] == "capture_pending"
+    assert :ok = Session.subscribe(session, c.capture)
+    assert {:ok, _} = Capture.recover(c.capture, c.id)
+    GenServer.stop(session)
+
+    {resumed, provider} = reader(c, answers(5))
+    cut(resumed)
+    say(resumed, c.task)
+    [quote] = injected(List.last(Scripted.requests(provider)))
+    assert quote =~ c.corrected and quote =~ correction.id
+    refute quote =~ c.original
+    assert verified(resumed)["delivered"]
+    GenServer.stop(resumed)
+  end
+
+  test "optional timeout, failed store, stale pins and an explicit miss add zero bytes", c do
+    write(c)
+    slow = fn _, _ -> Process.sleep(:timer.minutes(1)) end
+    stale = fn _, _ -> {:ok, [c.key], [String.duplicate("0", 64)]} end
+
+    for {options, outcome} <- [
+          {[timeout_ms: 50, focus: slow], "timeout"},
+          {[focus: stale], "stale"},
+          {[recall_keys: ["missing"]], "not_found"},
+          {[capture: :absent_capture_worker], "source_failed"}
+        ] do
+      {session, provider} = reader(c, answers(1), options)
+      say(session, c.task)
+      assert_miss(session, provider, c.original)
+      assert verified(session)["outcome"] == outcome
+      GenServer.stop(session)
+    end
+  end
+
+  @tag :capture_log
+  test "each required batch is exclusive and denied as a unit on miss, stale pin or insufficient allowance",
+       c do
+    write(c)
+
+    for opts <- [
+          [recall_keys: [c.key, "absent"]],
+          [recall_revisions: [String.duplicate("0", 64)]],
+          [max_bytes: 64],
+          [max_tokens: 5],
+          [max_cost_usd: 0.00001, input_usd_per_million: 20]
+        ] do
+      policy = Keyword.merge([recall_keys: [c.key], required: true], opts)
+      {session, provider} = reader(c, [], policy)
+      assert {:ok, %{stop_reason: :hook_failed}} = Session.await(session, c.task)
+      assert Scripted.requests(provider) == []
+
+      assert {:ok, %{"added_bytes" => 0, "required" => true}} =
+               SourceMemory.receipt(session, @namespace)
+
+      GenServer.stop(session)
+    end
+  end
+
+  @tag :capture_log
+  test "removing or rewriting required evidence after preparation refuses dispatch", c do
+    write(c)
+
+    for edit <- [:remove, :replace] do
+      rewrite = fn %{entries: [quote | rest]} = request, _ ->
+        replacement = %{quote | payload: %{"text" => "altered"}}
+        {:ok, %{request | entries: if(edit == :remove, do: rest, else: [replacement | rest])}}
+      end
+
+      {session, provider} =
+        reader(c, [], [required: true, recall_keys: [c.key]], after_hook: rewrite)
+
+      assert {:ok, %{stop_reason: :hook_failed}} = Session.await(session, c.task)
+      assert Scripted.requests(provider) == []
+      {:ok, receipt} = SourceMemory.receipt(session, @namespace)
+
+      assert {:ok, %{"delivered" => false}} =
+               Memory.receipt(session, receipt["request_id"], @namespace)
+
+      GenServer.stop(session)
+    end
+  end
+
+  @tag :capture_log
+  test "a required grant is rechecked after a failed tool and a retry reuses only confirmed evidence",
+       c do
+    write(c)
+    retry = [max_attempts: 1, base_delay_ms: 1, max_delay_ms: 1]
+
+    script = [
+      Scripted.tool_call("bad", "absent", %{}),
+      Scripted.stream_timeout(),
+      Scripted.complete("done")
+    ]
+
+    {session, provider} =
+      reader(c, script, [recall_keys: [c.key], required: true], provider_retry: retry)
+
+    say(session, c.task)
+    [first, wave, retried] = Scripted.requests(provider)
+    assert [_] = injected(first)
+    assert Enum.any?(wave.entries, &(&1.type == :tool_result and &1.payload["error"]))
+    assert injected(wave) == injected(first)
+    assert injected(retried) == injected(first)
+
+    assert %{"outcome" => "reused", "delivered" => true, "reason" => "explicit_keys"} =
+             verified(session)
+
+    GenServer.stop(session)
+  end
+
+  @tag :capture_log
+  test "withdrawal during a failed attempt blocks its required retry", c do
+    {source, _} = write(c)
+
+    revoke = fn _ ->
+      :ok = Index.forget(c.index, c.scope, source.id)
+      Scripted.stream_timeout()
+    end
+
+    {session, provider} =
+      reader(c, [revoke], [recall_keys: [c.key], required: true],
+        provider_retry: [max_attempts: 1, base_delay_ms: 1, max_delay_ms: 1]
+      )
+
+    assert {:ok, %{stop_reason: :hook_failed}} = Session.await(session, c.task)
+    assert [first] = Scripted.requests(provider)
+    assert [_] = injected(first)
+    assert {:ok, %{"added_bytes" => 0}} = SourceMemory.receipt(session, @namespace)
+    GenServer.stop(session)
+  end
+
+  @tag :capture_log
+  test "a different visible revision cannot satisfy a required batch during a tool wave", c do
+    {source, _} = write(c)
+
+    change = fn request ->
+      prompt = Enum.find(request.entries, &(&1.payload["text"] == c.task))
+
+      :ok =
+        Index.put(c.index, c.scope, c.id, prompt, %{
+          key: c.key,
+          excerpt: c.task,
+          supersedes: [source.id]
+        })
+
+      Scripted.tool_call("failed", "absent", %{})
+    end
+
+    {session, provider} = reader(c, [change], required: true, recall_keys: [c.key])
+    assert {:ok, %{stop_reason: :hook_failed}} = Session.await(session, c.task)
+    assert [_] = Scripted.requests(provider)
+
+    assert {:ok, %{"outcome" => "stale", "added_bytes" => 0}} =
+             SourceMemory.receipt(session, @namespace)
+
+    GenServer.stop(session)
+  end
+
+  @tag :capture_log
+  test "even an optional quote cannot dispatch if a concurrent writer wins the receipt", c do
+    write(c)
+    owner = self()
+
+    pause = fn _, _ ->
+      send(owner, {:selecting, self()})
+
+      receive do
+        :resume -> {:ok, [c.key]}
+      after
+        :timer.minutes(1) -> :skip
+      end
+    end
+
+    {session, provider} = reader(c, [], focus: pause, timeout_ms: 10_000)
+    task = Task.async(fn -> Session.await(session, c.task) end)
+    assert_receive {:selecting, worker}
+    {:ok, doc} = Session.document(session, @namespace)
+    assert {:ok, _} = Session.put_document(session, @namespace, doc.revision, %{"won" => true})
+    send(worker, :resume)
+    assert {:ok, %{stop_reason: :hook_failed}} = Task.await(task)
+    assert {:ok, %{"won" => true}} = SourceMemory.receipt(session, @namespace)
+    assert Scripted.requests(provider) == []
+    GenServer.stop(session)
+  end
+
+  test "a combined memory tool cannot read after the session grant is withdrawn", c do
+    {source, _} = write(c)
+
+    attempt = fn _ ->
+      Agent.update(c.policy, &%{&1 | grant: :deny})
+      args = %{"action" => "recall", "key" => c.key, "lifetime" => "session"}
+      Scripted.tool_call("denied", "agent_memory", args)
+    end
+
+    {session, _} = reader(c, [attempt] ++ answers(1), agent_memory: [mode: :session])
+    record(c, session, source)
+    say(session, c.unrelated)
+    result = Enum.find(Session.snapshot(session).entries, &(&1.type == :tool_result))
+    assert result.payload["error"]
+    refute result.payload["output"] =~ c.original
+    GenServer.stop(session)
+  end
+
+  test "combined agent memory has one tool, one allowance and no competing selection", c do
+    {source, _} = write(c)
+    opts = [agent_memory: [mode: :session]]
+    {session, provider} = reader(c, answers(1), opts)
+    record(c, session, source)
+    say(session, c.task)
+    [request] = Scripted.requests(provider)
+    assert ["agent_memory"] == Enum.map(request.tools, &Lemieux.Tool.name/1)
+    assert [_] = injected(request)
+    assert verified(session)["delivered"]
+    assert {:ok, nil} = SourceMemory.receipt(session, "agent_memory.recall")
+    GenServer.stop(session)
+
+    {session, provider} = reader(c, answers(1), Keyword.put(opts, :max_bytes, 32))
+    say(session, c.task)
+    assert injected(hd(Scripted.requests(provider))) == []
+    assert verified(session)["outcome"] == "over_budget"
+    GenServer.stop(session)
+  end
+
+  test "large original and hook-added tool results never reach the lookup worker", c do
+    parent = self()
+    write(c)
+
+    grow = fn req, _ ->
+      extra =
+        Entry.new(:tool_result, %{
+          "output" => String.duplicate("z", 1_234_567),
+          "name" => "read",
+          "call_id" => "big"
+        })
+
+      {:ok, %{req | entries: [extra | req.entries]}}
+    end
+
+    check = fn _, _ ->
+      {:binary, binaries} = Process.info(self(), :binary)
+      send(parent, {:copied, Enum.any?(binaries, &(elem(&1, 1) >= 1_234_567))})
+      {:ok, [c.key]}
+    end
+
+    base = Harness.append_hooks(Harness.new(tools: []), prepare_next_turn: grow)
+    {session, provider} = reader(c, answers(2), [focus: check], base: base)
+    say(session, String.duplicate("x", 1_234_568), authored_ranges: [])
+    say(session, c.task)
+    assert [_] = injected(List.last(Scripted.requests(provider)))
+    assert_receive {:copied, copied}
+    refute copied
+    GenServer.stop(session)
+  end
+
+  test "invalid configurations and ambiguous co-mounts cannot silently install two planners", c do
+    for opts <- [
+          [required: true],
+          [capture: true],
+          [max_bytes: false],
+          [max_tokens: false],
+          [agent_memory: [mode: :project, directory: c.tmp_dir, automatic_recall: true]],
+          [max_cost_usd: 1],
+          [recall_keys: List.duplicate("same", 2)],
+          [recall_revisions: ["bad"]]
+        ] do
+      assert {:error, {Continuity, _}} =
+               Harness.assemble(Harness.new(), [{Continuity, Keyword.merge(c.options, opts)}])
+    end
+
+    for pair <- [
+          [{Continuity, c.options}, {AgentMemory, mode: :session}],
+          [{AgentMemory, mode: :session}, {Continuity, c.options}]
+        ] do
+      assert_raise ArgumentError, ~r/agent_memory/, fn ->
+        Harness.assemble(Harness.new(), pair)
+      end
+    end
+  end
+
+  defp write(c, summary \\ "Export discussed") do
+    script =
+      answers(4) ++ [Scripted.complete(summary)] ++ answers(3) ++ [Scripted.complete(summary)]
+
+    {session, provider} = start(c, script)
+    source = say(session, c.original)
+    assert cut(session) == summary
+    assert cut(session) == summary
+    assert Session.summarized_entry_ids(session, [source.id]) == [source.id]
+    assert length(Scripted.requests(provider)) == 9
+    assert Enum.all?(Scripted.requests(provider), &(&1.tools == [] and injected(&1) == []))
+    GenServer.stop(session)
+    {source, provider}
+  end
+
+  defp reader(c, script, opts \\ [], session_opts \\ []) do
+    start(c, script, opts, Keyword.put_new(session_opts, :resume, c.id))
+  end
+
+  defp start(c, script, opts \\ [], session_opts \\ []) do
+    extensions = [{Continuity, Keyword.merge(c.options, opts)}]
+
+    open(
+      c,
+      script,
+      [extensions: extensions] ++ Keyword.put_new(session_opts, :subscriber, c.capture)
+    )
+  end
+
+  defp verified(session) do
+    {:ok, receipt} = SourceMemory.receipt(session, @namespace)
+    assert {:ok, verified} = Memory.receipt(session, receipt["request_id"], @namespace)
+    verified
+  end
+
+  defp assert_miss(session, provider, text) do
+    last = List.last(Scripted.requests(provider))
+    refute input(last) =~ text
+    assert injected(last) == []
+    assert %{"delivered" => false, "added_bytes" => 0} = verified(session)
+  end
+end
