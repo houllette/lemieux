@@ -37,6 +37,9 @@ defmodule Lemieux.Extensions.Continuity.CompactionTest do
     @impl true
     def instructions(prefix, previous, _opts), do: "#{prefix} recap #{previous}"
     @impl true
+    def with_summary("uppercase", system, summary) when is_binary(summary),
+      do: "#{system} #{String.upcase(summary)}"
+
     def with_summary(prefix, system, summary), do: "#{system} #{prefix} history #{summary}"
   end
 
@@ -90,6 +93,44 @@ defmodule Lemieux.Extensions.Continuity.CompactionTest do
     {:ok, history} = Store.read(c.store, c.id)
     assert source in history
     assert Enum.any?(history, &(&1.type == :compaction and &1.payload == cut))
+  end
+
+  test "custom summary formatting cannot hide a dependency of a retained answer", c do
+    base = Harness.new(tools: [], compaction: {Framed, "uppercase"})
+    echo = "Use the amber profile"
+
+    script =
+      answers(4) ++
+        [Scripted.complete(c.summary), Scripted.complete(echo), Scripted.complete("Three seats")] ++
+        answers(1)
+
+    # Make the formatted summary the only source of the model's answer.
+    skip_old_answers = fn request, _ ->
+      if String.contains?(request.system, String.upcase(c.summary)) do
+        entries = Enum.reject(request.entries, &(&1.type == :assistant))
+        {:ok, %{request | entries: entries, context: %{summary_supplied?: false}}}
+      else
+        {:ok, request}
+      end
+    end
+
+    {session, provider} = managed(c, script, base: base, after_hook: skip_old_answers)
+    source = say(session, c.original)
+    record(c, session, source)
+    assert cut(session) == c.summary
+    say(session, c.task)
+    assert List.last(Scripted.requests(provider)).system =~ String.upcase(c.summary)
+
+    audited =
+      Session.snapshot(session).entries |> Enum.filter(&(&1.type == :request)) |> List.last()
+
+    assert audited.payload["summary_supplied"]
+    assert :ok = withdraw(c, session, source)
+    say(session, c.unrelated)
+    refute input(List.last(Scripted.requests(provider))) =~ echo
+    say(session, "Continue")
+    assert input(List.last(Scripted.requests(provider))) =~ "Three seats"
+    GenServer.stop(session)
   end
 
   test "a redacted source does not retire answers generated after withdrawal", c do
@@ -186,6 +227,24 @@ defmodule Lemieux.Extensions.Continuity.CompactionTest do
     say(resumed, c.unrelated)
     refute input(hd(Scripted.requests(provider))) =~ c.original
     GenServer.stop(resumed)
+  end
+
+  test "digest-only snapshots keep answers generated after the summary was withheld", c do
+    script =
+      answers(4) ++
+        [Scripted.complete(c.summary), Scripted.complete("Three seats")] ++ answers(1)
+
+    {session, provider} = managed(c, script, evidence: :digests)
+    source = say(session, c.original)
+    record(c, session, source)
+    assert cut(session) == c.summary
+    assert :ok = withdraw(c, session, source)
+    say(session, c.unrelated)
+    say(session, "Continue")
+    last = List.last(Scripted.requests(provider))
+    refute input(last) =~ c.original
+    assert input(last) =~ "Three seats"
+    GenServer.stop(session)
   end
 
   test "digest-only retention keeps answers produced after a clear", c do

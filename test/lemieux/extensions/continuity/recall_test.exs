@@ -228,6 +228,40 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
     GenServer.stop(session)
   end
 
+  test "a cut between two answers preserves the retained answer's dependency on the first", c do
+    {source, _} = write(c)
+    echo = "The export should still be amber"
+
+    script =
+      [Scripted.complete(c.original)] ++ answers(2) ++ [Scripted.complete(echo)] ++ answers(1)
+
+    {session, provider} = reader(c, script)
+    say(session, c.task)
+    assert [_] = injected(hd(Scripted.requests(provider)))
+    assert cut(session) == "ok"
+
+    # The retained answer saw the first answer, without a citation of its
+    # own. The new cut removed the first answer from the visible tail.
+    [first, _, _, last, _summary] = Scripted.requests(provider)
+    assert input(first) =~ c.original
+    assert input(last) =~ c.original
+    assert injected(last) == []
+    GenServer.stop(session)
+
+    {session, provider} = reader(c, answers(6))
+    say(session, c.unrelated)
+    before = hd(Scripted.requests(provider))
+    assert input(before) =~ echo
+    refute input(before) =~ c.original
+
+    assert :ok = Index.forget(c.index, c.scope, source.id)
+    say(session, c.unrelated)
+    assert cut(session) == "ok"
+
+    for later <- tl(Scripted.requests(provider)), do: refute(input(later) =~ echo)
+    GenServer.stop(session)
+  end
+
   test "several pinned spans in one compacted entry form one required batch", c do
     key = "job.17.number"
     spans = [%{key: c.key, excerpt: "use amber"}, %{key: key, excerpt: "job 17"}]
@@ -351,6 +385,51 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
 
       GenServer.stop(session)
     end
+  end
+
+  @tag :capture_log
+  test "an automatic cut after preparation rechecks required keys before the first dispatch", c do
+    {session, provider, source} = preflight(c, :initial, answers(2))
+    say(session, c.task)
+    assert [summary, ordinary] = Scripted.requests(provider)
+    assert summary.system =~ "summarising"
+    assert [quote] = injected(ordinary)
+    assert quote =~ source.id
+    assert verified(session)["delivered"]
+    assert_receive {:preflight, id}
+    assert {:ok, %{"delivered" => false}} = Memory.receipt(session, id, @namespace)
+    GenServer.stop(session)
+  end
+
+  @tag :capture_log
+  test "a compaction while retrying still pins the first dispatched citation", c do
+    {session, provider, source} = preflight(c, :retry, [Scripted.stream_timeout()] ++ answers(2))
+    say(session, c.task)
+    assert [first, summary, ordinary] = Scripted.requests(provider)
+    assert summary.system =~ "summarising"
+    assert [quote] = injected(ordinary)
+    assert quote =~ source.id
+    assert injected(first) == [quote]
+    assert %{"delivered" => true, "outcome" => "reused"} = verified(session)
+    assert_receive {:preflight, id}
+    assert {:ok, %{"delivered" => false}} = Memory.receipt(session, id, @namespace)
+    GenServer.stop(session)
+  end
+
+  @tag :capture_log
+  test "an interrupted preparation cannot retain a grant revoked by the time the cut ends", c do
+    revoke = fn _ ->
+      Agent.update(c.policy, &%{&1 | grant: :deny})
+      Scripted.complete("Now stale")
+    end
+
+    {session, provider, _source} = preflight(c, :initial, [revoke])
+    assert {:ok, %{stop_reason: :hook_failed}} = Session.await(session, c.task)
+    assert [summary] = Scripted.requests(provider)
+    assert summary.system =~ "summarising"
+    assert_receive {:preflight, id}
+    assert {:ok, %{"delivered" => false}} = Memory.receipt(session, id, @namespace)
+    GenServer.stop(session)
   end
 
   @tag :capture_log
@@ -571,6 +650,36 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
         Harness.assemble(Harness.new(), pair)
       end
     end
+  end
+
+  defp preflight(c, stage, script) do
+    {source, _} = write(c)
+    {session, _} = reader(c, answers(4))
+    for n <- 1..4, do: say(session, "Earlier turn #{n}")
+    GenServer.stop(session)
+
+    owner = self()
+
+    grow = fn request, ctx ->
+      if (stage == :initial or not is_nil(ctx.retry)) and
+           Enum.count(request.entries, &(&1.type == :user)) >= 5 do
+        send(owner, {:preflight, ctx.request_id})
+        {:ok, %{request | system: String.duplicate("x", 35_000)}}
+      else
+        {:ok, request}
+      end
+    end
+
+    {session, provider} =
+      reader(c, script, [recall_keys: [c.key], required: true],
+        auto_compaction: true,
+        context_window: 10_000,
+        compact_at: 0.8,
+        after_hook: grow,
+        provider_retry: [max_attempts: 1, base_delay_ms: 1, max_delay_ms: 1]
+      )
+
+    {session, provider, source}
   end
 
   defp start_capture(c, approve) do

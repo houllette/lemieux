@@ -162,6 +162,10 @@ to the final request. Optional failures add zero bytes. Receipt persistence
 failure denies dispatch. Check the preparation receipt against the final
 request's audited digests with `Memory.receipt/3` or
 `SourceMemory.delivered?/2`. A proposal can be removed by another hook.
+An automatic cut can also interrupt a prepared request. The discarded
+proposal stays undelivered. The next preparation checks the grant and
+source pins again. For a provider retry it also checks the evidence
+against the actual failed dispatch.
 Use `Memory.receipt(session, request_id, "continuity.recall")` to read
 delivery, identifiers, revisions, reason, latency and size without excerpts.
 Other mounts keep their own receipt namespaces.
@@ -187,8 +191,12 @@ its entry ID and any tool-call pairing. This can withhold other information in
 the same message. Split material with different disclosure rules at capture.
 The first dispatch keeps the current user's instructions even if a retained
 copy has already expired. Answers inherit the sources and grants of the
-summary, tool result or delivered quote they received. A verified redaction
-breaks that dependency for answers generated after withdrawal.
+summary, tool result or delivered quote they received. The request snapshot
+records whether a strategy supplied a summary, even if the host reformats
+it or keeps only digests. An answer can repeat an earlier answer after
+compaction removes the first one. Follow those links back to the last
+clear or fork. A verified redaction breaks that dependency for answers
+generated after withdrawal.
 
 ## Alternatives and compatibility
 

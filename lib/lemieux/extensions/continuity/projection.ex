@@ -34,14 +34,15 @@ defmodule Lemieux.Extensions.Continuity.Projection do
       prompt: fresh_prompt(recent)
     }
 
-    project = project_claims(policy.agent_memory, recent)
+    current = Enum.take_while(recent, &current_history?/1)
+    project = project_claims(policy.agent_memory, current)
 
     with {:ok, {:ok, grant, recall_grant, captured}} <- authorized(policy, context, project),
          {:ok, refs} <- Dependencies.collect(recent, context.session_id, captured) do
       view = %{base | refs: refs, grant: grant}
       {previous, summaries} = history(entries, view)
-      refs = link_results(recent, view)
-      linked = Dependencies.link_answers(recent, refs, summaries, recall_grant)
+      refs = link_results(current, view)
+      linked = Dependencies.link_answers(current, refs, summaries, recall_grant)
       %{view | refs: linked, previous: previous}
     else
       _unavailable -> base
@@ -92,7 +93,6 @@ defmodule Lemieux.Extensions.Continuity.Projection do
   defp project_claims(%{tool: %{mode: :project} = tool}, recent) do
     claims =
       recent
-      |> Stream.take_while(&current_history?/1)
       |> Stream.flat_map(&project_rows/1)
       |> Stream.filter(&valid_claim?/1)
       |> Stream.map(&Map.take(&1, ~w(key entry_id revision)))

@@ -328,10 +328,11 @@ defmodule Lemieux.Session.Audit do
 
   defp fallback_request(state) do
     entries = Core.behavior_entries(state)
-    {system, sendable} = Compacting.render(state, entries, Requests.request_opts(state))
+    {system, sendable, audit} = Compacting.render(state, entries, Requests.request_opts(state))
 
     %Request{
       model: state.model,
+      context: audit,
       system: system,
       entries: sendable,
       tools: state.tools,

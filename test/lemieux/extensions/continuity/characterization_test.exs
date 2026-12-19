@@ -105,7 +105,10 @@ defmodule Lemieux.Extensions.Continuity.CharacterizationTest do
     assert request.tools == []
     assert [source.payload] == Enum.map(Request.input(request)["entries"], & &1["payload"])
     assert {:ok, nil} = SourceMemory.receipt(session)
-    refute Enum.any?(Session.snapshot(session).entries, &(&1.type == :extension_state))
+    entries = Session.snapshot(session).entries
+    refute Enum.any?(entries, &(&1.type == :extension_state))
+    [snapshot] = for %{type: :request, payload: payload} <- entries, do: payload
+    refute Map.has_key?(snapshot, "summary_supplied")
     GenServer.stop(session)
   end
 end

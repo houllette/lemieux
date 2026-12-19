@@ -157,6 +157,12 @@ defmodule Lemieux.Extensions.SourceMemory do
   @spec delivered?(receipt :: map() | nil, snapshot :: map()) :: boolean()
   def delivered?(%{"outcome" => result} = receipt, snapshot)
       when result in ~w(selected reused already_visible) do
+    receipt["request_id"] == snapshot["id"] and matches_input?(receipt, snapshot)
+  end
+
+  def delivered?(_, _), do: false
+
+  defp matches_input?(receipt, snapshot) do
     visible = Map.get(receipt, "visible_sha256", %{})
 
     expected =
@@ -165,13 +171,11 @@ defmodule Lemieux.Extensions.SourceMemory do
         id -> Map.put(visible, id, receipt["context_entry_sha256"])
       end
 
-    receipt["request_id"] == snapshot["id"] and map_size(expected) > 0 and
+    map_size(expected) > 0 and
       Enum.all?(expected, fn {id, digest} ->
         is_binary(digest) and get_in(snapshot, ["audited_entry_sha256", id]) == digest
       end)
   end
-
-  def delivered?(_, _), do: false
 
   @doc """
   Prepares one request with a host-bound policy. Embedding extensions that
@@ -356,7 +360,7 @@ defmodule Lemieux.Extensions.SourceMemory do
 
       with true <- previous["trigger_id"] == trigger.id and previous["grant_sha256"] == grant,
            true <- previous["sources"] == references(records),
-           true <- confirmed?(entries, id, previous) do
+           true <- valid_predecessor?(context, entries, id, previous) do
         :ok
       else
         _ -> {:error, :stale}
@@ -367,6 +371,14 @@ defmodule Lemieux.Extensions.SourceMemory do
   end
 
   defp verify_input(_, _, _, _, _, _, _), do: :ok
+
+  # Automatic compaction can interrupt preparation before a provider sees
+  # the request. Check the fresh selection against that proposal's pins,
+  # without requiring a nonexistent dispatch or marking it delivered.
+  defp valid_predecessor?(%{preflight_rebuild?: true, retry: nil}, _, _, _), do: true
+
+  defp valid_predecessor?(context, entries, id, previous),
+    do: confirmed?(context, entries, id, previous)
 
   defp lookup(opts, context, trigger) do
     with {:ok, context} <- bind(opts.bind, context),
@@ -520,7 +532,7 @@ defmodule Lemieux.Extensions.SourceMemory do
       weight > max_bytes ->
         empty(:over_budget)
 
-      context.retry && !reusable?(context.retry, previous, request.entries, trigger, grant, entry) ->
+      context.retry && !reusable?(context, previous, request.entries, trigger, grant, entry) ->
         empty(:retry_withheld)
 
       true ->
@@ -602,22 +614,32 @@ defmodule Lemieux.Extensions.SourceMemory do
   end
 
   defp reusable?(
-         %{"after_request_id" => id},
+         %{retry: %{"after_request_id" => id}} = context,
          %{"grant_sha256" => grant, "trigger_id" => trigger_id} = prev,
          entries,
          %{id: trigger_id},
          grant,
          entry
        ) do
-    confirmed?(entries, id, prev) and
+    confirmed?(context, entries, id, prev) and
       prev["context_entry_sha256"] == RequestSnapshot.entry_digest(entry)
   end
 
   defp reusable?(_, _, _, _, _, _), do: false
 
-  defp confirmed?(entries, id, receipt) do
-    Enum.any?(entries, fn e ->
-      e.type == :request and e.payload["id"] == id and delivered?(receipt, e.payload)
+  defp confirmed?(context, entries, id, receipt) do
+    # On a rebuilt retry the latest receipt belongs to the interrupted
+    # preparation. Compare its evidence to the original failed dispatch,
+    # whose ID comes from the session's retry note.
+    rebuilt =
+      context[:preflight_rebuild?] == true and receipt["outcome"] in ~w(reused already_visible)
+
+    Enum.any?(entries, fn
+      %{type: :request, payload: %{"id" => ^id} = snapshot} ->
+        delivered?(receipt, snapshot) or (rebuilt and matches_input?(receipt, snapshot))
+
+      _ ->
+        false
     end)
   end
 

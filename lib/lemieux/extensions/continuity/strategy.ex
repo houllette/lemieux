@@ -14,7 +14,7 @@ defmodule Lemieux.Extensions.Continuity.Strategy do
     %{
       strategy: {module, inner},
       view: Projection.new(policy, entries, context),
-      focused?: not is_nil(policy.focus) or policy.keys != []
+      selecting?: context.purpose == :request and (not is_nil(policy.focus) or policy.keys != [])
     }
   end
 
@@ -48,6 +48,15 @@ defmodule Lemieux.Extensions.Continuity.Strategy do
   @impl true
   def summary(%{view: %{previous: nil}}, _entries), do: nil
 
+  # A summary can repeat the constraint or paraphrase it. In an ordinary
+  # prompt that would bypass both task selection and its input allowance.
+  # The next authorized summarizer can still use a verified summary.
+  def summary(
+        %{selecting?: true, view: %{previous: %{"provenance" => %{"sources" => [_ | _]}}}},
+        _entries
+      ),
+      do: nil
+
   def summary(%{strategy: {module, state}}, entries),
     do: module.summary(state, own_history(entries))
 
@@ -59,21 +68,6 @@ defmodule Lemieux.Extensions.Continuity.Strategy do
     do: module.instructions(state, previous, opts)
 
   @impl true
-  # A derived summary can quote a source verbatim or paraphrase it. With a
-  # task selector, inserting the summary before selection would bypass both
-  # abstention and the evidence allowance. It remains available to the next
-  # authorized summarizer. Independent summaries keep their usual framing.
-  def with_summary(
-        %{
-          focused?: true,
-          view: %{previous: %{"provenance" => %{"sources" => [_ | _]}}},
-          strategy: {module, state}
-        },
-        system,
-        _summary
-      ),
-      do: module.with_summary(state, system, nil)
-
   def with_summary(%{strategy: {module, state}}, system, summary),
     do: module.with_summary(state, system, summary)
 

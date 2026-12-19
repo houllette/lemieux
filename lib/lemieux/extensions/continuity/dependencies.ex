@@ -109,16 +109,19 @@ defmodule Lemieux.Extensions.Continuity.Dependencies do
           grant :: String.t()
         ) :: map()
   def link_answers(recent, refs, summaries, grant) do
-    cut = Enum.find(recent, &(&1.type == :compaction))
-    boundary = cut && cut.payload["to"]
-    tail = Enum.take_while(recent, &(&1.type != :fork and &1.id != boundary))
-
+    # A retained answer can contain another answer from before the cut.
+    # Follow those earlier requests back to the last clear or fork, even
+    # when only the first answer saw the injected citation.
     answers =
-      for %{type: :assistant, id: id, payload: %{"request_id" => request}} <- tail,
+      for %{type: :assistant, id: id, payload: %{"request_id" => request}} <- recent,
           into: %{},
           do: {request, id}
 
-    entries = Map.new(tail, &{&1.id, &1})
+    entries =
+      for %{type: type} = entry <- recent,
+          type in [:user, :assistant, :tool_result],
+          into: %{},
+          do: {entry.id, entry}
 
     inputs = %{
       answers: answers,
@@ -135,9 +138,6 @@ defmodule Lemieux.Extensions.Continuity.Dependencies do
       |> Enum.reduce({refs, nil}, fn
         %{type: :compaction, payload: cut}, {acc, _} ->
           {acc, cut}
-
-        %{type: :fork}, {acc, _} ->
-          {acc, nil}
 
         %{type: :request, payload: request}, {acc, cut} ->
           {link(request, acc, cut, inputs, summaries), cut}
@@ -211,14 +211,13 @@ defmodule Lemieux.Extensions.Continuity.Dependencies do
   defp from_summary(_, nil, _), do: []
   defp from_summary(_, %{"summary" => nil}, _), do: []
 
-  defp from_summary(snapshot, cut, summaries) do
-    # With digest-only request retention, absence of the summary cannot be
-    # proved. Keep its dependencies conservatively.
-    if is_nil(snapshot["system"]) or
-         (is_binary(cut["summary"]) and String.contains?(snapshot["system"], cut["summary"])),
-       do: Map.get(summaries, cut["request_id"], :withheld),
-       else: []
-  end
+  # A custom strategy can reformat a summary, and digest-only retention
+  # omits the system text entirely. Only an explicit absence at projection
+  # proves the answer was independent. Treat older snapshots conservatively.
+  defp from_summary(%{"summary_supplied" => false}, _, _), do: []
+
+  defp from_summary(_, cut, summaries),
+    do: Map.get(summaries, cut["request_id"], :withheld)
 
   @spec cited(refs :: map(), rows :: [map()]) :: [map()] | :withheld
   def cited(_, []), do: :withheld

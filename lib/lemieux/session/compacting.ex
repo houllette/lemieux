@@ -328,13 +328,14 @@ defmodule Lemieux.Session.Compacting do
   # retained tail use this; a status line still reports the model's real window.
   defp effective_window(state), do: Window.planning(state)
 
-  defp projection(state, entries) do
+  defp projection(state, entries, purpose \\ :request) do
     {module, cstate} = state.compaction.strategy
 
     if function_exported?(module, :snapshot, 3) do
       context = %{
         session_id: state.id,
         through: state.next_seq - 1,
+        purpose: purpose,
         model: state.compaction.summary_model || state.model
       }
 
@@ -347,11 +348,18 @@ defmodule Lemieux.Session.Compacting do
   # A host can rotate the data a strategy sees. Render the summary and tail
   # against one view so a request cannot contain halves of two projections.
   @spec render(state :: map(), entries :: [Lemieux.Entry.t()], opts :: keyword()) ::
-          {String.t() | nil, [Lemieux.Entry.t()]}
+          {String.t() | nil, [Lemieux.Entry.t()], map()}
   def render(state, entries, opts) do
     {module, cstate} = projection(state, entries)
-    system = module.with_summary(cstate, state.system, module.summary(cstate, entries))
-    {system, module.applied(cstate, entries, opts)}
+    summary = module.summary(cstate, entries)
+    system = module.with_summary(cstate, state.system, summary)
+
+    audit =
+      if function_exported?(module, :snapshot, 3),
+        do: %{summary_supplied?: is_binary(summary)},
+        else: %{}
+
+    {system, module.applied(cstate, entries, opts), audit}
   end
 
   def sendable(state, entries, opts \\ []) do
@@ -446,7 +454,7 @@ defmodule Lemieux.Session.Compacting do
 
     if function_exported?(module, :prepare_summary, 2) do
       entries = Core.behavior_entries(state)
-      {_, cstate} = projection(state, entries)
+      {_, cstate} = projection(state, entries, :summarization)
 
       with {:ok, elder, provenance} <- module.prepare_summary(cstate, plan.elder),
            true <- Enum.map(elder, & &1.id) == Enum.map(plan.elder, & &1.id),
@@ -469,7 +477,7 @@ defmodule Lemieux.Session.Compacting do
 
   defp previous_summary(state, _plan) do
     entries = Core.behavior_entries(state)
-    {module, cstate} = projection(state, entries)
+    {module, cstate} = projection(state, entries, :summarization)
     module.summary(cstate, entries)
   end
 

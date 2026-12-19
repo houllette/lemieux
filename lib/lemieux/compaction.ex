@@ -186,11 +186,19 @@ defmodule Lemieux.Compaction do
   the state passed to `applied/3` and `summary/2` for that projection and to
   `prepare_summary/2` when checking a cut. It is never persisted. This runs
   inside the session. Use bounded local data and never call the session.
+  The purpose distinguishes a request projection from a summarizer input.
+  For strategies using this callback the request snapshot records whether
+  the strategy supplied a summary for framing, even with digest-only storage.
   """
   @callback snapshot(
               state :: term(),
               entries :: [Entry.t()],
-              context :: %{session_id: String.t(), through: integer(), model: String.t()}
+              context :: %{
+                session_id: String.t(),
+                through: integer(),
+                model: String.t(),
+                purpose: :request | :summarization
+              }
             ) :: term()
 
   @doc """
