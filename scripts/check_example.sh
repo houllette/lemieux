@@ -92,9 +92,16 @@ for name in "$@"; do
     fi
 
     case $name in
-      # These two define their own `check` alias, which is the contract.
-      computer_use | systemone_compaction)
+      computer_use)
         mix check
+        ;;
+      systemone_compaction)
+        # The fixture warms one model before timing its loopback endpoint.
+        # With llm_db 2026.12.3 that lookup leaves the full catalog lazy.
+        # ReqLLM rebuilds it for each local alias and can spend the entire
+        # 750 ms deadline before connecting. Load it once in the test VM.
+        # Mix runs compile only once, so keep the alias's warnings gate.
+        mix do compile --warnings-as-errors + run -e '{:ok, _} = LLMDB.load()' + check
         ;;
       # The tutorial also proves the documented bundle build still works,
       # including package metadata and a clean, offline load in the host.
