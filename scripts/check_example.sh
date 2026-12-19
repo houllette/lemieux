@@ -101,7 +101,7 @@ for name in "$@"; do
         # ReqLLM rebuilds it for each local alias and can spend the entire
         # 750 ms deadline before connecting. Load it once in the test VM.
         # Mix runs compile only once, so keep the alias's warnings gate.
-        mix do compile --warnings-as-errors + run -e '{:ok, _} = LLMDB.load()' + check
+        mix 'do' compile --warnings-as-errors + run -e '{:ok, _} = LLMDB.load()' + check
         ;;
       # The tutorial also proves the documented bundle build still works,
       # including package metadata and a clean, offline load in the host.
