@@ -9,6 +9,10 @@ API.
 
 ## Unreleased
 
+- Embedding hosts can opt into [session continuity](docs/session-continuity.md)
+  to capture approved spans, recover exact citations after compaction and
+  withdraw evidence from later requests, summaries and retries. Existing
+  sessions and CLI defaults keep their current behavior unless opted in.
 - The progress guard checks suspected cycles for useful work. A tool-free
   review can allow up to three more requests within the existing budgets.
   [Review limits](docs/embedding.md#what-the-loop-says-and-when-it-stops)

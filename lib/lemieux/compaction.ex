@@ -182,6 +182,39 @@ defmodule Lemieux.Compaction do
   @type t :: module() | {module(), state :: term()}
 
   @doc """
+  Optionally binds current host state for a single projection. The result is
+  the state passed to `applied/3` and `summary/2` for that projection and to
+  `prepare_summary/2` when checking a cut. It is never persisted. This runs
+  inside the session. Use bounded local data and never call the session.
+  The purpose distinguishes a request projection from a summarizer input.
+  For strategies using this callback the request snapshot records whether
+  the strategy supplied a summary for framing, even with digest-only storage.
+  """
+  @callback snapshot(
+              state :: term(),
+              entries :: [Entry.t()],
+              context :: %{
+                session_id: String.t(),
+                through: integer(),
+                model: String.t(),
+                purpose: :request | :summarization
+              }
+            ) :: term()
+
+  @doc """
+  Optionally rechecks the elder entries before summarizing, on a delayed
+  retry and before publishing the result. Return the same entry IDs in
+  order, with any necessary redactions, and bounded JSON provenance.
+  Return `:stale` if the cut can no longer be used. A result whose inputs or
+  provenance changed in flight is discarded and its usage is still charged.
+  The session checksums the compaction payload including its provenance.
+  """
+  @callback prepare_summary(state :: term(), elder :: [Entry.t()]) ::
+              {:ok, [Entry.t()], map()} | :stale
+
+  @optional_callbacks snapshot: 3, prepare_summary: 2
+
+  @doc """
   Chooses where to cut the sendable conversation, or `:nothing_to_do`.
 
   `entries` is what a request would carry now — `c:applied/3` has already been

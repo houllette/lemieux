@@ -641,6 +641,11 @@ defmodule Lemieux.Hooks do
   entry's ID, payload digest and whether all bytes were authored. It is nil
   when absent. Match the effective entry before using it. A hook can add
   instructions with the user role or redact the original message.
+  `context.committed_seq` is the last committed sequence before the hook
+  chain. `context.projection_started_at` is the monotonic start time in
+  microseconds for hosts sharing one deadline with context projection.
+  `context.preflight_rebuild?` is true when automatic compaction interrupted
+  a prepared request before dispatch. The new preparation gets a fresh ID.
   `context.original_entry?.(entry)` checks that a candidate still matches
   a complete entry supplied to this hook chain without exposing its old text.
 

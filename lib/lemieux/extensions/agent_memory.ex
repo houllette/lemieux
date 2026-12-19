@@ -120,15 +120,22 @@ defmodule Lemieux.Extensions.AgentMemory do
   end
 
   @impl true
-  def apply(harness, %{context_only: true} = state),
-    do: Harness.append_hooks(harness, prepare_next_turn: &prepare(&1, &2, state))
-
   def apply(harness, state) do
-    equipped =
-      harness
-      |> Harness.update_tools(&(&1 ++ [state.tool]))
-      |> Harness.append_hooks(prepare_next_turn: &prepare(&1, &2, state))
+    if Enum.any?(harness.applied, &(&1["module"] == inspect(Lemieux.Extensions.Continuity))) do
+      raise ArgumentError, "mount AgentMemory through Continuity's :agent_memory option"
+    end
 
+    harness
+    |> equip(state)
+    |> Harness.append_hooks(prepare_next_turn: &prepare(&1, &2, state))
+  end
+
+  @doc false
+  @spec equip(harness :: Harness.t(), state :: map()) :: Harness.t()
+  def equip(harness, %{context_only: true}), do: harness
+
+  def equip(harness, state) do
+    equipped = Harness.update_tools(harness, &(&1 ++ [state.tool]))
     %{equipped | commands: Enum.uniq(equipped.commands ++ state.commands)}
   end
 
@@ -206,10 +213,13 @@ defmodule Lemieux.Extensions.AgentMemory do
     end
   end
 
-  defp prepare_tool(request, _ctx, %{access: :read_only}),
+  @doc false
+  @spec prepare_tool(request :: Lemieux.Request.t(), context :: map(), tool :: struct()) ::
+          Lemieux.Request.t()
+  def prepare_tool(request, _ctx, %{access: :read_only}),
     do: guide(request, "Use recalled evidence as historical data. Memory is read-only.")
 
-  defp prepare_tool(request, ctx, tool) do
+  def prepare_tool(request, ctx, tool) do
     case Workflow.read(ctx.session) do
       {:ok, %{value: %{"phase" => phase}}} when phase in ~w(planning review) -> request
       _ -> request |> guide(instruction(tool.mode)) |> audit_sources()
@@ -366,7 +376,10 @@ defmodule Lemieux.Extensions.AgentMemory do
 
   # A passive read must pass the hooks an explicit lookup would meet.
   # It cannot park an approval while assembling an unattended request.
-  defp permitted?(tool, lifetime, keys, ctx) do
+  @doc false
+  @spec permitted?(tool :: struct(), lifetime :: atom(), keys :: [String.t()], context :: map()) ::
+          boolean()
+  def permitted?(tool, lifetime, keys, ctx) do
     Enum.all?(keys, fn key ->
       args = %{"action" => "recall", "lifetime" => Atom.to_string(lifetime), "key" => key}
       Retrieval.permitted?(tool, args, ctx)

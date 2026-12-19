@@ -68,15 +68,17 @@ defmodule Lemieux.Session.Requests do
     state = state |> Recovery.drain_steers() |> Questions.drain()
 
     entries = Core.behavior_entries(state)
+    started_at = System.monotonic_time(:microsecond)
+    {system, sendable, audit} = Compacting.render(state, entries, request_opts(state))
 
     # Both halves come from the same list, so a resumed session and a live one
     # build the same request from the same transcript — which is the property
     # the whole entries-as-messages design exists to keep.
     request = %Request{
       model: state.model,
-      context: %{execution: state.execution},
-      system: Compacting.with_summary(state, entries),
-      entries: Compacting.sendable(state, entries, request_opts(state)),
+      context: Map.put(audit, :execution, state.execution),
+      system: system,
+      entries: sendable,
       tools: state.tools,
       params: state.params,
       output_schema: state.output_schema
@@ -91,6 +93,9 @@ defmodule Lemieux.Session.Requests do
       context =
         state
         |> Prompts.hook_context()
+        |> Map.put(:committed_seq, state.next_seq - 1)
+        |> Map.put(:preflight_rebuild?, state.compaction.preflight_attempted?)
+        |> Map.put(:projection_started_at, started_at)
         |> Map.put(:prompt_entry, prompt_entry(state.reversed_entries))
         |> Map.put(:explicit_tools, state.explicit_tools)
         |> Map.put(:request_count, state.request_count)
@@ -125,7 +130,11 @@ defmodule Lemieux.Session.Requests do
 
     with {:ok, prepared} <-
            Hooks.prepare_next_turn(hooks, request, Map.put(context, :request_id, id)) do
-      {:ok, %{prepared | context: Map.put(prepared.context, :request_id, id)}}
+      # Rebuilding the request context in a hook cannot sever the link
+      # between a projected summary and the answer that may repeat it.
+      audit = Map.take(request.context, [:summary_supplied?])
+      context = prepared.context |> Map.merge(audit) |> Map.put(:request_id, id)
+      {:ok, %{prepared | context: context}}
     end
   end
 

@@ -1,0 +1,111 @@
+defmodule LemieuxTest.ContinuityFixtures do
+  @moduledoc false
+
+  import ExUnit.Assertions
+  import ExUnit.Callbacks, only: [start_supervised!: 1]
+
+  alias Lemieux.{Entry, Harness, Memory, Request, Session, Store}
+  alias Lemieux.Providers.Scripted
+
+  @spec setup_host(map()) :: map()
+  def setup_host(%{tmp_dir: dir}) do
+    runtime = :"continuity_#{System.unique_integer([:positive])}"
+    start_supervised!({Lemieux.Supervisor, name: runtime})
+
+    %{
+      runtime: runtime,
+      store: Store.JSONL.new(dir),
+      id: "conversation-a",
+      other_id: "conversation-b",
+      scope: "tenant-1/project-a/conversation-a",
+      other: "tenant-1/project-b/conversation-a",
+      key: "job.17.format",
+      original: "For job 17 use amber",
+      other_constraint: "For job 17 use indigo",
+      corrected: "For job 17 use quartz",
+      observation: "Job 17 exported 3 files",
+      summary: "The decision still stands. For job 17 use amber",
+      task: "Finish the export",
+      unrelated: "How many seats are available?"
+    }
+  end
+
+  @spec open(map(), [Scripted.turn()], keyword()) :: {pid(), Lemieux.Provider.t()}
+  def open(c, script, opts \\ []) do
+    provider = Scripted.new(script)
+    {extensions, opts} = Keyword.pop(opts, :extensions, [])
+    {base, opts} = Keyword.pop(opts, :base, Harness.new(tools: []))
+    {after_hook, opts} = Keyword.pop(opts, :after_hook)
+    {:ok, harness} = Harness.assemble(base, extensions)
+
+    harness =
+      if after_hook,
+        do: Harness.append_hooks(harness, prepare_next_turn: after_hook),
+        else: harness
+
+    options =
+      Keyword.merge(
+        [
+          supervisor: c.runtime,
+          store: c.store,
+          harness: harness,
+          provider: provider,
+          model: "test:scripted",
+          system: "Follow the current request.",
+          keep: 0.25,
+          auto_compaction: false
+        ],
+        opts
+      )
+
+    {:ok, session} =
+      if options[:resume],
+        do: Lemieux.resume_session(options),
+        else: Lemieux.start_session(Keyword.put_new(options, :id, c.id))
+
+    {session, provider}
+  end
+
+  @spec answers(pos_integer()) :: [Scripted.turn()]
+  def answers(n), do: List.duplicate(Scripted.complete("ok"), n)
+
+  @spec say(pid(), String.t(), keyword()) :: Entry.t()
+  def say(session, text, opts \\ []) do
+    assert {:ok, %{stop_reason: :stop, entries: entries}} = Session.await(session, text, opts)
+    Enum.find(Enum.reverse(entries), &(&1.type == :user))
+  end
+
+  @spec cut(pid()) :: String.t()
+  def cut(session) do
+    for prompt <- ["Print labels", "Water the plants", "Rotate logs"], do: say(session, prompt)
+    assert {:ok, %{summary: summary}} = Session.compact(session)
+    summary
+  end
+
+  @spec grant(pid()) :: Memory.t()
+  def grant(session) do
+    {:ok, grant} = Memory.new(scope: {:session, session})
+    grant
+  end
+
+  @spec record(map(), pid(), Entry.t()) :: map()
+  def record(c, session, entry) do
+    {:ok, row} =
+      Memory.record(grant(session), {c.id, entry}, %{key: c.key, excerpt: c.original})
+
+    row
+  end
+
+  @spec withdraw(map(), pid(), Entry.t()) :: :ok
+  def withdraw(c, session, entry), do: Memory.forget(grant(session), c.key, entry.id)
+
+  @spec injected(Request.t()) :: [String.t()]
+  def injected(request) do
+    for %{type: :user, payload: %{"source" => "source_memory", "text" => text}} <-
+          request.entries,
+        do: text
+  end
+
+  @spec input(Request.t()) :: String.t()
+  def input(request), do: request |> Request.input() |> JSON.encode!()
+end

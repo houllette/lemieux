@@ -1,6 +1,7 @@
 defmodule Lemieux.Extensions.KnowledgeTest do
   use ExUnit.Case, async: true
 
+  alias Lemieux.Extensions.Continuity
   alias Lemieux.Extensions.Knowledge
   alias Lemieux.Extensions.SourceMemory
   alias Lemieux.Extensions.SourceMemory.Index
@@ -53,6 +54,23 @@ defmodule Lemieux.Extensions.KnowledgeTest do
       [_, fetch] = Knowledge.tools(current)
       assert {:error, :stale} = Knowledge.call(fetch, Map.take(row, ~w(key revision)), %{})
     end
+  end
+
+  test "the session continuity policy leaves independently authorized document results intact",
+       c do
+    policy = [authorize: fn _ -> {:ok, "conversation", "epoch", nil} end]
+
+    calls = [
+      Scripted.tool_call("one", "knowledge_search", %{"query" => "retry"}),
+      Scripted.complete("OK")
+    ]
+
+    {_, [_, followup]} = run(Map.put(c, :extensions, [{Continuity, policy}]), [], calls)
+
+    assert Enum.any?(
+             followup.entries,
+             &(&1.type == :tool_result and &1.payload["output"] =~ "Use jitter.")
+           )
   end
 
   test "manual search and pinned fetch only return quoted data, with no automatic search", c do
@@ -281,7 +299,9 @@ defmodule Lemieux.Extensions.KnowledgeTest do
     provider = Scripted.new(turns)
 
     {:ok, h} =
-      Harness.assemble(Harness.new(tools: []), [{Knowledge, Keyword.merge(c.opts, opts)}])
+      Harness.assemble(Harness.new(tools: []), [
+        {Knowledge, Keyword.merge(c.opts, opts)} | Map.get(c, :extensions, [])
+      ])
 
     assert {:ok, result} =
              Lemieux.run("retry",

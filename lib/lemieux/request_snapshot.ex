@@ -53,6 +53,15 @@ defmodule Lemieux.RequestSnapshot do
       "harness_snapshot_sha256" => Keyword.get(opts, :harness_snapshot_sha256)
     }
 
+    payload =
+      case request.context do
+        %{summary_supplied?: flag} when is_boolean(flag) ->
+          Map.put(payload, "summary_supplied", flag)
+
+        _ ->
+          payload
+      end
+
     payload = audit_entries(payload, request)
 
     # Only a request that *is* a retry says so, so every other snapshot keeps

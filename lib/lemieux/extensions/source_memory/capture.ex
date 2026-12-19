@@ -4,10 +4,23 @@ defmodule Lemieux.Extensions.SourceMemory.Capture do
 
   Start this worker in the host's supervision tree and pass its pid as the
   source session's `:subscriber`. Live delivery uses the persisted entry
-  event and does no transcript reads. The approval callback receives the
-  originating session ID and entry. It returns `:skip`, `{:error, reason}`,
+  event. Only recovery and duplicate delivery need a transcript read.
+  The approval callback receives the originating session ID and entry.
+  It returns `:skip`, `{:error, reason}`,
   or `{:keep, scope, attributes}` for `Lemieux.Extensions.SourceMemory.Index.put/5`.
   Read and write grants, redaction and tool allowlists belong to the host.
+
+  Pass `tools: ["read"]` to restrict which successful observations reach
+  approval, or `tools: []` to admit only user decisions. Omitting this option
+  preserves the callback's own allowlist. Use `external: true` for a store of
+  host-reconciled events. It requires `"canonical" => true` and verified
+  `"attribution"` of `"user"` or `"tool"` in entry metadata, and explicit
+  `"authored_ranges"` for user input. Do not forward interim fragments.
+  The host attests to these fields before persistence.
+
+  To disable new admissions, return `:skip` in the approval policy while
+  still processing corrections. Persist that decision by commit interval so
+  replay applies the same policy. `Index.forget/3` is independent of admission.
 
   A different session can prepare a request before the source's events have
   arrived here. At handoff, retain the committed sequence(s) from the writing
@@ -49,6 +62,62 @@ defmodule Lemieux.Extensions.SourceMemory.Capture do
           boolean()
   def ready?(worker, through) when is_map(through), do: GenServer.call(worker, {:ready, through})
 
+  @doc """
+  Reports the last contiguous acknowledgement. A pending cursor of -1 means
+  that even the first entry has yet to be acknowledged. A new or released
+  writer has no position.
+  """
+  @spec position(worker :: GenServer.server(), session :: Store.session_id()) ::
+          {:ok, non_neg_integer()} | {:pending, integer()} | :unknown
+  def position(worker, session), do: GenServer.call(worker, {:position, session})
+
+  @doc """
+  Resolves one authorized batch only after every supplied origin has caught
+  up. Pass committed positions from the writers, never the worker's own
+  cursor. An origin missing from the grant cannot supply a record.
+  """
+  @spec lookup(
+          worker :: GenServer.server(),
+          through :: %{Store.session_id() => non_neg_integer()},
+          scope :: String.t(),
+          keys :: [String.t()],
+          workspace_revision :: String.t() | nil
+        ) ::
+          {:ok, [Index.evidence()]} | {:error, atom()}
+  def lookup(worker, through, scope, keys, revision) when is_map(through) do
+    read = &Index.lookup(&1, scope, keys, revision)
+
+    with {:ok, rows} <- read_through(worker, through, read) do
+      if Enum.all?(rows, &Map.has_key?(through, &1["session_id"])),
+        do: {:ok, rows},
+        else: {:error, :not_found}
+    end
+  end
+
+  @doc false
+  @spec references(
+          worker :: GenServer.server(),
+          origin :: String.t(),
+          through :: integer(),
+          scope :: String.t(),
+          revision :: String.t() | nil
+        ) :: {:ok, map()} | {:error, atom()}
+  def references(worker, origin, through, scope, revision) do
+    read_through(worker, %{origin => through}, &Index.references(&1, origin, scope, revision))
+  end
+
+  # The subscriber can notice a gap, release a writer or commit a correction
+  # while the index is answering. A read that straddled that change must not
+  # publish the earlier result. Ignore activity on unrelated writers.
+  defp read_through(worker, through, read) do
+    with {:ok, index, _cursor} = before <- GenServer.call(worker, {:index, through}),
+         {:ok, _} = result <- read.(index) do
+      if GenServer.call(worker, {:index, through}) == before,
+        do: result,
+        else: {:error, :capture_pending}
+    end
+  end
+
   @doc "Replays an authorized source's missing entries and returns the acknowledged sequence."
   @spec recover(worker :: GenServer.server(), session :: Store.session_id()) ::
           {:ok, integer()} | {:error, term()}
@@ -60,29 +129,37 @@ defmodule Lemieux.Extensions.SourceMemory.Capture do
 
   @impl true
   def init(opts) do
-    with {:ok, opts} <- Keyword.validate(opts, [:index, :store, :approve]),
+    with {:ok, opts} <-
+           Keyword.validate(opts, [:index, :store, :approve, tools: nil, external: false]),
          {module, _state} when is_atom(module) <- opts[:store],
-         approve when is_function(approve, 2) <- opts[:approve],
-         index when not is_nil(index) <- opts[:index] do
-      {:ok, %{index: index, store: opts[:store], approve: approve, positions: %{}}}
+         true <- is_function(opts[:approve], 2) and not is_nil(opts[:index]),
+         true <- is_boolean(opts[:external]) and valid_tools?(opts[:tools]) do
+      {:ok, Map.put(Map.new(opts), :positions, %{})}
     else
       _invalid -> {:stop, :invalid_capture_options}
     end
   end
 
+  defp valid_tools?(nil), do: true
+  defp valid_tools?(names) when is_list(names), do: Enum.all?(names, &is_binary/1)
+  defp valid_tools?(_), do: false
+
   @impl true
   def handle_info({:lemieux, session, {:entry, %Entry{} = entry}}, state) do
-    {seq, status} = position(state, session)
+    {seq, status} = cursor(state, session)
 
     cond do
-      entry.seq <= seq or status == :pending ->
+      status == :pending ->
         {:noreply, state}
+
+      entry.seq <= seq ->
+        {:noreply, redelivery(state, session, entry, seq)}
 
       entry.seq != seq + 1 ->
         {:noreply, mark(state, session, seq, :pending)}
 
       true ->
-        case project(state, session, entry) do
+        case project(state, session, entry, entry.seq) do
           :ok -> {:noreply, mark(state, session, entry.seq, :ready)}
           {:error, _reason} -> {:noreply, mark(state, session, seq, :pending)}
         end
@@ -91,23 +168,46 @@ defmodule Lemieux.Extensions.SourceMemory.Capture do
 
   def handle_info({:lemieux, _session, _other_event}, state), do: {:noreply, state}
 
-  @impl true
-  def handle_call({:ready, through}, _from, state) do
-    ready =
-      map_size(through) > 0 and
-        Enum.all?(through, fn {session, required} ->
-          {seq, status} = position(state, session)
-          is_integer(required) and required >= 0 and status == :ready and seq >= required
-        end)
+  # A duplicate must never run approval again or change an acknowledged
+  # identity. Compare against the durable event instead of keeping an
+  # unbounded digest history for every skipped entry in this worker.
+  defp redelivery(state, session, entry, seq) do
+    with {:ok, entries} <- Store.read(state.store, session),
+         ^entry <- Enum.at(entries, entry.seq) do
+      state
+    else
+      _ -> mark(state, session, seq, :pending)
+    end
+  end
 
-    {:reply, ready, state}
+  @impl true
+  def handle_call({:ready, through}, _from, state), do: {:reply, complete?(state, through), state}
+
+  def handle_call({:position, session}, _from, state) do
+    position =
+      case Map.get(state.positions, session) do
+        nil -> :unknown
+        {seq, :ready} -> {:ok, seq}
+        {seq, :pending} -> {:pending, seq}
+      end
+
+    {:reply, position, state}
+  end
+
+  def handle_call({:index, through}, _from, state) do
+    if complete?(state, through) do
+      cursor = {self(), Map.take(state.positions, Map.keys(through))}
+      {:reply, {:ok, state.index, cursor}, state}
+    else
+      {:reply, {:error, :capture_pending}, state}
+    end
   end
 
   def handle_call({:release, session}, _from, state),
     do: {:reply, :ok, %{state | positions: Map.delete(state.positions, session)}}
 
   def handle_call({:recover, session}, _from, state) do
-    {cursor, _status} = position(state, session)
+    {cursor, _status} = cursor(state, session)
 
     with {:ok, entries} <- Store.read(state.store, session),
          :ok <- Transcript.validate(entries),
@@ -132,26 +232,58 @@ defmodule Lemieux.Extensions.SourceMemory.Capture do
     entries
     |> Enum.drop(start + 1)
     |> Enum.reduce_while({:ok, start}, fn entry, {:ok, seq} ->
-      case project(state, session, entry) do
+      case project(state, session, entry, seq + 1) do
         :ok -> {:cont, {:ok, seq + 1}}
         {:error, _reason} = error -> {:halt, error}
       end
     end)
   end
 
-  defp project(state, session, entry) do
-    if Index.eligible?(entry) do
+  defp project(state, session, entry, position) do
+    if Index.eligible?(entry) and canonical?(state, entry) and allowed?(state, entry) do
       case state.approve.(session, entry) do
-        :skip -> :ok
-        {:keep, scope, attrs} -> Index.put(state.index, scope, session, entry, attrs)
-        {:error, _reason} = error -> error
-        _other -> {:error, :invalid_capture_decision}
+        :skip ->
+          :ok
+
+        {:keep, scope, attrs} ->
+          Index.project(state.index, scope, session, entry, attrs, position)
+
+        {:error, _reason} = error ->
+          error
+
+        _other ->
+          {:error, :invalid_capture_decision}
       end
     else
       :ok
     end
   end
 
-  defp position(state, session), do: Map.get(state.positions, session, {-1, :ready})
+  defp canonical?(%{external: false}, _entry), do: true
+
+  defp canonical?(_, %{
+         type: :user,
+         meta: %{"canonical" => true, "attribution" => "user", "authored_ranges" => [_ | _]}
+       }),
+       do: true
+
+  defp canonical?(_, %{type: :tool_result, meta: %{"canonical" => true, "attribution" => "tool"}}),
+       do: true
+
+  defp canonical?(_, _), do: false
+
+  defp allowed?(%{tools: nil}, _entry), do: true
+  defp allowed?(_, %{type: :user}), do: true
+  defp allowed?(state, entry), do: entry.payload["name"] in state.tools
+
+  defp complete?(state, through) do
+    map_size(through) > 0 and
+      Enum.all?(through, fn {session, required} ->
+        {seq, status} = cursor(state, session)
+        is_integer(required) and required >= 0 and status == :ready and seq >= required
+      end)
+  end
+
+  defp cursor(state, session), do: Map.get(state.positions, session, {-1, :ready})
   defp mark(state, session, seq, status), do: put_in(state.positions[session], {seq, status})
 end

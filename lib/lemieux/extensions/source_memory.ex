@@ -29,9 +29,19 @@ defmodule Lemieux.Extensions.SourceMemory do
   `Lemieux.Extensions.SourceMemory.Index.lookup/4`. The store must resolve
   conflicts and forget requests before returning authorized, redacted records.
 
+  If selection itself depends on permission, supply `:bind`. It receives
+  the hook context before selection and returns the same grant tuple as
+  `:authorize`. The selector receives that tuple in `:recall_grant`.
+  The key-specific authorization must return the identical binding on fetch.
+
   Give each additional mount its own :namespace for receipts and retries.
   Use :trigger set to :input for a standing task across tool waves. The
-  default :latest requires a fresh trigger. With :required set to true a
+  :input_ref variant supplies only the input ID and type to the lookup
+  worker. Use it when a composing extension has already extracted the
+  authored query and shares the request projection's deadline. Its receipt
+  also pins visible sources, so required evidence cannot change between
+  tool waves of one input. An optional :reason is a short, public label.
+  The default :latest requires a fresh trigger. With :required set to true a
   miss or a later change to required messages denies dispatch.
 
   Selection, authorization and lookup share a 150 millisecond deadline
@@ -77,6 +87,8 @@ defmodule Lemieux.Extensions.SourceMemory do
     :lookup,
     :authorize,
     :select,
+    bind: nil,
+    reason: nil,
     namespace: @namespace,
     required: false,
     trigger: :latest,
@@ -89,8 +101,10 @@ defmodule Lemieux.Extensions.SourceMemory do
     with {:ok, opts} <- Keyword.validate(opts, @options),
          {:ok, lookup} <- backend(opts),
          true <- is_function(opts[:select], 2) and is_function(opts[:authorize], 1),
+         true <- is_nil(opts[:bind]) or is_function(opts[:bind], 1),
          true <- identifier?(opts[:namespace]) and byte_size(opts[:namespace]) <= 128,
-         true <- is_boolean(opts[:required]) and opts[:trigger] in [:latest, :input],
+         true <- is_boolean(opts[:required]) and opts[:trigger] in [:latest, :input, :input_ref],
+         true <- is_nil(opts[:reason]) or identifier?(opts[:reason]),
          true <- opts[:max_bytes] in 1..65_536 and opts[:timeout_ms] in 1..10_000 do
       {:ok, Map.put(Map.new(opts), :lookup, lookup)}
     else
@@ -111,11 +125,13 @@ defmodule Lemieux.Extensions.SourceMemory do
     end
   end
 
-  defp valid_server?(pid) when is_pid(pid), do: true
-  defp valid_server?({:via, module, _name}), do: is_atom(module)
-  defp valid_server?({:global, _name}), do: true
-  defp valid_server?({name, node}), do: is_atom(name) and is_atom(node)
-  defp valid_server?(name), do: is_atom(name) and name not in [nil, true, false]
+  @doc false
+  @spec valid_server?(server :: term()) :: boolean()
+  def valid_server?(pid) when is_pid(pid), do: true
+  def valid_server?({:via, module, _name}), do: is_atom(module)
+  def valid_server?({:global, _name}), do: true
+  def valid_server?({name, node}), do: is_atom(name) and is_atom(node)
+  def valid_server?(name), do: is_atom(name) and name not in [nil, true, false]
 
   @impl true
   def apply(harness, opts),
@@ -141,6 +157,12 @@ defmodule Lemieux.Extensions.SourceMemory do
   @spec delivered?(receipt :: map() | nil, snapshot :: map()) :: boolean()
   def delivered?(%{"outcome" => result} = receipt, snapshot)
       when result in ~w(selected reused already_visible) do
+    receipt["request_id"] == snapshot["id"] and matches_input?(receipt, snapshot)
+  end
+
+  def delivered?(_, _), do: false
+
+  defp matches_input?(receipt, snapshot) do
     visible = Map.get(receipt, "visible_sha256", %{})
 
     expected =
@@ -149,13 +171,11 @@ defmodule Lemieux.Extensions.SourceMemory do
         id -> Map.put(visible, id, receipt["context_entry_sha256"])
       end
 
-    receipt["request_id"] == snapshot["id"] and map_size(expected) > 0 and
+    map_size(expected) > 0 and
       Enum.all?(expected, fn {id, digest} ->
         is_binary(digest) and get_in(snapshot, ["audited_entry_sha256", id]) == digest
       end)
   end
-
-  def delivered?(_, _), do: false
 
   @doc """
   Prepares one request with a host-bound policy. Embedding extensions that
@@ -175,7 +195,8 @@ defmodule Lemieux.Extensions.SourceMemory do
     do: {:ok, request}
 
   defp prepare_with_policy(request, context, opts) do
-    start = System.monotonic_time(:microsecond)
+    start = if opts.trigger == :input_ref, do: context[:projection_started_at]
+    start = start || System.monotonic_time(:microsecond)
 
     case Session.document(context.session, opts.namespace) do
       {:ok, doc} -> record(request, context, opts, doc, start)
@@ -183,22 +204,27 @@ defmodule Lemieux.Extensions.SourceMemory do
     end
   end
 
+  defp propose(request, context, opts, previous, start, trigger) do
+    with {:ok, grant, records} <- resolve(opts, context, trigger, start),
+         {:ok, remaining} <- lacking(records, request.entries),
+         :ok <- verify_input(opts, context, trigger, grant, records, previous, request.entries),
+         :ok <- within_deadline(opts, start) do
+      {outcome, proposed} =
+        candidate(request, context, trigger, grant, remaining, previous, opts.max_bytes)
+
+      visible = for row <- records -- remaining, do: row["entry_id"]
+      outcome = pin_visible(outcome, opts, grant, records)
+      {Map.put(outcome, "keys", Enum.map(records, & &1["key"])), proposed, visible}
+    else
+      {:error, reason} ->
+        {outcome, nil} = empty(reason)
+        {outcome, nil, []}
+    end
+  end
+
   defp record(request, context, opts, doc, start) do
     trigger = trigger(request.entries, opts.trigger)
-
-    {outcome, proposed, visible} =
-      with {:ok, grant, records} <- resolve(opts, context, trigger),
-           {:ok, remaining} <- lacking(records, request.entries) do
-        {outcome, proposed} =
-          candidate(request, context, trigger, grant, remaining, doc.value, opts.max_bytes)
-
-        visible = for row <- records -- remaining, do: row["entry_id"]
-        {Map.put(outcome, "keys", Enum.map(records, & &1["key"])), proposed, visible}
-      else
-        {:error, reason} ->
-          {outcome, nil} = empty(reason)
-          {outcome, nil, []}
-      end
+    {outcome, proposed, visible} = propose(request, context, opts, doc.value, start, trigger)
 
     visible_hashes =
       for entry <- request.entries,
@@ -217,6 +243,8 @@ defmodule Lemieux.Extensions.SourceMemory do
         "context_entry_sha256" => proposed && RequestSnapshot.entry_digest(proposed),
         "latency_us" => System.monotonic_time(:microsecond) - start
       })
+
+    receipt = if opts.reason, do: Map.put(receipt, "reason", opts.reason), else: receipt
 
     # A later hook may redact or drop the proposed entry. Persist the proposal
     # before dispatch so a reader can check it against the final snapshot.
@@ -251,7 +279,7 @@ defmodule Lemieux.Extensions.SourceMemory do
 
   # Job inputs remain applicable through failed tools and derived lookups.
   # A registered observation workflow still requires an eligible new result.
-  defp trigger(entries, :input) do
+  defp trigger(entries, mode) when mode in [:input, :input_ref] do
     entries |> Enum.reverse() |> Enum.find(&(&1.type == :user)) |> List.wrap() |> last_trigger()
   end
 
@@ -278,29 +306,92 @@ defmodule Lemieux.Extensions.SourceMemory do
     end
   end
 
-  defp resolve(_opts, _context, nil), do: {:error, :unqualified}
+  defp resolve(_opts, _context, nil, _start), do: {:error, :unqualified}
 
-  defp resolve(opts, context, trigger) do
-    case Worker.run(fn -> lookup(opts, context, trigger) end, opts.timeout_ms) do
+  defp resolve(%{trigger: :input_ref} = opts, context, trigger, start) do
+    # original_entry? closes over the full projection. Excluding it matters
+    # even when the caller never invokes it in the bounded worker.
+    ref = Map.take(trigger, [:id, :type])
+    context = Map.delete(context, :original_entry?)
+    resolve_in(opts, context, ref, remaining_ms(opts, start))
+  end
+
+  defp resolve(opts, context, trigger, _start),
+    do: resolve_in(opts, context, trigger, opts.timeout_ms)
+
+  defp resolve_in(_opts, _context, _trigger, timeout) when timeout <= 0, do: {:error, :timeout}
+
+  defp resolve_in(opts, context, trigger, timeout) do
+    case Worker.run(fn -> lookup(opts, context, trigger) end, timeout) do
       {:ok, result} -> result
       {:error, :timeout} -> {:error, :timeout}
       {:error, _} -> {:error, :worker_failed}
     end
   end
 
+  defp remaining_ms(opts, start),
+    do: opts.timeout_ms - div(System.monotonic_time(:microsecond) - start, 1000)
+
+  defp within_deadline(%{trigger: :input_ref} = opts, start) do
+    if remaining_ms(opts, start) > 0, do: :ok, else: {:error, :timeout}
+  end
+
+  defp within_deadline(_, _), do: :ok
+
+  defp pin_visible(%{"outcome" => outcome} = receipt, %{trigger: :input_ref}, grant, records)
+       when outcome in ~w(selected reused already_visible),
+       do: Map.merge(receipt, %{"grant_sha256" => grant, "sources" => references(records)})
+
+  defp pin_visible(receipt, _, _, _), do: receipt
+
+  defp verify_input(
+         %{trigger: :input_ref} = opts,
+         context,
+         trigger,
+         grant,
+         records,
+         previous,
+         entries
+       ) do
+    pinned = context.retry || (opts.required and previous["trigger_id"] == trigger.id)
+
+    if pinned do
+      id = get_in(context, [:retry, "after_request_id"]) || previous["request_id"]
+
+      with true <- previous["trigger_id"] == trigger.id and previous["grant_sha256"] == grant,
+           true <- previous["sources"] == references(records),
+           true <- valid_predecessor?(context, entries, id, previous) do
+        :ok
+      else
+        _ -> {:error, :stale}
+      end
+    else
+      :ok
+    end
+  end
+
+  defp verify_input(_, _, _, _, _, _, _), do: :ok
+
+  # Automatic compaction can interrupt preparation before a provider sees
+  # the request. Check the fresh selection against that proposal's pins,
+  # without requiring a nonexistent dispatch or marking it delivered.
+  defp valid_predecessor?(%{preflight_rebuild?: true, retry: nil}, _, _, _), do: true
+
+  defp valid_predecessor?(context, entries, id, previous),
+    do: confirmed?(context, entries, id, previous)
+
   defp lookup(opts, context, trigger) do
-    with {:ok, keys, pins} <- selection(opts.select.(trigger, context)),
+    with {:ok, context} <- bind(opts.bind, context),
+         {:ok, keys, pins} <- selection(opts.select.(trigger, context)),
          true <- valid_keys?(keys),
-         {:ok, scope, epoch, revision} <-
+         {:ok, scope, _epoch, revision} = grant <-
            opts.authorize.(Map.merge(context, %{memory_keys: keys, recall_trigger: trigger})),
-         true <-
-           identifier?(scope) and identifier?(epoch) and
-             (is_nil(revision) or identifier?(revision)),
+         true <- valid_grant?(grant),
+         :ok <- check_binding(context[:recall_grant], grant),
          {:ok, records} <- opts.lookup.(scope, keys, revision),
          true <- valid_records?(records, keys, scope, revision),
          :ok <- check_pins(pins, records) do
-      grant = Contract.sha256(JSON.encode!([context.session_id, scope, epoch, revision]))
-      {:ok, grant, records}
+      {:ok, grant_digest(context.session_id, grant), records}
     else
       :skip ->
         {:error, :unqualified}
@@ -323,6 +414,33 @@ defmodule Lemieux.Extensions.SourceMemory do
         {:error, :unavailable}
     end
   end
+
+  defp bind(nil, context), do: {:ok, context}
+
+  defp bind(callback, context) do
+    with {:ok, _, _, _} = grant <- callback.(context),
+         true <- valid_grant?(grant),
+         do: {:ok, Map.put(context, :recall_grant, grant)}
+  end
+
+  @doc false
+  @spec valid_grant?(grant :: term()) :: boolean()
+  def valid_grant?({:ok, scope, epoch, revision}),
+    do: identifier?(scope) and identifier?(epoch) and (is_nil(revision) or identifier?(revision))
+
+  def valid_grant?(_), do: false
+
+  @doc false
+  @spec grant_digest(
+          session_id :: String.t(),
+          binding :: {:ok, String.t(), String.t(), String.t() | nil}
+        ) :: String.t()
+  def grant_digest(session_id, {:ok, scope, epoch, revision}),
+    do: Contract.sha256(JSON.encode!([session_id, scope, epoch, revision]))
+
+  defp check_binding(nil, _grant), do: :ok
+  defp check_binding(grant, grant), do: :ok
+  defp check_binding(_, _), do: {:error, :stale}
 
   defp selection({:ok, keys}), do: {:ok, keys, :latest}
   defp selection({:ok, keys, pins}) when is_list(pins), do: {:ok, keys, pins}
@@ -405,7 +523,7 @@ defmodule Lemieux.Extensions.SourceMemory do
 
   defp candidate(request, context, trigger, grant, remaining, previous, max_bytes) do
     {entry, weight} = evidence(remaining, entry_options(context.retry, previous))
-    refs = Enum.map(remaining, &Map.take(&1, ref_fields(&1)))
+    refs = references(remaining)
 
     cond do
       remaining == [] ->
@@ -414,7 +532,7 @@ defmodule Lemieux.Extensions.SourceMemory do
       weight > max_bytes ->
         empty(:over_budget)
 
-      context.retry && !reusable?(context.retry, previous, request.entries, trigger, grant, entry) ->
+      context.retry && !reusable?(context, previous, request.entries, trigger, grant, entry) ->
         empty(:retry_withheld)
 
       true ->
@@ -476,6 +594,7 @@ defmodule Lemieux.Extensions.SourceMemory do
 
   defp ref_fields(%{"kind" => "passage"}), do: @passage_fields
   defp ref_fields(_), do: @ref_fields
+  defp references(records), do: Enum.map(records, &Map.take(&1, ref_fields(&1)))
 
   defp evidence([], _opts), do: {nil, 0}
 
@@ -495,26 +614,34 @@ defmodule Lemieux.Extensions.SourceMemory do
   end
 
   defp reusable?(
-         %{"after_request_id" => id},
+         %{retry: %{"after_request_id" => id}} = context,
          %{"grant_sha256" => grant, "trigger_id" => trigger_id} = prev,
          entries,
          %{id: trigger_id},
          grant,
          entry
        ) do
-    pred = fn e -> e.type == :request and e.payload["id"] == id end
-
-    case Enum.find(entries, pred) do
-      %Entry{payload: snapshot} ->
-        prev["request_id"] == id and delivered?(prev, snapshot) and
-          prev["context_entry_sha256"] == RequestSnapshot.entry_digest(entry)
-
-      nil ->
-        false
-    end
+    confirmed?(context, entries, id, prev) and
+      prev["context_entry_sha256"] == RequestSnapshot.entry_digest(entry)
   end
 
   defp reusable?(_, _, _, _, _, _), do: false
+
+  defp confirmed?(context, entries, id, receipt) do
+    # On a rebuilt retry the latest receipt belongs to the interrupted
+    # preparation. Compare its evidence to the original failed dispatch,
+    # whose ID comes from the session's retry note.
+    rebuilt =
+      context[:preflight_rebuild?] == true and receipt["outcome"] in ~w(reused already_visible)
+
+    Enum.any?(entries, fn
+      %{type: :request, payload: %{"id" => ^id} = snapshot} ->
+        delivered?(receipt, snapshot) or (rebuilt and matches_input?(receipt, snapshot))
+
+      _ ->
+        false
+    end)
+  end
 
   defp empty(reason),
     do: {%{"outcome" => Atom.to_string(reason), "added_bytes" => 0, "sources" => []}, nil}
