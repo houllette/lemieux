@@ -1,5 +1,9 @@
 defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
-  use ExUnit.Case, async: true
+  # Each real journal lookup shares the VM's file server. Concurrent
+  # filesystem cases have exhausted the 100 ms probe before the fixture
+  # can even signal that it is ready for cancellation or revocation.
+  # Keep the production deadline and all races inside these tests.
+  use ExUnit.Case, async: false
 
   import LemieuxTest.RecallFixtures
   import LemieuxTest.ContinuityFixtures, only: [answers: 1]
