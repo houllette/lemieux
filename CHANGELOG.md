@@ -11,19 +11,29 @@ API.
 
 - The [offline episode report](docs/agent-memory.md#measuring-retrieval-across-sessions)
   measures which citations reach a scripted provider across sessions.
-  Optional ranking and keyword extraction remain experiments.
+  Optional background ranking and keyword extraction remain experiments.
+- New standard interactive sessions use [one memory planner](docs/agent-memory.md).
+  It restores a matching decision after compaction. `/agent-memory why`
+  explains what reached the model. Use `lmx agent-memory enable` for
+  explicit project decisions and verified check totals in future sessions.
+  Existing sessions and headless defaults retain their access.
+- Local search recognizes code identifiers and reviewed aliases. Explicit
+  episode searches can use an authorized encoder. The optional Relations
+  adapter provides storage and relationship lookup. [Remove the old
+  injector](docs/agent-memory.md#migrate-a-relations-installation) before
+  combining it with the new planner.
 - Hosts can [promote a reviewed episode](docs/agent-memory.md#promote-an-approved-episode)
   to a durable decision and check its source on later reads. This is
   opt-in. Enroll the scope in a private link journal and use the returned
-  grant throughout. Existing v1 documents and CLI defaults are unchanged.
+  grant throughout. Existing v1 documents remain readable.
 - Embedding hosts can opt into [episodes](docs/session-continuity.md#using-episodes)
   to recover approved quotes and historical outcomes in a fresh session.
   Search and expansion work offline. Existing memory documents, capture
-  options and CLI defaults need no migration.
+  options and keyed decisions need no migration.
 - Embedding hosts can opt into [session continuity](docs/session-continuity.md)
   to capture approved spans, recover exact citations after compaction and
   withdraw evidence from later requests, summaries and retries. Existing
-  sessions and CLI defaults keep their current behavior unless opted in.
+  sessions keep their previous grants on resume.
 - The progress guard checks suspected cycles for useful work. A tool-free
   review can allow up to three more requests within the existing budgets.
   [Review limits](docs/embedding.md#what-the-loop-says-and-when-it-stops)

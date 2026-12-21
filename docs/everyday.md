@@ -69,10 +69,16 @@ In a new interactive session, try “For this task, keep the output compatible
 with Python 3.11.” The agent can save a short quote in this transcript.
 Use `/agent-memory list session` to see what it actually saved or
 `/agent-memory search session Python` to find the quote and its source.
-This can keep a decision available after a long conversation is summarized.
+After a long conversation is summarized, `/agent-memory why` shows whether
+a matching citation reached the model.
 
-`lmx --agent-memory off` leaves the tool out. To share a decision between
-tasks in the same workspace, choose [project memory](agent-memory.md).
+To share a decision between tasks, type `/agent-memory enable`. In a
+**new** session in that workspace, send `Project decision: Keep Python
+3.11 compatibility.` Check `/agent-memory list project` for the saved ID.
+Later sessions can send that quote and matching check totals to the
+configured model. Use `/agent-memory disable` to stop. See [project
+memory](agent-memory.md#remember-work-across-sessions) to correct or forget
+a source. `lmx --agent-memory off` omits the memory tools.
 For reference manuals, see [searching documents](mcp.md#search-a-handbook-with-arcana).
 
 ## Seeing what happened

@@ -17,19 +17,24 @@ lmx mcp --help        # a command's own topic, where it has one
 ```
 
 The topics are `config`, `models`, `permissions`, `sandbox`, `mcp`,
-`plugins`, `skills`, `extensions`, `sessions`, `environment`, `options` (the flags
+`plugins`, `skills`, `extensions`, `sessions`, `agent-memory`, `environment`, `options` (the flags
 `lmx --help` leaves out, apart from the MCP OAuth flags in `mcp` and the
 builder flags in `learning`), `learning` (the experimental
 harness-learning commands) and `desktop` (`lmx desktop`).
 
-For [agent-selected notes](agent-memory.md), both the TUI and `lmx run`
-accept `--agent-memory session|project|off`. Standard new interactive
-sessions default to `session` and headless runs default to `off`. With
-project memory, `--memory-auto` can add a relevant decision to a new task.
-`--memory-embedder MODEL` opts into a local embedding server for agent
-searches. Inspect saved project decisions without inference using
-`lmx agent-memory list`, `lmx agent-memory search QUERY` or
-`lmx agent-memory review`.
+A standard interactive session can restore a relevant saved decision
+after compaction. `/agent-memory why` shows the last automatic recall.
+Use `lmx agent-memory enable` once per workspace to allow new interactive
+sessions to save explicit project decisions and successful check totals
+and share matching evidence with the configured model. Inspect with
+`lmx agent-memory list`, `search QUERY` or `status`. Withdraw consent with
+`lmx agent-memory disable`. See [memory controls](agent-memory.md).
+
+Both the TUI and `lmx run` accept `--agent-memory session|project|off`.
+An explicit mode overrides enrollment. Headless runs default to `off`.
+With explicit `project` mode, `--memory-auto` can match a relevant key.
+`--memory-embedder MODEL` allows search queries and readable candidates
+to reach a local embedding service. See `lmx help agent-memory`.
 
 ## Commands
 

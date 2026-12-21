@@ -2,9 +2,15 @@
 
 The [offline report](episode-results.json) measures the evidence a scripted
 provider actually received. On the held-out questions, local episodes
-supplied the right citation on 8 of 12 answerable turns. One of eight
-questions that needed no evidence received an irrelevant quote. Neither
-optional experiment improved automatic recall. Keep both disabled.
+supplied the right citation on 8 of 12 answerable turns and correctly
+withheld evidence on all eight negative controls. The earlier word policy
+had one false recall. The two scripted background experiments still make
+that mistake. Keep both disabled.
+
+[Approved aliases and an on-device encoder](#coding-tasks-and-explicit-search)
+helped different queries. [Relationships](#relationship-questions) helped
+follow changes across names. Simple in-memory maps matched the native
+graph on this small fixture.
 
 ## Repeat the comparison
 
@@ -20,9 +26,10 @@ mise exec -- mix run examples/agents/standing/search_report.exs --episodes --com
 ```
 
 The first command runs the separate [decision-only control](search_report.exs)
-from `84725c8`.
-The word matcher reproduced 16/36 automatic hits, 26/26 correct
-abstentions, 22/36 explicit top-three hits and 6,337 added bytes.
+introduced at `84725c8`. The current word matcher delivered 17/36 automatic
+hits, 26/26 correct abstentions, 22/36 explicit top-three hits and 6,758
+added bytes. A standing rule about production releases cannot answer when
+the last release happened.
 
 The second command runs four policies. Add `--compare` for two more.
 Omit `--compact` to include per-question citations, selections and
@@ -51,9 +58,9 @@ sessions prevent a prior answer from solving the next question.
 | Policy | Automatic hits / 12 | Explicit top 3 / 11 | Correct abstentions / 8 | Corrections / 2 | Selected / delivered | Added bytes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Off | 0 | — | 8 | 0 | 0 / 0 | 0 |
-| AgentMemory | 7 | 6 | 7 | 2 | 8 / 8 | 3,111 |
+| AgentMemory | 7 | 6 | 8 | 2 | 7 / 7 | 2,727 |
 | Session continuity | 1 | — | 8 | 0 | 1 / 1 | 395 |
-| Local episodes | 8 | 7 | 7 | 2 | 9 / 9 | 8,101 |
+| Local episodes | 8 | 7 | 8 | 2 | 8 / 8 | 7,150 |
 | Scripted ranking | 8 | 7 | 7 | 2 | 9 / 9 | 8,101 |
 | Scripted extraction | 8 | 8 | 7 | 2 | 9 / 9 | 8,101 |
 
@@ -67,9 +74,9 @@ The session policy has a session index and an authenticated local checkpoint.
 Episode policies also have a dated tool outcome. The explicit metric covers
 only the eleven cross-session positives for policies with that lookup.
 
-The four paraphrases account for all four automatic episode misses. The
-irrelevant insertion answered a request for parcel label statistics with
-a label preference. An ambiguous pair, denied and withdrawn entries,
+The four paraphrases account for all four automatic episode misses. Both
+background experiments answered a request for parcel label statistics
+with a label preference. The default word matcher abstained. An ambiguous pair, denied and withdrawn entries,
 unrelated work, another project, a task switch and a request for live
 status make up the other negatives. A perfect abstention count alone
 would also reward turning memory off.
@@ -84,7 +91,7 @@ The first summarizer must see the checklist source. After withdrawal the next
 summarizer and ordinary requests must see neither that source nor a managed
 summary derived from it. The scripted timeout in each batch is intentional.
 
-Across all 72 batches, 432 scored automatic citations verified and none
+Across all 72 batches, 408 scored automatic citations verified and none
 were stale. Each batch made 35 scripted calls including controls and cuts.
 The 36 pre-capture probes are counted separately. Neither scripted provider
 replies nor any other step called a hosted model. This measures selection
@@ -99,17 +106,17 @@ bytes exclude the transcript. Optional caches are in memory.
 
 | Policy | Cold retrieval p50 / p95 | Warm retrieval p50 / p95 | Cold CPU ms | Store bytes | Cache bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Off | 0 / 0 | 0 / 0 | 54 | 0 | 0 |
-| AgentMemory | 20,243 / 24,912 | 20,524 / 22,877 | 485 | 57,787 | 0 |
-| Session continuity | 121 / 201 | 127 / 179 | 67 | 58,305 | 0 |
-| Local episodes | 280 / 443 | 237 / 441 | 73 | 91,953 | 0 |
-| Scripted ranking | 6,134 / 6,588 | 6,265 / 6,775 | 230 | 91,953 | 621,984 |
-| Scripted extraction | 5,279 / 5,731 | 5,253 / 5,560 | 208 | 91,953 | 74,280 |
+| Off | 0 / 0 | 0 / 0 | 41 | 0 | 0 |
+| AgentMemory | 13,054 / 15,471 | 12,901 / 13,755 | 606 | 57,787 | 0 |
+| Session continuity | 76 / 103 | 68 / 80 | 50 | 58,292 | 0 |
+| Local episodes | 197 / 369 | 139 / 296 | 49 | 91,927 | 0 |
+| Scripted ranking | 5,229 / 5,441 | 5,207 / 5,323 | 187 | 91,927 | 621,984 |
+| Scripted extraction | 4,280 / 4,445 | 4,411 / 4,547 | 161 | 91,927 | 74,280 |
 
 - Capture measures delivery to the memory policy through acknowledgement.
   Lag starts at transcript commit and includes the delayed probe.
   The paired cold and warm rows share one capture sample. Episode capture
-  p50/p95 was 1,669/2,063 and lag p95 was 2,066. Capture-off samples
+  p50/p95 was 632/762 and lag p95 was 762. Capture-off samples
   measure the no-op.
 - Retrieval uses the preparation receipt plus any host selection and
   revalidation. A missing receipt contributes zero. Explicit timing
@@ -152,13 +159,13 @@ invalid or late results. Retries can reuse only delivered pins.
   four-character term prefixes into 256 dimensions. The ranker uses the
   better of word coverage and cosine similarity above the existing 0.30
   search floor. It gained no automatic or explicit hit. Cold preparation
-  took 24,151 µs for 118 approved documents and 19 questions. Even with
+  took 18,081 µs for 118 approved documents and 19 questions. Even with
   results ready it increased retrieval time and CPU use.
 - **Defer extraction.** A separate script keeps at most four long terms
   already present in each source. Their prefixes can supplement exact
   matches. The script added one explicit match for the inventory schedule,
-  with no automatic gain or reduction in false recalls. Cold preparation
-  took 24,052 µs for 118 documents. A single shortlist gain does not
+  with no automatic gain and one extra false recall. Cold preparation
+  took 17,127 µs for 118 documents. A single shortlist gain does not
   justify this extra path on such a small validation set.
 
 The queue reports safe reason counts, lag, completion time, reservations,
@@ -191,3 +198,76 @@ Use `Standing.EpisodeCompare.rank/2` as a reference. Keep the callback local
 and side-effect free. Freeze its policy before repeating with
 `splits: [:validation]` in another fresh directory. A new provider or
 corpus needs its own consent, exposure limits, budgets and evaluation.
+
+## Coding tasks and explicit search
+
+The [local report](local-recall-results.json) adds a separate coding history
+to the existing validation questions. Repeat it in the same environment as
+above. The first invocation runs the word and alias checks anywhere. The
+second also uses Swift and an already installed macOS English sentence
+embedding. It fails if that model is unavailable.
+
+```sh
+mise exec -- mix run examples/agents/standing/local_recall_report.exs
+mise exec -- mix run examples/agents/standing/local_recall_report.exs --on-device --output /tmp/local-recall.json
+```
+
+Each row describes one 120-entry batch. Counts repeated on the warm pass.
+All six policies verified every citation, selected both corrections, and
+abstained on all eight automatic negatives. The coding controls include
+changed arity, a different path, competing invoices and another job number.
+
+| History and policy | Automatic hits / 12 | Explicit top 3 / 11 | Added bytes | Cold / warm explicit p95 (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| Validation, words | 8 | 7 | 7,150 | 224 / 254 |
+| Validation, words and vectors | 8 | 9 | 7,150 | 384,242 / 385,130 |
+| Coding, words | 8 | 9 | 7,176 | 335 / 288 |
+| Coding, two approved aliases | 10 | 9 | 9,099 | 245 / 247 |
+| Coding, words and vectors | 8 | 10 | 7,176 | 401,214 / 394,114 |
+| Coding, aliases and vectors | 10 | 10 | 9,099 | 400,265 / 391,089 |
+
+The coding run supplies `Bookkeeper` and `OldGateway.parse/2` as reviewed
+names on current sources. The matching evidence still quotes the original
+decisions. Knowing those names requires human input. The original validation
+set still falls short of the 9/12 automatic target. Automatic recall never
+uses an encoder. A user can deliberately search for a paraphrase.
+
+The [fixture](sentence_vectors.swift) ran the English model at revision 1
+with 512 dimensions. The report counted 228 encoder calls across both
+passes, one query and one document batch for every explicit search in the
+three vector policies. The 38.94 seconds in those calls include starting
+the fixture executable each time. The comparison uses the supervised
+`Episodes.Local` reader. A terminal that opens and verifies a journal for
+each operation will have different timings. No hosted service, production
+model or human evaluation was involved.
+
+## Relationship questions
+
+Run `mise exec -- scripts/check_example.sh relations_memory` to fetch the
+pinned adapter, check its tests against this checkout and repeat the
+[comparison](relationship_report.exs). The [observations](relationship-results.json)
+record each task, exact delivered sources, scripted answer, byte allowance,
+outcome and elapsed time. The caller supplies a typed query and the same
+approved links to each implementation. This does not test extracting a
+graph or understanding free-form questions.
+
+| Policy | Tasks correct / 13 | Stale citations | Added bytes | Retrieval p50 / p95 (µs) | Publish / replace (µs) | Size (bytes) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Alias, forward and reverse maps | 13 | 0 | 12,942 | 1,180 / 1,913 | 201 / 144 | 2,270 |
+| Relations | 13 | 0 | 12,942 | 1,894 / 7,512 | 91,608 / 2,469 | 5,456 |
+
+Seven tasks require a concrete answer derived from the quoted facts.
+The others require abstention on two misses, three stale projections
+and one budget refusal. Cases include two independent decisions, a
+two-step rename, forward dependencies, reverse impact, a correction and
+withdrawal. The full rename history needs 3,046 bytes. At the default
+2,048-byte limit the request gets no fragments. The host explicitly
+allows 4,096 bytes for this history and the three-source dependency task.
+
+The flat size measures a serialized map in memory. The graph size measures
+the files of a closed store. Graph publication includes opening native
+storage and the first lookup reopens the store. A tiny acyclic example
+cannot establish a performance crossover. Both approaches need a host to
+approve edges, track changes and rebuild after corrections. Use the graph
+where a host already maintains relationships and needs those traversals.
+The terminal can handle ordinary questions without maintaining that index.
