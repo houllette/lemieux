@@ -1,0 +1,345 @@
+defmodule Lemieux.CLI.ProjectMemoryTest do
+  use ExUnit.Case, async: true
+  import ExUnit.CaptureIO
+  import LemieuxTest.ContinuityFixtures, only: [say: 2, input: 1, injected: 1]
+
+  alias Lemieux.CLI
+  alias Lemieux.CLI.{AgentMemory, Options, ProjectMemory, Runtime}
+  alias Lemieux.Conversation.Command.AgentMemory, as: Command
+  alias Lemieux.Conversation.Dispatch
+  alias Lemieux.Entry
+  alias Lemieux.Extensions.AgentMemory.Storage
+  alias Lemieux.Memory.Episodes
+  alias Lemieux.Providers.Scripted
+  alias Lemieux.{Session, Store, Tool}
+
+  @moduletag :tmp_dir
+  @decision "For parcel labels use letter paper."
+
+  setup %{tmp_dir: tmp} do
+    config = Path.join(tmp, "personal.json")
+    File.write!(config, JSON.encode!(%{"version" => 1, "capture" => false}))
+    File.chmod!(config, 0o600)
+    work = Path.join(tmp, "repo")
+    File.mkdir_p!(Path.join(work, ".git"))
+    supervisor = :"lmx_enrolled_#{System.unique_integer([:positive])}"
+    start_supervised!({Lemieux.Supervisor, name: supervisor})
+    {:ok, options} = Options.parse(["--config", config], command: :tui)
+    dir = AgentMemory.directory(options.host.state_dir, work)
+
+    runtime = [
+      cwd: work,
+      supervisor: supervisor,
+      store: Store.JSONL.new(Path.join(tmp, "sessions")),
+      personal?: false,
+      stdin_terminal?: true,
+      learning_replay: false
+    ]
+
+    %{config: config, work: work, dir: dir, runtime: runtime}
+  end
+
+  defp command(ctx, args) do
+    capture_io(fn ->
+      assert CLI.run(["agent-memory", "--config", ctx.config, "--json" | args], ctx.runtime) ==
+               :ok
+    end)
+    |> JSON.decode!()
+  end
+
+  defp start(ctx, script, extra \\ [], command \\ :tui) do
+    provider = Scripted.new(script)
+    args = ["--config", ctx.config, "--no-sandbox", "--model", "test:model" | extra]
+    assert {:ok, options} = Options.parse(args, command: command)
+    opts = Keyword.put(ctx.runtime, :provider, provider)
+    assert {:ok, session} = Runtime.start_session(options, opts)
+    {session, provider}
+  end
+
+  defp names(session), do: Enum.map(Session.tools(session), &Tool.name/1)
+
+  defp slash(session, input) do
+    host =
+      Dispatch.new(
+        session: session,
+        commands: [Command],
+        say: fn _, text -> text end,
+        run: fn _, work ->
+          {:said, text} = work.()
+          text
+        end,
+        write: fn acc, _ -> acc end,
+        fold: fn acc, _ -> acc end,
+        react: fn acc, _ -> acc end
+      )
+
+    [action] = Command.parse(input, nil)
+    Dispatch.perform(nil, host, action)
+  end
+
+  defmodule Checks do
+    @behaviour Lemieux.Extension
+    alias Lemieux.Tools.Bash
+    @impl true
+    def apply(harness, _) do
+      runner = fn
+        "mix test", _ -> {:ok, "do not keep the log\n3 tests, 0 failures\n", 0}
+        "mix test bad", _ -> {:ok, "7 tests, 0 failures", 1}
+        _, _ -> {:ok, "9 tests, 0 failures", 0}
+      end
+
+      Lemieux.Harness.update_tools(harness, &Enum.map(&1, fn tool -> replace(tool, runner) end))
+    end
+
+    defp replace(tool, runner) do
+      if Tool.name(tool) == "bash", do: Bash.new(runner: runner), else: tool
+    end
+  end
+
+  test "only an audited successful check saves its exact total and base commit", c do
+    {_, 0} = System.cmd("git", ["init", "-q"], cd: c.work)
+
+    {_, 0} =
+      System.cmd(
+        "git",
+        [
+          "-c",
+          "user.name=Example",
+          "-c",
+          "user.email=tests@example.com",
+          "-c",
+          "commit.gpgsign=false",
+          "-c",
+          "core.hooksPath=/dev/null",
+          "commit",
+          "-q",
+          "--allow-empty",
+          "-m",
+          "initial"
+        ],
+        cd: c.work
+      )
+
+    {rev, 0} = System.cmd("git", ["rev-parse", "HEAD"], cd: c.work)
+    c = %{c | runtime: Keyword.put(c.runtime, :extensions, [Checks])}
+    command(c, ["enable"])
+
+    script =
+      for cmd <- ["echo data", "mix test bad", "mix test"], reduce: [] do
+        acc ->
+          acc ++
+            [
+              Scripted.tool_call(Lemieux.ID.generate(), "bash", %{"command" => cmd}),
+              Scripted.complete("ok")
+            ]
+      end
+
+    {session, _} = start(c, script, ~w(--permission-mode full_auto))
+    for task <- ["Look at logs", "Run failed check", "Verify this change"], do: say(session, task)
+    assert [ref] = command(c, ["list"])
+    assert ref["event"] == "outcome"
+    assert ref["source_workspace"] == String.trim(rev)
+    assert %{"excerpt" => "3 tests, 0 failures"} = command(c, ["show", ref["key"]])
+
+    assert {:error, _} =
+             Command.manage(
+               {:project, c.dir},
+               {:agent_memory_set, "project", ref["key"], "invented", ref["entry_id"], nil}
+             )
+  end
+
+  test "no enrollment material leaks across public directories, tampering or symlinks", c do
+    command(c, ["enable"])
+    path = Path.join(c.dir, ".project-memory")
+    assert Bitwise.band(File.stat!(path).mode, 0o777) == 0o600
+    File.chmod!(path, 0o644)
+    assert {:error, _} = ProjectMemory.enrollment(c.dir)
+    File.chmod!(path, 0o600)
+    alternative = c.dir <> "-moved"
+    File.rename!(c.dir, alternative)
+    File.ln_s!(alternative, c.dir)
+    assert {:error, _} = ProjectMemory.enrollment(c.dir)
+    assert {:error, _} = ProjectMemory.configure(c.dir, true)
+  end
+
+  test "a source cannot be recorded twice under project and session lifetimes", c do
+    command(c, ["enable"])
+
+    args = %{
+      "action" => "record",
+      "lifetime" => "session",
+      "key" => "parcel.labels",
+      "excerpt" => @decision
+    }
+
+    {session, _} =
+      start(c, [Scripted.tool_call("save", "agent_memory", args), Scripted.complete("ok")])
+
+    say(session, "Project decision: " <> @decision)
+    assert [_] = command(c, ["list"])
+    assert {:ok, []} = Storage.list({:session, session})
+  end
+
+  test "the in-session controls explain scope and keep read-only sessions from writing", c do
+    {plain, p} = start(c, [])
+    assert slash(plain, "") =~ "/agent-memory enable"
+    assert slash(plain, "enable") =~ "New interactive sessions"
+    assert Scripted.requests(p) == []
+    {reader, _} = start(c, [Scripted.complete("ok")], ~w(--memory-access read-only))
+    assert "episode_search" in names(reader)
+    assert slash(reader, "disable") =~ "read-only"
+    assert slash(reader, "set project press paper") =~ "read-only"
+    say(reader, "Project decision: " <> @decision)
+    assert [] = command(c, ["list"])
+    assert slash(reader, "status project") =~ "enabled true"
+    assert slash(plain, "disable") =~ "disabled"
+  end
+
+  test "an opt-out on resume withholds the original, quoted answer and saved project source", c do
+    command(c, ["enable"])
+    {first, _} = start(c, [Scripted.complete(@decision)])
+    say(first, "Remember for this project: " <> @decision)
+    id = Session.id(first)
+    GenServer.stop(first)
+    [entry] = command(c, ["list"])
+    assert entry["session_id"] == id
+    command(c, ["disable"])
+    {second, p} = start(c, [Scripted.complete("ok")], ["--resume", id])
+    refute "episode_search" in names(second)
+    say(second, "Parcel labels paper?")
+    [request] = Scripted.requests(p)
+    refute input(request) =~ @decision
+  end
+
+  test "an enrolled source is selectable in its own session only after a real cut", c do
+    command(c, ["enable"])
+    {session, p} = start(c, List.duplicate(Scripted.complete("ok"), 9))
+    say(session, "Project constraint: " <> @decision)
+    say(session, "Parcel labels paper?")
+    assert injected(List.last(Scripted.requests(p))) == []
+    for _ <- 1..3, do: say(session, String.duplicate("Continue editing. ", 120))
+    assert {:ok, _} = Session.compact(session)
+    say(session, "Parcel labels paper?")
+    assert [quote] = injected(List.last(Scripted.requests(p)))
+    assert quote =~ @decision
+    assert {:ok, _} = Session.clear(session)
+    say(session, "Parcel labels paper?")
+    refute input(List.last(Scripted.requests(p))) =~ @decision
+  end
+
+  test "operator keys and enrolled sources share one planner, and the model cannot expand a project grant",
+       c do
+    command(c, ["enable"])
+    key = command(c, ["set", "labels.paper", @decision])
+    {reader, p} = start(c, [Scripted.complete(@decision), Scripted.complete("ok")])
+    say(reader, "Parcel labels paper?")
+    assert [initial] = Scripted.requests(p)
+    assert [quote] = injected(initial)
+    assert quote =~ @decision
+    assert slash(reader, "why") =~ "labels.paper"
+    tool = Enum.find(Session.tools(reader), &is_struct(&1, Lemieux.Extensions.AgentMemory.Tool))
+    assert Lemieux.Extensions.AgentMemory.Tool.durable(tool).access == :read_only
+    command(c, ["forget", "labels.paper", key["entry_id"]])
+    say(reader, "Parcel labels paper?")
+    refute input(List.last(Scripted.requests(p))) =~ @decision
+  end
+
+  test "one project grant survives restart, a correction and a withdrawal in another terminal",
+       c do
+    {old, _} = start(c, [Scripted.complete("ok")])
+    refute "episode_search" in names(old)
+    say(old, "Project decision: Before enrollment use narrow paper for parcel labels.")
+    id = Session.id(old)
+    GenServer.stop(old)
+    refute File.exists?(c.dir)
+    assert %{"enabled" => true} = command(c, ["enable"])
+    assert [] = command(c, ["list"])
+    {resumed, _} = start(c, [], ["--resume", id])
+    refute "episode_search" in names(resumed)
+    GenServer.stop(resumed)
+
+    {first, _} = start(c, List.duplicate(Scripted.complete("ok"), 3))
+    assert "episode_search" in names(first)
+    assert "episode_fetch" in names(first)
+    say(first, "What might the parcel label show?")
+    say(first, "Project decision: My password is example-test-only")
+    source = say(first, "Project decision: " <> @decision)
+    writer = Session.id(first)
+    GenServer.stop(first)
+    assert [ref] = command(c, ["list"])
+    assert ref["entry_id"] == source.id
+    assert ref["session_id"] == writer
+    refute Map.has_key?(ref, "excerpt")
+    key = ref["key"]
+    assert %{"excerpt" => @decision} = command(c, ["show", key])
+    assert [%{"excerpt" => @decision}] = command(c, ["search", "parcel labels"])
+
+    {reader, provider} =
+      start(c, [Scripted.complete(@decision), Scripted.complete("ok"), Scripted.complete("ok")])
+
+    say(reader, "Parcel labels paper?")
+    assert [initial] = Scripted.requests(provider)
+    assert [quote] = injected(initial)
+    assert quote =~ @decision
+    assert quote =~ source.id
+    assert slash(reader, "why") =~ key
+    assert slash(reader, "why") =~ writer
+    assert slash(reader, "show project " <> key) =~ @decision
+
+    update = "Use A4 paper for parcel labels."
+    corrected = command(c, ["set", key, update, "--if-entry", source.id])
+    assert corrected["entry_id"] != source.id
+    assert slash(reader, "forget project #{key} #{source.id}") =~ "changed"
+    say(reader, "Parcel labels paper?")
+    after_correction = List.last(Scripted.requests(provider))
+    assert input(after_correction) =~ update
+    refute input(after_correction) =~ @decision
+    assert %{"forgotten" => ^key} = command(c, ["forget", key, corrected["entry_id"]])
+    say(reader, "Parcel labels paper?")
+    last = List.last(Scripted.requests(provider))
+    refute input(last) =~ update
+    refute input(last) =~ @decision
+    assert [] == command(c, ["list"])
+  end
+
+  test "explicit restrictions, another repository and headless runs do not inherit enrollment",
+       c do
+    command(c, ["enable"])
+
+    for {options, command} <- [
+          {[], :run},
+          {~w(--agent-memory off), :tui},
+          {~w(--agent-memory session), :tui}
+        ] do
+      {session, _} = start(c, [], options, command)
+      refute "episode_search" in names(session)
+      GenServer.stop(session)
+    end
+
+    other = Path.join(c.tmp_dir, "other")
+    File.mkdir_p!(Path.join(other, ".git"))
+    {session, _} = start(%{c | runtime: Keyword.put(c.runtime, :cwd, other)}, [])
+    refute "episode_search" in names(session)
+  end
+
+  test "disabling or re-enabling invalidates open readers and writers", c do
+    command(c, ["enable"])
+    assert {:ok, policy} = ProjectMemory.enrollment(c.dir)
+    assert {:ok, writer} = ProjectMemory.grant(policy, :capture)
+    source = Entry.new(:user, %{"text" => @decision})
+    sources = [{"old", source, %{kind: :decision, excerpt: @decision}}]
+    assert {:ok, _} = Episodes.put(writer, %{id: "label"}, sources)
+    assert {:ok, reader} = ProjectMemory.grant(policy, :read)
+    assert {:ok, [ref]} = Episodes.search(reader, %{id: "label"})
+    assert {:error, :unauthorized} = Episodes.forget(reader, ref["episode_revision"])
+    assert %{"enabled" => false} = command(c, ["disable"])
+    assert {:error, :unauthorized} = Episodes.fetch(reader, [ref])
+    command(c, ["enable"])
+    assert {:error, :unauthorized} = Episodes.search(reader, %{id: "label"})
+    assert {:error, :unauthorized} = Episodes.put(writer, %{id: "late"}, sources)
+    assert {:ok, current} = ProjectMemory.enrollment(c.dir)
+    assert {:ok, fresh} = ProjectMemory.grant(current, :read)
+    assert {:error, :stale} = Episodes.fetch(fresh, [ref])
+    assert {:ok, [_]} = Episodes.search(fresh, %{id: "label"})
+  end
+end

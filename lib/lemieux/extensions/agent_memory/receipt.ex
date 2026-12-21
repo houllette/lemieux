@@ -15,7 +15,30 @@ defmodule Lemieux.Extensions.AgentMemory.Receipt do
              outcome in ~w(not_found unauthorized unavailable over_budget timeout conflict source_transformed stale retry_withheld capture_pending invalid_query),
       do: "Memory recall unavailable (#{outcome})."
 
+  def notice(%{
+        type: :extension_state,
+        payload: %{
+          "namespace" => "continuity.capture",
+          "value" => %{"status" => "saved", "id" => id}
+        }
+      }),
+      do: "Saved project memory @#{id}. Inspect with /agent-memory show project @#{id}."
+
+  def notice(%{type: :extension_state, payload: %{"namespace" => "continuity.capture"}}),
+    do: "Could not save project memory. Check /agent-memory status project."
+
   def notice(_entry), do: nil
+
+  @spec latest(entries :: [Entry.t()]) :: map() | nil
+  def latest(entries) do
+    case Enum.find(
+           Enum.reverse(entries),
+           &(&1.type == :extension_state and &1.payload["namespace"] in @namespaces)
+         ) do
+      nil -> nil
+      entry -> verify(entry.payload["value"], entries)
+    end
+  end
 
   @spec summary(mode :: atom(), entries :: [Entry.t()]) :: map()
   def summary(mode, entries) do
@@ -57,7 +80,7 @@ defmodule Lemieux.Extensions.AgentMemory.Receipt do
       "receipts" =>
         Enum.map(
           receipts,
-          &Map.take(&1, ~w(request_id outcome required keys delivered added_bytes))
+          &Map.take(&1, ~w(request_id outcome required keys delivered added_bytes reason))
         )
     }
   end

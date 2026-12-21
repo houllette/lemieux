@@ -39,6 +39,12 @@ defmodule Lemieux.Memory.Episodes.Journal do
 
   def open(_, _, _), do: {:error, :invalid_path}
 
+  @spec generation(journal :: t()) :: {:ok, String.t()} | :error
+  def generation(journal) do
+    with {:ok, bytes} <- read(journal, @manifest, @max_manifest),
+         do: {:ok, Contract.sha256(bytes)}
+  end
+
   @spec close(journal :: t()) :: :ok
   def close(nil), do: :ok
   def close(journal), do: Store.unlock(JSONL.new(journal.path), @lock, journal.lock)

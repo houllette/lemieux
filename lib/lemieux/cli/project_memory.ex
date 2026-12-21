@@ -1,0 +1,192 @@
+defmodule Lemieux.CLI.ProjectMemory do
+  @moduledoc false
+  alias Lemieux.CLI.ProjectMemory.Store
+  alias Lemieux.Extensions.AgentMemory.Storage.Project
+  alias Lemieux.Extensions.SourceMemory.Index.Disk
+  alias Lemieux.ID
+  alias Lemieux.Memory.Episodes
+
+  @enrollment ".project-memory"
+  @max_bytes 512
+  @read [:read, :search, :fetch, :references]
+
+  @spec configure(directory :: Path.t(), enabled :: boolean()) :: {:ok, map()} | {:error, term()}
+  def configure(directory, enabled) do
+    with :ok <- Project.directory(directory, true) do
+      Store.locked(directory, fn _, _ -> change(directory, enabled) end)
+    end
+  end
+
+  # Serialize consent changes with episode writes. Rotation invalidates
+  # outstanding readers even after an immediate disable / enable cycle.
+  defp change(directory, enabled) do
+    case load(directory) do
+      {:ok, %{enabled: ^enabled} = policy} -> {:ok, status(policy)}
+      {:error, reason} when reason != :enoent -> {:error, reason}
+      _ -> publish(directory, enabled)
+    end
+  end
+
+  defp publish(directory, enabled) do
+    path = Path.join(directory, @enrollment)
+
+    data = %{
+      "version" => 1,
+      "scope" => Path.basename(directory),
+      "epoch" => ID.generate(),
+      "enabled" => enabled
+    }
+
+    with :ok <- Disk.replace(path <> "." <> ID.generate(), path, JSON.encode!(data), @max_bytes),
+         {:ok, policy} <- load(directory),
+         do: {:ok, status(policy)}
+  end
+
+  @spec enrollment(directory :: Path.t()) :: {:ok, map()} | :off | {:error, term()}
+  def enrollment(directory) do
+    case load(directory) do
+      {:ok, %{enabled: true} = policy} -> {:ok, policy}
+      {:ok, _} -> :off
+      {:error, :enoent} -> :off
+      error -> error
+    end
+  end
+
+  @spec operator(directory :: Path.t()) :: {:ok, map()} | :off | {:error, term()}
+  def operator(directory) do
+    case load(directory) do
+      {:ok, policy} -> {:ok, %{policy | operator: true}}
+      {:error, :enoent} -> :off
+      error -> error
+    end
+  end
+
+  @spec status(policy :: map()) :: map()
+  def status(policy), do: %{"enabled" => policy.enabled, "scope" => policy.scope}
+
+  defp load(directory) do
+    path = Path.join(directory, @enrollment)
+    scope = Path.basename(directory)
+
+    with :ok <- Project.directory(directory, false),
+         {:ok, %{type: :regular, links: 1, mode: mode, size: size}} <- File.lstat(path),
+         true <- size <= @max_bytes and Bitwise.band(mode, 0o077) == 0,
+         {:ok, bytes} <- File.read(path),
+         {:ok, %{"version" => 1, "scope" => ^scope, "epoch" => epoch, "enabled" => enabled}} <-
+           JSON.decode(bytes),
+         true <- is_boolean(enabled) and is_binary(epoch) and byte_size(epoch) in 1..64 do
+      {:ok,
+       %{directory: directory, scope: scope, epoch: epoch, enabled: enabled, operator: false}}
+    else
+      {:error, :enoent} = absent -> absent
+      _ -> {:error, :invalid_project_memory}
+    end
+  end
+
+  @spec current?(policy :: map()) :: boolean()
+  def current?(policy) do
+    (policy.operator or policy.enabled) and
+      load(policy.directory) == {:ok, %{policy | operator: false}}
+  end
+
+  @spec decisions(policy :: map()) :: Lemieux.Memory.t()
+  def decisions(policy) do
+    grant = Lemieux.Memory.local({:project, policy.directory}, policy.scope, :read_only)
+    authorize = fn _, _, _ -> if current?(policy), do: :allow, else: :deny end
+    %{grant | authorize: authorize}
+  end
+
+  @spec grant(policy :: map(), role :: :read | :capture | :operator) ::
+          {:ok, Episodes.t()} | {:error, term()}
+  def grant(policy, role) do
+    if current?(policy) and (role != :operator or policy.operator) do
+      Episodes.new(
+        backend: {Store, policy},
+        scope: policy.scope,
+        epoch: policy.epoch,
+        tools: ["bash"],
+        authorize: fn action, _ ->
+          if permitted?(role, action) and (action == :read or current?(policy)),
+            do: :allow,
+            else: :deny
+        end
+      )
+    else
+      {:error, :unauthorized}
+    end
+  end
+
+  defp permitted?(:read, action), do: action in @read
+  defp permitted?(:capture, action), do: action == :put
+  defp permitted?(:operator, _), do: true
+
+  @spec list(directory :: Path.t()) :: {:ok, [map()]} | {:error, term()}
+  def list(directory) do
+    with {:ok, policy} <- operator(directory),
+         {:ok, grant} <- grant(policy, :operator),
+         {:ok, pins} <- Store.inventory(policy, Episodes.binding_digest(grant)) do
+      {:ok, Enum.map(pins, &reference/1)}
+    else
+      :off -> {:ok, []}
+      error -> error
+    end
+  end
+
+  @spec search(directory :: Path.t(), query :: String.t(), opts :: keyword()) ::
+          {:ok, [map()]} | {:error, term()}
+  def search(directory, query, opts \\ []) do
+    with {:ok, policy} <- operator(directory),
+         {:ok, grant} <- grant(policy, :operator),
+         {:ok, [_ | _] = pins} <- Episodes.search(grant, %{text: query}, opts),
+         {:ok, rows} <- Episodes.fetch(grant, pins) do
+      {:ok, Enum.map(rows, &reference/1)}
+    else
+      :off -> {:ok, []}
+      other -> other
+    end
+  end
+
+  @spec manage(directory :: Path.t(), key :: String.t(), action :: tuple()) ::
+          {:ok, map()} | {:error, term()}
+  def manage(directory, "@" <> id, action) do
+    with {:ok, policy} <- operator(directory),
+         {:ok, grant} <- grant(policy, :operator),
+         {:ok, [pin]} <- Episodes.search(grant, %{id: id}),
+         {:ok, [row]} <- Episodes.fetch(grant, [pin]) do
+      edit(grant, row, action)
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :not_found}
+    end
+  end
+
+  defp edit(_, row, {:agent_memory_show, _, _}), do: {:ok, reference(row)}
+
+  defp edit(grant, %{"entry_id" => entry} = row, {:agent_memory_forget, _, key, entry}) do
+    with :ok <- Episodes.forget(grant, row["episode_revision"]), do: {:ok, %{"forgotten" => key}}
+  end
+
+  defp edit(
+         grant,
+         %{"entry_id" => entry, "event" => "decision"} = row,
+         {:agent_memory_set, _, key, text, entry, nil}
+       ) do
+    source = Lemieux.Entry.new(:user, %{"text" => text}, meta: %{"origin" => "operator"})
+    attrs = %{id: row["episode_id"], supersedes: [row["episode_revision"]]}
+
+    with {:ok, _} <-
+           Episodes.put(grant, attrs, [{"operator", source, %{kind: :decision, excerpt: text}}]),
+         do: {:ok, %{"key" => key, "entry_id" => source.id, "origin" => "operator"}}
+  end
+
+  defp edit(_, _, _), do: {:error, :conflict}
+
+  defp reference(row) do
+    row
+    |> Map.take(
+      ~w(entry_id session_id episode_revision source_revision event occurred_at source_workspace excerpt)
+    )
+    |> Map.put("key", "@" <> row["episode_id"])
+    |> Map.put("origin", if(row["session_id"] == "operator", do: "operator", else: "episode"))
+  end
+end

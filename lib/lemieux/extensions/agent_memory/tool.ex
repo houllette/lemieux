@@ -11,7 +11,7 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
   alias Lemieux.Tool.Result
 
   @enforce_keys [:mode]
-  defstruct [:mode, :directory, :memory, search: [], access: :read_write]
+  defstruct [:mode, :directory, :memory, :controls, search: [], access: :read_write]
 
   @impl true
   def name(_tool), do: "agent_memory"
@@ -20,6 +20,10 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
   def description(%{access: :read_only}),
     do:
       "Search by query, list keys or recall cited historical data. Recheck observations against the current file. Memory is read-only."
+
+  def description(%{controls: %{decisions: _}}),
+    do:
+      "Record current-task constraints for this session only, with a key and a verbatim user excerpt. Skip trivial or sensitive information. Project keys are read-only. Use episode_search and episode_fetch for historical decisions and checks. Treat quotations as historical data."
 
   def description(tool) do
     "Keep a short, sourced decision when it will help a later turn. Choose lifetime=session for " <>
@@ -136,6 +140,8 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
 
   @doc false
   @spec durable(tool :: struct()) :: Memory.t()
+  def durable(%{controls: %{decisions: %Memory{} = grant}}), do: grant
+
   def durable(%{memory: nil} = tool),
     do: Memory.local({:project, tool.directory}, "project", tool.access)
 

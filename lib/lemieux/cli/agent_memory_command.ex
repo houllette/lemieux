@@ -3,7 +3,7 @@ defmodule Lemieux.CLI.AgentMemoryCommand do
   alias Lemieux.CLI.{AgentMemory, Config, Options}
   alias Lemieux.Conversation.Command.AgentMemory, as: Command
 
-  @usage "lmx agent-memory list | search QUERY | review | status | prune | show KEY | set KEY TEXT [--if-entry ID] [--ttl SECONDS] | forget KEY ENTRY_ID [--json] [--config PATH|none] [-C DIR]"
+  @usage "lmx agent-memory enable | disable | list | search QUERY | review | status | prune | show KEY | set KEY TEXT [--if-entry ID] [--ttl SECONDS] | forget KEY ENTRY_ID [--json] [--config PATH|none] [-C DIR]"
 
   @spec run(argv :: [String.t()], opts :: keyword()) :: :ok | {:error, pos_integer()}
   def run(argv, opts) do
@@ -34,6 +34,9 @@ defmodule Lemieux.CLI.AgentMemoryCommand do
         fail(@usage, 2)
     end
   end
+
+  defp action(["enable"], []), do: {:ok, {:agent_memory_configure, "project", true}}
+  defp action(["disable"], []), do: {:ok, {:agent_memory_configure, "project", false}}
 
   defp action(["set", key, text], opts),
     do: {:ok, {:agent_memory_set, "project", key, text, opts[:if_entry], opts[:ttl]}}

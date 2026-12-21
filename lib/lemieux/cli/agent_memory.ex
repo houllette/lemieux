@@ -3,13 +3,14 @@ defmodule Lemieux.CLI.AgentMemory do
 
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Options
+  alias Lemieux.CLI.ProjectMemory
   alias Lemieux.Conversation.Command
   alias Lemieux.Embeddings
   alias Lemieux.Environment.{Local, Sandbox}
   alias Lemieux.Extensions.{AgentMemory, Continuity}
-  alias Lemieux.Harness
   alias Lemieux.Extensions.SourceMemory.Index
   alias Lemieux.Extensions.Workspace.Containment
+  alias Lemieux.Harness
   alias Lemieux.Tools
 
   @modes %{"off" => :off, "session" => :session, "project" => :project}
@@ -134,17 +135,98 @@ defmodule Lemieux.CLI.AgentMemory do
   def spec(options, opts, context, profile?) do
     with {:ok, {AgentMemory, agent} = spec} <- equipment(options, opts, context, profile?) do
       if managed?(context) or (options.host.interactive_memory and context.new?) do
-        {:ok,
-         {Continuity,
-          authorize: &session_grant/1,
-          focus: :local,
-          timeout_ms: agent[:timeout_ms],
-          agent_memory: agent}}
+        managed(options, context, agent)
       else
         {:ok, spec}
       end
     end
   end
+
+  defp managed(options, context, agent) do
+    with {:ok, controls} <- controls(options, context) do
+      episode = controls && controls[:policy]
+
+      episodes =
+        if episode, do: [mode: :both, reader: fn _ -> ProjectMemory.grant(episode, :read) end]
+
+      agent = Keyword.put(agent, :controls, controls)
+
+      agent =
+        if episode,
+          do:
+            Keyword.merge(agent,
+              mode: :project,
+              directory: episode.directory,
+              automatic_recall: true
+            ),
+          else: agent
+
+      {:ok,
+       {Continuity,
+        authorize: &session_grant/1,
+        focus: :local,
+        episodes: episodes,
+        timeout_ms: agent[:timeout_ms],
+        agent_memory: agent}}
+    end
+  end
+
+  # Enrollment is a local TUI default for new sessions. It cannot widen an
+  # older session, an explicit lifetime, a profile or an unattended invocation.
+  defp controls(options, context) do
+    state = options.host.state_dir
+
+    if state && options.host.interactive_memory && local?(context[:environment]) &&
+         Index.disk_supported?() do
+      path = directory(state, context.cwd)
+
+      cond do
+        Containment.inside?(Containment.real_path(context.cwd), Path.dirname(path)) -> {:ok, nil}
+        enroll?(options, context) -> consent(path)
+        true -> {:ok, %{directory: path, enabled: false}}
+      end
+    else
+      {:ok, nil}
+    end
+  end
+
+  defp enroll?(options, context) do
+    "project_memory" not in Config.get(options.config, "disabled_extensions", []) and
+      is_nil(options.given[:agent_memory]) and is_nil(Config.get(options.config, "agent_memory")) and
+      (context.new? or
+         (inspect(ProjectMemory.Capture) in recorded_extensions(context) and
+            same_project?(context.recorded, workspace(context.cwd))))
+  end
+
+  defp consent(path) do
+    case ProjectMemory.enrollment(path) do
+      {:ok, policy} ->
+        {:ok,
+         %{
+           directory: path,
+           enabled: true,
+           policy: policy,
+           decisions: ProjectMemory.decisions(policy)
+         }}
+
+      :off ->
+        {:ok, %{directory: path, enabled: false}}
+
+      _ ->
+        {:error,
+         "Project memory is unreadable. Check its permissions or use --agent-memory session."}
+    end
+  end
+
+  @spec capture(spec :: Lemieux.Extension.spec() | nil) :: Lemieux.Extension.spec() | nil
+  def capture({Continuity, opts}) do
+    agent = opts[:agent_memory]
+
+    if policy = agent[:controls][:policy],
+      do: {ProjectMemory.Capture, policy: policy, access: agent[:access]}
+  end
+
+  def capture(_), do: nil
 
   defp session_grant(id), do: {:ok, id, "lmx-session-v1", nil}
 
@@ -277,7 +359,11 @@ defmodule Lemieux.CLI.AgentMemory do
 
   @doc false
   @spec storage_directory(extension :: Lemieux.Extension.spec() | nil) :: Path.t() | nil
-  def storage_directory({Continuity, opts}), do: opts[:agent_memory][:directory]
+  def storage_directory({Continuity, opts}) do
+    agent = opts[:agent_memory]
+    agent[:directory] || agent[:controls][:policy][:directory]
+  end
+
   def storage_directory({AgentMemory, opts}), do: opts[:directory]
   def storage_directory(nil), do: nil
 

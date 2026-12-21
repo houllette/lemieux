@@ -195,9 +195,7 @@ defmodule Lemieux.Extensions.Continuity.Planner do
         EpisodeReader.select(filters, ctx, policy, @namespace)
 
       {:ok, keys, pins, %{project: _}} = result when policy.focus == :local ->
-        if ctx.retry && Retrieval.previous(ctx, @namespace) != {:ok, keys, pins},
-          do: {:error, :stale},
-          else: result
+        check_project(ctx, keys, pins, result)
 
       {:ok, _, _, _} ->
         :skip
@@ -205,6 +203,12 @@ defmodule Lemieux.Extensions.Continuity.Planner do
       selected ->
         if ctx.retry, do: retry_selection(selected, ctx), else: selected
     end
+  end
+
+  defp check_project(ctx, keys, pins, result) do
+    if ctx.retry && Retrieval.previous(ctx, @namespace) != {:ok, keys, pins},
+      do: {:error, :stale},
+      else: result
   end
 
   defp focus({:notification, event}, bound, policy, _) do

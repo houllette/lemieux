@@ -76,7 +76,7 @@ defmodule Lemieux.CLI.Help do
   def command("agent-memory"),
     do:
       {:ok,
-       "lmx agent-memory list | search QUERY | review | status | show KEY | forget KEY ENTRY_ID | prune\nlmx agent-memory set KEY TEXT [--if-entry ID] [--ttl SECONDS]\nAll commands accept [-C DIR] [--config PATH|none] [--json]. No model request.\nPrune discards expired records and retired revisions. Future writes require newer sources."}
+       "lmx agent-memory enable | disable\nlmx agent-memory list | search QUERY | review | status | show KEY | forget KEY ENTRY_ID | prune\nlmx agent-memory set KEY TEXT [--if-entry ID] [--ttl SECONDS]\nAll commands accept [-C DIR] [--config PATH|none] [--json]. No model request.\nEnable local project memory for new interactive sessions. Start a message with 'Project decision:' or 'Project constraint:' to save an exact quote. Successful test totals can be saved with the base commit. Disable stops future capture and recall. Inspect saved sources with list and show. Use set --if-entry to correct a decision. Prune discards expired and retired keyed records."}
 
   def command("skills"), do: topic("skills")
   def command("desktop"), do: topic("desktop")
@@ -126,7 +126,7 @@ defmodule Lemieux.CLI.Help do
       lmx mcp add|list|trust|import     Manage MCP servers (lmx help mcp)
       lmx plugin install|list|remove Manage Claude Code-compatible plugins
       lmx extension catalog         Explore defaults, packages and examples
-      lmx agent-memory list|search  Find saved project decisions without a model
+      lmx agent-memory enable|list  Manage local project memory without a model
       lmx skills [--json]           List the skills a session finds, and from where
       lmx desktop install|uninstall Linux app launcher entry (lmx help desktop)
       lmx update [--check]          Install a newer release (lmx help update)

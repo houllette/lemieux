@@ -71,7 +71,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
          true <- Retrieval.permitted?(tool(policy, :search), args, ctx),
          {:ok, grant} <- reader(policy.episodes.reader, ctx.session_id),
          digest = Contract.digest(args),
-         {:ok, pins} <- shortlist(ctx, grant, namespace, filters, digest) do
+         {:ok, pins} <- shortlist(checkpoints(ctx, policy), grant, namespace, filters, digest) do
       selection(pins, grant, digest, ctx, policy)
     else
       false -> :deny
@@ -125,7 +125,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
     with {:ok, grant} <- reader(reader, id),
          true <- grant.backend === selected.backend,
          true <- Episodes.binding_digest(grant) == selected.collection,
-         {:ok, rows} <- Episodes.fetch(earlier(grant, ctx), selected.pins),
+         {:ok, rows} <- Episodes.fetch(earlier(grant, checkpoints(ctx, policy)), selected.pins),
          :ok <- current(reader, id, grant),
          true <- policy.authorize.(id) == selected.binding do
       {:ok, Enum.map(rows, &Map.put(&1, "scope", scope))}
@@ -155,19 +155,36 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
     end
   end
 
+  defp checkpoints(ctx, %{focus: :local}), do: Map.put(ctx, :local_checkpoints, true)
+  defp checkpoints(ctx, _), do: ctx
+
   # Same-session evidence still needs proof of a real cut. A child cannot
   # bypass that check by treating a copied prefix as an independent origin.
   @spec earlier(grant :: Episodes.t(), context :: map()) :: Episodes.t()
   def earlier(grant, ctx) do
-    excluded = MapSet.new([ctx.session_id | Session.fork_origins(ctx.session)])
+    excluded = MapSet.new(Session.fork_origins(ctx.session))
+    local? = ctx[:local_checkpoints] == true
+    session = ctx.session
+    id = ctx.session_id
 
     %{
       grant
       | authorize: fn
           :read, pin ->
-            if MapSet.member?(excluded, pin["session_id"]),
-              do: :deny,
-              else: grant.authorize.(:read, pin)
+            cond do
+              MapSet.member?(excluded, pin["session_id"]) ->
+                :deny
+
+              pin["session_id"] != id ->
+                grant.authorize.(:read, pin)
+
+              local? and pin["event"] == "decision" and
+                  Session.summarized_entry_ids(session, [pin["entry_id"]]) == [pin["entry_id"]] ->
+                grant.authorize.(:read, pin)
+
+              true ->
+                :deny
+            end
 
           action, nil ->
             grant.authorize.(action, nil)

@@ -352,6 +352,10 @@ defmodule Lemieux.Extensions.SourceMemory do
 
   defp pin_visible(receipt, _, _, _), do: receipt
 
+  defp pin_selection(receipt, %{via: via} = selection)
+       when via in ["project", "graph", "episode"],
+       do: pin_selection(Map.put(receipt, "via", via), Map.delete(selection, :via))
+
   defp pin_selection(receipt, %{query_sha256: digest}),
     do: Map.put(receipt, "query_sha256", digest)
 
@@ -406,7 +410,7 @@ defmodule Lemieux.Extensions.SourceMemory do
          :ok <- check_pins(pins, records) do
       # Only the query digest participates in retry. Keep the host's
       # opaque backend handle and other selection data inside this worker.
-      audit = if selected, do: Map.take(selected, [:query_sha256])
+      audit = if selected, do: Map.take(selected, [:query_sha256, :via])
       {:ok, grant_digest(context.session_id, grant), records, audit}
     else
       :skip ->

@@ -65,6 +65,21 @@ defmodule Lemieux.Extensions.Continuity.EpisodeHistory do
     end
   end
 
+  # Hosts mark enrolled sources before publishing them. A later session
+  # with no grant still has to recognize protected originals in its tail.
+  @spec protect_origins(refs :: map(), entries :: [struct()]) :: map()
+  def protect_origins(refs, entries) do
+    for %{
+          type: :extension_state,
+          payload: %{"namespace" => "continuity.sources", "value" => %{"ids" => ids}}
+        } <- entries,
+        is_list(ids),
+        id <- ids,
+        reduce: refs do
+      acc -> Map.put_new(acc, id, :withheld)
+    end
+  end
+
   @spec prune(refs :: map(), recent :: [map()], floor :: integer()) :: map()
   def prune(refs, _, -1), do: refs
 

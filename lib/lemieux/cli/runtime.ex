@@ -964,6 +964,7 @@ defmodule Lemieux.CLI.Runtime do
        |> Enum.concat(Enum.map(loaded, &{:loaded, &1.spec}))
        |> Enum.concat(checkpoints: checkpoints(options, context))
        |> Enum.concat(capture: capture(options, context, profile?))
+       |> Enum.concat(project_memory: AgentMemory.capture(memory))
        |> Enum.concat(workflow: Lemieux.Extensions.Workflow)
        |> Enum.concat(watches: Watches.spec(options, opts, restricted?))
        |> Enum.concat(

@@ -7,22 +7,24 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   """
   @behaviour Lemieux.Conversation.Command
 
-  alias Lemieux.CLI.Sanitize
+  alias Lemieux.CLI.{ProjectMemory, Sanitize}
   alias Lemieux.Conversation.Dispatch
-  alias Lemieux.Extensions.AgentMemory.{Storage, Tool}
+  alias Lemieux.Extensions.AgentMemory.{Receipt, Storage, Tool}
   alias Lemieux.Memory
   alias Lemieux.Session
 
-  @usage "/agent-memory list session|project · search SCOPE QUERY · review project · show SCOPE KEY · set SCOPE KEY TEXT · replace SCOPE KEY ENTRY_ID TEXT · forget SCOPE KEY ENTRY_ID · status SCOPE · prune SCOPE"
+  @usage "/agent-memory enable · disable · why · list session|project · search SCOPE QUERY · review project · show SCOPE KEY · set SCOPE KEY TEXT · replace SCOPE KEY ENTRY_ID TEXT · forget SCOPE KEY ENTRY_ID · status SCOPE · prune SCOPE"
 
   @impl true
   def spec do
     %{
       name: "agent-memory",
-      description: "search, inspect, set, correct or forget saved decisions",
+      description: "inspect memory, enable project recall or correct a decision",
       accepts_arguments?: true,
       action: {:agent_memory_list, "session"},
       actions: [
+        {:agent_memory_configure, "project", true},
+        {:agent_memory_why, "session"},
         {:agent_memory_search, "SCOPE", "QUERY"},
         {:agent_memory_review, "project"},
         {:agent_memory_status, "SCOPE"},
@@ -32,6 +34,9 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
         {:agent_memory_forget, "SCOPE", "KEY", "ENTRY_ID"}
       ],
       subcommands: [
+        {"enable", {:agent_memory_configure, "project", true}},
+        {"disable", {:agent_memory_configure, "project", false}},
+        {"why", {:agent_memory_why, "session"}},
         {"list SCOPE", {:agent_memory_list, "session"}},
         {"search SCOPE QUERY", {:agent_memory_search, "SCOPE", "QUERY"}},
         {"review project", {:agent_memory_review, "project"}},
@@ -51,6 +56,9 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
     parse_words(String.split(arguments), String.trim(arguments))
   end
 
+  defp parse_words(["enable"], _), do: [{:agent_memory_configure, "project", true}]
+  defp parse_words(["disable"], _), do: [{:agent_memory_configure, "project", false}]
+  defp parse_words(["why"], _), do: [{:agent_memory_why, "session"}]
   defp parse_words([], _), do: [{:agent_memory_list, "session"}]
 
   defp parse_words(["list", scope], _) when scope in ~w(session project),
@@ -96,11 +104,20 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
       result =
         case {elem(action, 1), tool} do
           {_, %{access: :read_only}}
-          when elem(action, 0) in [:agent_memory_set, :agent_memory_forget, :agent_memory_prune] ->
+          when elem(action, 0) in [
+                 :agent_memory_configure,
+                 :agent_memory_set,
+                 :agent_memory_forget,
+                 :agent_memory_prune
+               ] ->
             {:error, "Memory is read-only."}
 
           {"session", %{mode: mode}} when mode in [:session, :project] ->
             manage({:session, host.session}, action)
+
+          {"project", %{controls: %{directory: path, enabled: enabled}}}
+          when enabled or elem(action, 0) in [:agent_memory_configure, :agent_memory_status] ->
+            manage({:project, path}, action)
 
           {"project", %{mode: :project, directory: path}} ->
             manage({:project, path}, action)
@@ -110,9 +127,23 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
         end
 
       {_status, text} = result
-      {:said, text}
+      {:said, guidance(tool, action, text)}
     end)
   end
+
+  defp guidance(%{controls: %{enabled: true}}, {:agent_memory_list, "session"}, text),
+    do: text <> "\nProject memory enabled. /agent-memory list project · why · disable"
+
+  defp guidance(
+         %{controls: %{enabled: false}, access: :read_write},
+         {:agent_memory_list, "session"},
+         text
+       ),
+       do:
+         text <>
+           "\nUse /agent-memory enable to remember project decisions and successful check summaries locally in future interactive sessions."
+
+  defp guidance(_, _, text), do: text
 
   @doc "Performs an operator action against an already resolved target. Also used by the headless CLI."
   @spec manage(target :: Storage.target(), action :: tuple(), format :: :text | :json) ::
@@ -142,18 +173,58 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
     end
   end
 
+  defp operation({:project, dir}, {:agent_memory_configure, _, enable}),
+    do: ProjectMemory.configure(dir, enable)
+
+  defp operation({:session, session}, {:agent_memory_why, _}) do
+    entries = Session.snapshot(session).entries
+
+    case Receipt.latest(entries) do
+      nil ->
+        {:ok, %{"why" => "No recall attempted."}}
+
+      %{"delivered" => false, "outcome" => outcome} ->
+        {:ok, %{"why" => "No evidence added (#{outcome})."}}
+
+      receipt ->
+        reason =
+          if receipt["reason"] == "active_task",
+            do: "Matched the current task",
+            else: "Requested keys"
+
+        refs = Enum.map_join(receipt["sources"], "\n", &description/1)
+        {:ok, %{"why" => "#{reason} · #{receipt["added_bytes"]} bytes\n#{refs}"}}
+    end
+  end
+
+  defp operation({:project, dir}, {:agent_memory_show, _, "@" <> _ = key} = action),
+    do: ProjectMemory.manage(dir, key, action)
+
+  defp operation({:project, dir}, {:agent_memory_set, _, "@" <> _ = key, _, _, _} = action),
+    do: ProjectMemory.manage(dir, key, action)
+
+  defp operation({:project, dir}, {:agent_memory_forget, _, "@" <> _ = key, _} = action),
+    do: ProjectMemory.manage(dir, key, action)
+
+  defp operation({:project, dir} = target, {:agent_memory_list, _}) do
+    with {:ok, rows} <- Storage.list(target),
+         {:ok, history} <- ProjectMemory.list(dir),
+         do: {:ok, Enum.map(rows, &Map.delete(&1, "excerpt")) ++ history}
+  end
+
   defp operation(target, {:agent_memory_list, _scope}) do
     with {:ok, rows} <- Storage.list(target),
          do: {:ok, Enum.map(rows, &Map.delete(&1, "excerpt"))}
   end
 
   defp operation(target, {:agent_memory_search, scope, query}) do
-    with {:ok, rows} <-
+    with {:ok, history} <- history_search(target, query),
+         {:ok, rows} <-
            Memory.search(Memory.local(target, scope, :read_only), query,
              limit: 8,
              timeout_ms: 1000
            ),
-         do: {:ok, Enum.map(rows, &Map.delete(&1, "scope"))}
+         do: {:ok, Enum.map(rows, &Map.delete(&1, "scope")) ++ history}
   end
 
   defp operation(target, {:agent_memory_review, scope}) do
@@ -181,6 +252,17 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
          do: {:ok, Map.delete(row, "excerpt")}
   end
 
+  defp operation({:project, dir} = target, {:agent_memory_status, _}) do
+    with {:ok, counts} <- Storage.status(target), {:ok, history} <- ProjectMemory.list(dir) do
+      {:ok,
+       Map.merge(counts, %{
+         "history" => length(history),
+         "enabled" => match?({:ok, _}, ProjectMemory.enrollment(dir)),
+         "scope" => Path.basename(dir)
+       })}
+    end
+  end
+
   defp operation(target, {:agent_memory_status, _}), do: Storage.status(target)
 
   defp operation(target, {:agent_memory_prune, _}) do
@@ -190,6 +272,18 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   defp operation(target, {:agent_memory_forget, _, key, id}) do
     with :ok <- Storage.forget(target, key, id), do: {:ok, %{"forgotten" => key}}
   end
+
+  defp history_search({:project, dir}, query), do: ProjectMemory.search(dir, query)
+  defp history_search(_, _), do: {:ok, []}
+
+  defp render_action(%{"why" => why}, _), do: Sanitize.visible(why)
+
+  defp render_action(%{"enabled" => true, "scope" => scope}, {:agent_memory_configure, _, _}),
+    do:
+      "Project memory enabled · #{String.slice(scope, 0, 12)}. New interactive sessions remember explicit project decisions and successful check summaries locally. Use /agent-memory list project to inspect them."
+
+  defp render_action(%{"enabled" => false}, {:agent_memory_configure, _, _}),
+    do: "Project memory disabled. Saved records remain available to the local operator."
 
   defp render_action([], {:agent_memory_search, _, _}), do: "No matching memories."
 
@@ -218,6 +312,11 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
 
   defp render(%{"excerpt" => text} = row, _), do: reference(row) <> "\n" <> Sanitize.visible(text)
   defp render(row, _), do: "Saved " <> reference(row)
+
+  defp description(source) do
+    key = if source["episode_id"], do: "@" <> source["episode_id"], else: source["key"]
+    reference(Map.put(source, "key", key))
+  end
 
   defp reference(row) do
     source = if row["origin"] == "operator", do: "operator", else: "session #{row["session_id"]}"

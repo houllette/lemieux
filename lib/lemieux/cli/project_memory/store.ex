@@ -1,0 +1,144 @@
+defmodule Lemieux.CLI.ProjectMemory.Store do
+  @moduledoc false
+  @behaviour Lemieux.Memory.Episodes.Backend
+
+  alias Lemieux.CLI.ProjectMemory
+  alias Lemieux.Extensions.AgentMemory.Storage.Project
+  alias Lemieux.Memory.Episodes.{Catalog, Evidence, Journal, Query}
+
+  # A second terminal must be able to withdraw evidence while lmx is open.
+  # Take the normal journal lock for one snapshot or commit. Run user policy
+  # outside the lock and check the manifest again before accepting the result.
+  # Keep the stock host small. Larger deployments can own a long-lived Local.
+  @limit 512
+
+  @spec locked(directory :: Path.t(), operation :: function()) :: term()
+  def locked(directory, operation) do
+    path = Path.join(directory, "history")
+
+    with :ok <- Project.directory(directory, false),
+         :ok <- Project.directory(path, true),
+         {:ok, journal, catalog} <- open(path, Path.basename(directory), 20) do
+      try do
+        operation.(journal, catalog)
+      after
+        Journal.close(journal)
+      end
+    end
+  end
+
+  defp open(_, _, 0), do: {:error, :busy}
+
+  defp open(path, scope, attempts) do
+    case Journal.open(path, scope, @limit) do
+      {:error, {:locked, _}} ->
+        Process.sleep(5)
+        open(path, scope, attempts - 1)
+
+      result ->
+        result
+    end
+  end
+
+  @impl true
+  def apply_event(%{scope: scope} = policy, scope, event) do
+    locked(policy.directory, fn journal, catalog ->
+      with true <- ProjectMemory.current?(policy) or {:error, :unauthorized},
+           :ok <- check_head(catalog, event),
+           {:ok, changed} <- Catalog.change(catalog, event, @limit) do
+        commit(journal, catalog, changed)
+      end
+    end)
+  end
+
+  def apply_event(_, _, _), do: {:error, :unauthorized}
+
+  # Concurrent replacements must never create competing heads. A writer
+  # that inspected an older head must review the winning correction first.
+  defp check_head(catalog, {:put, record}) do
+    heads = Map.get(catalog.heads, record["id"], MapSet.new())
+
+    cond do
+      Map.has_key?(catalog.records, record["revision"]) -> :ok
+      heads != MapSet.new(record["supersedes"]) -> {:error, :conflict}
+      Enum.any?(heads, &(catalog.records[&1]["forgotten"] == true)) -> {:error, :conflict}
+      true -> :ok
+    end
+  end
+
+  defp check_head(catalog, {:forget, revision}) do
+    case catalog.records[revision] do
+      nil -> {:error, :not_found}
+      record -> if revision in catalog.heads[record["id"]], do: :ok, else: {:error, :conflict}
+    end
+  end
+
+  defp check_head(_, _), do: :ok
+
+  defp commit(_, catalog, catalog), do: :ok
+
+  defp commit(journal, before, changed) do
+    with {:ok, _} <- Journal.commit(journal, before, changed), do: :ok
+  end
+
+  @impl true
+  def search(policy, access, query) do
+    read(policy, access.scope, fn catalog ->
+      rows = Catalog.candidates(catalog, access.binding, query)
+      {:ok, Query.select(rows, query, access.permit)}
+    end)
+  end
+
+  @impl true
+  def fetch(policy, access, pins, radius) do
+    read(policy, access.scope, fn catalog ->
+      with {:ok, rows} <- Catalog.fetch(catalog, access.binding, pins, radius),
+           true <- Enum.all?(rows, &access.permit.(Evidence.ref(&1))) or {:error, :unauthorized},
+           do: {:ok, rows}
+    end)
+  end
+
+  @impl true
+  def references(policy, access, origin) do
+    read(policy, access.scope, fn catalog ->
+      with {:ok, floor, refs} <- Catalog.references(catalog, access.binding, origin) do
+        allowed = Map.new(refs, &permitted(&1, access.permit))
+        {:ok, floor, allowed}
+      end
+    end)
+  end
+
+  defp permitted({id, rows}, permit) do
+    if is_list(rows) and Enum.all?(rows, permit), do: {id, rows}, else: {id, :withheld}
+  end
+
+  # Full local inventory is a human operation. It returns identifiers only.
+  @spec inventory(policy :: map(), binding :: binary()) :: {:ok, [map()]} | {:error, term()}
+  def inventory(%{operator: true} = policy, binding) do
+    read(policy, policy.scope, fn catalog ->
+      {:ok, q} = Query.new(%{from: -62_167_219_200}, [], @limit)
+      rows = Catalog.candidates(catalog, binding, q)
+      {:ok, Query.select(rows, q, fn _ -> true end)}
+    end)
+  end
+
+  defp read(%{scope: scope} = policy, scope, fun) do
+    with {:ok, journal, generation, catalog} <- snapshot(policy),
+         true <- ProjectMemory.current?(policy) or {:error, :unauthorized} do
+      result = fun.(catalog)
+
+      if Journal.generation(journal) == {:ok, generation} and ProjectMemory.current?(policy),
+        do: result,
+        else: {:error, :stale}
+    end
+  end
+
+  defp read(_, _, _), do: {:error, :unauthorized}
+
+  defp snapshot(policy) do
+    locked(policy.directory, fn journal, catalog ->
+      with {:ok, generation} <- Journal.generation(journal),
+           do: {:ok, journal, generation, catalog}
+    end)
+  end
+end

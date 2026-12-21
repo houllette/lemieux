@@ -52,8 +52,9 @@ defmodule Lemieux.Extensions.Continuity.LocalFocus do
     with true <- Retrieval.permitted?(tool, args, ctx),
          {:ok, rows} <- Search.select(grant, query, [min_score: 1.0], :automatic),
          {:ok, keys, versions} <- Retrieval.pins(rows) do
-      {:ok, keys, versions, %{project: grant}}
+      {:ok, keys, versions, %{project: grant, via: "project"}}
     else
+      :skip -> {:episodes, %{text: query}}
       false -> :deny
       error -> error
     end

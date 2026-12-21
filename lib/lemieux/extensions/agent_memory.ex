@@ -58,6 +58,7 @@ defmodule Lemieux.Extensions.AgentMemory do
            Keyword.validate(opts, [
              :mode,
              :directory,
+             :controls,
              :memory,
              :embedder,
              automatic_recall: false,
@@ -84,6 +85,7 @@ defmodule Lemieux.Extensions.AgentMemory do
          tool: %Tool{
            mode: mode,
            directory: opts[:directory],
+           controls: opts[:controls],
            access: access(opts),
            search: [embedder: opts[:embedder], timeout_ms: opts[:timeout_ms]],
            memory: opts[:memory]
@@ -222,7 +224,7 @@ defmodule Lemieux.Extensions.AgentMemory do
   def prepare_tool(request, ctx, tool) do
     case Workflow.read(ctx.session) do
       {:ok, %{value: %{"phase" => phase}}} when phase in ~w(planning review) -> request
-      _ -> request |> guide(instruction(tool.mode)) |> audit_sources()
+      _ -> request |> guide(instruction(tool)) |> audit_sources()
     end
   end
 
@@ -230,7 +232,12 @@ defmodule Lemieux.Extensions.AgentMemory do
     %{request | system: Enum.join(Enum.reject([request.system, instruction], &is_nil/1), "\n\n")}
   end
 
-  defp instruction(mode) do
+  defp instruction(%{controls: %{decisions: _}}) do
+    "The host saves explicit project decisions after a successful turn. Do not duplicate them. " <>
+      "Use agent_memory for session checkpoints and reading project keys. Use episode_search and episode_fetch for earlier project work. Check live state separately."
+  end
+
+  defp instruction(%{mode: mode}) do
     "Consider calling agent_memory with lifetime=session for a useful current-task constraint. " <>
       project_instruction(mode) <>
       "Use a supplied cited decision directly. If a past agreement is missing, use agent_memory to look it up. " <>
