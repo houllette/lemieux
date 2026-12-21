@@ -4,7 +4,7 @@ defmodule Lemieux.CLI.ProjectMemory.TerminalsTest do
   import LemieuxTest.ProjectSearchFixtures
 
   alias Lemieux.CLI.ProjectMemory
-  alias Lemieux.CLI.ProjectMemory.{Index, Search, Store, Vectors}
+  alias Lemieux.CLI.ProjectMemory.{Index, Search, Status, Store, Vectors}
   alias Lemieux.Embeddings
   alias Lemieux.Extensions.AgentMemory.Storage
   alias Lemieux.Extensions.AgentMemory.Storage.Project
@@ -108,7 +108,41 @@ defmodule Lemieux.CLI.ProjectMemory.TerminalsTest do
     assert {:error, :unauthorized} = Search.project(c.encoder, "linen", :interactive)
   end
 
-  defp hold(encoder) do
+  test "terminals share the last complete generation across overlapping and repeated repairs",
+       c do
+    seed(c, 2, 1)
+    assert {:ok, %{count: 3}} = Index.reindex(c.encoder)
+    assert_receive {:document, [_, _, _]}
+    saved = File.read!(Vectors.path(c.dir))
+    {job, worker} = hold(c.encoder, &Index.reindex/1)
+
+    assert %{"state" => "indexing", "indexed" => 3, "effective" => "search"} =
+             :erpc.call(c.other, Status, :report, [c.encoder, true])
+
+    assert {:error, :indexing} = :erpc.call(c.other, Index, :reindex, [c.encoder])
+
+    assert {:ok, [%{"key" => "@item-1"}], nil} =
+             :erpc.call(c.other, Search, :project, [c.encoder, "printing color", :interactive])
+
+    {:ok, [pin]} = Episodes.search(c.grant, %{id: "item-1"})
+    assert :ok = :erpc.call(c.other, Episodes, :forget, [c.grant, pin["episode_revision"]])
+    send(worker, :resume)
+    assert {:error, :stale} = Task.await(job)
+    assert saved == File.read!(Vectors.path(c.dir))
+
+    assert %{"state" => "stale", "effective" => "words", "eligible" => 2} =
+             Status.report(c.encoder, true)
+
+    for _ <- 1..2 do
+      assert {:ok, %{count: 2}} = :erpc.call(c.other, Index, :reindex, [c.encoder])
+      assert_receive {:document, [_, _] = texts}
+      refute Enum.any?(texts, &String.contains?(&1, "quartz"))
+      assert %{"state" => "ready", "indexed" => 2} = Status.report(c.encoder, true)
+      assert {:ok, []} = Episodes.search(c.grant, %{id: "item-1"})
+    end
+  end
+
+  defp hold(encoder, build \\ &Index.reconcile/1) do
     owner = self()
 
     blocked =
@@ -122,7 +156,7 @@ defmodule Lemieux.CLI.ProjectMemory.TerminalsTest do
         end
       end)
 
-    job = Task.async(fn -> Index.reconcile(%{encoder | embedder: blocked}) end)
+    job = Task.async(fn -> build.(%{encoder | embedder: blocked}) end)
     assert_receive {:encoding, worker}
     {job, worker}
   end

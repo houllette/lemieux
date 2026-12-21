@@ -9,11 +9,16 @@ defmodule LemieuxTest.RankingFixtures do
   @root Path.expand("../fixtures/memory_ranking", __DIR__)
 
   @spec projects(split :: String.t()) :: [map()]
-  def projects(split) when split in ["development", "holdout"] do
-    for line <- File.stream!(Path.join(@root, "SHA256SUMS")),
+  def projects("final"),
+    do: read(Path.expand("../fixtures/memory_qualification", __DIR__), "final")
+
+  def projects(split) when split in ["development", "holdout"], do: read(@root, split)
+
+  defp read(root, split) do
+    for line <- File.stream!(Path.join(root, "SHA256SUMS")),
         [digest, file] = String.split(line),
         String.starts_with?(file, split <> "/") do
-      bytes = File.read!(Path.join(@root, file))
+      bytes = File.read!(Path.join(root, file))
       ^digest = Contract.sha256(bytes)
       %{"records" => records, "questions" => questions} = JSON.decode!(bytes)
 

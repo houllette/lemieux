@@ -15,7 +15,7 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
     Vectors
   }
 
-  alias Lemieux.{Contract, Memory}
+  alias Lemieux.Memory
   alias Lemieux.Memory.{Episodes, Focus, Terms}
   alias Lemieux.Memory.Episodes.Query
 
@@ -153,8 +153,7 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
          %{outcome: :ranked, pins: [pin | _]} <- Ranking.rank(rows, query.limit),
          true <- Enum.any?(rows, &(&1.pin == pin and Ranking.vector_match?(&1))),
          :ok <- Snapshot.check(guard.snapshot) do
-      ref = [pin["entry_id"], pin["source_revision"] || pin["revision"]]
-      {:proposed, Contract.sha256(JSON.encode!(ref))}
+      {:proposed, Snapshot.fingerprint(pin)}
     end
   end
 

@@ -1,11 +1,16 @@
 defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
-  use ExUnit.Case, async: true
+  # Each real journal lookup shares the VM's file server. Concurrent
+  # filesystem cases have exhausted the 100 ms probe before the fixture
+  # can even signal that it is ready for cancellation or revocation.
+  # Keep the production deadline and all races inside these tests.
+  use ExUnit.Case, async: false
 
   import LemieuxTest.RecallFixtures
   import LemieuxTest.ContinuityFixtures, only: [answers: 1]
 
   alias Lemieux.CLI.ProjectMemory
   alias Lemieux.CLI.ProjectMemory.Index
+  alias Lemieux.Conversation.Command.AgentMemory, as: Command
   alias Lemieux.Embeddings
   alias Lemieux.Extensions.AgentMemory.Storage
   alias Lemieux.Extensions.SourceMemory
@@ -20,6 +25,11 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     runtime = :"lmx_recall_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: runtime})
     workspace(tmp, runtime)
+  end
+
+  defp explanation(session) do
+    {:ok, text} = Command.manage({:session, session}, {:agent_memory_why, "session"}, :json)
+    JSON.decode!(text)
   end
 
   defp episode(c, id, text, name \\ nil) do
@@ -90,7 +100,14 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
              silent(ask(s, p, "Which printing color?"))
 
     assert_receive {:query, ["Which printing color?"]}
+    assert %{"semantic" => "proposed", "delivered" => false, "added_bytes" => 0} = explanation(s)
+    action = {:agent_memory_suggestion, "project", %{c.encoder | session: s}}
+    assert {:ok, source} = Command.manage({:project, c.dir}, action, :json)
+    assert %{"key" => "@ink", "excerpt" => "Use quartz for press exports."} = JSON.decode!(source)
+    assert [_] = Scripted.requests(p)
+    refute_received {:query, _}
     assert %{"outcome" => "miss"} = silent(ask(s, p, "Office opening hours?"))
+    assert {:error, "No current suggestion." <> _} = Command.manage({:project, c.dir}, action)
   end
 
   test "a cold index preserves supported words and conflicts across both stores", c do
@@ -100,6 +117,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     assert block =~ "quartz"
     episode(c, "ink", "Use indigo for press exports.")
     assert %{"outcome" => "conflict"} = silent(ask(s, p, "Press exports?"))
+    assert %{"outcome" => "conflict", "delivered" => false, "sources" => []} = explanation(s)
     assert {[exact], %{"support" => "exact"}} = ask(s, p, "press")
     assert exact =~ "quartz"
     refute_received {:query, _}
@@ -198,6 +216,9 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     assert {[quote], %{"delivered" => true}} = evidence(s, first)
     assert quote =~ "quartz"
     assert silent(evidence(s, second))["outcome"] == "stale"
+
+    assert %{"outcome" => "stale", "sources" => [], "added_bytes" => 0, "delivered" => false} =
+             explanation(s)
   end
 
   test "a tool result cannot trigger another passive search", c do
@@ -244,6 +265,8 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
              ask(s, p, "Which printing color?")
 
     assert pin["episode_revision"] == revision
+    assert %{"outcome" => "reused", "sources" => [ref], "delivered" => true} = explanation(s)
+    assert ref["entry_id"] == pin["entry_id"]
     [proposed, refused, confirmed, _retry] = Scripted.requests(p)
     assert %{"semantic" => "proposed"} = silent(evidence(s, proposed))
     silent(evidence(s, refused))
@@ -293,6 +316,11 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
              ask(resumed, provider, "Press exports?")
 
     assert block =~ original
+
+    assert %{"delivered" => true, "sources" => [%{"entry_id" => original_id, "key" => "color"}]} =
+             explanation(resumed)
+
+    assert original_id == entry.id
     refute block =~ "linen"
     refute_received {:query, _}
   end
@@ -431,6 +459,10 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     silent(ask(s, p, "Which printing color?"))
     assert [_, _] = attempts = Scripted.requests(p)
     for req <- attempts, do: assert(silent(evidence(s, req))["outcome"] == "unauthorized")
+
+    assert %{"outcome" => "unauthorized", "delivered" => false, "added_bytes" => 0} =
+             explanation(s)
+
     refute_received {:query, _}
   end
 
@@ -446,6 +478,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     [request] = Scripted.requests(p)
     receipt = silent(evidence(s, request))
+    assert %{"delivered" => false, "sources" => [], "added_bytes" => 0} = explanation(s)
     refute receipt["proposal_sha256"]
     refute receipt["semantic"] == "proposed"
   end
@@ -466,6 +499,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     )
 
     silent(ask(s, p, "Which printing color?"))
+    assert %{"semantic" => "disabled", "delivered" => false} = explanation(s)
     refute_received {:query, _}
   end
 
@@ -536,6 +570,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     [request] = Scripted.requests(p)
     receipt = silent(evidence(s, request))
+    assert %{"delivered" => false, "sources" => [], "added_bytes" => 0} = explanation(s)
     refute receipt["proposal_sha256"]
     assert {[block], _} = ask(s, p, "Press exports?")
     assert block =~ "indigo"

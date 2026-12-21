@@ -41,6 +41,20 @@ defmodule Lemieux.CLI.ProjectMemory.Indexer do
     end
   end
 
+  # The screen already dispatches command work outside the render loop.
+  # Keep the caller waiting for a real result, while the indexer remains
+  # responsive to cancellation and to the session going away.
+  @spec repair(runtime :: atom(), session :: pid(), action :: :reindex | :cancel) ::
+          {:ok, map()} | {:error, term()}
+  def repair(runtime, session, action) do
+    case find(runtime, session) do
+      {:ok, pid} -> GenServer.call(pid, action, :infinity)
+      :none -> {:error, :no_encoder}
+    end
+  catch
+    :exit, {_, {GenServer, :call, _}} -> {:error, :cancelled}
+  end
+
   @spec start_link(job :: {atom(), pid(), Encoder.t()}) :: GenServer.on_start()
   def start_link({runtime, session, _} = job) do
     name = {:via, Registry, {Sup.background_registry(runtime), {__MODULE__, session}}}
@@ -54,6 +68,7 @@ defmodule Lemieux.CLI.ProjectMemory.Indexer do
       supervisor: Sup.task_supervisor(runtime),
       encoder: encoder,
       task: nil,
+      repair: nil,
       timer: nil,
       pending: false,
       stamp: nil,
@@ -61,6 +76,48 @@ defmodule Lemieux.CLI.ProjectMemory.Indexer do
     }
 
     {:ok, schedule(state, 0)}
+  end
+
+  @impl true
+  def handle_call(:reindex, _, %{repair: repair} = state) when not is_nil(repair),
+    do: {:reply, {:error, :indexing}, state}
+
+  def handle_call(:reindex, from, %{task: nil} = state),
+    do: {:noreply, start_repair(state, from)}
+
+  # A normal refresh may be finishing just as the command arrives.
+  # Never kill that refresh or start a second encoder for the same session.
+  def handle_call(:reindex, from, state),
+    do: {:noreply, %{state | repair: {:queued, from}}}
+
+  def handle_call(:cancel, _, %{repair: nil} = state),
+    do: {:reply, {:error, :not_running}, state}
+
+  def handle_call(:cancel, _, %{repair: {:queued, caller}} = state) do
+    GenServer.reply(caller, {:error, :cancelled})
+    {:reply, {:error, :cancelled}, %{state | repair: nil}}
+  end
+
+  def handle_call(:cancel, _, %{repair: {:running, caller}} = state) do
+    result = Task.shutdown(state.task, :brutal_kill)
+    state = %{state | task: nil, repair: nil}
+
+    case result do
+      {:ok, finished} ->
+        GenServer.reply(caller, finished)
+        {:reply, {:error, :not_running}, schedule(state, 50)}
+
+      _ ->
+        GenServer.reply(caller, {:error, :cancelled})
+        {:reply, {:error, :cancelled}, schedule(state, 3_000)}
+    end
+  end
+
+  defp start_repair(state, from) do
+    if state.timer, do: Process.cancel_timer(state.timer)
+    encoder = state.encoder
+    task = Task.Supervisor.async(state.supervisor, fn -> Index.reindex(encoder) end)
+    %{state | task: task, repair: {:running, from}, timer: nil, pending: false}
   end
 
   @impl true
@@ -83,8 +140,18 @@ defmodule Lemieux.CLI.ProjectMemory.Indexer do
 
   def handle_info({ref, result}, %{task: %{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])
-    completed(result, %{state | task: nil})
+    finish_task(result, %{state | task: nil})
   end
+
+  defp finish_task(_, %{repair: {:queued, caller}} = state),
+    do: {:noreply, start_repair(state, caller)}
+
+  defp finish_task(result, %{repair: {:running, caller}} = state) do
+    GenServer.reply(caller, result)
+    completed(result, %{state | repair: nil})
+  end
+
+  defp finish_task(result, state), do: completed(result, state)
 
   defp completed({:error, :disabled}, state), do: {:stop, :normal, state}
 

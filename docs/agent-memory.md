@@ -266,9 +266,9 @@ lmx agent-memory search "quartz" --no-memory-search
 
 Open a new standard interactive session in that workspace. Try
 `/agent-memory search project printing color` and check
-`/agent-memory status project`. Status reports the effective policy
-without contacting the service. It cannot tell you whether the server is
-running or the index has finished building.
+`/agent-memory status project`. [Check the index](#check-and-repair-the-index)
+if the two searches give the same results. Status reads local model metadata
+for an enrolled, configured workspace. It never runs inference.
 
 - With a provider and model, `mode` defaults to `"auto"`. Both
   `"auto"` and `"search"` add vector matches to deliberate project
@@ -319,11 +319,56 @@ goes to standard error. Tools can return `word_fallback`. If access has
 been withdrawn, the caller can lose the result entirely. See the
 [full-journal measurements](#measuring-project-search) for examples.
 
-**Stop or rebuild.** Set `"memory_search": {"mode": "off"}` to stop configured
-searches across workspaces. Use
-`lmx agent-memory disable` in one workspace to revoke enrollment, invalidate
-open readers and remove its index. A request already sent cannot be recalled.
-The operator can still inspect, correct and forget sources locally.
+### Check and repair the index
+
+Run `lmx agent-memory status --json` in the workspace. The top-level
+`enabled` flag reports enrollment. In `memory_search`, `mode` names the
+selected policy and `effective` tells you whether a project lookup can
+use the current index right now. A configured `auto` policy can deliver
+supported quotes while a semantic suggestion stays local. Compare the
+model name and `model_digest` to identify changed weights. The text view
+shortens the digest. Neither view prints stored text or vectors.
+
+| Index state | What to do |
+| --- | --- |
+| `disabled` | Check enrollment and your personal settings. Start a new session after enabling access. |
+| `empty` | No eligible decisions remain. Test outcomes and sensitive records do not count. |
+| `missing` or `indexing` | Let the background worker finish, run an explicit CLI search or start a rebuild. |
+| `ready` | Try a project search. Permissions, the query and available time still govern each lookup. |
+| `stale` or `invalid` | Check `fallback` for changed sources, changed model weights or damaged data. Rebuild if needed. |
+| `unavailable` | Check local project access, the Ollama service and the installed model name. Retry status. |
+
+`indexed` counts reusable rows in the last published index. `pending` is
+the number of eligible decisions without a reusable row. These counts
+exclude work still in memory. A stale generation can have zero pending
+after a withdrawal and still need publication. Unknown counts are null.
+A deliberate one-run encoder reports `unindexed` in the terminal.
+
+```sh
+lmx agent-memory reindex
+lmx agent-memory status
+```
+
+Reindex sends every eligible decision to the configured local encoder
+again. It leaves decisions, reviewed aliases and withdrawal records alone.
+Stop a CLI rebuild with Ctrl-C. In the terminal app, run
+`/agent-memory reindex` and stop it with `/agent-memory reindex cancel`
+in the same session. Arrow keys select a completion, Tab fills it and
+Enter runs it. Cancel affects only the manual rebuild. Normal background
+maintenance continues. A second terminal can inspect progress. Readers
+can use a previous complete index while it still matches the current
+sources. Failed or interrupted work cannot publish a partial replacement.
+If records or access change mid-build, check status before retrying.
+
+**Roll back.** Choose `"mode": "search"` to keep hybrid search and stop
+sending automatic prompts to the encoder. Choose
+`"memory_search": {"mode": "off"}` for words alone. Restart the terminal
+after changing settings. These choices keep saved data, including the
+index. Run `lmx agent-memory disable` to revoke enrollment in one workspace,
+invalidate open readers and remove its index. Check for a cleanup warning
+and retry disable if needed. Saved decisions, aliases, withdrawal records
+and existing transcripts persist. The operator can still inspect, correct
+and forget sources locally. A request already sent cannot be recalled.
 
 Treat vectors as sensitive. The private file
 `agent-memory/<scope>/.memory-vectors` is under `LMX_HOME` or the config
@@ -387,13 +432,20 @@ the current records. The optional lookup gets at most 100 ms inside the
 existing recall deadline. It never waits for a rebuild. A cold, offline
 or slow encoder leaves supported word matches available.
 
-Use `/agent-memory why` to check the last request. A local suggestion
-adds **zero evidence bytes**. Its receipt can record a fingerprint of
-the proposed source, the outcome and elapsed time. It omits the query,
-quote and vector. To inspect a possible match, run
-`/agent-memory search project QUERY`. This runs a fresh search with
-your current permissions. You can [review the source and give it an alias](#inspect-correct-and-forget)
-if the wording should find it next time.
+Use `/agent-memory why` to check what reached the model. It compares the
+receipt with the final recorded request, including a retry. A confirmed
+quote shows the source reference and added bytes. Evidence already in view
+adds no bytes. A deadline, competing matches or a declined lookup can also
+leave the request unchanged.
+
+A local suggestion adds **zero evidence bytes**. Its receipt can record a
+fingerprint of the proposed source, the outcome and elapsed time. It omits
+the query, quote and vector. Run `/agent-memory suggestion` to see the
+current original entry. The command checks access and matches the exact
+revision again without calling either model. If the source changed or
+expired, run `/agent-memory search project QUERY` for a fresh search.
+Inspection never approves an alias. You can [give a captured decision an
+alias](#inspect-correct-and-forget) to make it easier to find next time.
 
 ### One run with an encoder
 
@@ -461,12 +513,15 @@ The TUI offers these commands while the extension is mounted:
 
 ```text
 /agent-memory why
+/agent-memory suggestion
+/agent-memory reindex
+/agent-memory reindex cancel
 /agent-memory status session
 /agent-memory status project
 /agent-memory alias project @ID ENTRY_ID old name
 /agent-memory unalias project @ID ENTRY_ID
 /agent-memory replace project @ID ENTRY_ID Use amber for press exports.
- /agent-memory forget project @ID NEW_ENTRY_ID
+/agent-memory forget project @ID NEW_ENTRY_ID
 /agent-memory set session cart Use cart 17 today.
 /agent-memory replace session cart ENTRY_ID Use cart 18 today.
 /agent-memory list session
@@ -490,7 +545,8 @@ lmx agent-memory forget export.format ENTRY_ID
 lmx agent-memory prune
 ```
 
-These management commands run locally. Only an explicitly enabled encoder adds inference to search. Use the entry ID printed by `list` or
+These management commands run locally. A configured encoder can run
+inference for search and indexing. Use the entry ID printed by `list` or
 `show` so a correction made by a concurrent run is protected. A model can
 also correct a record by citing a new user decision and naming the previous
 entry ID. Forgetting removes the saved excerpt from future memory lookup.
@@ -920,6 +976,23 @@ reached the time limit. Supported word matches and literal keys still
 reached the provider every time. These development results explain
 why semantic suggestions stay local. They do not establish how often
 new questions will receive the right answer.
+
+### Qualifying automatic quotes
+
+The [independent qualification report](https://github.com/houllette/lemieux/blob/main/test/fixtures/memory_qualification/README.md)
+compares both encoders on eight new projects. For 128 answerable
+questions, reviewed aliases put the right source in the top three 116
+times. Nomic did so 128 times and MiniLM 127. All preserved exact keys.
+
+With either model, configured `auto` delivered 60 correct quotes, missed
+68 answers and added no wrong evidence. Words with reviewed aliases
+delivered 90 correct quotes and four wrong ones. Even the stricter
+proposed rule for adding semantic matches would have quoted an
+unsupported decision on 22 of 328 questions with Nomic and 20 with
+MiniLM. Neither met the rollout criteria. Use
+[`/agent-memory suggestion`](#automatic-project-recall) to inspect a
+match or [search explicitly](#configure-local-project-search) for a
+decision that did not appear automatically.
 
 ### Measuring retrieval across sessions
 

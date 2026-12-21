@@ -186,6 +186,20 @@ defmodule Lemieux.Store.JSONL do
     end
   end
 
+  # Observation only. Taking a claim just to test availability can turn
+  # away the very writer whose progress a caller wants to inspect.
+  @doc false
+  @spec claimed?(state :: map(), id :: String.t()) :: boolean()
+  def claimed?(state, id) do
+    with {:ok, path} <- lock_path(state, id),
+         {:ok, %{type: :regular, size: size}} when size <= 4096 <- File.lstat(path),
+         {:ok, holder} <- read_holder(path) do
+      live?(holder)
+    else
+      _ -> false
+    end
+  end
+
   @doc """
   Releases a lock `lock/2` returned.
 

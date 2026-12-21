@@ -5,7 +5,7 @@ defmodule Lemieux.CLI.AgentMemoryCommand do
   alias Lemieux.Conversation.Command.AgentMemory, as: Command
   alias Lemieux.Embeddings
 
-  @usage "lmx agent-memory enable | disable | list | search QUERY [--memory-embedder MODEL | --no-memory-search] | review | status | prune | show KEY | alias @ID ENTRY_ID NAME | unalias @ID ENTRY_ID | set KEY TEXT [--if-entry ID] [--ttl SECONDS] | forget KEY ENTRY_ID [--json] [--config PATH|none] [-C DIR]"
+  @usage "lmx agent-memory enable | disable | list | search QUERY [--memory-embedder MODEL | --no-memory-search] | review | status | reindex | prune | show KEY | alias @ID ENTRY_ID NAME | unalias @ID ENTRY_ID | set KEY TEXT [--if-entry ID] [--ttl SECONDS] | forget KEY ENTRY_ID [--json] [--config PATH|none] [-C DIR]"
 
   @spec run(argv :: [String.t()], opts :: keyword()) :: :ok | {:error, pos_integer()}
   def run(argv, opts) do
@@ -62,7 +62,7 @@ defmodule Lemieux.CLI.AgentMemoryCommand do
   defp check_config(_, _), do: :ok
 
   defp configured(action, config, flags, path, opts)
-       when elem(action, 0) in [:agent_memory_search, :agent_memory_status] do
+       when elem(action, 0) in [:agent_memory_search, :agent_memory_status, :agent_memory_reindex] do
     with %{} <- Config.get(config, "memory_search"),
          {:ok, policy} <- ProjectMemory.enrollment(path),
          %Encoder{} = encoder <- Encoder.resolve(config, flags, policy, opts) do
@@ -104,6 +104,7 @@ defmodule Lemieux.CLI.AgentMemoryCommand do
 
   defp action(["review"], []), do: {:ok, {:agent_memory_review, "project"}}
   defp action(["list"], []), do: {:ok, {:agent_memory_list, "project"}}
+  defp action(["reindex"], []), do: {:ok, {:agent_memory_reindex, "project"}}
   defp action(["status"], []), do: {:ok, {:agent_memory_status, "project"}}
   defp action(["prune"], []), do: {:ok, {:agent_memory_prune, "project"}}
   defp action(["show", key], []), do: {:ok, {:agent_memory_show, "project", key}}
