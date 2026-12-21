@@ -359,6 +359,85 @@ order-sensitive reader and simulated operator, with no measured human
 labor. When the producer controls the key, replacing a single known key
 directly is simpler.
 
+## Promote an approved episode
+
+Use `Lemieux.Memory.Promotion` when a reviewer wants a named, durable
+decision backed by one [episode](session-continuity.md#using-episodes).
+Only a verbatim, authored user span qualifies. A tool observation,
+operator record, recalled message or generated summary has no authority
+to establish a new user decision. Keep longer procedures as episode pins.
+
+Bind a durable grant such as the one above to a separate, private journal
+on a local Unix filesystem. Enroll a scope once with `initialize: true`.
+On every subsequent open omit that option. The host callbacks must be
+local, bounded and independent of the session waiting for a request.
+
+```elixir
+alias Lemieux.Memory.Promotion
+
+options = [
+  directory: private_links_root,
+  reader: fn -> Host.current_history(caller) end,
+  source: &Host.committed_entry/2,
+  consent: fn scope, key, pin -> Host.permit_promotion(caller, scope, key, pin) end
+]
+
+{:ok, managed} = Promotion.open(grant, options)
+{:ok, review} = Promotion.propose(managed, "export.format", pin)
+
+if Host.reviewer_approved?(review) do
+  Promotion.approve(managed, review)
+end
+```
+
+Pass the complete pin from `Lemieux.Memory.Episodes.search/3`. The reader
+returns `{:ok, current_grant}` or `:deny`. Check the pin's collection
+(scope and epoch), target scope, key and ongoing consent before returning
+`:allow`. The source callback takes the origin session and entry IDs and
+returns `{:ok, entry}` from the committed transcript or `:error`.
+The proposal shows the exact range, text, source and episode revisions,
+destination, earlier value and earliest applicable expiry. A withdrawn
+predecessor exposes only its identifiers. Keep the original proposal in
+trusted host storage. Discarding it makes no decision change.
+
+Approval checks the source again and uses `Lemieux.Memory.record/3`
+with the reviewed predecessor. A competing correction requires a fresh
+review. A retry of a completed approval returns its row. Older, unlinked
+records stay independent, even with identical text. To replace one,
+approve a different committed source explicitly. Use
+`Lemieux.Memory.Review` for proposed withdrawals.
+
+Use **only the managed grant** for that scope, including workers,
+retention and search. It refuses direct recording. For compaction and
+retries, pass `agent_memory: [mode: :project, memory: managed,
+recall_keys: ["export.format"], access: :read_only]` to
+`Lemieux.Extensions.Continuity`. A changed source withholds its dependent
+answers and summaries. Previous dispatches and backups remain under
+host retention.
+
+The journal records pins and digests without quotes. A scope lock
+serializes writers. A crash after staging can leave an uncertain commit.
+Reopen the same journal and run `Promotion.reconcile(managed)` before
+resuming writes. The affected key stays out of lists and searches and
+exact recall returns `{:error, :reconciliation_required}`. Recovery
+checks the durable head and never replays the write. Investigate a
+conflicting third head, a lost file or corruption with reads disabled.
+Keep the two stores together in backup and recovery. Reinitializing,
+using the raw grant or running writers on machines without the same
+local lock bypasses these guarantees.
+
+### Capacity decision
+
+The [offline boundary tests](https://github.com/houllette/lemieux/blob/main/test/lemieux/memory/promotion_test.exs)
+filled a session checkpoint and a host `transact/3` document. They admitted
+32 session keys, 128 durable keys, 512 UTF-8 bytes per excerpt and 64
+revisions of one key. Each next admission failed. Retiring a full key
+freed space only after pruning, which also rejects sources at or before
+the cutoff. The 64th revision could still be forgotten. These are
+boundary observations, with no estimate of real workload demand. Keep
+the v1 format and limits. Measure per-scope refusals and pruning frequency
+before considering a larger backend.
+
 ## Choosing a retrieval policy
 
 Start with exact inputs for jobs. For an experiment with free-form

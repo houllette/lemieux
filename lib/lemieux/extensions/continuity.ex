@@ -49,6 +49,8 @@ defmodule Lemieux.Extensions.Continuity do
   memory tool, include `agent_memory: [mode: :session]` here. This shares
   one planner with the passive path. A nested explicit project batch takes
   priority over focus. Automatic project search requires a separate setup.
+  With a grant opened by `Lemieux.Memory.Promotion`, explicit project keys
+  also bind the answer and any later summary to the durable scope.
 
   The shared `:timeout_ms` defaults to 150. Added encoded input is limited
   by `:max_bytes` (2,048 by default or 16,384 for explicit keys),
@@ -63,6 +65,7 @@ defmodule Lemieux.Extensions.Continuity do
   @behaviour Lemieux.Extension
 
   alias Lemieux.Compaction
+  alias Lemieux.Contract
   alias Lemieux.Extensions.AgentMemory
   alias Lemieux.Extensions.Continuity.{EpisodeReader, Planner, Strategy}
   alias Lemieux.Extensions.SourceMemory
@@ -96,7 +99,7 @@ defmodule Lemieux.Extensions.Continuity do
          {:ok, allowance} <- allowance(opts, keys, agent) do
       {:ok,
        %{
-         authorize: opts[:authorize],
+         authorize: bind_project(opts[:authorize], agent),
          capture: opts[:capture],
          agent_memory: agent,
          episodes: episodes,
@@ -111,6 +114,24 @@ defmodule Lemieux.Extensions.Continuity do
       _ -> {:error, :invalid_continuity_configuration}
     end
   end
+
+  # The same authored range can be promoted in two projects. Its revision
+  # cannot establish permission to inherit the other project's answers.
+  defp bind_project(authorize, %{
+         keys: [_ | _],
+         tool: %{memory: %{promotion: %{}, scope: project}}
+       }) do
+    fn id ->
+      with {:ok, scope, epoch, revision} = grant <- authorize.(id),
+           true <- SourceMemory.valid_grant?(grant) do
+        {:ok, scope, Contract.sha256(JSON.encode!(["promotion", epoch, project])), revision}
+      else
+        _ -> :deny
+      end
+    end
+  end
+
+  defp bind_project(authorize, _), do: authorize
 
   defp valid_callbacks?(opts) do
     is_function(opts[:authorize], 1) and

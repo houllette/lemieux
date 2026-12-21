@@ -393,6 +393,10 @@ supply the quote.
   A fork excludes its ancestor sessions from discovery. Same-session
   recovery still requires a verified cut.
 
+For an enduring decision, a host can [review one user-authored
+span](agent-memory.md#promote-an-approved-episode) and link it to a
+durable key. Keep procedures and longer evidence in the episode store.
+
 ### Recovery and retention
 
 Subscribe before recovering each participating writer with

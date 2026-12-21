@@ -3,7 +3,7 @@ defmodule Lemieux.Extensions.Continuity.Planner do
 
   alias Lemieux.Extensions.{AgentMemory, Retrieval, SourceMemory}
   alias Lemieux.Extensions.AgentMemory.Tool
-  alias Lemieux.Extensions.Continuity.{EpisodeHistory, EpisodeReader, Redaction}
+  alias Lemieux.Extensions.Continuity.{Delivery, EpisodeReader, Redaction}
   alias Lemieux.Extensions.SourceMemory.Capture
   alias Lemieux.Memory
   alias Lemieux.Request
@@ -15,7 +15,7 @@ defmodule Lemieux.Extensions.Continuity.Planner do
           {:ok, Request.t()} | {:deny, String.t()}
   def prepare(request, ctx, policy) do
     with {:ok, prepared} <- plan(request, ctx, policy) do
-      {:ok, EpisodeHistory.confirm(prepared, ctx, policy)}
+      {:ok, Delivery.confirm(prepared, ctx, policy)}
     end
   end
 

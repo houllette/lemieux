@@ -16,20 +16,25 @@ defmodule Lemieux.Memory do
   Hosts own verification of commitment and consent. The bundled extension also
   checks the dispatched source. Supply :ttl_seconds to bound the life of new
   records relative to the source timestamp. Read grants never extend that life.
+
+  To admit reviewed episode citations, use `Lemieux.Memory.Promotion.open/2`.
+  Keep its returned grant for all access to that scope. It checks links before
+  disclosing text, including to search, and admits new records only by approval.
   """
   alias Lemieux.{Contract, Entry, Session}
   alias Lemieux.Extensions.AgentMemory.{Receipt, Storage}
   alias Lemieux.Extensions.SourceMemory.Index
-  alias Lemieux.Memory.Search
+  alias Lemieux.Memory.{Promotion, Search}
 
   @enforce_keys [:target, :scope, :access]
-  defstruct [:target, :scope, :access, :authorize, :ttl_seconds]
+  defstruct [:target, :scope, :access, :authorize, :ttl_seconds, :promotion]
 
   @type t :: %__MODULE__{
           target: Storage.target(),
           scope: String.t(),
           access: :read_only | :read_write,
           authorize: authorizer() | nil,
+          promotion: map() | nil,
           ttl_seconds: pos_integer() | nil
         }
   @type source :: {String.t(), Entry.t()}
@@ -105,6 +110,8 @@ defmodule Lemieux.Memory do
   @doc "Records an original quote. A correction needs :previous_entry_id."
   @spec record(memory :: t(), source :: source(), attrs :: map()) ::
           {:ok, map()} | {:error, term()}
+  def record(%{promotion: %{}}, _, _), do: {:error, :promotion_required}
+
   def record(memory, {id, %Entry{} = entry} = source, %{key: key, excerpt: text} = attrs) do
     with :ok <- allowed(memory, :record, key, source),
          {:ok, row} <-
@@ -123,8 +130,15 @@ defmodule Lemieux.Memory do
 
   def record(_, _, _), do: {:error, :invalid_source}
 
+  @doc false
+  @spec authorize_record(memory :: t(), key :: String.t(), source :: source()) ::
+          :ok | {:error, term()}
+  def authorize_record(memory, key, source), do: allowed(memory, :record, key, source)
+
   @doc "Resolves one to eight authorized keys in order, as a single batch."
   @spec recall(memory :: t(), keys :: [String.t()]) :: {:ok, [map()]} | {:error, term()}
+  def recall(%{promotion: %{}} = memory, keys), do: Promotion.read(memory, {:recall, keys})
+
   def recall(memory, keys) when is_list(keys) and length(keys) in 1..8 do
     cond do
       not Enum.all?(keys, &Storage.valid_key?/1) or Enum.uniq(keys) != keys ->
@@ -169,6 +183,8 @@ defmodule Lemieux.Memory do
 
   @doc "Lists current records the caller may read, in key order."
   @spec list(memory :: t()) :: {:ok, [map()]} | {:error, term()}
+  def list(%{promotion: %{}} = memory), do: Promotion.read(memory, :list)
+
   def list(memory) do
     with :ok <- allowed(memory, :list, nil), {:ok, rows} <- Storage.list(memory.target) do
       {:ok,
@@ -178,6 +194,9 @@ defmodule Lemieux.Memory do
 
   @doc "Withdraws the current record only if its source still matches."
   @spec forget(memory :: t(), key :: String.t(), entry_id :: String.t()) :: :ok | {:error, term()}
+  def forget(%{promotion: %{}} = memory, key, entry_id),
+    do: Promotion.withdraw(memory, &forget(&1, key, entry_id))
+
   def forget(memory, key, entry_id) do
     with :ok <- allowed(memory, :forget, key), do: Storage.forget(memory.target, key, entry_id)
   end
@@ -199,6 +218,8 @@ defmodule Lemieux.Memory do
 
   @doc "Retires pre-cutoff sources and frees expired or withdrawn records across this scope."
   @spec prune(memory :: t()) :: :ok | {:error, term()}
+  def prune(%{promotion: %{}} = memory), do: Promotion.withdraw(memory, &prune/1)
+
   def prune(memory) do
     with :ok <- allowed(memory, :prune, nil), do: Storage.prune(memory.target)
   end

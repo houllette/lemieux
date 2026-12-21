@@ -37,11 +37,14 @@ defmodule Lemieux.Extensions.Continuity.Dependencies do
     end)
   end
 
-  defp check_project(memory, %{"key" => key, "entry_id" => id} = claim) do
-    with {:ok, [%{"entry_id" => ^id, "revision" => revision}]} <- Memory.recall(memory, [key]),
+  @spec check_project(memory :: Memory.t(), claim :: map()) :: [map()] | :withheld
+  def check_project(memory, %{"key" => key, "entry_id" => id} = claim) do
+    with {:ok, [%{"entry_id" => ^id, "revision" => revision} = row]} <-
+           Memory.recall(memory, [key]),
+         true <- claim["session_id"] in [nil, row["session_id"]],
          true <- claim["revision"] in [nil, revision] do
       [
-        Map.merge(claim, %{
+        Map.merge(Map.take(claim, ~w(key entry_id)), %{
           "store" => "project",
           "scope" => Memory.scope(memory),
           "revision" => revision

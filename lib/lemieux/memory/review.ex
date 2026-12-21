@@ -14,6 +14,7 @@ defmodule Lemieux.Memory.Review do
   """
   alias Lemieux.Extensions.AgentMemory.Storage
   alias Lemieux.Memory
+  alias Lemieux.Memory.Promotion
   alias Lemieux.RepositoryContext.Worker
 
   @type proposal :: %{kind: :duplicate | :conflict | :stale, retire: map(), keep: map() | nil}
@@ -85,7 +86,7 @@ defmodule Lemieux.Memory.Review do
   def approve(%Memory{scope: scope} = m, %{kind: kind, retire: row, keep: keep}) do
     with true <- valid_row?(row, scope) and valid_peer?(kind, row, keep, scope),
          :ok <- Memory.authorize_review(m, row, keep) do
-      Storage.withdraw_reviewed(m.target, row, keep)
+      withdraw(m, row, keep)
     else
       false -> {:error, :invalid_proposal}
       error -> error
@@ -93,6 +94,12 @@ defmodule Lemieux.Memory.Review do
   end
 
   def approve(_, _), do: {:error, :invalid_proposal}
+
+  defp withdraw(%{promotion: %{}} = m, row, keep) do
+    Promotion.withdraw(m, &withdraw(&1, row, keep), [row, keep])
+  end
+
+  defp withdraw(m, row, keep), do: Storage.withdraw_reviewed(m.target, row, keep)
 
   defp valid_peer?(:stale, _, nil, _), do: true
 
