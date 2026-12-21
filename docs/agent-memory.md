@@ -239,7 +239,9 @@ retention and forwarding settings first. A service on loopback can still
 keep or forward everything it receives.
 
 Add this field to your personal `~/.lmx/config.json`, keeping your other
-settings. The example uses Nomic v1.5.
+settings. This example uses Nomic v1.5 and enables automatic query
+encoding in enrolled workspaces. Add `"mode": "search"` inside
+`memory_search` to encode only deliberate lookups and index entries.
 
 ```json
 {
@@ -268,10 +270,11 @@ Open a new standard interactive session in that workspace. Try
 without contacting the service. It cannot tell you whether the server is
 running or the index has finished building.
 
-- With a provider and model, `mode` defaults to `"auto"`. Today both
-  `"auto"` and `"search"` add vector matches to **deliberate project
-  searches**. Choose `"search"` to keep that restriction if automatic
-  selection expands later. Ordinary interactive prompts still use words.
+- With a provider and model, `mode` defaults to `"auto"`. Both
+  `"auto"` and `"search"` add vector matches to deliberate project
+  searches. Only `"auto"` can send [eligible interactive questions](#automatic-project-recall)
+  to the local encoder without a search command. A semantic suggestion
+  stays local.
 - With no setting or `"memory_search": {"mode": "off"}`, search uses
   words. Pass `--no-memory-search` to skip indexing and encoder calls
   for one invocation. `--memory-embedder MODEL` overrides the setting for
@@ -296,10 +299,12 @@ memory, conversation logs, test outcomes, generated hints and aliases stay
 out of these batches. A filter skips common secret patterns in decisions
 and queries. It cannot identify every secret.
 
-Search text may come from you or from an authorized model call to
-`agent_memory` or `episode_search`. The model can put conversation
-details into a query. Tool results remain in the transcript. For model queries, the CLI also checks
-that the memory tools survived the final request. A search checks the
+In `auto`, an eligible part of your prompt can also reach the encoder.
+Both configured modes accept searches from you and authorized model calls
+to `agent_memory` or `episode_search`. The model can put conversation
+details into a query. Tool results remain in the transcript. For model
+queries, the CLI checks that the memory tools survived the final
+request. A search checks the
 caller's permissions, source filters and current revisions.
 The history tool returns references. Reading a quotation still requires
 `episode_fetch`. A vector can rank a source but cannot authorize it.
@@ -355,6 +360,38 @@ Typed graph lookups use their own route checks.
 The [ranking comparison](#comparing-search-results) measures which source
 comes first and which sources appear in the first three. A high rank alone
 never authorizes a new automatic quotation.
+
+### Automatic project recall
+
+In an enrolled interactive session, `auto` first checks the current
+conversation and any missing session decision. It can restore one
+decision after a real compaction cut. An explicit continuation can
+restore a single saved checkpoint. A project match cannot override those
+checks or a required key.
+
+On a session miss, the planner looks for a literal project key or one
+supported decision across project keys and history. It checks the
+requested detail as well as the topic. A rule to compress release
+archives cannot answer how to encrypt them. A reviewed alias can help
+identify a decision. Only the original source text can reach the model.
+Conflicting or ambiguous sources block insertion. Historical test results
+remain available through deliberate search.
+
+When there is no supported match, the planner can try the local encoder
+with one authored text span of up to 1,024 bytes. It skips transformed
+prompts, tool results, common secret patterns, project changes and
+requests for current status. It checks the final tool permissions and
+the current records. The optional lookup gets at most 100 ms inside the
+existing recall deadline. It never waits for a rebuild. A cold, offline
+or slow encoder leaves supported word matches available.
+
+Use `/agent-memory why` to check the last request. A local suggestion
+adds **zero evidence bytes**. Its receipt can record a fingerprint of
+the proposed source, the outcome and elapsed time. It omits the query,
+quote and vector. To inspect a possible match, run
+`/agent-memory search project QUERY`. This runs a fresh search with
+your current permissions. You can [review the source and give it an alias](#inspect-correct-and-forget)
+if the wording should find it next time.
 
 ### One run with an encoder
 
@@ -862,6 +899,25 @@ and placed the intended historical decision first every time. This is
 still one question. In the separate probes “sheet dimensions” still
 missed the paper key in the first eight. The full question “Which sheet
 dimensions should we use?” found it first.
+
+### Measuring automatic project recall
+
+We [compared actual scripted provider requests](https://github.com/houllette/lemieux/blob/main/test/fixtures/memory_recall/README.md)
+on the 43 billing and release questions used for development. The
+previous word policy supplied 21 correct quotes and one wrong quote.
+It answered a question about storage location with a retention period.
+The configured `auto` policy kept 21 correct quotes, supplied no wrong
+quotes and missed 12 answerable questions. Both policies withheld
+evidence on all ten unsupported or conflicting questions.
+
+Nomic suggested eight correct sources and five wrong ones on the
+remaining eligible turns. MiniLM suggested seven correct sources and
+four wrong ones. None of those suggestions added evidence. On a full
+640-record journal with a scripted encoder, all 20 optional probes
+reached the time limit. Supported word matches and literal keys still
+reached the provider every time. These development results explain
+why semantic suggestions stay local. They do not establish how often
+new questions will receive the right answer.
 
 ### Measuring retrieval across sessions
 
