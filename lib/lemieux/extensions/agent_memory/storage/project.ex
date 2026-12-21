@@ -234,8 +234,9 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
   defp read_slot(dir, file) do
     path = Path.join(dir, file)
 
-    with {:ok, %{type: :regular, size: size, mode: mode}} when size <= @max_bytes <-
-           File.lstat(path, [:raw, time: :posix]),
+    with {:ok, info} <- :file.read_link_info(path, [:raw, time: :posix]),
+         %File.Stat{type: :regular, size: size, mode: mode} when size <= @max_bytes <-
+           File.Stat.from_record(info),
          true <- Bitwise.band(mode, 0o077) == 0,
          {:ok, bytes} <- :file.read_file(path, [:raw]),
          {:ok,
