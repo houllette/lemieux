@@ -193,13 +193,13 @@ defmodule Lemieux.CLI.AgentMemory do
   defp controls(options, context) do
     state = options.host.state_dir
 
-    if state && options.host.interactive_memory && local?(context[:environment]) &&
+    if state && controls?(options) && local?(context[:environment]) &&
          Index.disk_supported?() do
       path = directory(state, context.cwd)
 
       cond do
         Containment.inside?(Containment.real_path(context.cwd), Path.dirname(path)) -> {:ok, nil}
-        enroll?(options, context) -> consent(path)
+        enroll?(context) -> consent(path)
         true -> {:ok, %{directory: path, enabled: false}}
       end
     else
@@ -207,12 +207,16 @@ defmodule Lemieux.CLI.AgentMemory do
     end
   end
 
-  defp enroll?(options, context) do
-    "project_memory" not in Config.get(options.config, "disabled_extensions", []) and
-      is_nil(options.given[:agent_memory]) and is_nil(Config.get(options.config, "agent_memory")) and
-      (context.new? or
-         (inspect(ProjectMemory.Capture) in recorded_extensions(context) and
-            same_project?(context.recorded, workspace(context.cwd))))
+  defp controls?(options) do
+    options.host.interactive_memory and
+      "project_memory" not in Config.get(options.config, "disabled_extensions", []) and
+      is_nil(options.given[:agent_memory]) and is_nil(Config.get(options.config, "agent_memory"))
+  end
+
+  defp enroll?(context) do
+    context.new? or
+      (inspect(ProjectMemory.Capture) in recorded_extensions(context) and
+         same_project?(context.recorded, workspace(context.cwd)))
   end
 
   defp consent(path) do
@@ -223,6 +227,7 @@ defmodule Lemieux.CLI.AgentMemory do
            directory: path,
            enabled: true,
            policy: policy,
+           current?: fn -> ProjectMemory.current?(policy) end,
            decisions: ProjectMemory.decisions(policy)
          }}
 

@@ -167,13 +167,20 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
   end
 
   # Full local inventory is a human operation. It returns identifiers only.
-  @spec inventory(policy :: map(), binding :: binary()) :: {:ok, [map()]} | {:error, term()}
+  @spec inventory(policy :: map(), binding :: binary()) ::
+          {:ok, [map()], map()} | {:error, term()}
   def inventory(%{operator: true} = policy, binding) do
     read(policy, policy.scope, fn catalog ->
       {:ok, q} = Query.new(%{from: -62_167_219_200}, [], @limit)
       rows = Catalog.candidates(catalog, binding, q)
-      {:ok, Query.select(rows, q, fn _ -> true end)}
+      pins = Query.select(rows, q, fn _ -> true end)
+      {:ok, pins, capacity(map_size(catalog.records))}
     end)
+  end
+
+  @spec capacity(used :: non_neg_integer()) :: map()
+  def capacity(used) do
+    %{"history_used" => used, "history_remaining" => @limit - used}
   end
 
   defp read(%{scope: scope} = policy, scope, fun) do

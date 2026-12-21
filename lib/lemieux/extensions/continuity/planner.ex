@@ -23,9 +23,17 @@ defmodule Lemieux.Extensions.Continuity.Planner do
     request = Redaction.audit(request)
     agent = policy.agent_memory
 
+    {request, agent} =
+      if agent && AgentMemory.withdrawn?(agent.tool) do
+        {%{request | tools: request.tools -- EpisodeReader.tools(policy)},
+         %{agent | automatic: false}}
+      else
+        {request, agent}
+      end
+
     cond do
       Retrieval.ordinary_turn?(ctx) ->
-        recall(prepare_agent(request, ctx, agent), ctx, policy)
+        recall(prepare_agent(request, ctx, agent), ctx, %{policy | agent_memory: agent})
 
       registered?(ctx, policy) ->
         with {:ok, prepared} <- recall(request, ctx, policy), do: hide_tools(prepared, policy)

@@ -237,9 +237,16 @@ defmodule Lemieux.Extensions.AgentMemory do
     %{request | system: Enum.join(Enum.reject([request.system, instruction], &is_nil/1), "\n\n")}
   end
 
-  defp instruction(%{controls: %{decisions: _}}) do
-    "The host saves explicit project decisions after a successful turn. Do not duplicate them. " <>
-      "Use agent_memory for session checkpoints and reading project keys. Use episode_search and episode_fetch for earlier project work. Check live state separately."
+  @doc false
+  @spec withdrawn?(tool :: struct() | nil) :: boolean()
+  def withdrawn?(%Tool{controls: %{current?: check}}), do: not check.()
+  def withdrawn?(_), do: false
+
+  defp instruction(%{controls: %{decisions: _}} = tool) do
+    if withdrawn?(tool),
+      do:
+        "Project memory has been disabled for this session. Use agent_memory only for session checkpoints.",
+      else: enrolled_instruction()
   end
 
   defp instruction(%{mode: mode}) do
@@ -247,6 +254,11 @@ defmodule Lemieux.Extensions.AgentMemory do
       project_instruction(mode) <>
       "Use a supplied cited decision directly. If a past agreement is missing, use agent_memory to look it up. " <>
       "Only say something was saved after a successful record call. Skip trivial or sensitive information."
+  end
+
+  defp enrolled_instruction do
+    "The host saves explicit project decisions after a successful turn. Do not duplicate them. " <>
+      "Use agent_memory for session checkpoints and reading project keys. Use episode_search and episode_fetch for earlier project work. Check live state separately."
   end
 
   defp project_instruction(:project),

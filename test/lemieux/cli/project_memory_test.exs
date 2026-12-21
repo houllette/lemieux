@@ -184,6 +184,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     {plain, p} = start(c, [])
     assert slash(plain, "") =~ "/agent-memory enable"
     assert slash(plain, "enable") =~ "New interactive sessions"
+    assert slash(plain, "") =~ "enabled for new interactive sessions"
     assert Scripted.requests(p) == []
     {reader, _} = start(c, [Scripted.complete("ok")], ~w(--memory-access read-only))
     assert "episode_search" in names(reader)
@@ -213,6 +214,33 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     refute input(request) =~ @decision
   end
 
+  test "disabling an open project revokes original messages and their answers without losing unrelated work",
+       c do
+    command(c, ["enable"])
+
+    {session, p} =
+      start(c, [
+        Scripted.complete("The unrelated example is ready."),
+        Scripted.complete("The selected stock is letter."),
+        Scripted.complete("This is separate work."),
+        Scripted.complete("Done")
+      ])
+
+    say(session, "Inspect unrelated code")
+    say(session, "Project decision: " <> @decision)
+    command(c, ["disable"])
+    say(session, "Continue inspecting that code")
+    say(session, "Finish up")
+    request = List.last(Scripted.requests(p))
+    refute Enum.any?(request.tools, &(Tool.name(&1) in ~w(episode_search episode_fetch)))
+    assert input(request) =~ "Inspect unrelated code"
+    assert input(request) =~ "The unrelated example is ready."
+    assert input(request) =~ "This is separate work."
+    refute input(request) =~ @decision
+    refute input(request) =~ "The selected stock is letter."
+    assert [] = injected(request)
+  end
+
   test "an enrolled source is selectable in its own session only after a real cut", c do
     command(c, ["enable"])
     {session, p} = start(c, List.duplicate(Scripted.complete("ok"), 9))
@@ -239,6 +267,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     assert [quote] = injected(initial)
     assert quote =~ @decision
     assert slash(reader, "why") =~ "labels.paper"
+    assert slash(reader, "why") =~ "project key"
     tool = Enum.find(Session.tools(reader), &is_struct(&1, Lemieux.Extensions.AgentMemory.Tool))
     assert Lemieux.Extensions.AgentMemory.Tool.durable(tool).access == :read_only
     command(c, ["forget", "labels.paper", key["entry_id"]])
@@ -286,6 +315,8 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     assert quote =~ source.id
     assert slash(reader, "why") =~ key
     assert slash(reader, "why") =~ writer
+    assert slash(reader, "why") =~ "project history"
+    refute slash(reader, "why") =~ @decision
     assert slash(reader, "show project " <> key) =~ @decision
 
     update = "Use A4 paper for parcel labels."
@@ -322,6 +353,25 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     File.mkdir_p!(Path.join(other, ".git"))
     {session, _} = start(%{c | runtime: Keyword.put(c.runtime, :cwd, other)}, [])
     refute "episode_search" in names(session)
+  end
+
+  test "explicit session mode and disabled project memory withhold project controls", c do
+    command(c, ["enable"])
+    {session, _} = start(c, [], ~w(--agent-memory session))
+    refute slash(session, "") =~ "/agent-memory enable"
+    assert slash(session, "disable") =~ "does not have access"
+
+    File.write!(
+      c.config,
+      JSON.encode!(%{"version" => 1, "disabled_extensions" => ["project_memory"]})
+    )
+
+    {local, _} = start(c, [])
+    assert "agent_memory" in names(local)
+    refute "episode_search" in names(local)
+    refute slash(local, "") =~ "/agent-memory enable"
+    assert slash(local, "enable") =~ "does not have access"
+    assert {:ok, _} = ProjectMemory.enrollment(c.dir)
   end
 
   defmodule Narrow do
@@ -389,7 +439,13 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
 
     corrected = command(c, ["set", "@record-1", "Use card stock.", "--if-entry", "record-1"])
     command(c, ["forget", "@record-3", "record-3"])
-    assert %{"history" => 2} = command(c, ["prune"])
+
+    assert %{"history" => 2, "history_used" => 4, "history_remaining" => 508} =
+             command(c, ["status"])
+
+    assert %{"history" => 2, "history_used" => 3, "history_remaining" => 509} =
+             command(c, ["prune"])
+
     assert {:error, :conflict} = Episodes.put(grant, %{id: "record-1"}, hd(records))
     assert {:error, :pruned} = Episodes.put(grant, %{id: "replay"}, hd(records))
     assert {:ok, 1, %{"record-3" => :withheld}} = Episodes.references(grant, "author")

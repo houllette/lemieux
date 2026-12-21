@@ -134,6 +134,9 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
           when elem(action, 0) in [:agent_memory_configure, :agent_memory_status] ->
             manage({:project, path}, action)
 
+          {"project", _} when elem(action, 0) == :agent_memory_configure ->
+            {:error, "This session does not have access to project memory settings."}
+
           {"project", %{controls: %{policy: policy}}} ->
             enrolled(policy, action)
 
@@ -171,13 +174,23 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   end
 
   defp guidance(
-         %{controls: %{enabled: false}, access: :read_write},
+         %{controls: %{enabled: false, directory: path}, access: :read_write},
          {:agent_memory_list, "session"},
          text
-       ),
-       do:
-         text <>
-           "\nUse /agent-memory enable to remember project decisions and successful check summaries locally in future interactive sessions."
+       ) do
+    case ProjectMemory.enrollment(path) do
+      {:ok, _} ->
+        text <>
+          "\nProject memory enabled for new interactive sessions. /agent-memory disable to stop."
+
+      :off ->
+        text <>
+          "\nUse /agent-memory enable to save explicit decisions and successful check summaries locally. New interactive sessions can send matching evidence to the configured model."
+
+      _ ->
+        text <> "\nCheck /agent-memory status project."
+    end
+  end
 
   defp guidance(_, _, text), do: text
 
@@ -229,7 +242,9 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
             else: "Requested keys"
 
         refs = Enum.map_join(receipt["sources"], "\n", &description/1)
-        {:ok, %{"why" => "#{reason} · #{receipt["added_bytes"]} bytes\n#{refs}"}}
+
+        {:ok,
+         %{"why" => "#{reason} · #{route(receipt)} · #{receipt["added_bytes"]} bytes\n#{refs}"}}
     end
   end
 
@@ -298,14 +313,9 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   end
 
   defp operation({:project, dir} = target, {:agent_memory_status, _}) do
-    with {:ok, counts} <- Storage.status(target), {:ok, history} <- ProjectMemory.list(dir) do
-      {:ok,
-       Map.merge(counts, %{
-         "history" => length(history),
-         "enabled" => match?({:ok, _}, ProjectMemory.enrollment(dir)),
-         "scope" => Path.basename(dir)
-       })}
-    end
+    with {:ok, counts} <- Storage.status(target),
+         {:ok, history} <- ProjectMemory.counts(dir),
+         do: {:ok, Map.merge(counts, history)}
   end
 
   defp operation(target, {:agent_memory_status, _}), do: Storage.status(target)
@@ -324,6 +334,12 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
     with :ok <- Storage.forget(target, key, id), do: {:ok, %{"forgotten" => key}}
   end
 
+  defp route(%{"via" => "graph"}), do: "relationship lookup"
+  defp route(%{"via" => "episode"}), do: "project history"
+  defp route(%{"via" => "project"}), do: "project key"
+  defp route(%{"reason" => "explicit_keys"}), do: "requested memory"
+  defp route(_), do: "session memory"
+
   defp merge_matches([], other), do: other
   defp merge_matches([row | rest], other), do: [row | merge_matches(other, rest)]
 
@@ -334,7 +350,7 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
 
   defp render_action(%{"enabled" => true, "scope" => scope}, {:agent_memory_configure, _, _}),
     do:
-      "Project memory enabled · #{String.slice(scope, 0, 12)}. New interactive sessions remember explicit project decisions and successful check summaries locally. Use /agent-memory list project to inspect them."
+      "Project memory enabled · #{String.slice(scope, 0, 12)}. New interactive sessions save explicit project decisions and successful check summaries locally. Matching evidence and existing project keys can reach the configured model. Inspect with /agent-memory list project."
 
   defp render_action(%{"enabled" => false}, {:agent_memory_configure, _, _}),
     do: "Project memory disabled. Saved records remain available to the local operator."
@@ -368,6 +384,16 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   defp render(%{"forgotten" => key}, scope),
     do: "Forgot #{scope} memory #{Sanitize.visible(key)}."
 
+  defp render(%{"history" => history} = counts, _) do
+    "Project #{String.slice(counts["scope"], 0, 12)} · enabled #{counts["enabled"]}\n" <>
+      "History · #{history} active · #{counts["history_used"]} stored · #{counts["history_remaining"]} available\n" <>
+      "Keys · " <>
+      render(
+        Map.take(counts, ~w(active available capacity withdrawn expired retired_revisions)),
+        "project"
+      )
+  end
+
   defp render(%{"active" => _} = counts, _),
     do: counts |> Enum.sort() |> Enum.map_join(" · ", fn {name, n} -> "#{name} #{n}" end)
 
@@ -383,7 +409,14 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   end
 
   defp reference(row) do
-    source = if row["origin"] == "operator", do: "operator", else: "session #{row["session_id"]}"
+    source =
+      case row do
+        %{"origin" => "operator"} -> "operator"
+        %{"session_id" => "operator"} -> "operator"
+        %{"session_id" => "operator:" <> _} -> "operator"
+        _ -> "session #{row["session_id"]}"
+      end
+
     path = if row["path"], do: " · #{row["path"]}", else: ""
     expiry = if row["expires_at"], do: " · expires #{row["expires_at"]}", else: ""
     Sanitize.visible("#{row["key"]} · #{source} · entry #{row["entry_id"]}#{path}#{expiry}")

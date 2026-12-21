@@ -150,13 +150,27 @@ defmodule Lemieux.CLI.ProjectMemory do
 
   @spec list(directory :: Path.t()) :: {:ok, [map()]} | {:error, term()}
   def list(directory) do
+    with {:ok, pins, _} <- inventory(directory), do: {:ok, Enum.map(pins, &reference/1)}
+  end
+
+  @spec counts(directory :: Path.t()) :: {:ok, map()} | {:error, term()}
+  def counts(directory) do
+    with {:ok, pins, info} <- inventory(directory),
+         do: {:ok, Map.put(info, "history", length(pins))}
+  end
+
+  defp inventory(directory) do
     with {:ok, policy} <- operator(directory),
          {:ok, grant} <- grant(policy, :operator),
-         {:ok, pins} <- Store.inventory(policy, Episodes.binding_digest(grant)) do
-      {:ok, Enum.map(pins, &reference/1)}
+         {:ok, pins, counts} <- Store.inventory(policy, Episodes.binding_digest(grant)) do
+      {:ok, pins, Map.merge(status(policy), counts)}
     else
-      :off -> {:ok, []}
-      error -> error
+      :off ->
+        info = %{"enabled" => false, "scope" => Path.basename(directory)}
+        {:ok, [], Map.merge(info, Store.capacity(0))}
+
+      error ->
+        error
     end
   end
 

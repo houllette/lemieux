@@ -2,6 +2,7 @@ defmodule Lemieux.Extensions.Continuity.Projection do
   @moduledoc false
 
   alias Lemieux.{Contract, Entry, RequestSnapshot}
+  alias Lemieux.Extensions.AgentMemory
   alias Lemieux.Extensions.AgentMemory.Tool
   alias Lemieux.Extensions.Continuity.{Delivery, Dependencies, EpisodeHistory, Redaction}
   alias Lemieux.Extensions.SourceMemory
@@ -78,10 +79,17 @@ defmodule Lemieux.Extensions.Continuity.Projection do
 
   defp authorized(policy, %{session_id: id, through: through}, project, claims) do
     %{capture: capture, authorize: authorize, timeout_ms: timeout} = policy
-    episodes = policy[:episodes]
 
     Worker.run(
       fn ->
+        # The stock host marks every enrolled original before publication.
+        # After revocation, project nothing from that grant. The markers,
+        # original requests and citations still protect dependent answers
+        # without dropping unrelated messages or fresh session checkpoints.
+        episodes =
+          unless AgentMemory.withdrawn?(policy.agent_memory && policy.agent_memory.tool),
+            do: policy[:episodes]
+
         with {:ok, scope, epoch, revision} = binding <- authorize.(id),
              true <- SourceMemory.valid_grant?(binding),
              {:ok, refs} <- captured(capture, id, through, scope, revision),
