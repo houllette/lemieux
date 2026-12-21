@@ -181,13 +181,26 @@ defmodule Lemieux.Memory.Promotion do
     }
 
     intent = %{"key" => p.key, "before" => current && Contract.digest(current), "link" => link}
-    staged = %{doc | "pending" => intent}
 
     with :ok <- distinct(p, current, doc["links"][p.key]),
+         {:ok, links} <- room(m, doc["links"], p.key),
+         staged = %{doc | "links" => links, "pending" => intent},
          :ok <- Journal.save(m.promotion, staged) do
       record(m, staged, p, entry, current)
     end
   end
+
+  # A killed prune can reclaim a slot before the obsolete link is
+  # dropped. Reclaim such links under the lock before admitting a new
+  # key. Never publish a journal the next open would reject as oversized.
+  defp room(m, links, key) when map_size(links) >= 128 and not is_map_key(links, key) do
+    with {:ok, rows} <- Storage.list(m.target),
+         kept = Map.take(links, Enum.map(rows, & &1["key"])),
+         true <- map_size(kept) < 128 or {:error, :capacity},
+         do: {:ok, kept}
+  end
+
+  defp room(_, links, _), do: {:ok, links}
 
   defp record(m, staged, p, entry, current) do
     ttl = p.expires_at && p.expires_at - DateTime.to_unix(entry.at)
@@ -198,7 +211,14 @@ defmodule Lemieux.Memory.Promotion do
       previous_entry_id: current && current["entry_id"]
     }
 
-    grant = %{raw(m) | ttl_seconds: ttl}
+    # An authority can change while the durable authorizer is running.
+    # Bind the last check to the actual Memory.record/3 call, after the
+    # intent is durable and immediately before the predecessor CAS.
+    authorize = fn :record, key, source ->
+      authorize_commit(m, key, source, p.source)
+    end
+
+    grant = %{raw(m) | ttl_seconds: ttl, authorize: authorize}
 
     case Memory.record(grant, {p.source["session_id"], entry}, attrs) do
       {:ok, row} ->
@@ -218,10 +238,21 @@ defmodule Lemieux.Memory.Promotion do
              :invalid_ttl,
              :unauthorized
            ] ->
-        with :ok <- Journal.save(m.promotion, %{staged | "pending" => nil}), do: error
+        with {:ok, head} <- head(raw(m), p.key),
+             :ok <- finish(m.promotion, staged, head),
+             do: error
 
       error ->
         error
+    end
+  end
+
+  defp authorize_commit(m, key, {_, entry} = source, row) do
+    with :ok <- Memory.authorize_record(m, key, source),
+         {:ok, ^row, ^entry} <- Source.resolve(m.promotion, key, Evidence.ref(row)) do
+      :allow
+    else
+      _ -> :deny
     end
   end
 

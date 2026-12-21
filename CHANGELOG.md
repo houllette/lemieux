@@ -9,7 +9,7 @@ API.
 
 ## Unreleased
 
-- The [offline episode report](examples/agents/standing/MEASUREMENTS.md)
+- The [offline episode report](docs/agent-memory.md#measuring-retrieval-across-sessions)
   measures which citations reach a scripted provider across sessions.
   Optional ranking and keyword extraction remain experiments.
 - Hosts can [promote a reviewed episode](docs/agent-memory.md#promote-an-approved-episode)

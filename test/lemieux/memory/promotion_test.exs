@@ -378,6 +378,27 @@ defmodule Lemieux.Memory.PromotionTest do
     assert bytes(c) == nil
   end
 
+  test "losing a source during durable authorization cannot commit the old span", c do
+    pin = publish(c, user("Use copper"))
+    {:ok, p} = Promotion.propose(c.memory, @key, pin)
+
+    grant = %{
+      c.memory
+      | authorize: fn
+          :record, _, _ ->
+            :ok = Episodes.forget(c.grant, pin["episode_revision"])
+            :allow
+
+          _, _, _ ->
+            :allow
+        end
+    }
+
+    assert {:error, _} = Promotion.approve(grant, p)
+    assert bytes(c) == nil
+    assert {:ok, []} = Memory.list(c.memory)
+  end
+
   test "the journal never bypasses consent, even when a host callback fails", c do
     pin = publish(c, user("Use vermilion"))
     {:ok, p} = Promotion.propose(c.memory, @key, pin)
@@ -475,6 +496,36 @@ defmodule Lemieux.Memory.PromotionTest do
     assert :ok = Memory.prune(c.memory)
     assert {:ok, %{"available" => 1}} = Memory.status(c.memory)
     assert {:error, :withdrawn} = Promotion.approve(c.memory, extra)
+  end
+
+  @tag timeout: :timer.minutes(3)
+  test "a prune interrupted after freeing a slot cannot overflow the link journal", c do
+    opts = Keyword.put(c.opts, :consent, fn _, _, _ -> :allow end)
+    {:ok, m} = Promotion.open(c.raw, opts)
+
+    [first | _] =
+      for n <- 1..128 do
+        key = "decision.#{n}"
+        pin = publish(c, user("Use sample #{n}"))
+        {:ok, p} = Promotion.propose(m, key, pin)
+        assert {:ok, row} = Promotion.approve(m, p)
+        row
+      end
+
+    extra = publish(c, user("Overflow"))
+    {:ok, p} = Promotion.propose(m, "extra", extra)
+    assert {:error, :capacity} = Promotion.approve(m, p)
+    # Simulate the durable store having committed its retirement before
+    # the process updated the journal.
+    assert :ok = Memory.forget(c.raw, first["key"], first["entry_id"])
+    assert :ok = Memory.prune(c.raw)
+    new = publish(c, user("Reclaimed"))
+    {:ok, p} = Promotion.propose(m, "new", new)
+    assert {:ok, row} = Promotion.approve(m, p)
+    assert {:ok, reopened} = Promotion.open(c.raw, opts)
+    assert {:ok, [^row]} = Memory.recall(reopened, ["new"])
+    assert {:error, :not_found} = Memory.recall(reopened, [first["key"]])
+    assert {:ok, %{"active" => 128}} = Memory.status(reopened)
   end
 
   test "the 64th revision may be promoted and a 65th cannot displace it", c do
