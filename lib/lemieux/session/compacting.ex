@@ -8,6 +8,7 @@ defmodule Lemieux.Session.Compacting do
   alias Lemieux.Compaction.Price
   alias Lemieux.Context
   alias Lemieux.Context.Forecast
+  alias Lemieux.Contract
   alias Lemieux.Messages
   alias Lemieux.Provider
   alias Lemieux.Provider.Error, as: ProviderError
@@ -327,19 +328,48 @@ defmodule Lemieux.Session.Compacting do
   # retained tail use this; a status line still reports the model's real window.
   defp effective_window(state), do: Window.planning(state)
 
-  def sendable(state, entries, opts \\ []) do
+  defp projection(state, entries, purpose \\ :request) do
     {module, cstate} = state.compaction.strategy
+
+    if function_exported?(module, :snapshot, 3) do
+      context = %{
+        session_id: state.id,
+        through: state.next_seq - 1,
+        purpose: purpose,
+        model: state.compaction.summary_model || state.model
+      }
+
+      {module, module.snapshot(cstate, entries, context)}
+    else
+      {module, cstate}
+    end
+  end
+
+  # A host can rotate the data a strategy sees. Render the summary and tail
+  # against one view so a request cannot contain halves of two projections.
+  @spec render(state :: map(), entries :: [Lemieux.Entry.t()], opts :: keyword()) ::
+          {String.t() | nil, [Lemieux.Entry.t()], map()}
+  def render(state, entries, opts) do
+    {module, cstate} = projection(state, entries)
+    summary = module.summary(cstate, entries)
+    system = module.with_summary(cstate, state.system, summary)
+
+    audit =
+      if function_exported?(module, :snapshot, 3),
+        do: %{summary_supplied?: is_binary(summary)},
+        else: %{}
+
+    {system, module.applied(cstate, entries, opts), audit}
+  end
+
+  def sendable(state, entries, opts \\ []) do
+    {module, cstate} = projection(state, entries)
     module.applied(cstate, entries, opts)
   end
 
   defp conversation?(state, entries) do
     {module, cstate} = state.compaction.strategy
     module.conversation?(cstate, entries)
-  end
-
-  defp compaction_summary(state, entries) do
-    {module, cstate} = state.compaction.strategy
-    module.summary(cstate, entries)
   end
 
   defp compaction_sections(state, summary) do
@@ -353,8 +383,8 @@ defmodule Lemieux.Session.Compacting do
   end
 
   def with_summary(state, entries) do
-    {module, cstate} = state.compaction.strategy
-    module.with_summary(cstate, state.system, compaction_summary(state, entries))
+    {module, cstate} = projection(state, entries)
+    module.with_summary(cstate, state.system, module.summary(cstate, entries))
   end
 
   # The cut point is the newest entry on the transcript rather than the newest
@@ -402,17 +432,59 @@ defmodule Lemieux.Session.Compacting do
   end
 
   defp start_compaction(state, plan, from, recovery_reason, retry \\ nil) do
-    state
-    |> summary_request(plan)
-    |> summary_retry_request(state, retry)
-    |> dispatch_summary(state, plan, from, recovery_reason, retry)
+    case prepare_plan(state, plan) do
+      {:ok, checked} ->
+        state
+        |> summary_request(checked)
+        |> summary_retry_request(state, retry)
+        |> dispatch_summary(state, checked, from, recovery_reason, retry)
+
+      :stale ->
+        if from, do: GenServer.reply(from, {:error, :stale_compaction})
+        state = Core.put_compaction(state, :last_failure, :other)
+        if from, do: {:noreply, state}, else: after_compaction({state, from, recovery_reason})
+    end
+  end
+
+  # Backoff retains a cut, not a lease on its original contents. Reuse the
+  # boundaries, including synthetic continuation entries, without replanning
+  # over the request and failure entries appended in the meantime.
+  defp prepare_plan(state, plan) do
+    {module, _} = state.compaction.strategy
+
+    if function_exported?(module, :prepare_summary, 2) do
+      entries = Core.behavior_entries(state)
+      {_, cstate} = projection(state, entries, :summarization)
+
+      with {:ok, elder, provenance} <- module.prepare_summary(cstate, plan.elder),
+           true <- Enum.map(elder, & &1.id) == Enum.map(plan.elder, & &1.id),
+           true <- is_map(provenance) and byte_size(JSON.encode!(provenance)) <= 65_536 do
+        {:ok,
+         Map.merge(plan, %{
+           elder: elder,
+           provenance: provenance,
+           previous_summary: module.summary(cstate, entries)
+         })}
+      else
+        _ -> :stale
+      end
+    else
+      {:ok, plan}
+    end
+  end
+
+  defp previous_summary(_state, %{previous_summary: previous}), do: previous
+
+  defp previous_summary(state, _plan) do
+    entries = Core.behavior_entries(state)
+    {module, cstate} = projection(state, entries, :summarization)
+    module.summary(cstate, entries)
   end
 
   defp summary_request(state, plan) do
     %Request{
       model: state.compaction.summary_model || state.model,
-      system:
-        compaction_instructions(state, compaction_summary(state, Core.behavior_entries(state))),
+      system: compaction_instructions(state, previous_summary(state, plan)),
       entries: Compaction.summarising(plan.elder),
       # No tools: the summariser is writing, not working, and a tool call in
       # the middle of it would be a call nobody is going to run.
@@ -827,9 +899,12 @@ defmodule Lemieux.Session.Compacting do
       |> Accounting.account_compaction(result)
 
     state =
-      case summary_outcome(state, result) do
-        {:ok, summary, usage} -> compacted(state, plan, summary, usage, from, request_id, trigger)
+      with {:ok, summary, usage} <- summary_outcome(state, result),
+           {:ok, ^plan} <- prepare_plan(state, plan) do
+        compacted(state, plan, summary, usage, from, request_id, trigger)
+      else
         {:error, reason} -> compaction_failed(state, reason, result, compacting)
+        _changed -> compaction_failed(state, "summary inputs changed", result, compacting)
       end
 
     Telemetry.stop(
@@ -972,7 +1047,7 @@ defmodule Lemieux.Session.Compacting do
       # Only one the loop started itself is checked: a request follows it
       # at once. After an explicit `compact/2` the session goes idle.
       |> Core.put_compaction(:verify_room?, is_nil(from))
-      |> Core.append({:compaction, payload, usage})
+      |> Core.append({:compaction, with_provenance(payload, plan), usage})
       |> Core.emit(
         {:compacted,
          %{
@@ -989,6 +1064,13 @@ defmodule Lemieux.Session.Compacting do
 
     state
   end
+
+  defp with_provenance(payload, %{provenance: provenance}) do
+    bound = Map.put(payload, "provenance", provenance)
+    Map.put(bound, "provenance_sha256", Contract.digest(bound))
+  end
+
+  defp with_provenance(payload, _plan), do: payload
 
   # The conversation is untouched, which is the whole point: a summariser that
   # failed must not cost anybody their history. The turn goes ahead with the

@@ -405,10 +405,14 @@ defmodule Lemieux.Extensions.AgentMemory.Storage do
     with {:ok, _doc} <- Session.put_document(session, namespace, rev, data), do: :ok
   end
 
+  @doc false
+  @spec namespace(session_id :: String.t()) :: String.t()
+  def namespace(session_id), do: "agent_memory/" <> Contract.sha256(session_id)
+
   defp document(session) do
     # Extension documents normally follow a fork's copied prefix. A new
     # namespace ensures that a fork cannot see or mutate its parent's notes.
-    namespace = "agent_memory/" <> Contract.sha256(Session.id(session))
+    namespace = namespace(Session.id(session))
 
     case Session.document(session, namespace) do
       {:ok, %{revision: 0, value: nil}} ->

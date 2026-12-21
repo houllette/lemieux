@@ -10,6 +10,47 @@ defmodule Lemieux.Extensions.SourceMemory.IndexTest do
   defp user(text), do: Entry.new(:user, %{"text" => text})
   defp claim(text, extra \\ %{}), do: Map.merge(%{key: @key, excerpt: text}, extra)
 
+  @tag :tmp_dir
+  test "version 1 records without byte ranges replay with their original pins and withdrawals", %{
+    tmp_dir: dir
+  } do
+    path = Path.join(dir, "old-index")
+    File.mkdir!(path)
+    File.chmod!(path, 0o700)
+    source = user("one")
+    forgotten = user("two")
+
+    for entry <- [source, forgotten] do
+      base = %{"scope" => @scope, "entry_id" => entry.id, "key" => @key, "supersedes" => []}
+
+      row =
+        if entry == forgotten do
+          Map.put(base, "forgotten", true)
+        else
+          Map.merge(base, %{
+            "session_id" => "s",
+            "revision" => Contract.sha256(Entry.encode!(entry)),
+            "excerpt" => "one",
+            "expires_at" => nil,
+            "workspace_revision" => nil,
+            "kind" => "decision",
+            "tool" => nil
+          })
+        end
+
+      name = Contract.sha256(JSON.encode!([@scope, entry.id])) <> ".json"
+      doc = %{"version" => 1, "row" => row, "sha256" => Contract.digest(row)}
+      File.write!(Path.join(path, name), JSON.encode!(doc))
+    end
+
+    index = start_supervised!({Index, path: path})
+    assert :ok = Index.put(index, @scope, "s", source, claim("one"))
+    assert :ok = Index.put(index, @scope, "s", forgotten, claim("two"))
+    assert {:ok, [row]} = Index.lookup(index, @scope, [@key], nil)
+    assert row["revision"] == Contract.sha256(Entry.encode!(source))
+    assert {:ok, [%{"excerpt" => "one"}]} = Index.list(index, @scope)
+  end
+
   test "identical committed sources are idempotent; content and origins are immutable" do
     index = start_supervised!({Index, []})
     entry = user("keep the queue at 4; my private address is elsewhere")

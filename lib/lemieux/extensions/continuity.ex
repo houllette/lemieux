@@ -1,0 +1,214 @@
+defmodule Lemieux.Extensions.Continuity do
+  @moduledoc """
+  Opt-in session continuity for an embedding host. Mount this extension after
+  configuring the harness's compaction strategy. Managed cuts carry bounded
+  provenance. Both ordinary requests and the next summarizer recheck earlier
+  dependencies, including the original references behind inherited summaries.
+  A missing grant, incomplete capture or an unverified legacy summary cannot
+  establish a valid dependency.
+
+  Supply a local `:authorize` callback receiving the session ID. Return
+  `{:ok, scope, epoch, workspace_revision_or_nil}` only for a current authenticated
+  grant over this session or return `:deny`. Never call the session from the
+  callback. It is also used during synchronous compaction projections. Pass
+  the host-supervised `Lemieux.Extensions.SourceMemory.Capture` as `:capture`
+  when projecting passively approved evidence. Session memory checkpoints
+  are read directly from the transcript.
+
+  For passive recall add `:focus`, a function of the original authored query
+  and a map with `:session_id`, `:scope`, `:epoch` and `:workspace_revision`.
+  Return `{:ok, keys}`, `{:ok, keys, revisions}` or `:skip`. Consult the
+  authenticated task and skip unrelated, ambiguous or conflicting inputs.
+  Only a real cut since the last clear or fork can restore a missing source.
+  Supplying `:recall_keys` instead selects an exclusive batch of one to
+  eight keys. Optionally supply ordered `:recall_revisions`. With
+  `required: true` the complete batch must survive all later hooks and
+  resolve unchanged during retries and tool waves.
+
+  Omit both selectors to manage summaries alone. When selecting evidence,
+  source-dependent summaries remain available to the authorized summarizer
+  but cannot bypass selection in an ordinary prompt. To offer the existing
+  memory tool, include `agent_memory: [mode: :session]` here. This shares
+  one planner with the passive path. A nested explicit project batch takes
+  priority over focus. Automatic project search requires a separate setup.
+
+  The shared `:timeout_ms` defaults to 150. Added encoded input is limited
+  by `:max_bytes` (2,048 by default or 16,384 for explicit keys),
+  `:max_tokens` (one token per byte conservatively) and optionally a pair
+  of `:max_cost_usd` and `:input_usd_per_million`. The smallest applicable
+  allowance wins. Read final delivery using `Lemieux.Memory.receipt/3` with
+  the namespace `"continuity.recall"`.
+
+  Removing a source affects future projections. Historical transcripts,
+  previous requests and backups remain subject to host retention.
+  """
+  @behaviour Lemieux.Extension
+
+  alias Lemieux.Compaction
+  alias Lemieux.Extensions.AgentMemory
+  alias Lemieux.Extensions.Continuity.{Planner, Strategy}
+  alias Lemieux.Extensions.SourceMemory
+  alias Lemieux.Harness
+  alias Lemieux.Harness.Validation
+  alias Lemieux.RepositoryContext.Worker
+
+  @options [
+    :authorize,
+    :max_bytes,
+    :max_tokens,
+    :max_cost_usd,
+    :input_usd_per_million,
+    focus: nil,
+    agent_memory: nil,
+    capture: nil,
+    recall_keys: [],
+    recall_revisions: nil,
+    required: false,
+    timeout_ms: 150
+  ]
+
+  @impl true
+  def init(opts) do
+    with {:ok, opts} <- Keyword.validate(opts, @options),
+         true <- valid_callbacks?(opts),
+         {:ok, agent} <- agent(opts[:agent_memory]),
+         {:ok, keys, required} <- batch(opts, agent),
+         {:ok, allowance} <- allowance(opts, keys, agent) do
+      {:ok,
+       %{
+         authorize: opts[:authorize],
+         capture: opts[:capture],
+         agent_memory: agent,
+         focus: opts[:focus],
+         keys: keys,
+         revisions: opts[:recall_revisions],
+         required: required,
+         max_bytes: allowance,
+         timeout_ms: min(opts[:timeout_ms], opts[:agent_memory][:timeout_ms] || 10_000)
+       }}
+    else
+      _ -> {:error, :invalid_continuity_configuration}
+    end
+  end
+
+  defp valid_callbacks?(opts) do
+    is_function(opts[:authorize], 1) and
+      (is_nil(opts[:capture]) or SourceMemory.valid_server?(opts[:capture])) and
+      (is_nil(opts[:focus]) or is_function(opts[:focus], 2)) and
+      opts[:timeout_ms] in 1..10_000 and is_boolean(opts[:required])
+  end
+
+  defp agent(nil), do: {:ok, nil}
+
+  defp agent(opts) when is_list(opts) do
+    # Embeddings and automatic project search are independent policies.
+    # A passive session never silently enables a second retrieval path.
+    case AgentMemory.init(opts) do
+      {:ok, %{automatic: false} = state} -> {:ok, state}
+      _ -> :error
+    end
+  end
+
+  defp agent(_), do: :error
+
+  defp batch(opts, %{keys: [_ | _] = project, required: required}) do
+    if opts[:recall_keys] == [],
+      do: check_batch(project, opts[:required] or required, opts[:recall_revisions])
+  end
+
+  defp batch(opts, _),
+    do: check_batch(opts[:recall_keys], opts[:required], opts[:recall_revisions])
+
+  defp check_batch(keys, required, pins) do
+    if valid_keys?(keys) and (not required or keys != []) and valid_pins?(pins, keys),
+      do: {:ok, keys, required}
+  end
+
+  defp valid_keys?(keys) when is_list(keys) and length(keys) <= 8 do
+    Enum.uniq(keys) == keys and
+      Enum.all?(keys, &(is_binary(&1) and byte_size(&1) in 1..256 and String.valid?(&1)))
+  end
+
+  defp valid_keys?(_), do: false
+  defp valid_pins?(nil, _), do: true
+
+  defp valid_pins?(pins, [_ | _] = keys) when is_list(pins) and length(pins) == length(keys),
+    do: Enum.all?(pins, &(is_binary(&1) and Regex.match?(~r/\A[0-9a-f]{64}\z/, &1)))
+
+  defp valid_pins?(_, _), do: false
+
+  # Match Request.admission_weight/2's pessimistic one token per encoded
+  # byte. A sub-byte allowance cannot fit even the framing of one citation.
+  defp allowance(opts, keys, agent) do
+    max_bytes = Keyword.get(opts, :max_bytes, if(keys == [], do: 2048, else: 16_384))
+    max_tokens = Keyword.get(opts, :max_tokens, max_bytes)
+
+    with true <- max_bytes in 1..65_536 and is_integer(max_tokens) and max_tokens > 0,
+         {:ok, priced} <- priced_limit(opts[:max_cost_usd], opts[:input_usd_per_million]) do
+      limit = Enum.min([max_bytes, max_tokens, priced, (agent && agent.max_bytes) || 65_536])
+      {:ok, max(limit, 1)}
+    end
+  end
+
+  defp priced_limit(nil, nil), do: {:ok, 65_536}
+
+  defp priced_limit(cost, rate)
+       when is_number(cost) and cost >= 0 and is_number(rate) and rate > 0,
+       do: {:ok, floor(cost * 1_000_000 / rate)}
+
+  defp priced_limit(_, _), do: :error
+
+  @impl true
+  def apply(harness, policy) do
+    if Enum.any?(harness.applied, &(&1["module"] in [inspect(AgentMemory), inspect(__MODULE__)])) do
+      raise ArgumentError, "mount Continuity once, with AgentMemory in its :agent_memory option"
+    end
+
+    strategy = Validation.strategy!(harness.compaction || Compaction, :compaction, Compaction)
+
+    harness = equip(harness, policy)
+
+    mounted = %{harness | compaction: {Strategy, %{strategy: strategy, policy: policy}}}
+
+    Harness.append_hooks(mounted, prepare_next_turn: &Planner.prepare(&1, &2, policy))
+  end
+
+  defp equip(harness, %{agent_memory: nil}), do: harness
+
+  defp equip(harness, policy) do
+    %{authorize: authorize, timeout_ms: timeout} = policy
+
+    harness
+    |> AgentMemory.equip(policy.agent_memory)
+    |> Harness.append_hooks(
+      before_tool_call: fn
+        %{name: "agent_memory"}, %{session_id: id} ->
+          # The grant may have changed while a model was choosing its tool.
+          case Worker.run(fn -> authorize.(id) end, timeout) do
+            {:ok, grant} ->
+              if SourceMemory.valid_grant?(grant),
+                do: :allow,
+                else: {:deny, "memory access denied"}
+
+            _ ->
+              {:deny, "memory access unavailable"}
+          end
+
+        _, _ ->
+          :allow
+      end
+    )
+  end
+
+  @impl true
+  def describe(policy) do
+    %{
+      "capture" => not is_nil(policy.capture),
+      "max_bytes" => policy.max_bytes,
+      "timeout_ms" => policy.timeout_ms,
+      "required" => policy.required,
+      "focus" => not is_nil(policy.focus),
+      "agent_memory" => policy.agent_memory && AgentMemory.describe(policy.agent_memory)
+    }
+  end
+end
