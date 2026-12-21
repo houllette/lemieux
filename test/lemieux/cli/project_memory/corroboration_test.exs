@@ -5,12 +5,13 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
   import LemieuxTest.ContinuityFixtures, only: [answers: 1, say: 2]
 
   alias Lemieux.CLI.ProjectMemory
-  alias Lemieux.CLI.ProjectMemory.{Corroboration, Index, Status}
+  alias Lemieux.CLI.ProjectMemory.{Corroboration, Encoder, Index, Status}
   alias Lemieux.{Contract, Embeddings, Session}
   alias Lemieux.Conversation.Command.AgentMemory, as: Command
   alias Lemieux.Extensions.AgentMemory.Storage
   alias Lemieux.Memory.{Episodes, Terms}
   alias Lemieux.Providers.Scripted
+  alias LemieuxTest.MemoryQualification.Candidate
   alias LemieuxTest.ProjectSearchFixtures, as: Source
   alias LemieuxTest.RankingFixtures, as: Corpus
   alias LemieuxTest.RecallEvaluation
@@ -43,7 +44,10 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
       {encoder, fn -> {:ok, digest} end}
     end
 
-    workspace(Path.join(ctx.root, label), ctx.runtime, model: model, factory: factory)
+    workspace(Path.join(ctx.root, label), ctx.runtime,
+      model: model,
+      factory: Candidate.factory(factory)
+    )
   end
 
   defp seeded(ctx) do
@@ -220,8 +224,8 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
            "Use npm run thumbs to rebuild thumbnails."}
         ] do
       q = %{text: question, words: Terms.query(question)}
-      if yes, do: assert(Corroboration.answers?(q, yes), question)
-      refute Corroboration.answers?(q, no), question
+      if yes, do: assert(Candidate.answers?(q, yes), question)
+      refute Candidate.answers?(q, no), question
     end
   end
 
@@ -285,8 +289,8 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
 
     for {question, yes, no} <- pairs do
       q = %{text: question, words: Terms.query(question)}
-      assert Corroboration.answers?(q, yes), question
-      refute Corroboration.answers?(q, no), question
+      assert Candidate.answers?(q, yes), question
+      refute Candidate.answers?(q, no), question
     end
   end
 
@@ -299,13 +303,13 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
     original = c.host[:memory_encoder]
 
     factory = fn model ->
-      {encoder, digest} = original.(model)
+      {encoder, digest, verifier} = original.(model)
 
       {encoder,
        fn ->
          :atomics.add(phase, 1, 1)
          digest.()
-       end}
+       end, verifier}
     end
 
     hooks = [
@@ -362,14 +366,14 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
     question = "Which command validates signed receipts?"
 
     factory = fn model ->
-      {base, digest} = c.host[:memory_encoder].(model)
+      {base, digest, verifier} = c.host[:memory_encoder].(model)
 
       encoder =
         Embeddings.new(base.id, fn _, texts ->
           {:ok, Enum.map(texts, fn t -> if t =~ "bin/check", do: [0, 1], else: [1, 0] end)}
         end)
 
-      {encoder, digest}
+      {encoder, digest, verifier}
     end
 
     target = {:project, c.dir}
@@ -380,11 +384,42 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
         Source.source("Run bin/check to check signed receipts.")
       ])
 
-    {embedder, _} = factory.(@model)
+    {embedder, _, _} = factory.(@model)
     assert {:ok, 2} = Index.reconcile(%{c.encoder | embedder: embedder})
     {s, p} = start(c, answers(1), memory_encoder: factory)
     result = ask(s, p, question)
     withheld(result, s)
     assert {[], %{"semantic" => "conflict"}} = result
+  end
+
+  test "even matching local weights cannot activate either rejected policy", ctx do
+    for {name, digest} <- [
+          {@model, @digest},
+          {"all-minilm:latest",
+           "1b226e2802dbb772b5fc32a58f103ca1804ef7501331012de126ab22f67475ef"}
+        ] do
+      factory = fn model ->
+        base =
+          Embeddings.new("local:11434:" <> model, fn _, texts ->
+            {:ok, List.duplicate([1, 0, 0], length(texts))}
+          end)
+
+        {base, fn -> {:ok, digest} end}
+      end
+
+      c = workspace(Path.join(ctx.root, name), ctx.runtime, model: name, factory: factory)
+      project = %{records: [["@sign", @command]]}
+      truth = Corpus.seed(c, project, true)
+      assert {:ok, 1} = Index.reconcile(c.encoder)
+      assert %{"semantic" => "review_only"} = Status.report(c.encoder, true)
+      trial = RecallEvaluation.trial(c, project, truth, ["command", @prompt, "@sign"])
+      assert %{delivery: :miss, proposal: :correct, bytes: 0, receipt: nil} = trial
+
+      refute Encoder.valid?(%{
+               "model" => name,
+               "provider" => "ollama",
+               "verifier" => "enable"
+             })
+    end
   end
 end

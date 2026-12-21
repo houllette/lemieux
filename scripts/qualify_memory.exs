@@ -8,7 +8,7 @@ defmodule QualifyMemory do
   alias Lemieux.{Contract, Embeddings, ID}
   alias Lemieux.Extensions.Workspace.Containment
   alias LemieuxTest.MemoryQualification, as: Qualification
-  alias LemieuxTest.MemoryQualification.Timing
+  alias LemieuxTest.MemoryQualification.{Candidate, Timing}
   alias LemieuxTest.RankingFixtures, as: Corpus
   alias LemieuxTest.RecallEvaluation
   alias LemieuxTest.RecallFixtures, as: Fixture
@@ -103,6 +103,7 @@ defmodule QualifyMemory do
     try do
       File.chmod!(tmp, 0o700)
       {opts, calls} = Qualification.instrument(arm, factory)
+      opts = if @revision, do: Keyword.update!(opts, :factory, &Candidate.factory/1), else: opts
       work.(Fixture.workspace(tmp, QualificationRuntime, opts), calls)
     after
       File.rm_rf!(tmp)

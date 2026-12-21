@@ -8,7 +8,7 @@ defmodule Lemieux.CLI.ProjectMemory.Encoder do
 
   @derive {Inspect, only: [:mode, :model]}
   @enforce_keys [:mode, :model, :policy, :path, :embedder, :digest, :timeout_ms]
-  defstruct [:session | @enforce_keys]
+  defstruct [:session, :verifier | @enforce_keys]
 
   @type t :: %__MODULE__{}
 
@@ -53,7 +53,7 @@ defmodule Lemieux.CLI.ProjectMemory.Encoder do
          {mode, model} <- choice(config),
          true <- ProjectMemory.current?(policy) do
       factory = Keyword.get(opts, :memory_encoder, &local/1)
-      {embedder, digest} = factory.(model)
+      {embedder, digest, verifier} = components(factory.(model))
 
       %__MODULE__{
         policy: policy,
@@ -62,6 +62,7 @@ defmodule Lemieux.CLI.ProjectMemory.Encoder do
         model: model,
         embedder: embedder,
         digest: digest,
+        verifier: verifier,
         timeout_ms: Keyword.get(flags, :memory_timeout_ms, 2_000)
       }
     else
@@ -70,6 +71,14 @@ defmodule Lemieux.CLI.ProjectMemory.Encoder do
   end
 
   def resolve(_, _, _, _), do: nil
+
+  # Only a trusted host providing the actual implementation can attach
+  # an evidence policy. The local adapter, model metadata, personal file
+  # and command line cannot opt a failed model into automatic quotations.
+  defp components({embedder, digest}), do: {embedder, digest, nil}
+
+  defp components({embedder, digest, verifier}) when is_atom(verifier),
+    do: {embedder, digest, verifier}
 
   defp choice(config) do
     with true <-
