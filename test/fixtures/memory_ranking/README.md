@@ -47,3 +47,47 @@ In the separate 640-record controlled run, all five saved keys placed
 first and all eleven history targets placed second. One key correction
 and one history withdrawal produced the same index and six search results
 as a full rebuild. This isolates the ordering problem under known scores.
+
+## Policy fixed on development
+
+Use a single ranking of current, readable sources across both stores.
+The word and vector lists use competition ranks starting at one. Entries
+with the same score receive the same rank. Incompatible identifiers and
+numbers are excluded. Two routes to one source revision and quote contribute
+only once. Prefer the route with a reviewed exact alias, then more matching
+terms, then higher similarity. Break remaining ties by newest source time,
+name and span offset. A literal saved key bypasses embedding.
+
+- A word hit contributes the best eligible word coverage for this query
+  divided by `4 + word rank`. Coverage is the fraction of distinct query
+  terms matched. This discounts weak lists consisting of incidental words.
+- A cosine of at least 0.30 contributes `1 / (4 + vector rank)`. An absent
+  channel contributes zero. Order by exact reviewed alias, then total score,
+  cosine, word coverage, newest time, name and offset.
+- Report competing support before applying the result limit. Two distinct
+  sources within 0.1 word coverage of each other at the top of a word list
+  whose leader covers at least two thirds of the terms trigger a conflict.
+  So do two leaders tied on both word coverage and cosine. Explicit search
+  can still show both. A ranking alone never grants delivery.
+
+On development, giving both lists equal weight lost a Nomic top-three
+hit when three records matched only “before” or “after” in a retry question.
+Scaling by coverage recovered it. We checked constants 1, 4, 10 and 60
+against the development scores. The first two tied for the best first-place
+results with coverage weighting. Four gives slightly more weight to lower
+ranks relative to first place. The vector tie break resolved a location
+question where the retention policy had greater word overlap.
+
+The comparison includes the CLI word search without and with reviewed
+aliases, a vector-only control, the previous separate-store interleaving
+algorithm and the chosen fusion policy. All indexed variants use the same
+snapshot, vector format, permissions, literal key shortcut, result limit and
+final verification. The controls isolate the earlier ordering and similarity
+signals, so they omit the new identity filter and cross-store deduplication.
+All methods use the current tokenizer. The historical baseline above was
+measured before binding job numbers to the word “job”.
+
+For each held-out project compare first-place and top-three counts against
+word search, preserve literal keys and require both sides of a conflict.
+Run once per local model with `--split holdout` after fixing this policy.
+Keep all holdout failures in the report. Future tuning needs fresh projects.

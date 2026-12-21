@@ -5,7 +5,8 @@ defmodule Lemieux.Memory.Terms do
   # Plain word overlap makes two paths with swapped directories, or two
   # overloads of the same function, look identical. Keep complete names
   # alongside words. A source can match a shorter name, never the reverse.
-  @token ~r/[\p{L}\p{N}]+(?:[._\/][\p{L}\p{N}]+)*/u
+  @token ~r/[\p{L}\p{N}]+(?:[._\/-][\p{L}\p{N}]+)*/u
+  @job ~r/\bjob(?:\s+#?|[-:.]\s*)(\d+)\b/iu
   @camel ~r/(?<=[\p{Ll}\d])(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/u
   @type term_key :: String.t() | {:identifier, String.t()}
 
@@ -25,7 +26,13 @@ defmodule Lemieux.Memory.Terms do
           variant <- variants(name, mode),
           do: {:identifier, canonical(variant)}
 
-    Enum.uniq(names ++ words)
+    # The retry count in "job 18 with 17 retries" cannot satisfy "job 17".
+    ids = for [_, id] <- Regex.scan(@job, text), do: id
+    jobs = Enum.map(ids, &{:identifier, "job " <> &1})
+    # Replace the bare number in a query so binding it to its job can't
+    # increase the weight of that one fact in automatic word matching.
+    words = if mode == :query, do: words -- ids, else: words
+    Enum.uniq(jobs ++ names ++ words)
   end
 
   defp named?(term), do: String.contains?(term, [".", "/", "_"]) or Regex.match?(@camel, term)

@@ -10,6 +10,7 @@ defmodule MeasureMemoryRanking do
   alias Lemieux.Extensions.AgentMemory.Storage
   alias Lemieux.Extensions.Workspace.Containment
   alias Lemieux.Memory.Episodes
+  alias Lemieux.Memory.Episodes.{Query, Semantic}
   alias LemieuxTest.ProjectSearchFixtures, as: Fixture
   alias LemieuxTest.RankingFixtures, as: Corpus
 
@@ -31,7 +32,7 @@ defmodule MeasureMemoryRanking do
       for project <- projects do
         report(%{project: project.name, split: split, corpus: project.digest})
         temporary(&measure(&1, project, [:words], opts))
-        temporary(&measure(&1, project, [:aliases, :indexed], opts))
+        temporary(&measure(&1, project, [:aliases, :vectors, :interleave, :fusion], opts))
       end
 
       :ok
@@ -55,12 +56,17 @@ defmodule MeasureMemoryRanking do
     {encoder, calls} = encoder(c, opts)
 
     for method <- methods do
-      if method == :indexed, do: build(c.dir, encoder, calls)
+      if method == :vectors, do: build(c.dir, encoder, calls)
       :counters.put(calls, 1, 0)
+      :counters.put(calls, 3, 0)
+      :counters.put(calls, 4, 0)
 
       samples =
         for [id, question, expected] <- project.questions do
+          before = :counters.get(calls, 1)
           {time, {rows, outcome}} = :timer.tc(fn -> lookup(method, encoder, question) end)
+          expected_calls = if method in [:words, :aliases] or id == "exact", do: 0, else: 1
+          ^expected_calls = :counters.get(calls, 1) - before
           found = Enum.map(rows, &Corpus.source(&1, truth))
 
           %{
@@ -74,12 +80,17 @@ defmodule MeasureMemoryRanking do
           }
         end
 
-      report(summary(samples, method, :counters.get(calls, 1)))
+      report(summary(samples, method, calls))
     end
   end
 
   defp rank(nil, _, _), do: :unsupported
-  defp rank(expected, _, _) when is_list(expected), do: :conflict
+
+  defp rank(expected, truth, found) when is_list(expected) do
+    if Enum.all?(expected, &(elem(Map.fetch!(truth, &1), 0) in found)),
+      do: :conflict,
+      else: :missing_side
+  end
 
   defp rank(expected, truth, found) do
     id = elem(Map.fetch!(truth, expected), 0)
@@ -101,7 +112,11 @@ defmodule MeasureMemoryRanking do
       method: method,
       hits: counts(positives),
       by_source: by_source,
-      query_calls: calls,
+      query_calls: :counters.get(calls, 1),
+      query_bytes: :counters.get(calls, 3),
+      digest_checks: :counters.get(calls, 4),
+      positive_conflicts: for(s <- positives, s.outcome == :conflict, do: s.id),
+      competing_pairs: Enum.count(samples, &(&1.rank == :conflict)),
       conflicts: Enum.count(samples, &(&1.rank == :conflict and &1.outcome == :conflict)),
       unsupported_with_candidates:
         Enum.count(samples, &(&1.rank == :unsupported and &1.first != nil)),
@@ -116,15 +131,70 @@ defmodule MeasureMemoryRanking do
     [Enum.count(rows, &(&1.rank == 0)), Enum.count(rows, &(&1.rank in 0..2)), length(rows)]
   end
 
-  defp lookup(:indexed, encoder, question) do
-    {:ok, rows, nil} = Search.project(encoder, question, :interactive)
-    {rows, :explicit}
-  end
-
-  defp lookup(_, encoder, question) do
+  defp lookup(method, encoder, question) when method in [:words, :aliases] do
     action = {:agent_memory_search, "project", question}
     {:ok, json} = AgentMemory.manage({:project, encoder.policy.directory}, action, :json)
     {JSON.decode!(json), :explicit}
+  end
+
+  defp lookup(method, encoder, question) do
+    Index.bounded(
+      fn ->
+        {:ok, request} = Search.request(encoder, question, :interactive)
+        {:ok, query} = Query.new(request.filters, [], request.limit)
+
+        case select(method, request, query) do
+          :words ->
+            lookup(:aliases, encoder, question)
+
+          {:ok, picked} ->
+            {:ok, rows, nil} = Search.fetch(request, picked)
+            {rows, picked.outcome}
+        end
+      end,
+      encoder.timeout_ms
+    )
+  end
+
+  defp select(:fusion, r, q), do: Search.select(r, q)
+
+  defp select(method, r, q) do
+    with {:ok, rows, guard} <- Search.pool(r, q) do
+      pins = control(method, rows, q.limit)
+      {:ok, Map.merge(guard, %{pins: pins, outcome: :explicit})}
+    end
+  end
+
+  defp control(:vectors, rows, limit) do
+    rows
+    |> Enum.filter(&(&1.semantic >= 0.30))
+    |> Enum.sort_by(&{-&1.semantic, &1.tie})
+    |> Enum.take(limit)
+    |> Enum.map(& &1.pin)
+  end
+
+  # Reproduce #333's two separate rankings and alternating merge order
+  # without keeping an obsolete ranker on the production search path.
+  defp control(:interleave, rows, limit) do
+    {history, keys} = Enum.split_with(rows, &(&1.pin["kind"] == "episode"))
+
+    keys =
+      keys
+      |> Enum.filter(&(&1.lexical > 0 or &1.semantic >= 0.30))
+      |> Enum.sort_by(&{-(&1.lexical + &1.semantic), &1.pin["key"]})
+      |> Enum.take(limit)
+      |> Enum.map(& &1.pin)
+
+    words =
+      history
+      |> Enum.filter(&(&1.lexical > 0))
+      |> Enum.sort_by(&{-&1.lexical, &1.tie})
+      |> Enum.take(limit)
+      |> Enum.map(& &1.pin)
+
+    {:ok, pins} = Semantic.merge(words, control(:vectors, history, limit), limit)
+    {:ok, combined} = Semantic.merge(keys, pins, limit)
+    combined
   end
 
   defp encoder(c, opts) do
@@ -132,7 +202,7 @@ defmodule MeasureMemoryRanking do
     port = Keyword.get(opts, :port, 11_434)
     :ok = Config.update(c.config.path, &put_in(&1, ["memory_search", "model"], model))
     {:ok, config} = Config.load(c.config.path)
-    calls = :counters.new(3, [])
+    calls = :counters.new(4, [])
 
     factory = fn name ->
       {base, digest} =
@@ -150,7 +220,11 @@ defmodule MeasureMemoryRanking do
           base.encode.(role, texts)
         end)
 
-      {metered, digest}
+      {metered,
+       fn ->
+         :counters.add(calls, 4, 1)
+         digest.()
+       end}
     end
 
     {Encoder.resolve(config, [memory_timeout_ms: 10_000], c.policy, memory_encoder: factory),
@@ -215,6 +289,8 @@ defmodule MeasureMemoryRanking do
     {:ok, ^index} = Vectors.read(c.dir)
     ^results = check.()
     report(%{rank: ranks, identical_after_rebuild: true})
+    true = Enum.all?(ranks, fn {_, rank} -> rank == 1 end)
+    :ok
   end
 
   defp report(row), do: IO.puts(JSON.encode!(row))
