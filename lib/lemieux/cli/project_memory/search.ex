@@ -2,10 +2,10 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
   @moduledoc false
 
   alias Lemieux.CLI.ProjectMemory
-  alias Lemieux.CLI.ProjectMemory.{Capture, Encoder, Index, Snapshot, Store, Vectors}
+  alias Lemieux.CLI.ProjectMemory.{Capture, Encoder, Index, Ranking, Snapshot, Store, Vectors}
   alias Lemieux.Memory
   alias Lemieux.Memory.Episodes
-  alias Lemieux.Memory.Episodes.{Catalog, Evidence, Query, Semantic}
+  alias Lemieux.Memory.Episodes.{Evidence, Query, Semantic}
   alias Lemieux.Session
 
   @type result :: {:ok, [map()], atom() | nil} | {:error, term()}
@@ -33,7 +33,11 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
   end
 
   @spec keys(encoder :: Encoder.t(), memory :: Memory.t(), query :: String.t()) :: result()
-  def keys(encoder, memory, query) do
+  def keys(
+        %{policy: %{directory: dir, scope: scope}} = encoder,
+        %{target: {:project, dir}, scope: scope} = memory,
+        query
+      ) do
     run(%{
       encoder: encoder,
       caller: :keys,
@@ -44,8 +48,14 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
     })
   end
 
+  def keys(_, _, _), do: {:error, :unauthorized}
+
   @spec history(encoder :: Encoder.t(), grant :: Episodes.t(), filters :: map()) :: result()
-  def history(encoder, grant, filters) do
+  def history(
+        %{policy: %{directory: dir, scope: scope, epoch: epoch}} = encoder,
+        %{backend: {Store, %{directory: dir}}, scope: scope, epoch: epoch} = grant,
+        filters
+      ) do
     run(%{
       encoder: encoder,
       caller: :history,
@@ -56,13 +66,15 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
     })
   end
 
+  def history(_, _, _), do: {:error, :unauthorized}
+
   defp run(request) do
     with {:ok, query} <- Query.new(request.filters, [], request.limit), do: run(request, query)
   end
 
   defp run(request, %{text: text, kind: kind} = query)
        when is_binary(text) and kind in [nil, :decision] do
-    if Capture.sensitive?(text), do: words(request, :sensitive), else: hybrid(request, query)
+    hybrid(request, query)
   end
 
   defp run(request, _), do: words(request, nil)
@@ -87,18 +99,31 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
 
   @spec select(request :: map(), query :: map()) :: {:ok, map()} | {:error, term()} | :words
   def select(r, query) do
-    with :ok <- offered(r),
+    with {:ok, rows, guard} <- pool(r, query) do
+      {:ok, Map.merge(guard, Ranking.rank(rows, query.limit))}
+    end
+  end
+
+  # One verified embedding for the entire project. Keep this boundary
+  # available to the offline comparison so all policies see the same
+  # authorized candidates and go through the same final verification.
+  @spec pool(request :: map(), query :: map()) ::
+          {:ok, [map()], map()} | {:error, term()} | :words
+  def pool(r, query) do
+    with true <- not Capture.sensitive?(query.text) or {:error, :sensitive},
+         :ok <- offered(r),
          {:ok, s} <- Snapshot.open(r.encoder),
          {:ok, eligible} <- eligible(r, s, query),
          true <- needs_vector?(eligible, s, query.text),
          {:ok, index} <- Index.load(s, r.caller == :operator),
          check = fn -> check(r, s, query, eligible) end,
          {:ok, vector} <- Index.query(s, index, query.text, check),
-         :ok <- check.(),
-         scores = fn row -> similarity(row, index, vector) end,
-         {:ok, keys} <- rank_keys(eligible.keys, query, scores),
-         {:ok, pins} <- rank_history(eligible, query, scores) do
-      {:ok, %{keys: keys, pins: pins, snapshot: s, space: index.space}}
+         :ok <- check.() do
+      rows = Ranking.candidates(eligible, query, &similarity(&1, index, vector))
+      allowed = MapSet.new(rows, & &1.pin)
+
+      {:ok, rows,
+       %{snapshot: s, space: index.space, allowed: allowed, limit: query.limit, check: check}}
     else
       false -> :words
       error -> error
@@ -109,27 +134,46 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
   # or a source the caller cannot fetch. Only the enrolled host builds the
   # index. Project membership never substitutes for a tool's own authority.
   defp eligible(r, s, query) do
-    with {:ok, keys} <- key_rows(r, s),
-         {:ok, words, pins} <- history_rows(r.history, s, query) do
-      {:ok, %{keys: keys, words: words, pins: pins}}
+    with {:ok, keys} <- key_rows(r, s, query),
+         {:ok, history} <- history_rows(r.history, s, query) do
+      {:ok, %{keys: keys, history: history}}
     end
   end
 
-  defp key_rows(%{memory: nil}, _), do: {:ok, []}
-  defp key_rows(%{caller: :keys, memory: grant}, _), do: Memory.list(grant)
-  defp key_rows(_, s), do: {:ok, s.keys}
+  defp key_rows(%{memory: nil}, _, _), do: {:ok, []}
 
-  defp history_rows(nil, _, _), do: {:ok, [], []}
+  # An episode filter has no equivalent on a named decision. A key cannot
+  # satisfy such a constraint merely because the document is similar.
+  defp key_rows(_, _, q)
+       when q.id != nil or q.task != nil or q.tags != [] or q.related != [] or
+              q.kind not in [nil, :decision],
+       do: {:ok, []}
+
+  defp key_rows(r, s, q) do
+    with {:ok, rows} <- readable_keys(r.memory, s) do
+      {:ok,
+       Enum.filter(rows, fn row ->
+         row["session_id"] != q.exclude_origin and
+           div(row["source_us"], 1_000_000) in q.from..q.to
+       end)}
+    end
+  end
+
+  defp readable_keys(grant, %{memory: grant, keys: keys}), do: {:ok, keys}
+
+  defp readable_keys(%{target: target, scope: scope} = grant, %{
+         memory: %{target: target, scope: scope}
+       }),
+       do: Memory.list(grant)
+
+  defp readable_keys(_, _), do: {:error, :unauthorized}
+
+  defp history_rows(nil, _, _), do: {:ok, []}
 
   defp history_rows(grant, s, query) do
-    filter = %{query | words: [], text: nil, kind: :decision, limit: 512}
-
     with {:ok, access} <- Episodes.embedding_access(grant),
-         true <- access.binding == Episodes.binding_digest(s.grant) or {:error, :unauthorized},
-         {:ok, words} <- Store.search_catalog(s.catalog, access, query),
-         candidates = Catalog.candidates(s.catalog, access.binding, filter),
-         {:ok, pins} <- Query.resolve(candidates, filter, access.permit) do
-      {:ok, words, pins}
+         true <- access.binding == Episodes.binding_digest(s.grant) or {:error, :unauthorized} do
+      {:ok, Store.ranking_rows(s.catalog, access, query)}
     end
   end
 
@@ -147,7 +191,15 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
     end
   end
 
-  defp check(%{caller: caller}, _, _, _) when caller in [:operator, :interactive], do: :ok
+  # Only the snapshot's own stock readers have no additional grant to
+  # recheck. Tool grants can narrow either store, even for a combined query.
+  defp check(
+         %{memory: memory, history: grant, caller: caller},
+         %{memory: memory, grant: grant},
+         _,
+         _
+       )
+       when caller in [:operator, :interactive], do: :ok
 
   defp check(r, s, query, previous) do
     if offered(r) == :ok and eligible(r, s, query) == {:ok, previous},
@@ -159,7 +211,8 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
     exact = String.downcase(String.trim(text))
 
     not Enum.any?(eligible.keys, &(&1["key"] == exact)) and
-      Enum.any?(eligible.keys ++ eligible.pins, &Map.has_key?(s.docs, Snapshot.id(&1)))
+      (Enum.any?(eligible.keys, &Map.has_key?(s.docs, Snapshot.id(&1))) or
+         Enum.any?(eligible.history, &Map.has_key?(s.docs, Snapshot.id(&1.pin))))
   end
 
   defp similarity(row, index, vector) do
@@ -169,38 +222,37 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
     end
   end
 
-  defp rank_keys(keys, query, scores) do
-    Memory.Search.ranked(keys, query.text, Enum.map(keys, scores), query.limit)
-  end
-
-  defp rank_history(eligible, query, scores) do
-    ranked =
-      eligible.pins
-      |> Enum.map(&{scores.(&1), &1})
-      |> Enum.filter(&(elem(&1, 0) >= 0.30))
-      |> Enum.sort_by(&elem(&1, 0), :desc)
-      |> Enum.map(&elem(&1, 1))
-
-    Semantic.merge(eligible.words, ranked, query.limit)
-  end
-
   @spec fetch(request :: map(), selection :: map()) :: result()
   def fetch(r, selection) do
-    with :ok <- Index.compatible(r.encoder, selection.space),
+    with :ok <- validate(selection, r.limit),
+         :ok <- Index.compatible(r.encoder, selection.space),
+         :ok <- selection.check.(),
          :ok <- Snapshot.check(selection.snapshot),
-         {:ok, rows} <- verify(r, selection.keys, selection.pins),
+         {:ok, rows} <- verify(r, selection.pins),
          :ok <- Snapshot.check(selection.snapshot) do
       {:ok, rows, nil}
     end
   end
+
+  # A genuine citation can still be outside this task or time range.
+  # Require the exact reference issued for this search before re-reading it.
+  defp validate(%{pins: pins, allowed: allowed, limit: limit}, max)
+       when length(pins) <= limit and length(pins) <= max do
+    if Enum.uniq(pins) == pins and Enum.all?(pins, &MapSet.member?(allowed, &1)),
+      do: :ok,
+      else: {:error, :invalid_evidence}
+  end
+
+  defp validate(_, _), do: {:error, :invalid_evidence}
 
   # Start over against the live stores. Do not use a cached lexical list
   # or an operator grant on timeout, replacement, failed re-read or denial.
   defp words(r, reason) do
     with {:ok, keys} <- word_keys(r),
          {:ok, pins} <- word_history(r),
-         {:ok, rows} <- verify(r, keys, pins) do
-      {:ok, rows, reason && safe_reason(reason)}
+         {:ok, ordered} <- Semantic.merge(Enum.map(keys, &Ranking.key_ref/1), pins, r.limit),
+         {:ok, rows} <- verify(r, ordered) do
+      {:ok, Enum.uniq_by(rows, &Ranking.source/1), reason && safe_reason(reason)}
     end
   end
 
@@ -216,33 +268,39 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
   defp word_history(%{history: nil}), do: {:ok, []}
   defp word_history(r), do: Episodes.search(r.history, r.filters)
 
-  defp verify(r, keys, pins) do
-    with {:ok, history} <- expand(r.history, pins),
-         :ok <- verify_keys(r.memory, keys),
+  defp verify(r, pins) when length(pins) <= r.limit do
+    {history, keys} = Enum.split_with(pins, &(&1["kind"] == "episode"))
+
+    with {:ok, episodes} <- expand(r.history, history),
+         {:ok, decisions} <- recall(r.memory, keys),
          true <- ProjectMemory.current?(r.encoder.policy) or {:error, :unauthorized} do
       case r.caller do
-        :keys ->
-          {:ok, keys}
-
-        :history ->
-          {:ok, Enum.map(history, &Evidence.ref/1)}
-
-        _ ->
-          keys = Enum.map(keys, &Map.delete(&1, "scope"))
-          Semantic.merge(keys, Enum.map(history, &ProjectMemory.reference/1), r.limit)
+        :keys -> {:ok, decisions}
+        :history -> {:ok, Enum.map(episodes, &Evidence.ref/1)}
+        _ -> ordered(pins, history, episodes, keys, decisions)
       end
     end
+  end
+
+  defp verify(_, _), do: {:error, :invalid_evidence}
+
+  # Reassemble the two verified batches in rank order. Looking up the
+  # display key would collapse distinct spans within a single episode.
+  defp ordered(pins, history, episodes, keys, decisions) do
+    quoted = Enum.map(episodes, &ProjectMemory.reference/1)
+    saved = Enum.map(decisions, &Map.delete(&1, "scope"))
+    results = Map.new(Enum.zip(history ++ keys, quoted ++ saved))
+    {:ok, Enum.map(pins, &Map.fetch!(results, &1))}
   end
 
   defp expand(_, []), do: {:ok, []}
   defp expand(grant, pins), do: Episodes.fetch(grant, pins)
 
-  defp verify_keys(_, []), do: :ok
+  defp recall(_, []), do: {:ok, []}
 
-  defp verify_keys(grant, keys) do
-    case Memory.recall(grant, Enum.map(keys, & &1["key"])) do
-      {:ok, ^keys} -> :ok
-      _ -> {:error, :stale}
+  defp recall(grant, pins) do
+    with {:ok, rows} <- Memory.recall(grant, Enum.map(pins, & &1["key"])) do
+      if Enum.map(rows, &Ranking.key_ref/1) == pins, do: {:ok, rows}, else: {:error, :stale}
     end
   end
 

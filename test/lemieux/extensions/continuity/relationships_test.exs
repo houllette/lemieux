@@ -179,6 +179,45 @@ defmodule Lemieux.Extensions.Continuity.RelationshipsTest do
     assert Enum.count(Session.snapshot(reader).entries, &(&1.type == :tool_result)) == 2
   end
 
+  test "typed graph lookups never enter the configured text ranker", c do
+    owner = self()
+    routes = [:current, :lineage, :dependencies, :impact]
+
+    calls =
+      for relation <- routes do
+        name = Atom.to_string(relation)
+        Scripted.tool_call(name, "episode_search", %{"subject" => "Queue", "relation" => name})
+      end
+
+    callback = fn _, route ->
+      send(owner, {:route, route})
+      {:ok, [c.pair]}
+    end
+
+    episodes = [
+      mode: :tool,
+      reader: fn _ -> {:ok, c.history} end,
+      indexed_search: fn _, _, _ ->
+        send(owner, :unexpected_text_search)
+        {:ok, [], nil}
+      end,
+      search_timeout_ms: 1000,
+      relationships: callback
+    ]
+
+    {reader, p} = start(c, calls ++ answers(1), callback, focus: nil, episodes: episodes)
+    say(reader, "Review the approved graph routes")
+
+    for relation <- routes do
+      assert_received {:route, %{subject: "Queue", relation: ^relation}}
+    end
+
+    refute_received :unexpected_text_search
+    assert length(Scripted.requests(p)) == 5
+    assert input(List.last(Scripted.requests(p))) =~ c.pair["revision"]
+    refute input(List.last(Scripted.requests(p))) =~ c.corrected
+  end
+
   @tag capture_log: true
   test "a retry cannot traverse an edge the host removed or substitute a new route", c do
     control = start_supervised!({Agent, fn -> true end})

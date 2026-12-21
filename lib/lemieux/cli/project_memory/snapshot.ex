@@ -16,7 +16,8 @@ defmodule Lemieux.CLI.ProjectMemory.Snapshot do
   def open(%{policy: policy} = encoder) do
     with true <- Encoder.active?(encoder) or {:error, :disabled},
          {:ok, grant} <- ProjectMemory.grant(policy, :read, true),
-         {:ok, keys} <- Memory.list(ProjectMemory.decisions(policy)),
+         memory = ProjectMemory.decisions(policy),
+         {:ok, keys} <- Memory.list(memory),
          {:ok, journal, manifest, catalog} <- Store.snapshot(policy, :existing),
          {:ok, rows} <- decisions(catalog, grant) do
       docs = documents(keys ++ rows)
@@ -31,6 +32,7 @@ defmodule Lemieux.CLI.ProjectMemory.Snapshot do
       snapshot = %{
         encoder: encoder,
         grant: grant,
+        memory: memory,
         journal: journal,
         manifest: manifest,
         catalog: catalog,

@@ -135,6 +135,36 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
     Query.resolve(rows, query, access.permit)
   end
 
+  # Remove the word prefilter but retain the matching postings. An old
+  # paraphrase can beat every literal hit. All other filters still apply,
+  # including the reader's origin restrictions. Only human-reviewed hints
+  # can supply an alternative name in configured search.
+  @spec ranking_rows(catalog :: Catalog.t(), access :: map(), query :: map()) :: [map()]
+  def ranking_rows(catalog, access, query) do
+    catalog = with_runners(catalog, query)
+
+    for row <- Catalog.candidates(catalog, access.binding, %{query | text: nil}),
+        row.pin["event"] == "decision" or row.words != [] or not is_nil(row.hint),
+        access.permit.(row.pin) do
+      revision = row.pin["episode_revision"]
+      source = Enum.at(catalog.records[revision]["sources"], row.offset)
+      hint = catalog.summaries[revision]
+
+      if row.hint && hint["generator"] == "operator-alias-v1" &&
+           Enum.all?(row.hint.sources, access.permit) do
+        %{
+          pin: row.pin,
+          time: row.time,
+          text: source["excerpt"],
+          words: Enum.uniq(row.words ++ row.hint.words),
+          alias: hint["text"]
+        }
+      else
+        %{pin: row.pin, time: row.time, text: source["excerpt"], words: row.words, alias: nil}
+      end
+    end
+  end
+
   @impl true
   def candidates(state, access, query), do: search(state, access, query)
 

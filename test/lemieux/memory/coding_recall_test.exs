@@ -61,6 +61,13 @@ defmodule Lemieux.Memory.CodingRecallTest do
     assert first["key"] == "first"
   end
 
+  test "job identity is not satisfied by an unrelated retry count", c do
+    save(c, "build", "For job 18 allow 17 retries.")
+    match(c, "job 17 retries", [])
+    match(c, "job #18 retries", ["build"])
+    match(c, "job 18 retries", ["build"])
+  end
+
   test "a qualified module and snake case spelling refer to a common symbol", c do
     save(c, "jobs", "LedgerWriter uses the transaction queue.")
     match(c, "ledger_writer queue", ["jobs"])

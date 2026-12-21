@@ -12,8 +12,11 @@ API.
 - Choose a trusted local Ollama model once with
   [`memory_search`](docs/agent-memory.md#configure-local-project-search).
   Enrolled projects can index readable decisions privately and combine
-  word and vector matches in deliberate searches. Use `--no-memory-search`
-  for a run with words alone. Automatic interactive recall still uses words.
+  word and vector matches in deliberate searches. Saved rules and captured
+  decisions now [rank together](docs/agent-memory.md#how-project-search-ranks-results).
+  An exact key still wins, and the same quote appears once. Use
+  `--no-memory-search` for a run with words alone. Automatic interactive
+  recall still uses words.
 
 - The [offline episode report](docs/agent-memory.md#measuring-retrieval-across-sessions)
   measures which citations reach a scripted provider across sessions.

@@ -109,15 +109,6 @@ defmodule Lemieux.Memory.Search do
     end
   end
 
-  # The CLI can supply similarities for this exact authorized snapshot.
-  # Keep word coverage, thresholds and ties identical to request-local search.
-  @doc false
-  @spec ranked(rows :: [map()], query :: String.t(), scores :: [float()], limit :: pos_integer()) ::
-          {:ok, [map()]}
-  def ranked(rows, query, scores, limit) when length(rows) == length(scores) do
-    scored(rows, query, scores, Keyword.put(@defaults, :limit, limit), :explicit)
-  end
-
   defp scored(rows, query, scores, opts, mode) do
     words = Terms.query(query)
 

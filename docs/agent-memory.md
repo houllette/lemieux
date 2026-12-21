@@ -331,6 +331,31 @@ its `.memory-vectors.pending` staging file if present. The next configured
 session or project search rebuilds from the original stores. This preserves
 withdrawals and reviewed aliases.
 
+### How project search ranks results
+
+With a ready index, `lmx agent-memory search` and
+`/agent-memory search project` rank saved keys and captured decisions
+together. A direct key lookup skips the encoder. A reviewed alias can find
+a renamed decision, and the result quotes the current source. If two
+records point to the same span of the same revision, you see it once.
+Independent decisions can disagree. Search keeps them available to inspect.
+
+For example, a search for `decode/2` can find `Packet.decode/2`. A close
+vector for `decode/3` cannot replace it. The same rule applies to paths,
+numbers and job identifiers. If you want a broader search, leave out the
+qualifier. During word fallback you can also see partial matches.
+
+The CLI checks access and filters before ranking. It embeds the question
+once, ranks word and vector matches separately across both stores, then
+combines those ranks. A word list matching only a small part of a question
+has less influence. The CLI verifies each selected revision again before
+showing a quote. The two model tools retain their own narrower scopes.
+Typed graph lookups use their own route checks.
+
+The [ranking comparison](#comparing-search-results) measures which source
+comes first and which sources appear in the first three. A high rank alone
+never authorizes a new automatic quotation.
+
 ### One run with an encoder
 
 ```sh
@@ -710,6 +735,10 @@ Measure on independent tasks before granting automatic recall.
 
 ### Measuring project search
 
+The timing sample below used the earlier search order, which alternated
+between saved keys and history. See the [ranking comparison](#comparing-search-results)
+for current results.
+
 The [project search script](https://github.com/houllette/lemieux/blob/main/scripts/measure_project_search.exs)
 creates a temporary CLI journal with 512 synthetic decisions and 128
 durable keys. It deletes the directory on exit. The first command runs
@@ -772,12 +801,67 @@ absent. The offline tests also interrupt a build and a journal read,
 reopen from another VM, rotate access and substitute a different digest
 under one tag.
 
-Ranking still misses. With Nomic, “sheet dimensions” missed the intended
+In that sample with Nomic, “sheet dimensions” missed the intended
 paper key in the first eight results on both vector paths. “Which sheet
 dimensions should we use?” found it first. Even an exact word hit for
 “quartz” came second after a key in combined results. These timings and
 misses support deliberate lookup only. No additional automatic quotations
 were enabled.
+
+### Comparing search results
+
+The [ranking evaluation](https://github.com/houllette/lemieux/blob/main/test/fixtures/memory_ranking/README.md)
+uses four synthetic coding projects. Each has 16 or 17 answerable questions,
+one pair of competing decisions and four unsupported questions. Billing
+and release informed the ranking policy. We fixed the policy before
+running cartography and warehouse. Each cell gives **first place / top
+three** for the expected current source. A hit requires the original
+entry and revision. An alias is never the quoted answer.
+
+| Method | Billing (16) | Release (17) | Cartography (17) | Warehouse (16) |
+| --- | ---: | ---: | ---: | ---: |
+| Words | 9 / 13 | 7 / 14 | 9 / 14 | 9 / 14 |
+| Words with reviewed aliases | 11 / 15 | 9 / 16 | 9 / 14 | 10 / 15 |
+| Nomic vectors | 15 / 16 | 14 / 15 | 17 / 17 | 15 / 15 |
+| Nomic interleaved | 7 / 16 | 7 / 17 | 9 / 16 | 7 / 15 |
+| Nomic combined | 16 / 16 | 17 / 17 | 17 / 17 | 16 / 16 |
+| MiniLM vectors | 16 / 16 | 12 / 15 | 14 / 16 | 14 / 15 |
+| MiniLM interleaved | 10 / 16 | 8 / 17 | 10 / 16 | 8 / 15 |
+| MiniLM combined | 16 / 16 | 16 / 17 | 17 / 17 | 15 / 16 |
+
+On the two held-out projects, the combined ranking put all 18 history
+targets first with either model. Of 15 saved decisions, Nomic put 15 first
+and MiniLM put 14 first. MiniLM ranked the replacement policy above the
+destination for damaged returns. Both models flagged that question as
+competing evidence, even though it had an answer. Both flagged the two
+deliberate conflicts and kept both sources. The combined search returned
+no duplicate spans.
+
+A deliberate lookup still returned candidates on **six of eight**
+unsupported held-out questions with Nomic and **three of eight** with
+MiniLM. These small, hand-authored histories measure search. They cannot
+establish safe automatic delivery or answer quality.
+
+With the index ready, combined search took 85 / 91 ms and 82 / 88 ms
+at p50 / p95 on cartography and warehouse with Nomic, and 84 / 91 ms
+and 77 / 80 ms with MiniLM. Those are total explicit lookup times across
+22 and 21 distinct questions. Exact keys made no encoder call. Other
+indexed queries made one embedding call each. The
+[recorded results](https://github.com/houllette/lemieux/blob/main/test/fixtures/memory_ranking/results.jsonl)
+include storage, call counts, model digests, misses, conflict flags and
+separate offline controls.
+
+On the full 640-record journal, one separate Nomic timing run under
+load took 635 / 707 ms at p50 / p95 with the index ready. To compare
+orderings under the same conditions, we alternated the previous search
+implementation and the new one against the same warm snapshot and local
+model, reversing the order each round. Across 20 repetitions each of
+“printing color”, the previous path took 277 / 284 ms and placed the
+saved paper rule first every time. The combined path took 286 / 294 ms
+and placed the intended historical decision first every time. This is
+still one question. In the separate probes “sheet dimensions” still
+missed the paper key in the first eight. The full question “Which sheet
+dimensions should we use?” found it first.
 
 ### Measuring retrieval across sessions
 
