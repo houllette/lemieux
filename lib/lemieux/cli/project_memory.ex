@@ -229,6 +229,28 @@ defmodule Lemieux.CLI.ProjectMemory do
          %{"entry_id" => entry, "event" => "decision"} = row,
          {:agent_memory_set, _, key, text, entry, nil}
        ) do
+    if is_binary(text) and byte_size(text) in 1..512 and String.valid?(text) and
+         String.trim(text) != "" do
+      correct(grant, row, key, text)
+    else
+      {:error, :invalid_correction}
+    end
+  end
+
+  defp edit(
+         _,
+         %{"entry_id" => entry, "event" => "outcome"},
+         {:agent_memory_set, _, _, _, entry, _}
+       ),
+       do: {:error, :immutable_outcome}
+
+  defp edit(_, %{"entry_id" => entry}, {:agent_memory_set, _, _, _, entry, ttl})
+       when not is_nil(ttl),
+       do: {:error, :history_ttl}
+
+  defp edit(_, _, _), do: {:error, :conflict}
+
+  defp correct(grant, row, key, text) do
     source = Lemieux.Entry.new(:user, %{"text" => text}, meta: %{"origin" => "operator"})
     attrs = %{id: row["episode_id"], supersedes: [row["episode_revision"]]}
 
@@ -238,8 +260,6 @@ defmodule Lemieux.CLI.ProjectMemory do
            ]),
          do: {:ok, %{"key" => key, "entry_id" => source.id, "origin" => "operator"}}
   end
-
-  defp edit(_, _, _), do: {:error, :conflict}
 
   defp set_alias(%{backend: {Store, policy}}, revision, previous, nil),
     do: Store.clear_hint(policy, revision, previous)
@@ -257,7 +277,7 @@ defmodule Lemieux.CLI.ProjectMemory do
   defp reference(row) do
     row
     |> Map.take(
-      ~w(entry_id session_id episode_revision source_revision event occurred_at source_workspace excerpt)
+      ~w(entry_id session_id episode_revision source_revision event occurred_at locator source_workspace excerpt)
     )
     |> Map.put("key", "@" <> row["episode_id"])
     |> Map.put(

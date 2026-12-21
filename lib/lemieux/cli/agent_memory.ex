@@ -170,15 +170,21 @@ defmodule Lemieux.CLI.AgentMemory do
             ),
           else: agent
 
-      {:ok,
-       {Continuity,
+      # The CLI exposes one budget for the whole handoff, including the
+      # nested tool. Leave both defaults intact when the flag was omitted.
+      plan = [
         authorize: &session_grant/1,
         focus: :local,
         episodes: episodes,
         timeout_ms: agent[:timeout_ms],
-        agent_memory: agent}}
+        agent_memory: agent
+      ]
+
+      {:ok, {Continuity, Keyword.merge(plan, budget(agent))}}
     end
   end
+
+  defp budget(agent), do: if(agent[:max_bytes], do: [max_bytes: agent[:max_bytes]], else: [])
 
   # A full private journal is verified separately for projection, selection,
   # fetch and final delivery. Keep an explicit host deadline authoritative.
@@ -208,9 +214,16 @@ defmodule Lemieux.CLI.AgentMemory do
   end
 
   defp controls?(options) do
-    options.host.interactive_memory and
-      "project_memory" not in Config.get(options.config, "disabled_extensions", []) and
-      is_nil(options.given[:agent_memory]) and is_nil(Config.get(options.config, "agent_memory"))
+    options.host.interactive_memory and is_nil(options.given[:agent_memory]) and
+      enrollment_allowed?(options.config)
+  end
+
+  @spec enrollment_allowed?(config :: Config.t()) :: boolean()
+  def enrollment_allowed?(config) do
+    disabled = Config.get(config, "disabled_extensions", [])
+
+    is_nil(Config.get(config, "agent_memory")) and is_nil(Config.get(config, "system")) and
+      "project_memory" not in disabled and "agent_memory" not in disabled
   end
 
   defp enroll?(context) do

@@ -23,6 +23,7 @@ defmodule Lemieux.CLI.AgentMemoryCommand do
          {:ok, action} <- action(args, Keyword.take(flags, [:if_entry, :ttl])),
          {:ok, action} <- encoder(action, flags[:memory_embedder]),
          {:ok, config} <- Config.from_cli(flags, Options.default_model()),
+         :ok <- check_config(action, config),
          state when is_binary(state) <- Options.state_dir(config),
          path = AgentMemory.directory(state, Keyword.get_lazy(opts, :cwd, &File.cwd!/0)),
          {:ok, text} <-
@@ -42,6 +43,19 @@ defmodule Lemieux.CLI.AgentMemoryCommand do
         fail(@usage, 2)
     end
   end
+
+  # A person must always be able to withdraw consent, inspect stored
+  # sources or forget them even if their interactive default has changed.
+  defp check_config({:agent_memory_configure, _, true}, config) do
+    if AgentMemory.enrollment_allowed?(config) do
+      :ok
+    else
+      {:error,
+       "Project enrollment needs the default interactive memory settings. Check agent_memory, system and disabled_extensions in your config."}
+    end
+  end
+
+  defp check_config(_, _), do: :ok
 
   defp encoder(action, nil), do: {:ok, action}
 

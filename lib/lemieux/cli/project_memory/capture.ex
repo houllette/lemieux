@@ -12,8 +12,13 @@ defmodule Lemieux.CLI.ProjectMemory.Capture do
 
   @directive ~r/\A(?:project (?:decision|constraint)|remember (?:this )?for (?:this|the) project)\s*:\s*([^\r\n]+)\z/iu
   @sensitive ~r/(?:credential|password|secret|api[ _-]?key|passphrase|private key|bearer\s|token\b|(?:sk|ghp|gho|xoxb)[_-][a-z0-9_-]{8}|:\/\/[^\/\s]*@)/iu
-  @test_command ~r/\A(?:mix test|cargo test|(?:python3? -m )?pytest|go test)(?: [a-zA-Z0-9_\.\/:-]+)*\z/
-  @success ~r/^(?:[1-9]\d* tests?, 0 failures?|Result: [1-9]\d* passed|[1-9]\d* passed in [\d.]+s|test result: ok\. [1-9]\d* passed; 0 failed)\b/m
+  @test_command ~r/\A(mix test|cargo test|(?:python3? -m )?pytest)(?: [a-zA-Z0-9_\.\/:-]+)*\z/
+  # Retain the matching aggregate only. In particular a path argument,
+  # arbitrary log suffix, or the output from a different runner cannot
+  # become part of a durable source or its search label.
+  @mix_result ~r/^([1-9]\d* tests?, 0 failures?|Result: [1-9]\d* passed)(?: \(\d+ (?:doctests?|tests?)(?:, \d+ tests?)?\))?(?:, \d+ (?:skipped|excluded))*\r?$/m
+  @pytest_result ~r/^(?:=+ )?([1-9]\d* passed in \d+(?:\.\d+)?s)(?: =+)?\r?$/m
+  @cargo_result ~r/^(test result: ok\. [1-9]\d* passed; 0 failed)(?:; \d+ (?:ignored|measured|filtered out))*(?:; finished in \d+(?:\.\d+)?s)?\r?$/m
   @namespace "continuity.sources"
   @required_tools ~w(agent_memory episode_search episode_fetch)
 
@@ -61,12 +66,17 @@ defmodule Lemieux.CLI.ProjectMemory.Capture do
   # Never duplicate a project source in the independent session key store.
   # A correction must retire the only copy that can supply a quotation.
   defp guard_record(%{name: "agent_memory", arguments: %{"action" => "record"}}, ctx) do
-    if Enum.any?(Session.audited_input_entries(ctx.session), &decision/1),
+    if Enum.any?(Session.audited_input_entries(ctx.session), &directive?/1),
       do: {:deny, "The host handles this project memory. Do not save a duplicate."},
       else: :allow
   end
 
   defp guard_record(_, _), do: :allow
+
+  defp directive?(%{type: :user, payload: %{"text" => text}}),
+    do: Regex.match?(@directive, String.trim(text))
+
+  defp directive?(_), do: false
 
   defp capture(:stop, ctx, policy) do
     with true <- Retrieval.ordinary_turn?(ctx) and not ctx.stop_hook_active,
@@ -101,9 +111,9 @@ defmodule Lemieux.CLI.ProjectMemory.Capture do
   # required. Keep no arbitrary log lines. HEAD identifies the base of the
   # working tree at completion, never a claim that a clean commit passed.
   defp outcome(tools, cwd) do
-    with {entry, summary} <- Enum.find_value(Enum.reverse(tools), &success/1),
+    with {entry, runner, summary} <- Enum.find_value(Enum.reverse(tools), &success/1),
          {:ok, revision} <- Git.revision(cwd) do
-      {entry, %{kind: :outcome, excerpt: summary, workspace_revision: revision}}
+      {entry, %{kind: :outcome, excerpt: summary, locator: runner, workspace_revision: revision}}
     else
       _ -> nil
     end
@@ -121,15 +131,21 @@ defmodule Lemieux.CLI.ProjectMemory.Capture do
              } = payload
          } = entry
        ) do
-    with true <- not (payload["hook_rewritten"] || false) and Regex.match?(@test_command, cmd),
-         [summary] <- Regex.run(@success, output) do
-      {entry, summary}
+    with true <- payload["hook_rewritten"] in [nil, false],
+         [_, command] <- Regex.run(@test_command, cmd),
+         {runner, pattern} = check(command),
+         [_, summary] <- Regex.run(pattern, output) do
+      {entry, runner, summary}
     else
       _ -> nil
     end
   end
 
   defp success(_), do: nil
+
+  defp check("mix test"), do: {"mix test", @mix_result}
+  defp check("cargo test"), do: {"cargo test", @cargo_result}
+  defp check(_), do: {"pytest", @pytest_result}
 
   defp save(approved, ctx, policy) do
     with {:ok, grant} <- ProjectMemory.grant(policy, :capture),

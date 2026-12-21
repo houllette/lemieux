@@ -126,13 +126,32 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
   @impl true
   def search(policy, access, query) do
     read(policy, access.scope, :existing, fn catalog ->
-      rows = Catalog.candidates(catalog, access.binding, query)
+      rows = Catalog.candidates(with_runners(catalog, query), access.binding, query)
       {:ok, Query.select(rows, query, access.permit)}
     end)
   end
 
   @impl true
   def candidates(state, access, query), do: search(state, access, query)
+
+  # A runner name such as "mix test" is useful for a deliberate lookup.
+  # Keep these labels out of the quotation and automatic recall scores.
+  defp with_runners(catalog, %{mode: :explicit, text: text}) when is_binary(text) do
+    postings =
+      Enum.reduce(catalog.keys, catalog.postings, fn {key, {revision, offset}}, acc ->
+        case Enum.at(catalog.records[revision]["sources"], offset) do
+          %{"event" => "outcome", "locator" => label} when is_binary(label) ->
+            Query.index_words(acc, key, label, :word)
+
+          _ ->
+            acc
+        end
+      end)
+
+    %{catalog | postings: postings}
+  end
+
+  defp with_runners(catalog, _), do: catalog
 
   @impl true
   def fetch(policy, access, pins, radius) do

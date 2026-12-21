@@ -45,8 +45,9 @@ Substitute the actual `@ID` and current entry ID from `list` or `show`.
 The stable ID names the captured record. A correction changes the entry ID
 and retires the old evidence and its alias. A stale entry ID cannot replace
 or remove a newer decision. A fresh message creates a separate source.
-Use `set --if-entry` to correct the existing one. Test outcomes can be
-forgotten. To establish a new outcome, run the check again.
+Use `set --if-entry` with up to 512 UTF-8 bytes to correct the existing
+one. Only named keys support `--ttl`. You can forget a test result. To
+establish a new outcome, run the check again.
 
 The terminal checks authored text against the dispatched request and saves
 only explicit decisions of up to 512 bytes after a successful ordinary
@@ -54,10 +55,13 @@ turn. It skips common secret patterns, transformed input, and planning and
 review phases. These filters cannot recognize every secret. It can also
 retain a successful test total and the Git base revision when a supported
 test command has both a successful typed exit and a recognized result
-line. For example, `mix test` can supply `3 tests, 0 failures`. That is
-historical evidence from a working tree. Recheck the current checkout
-before claiming it passes. The project record omits the rest of the log.
-The transcript has its own retention policy.
+line. Search by runner name with `lmx agent-memory search "mix test"`,
+`pytest` or `"cargo test"`. For example, `mix test` can supply
+`3 tests, 0 failures`. The record includes the runner, time and Git base
+revision. The project copy omits command arguments and the rest of the
+log. This is historical evidence from a working tree. Recheck the current
+checkout before claiming it passes. The transcript has its own retention
+policy.
 
 ## Choose a different lifetime
 
@@ -71,6 +75,9 @@ The transcript has its own retention policy.
 
 An explicit mode or the personal `agent_memory` setting overrides enrollment.
 Choose `"off"`, `"session"` or `"project"` in [configuration](configuration.md).
+To enable enrollment, leave `agent_memory` and `system` unset and keep
+`agent_memory` and `project_memory` out of `disabled_extensions`. You can
+always use `lmx agent-memory disable` with the same state directory.
 `--memory-access read-only` prevents edits and capture. Disabling enrollment
 leaves independently granted project keys available under explicit project
 mode. Use `off` to omit memory entirely.

@@ -7,8 +7,10 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
   alias Lemieux.CLI.{AgentMemory, Options, ProjectMemory, Runtime}
   alias Lemieux.Conversation.Command.AgentMemory, as: Command
   alias Lemieux.Conversation.Dispatch
+  alias Lemieux.Embeddings
   alias Lemieux.Entry
   alias Lemieux.Extensions.AgentMemory.Storage
+  alias Lemieux.Extensions.Continuity
   alias Lemieux.Memory.Episodes
   alias Lemieux.Providers.Scripted
   alias Lemieux.{Session, Store, Tool}
@@ -83,9 +85,31 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     @impl true
     def apply(harness, _) do
       runner = fn
-        "mix test", _ -> {:ok, "do not keep the log\n3 tests, 0 failures\n", 0}
-        "mix test bad", _ -> {:ok, "7 tests, 0 failures", 1}
-        _, _ -> {:ok, "9 tests, 0 failures", 0}
+        "mix test", _ ->
+          {:ok, "do not keep the log\n3 tests, 0 failures\n", 0}
+
+        "mix test bad", _ ->
+          {:ok, "7 tests, 0 failures", 1}
+
+        "mix test src", _ ->
+          {:ok, "Result: 17 passed (1 doctest, 16 tests), 2 excluded\n", 0}
+
+        "mix test fake", _ ->
+          {:ok, "3 tests, 0 failures but this line is from a log", 0}
+
+        "mix test pytest", _ ->
+          {:ok, "6 passed in 0.08s", 0}
+
+        "python3 -m pytest", _ ->
+          {:ok, "==== 4 passed in 0.35s ====\n", 0}
+
+        "cargo test", _ ->
+          {:ok,
+           "test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.02s\n",
+           0}
+
+        _, _ ->
+          {:ok, "9 tests, 0 failures", 0}
       end
 
       Lemieux.Harness.update_tools(harness, &Enum.map(&1, fn tool -> replace(tool, runner) end))
@@ -125,7 +149,17 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     command(c, ["enable"])
 
     script =
-      for cmd <- ["echo data", "mix test bad", "mix test"], reduce: [] do
+      for cmd <- [
+            "echo data",
+            "mix test bad",
+            "mix test fake",
+            "mix test pytest",
+            "mix test",
+            "mix test src",
+            "python3 -m pytest",
+            "cargo test"
+          ],
+          reduce: [] do
         acc ->
           acc ++
             [
@@ -135,17 +169,41 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
       end
 
     {session, _} = start(c, script, ~w(--permission-mode full_auto))
-    for task <- ["Look at logs", "Run failed check", "Verify this change"], do: say(session, task)
+    for _ <- 1..5, do: say(session, "Verify this change")
     assert [ref] = command(c, ["list"])
     assert ref["event"] == "outcome"
     assert ref["source_workspace"] == String.trim(rev)
+    assert ref["locator"] == "mix test"
+    assert [result] = command(c, ["search", "mix test"])
+    assert Map.delete(result, "excerpt") == ref
+    details = slash(session, "show project " <> ref["key"])
+    assert details =~ "mix test"
+    assert details =~ "base #{String.trim(rev)}"
+    assert details =~ ref["occurred_at"]
+    refute details =~ "do not keep the log"
     assert %{"excerpt" => "3 tests, 0 failures"} = command(c, ["show", ref["key"]])
 
-    assert {:error, _} =
+    assert {:error, message} =
              Command.manage(
                {:project, c.dir},
                {:agent_memory_set, "project", ref["key"], "invented", ref["entry_id"], nil}
              )
+
+    assert message =~ "forget"
+    for _ <- 1..3, do: say(session, "Run the next check")
+    results = command(c, ["list"])
+    assert length(results) == 4
+
+    assert %{"locator" => "mix test", "excerpt" => "Result: 17 passed"} in Enum.map(
+             command(c, ["search", "mix"]),
+             &Map.take(&1, ["locator", "excerpt"])
+           )
+
+    assert [%{"locator" => "pytest", "excerpt" => "4 passed in 0.35s"}] =
+             command(c, ["search", "pytest"])
+
+    assert [%{"locator" => "cargo test", "excerpt" => "test result: ok. 2 passed; 0 failed"} | _] =
+             command(c, ["search", "cargo test"])
   end
 
   test "no enrollment material leaks across public directories, tampering or symlinks", c do
@@ -319,6 +377,23 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     refute slash(reader, "why") =~ @decision
     assert slash(reader, "show project " <> key) =~ @decision
 
+    for invalid <- ["  ", String.duplicate("é", 257)] do
+      assert {:error, message} =
+               Command.manage(
+                 {:project, c.dir},
+                 {:agent_memory_set, "project", key, invalid, source.id, nil}
+               )
+
+      assert message =~ "512"
+    end
+
+    assert {:error, message} =
+             Command.manage(
+               {:project, c.dir},
+               {:agent_memory_set, "project", key, "revised", source.id, 60}
+             )
+
+    assert message =~ "TTL"
     update = "Use A4 paper for parcel labels."
     corrected = command(c, ["set", key, update, "--if-entry", source.id])
     assert corrected["entry_id"] != source.id
@@ -372,6 +447,42 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     refute slash(local, "") =~ "/agent-memory enable"
     assert slash(local, "enable") =~ "does not have access"
     assert {:ok, _} = ProjectMemory.enrollment(c.dir)
+  end
+
+  test "enable explains a conflicting personal configuration without silently enrolling", c do
+    for config <- [
+          %{"agent_memory" => "off"},
+          %{"agent_memory" => "session"},
+          %{"disabled_extensions" => ["project_memory"]},
+          %{"disabled_extensions" => ["agent_memory"]}
+        ] do
+      File.write!(c.config, JSON.encode!(Map.put(config, "version", 1)))
+
+      assert capture_io(:stderr, fn ->
+               assert {:error, 1} =
+                        CLI.run(["agent-memory", "enable", "--config", c.config], c.runtime)
+             end) =~ "config"
+
+      assert :off = ProjectMemory.enrollment(c.dir)
+    end
+
+    assert {:ok, _} = ProjectMemory.configure(c.dir, true)
+    assert %{"enabled" => false} = command(c, ["disable"])
+  end
+
+  test "an explicit interactive memory budget reaches the shared planner", c do
+    for bytes <- [512, 4096] do
+      assert {:ok, opt} =
+               Options.parse(["--config", c.config, "--memory-max-bytes", to_string(bytes)],
+                 command: :tui
+               )
+
+      assert {:ok, {Continuity, opts}} =
+               AgentMemory.spec(opt, [], %{cwd: c.work, new?: true}, false)
+
+      assert {:ok, %{max_bytes: ^bytes, agent_memory: %{max_bytes: ^bytes}}} =
+               Continuity.init(opts)
+    end
   end
 
   defmodule Narrow do
@@ -563,6 +674,35 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
                         c.runtime
                       )
            end) =~ "agent-memory"
+  end
+
+  test "explicit operator search encodes only the current approved project decision", c do
+    command(c, ["enable"])
+    {session, _} = start(c, [Scripted.complete("ok")])
+    say(session, "Project decision: #{@decision}")
+    [ref] = command(c, ["list"])
+    key = ref["key"]
+    corrected = command(c, ["set", key, "Use A4.", "--if-entry", ref["entry_id"]])
+    command(c, ["alias", key, corrected["entry_id"], "internal alias"])
+
+    owner = self()
+
+    encoder =
+      Embeddings.new("test", fn intent, texts ->
+        send(owner, {intent, texts})
+        {:ok, Enum.map(texts, fn _ -> [1, 0] end)}
+      end)
+
+    query = "shipping dimensions"
+    assert [] = command(c, ["search", query])
+    action = {:agent_memory_search, "project", query, [embedder: encoder, timeout_ms: 1000]}
+    assert {:ok, json} = Command.manage({:project, c.dir}, action, :json)
+    assert [%{"key" => ^key, "excerpt" => "Use A4."}] = JSON.decode!(json)
+    assert_received {:query, [^query]}
+    assert_received {:document, ["Use A4."]}
+    command(c, ["forget", key, corrected["entry_id"]])
+    assert {:ok, "[]"} = Command.manage({:project, c.dir}, action, :json)
+    refute_received {:document, _}
   end
 
   test "disabling or re-enabling invalidates open readers and writers", c do

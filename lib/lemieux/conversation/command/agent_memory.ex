@@ -199,20 +199,8 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
           {:ok | :error, String.t()}
   def manage(target, action, format \\ :text) do
     case operation(target, action) do
-      {:error, :unsupported_platform} ->
-        {:error, "Project memory needs macOS or Linux. On Windows, use lmx under WSL2."}
-
-      {:error, :conflict} ->
-        {:error, "The saved entry changed. List it again before making a change."}
-
-      {:error, :not_found} ->
-        {:error, "No matching saved entry."}
-
-      {:error, :capacity} ->
-        {:error, "Memory is full. Check status, then prune expired and withdrawn records."}
-
       {:error, reason} ->
-        {:error, "Memory unavailable (#{Sanitize.visible(inspect(reason))})."}
+        {:error, failure(reason)}
 
       {:ok, data} when format == :json ->
         {:ok, data |> JSON.encode!() |> Sanitize.json()}
@@ -221,6 +209,27 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
         {:ok, render_action(data, action)}
     end
   end
+
+  defp failure(:unsupported_platform),
+    do: "Project memory needs macOS or Linux. On Windows, use lmx under WSL2."
+
+  defp failure(:conflict), do: "The saved entry changed. List it again before making a change."
+
+  defp failure(:invalid_correction),
+    do: "A correction needs nonblank text of at most 512 UTF-8 bytes."
+
+  defp failure(:immutable_outcome),
+    do: "Test results preserve the original evidence. Use forget to withdraw a result."
+
+  defp failure(:history_ttl),
+    do: "A TTL applies only to named keys. Use forget to withdraw a history entry."
+
+  defp failure(:not_found), do: "No matching saved entry."
+
+  defp failure(:capacity),
+    do: "Memory is full. Check status, then prune expired and withdrawn records."
+
+  defp failure(reason), do: "Memory unavailable (#{Sanitize.visible(inspect(reason))})."
 
   defp operation({:project, dir}, {:agent_memory_configure, _, enable}),
     do: ProjectMemory.configure(dir, enable)
@@ -417,8 +426,18 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
         _ -> "session #{row["session_id"]}"
       end
 
-    path = if row["path"], do: " · #{row["path"]}", else: ""
-    expiry = if row["expires_at"], do: " · expires #{row["expires_at"]}", else: ""
-    Sanitize.visible("#{row["key"]} · #{source} · entry #{row["entry_id"]}#{path}#{expiry}")
+    [
+      row["key"],
+      source,
+      "entry #{row["entry_id"]}",
+      row["path"],
+      row["locator"],
+      row["source_workspace"] && "base #{row["source_workspace"]}",
+      row["occurred_at"],
+      row["expires_at"] && "expires #{row["expires_at"]}"
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" · ")
+    |> Sanitize.visible()
   end
 end
