@@ -267,7 +267,8 @@ defmodule QualifyMemory do
       ReqLLM.generate_text(spec, context,
         base_url: url,
         api_key: "local",
-        temperature: config["temperature"],
+        # The locked JSON uses 0. ReqLLM validates the same value as a float.
+        temperature: config["temperature"] * 1.0,
         max_tokens: config["max_tokens"],
         req_http_options: [redirect: false, retry: false]
       )
