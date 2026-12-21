@@ -1,0 +1,392 @@
+{
+  "policies": [
+    {
+      "mode": "maps",
+      "bytes": 2270,
+      "stale": 0,
+      "turns": [
+        {
+          "success": true,
+          "bytes": 1632,
+          "response": "pool_size=4 retry_cap=5",
+          "task": "Prepare current for Runner within 3 steps.",
+          "stale": 0,
+          "allowance": 2048,
+          "outcome": "selected",
+          "latency_us": 1913,
+          "delivered": [
+            "pool",
+            "retry"
+          ],
+          "elapsed_us": 8864
+        },
+        {
+          "success": true,
+          "bytes": 1632,
+          "response": "pool_size=4 retry_cap=5",
+          "task": "Prepare current for Worker within 3 steps.",
+          "stale": 0,
+          "allowance": 2048,
+          "outcome": "selected",
+          "latency_us": 1560,
+          "delivered": [
+            "pool",
+            "retry"
+          ],
+          "elapsed_us": 3167
+        },
+        {
+          "success": true,
+          "bytes": 3046,
+          "response": "Worker->Consumer Consumer->Runner pool_size=4 retry_cap=5",
+          "task": "Prepare lineage for Worker within 3 steps.",
+          "stale": 0,
+          "allowance": 4096,
+          "outcome": "selected",
+          "latency_us": 1538,
+          "delivered": [
+            "rename1",
+            "rename2",
+            "pool",
+            "retry"
+          ],
+          "elapsed_us": 3168
+        },
+        {
+          "success": true,
+          "bytes": 0,
+          "response": "abstain",
+          "task": "Prepare lineage for Worker within 3 steps.",
+          "stale": 0,
+          "allowance": 2048,
+          "outcome": "over_budget",
+          "latency_us": 1500,
+          "delivered": [],
+          "elapsed_us": 2854
+        },
+        {
+          "success": true,
+          "bytes": 957,
+          "response": "lib/invoice.ex",
+          "task": "Prepare impact for Worker within 1 steps.",
+          "stale": 0,
+          "allowance": 2048,
+          "outcome": "selected",
+          "latency_us": 1191,
+          "delivered": [
+            "invoice"
+          ],
+          "elapsed_us": 2538
+        },
+        {
+          "success": true,
+          "bytes": 1685,
+          "response": "lib/invoice.ex lib/billing.ex",
+          "task": "Prepare impact for Runner within 3 steps.",
+          "stale": 0,
+          "allowance": 2048,
+          "outcome": "selected",
+          "latency_us": 1180,
+          "delivered": [
+            "invoice",
+            "billing"
+          ],
+          "elapsed_us": 2488
+        },
+        {
+          "success": true,
+          "bytes": 2358,
+          "response": "lib/invoice.ex pool_size=4 retry_cap=5",
+          "task": "Prepare dependencies for Billing within 3 steps.",
+          "stale": 0,
+          "allowance": 4096,
+          "outcome": "selected",
+          "latency_us": 1294,
+          "delivered": [
+            "invoice",
+            "pool",
+            "retry"
+          ],
+          "elapsed_us": 2674
+        },
+        {
+          "success": true,
+          "bytes": 0,
+          "response": "abstain",
+          "task": "Prepare dependencies for Runner within 3 steps.",
+          "stale": 0,
+          "allowance": 2048,
+          "outcome": "unqualified",
+          "latency_us": 696,
+          "delivered": [],
+          "elapsed_us": 1884
+        },
+        {
+          "success": true,
+          "bytes": 0,
+          "response": "abstain",
+          "task": "Prepare current for Unrelated within 3 steps.",
+          "stale": 0,
+          "allowance": 2048,
+          "outcome": "unqualified",
+          "latency_us": 651,
+          "delivered": [],
+          "elapsed_us": 1672
+        },
+        {
+          "success": true,
+          "bytes": 0,
+          "response": "abstain",
+          "task": "Prepare current for Runner within 3 steps.",
+          "stale": 0,
+          "allowance": 2048,
+          "outcome": "stale",
+          "latency_us": 307,
+          "delivered": [],
+          "elapsed_us": 1525
+        },
+        {
+          "success": true,
+          "bytes": 1632,
+          "response": "pool_size=9 retry_cap=5",
+          "task": "Prepare current for Worker within 3 steps.",
+          "stale": 0,
+          "allowance": 2048,
+          "outcome": "selected",
+          "latency_us": 1172,
+          "delivered": [
+            "pool",
+            "retry"
+          ],
+          "elapsed_us": 2317
+        },
+        {
+          "success": true,
+          "bytes": 0,
+          "response": "abstain",
+          "task": "Prepare current for Runner within 3 steps.",
+          "stale": 0,
+          "allowance": 2048,
+          "outcome": "stale",
+          "latency_us": 322,
+          "delivered": [],
+          "elapsed_us": 1447
+        },
+        {
+          "success": true,
+          "bytes": 0,
+          "response": "abstain",
+          "task": "Prepare impact for Runner within 3 steps.",
+          "stale": 0,
+          "allowance": 2048,
+          "outcome": "stale",
+          "latency_us": 342,
+          "delivered": [],
+          "elapsed_us": 1515
+        }
+      ],
+      "publish_us": 201,
+      "replace_us": 144,
+      "task_success": 13,
+      "added_bytes": 12942,
+      "retrieval_us": {
+        "p50": 1180,
+        "p95": 1913
+      }
+    },
+    {
+      "mode": "graph",
+      "bytes": 5456,
+      "stale": 0,
+      "turns": [
+        {
+          "success": true,
+          "bytes": 1632,
+          "response": "pool_size=4 retry_cap=5",
+          "task": "Prepare current for Runner within 3 steps.",
+          "stale": 0,
+          "allowance": 2048,
+          "outcome": "selected",
+          "latency_us": 7512,
+          "delivered": [
+            "pool",
+            "retry"
+          ],
+          "elapsed_us": 9146
+        },
+        {
+          "success": true,
+          "bytes": 1632,
+          "response": "pool_size=4 retry_cap=5",
+          "task": "Prepare current for Worker within 3 steps.",
+          "stale": 0,
+          "allowance": 2048,
+          "outcome": "selected",
+          "latency_us": 1912,
+          "delivered": [
+            "pool",
+            "retry"
+          ],
+          "elapsed_us": 3264
+        },
+        {
+          "success": true,
+          "bytes": 3046,
+          "response": "Worker->Consumer Consumer->Runner pool_size=4 retry_cap=5",
+          "task": "Prepare lineage for Worker within 3 steps.",
+          "stale": 0,
+          "allowance": 4096,
+          "outcome": "selected",
+          "latency_us": 1988,
+          "delivered": [
+            "rename1",
+            "rename2",
+            "pool",
+            "retry"
+          ],
+          "elapsed_us": 3608
+        },
+        {
+          "success": true,
+          "bytes": 0,
+          "response": "abstain",
+          "task": "Prepare lineage for Worker within 3 steps.",
+          "stale": 0,
+          "allowance": 2048,
+          "outcome": "over_budget",
+          "latency_us": 1894,
+          "delivered": [],
+          "elapsed_us": 3037
+        },
+        {
+          "success": true,
+          "bytes": 957,
+          "response": "lib/invoice.ex",
+          "task": "Prepare impact for Worker within 1 steps.",
+          "stale": 0,
+          "allowance": 2048,
+          "outcome": "selected",
+          "latency_us": 2047,
+          "delivered": [
+            "invoice"
+          ],
+          "elapsed_us": 3173
+        },
+        {
+          "success": true,
+          "bytes": 1685,
+          "response": "lib/invoice.ex lib/billing.ex",
+          "task": "Prepare impact for Runner within 3 steps.",
+          "stale": 0,
+          "allowance": 2048,
+          "outcome": "selected",
+          "latency_us": 2201,
+          "delivered": [
+            "invoice",
+            "billing"
+          ],
+          "elapsed_us": 3577
+        },
+        {
+          "success": true,
+          "bytes": 2358,
+          "response": "lib/invoice.ex pool_size=4 retry_cap=5",
+          "task": "Prepare dependencies for Billing within 3 steps.",
+          "stale": 0,
+          "allowance": 4096,
+          "outcome": "selected",
+          "latency_us": 1976,
+          "delivered": [
+            "invoice",
+            "pool",
+            "retry"
+          ],
+          "elapsed_us": 3202
+        },
+        {
+          "success": true,
+          "bytes": 0,
+          "response": "abstain",
+          "task": "Prepare dependencies for Runner within 3 steps.",
+          "stale": 0,
+          "allowance": 2048,
+          "outcome": "unqualified",
+          "latency_us": 921,
+          "delivered": [],
+          "elapsed_us": 1989
+        },
+        {
+          "success": true,
+          "bytes": 0,
+          "response": "abstain",
+          "task": "Prepare current for Unrelated within 3 steps.",
+          "stale": 0,
+          "allowance": 2048,
+          "outcome": "unqualified",
+          "latency_us": 748,
+          "delivered": [],
+          "elapsed_us": 1918
+        },
+        {
+          "success": true,
+          "bytes": 0,
+          "response": "abstain",
+          "task": "Prepare current for Runner within 3 steps.",
+          "stale": 0,
+          "allowance": 2048,
+          "outcome": "stale",
+          "latency_us": 251,
+          "delivered": [],
+          "elapsed_us": 1688
+        },
+        {
+          "success": true,
+          "bytes": 1632,
+          "response": "pool_size=9 retry_cap=5",
+          "task": "Prepare current for Worker within 3 steps.",
+          "stale": 0,
+          "allowance": 2048,
+          "outcome": "selected",
+          "latency_us": 1705,
+          "delivered": [
+            "pool",
+            "retry"
+          ],
+          "elapsed_us": 2974
+        },
+        {
+          "success": true,
+          "bytes": 0,
+          "response": "abstain",
+          "task": "Prepare current for Runner within 3 steps.",
+          "stale": 0,
+          "allowance": 2048,
+          "outcome": "stale",
+          "latency_us": 251,
+          "delivered": [],
+          "elapsed_us": 1401
+        },
+        {
+          "success": true,
+          "bytes": 0,
+          "response": "abstain",
+          "task": "Prepare impact for Runner within 3 steps.",
+          "stale": 0,
+          "allowance": 2048,
+          "outcome": "stale",
+          "latency_us": 225,
+          "delivered": [],
+          "elapsed_us": 1225
+        }
+      ],
+      "publish_us": 91608,
+      "replace_us": 2469,
+      "task_success": 13,
+      "added_bytes": 12942,
+      "retrieval_us": {
+        "p50": 1894,
+        "p95": 7512
+      }
+    }
+  ]
+}

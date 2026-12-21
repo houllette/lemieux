@@ -219,7 +219,9 @@ defmodule Standing.RelationshipReport do
         :lineage,
         "Worker",
         ~w(rename1 rename2 pool retry),
-        "Worker->Consumer Consumer->Runner pool_size=4 retry_cap=5", limit: 4096),
+        "Worker->Consumer Consumer->Runner pool_size=4 retry_cap=5",
+        limit: 4096
+      ),
       turn(state, route, :lineage, "Worker", [], "abstain", outcome: "over_budget"),
       turn(state, route, :impact, "Worker", ~w(invoice), "lib/invoice.ex", hops: 1),
       turn(state, route, :impact, "Runner", ~w(invoice billing), "lib/invoice.ex lib/billing.ex"),
@@ -229,7 +231,9 @@ defmodule Standing.RelationshipReport do
         :dependencies,
         "Billing",
         ~w(invoice pool retry),
-        "lib/invoice.ex pool_size=4 retry_cap=5", limit: 4096),
+        "lib/invoice.ex pool_size=4 retry_cap=5",
+        limit: 4096
+      ),
       turn(state, route, :dependencies, "Runner", [], "abstain"),
       turn(state, route, :current, "Unrelated", [], "abstain")
     ]

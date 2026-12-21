@@ -37,7 +37,8 @@ defmodule Standing.EpisodeReport do
 
   # Keep the published file diffable, with one line per measured batch.
   # The default output also retains dispatch-level detail for local audits.
-  defp compact(report) do
+  @spec compact(report :: map()) :: iodata()
+  def compact(report) do
     header = JSON.encode!(Map.delete(report, :runs))
     runs = Enum.map_join(report.runs, ",\n", &JSON.encode!(Map.delete(&1, :outcomes)))
     [binary_part(header, 0, byte_size(header) - 1), ",\"runs\":[\n", runs, "\n]}\n"]
@@ -82,7 +83,9 @@ defmodule Standing.EpisodeReport do
 
     samples =
       try do
-        EpisodeStore.populate(c, &EpisodeReplay.pending/1)
+        samples = EpisodeStore.populate(c, &EpisodeReplay.pending/1)
+        if setup = opts[:prepare], do: setup.(c)
+        samples
       after
         EpisodeStore.close(c)
       end
@@ -95,6 +98,8 @@ defmodule Standing.EpisodeReport do
       end)
 
     try do
+      c = if setup = opts[:reader], do: setup.(c), else: c
+
       EpisodeCompare.with_host(c, opts, fn ctx ->
         for phase <- [:cold, :warm] do
           profile(ctx, phase, samples, if(phase == :cold, do: open_us, else: 0))
