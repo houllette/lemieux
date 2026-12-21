@@ -16,6 +16,11 @@ API.
   selected policy. In the terminal, `/agent-memory why` shows verified
   delivery and `/agent-memory suggestion` opens a local match for review.
 
+- [Local encoder qualification](docs/agent-memory.md#qualifying-automatic-quotes)
+  covers eight new projects, including 328 unsupported questions. Nomic
+  and MiniLM improve explicit search. Automatic semantic suggestions
+  stay local because both proposed policies produced unsupported quotes.
+
 - Choose a trusted local Ollama model once with
   [`memory_search`](docs/agent-memory.md#configure-local-project-search).
   Enrolled projects can index readable decisions privately and combine

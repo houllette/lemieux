@@ -977,6 +977,23 @@ reached the provider every time. These development results explain
 why semantic suggestions stay local. They do not establish how often
 new questions will receive the right answer.
 
+### Qualifying automatic quotes
+
+The [independent qualification report](https://github.com/houllette/lemieux/blob/main/test/fixtures/memory_qualification/README.md)
+compares both encoders on eight new projects. For 128 answerable
+questions, reviewed aliases put the right source in the top three 116
+times. Nomic did so 128 times and MiniLM 127. All preserved exact keys.
+
+With either model, configured `auto` delivered 60 correct quotes, missed
+68 answers and added no wrong evidence. Words with reviewed aliases
+delivered 90 correct quotes and four wrong ones. Even the stricter
+proposed rule for adding semantic matches would have quoted an
+unsupported decision on 22 of 328 questions with Nomic and 20 with
+MiniLM. Neither met the rollout criteria. Use
+[`/agent-memory suggestion`](#automatic-project-recall) to inspect a
+match or [search explicitly](#configure-local-project-search) for a
+decision that did not appear automatically.
+
 ### Measuring retrieval across sessions
 
 The [episode comparison](https://github.com/houllette/lemieux/blob/main/examples/agents/standing/MEASUREMENTS.md)
