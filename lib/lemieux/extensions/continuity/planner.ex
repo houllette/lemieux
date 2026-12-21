@@ -3,7 +3,15 @@ defmodule Lemieux.Extensions.Continuity.Planner do
 
   alias Lemieux.Extensions.{AgentMemory, Retrieval, SourceMemory}
   alias Lemieux.Extensions.AgentMemory.Tool
-  alias Lemieux.Extensions.Continuity.{Delivery, EpisodeReader, LocalFocus, Redaction}
+
+  alias Lemieux.Extensions.Continuity.{
+    Delivery,
+    EpisodeReader,
+    LocalFocus,
+    ProjectFocus,
+    Redaction
+  }
+
   alias Lemieux.Extensions.SourceMemory.Capture
   alias Lemieux.Memory
   alias Lemieux.Request
@@ -80,8 +88,15 @@ defmodule Lemieux.Extensions.Continuity.Planner do
     # Extract authored text in the preparation task, before crossing the
     # bounded worker's heap. Neither the request nor original_entry? may
     # become part of a selector/authorizer closure.
-    query = query(request.entries, ctx, policy)
+    query =
+      if follow_up?(request.entries, policy), do: :skip, else: query(request.entries, ctx, policy)
+
     episodes = episode_path(request, policy)
+
+    # Match the effective per-wave scopes that the tool hooks will see
+    # at dispatch. Authorization against the session catalog alone would
+    # miss restrictions contributed by a request hook.
+    ctx = Map.put(ctx, :tool_scopes, Map.get(request.context, :tool_scopes, %{}))
 
     visible =
       for e <- request.entries, e.type in [:user, :tool_result], into: MapSet.new(), do: e.id
@@ -132,6 +147,17 @@ defmodule Lemieux.Extensions.Continuity.Planner do
       &(&1.type == :tool_result and &1.payload["name"] in ["episode_search", "episode_fetch"])
     )
   end
+
+  # A tool wave can still carry the first user message. It cannot
+  # authorize another passive disclosure of that message.
+  defp follow_up?(entries, %{keys: [], agent_memory: %{tool: %{controls: %{automatic_search: _}}}}) do
+    entries
+    |> Enum.reverse()
+    |> Enum.take_while(&(&1.type != :user))
+    |> Enum.any?(&(&1.type == :tool_result))
+  end
+
+  defp follow_up?(_, _), do: false
 
   defp query(entries, %{prompt_entry: %{id: id}} = ctx, policy) do
     case Enum.find(Enum.reverse(entries), &(&1.type == :user)) do
@@ -194,28 +220,39 @@ defmodule Lemieux.Extensions.Continuity.Planner do
       workspace_revision: revision
     }
 
-    case focus(input, bound, policy, ctx) do
-      {:episodes, _} when episodes == :removed ->
-        :deny
-
-      {:episodes, _} when episodes != :available ->
-        :skip
-
-      {:episodes, filters} when is_map(filters) ->
-        EpisodeReader.select(filters, ctx, policy, @namespace)
-
-      {:ok, keys, pins, %{project: _}} = result when policy.focus == :local ->
-        with :ok <- check_project(ctx, keys, pins),
-             :ok <- unambiguous(episodes, input, keys, ctx, policy),
-             do: result
-
-      {:ok, _, _, _} ->
-        :skip
-
-      selected ->
-        if ctx.retry, do: retry_selection(selected, ctx), else: selected
-    end
+    focused(focus(input, bound, policy, ctx), episodes, input, ctx, policy)
   end
+
+  defp focused({:automatic, select}, :available, {:ok, text}, ctx, policy) do
+    with {:ok, keys, pins, _} = result <- ProjectFocus.select(select, text, ctx, policy),
+         :ok <- check_project(ctx, keys, pins),
+         do: result
+  end
+
+  defp focused({:automatic, _}, _, _, _, _), do: :deny
+  defp focused({:episodes, _}, :removed, _, _, _), do: :deny
+
+  defp focused({:episodes, filters}, :available, _, ctx, policy) when is_map(filters),
+    do: EpisodeReader.select(filters, ctx, policy, @namespace)
+
+  defp focused({:episodes, _}, _, _, _, _), do: :skip
+
+  defp focused(
+         {:ok, keys, pins, %{project: _}} = result,
+         episodes,
+         input,
+         ctx,
+         %{focus: :local} = policy
+       ) do
+    with :ok <- check_project(ctx, keys, pins),
+         :ok <- unambiguous(episodes, input, keys, ctx, policy),
+         do: result
+  end
+
+  defp focused({:ok, _, _, _}, _, _, _, _), do: :skip
+
+  defp focused(selected, _, _, ctx, _),
+    do: if(ctx.retry, do: retry_selection(selected, ctx), else: selected)
 
   defp check_project(ctx, keys, pins) do
     if ctx.retry && Retrieval.previous(ctx, @namespace) != {:ok, keys, pins},
@@ -244,7 +281,7 @@ defmodule Lemieux.Extensions.Continuity.Planner do
   end
 
   defp focus({:ok, text}, _, %{focus: :local} = policy, ctx),
-    do: LocalFocus.select(text, ctx, policy.agent_memory)
+    do: LocalFocus.select(text, ctx, policy.agent_memory, policy.visible)
 
   defp focus({:ok, text}, _, %{focus: nil}, _), do: {:episodes, %{text: text}}
   defp focus({:ok, text}, bound, policy, _), do: policy.focus.(text, bound)
@@ -257,13 +294,19 @@ defmodule Lemieux.Extensions.Continuity.Planner do
            do: lookup.(scope, keys, revision),
            else: {:error, :unauthorized}
 
-      scope, keys, _, %{project: grant} ->
-        scoped(grant, scope, keys)
+      scope, keys, _, %{project: grant} = selected ->
+        confirm(scoped(grant, scope, keys), selected)
 
       scope, _, _, selected ->
-        EpisodeReader.lookup(policy, ctx, scope, selected)
+        confirm(EpisodeReader.lookup(policy, ctx, scope, selected), selected)
     end
   end
+
+  defp confirm({:ok, _} = result, %{verify: verify}) do
+    with :ok <- verify.(), do: result
+  end
+
+  defp confirm(result, _), do: result
 
   defp retry_selection(selected, ctx) do
     with {:ok, keys, _} = previous <- Retrieval.previous(ctx, @namespace),

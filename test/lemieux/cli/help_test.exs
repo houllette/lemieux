@@ -104,6 +104,8 @@ defmodule Lemieux.CLI.HelpTest do
       assert text =~ "--no-memory-search"
       assert text =~ "memory_search"
       assert text =~ "agent queries"
+      assert text =~ "eligible interactive prompts"
+      assert text =~ "Choose search"
       assert text =~ "set KEY TEXT"
     end
 

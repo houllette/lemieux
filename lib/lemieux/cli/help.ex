@@ -246,7 +246,10 @@ defmodule Lemieux.CLI.Help do
     with provider "ollama" and model "nomic-embed-text:v1.5", for example.
     Both auto and search modes index readable project decisions in the
     background and encode explicit searches, including agent queries.
-    The service at 127.0.0.1:11434 may log them. No automatic downloads.
+    The default mode, auto, can also send eligible interactive prompts
+    to the encoder for local review. Similarity alone cannot add evidence.
+    Choose search to keep automatic prompts out of the encoder.
+    The service at 127.0.0.1:11434 may log inputs. No automatic downloads.
     Use --no-memory-search to skip it or --memory-embedder for one run
     without an index. Use status to check the effective settings.
     In the TUI, /agent-memory why explains the latest automatic recall.
@@ -803,8 +806,8 @@ defmodule Lemieux.CLI.Help do
           --memory-embedder MODEL
                            Override memory_search for one run without caching.
                            Send search queries and readable memory to a local
-                           embedding server on 127.0.0.1:11434. Interactive
-                           automatic recall uses local words only.
+                           embedding server on 127.0.0.1:11434. This override
+                           uses words for enrolled automatic recall.
           --recall-key K   Provide a saved project key to this run (repeatable,
                            up to eight). Requires --agent-memory project or its
                            config equivalent. A miss allows the run to proceed.

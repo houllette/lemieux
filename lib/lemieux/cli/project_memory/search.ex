@@ -112,11 +112,12 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
   def pool(r, query) do
     with true <- not Capture.sensitive?(query.text) or {:error, :sensitive},
          :ok <- offered(r),
-         {:ok, s} <- Snapshot.open(r.encoder),
+         {:ok, s} <- snapshot(r),
          {:ok, eligible} <- eligible(r, s, query),
          true <- needs_vector?(eligible, s, query.text),
          {:ok, index} <- Index.load(s, r.caller == :operator),
-         check = fn -> check(r, s, query, eligible) end,
+         fresh = Map.delete(r, :read),
+         check = fn -> check(fresh, s, query, eligible) end,
          {:ok, vector} <- Index.query(s, index, query.text, check),
          :ok <- check.() do
       rows = Ranking.candidates(eligible, query, &similarity(&1, index, vector))
@@ -130,13 +131,26 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
     end
   end
 
+  defp snapshot(%{caller: :passive, read: {keys, catalog}} = r),
+    do: Snapshot.from_read(r.encoder, keys, catalog)
+
+  defp snapshot(r), do: Snapshot.open(r.encoder)
+
   # A tool's read grant may exclude a key, a fork, this very conversation
   # or a source the caller cannot fetch. Only the enrolled host builds the
   # index. Project membership never substitutes for a tool's own authority.
   defp eligible(r, s, query) do
     with {:ok, keys} <- key_rows(r, s, query),
          {:ok, history} <- history_rows(r.history, s, query) do
-      {:ok, %{keys: keys, history: history}}
+      if r.caller == :passive do
+        {:ok,
+         %{
+           keys: Enum.filter(keys, &Map.has_key?(s.docs, Snapshot.id(&1))),
+           history: Enum.filter(history, &Map.has_key?(s.docs, Snapshot.id(&1.pin)))
+         }}
+      else
+        {:ok, %{keys: keys, history: history}}
+      end
     end
   end
 
@@ -150,7 +164,7 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
        do: {:ok, []}
 
   defp key_rows(r, s, q) do
-    with {:ok, rows} <- readable_keys(r.memory, s) do
+    with {:ok, rows} <- readable_keys(r, s) do
       {:ok,
        Enum.filter(rows, fn row ->
          row["session_id"] != q.exclude_origin and
@@ -159,9 +173,13 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
     end
   end
 
-  defp readable_keys(grant, %{memory: grant, keys: keys}), do: {:ok, keys}
+  # Only the initial project question can use the planner's authorized
+  # list. The checks around embedding re-read the same live grant.
+  defp readable_keys(%{caller: :passive, read: {keys, _}}, _), do: {:ok, keys}
+  defp readable_keys(%{caller: :passive, list_keys: list}, _), do: list.()
+  defp readable_keys(%{memory: grant}, %{memory: grant, keys: keys}), do: {:ok, keys}
 
-  defp readable_keys(%{target: target, scope: scope} = grant, %{
+  defp readable_keys(%{memory: %{target: target, scope: scope} = grant}, %{
          memory: %{target: target, scope: scope}
        }),
        do: Memory.list(grant)
@@ -180,6 +198,7 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
   # A late request hook may remove a tool after the session catalog is
   # assembled. Check the actual dispatch before forwarding model text.
   defp offered(%{caller: caller}) when caller in [:operator, :interactive], do: :ok
+  defp offered(%{caller: :passive, authorize: check}), do: check.()
   defp offered(%{encoder: %{session: nil}}), do: :ok
 
   defp offered(r) do
@@ -304,9 +323,10 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
     end
   end
 
-  defp safe_reason(reason)
-       when reason in [:timeout, :disabled, :stale, :sensitive, :indexing, :incompatible],
-       do: reason
+  @spec safe_reason(reason :: term()) :: atom()
+  def safe_reason(reason)
+      when reason in [:timeout, :disabled, :stale, :sensitive, :indexing, :incompatible],
+      do: reason
 
-  defp safe_reason(_), do: :unavailable
+  def safe_reason(_), do: :unavailable
 end

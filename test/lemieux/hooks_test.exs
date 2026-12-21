@@ -465,4 +465,33 @@ defmodule Lemieux.HooksTest do
       assert_receive {:ended, :shutdown}
     end
   end
+
+  test "deferred preparation sees all rewrites and cannot bypass a prior mandatory digest" do
+    req = Request.new("test:model")
+    entry = Entry.new(:user, %{"text" => "required"})
+    required = %{entry.id => Lemieux.RequestSnapshot.entry_digest(entry)}
+    context = %{required_entry_digests: required, audit_entry_ids: [entry.id]}
+    require_entry = fn r, _ -> {:ok, %{r | entries: [entry], context: context}} end
+
+    finish = fn r ->
+      assert r.entries == [entry]
+      {:ok, %{r | context: %{}, entries: []}}
+    end
+
+    hooks = [prepare_next_turn: fn _, _ -> {:defer, finish} end, prepare_next_turn: require_entry]
+    assert {:deny, message} = Lemieux.Hooks.prepare_next_turn(hooks, req, %{})
+    assert message =~ "required context"
+  end
+
+  test "denied preparation and competing requests for the last position never run deferred work" do
+    req = Request.new("test:model")
+    defer = fn _, _ -> {:defer, fn _ -> flunk("ran deferred work") end} end
+    deny = fn _, _ -> {:deny, "blocked"} end
+
+    for {hook, reason} <- [{deny, "blocked"}, {defer, "multiple request hooks"}] do
+      hooks = [prepare_next_turn: defer, prepare_next_turn: hook]
+      assert {:deny, message} = Lemieux.Hooks.prepare_next_turn(hooks, req, %{})
+      assert message =~ reason
+    end
+  end
 end

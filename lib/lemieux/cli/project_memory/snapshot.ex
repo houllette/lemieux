@@ -18,8 +18,25 @@ defmodule Lemieux.CLI.ProjectMemory.Snapshot do
          {:ok, grant} <- ProjectMemory.grant(policy, :read, true),
          memory = ProjectMemory.decisions(policy),
          {:ok, keys} <- Memory.list(memory),
-         {:ok, journal, manifest, catalog} <- Store.snapshot(policy, :existing),
-         {:ok, rows} <- decisions(catalog, grant) do
+         {:ok, journal, manifest, catalog} <- Store.snapshot(policy, :existing) do
+      build(encoder, grant, memory, keys, {journal, manifest, catalog})
+    end
+  end
+
+  # A passive lookup has already opened the journal and read the keys.
+  # Use that exact cut for ranking. The stock check below rejects any
+  # missing key, changed manifest or expired source before disclosure.
+  @spec from_read(encoder :: Encoder.t(), keys :: list(), catalog :: tuple()) ::
+          {:ok, map()} | {:error, term()}
+  def from_read(%{policy: policy} = encoder, keys, catalog) do
+    with true <- Encoder.active?(encoder) or {:error, :disabled},
+         {:ok, grant} <- ProjectMemory.grant(policy, :read, true) do
+      build(encoder, grant, ProjectMemory.decisions(policy), keys, catalog)
+    end
+  end
+
+  defp build(encoder, grant, memory, keys, {journal, manifest, catalog}) do
+    with {:ok, rows} <- decisions(catalog, grant) do
       docs = documents(keys ++ rows)
 
       expires =

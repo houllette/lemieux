@@ -141,9 +141,37 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
   # can supply an alternative name in configured search.
   @spec ranking_rows(catalog :: Catalog.t(), access :: map(), query :: map()) :: [map()]
   def ranking_rows(catalog, access, query) do
-    catalog = with_runners(catalog, query)
+    ranked(with_runners(catalog, query), access, %{query | text: nil})
+  end
 
-    for row <- Catalog.candidates(catalog, access.binding, %{query | text: nil}),
+  # Passive word recall only needs the matched postings. Opening and
+  # validating every document for the optional vector pass belongs inside
+  # its own short deadline, even on a full journal.
+  @spec word_rows(policy :: map(), access :: map(), query :: map()) :: term()
+  def word_rows(policy, access, query) do
+    with {:ok, journal, generation, catalog} <- snapshot(policy, :existing) do
+      rows = ranked(catalog, access, query)
+
+      current = fn -> unchanged(policy, journal, generation) end
+      verify = fn -> verify_rows(rows, catalog, access, query, current) end
+      with :ok <- current.(), do: {:ok, rows, verify, {journal, generation, catalog}}
+    end
+  end
+
+  defp unchanged(policy, journal, generation) do
+    if ProjectMemory.current?(policy) and Journal.generation(journal) == {:ok, generation},
+      do: :ok,
+      else: {:error, :stale}
+  end
+
+  # Re-evaluate per-source permissions after the selected read. A
+  # newly visible competing match is just as important as a denial.
+  defp verify_rows(rows, catalog, access, query, current) do
+    if rows == ranked(catalog, access, query), do: current.(), else: {:error, :stale}
+  end
+
+  defp ranked(catalog, access, query) do
+    for row <- Catalog.candidates(catalog, access.binding, query),
         row.pin["event"] == "decision" or row.words != [] or not is_nil(row.hint),
         access.permit.(row.pin) do
       revision = row.pin["episode_revision"]

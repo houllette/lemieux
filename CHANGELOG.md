@@ -15,8 +15,13 @@ API.
   word and vector matches in deliberate searches. Saved rules and captured
   decisions now [rank together](docs/agent-memory.md#how-project-search-ranks-results).
   An exact key still wins, and the same quote appears once. Use
-  `--no-memory-search` for a run with words alone. Automatic interactive
-  recall still uses words.
+  `--no-memory-search` for a run with words alone.
+- **Configured memory now checks eligible interactive prompts.** In enrolled
+  workspaces, the default `auto` mode can send your question to the local
+  encoder. Choose `search` to limit query encoding to explicit lookups.
+  [Automatic recall](docs/agent-memory.md#automatic-project-recall) checks
+  that a decision supports the requested fact. Semantic suggestions stay
+  local. Use `/agent-memory why` to see what reached the model.
 
 - The [offline episode report](docs/agent-memory.md#measuring-retrieval-across-sessions)
   measures which citations reach a scripted provider across sessions.

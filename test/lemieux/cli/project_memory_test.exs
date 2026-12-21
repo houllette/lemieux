@@ -206,6 +206,13 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
 
     assert [%{"locator" => "cargo test", "excerpt" => "test result: ok. 2 passed; 0 failed"} | _] =
              command(c, ["search", "cargo test"])
+
+    configured = configured(c)
+    {reader, provider} = start(configured, [Scripted.complete("ok")])
+    say(reader, "mix test")
+    assert [] = injected(hd(Scripted.requests(provider)))
+    assert slash(reader, "search project mix test") =~ "3 tests, 0 failures"
+    refute_received {:query, _}
   end
 
   test "no enrollment material leaks across public directories, tampering or symlinks", c do
@@ -756,6 +763,8 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
              "memory_search" => %{
                "mode" => "auto",
                "effective" => "search",
+               "automatic" => "supported",
+               "semantic" => "review_only",
                "model" => "fixture:local"
              }
            } =
@@ -781,6 +790,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
 
     {session, provider} = start(c, script, ~w(--permission-mode full_auto))
     assert slash(session, "status project") =~ "fixture:local"
+    assert slash(session, "status project") =~ "semantic matches for local review"
     assert slash(session, "search project printing color") =~ "Use quartz"
     assert_receive {:query, ["printing color"]}
     assert slash(session, "search project sheet dimensions") =~ @decision
@@ -788,9 +798,16 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     assert slash(session, "search project label.paper") =~ @decision
     assert slash(session, "search session sheet dimensions") =~ "No matching"
     say(session, "What printing color?")
+    assert_received {:query, ["What printing color?"]}
+    why = slash(session, "why")
+    assert why =~ "0 bytes"
+    assert why =~ "/agent-memory search project"
+    refute why =~ "printing color"
+    refute why =~ "quartz"
     refute_received {:query, _}
     assert [] = injected(hd(Scripted.requests(provider)))
     say(session, "Check the previous choices")
+    assert_received {:query, ["Check the previous choices"]}
     [_, _, history, keys] = Scripted.requests(provider)
     assert input(history) =~ source.id
     refute input(history) =~ "Use quartz"

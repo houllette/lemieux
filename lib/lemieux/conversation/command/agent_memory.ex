@@ -289,15 +289,8 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
       nil ->
         {:ok, %{"why" => "No recall attempted."}}
 
-      %{"delivered" => false, "outcome" => "conflict"} ->
-        {:ok,
-         %{
-           "why" =>
-             "No evidence added (conflict). Use /agent-memory search project QUERY to compare matching records."
-         }}
-
-      %{"delivered" => false, "outcome" => outcome} ->
-        {:ok, %{"why" => "No evidence added (#{outcome})."}}
+      %{"delivered" => false, "outcome" => outcome} = receipt ->
+        {:ok, %{"why" => withheld(outcome, receipt["semantic"])}}
 
       receipt ->
         reason =
@@ -389,7 +382,7 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   defp operation({:project, dir} = target, {:agent_memory_status, _, encoder}) do
     with {:ok, counts} <- Storage.status(target),
          {:ok, history} <- ProjectMemory.counts(dir) do
-      search = Map.put(search_status(encoder), "automatic", "words")
+      search = automatic_status(search_status(encoder))
       {:ok, Map.put(Map.merge(counts, history), "memory_search", search)}
     end
   end
@@ -410,6 +403,25 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
     with :ok <- Storage.forget(target, key, id), do: {:ok, %{"forgotten" => key}}
   end
 
+  defp withheld("visible", _), do: "The matching decision is already visible (0 bytes added)."
+
+  defp withheld("ambiguous", _),
+    do:
+      "No evidence added (ambiguous, 0 bytes). Compare matches with /agent-memory search session QUERY or /agent-memory search project QUERY."
+
+  defp withheld(outcome, semantic) when outcome in ~w(conflict unsupported review miss) do
+    "No evidence added (#{outcome}, 0 bytes)." <>
+      local_note(semantic) <>
+      " Use /agent-memory search project QUERY to compare matching records."
+  end
+
+  defp withheld(outcome, _), do: "No evidence added (#{outcome})."
+
+  defp local_note("proposed"), do: " Local suggestion only."
+  defp local_note("timeout"), do: " The local lookup timed out."
+  defp local_note("conflict"), do: " Several local matches competed."
+  defp local_note(_), do: ""
+
   defp route(%{"via" => "graph"}), do: "relationship lookup"
   defp route(%{"via" => "episode"}), do: "project history"
   defp route(%{"via" => "project"}), do: "project key"
@@ -418,6 +430,11 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
 
   defp merge_matches([], other), do: other
   defp merge_matches([row | rest], other), do: [row | merge_matches(other, rest)]
+
+  defp automatic_status(%{"mode" => "auto", "effective" => "search"} = search),
+    do: Map.merge(search, %{"automatic" => "supported", "semantic" => "review_only"})
+
+  defp automatic_status(search), do: Map.put(search, "automatic", "words")
 
   defp search_status(%Encoder{} = encoder) do
     %{
@@ -440,7 +457,7 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
 
   defp render_action(%{"enabled" => true, "scope" => scope}, {:agent_memory_configure, _, _}),
     do:
-      "Project memory enabled · #{String.slice(scope, 0, 12)}. New interactive sessions save explicit project decisions and successful check summaries locally. Matching evidence and existing project keys can reach the configured model. If you set memory_search, the local encoder can also receive readable decisions and search queries. Inspect with /agent-memory list project."
+      "Project memory enabled · #{String.slice(scope, 0, 12)}. New interactive sessions save explicit project decisions and successful check summaries locally. Matching evidence and existing project keys can reach the configured model. If you set memory_search, the local encoder can also receive readable decisions and search queries. Auto mode includes eligible interactive prompts. Inspect with /agent-memory list project."
 
   defp render_action(%{"index_cleanup" => "failed"}, {:agent_memory_configure, _, _}),
     do:
@@ -481,8 +498,13 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   defp render(%{"memory_search" => search} = counts, scope) do
     choice = Enum.join([search["mode"] | List.wrap(search["model"])], " · ")
 
+    automatic =
+      if search["semantic"] == "review_only",
+        do: "supported quotes · semantic matches for local review",
+        else: "words"
+
     render(Map.delete(counts, "memory_search"), scope) <>
-      "\nSearch · #{Sanitize.visible(choice)} · explicit #{search["effective"]} · automatic words"
+      "\nSearch · #{Sanitize.visible(choice)} · explicit #{search["effective"]} · automatic #{automatic}"
   end
 
   defp render(%{"history" => history} = counts, _) do

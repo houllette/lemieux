@@ -20,26 +20,28 @@ defmodule Lemieux.CLI.ProjectMemory.Ranking do
   @spec candidates(eligible :: map(), query :: map(), similarity :: function()) :: [map()]
   def candidates(eligible, query, similarity) do
     keys =
-      for row <- eligible.keys do
-        terms = MapSet.new(Terms.document(row["key"] <> " " <> row["excerpt"]))
-
-        key = %{
-          pin: key_ref(row),
-          time: div(row["source_us"], 1_000_000),
-          words: Enum.filter(query.words, &MapSet.member?(terms, &1)),
-          alias: nil,
-          text: row["excerpt"]
-        }
-
-        candidate(key, query, similarity.(row))
-      end
+      for row <- eligible.keys, do: candidate(key_document(row, query), query, similarity.(row))
 
     keys ++ Enum.map(eligible.history, &candidate(&1, query, similarity.(&1.pin)))
+  end
+
+  @spec key_document(row :: map(), query :: map()) :: map()
+  def key_document(row, query) do
+    terms = MapSet.new(Terms.document(row["key"] <> " " <> row["excerpt"]))
+
+    %{
+      pin: key_ref(row),
+      time: div(row["source_us"], 1_000_000),
+      words: Enum.filter(query.words, &MapSet.member?(terms, &1)),
+      alias: nil,
+      text: row["excerpt"]
+    }
   end
 
   defp normalize(text), do: text |> String.trim() |> String.downcase()
 
   @spec source(row :: map()) :: tuple()
+  def source(%{pin: pin, text: text}), do: source(pin, text)
   def source(%{"excerpt" => text} = row), do: source(row, text)
   def source(pin), do: {pin["session_id"], pin["entry_id"], pin["source_revision"], pin["range"]}
 
@@ -71,7 +73,7 @@ defmodule Lemieux.CLI.ProjectMemory.Ranking do
     words = Enum.filter(rows, &(&1.lexical > 0))
 
     vectors =
-      rows |> Enum.filter(&(&1.semantic >= @minimum)) |> Enum.sort_by(& &1.semantic, :desc)
+      rows |> Enum.filter(&vector_match?/1) |> Enum.sort_by(& &1.semantic, :desc)
 
     # A single incidental "after" among eight terms should not carry the
     # same vote as a full match. Scale the word list by its best coverage.
@@ -88,6 +90,9 @@ defmodule Lemieux.CLI.ProjectMemory.Ranking do
 
     %{outcome: outcome(ranked, words), pins: Enum.map(Enum.take(ranked, limit), & &1.pin)}
   end
+
+  @spec vector_match?(row :: map()) :: boolean()
+  def vector_match?(row), do: row.semantic >= @minimum
 
   defp distinct(candidates) do
     candidates

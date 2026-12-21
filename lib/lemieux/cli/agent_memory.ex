@@ -4,7 +4,7 @@ defmodule Lemieux.CLI.AgentMemory do
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.ProjectMemory
-  alias Lemieux.CLI.ProjectMemory.{Encoder, Search}
+  alias Lemieux.CLI.ProjectMemory.{Automatic, Encoder, Search}
   alias Lemieux.Conversation.Command
   alias Lemieux.Embeddings
   alias Lemieux.Environment.{Local, Sandbox}
@@ -185,7 +185,27 @@ defmodule Lemieux.CLI.AgentMemory do
     end
 
     runtime = Keyword.get(opts, :supervisor, Lemieux.Supervisor)
-    Map.merge(controls, %{encoder: encoder, indexed_keys: lookup, runtime: runtime})
+    controls = Map.merge(controls, %{encoder: encoder, indexed_keys: lookup, runtime: runtime})
+
+    if encoder.mode == "auto" do
+      Map.merge(controls, %{
+        eligible?: &Automatic.eligible?/1,
+        session_supported?: &Automatic.session_supported?/2,
+        automatic_keys: key_reader(controls),
+        automatic_search: &Automatic.select(encoder, &1, &2)
+      })
+    else
+      controls
+    end
+  end
+
+  # Batch only the stock enrollment grant we issued. A host-supplied
+  # replacement may impose further conditions on individual keys.
+  defp key_reader(%{policy: policy, decisions: issued}) do
+    fn
+      ^issued, narrow -> Automatic.keys(policy, narrow)
+      _, _ -> {:error, :unauthorized}
+    end
   end
 
   defp episode_options(policy, embedder, encoder) do

@@ -72,7 +72,8 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
 
   def tools(_), do: []
 
-  defp tool(policy, operation) do
+  @spec tool(policy :: map(), operation :: :search | :fetch) :: struct()
+  def tool(policy, operation) do
     config = Map.take(policy, [:authorize, :max_bytes, :timeout_ms])
     sources = Map.take(policy.episodes, [:reader, :relationships, :embedder, :indexed_search])
     search_timeout = policy.episodes.search_timeout_ms
@@ -149,9 +150,16 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
     Episodes.search(grant, query, mode: :automatic, relationships: policy.episodes.relationships)
   end
 
-  defp selection([], _, _, _, _), do: :skip
+  @spec selection(
+          pins :: list(),
+          grant :: Episodes.t(),
+          route :: tuple(),
+          context :: map(),
+          policy :: map()
+        ) :: term()
+  def selection([], _, _, _, _), do: :skip
 
-  defp selection(pins, grant, {digest, route}, ctx, policy) do
+  def selection(pins, grant, {digest, route}, ctx, policy) do
     fetch = tool(policy, :fetch)
 
     with true <-
@@ -234,7 +242,8 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
   @spec earlier(grant :: Episodes.t(), context :: map()) :: Episodes.t()
   def earlier(grant, ctx), do: earlier(grant, ctx, MapSet.new())
 
-  defp earlier(grant, ctx, visible) do
+  @spec earlier(grant :: Episodes.t(), context :: map(), visible :: MapSet.t()) :: Episodes.t()
+  def earlier(grant, ctx, visible) do
     excluded = MapSet.new(Session.fork_origins(ctx.session))
     local? = ctx[:local_checkpoints] == true
     session = ctx.session

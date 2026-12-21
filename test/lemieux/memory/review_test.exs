@@ -1,6 +1,7 @@
 defmodule Lemieux.Memory.ReviewTest do
   use ExUnit.Case, async: true
   alias Lemieux.{Entry, Memory}
+  alias Lemieux.Extensions.AgentMemory.Storage.Project
   alias Lemieux.Memory.Review
 
   @moduletag :tmp_dir
@@ -100,22 +101,49 @@ defmodule Lemieux.Memory.ReviewTest do
   test "a correction and approval cannot both commit", c do
     m = c.memory
     old = save(m, "old", "quartz", -60)
-    save(m, "new", "quartz")
+    keep = save(m, "new", "quartz")
     {:ok, [proposal]} = Review.propose(m)
-    task = Task.async(fn -> Review.approve(m, proposal) end)
+    approve = fn -> Review.approve(m, proposal) end
+    source = {"writer", user("amber", 0)}
+    attrs = %{key: "old", excerpt: "amber", previous_entry_id: old["entry_id"]}
+    correct = fn -> Memory.record(m, source, attrs) end
 
-    result =
-      Memory.record(m, {"writer", user("amber", 0)}, %{
-        key: "old",
-        excerpt: "amber",
-        previous_entry_id: old["entry_id"]
-      })
+    task = Task.async(approve)
+    result = correct.()
 
-    case Task.await(task) do
-      :ok -> assert {:error, :conflict} = result
-      {:error, :conflict} -> assert {:ok, %{"excerpt" => "amber"}} = result
+    case {Task.await(task), result} do
+      {:ok, loser} ->
+        assert_conflict(loser, correct)
+        assert {:ok, [^keep]} = Memory.list(m)
+
+      {loser, {:ok, %{"excerpt" => "amber"} = replacement}} ->
+        assert_conflict(loser, approve)
+        assert {:ok, [^replacement, ^keep]} = Memory.recall(m, ["old", "new"])
     end
   end
+
+  test "retrying a busy approval cannot withdraw a later correction", c do
+    m = c.memory
+    old = save(m, "old", "quartz", -60)
+    save(m, "new", "quartz")
+    {:ok, [proposal]} = Review.propose(m)
+    approve = fn -> Review.approve(m, proposal) end
+    {:project, path} = m.target
+
+    busy = Project.locked(path, fn -> approve |> Task.async() |> Task.await() end)
+    assert {:error, :busy} = busy
+    assert {:ok, [^old]} = Memory.recall(m, ["old"])
+    attrs = %{key: "old", excerpt: "amber", previous_entry_id: old["entry_id"]}
+    assert {:ok, replacement} = Memory.record(m, {"writer", user("amber", 0)}, attrs)
+    assert_conflict(busy, approve)
+    assert {:ok, [^replacement]} = Memory.recall(m, ["old"])
+  end
+
+  # The project writer can exhaust its bounded lock attempts before it
+  # sees the other commit. After both attempts finish, the same request
+  # must observe the changed revision. Never retry a successful write.
+  defp assert_conflict({:error, :busy}, retry), do: assert({:error, :conflict} = retry.())
+  defp assert_conflict(result, _retry), do: assert({:error, :conflict} = result)
 
   defp save(m, key, text, age \\ 0) do
     {:ok, row} = Memory.record(m, {"writer", user(text, age)}, %{key: key, excerpt: text})
