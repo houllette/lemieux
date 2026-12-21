@@ -106,7 +106,8 @@ defmodule Lemieux.Extensions.Continuity.Planner do
     offered = is_nil(agent) or agent.context_only or agent.tool in request.tools
 
     lookup = lookup(policy, ctx.session, ctx.session_id, ctx.committed_seq, visible)
-    reader = bound_lookup(policy, Map.drop(ctx, [:original_entry?]), lookup)
+    bound = bound_lookup(policy, Map.drop(ctx, [:original_entry?]), lookup)
+    reader = checked_reader(bound, query, agent)
     reason = if policy.keys == [], do: "active_task", else: "explicit_keys"
 
     SourceMemory.prepare(request, ctx,
@@ -124,6 +125,18 @@ defmodule Lemieux.Extensions.Continuity.Planner do
       lookup: reader
     )
   end
+
+  # Check the pinned, authorized span, after resolving competition. A
+  # veto must never promote the runner-up or affect deliberate lookup.
+  defp checked_reader(read, {:ok, text}, %{tool: %{controls: %{quote_supported?: check}}}) do
+    fn scope, keys, revision, selected ->
+      with {:ok, rows} = result <- read.(scope, keys, revision, selected),
+           true <- Enum.all?(rows, &check.(&1, text)) or {:abstain, :unsupported, :skipped, nil},
+           do: result
+    end
+  end
+
+  defp checked_reader(read, _, _), do: read
 
   # An earlier hook can narrow one tool family without revoking a
   # separate, required session batch. Check only the selected path.
