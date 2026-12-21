@@ -79,8 +79,24 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
   @doc false
   @spec all_slots(directory :: Path.t()) :: {:ok, [map()]} | {:error, term()}
   def all_slots(dir) do
-    with {:ok, names} <- names(dir), do: read_slots(dir, names)
+    with {:ok, names} <- names(dir), do: inventory(dir, names)
   end
+
+  # Reading many independent files serially blocks the lock holder on
+  # two filesystem round trips per key. Keep a small bounded fan-out
+  # under the same lock. No callbacks or writes run in these tasks.
+  defp inventory(dir, files) when length(files) >= 32 do
+    files
+    |> Enum.chunk_every(16)
+    |> Enum.map(fn batch -> Task.async(fn -> read_slots(dir, batch) end) end)
+    |> Task.await_many(:infinity)
+    |> Enum.reduce_while({:ok, []}, fn
+      {:ok, slots}, {:ok, acc} -> {:cont, {:ok, acc ++ slots}}
+      error, _ -> {:halt, error}
+    end)
+  end
+
+  defp inventory(dir, files), do: read_slots(dir, files)
 
   @doc false
   @spec update(
@@ -219,9 +235,9 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
     path = Path.join(dir, file)
 
     with {:ok, %{type: :regular, size: size, mode: mode}} when size <= @max_bytes <-
-           File.lstat(path),
+           File.lstat(path, [:raw, time: :posix]),
          true <- Bitwise.band(mode, 0o077) == 0,
-         {:ok, bytes} <- File.read(path),
+         {:ok, bytes} <- :file.read_file(path, [:raw]),
          {:ok,
           %{
             "version" => 1,

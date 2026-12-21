@@ -179,7 +179,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeTool do
   @spec search_grant(grant :: Episodes.t(), config :: map(), context :: map(), binding :: tuple()) ::
           Episodes.t()
   def search_grant(grant, config, ctx, binding) do
-    fetch = %__MODULE__{operation: :fetch, config: config}
+    permit = Retrieval.permission(%__MODULE__{operation: :fetch, config: config}, ctx)
 
     authorize = fn
       :embed, nil ->
@@ -190,7 +190,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeTool do
 
       :read, pin ->
         if grant.authorize.(:read, pin) == :allow and
-             Retrieval.permitted?(fetch, Map.take(pin, ~w(key revision)), ctx),
+             permit.(Map.take(pin, ~w(key revision))),
            do: :allow,
            else: :deny
 

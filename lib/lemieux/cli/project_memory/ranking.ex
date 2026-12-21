@@ -17,12 +17,9 @@ defmodule Lemieux.CLI.ProjectMemory.Ranking do
     |> Map.put("span", Snapshot.id(row))
   end
 
-  @spec candidates(eligible :: map(), query :: map(), similarity :: function()) :: [map()]
-  def candidates(eligible, query, similarity) do
-    keys =
-      for row <- eligible.keys, do: candidate(key_document(row, query), query, similarity.(row))
-
-    keys ++ Enum.map(eligible.history, &candidate(&1, query, similarity.(&1.pin)))
+  @spec candidates(documents :: [map()], query :: map(), scores :: [float()]) :: [map()]
+  def candidates(documents, query, scores) do
+    Enum.zip_with(documents, scores, &candidate(&1, query, &2))
   end
 
   @spec key_document(row :: map(), query :: map()) :: map()

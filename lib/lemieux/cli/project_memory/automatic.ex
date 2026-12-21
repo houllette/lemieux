@@ -49,14 +49,17 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
   # Reopening the same consent file 128 times per pass can exhaust the
   # turn budget before checking for conflicts. The final pinned read
   # always uses the original grant.
-  @spec keys(policy :: map(), narrow :: function()) :: {:ok, list()} | {:error, term()}
+  @spec keys(policy :: map(), narrow :: function()) ::
+          {:ok, list(), function()} | {:error, term()}
   def keys(policy, narrow) do
     memory = Memory.local({:project, policy.directory}, policy.scope, :read_only)
 
     with true <- ProjectMemory.current?(policy) or {:error, :unauthorized},
-         {:ok, _} = result <- Memory.list(narrow.(memory)),
-         true <- ProjectMemory.current?(policy) or {:error, :unauthorized},
-         do: result
+         grant = narrow.(memory),
+         {:ok, keys} <- Memory.list(grant),
+         true <- ProjectMemory.current?(policy) or {:error, :unauthorized} do
+      {:ok, keys, fn -> Memory.authorize_list(grant, keys) end}
+    end
   end
 
   # Neither the local service nor its derived files participate in a
@@ -68,12 +71,12 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
     request = Map.merge(access, %{encoder: encoder, filters: filters, caller: :passive, limit: 8})
 
     with {:ok, query} <- Query.new(filters, [mode: :automatic], request.limit),
-         {:ok, keys} <- access.list_keys.() do
+         {:ok, keys, permit} <- access.list_keys.() do
       decisions = Enum.filter(keys, &eligible_key?/1)
       literal = String.downcase(String.trim(text))
 
       case Enum.find(decisions, &(&1["key"] == literal)) do
-        nil -> topic(request, query, decisions, keys)
+        nil -> topic(Map.put(request, :permit, permit), query, decisions, keys)
         row -> {:ok, Ranking.key_ref(row), :exact, &exact/0}
       end
     end
@@ -100,7 +103,7 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
           {:ok, pin, support, verifier(r.list_keys, keys, check)}
 
         {:abstain, reason} ->
-          measure(Map.put(r, :read, {keys, catalog}), query, reason)
+          measure(Map.merge(r, %{read: {keys, catalog}, named: named}), query, reason)
 
         error ->
           error
@@ -112,7 +115,7 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
   # A second terminal can introduce a conflict without touching the winner.
   defp verifier(list, keys, check) do
     fn ->
-      with {:ok, current} <- list.(),
+      with {:ok, current, _} <- list.(),
            true <- current == keys or {:error, :stale},
            do: check.()
     end
@@ -144,15 +147,12 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
     end
   end
 
-  # The pool checked both grants and candidate sets after the encoder
-  # returned. Recheck the generation after ranking. Only a fingerprint
-  # leaves this worker, so there is no need to expand any quotations.
-  # A delivery always goes through the planner's separate pinned read.
+  # The ranked result has passed both authorization and generation checks.
+  # A suggestion carries no lookup capability or quote text.
   defp proposal(r, query) do
-    with {:ok, rows, guard} <- Search.pool(r, query),
-         %{outcome: :ranked, pins: [pin | _]} <- Ranking.rank(rows, query.limit),
-         true <- Enum.any?(rows, &(&1.pin == pin and Ranking.vector_match?(&1))),
-         :ok <- Snapshot.check(guard.snapshot) do
+    with {:ok, {rows, outcome}} <- Search.probe(r, query),
+         %{outcome: :ranked, pins: [pin | _]} <- outcome,
+         true <- Enum.any?(rows, &(&1.pin == pin and Ranking.vector_match?(&1))) do
       {:proposed, Snapshot.fingerprint(pin)}
     end
   end

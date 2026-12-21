@@ -171,7 +171,12 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
   end
 
   defp ranked(catalog, access, query) do
-    for row <- Catalog.candidates(catalog, access.binding, query),
+    authorized(catalog, access, Catalog.candidates(catalog, access.binding, query))
+  end
+
+  @spec authorized(catalog :: Catalog.t(), access :: map(), candidates :: list()) :: [map()]
+  def authorized(catalog, access, candidates) do
+    for row <- candidates,
         row.pin["event"] == "decision" or row.words != [] or not is_nil(row.hint),
         access.permit.(row.pin) do
       revision = row.pin["episode_revision"]

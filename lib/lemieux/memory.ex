@@ -192,6 +192,19 @@ defmodule Lemieux.Memory do
     end
   end
 
+  # Recheck a previously authorized batch without a second, non-atomic
+  # read. The caller must compare the complete live inventory separately
+  # under the writer lock, including keys absent from this list.
+  @doc false
+  @spec authorize_list(memory :: t(), rows :: [map()]) :: :ok | {:error, :unauthorized}
+  def authorize_list(memory, rows) do
+    with :ok <- allowed(memory, :list, nil) do
+      if Enum.all?(rows, &(allowed(memory, :recall, &1["key"]) == :ok)),
+        do: :ok,
+        else: {:error, :unauthorized}
+    end
+  end
+
   @doc "Withdraws the current record only if its source still matches."
   @spec forget(memory :: t(), key :: String.t(), entry_id :: String.t()) :: :ok | {:error, term()}
   def forget(%{promotion: %{}} = memory, key, entry_id),

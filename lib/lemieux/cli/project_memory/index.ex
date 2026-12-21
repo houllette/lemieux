@@ -171,17 +171,32 @@ defmodule Lemieux.CLI.ProjectMemory.Index do
     end
   end
 
-  @spec query(snapshot :: map(), index :: map(), query :: String.t(), authorize :: (-> term())) ::
-          {:ok, binary()} | {:error, term()}
-  def query(s, index, query, authorize) do
+  # Nothing derived from the vector leaves this boundary until the model,
+  # entire caller-visible set and underlying generation have been checked
+  # again. Include ranking in that interval. A previously hidden competitor
+  # becoming readable invalidates the answer just like a removed source.
+  @spec query(
+          snapshot :: map(),
+          index :: map(),
+          query :: String.t(),
+          authorize :: function(),
+          rank :: function()
+        ) ::
+          {:ok, term()} | {:error, term()} | :words
+  def query(s, index, query, authorize, rank) do
     with :ok <- compatible(s.encoder, index.space),
-         :ok <- authorize.(),
+         {:ok, eligible} <- authorize.(),
          :ok <- Snapshot.check(s),
          {:ok, [vector]} <- Embeddings.embed(s.encoder.embedder, :query, [query]),
          true <- length(vector) == index.width or {:error, :incompatible},
+         result = rank.(eligible, Vectors.pack(vector)),
          :ok <- compatible(s.encoder, index.space),
+         {:ok, ^eligible} <- authorize.(),
          :ok <- Snapshot.check(s) do
-      {:ok, Vectors.pack(vector)}
+      {:ok, result}
+    else
+      {:ok, _} -> {:error, :stale}
+      error -> error
     end
   end
 end
