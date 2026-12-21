@@ -1502,4 +1502,81 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     refute record["alias"]
     assert %{"excerpt" => @decision} = command(c, ["show", "paper"])
   end
+
+  test "rolling back auto to search, words and disable keeps the reviewed and withdrawn decisions",
+       c do
+    command(c, ["enable"])
+    {writer, _} = start(c, [Scripted.complete("ok"), Scripted.complete("ok")])
+    saved = say(writer, "Project decision: " <> @decision)
+    retired = say(writer, "Project decision: Use quartz for press exports.")
+    GenServer.stop(writer)
+    key = "@" <> saved.id
+    command(c, ["alias", key, saved.id, "dispatch stationery"])
+    command(c, ["forget", "@" <> retired.id, retired.id])
+    old = command(c, ["set", "previous", "Use sage."])
+    command(c, ["forget", "previous", old["entry_id"]])
+
+    c = configured(c)
+    assert %{"reindexed" => 1} = command(c, ["reindex"])
+    assert_received {:document, [@decision]}
+    {auto, _} = start(c, [])
+
+    for mode <- ["search", "off"] do
+      settings = put_in(Fixture.settings(), ["memory_search", "mode"], mode)
+      File.write!(c.config, JSON.encode!(settings))
+      assert slash(auto, "status project") =~ "explicit words"
+
+      assert %{"memory_search" => %{"mode" => ^mode}, "history" => 1, "withdrawn" => 1} =
+               command(c, ["status"])
+
+      {s, p} = start(c, [Scripted.complete("ok")])
+      say(s, "How should we paint the office?")
+      assert [] = injected(hd(Scripted.requests(p)))
+      assert slash(s, "search project dispatch stationery") =~ @decision
+      if mode == "search", do: assert_received({:query, ["dispatch stationery"]})
+      GenServer.stop(s)
+      assert File.regular?(Vectors.path(c.dir))
+      refute_received {:query, _}
+      refute_received {:document, _}
+    end
+
+    command(c, ["disable"])
+    assert :missing = Vectors.read(c.dir)
+    assert %{"excerpt" => @decision, "alias" => "dispatch stationery"} = command(c, ["show", key])
+    assert [] = command(c, ["search", "quartz"])
+
+    assert %{"enabled" => false, "history" => 1, "history_used" => 2, "withdrawn" => 1} =
+             command(c, ["status"])
+
+    command(c, ["enable"])
+    c = configured(c)
+    assert %{"reindexed" => 1} = command(c, ["reindex"])
+    assert_received {:document, [@decision]}
+    assert %{"history" => 1, "history_used" => 2, "withdrawn" => 1} = command(c, ["status"])
+  end
+
+  test "status and repair errors do not echo arbitrary configuration names", c do
+    File.write!(
+      c.config,
+      JSON.encode!(%{
+        "version" => 1,
+        "memory_search" => %{
+          "provider" => "ollama",
+          (c.dir <> "/private-name") => "private value"
+        }
+      })
+    )
+
+    for verb <- ["status", "reindex"] do
+      error =
+        capture_io(:stderr, fn ->
+          assert {:error, 1} = CLI.run(["agent-memory", "--config", c.config, verb], c.runtime)
+        end)
+
+      assert error =~ "config"
+      refute error =~ "private-name"
+      refute error =~ c.dir
+      refute error =~ "private value"
+    end
+  end
 end

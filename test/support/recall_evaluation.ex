@@ -2,6 +2,7 @@ defmodule LemieuxTest.RecallEvaluation do
   @moduledoc false
 
   alias Lemieux.{Contract, Embeddings}
+  alias Lemieux.Conversation.Command.AgentMemory
   alias Lemieux.Providers.Scripted
   alias LemieuxTest.RankingFixtures, as: Corpus
   alias LemieuxTest.RecallFixtures, as: Fixture
@@ -24,6 +25,7 @@ defmodule LemieuxTest.RecallEvaluation do
       {blocks, receipt} = Fixture.ask(session, provider, text)
       [request] = Scripted.requests(provider)
       true = receipt["request_id"] == request.context.request_id
+      :ok = verify_explanation(session, receipt)
       rows = for e <- request.entries, e.payload["source"] == "source_memory", do: e
       actual = delivered(blocks, receipt, rows, project, truth)
       proposal = proposed(receipt["proposal_sha256"], truth)
@@ -46,6 +48,19 @@ defmodule LemieuxTest.RecallEvaluation do
       GenServer.stop(session)
       Agent.stop(agent)
     end
+  end
+
+  defp verify_explanation(session, receipt) do
+    {:ok, json} = AgentMemory.manage({:session, session}, {:agent_memory_why, "session"}, :json)
+    report = JSON.decode!(json)
+    true = report["delivered"] == receipt["delivered"]
+    true = report["added_bytes"] == receipt["added_bytes"]
+
+    true =
+      Enum.map(report["sources"], & &1["entry_id"]) ==
+        Enum.map(receipt["sources"], & &1["entry_id"])
+
+    :ok
   end
 
   defp kind(nil), do: :unsupported

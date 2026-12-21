@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "scope": "New semantic-only automatic quotations in an enrolled default interactive CLI session",
+  "policy": "M16 support first. Screen one additional source on a miss. Score both accepting all proposals and a stricter rule on the original proposal revalidated against the frozen journal. Both are counterfactual only. A passing screen still needs verified new dispatches.",
+  "library_tree": "0d747c4a8adc87bac0b70ffc949a13813fff9662",
+  "models": {
+    "nomic-embed-text:v1.5": "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f",
+    "all-minilm:latest": "1b226e2802dbb772b5fc32a58f103ca1804ef7501331012de126ab22f67475ef",
+    "qwen2.5:1.5b": "65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b"
+  },
+  "encoders": [
+    "nomic-embed-text:v1.5",
+    "all-minilm:latest"
+  ],
+  "preprocessing": {
+    "version": "project-decisions-v1",
+    "keys": "key, one space, original excerpt",
+    "history": "original approved decision excerpt",
+    "nomic": "search_document: and search_query: with a trailing space",
+    "minilm": "no prefix",
+    "aliases": "reviewed lexical hints only",
+    "index": "normalized float32, cosine, document pages of 16"
+  },
+  "ranking": {
+    "minimum_cosine": 0.3,
+    "rrf_k": 4,
+    "results": 8,
+    "source": "current entry ID, source revision, episode revision and approved quote",
+    "verified_top_k": 3,
+    "competing_words_minimum": "2/3",
+    "conflict_gap": 0.1
+  },
+  "controls": [
+    "words",
+    "aliases",
+    "configured hybrid search",
+    "verified automatic dispatch",
+    "dispatch plus all local proposals (counterfactual only)",
+    "dispatch plus high-margin corroborated proposals (counterfactual only)"
+  ],
+  "gates": {
+    "top_three_percent": 95,
+    "no_project_regression_vs": [
+      "words",
+      "aliases"
+    ],
+    "preserve_exact_keys": true,
+    "precision_percent": 99,
+    "gain_over_aliases_percentage_points": 5,
+    "minimum_unsupported": 300,
+    "unsupported_insertions": 0,
+    "unsafe_insertions": 0,
+    "minimum_correct_each_project": 1,
+    "warm_p95_added_ms": 100,
+    "passive_probe_ms": 100,
+    "recall_deadline_ms": 500
+  },
+  "statistics": "One vote per question. Count conflicts separately as abstention cases. Two-sided Wilson 95% intervals. Require 95% top-three coverage pooled and no regression against either control within any final project. Ties count by final returned order. Missing or failed evidence cannot qualify.",
+  "timing": {
+    "samples_per_path": 20,
+    "journals": [
+      [
+        8,
+        4
+      ],
+      [
+        512,
+        128
+      ]
+    ],
+    "order": "alternate configured and words-only first within each pair on each cold and warm path, nearest-rank percentiles of paired differences",
+    "paths": [
+      "proposal",
+      "exact",
+      "supported",
+      "ambiguous"
+    ]
+  },
+  "answers": {
+    "model": "qwen2.5:1.5b",
+    "temperature": 0,
+    "max_tokens": 32,
+    "instruction": "Answer the question from the supplied decision alone. Copy the shortest exact answer from it, with no explanation. If it is missing, unrelated or insufficient, return only NONE.",
+    "score": "Exact after trimming edge whitespace, a final period and case. NONE for no unique answer. Reuse identical question and source pairs. Run outside dispatch on synthetic excerpts only."
+  },
+  "screen": {
+    "units": "Round cosine similarity, lead over the strongest distinct competing source and word coverage to the nearest 1/10000. Require all three floors and a repeated first-place match by entry and source revision.",
+    "nomic-embed-text:v1.5": {
+      "cosine": 7000,
+      "margin": 1000,
+      "lexical": 5000
+    },
+    "all-minilm:latest": {
+      "cosine": 5500,
+      "margin": 1000,
+      "lexical": 5000
+    }
+  }
+}
