@@ -50,6 +50,14 @@ defmodule Lemieux.Extensions.Continuity do
   Return `{:episodes, filters}` or `:skip`. For an exclusive pinned batch,
   supply `:pins` from an earlier search instead of other explicit keys.
 
+  If the host maintains a fully authorized relationship index, supply
+  `:relationships` in `:episodes`. Its two-argument callback accepts a
+  narrowed history grant and a structured relationship query and must
+  return only key/revision pairs. See `Lemieux.Memory.Episodes.search/3`.
+  Explicit searches expose the extra fields only when configured.
+  Automatic traversal needs a structured query from a trusted selector.
+  The route and pins are checked again under the same delivery budget.
+
   Omit all selectors to manage summaries alone. When selecting evidence,
   source-dependent summaries remain available to the authorized summarizer
   but cannot bypass selection in an ordinary prompt. To offer the existing
@@ -95,6 +103,11 @@ defmodule Lemieux.Extensions.Continuity do
     required: false,
     timeout_ms: 150
   ]
+
+  # The former adapter injected from an independent store even after
+  # withdrawal. The storage and candidate APIs need no extension mount.
+  @impl true
+  def incompatible_extensions, do: ["RelationsMemory"]
 
   @impl true
   def init(opts) do

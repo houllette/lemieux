@@ -197,12 +197,21 @@ defmodule Lemieux.Memory.Episodes do
   inclusive Unix seconds `:from` and `:to`. At least one filter is required.
   The optional `:limit` narrows the grant. In `mode: :automatic`, weak text
   matches and competing episodes yield an empty list.
+
+  A trusted host may provide `relationships: fn grant, query -> ... end`
+  for a separate structured query with `:relation` (`:current`, `:lineage`,
+  `:impact` or `:dependencies`), `:subject` and optional `:hops` (1–3).
+  The callback must authorize the entire route and return `{:ok, pairs}`
+  containing only "key" and "revision". Each pair is resolved against
+  the current grant. Other filters cannot be silently dropped.
   """
   @spec search(grant :: t(), query :: map(), options :: keyword()) :: Backend.result()
-  def search(%{backend: {module, state}} = grant, query, options \\ []) do
-    with {:ok, query} <- Query.new(query, options, grant.max_results),
+  def search(grant, query, options \\ []) do
+    with true <- Keyword.keyword?(options) or {:error, :invalid_query},
+         {relationships, opts} = Keyword.pop(options, :relationships),
+         {:ok, query} <- Query.new(query, opts, grant.max_results),
          :ok <- check(grant, :search),
-         {:ok, rows} <- invoke(fn -> module.search(state, access(grant), query) end),
+         {:ok, rows} <- search_refs(grant, query, relationships),
          :ok <- validate(grant, rows, query.limit, :search),
          :ok <- check(grant, :search) do
       {:ok, rows}
@@ -211,6 +220,25 @@ defmodule Lemieux.Memory.Episodes do
       _ -> {:error, :invalid_evidence}
     end
   end
+
+  defp search_refs(grant, %{relationship: route, limit: limit}, callback) do
+    with true <- is_function(callback, 2) or {:error, :invalid_query},
+         :ok <- check(grant, :fetch),
+         {:ok, pairs} when length(pairs) <= limit <- invoke(fn -> callback.(grant, route) end),
+         true <- Enum.all?(pairs, &(is_map(&1) and map_size(&1) == 2)),
+         {:ok, sources} <- resolve(grant, pairs) do
+      {:ok, Enum.map(sources, &Evidence.ref/1)}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :invalid_evidence}
+    end
+  end
+
+  defp search_refs(%{backend: {module, state}} = grant, query, _),
+    do: invoke(fn -> module.search(state, access(grant), query) end)
+
+  defp resolve(_, []), do: {:ok, []}
+  defp resolve(grant, pairs), do: fetch(grant, pairs)
 
   @doc """
   Expand the requested key and revision pairs in caller order. Pass

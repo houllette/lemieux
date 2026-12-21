@@ -8,7 +8,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
   alias Lemieux.Memory.Episodes.Event
   alias Lemieux.Session
 
-  @options [:reader, trigger: nil, mode: :automatic, pins: []]
+  @options [:reader, relationships: nil, trigger: nil, mode: :automatic, pins: []]
 
   @spec configure(options :: keyword() | nil) :: {:ok, map() | nil} | :error
   def configure(nil), do: {:ok, nil}
@@ -17,6 +17,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
     with true <- Keyword.keyword?(opts),
          {:ok, config} <- Keyword.validate(opts, @options),
          true <- is_function(config[:reader], 1),
+         true <- is_nil(config[:relationships]) or is_function(config[:relationships], 2),
          true <- config[:mode] in [:automatic, :tool, :both],
          true <- config[:mode] != :tool or config[:pins] == [],
          true <- valid_trigger?(config),
@@ -53,14 +54,15 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
 
   defp tool(policy, operation) do
     config = Map.take(policy, [:authorize, :max_bytes, :timeout_ms])
-    %EpisodeTool{operation: operation, config: Map.put(config, :reader, policy.episodes.reader)}
+    sources = Map.take(policy.episodes, [:reader, :relationships])
+    %EpisodeTool{operation: operation, config: Map.merge(config, sources)}
   end
 
   @spec select(intent :: term(), context :: map(), policy :: map(), namespace :: String.t()) ::
           term()
   def select(:explicit, ctx, policy, _) do
     with {:ok, grant} <- reader(policy.episodes.reader, ctx.session_id) do
-      selection(policy.episodes.pins, grant, nil, ctx, policy)
+      selection(policy.episodes.pins, grant, {nil, nil}, ctx, policy)
     end
   end
 
@@ -71,8 +73,10 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
          true <- Retrieval.permitted?(tool(policy, :search), args, ctx),
          {:ok, grant} <- reader(policy.episodes.reader, ctx.session_id),
          digest = Contract.digest(args),
-         {:ok, pins} <- shortlist(checkpoints(ctx, policy), grant, namespace, filters, digest) do
-      selection(pins, grant, digest, ctx, policy)
+         {:ok, pins} <-
+           shortlist(checkpoints(ctx, policy), grant, namespace, filters, digest, policy) do
+      route = if Map.has_key?(filters, :relation), do: filters
+      selection(pins, grant, {digest, route}, ctx, policy)
     else
       false -> :deny
       other -> other
@@ -83,20 +87,24 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
 
   # Even if ranking would now prefer another episode, a retry may only
   # resolve the prior dispatch's pins under the same task restrictions.
-  defp shortlist(%{retry: %{}} = ctx, _, namespace, _, digest) do
+  defp shortlist(%{retry: %{}} = ctx, _, namespace, _, digest, _) do
     case SourceMemory.receipt(ctx.session, namespace) do
       {:ok, %{"query_sha256" => ^digest, "sources" => [_ | _] = pins}} -> {:ok, pins}
       _ -> {:error, :stale}
     end
   end
 
-  defp shortlist(ctx, grant, _, query, _) do
-    Episodes.search(earlier(grant, ctx), query, mode: :automatic)
+  defp shortlist(ctx, grant, _, query, _, policy) do
+    search(earlier(grant, ctx), query, policy)
+  end
+
+  defp search(grant, query, policy) do
+    Episodes.search(grant, query, mode: :automatic, relationships: policy.episodes.relationships)
   end
 
   defp selection([], _, _, _, _), do: :skip
 
-  defp selection(pins, grant, digest, ctx, policy) do
+  defp selection(pins, grant, {digest, route}, ctx, policy) do
     fetch = tool(policy, :fetch)
 
     with true <-
@@ -105,6 +113,8 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
       selected = %{
         pins: pins,
         query_sha256: digest,
+        route: route,
+        via: if(route, do: "graph", else: "episode"),
         backend: grant.backend,
         collection: Episodes.binding_digest(grant),
         binding: ctx.recall_grant
@@ -125,7 +135,9 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
     with {:ok, grant} <- reader(reader, id),
          true <- grant.backend === selected.backend,
          true <- Episodes.binding_digest(grant) == selected.collection,
-         {:ok, rows} <- Episodes.fetch(earlier(grant, checkpoints(ctx, policy)), selected.pins),
+         restricted = earlier(grant, checkpoints(ctx, policy)),
+         :ok <- confirm_route(restricted, selected, policy),
+         {:ok, rows} <- Episodes.fetch(restricted, selected.pins),
          :ok <- current(reader, id, grant),
          true <- policy.authorize.(id) == selected.binding do
       {:ok, Enum.map(rows, &Map.put(&1, "scope", scope))}
@@ -134,6 +146,18 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
       error -> error
     end
   end
+
+  # Even unchanged destinations can become unreachable via a withdrawn
+  # edge. Verify the entire route again, including on provider retries.
+  defp confirm_route(_, %{route: nil}, _), do: :ok
+
+  defp confirm_route(grant, selected, policy) do
+    with {:ok, candidates} <- search(grant, selected.route, policy) do
+      if pairs(candidates) == pairs(selected.pins), do: :ok, else: {:error, :stale}
+    end
+  end
+
+  defp pairs(rows), do: Enum.map(rows, &Map.take(&1, ~w(key revision)))
 
   @spec reader(callback :: function(), id :: String.t()) :: {:ok, Episodes.t()} | {:error, atom()}
   def reader(callback, id) do

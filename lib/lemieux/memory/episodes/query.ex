@@ -17,6 +17,19 @@ defmodule Lemieux.Memory.Episodes.Query do
 
   @spec new(filters :: map(), options :: keyword(), limit :: pos_integer()) ::
           {:ok, map()} | {:error, :invalid_query}
+  def new(%{relation: relation, subject: name} = route, options, limit) do
+    with true <- Map.keys(route) -- [:relation, :subject, :hops] == [],
+         true <- relation in [:current, :lineage, :impact, :dependencies],
+         true <- Event.id?(name) and String.trim(name) != "" and Map.get(route, :hops, 1) in 1..3,
+         true <- Keyword.keyword?(options),
+         {:ok, opts} <- Keyword.validate(options, limit: limit, mode: :explicit),
+         true <- opts[:limit] in 1..limit and opts[:mode] in [:automatic, :explicit] do
+      {:ok, %{relationship: route, limit: opts[:limit]}}
+    else
+      _ -> {:error, :invalid_query}
+    end
+  end
+
   def new(filters, options, limit) when is_map(filters) and map_size(filters) > 0 do
     params = Map.merge(@defaults, filters)
 

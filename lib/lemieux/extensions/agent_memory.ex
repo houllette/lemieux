@@ -52,6 +52,11 @@ defmodule Lemieux.Extensions.AgentMemory do
 
   @namespace "agent_memory.recall"
 
+  # The former adapter injected from an independent store even after
+  # withdrawal. The storage and candidate APIs need no extension mount.
+  @impl true
+  def incompatible_extensions, do: ["RelationsMemory"]
+
   @impl true
   def init(opts) do
     with {:ok, opts} <-
