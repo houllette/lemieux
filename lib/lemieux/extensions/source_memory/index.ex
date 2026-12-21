@@ -428,17 +428,33 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
   @spec valid_excerpt?(text :: term(), entry :: Entry.t()) :: boolean()
   def valid_excerpt?(text, entry), do: eligible?(entry) and not is_nil(locate(text, entry, nil))
 
-  defp locate(text, entry, wanted) when is_binary(text) and byte_size(text) in 1..@max_bytes do
+  @doc false
+  @spec span(text :: term(), entry :: Entry.t(), range :: term()) :: [non_neg_integer()] | nil
+  def span(
+        text,
+        %Entry{type: :assistant, payload: %{"content" => [%{"type" => "text", "text" => body}]}} =
+          entry,
+        range
+      ),
+      do: locate_in(text, body, entry.meta, range)
+
+  def span(text, entry, range), do: if(eligible?(entry), do: locate(text, entry, range))
+
+  defp locate(text, entry, wanted) do
     field = if entry.type == :user, do: "text", else: "output"
-    source = entry.payload[field]
-    ranges = Map.get(entry.meta, "authored_ranges", [[0, byte_size(source)]])
+    locate_in(text, entry.payload[field], entry.meta, wanted)
+  end
+
+  defp locate_in(text, source, meta, wanted)
+       when is_binary(source) and is_binary(text) and byte_size(text) in 1..@max_bytes do
+    ranges = Map.get(meta, "authored_ranges", [[0, byte_size(source)]])
 
     if String.valid?(text) and is_list(ranges) do
       Enum.find_value(ranges, &match_range(&1, source, text, wanted))
     end
   end
 
-  defp locate(_text, _entry, _wanted), do: nil
+  defp locate_in(_text, _source, _meta, _wanted), do: nil
 
   defp match_range([offset, size], source, text, wanted)
        when is_integer(offset) and is_integer(size) and offset >= 0 and size > 0 and
