@@ -177,7 +177,7 @@ defmodule Lemieux.CLI.Config do
   @systemone_ixway_fields ~w(base_url model input_per_million output_per_million)
   @shipped_extensions ~w(mcp interactive web elixir workspace delegation a2a systemone_compaction systemone_inference
                          environment_context planning continuation verify budget search
-                         apply_patch checkpoints mcp_discovery capture watches learning agent_memory)
+                         apply_patch checkpoints mcp_discovery capture watches learning agent_memory project_memory)
 
   @doc false
   @spec fields() :: [String.t()]

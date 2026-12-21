@@ -76,6 +76,23 @@ defmodule Lemieux.Memory.SearchTest do
     refute_receive {:query, _}, 30
   end
 
+  test "a keyed correction during query encoding prevents stale excerpt disclosure", c do
+    owner = self()
+
+    encoder =
+      Embeddings.new("fixture", fn
+        :query, _ ->
+          save(c.writer, "queue.delay", "Changed", c.current["entry_id"])
+          {:ok, [[1, 0]]}
+
+        :document, _ ->
+          send(owner, :exposed)
+      end)
+
+    assert {:error, :stale} = Memory.search(c.reader, "delay", embedder: encoder)
+    refute_receive :exposed, 20
+  end
+
   test "rechecks revisions after a correction during ranking", c do
     embedder =
       Embeddings.new("test", fn

@@ -1,6 +1,6 @@
 defmodule Lemieux.Extensions.Continuity do
   @moduledoc """
-  Opt-in session continuity for an embedding host. Mount this extension after
+  Session continuity for interactive lmx and embedding hosts. Mount this extension after
   configuring the harness's compaction strategy. Managed cuts carry bounded
   provenance. Both ordinary requests and the next summarizer recheck earlier
   dependencies, including the original references behind inherited summaries.
@@ -15,7 +15,14 @@ defmodule Lemieux.Extensions.Continuity do
   when projecting passively approved evidence. Session memory checkpoints
   are read directly from the transcript.
 
-  For passive recall add `:focus`, a function of the original authored query
+  With a nested memory tool, set `focus: :local` for conservative selection
+  among this session's saved decisions. It restores one matching checkpoint
+  after a cut or the only active decision on an explicit continuation.
+  An ambiguous or unrelated question gets no checkpoint. If there is no
+  matching checkpoint, a configured episode reader can check earlier work.
+  Local selection never calls an encoder.
+
+  For host-specific passive recall add `:focus`, a function of the original authored query
   and a map with `:session_id`, `:scope`, `:epoch` and `:workspace_revision`.
   Return `{:ok, keys}`, `{:ok, keys, revisions}` or `:skip`. Consult the
   authenticated task and skip unrelated, ambiguous or conflicting inputs.
@@ -43,12 +50,26 @@ defmodule Lemieux.Extensions.Continuity do
   Return `{:episodes, filters}` or `:skip`. For an exclusive pinned batch,
   supply `:pins` from an earlier search instead of other explicit keys.
 
+  Within `:episodes`, pass a host-approved `:embedder` and authorize
+  `:embed` on the reader grant to enrich explicit word searches. This
+  discloses the explicit query and authorized excerpts to the encoder.
+  Declining that permission keeps word search available. Automatic
+  selection never sends anything to an encoder.
+
+  If the host maintains a fully authorized relationship index, supply
+  `:relationships` in `:episodes`. Its two-argument callback accepts a
+  narrowed history grant and a structured relationship query and must
+  return only key/revision pairs. See `Lemieux.Memory.Episodes.search/3`.
+  Explicit searches expose the extra fields only when configured.
+  Automatic traversal needs a structured query from a trusted selector.
+  The route and pins are checked again under the same delivery budget.
+
   Omit all selectors to manage summaries alone. When selecting evidence,
   source-dependent summaries remain available to the authorized summarizer
   but cannot bypass selection in an ordinary prompt. To offer the existing
   memory tool, include `agent_memory: [mode: :session]` here. This shares
   one planner with the passive path. A nested explicit project batch takes
-  priority over focus. Automatic project search requires a separate setup.
+  priority over focus. Automatic project search is available with local focus.
   With a grant opened by `Lemieux.Memory.Promotion`, explicit project keys
   also bind the answer and any later summary to the durable scope.
 
@@ -89,11 +110,16 @@ defmodule Lemieux.Extensions.Continuity do
     timeout_ms: 150
   ]
 
+  # The former adapter injected from an independent store even after
+  # withdrawal. The storage and candidate APIs need no extension mount.
+  @impl true
+  def incompatible_extensions, do: ["RelationsMemory"]
+
   @impl true
   def init(opts) do
     with {:ok, opts} <- Keyword.validate(opts, @options),
          true <- valid_callbacks?(opts),
-         {:ok, agent} <- agent(opts[:agent_memory]),
+         {:ok, agent} <- agent(opts[:agent_memory], opts[:focus]),
          {:ok, episodes} <- EpisodeReader.configure(opts[:episodes]),
          {:ok, keys, required} <- batch(opts, agent, episodes),
          {:ok, allowance} <- allowance(opts, keys, agent) do
@@ -136,22 +162,21 @@ defmodule Lemieux.Extensions.Continuity do
   defp valid_callbacks?(opts) do
     is_function(opts[:authorize], 1) and
       (is_nil(opts[:capture]) or SourceMemory.valid_server?(opts[:capture])) and
-      (is_nil(opts[:focus]) or is_function(opts[:focus], 2)) and
+      ((opts[:focus] == :local and is_nil(opts[:capture])) or is_nil(opts[:focus]) or
+         is_function(opts[:focus], 2)) and
       opts[:timeout_ms] in 1..10_000 and is_boolean(opts[:required])
   end
 
-  defp agent(nil), do: {:ok, nil}
+  defp agent(nil, focus) when focus != :local, do: {:ok, nil}
 
-  defp agent(opts) when is_list(opts) do
-    # Embeddings and automatic project search are independent policies.
-    # A passive session never silently enables a second retrieval path.
+  defp agent(opts, focus) when is_list(opts) do
     case AgentMemory.init(opts) do
-      {:ok, %{automatic: false} = state} -> {:ok, state}
+      {:ok, state} when focus == :local or not state.automatic -> {:ok, state}
       _ -> :error
     end
   end
 
-  defp agent(_), do: :error
+  defp agent(_, _), do: :error
 
   defp batch(opts, agent, %{pins: [_ | _] = pins}) do
     if opts[:recall_keys] == [] and is_nil(opts[:recall_revisions]) and
@@ -213,15 +238,22 @@ defmodule Lemieux.Extensions.Continuity do
       raise ArgumentError, "mount Continuity once, with AgentMemory in its :agent_memory option"
     end
 
-    strategy = Validation.strategy!(harness.compaction || Compaction, :compaction, Compaction)
-
     harness = equip(harness, policy)
     tools = EpisodeReader.tools(policy)
     harness = if tools == [], do: harness, else: Harness.update_tools(harness, &(&1 ++ tools))
 
-    mounted = %{harness | compaction: {Strategy, %{strategy: strategy, policy: policy}}}
+    harness
+    |> protect(policy)
+    |> Harness.append_hooks(prepare_next_turn: &Planner.prepare(&1, &2, policy))
+  end
 
-    Harness.append_hooks(mounted, prepare_next_turn: &Planner.prepare(&1, &2, policy))
+  @doc false
+  @spec protect(harness :: Harness.t(), policy :: map()) :: Harness.t()
+  def protect(%{compaction: {Strategy, _}} = harness, _), do: harness
+
+  def protect(harness, policy) do
+    strategy = Validation.strategy!(harness.compaction || Compaction, :compaction, Compaction)
+    %{harness | compaction: {Strategy, %{strategy: strategy, policy: policy}}}
   end
 
   defp equip(harness, %{agent_memory: nil}), do: harness
@@ -262,8 +294,13 @@ defmodule Lemieux.Extensions.Continuity do
       "agent_memory" => policy.agent_memory && AgentMemory.describe(policy.agent_memory)
     }
 
-    if policy.episodes,
-      do: Map.put(description, "episodes", Atom.to_string(policy.episodes.mode)),
-      else: description
+    if policy.episodes do
+      description
+      |> Map.put("episodes", Atom.to_string(policy.episodes.mode))
+      |> Map.put("relationships", not is_nil(policy.episodes.relationships))
+      |> Map.put("episode_embedder", policy.episodes.embedder && policy.episodes.embedder.id)
+    else
+      description
+    end
   end
 end

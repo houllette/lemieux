@@ -18,7 +18,16 @@ defmodule Lemieux.Memory.Episodes.Journal do
           {:ok, t(), Catalog.t()} | {:error, term()}
   def open(nil, _, _), do: {:ok, nil, %Catalog{}}
 
-  def open(path, scope, limit) when is_binary(path) and path != "" do
+  def open(path, scope, limit), do: open(path, scope, limit, :create)
+
+  @spec open(
+          path :: Path.t(),
+          scope :: String.t(),
+          limit :: pos_integer(),
+          mode :: :create | :existing | :pins
+        ) ::
+          {:ok, t(), Catalog.t()} | {:error, term()}
+  def open(path, scope, limit, mode) when is_binary(path) and path != "" do
     path = Path.expand(path)
 
     with true <- Disk.supported?(:os.type()) or {:error, :unsupported_platform},
@@ -26,7 +35,7 @@ defmodule Lemieux.Memory.Episodes.Journal do
          {:ok, lock} <- Store.lock(JSONL.new(path), @lock) do
       journal = %{path: path, scope: Contract.sha256(scope), lock: lock, files: %{}}
 
-      case recover(journal, limit) do
+      case recover(journal, limit, mode) do
         {:ok, _, _} = success ->
           success
 
@@ -37,7 +46,13 @@ defmodule Lemieux.Memory.Episodes.Journal do
     end
   end
 
-  def open(_, _, _), do: {:error, :invalid_path}
+  def open(_, _, _, _), do: {:error, :invalid_path}
+
+  @spec generation(journal :: t()) :: {:ok, String.t()} | :error
+  def generation(journal) do
+    with {:ok, bytes} <- read(journal, @manifest, @max_manifest),
+         do: {:ok, Contract.sha256(bytes)}
+  end
 
   @spec close(journal :: t()) :: :ok
   def close(nil), do: :ok
@@ -45,12 +60,12 @@ defmodule Lemieux.Memory.Episodes.Journal do
 
   # Only an empty directory can start a collection. Never interpret an
   # unreadable manifest, an orphaned batch or a failed load as first use.
-  defp recover(journal, limit) do
+  defp recover(journal, limit, mode) do
     with :ok <- remove(Path.join(journal.path, @pending)),
          {:ok, files} <- File.ls(journal.path) do
       case List.delete(files, Path.basename(journal.lock.path)) do
-        [] -> initialize(journal)
-        entries -> load(journal, limit, entries)
+        [] when mode == :create -> initialize(journal)
+        entries -> load(journal, limit, entries, mode)
       end
     end
   end
@@ -72,7 +87,7 @@ defmodule Lemieux.Memory.Episodes.Journal do
     end
   end
 
-  defp load(journal, limit, entries) do
+  defp load(journal, limit, entries, mode) do
     with {:ok, bytes} <- read(journal, @manifest, @max_manifest),
          {:ok, %{"version" => 1, "files" => files} = manifest} when is_map(files) <-
            JSON.decode(bytes),
@@ -80,7 +95,7 @@ defmodule Lemieux.Memory.Episodes.Journal do
          true <- manifest["scope"] == journal.scope,
          true <- map_size(files) <= limit or {:error, :capacity},
          {:ok, records, hints} <- batches(journal, files),
-         {:ok, catalog} <- restore(manifest, records, hints, limit),
+         {:ok, catalog} <- restore(manifest, records, hints, limit, mode),
          :ok <- marker(journal),
          :ok <- cleanup(journal, entries, files) do
       {:ok, %{journal | files: files}, catalog}
@@ -90,13 +105,13 @@ defmodule Lemieux.Memory.Episodes.Journal do
     end
   end
 
-  defp restore(manifest, records, hints, limit) do
+  defp restore(manifest, records, hints, limit, mode) do
     floors = manifest["floors"]
     retired = MapSet.new(manifest["retired"], fn [id, revision] -> {id, revision} end)
 
     with true <- is_map(floors) and Enum.all?(floors, &floor?/1),
          true <- Enum.all?(retired, fn {id, rev} -> Event.id?(id) and Event.digest?(rev) end) do
-      Catalog.restore(records, hints, floors, retired, limit)
+      Catalog.restore(records, hints, floors, retired, limit, mode != :pins)
     end
   rescue
     # Checksummed documents from incompatible or broken writers still
@@ -223,7 +238,7 @@ defmodule Lemieux.Memory.Episodes.Journal do
     active = MapSet.new([@manifest, @marker | names(files)])
 
     entries
-    |> Enum.reject(&MapSet.member?(active, &1))
+    |> Enum.reject(&(MapSet.member?(active, &1) or JSONL.staged_lock?(journal.lock, &1)))
     |> Enum.reduce_while(:ok, fn name, _ ->
       with true <- Regex.match?(~r/\A[0-9a-f]{64}\.episode\z/, name),
            :ok <- remove(Path.join(journal.path, name)) do

@@ -4,6 +4,7 @@ defmodule Lemieux.Memory.Episodes.JournalTest do
   alias Lemieux.Entry
   alias Lemieux.Memory.Episodes
   alias Lemieux.Memory.Episodes.Local
+  alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
 
@@ -38,6 +39,35 @@ defmodule Lemieux.Memory.Episodes.JournalTest do
     assert {:error, {:invalid_episode_journal, _}} =
              start_supervised({Local, Keyword.put(c.opts, :scope, "other")})
 
+    assert {:ok, [_]} = Episodes.search(open(c.opts), %{task: "job"})
+  end
+
+  test "another terminal staging its lock cannot look like journal corruption", c do
+    reader = open(c.opts)
+    assert {:ok, _} = put(reader, 1)
+    stop_supervised!(Local)
+
+    # Freeze a second claimant between writing its temporary file and
+    # linking it into place. The current reader must leave that file alone.
+    state = %{dir: c.path}
+    assert {:ok, lock} = JSONL.lock(state, "episodes")
+    holder = File.read!(lock.path)
+    assert :ok = JSONL.unlock(state, "episodes", lock)
+    staging = lock.path <> "." <> lock.token
+    File.write!(staging, holder)
+    assert {:ok, [_]} = Episodes.search(open(c.opts), %{task: "job"})
+    assert File.read!(staging) == holder
+    stop_supervised!(Local)
+
+    File.rename!(staging, staging <> ".extra")
+    assert JSONL.staged_lock?(lock, Path.basename(staging))
+    refute JSONL.staged_lock?(lock, Path.basename(staging) <> ".extra")
+    assert {:error, {:invalid_episode_journal, _}} = start_supervised({Local, c.opts})
+    File.rm!(staging <> ".extra")
+
+    File.ln_s!(c.head, staging)
+    assert {:error, {:invalid_episode_journal, _}} = start_supervised({Local, c.opts})
+    File.rm!(staging)
     assert {:ok, [_]} = Episodes.search(open(c.opts), %{task: "job"})
   end
 

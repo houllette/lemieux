@@ -25,8 +25,8 @@ defmodule Lemieux.Memory.Episodes do
   as well as the exact approved occurrence. An expired or withdrawn
   replacement never makes its predecessor eligible again.
   """
-  alias Lemieux.Contract
-  alias Lemieux.Memory.Episodes.{Backend, Event, Evidence, Query}
+  alias Lemieux.{Contract, Embeddings}
+  alias Lemieux.Memory.Episodes.{Backend, Event, Evidence, Query, Semantic}
 
   @enforce_keys [:backend, :scope, :epoch, :authorize]
   @derive {Inspect, only: [:max_results, :max_bytes]}
@@ -84,8 +84,10 @@ defmodule Lemieux.Memory.Episodes do
   end
 
   defp backend?(module) do
+    required = Backend.behaviour_info(:callbacks) -- Backend.behaviour_info(:optional_callbacks)
+
     Code.ensure_loaded?(module) and
-      Enum.all?(Backend.behaviour_info(:callbacks), fn {name, arity} ->
+      Enum.all?(required, fn {name, arity} ->
         function_exported?(module, name, arity)
       end)
   end
@@ -197,12 +199,27 @@ defmodule Lemieux.Memory.Episodes do
   inclusive Unix seconds `:from` and `:to`. At least one filter is required.
   The optional `:limit` narrows the grant. In `mode: :automatic`, weak text
   matches and competing episodes yield an empty list.
+
+  To enrich explicit text searches, pass `:embedder` from `Lemieux.Embeddings`
+  and authorize `:embed` on the grant. This permits disclosing the query
+  and eligible excerpts to that encoder. See `Lemieux.Embeddings.local/2`
+  for a loopback service. No model is installed or discovered. The
+  optional `:timeout_ms` (1–10,000, default 150) limits this extra work.
+  An unavailable encoder or unsupported backend falls back to a fresh
+  word search. Automatic insertion never calls the encoder.
+
+  A trusted host may provide `relationships: fn grant, query -> ... end`
+  for a separate structured query with `:relation` (`:current`, `:lineage`,
+  `:impact` or `:dependencies`), `:subject` and optional `:hops` (1–3).
+  The callback must authorize the entire route and return `{:ok, pairs}`
+  containing only "key" and "revision". Each pair is resolved against
+  the current grant. Other filters cannot be silently dropped.
   """
   @spec search(grant :: t(), query :: map(), options :: keyword()) :: Backend.result()
-  def search(%{backend: {module, state}} = grant, query, options \\ []) do
-    with {:ok, query} <- Query.new(query, options, grant.max_results),
+  def search(grant, query, options \\ []) do
+    with {:ok, query, sources} <- search_options(query, options, grant.max_results),
          :ok <- check(grant, :search),
-         {:ok, rows} <- invoke(fn -> module.search(state, access(grant), query) end),
+         {:ok, rows} <- search_refs(grant, query, sources),
          :ok <- validate(grant, rows, query.limit, :search),
          :ok <- check(grant, :search) do
       {:ok, rows}
@@ -211,6 +228,62 @@ defmodule Lemieux.Memory.Episodes do
       _ -> {:error, :invalid_evidence}
     end
   end
+
+  defp search_options(query, options, limit) do
+    with true <- Keyword.keyword?(options),
+         {sources, opts} = Keyword.split(options, [:relationships, :embedder, :timeout_ms]),
+         true <- is_nil(sources[:embedder]) or is_struct(sources[:embedder], Embeddings),
+         true <- Keyword.get(sources, :timeout_ms, 150) in 1..10_000,
+         {:ok, parsed} <- Query.new(query, opts, limit) do
+      {:ok, parsed, sources}
+    else
+      _ -> {:error, :invalid_query}
+    end
+  end
+
+  defp search_refs(grant, %{relationship: route, limit: limit}, opts) do
+    callback = opts[:relationships]
+
+    with true <- is_function(callback, 2) or {:error, :invalid_query},
+         :ok <- check(grant, :fetch),
+         {:ok, pairs} when length(pairs) <= limit <- invoke(fn -> callback.(grant, route) end),
+         true <- Enum.all?(pairs, &(is_map(&1) and map_size(&1) == 2)),
+         {:ok, sources} <- resolve(grant, pairs) do
+      {:ok, Enum.map(sources, &Evidence.ref/1)}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :invalid_evidence}
+    end
+  end
+
+  defp search_refs(%{backend: {module, state}} = grant, query, opts) do
+    with {:ok, ranked} <- semantic(grant, query, opts),
+         {:ok, rows} <- invoke(fn -> module.search(state, access(grant), query) end) do
+      Semantic.merge(rows, ranked, query.limit)
+    end
+  end
+
+  defp semantic(%{backend: {module, _}} = grant, %{mode: :explicit, text: text} = query, opts)
+       when is_binary(text) do
+    if opts[:embedder] && function_exported?(module, :candidates, 3) do
+      authorize = fn -> authorize_encoder(grant) end
+
+      with {:ok, _} = result <- Semantic.rank(grant, query, opts, access(grant), authorize),
+           :ok <- check(grant, :search),
+           do: result
+    else
+      {:ok, []}
+    end
+  end
+
+  defp semantic(_, _, _), do: {:ok, []}
+
+  defp authorize_encoder(grant) do
+    with :ok <- check(grant, :search), :ok <- check(grant, :fetch), do: check(grant, :embed)
+  end
+
+  defp resolve(_, []), do: {:ok, []}
+  defp resolve(grant, pairs), do: fetch(grant, pairs)
 
   @doc """
   Expand the requested key and revision pairs in caller order. Pass
@@ -268,6 +341,41 @@ defmodule Lemieux.Memory.Episodes do
     do: pin == Map.take(row, ~w(key revision))
 
   defp matches_pin?(pin, row), do: pin == Evidence.ref(row)
+
+  # Each entry is independently protected by the original fetch budget.
+  # This private projection operation never returns a new quote. It lets
+  # a disk backend verify all previously cited entries in one snapshot.
+  @doc false
+  @spec verified(grant :: t(), claims :: [pin()]) :: [pin()]
+  def verified(_, []), do: []
+
+  def verified(%{backend: {module, _}} = grant, claims) do
+    if function_exported?(module, :verify, 3) do
+      verify_batch(grant, claims)
+    else
+      for pin <- claims, {:ok, [row]} <- [fetch(grant, [pin])], do: Evidence.ref(row)
+    end
+  end
+
+  defp verify_batch(%{backend: {module, state}} = grant, claims) do
+    with {:ok, pairs} <- pins(claims, 128),
+         :ok <- check(grant, :fetch),
+         {:ok, rows} when length(rows) <= length(pairs) <-
+           invoke(fn -> module.verify(state, access(grant), pairs) end),
+         valid = verified_rows(grant, pairs, rows),
+         :ok <- check(grant, :fetch) do
+      valid
+    else
+      _ -> []
+    end
+  end
+
+  defp verified_rows(grant, pairs, rows) do
+    for %{"key" => key, "revision" => revision} = row <- rows,
+        {key, revision} in pairs,
+        validate(grant, [row], 1, :fetch) == :ok,
+        do: Evidence.ref(row)
+  end
 
   @doc false
   @spec references(grant :: t(), origin :: String.t()) ::

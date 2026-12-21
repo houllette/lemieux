@@ -1,0 +1,108 @@
+defmodule Lemieux.Extensions.Continuity.LocalFocusTest do
+  use ExUnit.Case, async: true
+
+  import LemieuxTest.ContinuityFixtures
+  alias Lemieux.Extensions.Continuity
+  alias Lemieux.{Memory, Session}
+  alias Lemieux.Providers.Scripted
+
+  @moduletag :tmp_dir
+  setup :setup_host
+
+  defp local do
+    {Continuity,
+     authorize: fn id -> {:ok, id, "host-v1", nil} end,
+     agent_memory: [mode: :session],
+     focus: :local}
+  end
+
+  defp checkpoint(c) do
+    call =
+      Scripted.tool_call("save", "agent_memory", %{
+        "action" => "record",
+        "lifetime" => "session",
+        "key" => c.key,
+        "excerpt" => c.original
+      })
+
+    {session, _} =
+      open(c, [call] ++ answers(4) ++ [Scripted.complete(c.summary)], extensions: [local()])
+
+    entry = say(session, c.original)
+    assert {:ok, [%{"entry_id" => id}]} = Memory.recall(grant(session), [c.key])
+    assert id == entry.id
+    assert cut(session) == c.summary
+    assert Session.summarized_entry_ids(session, [id]) == [id]
+    {session, entry}
+  end
+
+  test "one task-specific checkpoint survives tool capture, a cut and a restart", c do
+    {session, _} = checkpoint(c)
+    GenServer.stop(session)
+    {session, provider} = open(c, answers(4), extensions: [local()], resume: c.id)
+
+    for query <- [
+          c.unrelated,
+          "Show live statistics for job 17",
+          "Which format for job 17?",
+          "Continue the previous task"
+        ] do
+      say(session, query)
+    end
+
+    [other, stats, related, continuation] = Scripted.requests(provider)
+    for request <- [other, stats], do: refute(input(request) =~ c.original)
+
+    for request <- [related, continuation] do
+      assert [quote] = injected(request)
+      assert quote =~ c.original
+      refute request.system =~ c.original
+      [entry | _] = request.entries
+
+      receipt =
+        Enum.find(Session.snapshot(session).entries, fn e ->
+          e.type == :extension_state and e.payload["value"]["context_entry_id"] == entry.id
+        end)
+
+      assert {:ok, %{"delivered" => true, "reason" => "active_task"}} =
+               Memory.receipt(
+                 session,
+                 receipt.payload["value"]["request_id"],
+                 "continuity.recall"
+               )
+    end
+  end
+
+  test "a withdrawal also retires text repeated in the saved summary and in the next cut", c do
+    {session, entry} = checkpoint(c)
+    assert :ok = withdraw(c, session, entry)
+    GenServer.stop(session)
+
+    {session, provider} =
+      open(c, answers(4) ++ [Scripted.complete("Clear.")], extensions: [local()], resume: c.id)
+
+    say(session, "Which format for job 17?")
+    assert cut(session) == "Clear."
+    for request <- Scripted.requests(provider), do: refute(input(request) =~ c.original)
+  end
+
+  test "ambiguous continuations, changes and mixed tasks cannot replay a decision", c do
+    {session, provider} =
+      open(c, answers(5) ++ [Scripted.complete("done")] ++ answers(3), extensions: [local()])
+
+    record(c, session, say(session, c.original))
+    other = %{c | key: "job.22.format", original: "For job 22 use plum"}
+    record(other, session, say(session, other.original))
+    cut(session)
+
+    for query <- [
+          "Continue",
+          "Change the format of job 17",
+          "Which format for job 17 and job 22?"
+        ] do
+      say(session, query)
+    end
+
+    for request <- Enum.take(Scripted.requests(provider), -3), do: assert(injected(request) == [])
+  end
+end

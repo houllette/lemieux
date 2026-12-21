@@ -28,7 +28,7 @@ defmodule Lemieux.CLI.Extensions.Catalog do
 
     External storage · configure access in the host
       https://github.com/houllette/lemieux_arcana · Arcana over MCP or in Elixir
-      https://github.com/houllette/lemieux_relations_memory · embedded Relations
+      https://github.com/houllette/lemieux_relations_memory · Relations storage and graph lookup
 
     See lmx help extensions for package installation.
     """)

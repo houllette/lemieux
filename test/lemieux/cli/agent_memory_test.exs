@@ -186,6 +186,38 @@ defmodule Lemieux.CLI.AgentMemoryTest do
     refute Enum.any?(request.entries, &(&1.payload["source"] == "source_memory"))
   end
 
+  test "standard TUI wraps compaction once and leaves headless opt-outs without tools", ctx do
+    opts = Keyword.put(ctx.runtime, :provider, Scripted.new([]))
+    flags = ~w(--config none --no-sandbox --model test:model)
+    assert {:ok, options} = Options.parse(flags, command: :tui)
+    assert {:ok, prepared} = Runtime.prepare(options, opts)
+
+    assert {Lemieux.Extensions.Continuity.Strategy, %{policy: %{focus: :local}}} =
+             prepared.harness.compaction
+
+    assert Enum.count(prepared.harness.tools, &(Lemieux.Tool.name(&1) == "agent_memory")) == 1
+
+    refute Enum.any?(
+             prepared.harness.applied,
+             &(&1["module"] == "Lemieux.Extensions.AgentMemory")
+           )
+
+    assert {:ok, session} = Runtime.start_session(options, opts)
+    id = Session.id(session)
+    Runtime.stop_sessions(opts[:supervisor])
+
+    for command <- [:run, :tui] do
+      assert {:ok, off} =
+               Options.parse(flags ++ ["--resume", id, "--agent-memory", "off"], command: command)
+
+      assert {:ok, resumed} = Runtime.prepare(off, opts)
+      refute Enum.any?(resumed.harness.tools, &(Lemieux.Tool.name(&1) == "agent_memory"))
+
+      assert {Lemieux.Extensions.Continuity.Strategy, %{policy: %{agent_memory: nil}}} =
+               resumed.harness.compaction
+    end
+  end
+
   test "TUI starts with a session-only tool, and a later resume uses the current grant", ctx do
     opts = Keyword.put(ctx.runtime, :provider, Scripted.new([]))
     tasks = Lemieux.Supervisor.task_supervisor(opts[:supervisor])

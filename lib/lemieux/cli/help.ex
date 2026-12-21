@@ -31,7 +31,7 @@ defmodule Lemieux.CLI.Help do
   alias Lemieux.Environment.Sandbox
 
   @topics ~w(acp jobs config models permissions sandbox mcp plugins skills extensions sessions environment
-             options learning desktop update)
+             options learning desktop update agent-memory)
 
   @links [
     {"Docs", "https://hexdocs.pm/lemieux"},
@@ -73,10 +73,7 @@ defmodule Lemieux.CLI.Help do
   def command("extension"), do: topic("extensions")
   def command("mcp"), do: topic("mcp")
 
-  def command("agent-memory"),
-    do:
-      {:ok,
-       "lmx agent-memory list | search QUERY | review | status | show KEY | forget KEY ENTRY_ID | prune\nlmx agent-memory set KEY TEXT [--if-entry ID] [--ttl SECONDS]\nAll commands accept [-C DIR] [--config PATH|none] [--json]. No model request.\nPrune discards expired records and retired revisions. Future writes require newer sources."}
+  def command("agent-memory"), do: topic("agent-memory")
 
   def command("skills"), do: topic("skills")
   def command("desktop"), do: topic("desktop")
@@ -95,7 +92,7 @@ defmodule Lemieux.CLI.Help do
     """
     Topics: lmx help config | models | permissions | sandbox | mcp | plugins |
             skills | extensions | sessions | environment | options (more flags) |
-            learning (feedback, corpus and harness commands) | desktop
+            learning (feedback, corpus and harness) | desktop | agent-memory
 
     #{Enum.map_join(@links, "\n", fn {label, url} -> String.pad_trailing(label <> ":", 11) <> url end)}\
     """
@@ -126,7 +123,7 @@ defmodule Lemieux.CLI.Help do
       lmx mcp add|list|trust|import     Manage MCP servers (lmx help mcp)
       lmx plugin install|list|remove Manage Claude Code-compatible plugins
       lmx extension catalog         Explore defaults, packages and examples
-      lmx agent-memory list|search  Find saved project decisions without a model
+      lmx agent-memory enable|list  Manage local project memory without a model
       lmx skills [--json]           List the skills a session finds, and from where
       lmx desktop install|uninstall Linux app launcher entry (lmx help desktop)
       lmx update [--check]          Install a newer release (lmx help update)
@@ -220,6 +217,34 @@ defmodule Lemieux.CLI.Help do
     |> Enum.join(", ")
     |> wrap(70)
     |> Enum.map_join("\n", &("  " <> &1))
+  end
+
+  defp text("agent-memory") do
+    """
+    lmx agent-memory enable | disable | status
+    lmx agent-memory list | show KEY | review | prune
+    lmx agent-memory search QUERY [--memory-embedder MODEL]
+    lmx agent-memory alias @ID ENTRY_ID NAME | unalias @ID ENTRY_ID
+    lmx agent-memory set KEY TEXT [--if-entry ID] [--ttl SECONDS]
+    lmx agent-memory forget KEY ENTRY_ID
+
+    All commands accept [-C DIR] [--config PATH|none] [--json].
+    Enable local project memory for new standard interactive sessions.
+    Start a message with 'Project decision:' or 'Project constraint:' to
+    save an exact quote. Successful test totals can include the base commit.
+    Matching sources and existing project keys can reach the configured
+    model. Explicit --agent-memory modes override this setting.
+
+    Inspect with list and show. Captured sources have keys beginning with @.
+    Use set --if-entry to correct a decision. An alias helps find a current
+    source and stays out of quotes. Prune discards expired or retired keys
+    and retired history prefixes. Disable stops enrolled capture and recall.
+    The saved records remain available to these local commands.
+
+    The default word search needs no server. Only --memory-embedder sends
+    search text and readable excerpts to a local encoder. No model download.
+    In the TUI, /agent-memory why explains the latest automatic recall.
+    """
   end
 
   defp text("jobs") do
@@ -760,16 +785,16 @@ defmodule Lemieux.CLI.Help do
                            $LMX_WEB_FETCH=0 turns it off, $LMX_WEB_FETCH=1 on.
                            Loopback, private and link-local addresses are
                            refused.
-          --agent-memory M Choose session (interactive default), off (run default),
-                           or project. Project also allows this workspace's
-                           later sessions to recall records. Set "agent_memory" in
-                           personal config for a lasting choice.
-          --memory-auto    Look for one relevant project decision on new inputs.
-                           Off by default. Explicit keys take precedence.
+          --agent-memory M Choose session (interactive default), off (run default)
+                           or project (durable keys). An explicit mode or the
+                           "agent_memory" config field overrides per-project
+                           enrollment. See lmx help agent-memory.
+          --memory-auto    Match one project key on new inputs in project mode.
+                           Enrolled sessions already check matching evidence.
           --memory-embedder MODEL
                            Send search queries and readable memory to a local
-                           embedding server on 127.0.0.1:11434.
-                           The default word search needs no server.
+                           embedding server on 127.0.0.1:11434. Interactive
+                           automatic recall uses local words only.
           --recall-key K   Provide a saved project key to this run (repeatable,
                            up to eight). Requires --agent-memory project or its
                            config equivalent. A miss allows the run to proceed.
@@ -782,8 +807,8 @@ defmodule Lemieux.CLI.Help do
                            Recall budget, 1–65536 bytes (default 16384 for keys,
                            2048 for automatic session continuity).
           --memory-timeout-ms N
-                           Recall deadline, 1–10000 ms (default 150, or 10000
-                           with --memory-embedder).
+                           Recall deadline, 1–10000 ms (default 150, 500 for
+                           enrolled projects, 10000 with --memory-embedder).
           --sessions-dir   Where transcripts are written (or $LMX_SESSIONS_DIR);
                            default #{Options.default_sessions_dir()}
           --elixir         Replace the file tools with the Elixir evaluation

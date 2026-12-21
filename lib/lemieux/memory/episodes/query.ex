@@ -2,6 +2,7 @@ defmodule Lemieux.Memory.Episodes.Query do
   @moduledoc false
   alias Lemieux.Memory
   alias Lemieux.Memory.Episodes.Event
+  alias Lemieux.Memory.{Focus, Terms}
 
   @filters [:text, :id, :task, :from, :to, :tags, :related, :kind]
   @defaults %{
@@ -17,6 +18,19 @@ defmodule Lemieux.Memory.Episodes.Query do
 
   @spec new(filters :: map(), options :: keyword(), limit :: pos_integer()) ::
           {:ok, map()} | {:error, :invalid_query}
+  def new(%{relation: relation, subject: name} = route, options, limit) do
+    with true <- Map.keys(route) -- [:relation, :subject, :hops] == [],
+         true <- relation in [:current, :lineage, :impact, :dependencies],
+         true <- Event.id?(name) and String.trim(name) != "" and Map.get(route, :hops, 1) in 1..3,
+         true <- Keyword.keyword?(options),
+         {:ok, opts} <- Keyword.validate(options, limit: limit, mode: :explicit),
+         true <- opts[:limit] in 1..limit and opts[:mode] in [:automatic, :explicit] do
+      {:ok, %{relationship: route, limit: opts[:limit]}}
+    else
+      _ -> {:error, :invalid_query}
+    end
+  end
+
   def new(filters, options, limit) when is_map(filters) and map_size(filters) > 0 do
     params = Map.merge(@defaults, filters)
 
@@ -28,7 +42,7 @@ defmodule Lemieux.Memory.Episodes.Query do
          true <- opts[:limit] in 1..limit and opts[:mode] in [:automatic, :explicit],
          true <- Event.optional_id?(opts[:exclude_origin]),
          true <- anchored?(params, opts[:mode]) do
-      words = if params.text, do: Enum.uniq(Memory.search_terms(params.text)), else: []
+      words = if params.text, do: Terms.query(params.text), else: []
       {:ok, params |> Map.merge(Map.new(opts)) |> Map.put(:words, words)}
     else
       _ -> {:error, :invalid_query}
@@ -66,7 +80,7 @@ defmodule Lemieux.Memory.Episodes.Query do
   @spec index_words(postings :: map(), key :: String.t(), text :: String.t(), type :: atom()) ::
           map()
   def index_words(postings, key, text, type),
-    do: add(postings, key, tagged(type, Memory.search_terms(text)))
+    do: add(postings, key, tagged(type, Terms.document(text)))
 
   defp tagged(type, items), do: Enum.map(items, &{type, &1})
 
@@ -112,6 +126,17 @@ defmodule Lemieux.Memory.Episodes.Query do
   # A derived hint can influence ranking only under all of its source grants.
   @spec select(candidates :: [map()], query :: map(), permit :: (map() -> boolean())) :: [map()]
   def select(candidates, q, permit) do
+    case resolve(candidates, q, permit) do
+      {:ok, pins} -> pins
+      {:error, :conflict} -> []
+    end
+  end
+
+  # The local project host combines two record formats. A tie in one
+  # cannot count as a miss and silently elect a record in the other.
+  @spec resolve(candidates :: [map()], query :: map(), permit :: (map() -> boolean())) ::
+          {:ok, [map()]} | {:error, :conflict}
+  def resolve(candidates, q, permit) do
     candidates
     |> Enum.filter(&permit.(&1.pin))
     |> Enum.map(&score(&1, q, permit))
@@ -119,11 +144,14 @@ defmodule Lemieux.Memory.Episodes.Query do
     |> Enum.sort_by(fn {score, row} -> {-score, -row.time, row.pin["episode_id"], row.offset} end)
     |> choose(q)
     |> limit(q)
-    |> Enum.map(fn {_, row} -> row.pin end)
   end
 
-  defp limit(rows, %{mode: :automatic, limit: limit}) when length(rows) > limit, do: []
-  defp limit(rows, q), do: Enum.take(rows, q.limit)
+  defp limit(:conflict, _), do: {:error, :conflict}
+
+  defp limit(rows, %{mode: :automatic, limit: limit}) when length(rows) > limit,
+    do: {:error, :conflict}
+
+  defp limit(rows, q), do: {:ok, Enum.map(Enum.take(rows, q.limit), fn {_, row} -> row.pin end)}
 
   defp score(row, %{text: nil}, _), do: {1.0, row}
 
@@ -134,7 +162,9 @@ defmodule Lemieux.Memory.Episodes.Query do
         else: row.words
 
     hits = length(words)
-    if hits > 0, do: {hits / length(q.words), row}
+
+    if hits > 0 and (q.mode == :explicit or Terms.compatible?(q.words, words)),
+      do: {hits / length(q.words), row}
   end
 
   defp choose([], _), do: []
@@ -146,17 +176,22 @@ defmodule Lemieux.Memory.Episodes.Query do
         row.pin["episode_revision"] != first.pin["episode_revision"]
       end)
 
-    weak = q.text != nil and (length(q.words) < 2 or best < 2 / 3)
+    weak = q.text != nil and (not Focus.eligible?(q.text) or length(q.words) < 2 or best < 2 / 3)
     tied = other != nil and best - elem(other, 0) < 0.1
 
-    if weak or tied do
-      []
-    else
-      rows
-      |> Enum.filter(fn {score, row} ->
-        row.pin["episode_revision"] == first.pin["episode_revision"] and score >= 2 / 3
-      end)
-      |> Enum.sort_by(fn {_, row} -> row.offset end)
+    cond do
+      weak ->
+        []
+
+      tied ->
+        :conflict
+
+      true ->
+        rows
+        |> Enum.filter(fn {score, row} ->
+          row.pin["episode_revision"] == first.pin["episode_revision"] and score >= 2 / 3
+        end)
+        |> Enum.sort_by(fn {_, row} -> row.offset end)
     end
   end
 end

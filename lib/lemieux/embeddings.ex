@@ -106,6 +106,12 @@ defmodule Lemieux.Embeddings do
     end
   end
 
+  @doc false
+  @spec cosine(left :: vector(), right :: vector()) :: float()
+  def cosine(left, right), do: dot(left, right) / :math.sqrt(dot(left, left) * dot(right, right))
+
+  defp dot(a, b), do: Enum.zip_reduce(a, b, 0.0, &(&1 * &2 + &3))
+
   defp valid?(vector, n) when length(vector) == n do
     Enum.all?(vector, &(is_number(&1) and abs(&1) < 1.0e30)) and
       Enum.any?(vector, &(abs(&1) >= 1.0e-30))

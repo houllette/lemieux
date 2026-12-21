@@ -106,7 +106,9 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
 
   defp filename(key), do: Contract.sha256(key) <> ".json"
 
-  defp directory(dir, create?) when is_binary(dir) and byte_size(dir) > 0 do
+  @doc false
+  @spec directory(directory :: Path.t(), create? :: boolean()) :: :ok | {:error, term()}
+  def directory(dir, create?) when is_binary(dir) and byte_size(dir) > 0 do
     cond do
       not Index.disk_supported?() ->
         {:error, :unsupported_platform}
@@ -119,7 +121,7 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
     end
   end
 
-  defp directory(_dir, _create?), do: {:error, :unsafe_memory_directory}
+  def directory(_dir, _create?), do: {:error, :unsafe_memory_directory}
 
   defp check_directory({:ok, %{type: :directory, mode: mode}}, _dir, _create?) do
     if Bitwise.band(mode, 0o077) == 0, do: :ok, else: {:error, :private_directory_required}
@@ -153,7 +155,9 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
 
   # The stock transcript lock records the local VM owner, so killing a VM
   # during a write cannot strand a project. Hold it only for one operation.
-  defp locked(dir, fun) do
+  @doc false
+  @spec locked(directory :: Path.t(), fun :: (-> term())) :: term()
+  def locked(dir, fun) do
     case claim(dir, 20) do
       {:ok, token} ->
         try do

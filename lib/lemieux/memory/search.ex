@@ -1,6 +1,7 @@
 defmodule Lemieux.Memory.Search do
   @moduledoc false
   alias Lemieux.{Embeddings, Memory}
+  alias Lemieux.Memory.{Focus, Terms}
   alias Lemieux.RepositoryContext.Worker
 
   # A scope has at most 128 keys. A scan avoids maintaining another durable
@@ -13,6 +14,22 @@ defmodule Lemieux.Memory.Search do
   def run(memory, query, opts) do
     with {:ok, opts} <- options(query, opts) do
       bounded_lookup(memory, query, opts)
+    end
+  end
+
+  # A user-initiated search can still answer from fresh local evidence
+  # when an optional encoder times out. Never replay an old shortlist.
+  @spec explicit(memory :: Memory.t(), query :: String.t(), options :: keyword()) ::
+          {:ok, [map()]} | {:error, term()}
+  def explicit(memory, query, options) do
+    case run(memory, query, options) do
+      {:error, reason} = error when reason in [:timeout, :unavailable] ->
+        if options[:embedder],
+          do: run(memory, query, Keyword.delete(options, :embedder)),
+          else: error
+
+      other ->
+        other
     end
   end
 
@@ -62,25 +79,34 @@ defmodule Lemieux.Memory.Search do
         ) ::
           {:ok, [map()]} | {:error, term()}
   def select(memory, query, opts, mode) do
+    if mode == :automatic and not Focus.eligible?(query) do
+      {:ok, []}
+    else
+      select_eligible(memory, query, opts, mode)
+    end
+  end
+
+  defp select_eligible(memory, query, opts, mode) do
     with {:ok, rows} <- Memory.list(memory) do
       eligible =
         if mode == :automatic, do: Enum.filter(rows, &(&1["kind"] == "decision")), else: rows
 
+      current? = fn -> Memory.list(memory) == {:ok, rows} end
       literal = String.downcase(String.trim(query))
 
       case Enum.find(eligible, &(&1["key"] == literal)) do
-        nil -> rank(eligible, query, opts, mode)
+        nil -> rank(eligible, query, opts, mode, current?)
         row -> {:ok, [row]}
       end
     end
   end
 
-  defp rank([], _, _, _), do: {:ok, []}
+  defp rank([], _, _, _, _), do: {:ok, []}
 
-  defp rank(rows, query, opts, mode) do
-    words = tokens(query)
+  defp rank(rows, query, opts, mode, current?) do
+    words = Terms.query(query)
 
-    with {:ok, scores} <- similarities(opts[:embedder], query, rows) do
+    with {:ok, scores} <- similarities(opts[:embedder], query, rows, current?) do
       Enum.zip(rows, scores)
       |> Enum.map(fn {row, similarity} ->
         score(row, words, similarity, opts[:min_score], mode)
@@ -91,12 +117,17 @@ defmodule Lemieux.Memory.Search do
   end
 
   defp score(row, words, similarity, threshold, mode) do
-    matches = MapSet.size(MapSet.intersection(words, tokens(document(row))))
-    lexical = matches / max(MapSet.size(words), 1)
+    terms = MapSet.new(Terms.document(document(row)))
+    matched = Enum.filter(words, &MapSet.member?(terms, &1))
+    matches = length(matched)
+    lexical = matches / max(length(words), 1)
     # A shared topic often fails to answer the question. Apply the
     # automatic margin even to a runner-up just below the threshold.
     literal = if mode == :explicit, do: matches > 0, else: matches >= 2 and lexical >= 2 / 3
-    {lexical + similarity, row, literal or similarity >= threshold}
+
+    if mode == :automatic and not Terms.compatible?(words, matched),
+      do: {0.0, row, false},
+      else: {lexical + similarity, row, literal or similarity >= threshold}
   end
 
   defp choose([{a, _, _}, {b, _, _} | _], :automatic, _) when a - b < 0.1, do: {:ok, []}
@@ -108,8 +139,6 @@ defmodule Lemieux.Memory.Search do
 
   defp document(row), do: row["key"] <> " " <> row["excerpt"]
 
-  defp tokens(text), do: MapSet.new(terms(text))
-
   @spec terms(text :: String.t()) :: [String.t()]
   def terms(text) do
     text
@@ -119,18 +148,18 @@ defmodule Lemieux.Memory.Search do
     |> Enum.reject(&(&1 in @common))
   end
 
-  defp similarities(nil, _, rows), do: {:ok, List.duplicate(0.0, length(rows))}
+  defp similarities(nil, _, rows, _), do: {:ok, List.duplicate(0.0, length(rows))}
 
-  defp similarities(encoder, query, rows) do
+  defp similarities(encoder, query, rows, current?) do
     with {:ok, [q]} <- Embeddings.embed(encoder, :query, [query]),
+         true <- current?.(),
          {:ok, [first | _] = vectors} when length(first) == length(q) <-
-           Embeddings.embed(encoder, :document, Enum.map(rows, &document/1)) do
-      {:ok, Enum.map(vectors, &cosine(q, &1))}
+           Embeddings.embed(encoder, :document, Enum.map(rows, &document/1)),
+         true <- current?.() do
+      {:ok, Enum.map(vectors, &Embeddings.cosine(q, &1))}
     else
+      false -> {:error, :stale}
       _ -> {:error, :unavailable}
     end
   end
-
-  defp cosine(a, b), do: dot(a, b) / :math.sqrt(dot(a, a) * dot(b, b))
-  defp dot(a, b), do: Enum.zip_reduce(a, b, 0.0, &(&1 * &2 + &3))
 end

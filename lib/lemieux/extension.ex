@@ -184,5 +184,13 @@ defmodule Lemieux.Extension do
   """
   @callback describe(state()) :: map()
 
-  @optional_callbacks init: 1, describe: 1
+  @doc """
+  Return the inspected module names of extensions that cannot safely run
+  alongside this one. Names let a replacement decline an old package
+  without loading it. Assembly checks both orders, including a second
+  `Lemieux.Harness.assemble/2` on an existing harness.
+  """
+  @callback incompatible_extensions() :: [String.t()]
+
+  @optional_callbacks init: 1, describe: 1, incompatible_extensions: 0
 end

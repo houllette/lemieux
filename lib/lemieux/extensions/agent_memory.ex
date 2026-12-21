@@ -52,12 +52,18 @@ defmodule Lemieux.Extensions.AgentMemory do
 
   @namespace "agent_memory.recall"
 
+  # The former adapter injected from an independent store even after
+  # withdrawal. The storage and candidate APIs need no extension mount.
+  @impl true
+  def incompatible_extensions, do: ["RelationsMemory"]
+
   @impl true
   def init(opts) do
     with {:ok, opts} <-
            Keyword.validate(opts, [
              :mode,
              :directory,
+             :controls,
              :memory,
              :embedder,
              automatic_recall: false,
@@ -84,6 +90,7 @@ defmodule Lemieux.Extensions.AgentMemory do
          tool: %Tool{
            mode: mode,
            directory: opts[:directory],
+           controls: opts[:controls],
            access: access(opts),
            search: [embedder: opts[:embedder], timeout_ms: opts[:timeout_ms]],
            memory: opts[:memory]
@@ -222,7 +229,7 @@ defmodule Lemieux.Extensions.AgentMemory do
   def prepare_tool(request, ctx, tool) do
     case Workflow.read(ctx.session) do
       {:ok, %{value: %{"phase" => phase}}} when phase in ~w(planning review) -> request
-      _ -> request |> guide(instruction(tool.mode)) |> audit_sources()
+      _ -> request |> guide(instruction(tool)) |> audit_sources()
     end
   end
 
@@ -230,11 +237,28 @@ defmodule Lemieux.Extensions.AgentMemory do
     %{request | system: Enum.join(Enum.reject([request.system, instruction], &is_nil/1), "\n\n")}
   end
 
-  defp instruction(mode) do
+  @doc false
+  @spec withdrawn?(tool :: struct() | nil) :: boolean()
+  def withdrawn?(%Tool{controls: %{current?: check}}), do: not check.()
+  def withdrawn?(_), do: false
+
+  defp instruction(%{controls: %{decisions: _}} = tool) do
+    if withdrawn?(tool),
+      do:
+        "Project memory has been disabled for this session. Use agent_memory only for session checkpoints.",
+      else: enrolled_instruction()
+  end
+
+  defp instruction(%{mode: mode}) do
     "Consider calling agent_memory with lifetime=session for a useful current-task constraint. " <>
       project_instruction(mode) <>
       "Use a supplied cited decision directly. If a past agreement is missing, use agent_memory to look it up. " <>
       "Only say something was saved after a successful record call. Skip trivial or sensitive information."
+  end
+
+  defp enrolled_instruction do
+    "The host saves explicit project decisions after a successful turn. Do not duplicate them. " <>
+      "Use agent_memory for session checkpoints and reading project keys. Use episode_search and episode_fetch for earlier project work. Check live state separately."
   end
 
   defp project_instruction(:project),

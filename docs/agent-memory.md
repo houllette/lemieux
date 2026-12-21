@@ -1,47 +1,92 @@
 # Agent-selected memory
 
-An `lmx` agent can decide during its ordinary tool loop that a fact is worth
-keeping. New standard interactive sessions use **session memory**. The
-agent may save short quotes in the existing transcript and retrieve them
-after compaction. This creates no project index, starts no embedding server
-and makes no automatic embedding calls. The tool schema, instructions and
-any extra tool turns do count toward ordinary model usage.
+New standard interactive sessions remember **this conversation** by
+default. The model can use `agent_memory` to save an exact user decision
+or a file observation in the transcript. A long task can recover a
+matching decision after compaction. Try `/agent-memory` to list saved keys
+and `/agent-memory why` to inspect the latest automatic recall. It shows
+the reason, source and added bytes, or explains why nothing was added.
 
-Use `lmx --agent-memory off` for one session, or set `"agent_memory": "off"`
-in personal config. Headless `lmx run` and `lmx explain` default to `off`.
-Custom system prompts, the extension builder and replacement tool catalogs
-do not acquire the interactive default. Resuming an older session that
-lacked the extension preserves that choice unless you opt in. A reduced
-catalog remains restricted.
+No project index, encoder, database or extra background process is needed.
+Tool definitions, evidence and extra tool turns use the ordinary model
+budget. Use `lmx --agent-memory off` for a single session.
 
-Try these commands from the same workspace.
+## Remember work across sessions
+
+1. In the workspace, run `lmx agent-memory enable` or type
+   `/agent-memory enable` in an ordinary interactive session.
+   Enabling lets **new interactive sessions** send matching history and
+   existing project keys to the configured model. It starts with future
+   inputs. It leaves earlier transcripts alone.
+2. Start a **new** session in the same workspace. Send one line such as
+   `Project decision: Use quartz for press exports.` You can also use
+   `Project constraint:` or `Remember for this project:`. Look for a saved
+   source ID after the turn finishes. Avoid credentials and sensitive text.
+3. In another new session ask “Which format for press exports?” Check
+   `/agent-memory why` for the actual citation. If the wording is too
+   different, try `/agent-memory search project press exports`.
+4. Use `lmx agent-memory status` to check enrollment and capacity. Run
+   `lmx agent-memory disable` to withdraw access from enrolled sessions,
+   including open readers and writers. Local management commands can still
+   inspect and forget saved records. Re-enabling makes remaining records
+   available to new sessions. It does not restore a revoked session's grant.
 
 ```sh
-lmx
-lmx run --agent-memory project "Remember for future exports in this project under export.format: Use quartz for press exports."
 lmx agent-memory list
-lmx run --agent-memory project --recall-key export.format "Prepare the press export using the approved format."
+lmx agent-memory show @ID
+lmx agent-memory alias @ID ENTRY_ID "publication format"
+lmx agent-memory search "publication format"
+lmx agent-memory unalias @ID ENTRY_ID
+lmx agent-memory set @ID "Use amber for press exports." --if-entry ENTRY_ID
+lmx agent-memory forget @ID NEW_ENTRY_ID
 ```
 
-The model chooses whether to call the tool, the key, the exact passage, and
-the lifetime. A model may skip a save or choose a different key. The list
-command shows what it actually saved. To enable it for later runs, add
-`"agent_memory": "session"` or `"agent_memory": "project"` to your version 1
-personal config. `--agent-memory off` disables it for an invocation.
-`lmx explain --agent-memory project` shows the extension and its tool without
-starting a model. [Configuration](configuration.md)
+Substitute the actual `@ID` and current entry ID from `list` or `show`.
+The stable ID names the captured record. A correction changes the entry ID
+and retires the old evidence and its alias. A stale entry ID cannot replace
+or remove a newer decision. A fresh message creates a separate source.
+Use `set --if-entry` with up to 512 UTF-8 bytes to correct the existing
+one. Only named keys support `--ttl`. You can forget a test result. To
+establish a new outcome, run the check again.
 
-| Mode | What the loop can save | Where it can be used |
+The terminal checks authored text against the dispatched request and saves
+only explicit decisions of up to 512 bytes after a successful ordinary
+turn. It skips common secret patterns, transformed input, and planning and
+review phases. These filters cannot recognize every secret. It can also
+retain a successful test total and the Git base revision when a supported
+test command has both a successful typed exit and a recognized result
+line. Search by runner name with `lmx agent-memory search "mix test"`,
+`pytest` or `"cargo test"`. For example, `mix test` can supply
+`3 tests, 0 failures`. The record includes the runner, time and Git base
+revision. The project copy omits command arguments and the rest of the
+log. This is historical evidence from a working tree. Recheck the current
+checkout before claiming it passes. The transcript has its own retention
+policy.
+
+## Choose a different lifetime
+
+| Selection | What the loop can save | Where it can be used |
 | --- | --- | --- |
-| `off` | The agent memory tool is absent. | The usual transcript, resume and curated memory files still work. |
-| `session` | A user decision or constraint, or an exact observation from a successful `read` call. | This transcript, including after compaction and resume. A fork has its own memory. |
-| `project` | Session records, plus durable user decisions and preferences useful in later work. | Project records are shared by runs with project memory enabled in the same local workspace and personal state directory. |
+| Standard TUI | Session decisions and read observations. | This transcript, including after resume. A fork has its own memory. |
+| Enrolled workspace | Session records plus explicit project decisions and supported check totals saved by the terminal. The model has read-only access to project keys and history. | New standard interactive sessions with the same workspace and personal state directory. |
+| `--agent-memory session` | Session records only, even in an enrolled workspace. | This transcript. |
+| `--agent-memory project` | Session records plus durable keys that the agent may write, subject to permissions. | Explicit project runs and enrolled readers in this workspace. Use `--memory-auto` to match keys in explicit project mode. |
+| `--agent-memory off` | No memory tool or automatic recall. | The usual transcript, resume and curated instruction files still work. |
 
-Choose `session` for a long investigation whose constraints will still matter
-after compaction. Choose `project` when independent runs need to share an
-agreement, especially when the next job can name the key. For a one-shot
-headless task with all its inputs in the prompt, the default `off` avoids the tool
-schema, instructions and any extra model turns.
+An explicit mode or the personal `agent_memory` setting overrides enrollment.
+Choose `"off"`, `"session"` or `"project"` in [configuration](configuration.md).
+To enable enrollment, leave `agent_memory` and `system` unset and keep
+`agent_memory` and `project_memory` out of `disabled_extensions`. You can
+always use `lmx agent-memory disable` with the same state directory.
+`--memory-access read-only` prevents edits and capture. Disabling enrollment
+leaves independently granted project keys available under explicit project
+mode. Use `off` to omit memory entirely.
+
+Headless `lmx run` and `lmx explain` default to `off`. Custom system prompts,
+the extension builder and replacement catalogs do not acquire the
+interactive default. Earlier sessions keep their previous access on
+resume. An older session cannot acquire enrollment just by reopening it.
+The separate `/memory` command still manages [startup instructions](#existing-memory-files-and-embedding-hosts).
 
 For example, “Use cart 17 for today's run” belongs to the session. “All press
 exports for this repository use quartz” can justify a project record.
@@ -74,14 +119,19 @@ This leaves the CLI modes above unchanged.
 
 ## Getting a memory back
 
-- **After compaction**, the extension can supply up to two current session
-  decisions whose sources have fallen out of view. Records carry their
+- **After compaction**, interactive recall checks whether one saved
+  decision matches the task. “Continue” can restore the only active
+  decision. Ambiguity leads to abstention. Records carry their
   original session, entry and revision. Read observations are available by
   explicit lookup. `/clear` ends automatic continuity for the cleared
   sources. Saved session records can still be explicitly recalled or forgotten.
-- **In a fresh project session**, the model can search excerpts by topic,
-  list keys and recall the ones it judges relevant. Listing keys keeps the saved passages out of
-  unrelated requests.
+- **In an enrolled session**, one planner checks missing session
+  decisions, then project keys, then approved history. Only one batch can
+  enter the request. A visible original needs no second copy. Summaries
+  that depend on managed sources cannot silently add a second quote.
+  Corrections and withdrawals also affect the earlier answers that relied
+  on those sources. Earlier dispatches cannot be recalled from a provider.
+  In explicit project mode the model can list, search and recall keys.
 - **For a known job**, give the invocation `--recall-key KEY`. Repeat the
   flag when the workflow needs several decisions. The complete requested
   set must resolve in the project grant and fit the input budget. Explicit
@@ -114,7 +164,9 @@ when keys are required. Supply keys again when starting a new invocation.
 The default added-input budget is 2,048 bytes for automatic session recall
 and 16,384 for explicit keys. `--memory-max-bytes` accepts 1 through 65,536.
 `--memory-timeout-ms` sets the selection and lookup deadline from 1 through
-10,000 ms (default 150, or 10,000 with `--memory-embedder`). The byte count includes citations and JSON escaping.
+10,000 ms. The default is 150 ms, 500 ms for enrolled projects and
+10,000 ms with `--memory-embedder`. The byte count includes citations
+and JSON escaping.
 Capture and lookup need no extra inference service. A tool call and
 subsequent turn consume the run's ordinary request budget.
 
@@ -146,7 +198,24 @@ list and per-key read permission before ranking, then re-reads selected
 revisions. A correction during ranking withholds the stale result.
 Search results are historical evidence and cannot support a new record.
 
-For a new task, explicitly enable passive project retrieval with
+The local matcher recognizes paths, qualified function names, arities and
+common spelling changes such as `LedgerWriter` and `ledger_writer`. A
+reviewed alias can help find the current quote under a previous name.
+Aliases never supply evidence. Automatic matching skips many requests for
+measurements, exceptions, live status or a different scope. It can still
+miss a paraphrase or retrieve a related fact that fails to answer the
+question. Use the original source to check.
+
+Enrolled projects check words automatically. When the same topic matches
+a project key and captured history, the terminal withholds both. A tie
+within either store also blocks automatic selection. Check
+`/agent-memory why`, compare the sources with `/agent-memory search project QUERY`
+and correct or forget the outdated record. Naming the exact key still
+selects that key. A project decision already visible in this conversation
+can block a competing key without being quoted again.
+
+For a run with explicit
+`--agent-memory project`, enable passive key retrieval with
 `--memory-auto`. It looks for one unambiguous decision using the current
 user's words. Exact recall flags and missing session decisions take
 priority. It skips transformed prompts, tool results and wholly external
@@ -157,17 +226,27 @@ would be wrong.
 
 ```sh
 lmx --agent-memory project --memory-auto
-lmx --agent-memory project --memory-embedder nomic-embed-text:v1.5
+lmx agent-memory search "publication format" --memory-embedder nomic-embed-text:v1.5
+lmx --memory-embedder nomic-embed-text:v1.5
 ```
 
-The second command permits agent searches to send the query and **all
-readable candidates** to an OpenAI-compatible embeddings endpoint at
-`127.0.0.1:11434`. Install the model separately, for example with
-`ollama pull nomic-embed-text:v1.5`. Trust the server and its logging
-and forwarding policy before enabling it. No automatic download, cloud
-fallback or persistent vector cache is involved. Combine the two flags
-only if you also want new task text used as a query. The host's ordinary
-model receives recalled evidence. Tool results remain in the transcript.
+The second command enables semantic search for that lookup. The third
+permits slash commands and model-initiated searches in an interactive
+session to use the same encoder. Both disclose the query and readable
+candidates to an OpenAI-compatible embeddings endpoint at `127.0.0.1:11434`.
+Install and trust the local service and model first. Check the service's
+logging and forwarding policy. No automatic download, cloud fallback or
+persistent vector cache is involved. Disable the flag to return to local
+word matching.
+
+Episode search combines word and vector matches, starting with words.
+The encoder can see the most recent 128 authorized candidates within
+the search filters and byte allowance. Readable keyed records can all
+be sent. Missing or late encoders leave word search available. A changed
+source can invalidate the result. Interactive automatic selection stays
+local. On an explicitly configured headless project run, combining
+`--memory-auto` and `--memory-embedder` also authorizes automatic key
+matching with the encoder. Tool results remain in the transcript.
 
 An embedded host can supply `embedder: Lemieux.Embeddings.local("all-minilm:22m")`
 or `Lemieux.Embeddings.new/2` with its own named callback. Pass
@@ -176,7 +255,7 @@ authorization and model identity. The callback receives `:query` and
 `:document` batches separately. The local adapter uses Nomic's search
 prefixes for `nomic-embed-text:v1.5`. Change the encoder ID if model
 weights or preprocessing change. The default minimum cosine for a
-semantic-only tool result is 0.30. Passive matching uses 0.75 and a
+semantic-only tool result is 0.30. Standalone AgentMemory automatic\nvector matching uses 0.75 and a
 0.10 lead over the runner-up. Treat these cutoffs as heuristics.
 
 Use [document retrieval](extensions.md#search-an-authorized-document-collection)
@@ -215,7 +294,13 @@ delivery attempts without copying conversation history.
 The TUI offers these commands while the extension is mounted:
 
 ```text
+/agent-memory why
 /agent-memory status session
+/agent-memory status project
+/agent-memory alias project @ID ENTRY_ID old name
+/agent-memory unalias project @ID ENTRY_ID
+/agent-memory replace project @ID ENTRY_ID Use amber for press exports.
+ /agent-memory forget project @ID NEW_ENTRY_ID
 /agent-memory set session cart Use cart 17 today.
 /agent-memory replace session cart ENTRY_ID Use cart 18 today.
 /agent-memory list session
@@ -239,7 +324,7 @@ lmx agent-memory forget export.format ENTRY_ID
 lmx agent-memory prune
 ```
 
-These commands run without inference. Use the entry ID printed by `list` or
+These management commands run locally. Only an explicitly enabled encoder adds inference to search. Use the entry ID printed by `list` or
 `show` so a correction made by a concurrent run is protected. A model can
 also correct a record by citing a new user decision and naming the previous
 entry ID. Forgetting removes the saved excerpt from future memory lookup.
@@ -264,6 +349,12 @@ writes from **all sources dated at or before cleanup**, including delayed
 deliveries. Finish pending captures first. Use a fresh source for subsequent
 corrections. Active decisions remain readable. This relies on the local
 clock and original, immutable timestamps.
+
+Captured project history has a separate limit of 512 revisions, including
+retired ones. `status` reports active records, used slots and space left.
+`prune` also reclaims retired prefixes of each writer's history. An earlier
+active entry can hold back cleanup for later entries in the same session.
+If capture fails, check capacity and storage before relying on a save.
 
 Project records live under the personal state directory, in
 `agent-memory/<workspace-hash>/`. The root of the current Git worktree
@@ -495,7 +586,7 @@ mix run examples/agents/standing/search_report.exs --local all-minilm:22m
 mix run examples/agents/standing/search_report.exs --local nomic-embed-text:v1.5
 ```
 
-One local macOS arm64 run gave these results. Automatic success counts the
+An earlier macOS arm64 run, before the code-aware matcher, gave these results. Automatic success counts the
 right evidence or a correct abstention. Explicit search counts answerable
 questions with the expected record in the first three results. The exact
 baseline recognizes a single literal dotted key in the prompt.
@@ -519,15 +610,75 @@ Measure on independent tasks before granting automatic recall.
 
 The [episode comparison](https://github.com/houllette/lemieux/blob/main/examples/agents/standing/MEASUREMENTS.md)
 uses separate histories with corrections, reconnects, delayed capture
-and withdrawal. In a held-out batch, local episodes supplied the right
-source on 8/12 answerable turns with one irrelevant insertion on the eight
-negatives. Scripted ranking gave no gain. Extracting keywords added one
-explicit top-three match, with no automatic gain. Both experiments remain
-offline examples. Neither runs in the agent.
+and withdrawal. With the current matcher, local episodes supplied the
+right source on 8/12 answerable validation turns and withheld all eight
+negatives. In the same fixture an installed on-device sentence encoder
+improved explicit top-three hits from 7/11 to 9/11. On a separate coding
+history, two reviewed aliases lifted automatic hits from 8/12 to 10/12.
+The four original paraphrase misses remain. These small scripted tests
+measure delivery and search, without establishing answer quality.
 
 ```sh
 mix run examples/agents/standing/search_report.exs --episodes --compare --output /tmp/comparison.json
 ```
+
+## Connect an application
+
+For the same session behavior in an embedding host, put the tool inside
+`Continuity`. Supervise the history store once per approved scope in the
+application. The scope must come from authenticated identity and workspace.
+The directory must be private. Resolve the current consent epoch and
+allowed operations on every read. The following sketch uses application
+callbacks for those decisions.
+
+```elixir
+alias Lemieux.Extensions.Continuity
+alias Lemieux.Memory.Episodes
+
+# In the host supervision tree, for one project
+children = [
+  {Lemieux.Supervisor, name: MyApp.AgentRuntime},
+  {Episodes.Local, name: MyApp.History, scope: project, path: private_directory}
+]
+
+reader = fn session_id ->
+  with {:ok, ^project, epoch} <- MyApp.Consent.project(session_id) do
+    Episodes.new(
+      backend: {Episodes.Local, MyApp.History},
+      scope: project,
+      epoch: epoch,
+      authorize: fn op, ref -> MyApp.Consent.read(session_id, project, epoch, op, ref) end,
+      ready: fn -> MyApp.Capture.caught_up?(project, epoch) end
+    )
+  end
+end
+
+policy = [
+  authorize: &MyApp.Consent.session/1,
+  agent_memory: [mode: :session],
+  focus: :local,
+  episodes: [reader: reader, mode: :both]
+]
+
+{:ok, equipped} = Lemieux.Harness.assemble(harness, [{Continuity, policy}])
+```
+
+`MyApp.Consent.session/1` returns `{:ok, session_scope, epoch, revision_or_nil}`
+or `:deny`. Keep these callbacks local. They cannot call the waiting
+session. Allow only approved `:search`, `:fetch`, `:references` and per-source
+`:read` operations. Use a separate writer grant to publish committed spans
+with `Episodes.put/3`. Recover the journal and reconcile all writer
+positions against the authoritative log before returning `true` from
+`:ready`. A synchronous host can omit `:ready`. Revoke reads while applying
+corrections or `Episodes.forget/2`. Rotate the epoch on permission changes.
+See [the capture and recovery contract](session-continuity.md#using-episodes).
+
+To enable semantic search, add an approved `:embedder` within `:episodes`
+and grant `:embed` only when that encoder may see the query and excerpts.
+Choose a `:timeout_ms` on the outer policy and nested tool for the local
+service. A denial leaves word matching available. A backend without the
+optional `candidates/3` callback also uses words. The grant still controls
+the final fetch. Search and fetch tools remain subject to tool policy.
 
 ## Alternative storage
 
@@ -535,3 +686,45 @@ For a durable grant replace `:directory` with `backend: {module, state}`.
 The [Relations adapter and migration example](https://github.com/houllette/lemieux_relations_memory)
 implement `Lemieux.Memory.Backend`. The existing directory and session
 formats are unchanged. No migration runs automatically.
+
+### Migrate a Relations installation
+
+Use the [adapter's migration guide](https://github.com/houllette/lemieux_relations_memory/blob/2acd27f42419a762a6bf13636d5aceb350a0fd73/README.md).
+Version 0.2 removes the old `{RelationsMemory, ...}` mount. Remove that
+mount from every reader and writer and drain earlier tasks before
+switching. Lemieux rejects loading the old injector alongside `Continuity`
+or `AgentMemory` in either order. Retire the old capture, passage, receipt
+and vector paths under your retention policy. No automatic import or
+deletion takes place. Recheck consent and authoritative source revisions
+before admitting evidence to a new index. Existing transactional keyed
+storage and the explicit migration helpers remain available.
+
+A host with approved relationships can use a separate graph partition
+to resolve current names, follow rename history and traverse dependencies
+or reverse impact. Give each partition one audience authorized to search
+the entire graph. Rebuild it under a new generation after a change. Block
+reads until it matches the current epoch and committed writer positions.
+Use `RelationsMemory.project/4` to create `index`, then attach its lookup
+to the reader from the host recipe.
+
+```elixir
+links = fn grant, query -> RelationsMemory.candidates(index, grant, query) end
+episodes = [reader: reader, mode: :both, relationships: links]
+policy = Keyword.put(policy, :episodes, episodes)
+{:ok, harness} = Lemieux.Harness.assemble(harness, [{Continuity, policy}])
+```
+
+The `episode_search` tool can now request `relation` and `subject`. For
+automatic lookup, a trusted host can replace `focus: :local` with a
+selector returning `{:episodes, %{relation: :impact, subject: "Runner",
+hops: 2}}` for a corresponding authenticated task. Keep ordinary prompts
+on the word path. Explicit searches for similar wording use the optional
+encoder. A relationship query cannot mix in text or time filters.
+
+The graph supplies only key and revision pairs. Lemieux rechecks the
+route and original sources for automatic delivery, applies one shared
+allowance, and verifies one `continuity.recall` receipt. A changed route
+withholds the whole batch. During rollback, turn off the relationship
+callback and preserve withdrawal history. Leave the old injector disabled.
+The [relationship comparison](https://github.com/houllette/lemieux/blob/main/examples/agents/standing/MEASUREMENTS.md#relationship-questions)
+includes a map-based control for hosts with a handful of links.

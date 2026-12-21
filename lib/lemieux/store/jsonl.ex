@@ -409,6 +409,29 @@ defmodule Lemieux.Store.JSONL do
     end
   end
 
+  # Claimants write beside a live lock before the exclusive link. A
+  # reader validating every file in that directory can see this name
+  # even while it owns the lock. Leave the contender's scratch file
+  # alone. It can disappear between listing the directory and lstat.
+  @doc false
+  @spec staged_lock?(lock :: map(), name :: String.t()) :: boolean()
+  def staged_lock?(%{path: path, token: token}, name) do
+    prefix = Path.basename(path) <> "."
+    size = byte_size(prefix)
+
+    with <<^prefix::binary-size(^size), suffix::binary>> <- name,
+         true <- byte_size(suffix) == byte_size(token),
+         true <- Regex.match?(~r/\A[A-Za-z0-9_-]+\z/, suffix) do
+      case File.lstat(path <> "." <> suffix) do
+        {:ok, %{type: :regular, links: 1}} -> true
+        {:error, :enoent} -> true
+        _ -> false
+      end
+    else
+      _ -> false
+    end
+  end
+
   defp remove_if_unchanged(path, current) do
     case read_holder(path) do
       {:ok, ^current} -> _ = File.rm(path)

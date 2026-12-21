@@ -3,7 +3,7 @@ defmodule Lemieux.Extensions.Continuity.Planner do
 
   alias Lemieux.Extensions.{AgentMemory, Retrieval, SourceMemory}
   alias Lemieux.Extensions.AgentMemory.Tool
-  alias Lemieux.Extensions.Continuity.{Delivery, EpisodeReader, Redaction}
+  alias Lemieux.Extensions.Continuity.{Delivery, EpisodeReader, LocalFocus, Redaction}
   alias Lemieux.Extensions.SourceMemory.Capture
   alias Lemieux.Memory
   alias Lemieux.Request
@@ -23,9 +23,17 @@ defmodule Lemieux.Extensions.Continuity.Planner do
     request = Redaction.audit(request)
     agent = policy.agent_memory
 
+    {request, agent} =
+      if agent && AgentMemory.withdrawn?(agent.tool) do
+        {%{request | tools: request.tools -- EpisodeReader.tools(policy)},
+         %{agent | automatic: false}}
+      else
+        {request, agent}
+      end
+
     cond do
       Retrieval.ordinary_turn?(ctx) ->
-        recall(prepare_agent(request, ctx, agent), ctx, policy)
+        recall(prepare_agent(request, ctx, agent), ctx, %{policy | agent_memory: agent})
 
       registered?(ctx, policy) ->
         with {:ok, prepared} <- recall(request, ctx, policy), do: hide_tools(prepared, policy)
@@ -83,7 +91,7 @@ defmodule Lemieux.Extensions.Continuity.Planner do
     offered = is_nil(agent) or agent.context_only or agent.tool in request.tools
 
     lookup = lookup(policy, ctx.session, ctx.session_id, ctx.committed_seq, visible)
-    reader = bound_lookup(policy, Map.take(ctx, [:session, :session_id]), lookup)
+    reader = bound_lookup(policy, Map.drop(ctx, [:original_entry?]), lookup)
     reason = if policy.keys == [], do: "active_task", else: "explicit_keys"
 
     SourceMemory.prepare(request, ctx,
@@ -94,7 +102,9 @@ defmodule Lemieux.Extensions.Continuity.Planner do
       max_bytes: policy.max_bytes,
       timeout_ms: policy.timeout_ms,
       bind: fn context -> bind(context, policy, offered) end,
-      select: fn _, context -> select(episodes, query, context, policy) end,
+      select: fn _, context ->
+        select(episodes, query, context, Map.put(policy, :visible, visible))
+      end,
       authorize: fn context -> grant(context, policy) end,
       lookup: reader
     )
@@ -184,7 +194,7 @@ defmodule Lemieux.Extensions.Continuity.Planner do
       workspace_revision: revision
     }
 
-    case focus(input, bound, policy) do
+    case focus(input, bound, policy, ctx) do
       {:episodes, _} when episodes == :removed ->
         :deny
 
@@ -194,6 +204,11 @@ defmodule Lemieux.Extensions.Continuity.Planner do
       {:episodes, filters} when is_map(filters) ->
         EpisodeReader.select(filters, ctx, policy, @namespace)
 
+      {:ok, keys, pins, %{project: _}} = result when policy.focus == :local ->
+        with :ok <- check_project(ctx, keys, pins),
+             :ok <- unambiguous(episodes, input, keys, ctx, policy),
+             do: result
+
       {:ok, _, _, _} ->
         :skip
 
@@ -202,22 +217,51 @@ defmodule Lemieux.Extensions.Continuity.Planner do
     end
   end
 
-  defp focus({:notification, event}, bound, policy) do
+  defp check_project(ctx, keys, pins) do
+    if ctx.retry && Retrieval.previous(ctx, @namespace) != {:ok, keys, pins},
+      do: {:error, :stale},
+      else: :ok
+  end
+
+  # Only a literal key disambiguates two authorized project sources.
+  # A topic may have plausible matches in both keys and captured history.
+  # A retry still has to prove that the previous key is uncontested.
+  defp unambiguous(:follow_up, _, _, _, _), do: :skip
+  defp unambiguous(:removed, _, _, _, _), do: :deny
+  defp unambiguous(:disabled, _, _, _, _), do: :ok
+
+  defp unambiguous(:available, {:ok, query}, [key], ctx, policy) do
+    if EpisodeReader.automatic?(policy.episodes) and String.downcase(String.trim(query)) != key,
+      do: EpisodeReader.uncontested(query, ctx, policy),
+      else: :ok
+  end
+
+  defp focus({:notification, event}, bound, policy, _) do
     case policy.episodes.trigger.(event, bound) do
       {:episodes, _} = response -> response
       _ -> :skip
     end
   end
 
-  defp focus({:ok, text}, _, %{focus: nil}), do: {:episodes, %{text: text}}
-  defp focus({:ok, text}, bound, policy), do: policy.focus.(text, bound)
+  defp focus({:ok, text}, _, %{focus: :local} = policy, ctx),
+    do: LocalFocus.select(text, ctx, policy.agent_memory)
 
-  defp bound_lookup(%{episodes: nil}, _, lookup), do: lookup
+  defp focus({:ok, text}, _, %{focus: nil}, _), do: {:episodes, %{text: text}}
+  defp focus({:ok, text}, bound, policy, _), do: policy.focus.(text, bound)
 
   defp bound_lookup(policy, ctx, lookup) do
     fn
-      scope, keys, revision, nil -> lookup.(scope, keys, revision)
-      scope, _, _, selected -> EpisodeReader.lookup(policy, ctx, scope, selected)
+      scope, keys, revision, nil ->
+        if policy.focus != :local or policy.keys != [] or
+             AgentMemory.permitted?(policy.agent_memory.tool, :session, keys, ctx),
+           do: lookup.(scope, keys, revision),
+           else: {:error, :unauthorized}
+
+      scope, keys, _, %{project: grant} ->
+        scoped(grant, scope, keys)
+
+      scope, _, _, selected ->
+        EpisodeReader.lookup(policy, ctx, scope, selected)
     end
   end
 
@@ -229,6 +273,10 @@ defmodule Lemieux.Extensions.Continuity.Planner do
       _ -> {:error, :stale}
     end
   end
+
+  # Local selection checks the matching tool's list and recall grants.
+  # Check the selected lifetime again at lookup.
+  defp grant(ctx, %{focus: :local, keys: []} = policy), do: policy.authorize.(ctx.session_id)
 
   defp grant(ctx, policy) do
     agent = policy.agent_memory

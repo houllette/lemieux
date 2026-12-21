@@ -34,7 +34,7 @@ for name in "$@"; do
         ;;
       relations_memory)
         repo=lemieux_relations_memory
-        revision=c95bd444834bbf44b90c1e0b29f1306387b114c7
+        revision=2acd27f42419a762a6bf13636d5aceb350a0fd73
         ;;
       hello)
         repo=lemieux_word_count
@@ -92,6 +92,12 @@ for name in "$@"; do
     fi
 
     case $name in
+      relations_memory)
+        mix format --check-formatted
+        mix compile --warnings-as-errors
+        mix test --warnings-as-errors
+        mix run "$root/examples/agents/standing/relationship_report.exs"
+        ;;
       computer_use)
         mix check
         ;;

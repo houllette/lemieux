@@ -3,26 +3,51 @@ defmodule Lemieux.Extensions.AgentMemory.Receipt do
   alias Lemieux.Entry
   alias Lemieux.Extensions.SourceMemory
 
-  @namespace "agent_memory.recall"
+  @namespaces ~w(agent_memory.recall continuity.recall)
   @success ~w(selected reused already_visible)
 
   @spec notice(entry :: Entry.t()) :: String.t() | nil
   def notice(%{
         type: :extension_state,
-        payload: %{"namespace" => @namespace, "value" => %{"outcome" => outcome}}
+        payload: %{"namespace" => ns, "value" => %{"outcome" => outcome}}
       })
-      when outcome in ~w(not_found unauthorized unavailable over_budget timeout conflict source_transformed stale retry_withheld capture_pending invalid_query),
+      when ns in @namespaces and
+             outcome in ~w(not_found unauthorized unavailable over_budget timeout conflict source_transformed stale retry_withheld capture_pending invalid_query),
       do: "Memory recall unavailable (#{outcome})."
 
+  def notice(%{
+        type: :extension_state,
+        payload: %{
+          "namespace" => "continuity.capture",
+          "value" => %{"status" => "saved", "id" => id}
+        }
+      }),
+      do: "Saved project memory @#{id}. Inspect with /agent-memory show project @#{id}."
+
+  def notice(%{type: :extension_state, payload: %{"namespace" => "continuity.capture"}}),
+    do: "Could not save project memory. Check /agent-memory status project."
+
   def notice(_entry), do: nil
+
+  @spec latest(entries :: [Entry.t()]) :: map() | nil
+  def latest(entries) do
+    case Enum.find(
+           Enum.reverse(entries),
+           &(&1.type == :extension_state and &1.payload["namespace"] in @namespaces)
+         ) do
+      nil -> nil
+      entry -> verify(entry.payload["value"], entries)
+    end
+  end
 
   @spec summary(mode :: atom(), entries :: [Entry.t()]) :: map()
   def summary(mode, entries) do
     snapshots = for %{type: :request, payload: p} <- entries, into: %{}, do: {p["id"], p}
 
     receipts =
-      for %{type: :extension_state, payload: %{"namespace" => @namespace, "value" => value}} <-
+      for %{type: :extension_state, payload: %{"namespace" => ns, "value" => value}} <-
             entries,
+          ns in @namespaces,
           do: verified(value, snapshots[value["request_id"]])
 
     summarize(mode, receipts, calls(entries))
@@ -55,7 +80,7 @@ defmodule Lemieux.Extensions.AgentMemory.Receipt do
       "receipts" =>
         Enum.map(
           receipts,
-          &Map.take(&1, ~w(request_id outcome required keys delivered added_bytes))
+          &Map.take(&1, ~w(request_id outcome required keys delivered added_bytes reason))
         )
     }
   end

@@ -272,5 +272,6 @@ using the release. Even a change in metadata order changes the digest.
   `lmx extension add lemieux_arcana_client@0.1.0` and `lmx extension doctor`.
   PostgreSQL credentials and ingestion stay with the server.
 - [Relations Memory](https://github.com/houllette/lemieux_relations_memory)
-  demonstrates host-owned native storage and source-backed recall.
-  The installed binary's default session memory needs no graph database.
+  provides host-owned keyed storage and graph lookup for Continuity.
+  [Remove the former injection hook](agent-memory.md#migrate-a-relations-installation)
+  when adopting the adapter. The installed binary needs no graph database.
