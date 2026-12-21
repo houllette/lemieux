@@ -1,5 +1,7 @@
 defmodule Lemieux.CLI.ProjectMemoryTest do
-  use ExUnit.Case, async: true
+  # stderr is a named device shared by the VM. An unrelated CLI refusal
+  # once landed inside the exact operator fallback warning under test.
+  use ExUnit.Case, async: false
   import ExUnit.CaptureIO
   import LemieuxTest.ContinuityFixtures, only: [say: 2, input: 1, injected: 1]
 
@@ -1456,9 +1458,11 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     refute status =~ @decision
     assert {:noreply, active} = TUI.handle_info(response, pending)
     assert UI.screen(active) =~ "1 of 1 indexed"
-    assert [{%ExRatatui.Widgets.Paragraph{} = text, rect} | _] = TUI.render(active, frame)
+    assert [{%ExRatatui.Widgets.Paragraph{text: lines}, rect} | _] = TUI.render(active, frame)
     assert rect.width <= frame.width
-    assert inspect(text) =~ "indexed"
+    visible = Enum.map_join(lines, "\n", fn line -> Enum.map_join(line.spans, & &1.content) end)
+    assert visible =~ "1 of 1 indexed"
+    refute visible =~ @decision
     stage = UI.type(active, "/agent-memory rei")
     assert UI.suggestions(stage).items == ["reindex", "reindex cancel"]
     cancel = stage |> UI.press("down") |> UI.press("tab")
