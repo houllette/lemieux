@@ -91,3 +91,41 @@ For each held-out project compare first-place and top-three counts against
 word search, preserve literal keys and require both sides of a conflict.
 Run once per local model with `--split holdout` after fixing this policy.
 Keep all holdout failures in the report. Future tuning needs fresh projects.
+
+## Reading the recorded comparison
+
+[results.jsonl](results.jsonl) contains the machine and revisions, then
+one block per project and encoder. Each block starts with the corpus
+and model digests, followed by the five method summaries. The last
+line records the separate controlled experiment. To repeat the local
+runs, use the commands above with `ERL_FLAGS='+S 4:4'` and the loopback
+server's `--port`. The Nomic encoder uses `search_query:` and
+`search_document:` prefixes. MiniLM receives the original strings.
+Neither encoder receives alias text as part of a document.
+
+- `hits` and `by_source` give first, top three and total. A duplicate
+  route is attributed to the fixture's labeled source. `other_first`
+  maps each missed first place to the returned ID or null. `misses`
+  lists top-three misses.
+- Each project includes one conflict and four unsupported questions.
+  `competing_pairs` counts conflicts with both sides retrieved.
+  `conflicts` also requires an explicit conflict outcome, which only
+  the combined ranker produces. `positive_conflicts` lists answerable
+  prompts where competing evidence was flagged. `unsupported_with_candidates`
+  counts deliberate lookups that returned any result.
+- `ms` gives nearest-rank p50 and p95 for all distinct prompts, including
+  reads, encoding, ranking and verification. Words use the CLI JSON path.
+  `bytes` is index size. `query_bytes` and `document_bytes` count text
+  bytes before model prefixes and HTTP encoding. `batches` counts document
+  calls during the build. The runner checks the query call count per prompt.
+  Cold build timings include model loading only if the server needs it.
+
+The combined policy met or beat both word controls at one and three
+on each held-out project for both models. The offline token hash control
+also met those floors on the holdout, but lost one top-three result to
+words with aliases on billing development (`due`). The full-journal
+diagnostic put all 16 targets first and matched the rebuilt index and
+all six post-change lookups. The separate tests in
+[RankingTest](../../lemieux/cli/project_memory/ranking_test.exs) cover
+denied sources, changed permissions and filtered citations. No prompts
+or results in this study were sent to a hosted model.
