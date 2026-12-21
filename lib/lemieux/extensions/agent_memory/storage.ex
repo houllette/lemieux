@@ -43,11 +43,15 @@ defmodule Lemieux.Extensions.AgentMemory.Storage do
         ) ::
           {:ok, row()} | {:error, term()}
   def put(target, origin, entry, key, excerpt, previous \\ nil, ttl_seconds \\ nil) do
-    with :ok <- valid_key(key),
-         {:ok, row} <- row(target, origin, entry, key, excerpt),
-         {:ok, row} <- expire(row, ttl_seconds) do
+    with {:ok, row} <- prepare(target, origin, entry, key, excerpt, ttl_seconds) do
       update(target, key, true, &record(&1, row, previous, &2))
     end
+  end
+
+  defp prepare(target, origin, entry, key, excerpt, ttl) do
+    with :ok <- valid_key(key),
+         {:ok, row} <- row(target, origin, entry, key, excerpt),
+         do: expire(row, ttl)
   end
 
   @doc "Creates an explicit operator decision with a fresh citation. Corrections require the current ID."
@@ -69,6 +73,42 @@ defmodule Lemieux.Extensions.AgentMemory.Storage do
 
     entry = Entry.new(:user, %{"text" => text}, meta: %{"origin" => "operator"})
     put(target, origin, entry, key, text, previous, ttl)
+  end
+
+  # When a project grant can be revoked independently of a key, the
+  # local grant check and the entry-ID check belong under the same lock.
+  # This check must only read local metadata and never call a service.
+  @doc false
+  @spec edit_project(
+          directory :: Path.t(),
+          key :: String.t(),
+          change :: tuple(),
+          current? :: (-> boolean())
+        ) ::
+          {:ok, map()} | {:error, term()}
+  def edit_project(dir, key, {:set, text, previous, ttl}, current?) do
+    entry = Entry.new(:user, %{"text" => text}, meta: %{"origin" => "operator"})
+
+    with {:ok, row} <- prepare({:project, dir}, "operator", entry, key, text, ttl),
+         {:ok, result} <-
+           Project.update(dir, key, true, checked(current?, &record(&1, row, previous, &2))) do
+      {:ok, Map.delete(result, "excerpt")}
+    end
+  end
+
+  def edit_project(dir, key, {:forget, id}, current?) do
+    change = checked(current?, fn slot, _ -> withdraw(slot, id) end)
+
+    with :ok <- valid_key(key),
+         true <- id?(id) or {:error, :invalid_source},
+         :ok <- Project.update(dir, key, false, change),
+         do: {:ok, %{"forgotten" => key}}
+  end
+
+  defp checked(current?, change) do
+    fn slot, floor ->
+      if current?.(), do: change.(slot, floor), else: {:error, :unauthorized}
+    end
   end
 
   defp expire(row, nil), do: {:ok, row}
@@ -116,11 +156,15 @@ defmodule Lemieux.Extensions.AgentMemory.Storage do
   @doc "Returns the current records in key order. The tool controls its display budget."
   @spec list(target :: target()) :: {:ok, [row()]} | {:error, term()}
   def list(target) do
-    with {:ok, slots} <- slots(target) do
-      now = System.os_time(:second)
-      rows = for %{"active" => row} <- slots, live?(row, now), do: row
-      {:ok, Enum.sort_by(rows, & &1["key"])}
-    end
+    with {:ok, slots} <- slots(target), do: {:ok, active(slots)}
+  end
+
+  @doc false
+  @spec active(slots :: [map()]) :: [row()]
+  def active(slots) do
+    now = System.os_time(:second)
+    rows = for %{"active" => row} <- slots, live?(row, now), do: row
+    Enum.sort_by(rows, & &1["key"])
   end
 
   @doc "Reports key capacity and retired revisions without disclosing excerpts."

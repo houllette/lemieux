@@ -63,7 +63,9 @@ example at this checkout and restores the original lockfile afterwards.
 ## Independent extensions
 
 [Relations memory](https://github.com/houllette/lemieux_relations_memory)
-demonstrates passive recall and migrations in an embedded host.
+provides keyed storage, migration and relationship lookup for an
+embedded host. The [offline comparison](agents/standing/MEASUREMENTS.md#relationship-questions)
+checks the native index against aliases and reverse links.
 [Arcana](https://github.com/houllette/lemieux_arcana) serves authorized
 documents over MCP or in process. Its [small client](https://github.com/houllette/lemieux_arcana/tree/main/client)
 adds automatic lookup to a package-aware lmx after an explicit grant.

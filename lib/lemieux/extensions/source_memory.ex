@@ -14,7 +14,9 @@ defmodule Lemieux.Extensions.SourceMemory do
       A selector ranking authorized candidates may return
       `{:ok, keys, revisions}` to pin one source digest per key in order.
       The lookup still runs under current authority. A changed revision
-      withholds the whole batch.
+      withholds the whole batch. Continuity can also record an abstention
+      with a reason and a local suggestion's fingerprint. That fingerprint
+      cannot authorize a read, supply context or satisfy a required key.
     * `:authorize` receives the context plus `:memory_keys` and `:recall_trigger`.
       Return `{:ok, scope, grant_epoch, workspace_revision_or_nil}` only when
       the caller may see **all** requested keys in that scope. Scope and epoch
@@ -77,7 +79,7 @@ defmodule Lemieux.Extensions.SourceMemory do
   @behaviour Lemieux.Extension
   alias Lemieux.{Contract, Entry, Harness, RequestSnapshot, Session}
   alias Lemieux.Extensions.SourceMemory.Index
-  alias Lemieux.Memory.Episodes.Evidence
+  alias Lemieux.Memory.Episodes.{Event, Evidence}
   alias Lemieux.RepositoryContext.Worker
 
   @namespace "source_memory"
@@ -224,6 +226,12 @@ defmodule Lemieux.Extensions.SourceMemory do
       outcome = pin_selection(outcome, selection)
       {Map.put(outcome, "keys", Enum.map(records, & &1["key"])), proposed, visible}
     else
+      {:abstain, reason, semantic, proposal} ->
+        {outcome, nil} = empty(reason)
+        audit = Map.put(outcome, "semantic", Atom.to_string(semantic))
+        audit = if proposal, do: Map.put(audit, "proposal_sha256", proposal), else: audit
+        {audit, nil, []}
+
       {:error, reason} ->
         {outcome, nil} = empty(reason)
         {outcome, nil, []}
@@ -352,6 +360,18 @@ defmodule Lemieux.Extensions.SourceMemory do
 
   defp pin_visible(receipt, _, _, _), do: receipt
 
+  defp pin_selection(receipt, %{support: support} = selection)
+       when support in [:exact, :words, :alias, :corroborated],
+       do:
+         pin_selection(
+           Map.put(receipt, "support", Atom.to_string(support)),
+           Map.delete(selection, :support)
+         )
+
+  defp pin_selection(receipt, %{via: via} = selection)
+       when via in ["project", "graph", "episode"],
+       do: pin_selection(Map.put(receipt, "via", via), Map.delete(selection, :via))
+
   defp pin_selection(receipt, %{query_sha256: digest}),
     do: Map.put(receipt, "query_sha256", digest)
 
@@ -406,9 +426,31 @@ defmodule Lemieux.Extensions.SourceMemory do
          :ok <- check_pins(pins, records) do
       # Only the query digest participates in retry. Keep the host's
       # opaque backend handle and other selection data inside this worker.
-      audit = if selected, do: Map.take(selected, [:query_sha256])
+      audit = if selected, do: Map.take(selected, [:query_sha256, :via, :support])
       {:ok, grant_digest(context.session_id, grant), records, audit}
     else
+      # A local proposal carries no read capability. Never put candidates in
+      # "sources", where a retry could mistake them for delivered evidence.
+      {:abstain, outcome, :proposed, digest} = decision when outcome in [:review, :unsupported] ->
+        if Event.digest?(digest), do: decision, else: {:error, :invalid_evidence}
+
+      {:abstain, outcome, state, nil} = decision
+      when outcome in [:unsupported, :miss] and
+             state in [
+               :miss,
+               :conflict,
+               :indexing,
+               :timeout,
+               :unavailable,
+               :disabled,
+               :incompatible,
+               :skipped
+             ] ->
+        decision
+
+      {:abstain, _, _, _} ->
+        {:error, :invalid_evidence}
+
       :skip ->
         {:error, :unqualified}
 
@@ -420,6 +462,8 @@ defmodule Lemieux.Extensions.SourceMemory do
              :unauthorized,
              :not_found,
              :conflict,
+             :visible,
+             :ambiguous,
              :stale,
              :invalid_query,
              :invalid_evidence,

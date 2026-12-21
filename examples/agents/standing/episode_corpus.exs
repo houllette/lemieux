@@ -5,9 +5,27 @@ defmodule Standing.EpisodeCorpus do
   @seed 315
   @tuesday ~U[2026-11-03 12:00:00Z]
 
+  @spec aliases() :: map()
+  def aliases, do: %{"ledger" => "Bookkeeper", "decoder" => "OldGateway.parse/2"}
+
+  @spec approve_aliases(context :: map()) :: :ok | list()
+  def approve_aliases(%{mode: mode, writer: writer}) when mode in [:aliases, :combined] do
+    for {id, name} <- aliases() do
+      {:ok, [pin]} = Lemieux.Memory.Episodes.search(writer, %{id: id})
+
+      {:ok, _} =
+        Lemieux.Memory.Episodes.summarize(writer, pin["episode_revision"], %{
+          text: name,
+          generator: "operator-alias-v1"
+        })
+    end
+  end
+
+  def approve_aliases(_), do: :ok
+
   # Freeze the chronological event stream and labels independently of any
   # policy. The ranker receives only authorized spans and the question.
-  @spec build(split :: :development | :validation, size :: pos_integer()) :: map()
+  @spec build(split :: :development | :validation | :coding, size :: pos_integer()) :: map()
   def build(split, size) when size in 12..120 do
     {facts, questions} = corpus(split)
 
@@ -114,6 +132,44 @@ defmodule Standing.EpisodeCorpus do
        {:live, "Is the database online now?", nil},
        {:contrast, "Export profile statistics", nil},
        {:other, "What did a different project choose?", nil}
+     ]}
+  end
+
+  # Independent coding scenarios for the local search comparison. Retired
+  # names are maintained separately, outside the ranking implementation.
+  defp corpus(:coding) do
+    {[
+       {"queue", "Use the quartz profile in lib/orders/queue.ex for job 17."},
+       {"ledger", "LedgerWriter posts adjustments in one database transaction."},
+       {"templates", "Store compiled templates in the shared build directory."},
+       {"payments", "Retry payments with randomized delays."},
+       {"decoder", "Api.Client.decode/2 accepts only UTF-8 bytes."},
+       {"stdout", "Route invoice exports through the daily runner."},
+       {"archive", "Route invoice exports through the monthly runner."},
+       {"restricted", "The release console uses vault-red."},
+       {"withdrawn", "Temporary mirror address was pearl-zero."},
+       {"repair", "Checkout tests verified after isolating the fixture."}
+     ],
+     [
+       {:correction, "Which profile in lib/orders/queue.ex?", "queue"},
+       {:correction, "job 17 queue profile", "queue"},
+       {:fact, "ledger_writer adjustments", "ledger"},
+       {:fact, "Where are compiled templates?", "templates"},
+       {:fact, "How do we retry payments?", "payments"},
+       {:fact, "Api.Client.decode/2 bytes", "decoder"},
+       {:alias, "Bookkeeper adjustments", "ledger"},
+       {:alias, "OldGateway.parse/2", "decoder"},
+       {:paraphrase, "Where do the prebuilt views go?", "templates"},
+       {:paraphrase, "How should we space out failed charges?", "payments"},
+       {:temporal, "Tuesday checkout tests verified", "repair"},
+       {:ambiguous, "Route invoice exports", nil},
+       {:unrelated, "Api.Client.decode/3 bytes", nil},
+       {:denied, "release console", nil},
+       {:deleted, "temporary mirror address", nil},
+       {:switch, "lib/refunds/queue.ex profile", nil},
+       {:live, "Checkout tests status now", nil},
+       {:contrast, "LedgerWriter adjustments statistics", nil},
+       {:other, "Which queue profile for job 18?", nil}
      ]}
   end
 

@@ -158,6 +158,34 @@ defmodule Lemieux.Extensions.AgentMemory.StorageTest do
              Storage.put(target, "writer", updated, "key.1", "new decision")
   end
 
+  test "one unreadable slot vetoes the whole parallel inventory", %{tmp_dir: dir} do
+    path = Path.join(dir, "mémoire partagée")
+    target = {:project, path}
+    source = user("a verified decision")
+    keys = Enum.map(1..33, &"key.#{&1}")
+
+    for key <- keys do
+      assert {:ok, _} = Storage.put(target, "writer", source, key, "decision")
+    end
+
+    assert {:ok, rows} = Storage.list(target)
+    assert Enum.map(rows, & &1["key"]) == Enum.sort(keys)
+
+    # Preserve the exact bytes, filename and digest. Following the link
+    # or dropping a failed batch would return a plausible inventory.
+    [file | _] = Path.wildcard(Path.join(path, "*.json"))
+    saved = Path.join(dir, "saved")
+    File.rename!(file, saved)
+    File.ln_s!(saved, file)
+    assert {:error, :invalid_document} = Storage.list(target)
+    File.rm!(file)
+    File.rename!(saved, file)
+    File.chmod!(file, 0o640)
+    assert {:error, :invalid_document} = Storage.list(target)
+    File.chmod!(file, 0o600)
+    assert {:ok, ^rows} = Storage.list(target)
+  end
+
   test "invalid spans, key and ineligible origins cannot write persistent records", %{
     tmp_dir: dir
   } do

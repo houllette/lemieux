@@ -641,10 +641,13 @@ same composition contract, without requiring the tuning/evaluation lane.
 
 ### Recall a cited decision in a fresh session
 
-An embedding host can mount the [Relations memory experiment](https://github.com/houllette/lemieux_relations_memory)
-to capture approved transcript entries and retrieve current, cited decisions
-from its authorized project graph. The example exercises corrections, forks,
-provider retries and revocation with a tool-free scripted provider.
+Mount [Continuity](session-continuity.md#using-episodes) once and pass
+`agent_memory: [mode: :session]` and `focus: :local` for the interactive
+selection policy. Supply a reader for approved project history. Hosts with
+[Relations storage or a relationship index](agent-memory.md#migrate-a-relations-installation)
+can keep their backend or propose exact references for a typed lookup.
+Remove any old `RelationsMemory` mount before switching. Only Continuity
+selects and delivers evidence.
 
 ### Search an authorized document collection
 

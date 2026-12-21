@@ -186,6 +186,20 @@ defmodule Lemieux.Store.JSONL do
     end
   end
 
+  # Observation only. Taking a claim just to test availability can turn
+  # away the very writer whose progress a caller wants to inspect.
+  @doc false
+  @spec claimed?(state :: map(), id :: String.t()) :: boolean()
+  def claimed?(state, id) do
+    with {:ok, path} <- lock_path(state, id),
+         {:ok, %{type: :regular, size: size}} when size <= 4096 <- File.lstat(path),
+         {:ok, holder} <- read_holder(path) do
+      live?(holder)
+    else
+      _ -> false
+    end
+  end
+
   @doc """
   Releases a lock `lock/2` returned.
 
@@ -406,6 +420,29 @@ defmodule Lemieux.Store.JSONL do
 
       _ = File.rm(temporary)
       result
+    end
+  end
+
+  # Claimants write beside a live lock before the exclusive link. A
+  # reader validating every file in that directory can see this name
+  # even while it owns the lock. Leave the contender's scratch file
+  # alone. It can disappear between listing the directory and lstat.
+  @doc false
+  @spec staged_lock?(lock :: map(), name :: String.t()) :: boolean()
+  def staged_lock?(%{path: path, token: token}, name) do
+    prefix = Path.basename(path) <> "."
+    size = byte_size(prefix)
+
+    with <<^prefix::binary-size(^size), suffix::binary>> <- name,
+         true <- byte_size(suffix) == byte_size(token),
+         true <- Regex.match?(~r/\A[A-Za-z0-9_-]+\z/, suffix) do
+      case File.lstat(path <> "." <> suffix) do
+        {:ok, %{type: :regular, links: 1}} -> true
+        {:error, :enoent} -> true
+        _ -> false
+      end
+    else
+      _ -> false
     end
   end
 

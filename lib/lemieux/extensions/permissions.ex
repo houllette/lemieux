@@ -361,10 +361,18 @@ defmodule Lemieux.Extensions.Permissions do
   """
   @spec check(state :: state(), call :: map(), context :: map()) :: Lemieux.Hooks.answer()
   def check(state, call, context) do
+    descriptor = Map.get(context, :tool_descriptor) || %{}
+    reading = reading?(descriptor, call)
+
+    # A read already satisfies both allow branches. The remembered file
+    # contains only additional allows, so it cannot affect this decision.
+    # Still evaluate every refusal and question for every candidate. Never
+    # cache mutable rules across calls that can depend on them.
     facts = %{
-      descriptor: Map.get(context, :tool_descriptor) || %{},
+      descriptor: descriptor,
+      reading: reading,
       mode: mode(state.handle),
-      allow: state.allow ++ remembered_rules(state.handle)
+      allow: if(reading, do: [], else: state.allow ++ remembered_rules(state.handle))
     }
 
     # The precedence, in three stages that each decide or pass: refusals
@@ -395,7 +403,7 @@ defmodule Lemieux.Extensions.Permissions do
   end
 
   defp permitted_read_only?(call, context, facts),
-    do: reading?(facts.descriptor, call) or Rule.covers?(facts.allow, call, context)
+    do: facts.reading or Rule.covers?(facts.allow, call, context)
 
   defp insisted(state, call, context, facts) do
     cond do
@@ -415,7 +423,7 @@ defmodule Lemieux.Extensions.Permissions do
 
   defp allowance(_state, call, context, facts) do
     cond do
-      reading?(facts.descriptor, call) -> :allow
+      facts.reading -> :allow
       Rule.covers?(facts.allow, call, context) -> :allow
       sandboxed_auto?(context, facts) -> :allow
       facts.mode in [:auto, :accept_edits] and accepted_edit?(facts.descriptor, call) -> :allow

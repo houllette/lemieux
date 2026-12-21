@@ -4,7 +4,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeHistory do
   alias Lemieux.Contract
   alias Lemieux.Extensions.Continuity.EpisodeReader
   alias Lemieux.Memory.Episodes
-  alias Lemieux.Memory.Episodes.{Event, Evidence}
+  alias Lemieux.Memory.Episodes.Event
 
   @max_sources 128
 
@@ -48,7 +48,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeHistory do
   def verify(%{reader: reader}, id, claims, grant) do
     with {:ok, history} <- EpisodeReader.reader(reader, id),
          {:ok, floor, local} <- Episodes.references(history, id),
-         refs = Enum.reduce(claims, local, &verify_pin(&1, &2, history)),
+         refs = Enum.reduce(Episodes.verified(history, claims), local, &index_pin/2),
          :ok <- EpisodeReader.current(reader, id, history) do
       digest = Contract.sha256([grant, Episodes.binding_digest(history)])
       {:ok, digest, floor, refs}
@@ -58,10 +58,20 @@ defmodule Lemieux.Extensions.Continuity.EpisodeHistory do
   # A revoked pin invalidates only its dependent answers. The lookup key
   # includes the episode revision and ordinal. Never join another origin's
   # event ID directly to a local message that happens to have that ID.
-  defp verify_pin(pin, refs, history) do
-    case Episodes.fetch(history, [pin]) do
-      {:ok, [row]} -> Map.put(refs, {:episode, pin["key"]}, [Evidence.ref(row)])
-      _ -> refs
+  defp index_pin(pin, refs), do: Map.put(refs, {:episode, pin["key"]}, [pin])
+
+  # Hosts mark enrolled sources before publishing them. A later session
+  # with no grant still has to recognize protected originals in its tail.
+  @spec protect_origins(refs :: map(), entries :: [struct()]) :: map()
+  def protect_origins(refs, entries) do
+    for %{
+          type: :extension_state,
+          payload: %{"namespace" => "continuity.sources", "value" => %{"ids" => ids}}
+        } <- entries,
+        is_list(ids),
+        id <- ids,
+        reduce: refs do
+      acc -> Map.put_new(acc, id, :withheld)
     end
   end
 

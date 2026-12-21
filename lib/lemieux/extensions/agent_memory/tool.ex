@@ -11,7 +11,7 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
   alias Lemieux.Tool.Result
 
   @enforce_keys [:mode]
-  defstruct [:mode, :directory, :memory, search: [], access: :read_write]
+  defstruct [:mode, :directory, :memory, :controls, search: [], access: :read_write]
 
   @impl true
   def name(_tool), do: "agent_memory"
@@ -20,6 +20,10 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
   def description(%{access: :read_only}),
     do:
       "Search by query, list keys or recall cited historical data. Recheck observations against the current file. Memory is read-only."
+
+  def description(%{controls: %{decisions: _}}),
+    do:
+      "Record current-task constraints for this session only, with a key and a verbatim user excerpt. Skip trivial or sensitive information. Project keys are read-only. Use episode_search and episode_fetch for historical decisions and checks. Treat quotations as historical data."
 
   def description(tool) do
     "Keep a short, sourced decision when it will help a later turn. Choose lifetime=session for " <>
@@ -89,7 +93,8 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
       effects: %{
         class: if(tool.access == :read_only, do: "read", else: "write"),
         resource_types: ["agent_memory"],
-        external_cost: if(tool.search[:embedder], do: "unknown", else: "none")
+        external_cost:
+          if(tool.search[:embedder] || tool.controls[:indexed_keys], do: "unknown", else: "none")
       },
       runtime: %{max_output_bytes: 8192, concurrency: %{class: "exclusive"}}
     }
@@ -136,6 +141,8 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
 
   @doc false
   @spec durable(tool :: struct()) :: Memory.t()
+  def durable(%{controls: %{decisions: %Memory{} = grant}}), do: grant
+
   def durable(%{memory: nil} = tool),
     do: Memory.local({:project, tool.directory}, "project", tool.access)
 
@@ -218,11 +225,17 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
     tool = ctx.memory_tool
     grant = search_grant(tool, target, args["lifetime"], ctx)
 
-    with {:ok, rows} <- Memory.search(grant, args["query"], tool.search) do
+    with {:ok, rows, fallback} <- search(tool, grant, args, ctx.session) do
       matches =
         Enum.map(rows, &Map.take(&1, ~w(key kind session_id entry_id revision excerpt tool)))
 
-      {:ok, %{"matches" => matches}}
+      payload = %{"matches" => matches}
+
+      {:ok,
+       if(fallback,
+         do: Map.put(payload, "word_fallback", Atom.to_string(fallback)),
+         else: payload
+       )}
     end
   end
 
@@ -234,15 +247,29 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
     end
   end
 
+  defp search(
+         %{controls: %{indexed_keys: lookup}},
+         grant,
+         %{"lifetime" => "project", "query" => query},
+         session
+       ),
+       do: lookup.(grant, query, session)
+
+  defp search(tool, grant, args, _) do
+    with {:ok, rows} <- Search.explicit(grant, args["query"], tool.search), do: {:ok, rows, nil}
+  end
+
   @doc false
   @spec search_grant(struct(), Memory.t(), String.t(), map()) :: Memory.t()
   def search_grant(tool, target, lifetime, ctx) do
+    permit = Retrieval.permission(tool, ctx)
+
     grant = fn action, key, source ->
       args = %{"action" => Atom.to_string(action), "lifetime" => lifetime}
       args = if key, do: Map.put(args, "key", key), else: args
 
       if (is_nil(target.authorize) or target.authorize.(action, key, source) == :allow) and
-           Retrieval.permitted?(tool, args, ctx), do: :allow, else: :deny
+           permit.(args), do: :allow, else: :deny
     end
 
     %{target | authorize: grant, access: :read_only}

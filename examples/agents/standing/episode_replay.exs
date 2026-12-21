@@ -87,7 +87,9 @@ defmodule Standing.EpisodeReplay do
 
         {explicit_us, keys} =
           if kind == :ordinary and reader do
-            :timer.tc(fn -> explicit(reader, filters, selection, c.corpus.events) end)
+            :timer.tc(fn ->
+              explicit(reader, filters, selection, c.corpus.events, c[:embedder])
+            end)
           else
             {0, nil}
           end
@@ -138,17 +140,19 @@ defmodule Standing.EpisodeReplay do
   defp namespace(:agent), do: "agent_memory.recall"
   defp namespace(_), do: "continuity.recall"
 
-  defp explicit(%Memory{} = m, filters, _, events) do
+  defp explicit(%Memory{} = m, filters, _, events, _) do
     {:ok, rows} = Memory.search(m, filters.text, timeout_ms: 10_000, limit: 3)
     EpisodeAudit.verify!(rows, events)
   end
 
-  defp explicit(%Episodes{} = grant, filters, selection, events) do
+  defp explicit(%Episodes{} = grant, filters, selection, events, encoder) do
     pins =
       if selection do
         selection.explicit
       else
-        {:ok, refs} = Episodes.search(grant, filters, limit: 3)
+        {:ok, refs} =
+          Episodes.search(grant, filters, limit: 3, embedder: encoder, timeout_ms: 10_000)
+
         refs
       end
 

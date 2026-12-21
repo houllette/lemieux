@@ -131,8 +131,15 @@ existing model-selected tool. Separate mounts are rejected in either order.
 Session keys resolve against the captured index when configured, otherwise
 against session memory. An explicit project batch inside `:agent_memory`
 is exclusive with top-level keys and takes priority over focus. A combined
-mount keeps the stricter budgets and the tool's access checks. Automatic
-project search remains a separate AgentMemory configuration. For a project
+mount keeps the stricter budgets and the tool's access checks.
+
+The standard TUI supplies `focus: :local` with a nested memory tool.
+That policy can restore one matching decision after a cut or the only
+active decision on explicit continuation. With no matching checkpoint it
+can try authorized project keys when `automatic_recall: true`, then approved
+history. A visible checkpoint, ambiguous session match or task switch
+ends automatic selection. Local focus reads session keys directly and
+cannot be combined with a passive `:capture` index. For a project
 tool already offered by the host, the validity worker can recheck up to
 eight recent tool citations with exact reads under the existing durable
 grant. These checks share the projection deadline. Keep the grant callbacks
@@ -213,7 +220,7 @@ removes the extension returns to the original projection semantics, including
 historical summaries. Clear the context or start a fresh session before a
 rollback if that history cannot be disclosed.
 
-Keep CLI defaults, existing `index:` and `approve:` callers and the version 1
+Keep headless defaults, existing `index:` and `approve:` callers and the version 1
 `Memory.Backend.transact/3` document unchanged. Its transaction serializes a
 bounded scope document, with 32 session or 128 durable keys, 512 bytes per
 quote and 64 revisions per key. A growing collection of episodes would
@@ -377,7 +384,16 @@ can select a unique episode directly. Explicit search orders matches
 by coverage, then recency, retaining source order on ties. Search hints
 from `Episodes.summarize/3` require permission for every contributing
 source. The hint has its own revision and generator. Its words never
-supply the quote.
+supply the quote. Local word search includes code paths, module names
+and arities. The automatic path abstains on mismatched identifiers,
+numbers and common status, exception and measurement questions.
+
+For explicit lookups an approved `:embedder` and a separate `:embed` grant
+can suggest matches with different wording. A host can supply
+`:relationships` for structured queries about names and dependencies.
+The [host recipe](agent-memory.md#connect-an-application) shows both
+options and the [Relations migration](agent-memory.md#migrate-a-relations-installation).
+Both use the same evidence checks.
 
 - `:automatic` exposes neither tool. Use `:tool` for explicit reads only
   or `:both` for both paths. Normal tool policy governs search and fetch

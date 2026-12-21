@@ -76,6 +76,19 @@ defmodule Lemieux.EmbeddingsTest do
     end
   end
 
+  test "a batch must identify every input once before binding a vector to its revision" do
+    for indices <- [[0, 0], [0, 2], [1, nil], ["0", "1"]] do
+      port =
+        server(fn _, _, _, _ ->
+          rows = Enum.map(indices, &%{"index" => &1, "embedding" => [1]})
+          %{status: 200, headers: [], body: JSON.encode!(%{"data" => rows})}
+        end)
+
+      assert {:error, :unavailable} =
+               Embeddings.embed(Embeddings.local("fixture", port), :document, ["one", "two"])
+    end
+  end
+
   test "model identity and vector shape are bounded" do
     for model <- ["", "https://example.com", "x:cloud", "some-cloud", "a/b", "a\n", nil] do
       assert_raise ArgumentError, fn -> Embeddings.local(model) end

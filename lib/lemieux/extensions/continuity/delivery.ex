@@ -68,9 +68,9 @@ defmodule Lemieux.Extensions.Continuity.Delivery do
 
   defp check_episodes(%{reader: reader}, id, pins) do
     with {:ok, history} <- EpisodeReader.reader(reader, id),
-         valid = Enum.filter(pins, &match?({:ok, [_]}, Episodes.fetch(history, [&1]))),
+         valid = Episodes.verified(history, pins),
          :ok <- EpisodeReader.current(reader, id, history),
-         do: {:ok, valid}
+         do: {:ok, Enum.map(valid, &Map.take(&1, ~w(key revision)))}
   end
 
   defp check_episodes(_, _, _), do: :error

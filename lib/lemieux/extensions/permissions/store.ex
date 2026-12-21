@@ -9,8 +9,9 @@ defmodule Lemieux.Extensions.Permissions.Store do
   not follow a person into the next checkout — and is not written into the
   checkout, where it would be committed or read by somebody else's agent.
 
-  The file is read on every decision rather than cached. A decision is one
-  tool call, the file is a few hundred bytes, and a cache would need an owner
+  The file is read on every decision that can depend on a remembered
+  allowance. Reads already allowed by the tool descriptor still go through
+  deny and ask rules. The file is small and a cache would need an owner
   process and an invalidation story for the second session in the same
   repository. Writes go to a temporary file renamed into place, so a reader
   never sees half a file; two sessions remembering at the same instant can

@@ -91,6 +91,10 @@ What you would expect from a coding agent is here too:
 - **Any model.** Anthropic, OpenAI, Google Gemini, any other ReqLLM provider,
   or a local Ollama model that can call tools; `/model` and `/provider`
   switch at any time.
+- **Cited memory.** After a long task is summarized, `lmx` can recover a
+  relevant decision. Type `/agent-memory why` to see its source.
+  [Enable project memory](docs/agent-memory.md#remember-work-across-sessions)
+  to carry approved decisions and test totals into new sessions.
 - **It checks its own work.** After a turn that edits files, `lmx` runs your
   project's check (`make test`, `mix test`, `npm test`, `cargo test`,
   `pytest` and others) and gives the model up to two more tries if it fails.

@@ -1292,10 +1292,12 @@ defmodule Lemieux.Session do
   Reads the current user entry and subsequent tool results that match an
   audited message in the latest ordinary dispatch. Request hooks nominate
   sources with `:audit_entry_ids`; a later transform or removal withholds
-  the original. Reads stop at a fork or clear.
+  the original. Reads stop at a fork or clear. If `required_tools` is
+  supplied all those tool names must also have survived final dispatch.
   """
-  @spec audited_input_entries(session :: session()) :: [Entry.t()]
-  def audited_input_entries(session), do: GenServer.call(session, :audited_input_entries)
+  @spec audited_input_entries(session :: session(), required_tools :: [String.t()]) :: [Entry.t()]
+  def audited_input_entries(session, required_tools \\ []),
+    do: GenServer.call(session, {:audited_input_entries, required_tools})
 
   @doc """
   IDs of sessions whose prefixes this session inherited, oldest first.

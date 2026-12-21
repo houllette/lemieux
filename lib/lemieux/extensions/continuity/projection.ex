@@ -2,6 +2,7 @@ defmodule Lemieux.Extensions.Continuity.Projection do
   @moduledoc false
 
   alias Lemieux.{Contract, Entry, RequestSnapshot}
+  alias Lemieux.Extensions.AgentMemory
   alias Lemieux.Extensions.AgentMemory.Tool
   alias Lemieux.Extensions.Continuity.{Delivery, Dependencies, EpisodeHistory, Redaction}
   alias Lemieux.Extensions.SourceMemory
@@ -44,7 +45,11 @@ defmodule Lemieux.Extensions.Continuity.Projection do
            authorized(policy, context, project, claims),
          {:ok, refs} <- Dependencies.collect(recent, context.session_id, captured) do
       refs = EpisodeHistory.prune(refs, recent, floor)
-      recheck = policy[:episodes] || match?({%{promotion: %{}}, _}, project)
+      refs = EpisodeHistory.protect_origins(refs, current)
+
+      refs = withhold(refs, policy)
+
+      recheck = policy[:episodes] || project
       check = if recheck && context[:purpose] == :request, do: recall_grant
       view = %{base | refs: refs, grant: grant, check: check}
       {previous, summaries} = history(entries, view)
@@ -55,6 +60,9 @@ defmodule Lemieux.Extensions.Continuity.Projection do
       _unavailable -> base
     end
   end
+
+  defp withhold(refs, %{withhold: true}), do: Map.new(refs, fn {id, _} -> {id, :withheld} end)
+  defp withhold(refs, _), do: refs
 
   # Expiry or refusal to retain a span must not erase the user's current
   # instruction on its first dispatch. A retry and a summarizer both have
@@ -71,10 +79,17 @@ defmodule Lemieux.Extensions.Continuity.Projection do
 
   defp authorized(policy, %{session_id: id, through: through}, project, claims) do
     %{capture: capture, authorize: authorize, timeout_ms: timeout} = policy
-    episodes = policy[:episodes]
 
     Worker.run(
       fn ->
+        # The stock host marks every enrolled original before publication.
+        # After revocation, project nothing from that grant. The markers,
+        # original requests and citations still protect dependent answers
+        # without dropping unrelated messages or fresh session checkpoints.
+        episodes =
+          unless AgentMemory.withdrawn?(policy.agent_memory && policy.agent_memory.tool),
+            do: policy[:episodes]
+
         with {:ok, scope, epoch, revision} = binding <- authorize.(id),
              true <- SourceMemory.valid_grant?(binding),
              {:ok, refs} <- captured(capture, id, through, scope, revision),
@@ -104,7 +119,7 @@ defmodule Lemieux.Extensions.Continuity.Projection do
   # excerpt. An older reference outside the bound cannot verify a result.
   defp project_claims(%{tool: %{mode: :project} = tool, keys: keys}, recent) do
     memory = Tool.durable(tool)
-    explicit = if memory.promotion, do: keys, else: []
+    explicit = keys
 
     claims =
       recent
@@ -122,6 +137,18 @@ defmodule Lemieux.Extensions.Continuity.Projection do
   defp current_history?(%{type: :fork}), do: false
   defp current_history?(%{type: :compaction, payload: %{"summary" => nil}}), do: false
   defp current_history?(_), do: true
+
+  defp project_rows(
+         %{
+           type: :extension_state,
+           payload: %{
+             "namespace" => "continuity.recall",
+             "value" => %{"via" => "project", "sources" => sources}
+           }
+         },
+         _
+       )
+       when is_list(sources), do: sources
 
   defp project_rows(
          %{

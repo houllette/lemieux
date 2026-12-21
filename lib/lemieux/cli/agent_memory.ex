@@ -3,12 +3,15 @@ defmodule Lemieux.CLI.AgentMemory do
 
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Options
+  alias Lemieux.CLI.ProjectMemory
+  alias Lemieux.CLI.ProjectMemory.{Automatic, Encoder, RequestedFact, Search}
   alias Lemieux.Conversation.Command
   alias Lemieux.Embeddings
   alias Lemieux.Environment.{Local, Sandbox}
-  alias Lemieux.Extensions.AgentMemory
+  alias Lemieux.Extensions.{AgentMemory, Continuity}
   alias Lemieux.Extensions.SourceMemory.Index
   alias Lemieux.Extensions.Workspace.Containment
+  alias Lemieux.Harness
   alias Lemieux.Tools
 
   @modes %{"off" => :off, "session" => :session, "project" => :project}
@@ -25,6 +28,7 @@ defmodule Lemieux.CLI.AgentMemory do
 
     with {:ok, mode} <- Map.fetch(@modes, name),
          :ok <- check_options(parsed),
+         :ok <- Encoder.flags(parsed),
          :ok <- check_search(parsed, mode),
          :ok <- check_keys(mode, keys) do
       {:ok, mode}
@@ -43,7 +47,7 @@ defmodule Lemieux.CLI.AgentMemory do
     required = Keyword.get_values(given, :require_recall_key)
 
     cond do
-      Keyword.take(given, Options.memory_flags()) == [] ->
+      Keyword.take(given, Options.memory_flags() -- [:memory_search]) == [] ->
         {:ok, %{"mode" => "off"}}
 
       given[:memory_auto] || given[:memory_embedder] ->
@@ -131,6 +135,210 @@ defmodule Lemieux.CLI.AgentMemory do
   @spec spec(options :: struct(), opts :: keyword(), context :: map(), profile? :: boolean()) ::
           {:ok, Lemieux.Extension.spec() | nil} | {:error, String.t()}
   def spec(options, opts, context, profile?) do
+    with {:ok, {AgentMemory, agent} = spec} <- equipment(options, opts, context, profile?) do
+      if managed?(context) or (options.host.interactive_memory and context.new?) do
+        managed(options, context, agent, opts)
+      else
+        {:ok, spec}
+      end
+    end
+  end
+
+  defp managed(options, context, agent, opts) do
+    with {:ok, controls} <- controls(options, context) do
+      episode = controls && controls[:policy]
+
+      encoder = Encoder.resolve(options.config, options.given, episode, opts)
+      episodes = if episode, do: episode_options(episode, agent[:embedder], encoder)
+      agent = Keyword.put(agent, :controls, indexed(controls, encoder, opts))
+
+      agent =
+        if episode,
+          do:
+            Keyword.merge(agent,
+              mode: :project,
+              directory: episode.directory,
+              automatic_recall: true,
+              timeout_ms: enrolled_timeout(options, agent)
+            ),
+          else: agent
+
+      # The CLI exposes one budget for the whole handoff, including the
+      # nested tool. Leave both defaults intact when the flag was omitted.
+      plan = [
+        authorize: &session_grant/1,
+        focus: :local,
+        episodes: episodes,
+        timeout_ms: agent[:timeout_ms],
+        agent_memory: agent
+      ]
+
+      {:ok, {Continuity, Keyword.merge(plan, budget(agent))}}
+    end
+  end
+
+  defp indexed(controls, nil, _), do: controls
+
+  defp indexed(controls, encoder, opts) do
+    lookup = fn grant, text, session ->
+      Search.keys(%{encoder | session: session}, grant, text)
+    end
+
+    runtime = Keyword.get(opts, :supervisor, Lemieux.Supervisor)
+    controls = Map.merge(controls, %{encoder: encoder, indexed_keys: lookup, runtime: runtime})
+
+    if encoder.mode == "auto" do
+      Map.merge(controls, %{
+        eligible?: &Automatic.eligible?/1,
+        session_supported?: &Automatic.session_supported?/2,
+        automatic_keys: key_reader(controls),
+        automatic_search: &Automatic.select(encoder, &1, &2)
+      })
+    else
+      controls
+    end
+  end
+
+  # Batch only the stock enrollment grant we issued. A host-supplied
+  # replacement may impose further conditions on individual keys.
+  defp key_reader(%{policy: policy, decisions: issued}) do
+    fn
+      ^issued, narrow -> Automatic.keys(policy, narrow)
+      _, _ -> {:error, :unauthorized}
+    end
+  end
+
+  defp episode_options(policy, embedder, encoder) do
+    permitted = not is_nil(encoder) or not is_nil(embedder)
+
+    [
+      mode: :both,
+      embedder: embedder,
+      indexed_search: encoder && history_search(encoder),
+      search_timeout_ms: encoder && encoder.timeout_ms,
+      reader: fn _ -> ProjectMemory.grant(policy, :read, permitted) end
+    ]
+  end
+
+  defp history_search(encoder) do
+    # Keep room inside the tool deadline for a fresh lexical fallback.
+    bounded = %{encoder | timeout_ms: max(1, div(3 * encoder.timeout_ms, 4))}
+
+    fn grant, filters, session ->
+      Search.history(%{bounded | session: session}, grant, filters)
+    end
+  end
+
+  defp budget(agent), do: if(agent[:max_bytes], do: [max_bytes: agent[:max_bytes]], else: [])
+
+  # A full private journal is verified separately for projection, selection,
+  # fetch and final delivery. Keep an explicit host deadline authoritative.
+  defp enrolled_timeout(options, agent) do
+    if options.given[:memory_timeout_ms],
+      do: agent[:timeout_ms],
+      else: max(500, agent[:timeout_ms])
+  end
+
+  # Enrollment is a local TUI default for new sessions. It cannot widen an
+  # older session, an explicit lifetime, a profile or an unattended invocation.
+  defp controls(options, context) do
+    state = options.host.state_dir
+
+    if state && controls?(options) && local?(context[:environment]) &&
+         Index.disk_supported?() do
+      path = directory(state, context.cwd)
+
+      cond do
+        Containment.inside?(Containment.real_path(context.cwd), Path.dirname(path)) -> {:ok, nil}
+        enroll?(context) -> consent(path)
+        true -> {:ok, %{directory: path, enabled: false}}
+      end
+    else
+      {:ok, nil}
+    end
+  end
+
+  defp controls?(options) do
+    options.host.interactive_memory and is_nil(options.given[:agent_memory]) and
+      enrollment_allowed?(options.config)
+  end
+
+  @spec enrollment_allowed?(config :: Config.t()) :: boolean()
+  def enrollment_allowed?(config) do
+    disabled = Config.get(config, "disabled_extensions", [])
+
+    is_nil(Config.get(config, "agent_memory")) and is_nil(Config.get(config, "system")) and
+      "project_memory" not in disabled and "agent_memory" not in disabled
+  end
+
+  defp enroll?(context) do
+    context.new? or
+      (inspect(ProjectMemory.Capture) in recorded_extensions(context) and
+         same_project?(context.recorded, workspace(context.cwd)))
+  end
+
+  defp consent(path) do
+    case ProjectMemory.enrollment(path) do
+      {:ok, policy} ->
+        {:ok,
+         %{
+           directory: path,
+           enabled: true,
+           policy: policy,
+           current?: fn -> ProjectMemory.current?(policy) end,
+           quote_supported?: &RequestedFact.supported?/2,
+           decisions: ProjectMemory.decisions(policy)
+         }}
+
+      :off ->
+        {:ok, %{directory: path, enabled: false}}
+
+      _ ->
+        {:error,
+         "Project memory is unreadable. Check its permissions or use --agent-memory session."}
+    end
+  end
+
+  @spec capture(spec :: Lemieux.Extension.spec() | nil) :: Lemieux.Extension.spec() | nil
+  def capture({Continuity, opts}) do
+    agent = opts[:agent_memory]
+
+    if policy = agent[:controls][:policy],
+      do: {ProjectMemory.Capture, policy: policy, access: agent[:access]}
+  end
+
+  def capture(_), do: nil
+
+  defp session_grant(id), do: {:ok, id, "lmx-session-v1", nil}
+
+  defp managed?(%{new?: true}), do: false
+  defp managed?(context), do: inspect(Continuity) in recorded_extensions(context)
+
+  defp recorded_extensions(context),
+    do: get_in(context.recorded, ["harness_assembly", "extensions"]) || []
+
+  # Equipment must precede catalog restrictions. Protect the final summarizer
+  # even when a later host extension replaced the original strategy. Removing
+  # tools on resume must not expose a withdrawn quote in the saved summary.
+  @spec protect(harness :: Harness.t(), spec :: Lemieux.Extension.spec() | nil, context :: map()) ::
+          Harness.t()
+  def protect(harness, {Continuity, opts}, _) do
+    {:ok, policy} = Continuity.init(opts)
+    Continuity.protect(harness, policy)
+  end
+
+  def protect(harness, nil, context) do
+    if managed?(context) do
+      {:ok, policy} = Continuity.init(authorize: &session_grant/1)
+      Continuity.protect(harness, Map.put(policy, :withhold, true))
+    else
+      harness
+    end
+  end
+
+  def protect(harness, _, _), do: harness
+
+  defp equipment(options, opts, context, profile?) do
     mode = Map.get(options.host, :agent_memory, :off)
 
     given =
@@ -167,9 +375,9 @@ defmodule Lemieux.CLI.AgentMemory do
 
   # Never widen a pre-memory or deliberately disabled session on upgrade.
   # An explicit grant can still opt in when the stock catalog is intact.
-  defp implicit_resume?(options, %{new?: false, recorded: recorded}) do
+  defp implicit_resume?(options, %{new?: false} = context) do
     is_nil(options.given[:agent_memory]) and is_nil(Config.get(options.config, "agent_memory")) and
-      inspect(AgentMemory) not in (get_in(recorded, ["harness_assembly", "extensions"]) || [])
+      not managed?(context) and inspect(AgentMemory) not in recorded_extensions(context)
   end
 
   defp implicit_resume?(_, _), do: false
@@ -232,6 +440,11 @@ defmodule Lemieux.CLI.AgentMemory do
 
   @doc false
   @spec storage_directory(extension :: Lemieux.Extension.spec() | nil) :: Path.t() | nil
+  def storage_directory({Continuity, opts}) do
+    agent = opts[:agent_memory]
+    agent[:directory] || agent[:controls][:policy][:directory]
+  end
+
   def storage_directory({AgentMemory, opts}), do: opts[:directory]
   def storage_directory(nil), do: nil
 
@@ -250,11 +463,9 @@ defmodule Lemieux.CLI.AgentMemory do
 
   @doc false
   @spec storage_root(extension :: Lemieux.Extension.spec() | nil) :: Path.t() | nil
-  def storage_root({AgentMemory, opts}) do
-    if dir = opts[:directory], do: Path.dirname(dir)
+  def storage_root(spec) do
+    if dir = storage_directory(spec), do: Path.dirname(dir)
   end
-
-  def storage_root(nil), do: nil
 
   # A shared config directory cannot be masked as a whole. Plan the mask
   # during preparation, so explain and the TUI see the same policy. Create

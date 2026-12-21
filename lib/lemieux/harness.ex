@@ -314,6 +314,8 @@ defmodule Lemieux.Harness do
       {module, opts} = normalize(extension)
 
       with :ok <- extension?(module),
+           exclusions = exclusions(module),
+           :ok <- compatible(harness.applied, inspect(module), exclusions),
            {:ok, state} <- init(module, opts) do
         updated = apply_extension(harness, module, state)
 
@@ -324,7 +326,8 @@ defmodule Lemieux.Harness do
             module,
             state,
             changed_fields(harness, updated),
-            ownership(harness, updated)
+            ownership(harness, updated),
+            exclusions
           )}}
       else
         {:error, reason} -> {:halt, {:error, {module, reason}}}
@@ -344,6 +347,21 @@ defmodule Lemieux.Harness do
     if Code.ensure_loaded?(module) and function_exported?(module, :apply, 2),
       do: :ok,
       else: {:error, :not_an_extension}
+  end
+
+  defp exclusions(module) do
+    if function_exported?(module, :incompatible_extensions, 0),
+      do: module.incompatible_extensions(),
+      else: []
+  end
+
+  defp compatible(applied, name, exclusions) do
+    conflict =
+      Enum.find(applied, fn prior ->
+        prior["module"] in exclusions or name in Map.get(prior, "incompatible_extensions", [])
+      end)
+
+    if conflict, do: {:error, {:incompatible_extension, conflict["module"]}}, else: :ok
   end
 
   defp init(module, opts) do
@@ -384,7 +402,7 @@ defmodule Lemieux.Harness do
       )
       |> Enum.map(&Atom.to_string/1)
 
-  defp record(harness, module, state, changes, ownership) do
+  defp record(harness, module, state, changes, ownership, exclusions) do
     described = describe(module, state)
 
     active? =
@@ -401,6 +419,9 @@ defmodule Lemieux.Harness do
       "inactive_reason" =>
         if(not active?, do: Map.get(described, "inactive_reason", "no_effective_contribution"))
     }
+
+    entry =
+      if exclusions == [], do: entry, else: Map.put(entry, "incompatible_extensions", exclusions)
 
     %{harness | applied: harness.applied ++ [entry]}
   end

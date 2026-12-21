@@ -78,16 +78,26 @@ defmodule Lemieux.Extensions.Retrieval do
   # authorize different arguments than the ones we are about to use.
   @doc "Require an unchanged allow decision with no interactive approval."
   @spec permitted?(tool :: struct(), arguments :: map(), context :: map()) :: boolean()
-  def permitted?(tool, args, ctx) do
-    call = %{id: "recall-" <> Lemieux.ID.generate(), name: Tool.name(tool), arguments: args}
+  def permitted?(tool, args, ctx), do: permission(tool, ctx).(args)
 
-    context =
-      Map.merge(ctx, %{
-        approval_mode: :deny,
-        call_id: call.id,
-        tool_descriptor: Descriptor.to_map(Tool.descriptor(tool))
-      })
+  # The descriptor and effective wave context are fixed for this reader.
+  # A large journal can need hundreds of *independent* policy decisions.
+  # Share only the descriptor. Every check gets a new call ID and runs
+  # the hooks again, including after an encoder returns.
+  @doc false
+  @spec permission(tool :: struct(), context :: map()) :: (map() -> boolean())
+  def permission(tool, ctx) do
+    name = Tool.name(tool)
+    prefix = "recall-" <> Lemieux.ID.generate() <> "-"
+    descriptor = Descriptor.to_map(Tool.descriptor(tool))
+    context = Map.merge(ctx, %{approval_mode: :deny, tool_descriptor: descriptor})
 
-    Hooks.before_tool_call(context.hooks, call, context) == {:ok, args}
+    fn args ->
+      id = prefix <> Integer.to_string(System.unique_integer([:positive]))
+      call = %{id: id, name: name, arguments: args}
+
+      Hooks.before_tool_call(context.hooks, call, Map.put(context, :call_id, call.id)) ==
+        {:ok, args}
+    end
   end
 end

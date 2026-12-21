@@ -93,6 +93,25 @@ defmodule Lemieux.CLI.HelpTest do
       end
     end
 
+    test "agent-memory explains enrollment and local search in both help paths" do
+      text = topic("agent-memory")
+      assert Help.command("agent-memory") == {:ok, text}
+      assert Help.footer() =~ "agent-memory"
+      assert text =~ "Project decision:"
+      assert text =~ "configured"
+      assert text =~ "/agent-memory why"
+      assert text =~ "/agent-memory suggestion"
+      assert text =~ "/agent-memory reindex cancel"
+      assert text =~ "without inference"
+      assert text =~ "--memory-embedder"
+      assert text =~ "--no-memory-search"
+      assert text =~ "memory_search"
+      assert text =~ "agent queries"
+      assert text =~ "eligible interactive prompts"
+      assert text =~ "Choose search"
+      assert text =~ "set KEY TEXT"
+    end
+
     test "options is the full flag list, research flags excepted" do
       options = topic("options")
 

@@ -632,6 +632,12 @@ defmodule Lemieux.Hooks do
   @doc """
   Runs host-native request preparation hooks in order.
 
+  An input-dependent hook can return `{:defer, finish}` to see the request
+  after all ordinary rewrites. Its one-argument function runs once in the
+  same task and returns `{:ok, request}` or `{:deny, reason}`. Only one
+  hook can require the last position. A denial cancels deferred work, and
+  mandatory entry checks still run on the result.
+
   This is intentionally a request-to-request seam rather than a second agent
   loop. It lets an embedder add fresh context, change the system text or
   choose tools for one turn while provider translation and tool approval stay
@@ -669,22 +675,44 @@ defmodule Lemieux.Hooks do
 
     hooks
     |> Keyword.get_values(:prepare_next_turn)
-    |> Enum.reduce_while({:ok, request, %{}}, fn hook, {:ok, current, required} ->
+    |> Enum.reduce_while({:ok, request, %{}, nil}, fn hook, {:ok, current, required, last} ->
       case hook.(current, context) do
+        {:defer, finish} when is_function(finish, 1) and is_nil(last) ->
+          {:cont, {:ok, current, required, finish}}
+
+        {:defer, finish} when is_function(finish, 1) ->
+          {:halt, {:deny, "multiple request hooks require the final position"}}
+
         {:ok, %Lemieux.Request{} = rewritten} ->
-          # A later hook can rebuild the context from scratch. Keep prior
-          # delivery requirements outside its mutable request copy.
-          digests = Map.get(rewritten.context, :required_entry_digests, %{})
-          {:cont, {:ok, rewritten, Map.merge(digests, required)}}
+          {:cont, {:ok, rewritten, requirements(rewritten, required), last}}
 
         {:deny, reason} when is_binary(reason) ->
           {:halt, {:deny, reason}}
       end
     end)
-    |> verify_required()
+    |> finish_preparation()
   end
 
-  defp verify_required({:deny, _} = denial), do: denial
+  # A later hook can rebuild the context from scratch. Keep prior
+  # delivery requirements outside its mutable request copy.
+  defp requirements(request, required),
+    do: Map.merge(Map.get(request.context, :required_entry_digests, %{}), required)
+
+  defp finish_preparation({:deny, _} = denial), do: denial
+
+  defp finish_preparation({:ok, request, required, nil}),
+    do: verify_required({:ok, request, required})
+
+  defp finish_preparation({:ok, request, required, finish}) do
+    case finish.(request) do
+      {:ok, %Lemieux.Request{} = final} ->
+        verify_required({:ok, final, requirements(final, required)})
+
+      {:deny, reason} when is_binary(reason) ->
+        {:deny, reason}
+    end
+  end
+
   defp verify_required({:ok, request, required}) when map_size(required) == 0, do: {:ok, request}
 
   defp verify_required({:ok, request, required}) do

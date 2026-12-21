@@ -151,6 +151,7 @@ defmodule Lemieux.CLI.Options do
           continue: boolean(),
           project_mcp_trusted: boolean(),
           agent_memory: :off | :session | :project,
+          interactive_memory: boolean(),
           permission_mode: String.t() | nil,
           sandbox: boolean() | nil,
           mouse: boolean()
@@ -227,6 +228,7 @@ defmodule Lemieux.CLI.Options do
       continue: false,
       project_mcp_trusted: false,
       agent_memory: :off,
+      interactive_memory: false,
       permission_mode: nil,
       sandbox: nil,
       mouse: true
@@ -284,6 +286,7 @@ defmodule Lemieux.CLI.Options do
     memory_access: :string,
     memory_auto: :boolean,
     memory_embedder: :string,
+    memory_search: :boolean,
     memory_max_bytes: :integer,
     memory_timeout_ms: :integer
   ]
@@ -346,7 +349,11 @@ defmodule Lemieux.CLI.Options do
        %__MODULE__{
          config: %{config | limits: limits},
          model: inference[:model],
-         host: Map.put(host(parsed, inference, config), :agent_memory, memory),
+         host:
+           Map.merge(host(parsed, inference, config), %{
+             agent_memory: memory,
+             interactive_memory: command == :tui
+           }),
          ixway: inference[:ixway],
          base_url: inference[:base_url],
          system: parsed[:system] || Config.get(config, "system"),

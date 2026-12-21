@@ -9,24 +9,71 @@ API.
 
 ## Unreleased
 
+- [Automatic project recall](docs/agent-memory.md#automatic-project-recall)
+  checks the quotation for the requested detail, including arguments,
+  flags, output, paths and formats. Plain project search shows one result
+  for two routes to the same source. `/agent-memory why` distinguishes
+  an ineligible prompt (`unqualified`) from an unavailable service.
+  JSON clients matching exact outcome strings should accept this value.
+- [Full-journal measurements](docs/agent-memory.md#qualifying-automatic-quotes)
+  now count completed local lookups separately from timeouts. A second
+  trial found both local encoders useful for search. Neither qualified
+  for automatic insertion of semantic suggestions.
+
+- Check [local memory status and repair an index](docs/agent-memory.md#check-and-repair-the-index)
+  with `lmx agent-memory status` and `lmx agent-memory reindex`. Configured
+  status checks metadata without inference. Its JSON `memory_search.effective`
+  reports `words` until a current index is available. Use `mode` for the
+  selected policy. In the terminal, `/agent-memory why` shows verified
+  delivery and `/agent-memory suggestion` opens a local match for review.
+
+- [Local encoder qualification](docs/agent-memory.md#qualifying-automatic-quotes)
+  covers eight new projects, including 328 unsupported questions. Nomic
+  and MiniLM improve explicit search. Automatic semantic suggestions
+  stay local because both proposed policies produced unsupported quotes.
+
+- Choose a trusted local Ollama model once with
+  [`memory_search`](docs/agent-memory.md#configure-local-project-search).
+  Enrolled projects can index readable decisions privately and combine
+  word and vector matches in deliberate searches. Saved rules and captured
+  decisions now [rank together](docs/agent-memory.md#how-project-search-ranks-results).
+  An exact key still wins, and the same quote appears once. Use
+  `--no-memory-search` for a run with words alone.
+- **Configured memory now checks eligible interactive prompts.** In enrolled
+  workspaces, the default `auto` mode can send your question to the local
+  encoder. Choose `search` to limit query encoding to explicit lookups.
+  [Automatic recall](docs/agent-memory.md#automatic-project-recall) checks
+  that a decision supports the requested fact. Semantic suggestions stay
+  local. Use `/agent-memory why` to see what reached the model.
+
 - The [offline host example and migration guide](docs/memory-adoption.md)
   show how to opt into cross-session recall, verify delivery and roll back
   while preserving withdrawals. Existing decisions need no conversion.
 - The [offline episode report](docs/agent-memory.md#measuring-retrieval-across-sessions)
   measures which citations reach a scripted provider across sessions.
-  Optional ranking and keyword extraction remain experiments.
+  Optional background ranking and keyword extraction remain experiments.
+- New standard interactive sessions use [one memory planner](docs/agent-memory.md).
+  It restores a matching decision after compaction. `/agent-memory why`
+  explains what reached the model. Use `lmx agent-memory enable` for
+  explicit project decisions and verified check totals in future sessions.
+  Existing sessions and headless defaults retain their access.
+- Local search recognizes code identifiers and reviewed aliases. Explicit
+  episode searches can use an authorized encoder. The optional Relations
+  adapter provides storage and relationship lookup. [Remove the old
+  injector](docs/agent-memory.md#migrate-a-relations-installation) before
+  combining it with the new planner.
 - Hosts can [promote a reviewed episode](docs/agent-memory.md#promote-an-approved-episode)
   to a durable decision and check its source on later reads. This is
   opt-in. Enroll the scope in a private link journal and use the returned
-  grant throughout. Existing v1 documents and CLI defaults are unchanged.
+  grant throughout. Existing v1 documents remain readable.
 - Embedding hosts can opt into [episodes](docs/session-continuity.md#using-episodes)
   to recover approved quotes and historical outcomes in a fresh session.
   Search and expansion work offline. Existing memory documents, capture
-  options and CLI defaults need no migration.
+  options and keyed decisions need no migration.
 - Embedding hosts can opt into [session continuity](docs/session-continuity.md)
   to capture approved spans, recover exact citations after compaction and
   withdraw evidence from later requests, summaries and retries. Existing
-  sessions and CLI defaults keep their current behavior unless opted in.
+  sessions keep their previous grants on resume.
 - The progress guard checks suspected cycles for useful work. A tool-free
   review can allow up to three more requests within the existing budgets.
   [Review limits](docs/embedding.md#what-the-loop-says-and-when-it-stops)

@@ -146,6 +146,7 @@ defmodule Lemieux.CLI.Runtime do
   alias Lemieux.CLI.Limits
   alias Lemieux.CLI.OAuth
   alias Lemieux.CLI.Options
+  alias Lemieux.CLI.ProjectMemory.Indexer
   alias Lemieux.CLI.ProviderMux
   alias Lemieux.CLI.Routes
   alias Lemieux.CLI.Runtime.Assembly
@@ -441,6 +442,7 @@ defmodule Lemieux.CLI.Runtime do
 
       harness = constrain(harness, opts)
       memory = extensions[:agent_memory] || extensions[:definition_memory]
+      harness = AgentMemory.protect(harness, memory, context)
       memory_root = AgentMemory.storage_root(memory)
       harness = %{harness | environment: AgentMemory.hide(harness.environment, memory_root)}
       harness = %{harness | disabled_tools: harness.disabled_tools || recorded["disabled_tools"]}
@@ -516,6 +518,7 @@ defmodule Lemieux.CLI.Runtime do
   defp start_watches({:ok, session}, opts) do
     case Watches.start(session, opts) do
       :ok ->
+        Indexer.start(session, opts)
         {:ok, session}
 
       {:error, _reason} = error ->
@@ -963,6 +966,7 @@ defmodule Lemieux.CLI.Runtime do
        |> Enum.concat(Enum.map(loaded, &{:loaded, &1.spec}))
        |> Enum.concat(checkpoints: checkpoints(options, context))
        |> Enum.concat(capture: capture(options, context, profile?))
+       |> Enum.concat(project_memory: AgentMemory.capture(memory))
        |> Enum.concat(workflow: Lemieux.Extensions.Workflow)
        |> Enum.concat(watches: Watches.spec(options, opts, restricted?))
        |> Enum.concat(

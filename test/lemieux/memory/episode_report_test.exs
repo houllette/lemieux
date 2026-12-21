@@ -43,7 +43,10 @@ defmodule Lemieux.Memory.EpisodeReportTest do
       assert runs.episodes.quality.correction_hits > 0
       assert runs.episodes.quality.top3_hits >= runs.episodes.quality.hits - 1
       assert runs.episodes.quality.stale == 0
-      assert runs.episodes.quality.false_recalls == 1
+      assert runs.episodes.quality.false_recalls == 0
+      assert runs.episodes.quality.abstentions == runs.episodes.quality.negative
+      assert runs.episodes.quality.hits >= 8
+      assert runs.episodes.quality.correction_hits == 2
       assert Enum.find(runs.episodes.controls, &(&1.kind == :backoff)).first == ["parcel"]
       assert Enum.all?(runs.episodes.controls, &(&1.delivered == []))
       assert runs.episodes.quality.citations == runs.episodes.quality.verified
@@ -105,6 +108,44 @@ defmodule Lemieux.Memory.EpisodeReportTest do
 
       assert run.background.ranked_questions == 0
     end
+  end
+
+  @tag capture_log: true, timeout: :timer.minutes(3)
+  test "coding recall uses reviewed aliases only for discovery and withholds wrong overloads and projects",
+       c do
+    report =
+      EpisodeReport.run(c.tmp_dir,
+        sizes: [12],
+        splits: [:coding],
+        modes: [:episodes, :aliases],
+        prepare: &EpisodeCorpus.approve_aliases/1
+      )
+
+    [cold, warm, reviewed, reopened] = report.runs
+    assert cold.quality == warm.quality
+    assert reviewed.quality == reopened.quality
+    assert cold.quality.hits >= 8
+    assert cold.quality.top3_hits >= 9
+    assert reviewed.quality.hits >= 10
+
+    for run <- report.runs do
+      assert run.quality.abstentions == 8
+      assert run.quality.false_recalls == 0
+      assert run.quality.correction_hits == 2
+      assert run.quality.citations == run.quality.verified
+      assert run.quality.stale == 0
+      assert run.calls.hosted == 0
+    end
+
+    assert for(%{kind: :alias} = row <- reviewed.outcomes, do: row.delivered) == [
+             ["ledger"],
+             ["decoder"]
+           ]
+
+    assert %{"runs" => [first | _]} =
+             report |> EpisodeReport.compact() |> IO.iodata_to_binary() |> JSON.decode!()
+
+    refute Map.has_key?(first, "outcomes")
   end
 
   test "a forged, withdrawn or superseded source cannot earn credit" do

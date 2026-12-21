@@ -3,7 +3,7 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
   alias Lemieux.Contract
   alias Lemieux.Extensions.SourceMemory.Index
   alias Lemieux.Extensions.Workspace.Containment
-  alias Lemieux.Store.JSONL
+  alias Lemieux.Store.JSONL.Claim
 
   @limit 128
   @max_bytes 16_384
@@ -76,9 +76,27 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
     end
   end
 
-  defp all_slots(dir) do
-    with {:ok, names} <- names(dir), do: read_slots(dir, names)
+  @doc false
+  @spec all_slots(directory :: Path.t()) :: {:ok, [map()]} | {:error, term()}
+  def all_slots(dir) do
+    with {:ok, names} <- names(dir), do: inventory(dir, names)
   end
+
+  # Reading many independent files serially blocks the lock holder on
+  # two filesystem round trips per key. Keep a small bounded fan-out
+  # under the same lock. No callbacks or writes run in these tasks.
+  defp inventory(dir, files) when length(files) >= 32 do
+    files
+    |> Enum.chunk_every(16)
+    |> Enum.map(fn batch -> Task.async(fn -> read_slots(dir, batch) end) end)
+    |> Task.await_many(:infinity)
+    |> Enum.reduce_while({:ok, []}, fn
+      {:ok, slots}, {:ok, acc} -> {:cont, {:ok, acc ++ slots}}
+      error, _ -> {:halt, error}
+    end)
+  end
+
+  defp inventory(dir, files), do: read_slots(dir, files)
 
   @doc false
   @spec update(
@@ -106,7 +124,9 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
 
   defp filename(key), do: Contract.sha256(key) <> ".json"
 
-  defp directory(dir, create?) when is_binary(dir) and byte_size(dir) > 0 do
+  @doc false
+  @spec directory(directory :: Path.t(), create? :: boolean()) :: :ok | {:error, term()}
+  def directory(dir, create?) when is_binary(dir) and byte_size(dir) > 0 do
     cond do
       not Index.disk_supported?() ->
         {:error, :unsupported_platform}
@@ -119,7 +139,7 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
     end
   end
 
-  defp directory(_dir, _create?), do: {:error, :unsafe_memory_directory}
+  def directory(_dir, _create?), do: {:error, :unsafe_memory_directory}
 
   defp check_directory({:ok, %{type: :directory, mode: mode}}, _dir, _create?) do
     if Bitwise.band(mode, 0o077) == 0, do: :ok, else: {:error, :private_directory_required}
@@ -153,13 +173,15 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
 
   # The stock transcript lock records the local VM owner, so killing a VM
   # during a write cannot strand a project. Hold it only for one operation.
-  defp locked(dir, fun) do
+  @doc false
+  @spec locked(directory :: Path.t(), fun :: (-> term())) :: term()
+  def locked(dir, fun) do
     case claim(dir, 20) do
       {:ok, token} ->
         try do
           fun.()
         after
-          JSONL.unlock(%{dir: dir}, @lock, token)
+          Claim.release(token)
         end
 
       error ->
@@ -170,7 +192,7 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
   defp claim(_dir, 0), do: {:error, :busy}
 
   defp claim(dir, attempts) do
-    case JSONL.lock(%{dir: dir}, @lock) do
+    case Claim.acquire(dir, @lock) do
       {:error, {:locked, _owner}} ->
         Process.sleep(5)
         claim(dir, attempts - 1)
@@ -212,10 +234,11 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
   defp read_slot(dir, file) do
     path = Path.join(dir, file)
 
-    with {:ok, %{type: :regular, size: size, mode: mode}} when size <= @max_bytes <-
-           File.lstat(path),
+    with {:ok, info} <- :file.read_link_info(path, [:raw, time: :posix]),
+         %File.Stat{type: :regular, size: size, mode: mode} when size <= @max_bytes <-
+           File.Stat.from_record(info),
          true <- Bitwise.band(mode, 0o077) == 0,
-         {:ok, bytes} <- File.read(path),
+         {:ok, bytes} <- :file.read_file(path, [:raw]),
          {:ok,
           %{
             "version" => 1,

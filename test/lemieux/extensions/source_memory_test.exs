@@ -305,6 +305,24 @@ defmodule Lemieux.Extensions.SourceMemoryTest do
     refute SourceMemory.delivered?(withheld, retry)
   end
 
+  test "an abstention cannot smuggle text or mislabel a proposal in the receipt", c do
+    for {semantic, value} <- [
+          {:proposed, @fact},
+          {:proposed, nil},
+          {:timeout, Contract.sha256(@fact)}
+        ] do
+      select = fn _, _ -> {:abstain, :unsupported, semantic, value} end
+      harness = mount(Keyword.put(c.opts, :select, select))
+      {result, [request]} = run(c, @task, [Scripted.complete("ok")], harness: harness)
+      {receipt, snapshot} = audit(result)
+      assert %{"outcome" => "invalid_evidence", "added_bytes" => 0, "sources" => []} = receipt
+      refute SourceMemory.delivered?(receipt, snapshot)
+      refute receipt["proposal_sha256"]
+      refute inspect(receipt) =~ @fact
+      assert excerpt(request) == ""
+    end
+  end
+
   test "ambiguous, unsupported and malformed configurations fail at assembly", c do
     for options <- [
           Keyword.delete(c.opts, :index),
