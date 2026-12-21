@@ -5,6 +5,7 @@ defmodule Lemieux.Memory.Episodes.Journal do
   alias Lemieux.Extensions.SourceMemory.Index.Disk
   alias Lemieux.Memory.Episodes.{Catalog, Event}
   alias Lemieux.Store.JSONL
+  alias Lemieux.Store.JSONL.Claim
 
   @lock "episodes"
   @manifest "episodes.json"
@@ -32,7 +33,7 @@ defmodule Lemieux.Memory.Episodes.Journal do
 
     with true <- Disk.supported?(:os.type()) or {:error, :unsupported_platform},
          :ok <- Disk.private_directory(path),
-         {:ok, lock} <- Store.lock(JSONL.new(path), @lock) do
+         {:ok, lock} <- claim(path, mode) do
       journal = %{path: path, scope: Contract.sha256(scope), lock: lock, files: %{}}
 
       case recover(journal, limit, mode) do
@@ -48,6 +49,11 @@ defmodule Lemieux.Memory.Episodes.Journal do
 
   def open(_, _, _, _), do: {:error, :invalid_path}
 
+  # A Local backend already owns its journal for the life of the server.
+  # Short CLI snapshots can be cancelled while the host VM stays alive.
+  defp claim(path, :create), do: Store.lock(JSONL.new(path), @lock)
+  defp claim(path, _), do: Claim.acquire(path, @lock)
+
   @spec generation(journal :: t()) :: {:ok, String.t()} | :error
   def generation(journal) do
     with {:ok, bytes} <- read(journal, @manifest, @max_manifest),
@@ -56,6 +62,7 @@ defmodule Lemieux.Memory.Episodes.Journal do
 
   @spec close(journal :: t()) :: :ok
   def close(nil), do: :ok
+  def close(%{lock: %{guard: _} = lock}), do: Claim.release(lock)
   def close(journal), do: Store.unlock(JSONL.new(journal.path), @lock, journal.lock)
 
   # Only an empty directory can start a collection. Never interpret an

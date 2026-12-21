@@ -278,6 +278,12 @@ defmodule Lemieux.Memory.Episodes do
 
   defp semantic(_, _, _), do: {:ok, []}
 
+  @doc false
+  @spec embedding_access(grant :: t()) :: {:ok, map()} | {:error, term()}
+  def embedding_access(grant) do
+    with :ok <- authorize_encoder(grant), do: {:ok, access(grant)}
+  end
+
   defp authorize_encoder(grant) do
     with :ok <- check(grant, :search), :ok <- check(grant, :fetch), do: check(grant, :embed)
   end

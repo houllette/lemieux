@@ -179,6 +179,24 @@ defmodule Lemieux.CLI.AgentDefinitionTest do
     assert Scripted.requests(ctx.provider) == []
   end
 
+  test "named agents inherit no search or memory authority from an enrolled project", ctx do
+    config = Path.join(ctx.tmp_dir, "personal.json")
+    File.write!(config, JSON.encode!(LemieuxTest.ProjectSearchFixtures.settings()))
+    dir = CLI.AgentMemory.directory(ctx.tmp_dir, ctx.tmp_dir)
+    assert {:ok, _} = CLI.ProjectMemory.configure(dir, true)
+    assert {:ok, _} = Storage.set({:project, dir}, "press", "quartz")
+
+    opts =
+      Keyword.merge(ctx.opts,
+        state_dir: ctx.tmp_dir,
+        memory_encoder: fn _ -> flunk("encoder") end
+      )
+
+    assert {:ok, _} = run(["--agent", @reviewer, "--config", config, "-"], opts)
+    assert [%{tools: [], entries: entries}] = Scripted.requests(ctx.provider)
+    refute inspect(entries) =~ "quartz"
+  end
+
   test "--agent applies only to run and explain" do
     for command <- [:jobs, :tui, :acp] do
       assert {:error, message} = CLI.Options.parse(["--agent", @reviewer], command: command)

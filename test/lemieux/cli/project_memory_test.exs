@@ -5,6 +5,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
 
   alias Lemieux.CLI
   alias Lemieux.CLI.{AgentMemory, Options, ProjectMemory, Runtime}
+  alias Lemieux.CLI.ProjectMemory.{Indexer, Vectors}
   alias Lemieux.Conversation.Command.AgentMemory, as: Command
   alias Lemieux.Conversation.Dispatch
   alias Lemieux.Embeddings
@@ -14,6 +15,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
   alias Lemieux.Memory.Episodes
   alias Lemieux.Providers.Scripted
   alias Lemieux.{Session, Store, Tool}
+  alias LemieuxTest.ProjectSearchFixtures, as: Fixture
 
   @moduletag :tmp_dir
   @decision "For parcel labels use letter paper."
@@ -734,6 +736,290 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     command(c, ["set", key, "Use A4.", "--if-entry", entry.id])
     assert [] = command(c, ["search", "waybill template"])
     refute Map.has_key?(command(c, ["show", key]), "alias")
+  end
+
+  defp configured(c) do
+    File.write!(c.config, JSON.encode!(Map.put(Fixture.settings(), "capture", false)))
+    %{c | runtime: Keyword.put(c.runtime, :memory_encoder, Fixture.factory(self()))}
+  end
+
+  test "configured search works once across the operator, slash and both authorized tools", c do
+    command(c, ["enable"])
+    command(c, ["set", "label.paper", @decision])
+    {writer, _} = start(c, [Scripted.complete("ok")])
+    source = say(writer, "Project decision: Use quartz for press exports.")
+    GenServer.stop(writer)
+
+    c = configured(c)
+
+    assert %{
+             "memory_search" => %{
+               "mode" => "auto",
+               "effective" => "search",
+               "model" => "fixture:local"
+             }
+           } =
+             command(c, ["status"])
+
+    refute_received {:document, _}
+    assert [%{"entry_id" => id}] = command(c, ["search", "printing color"])
+    assert id == source.id
+    assert_receive {:document, docs}
+    assert Enum.sort(docs) == ["Use quartz for press exports.", "label.paper " <> @decision]
+    assert_receive {:query, ["printing color"]}
+
+    script = [
+      Scripted.complete("ok"),
+      Scripted.tool_call("past", "episode_search", %{"query" => "printing color"}),
+      Scripted.tool_call("key", "agent_memory", %{
+        "lifetime" => "project",
+        "action" => "search",
+        "query" => "sheet dimensions"
+      }),
+      Scripted.complete("ok")
+    ]
+
+    {session, provider} = start(c, script, ~w(--permission-mode full_auto))
+    assert slash(session, "status project") =~ "fixture:local"
+    assert slash(session, "search project printing color") =~ "Use quartz"
+    assert_receive {:query, ["printing color"]}
+    assert slash(session, "search project sheet dimensions") =~ @decision
+    assert_receive {:query, ["sheet dimensions"]}
+    assert slash(session, "search project label.paper") =~ @decision
+    assert slash(session, "search session sheet dimensions") =~ "No matching"
+    say(session, "What printing color?")
+    refute_received {:query, _}
+    assert [] = injected(hd(Scripted.requests(provider)))
+    say(session, "Check the previous choices")
+    [_, _, history, keys] = Scripted.requests(provider)
+    assert input(history) =~ source.id
+    refute input(history) =~ "Use quartz"
+    assert input(keys) =~ @decision
+    assert_received {:query, ["printing color"]}
+    assert_received {:query, ["sheet dimensions"]}
+    refute_received {:document, _}
+
+    command(c, ["disable"])
+    assert slash(session, "search project printing color") =~ "disabled"
+    assert [] = command(c, ["search", "printing color"])
+    assert [%{"entry_id" => ^id}] = command(c, ["search", "quartz"])
+    refute_received {:query, _}
+  end
+
+  test "personal encoder choices never grant a new lifetime or start implicit searches elsewhere",
+       c do
+    c = configured(c)
+    command(c, ["set", "paper", @decision])
+    {original, _} = start(c, [])
+    id = Session.id(original)
+    GenServer.stop(original)
+    assert [] == command(c, ["search", "sheet dimensions"])
+    command(c, ["enable"])
+    assert [] == command(c, ~w(search sheet dimensions --no-memory-search))
+
+    for {flags, host} <- [
+          {~w(--no-memory-search), :tui},
+          {~w(--agent-memory session), :tui},
+          {~w(--agent-memory project), :tui},
+          {~w(--agent-memory off), :tui},
+          {["--resume", id], :tui},
+          {[], :run},
+          {~w(--agent-memory project), :run}
+        ] do
+      {session, _} = start(c, [], flags, host)
+      refute Enum.any?(Session.tools(session), &match?(%{controls: %{encoder: %{}}}, &1))
+      GenServer.stop(session)
+    end
+
+    {override, _} = start(c, [], ~w(--memory-embedder other))
+    tool = Enum.find(Session.tools(override), &(Tool.name(&1) == "agent_memory"))
+    assert tool.search[:embedder].id == "local:11434:other"
+    refute tool.controls[:encoder]
+    GenServer.stop(override)
+    refute_received {:query, _}
+    refute_received {:document, _}
+  end
+
+  test "a replacement catalog, disabled tools and --config none leave no indexing job", c do
+    c = configured(c)
+    command(c, ["enable"])
+    command(c, ["set", "label.paper", @decision])
+
+    for settings <- [:none, :catalog, "project_memory", "agent_memory"] do
+      config =
+        if is_binary(settings),
+          do: Map.put(Fixture.settings(), "disabled_extensions", [settings]),
+          else: Fixture.settings()
+
+      File.write!(c.config, JSON.encode!(config))
+
+      ctx =
+        case settings do
+          :none -> %{c | config: "none"}
+          :catalog -> %{c | runtime: Keyword.put(c.runtime, :tools, [])}
+          _ -> c
+        end
+
+      {session, _} = start(ctx, [])
+      refute "episode_search" in names(session)
+      assert :none = Indexer.find(c.runtime[:supervisor], session)
+      GenServer.stop(session)
+    end
+
+    refute_received {:document, _}
+    assert :missing = Vectors.read(c.dir)
+  end
+
+  test "removing fetch from the final request withholds model queries from the encoder", c do
+    c = configured(c)
+    command(c, ["enable"])
+    assert {:ok, policy} = ProjectMemory.operator(c.dir)
+    assert {:ok, grant} = ProjectMemory.grant(policy, :operator, true)
+
+    assert {:ok, _} =
+             Episodes.put(grant, %{id: "withheld-press-color"}, [Fixture.source("Use quartz.")])
+
+    c = %{c | runtime: Keyword.put(c.runtime, :extensions, [Narrow])}
+
+    script = [
+      Scripted.tool_call("history", "episode_search", %{"query" => "printing color"}),
+      Scripted.complete("ok")
+    ]
+
+    {session, provider} = start(c, script, ~w(--permission-mode full_auto))
+    assert_receive {:document, ["Use quartz."]}
+    await_rows(c, 1)
+    say(session, "Check my past decisions.")
+    [request, result] = Scripted.requests(provider)
+    refute Enum.any?(request.tools, &(Tool.name(&1) == "episode_fetch"))
+    refute_received {:query, _}
+    assert input(result) =~ "[Historical evidence withheld]"
+    refute input(result) =~ "withheld-press-color"
+  end
+
+  test "search-only mode respects a narrowed catalog and never rewrites automatic matching", c do
+    c = configured(c)
+    config = put_in(Fixture.settings(), ["memory_search", "mode"], "search")
+    File.write!(c.config, JSON.encode!(Map.put(config, "capture", false)))
+    command(c, ["enable"])
+    command(c, ["set", "label.paper", @decision])
+    {session, provider} = start(c, [Scripted.complete("ok")])
+    assert_receive {:document, ["label.paper " <> @decision]}
+    await_rows(c, 1)
+
+    assert %{"memory_search" => %{"mode" => "search", "automatic" => "words"}} =
+             command(c, ["status"])
+
+    assert slash(session, "search project sheet dimensions") =~ @decision
+    assert_received {:query, ["sheet dimensions"]}
+    say(session, "Which sheet dimensions?")
+    assert [] = injected(hd(Scripted.requests(provider)))
+    assert {:ok, _} = Session.disable_tools(session, ["episode_fetch"])
+    assert slash(session, "status project") =~ "explicit words"
+    assert slash(session, "search project sheet dimensions") =~ "word search"
+    assert slash(session, "search project parcel") =~ @decision
+    refute_received {:query, _}
+  end
+
+  test "operator JSON stays an array with a separate redacted fallback notice", c do
+    c = configured(c)
+    command(c, ["enable"])
+    command(c, ["set", "letter", @decision])
+
+    factory = fn _ ->
+      {Embeddings.new("broken", fn _, _ -> raise "private text" end),
+       fn -> {:error, :offline} end}
+    end
+
+    c = %{c | runtime: Keyword.put(c.runtime, :memory_encoder, factory)}
+
+    warning =
+      capture_io(:stderr, fn ->
+        assert [%{"excerpt" => @decision}] = command(c, ["search", "parcel labels"])
+      end)
+
+    assert warning == "lmx: Using word search (unavailable).\n"
+
+    assert "" =
+             capture_io(:stderr, fn ->
+               assert [%{"excerpt" => @decision}] =
+                        command(c, ["search", "parcel", "--no-memory-search"])
+             end)
+
+    assert %{"memory_search" => %{"effective" => "words"}} =
+             command(c, ["status", "--no-memory-search"])
+  end
+
+  test "an enrolled terminal indexes after commit and cancels work on exit without holding the store",
+       c do
+    c = configured(c)
+    owner = self()
+
+    factory = fn model ->
+      {base, digest} = Fixture.factory(owner).(model)
+
+      hold =
+        Embeddings.new(base.id, fn intent, texts ->
+          send(owner, {:encoding, self(), intent, texts})
+
+          receive do
+            :resume -> base.encode.(intent, texts)
+          after
+            :timer.minutes(1) -> {:error, :timeout}
+          end
+        end)
+
+      {hold, digest}
+    end
+
+    c = %{c | runtime: Keyword.put(c.runtime, :memory_encoder, factory)}
+    command(c, ["enable"])
+    command(c, ["set", "paper", @decision])
+    {session, p} = start(c, [Scripted.complete("ok"), Scripted.complete("ok")])
+    assert_receive {:encoding, worker, :document, ["paper " <> @decision]}
+    assert {:ok, indexer} = Indexer.find(c.runtime[:supervisor], session)
+    ref = Process.monitor(indexer)
+    text = slash(session, "search project parcel")
+    assert text =~ @decision
+    assert text =~ "word search"
+    say(session, "Continue our work")
+    assert injected(hd(Scripted.requests(p))) == []
+    send(worker, :resume)
+    assert_receive {:document, _}
+    await_rows(c, 1)
+
+    say(session, "Project decision: Use quartz for press exports.")
+    assert_receive {:encoding, pending, :document, ["Use quartz for press exports."]}
+    monitor = Process.monitor(pending)
+
+    assert [%{"excerpt" => "Use quartz for press exports."}] =
+             command(c, ~w(search quartz --no-memory-search))
+
+    GenServer.stop(session)
+    assert_receive {:DOWN, ^ref, :process, ^indexer, _}
+    assert_receive {:DOWN, ^monitor, :process, ^pending, _}
+    assert {:ok, %{rows: rows}} = Vectors.read(c.dir)
+    assert map_size(rows) == 1
+
+    {next, _} = start(c, [])
+    assert_receive {:encoding, resumed, :document, ["Use quartz for press exports."]}
+    send(resumed, :resume)
+    await_rows(c, 2)
+    GenServer.stop(next)
+  end
+
+  defp await_rows(c, count, attempts \\ 250)
+  defp await_rows(_, _, 0), do: flunk("no complete vector index published")
+
+  defp await_rows(c, count, attempts) do
+    case Vectors.read(c.dir) do
+      {:ok, %{rows: rows}} when map_size(rows) == count ->
+        :ok
+
+      _ ->
+        Process.sleep(20)
+        await_rows(c, count, attempts - 1)
+    end
   end
 
   test "a configured encoder is available to deliberate searches only in enrolled sessions", c do

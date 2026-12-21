@@ -125,10 +125,14 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
 
   @impl true
   def search(policy, access, query) do
-    read(policy, access.scope, :existing, fn catalog ->
-      rows = Catalog.candidates(with_runners(catalog, query), access.binding, query)
-      Query.resolve(rows, query, access.permit)
-    end)
+    read(policy, access.scope, :existing, &search_catalog(&1, access, query))
+  end
+
+  @spec search_catalog(catalog :: Catalog.t(), access :: map(), query :: map()) ::
+          {:ok, [map()]} | {:error, term()}
+  def search_catalog(catalog, access, query) do
+    rows = Catalog.candidates(with_runners(catalog, query), access.binding, query)
+    Query.resolve(rows, query, access.permit)
   end
 
   @impl true
@@ -219,7 +223,8 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
 
   defp read(_, _, _, _), do: {:error, :unauthorized}
 
-  defp snapshot(policy, mode) do
+  @spec snapshot(policy :: map(), mode :: :existing | :pins) :: term()
+  def snapshot(policy, mode) do
     locked(
       policy.directory,
       fn journal, catalog ->

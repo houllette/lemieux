@@ -102,7 +102,8 @@ defmodule Lemieux.Extensions.Continuity.EpisodeTool do
 
   @impl true
   def metadata(%{config: config, operation: operation}) do
-    cost = if operation == :search and not is_nil(config[:embedder]), do: "unknown", else: "none"
+    encoded = config[:embedder] || config[:indexed_search]
+    cost = if operation == :search and not is_nil(encoded), do: "unknown", else: "none"
 
     %{
       effects: %{class: "read", resource_types: ["memory"], external_cost: cost},
@@ -150,18 +151,27 @@ defmodule Lemieux.Extensions.Continuity.EpisodeTool do
          true <- SourceMemory.valid_grant?(binding),
          {:ok, grant} <- EpisodeReader.reader(config.reader, id),
          scoped = EpisodeReader.earlier(grant, ctx),
-         {:ok, rows} <- perform(op, restrict(scoped, config, ctx, binding, op), args, config),
+         grant_for_call = restrict(scoped, config, ctx, binding, op),
+         {:ok, payload} <- payload(perform(op, grant_for_call, args, config, ctx.session)),
          :ok <- EpisodeReader.current(config.reader, id, grant),
          true <- config.authorize.(id) == binding do
       limit = Enum.min([config.max_bytes, grant.max_bytes, ctx[:tool_output_bytes] || 65_536])
-      fit(%{"matches" => rows}, limit, op)
+      fit(payload, limit, op)
     end
   end
 
+  defp payload({:ok, rows}), do: {:ok, %{"matches" => rows}}
+  defp payload({:ok, rows, nil}), do: payload({:ok, rows})
+
+  defp payload({:ok, rows, reason}),
+    do: {:ok, %{"matches" => rows, "word_fallback" => Atom.to_string(reason)}}
+
+  defp payload(error), do: error
+
   # A separate host policy can restrict fetch more tightly than search.
   # Check that ceiling before an encoder sees any quoted documents.
-  defp restrict(grant, %{embedder: encoder} = config, ctx, binding, :search)
-       when not is_nil(encoder) do
+  defp restrict(grant, config, ctx, binding, :search)
+       when not is_nil(config.embedder) or not is_nil(config.indexed_search) do
     fetch = %__MODULE__{operation: :fetch, config: config}
 
     authorize = fn
@@ -186,7 +196,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeTool do
 
   defp restrict(grant, _, _, _, _), do: grant
 
-  defp perform(:search, grant, args, config) when is_map(args) do
+  defp perform(:search, grant, args, config, session) when is_map(args) do
     if Map.keys(args) -- Map.keys(@filters) == [] do
       filters =
         Map.new(args, fn
@@ -195,20 +205,24 @@ defmodule Lemieux.Extensions.Continuity.EpisodeTool do
           {key, value} -> {@filters[key], value}
         end)
 
-      Episodes.search(grant, filters,
-        relationships: config[:relationships],
-        embedder: config[:embedder],
-        timeout_ms: max(1, div(3 * config.timeout_ms, 4))
-      )
+      if config[:indexed_search] && Map.has_key?(filters, :text) do
+        config.indexed_search.(grant, filters, session)
+      else
+        Episodes.search(grant, filters,
+          relationships: config[:relationships],
+          embedder: config[:embedder],
+          timeout_ms: max(1, div(3 * config.timeout_ms, 4))
+        )
+      end
     end
   end
 
-  defp perform(:fetch, grant, %{"key" => _, "revision" => _} = args, _) do
+  defp perform(:fetch, grant, %{"key" => _, "revision" => _} = args, _, _) do
     {radius, pin} = Map.pop(args, "radius", 0)
     if map_size(pin) == 2, do: Episodes.fetch(grant, [pin], radius: radius)
   end
 
-  defp perform(_, _, _, _), do: :error
+  defp perform(_, _, _, _, _), do: :error
 
   defp fit(%{"matches" => rows} = payload, limit, op) do
     cond do
@@ -216,7 +230,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeTool do
         {:ok, payload}
 
       op == :search and length(rows) > 1 ->
-        fit(%{"matches" => Enum.drop(rows, -1), "partial" => true}, limit, op)
+        fit(Map.merge(payload, %{"matches" => Enum.drop(rows, -1), "partial" => true}), limit, op)
 
       true ->
         {:error, :over_budget}

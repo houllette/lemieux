@@ -4,6 +4,7 @@ defmodule Lemieux.CLI.AgentMemory do
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.ProjectMemory
+  alias Lemieux.CLI.ProjectMemory.{Encoder, Search}
   alias Lemieux.Conversation.Command
   alias Lemieux.Embeddings
   alias Lemieux.Environment.{Local, Sandbox}
@@ -27,6 +28,7 @@ defmodule Lemieux.CLI.AgentMemory do
 
     with {:ok, mode} <- Map.fetch(@modes, name),
          :ok <- check_options(parsed),
+         :ok <- Encoder.flags(parsed),
          :ok <- check_search(parsed, mode),
          :ok <- check_keys(mode, keys) do
       {:ok, mode}
@@ -45,7 +47,7 @@ defmodule Lemieux.CLI.AgentMemory do
     required = Keyword.get_values(given, :require_recall_key)
 
     cond do
-      Keyword.take(given, Options.memory_flags()) == [] ->
+      Keyword.take(given, Options.memory_flags() -- [:memory_search]) == [] ->
         {:ok, %{"mode" => "off"}}
 
       given[:memory_auto] || given[:memory_embedder] ->
@@ -135,29 +137,20 @@ defmodule Lemieux.CLI.AgentMemory do
   def spec(options, opts, context, profile?) do
     with {:ok, {AgentMemory, agent} = spec} <- equipment(options, opts, context, profile?) do
       if managed?(context) or (options.host.interactive_memory and context.new?) do
-        managed(options, context, agent)
+        managed(options, context, agent, opts)
       else
         {:ok, spec}
       end
     end
   end
 
-  defp managed(options, context, agent) do
+  defp managed(options, context, agent, opts) do
     with {:ok, controls} <- controls(options, context) do
       episode = controls && controls[:policy]
 
-      episodes =
-        if episode do
-          encoder = agent[:embedder]
-
-          [
-            mode: :both,
-            embedder: encoder,
-            reader: fn _ -> ProjectMemory.grant(episode, :read, not is_nil(encoder)) end
-          ]
-        end
-
-      agent = Keyword.put(agent, :controls, controls)
+      encoder = Encoder.resolve(options.config, options.given, episode, opts)
+      episodes = if episode, do: episode_options(episode, agent[:embedder], encoder)
+      agent = Keyword.put(agent, :controls, indexed(controls, encoder, opts))
 
       agent =
         if episode,
@@ -181,6 +174,38 @@ defmodule Lemieux.CLI.AgentMemory do
       ]
 
       {:ok, {Continuity, Keyword.merge(plan, budget(agent))}}
+    end
+  end
+
+  defp indexed(controls, nil, _), do: controls
+
+  defp indexed(controls, encoder, opts) do
+    lookup = fn grant, text, session ->
+      Search.keys(%{encoder | session: session}, grant, text)
+    end
+
+    runtime = Keyword.get(opts, :supervisor, Lemieux.Supervisor)
+    Map.merge(controls, %{encoder: encoder, indexed_keys: lookup, runtime: runtime})
+  end
+
+  defp episode_options(policy, embedder, encoder) do
+    permitted = not is_nil(encoder) or not is_nil(embedder)
+
+    [
+      mode: :both,
+      embedder: embedder,
+      indexed_search: encoder && history_search(encoder),
+      search_timeout_ms: encoder && encoder.timeout_ms,
+      reader: fn _ -> ProjectMemory.grant(policy, :read, permitted) end
+    ]
+  end
+
+  defp history_search(encoder) do
+    # Keep room inside the tool deadline for a fresh lexical fallback.
+    bounded = %{encoder | timeout_ms: max(1, div(3 * encoder.timeout_ms, 4))}
+
+    fn grant, filters, session ->
+      Search.history(%{bounded | session: session}, grant, filters)
     end
   end
 

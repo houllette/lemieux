@@ -1,0 +1,161 @@
+defmodule Lemieux.CLI.ProjectMemory.Encoder do
+  @moduledoc false
+
+  alias Lemieux.CLI.{AgentMemory, Config, ProjectMemory}
+  alias Lemieux.{Contract, Embeddings, Session}
+  alias Lemieux.Extensions.AgentMemory.Tool
+  alias Lemieux.Extensions.Continuity.EpisodeTool
+
+  @derive {Inspect, only: [:mode, :model]}
+  @enforce_keys [:mode, :model, :policy, :path, :embedder, :digest, :timeout_ms]
+  defstruct [:session | @enforce_keys]
+
+  @type t :: %__MODULE__{}
+
+  @spec valid?(settings :: term()) :: boolean()
+  def valid?(%{"mode" => "off"} = settings) when map_size(settings) == 1, do: true
+
+  def valid?(%{"provider" => "ollama", "model" => model} = settings) do
+    Map.keys(settings) -- ~w(mode provider model) == [] and
+      Map.get(settings, "mode", "auto") in ~w(auto search off) and
+      Embeddings.valid_local_model?(model)
+  end
+
+  def valid?(_), do: false
+
+  @spec flags(flags :: keyword()) :: :ok | {:error, String.t()}
+  def flags(flags) do
+    cond do
+      flags[:memory_search] == true ->
+        {:error, "Choose a local encoder in memory_search or pass --memory-embedder MODEL"}
+
+      flags[:memory_search] == false and not is_nil(flags[:memory_embedder]) ->
+        {:error, "Choose either --no-memory-search or --memory-embedder MODEL"}
+
+      true ->
+        :ok
+    end
+  end
+
+  # Resolve only AFTER the host has granted enrollment. An operator may
+  # inspect withdrawn records locally, but that authority cannot index them.
+  @spec resolve(
+          config :: Config.t(),
+          flags :: keyword(),
+          policy :: map() | nil,
+          opts :: keyword()
+        ) ::
+          t() | nil
+  def resolve(config, flags, %{operator: false, enabled: true} = policy, opts) do
+    with nil <- flags[:memory_embedder],
+         nil <- flags[:memory_search],
+         nil <- flags[:agent_memory],
+         {mode, model} <- choice(config),
+         true <- ProjectMemory.current?(policy) do
+      factory = Keyword.get(opts, :memory_encoder, &local/1)
+      {embedder, digest} = factory.(model)
+
+      %__MODULE__{
+        policy: policy,
+        path: Config.path(config),
+        mode: mode,
+        model: model,
+        embedder: embedder,
+        digest: digest,
+        timeout_ms: Keyword.get(flags, :memory_timeout_ms, 2_000)
+      }
+    else
+      _ -> nil
+    end
+  end
+
+  def resolve(_, _, _, _), do: nil
+
+  defp choice(config) do
+    with true <-
+           is_binary(Config.path(config)) and Config.personal?(config) and
+             AgentMemory.enrollment_allowed?(config),
+         %{"model" => model} = settings <- Config.get(config, "memory_search"),
+         mode when mode in ["auto", "search"] <- Map.get(settings, "mode", "auto") do
+      {mode, model}
+    else
+      _ -> nil
+    end
+  end
+
+  # A running terminal may lose consent. It cannot silently switch to a
+  # replacement model or a newly enabled workspace.
+  @spec active?(encoder :: t()) :: boolean()
+  def active?(encoder) do
+    with true <- equipped?(encoder),
+         true <- ProjectMemory.current?(encoder.policy),
+         {:ok, config} <- Config.load(encoder.path) do
+      choice(config) == {encoder.mode, encoder.model}
+    else
+      _ -> false
+    end
+  end
+
+  defp equipped?(%{session: nil}), do: true
+
+  defp equipped?(encoder) do
+    tools = Session.catalog(encoder.session)
+
+    Enum.any?(tools, &configured?(&1, encoder)) and
+      Enum.any?(tools, &match?(%EpisodeTool{operation: :fetch}, &1)) and
+      Enum.any?(tools, &match?(%EpisodeTool{operation: :search}, &1))
+  end
+
+  defp configured?(%Tool{controls: %{encoder: current}}, encoder),
+    do: current == %{encoder | session: nil, timeout_ms: current.timeout_ms}
+
+  defp configured?(_, _), do: false
+
+  # Changing the key/excerpt document format, the intent prefixes or the
+  # normalization requires a new version, even for unchanged model weights.
+  @spec space(encoder :: t()) :: {:ok, binary()} | {:error, atom()}
+  def space(encoder) do
+    with true <- active?(encoder) or {:error, :disabled},
+         {:ok, digest} <- encoder.digest.() do
+      id = [
+        "project-decisions-v1",
+        encoder.policy.scope,
+        encoder.policy.epoch,
+        encoder.embedder.id,
+        encoder.model,
+        digest
+      ]
+
+      {:ok, Contract.sha256(JSON.encode!(id))}
+    end
+  end
+
+  defp local(model), do: {Embeddings.local(model), fn -> local_digest(model, 11_434) end}
+
+  # /api/tags is metadata only. Do not use chat discovery, provider URLs,
+  # credentials or redirects here. The encoder itself goes through ReqLLM.
+  @spec local_digest(model :: String.t(), port :: pos_integer()) ::
+          {:ok, String.t()} | {:error, :unavailable}
+  def local_digest(model, port) when port in 1..65_535 do
+    opts = [retry: false, redirect: false, receive_timeout: 500, connect_options: [timeout: 250]]
+
+    with {:ok, %{status: 200, body: %{"models" => tags}}} when is_list(tags) <-
+           Req.get("http://127.0.0.1:#{port}/api/tags", opts),
+         [%{"digest" => digest} = tag] when is_binary(digest) <-
+           Enum.filter(tags, &matches?(&1, model)),
+         true <- is_nil(tag["remote_host"]) and is_nil(tag["remote_model"]),
+         true <- Regex.match?(~r/\A[0-9a-f]{64}\z/, digest) do
+      {:ok, digest}
+    else
+      _ -> {:error, :unavailable}
+    end
+  end
+
+  defp matches?(%{"name" => name}, model) when is_binary(name), do: tag(name) == tag(model)
+  defp matches?(_, _), do: false
+
+  defp tag(model) do
+    name = String.downcase(model)
+    if String.contains?(name, ":"), do: name, else: name <> ":latest"
+  end
+end

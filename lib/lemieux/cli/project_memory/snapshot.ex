@@ -1,0 +1,153 @@
+defmodule Lemieux.CLI.ProjectMemory.Snapshot do
+  @moduledoc false
+
+  alias Lemieux.CLI.ProjectMemory
+  alias Lemieux.CLI.ProjectMemory.{Capture, Encoder, Store}
+  alias Lemieux.{Contract, Memory}
+  alias Lemieux.Extensions.AgentMemory.Storage
+  alias Lemieux.Extensions.AgentMemory.Storage.Project
+  alias Lemieux.Memory.Episodes
+  alias Lemieux.Memory.Episodes.{Catalog, Evidence, Journal, Query}
+
+  # Take a stock reader grant, never operator or model-write authority.
+  # Opening the journal once avoids re-reading 512 files for every page.
+  # The immutable catalog is confined to this lookup or reconciliation.
+  @spec open(encoder :: Encoder.t()) :: {:ok, map()} | {:error, term()}
+  def open(%{policy: policy} = encoder) do
+    with true <- Encoder.active?(encoder) or {:error, :disabled},
+         {:ok, grant} <- ProjectMemory.grant(policy, :read, true),
+         {:ok, keys} <- Memory.list(ProjectMemory.decisions(policy)),
+         {:ok, journal, manifest, catalog} <- Store.snapshot(policy, :existing),
+         {:ok, rows} <- decisions(catalog, grant) do
+      docs = documents(keys ++ rows)
+
+      expires =
+        Enum.min(for(row <- keys ++ rows, row["expires_at"], do: row["expires_at"]), fn ->
+          :infinity
+        end)
+
+      generation = Contract.sha256([manifest, Enum.sort(Map.keys(docs))])
+
+      snapshot = %{
+        encoder: encoder,
+        grant: grant,
+        journal: journal,
+        manifest: manifest,
+        catalog: catalog,
+        keys: keys,
+        docs: docs,
+        generation: generation,
+        expires: expires
+      }
+
+      with :ok <- check(snapshot), do: {:ok, snapshot}
+    end
+  end
+
+  defp decisions(catalog, grant) do
+    with {:ok, access} <- Episodes.embedding_access(grant),
+         {:ok, query} <- Query.new(%{kind: :decision}, [], 512),
+         pins = Catalog.candidates(catalog, access.binding, query),
+         true <- length(pins) <= 512 or {:error, :capacity} do
+      pins
+      |> Enum.map(& &1.pin)
+      |> Enum.filter(access.permit)
+      |> Enum.chunk_every(grant.max_results)
+      |> Enum.reduce_while({:ok, []}, &page(&1, &2, catalog, access, grant.max_bytes))
+    end
+  end
+
+  # The stock reader is fixed for the in-memory scan. Revalidate its
+  # epoch and readiness after assembling the snapshot and before each
+  # disclosure, outside the journal lock.
+  defp page(pins, {:ok, acc}, catalog, access, max_bytes) do
+    pairs = Enum.map(pins, &{&1["key"], &1["revision"]})
+
+    with {:ok, rows} <- Catalog.fetch(catalog, access.binding, pairs, 0),
+         true <- byte_size(JSON.encode!(rows)) <= max_bytes,
+         true <- Enum.map(rows, &Evidence.ref/1) == pins,
+         true <- Enum.all?(rows, &Evidence.valid?/1) and Enum.all?(pins, access.permit) do
+      {:cont, {:ok, rows ++ acc}}
+    else
+      _ -> {:halt, {:error, :stale}}
+    end
+  end
+
+  defp documents(rows) do
+    for row <- rows,
+        text = document(row),
+        is_binary(text) and not Capture.sensitive?(text),
+        into: %{},
+        do: {id(row), text}
+  end
+
+  defp document(%{"kind" => "decision"} = row), do: row["key"] <> " " <> row["excerpt"]
+  defp document(%{"event" => "decision", "attribution" => "user"} = row), do: row["excerpt"]
+  defp document(_), do: nil
+
+  # The episode revision already covers its exact source and collection.
+  # A named key's revision alone identifies the entry, not the approved span.
+  @spec id(row :: map()) :: binary()
+  def id(%{"kind" => "episode", "revision" => revision}), do: revision
+  def id(row), do: Contract.digest(row, ["scope"])
+
+  # A cheap change detector for other terminals. This stamp cannot grant
+  # access to search results. Queries always take a fresh validated snapshot.
+  @spec stamp(snapshot :: map()) :: map()
+  def stamp(s) do
+    %{
+      manifest: s.manifest,
+      keys: Enum.map(s.keys, &id/1),
+      expires: s.expires,
+      count: map_size(s.docs),
+      checked: System.monotonic_time(:millisecond)
+    }
+  end
+
+  @spec unchanged?(encoder :: Encoder.t(), stamp :: map() | nil) :: boolean()
+  def unchanged?(_, nil), do: false
+
+  def unchanged?(encoder, stamp) do
+    dir = encoder.policy.directory
+
+    with true <- Encoder.active?(encoder),
+         true <- System.monotonic_time(:millisecond) - stamp.checked < 60_000,
+         true <- stamp.expires > System.system_time(:second),
+         true <- Journal.generation(%{path: Path.join(dir, "history")}) == {:ok, stamp.manifest},
+         {:ok, keys} <- Storage.list({:project, dir}) do
+      Enum.map(keys, &id/1) == stamp.keys
+    else
+      _ -> false
+    end
+  end
+
+  @spec check(snapshot :: map()) :: :ok | {:error, term()}
+  def check(snapshot), do: commit(snapshot, fn -> :ok end)
+
+  # All CLI journal writes and all key writes take this same parent lock.
+  # Never wait for the service or execute external policy while holding it.
+  @spec commit(snapshot :: map(), publish :: (-> term())) :: term()
+  def commit(%{encoder: encoder} = snapshot, publish) do
+    with true <- Encoder.active?(encoder) or {:error, :disabled},
+         {:ok, _} <- Episodes.embedding_access(snapshot.grant) do
+      Project.locked(encoder.policy.directory, fn -> publish_if_current(snapshot, publish) end)
+    end
+  end
+
+  defp publish_if_current(snapshot, publish) do
+    if current?(snapshot), do: publish.(), else: {:error, :stale}
+  end
+
+  defp current?(snapshot) do
+    policy = snapshot.encoder.policy
+
+    with true <- ProjectMemory.current?(policy),
+         true <- Journal.generation(snapshot.journal) == {:ok, snapshot.manifest},
+         {:ok, slots} <- Project.all_slots(policy.directory) do
+      Enum.map(Storage.active(slots), &id/1) == Enum.map(snapshot.keys, &id/1) and
+        snapshot.expires > System.system_time(:second)
+    else
+      _ -> false
+    end
+  end
+end

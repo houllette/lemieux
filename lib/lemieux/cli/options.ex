@@ -286,6 +286,7 @@ defmodule Lemieux.CLI.Options do
     memory_access: :string,
     memory_auto: :boolean,
     memory_embedder: :string,
+    memory_search: :boolean,
     memory_max_bytes: :integer,
     memory_timeout_ms: :integer
   ]

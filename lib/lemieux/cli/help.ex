@@ -223,7 +223,7 @@ defmodule Lemieux.CLI.Help do
     """
     lmx agent-memory enable | disable | status
     lmx agent-memory list | show KEY | review | prune
-    lmx agent-memory search QUERY [--memory-embedder MODEL]
+    lmx agent-memory search QUERY [--memory-embedder MODEL | --no-memory-search]
     lmx agent-memory alias @ID ENTRY_ID NAME | unalias @ID ENTRY_ID
     lmx agent-memory set KEY TEXT [--if-entry ID] [--ttl SECONDS]
     lmx agent-memory forget KEY ENTRY_ID
@@ -241,8 +241,14 @@ defmodule Lemieux.CLI.Help do
     and retired history prefixes. Disable stops enrolled capture and recall.
     The saved records remain available to these local commands.
 
-    The default word search needs no server. Only --memory-embedder sends
-    search text and readable excerpts to a local encoder. No model download.
+    Word search needs no server. To add local search in enrolled projects,
+    install a trusted Ollama model first. Set memory_search in ~/.lmx/config.json
+    with provider "ollama" and model "nomic-embed-text:v1.5", for example.
+    Both auto and search modes index readable project decisions in the
+    background and encode explicit searches, including agent queries.
+    The service at 127.0.0.1:11434 may log them. No automatic downloads.
+    Use --no-memory-search to skip it or --memory-embedder for one run
+    without an index. Use status to check the effective settings.
     In the TUI, /agent-memory why explains the latest automatic recall.
     """
   end
@@ -791,7 +797,11 @@ defmodule Lemieux.CLI.Help do
                            enrollment. See lmx help agent-memory.
           --memory-auto    Match one project key on new inputs in project mode.
                            Enrolled sessions already check matching evidence.
+          --no-memory-search
+                           Skip configured project indexing and use words
+                           for this run. See lmx help agent-memory.
           --memory-embedder MODEL
+                           Override memory_search for one run without caching.
                            Send search queries and readable memory to a local
                            embedding server on 127.0.0.1:11434. Interactive
                            automatic recall uses local words only.
@@ -808,7 +818,8 @@ defmodule Lemieux.CLI.Help do
                            2048 for automatic session continuity).
           --memory-timeout-ms N
                            Recall deadline, 1–10000 ms (default 150, 500 for
-                           enrolled projects, 10000 with --memory-embedder).
+                           enrolled projects, 2000 for configured searches,
+                           10000 with --memory-embedder).
           --sessions-dir   Where transcripts are written (or $LMX_SESSIONS_DIR);
                            default #{Options.default_sessions_dir()}
           --elixir         Replace the file tools with the Elixir evaluation

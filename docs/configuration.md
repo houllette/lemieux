@@ -47,6 +47,7 @@ Every key `~/.lmx/config.json` accepts, and what applies when it is absent.
 | `context_window` | none | The model's window in tokens, for a model nothing knows about; without it, compaction plans against 128,000 tokens |
 | `auto_compaction` | `true` | `false`: the session never compacts on its own; `/compact` still works |
 | `compaction_window_cap` | `200000` | Maximum planning window in tokens for threshold compaction. Set a positive integer or `null` to use the full window. |
+| `memory_search` | Local words | Choose a trusted local Ollama model once for [explicit project searches](agent-memory.md#configure-local-project-search) in enrolled workspaces. Both `auto` and `search` index readable project decisions. Use `off` to stop. |
 | `agent_memory` | Session in the standard TUI, plus [project history if enabled](agent-memory.md#remember-work-across-sessions). Off for `run`. | Leave unset to honor workspace enrollment. `"session"` limits recall to this transcript. `"project"` also allows the model to manage durable keys. `"off"` omits the tools. |
 | `keep_recent_tokens` | none | About how many tokens of recent conversation a compaction keeps ([Choosing a cut](compaction.md#choosing-a-cut)) |
 | `summary_sections` | `true` | Ask summaries to preserve open work, dependencies, decisions and verification debt |
