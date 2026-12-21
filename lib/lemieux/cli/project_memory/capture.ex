@@ -74,9 +74,7 @@ defmodule Lemieux.CLI.ProjectMemory.Capture do
 
   defp guard_record(_, _), do: :allow
 
-  defp directive?(%{type: :user, payload: %{"text" => text}}),
-    do: Regex.match?(@directive, String.trim(text))
-
+  defp directive?(%{type: :user, payload: %{"text" => text}}), do: instruction?(text)
   defp directive?(_), do: false
 
   defp capture(:stop, ctx, policy) do
@@ -94,6 +92,9 @@ defmodule Lemieux.CLI.ProjectMemory.Capture do
   end
 
   defp capture(_, _, _), do: :allow
+
+  @spec instruction?(text :: String.t()) :: boolean()
+  def instruction?(text), do: Regex.match?(@directive, String.trim(text))
 
   @spec sensitive?(text :: String.t()) :: boolean()
   def sensitive?(text), do: Regex.match?(@sensitive, text)

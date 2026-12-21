@@ -171,7 +171,14 @@ defmodule Lemieux.Extensions.Continuity.EpisodeTool do
   # A separate host policy can restrict fetch more tightly than search.
   # Check that ceiling before an encoder sees any quoted documents.
   defp restrict(grant, config, ctx, binding, :search)
-       when not is_nil(config.embedder) or not is_nil(config.indexed_search) do
+       when not is_nil(config.embedder) or not is_nil(config.indexed_search),
+       do: search_grant(grant, config, ctx, binding)
+
+  defp restrict(grant, _, _, _, _), do: grant
+
+  @spec search_grant(grant :: Episodes.t(), config :: map(), context :: map(), binding :: tuple()) ::
+          Episodes.t()
+  def search_grant(grant, config, ctx, binding) do
     fetch = %__MODULE__{operation: :fetch, config: config}
 
     authorize = fn
@@ -193,8 +200,6 @@ defmodule Lemieux.Extensions.Continuity.EpisodeTool do
 
     %{grant | authorize: authorize}
   end
-
-  defp restrict(grant, _, _, _, _), do: grant
 
   defp perform(:search, grant, args, config, session) when is_map(args) do
     if Map.keys(args) -- Map.keys(@filters) == [] do

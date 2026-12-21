@@ -20,11 +20,14 @@ defmodule Lemieux.Memory.Focus do
       )
   end
 
+  @spec continuation?(query :: String.t()) :: boolean()
+  def continuation?(query), do: Regex.match?(@continue, String.trim(query))
+
   @spec choose(decisions :: [map()], query :: String.t()) :: {:ok, map()} | :miss | :skip
   def choose(decisions, query) do
     cond do
       not eligible?(query) -> :skip
-      Regex.match?(@continue, String.trim(query)) -> continuation(decisions)
+      continuation?(query) -> continuation(decisions)
       true -> rank(decisions, query)
     end
   end

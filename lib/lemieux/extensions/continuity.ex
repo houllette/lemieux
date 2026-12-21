@@ -20,7 +20,11 @@ defmodule Lemieux.Extensions.Continuity do
   after a cut or the only active decision on an explicit continuation.
   An ambiguous or unrelated question gets no checkpoint. If there is no
   matching checkpoint, a configured episode reader can check earlier work.
-  Local selection never calls an encoder.
+  The default selector runs locally. An enrolled lmx session configured
+  with `memory_search` in `auto` mode also checks eligible prompts for
+  local semantic suggestions. It defers selection until request rewrites
+  finish so a redaction or tool restriction can prevent disclosure. Only
+  a supported decision can add a quotation.
 
   For host-specific passive recall add `:focus`, a function of the original authored query
   and a map with `:session_id`, `:scope`, `:epoch` and `:workspace_revision`.
@@ -53,8 +57,9 @@ defmodule Lemieux.Extensions.Continuity do
   Within `:episodes`, pass a host-approved `:embedder` and authorize
   `:embed` on the reader grant to enrich explicit word searches. This
   discloses the explicit query and authorized excerpts to the encoder.
-  Declining that permission keeps word search available. Automatic
-  selection never sends anything to an encoder.
+  Declining that permission keeps word search available. This option
+  never sends automatic queries to the embedder. The configured lmx
+  search above has its own grant and deadline.
 
   If the host maintains a fully authorized relationship index, supply
   `:relationships` in `:episodes`. Its two-argument callback accepts a
@@ -244,8 +249,15 @@ defmodule Lemieux.Extensions.Continuity do
 
     harness
     |> protect(policy)
-    |> Harness.append_hooks(prepare_next_turn: &Planner.prepare(&1, &2, policy))
+    |> Harness.append_hooks(prepare_next_turn: &prepare(&1, &2, policy))
   end
+
+  # An enrolled host that can disclose an authored query must observe
+  # the actual tool offer and any redactions made by later request hooks.
+  defp prepare(_, ctx, %{agent_memory: %{tool: %{controls: %{automatic_search: _}}}} = policy),
+    do: {:defer, &Planner.prepare(&1, ctx, policy)}
+
+  defp prepare(request, ctx, policy), do: Planner.prepare(request, ctx, policy)
 
   @doc false
   @spec protect(harness :: Harness.t(), policy :: map()) :: Harness.t()

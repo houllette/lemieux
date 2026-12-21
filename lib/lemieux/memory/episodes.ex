@@ -206,7 +206,7 @@ defmodule Lemieux.Memory.Episodes do
   for a loopback service. No model is installed or discovered. The
   optional `:timeout_ms` (1–10,000, default 150) limits this extra work.
   An unavailable encoder or unsupported backend falls back to a fresh
-  word search. Automatic insertion never calls the encoder.
+  word search. In `mode: :automatic` this function uses only words.
 
   A trusted host may provide `relationships: fn grant, query -> ... end`
   for a separate structured query with `:relation` (`:current`, `:lineage`,
