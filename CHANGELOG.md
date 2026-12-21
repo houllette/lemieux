@@ -9,6 +9,10 @@ API.
 
 ## Unreleased
 
+- Embedding hosts can opt into [episodes](docs/session-continuity.md#using-episodes)
+  to recover approved quotes and historical outcomes in a fresh session.
+  Search and expansion work offline. Existing memory documents, capture
+  options and CLI defaults need no migration.
 - Embedding hosts can opt into [session continuity](docs/session-continuity.md)
   to capture approved spans, recover exact citations after compaction and
   withdraw evidence from later requests, summaries and retries. Existing
