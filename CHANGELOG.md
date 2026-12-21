@@ -9,6 +9,9 @@ API.
 
 ## Unreleased
 
+- The [offline host example and migration guide](docs/memory-adoption.md)
+  show how to opt into cross-session recall, verify delivery and roll back
+  while preserving withdrawals. Existing decisions need no conversion.
 - The [offline episode report](docs/agent-memory.md#measuring-retrieval-across-sessions)
   measures which citations reach a scripted provider across sessions.
   Optional ranking and keyword extraction remain experiments.

@@ -16,6 +16,7 @@ cd "$root"
 MIX_ENV=package mix hex.build --unpack --output "$package"
 test -f "$package/LICENSE"
 test -f "$package/NOTICE"
+test -s "$package/docs/memory-adoption.md"
 
 cd "$root/test/package_consumer"
 export LEMIEUX_PACKAGE_PATH="$package"
@@ -23,6 +24,9 @@ mix deps.get
 mix compile --warnings-as-errors
 mix run -e 'IO.puts(LemieuxPackageConsumer.version())'
 mix run agent_definition.exs "$root/examples/agents/pr-review" "$scratch/reviewer"
+# Execute the same offline host as the guide with only the unpacked
+# library on the consumer's load path. It owns its temporary stores.
+mix run "$root/examples/episodic_memory.exs"
 # The phases share one transcript store. It lives in the scratch directory,
 # not the consumer's tree: the transcripts record this machine's hostname and
 # paths, and a store left in the checkout is one `git add -A` from a commit.

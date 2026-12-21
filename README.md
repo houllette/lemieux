@@ -334,7 +334,7 @@ Lemieux 1.6.0, see [HexDocs](https://hexdocs.pm/lemieux/1.6.0/).
 
 | Start here | Then |
 | --- | --- |
-| [Session and project memory](docs/agent-memory.md) | [Search and review](docs/agent-memory.md#search-by-topic) · [Document retrieval](docs/extensions.md#search-an-authorized-document-collection) · [Arcana and PostgreSQL](https://github.com/houllette/lemieux_arcana) |
+| [Session and project memory](docs/agent-memory.md) | [Offline host example and migration](docs/memory-adoption.md) · [Search and review](docs/agent-memory.md#search-by-topic) · [Document retrieval](docs/extensions.md#search-an-authorized-document-collection) · [Arcana and PostgreSQL](https://github.com/houllette/lemieux_arcana) |
 | [First session with lmx](docs/getting-started.md) | [Everyday use](docs/everyday.md) · [CLI reference](docs/cli.md) · [Configuration](docs/configuration.md) · [Troubleshooting](docs/troubleshooting.md) |
 | [First embedded agent](docs/first-embedded-agent.md) | [Embedding Lemieux](docs/embedding.md) · [Hooks and policy](docs/hooks.md) · [Telemetry](docs/telemetry.md) |
 | [Define a reusable agent](docs/reusable-agents.md) | [Run it from the CLI](docs/cli.md#reusable-headless-agents) · [Use it from Elixir](docs/embedding.md#reusable-agent-definitions) |

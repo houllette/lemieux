@@ -37,6 +37,7 @@ working session first; the references explain the options when you need them.
 | Run it from scripts or CI | [First session with lmx](getting-started.md) → [One-shot commands](cli.md#one-shot-command) → [Session limits](cli.md#session-limits) |
 | Define a headless agent for scripts and Elixir hosts | [Define a reusable agent](reusable-agents.md) → [Embedding reference](embedding.md#reusable-agent-definitions) |
 | Embed an agent in an Elixir application | [First embedded agent](first-embedded-agent.md) → [Embedding Lemieux](embedding.md) → [Hooks and policy](hooks.md) |
+| Carry approved evidence into a later session | [Offline example and migration guide](memory-adoption.md) → [Session continuity](session-continuity.md) |
 | Change prompts, tools or the interface | [Customizing Lemieux](customization.md) → [Your first extension](first-extension.md) → [Extensions](extensions.md) |
 | Understand the design first | [Why Lemieux](why-lemieux.md) → [Transcript compatibility](transcript-compatibility.md) |
 
