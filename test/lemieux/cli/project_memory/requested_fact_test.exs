@@ -132,6 +132,10 @@ defmodule Lemieux.CLI.ProjectMemory.RequestedFactTest do
     assert RequestedFact.covered?("location privacy", "Strip GPS metadata.")
     assert RequestedFact.covered?("Which printing color?", "Use quartz for press exports.")
     assert RequestedFact.covered?("Safety track format?", "The recorder writes FLAC.")
+    assert RequestedFact.covered?("Where do bundles come from?", "From the Paris mirror.")
+    assert RequestedFact.covered?("Where are results stored?", "In the test summary.")
+    refute RequestedFact.covered?("Where do we store the results?", "In the CSV format.")
+    refute RequestedFact.covered?("Where do we publish?", "Publish in the next week.")
     refute RequestedFact.covered?("What flags does zipAll take?", "Zip files with zipAll.")
 
     refute RequestedFact.covered?(
