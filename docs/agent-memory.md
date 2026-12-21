@@ -67,7 +67,10 @@ definition without adding a tool. See [Named agents](#named-agents).
 
 Embedding hosts can also approve committed sources without a tool call.
 The [session continuity decision](session-continuity.md) explains authority,
-recovery and withdrawal across compaction.
+recovery and withdrawal across compaction. For attributed evidence in a
+fresh session, an embedding host can opt into
+[episode capture and retrieval](session-continuity.md#using-episodes).
+This leaves the CLI modes above unchanged.
 
 ## Getting a memory back
 

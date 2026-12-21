@@ -1,0 +1,177 @@
+defmodule Lemieux.Extensions.Continuity.EpisodeReader do
+  @moduledoc false
+
+  alias Lemieux.Contract
+  alias Lemieux.Extensions.Continuity.EpisodeTool
+  alias Lemieux.Extensions.{Retrieval, SourceMemory}
+  alias Lemieux.Memory.Episodes
+  alias Lemieux.Memory.Episodes.Event
+  alias Lemieux.Session
+
+  @options [:reader, trigger: nil, mode: :automatic, pins: []]
+
+  @spec configure(options :: keyword() | nil) :: {:ok, map() | nil} | :error
+  def configure(nil), do: {:ok, nil}
+
+  def configure(opts) do
+    with true <- Keyword.keyword?(opts),
+         {:ok, config} <- Keyword.validate(opts, @options),
+         true <- is_function(config[:reader], 1),
+         true <- config[:mode] in [:automatic, :tool, :both],
+         true <- config[:mode] != :tool or config[:pins] == [],
+         true <- valid_trigger?(config),
+         true <- valid_pins?(config[:pins]) do
+      {:ok, Map.new(config)}
+    else
+      _ -> :error
+    end
+  end
+
+  defp valid_trigger?(opts) do
+    is_nil(opts[:trigger]) or
+      (opts[:mode] != :tool and opts[:pins] == [] and is_function(opts[:trigger], 2))
+  end
+
+  defp valid_pins?(pins) when length(pins) <= 8 do
+    Enum.all?(pins, fn
+      %{"key" => key, "revision" => revision} -> Event.digest?(key) and Event.digest?(revision)
+      _ -> false
+    end)
+  end
+
+  defp valid_pins?(_), do: false
+
+  @spec automatic?(config :: map() | nil) :: boolean()
+  def automatic?(%{mode: mode}), do: mode in [:automatic, :both]
+  def automatic?(_), do: false
+
+  @spec tools(policy :: map()) :: [struct()]
+  def tools(%{episodes: %{mode: mode}} = policy) when mode in [:tool, :both],
+    do: Enum.map([:search, :fetch], &tool(policy, &1))
+
+  def tools(_), do: []
+
+  defp tool(policy, operation) do
+    config = Map.take(policy, [:authorize, :max_bytes, :timeout_ms])
+    %EpisodeTool{operation: operation, config: Map.put(config, :reader, policy.episodes.reader)}
+  end
+
+  @spec select(intent :: term(), context :: map(), policy :: map(), namespace :: String.t()) ::
+          term()
+  def select(:explicit, ctx, policy, _) do
+    with {:ok, grant} <- reader(policy.episodes.reader, ctx.session_id) do
+      selection(policy.episodes.pins, grant, nil, ctx, policy)
+    end
+  end
+
+  def select(filters, ctx, policy, namespace) when is_map(filters) do
+    args = EpisodeTool.arguments(filters)
+
+    with true <- automatic?(policy.episodes),
+         true <- Retrieval.permitted?(tool(policy, :search), args, ctx),
+         {:ok, grant} <- reader(policy.episodes.reader, ctx.session_id),
+         digest = Contract.digest(args),
+         {:ok, pins} <- shortlist(ctx, grant, namespace, filters, digest) do
+      selection(pins, grant, digest, ctx, policy)
+    else
+      false -> :deny
+      other -> other
+    end
+  end
+
+  def select(_, _, _, _), do: :skip
+
+  # Even if ranking would now prefer another episode, a retry may only
+  # resolve the prior dispatch's pins under the same task restrictions.
+  defp shortlist(%{retry: %{}} = ctx, _, namespace, _, digest) do
+    case SourceMemory.receipt(ctx.session, namespace) do
+      {:ok, %{"query_sha256" => ^digest, "sources" => [_ | _] = pins}} -> {:ok, pins}
+      _ -> {:error, :stale}
+    end
+  end
+
+  defp shortlist(ctx, grant, _, query, _) do
+    Episodes.search(earlier(grant, ctx), query, mode: :automatic)
+  end
+
+  defp selection([], _, _, _, _), do: :skip
+
+  defp selection(pins, grant, digest, ctx, policy) do
+    fetch = tool(policy, :fetch)
+
+    with true <-
+           Enum.all?(pins, &Retrieval.permitted?(fetch, Map.take(&1, ~w(key revision)), ctx)),
+         {:ok, keys, versions} <- Retrieval.pins(pins) do
+      selected = %{
+        pins: pins,
+        query_sha256: digest,
+        backend: grant.backend,
+        collection: Episodes.binding_digest(grant),
+        binding: ctx.recall_grant
+      }
+
+      {:ok, keys, versions, selected}
+    else
+      _ -> :deny
+    end
+  end
+
+  @spec lookup(policy :: map(), context :: map(), scope :: String.t(), selected :: map()) ::
+          term()
+  def lookup(policy, ctx, scope, selected) do
+    reader = policy.episodes.reader
+    id = ctx.session_id
+
+    with {:ok, grant} <- reader(reader, id),
+         true <- grant.backend === selected.backend,
+         true <- Episodes.binding_digest(grant) == selected.collection,
+         {:ok, rows} <- Episodes.fetch(earlier(grant, ctx), selected.pins),
+         :ok <- current(reader, id, grant),
+         true <- policy.authorize.(id) == selected.binding do
+      {:ok, Enum.map(rows, &Map.put(&1, "scope", scope))}
+    else
+      false -> {:error, :stale}
+      error -> error
+    end
+  end
+
+  @spec reader(callback :: function(), id :: String.t()) :: {:ok, Episodes.t()} | {:error, atom()}
+  def reader(callback, id) do
+    case callback.(id) do
+      {:ok, %Episodes{} = grant} -> {:ok, grant}
+      {:error, :capture_pending} = error -> error
+      _ -> {:error, :unauthorized}
+    end
+  end
+
+  @spec current(callback :: function(), id :: String.t(), previous :: Episodes.t()) ::
+          :ok | {:error, atom()}
+  def current(callback, id, previous) do
+    with {:ok, grant} <- reader(callback, id) do
+      if grant.backend === previous.backend and
+           Episodes.binding_digest(grant) == Episodes.binding_digest(previous),
+         do: :ok,
+         else: {:error, :stale}
+    end
+  end
+
+  # Same-session evidence still needs proof of a real cut. A child cannot
+  # bypass that check by treating a copied prefix as an independent origin.
+  @spec earlier(grant :: Episodes.t(), context :: map()) :: Episodes.t()
+  def earlier(grant, ctx) do
+    excluded = MapSet.new([ctx.session_id | Session.fork_origins(ctx.session)])
+
+    %{
+      grant
+      | authorize: fn
+          :read, pin ->
+            if MapSet.member?(excluded, pin["session_id"]),
+              do: :deny,
+              else: grant.authorize.(:read, pin)
+
+          action, nil ->
+            grant.authorize.(action, nil)
+        end
+    }
+  end
+end

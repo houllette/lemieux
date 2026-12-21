@@ -1,6 +1,6 @@
 # Decision record for session continuity
 
-Accepted for [tiered memory, first milestone](https://github.com/houllette/lemieux/issues/307).
+Accepted for [tiered memory, milestones one and two](https://github.com/houllette/lemieux/issues/307).
 An embedding host can retain a constraint it has approved and later furnish
 the original citation. It must also be able to withdraw that evidence from a
 summary. Both operations must work offline.
@@ -11,7 +11,7 @@ summary. Both operations must work offline.
 | --- | --- | --- |
 | Working input | `Session`, `Request`, `Session.Document` and `Compaction` | Keep the live task, current instructions and recent messages. A cut changes the projection. It preserves the transcript. |
 | Session | `Lemieux.Extensions.Continuity` over `SourceMemory.Capture`, `SourceMemory.Index` and session `Memory` checkpoints | Keep approved spans and dependencies of derived summaries. Restore exact citations after a real cut. |
-| Earlier sessions | Reserve `Lemieux.Memory.Episodes` and a separate episode backend for the next milestone | Search authorized references and expand verified spans on demand. No episodic store or ranking in this decision. |
+| Earlier sessions | `Lemieux.Memory.Episodes` and `Lemieux.Memory.Episodes.Backend` | Search an authorized collection by time, task or words. Expand exact attributed spans on demand. |
 | Durable decisions | `Memory`, `AgentMemory` and `Memory.Review` | Keep existing host grants, explicit writes, review and withdrawal. The host decides whether to promote anything. |
 
 A logical conversation can span several sessions, transports and tasks. A
@@ -218,9 +218,9 @@ Keep CLI defaults, existing `index:` and `approve:` callers and the version 1
 bounded scope document, with 32 session or 128 durable keys, 512 bytes per
 quote and 64 revisions per key. A growing collection of episodes would
 exhaust those slots and make every search rewrite a decision document.
-The future episode backend should instead append idempotently, return
-bounded authorized references on search and fetch exact pinned spans or
-return an error. Keep the current source index limits of eight claims per
+The episode backend accepts idempotent changes, returns bounded authorized
+references on search and fetches exact pinned spans as one batch.
+Keep the current source index limits of eight claims per
 entry, 4,096 bytes per excerpt and 4,096 records by default including
 withdrawals. No worker, inference, encoder or database starts on installation.
 
@@ -237,3 +237,195 @@ The characterization preserves the append-only and lookup guarantees.
 Managed sessions must additionally exclude the stale summary from both inputs.
 The fixture uses `Lemieux.Providers.Scripted` throughout. It measures what
 reached the provider, without making claims about how a model would answer.
+
+## Decision for earlier sessions
+
+A host can already register an exact selector, remember the original
+writer's position and wire that selection into another session. Discovery
+must work when the reader has only an authenticated task or question.
+Keep the proof of a real cut for the current session. An absent message
+could have been redacted. Searching for it again in a larger collection
+would undo that decision.
+
+Use a separate host-bound `Lemieux.Memory.Episodes` grant. A grant binds
+one collection, permission epoch, source policy and read limits. Group
+ordered, approved spans at a committed boundary. Keep occurrence time for
+questions about history and use writer positions for recovery. Corrections
+explicitly name the revisions they replace. A later withdrawal must leave
+that relationship intact even if the correction arrived first.
+
+Use the same backend contract for a bounded in-memory collection and a
+private local journal. Persist changes before acknowledging delivery.
+Only the disposable word index can be rebuilt from the collection. A
+missing or unreadable journal cannot be repaired by starting with an empty
+index. Storage, supervision, grouping, source consent and the independent
+record of committed writer positions belong to the host.
+
+Bind authority before ranking. Return bounded references and recheck the
+exact source revisions on fetch. Charge the rendered evidence to the
+existing allowance and verify the final request. A summary may help find
+an episode. Only a verified original span can supply a quote. Propagate
+the same references through answers, tool results and later summaries.
+Invalidating by quoted text would also erase a second project's independent
+decision with the same words.
+
+## Using episodes
+
+For a signed-in user working on an export, give the project a dedicated
+scope. The reader can find the latest approved profile without knowing the
+writer session ID. The host still knows which writers can change it.
+Use separate grants for writing and reading. For example, a host with a
+named local collection can configure capture as follows.
+
+```elixir
+alias Lemieux.Extensions.{Continuity, SourceMemory}
+alias Lemieux.Memory.Episodes
+
+base = [backend: {Episodes.Local, MyHistory}, scope: project_scope, epoch: epoch]
+{:ok, writer} = Episodes.new(base ++ [authorize: &Host.write_policy/2, tools: ["verify"]])
+
+children = [
+  {Episodes.Local, name: MyHistory, path: private_path, scope: project_scope},
+  {SourceMemory.Capture,
+   name: MySubscriber, store: store, episodes: writer, approve: &Host.approve_episode/2}
+]
+
+{:ok, supervisor} = Supervisor.start_link(children, strategy: :rest_for_one)
+```
+
+The approval function sees each committed boundary. Return `:skip` for
+unapproved data, `{:error, reason}` to leave delivery pending, or keep an
+exact span. A host can also close a task by grouping earlier entries at
+the current boundary.
+
+```elixir
+{:keep, %{id: "export-profile", task: "job-17"},
+ %{kind: :decision, excerpt: "For job 17 use quartz"}}
+
+{:episode, %{id: "run-42", task: "job-17", tags: ["export"], outcome: "check-7"},
+ [
+   {failure_id, %{kind: :observation, excerpt: "missing column", workspace_revision: "v1"}},
+   {fix_id, %{kind: :outcome, excerpt: "replay passed", workspace_revision: "v2"}}
+ ]}
+```
+
+The host verifies the outcome and approves every span. Each source
+belongs to one revision in this collection. Group multiple occurrences
+in the same entry together. A batch has one to eight ordered spans,
+each at most 4,096 UTF-8 bytes. Use `:range` for repeated text and
+`:locator` for an additional reference such as a recording offset.
+For external sources, set `external: true` on the writer and use the
+canonical entry metadata described above. Assistant dialogue requires
+one text block and, on external streams, verified assistant attribution
+and `"played" => true`. Only user-authored spans can support decisions.
+
+### Reading in a fresh session
+
+Authenticate the reader and return a grant specific to the current
+tenant, principal and project. Keep the same backend handle throughout
+one lookup. Rotate the epoch when changing the grant or replacing the
+collection. Check it in both the reader and its authorization callback.
+Only `:allow` permits an action. The callback
+receives `:search`, `:fetch` or `:references` with nil for scope access,
+and `:read` with a reference for individual sources. Writer actions
+are `:put`, `:summary`, `:forget` and `:prune`.
+
+```elixir
+reader = fn session_id ->
+  with {:ok, opts} <- Host.history_grant(session_id) do
+    ready = fn -> SourceMemory.Capture.ready?(MySubscriber, Host.committed_positions()) end
+    Episodes.new(Keyword.put(opts, :ready, ready))
+  end
+end
+
+focus = fn text, context ->
+  case Host.active_question(text, context) do
+    {:profile, task} -> {:episodes, %{task: task, kind: :decision}}
+    {:export, task, first, last} ->
+      {:episodes, %{task: task, tags: ["export"], from: first, to: last}}
+    {:session, key} -> {:ok, [key]}
+    _ -> :skip
+  end
+end
+
+policy = [
+  authorize: &Host.session_grant/1,
+  focus: focus,
+  episodes: [reader: reader, mode: :both],
+  max_bytes: 4096
+]
+
+{:ok, harness} = Lemieux.Harness.assemble(harness, [{Continuity, policy}])
+```
+
+Time bounds are inclusive Unix seconds on the original occurrences.
+Use the host's time zone to resolve “Tuesday”. Live status, approvals
+and current instructions take priority. A host can register specific
+notification IDs with `episodes: [reader: reader, trigger: &Host.trigger/2]`.
+The callback gets the ID and the bound focus context. It can return an
+episode query or skip. Notification text, tool results, attachment text
+and transformed prompts cannot initiate a word search.
+
+With no focus callback, automatic recall matches the original authored
+words. It requires at least two terms, two thirds coverage and a margin
+of 0.1 over the next episode. Equal matches abstain. Task or ID filters
+can select a unique episode directly. Explicit search orders matches
+by coverage, then recency, retaining source order on ties. Search hints
+from `Episodes.summarize/3` require permission for every contributing
+source. The hint has its own revision and generator. Its words never
+supply the quote.
+
+- `:automatic` exposes neither tool. Use `:tool` for explicit reads only
+  or `:both` for both paths. Normal tool policy governs search and fetch
+  even for automatic recall. `episode_search` returns references.
+  `episode_fetch` takes a key, revision and optional radius of zero to
+  three. A denied neighbor withholds the whole expansion. The grant
+  caps reads at eight references and 65,536 encoded bytes, and can lower
+  either limit. The shared request allowance includes framing.
+- A host can supply `episodes: [reader: reader, pins: pins]` from
+  `Episodes.search/3` with top-level `required: true`. An explicit batch
+  is exclusive. No fallback can repair an incomplete batch. Check
+  `Memory.receipt(session, request_id, "continuity.recall")` after dispatch.
+  A retry must match the last confirmed delivery and the original filters.
+- The transcript retains explicit tool output. The structured result
+  contains only references, marked as derived. The projection checks up
+  to 128 distinct prior references, withholding unverified dependents.
+  A fork excludes its ancestor sessions from discovery. Same-session
+  recovery still requires a verified cut.
+
+### Recovery and retention
+
+Subscribe before recovering each participating writer with
+`SourceMemory.Capture.recover/2`. Compare positions with the host's
+independent record of committed events. If projecting to both stores, run
+one subscriber per target and require **both** to be current for reads.
+Keep the same barrier closed during a withdrawal until both targets
+acknowledge it. Recover again after restart. Replay uses the original
+approval decisions, including their disabled intervals and group boundaries.
+
+Use the digest returned by `Episodes.put/3` or the reference's
+`"episode_revision"` in a correction's `supersedes: [digest]` under the
+same logical ID. If delivery order can differ from commit order, record
+the approved batch's digest with `Episodes.revision/3` at commit time.
+Competing revisions stay hidden until explicitly
+resolved. `Episodes.forget/2` withdraws a whole revision. Withdrawing or
+expiring its replacement never reactivates an older decision. Expiry
+withholds reads immediately. To reclaim capacity, use `Episodes.prune/2`
+with inclusive committed positions. This also withholds the retired
+prefix from the managed session. A group spanning the cutoff loses all
+its quotes together. An unseen, partially pruned group requires host
+reconciliation. Cutoffs cover up to 4,096 origins.
+
+Omit `:path` for volatile storage. Keep an independent withdrawal ledger
+before rebuilding a volatile collection. On Unix, the local journal locks
+one private directory per scope. It syncs immutable approved batches and
+atomically replaces a checksummed manifest before acknowledgement.
+The manifest is capped at 16 MiB and each batch at 512 KiB. Reopening
+verifies all committed batches, removes abandoned writes and rebuilds
+disposable word and metadata indexes. Corrupt or missing committed data
+stops recovery. Treat a missing directory as data loss if the host
+previously used that path. Never silently redirect to a new empty path.
+The guarantee covers process interruption on a local filesystem. Power
+loss, disk tampering, backup restoration and secure erasure need host
+controls. Original transcripts, dispatched requests, logs and backups
+have independent retention policies.

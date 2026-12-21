@@ -1298,6 +1298,15 @@ defmodule Lemieux.Session do
   def audited_input_entries(session), do: GenServer.call(session, :audited_input_entries)
 
   @doc """
+  IDs of sessions whose prefixes this session inherited, oldest first.
+  Hosts can exclude them from independent lookups without transferring the
+  transcript or treating an inherited message as a new source. Fork markers
+  are fixed at startup, so a read needs no scan of the growing history.
+  """
+  @spec fork_origins(session :: session()) :: [String.t()]
+  def fork_origins(session), do: GenServer.call(session, :fork_origins)
+
+  @doc """
   Returns which of the requested transcript entries were summarized since the
   last clear or fork, newest first. A host checking a bounded set of sources
   can distinguish compaction from a request filter without copying the transcript.

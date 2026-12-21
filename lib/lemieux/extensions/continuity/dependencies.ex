@@ -6,15 +6,19 @@ defmodule Lemieux.Extensions.Continuity.Dependencies do
   alias Lemieux.Extensions.Continuity.Redaction
   alias Lemieux.Extensions.SourceMemory
   alias Lemieux.Memory
+  alias Lemieux.Memory.Episodes.Evidence
   alias Lemieux.Session.Document
 
   @spec collect(recent :: [Entry.t()], session_id :: String.t(), captured :: map()) ::
           {:ok, map()} | :error
   def collect(recent, id, captured) do
     with {:ok, local} <- local_refs(recent, id) do
-      {:ok, Map.merge(captured, local, fn _, a, b -> merge(a, b) end)}
+      {:ok, combine(captured, local)}
     end
   end
+
+  @spec combine(left :: map(), right :: map()) :: map()
+  def combine(left, right), do: Map.merge(left, right, fn _, a, b -> merge(a, b) end)
 
   defp merge(:withheld, _), do: :withheld
   defp merge(_, :withheld), do: :withheld
@@ -188,7 +192,12 @@ defmodule Lemieux.Extensions.Continuity.Dependencies do
 
   defp attach(refs, _, []), do: refs
   defp attach(refs, id, :withheld), do: Map.put(refs, id, :withheld)
-  defp attach(refs, id, sources), do: Map.put(refs, id, Enum.uniq(sources))
+
+  defp attach(refs, id, sources),
+    do: Map.update(refs, id, Enum.uniq(sources), &attach_existing(&1, sources))
+
+  defp attach_existing(:withheld, _), do: :withheld
+  defp attach_existing(existing, sources), do: Enum.uniq(existing ++ sources)
 
   defp dependency(inputs, refs, source, snapshot) do
     case inputs.receipts[{snapshot["id"], source}] do
@@ -229,6 +238,18 @@ defmodule Lemieux.Extensions.Continuity.Dependencies do
         ref -> {:cont, [ref | acc]}
       end
     end)
+  end
+
+  @spec known?(refs :: map(), ref :: term()) :: boolean()
+  def known?(refs, %{"kind" => "episode", "key" => key, "entry_id" => id} = ref),
+    do: ref in List.wrap(refs[{:episode, key}]) or ref in List.wrap(refs[id])
+
+  def known?(refs, %{"entry_id" => id} = ref), do: ref in List.wrap(refs[id])
+  def known?(_, _), do: false
+
+  defp current(refs, %{"kind" => "episode"} = row) do
+    ref = Evidence.ref(row)
+    if known?(refs, ref), do: ref
   end
 
   defp current(refs, %{"entry_id" => id, "key" => key, "revision" => revision}) do

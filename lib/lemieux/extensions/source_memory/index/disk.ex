@@ -57,7 +57,18 @@ defmodule Lemieux.Extensions.SourceMemory.Index.Disk do
 
     bytes = JSON.encode!(document)
 
-    with :ok <- capacity(byte_size(bytes), 65_536),
+    replace(pending, target, bytes, 65_536)
+  end
+
+  @spec replace(
+          pending :: Path.t(),
+          target :: Path.t(),
+          bytes :: binary(),
+          limit :: pos_integer()
+        ) ::
+          :ok | {:error, term()}
+  def replace(pending, target, bytes, limit) do
+    with :ok <- capacity(byte_size(bytes), limit),
          :ok <- File.write(pending, "", [:exclusive]) do
       try do
         with :ok <- File.chmod(pending, 0o600),
@@ -79,7 +90,8 @@ defmodule Lemieux.Extensions.SourceMemory.Index.Disk do
 
   # This directory is host-owned and dedicated to memory. Refuse an existing
   # shared directory instead of silently changing permissions on it.
-  defp private_directory(path) do
+  @spec private_directory(path :: Path.t()) :: :ok | {:error, term()}
+  def private_directory(path) do
     with :ok <- File.mkdir_p(Path.dirname(path)) do
       case File.mkdir(path) do
         :ok -> File.chmod(path, 0o700)

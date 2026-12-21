@@ -2,7 +2,7 @@ defmodule Lemieux.Extensions.Continuity.Strategy do
   @moduledoc false
   @behaviour Lemieux.Compaction
 
-  alias Lemieux.Extensions.Continuity.Projection
+  alias Lemieux.Extensions.Continuity.{EpisodeReader, Projection}
 
   @impl true
   def snapshot(%{policy: policy, strategy: {module, state}}, entries, context) do
@@ -14,7 +14,10 @@ defmodule Lemieux.Extensions.Continuity.Strategy do
     %{
       strategy: {module, inner},
       view: Projection.new(policy, entries, context),
-      selecting?: context.purpose == :request and (not is_nil(policy.focus) or policy.keys != [])
+      selecting?:
+        context.purpose == :request and
+          (not is_nil(policy.focus) or policy.keys != [] or
+             EpisodeReader.automatic?(policy[:episodes]))
     }
   end
 
