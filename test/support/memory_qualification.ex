@@ -8,7 +8,18 @@ defmodule LemieuxTest.MemoryQualification do
   alias LemieuxTest.RankingFixtures, as: Corpus
   alias LemieuxTest.RecallEvaluation
 
-  @counters [:documents, :queries, :metadata, :document_bytes, :query_bytes]
+  @counters [
+    :documents,
+    :queries,
+    :metadata,
+    :document_bytes,
+    :query_bytes,
+    :document_us,
+    :query_us,
+    :metadata_us,
+    :encoded_documents,
+    :encoded_queries
+  ]
 
   @spec instrument(arm :: String.t(), factory :: function()) ::
           {keyword(), :counters.counters_ref()}
@@ -26,13 +37,21 @@ defmodule LemieuxTest.MemoryQualification do
         n = if role == :query, do: 2, else: 1
         :counters.add(calls, n, 1)
         :counters.add(calls, n + 3, :erlang.iolist_size(texts))
-        base.encode.(role, texts)
+        {us, result} = :timer.tc(fn -> base.encode.(role, texts) end)
+        :counters.add(calls, n + 5, us)
+
+        if match?({:ok, vectors} when length(vectors) == length(texts), result),
+          do: :counters.add(calls, n + 8, length(texts))
+
+        result
       end)
 
     {embedder,
      fn ->
        :counters.add(calls, 3, 1)
-       digest.()
+       {us, result} = :timer.tc(digest)
+       :counters.add(calls, 8, us)
+       result
      end}
   end
 
@@ -175,6 +194,7 @@ defmodule LemieuxTest.MemoryQualification do
       proposed: key(project, truth, trial.proposed_entry),
       delivery: trial.delivery,
       outcome: trial.outcome,
+      support: trial.support,
       semantic: trial.semantic,
       bytes: trial.bytes,
       passive_us: trial.us
@@ -209,7 +229,8 @@ defmodule LemieuxTest.MemoryQualification do
 
   # Keep the raw rows auditable without writing requests, vector values,
   # absolute file names or another copy of all questions to the report.
-  @fields ~w(id rank first delivered proposed outcome semantic bytes passive_us search_us fallback duplicate_hits signal)a
+  @original ~w(id rank first delivered proposed outcome semantic bytes passive_us search_us fallback duplicate_hits signal)a
+  @fields @original ++ [:support]
 
   @spec pack(result :: map()) :: map()
   def pack(result) do
@@ -220,12 +241,14 @@ defmodule LemieuxTest.MemoryQualification do
   @spec unpack(result :: map(), project :: map()) :: [map()]
   def unpack(result, project) do
     true = project.digest == result["corpus"]
-    true = Enum.map(@fields, &Atom.to_string/1) == result["fields"]
+    # Read the original M18 archive without rewriting historical data.
+    keys = if length(result["fields"]) == length(@original), do: @original, else: @fields
+    true = Enum.map(keys, &Atom.to_string/1) == result["fields"]
     true = length(project.questions) == length(result["cases"])
 
     Enum.zip_with(project.questions, result["cases"], fn [id, _, target], fields ->
-      true = length(fields) == length(@fields)
-      %{id: ^id} = row = Map.new(Enum.zip(@fields, fields))
+      true = length(fields) == length(keys)
+      %{id: ^id} = row = Map.new(Enum.zip(keys, fields))
       row = Map.put(row, :target, target)
       Map.merge(row, %{delivery: score(row, :delivered), candidate: score(row, :candidate)})
     end)

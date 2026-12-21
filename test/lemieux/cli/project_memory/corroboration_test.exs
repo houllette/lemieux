@@ -286,4 +286,71 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
       refute Corroboration.answers?(q, no), question
     end
   end
+
+  test "lost permission on final expansion still vetoes a corroborated winner", ctx do
+    {c, _} = seeded(ctx)
+    phase = :atomics.new(1, [])
+    owner = self()
+    # Only this extra metadata read happens after the two-sided query
+    # checks. Narrow the grant between expansion and final verification.
+    original = c.host[:memory_encoder]
+
+    factory = fn model ->
+      {encoder, digest} = original.(model)
+
+      {encoder,
+       fn ->
+         :atomics.add(phase, 1, 1)
+         digest.()
+       end}
+    end
+
+    hooks = [
+      before_tool_call: fn
+        %{name: "episode_fetch"}, _ ->
+          if :atomics.get(phase, 1) == 3 do
+            send(owner, :denied)
+            {:deny, "no longer authorized"}
+          else
+            :allow
+          end
+
+        _, _ ->
+          :allow
+      end
+    ]
+
+    {s, p} = start(c, answers(1), memory_encoder: factory, extra_hooks: hooks)
+    withheld(ask(s, p, @prompt), s)
+    assert_received :denied
+  end
+
+  test "a cold publication in progress cannot stall or influence the same CLI session", ctx do
+    c = local(ctx, "cold")
+    {:ok, _} = Episodes.put(c.grant, %{id: "sign"}, [Source.source(@command)])
+    owner = self()
+    base = c.encoder.embedder
+
+    stalled =
+      Embeddings.new(base.id, fn :document, items ->
+        send(owner, {:holding, self()})
+
+        receive do
+          :continue -> base.encode.(:document, items)
+        after
+          :timer.minutes(1) -> {:error, :expired}
+        end
+      end)
+
+    task = Task.async(fn -> Index.reconcile(%{c.encoder | embedder: stalled}) end)
+    assert_receive {:holding, worker}
+    {s, p} = start(c, answers(3))
+    assert {[], %{"semantic" => "indexing"}} = ask(s, p, @prompt)
+    assert {[_], %{"support" => "words"}} = ask(s, p, "Sign delivery receipts")
+    refute_received {:query, _}
+    send(worker, :continue)
+    assert {:ok, 1} = Task.await(task)
+    assert {[_], %{"support" => "corroborated"}} = ask(s, p, @prompt)
+    assert_received {:query, [@prompt]}
+  end
 end

@@ -9,6 +9,9 @@ defmodule LemieuxTest.RankingFixtures do
   @root Path.expand("../fixtures/memory_ranking", __DIR__)
 
   @spec projects(split :: String.t()) :: [map()]
+  def projects("fresh"),
+    do: read(Path.expand("../fixtures/memory_recheck", __DIR__), "final")
+
   def projects("final"),
     do: read(Path.expand("../fixtures/memory_qualification", __DIR__), "final")
 
