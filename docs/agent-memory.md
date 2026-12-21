@@ -372,8 +372,10 @@ checks or a required key.
 On a session miss, the planner looks for a literal project key or one
 supported decision across project keys and history. It checks the
 requested detail as well as the topic. A rule to compress release
-archives cannot answer how to encrypt them. A reviewed alias can help
-identify a decision. Only the original source text can reach the model.
+archives cannot answer how to encrypt them. A key such as `bank.currency`
+can locate a rule about transfers. To answer which bank to use, the quote
+itself must support that detail. A reviewed alias can help identify a
+decision. Only the original source text can reach the model.
 Conflicting or ambiguous sources block insertion. Historical test results
 remain available through deliberate search.
 

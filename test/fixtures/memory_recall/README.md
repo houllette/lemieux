@@ -48,14 +48,21 @@ supported question. MiniLM suggested three records on unsupported
 questions and the wrong record on one answerable question. With either
 encoder, quoting every suggestion would have introduced errors.
 
-The planner accepts a literal key or requires at least two matching
-terms covering at least two thirds of the question. It checks qualified
-identifiers and the requested detail, including location, time and
-format. These are conservative English word rules. They can miss valid
-paraphrases and cannot establish that an arbitrary sentence answers a
-question. A reviewed alias can name a source or a requested attribute
-when its original quote names the subject. A competing match can veto
-insertion. The optional probe never resolves that veto.
+A literal key can retrieve a decision directly. For a word match,
+at least two terms from the quote must cover at least two thirds of
+the question terms. The planner also checks qualified identifiers and
+the requested detail, including location, time and format. These are
+conservative English word rules. They can miss valid paraphrases and
+cannot establish that an arbitrary sentence answers a question. A
+reviewed alias can name a source or a requested attribute when its
+original quote names the subject. A competing match can veto insertion.
+The optional probe never resolves that veto.
+
+A separate regression test pairs each question with every active quote
+in the same project. For each of the 774 pairs, giving the key the
+words of the question leaves the support decision unchanged. The test
+checks one candidate at a time so a competing source cannot hide a
+mistake. It adds no questions to the delivery counts above.
 
 ## Timings
 
@@ -66,11 +73,18 @@ through the selection and evidence checks. They exclude writing the
 receipt, final dispatch and provider response. These figures include
 turns that stopped before an encoder call.
 
-| Encoder | Explicit under `auto` | Automatic under `search` | Automatic under `auto` |
-| --- | ---: | ---: | ---: |
-| Nomic Embed v1.5 | 74.4 / 93.3 | 15.9 / 20.8 | 20.7 / 90.2 |
-| MiniLM | 66.0 / 84.3 | 13.2 / 26.7 | 21.6 / 95.3 |
-| Token hashes | 25.7 / 30.0 | 14.0 / 17.3 | 18.0 / 33.4 |
+| Encoder | Explicit under `search` | Explicit under `auto` | Automatic under `search` | Automatic under `auto` |
+| --- | ---: | ---: | ---: | ---: |
+| Nomic Embed v1.5 | 78.6 / 86.4 | 76.0 / 86.0 | 14.6 / 19.5 | 20.2 / 89.2 |
+| MiniLM | 70.0 / 317.9 | 70.0 / 74.2 | 14.9 / 129.6 | 19.7 / 79.6 |
+| Token hashes | 27.3 / 35.7 | 26.6 / 31.4 | 14.4 / 20.7 | 20.3 / 36.3 |
+
+The development runner measured `search` first in each project. In
+MiniLM's release project, ten consecutive explicit searches took over
+100 ms and the word-only automatic checks also slowed down. The
+measurements include that stretch. The two modes share the same
+explicit search code. These samples alone cannot tell us which mode
+is faster.
 
 The separate capacity check used the real enrolled journal with 512
 historical records and 128 keys, a complete index and a scripted
@@ -80,10 +94,10 @@ timing samples only.
 
 | Full journal | `search` | `auto` | Delivered under `auto` |
 | --- | ---: | ---: | ---: |
-| Supported words | 194.4 / 224.5 | 172.3 / 213.0 | 20/20 |
-| Literal key | 72.9 / 85.4 | 53.5 / 60.3 | 20/20 |
-| Ambiguous | 96.8 / 105.4 | 134.6 / 142.8 | 0/20 |
-| Semantic probe | 153.9 / 170.7 | 220.9 / 242.0 | 0/20 |
+| Supported words | 203.0 / 217.9 | 197.1 / 211.1 | 20/20 |
+| Literal key | 91.0 / 103.8 | 68.9 / 76.2 | 20/20 |
+| Ambiguous | 100.7 / 123.8 | 129.7 / 172.7 | 0/20 |
+| Semantic probe | 158.3 / 165.1 | 229.6 / 237.4 | 0/20 |
 
 All 20 full-journal probes reached the 100 ms limit for optional work.
 This limit sits inside the enrolled deadline of 500 ms. It includes
