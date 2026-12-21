@@ -42,9 +42,13 @@ defmodule Lemieux.CLI.ProjectMemory.Explanation do
       "delivered" => delivered,
       "added_bytes" => bytes,
       "sources" => sources,
+      "support" => support(delivered, receipt["support"]),
       "semantic" => semantic
     }
   end
+
+  defp support(true, value) when value in ~w(exact words alias corroborated), do: value
+  defp support(_, _), do: nil
 
   defp source(row) do
     key = if row["episode_id"], do: "@" <> id(row["episode_id"]), else: id(row["key"])
@@ -62,9 +66,11 @@ defmodule Lemieux.CLI.ProjectMemory.Explanation do
 
   defp delivered(receipt, sources, bytes) do
     reason =
-      if receipt["reason"] == "active_task",
-        do: "Matched the current task",
-        else: "Requested keys"
+      cond do
+        receipt["support"] == "corroborated" -> "Local match confirmed by the quoted detail"
+        receipt["reason"] == "active_task" -> "Matched the current task"
+        true -> "Requested keys"
+      end
 
     action =
       case receipt["outcome"] do

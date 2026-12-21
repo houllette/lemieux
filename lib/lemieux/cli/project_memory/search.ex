@@ -2,7 +2,18 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
   @moduledoc false
 
   alias Lemieux.CLI.ProjectMemory
-  alias Lemieux.CLI.ProjectMemory.{Capture, Encoder, Index, Ranking, Snapshot, Store, Vectors}
+
+  alias Lemieux.CLI.ProjectMemory.{
+    Capture,
+    Corroboration,
+    Encoder,
+    Index,
+    Ranking,
+    Snapshot,
+    Store,
+    Vectors
+  }
+
   alias Lemieux.Memory
   alias Lemieux.Memory.Episodes
   alias Lemieux.Memory.Episodes.{Evidence, Query, Semantic}
@@ -118,7 +129,7 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
          {:ok, index} <- Index.load(s, r.caller == :operator),
          check = fn -> check(r, s, query, eligible) end,
          permit = fn -> confirm(check, eligible) end,
-         rank = fn docs, vector ->
+         rank = fn docs, vector, _digest ->
            named = Enum.map(docs.keys, &Ranking.key_document(&1, query))
            scored(named ++ docs.history, query, index, vector)
          end,
@@ -163,9 +174,13 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
          true <- Index.complete?(s, index) or {:error, :indexing} do
       permit = fn -> permitted(r, s, query) end
 
-      rank = fn docs, vector ->
-        rows = scored(docs.keys ++ docs.history, query, index, vector)
-        {rows, Ranking.rank(rows, query.limit)}
+      check = verifier(s, index.space, permit)
+
+      rank = fn docs, vector, digest ->
+        documents = docs.keys ++ docs.history
+        rows = scored(documents, query, index, vector)
+        decision = Corroboration.decide(r, digest, query, rows, documents)
+        selected(decision, check, docs)
       end
 
       Index.query(s, index, query.text, permit, rank)
@@ -174,6 +189,26 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
       error -> error
     end
   end
+
+  # The planner invokes this after its own pinned read. A change to a
+  # competitor, visibility, model or grant during expansion also vetoes
+  # delivery. No index or candidate text goes into the receipt.
+  defp verifier(s, space, permit) do
+    fn previous ->
+      with :ok <- Index.compatible(s.encoder, space),
+           {:ok, ^previous} <- permit.(),
+           :ok <- Snapshot.check(s) do
+        :ok
+      else
+        _ -> {:error, :stale}
+      end
+    end
+  end
+
+  defp selected({:select, pin}, check, docs),
+    do: {:ok, pin, :corroborated, fn -> check.(docs) end}
+
+  defp selected(decision, _, _), do: decision
 
   defp permitted(r, s, query) do
     with :ok <- offered(r),

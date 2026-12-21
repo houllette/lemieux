@@ -164,9 +164,13 @@ defmodule Lemieux.CLI.ProjectMemory.Index do
 
   @spec compatible(encoder :: Encoder.t(), space :: binary()) :: :ok | {:error, atom()}
   def compatible(encoder, space) do
-    case Encoder.space(encoder) do
-      {:ok, ^space} -> :ok
-      {:ok, _} -> {:error, :incompatible}
+    with {:ok, _} <- checked_digest(encoder, space), do: :ok
+  end
+
+  defp checked_digest(encoder, space) do
+    case Encoder.identity(encoder) do
+      {:ok, ^space, digest} -> {:ok, digest}
+      {:ok, _, _} -> {:error, :incompatible}
       error -> error
     end
   end
@@ -184,12 +188,12 @@ defmodule Lemieux.CLI.ProjectMemory.Index do
         ) ::
           {:ok, term()} | {:error, term()} | :words
   def query(s, index, query, authorize, rank) do
-    with :ok <- compatible(s.encoder, index.space),
+    with {:ok, digest} <- checked_digest(s.encoder, index.space),
          {:ok, eligible} <- authorize.(),
          :ok <- Snapshot.check(s),
          {:ok, [vector]} <- Embeddings.embed(s.encoder.embedder, :query, [query]),
          true <- length(vector) == index.width or {:error, :incompatible},
-         result = rank.(eligible, Vectors.pack(vector)),
+         result = rank.(eligible, Vectors.pack(vector), digest),
          :ok <- compatible(s.encoder, index.space),
          {:ok, ^eligible} <- authorize.(),
          :ok <- Snapshot.check(s) do

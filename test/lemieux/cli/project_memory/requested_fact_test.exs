@@ -156,4 +156,25 @@ defmodule Lemieux.CLI.ProjectMemory.RequestedFactTest do
              "bin/purge --all-safe prints the cache size."
            )
   end
+
+  test "a narrowed or negative request cannot borrow an unqualified action", c do
+    project = %{
+      name: "sizes",
+      records: [["@thumb", "Run make resize to rebuild the preview thumbnails."]]
+    }
+
+    queries = [
+      ["subset", "How do we rebuild only corrupted preview thumbnails with make resize?", nil],
+      ["except", "Rebuild preview thumbnails without resizing?", nil],
+      ["negated", "When should we not rebuild the preview thumbnails?", nil],
+      ["qualifier", "Must we never use make resize to rebuild preview thumbnails?", nil],
+      ["positive", "Rebuild preview thumbnails?", "@thumb"]
+    ]
+
+    for mode <- [nil, "off", "search", "auto"] do
+      {context, truth} = setup_project(c, project, false, mode)
+      trials = Enum.map(queries, &Evaluation.trial(context, project, truth, &1))
+      assert Enum.map(trials, & &1.delivery) == [:abstain, :abstain, :abstain, :abstain, :correct]
+    end
+  end
 end

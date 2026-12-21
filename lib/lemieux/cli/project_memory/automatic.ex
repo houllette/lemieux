@@ -9,7 +9,6 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
     Index,
     Ranking,
     Search,
-    Snapshot,
     Store,
     Support,
     Vectors
@@ -130,7 +129,7 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
     budget = div(deadline - now, 1_000)
 
     cond do
-      r.retry || budget < 1 || length(query.words) < 2 ->
+      not r.probe? or budget < 1 or length(query.words) < 2 ->
         {:abstain, reason, :skipped, nil}
 
       not File.regular?(Vectors.path(r.encoder.policy.directory)) ->
@@ -147,21 +146,17 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
     end
   end
 
-  # The ranked result has passed both authorization and generation checks.
-  # A suggestion carries no lookup capability or quote text.
   defp proposal(r, query) do
-    with {:ok, {rows, outcome}} <- Search.probe(r, query),
-         %{outcome: :ranked, pins: [pin | _]} <- outcome,
-         true <- Enum.any?(rows, &(&1.pin == pin and Ranking.vector_match?(&1))) do
-      {:proposed, Snapshot.fingerprint(pin)}
-    end
+    with {:ok, result} <- Search.probe(r, query), do: result
   end
+
+  defp report({:ok, _, :corroborated, _} = selected, _), do: selected
 
   defp report({:proposed, ref}, reason),
     do: {:abstain, if(reason == :miss, do: :review, else: reason), :proposed, ref}
 
-  defp report(false, reason), do: {:abstain, reason, :miss, nil}
-  defp report(%{outcome: result}, reason), do: {:abstain, reason, result, nil}
+  defp report(:miss, reason), do: {:abstain, reason, :miss, nil}
+  defp report(:conflict, reason), do: {:abstain, reason, :conflict, nil}
   defp report(:words, reason), do: {:abstain, reason, :skipped, nil}
 
   defp report({:error, error}, _) when error in [:unauthorized, :capture_pending, :stale],
