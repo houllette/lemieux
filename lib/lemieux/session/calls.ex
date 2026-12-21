@@ -415,6 +415,8 @@ defmodule Lemieux.Session.Calls do
     {:reply, audited, state}
   end
 
+  def call(:fork_origins, _from, state), do: {:reply, state.fork_origins, state}
+
   def call({:summarized_entry_ids, ids}, _from, state) do
     history =
       Stream.take_while(state.reversed_entries, &current_history?/1)

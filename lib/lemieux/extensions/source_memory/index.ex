@@ -76,7 +76,9 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
     do: false
 
   def eligible?(%Entry{meta: %{"authored_ranges" => []}}), do: false
-  def eligible?(%Entry{type: :tool_result, payload: %{"name" => "agent_memory"}}), do: false
+
+  def eligible?(%Entry{type: :tool_result, payload: %{"name" => name}})
+      when name in ["agent_memory", "episode_search", "episode_fetch"], do: false
 
   def eligible?(%Entry{
         type: :tool_result,

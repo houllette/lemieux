@@ -25,7 +25,25 @@ defmodule Lemieux.Extensions.Continuity do
   `required: true` the complete batch must survive all later hooks and
   resolve unchanged during retries and tool waves.
 
-  Omit both selectors to manage summaries alone. When selecting evidence,
+  For earlier sessions, pass `episodes: [reader: &Host.history/1]`.
+  The reader takes the current session ID and returns
+  `{:ok, grant}` with a current `Lemieux.Memory.Episodes` grant,
+  `:deny` or `{:error, :capture_pending}`. It runs during projection too.
+  Check all participating writers against independent committed positions.
+  Keep the callback local and never call the session from it.
+
+  With that option, `:focus` may return `{:episodes, filters}` for
+  `Lemieux.Memory.Episodes.search/3`. Use `kind: :decision` for a standing
+  constraint and supply the task and time window for historical events.
+  A skip or an unsuccessful batch ends selection. Without focus, the
+  authored words are the only search terms. Within `:episodes`, set
+  `:mode` to `:automatic` (default), `:tool` or `:both`. The latter two
+  expose `episode_search` and `episode_fetch`. For a registered host event,
+  `:trigger` receives only its notification ID and the bound focus context.
+  Return `{:episodes, filters}` or `:skip`. For an exclusive pinned batch,
+  supply `:pins` from an earlier search instead of other explicit keys.
+
+  Omit all selectors to manage summaries alone. When selecting evidence,
   source-dependent summaries remain available to the authorized summarizer
   but cannot bypass selection in an ordinary prompt. To offer the existing
   memory tool, include `agent_memory: [mode: :session]` here. This shares
@@ -46,7 +64,7 @@ defmodule Lemieux.Extensions.Continuity do
 
   alias Lemieux.Compaction
   alias Lemieux.Extensions.AgentMemory
-  alias Lemieux.Extensions.Continuity.{Planner, Strategy}
+  alias Lemieux.Extensions.Continuity.{EpisodeReader, Planner, Strategy}
   alias Lemieux.Extensions.SourceMemory
   alias Lemieux.Harness
   alias Lemieux.Harness.Validation
@@ -59,6 +77,7 @@ defmodule Lemieux.Extensions.Continuity do
     :max_cost_usd,
     :input_usd_per_million,
     focus: nil,
+    episodes: nil,
     agent_memory: nil,
     capture: nil,
     recall_keys: [],
@@ -72,13 +91,15 @@ defmodule Lemieux.Extensions.Continuity do
     with {:ok, opts} <- Keyword.validate(opts, @options),
          true <- valid_callbacks?(opts),
          {:ok, agent} <- agent(opts[:agent_memory]),
-         {:ok, keys, required} <- batch(opts, agent),
+         {:ok, episodes} <- EpisodeReader.configure(opts[:episodes]),
+         {:ok, keys, required} <- batch(opts, agent, episodes),
          {:ok, allowance} <- allowance(opts, keys, agent) do
       {:ok,
        %{
          authorize: opts[:authorize],
          capture: opts[:capture],
          agent_memory: agent,
+         episodes: episodes,
          focus: opts[:focus],
          keys: keys,
          revisions: opts[:recall_revisions],
@@ -111,12 +132,19 @@ defmodule Lemieux.Extensions.Continuity do
 
   defp agent(_), do: :error
 
-  defp batch(opts, %{keys: [_ | _] = project, required: required}) do
+  defp batch(opts, agent, %{pins: [_ | _] = pins}) do
+    if opts[:recall_keys] == [] and is_nil(opts[:recall_revisions]) and
+         (is_nil(agent) or agent.keys == []) do
+      check_batch(Enum.map(pins, & &1["key"]), opts[:required], Enum.map(pins, & &1["revision"]))
+    end
+  end
+
+  defp batch(opts, %{keys: [_ | _] = project, required: required}, _) do
     if opts[:recall_keys] == [],
       do: check_batch(project, opts[:required] or required, opts[:recall_revisions])
   end
 
-  defp batch(opts, _),
+  defp batch(opts, _, _),
     do: check_batch(opts[:recall_keys], opts[:required], opts[:recall_revisions])
 
   defp check_batch(keys, required, pins) do
@@ -167,6 +195,8 @@ defmodule Lemieux.Extensions.Continuity do
     strategy = Validation.strategy!(harness.compaction || Compaction, :compaction, Compaction)
 
     harness = equip(harness, policy)
+    tools = EpisodeReader.tools(policy)
+    harness = if tools == [], do: harness, else: Harness.update_tools(harness, &(&1 ++ tools))
 
     mounted = %{harness | compaction: {Strategy, %{strategy: strategy, policy: policy}}}
 
@@ -202,7 +232,7 @@ defmodule Lemieux.Extensions.Continuity do
 
   @impl true
   def describe(policy) do
-    %{
+    description = %{
       "capture" => not is_nil(policy.capture),
       "max_bytes" => policy.max_bytes,
       "timeout_ms" => policy.timeout_ms,
@@ -210,5 +240,9 @@ defmodule Lemieux.Extensions.Continuity do
       "focus" => not is_nil(policy.focus),
       "agent_memory" => policy.agent_memory && AgentMemory.describe(policy.agent_memory)
     }
+
+    if policy.episodes,
+      do: Map.put(description, "episodes", Atom.to_string(policy.episodes.mode)),
+      else: description
   end
 end

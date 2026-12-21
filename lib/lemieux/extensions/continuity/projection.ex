@@ -3,7 +3,7 @@ defmodule Lemieux.Extensions.Continuity.Projection do
 
   alias Lemieux.{Contract, Entry, RequestSnapshot}
   alias Lemieux.Extensions.AgentMemory.Tool
-  alias Lemieux.Extensions.Continuity.{Dependencies, Redaction}
+  alias Lemieux.Extensions.Continuity.{Dependencies, EpisodeHistory, Redaction}
   alias Lemieux.Extensions.SourceMemory
   alias Lemieux.Extensions.SourceMemory.Capture
   alias Lemieux.RepositoryContext.Worker
@@ -14,6 +14,7 @@ defmodule Lemieux.Extensions.Continuity.Projection do
   @type t :: %{
           refs: map(),
           grant: String.t() | nil,
+          check: String.t() | nil,
           previous: map() | nil,
           model: String.t(),
           prompt: String.t() | nil
@@ -30,16 +31,21 @@ defmodule Lemieux.Extensions.Continuity.Projection do
       refs: %{},
       grant: nil,
       previous: nil,
+      check: nil,
       model: context.model,
       prompt: fresh_prompt(recent)
     }
 
     current = Enum.take_while(recent, &current_history?/1)
     project = project_claims(policy.agent_memory, current)
+    claims = EpisodeHistory.claims(policy[:episodes], current)
 
-    with {:ok, {:ok, grant, recall_grant, captured}} <- authorized(policy, context, project),
+    with {:ok, {:ok, grant, recall_grant, captured, floor}} <-
+           authorized(policy, context, project, claims),
          {:ok, refs} <- Dependencies.collect(recent, context.session_id, captured) do
-      view = %{base | refs: refs, grant: grant}
+      refs = EpisodeHistory.prune(refs, recent, floor)
+      check = if policy[:episodes] && context[:purpose] == :request, do: recall_grant
+      view = %{base | refs: refs, grant: grant, check: check}
       {previous, summaries} = history(entries, view)
       refs = link_results(current, view)
       linked = Dependencies.link_answers(current, refs, summaries, recall_grant)
@@ -62,18 +68,21 @@ defmodule Lemieux.Extensions.Continuity.Projection do
     end
   end
 
-  defp authorized(policy, %{session_id: id, through: through}, project) do
+  defp authorized(policy, %{session_id: id, through: through}, project, claims) do
     %{capture: capture, authorize: authorize, timeout_ms: timeout} = policy
+    episodes = policy[:episodes]
 
     Worker.run(
       fn ->
         with {:ok, scope, epoch, revision} = binding <- authorize.(id),
              true <- SourceMemory.valid_grant?(binding),
-             {:ok, refs} <- captured(capture, id, through, scope, revision) do
-          grant = Contract.sha256(JSON.encode!([id, scope, epoch, not is_nil(capture)]))
+             {:ok, refs} <- captured(capture, id, through, scope, revision),
+             outer = Contract.sha256(JSON.encode!([id, scope, epoch, not is_nil(capture)])),
+             {:ok, grant, floor, history} <- EpisodeHistory.verify(episodes, id, claims, outer) do
+          refs = Dependencies.combine(refs, history)
 
           {:ok, grant, SourceMemory.grant_digest(id, binding),
-           Dependencies.project(refs, project)}
+           Dependencies.project(refs, project), floor}
         else
           _ -> :unavailable
         end
@@ -188,10 +197,7 @@ defmodule Lemieux.Extensions.Continuity.Projection do
        )
        when is_list(sources) and length(sources) <= @max_sources and is_binary(model) and
               (is_binary(previous) or is_nil(previous)) do
-    Enum.all?(sources, fn
-      %{"entry_id" => id} = ref -> ref in List.wrap(view.refs[id])
-      _ -> false
-    end)
+    Enum.all?(sources, &Dependencies.known?(view.refs, &1))
   end
 
   defp valid_manifest?(_, _), do: false
@@ -237,7 +243,11 @@ defmodule Lemieux.Extensions.Continuity.Projection do
     do: %{e | payload: %{}}
 
   defp project(view, %{type: type} = entry) when type in [:user, :tool_result, :assistant] do
-    if withheld?(view, entry), do: Redaction.replace(entry), else: entry
+    cond do
+      withheld?(view, entry) -> Redaction.replace(entry)
+      view.prompt == entry.id -> entry
+      true -> EpisodeHistory.mark(entry, view.refs[entry.id], view[:check])
+    end
   end
 
   defp project(_, entry), do: entry
@@ -260,6 +270,9 @@ defmodule Lemieux.Extensions.Continuity.Projection do
   # Knowledge passages are also marked as derived. A document locator
   # belongs to its own disclosure policy and cannot be a session entry ID.
   defp session_evidence?(%{"name" => "agent_memory"}), do: true
+
+  defp session_evidence?(%{"name" => name}) when name in ["episode_search", "episode_fetch"],
+    do: true
 
   defp session_evidence?(%{"metadata" => %{"evidence_origin" => "derived"}} = payload),
     do: Enum.any?(citations(payload), &match?(%{"entry_id" => _}, &1))

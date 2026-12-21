@@ -284,6 +284,7 @@ defmodule Lemieux.Session.Boot do
            # to a thousand entries would otherwise walk the whole transcript twice
            # per entry.
            reversed_entries: Enum.reverse(entries),
+           fork_origins: for(%{type: :fork, payload: %{"from" => from}} <- entries, do: from),
            transcript_writer:
              if(Keyword.get(opts, :transcript_dedup, true), do: Dedup.writer(entries)),
            next_seq: length(entries),

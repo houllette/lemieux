@@ -3,7 +3,7 @@ defmodule Lemieux.Extensions.Continuity.Planner do
 
   alias Lemieux.Extensions.{AgentMemory, Retrieval, SourceMemory}
   alias Lemieux.Extensions.AgentMemory.Tool
-  alias Lemieux.Extensions.Continuity.Redaction
+  alias Lemieux.Extensions.Continuity.{EpisodeHistory, EpisodeReader, Redaction}
   alias Lemieux.Extensions.SourceMemory.Capture
   alias Lemieux.Memory
   alias Lemieux.Request
@@ -14,43 +14,76 @@ defmodule Lemieux.Extensions.Continuity.Planner do
   @spec prepare(request :: Request.t(), context :: map(), policy :: map()) ::
           {:ok, Request.t()} | {:deny, String.t()}
   def prepare(request, ctx, policy) do
+    with {:ok, prepared} <- plan(request, ctx, policy) do
+      {:ok, EpisodeHistory.confirm(prepared, ctx, policy)}
+    end
+  end
+
+  defp plan(request, ctx, policy) do
     request = Redaction.audit(request)
     agent = policy.agent_memory
 
     cond do
       Retrieval.ordinary_turn?(ctx) ->
-        request =
-          if agent && agent.tool in request.tools,
-            do: AgentMemory.prepare_tool(request, ctx, agent.tool),
-            else: request
+        recall(prepare_agent(request, ctx, agent), ctx, policy)
 
-        recall(request, ctx, policy)
+      registered?(ctx, policy) ->
+        with {:ok, prepared} <- recall(request, ctx, policy), do: hide_tools(prepared, policy)
 
       policy.required and is_nil(ctx.aside) and ctx.session_id == ctx.root_session_id ->
         {:deny, "required memory unavailable for this input"}
 
-      agent != nil ->
-        {:ok, %{request | tools: List.delete(request.tools, agent.tool)}}
-
       true ->
-        {:ok, request}
+        hide_tools(request, policy)
     end
   end
 
-  defp recall(request, _ctx, %{keys: [], focus: nil}), do: {:ok, request}
+  defp hide_tools(request, policy) do
+    tools = request.tools -- EpisodeReader.tools(policy)
+    agent = policy.agent_memory
+    {:ok, %{request | tools: if(agent, do: List.delete(tools, agent.tool), else: tools)}}
+  end
+
+  defp prepare_agent(request, ctx, agent) do
+    if agent && agent.tool in request.tools,
+      do: AgentMemory.prepare_tool(request, ctx, agent.tool),
+      else: request
+  end
+
+  defp registered?(
+         %{
+           session_id: id,
+           root_session_id: id,
+           aside: nil,
+           current_input: %{source: :extension_injected, transformed?: false}
+         },
+         %{episodes: %{trigger: trigger}, keys: []}
+       )
+       when is_function(trigger, 2), do: true
+
+  defp registered?(_, _), do: false
+
+  defp recall(request, _ctx, %{keys: [], focus: nil, episodes: nil}), do: {:ok, request}
+
+  defp recall(request, _ctx, %{keys: [], focus: nil, episodes: %{mode: :tool}}),
+    do: {:ok, request}
 
   defp recall(request, ctx, policy) do
     # Extract authored text in the preparation task, before crossing the
     # bounded worker's heap. Neither the request nor original_entry? may
     # become part of a selector/authorizer closure.
     query = query(request.entries, ctx, policy)
+    episodes = episode_path(request, policy)
 
     visible =
       for e <- request.entries, e.type in [:user, :tool_result], into: MapSet.new(), do: e.id
 
     agent = policy.agent_memory
+
     offered = is_nil(agent) or agent.context_only or agent.tool in request.tools
+
     lookup = lookup(policy, ctx.session, ctx.session_id, ctx.committed_seq, visible)
+    reader = bound_lookup(policy, Map.take(ctx, [:session, :session_id]), lookup)
     reason = if policy.keys == [], do: "active_task", else: "explicit_keys"
 
     SourceMemory.prepare(request, ctx,
@@ -61,16 +94,47 @@ defmodule Lemieux.Extensions.Continuity.Planner do
       max_bytes: policy.max_bytes,
       timeout_ms: policy.timeout_ms,
       bind: fn context -> bind(context, policy, offered) end,
-      select: fn trigger, context -> select(trigger, query, context, policy) end,
+      select: fn _, context -> select(episodes, query, context, policy) end,
       authorize: fn context -> grant(context, policy) end,
-      lookup: lookup
+      lookup: reader
+    )
+  end
+
+  # An earlier hook can narrow one tool family without revoking a
+  # separate, required session batch. Check only the selected path.
+  defp episode_path(_, %{episodes: nil}), do: :disabled
+
+  defp episode_path(request, policy) do
+    cond do
+      Enum.any?(EpisodeReader.tools(policy), &(&1 not in request.tools)) -> :removed
+      episode_follow_up?(request.entries) -> :follow_up
+      true -> :available
+    end
+  end
+
+  # An explicit episode read already occupies this wave. Do not rank
+  # again using the prompt behind it, or any text that the tool returned.
+  defp episode_follow_up?(entries) do
+    entries
+    |> Enum.reverse()
+    |> Enum.take_while(&(&1.type != :user))
+    |> Enum.any?(
+      &(&1.type == :tool_result and &1.payload["name"] in ["episode_search", "episode_fetch"])
     )
   end
 
   defp query(entries, %{prompt_entry: %{id: id}} = ctx, policy) do
     case Enum.find(Enum.reverse(entries), &(&1.type == :user)) do
-      %{id: ^id} = trigger -> input(trigger, ctx, policy.keys)
-      _ -> :skip
+      %{id: ^id, payload: %{"source" => "notification", "notification_id" => event}} = trigger ->
+        if registered?(ctx, policy) and ctx.original_entry?.(trigger),
+          do: {:notification, event},
+          else: :skip
+
+      %{id: ^id} = trigger ->
+        if Retrieval.ordinary_turn?(ctx), do: input(trigger, ctx, policy.keys), else: :skip
+
+      _ ->
+        :skip
     end
   end
 
@@ -98,10 +162,16 @@ defmodule Lemieux.Extensions.Continuity.Planner do
   end
 
   defp select(_, :skip, _, _), do: :skip
+
+  defp select(:removed, :explicit, _, %{episodes: %{pins: [_ | _]}}), do: :deny
+
+  defp select(_, :explicit, ctx, %{episodes: %{pins: [_ | _]}} = policy),
+    do: EpisodeReader.select(:explicit, ctx, policy, @namespace)
+
   defp select(_, :explicit, _, %{revisions: nil, keys: keys}), do: {:ok, keys}
   defp select(_, :explicit, _, policy), do: {:ok, policy.keys, policy.revisions}
 
-  defp select(_, {:ok, text}, ctx, policy) do
+  defp select(episodes, input, ctx, policy) do
     # Bind the reader before exposing the query to a task selector. On
     # retry the task must still apply and the previously dispatched pins
     # must still resolve. A newly relevant key cannot replace one mid-retry.
@@ -114,8 +184,41 @@ defmodule Lemieux.Extensions.Continuity.Planner do
       workspace_revision: revision
     }
 
-    selected = policy.focus.(text, bound)
-    if ctx.retry, do: retry_selection(selected, ctx), else: selected
+    case focus(input, bound, policy) do
+      {:episodes, _} when episodes == :removed ->
+        :deny
+
+      {:episodes, _} when episodes != :available ->
+        :skip
+
+      {:episodes, filters} when is_map(filters) ->
+        EpisodeReader.select(filters, ctx, policy, @namespace)
+
+      {:ok, _, _, _} ->
+        :skip
+
+      selected ->
+        if ctx.retry, do: retry_selection(selected, ctx), else: selected
+    end
+  end
+
+  defp focus({:notification, event}, bound, policy) do
+    case policy.episodes.trigger.(event, bound) do
+      {:episodes, _} = response -> response
+      _ -> :skip
+    end
+  end
+
+  defp focus({:ok, text}, _, %{focus: nil}), do: {:episodes, %{text: text}}
+  defp focus({:ok, text}, bound, policy), do: policy.focus.(text, bound)
+
+  defp bound_lookup(%{episodes: nil}, _, lookup), do: lookup
+
+  defp bound_lookup(policy, ctx, lookup) do
+    fn
+      scope, keys, revision, nil -> lookup.(scope, keys, revision)
+      scope, _, _, selected -> EpisodeReader.lookup(policy, ctx, scope, selected)
+    end
   end
 
   defp retry_selection(selected, ctx) do

@@ -225,6 +225,7 @@ defmodule Lemieux.Session.State do
     document_request: nil,
     subscribers: nil,
     reversed_entries: [],
+    fork_origins: [],
     next_seq: 0,
     recorded_config: %{},
     turn: nil,
