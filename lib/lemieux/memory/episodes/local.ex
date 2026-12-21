@@ -1,8 +1,19 @@
 defmodule Lemieux.Memory.Episodes.Local do
   @moduledoc """
-  Host-supervised reference collection for one scope. A new server starts
-  empty. Supply `:scope` and optionally `:name` and `:max_records` (default
-  4,096, including withdrawn revisions). The caller owns its lifetime.
+  Host-supervised reference collection for one scope. Supply `:scope`
+  and optionally `:name` and `:max_records` (default 4,096, including
+  withdrawn revisions). The caller owns its lifetime.
+
+  Without `:path`, the collection lives only in memory. On Unix, give
+  each scope a dedicated private local directory to keep a journal.
+  One writer holds the directory lock. A commit syncs the approved
+  batches, then atomically replaces the manifest of their digests,
+  correction edges and cutoffs. A restart verifies every batch before
+  admitting reads and rebuilds the word index. Missing or corrupt data
+  stops startup. This protects against a killed process. Directory
+  durability after power loss depends on the filesystem. Keep the
+  directory and backups under host control. Do not modify a running
+  store, reuse a path for other data or restore a pre-withdrawal backup.
 
   Writes are serialized. Reads check their generation after running the
   host's per-source policy. A concurrent correction or withdrawal withholds
@@ -11,7 +22,7 @@ defmodule Lemieux.Memory.Episodes.Local do
   use GenServer
   @behaviour Lemieux.Memory.Episodes.Backend
 
-  alias Lemieux.Memory.Episodes.{Catalog, Event, Evidence, Query}
+  alias Lemieux.Memory.Episodes.{Catalog, Event, Evidence, Journal, Query}
 
   @spec start_link(options :: keyword()) :: GenServer.on_start()
   def start_link(options) do
@@ -21,20 +32,26 @@ defmodule Lemieux.Memory.Episodes.Local do
 
   @impl true
   def init(options) do
-    with {:ok, opts} <- Keyword.validate(options, [:scope, max_records: 4096]),
+    with {:ok, opts} <- Keyword.validate(options, [:scope, :path, max_records: 4096]),
          true <- Event.id?(opts[:scope]),
-         true <- opts[:max_records] in 1..65_536 do
+         true <- opts[:max_records] in 1..65_536,
+         {:ok, journal, catalog} <- Journal.open(opts[:path], opts[:scope], opts[:max_records]) do
       {:ok,
        %{
          scope: opts[:scope],
          limit: opts[:max_records],
-         catalog: %Catalog{},
+         catalog: catalog,
+         journal: journal,
          generation: make_ref()
        }}
     else
+      {:error, reason} -> {:stop, reason}
       _ -> {:stop, :invalid_episode_store}
     end
   end
+
+  @impl true
+  def terminate(_, state), do: Journal.close(state.journal)
 
   @impl true
   def apply_event(server, scope, event),
@@ -86,7 +103,7 @@ defmodule Lemieux.Memory.Episodes.Local do
   def handle_call({:write, scope, event}, _, %{scope: scope} = state) do
     case Catalog.change(state.catalog, event, state.limit) do
       {:ok, catalog} when catalog == state.catalog -> {:reply, :ok, state}
-      {:ok, catalog} -> {:reply, :ok, %{state | catalog: catalog, generation: make_ref()}}
+      {:ok, catalog} -> commit(state, catalog)
       error -> {:reply, error, state}
     end
   end
@@ -97,6 +114,16 @@ defmodule Lemieux.Memory.Episodes.Local do
   end
 
   def handle_call(_, _, state), do: {:reply, {:error, :unauthorized}, state}
+
+  defp commit(state, catalog) do
+    case Journal.commit(state.journal, state.catalog, catalog) do
+      {:ok, journal} ->
+        {:reply, :ok, %{state | journal: journal, catalog: catalog, generation: make_ref()}}
+
+      error ->
+        {:reply, error, state}
+    end
+  end
 
   defp lookup(catalog, binding, {:search, query}), do: Catalog.candidates(catalog, binding, query)
 

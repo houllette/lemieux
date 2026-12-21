@@ -1,10 +1,11 @@
 defmodule Lemieux.Extensions.SourceMemory.Capture do
   @moduledoc """
-  Projects a host's approved, committed entries into a source-memory index.
+  Projects a host's approved, committed entries into a source-memory
+  index or an episode collection.
 
   Start this worker in the host's supervision tree and pass its pid as the
   source session's `:subscriber`. Live delivery uses the persisted entry
-  event. Only recovery and duplicate delivery need a transcript read.
+  event. Only recovery, grouped capture and duplicates need a transcript read.
   The approval callback receives the originating session ID and entry.
   It returns `:skip`, `{:error, reason}`,
   or `{:keep, scope, attributes}` for `Lemieux.Extensions.SourceMemory.Index.put/5`.
@@ -17,6 +18,16 @@ defmodule Lemieux.Extensions.SourceMemory.Capture do
   `"attribution"` of `"user"` or `"tool"` in entry metadata, and explicit
   `"authored_ranges"` for user input. Do not forward interim fragments.
   The host attests to these fields before persistence.
+
+  To capture episodes, pass `episodes: writer_grant` in place of `:index`.
+  Set `:tools` and `:external` on the `Lemieux.Memory.Episodes` grant.
+  The callback now sees each committed boundary. Return `:skip`,
+  `{:error, reason}`, `{:keep, attrs, span}` for that entry, or
+  `{:episode, attrs, [{entry_id, span}, ...]}` to group one to eight
+  ordered sources through that boundary in the same origin. Each source
+  must pass admission. The whole group commits before the cursor advances.
+  Use a separate subscriber and a shared readiness check if also writing
+  to a session index. A failed projection keeps both readers pending.
 
   To disable new admissions, return `:skip` in the approval policy while
   still processing corrections. Persist that decision by commit interval so
@@ -40,14 +51,18 @@ defmodule Lemieux.Extensions.SourceMemory.Capture do
   use GenServer
 
   alias Lemieux.{Entry, Store, Transcript}
+  alias Lemieux.Extensions.SourceMemory.Capture.Group
   alias Lemieux.Extensions.SourceMemory.Index
+  alias Lemieux.Memory.Episodes
 
   @type approve :: (Store.session_id(), Entry.t() ->
                       :skip
                       | {:keep, String.t(), Index.attributes() | [Index.attributes()]}
+                      | {:keep, map(), map()}
+                      | {:episode, map(), [{String.t(), map()}]}
                       | {:error, term()})
 
-  @doc "Starts a host-owned subscriber with an index, transcript store and approval callback."
+  @doc "Starts a host-owned subscriber with a target, transcript store and approval callback."
   @spec start_link(options :: keyword()) :: GenServer.on_start()
   def start_link(opts) do
     {server, opts} = Keyword.split(opts, [:name])
@@ -130,13 +145,28 @@ defmodule Lemieux.Extensions.SourceMemory.Capture do
   @impl true
   def init(opts) do
     with {:ok, opts} <-
-           Keyword.validate(opts, [:index, :store, :approve, tools: nil, external: false]),
+           Keyword.validate(opts, [
+             :index,
+             :episodes,
+             :store,
+             :approve,
+             tools: nil,
+             external: false
+           ]),
          {module, _state} when is_atom(module) <- opts[:store],
-         true <- is_function(opts[:approve], 2) and not is_nil(opts[:index]),
+         true <- is_function(opts[:approve], 2) and target?(opts),
          true <- is_boolean(opts[:external]) and valid_tools?(opts[:tools]) do
       {:ok, Map.put(Map.new(opts), :positions, %{})}
     else
       _invalid -> {:stop, :invalid_capture_options}
+    end
+  end
+
+  defp target?(opts) do
+    case {opts[:index], opts[:episodes]} do
+      {nil, %Episodes{}} -> is_nil(opts[:tools]) and opts[:external] == false
+      {index, nil} -> not is_nil(index)
+      _ -> false
     end
   end
 
@@ -195,7 +225,7 @@ defmodule Lemieux.Extensions.SourceMemory.Capture do
   end
 
   def handle_call({:index, through}, _from, state) do
-    if complete?(state, through) do
+    if Map.has_key?(state, :index) and not is_nil(state.index) and complete?(state, through) do
       cursor = {self(), Map.take(state.positions, Map.keys(through))}
       {:reply, {:ok, state.index, cursor}, state}
     else
@@ -228,6 +258,7 @@ defmodule Lemieux.Extensions.SourceMemory.Capture do
     # assigns the next live sequence by physical position when resuming them.
     last_fork = Enum.find_index(Enum.reverse(entries), &(&1.type == :fork))
     start = if last_fork, do: max(cursor, length(entries) - 1 - last_fork), else: cursor
+    state = if state[:episodes], do: Map.put(state, :replay, Group.sources(entries)), else: state
 
     entries
     |> Enum.drop(start + 1)
@@ -238,6 +269,9 @@ defmodule Lemieux.Extensions.SourceMemory.Capture do
       end
     end)
   end
+
+  defp project(%{episodes: %Episodes{}} = state, session, entry, position),
+    do: Group.project(state, session, entry, position)
 
   defp project(state, session, entry, position) do
     if Index.eligible?(entry) and canonical?(state, entry) and allowed?(state, entry) do

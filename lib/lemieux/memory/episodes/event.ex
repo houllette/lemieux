@@ -62,6 +62,13 @@ defmodule Lemieux.Memory.Episodes.Event do
       end)
   end
 
+  defp source(policy, {origin, %Entry{} = entry, attrs, position})
+       when position in 0..9_223_372_036_854_775_807 do
+    # Older unlinked transcripts stored zero on every entry. The cursor
+    # uses physical order while the citation still hashes the original.
+    if span = source(policy, {origin, entry, attrs}), do: Map.put(span, "position", position)
+  end
+
   defp source(
          policy,
          {origin, %Entry{at: %DateTime{}} = entry, %{kind: kind, excerpt: text} = attrs}

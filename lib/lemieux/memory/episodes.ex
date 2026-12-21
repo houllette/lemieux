@@ -43,7 +43,9 @@ defmodule Lemieux.Memory.Episodes do
   ]
 
   @type t :: %__MODULE__{}
-  @type source :: {String.t(), Lemieux.Entry.t(), map()}
+  @type source ::
+          {String.t(), Lemieux.Entry.t(), map()}
+          | {String.t(), Lemieux.Entry.t(), map(), non_neg_integer()}
   @type pin :: %{String.t() => term()}
   @type result :: :ok | {:error, term()}
   @options [
@@ -97,6 +99,8 @@ defmodule Lemieux.Memory.Episodes do
   entry and a map with `:kind` and `:excerpt` (1–4,096 UTF-8 bytes). Optional
   `:range` is a zero-based byte offset and length. Keep longer material in
   the source collection. An additional `:locator` can name a timestamp.
+  The subscriber supplies a fourth tuple element for physical position
+  when projecting legacy transcripts without sequence numbers.
   Only an authored user span supports a `:decision`. A `:dialogue` span
   keeps its user or assistant attribution. An `:observation` or host-verified
   `:outcome` needs an allowed successful tool and a `:workspace_revision`.
@@ -108,6 +112,19 @@ defmodule Lemieux.Memory.Episodes do
          :ok <- write(grant, {:put, record}) do
       {:ok, record["revision"]}
     end
+  end
+
+  @doc """
+  Compute the revision of a proposed batch without reading or changing
+  the collection. The host can record an approved predecessor's digest
+  alongside its commit so a correction can arrive first. Supply exactly
+  the same attributes, original entries and span order as for `put/3`.
+  A computed digest alone proves neither admission nor permission to read.
+  """
+  @spec revision(grant :: t(), attrs :: map(), sources :: [source()]) ::
+          {:ok, String.t()} | {:error, :invalid_episode}
+  def revision(grant, attrs, sources) do
+    with {:ok, record} <- Event.build(grant, attrs, sources), do: {:ok, record["revision"]}
   end
 
   @doc "Withdraw a revision and all its spans. Original transcripts retain their own lifecycle."

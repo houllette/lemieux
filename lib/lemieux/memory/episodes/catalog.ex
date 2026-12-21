@@ -15,6 +15,21 @@ defmodule Lemieux.Memory.Episodes.Catalog do
 
   @type t :: %__MODULE__{}
 
+  @spec restore(
+          records :: map(),
+          hints :: map(),
+          floors :: map(),
+          retired :: MapSet.t(),
+          limit :: pos_integer()
+        ) ::
+          {:ok, t()} | {:error, :capacity}
+  def restore(records, hints, floors, retired, limit) when map_size(records) <= limit do
+    catalog = %__MODULE__{records: records, summaries: hints, floors: floors, retired: retired}
+    bounded(rebuild(catalog), limit)
+  end
+
+  def restore(_, _, _, _, _), do: {:error, :capacity}
+
   @spec change(catalog :: t(), event :: tuple(), limit :: pos_integer()) ::
           {:ok, t()} | {:error, atom()}
   def change(catalog, {:put, episode}, limit) do
@@ -23,7 +38,8 @@ defmodule Lemieux.Memory.Episodes.Catalog do
 
     cond do
       Map.has_key?(catalog.records, revision) -> {:ok, catalog}
-      Enum.any?(sources, &pruned?(catalog, &1)) -> {:error, :pruned}
+      Enum.all?(sources, &pruned?(catalog, &1)) -> {:error, :pruned}
+      Enum.any?(sources, &pruned?(catalog, &1)) -> {:error, :partially_pruned}
       Enum.any?(sources, &claimed?(catalog, &1)) -> {:error, :source_changed}
       map_size(catalog.records) >= limit -> {:error, :capacity}
       true -> bounded(install(catalog, episode), limit)
