@@ -1,6 +1,7 @@
 defmodule Lemieux.CLI.ProjectMemory do
   @moduledoc false
   alias Lemieux.CLI.ProjectMemory.{Store, Vectors}
+  alias Lemieux.Extensions.AgentMemory.Storage
   alias Lemieux.Extensions.AgentMemory.Storage.Project
   alias Lemieux.Extensions.SourceMemory.Index.Disk
   alias Lemieux.ID
@@ -200,8 +201,40 @@ defmodule Lemieux.CLI.ProjectMemory do
   @spec manage(directory :: Path.t(), key :: String.t(), action :: tuple()) ::
           {:ok, map()} | {:error, term()}
   def manage(directory, "@" <> id, action) do
-    with {:ok, policy} <- operator(directory),
-         {:ok, grant} <- grant(policy, :operator),
+    case operator(directory) do
+      {:ok, policy} -> history_action(policy, id, action)
+      :off -> {:error, :not_found}
+      error -> error
+    end
+  end
+
+  # The interactive operator must retain the session's original epoch.
+  # Resolving a fresh operator by path here could silently authorize a
+  # review that began before another terminal disabled and re-enabled it.
+  @spec edit_current(policy :: map(), action :: tuple()) :: {:ok, map()} | {:error, term()}
+  def edit_current(policy, action) do
+    case elem(action, 2) do
+      "@" <> id -> history_action(%{policy | operator: true}, id, action)
+      key -> edit_key(policy, key, action)
+    end
+  end
+
+  defp edit_key(policy, key, {:agent_memory_set, _, _, text, id, ttl}),
+    do:
+      Storage.edit_project(policy.directory, key, {:set, text, id, ttl}, fn ->
+        current?(policy)
+      end)
+
+  defp edit_key(policy, key, {:agent_memory_forget, _, _, id}),
+    do: Storage.edit_project(policy.directory, key, {:forget, id}, fn -> current?(policy) end)
+
+  defp edit_key(policy, key, {:agent_memory_show, _, _}) do
+    with true <- current?(policy) or {:error, :unauthorized},
+         do: Storage.recall({:project, policy.directory}, key)
+  end
+
+  defp history_action(policy, id, action) do
+    with {:ok, grant} <- grant(policy, :operator),
          {:ok, [pin]} <- Episodes.search(grant, %{id: id}),
          {:ok, [row]} <- Episodes.fetch(grant, [pin]) do
       edit(grant, row, action)

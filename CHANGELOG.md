@@ -9,6 +9,13 @@ API.
 
 ## Unreleased
 
+- Check [local memory status and repair an index](docs/agent-memory.md#check-and-repair-the-index)
+  with `lmx agent-memory status` and `lmx agent-memory reindex`. Configured
+  status checks metadata without inference. Its JSON `memory_search.effective`
+  reports `words` until a current index is available. Use `mode` for the
+  selected policy. In the terminal, `/agent-memory why` shows verified
+  delivery and `/agent-memory suggestion` opens a local match for review.
+
 - Choose a trusted local Ollama model once with
   [`memory_search`](docs/agent-memory.md#configure-local-project-search).
   Enrolled projects can index readable decisions privately and combine

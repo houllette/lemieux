@@ -255,6 +255,37 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
     refute_received {:query, _}
   end
 
+  test "a partial or interrupted manual repair cannot publish over a complete generation", c do
+    seed(c, 16, 1)
+    assert {:ok, 17} = Index.reconcile(c.encoder)
+    documents(17)
+    saved = File.read!(Vectors.path(c.dir))
+    owner = self()
+
+    fail_second =
+      replace_encoder(c.encoder, fn :document, texts ->
+        send(owner, {:page, length(texts)})
+        if length(texts) == 16, do: {:ok, List.duplicate([4, 1, 2], 16)}, else: {:error, :offline}
+      end)
+
+    assert {:error, _} = Index.reindex(fail_second)
+    assert_received {:page, 16}
+    assert_received {:page, 1}
+    assert saved == File.read!(Vectors.path(c.dir))
+
+    {job, worker} = suspend(c, :document, &Index.reindex/1)
+    assert {:ok, _} = ProjectMemory.configure(c.dir, false)
+    assert {:ok, _} = ProjectMemory.configure(c.dir, true)
+    send(worker, :resume)
+    assert {:error, :disabled} = Task.await(job)
+    assert :missing = Vectors.read(c.dir)
+    assert {:error, :disabled} = Index.reindex(c.encoder)
+    assert {:ok, %{"history" => 16}} = ProjectMemory.counts(c.dir)
+
+    assert {:ok, %{"excerpt" => "Use letter paper."}} =
+             Storage.recall({:project, c.dir}, "rule.1")
+  end
+
   defp replace_encoder(encoder, fun) do
     %{encoder | embedder: Embeddings.new(encoder.embedder.id, fun)}
   end

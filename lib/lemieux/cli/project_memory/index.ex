@@ -4,12 +4,39 @@ defmodule Lemieux.CLI.ProjectMemory.Index do
   alias Lemieux.CLI.ProjectMemory.{Encoder, Snapshot, Vectors}
   alias Lemieux.Embeddings
   alias Lemieux.RepositoryContext.Worker
+  alias Lemieux.Store.JSONL
   alias Lemieux.Store.JSONL.Claim
 
   # A separate, non-blocking writer claim coalesces rebuilds across VMs.
   # The project lock is free while Ollama is working. A partial build never
   # participates in search, even if every row it did produce is current.
   @page 16
+  @writer "memory-vectors"
+
+  @spec building?(directory :: Path.t()) :: boolean()
+  def building?(directory), do: JSONL.claimed?(%{dir: directory}, @writer)
+
+  # A repair must be able to replace even a well-formed but incorrect
+  # vector. Start with no reusable rows. Keep the published file in place
+  # until the same final checks as an incremental refresh permit a rename.
+  @spec reindex(encoder :: Encoder.t()) :: {:ok, map()} | {:error, term()}
+  def reindex(encoder) do
+    bounded(
+      fn ->
+        with {:ok, snapshot} <- Snapshot.open(encoder),
+             {:ok, _} <- claim(snapshot, &replace_all/1) do
+          {:ok, Snapshot.stamp(snapshot)}
+        end
+      end,
+      60_000
+    )
+  end
+
+  defp replace_all(%{docs: docs} = s) when map_size(docs) == 0, do: load(s, true)
+
+  defp replace_all(s) do
+    with {:ok, space} <- Encoder.space(s.encoder), do: rebuild(s, empty(space))
+  end
 
   @spec reconcile(encoder :: Encoder.t()) :: {:ok, non_neg_integer()} | {:error, atom()}
   def reconcile(encoder) do
@@ -60,7 +87,7 @@ defmodule Lemieux.CLI.ProjectMemory.Index do
 
       cond do
         complete?(snapshot, index) -> {:ok, index}
-        build? -> claim(snapshot, space)
+        build? -> claim(snapshot, &rebuild(&1, read(&1, space)))
         true -> {:error, :indexing}
       end
     end
@@ -69,20 +96,23 @@ defmodule Lemieux.CLI.ProjectMemory.Index do
   defp read(s, space) do
     case Vectors.read(s.encoder.policy.directory) do
       {:ok, %{space: ^space} = index} -> index
-      _ -> %{generation: nil, space: space, width: nil, rows: %{}}
+      _ -> empty(space)
     end
   end
 
-  defp complete?(s, index) do
+  defp empty(space), do: %{generation: nil, space: space, width: nil, rows: %{}}
+
+  @spec complete?(snapshot :: map(), index :: map()) :: boolean()
+  def complete?(s, index) do
     index.generation == s.generation and map_size(index.rows) == map_size(s.docs) and
       Enum.all?(Map.keys(s.docs), &Map.has_key?(index.rows, &1))
   end
 
-  defp claim(s, space) do
-    case Claim.acquire(s.encoder.policy.directory, "memory-vectors") do
+  defp claim(s, work) do
+    case Claim.acquire(s.encoder.policy.directory, @writer) do
       {:ok, token} ->
         try do
-          rebuild(s, read(s, space))
+          work.(s)
         after
           Claim.release(token)
         end

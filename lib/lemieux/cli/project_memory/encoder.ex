@@ -115,8 +115,16 @@ defmodule Lemieux.CLI.ProjectMemory.Encoder do
   # normalization requires a new version, even for unchanged model weights.
   @spec space(encoder :: t()) :: {:ok, binary()} | {:error, atom()}
   def space(encoder) do
+    with {:ok, space, _} <- identity(encoder), do: {:ok, space}
+  end
+
+  @spec identity(encoder :: t()) :: {:ok, binary(), binary()} | {:error, atom()}
+  def identity(encoder) do
     with true <- active?(encoder) or {:error, :disabled},
-         {:ok, digest} <- encoder.digest.() do
+         {:ok, digest} <- encoder.digest.(),
+         true <-
+           (is_binary(digest) and Regex.match?(~r/\A[0-9a-f]{64}\z/, digest)) or
+             {:error, :unavailable} do
       id = [
         "project-decisions-v1",
         encoder.policy.scope,
@@ -126,7 +134,7 @@ defmodule Lemieux.CLI.ProjectMemory.Encoder do
         digest
       ]
 
-      {:ok, Contract.sha256(JSON.encode!(id))}
+      {:ok, Contract.sha256(JSON.encode!(id)), digest}
     end
   end
 

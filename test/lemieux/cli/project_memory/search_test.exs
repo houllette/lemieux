@@ -4,7 +4,7 @@ defmodule Lemieux.CLI.ProjectMemory.SearchTest do
   import LemieuxTest.ProjectSearchFixtures
 
   alias Lemieux.CLI.ProjectMemory
-  alias Lemieux.CLI.ProjectMemory.{Index, Search, Vectors}
+  alias Lemieux.CLI.ProjectMemory.{Index, Search, Status, Vectors}
   alias Lemieux.Embeddings
   alias Lemieux.Extensions.AgentMemory.Storage
   alias Lemieux.Extensions.AgentMemory.Storage.Project
@@ -186,7 +186,9 @@ defmodule Lemieux.CLI.ProjectMemory.SearchTest do
     assert {:error, :stale} = Search.fetch(request, selected)
     assert {:ok, [], nil} = Search.project(c.encoder, "printing color", :operator)
     assert {:ok, [], nil} = Search.project(c.encoder, "letter", :operator)
-    assert {:ok, 0} = Index.reconcile(c.encoder)
+    assert %{"eligible" => 0, "indexed" => 0, "state" => "stale"} = Status.report(c.encoder, true)
+    assert {:ok, %{count: 0}} = Index.reindex(c.encoder)
+    assert %{"state" => "empty", "pending" => 0} = Status.report(c.encoder, true)
     assert :missing = Vectors.read(c.dir)
     assert :ok = ProjectMemory.prune(c.dir)
     assert {:ok, 0} = Index.reconcile(c.encoder)

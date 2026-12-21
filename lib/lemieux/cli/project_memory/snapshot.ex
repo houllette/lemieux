@@ -54,12 +54,36 @@ defmodule Lemieux.CLI.ProjectMemory.Snapshot do
         manifest: manifest,
         catalog: catalog,
         keys: keys,
+        history: rows,
         docs: docs,
         generation: generation,
         expires: expires
       }
 
       with :ok <- check(snapshot), do: {:ok, snapshot}
+    end
+  end
+
+  @spec fingerprint(pin :: map()) :: binary()
+  def fingerprint(pin) do
+    ref = [pin["entry_id"], pin["source_revision"] || pin["revision"]]
+    Contract.sha256(JSON.encode!(ref))
+  end
+
+  # A receipt stores no text or lookup capability. Resolve the fingerprint
+  # in a fresh, authorized cut, refusing even a duplicate match. Reuse the
+  # same eligibility and publication checks as the index without requiring
+  # a working encoder or rerunning a query.
+  @spec suggestion(encoder :: Encoder.t(), fingerprint :: binary()) ::
+          {:ok, map()} | {:error, :no_suggestion}
+  def suggestion(encoder, fingerprint) do
+    with {:ok, s} <- open(encoder),
+         [row] <- Enum.filter(s.keys ++ s.history, &(fingerprint(&1) == fingerprint)),
+         true <- Map.has_key?(s.docs, id(row)),
+         :ok <- check(s) do
+      {:ok, if(row["episode_id"], do: ProjectMemory.reference(row), else: row)}
+    else
+      _ -> {:error, :no_suggestion}
     end
   end
 

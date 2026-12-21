@@ -762,7 +762,8 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     assert %{
              "memory_search" => %{
                "mode" => "auto",
-               "effective" => "search",
+               "effective" => "words",
+               "state" => "missing",
                "automatic" => "supported",
                "semantic" => "review_only",
                "model" => "fixture:local"
@@ -1102,5 +1103,403 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     assert {:ok, fresh} = ProjectMemory.grant(current, :read)
     assert {:error, :stale} = Episodes.fetch(fresh, [ref])
     assert {:ok, [_]} = Episodes.search(fresh, %{id: "label"})
+  end
+
+  test "status counts only current eligible decisions and never asks the model to embed", c do
+    assert %{"enabled" => false, "memory_search" => %{"state" => "disabled"}} =
+             command(c, ["status"])
+
+    command(c, ["enable"])
+
+    assert %{"memory_search" => %{"mode" => "off", "effective" => "words"}} =
+             command(c, ["status"])
+
+    command(c, ["set", "label.paper", @decision])
+    command(c, ["set", "private", "An example password is not a public decision."])
+    c = configured(c)
+
+    assert %{
+             "state" => "missing",
+             "effective" => "words",
+             "model" => "fixture:local",
+             "eligible" => 1,
+             "indexed" => 0,
+             "pending" => 1
+           } = command(c, ["status"])["memory_search"]
+
+    refute_received {:document, _}
+    refute_received {:query, _}
+    assert %{"reindexed" => 1} = command(c, ["reindex"])
+    assert_received {:document, ["label.paper " <> @decision]}
+
+    assert %{"state" => "ready", "effective" => "search", "indexed" => 1, "pending" => 0} =
+             command(c, ["status"])["memory_search"]
+
+    command(c, ["set", "other", "Use quartz for press exports."])
+
+    assert %{"state" => "stale", "eligible" => 2, "indexed" => 1, "pending" => 1} =
+             command(c, ["status"])["memory_search"]
+
+    text =
+      capture_io(fn ->
+        assert :ok = CLI.run(["agent-memory", "--config", c.config, "status"], c.runtime)
+      end)
+
+    assert text =~ "1 of 2"
+    assert text =~ "reindex"
+    refute text =~ @decision
+    refute text =~ "label.paper"
+    refute text =~ c.dir
+    refute text =~ "quartz"
+    refute_received {:document, _}
+    refute_received {:query, _}
+    assert %{"reindexed" => 2} = command(c, ["reindex"])
+    assert_received {:document, docs}
+    assert Enum.sort(docs) == ["label.paper " <> @decision, "other Use quartz for press exports."]
+    assert %{"reindexed" => 2} = command(c, ["reindex"])
+    assert_received {:document, again}
+    assert Enum.sort(again) == Enum.sort(docs)
+  end
+
+  test "changed model identity, unavailable metadata and damaged vectors have separate safe actions",
+       c do
+    c = configured(c)
+    command(c, ["enable"])
+    command(c, ["set", "paper", @decision])
+    assert %{"reindexed" => 1} = command(c, ["reindex"])
+    assert_received {:document, [_]}
+    path = Vectors.path(c.dir)
+    published = File.read!(path)
+
+    with_digest = fn result ->
+      factory = fn model ->
+        {encoder, _} = c.runtime[:memory_encoder].(model)
+        {encoder, fn -> result end}
+      end
+
+      %{c | runtime: Keyword.put(c.runtime, :memory_encoder, factory)}
+    end
+
+    revised = with_digest.({:ok, Lemieux.Contract.sha256("new weights")})
+
+    digest = Lemieux.Contract.sha256("new weights")
+
+    assert %{
+             "state" => "stale",
+             "fallback" => "model_changed",
+             "indexed" => 0,
+             "model_digest" => ^digest
+           } =
+             command(revised, ["status"])["memory_search"]
+
+    offline = with_digest.({:error, {:missing, c.dir, "private cause"}})
+    status = command(offline, ["status"])
+
+    assert %{"state" => "unavailable", "effective" => "words", "eligible" => 1} =
+             status["memory_search"]
+
+    refute inspect(status) =~ "private cause"
+    refute inspect(status) =~ c.dir
+
+    message =
+      capture_io(:stderr, fn ->
+        assert {:error, 1} =
+                 CLI.run(["agent-memory", "reindex", "--config", c.config], offline.runtime)
+      end)
+
+    assert message =~ "local model"
+    refute message =~ c.dir
+    refute message =~ "private cause"
+    assert File.read!(path) == published
+    refute_received {:document, _}
+
+    File.write!(path, "corrupt vector data")
+
+    assert %{"state" => "invalid", "indexed" => 0, "pending" => 1} =
+             command(c, ["status"])["memory_search"]
+
+    assert File.read!(path) == "corrupt vector data"
+    assert %{"reindexed" => 1} = command(c, ["reindex"])
+    assert {:ok, _} = Vectors.read(c.dir)
+    assert %{"excerpt" => @decision} = command(c, ["show", "paper"])
+    command(c, ["disable"])
+    assert %{"state" => "disabled", "indexed" => 0} = command(c, ["status"])["memory_search"]
+    assert %{"excerpt" => @decision} = command(c, ["show", "paper"])
+    refute_received {:query, _}
+  end
+
+  test "manual repair runs off the screen, can be cancelled and leaves the previous generation searchable",
+       c do
+    c = configured(c)
+    command(c, ["enable"])
+    command(c, ["set", "paper", @decision])
+    assert %{"reindexed" => 1} = command(c, ["reindex"])
+    assert_received {:document, [_]}
+    saved = File.read!(Vectors.path(c.dir))
+    owner = self()
+
+    factory = fn model ->
+      {base, digest} = Fixture.factory(owner).(model)
+
+      held =
+        Embeddings.new(base.id, fn
+          :document, batch ->
+            send(owner, {:rebuilding, self()})
+
+            receive do
+              :release -> base.encode.(:document, batch)
+            after
+              :timer.minutes(1) -> {:error, :timeout}
+            end
+
+          :query, batch ->
+            base.encode.(:query, batch)
+        end)
+
+      {held, digest}
+    end
+
+    {s, p} = start(%{c | runtime: Keyword.put(c.runtime, :memory_encoder, factory)}, [])
+    assert slash(s, "reindex cancel") =~ "No manual rebuild"
+    task = Task.async(fn -> slash(s, "reindex") end)
+    assert_receive {:rebuilding, worker}
+    monitor = Process.monitor(worker)
+    assert slash(s, "status project") =~ "indexing"
+
+    assert %{"state" => "indexing", "effective" => "search", "indexed" => 1} =
+             command(c, ["status"])["memory_search"]
+
+    assert slash(s, "search project sheet dimensions") =~ @decision
+    assert slash(s, "reindex") =~ "already running"
+    assert slash(s, "reindex cancel") =~ "cancel"
+    assert Task.await(task) =~ "cancel"
+    assert_receive {:DOWN, ^monitor, :process, ^worker, _}
+    assert File.read!(Vectors.path(c.dir)) == saved
+    assert %{"excerpt" => @decision} = command(c, ["show", "paper"])
+    assert [] == Scripted.requests(p)
+    GenServer.stop(s)
+  end
+
+  test "repair cannot widen a read-only or disabled terminal", c do
+    c = configured(c)
+    command(c, ["enable"])
+    {reader, _} = start(c, [], ["--memory-access", "read-only"])
+    assert slash(reader, "reindex") =~ "read-only"
+    {plain, _} = start(c, [], ["--no-memory-search"])
+    assert slash(plain, "reindex") =~ "configured local model"
+    {enrolled, _} = start(c, [])
+    command(c, ["disable"])
+    assert slash(enrolled, "reindex") =~ "disabled"
+    refute_received {:document, _}
+    refute_received {:query, _}
+  end
+
+  test "why counts the dispatched payload and never reports an unmatched proposal as delivered",
+       c do
+    command(c, ["enable"])
+    key = command(c, ["set", "labels.paper", @decision])
+    {reader, provider} = start(c, [Scripted.complete("ok")])
+    assert why(reader)["outcome"] == "not_requested"
+    say(reader, "Parcel labels paper?")
+    [request] = Scripted.requests(provider)
+
+    [body] =
+      for %{payload: %{"source" => "source_memory"} = payload} <- request.entries, do: payload
+
+    expected = byte_size(JSON.encode!(%{"type" => "user", "payload" => body})) + 1
+
+    assert %{
+             "delivered" => true,
+             "outcome" => "selected",
+             "added_bytes" => ^expected,
+             "sources" => [source]
+           } = report = why(reader)
+
+    assert report["why"] =~ "Delivered"
+    assert source["key"] == "labels.paper"
+    assert source["entry_id"] == key["entry_id"]
+    refute JSON.encode!(report) =~ @decision
+    refute JSON.encode!(report) =~ c.dir
+
+    stale = %{
+      "outcome" => "selected",
+      "request_id" => "absent",
+      "added_bytes" => 900,
+      "sources" => [%{"path" => c.dir, "key" => "private"}]
+    }
+
+    put_receipt(reader, stale)
+
+    assert %{"delivered" => false, "outcome" => "withheld", "added_bytes" => 0, "sources" => []} =
+             why(reader)
+
+    assert slash(reader, "why") =~ "0 bytes"
+    refute slash(reader, "why") =~ "private"
+
+    for {outcome, semantic, hint} <- [
+          {"unauthorized", "skipped", "access"},
+          {"ambiguous", "conflict", "compare"},
+          {"timeout", nil, "deadline"},
+          {"miss", "timeout", "timed out"},
+          {"miss", "indexing", "status"},
+          {"retry_withheld", nil, "retry"},
+          {"unsupported", "skipped", "skipped"},
+          {c.dir, @decision, "unavailable"}
+        ] do
+      put_receipt(reader, %{"outcome" => outcome, "semantic" => semantic})
+      report = why(reader)
+      assert report["why"] =~ hint
+      refute report["delivered"]
+      assert report["added_bytes"] == 0
+      refute JSON.encode!(report) =~ @decision
+      refute JSON.encode!(report) =~ c.dir
+    end
+
+    assert [^request] = Scripted.requests(provider)
+  end
+
+  test "a local suggestion must still name one approved active source, and never approves its own alias",
+       c do
+    command(c, ["enable"])
+    {writer, _} = start(c, [Scripted.complete("ok")])
+    entry = say(writer, "Project decision: " <> @decision)
+    key = "@" <> entry.id
+    row = command(c, ["show", key])
+    c = configured(c)
+    assert %{"reindexed" => 1} = command(c, ["reindex"])
+    {reader, p} = start(c, [])
+    assert slash(reader, "suggestion") =~ "No current suggestion"
+    put_suggestion(reader, row)
+    assert why(reader)["semantic"] == "proposed"
+    assert slash(reader, "why") =~ "/agent-memory suggestion"
+    refute slash(reader, "why") =~ key
+    refute slash(reader, "why") =~ @decision
+    shown = slash(reader, "suggestion")
+    assert shown =~ key
+    assert shown =~ entry.id
+    assert shown =~ @decision
+    assert shown =~ "alias project"
+    refute command(c, ["show", key])["alias"]
+    assert slash(reader, "alias project #{key} #{entry.id} waybill size") =~ "Saved"
+    assert slash(reader, "suggestion") =~ @decision
+    assert slash(reader, "unalias project #{key} #{entry.id}") =~ "Removed"
+    assert slash(reader, "replace project #{key} #{entry.id} Use A4 paper.") =~ "Saved"
+    assert slash(reader, "suggestion") =~ "No current suggestion"
+    assert slash(reader, "alias project #{key} #{entry.id} wrong alias") =~ "changed"
+    replacement = command(c, ["show", key])
+    refute replacement["alias"]
+    put_suggestion(reader, replacement)
+    assert slash(reader, "suggestion") =~ "Use A4 paper."
+    assert slash(reader, "forget project #{key} #{replacement["entry_id"]}") =~ "Forgot"
+    assert slash(reader, "suggestion") =~ "No current suggestion"
+
+    command(c, ["set", "label", @decision])
+    {:ok, active} = Storage.recall({:project, c.dir}, "label")
+    put_suggestion(reader, active)
+    assert slash(reader, "suggestion") =~ @decision
+    refute slash(reader, "suggestion") =~ "alias project"
+    command(c, ["disable"])
+    command(c, ["enable"])
+    assert slash(reader, "suggestion") =~ "disabled"
+    refute slash(reader, "suggestion") =~ @decision
+    assert slash(reader, "forget project label #{active["entry_id"]}") =~ "disabled"
+    assert %{"excerpt" => @decision} = command(c, ["show", "label"])
+    assert [] == Scripted.requests(p)
+    refute_received {:query, _}
+  end
+
+  defp put_suggestion(session, row) do
+    digest =
+      Lemieux.Contract.sha256(
+        JSON.encode!([row["entry_id"], row["source_revision"] || row["revision"]])
+      )
+
+    put_receipt(session, %{
+      "outcome" => "review",
+      "semantic" => "proposed",
+      "proposal_sha256" => digest
+    })
+  end
+
+  defp put_receipt(session, value) do
+    ns = "continuity.recall"
+    {:ok, doc} = Session.document(session, ns)
+    assert {:ok, _} = Session.put_document(session, ns, doc.revision, value)
+  end
+
+  defp why(session) do
+    {:ok, json} = Command.manage({:session, session}, {:agent_memory_why, "session"}, :json)
+    JSON.decode!(json)
+  end
+
+  test "keyboard navigation on a narrow screen reaches status, why and cancel without running a prompt",
+       c do
+    alias Lemieux.TUI
+    alias Lemieux.TUI.TestSupport, as: UI
+    c = configured(c)
+    command(c, ["enable"])
+    command(c, ["set", "paper", @decision])
+    assert %{"reindexed" => 1} = command(c, ["reindex"])
+    assert_received {:document, [_]}
+    {s, p} = start(c, [])
+    frame = %ExRatatui.Frame{width: 36, height: 16}
+    screen = UI.tui(commands: [Command], session: s, test_mode: {36, 16})
+    menu = UI.type(screen, "/agent-memory st")
+    assert UI.suggestions(menu).items == ["status project", "status session"]
+    assert length(TUI.render(menu, frame)) > 3
+    selected = menu |> UI.press("down") |> UI.press("up") |> UI.press("tab")
+    assert UI.typed(selected) == "/agent-memory status project"
+    pending = UI.press(selected, "enter")
+    assert_receive {:said, status} = response
+    assert status =~ "1 of 1 indexed"
+    refute status =~ c.dir
+    refute status =~ @decision
+    assert {:noreply, active} = TUI.handle_info(response, pending)
+    assert UI.screen(active) =~ "1 of 1 indexed"
+    assert [{%ExRatatui.Widgets.Paragraph{} = text, rect} | _] = TUI.render(active, frame)
+    assert rect.width <= frame.width
+    assert inspect(text) =~ "indexed"
+    stage = UI.type(active, "/agent-memory rei")
+    assert UI.suggestions(stage).items == ["reindex", "reindex cancel"]
+    cancel = stage |> UI.press("down") |> UI.press("tab")
+    assert UI.typed(cancel) == "/agent-memory reindex cancel"
+    waiting = UI.press(cancel, "enter")
+    assert_receive {:said, "No manual rebuild" <> _} = stopped
+    assert {:noreply, next} = TUI.handle_info(stopped, waiting)
+    next |> UI.type("/agent-memory wh") |> UI.press("enter")
+    assert_receive {:said, "No recall attempted." <> _}
+    refute_received {:document, _}
+    refute_received {:query, _}
+    assert [] == Scripted.requests(p)
+    GenServer.stop(s)
+  end
+
+  test "a grant rotated between inspection and publication cannot approve a review in the new epoch",
+       c do
+    command(c, ["enable"])
+    {writer, _} = start(c, [Scripted.complete("ok")])
+    entry = say(writer, "Project decision: " <> @decision)
+    history = "@" <> entry.id
+    named = command(c, ["set", "paper", @decision])
+    {:ok, policy} = ProjectMemory.enrollment(c.dir)
+    command(c, ["disable"])
+    command(c, ["enable"])
+
+    actions = [
+      {:agent_memory_alias, "project", history, entry.id, "press size"},
+      {:agent_memory_show, "project", history},
+      {:agent_memory_set, "project", history, "Use A4.", entry.id, nil},
+      {:agent_memory_forget, "project", history, entry.id},
+      {:agent_memory_set, "project", "paper", "Use A4.", named["entry_id"], nil},
+      {:agent_memory_forget, "project", "paper", named["entry_id"]}
+    ]
+
+    for action <- actions do
+      assert {:error, :unauthorized} = ProjectMemory.edit_current(policy, action)
+    end
+
+    assert %{"excerpt" => @decision} = record = command(c, ["show", history])
+    refute record["alias"]
+    assert %{"excerpt" => @decision} = command(c, ["show", "paper"])
   end
 end

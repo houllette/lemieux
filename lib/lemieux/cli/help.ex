@@ -221,7 +221,7 @@ defmodule Lemieux.CLI.Help do
 
   defp text("agent-memory") do
     """
-    lmx agent-memory enable | disable | status
+    lmx agent-memory enable | disable | status | reindex
     lmx agent-memory list | show KEY | review | prune
     lmx agent-memory search QUERY [--memory-embedder MODEL | --no-memory-search]
     lmx agent-memory alias @ID ENTRY_ID NAME | unalias @ID ENTRY_ID
@@ -251,8 +251,15 @@ defmodule Lemieux.CLI.Help do
     Choose search to keep automatic prompts out of the encoder.
     The service at 127.0.0.1:11434 may log inputs. No automatic downloads.
     Use --no-memory-search to skip it or --memory-embedder for one run
-    without an index. Use status to check the effective settings.
-    In the TUI, /agent-memory why explains the latest automatic recall.
+    without an index. Status checks local model metadata and counts current
+    indexed decisions without inference. Reindex encodes every eligible
+    decision again. Stop with Ctrl-C or /agent-memory reindex cancel in
+    the same interactive session. Repair preserves the original records.
+
+    Use /agent-memory status project to see what works in this session.
+    /agent-memory why explains the last request and added bytes. Use
+    /agent-memory suggestion to inspect a local match before choosing
+    whether to give it an alias. Inspection sends no chat request.
     """
   end
 
