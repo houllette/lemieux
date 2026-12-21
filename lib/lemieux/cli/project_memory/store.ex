@@ -68,6 +68,22 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
     end
   end
 
+  @spec hint(policy :: map(), source :: map()) :: {:ok, map() | nil} | {:error, term()}
+  def hint(%{operator: true} = policy, source) do
+    read(policy, policy.scope, fn catalog ->
+      pairs = [{source["key"], source["revision"]}]
+
+      with {:ok, [_]} <- Catalog.fetch(catalog, source["collection"], pairs, 0),
+           do: {:ok, catalog.summaries[source["episode_revision"]]}
+    end)
+  end
+
+  @spec clear_hint(policy :: map(), revision :: binary(), previous :: binary() | nil) ::
+          :ok | {:error, term()}
+  def clear_hint(%{operator: true} = policy, revision, previous) do
+    update(policy, &Catalog.change(&1, {:clear_summary, revision, previous}, @limit))
+  end
+
   @spec prune(policy :: map()) :: :ok | {:error, term()}
   def prune(%{operator: true} = policy) do
     update(policy, fn catalog ->

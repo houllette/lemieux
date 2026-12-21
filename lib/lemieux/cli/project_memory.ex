@@ -5,6 +5,7 @@ defmodule Lemieux.CLI.ProjectMemory do
   alias Lemieux.Extensions.SourceMemory.Index.Disk
   alias Lemieux.ID
   alias Lemieux.Memory.Episodes
+  alias Lemieux.Memory.Search
 
   @enrollment ".project-memory"
   @max_bytes 512
@@ -186,7 +187,23 @@ defmodule Lemieux.CLI.ProjectMemory do
     end
   end
 
-  defp edit(_, row, {:agent_memory_show, _, _}), do: {:ok, reference(row)}
+  defp edit(%{backend: {Store, policy}}, row, {:agent_memory_show, _, _}) do
+    with {:ok, hint} <- Store.hint(policy, row) do
+      ref = reference(row)
+      {:ok, if(hint, do: Map.put(ref, "alias", hint["text"]), else: ref)}
+    end
+  end
+
+  defp edit(
+         %{backend: {Store, policy}} = grant,
+         %{"entry_id" => entry} = row,
+         {:agent_memory_alias, _, key, entry, name}
+       ) do
+    with {:ok, hint} <- Store.hint(policy, row),
+         :ok <- set_alias(grant, row["episode_revision"], hint["revision"], name) do
+      {:ok, %{"key" => key, "alias" => name, "entry_id" => entry}}
+    end
+  end
 
   defp edit(grant, %{"entry_id" => entry} = row, {:agent_memory_forget, _, key, entry}) do
     with :ok <- Episodes.forget(grant, row["episode_revision"]), do: {:ok, %{"forgotten" => key}}
@@ -208,6 +225,19 @@ defmodule Lemieux.CLI.ProjectMemory do
   end
 
   defp edit(_, _, _), do: {:error, :conflict}
+
+  defp set_alias(%{backend: {Store, policy}}, revision, previous, nil),
+    do: Store.clear_hint(policy, revision, previous)
+
+  defp set_alias(grant, revision, previous, name) do
+    if Search.valid_query?(name) and byte_size(name) <= 256 and
+         Lemieux.Memory.search_terms(name) != [] do
+      hint = %{text: name, generator: "operator-alias-v1", previous: previous}
+      with {:ok, _} <- Episodes.summarize(grant, revision, hint), do: :ok
+    else
+      {:error, :invalid_alias}
+    end
+  end
 
   defp reference(row) do
     row

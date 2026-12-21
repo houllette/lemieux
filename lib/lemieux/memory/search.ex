@@ -1,6 +1,7 @@
 defmodule Lemieux.Memory.Search do
   @moduledoc false
   alias Lemieux.{Embeddings, Memory}
+  alias Lemieux.Memory.{Focus, Terms}
   alias Lemieux.RepositoryContext.Worker
 
   # A scope has at most 128 keys. A scan avoids maintaining another durable
@@ -62,6 +63,14 @@ defmodule Lemieux.Memory.Search do
         ) ::
           {:ok, [map()]} | {:error, term()}
   def select(memory, query, opts, mode) do
+    if mode == :automatic and not Focus.eligible?(query) do
+      {:ok, []}
+    else
+      select_eligible(memory, query, opts, mode)
+    end
+  end
+
+  defp select_eligible(memory, query, opts, mode) do
     with {:ok, rows} <- Memory.list(memory) do
       eligible =
         if mode == :automatic, do: Enum.filter(rows, &(&1["kind"] == "decision")), else: rows
@@ -78,7 +87,7 @@ defmodule Lemieux.Memory.Search do
   defp rank([], _, _, _), do: {:ok, []}
 
   defp rank(rows, query, opts, mode) do
-    words = tokens(query)
+    words = Terms.query(query)
 
     with {:ok, scores} <- similarities(opts[:embedder], query, rows) do
       Enum.zip(rows, scores)
@@ -91,12 +100,17 @@ defmodule Lemieux.Memory.Search do
   end
 
   defp score(row, words, similarity, threshold, mode) do
-    matches = MapSet.size(MapSet.intersection(words, tokens(document(row))))
-    lexical = matches / max(MapSet.size(words), 1)
+    terms = MapSet.new(Terms.document(document(row)))
+    matched = Enum.filter(words, &MapSet.member?(terms, &1))
+    matches = length(matched)
+    lexical = matches / max(length(words), 1)
     # A shared topic often fails to answer the question. Apply the
     # automatic margin even to a runner-up just below the threshold.
     literal = if mode == :explicit, do: matches > 0, else: matches >= 2 and lexical >= 2 / 3
-    {lexical + similarity, row, literal or similarity >= threshold}
+
+    if mode == :automatic and not Terms.compatible?(words, matched),
+      do: {0.0, row, false},
+      else: {lexical + similarity, row, literal or similarity >= threshold}
   end
 
   defp choose([{a, _, _}, {b, _, _} | _], :automatic, _) when a - b < 0.1, do: {:ok, []}
@@ -107,8 +121,6 @@ defmodule Lemieux.Memory.Search do
     do: {:ok, Enum.take(for({_, row, true} <- scored, do: row), limit)}
 
   defp document(row), do: row["key"] <> " " <> row["excerpt"]
-
-  defp tokens(text), do: MapSet.new(terms(text))
 
   @spec terms(text :: String.t()) :: [String.t()]
   def terms(text) do

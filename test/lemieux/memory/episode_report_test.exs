@@ -43,7 +43,10 @@ defmodule Lemieux.Memory.EpisodeReportTest do
       assert runs.episodes.quality.correction_hits > 0
       assert runs.episodes.quality.top3_hits >= runs.episodes.quality.hits - 1
       assert runs.episodes.quality.stale == 0
-      assert runs.episodes.quality.false_recalls == 1
+      assert runs.episodes.quality.false_recalls == 0
+      assert runs.episodes.quality.abstentions == runs.episodes.quality.negative
+      assert runs.episodes.quality.hits >= 8
+      assert runs.episodes.quality.correction_hits == 2
       assert Enum.find(runs.episodes.controls, &(&1.kind == :backoff)).first == ["parcel"]
       assert Enum.all?(runs.episodes.controls, &(&1.delivered == []))
       assert runs.episodes.quality.citations == runs.episodes.quality.verified

@@ -2,6 +2,7 @@ defmodule Lemieux.Memory.Episodes.Query do
   @moduledoc false
   alias Lemieux.Memory
   alias Lemieux.Memory.Episodes.Event
+  alias Lemieux.Memory.{Focus, Terms}
 
   @filters [:text, :id, :task, :from, :to, :tags, :related, :kind]
   @defaults %{
@@ -41,7 +42,7 @@ defmodule Lemieux.Memory.Episodes.Query do
          true <- opts[:limit] in 1..limit and opts[:mode] in [:automatic, :explicit],
          true <- Event.optional_id?(opts[:exclude_origin]),
          true <- anchored?(params, opts[:mode]) do
-      words = if params.text, do: Enum.uniq(Memory.search_terms(params.text)), else: []
+      words = if params.text, do: Terms.query(params.text), else: []
       {:ok, params |> Map.merge(Map.new(opts)) |> Map.put(:words, words)}
     else
       _ -> {:error, :invalid_query}
@@ -79,7 +80,7 @@ defmodule Lemieux.Memory.Episodes.Query do
   @spec index_words(postings :: map(), key :: String.t(), text :: String.t(), type :: atom()) ::
           map()
   def index_words(postings, key, text, type),
-    do: add(postings, key, tagged(type, Memory.search_terms(text)))
+    do: add(postings, key, tagged(type, Terms.document(text)))
 
   defp tagged(type, items), do: Enum.map(items, &{type, &1})
 
@@ -147,7 +148,9 @@ defmodule Lemieux.Memory.Episodes.Query do
         else: row.words
 
     hits = length(words)
-    if hits > 0, do: {hits / length(q.words), row}
+
+    if hits > 0 and (q.mode == :explicit or Terms.compatible?(q.words, words)),
+      do: {hits / length(q.words), row}
   end
 
   defp choose([], _), do: []
@@ -159,7 +162,7 @@ defmodule Lemieux.Memory.Episodes.Query do
         row.pin["episode_revision"] != first.pin["episode_revision"]
       end)
 
-    weak = q.text != nil and (length(q.words) < 2 or best < 2 / 3)
+    weak = q.text != nil and (not Focus.eligible?(q.text) or length(q.words) < 2 or best < 2 / 3)
     tied = other != nil and best - elem(other, 0) < 0.1
 
     if weak or tied do

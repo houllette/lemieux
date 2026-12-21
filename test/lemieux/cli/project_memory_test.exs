@@ -435,6 +435,33 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     assert Episodes.verified(grant, [hd(pairs) | pairs]) == []
   end
 
+  test "only a reviewed current alias can lead to a quote, and the alias stays out of evidence",
+       c do
+    command(c, ["enable"])
+    {writer, _} = start(c, [Scripted.complete("ok")])
+    entry = say(writer, "Project decision: " <> @decision)
+    key = "@" <> entry.id
+    assert [] = command(c, ["search", "waybill template"])
+    {reader, p} = start(c, [Scripted.complete("ok")])
+    assert slash(reader, "alias project #{key} stale waybill template") =~ "changed"
+    assert %{"key" => ^key} = command(c, ["alias", key, entry.id, "waybill template"])
+    assert [%{"excerpt" => @decision}] = command(c, ["search", "waybill template"])
+    assert %{"alias" => "waybill template"} = command(c, ["show", key])
+    say(reader, "Which waybill template?")
+    assert [quote] = injected(hd(Scripted.requests(p)))
+    assert quote =~ @decision
+    refute quote =~ "waybill"
+    assert slash(reader, "alias project #{key} #{entry.id} dispatch receipt") =~ "alias"
+    assert [] = command(c, ["search", "waybill template"])
+    assert [%{"key" => ^key}] = command(c, ["search", "dispatch receipt"])
+    assert slash(reader, "unalias project #{key} #{entry.id}") =~ "Removed"
+    assert [] = command(c, ["search", "dispatch receipt"])
+    command(c, ["alias", key, entry.id, "waybill template"])
+    command(c, ["set", key, "Use A4.", "--if-entry", entry.id])
+    assert [] = command(c, ["search", "waybill template"])
+    refute Map.has_key?(command(c, ["show", key]), "alias")
+  end
+
   test "disabling or re-enabling invalidates open readers and writers", c do
     command(c, ["enable"])
     assert {:ok, policy} = ProjectMemory.enrollment(c.dir)

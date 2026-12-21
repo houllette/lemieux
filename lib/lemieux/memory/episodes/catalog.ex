@@ -86,6 +86,14 @@ defmodule Lemieux.Memory.Episodes.Catalog do
     end
   end
 
+  def change(catalog, {:clear_summary, revision, previous}, _) do
+    if live?(catalog, revision) and catalog.summaries[revision]["revision"] == previous do
+      {:ok, rebuild(%{catalog | summaries: Map.delete(catalog.summaries, revision)})}
+    else
+      {:error, :stale}
+    end
+  end
+
   def change(catalog, {:prune, through}, limit) do
     floors = Map.merge(catalog.floors, through, fn _, a, b -> max(a, b) end)
     updated = %{catalog | floors: floors}

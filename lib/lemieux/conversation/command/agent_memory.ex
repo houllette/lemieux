@@ -13,7 +13,7 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   alias Lemieux.Memory
   alias Lemieux.Session
 
-  @usage "/agent-memory enable · disable · why · list session|project · search SCOPE QUERY · review project · show SCOPE KEY · set SCOPE KEY TEXT · replace SCOPE KEY ENTRY_ID TEXT · forget SCOPE KEY ENTRY_ID · status SCOPE · prune SCOPE"
+  @usage "/agent-memory enable · disable · why · list session|project · search SCOPE QUERY · review project · alias project @ID ENTRY_ID NAME · unalias project @ID ENTRY_ID · show SCOPE KEY · set SCOPE KEY TEXT · replace SCOPE KEY ENTRY_ID TEXT · forget SCOPE KEY ENTRY_ID · status SCOPE · prune SCOPE"
 
   @impl true
   def spec do
@@ -27,6 +27,7 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
         {:agent_memory_why, "session"},
         {:agent_memory_search, "SCOPE", "QUERY"},
         {:agent_memory_review, "project"},
+        {:agent_memory_alias, "project", "@ID", "ENTRY_ID", "NAME"},
         {:agent_memory_status, "SCOPE"},
         {:agent_memory_prune, "SCOPE"},
         {:agent_memory_set, "SCOPE", "KEY", "TEXT", nil, nil},
@@ -39,6 +40,10 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
         {"why", {:agent_memory_why, "session"}},
         {"list SCOPE", {:agent_memory_list, "session"}},
         {"search SCOPE QUERY", {:agent_memory_search, "SCOPE", "QUERY"}},
+        {"alias project @ID ENTRY_ID NAME",
+         {:agent_memory_alias, "project", "@ID", "ENTRY_ID", "NAME"}},
+        {"unalias project @ID ENTRY_ID",
+         {:agent_memory_alias, "project", "@ID", "ENTRY_ID", nil}},
         {"review project", {:agent_memory_review, "project"}},
         {"show SCOPE KEY", {:agent_memory_show, "SCOPE", "KEY"}},
         {"status SCOPE", {:agent_memory_status, "SCOPE"}},
@@ -66,6 +71,12 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
 
   defp parse_words(["search", scope | [_ | _] = words], _) when scope in ~w(session project),
     do: [{:agent_memory_search, scope, Enum.join(words, " ")}]
+
+  defp parse_words(["alias", "project", "@" <> _ = key, id | [_ | _] = words], _),
+    do: [{:agent_memory_alias, "project", key, id, Enum.join(words, " ")}]
+
+  defp parse_words(["unalias", "project", "@" <> _ = key, id], _),
+    do: [{:agent_memory_alias, "project", key, id, nil}]
 
   defp parse_words(["review", "project"], _), do: [{:agent_memory_review, "project"}]
 
@@ -106,6 +117,7 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
           {_, %{access: :read_only}}
           when elem(action, 0) in [
                  :agent_memory_configure,
+                 :agent_memory_alias,
                  :agent_memory_set,
                  :agent_memory_forget,
                  :agent_memory_prune
@@ -196,6 +208,9 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
         {:ok, %{"why" => "#{reason} · #{receipt["added_bytes"]} bytes\n#{refs}"}}
     end
   end
+
+  defp operation({:project, dir}, {:agent_memory_alias, _, "@" <> _ = key, _, _} = action),
+    do: ProjectMemory.manage(dir, key, action)
 
   defp operation({:project, dir}, {:agent_memory_show, _, "@" <> _ = key} = action),
     do: ProjectMemory.manage(dir, key, action)
@@ -291,6 +306,12 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   defp render_action(%{"enabled" => false}, {:agent_memory_configure, _, _}),
     do: "Project memory disabled. Saved records remain available to the local operator."
 
+  defp render_action(%{"key" => key, "alias" => nil}, {:agent_memory_alias, _, _, _, _}),
+    do: "Removed search alias for " <> Sanitize.visible(key)
+
+  defp render_action(%{"key" => key}, {:agent_memory_alias, _, _, _, _}),
+    do: "Saved search alias for " <> Sanitize.visible(key)
+
   defp render_action([], {:agent_memory_search, _, _}), do: "No matching memories."
 
   defp render_action([], {:agent_memory_review, _}),
@@ -315,6 +336,9 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
 
   defp render(%{"active" => _} = counts, _),
     do: counts |> Enum.sort() |> Enum.map_join(" · ", fn {name, n} -> "#{name} #{n}" end)
+
+  defp render(%{"alias" => name} = row, scope),
+    do: render(Map.delete(row, "alias"), scope) <> "\nSearch alias · " <> Sanitize.visible(name)
 
   defp render(%{"excerpt" => text} = row, _), do: reference(row) <> "\n" <> Sanitize.visible(text)
   defp render(row, _), do: "Saved " <> reference(row)

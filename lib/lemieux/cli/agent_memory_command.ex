@@ -3,7 +3,7 @@ defmodule Lemieux.CLI.AgentMemoryCommand do
   alias Lemieux.CLI.{AgentMemory, Config, Options}
   alias Lemieux.Conversation.Command.AgentMemory, as: Command
 
-  @usage "lmx agent-memory enable | disable | list | search QUERY | review | status | prune | show KEY | set KEY TEXT [--if-entry ID] [--ttl SECONDS] | forget KEY ENTRY_ID [--json] [--config PATH|none] [-C DIR]"
+  @usage "lmx agent-memory enable | disable | list | search QUERY | review | status | prune | show KEY | alias @ID ENTRY_ID NAME | unalias @ID ENTRY_ID | set KEY TEXT [--if-entry ID] [--ttl SECONDS] | forget KEY ENTRY_ID [--json] [--config PATH|none] [-C DIR]"
 
   @spec run(argv :: [String.t()], opts :: keyword()) :: :ok | {:error, pos_integer()}
   def run(argv, opts) do
@@ -43,6 +43,12 @@ defmodule Lemieux.CLI.AgentMemoryCommand do
 
   defp action(["search" | [_ | _] = words], []),
     do: {:ok, {:agent_memory_search, "project", Enum.join(words, " ")}}
+
+  defp action(["alias", "@" <> _ = key, id | [_ | _] = words], []),
+    do: {:ok, {:agent_memory_alias, "project", key, id, Enum.join(words, " ")}}
+
+  defp action(["unalias", "@" <> _ = key, id], []),
+    do: {:ok, {:agent_memory_alias, "project", key, id, nil}}
 
   defp action(["review"], []), do: {:ok, {:agent_memory_review, "project"}}
   defp action(["list"], []), do: {:ok, {:agent_memory_list, "project"}}
