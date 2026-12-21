@@ -15,6 +15,28 @@ defmodule Lemieux.TutorialTest do
              "Chat added zero bytes. The export received its approved setting.\n"
   end
 
+  @tag :capture_log
+  test "the episode example verifies real dispatches and stops the host and its providers" do
+    {:links, before} = Process.info(self(), :links)
+
+    assert capture_io(fn -> Code.eval_file("examples/episodic_memory.exs") end) == """
+           Session A captured the approved span without a memory tool.
+           Session B confirmed the original citation. Pending correction added zero bytes.
+           After recovery only the correction reached B. Explicit expansion matched.
+           Unrelated, other-project and memory-disabled requests received no evidence.
+           After withdrawal neither value reached the next summarizer.
+           Withdrawal survived restart. Required lookup stopped before dispatch.
+           """
+
+    {:links, remaining} = Process.info(self(), :links)
+    # A completed stop can leave an exit signal in transit. A leaked
+    # Scripted agent or host supervisor would stay alive until this test exits.
+    for pid <- remaining -- before, is_pid(pid) do
+      ref = Process.monitor(pid)
+      assert_receive {:DOWN, ^ref, :process, ^pid, _}
+    end
+  end
+
   test "the copyable tutorial runs the same complete program" do
     source = File.read!("docs/first-embedded-agent.md")
     [_, code] = Regex.run(~r/<!-- executable-tutorial -->\n```elixir\n(.*?)```/s, source)

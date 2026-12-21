@@ -117,7 +117,8 @@ The [session continuity decision](session-continuity.md) explains authority,
 recovery and withdrawal across compaction. For attributed evidence in a
 fresh session, an embedding host can opt into
 [episode capture and retrieval](session-continuity.md#using-episodes).
-This leaves the CLI modes above unchanged.
+This leaves the CLI modes above unchanged. The [host migration guide](memory-adoption.md)
+shows how to preserve existing grants, decisions and withdrawal history.
 
 ## Getting a memory back
 

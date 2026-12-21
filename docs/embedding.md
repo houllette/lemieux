@@ -1330,6 +1330,11 @@ tool. `/elixir` and `/tools enable` still flow through the session's immutable
 
 ## Persistence
 
+For an approved quote that should follow a user into another session,
+[run the offline memory example](memory-adoption.md#run-the-offline-example).
+The [adoption guide](memory-adoption.md) covers opt-in, recovery, verified
+delivery and rollback with existing transcripts and decisions.
+
 A store is a `{module, state}` pair implementing three callbacks. `lmx` uses
 `Lemieux.Store.JSONL`, which writes a file per session that you can `grep`. A
 host with a database implements the behaviour over its own tables and gets

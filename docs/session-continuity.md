@@ -278,6 +278,10 @@ decision with the same words.
 
 ## Using episodes
 
+[Run the offline host](memory-adoption.md#run-the-offline-example) to see
+an approved quote reach another session, then follow its correction,
+withdrawal and recovery after restart.
+
 For a signed-in user working on an export, give the project a dedicated
 scope. The reader can find the latest approved profile without knowing the
 writer session ID. The host still knows which writers can change it.

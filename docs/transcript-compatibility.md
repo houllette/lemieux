@@ -82,6 +82,12 @@ window, and guidance is never sent to the provider or restored as policy.
 
 ## Replay means two different things
 
+When changing memory policies, distinguish permission to replay a
+transcript from permission to index or disclose it. Follow the
+[enrollment steps](memory-adoption.md#enroll-a-scope-and-recover-history)
+and [rollback procedure](memory-adoption.md#retention-and-rollback)
+before resuming managed history with an older reader.
+
 Transcript replay reproduces the durable facts and reconstructs the canonical,
 provider-neutral request recorded for a turn. It does not promise that another
 model call produces the same tokens, that a tool has the same external effect,
