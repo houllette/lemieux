@@ -515,6 +515,20 @@ about two seconds of cold startup for each encoder. The corpus is small,
 the provider is scripted, and the first two groups informed the thresholds.
 Measure on independent tasks before granting automatic recall.
 
+### Measuring retrieval across sessions
+
+The [episode comparison](https://github.com/houllette/lemieux/blob/main/examples/agents/standing/MEASUREMENTS.md)
+uses separate histories with corrections, reconnects, delayed capture
+and withdrawal. In a held-out batch, local episodes supplied the right
+source on 8/12 answerable turns with one irrelevant insertion on the eight
+negatives. Scripted ranking gave no gain. Extracting keywords added one
+explicit top-three match, with no automatic gain. Both experiments remain
+offline examples. Neither runs in the agent.
+
+```sh
+mix run examples/agents/standing/search_report.exs --episodes --compare --output /tmp/comparison.json
+```
+
 ## Alternative storage
 
 For a durable grant replace `:directory` with `backend: {module, state}`.

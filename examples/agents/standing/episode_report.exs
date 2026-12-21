@@ -1,4 +1,4 @@
-for file <- ~w(episode_corpus episode_audit episode_store episode_replay) do
+for file <- ~w(episode_corpus episode_audit episode_store episode_replay episode_compare) do
   Code.require_file(file <> ".exs", __DIR__)
 end
 
@@ -8,21 +8,29 @@ defmodule Standing.EpisodeReport do
   synthetic. Counting a hit requires a verified dispatch of the correct
   entry. A top-three match alone does not earn automatic recall credit.
   """
-  alias Standing.{EpisodeCorpus, EpisodeReplay, EpisodeStore}
+  alias Standing.{EpisodeCompare, EpisodeCorpus, EpisodeReplay, EpisodeStore}
+  import Standing.EpisodeAudit, only: [percentiles: 1]
 
   @spec main(args :: [String.t()]) :: :ok
   def main(args) do
-    {opts, []} = OptionParser.parse!(args, strict: [output: :string, compact: :boolean])
+    {opts, []} =
+      OptionParser.parse!(args, strict: [output: :string, compact: :boolean, compare: :boolean])
+
     dir = Lemieux.Extensions.Workspace.Containment.real_path(System.tmp_dir!())
     root = Path.join(dir, "episode-report-" <> Lemieux.ID.generate())
     File.mkdir!(root)
     File.chmod!(root, 0o700)
+    # The command owns this VM. A scripted timeout exercises backoff
+    # once per batch and its warning would corrupt JSON on stdout.
+    previous_level = Logger.level()
+    Logger.configure(level: :error)
 
     try do
-      report = run(root)
+      report = run(root, opts)
       json = if opts[:compact], do: compact(report), else: JSON.encode!(report) <> "\n"
       if path = opts[:output], do: File.write!(path, json), else: IO.write(json)
     after
+      Logger.configure(level: previous_level)
       File.rm_rf!(root)
     end
   end
@@ -42,7 +50,8 @@ defmodule Standing.EpisodeReport do
     try do
       sizes = Keyword.get(opts, :sizes, [12, 48, 120])
       splits = Keyword.get(opts, :splits, [:development, :validation])
-      modes = Keyword.get(opts, :modes, [:off, :agent, :session, :episodes])
+      candidates = if opts[:compare], do: [:ranking, :extraction], else: []
+      modes = Keyword.get(opts, :modes, [:off, :agent, :session, :episodes] ++ candidates)
 
       groups =
         for split <- splits, size <- sizes, mode <- modes do
@@ -86,18 +95,20 @@ defmodule Standing.EpisodeReport do
       end)
 
     try do
-      for phase <- [:cold, :warm] do
-        profile(c, phase, samples, if(phase == :cold, do: open_us, else: 0), opts)
-      end
+      EpisodeCompare.with_host(c, opts, fn ctx ->
+        for phase <- [:cold, :warm] do
+          profile(ctx, phase, samples, if(phase == :cold, do: open_us, else: 0))
+        end
+      end)
     after
       EpisodeStore.close(c)
     end
   end
 
-  defp profile(c, phase, samples, open_us, opts) do
+  defp profile(c, phase, samples, open_us) do
     {cpu, _} = :erlang.statistics(:runtime)
     memory = :erlang.memory(:total)
-    {elapsed, batch} = :timer.tc(fn -> batch(c, phase, opts) end)
+    {elapsed, batch} = :timer.tc(fn -> EpisodeCompare.batch(c, phase) end)
     {after_cpu, _} = :erlang.statistics(:runtime)
     after_memory = :erlang.memory(:total)
     rows = batch.cases
@@ -146,10 +157,6 @@ defmodule Standing.EpisodeReport do
     }
   end
 
-  defp batch(c, phase, opts) do
-    if callback = opts[:compare], do: callback.(c, phase), else: EpisodeReplay.batch(c, phase)
-  end
-
   defp control(row), do: Map.take(row, [:kind, :first, :delivered, :attempts, :outcome])
 
   defp outcome(row),
@@ -193,17 +200,6 @@ defmodule Standing.EpisodeReport do
       citations: citations,
       verified: verified,
       stale: sum(rows, :stale)
-    }
-  end
-
-  defp percentiles([]), do: nil
-
-  defp percentiles(values) do
-    sorted = Enum.sort(values)
-
-    %{
-      p50: Enum.at(sorted, ceil(length(sorted) * 0.50) - 1),
-      p95: Enum.at(sorted, ceil(length(sorted) * 0.95) - 1)
     }
   end
 end

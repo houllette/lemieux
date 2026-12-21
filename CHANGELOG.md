@@ -9,6 +9,9 @@ API.
 
 ## Unreleased
 
+- The [offline episode report](examples/agents/standing/MEASUREMENTS.md)
+  measures which citations reach a scripted provider across sessions.
+  Optional ranking and keyword extraction remain experiments.
 - Hosts can [promote a reviewed episode](docs/agent-memory.md#promote-an-approved-episode)
   to a durable decision and check its source on later reads. This is
   opt-in. Enroll the scope in a private link journal and use the returned

@@ -51,8 +51,8 @@ defmodule Standing.EpisodeReplay do
     filters = filters(q, c.corpus.day)
     limit = if kind == :budget, do: 1, else: @limit
     t = now()
-    selection = if kind == :ordinary and c[:candidate], do: c.candidate.(reader, filters)
-    selection_us = if selection, do: now() - t, else: 0
+    selection = if c[:candidate], do: c.candidate.(reader, filters)
+    selection_us = if c[:candidate], do: now() - t, else: 0
 
     extensions =
       if c.mode == :session,
@@ -71,6 +71,15 @@ defmodule Standing.EpisodeReplay do
         scores =
           EpisodeAudit.score(session, requests, c.corpus.events, limit, [], namespace(c.mode))
 
+        if selection && kind in [:ordinary, :backoff] do
+          fields = ~w(session_id entry_id revision source_revision)
+
+          EpisodeAudit.pins!(
+            hd(scores).citations,
+            Enum.map(selection.automatic, &Map.take(&1, fields))
+          )
+        end
+
         if kind == :backoff do
           if reader, do: EpisodeAudit.pins!(hd(scores).delivered, [q.expected])
           silent!(List.last(scores))
@@ -88,8 +97,9 @@ defmodule Standing.EpisodeReplay do
         Map.merge(row, %{
           kind: if(kind == :ordinary, do: q.kind, else: kind),
           expected: q.expected,
+          ranked: not is_nil(selection),
           explicit: keys,
-          explicit_us: explicit_us,
+          explicit_us: explicit_us + selection_us,
           total_us: total_us + selection_us,
           latency_us: row.latency_us + selection_us,
           attempts: length(requests),

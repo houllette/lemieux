@@ -1,6 +1,6 @@
 # Run with mix run examples/agents/standing/search_report.exs
 # For a local comparison add --local all-minilm:22m [--port 11434].
-# For frozen cross-session histories add --episodes [--compact] [--output FILE].
+# For frozen cross-session histories add --episodes [--compare] [--compact] [--output FILE].
 Code.require_file("retrieval.exs", __DIR__)
 
 defmodule Standing.SearchReport do

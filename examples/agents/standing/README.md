@@ -74,3 +74,11 @@ with the outbox directory, saved reply and either `{:sent, timestamp}` or
 owns authentication, scheduling, durable job claims, retention, transport
 idempotency and final authorization at send time. Separate scopes and the
 external transport do not share an atomic transaction.
+
+## Measure recall offline
+
+The [scripted comparison](MEASUREMENTS.md) replays two frozen histories.
+Run `mix run examples/agents/standing/search_report.exs --episodes` for
+the four baseline policies. Add `--compare` to include the optional
+scripted ranking and extraction experiments. Neither changes the standing
+agent, starts a model service or needs credentials.

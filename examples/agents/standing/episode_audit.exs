@@ -20,6 +20,18 @@ defmodule Standing.EpisodeAudit do
   def allowance!(actual, limit) when actual in 0..limit//1, do: :ok
   def allowance!(_, _), do: raise("input budget exceeded")
 
+  @spec percentiles(samples :: [number()]) :: map() | nil
+  def percentiles([]), do: nil
+
+  def percentiles(values) do
+    sorted = Enum.sort(values)
+
+    %{
+      p50: Enum.at(sorted, ceil(length(sorted) * 0.50) - 1),
+      p95: Enum.at(sorted, ceil(length(sorted) * 0.95) - 1)
+    }
+  end
+
   @spec pins!(actual :: term(), expected :: term()) :: :ok
   def pins!(pins, pins), do: :ok
   def pins!(_, _), do: raise("bypassed or altered pins")
@@ -96,6 +108,10 @@ defmodule Standing.EpisodeAudit do
     :ok = clean!(Request.input(request), blocked)
     {blocks, rest} = Enum.split_with(request.entries, &(&1.payload["source"] == "source_memory"))
     stripped = %{request | entries: rest}
+    # All reader questions and the neutral summary are disjoint from
+    # complete source spans. A second copy in a system message or another
+    # user entry would bypass both the pins and the measured allowance.
+    :ok = clean!(Request.input(stripped), Enum.map(events, &String.downcase(&1.text)))
     bytes = Request.input_bytes(request) - Request.input_bytes(stripped)
     weight = Request.estimated_tokens(request) - Request.estimated_tokens(stripped)
     allowance!(bytes, limit)

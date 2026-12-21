@@ -55,6 +55,58 @@ defmodule Lemieux.Memory.EpisodeReportTest do
     assert {:ok, %{"runs" => [_ | _]}} = JSON.decode(JSON.encode!(report))
   end
 
+  @tag capture_log: true, timeout: :timer.minutes(3)
+  test "the optional comparison charges only approved jobs, once, and verifies dispatched pins",
+       c do
+    report = EpisodeReport.run(c.tmp_dir, sizes: [12], splits: [:validation], compare: true)
+    assert length(report.runs) == 12
+
+    for mode <- [:ranking, :extraction] do
+      [cold, warm] = Enum.filter(report.runs, &(&1.mode == mode))
+      assert cold.background.calls == if(mode == :ranking, do: 29, else: 10)
+      assert cold.background.reasons == %{ok: cold.background.calls}
+      assert cold.background.cache_bytes > 0
+      assert cold.background.cost_usd == 0
+      assert cold.background.unknown_tokens == cold.background.calls
+      assert warm.background.calls == 0
+      assert cold.quality == warm.quality
+      assert cold.quality.hits > 0
+      assert cold.quality.correction_hits == 2
+      assert cold.quality.verified == cold.quality.citations
+      assert cold.quality.top3_hits > 0
+      assert cold.background.ranked_questions == 19
+      assert Enum.all?(cold.controls, &(&1.delivered == []))
+    end
+  end
+
+  @tag capture_log: true, timeout: :timer.minutes(3)
+  test "absent results use the unchanged lexical policy with no extra inference", c do
+    r =
+      EpisodeReport.run(c.tmp_dir,
+        sizes: [12],
+        splits: [:development],
+        modes: [:episodes, :ranking, :extraction],
+        background: :offline
+      )
+
+    [baseline, _, rank, _, extract, _] = r.runs
+
+    for run <- [rank, extract] do
+      assert run.quality == baseline.quality
+      assert run.calls == baseline.calls
+      assert run.controls == baseline.controls
+
+      # The live local checkpoint gets a new entry ID on every run.
+      # All frozen cross-session citations must be byte-for-byte equal.
+      assert tl(run.outcomes) == tl(baseline.outcomes)
+
+      assert Map.delete(hd(run.outcomes), :citations) ==
+               Map.delete(hd(baseline.outcomes), :citations)
+
+      assert run.background.ranked_questions == 0
+    end
+  end
+
   test "a forged, withdrawn or superseded source cannot earn credit" do
     %{events: events} = EpisodeCorpus.build(:validation, 12)
     old = hd(events)
@@ -84,6 +136,37 @@ defmodule Lemieux.Memory.EpisodeReportTest do
       "excerpt" => event.text,
       "revision" => Lemieux.Contract.sha256(Lemieux.Entry.encode!(event.entry))
     }
+  end
+
+  test "a slow, malformed or inventing host ranker falls back without adding evidence" do
+    parent = self()
+
+    waiting = fn _, _ ->
+      send(parent, {:ranking, self()})
+
+      receive do
+        :never -> :unreachable
+      after
+        :timer.minutes(1) -> :too_late
+      end
+    end
+
+    for callback <- [
+          waiting,
+          fn _, _ -> :broken end,
+          fn _, _ -> %{automatic: [%{"key" => "fabricated"}], explicit: []} end
+        ] do
+      assert nil ==
+               Standing.EpisodeCompare.choose(
+                 make_ref(),
+                 %{documents: [], queries: %{}},
+                 %{text: "question"},
+                 callback
+               )
+    end
+
+    assert_receive {:ranking, worker}
+    refute Process.alive?(worker)
   end
 
   test "the audit rejects stale material in the system, removed pins and hidden work" do
