@@ -23,7 +23,7 @@ defmodule Lemieux.CLI.ProjectMemory.Support do
 
     matches =
       rows
-      |> Enum.filter(&(length(&1.words) >= 2 and 3 * length(&1.words) >= 2 * length(query.words)))
+      |> Enum.filter(&enough?(length(&1.words), length(query.words)))
       |> Enum.sort_by(&{-length(&1.words), &1.pin["key"]})
       |> Enum.uniq_by(&Ranking.source/1)
 
@@ -46,17 +46,26 @@ defmodule Lemieux.CLI.ProjectMemory.Support do
     end
   end
 
+  defp enough?(hits, total), do: hits >= 2 and 3 * hits >= 2 * total
+
   # Aliases name an approved source. A fragment of an alias cannot fill
   # in a missing fact from its quote or rename part of a code identifier.
   defp support(row, q) do
+    # A key can find a candidate or veto a competing match. Outside a
+    # literal lookup its name cannot establish a fact or an identifier.
+    # A "bank.currency" key might say only which currency to use.
+    terms = Terms.document(row.text)
+    missing = q.words -- terms
+    hits = length(q.words) - length(missing)
+
     cond do
       row.alias != nil and reviewed?(row, q) ->
         {:ok, row.pin, :alias}
 
-      row.alias != nil and row.words -- Terms.document(row.text) != [] ->
+      row.alias != nil and row.words -- terms != [] ->
         {:abstain, :unsupported}
 
-      supported?(q, row) ->
+      enough?(hits, length(q.words)) and supported?(q, missing -- @incidental, row.text) ->
         {:ok, row.pin, :words}
 
       true ->
@@ -85,15 +94,14 @@ defmodule Lemieux.CLI.ProjectMemory.Support do
   # Word matching drops question words, which can turn "where do we keep"
   # into an apparently perfect match for a retention period. Require the
   # requested kind of evidence even when every other word matches.
-  defp supported?(q, row) do
-    missing = (q.words -- row.words) -- @incidental
+  defp supported?(q, missing, text) do
     named = Enum.any?(q.words, &match?({:identifier, _}, &1))
 
     case question(q.text) do
-      :place -> missing -- ~w(come saved stored) == [] and location?(row.text)
-      :time -> variants?(missing, row.text) and Regex.match?(@time, row.text)
+      :place -> missing -- ~w(come saved stored) == [] and location?(text)
+      :time -> variants?(missing, text) and Regex.match?(@time, text)
       :other -> false
-      nil -> detail?(missing, named, row.text)
+      nil -> detail?(missing, named, text)
     end
   end
 
@@ -122,10 +130,9 @@ defmodule Lemieux.CLI.ProjectMemory.Support do
   defp variants?([], _), do: true
 
   defp variants?([verb], text) when is_binary(verb) do
-    with true <- String.ends_with?(verb, "ed"),
-         base = String.slice(verb, 0..-3//1),
-         true <- byte_size(base) >= 4 do
-      Enum.any?(Terms.document(text), &(&1 in [base, base <> "e"]))
+    case Regex.run(~r/^([a-z]{4,})(?:ed|ing)$/, verb) do
+      [_, base] -> Enum.any?(Terms.document(text), &(&1 in [base, base <> "e"]))
+      nil -> false
     end
   end
 

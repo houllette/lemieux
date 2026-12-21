@@ -1,8 +1,31 @@
 defmodule Lemieux.CLI.ProjectMemory.RecallEvaluationTest do
   use ExUnit.Case, async: true
 
-  alias Lemieux.CLI.ProjectMemory.Index
+  alias Lemieux.CLI.ProjectMemory.{Index, Ranking, Support}
+  alias Lemieux.Memory.Terms
   alias LemieuxTest.{RankingFixtures, RecallEvaluation, RecallFixtures}
+
+  # Test each quote by itself so another candidate cannot hide a bad
+  # insertion behind a conflict. Literal lookup bypasses this selector.
+  test "repeating a question in a key cannot make its quote support the answer" do
+    for project <- RankingFixtures.projects("development"),
+        [id, text, _] <- project.questions,
+        [name, quote | opts] <- project.records,
+        !List.first(opts, %{})["withdraw"] do
+      query = %{text: text, words: Terms.query(text)}
+      key = text |> String.downcase() |> String.replace(~r/[^a-z0-9]+/, "-") |> String.trim("-")
+
+      assert supported?(query, quote, String.slice(key, 0, 64)) ==
+               supported?(query, quote, "opaque"),
+             inspect({project.name, id, name})
+    end
+  end
+
+  defp supported?(query, quote, key) do
+    row = %{"key" => key, "kind" => "decision", "source_us" => 1, "excerpt" => quote}
+    document = Ranking.key_document(row, query)
+    match?({:ok, _, :words}, Support.choose([document], query, MapSet.new()))
+  end
 
   @tag :tmp_dir
   @tag timeout: :timer.minutes(3)

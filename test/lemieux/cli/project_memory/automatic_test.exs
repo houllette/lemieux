@@ -621,4 +621,25 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
 
     refute_received {:query, _}
   end
+
+  test "a saved key can locate a decision but cannot supply a missing fact or identifier", c do
+    project = {:project, c.dir}
+    {:ok, _} = Storage.set(project, "bank.currency", "Set the wire transfer currency to CAD.")
+    {:ok, _} = Storage.set(project, "encrypt", "Compress release archives with zstd.")
+    {:ok, _} = Storage.set(project, "job-17", "Job 18 runs the installer smoke suite.")
+    {s, p} = start(c, answers(5))
+
+    for text <- [
+          "Which bank for a wire transfer?",
+          "How do we encrypt release archives?",
+          "What does job 17 test?"
+        ] do
+      assert %{"outcome" => "unsupported"} = silent(ask(s, p, text))
+    end
+
+    assert {[key], %{"support" => "exact"}} = ask(s, p, "bank.currency")
+    assert key =~ "CAD"
+    assert {[word], %{"support" => "words"}} = ask(s, p, "Which currency for a wire transfer?")
+    assert word =~ "CAD"
+  end
 end
