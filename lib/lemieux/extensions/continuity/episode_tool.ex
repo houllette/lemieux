@@ -3,7 +3,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeTool do
   @behaviour Lemieux.Tool.Configured
 
   alias Lemieux.Extensions.Continuity.EpisodeReader
-  alias Lemieux.Extensions.SourceMemory
+  alias Lemieux.Extensions.{Retrieval, SourceMemory}
   alias Lemieux.Memory.Episodes
   alias Lemieux.Memory.Episodes.Evidence
   alias Lemieux.RepositoryContext.Worker
@@ -101,9 +101,11 @@ defmodule Lemieux.Extensions.Continuity.EpisodeTool do
     }
 
   @impl true
-  def metadata(%{config: config}) do
+  def metadata(%{config: config, operation: operation}) do
+    cost = if operation == :search and not is_nil(config[:embedder]), do: "unknown", else: "none"
+
     %{
-      effects: %{class: "read", resource_types: ["memory"], external_cost: "none"},
+      effects: %{class: "read", resource_types: ["memory"], external_cost: cost},
       runtime: %{max_output_bytes: config.max_bytes, timeout_ms: config.timeout_ms}
     }
   end
@@ -147,13 +149,42 @@ defmodule Lemieux.Extensions.Continuity.EpisodeTool do
     with binding <- config.authorize.(id),
          true <- SourceMemory.valid_grant?(binding),
          {:ok, grant} <- EpisodeReader.reader(config.reader, id),
-         {:ok, rows} <- perform(op, EpisodeReader.earlier(grant, ctx), args, config),
+         scoped = EpisodeReader.earlier(grant, ctx),
+         {:ok, rows} <- perform(op, restrict(scoped, config, ctx, binding, op), args, config),
          :ok <- EpisodeReader.current(config.reader, id, grant),
          true <- config.authorize.(id) == binding do
       limit = Enum.min([config.max_bytes, grant.max_bytes, ctx[:tool_output_bytes] || 65_536])
       fit(%{"matches" => rows}, limit, op)
     end
   end
+
+  # A separate host policy can restrict fetch more tightly than search.
+  # Check that ceiling before an encoder sees any quoted documents.
+  defp restrict(grant, %{embedder: encoder} = config, ctx, binding, :search)
+       when not is_nil(encoder) do
+    fetch = %__MODULE__{operation: :fetch, config: config}
+
+    authorize = fn
+      :embed, nil ->
+        if config.authorize.(ctx.session_id) == binding and
+             EpisodeReader.current(config.reader, ctx.session_id, grant) == :ok,
+           do: grant.authorize.(:embed, nil),
+           else: :deny
+
+      :read, pin ->
+        if grant.authorize.(:read, pin) == :allow and
+             Retrieval.permitted?(fetch, Map.take(pin, ~w(key revision)), ctx),
+           do: :allow,
+           else: :deny
+
+      action, pin ->
+        grant.authorize.(action, pin)
+    end
+
+    %{grant | authorize: authorize}
+  end
+
+  defp restrict(grant, _, _, _, _), do: grant
 
   defp perform(:search, grant, args, config) when is_map(args) do
     if Map.keys(args) -- Map.keys(@filters) == [] do
@@ -164,7 +195,11 @@ defmodule Lemieux.Extensions.Continuity.EpisodeTool do
           {key, value} -> {@filters[key], value}
         end)
 
-      Episodes.search(grant, filters, relationships: config[:relationships])
+      Episodes.search(grant, filters,
+        relationships: config[:relationships],
+        embedder: config[:embedder],
+        timeout_ms: max(1, div(3 * config.timeout_ms, 4))
+      )
     end
   end
 

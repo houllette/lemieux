@@ -224,7 +224,7 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
     tool = ctx.memory_tool
     grant = search_grant(tool, target, args["lifetime"], ctx)
 
-    with {:ok, rows} <- Memory.search(grant, args["query"], tool.search) do
+    with {:ok, rows} <- Search.explicit(grant, args["query"], tool.search) do
       matches =
         Enum.map(rows, &Map.take(&1, ~w(key kind session_id entry_id revision excerpt tool)))
 

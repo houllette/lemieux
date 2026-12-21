@@ -128,6 +128,9 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
   end
 
   @impl true
+  def candidates(state, access, query), do: search(state, access, query)
+
+  @impl true
   def fetch(policy, access, pins, radius) do
     read(policy, access.scope, fn catalog ->
       with {:ok, rows} <- Catalog.fetch(catalog, access.binding, pins, radius),

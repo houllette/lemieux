@@ -147,7 +147,15 @@ defmodule Lemieux.CLI.AgentMemory do
       episode = controls && controls[:policy]
 
       episodes =
-        if episode, do: [mode: :both, reader: fn _ -> ProjectMemory.grant(episode, :read) end]
+        if episode do
+          encoder = agent[:embedder]
+
+          [
+            mode: :both,
+            embedder: encoder,
+            reader: fn _ -> ProjectMemory.grant(episode, :read, not is_nil(encoder)) end
+          ]
+        end
 
       agent = Keyword.put(agent, :controls, controls)
 

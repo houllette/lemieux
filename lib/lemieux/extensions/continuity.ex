@@ -50,6 +50,12 @@ defmodule Lemieux.Extensions.Continuity do
   Return `{:episodes, filters}` or `:skip`. For an exclusive pinned batch,
   supply `:pins` from an earlier search instead of other explicit keys.
 
+  Within `:episodes`, pass a host-approved `:embedder` and authorize
+  `:embed` on the reader grant to enrich explicit word searches. This
+  discloses the explicit query and authorized excerpts to the encoder.
+  Declining that permission keeps word search available. Automatic
+  selection never sends anything to an encoder.
+
   If the host maintains a fully authorized relationship index, supply
   `:relationships` in `:episodes`. Its two-argument callback accepts a
   narrowed history grant and a structured relationship query and must
@@ -288,8 +294,13 @@ defmodule Lemieux.Extensions.Continuity do
       "agent_memory" => policy.agent_memory && AgentMemory.describe(policy.agent_memory)
     }
 
-    if policy.episodes,
-      do: Map.put(description, "episodes", Atom.to_string(policy.episodes.mode)),
-      else: description
+    if policy.episodes do
+      description
+      |> Map.put("episodes", Atom.to_string(policy.episodes.mode))
+      |> Map.put("relationships", not is_nil(policy.episodes.relationships))
+      |> Map.put("episode_embedder", policy.episodes.embedder && policy.episodes.embedder.id)
+    else
+      description
+    end
   end
 end

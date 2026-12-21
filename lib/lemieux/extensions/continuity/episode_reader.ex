@@ -1,14 +1,14 @@
 defmodule Lemieux.Extensions.Continuity.EpisodeReader do
   @moduledoc false
 
-  alias Lemieux.Contract
+  alias Lemieux.{Contract, Embeddings}
   alias Lemieux.Extensions.Continuity.EpisodeTool
   alias Lemieux.Extensions.{Retrieval, SourceMemory}
   alias Lemieux.Memory.Episodes
   alias Lemieux.Memory.Episodes.Event
   alias Lemieux.Session
 
-  @options [:reader, relationships: nil, trigger: nil, mode: :automatic, pins: []]
+  @options [:reader, embedder: nil, relationships: nil, trigger: nil, mode: :automatic, pins: []]
 
   @spec configure(options :: keyword() | nil) :: {:ok, map() | nil} | :error
   def configure(nil), do: {:ok, nil}
@@ -18,6 +18,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
          {:ok, config} <- Keyword.validate(opts, @options),
          true <- is_function(config[:reader], 1),
          true <- is_nil(config[:relationships]) or is_function(config[:relationships], 2),
+         true <- is_nil(config[:embedder]) or is_struct(config[:embedder], Embeddings),
          true <- config[:mode] in [:automatic, :tool, :both],
          true <- config[:mode] != :tool or config[:pins] == [],
          true <- valid_trigger?(config),
@@ -54,7 +55,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
 
   defp tool(policy, operation) do
     config = Map.take(policy, [:authorize, :max_bytes, :timeout_ms])
-    sources = Map.take(policy.episodes, [:reader, :relationships])
+    sources = Map.take(policy.episodes, [:reader, :relationships, :embedder])
     %EpisodeTool{operation: operation, config: Map.merge(config, sources)}
   end
 

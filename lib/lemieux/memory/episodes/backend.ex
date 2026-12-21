@@ -20,6 +20,10 @@ defmodule Lemieux.Memory.Episodes.Backend do
     durable cutoff. Omitting them would make a withdrawn message look like
     untracked dialogue.
 
+  * Optional `candidates/3` enumerates up to 128 current references for
+    explicitly approved embedding, most recent first. Apply every supplied
+    filter and permission before limiting. Never send text to an encoder
+    here. Without this callback searches use word matches alone.
   * Optional `verify/3` checks up to 128 earlier citations together during
     projection. Resolve each as a separate radius-zero fetch, omitting
     any that are no longer authorized. The fallback uses `fetch/4`.
@@ -44,7 +48,8 @@ defmodule Lemieux.Memory.Episodes.Backend do
             ) ::
               result()
   @callback verify(state :: term(), access :: access(), pins :: pins()) :: result()
-  @optional_callbacks verify: 3
+  @callback candidates(state :: term(), access :: access(), query :: map()) :: result()
+  @optional_callbacks verify: 3, candidates: 3
 
   @callback references(state :: term(), access :: access(), origin :: String.t()) ::
               {:ok, integer(), %{String.t() => [map()] | :withheld}} | {:error, term()}

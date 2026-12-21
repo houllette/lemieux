@@ -33,6 +33,48 @@ defmodule Lemieux.Extensions.Continuity.EpisodeToolTest do
     %{history: history, long: long, rev: rev, pin: pin, args: Map.take(pin, ~w(key revision))}
   end
 
+  test "only an explicit search sends eligible quotes to the configured encoder", c do
+    owner = self()
+
+    encoder =
+      Lemieux.Embeddings.new("test", fn
+        :query, [text] ->
+          send(owner, {:query, text})
+          {:ok, [[1, 0]]}
+
+        :document, docs ->
+          send(owner, {:docs, docs})
+          {:ok, Enum.map(docs, fn doc -> if doc == c.long, do: [1, 0], else: [0, 1] end)}
+      end)
+
+    history = %{
+      c.history
+      | authorize: fn
+          :read, %{"offset" => 2} -> :deny
+          _, _ -> :allow
+        end
+    }
+
+    script = [
+      Scripted.tool_call("lookup", "episode_search", %{"query" => "shipping workflow"}),
+      Scripted.tool_call("fetch", "episode_fetch", c.args),
+      Scripted.complete("ok")
+    ]
+
+    {session, p} = start(%{c | history: history}, script, mode: :both, embedder: encoder)
+    say(session, "Find the packaging details")
+    [first, second, last] = Scripted.requests(p)
+    assert [] == injected(first)
+    assert input(second) =~ c.pin["revision"]
+    refute input(second) =~ "blue seal"
+    assert input(last) =~ "blue seal"
+    refute input(last) =~ @secret
+    assert_received {:query, "shipping workflow"}
+    assert_received {:docs, ["step one", long]}
+    assert long == c.long
+    refute_receive {:query, _}, 20
+  end
+
   test "read-only tools expand the exact long quote with no new user authority", c do
     calls = [
       Scripted.tool_call("one", "episode_search", %{
@@ -181,6 +223,9 @@ defmodule Lemieux.Extensions.Continuity.EpisodeToolTest do
 
   defp start(c, script, opts \\ [], session_opts \\ []) do
     episodes = [mode: Keyword.get(opts, :mode, :tool), reader: fn _ -> {:ok, c.history} end]
+
+    episodes =
+      if opts[:embedder], do: Keyword.put(episodes, :embedder, opts[:embedder]), else: episodes
 
     policy = [
       authorize: fn id -> {:ok, id, "epoch", nil} end,

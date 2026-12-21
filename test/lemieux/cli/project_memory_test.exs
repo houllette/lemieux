@@ -193,6 +193,8 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     assert [] = command(c, ["list"])
     assert slash(reader, "status project") =~ "enabled true"
     assert slash(plain, "disable") =~ "disabled"
+    assert slash(reader, "list project") =~ "disabled"
+    assert slash(reader, "") =~ "disabled"
   end
 
   test "an opt-out on resume withholds the original, quoted answer and saved project source", c do
@@ -460,6 +462,21 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     command(c, ["set", key, "Use A4.", "--if-entry", entry.id])
     assert [] = command(c, ["search", "waybill template"])
     refute Map.has_key?(command(c, ["show", key]), "alias")
+  end
+
+  test "a configured encoder is available to deliberate searches only in enrolled sessions", c do
+    command(c, ["enable"])
+    {session, _} = start(c, [], ~w(--memory-embedder demo-local))
+    search = Enum.find(Session.tools(session), &(Tool.name(&1) == "episode_search"))
+    assert search.config.embedder.id == "local:11434:demo-local"
+
+    assert capture_io(:stderr, fn ->
+             assert {:error, 2} =
+                      CLI.run(
+                        ["agent-memory", "search", "sample", "--memory-embedder", "remote:cloud"],
+                        c.runtime
+                      )
+           end) =~ "agent-memory"
   end
 
   test "disabling or re-enabling invalidates open readers and writers", c do

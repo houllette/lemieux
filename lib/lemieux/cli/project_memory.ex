@@ -114,9 +114,9 @@ defmodule Lemieux.CLI.ProjectMemory do
     %{grant | authorize: authorize}
   end
 
-  @spec grant(policy :: map(), role :: :read | :capture | :operator) ::
+  @spec grant(policy :: map(), role :: :read | :capture | :operator, embed? :: boolean()) ::
           {:ok, Episodes.t()} | {:error, term()}
-  def grant(policy, role) do
+  def grant(policy, role, embed? \\ false) do
     if current?(policy) and (role != :operator or policy.operator) do
       Episodes.new(
         backend: {Store, policy},
@@ -124,7 +124,7 @@ defmodule Lemieux.CLI.ProjectMemory do
         epoch: policy.epoch,
         tools: ["bash"],
         authorize: fn action, _ ->
-          if permitted?(role, action) and (action == :read or current?(policy)),
+          if permitted?(role, action, embed?) and (action == :read or current?(policy)),
             do: :allow,
             else: :deny
         end
@@ -134,9 +134,10 @@ defmodule Lemieux.CLI.ProjectMemory do
     end
   end
 
-  defp permitted?(:read, action), do: action in @read
-  defp permitted?(:capture, action), do: action == :put
-  defp permitted?(:operator, _), do: true
+  defp permitted?(role, :embed, embed?), do: embed? and role in [:read, :operator]
+  defp permitted?(:read, action, _), do: action in @read
+  defp permitted?(:capture, action, _), do: action == :put
+  defp permitted?(:operator, _, _), do: true
 
   @spec prune(directory :: Path.t()) :: :ok | {:error, term()}
   def prune(directory) do
@@ -163,7 +164,7 @@ defmodule Lemieux.CLI.ProjectMemory do
           {:ok, [map()]} | {:error, term()}
   def search(directory, query, opts \\ []) do
     with {:ok, policy} <- operator(directory),
-         {:ok, grant} <- grant(policy, :operator),
+         {:ok, grant} <- grant(policy, :operator, not is_nil(opts[:embedder])),
          {:ok, [_ | _] = pins} <- Episodes.search(grant, %{text: query}, opts),
          {:ok, rows} <- Episodes.fetch(grant, pins) do
       {:ok, Enum.map(rows, &reference/1)}

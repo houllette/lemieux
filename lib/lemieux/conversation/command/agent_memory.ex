@@ -11,6 +11,7 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   alias Lemieux.Conversation.Dispatch
   alias Lemieux.Extensions.AgentMemory.{Receipt, Storage, Tool}
   alias Lemieux.Memory
+  alias Lemieux.Memory.Search
   alias Lemieux.Session
 
   @usage "/agent-memory enable · disable · why · list session|project · search SCOPE QUERY · review project · alias project @ID ENTRY_ID NAME · unalias project @ID ENTRY_ID · show SCOPE KEY · set SCOPE KEY TEXT · replace SCOPE KEY ENTRY_ID TEXT · forget SCOPE KEY ENTRY_ID · status SCOPE · prune SCOPE"
@@ -112,6 +113,8 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
     Dispatch.run(acc, host, fn ->
       tool = Enum.find(Session.tools(host.session), &is_struct(&1, Tool))
 
+      action = search_options(action, tool)
+
       result =
         case {elem(action, 1), tool} do
           {_, %{access: :read_only}}
@@ -127,9 +130,12 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
           {"session", %{mode: mode}} when mode in [:session, :project] ->
             manage({:session, host.session}, action)
 
-          {"project", %{controls: %{directory: path, enabled: enabled}}}
-          when enabled or elem(action, 0) in [:agent_memory_configure, :agent_memory_status] ->
+          {"project", %{controls: %{directory: path}}}
+          when elem(action, 0) in [:agent_memory_configure, :agent_memory_status] ->
             manage({:project, path}, action)
+
+          {"project", %{controls: %{policy: policy}}} ->
+            enrolled(policy, action)
 
           {"project", %{mode: :project, directory: path}} ->
             manage({:project, path}, action)
@@ -143,8 +149,26 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
     end)
   end
 
-  defp guidance(%{controls: %{enabled: true}}, {:agent_memory_list, "session"}, text),
-    do: text <> "\nProject memory enabled. /agent-memory list project · why · disable"
+  defp search_options({:agent_memory_search, scope, query} = action, %Tool{search: opts}) do
+    if opts[:embedder],
+      do: {:agent_memory_search, scope, query, Keyword.take(opts, [:timeout_ms, :embedder])},
+      else: action
+  end
+
+  defp search_options(action, _), do: action
+
+  defp enrolled(policy, action) do
+    if ProjectMemory.current?(policy),
+      do: manage({:project, policy.directory}, action),
+      else:
+        {:error, "Project memory disabled for this session. Check /agent-memory status project."}
+  end
+
+  defp guidance(%{controls: %{policy: policy}}, {:agent_memory_list, "session"}, text) do
+    if ProjectMemory.current?(policy),
+      do: text <> "\nProject memory enabled. /agent-memory list project · why · disable",
+      else: text <> "\nProject memory disabled for this session."
+  end
 
   defp guidance(
          %{controls: %{enabled: false}, access: :read_write},
@@ -232,14 +256,20 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
          do: {:ok, Enum.map(rows, &Map.delete(&1, "excerpt"))}
   end
 
-  defp operation(target, {:agent_memory_search, scope, query}) do
-    with {:ok, history} <- history_search(target, query),
+  defp operation(target, {:agent_memory_search, scope, query}),
+    do: operation(target, {:agent_memory_search, scope, query, [timeout_ms: 1000]})
+
+  defp operation(target, {:agent_memory_search, scope, query, opts}) do
+    with {:ok, history} <- history_search(target, query, opts),
          {:ok, rows} <-
-           Memory.search(Memory.local(target, scope, :read_only), query,
-             limit: 8,
-             timeout_ms: 1000
-           ),
-         do: {:ok, Enum.map(rows, &Map.delete(&1, "scope")) ++ history}
+           Search.explicit(
+             Memory.local(target, scope, :read_only),
+             query,
+             Keyword.put(opts, :limit, 8)
+           ) do
+      keys = Enum.map(rows, &Map.delete(&1, "scope"))
+      {:ok, Enum.take(merge_matches(keys, history), 8)}
+    end
   end
 
   defp operation(target, {:agent_memory_review, scope}) do
@@ -294,8 +324,11 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
     with :ok <- Storage.forget(target, key, id), do: {:ok, %{"forgotten" => key}}
   end
 
-  defp history_search({:project, dir}, query), do: ProjectMemory.search(dir, query)
-  defp history_search(_, _), do: {:ok, []}
+  defp merge_matches([], other), do: other
+  defp merge_matches([row | rest], other), do: [row | merge_matches(other, rest)]
+
+  defp history_search({:project, dir}, query, opts), do: ProjectMemory.search(dir, query, opts)
+  defp history_search(_, _, _), do: {:ok, []}
 
   defp render_action(%{"why" => why}, _), do: Sanitize.visible(why)
 
@@ -312,7 +345,8 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   defp render_action(%{"key" => key}, {:agent_memory_alias, _, _, _, _}),
     do: "Saved search alias for " <> Sanitize.visible(key)
 
-  defp render_action([], {:agent_memory_search, _, _}), do: "No matching memories."
+  defp render_action([], action) when elem(action, 0) == :agent_memory_search,
+    do: "No matching memories."
 
   defp render_action([], {:agent_memory_review, _}),
     do: "No duplicates or version conflicts found."

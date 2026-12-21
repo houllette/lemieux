@@ -17,6 +17,22 @@ defmodule Lemieux.Memory.Search do
     end
   end
 
+  # A user-initiated search can still answer from fresh local evidence
+  # when an optional encoder times out. Never replay an old shortlist.
+  @spec explicit(memory :: Memory.t(), query :: String.t(), options :: keyword()) ::
+          {:ok, [map()]} | {:error, term()}
+  def explicit(memory, query, options) do
+    case run(memory, query, options) do
+      {:error, reason} = error when reason in [:timeout, :unavailable] ->
+        if options[:embedder],
+          do: run(memory, query, Keyword.delete(options, :embedder)),
+          else: error
+
+      other ->
+        other
+    end
+  end
+
   defp bounded_lookup(memory, query, opts) do
     case Worker.run(fn -> lookup(memory, query, opts) end, opts[:timeout_ms]) do
       {:ok, {:error, :source_failed}} -> {:error, :unavailable}
@@ -75,21 +91,22 @@ defmodule Lemieux.Memory.Search do
       eligible =
         if mode == :automatic, do: Enum.filter(rows, &(&1["kind"] == "decision")), else: rows
 
+      current? = fn -> Memory.list(memory) == {:ok, rows} end
       literal = String.downcase(String.trim(query))
 
       case Enum.find(eligible, &(&1["key"] == literal)) do
-        nil -> rank(eligible, query, opts, mode)
+        nil -> rank(eligible, query, opts, mode, current?)
         row -> {:ok, [row]}
       end
     end
   end
 
-  defp rank([], _, _, _), do: {:ok, []}
+  defp rank([], _, _, _, _), do: {:ok, []}
 
-  defp rank(rows, query, opts, mode) do
+  defp rank(rows, query, opts, mode, current?) do
     words = Terms.query(query)
 
-    with {:ok, scores} <- similarities(opts[:embedder], query, rows) do
+    with {:ok, scores} <- similarities(opts[:embedder], query, rows, current?) do
       Enum.zip(rows, scores)
       |> Enum.map(fn {row, similarity} ->
         score(row, words, similarity, opts[:min_score], mode)
@@ -131,18 +148,18 @@ defmodule Lemieux.Memory.Search do
     |> Enum.reject(&(&1 in @common))
   end
 
-  defp similarities(nil, _, rows), do: {:ok, List.duplicate(0.0, length(rows))}
+  defp similarities(nil, _, rows, _), do: {:ok, List.duplicate(0.0, length(rows))}
 
-  defp similarities(encoder, query, rows) do
+  defp similarities(encoder, query, rows, current?) do
     with {:ok, [q]} <- Embeddings.embed(encoder, :query, [query]),
+         true <- current?.(),
          {:ok, [first | _] = vectors} when length(first) == length(q) <-
-           Embeddings.embed(encoder, :document, Enum.map(rows, &document/1)) do
-      {:ok, Enum.map(vectors, &cosine(q, &1))}
+           Embeddings.embed(encoder, :document, Enum.map(rows, &document/1)),
+         true <- current?.() do
+      {:ok, Enum.map(vectors, &Embeddings.cosine(q, &1))}
     else
+      false -> {:error, :stale}
       _ -> {:error, :unavailable}
     end
   end
-
-  defp cosine(a, b), do: dot(a, b) / :math.sqrt(dot(a, a) * dot(b, b))
-  defp dot(a, b), do: Enum.zip_reduce(a, b, 0.0, &(&1 * &2 + &3))
 end

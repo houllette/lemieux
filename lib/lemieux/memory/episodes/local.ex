@@ -65,6 +65,9 @@ defmodule Lemieux.Memory.Episodes.Local do
   end
 
   @impl true
+  def candidates(state, access, query), do: search(state, access, query)
+
+  @impl true
   def fetch(server, access, pins, radius) do
     read(server, access, {:fetch, pins, radius}, fn
       {:ok, rows} ->

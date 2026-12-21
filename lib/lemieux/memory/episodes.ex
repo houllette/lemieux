@@ -25,8 +25,8 @@ defmodule Lemieux.Memory.Episodes do
   as well as the exact approved occurrence. An expired or withdrawn
   replacement never makes its predecessor eligible again.
   """
-  alias Lemieux.Contract
-  alias Lemieux.Memory.Episodes.{Backend, Event, Evidence, Query}
+  alias Lemieux.{Contract, Embeddings}
+  alias Lemieux.Memory.Episodes.{Backend, Event, Evidence, Query, Semantic}
 
   @enforce_keys [:backend, :scope, :epoch, :authorize]
   @derive {Inspect, only: [:max_results, :max_bytes]}
@@ -200,6 +200,14 @@ defmodule Lemieux.Memory.Episodes do
   The optional `:limit` narrows the grant. In `mode: :automatic`, weak text
   matches and competing episodes yield an empty list.
 
+  To enrich explicit text searches, pass `:embedder` from `Lemieux.Embeddings`
+  and authorize `:embed` on the grant. This permits disclosing the query
+  and eligible excerpts to that encoder. See `Lemieux.Embeddings.local/2`
+  for a loopback service. No model is installed or discovered. The
+  optional `:timeout_ms` (1–10,000, default 150) limits this extra work.
+  An unavailable encoder or unsupported backend falls back to a fresh
+  word search. Automatic insertion never calls the encoder.
+
   A trusted host may provide `relationships: fn grant, query -> ... end`
   for a separate structured query with `:relation` (`:current`, `:lineage`,
   `:impact` or `:dependencies`), `:subject` and optional `:hops` (1–3).
@@ -209,11 +217,9 @@ defmodule Lemieux.Memory.Episodes do
   """
   @spec search(grant :: t(), query :: map(), options :: keyword()) :: Backend.result()
   def search(grant, query, options \\ []) do
-    with true <- Keyword.keyword?(options) or {:error, :invalid_query},
-         {relationships, opts} = Keyword.pop(options, :relationships),
-         {:ok, query} <- Query.new(query, opts, grant.max_results),
+    with {:ok, query, sources} <- search_options(query, options, grant.max_results),
          :ok <- check(grant, :search),
-         {:ok, rows} <- search_refs(grant, query, relationships),
+         {:ok, rows} <- search_refs(grant, query, sources),
          :ok <- validate(grant, rows, query.limit, :search),
          :ok <- check(grant, :search) do
       {:ok, rows}
@@ -223,7 +229,21 @@ defmodule Lemieux.Memory.Episodes do
     end
   end
 
-  defp search_refs(grant, %{relationship: route, limit: limit}, callback) do
+  defp search_options(query, options, limit) do
+    with true <- Keyword.keyword?(options),
+         {sources, opts} = Keyword.split(options, [:relationships, :embedder, :timeout_ms]),
+         true <- is_nil(sources[:embedder]) or is_struct(sources[:embedder], Embeddings),
+         true <- Keyword.get(sources, :timeout_ms, 150) in 1..10_000,
+         {:ok, parsed} <- Query.new(query, opts, limit) do
+      {:ok, parsed, sources}
+    else
+      _ -> {:error, :invalid_query}
+    end
+  end
+
+  defp search_refs(grant, %{relationship: route, limit: limit}, opts) do
+    callback = opts[:relationships]
+
     with true <- is_function(callback, 2) or {:error, :invalid_query},
          :ok <- check(grant, :fetch),
          {:ok, pairs} when length(pairs) <= limit <- invoke(fn -> callback.(grant, route) end),
@@ -236,8 +256,31 @@ defmodule Lemieux.Memory.Episodes do
     end
   end
 
-  defp search_refs(%{backend: {module, state}} = grant, query, _),
-    do: invoke(fn -> module.search(state, access(grant), query) end)
+  defp search_refs(%{backend: {module, state}} = grant, query, opts) do
+    with {:ok, ranked} <- semantic(grant, query, opts),
+         {:ok, rows} <- invoke(fn -> module.search(state, access(grant), query) end) do
+      Semantic.merge(rows, ranked, query.limit)
+    end
+  end
+
+  defp semantic(%{backend: {module, _}} = grant, %{mode: :explicit, text: text} = query, opts)
+       when is_binary(text) do
+    if opts[:embedder] && function_exported?(module, :candidates, 3) do
+      authorize = fn -> authorize_encoder(grant) end
+
+      with {:ok, _} = result <- Semantic.rank(grant, query, opts, access(grant), authorize),
+           :ok <- check(grant, :search),
+           do: result
+    else
+      {:ok, []}
+    end
+  end
+
+  defp semantic(_, _, _), do: {:ok, []}
+
+  defp authorize_encoder(grant) do
+    with :ok <- check(grant, :search), :ok <- check(grant, :fetch), do: check(grant, :embed)
+  end
 
   defp resolve(_, []), do: {:ok, []}
   defp resolve(grant, pairs), do: fetch(grant, pairs)
