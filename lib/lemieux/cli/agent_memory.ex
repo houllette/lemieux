@@ -6,7 +6,8 @@ defmodule Lemieux.CLI.AgentMemory do
   alias Lemieux.Conversation.Command
   alias Lemieux.Embeddings
   alias Lemieux.Environment.{Local, Sandbox}
-  alias Lemieux.Extensions.AgentMemory
+  alias Lemieux.Extensions.{AgentMemory, Continuity}
+  alias Lemieux.Harness
   alias Lemieux.Extensions.SourceMemory.Index
   alias Lemieux.Extensions.Workspace.Containment
   alias Lemieux.Tools
@@ -131,6 +132,50 @@ defmodule Lemieux.CLI.AgentMemory do
   @spec spec(options :: struct(), opts :: keyword(), context :: map(), profile? :: boolean()) ::
           {:ok, Lemieux.Extension.spec() | nil} | {:error, String.t()}
   def spec(options, opts, context, profile?) do
+    with {:ok, {AgentMemory, agent} = spec} <- equipment(options, opts, context, profile?) do
+      if managed?(context) or (options.host.interactive_memory and context.new?) do
+        {:ok,
+         {Continuity,
+          authorize: &session_grant/1,
+          focus: :local,
+          timeout_ms: agent[:timeout_ms],
+          agent_memory: agent}}
+      else
+        {:ok, spec}
+      end
+    end
+  end
+
+  defp session_grant(id), do: {:ok, id, "lmx-session-v1", nil}
+
+  defp managed?(%{new?: true}), do: false
+  defp managed?(context), do: inspect(Continuity) in recorded_extensions(context)
+
+  defp recorded_extensions(context),
+    do: get_in(context.recorded, ["harness_assembly", "extensions"]) || []
+
+  # Equipment must precede catalog restrictions. Protect the final summarizer
+  # even when a later host extension replaced the original strategy. Removing
+  # tools on resume must not expose a withdrawn quote in the saved summary.
+  @spec protect(harness :: Harness.t(), spec :: Lemieux.Extension.spec() | nil, context :: map()) ::
+          Harness.t()
+  def protect(harness, {Continuity, opts}, _) do
+    {:ok, policy} = Continuity.init(opts)
+    Continuity.protect(harness, policy)
+  end
+
+  def protect(harness, nil, context) do
+    if managed?(context) do
+      {:ok, policy} = Continuity.init(authorize: &session_grant/1)
+      Continuity.protect(harness, Map.put(policy, :withhold, true))
+    else
+      harness
+    end
+  end
+
+  def protect(harness, _, _), do: harness
+
+  defp equipment(options, opts, context, profile?) do
     mode = Map.get(options.host, :agent_memory, :off)
 
     given =
@@ -167,9 +212,9 @@ defmodule Lemieux.CLI.AgentMemory do
 
   # Never widen a pre-memory or deliberately disabled session on upgrade.
   # An explicit grant can still opt in when the stock catalog is intact.
-  defp implicit_resume?(options, %{new?: false, recorded: recorded}) do
+  defp implicit_resume?(options, %{new?: false} = context) do
     is_nil(options.given[:agent_memory]) and is_nil(Config.get(options.config, "agent_memory")) and
-      inspect(AgentMemory) not in (get_in(recorded, ["harness_assembly", "extensions"]) || [])
+      not managed?(context) and inspect(AgentMemory) not in recorded_extensions(context)
   end
 
   defp implicit_resume?(_, _), do: false
@@ -232,6 +277,7 @@ defmodule Lemieux.CLI.AgentMemory do
 
   @doc false
   @spec storage_directory(extension :: Lemieux.Extension.spec() | nil) :: Path.t() | nil
+  def storage_directory({Continuity, opts}), do: opts[:agent_memory][:directory]
   def storage_directory({AgentMemory, opts}), do: opts[:directory]
   def storage_directory(nil), do: nil
 
@@ -250,11 +296,9 @@ defmodule Lemieux.CLI.AgentMemory do
 
   @doc false
   @spec storage_root(extension :: Lemieux.Extension.spec() | nil) :: Path.t() | nil
-  def storage_root({AgentMemory, opts}) do
-    if dir = opts[:directory], do: Path.dirname(dir)
+  def storage_root(spec) do
+    if dir = storage_directory(spec), do: Path.dirname(dir)
   end
-
-  def storage_root(nil), do: nil
 
   # A shared config directory cannot be masked as a whole. Plan the mask
   # during preparation, so explain and the TUI see the same policy. Create

@@ -441,6 +441,7 @@ defmodule Lemieux.CLI.Runtime do
 
       harness = constrain(harness, opts)
       memory = extensions[:agent_memory] || extensions[:definition_memory]
+      harness = AgentMemory.protect(harness, memory, context)
       memory_root = AgentMemory.storage_root(memory)
       harness = %{harness | environment: AgentMemory.hide(harness.environment, memory_root)}
       harness = %{harness | disabled_tools: harness.disabled_tools || recorded["disabled_tools"]}

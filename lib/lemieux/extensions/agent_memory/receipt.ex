@@ -3,15 +3,16 @@ defmodule Lemieux.Extensions.AgentMemory.Receipt do
   alias Lemieux.Entry
   alias Lemieux.Extensions.SourceMemory
 
-  @namespace "agent_memory.recall"
+  @namespaces ~w(agent_memory.recall continuity.recall)
   @success ~w(selected reused already_visible)
 
   @spec notice(entry :: Entry.t()) :: String.t() | nil
   def notice(%{
         type: :extension_state,
-        payload: %{"namespace" => @namespace, "value" => %{"outcome" => outcome}}
+        payload: %{"namespace" => ns, "value" => %{"outcome" => outcome}}
       })
-      when outcome in ~w(not_found unauthorized unavailable over_budget timeout conflict source_transformed stale retry_withheld capture_pending invalid_query),
+      when ns in @namespaces and
+             outcome in ~w(not_found unauthorized unavailable over_budget timeout conflict source_transformed stale retry_withheld capture_pending invalid_query),
       do: "Memory recall unavailable (#{outcome})."
 
   def notice(_entry), do: nil
@@ -21,8 +22,9 @@ defmodule Lemieux.Extensions.AgentMemory.Receipt do
     snapshots = for %{type: :request, payload: p} <- entries, into: %{}, do: {p["id"], p}
 
     receipts =
-      for %{type: :extension_state, payload: %{"namespace" => @namespace, "value" => value}} <-
+      for %{type: :extension_state, payload: %{"namespace" => ns, "value" => value}} <-
             entries,
+          ns in @namespaces,
           do: verified(value, snapshots[value["request_id"]])
 
     summarize(mode, receipts, calls(entries))

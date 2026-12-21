@@ -3,7 +3,7 @@ defmodule Lemieux.Extensions.Continuity.Planner do
 
   alias Lemieux.Extensions.{AgentMemory, Retrieval, SourceMemory}
   alias Lemieux.Extensions.AgentMemory.Tool
-  alias Lemieux.Extensions.Continuity.{Delivery, EpisodeReader, Redaction}
+  alias Lemieux.Extensions.Continuity.{Delivery, EpisodeReader, LocalFocus, Redaction}
   alias Lemieux.Extensions.SourceMemory.Capture
   alias Lemieux.Memory
   alias Lemieux.Request
@@ -83,7 +83,7 @@ defmodule Lemieux.Extensions.Continuity.Planner do
     offered = is_nil(agent) or agent.context_only or agent.tool in request.tools
 
     lookup = lookup(policy, ctx.session, ctx.session_id, ctx.committed_seq, visible)
-    reader = bound_lookup(policy, Map.take(ctx, [:session, :session_id]), lookup)
+    reader = bound_lookup(policy, Map.drop(ctx, [:original_entry?]), lookup)
     reason = if policy.keys == [], do: "active_task", else: "explicit_keys"
 
     SourceMemory.prepare(request, ctx,
@@ -184,7 +184,7 @@ defmodule Lemieux.Extensions.Continuity.Planner do
       workspace_revision: revision
     }
 
-    case focus(input, bound, policy) do
+    case focus(input, bound, policy, ctx) do
       {:episodes, _} when episodes == :removed ->
         :deny
 
@@ -194,6 +194,11 @@ defmodule Lemieux.Extensions.Continuity.Planner do
       {:episodes, filters} when is_map(filters) ->
         EpisodeReader.select(filters, ctx, policy, @namespace)
 
+      {:ok, keys, pins, %{project: _}} = result when policy.focus == :local ->
+        if ctx.retry && Retrieval.previous(ctx, @namespace) != {:ok, keys, pins},
+          do: {:error, :stale},
+          else: result
+
       {:ok, _, _, _} ->
         :skip
 
@@ -202,22 +207,32 @@ defmodule Lemieux.Extensions.Continuity.Planner do
     end
   end
 
-  defp focus({:notification, event}, bound, policy) do
+  defp focus({:notification, event}, bound, policy, _) do
     case policy.episodes.trigger.(event, bound) do
       {:episodes, _} = response -> response
       _ -> :skip
     end
   end
 
-  defp focus({:ok, text}, _, %{focus: nil}), do: {:episodes, %{text: text}}
-  defp focus({:ok, text}, bound, policy), do: policy.focus.(text, bound)
+  defp focus({:ok, text}, _, %{focus: :local} = policy, ctx),
+    do: LocalFocus.select(text, ctx, policy.agent_memory)
 
-  defp bound_lookup(%{episodes: nil}, _, lookup), do: lookup
+  defp focus({:ok, text}, _, %{focus: nil}, _), do: {:episodes, %{text: text}}
+  defp focus({:ok, text}, bound, policy, _), do: policy.focus.(text, bound)
 
   defp bound_lookup(policy, ctx, lookup) do
     fn
-      scope, keys, revision, nil -> lookup.(scope, keys, revision)
-      scope, _, _, selected -> EpisodeReader.lookup(policy, ctx, scope, selected)
+      scope, keys, revision, nil ->
+        if policy.focus != :local or policy.keys != [] or
+             AgentMemory.permitted?(policy.agent_memory.tool, :session, keys, ctx),
+           do: lookup.(scope, keys, revision),
+           else: {:error, :unauthorized}
+
+      scope, keys, _, %{project: grant} ->
+        scoped(grant, scope, keys)
+
+      scope, _, _, selected ->
+        EpisodeReader.lookup(policy, ctx, scope, selected)
     end
   end
 
@@ -229,6 +244,10 @@ defmodule Lemieux.Extensions.Continuity.Planner do
       _ -> {:error, :stale}
     end
   end
+
+  # Local selection checks the matching tool's list and recall grants.
+  # Check the selected lifetime again at lookup.
+  defp grant(ctx, %{focus: :local, keys: []} = policy), do: policy.authorize.(ctx.session_id)
 
   defp grant(ctx, policy) do
     agent = policy.agent_memory

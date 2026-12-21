@@ -44,6 +44,10 @@ defmodule Lemieux.Extensions.Continuity.Projection do
            authorized(policy, context, project, claims),
          {:ok, refs} <- Dependencies.collect(recent, context.session_id, captured) do
       refs = EpisodeHistory.prune(refs, recent, floor)
+
+      refs =
+        if policy[:withhold], do: Map.new(refs, fn {id, _} -> {id, :withheld} end), else: refs
+
       recheck = policy[:episodes] || match?({%{promotion: %{}}, _}, project)
       check = if recheck && context[:purpose] == :request, do: recall_grant
       view = %{base | refs: refs, grant: grant, check: check}
