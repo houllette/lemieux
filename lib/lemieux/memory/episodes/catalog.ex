@@ -20,18 +20,24 @@ defmodule Lemieux.Memory.Episodes.Catalog do
           hints :: map(),
           floors :: map(),
           retired :: MapSet.t(),
-          limit :: pos_integer()
+          limit :: pos_integer(),
+          searchable? :: boolean()
         ) ::
           {:ok, t()} | {:error, :capacity}
-  def restore(records, hints, floors, retired, limit) when map_size(records) <= limit do
+  def restore(records, hints, floors, retired, limit, searchable? \\ true)
+
+  def restore(records, hints, floors, retired, limit, searchable?)
+      when map_size(records) <= limit do
     catalog = %__MODULE__{records: records, summaries: hints, floors: floors, retired: retired}
-    bounded(rebuild(catalog), limit)
+    bounded(rebuild(catalog, searchable?), limit)
   end
 
-  def restore(_, _, _, _, _), do: {:error, :capacity}
+  def restore(_, _, _, _, _, _), do: {:error, :capacity}
 
   @spec change(catalog :: t(), event :: tuple(), limit :: pos_integer()) ::
           {:ok, t()} | {:error, atom()}
+  def change(%{postings: nil}, _, _), do: {:error, :read_only}
+
   def change(catalog, {:put, episode}, limit) do
     revision = episode["revision"]
     sources = episode["sources"]
@@ -184,23 +190,32 @@ defmodule Lemieux.Memory.Episodes.Catalog do
     end)
   end
 
+  # A short-lived verification snapshot still validates every batch,
+  # resolves supersession and checks the current grant. Only a search
+  # needs to tokenize the entire history. Never reuse a pin-only view
+  # for writes or as an empty word index.
   defp index(catalog, episode, source, offset) do
     revision = episode["revision"]
     key = Evidence.key(revision, offset)
+    catalog = %{catalog | keys: Map.put(catalog.keys, key, {revision, offset})}
+    if catalog.postings, do: searchable(catalog, key, episode, source), else: catalog
+  end
+
+  defp searchable(catalog, key, episode, source) do
     postings = Query.index(catalog.postings, key, episode, source)
-    hint = catalog.summaries[revision]
+    hint = catalog.summaries[episode["revision"]]
     postings = if hint, do: Query.index_words(postings, key, hint["text"], :hint), else: postings
 
     %{
       catalog
-      | keys: Map.put(catalog.keys, key, {revision, offset}),
-        postings: postings,
+      | postings: postings,
         days: MapSet.put(catalog.days, Integer.floor_div(source["time"], 86_400))
     }
   end
 
-  defp rebuild(catalog) do
+  defp rebuild(catalog, searchable? \\ true) do
     base = %__MODULE__{
+      postings: if(searchable?, do: %{}),
       retired: catalog.retired,
       floors: catalog.floors,
       summaries: catalog.summaries

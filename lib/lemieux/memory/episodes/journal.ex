@@ -24,7 +24,7 @@ defmodule Lemieux.Memory.Episodes.Journal do
           path :: Path.t(),
           scope :: String.t(),
           limit :: pos_integer(),
-          mode :: :create | :existing
+          mode :: :create | :existing | :pins
         ) ::
           {:ok, t(), Catalog.t()} | {:error, term()}
   def open(path, scope, limit, mode) when is_binary(path) and path != "" do
@@ -65,7 +65,7 @@ defmodule Lemieux.Memory.Episodes.Journal do
          {:ok, files} <- File.ls(journal.path) do
       case List.delete(files, Path.basename(journal.lock.path)) do
         [] when mode == :create -> initialize(journal)
-        entries -> load(journal, limit, entries)
+        entries -> load(journal, limit, entries, mode)
       end
     end
   end
@@ -87,7 +87,7 @@ defmodule Lemieux.Memory.Episodes.Journal do
     end
   end
 
-  defp load(journal, limit, entries) do
+  defp load(journal, limit, entries, mode) do
     with {:ok, bytes} <- read(journal, @manifest, @max_manifest),
          {:ok, %{"version" => 1, "files" => files} = manifest} when is_map(files) <-
            JSON.decode(bytes),
@@ -95,7 +95,7 @@ defmodule Lemieux.Memory.Episodes.Journal do
          true <- manifest["scope"] == journal.scope,
          true <- map_size(files) <= limit or {:error, :capacity},
          {:ok, records, hints} <- batches(journal, files),
-         {:ok, catalog} <- restore(manifest, records, hints, limit),
+         {:ok, catalog} <- restore(manifest, records, hints, limit, mode),
          :ok <- marker(journal),
          :ok <- cleanup(journal, entries, files) do
       {:ok, %{journal | files: files}, catalog}
@@ -105,13 +105,13 @@ defmodule Lemieux.Memory.Episodes.Journal do
     end
   end
 
-  defp restore(manifest, records, hints, limit) do
+  defp restore(manifest, records, hints, limit, mode) do
     floors = manifest["floors"]
     retired = MapSet.new(manifest["retired"], fn [id, revision] -> {id, revision} end)
 
     with true <- is_map(floors) and Enum.all?(floors, &floor?/1),
          true <- Enum.all?(retired, fn {id, rev} -> Event.id?(id) and Event.digest?(rev) end) do
-      Catalog.restore(records, hints, floors, retired, limit)
+      Catalog.restore(records, hints, floors, retired, limit, mode != :pins)
     end
   rescue
     # Checksummed documents from incompatible or broken writers still

@@ -459,6 +459,36 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     assert {:error, :pruned} = Episodes.put(grant, %{id: "record-3"}, List.last(records))
   end
 
+  test "a citation lookup rechecks the journal without rebuilding a word index", c do
+    alias Lemieux.Memory.Episodes.Catalog
+    command(c, ["enable"])
+    {:ok, policy} = ProjectMemory.operator(c.dir)
+    {:ok, grant} = ProjectMemory.grant(policy, :operator)
+    event = Entry.new(:user, %{"text" => @decision})
+
+    {:ok, rev} =
+      Episodes.put(grant, %{id: "profile"}, [
+        {"author", event, %{kind: :decision, excerpt: @decision}}
+      ])
+
+    {:ok, [pin]} = Episodes.search(grant, %{text: "parcel labels"})
+    keys = [{pin["key"], pin["revision"]}]
+    binding = Episodes.binding_digest(grant)
+
+    check = fn _, catalog ->
+      assert is_nil(catalog.postings)
+      assert {:error, :read_only} = Catalog.change(catalog, {:forget, rev}, 512)
+      Catalog.fetch(catalog, binding, keys, 0)
+    end
+
+    assert {:ok, [%{"excerpt" => @decision}]} = ProjectMemory.Store.locked(c.dir, check, :pins)
+    assert :ok = Episodes.forget(grant, rev)
+    assert {:error, :stale} = ProjectMemory.Store.locked(c.dir, check, :pins)
+    [batch] = Path.wildcard(Path.join(c.dir, "history/*.episode"))
+    File.write!(batch, "broken")
+    assert {:error, :invalid_episode_journal} = ProjectMemory.Store.locked(c.dir, check, :pins)
+  end
+
   test "batch verification rechecks each prior reference and honors the per-source budget", c do
     command(c, ["enable"])
     {:ok, policy} = ProjectMemory.operator(c.dir)

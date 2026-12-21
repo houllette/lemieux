@@ -12,7 +12,11 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
   # Keep the stock host small. Larger deployments can own a long-lived Local.
   @limit 512
 
-  @spec locked(directory :: Path.t(), operation :: function(), mode :: :create | :existing) ::
+  @spec locked(
+          directory :: Path.t(),
+          operation :: function(),
+          mode :: :create | :existing | :pins
+        ) ::
           term()
   def locked(directory, operation, mode \\ :existing) do
     path = Path.join(directory, "history")
@@ -70,7 +74,7 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
 
   @spec hint(policy :: map(), source :: map()) :: {:ok, map() | nil} | {:error, term()}
   def hint(%{operator: true} = policy, source) do
-    read(policy, policy.scope, fn catalog ->
+    read(policy, policy.scope, :pins, fn catalog ->
       pairs = [{source["key"], source["revision"]}]
 
       with {:ok, [_]} <- Catalog.fetch(catalog, source["collection"], pairs, 0),
@@ -121,7 +125,7 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
 
   @impl true
   def search(policy, access, query) do
-    read(policy, access.scope, fn catalog ->
+    read(policy, access.scope, :existing, fn catalog ->
       rows = Catalog.candidates(catalog, access.binding, query)
       {:ok, Query.select(rows, query, access.permit)}
     end)
@@ -132,7 +136,7 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
 
   @impl true
   def fetch(policy, access, pins, radius) do
-    read(policy, access.scope, fn catalog ->
+    read(policy, access.scope, :pins, fn catalog ->
       with {:ok, rows} <- Catalog.fetch(catalog, access.binding, pins, radius),
            true <- Enum.all?(rows, &access.permit.(Evidence.ref(&1))) or {:error, :unauthorized},
            do: {:ok, rows}
@@ -141,7 +145,7 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
 
   @impl true
   def verify(policy, access, pairs) do
-    read(policy, access.scope, fn catalog ->
+    read(policy, access.scope, :pins, fn catalog ->
       rows =
         for pair <- pairs,
             {:ok, [row]} <- [Catalog.fetch(catalog, access.binding, [pair], 0)],
@@ -154,7 +158,7 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
 
   @impl true
   def references(policy, access, origin) do
-    read(policy, access.scope, fn catalog ->
+    read(policy, access.scope, :pins, fn catalog ->
       with {:ok, floor, refs} <- Catalog.references(catalog, access.binding, origin) do
         allowed = Map.new(refs, &permitted(&1, access.permit))
         {:ok, floor, allowed}
@@ -170,7 +174,7 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
   @spec inventory(policy :: map(), binding :: binary()) ::
           {:ok, [map()], map()} | {:error, term()}
   def inventory(%{operator: true} = policy, binding) do
-    read(policy, policy.scope, fn catalog ->
+    read(policy, policy.scope, :existing, fn catalog ->
       {:ok, q} = Query.new(%{from: -62_167_219_200}, [], @limit)
       rows = Catalog.candidates(catalog, binding, q)
       pins = Query.select(rows, q, fn _ -> true end)
@@ -183,8 +187,8 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
     %{"history_used" => used, "history_remaining" => @limit - used}
   end
 
-  defp read(%{scope: scope} = policy, scope, fun) do
-    with {:ok, journal, generation, catalog} <- snapshot(policy),
+  defp read(%{scope: scope} = policy, scope, mode, fun) do
+    with {:ok, journal, generation, catalog} <- snapshot(policy, mode),
          true <- ProjectMemory.current?(policy) or {:error, :unauthorized} do
       result = fun.(catalog)
 
@@ -194,12 +198,16 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
     end
   end
 
-  defp read(_, _, _), do: {:error, :unauthorized}
+  defp read(_, _, _, _), do: {:error, :unauthorized}
 
-  defp snapshot(policy) do
-    locked(policy.directory, fn journal, catalog ->
-      with {:ok, generation} <- Journal.generation(journal),
-           do: {:ok, journal, generation, catalog}
-    end)
+  defp snapshot(policy, mode) do
+    locked(
+      policy.directory,
+      fn journal, catalog ->
+        with {:ok, generation} <- Journal.generation(journal),
+             do: {:ok, journal, generation, catalog}
+      end,
+      mode
+    )
   end
 end
