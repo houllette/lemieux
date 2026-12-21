@@ -9,6 +9,13 @@ API.
 
 ## Unreleased
 
+- The [offline episode report](docs/agent-memory.md#measuring-retrieval-across-sessions)
+  measures which citations reach a scripted provider across sessions.
+  Optional ranking and keyword extraction remain experiments.
+- Hosts can [promote a reviewed episode](docs/agent-memory.md#promote-an-approved-episode)
+  to a durable decision and check its source on later reads. This is
+  opt-in. Enroll the scope in a private link journal and use the returned
+  grant throughout. Existing v1 documents and CLI defaults are unchanged.
 - Embedding hosts can opt into [episodes](docs/session-continuity.md#using-episodes)
   to recover approved quotes and historical outcomes in a fresh session.
   Search and expansion work offline. Existing memory documents, capture

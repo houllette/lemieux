@@ -3,7 +3,7 @@ defmodule Lemieux.Extensions.Continuity.Projection do
 
   alias Lemieux.{Contract, Entry, RequestSnapshot}
   alias Lemieux.Extensions.AgentMemory.Tool
-  alias Lemieux.Extensions.Continuity.{Dependencies, EpisodeHistory, Redaction}
+  alias Lemieux.Extensions.Continuity.{Delivery, Dependencies, EpisodeHistory, Redaction}
   alias Lemieux.Extensions.SourceMemory
   alias Lemieux.Extensions.SourceMemory.Capture
   alias Lemieux.RepositoryContext.Worker
@@ -44,7 +44,8 @@ defmodule Lemieux.Extensions.Continuity.Projection do
            authorized(policy, context, project, claims),
          {:ok, refs} <- Dependencies.collect(recent, context.session_id, captured) do
       refs = EpisodeHistory.prune(refs, recent, floor)
-      check = if policy[:episodes] && context[:purpose] == :request, do: recall_grant
+      recheck = policy[:episodes] || match?({%{promotion: %{}}, _}, project)
+      check = if recheck && context[:purpose] == :request, do: recall_grant
       view = %{base | refs: refs, grant: grant, check: check}
       {previous, summaries} = history(entries, view)
       refs = link_results(current, view)
@@ -96,19 +97,24 @@ defmodule Lemieux.Extensions.Continuity.Projection do
   defp captured(worker, id, through, scope, revision),
     do: Capture.references(worker, id, through, scope, revision)
 
-  # Only recheck references already returned by the configured memory tool.
+  # Recheck references returned by the configured memory tool or delivered
+  # by an explicit project batch bound to a promotion grant. An answer
+  # quoting the batch would otherwise be withheld even while it was live.
   # Carry bounded IDs into the validity worker, never the transcript or an
   # excerpt. An older reference outside the bound cannot verify a result.
-  defp project_claims(%{tool: %{mode: :project} = tool}, recent) do
+  defp project_claims(%{tool: %{mode: :project} = tool, keys: keys}, recent) do
+    memory = Tool.durable(tool)
+    explicit = if memory.promotion, do: keys, else: []
+
     claims =
       recent
-      |> Stream.flat_map(&project_rows/1)
+      |> Stream.flat_map(&project_rows(&1, explicit))
       |> Stream.filter(&valid_claim?/1)
-      |> Stream.map(&Map.take(&1, ~w(key entry_id revision)))
+      |> Stream.map(&Map.take(&1, ~w(key entry_id revision session_id)))
       |> Stream.uniq()
       |> Enum.take(8)
 
-    {Tool.durable(tool), claims}
+    {memory, claims}
   end
 
   defp project_claims(_, _), do: nil
@@ -117,23 +123,42 @@ defmodule Lemieux.Extensions.Continuity.Projection do
   defp current_history?(%{type: :compaction, payload: %{"summary" => nil}}), do: false
   defp current_history?(_), do: true
 
-  defp project_rows(%{
-         type: :tool_result,
-         payload:
-           %{
-             "name" => "agent_memory",
-             "structured_content" => %{"lifetime" => "project"}
-           } = payload
-       }),
+  defp project_rows(
+         %{
+           type: :extension_state,
+           payload: %{
+             "namespace" => "continuity.recall",
+             "value" => %{"reason" => "explicit_keys", "sources" => sources}
+           }
+         },
+         [_ | _] = keys
+       )
+       when is_list(sources),
+       do: for(%{"key" => key} = source <- sources, key in keys, do: source)
+
+  defp project_rows(
+         %{
+           type: :tool_result,
+           payload:
+             %{
+               "name" => "agent_memory",
+               "structured_content" => %{"lifetime" => "project"}
+             } = payload
+         },
+         _
+       ),
        do: citations(payload)
 
-  defp project_rows(_), do: []
+  defp project_rows(_, _), do: []
 
   defp valid_claim?(%{"entry_id" => id, "key" => key} = claim)
        when is_binary(id) and byte_size(id) in 1..256 and is_binary(key) and
               byte_size(key) in 1..256 do
     pin = claim["revision"]
-    is_nil(pin) or (is_binary(pin) and byte_size(pin) == 64)
+    origin = claim["session_id"]
+
+    (is_nil(origin) or (is_binary(origin) and byte_size(origin) in 1..256)) and
+      (is_nil(pin) or (is_binary(pin) and byte_size(pin) == 64))
   end
 
   defp valid_claim?(_), do: false
@@ -246,7 +271,7 @@ defmodule Lemieux.Extensions.Continuity.Projection do
     cond do
       withheld?(view, entry) -> Redaction.replace(entry)
       view.prompt == entry.id -> entry
-      true -> EpisodeHistory.mark(entry, view.refs[entry.id], view[:check])
+      true -> Delivery.mark(entry, view.refs[entry.id], view[:check])
     end
   end
 
