@@ -237,3 +237,34 @@ The characterization preserves the append-only and lookup guarantees.
 Managed sessions must additionally exclude the stale summary from both inputs.
 The fixture uses `Lemieux.Providers.Scripted` throughout. It measures what
 reached the provider, without making claims about how a model would answer.
+
+## Decision for earlier sessions
+
+A host can already register an exact selector, remember the original
+writer's position and wire that selection into another session. Discovery
+must work when the reader has only an authenticated task or question.
+Keep the proof of a real cut for the current session. An absent message
+could have been redacted. Searching for it again in a larger collection
+would undo that decision.
+
+Use a separate host-bound `Lemieux.Memory.Episodes` grant. A grant binds
+one collection, permission epoch, source policy and read limits. Group
+ordered, approved spans at a committed boundary. Keep occurrence time for
+questions about history and use writer positions for recovery. Corrections
+explicitly name the revisions they replace. A later withdrawal must leave
+that relationship intact even if the correction arrived first.
+
+Use the same backend contract for a bounded in-memory collection and a
+private local journal. Persist changes before acknowledging delivery.
+Only the disposable word index can be rebuilt from the collection. A
+missing or unreadable journal cannot be repaired by starting with an empty
+index. Storage, supervision, grouping, source consent and the independent
+record of committed writer positions belong to the host.
+
+Bind authority before ranking. Return bounded references and recheck the
+exact source revisions on fetch. Charge the rendered evidence to the
+existing allowance and verify the final request. A summary may help find
+an episode. Only a verified original span can supply a quote. Propagate
+the same references through answers, tool results and later summaries.
+Invalidating by quoted text would also erase a second project's independent
+decision with the same words.
