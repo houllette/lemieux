@@ -146,6 +146,7 @@ defmodule Lemieux.CLI.Runtime do
   alias Lemieux.CLI.Limits
   alias Lemieux.CLI.OAuth
   alias Lemieux.CLI.Options
+  alias Lemieux.CLI.ProjectMemory.Indexer
   alias Lemieux.CLI.ProviderMux
   alias Lemieux.CLI.Routes
   alias Lemieux.CLI.Runtime.Assembly
@@ -517,6 +518,7 @@ defmodule Lemieux.CLI.Runtime do
   defp start_watches({:ok, session}, opts) do
     case Watches.start(session, opts) do
       :ok ->
+        Indexer.start(session, opts)
         {:ok, session}
 
       {:error, _reason} = error ->

@@ -116,11 +116,15 @@ defmodule Lemieux.Extensions.AgentMemory.Storage do
   @doc "Returns the current records in key order. The tool controls its display budget."
   @spec list(target :: target()) :: {:ok, [row()]} | {:error, term()}
   def list(target) do
-    with {:ok, slots} <- slots(target) do
-      now = System.os_time(:second)
-      rows = for %{"active" => row} <- slots, live?(row, now), do: row
-      {:ok, Enum.sort_by(rows, & &1["key"])}
-    end
+    with {:ok, slots} <- slots(target), do: {:ok, active(slots)}
+  end
+
+  @doc false
+  @spec active(slots :: [map()]) :: [row()]
+  def active(slots) do
+    now = System.os_time(:second)
+    rows = for %{"active" => row} <- slots, live?(row, now), do: row
+    Enum.sort_by(rows, & &1["key"])
   end
 
   @doc "Reports key capacity and retired revisions without disclosing excerpts."

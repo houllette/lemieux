@@ -1,6 +1,6 @@
 defmodule Lemieux.CLI.ProjectMemory do
   @moduledoc false
-  alias Lemieux.CLI.ProjectMemory.Store
+  alias Lemieux.CLI.ProjectMemory.{Store, Vectors}
   alias Lemieux.Extensions.AgentMemory.Storage.Project
   alias Lemieux.Extensions.SourceMemory.Index.Disk
   alias Lemieux.ID
@@ -14,7 +14,16 @@ defmodule Lemieux.CLI.ProjectMemory do
   @spec configure(directory :: Path.t(), enabled :: boolean()) :: {:ok, map()} | {:error, term()}
   def configure(directory, enabled) do
     with :ok <- Project.directory(directory, true) do
-      Project.locked(directory, fn -> change(directory, enabled) end)
+      Project.locked(directory, fn -> change_and_clean(directory, enabled) end)
+    end
+  end
+
+  # Withdrawal takes precedence over cleaning up derived data.
+  defp change_and_clean(directory, enabled) do
+    with {:ok, status} <- change(directory, enabled) do
+      if enabled or Vectors.clear(directory) == :ok,
+        do: {:ok, status},
+        else: {:ok, Map.put(status, "index_cleanup", "failed")}
     end
   end
 
@@ -274,7 +283,8 @@ defmodule Lemieux.CLI.ProjectMemory do
     end
   end
 
-  defp reference(row) do
+  @spec reference(row :: map()) :: map()
+  def reference(row) do
     row
     |> Map.take(
       ~w(entry_id session_id episode_revision source_revision event occurred_at locator source_workspace excerpt)

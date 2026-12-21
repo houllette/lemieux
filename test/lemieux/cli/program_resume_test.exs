@@ -71,13 +71,14 @@ defmodule Lemieux.CLI.ProgramResumeTest do
 
   test "preserves explicit restrictions and clears when the original launch cannot be represented" do
     argv = ~w(--config none --no-project-mcp --permission-mode plan --max-requests 2 --sandbox)
-    argv = argv ++ ~w(--agent-memory project --recall-key export.format)
+    argv = argv ++ ~w(--agent-memory project --recall-key export.format --no-memory-search)
     {:ok, options} = Options.parse(argv, command: :tui)
     encode = fn command, dir -> {command, dir} end
     report = ProgramResume.reporter({:release, "/bin/lmx"}, options, encode)
     assert {command, "/tmp"} = report.({"SESSION", "/tmp"})
     assert "--no-project-mcp" in command
     assert "--sandbox" in command
+    assert "--no-memory-search" in command
     assert ["--agent-memory", "project"] in Enum.chunk_every(command, 2, 1)
     refute "export.format" in command
     assert ["--permission-mode", "plan"] in Enum.chunk_every(command, 2, 1)

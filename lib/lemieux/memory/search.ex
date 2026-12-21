@@ -104,16 +104,29 @@ defmodule Lemieux.Memory.Search do
   defp rank([], _, _, _, _), do: {:ok, []}
 
   defp rank(rows, query, opts, mode, current?) do
+    with {:ok, scores} <- similarities(opts[:embedder], query, rows, current?) do
+      scored(rows, query, scores, opts, mode)
+    end
+  end
+
+  # The CLI can supply similarities for this exact authorized snapshot.
+  # Keep word coverage, thresholds and ties identical to request-local search.
+  @doc false
+  @spec ranked(rows :: [map()], query :: String.t(), scores :: [float()], limit :: pos_integer()) ::
+          {:ok, [map()]}
+  def ranked(rows, query, scores, limit) when length(rows) == length(scores) do
+    scored(rows, query, scores, Keyword.put(@defaults, :limit, limit), :explicit)
+  end
+
+  defp scored(rows, query, scores, opts, mode) do
     words = Terms.query(query)
 
-    with {:ok, scores} <- similarities(opts[:embedder], query, rows, current?) do
-      Enum.zip(rows, scores)
-      |> Enum.map(fn {row, similarity} ->
-        score(row, words, similarity, opts[:min_score], mode)
-      end)
-      |> Enum.sort_by(fn {score, row, _} -> {-score, row["key"]} end)
-      |> choose(mode, opts[:limit])
-    end
+    Enum.zip(rows, scores)
+    |> Enum.map(fn {row, similarity} ->
+      score(row, words, similarity, opts[:min_score], mode)
+    end)
+    |> Enum.sort_by(fn {score, row, _} -> {-score, row["key"]} end)
+    |> choose(mode, opts[:limit])
   end
 
   defp score(row, words, similarity, threshold, mode) do

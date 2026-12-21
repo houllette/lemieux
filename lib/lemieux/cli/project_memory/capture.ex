@@ -4,6 +4,7 @@ defmodule Lemieux.CLI.ProjectMemory.Capture do
 
   alias Lemieux.Checkpoint.Git
   alias Lemieux.CLI.ProjectMemory
+  alias Lemieux.CLI.ProjectMemory.Indexer
   alias Lemieux.Extensions.AgentMemory.Tool
   alias Lemieux.Extensions.Continuity.EpisodeTool
   alias Lemieux.Extensions.{Retrieval, Workflow}
@@ -94,11 +95,14 @@ defmodule Lemieux.CLI.ProjectMemory.Capture do
 
   defp capture(_, _, _), do: :allow
 
+  @spec sensitive?(text :: String.t()) :: boolean()
+  def sensitive?(text), do: Regex.match?(@sensitive, text)
+
   defp decision(%{type: :user, payload: %{"text" => text}, meta: meta} = entry)
        when byte_size(text) <= 640 do
     with true <- meta["authored_ranges"] in [nil, [[0, byte_size(text)]]],
          [_, quote] <- Regex.run(@directive, String.trim(text)),
-         true <- byte_size(quote) <= 512 and not Regex.match?(@sensitive, text) do
+         true <- byte_size(quote) <= 512 and not sensitive?(text) do
       {entry, %{kind: :decision, excerpt: quote}}
     else
       _ -> nil
@@ -155,13 +159,15 @@ defmodule Lemieux.CLI.ProjectMemory.Capture do
       for {entry, attrs} <- approved do
         id = entry.id
         result = Episodes.put(grant, %{id: id}, [{ctx.session_id, entry, attrs}])
-        notify(ctx.session, id, result)
+        notify(ctx, id, result)
       end
     end
   end
 
-  defp notify(session, id, result) do
-    status = if match?({:ok, _}, result), do: "saved", else: "unavailable"
+  defp notify(%{session: session} = ctx, id, result) do
+    saved = match?({:ok, _}, result)
+    if saved, do: Indexer.changed(ctx.supervisor, session)
+    status = if saved, do: "saved", else: "unavailable"
 
     with {:ok, doc} <- Session.document(session, "continuity.capture") do
       Session.put_document(session, "continuity.capture", doc.revision, %{

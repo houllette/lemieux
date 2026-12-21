@@ -93,7 +93,8 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
       effects: %{
         class: if(tool.access == :read_only, do: "read", else: "write"),
         resource_types: ["agent_memory"],
-        external_cost: if(tool.search[:embedder], do: "unknown", else: "none")
+        external_cost:
+          if(tool.search[:embedder] || tool.controls[:indexed_keys], do: "unknown", else: "none")
       },
       runtime: %{max_output_bytes: 8192, concurrency: %{class: "exclusive"}}
     }
@@ -224,11 +225,17 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
     tool = ctx.memory_tool
     grant = search_grant(tool, target, args["lifetime"], ctx)
 
-    with {:ok, rows} <- Search.explicit(grant, args["query"], tool.search) do
+    with {:ok, rows, fallback} <- search(tool, grant, args, ctx.session) do
       matches =
         Enum.map(rows, &Map.take(&1, ~w(key kind session_id entry_id revision excerpt tool)))
 
-      {:ok, %{"matches" => matches}}
+      payload = %{"matches" => matches}
+
+      {:ok,
+       if(fallback,
+         do: Map.put(payload, "word_fallback", Atom.to_string(fallback)),
+         else: payload
+       )}
     end
   end
 
@@ -238,6 +245,18 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
       {page, rest} = Enum.split(rows, 16)
       {:ok, %{"memories" => Enum.map(page, &reference/1), "more" => rest != []}}
     end
+  end
+
+  defp search(
+         %{controls: %{indexed_keys: lookup}},
+         grant,
+         %{"lifetime" => "project", "query" => query},
+         session
+       ),
+       do: lookup.(grant, query, session)
+
+  defp search(tool, grant, args, _) do
+    with {:ok, rows} <- Search.explicit(grant, args["query"], tool.search), do: {:ok, rows, nil}
   end
 
   @doc false

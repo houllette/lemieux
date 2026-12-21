@@ -67,7 +67,15 @@ defmodule Lemieux.CLI.ProgramResume do
   # option outside this allowlist disables automatic resume. Dropping it
   # silently could bring a restricted session back with broader permissions.
   @replaced [:config, :sessions_dir, :model, :prompt, :continue, :resume, :recall_key]
-  @boolean_flags [:sandbox, :delegate, :elixir, :user_extensions, :web_fetch, :mouse]
+  @boolean_flags [
+    :memory_search,
+    :sandbox,
+    :delegate,
+    :elixir,
+    :user_extensions,
+    :web_fetch,
+    :mouse
+  ]
   @value_flags [
     :agent_memory,
     :memory_access,

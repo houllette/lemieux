@@ -8,7 +8,16 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
   alias Lemieux.Memory.Episodes.Event
   alias Lemieux.Session
 
-  @options [:reader, embedder: nil, relationships: nil, trigger: nil, mode: :automatic, pins: []]
+  @options [
+    :reader,
+    indexed_search: nil,
+    search_timeout_ms: nil,
+    embedder: nil,
+    relationships: nil,
+    trigger: nil,
+    mode: :automatic,
+    pins: []
+  ]
 
   @spec configure(options :: keyword() | nil) :: {:ok, map() | nil} | :error
   def configure(nil), do: {:ok, nil}
@@ -19,6 +28,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
          true <- is_function(config[:reader], 1),
          true <- is_nil(config[:relationships]) or is_function(config[:relationships], 2),
          true <- is_nil(config[:embedder]) or is_struct(config[:embedder], Embeddings),
+         true <- valid_index?(config),
          true <- config[:mode] in [:automatic, :tool, :both],
          true <- config[:mode] != :tool or config[:pins] == [],
          true <- valid_trigger?(config),
@@ -26,6 +36,15 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
       {:ok, Map.new(config)}
     else
       _ -> :error
+    end
+  end
+
+  defp valid_index?(config) do
+    if is_nil(config[:indexed_search]) do
+      is_nil(config[:search_timeout_ms])
+    else
+      is_function(config[:indexed_search], 3) and is_nil(config[:embedder]) and
+        config[:search_timeout_ms] in 1..10_000 and config[:mode] in [:tool, :both]
     end
   end
 
@@ -55,7 +74,14 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
 
   defp tool(policy, operation) do
     config = Map.take(policy, [:authorize, :max_bytes, :timeout_ms])
-    sources = Map.take(policy.episodes, [:reader, :relationships, :embedder])
+    sources = Map.take(policy.episodes, [:reader, :relationships, :embedder, :indexed_search])
+    search_timeout = policy.episodes.search_timeout_ms
+
+    config =
+      if operation == :search and not is_nil(search_timeout),
+        do: %{config | timeout_ms: search_timeout},
+        else: config
+
     %EpisodeTool{operation: operation, config: Map.merge(config, sources)}
   end
 

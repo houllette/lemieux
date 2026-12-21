@@ -8,6 +8,8 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   @behaviour Lemieux.Conversation.Command
 
   alias Lemieux.CLI.{ProjectMemory, Sanitize}
+  alias Lemieux.CLI.ProjectMemory.{Encoder, Indexer}
+  alias Lemieux.CLI.ProjectMemory.Search, as: ProjectSearch
   alias Lemieux.Conversation.Dispatch
   alias Lemieux.Extensions.AgentMemory.{Receipt, Storage, Tool}
   alias Lemieux.Memory
@@ -113,7 +115,7 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
     Dispatch.run(acc, host, fn ->
       tool = Enum.find(Session.tools(host.session), &is_struct(&1, Tool))
 
-      action = search_options(action, tool)
+      action = search_options(action, tool, host.session)
 
       result =
         case {elem(action, 1), tool} do
@@ -147,18 +149,49 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
             {:error, "This session does not have access to that memory scope."}
         end
 
+      notify_indexer(result, action, tool, host.session)
+
       {_status, text} = result
       {:said, guidance(tool, action, text)}
     end)
   end
 
-  defp search_options({:agent_memory_search, scope, query} = action, %Tool{search: opts}) do
+  defp notify_indexer({:ok, _}, action, %Tool{controls: %{runtime: runtime}}, session)
+       when elem(action, 1) == "project" and
+              elem(action, 0) in [
+                :agent_memory_alias,
+                :agent_memory_set,
+                :agent_memory_forget,
+                :agent_memory_prune
+              ],
+       do: Indexer.changed(runtime, session)
+
+  defp notify_indexer(_, _, _, _), do: :ok
+
+  @doc false
+  @spec configured(action :: tuple(), encoder :: Encoder.t(), caller :: :interactive | :operator) ::
+          tuple()
+  def configured({:agent_memory_search, "project", text}, encoder, caller),
+    do: {:agent_memory_search, "project", text, [encoder: encoder, caller: caller]}
+
+  def configured({:agent_memory_status, "project"}, encoder, _),
+    do: {:agent_memory_status, "project", encoder}
+
+  def configured(action, _, _), do: action
+
+  defp search_options(action, %Tool{controls: %{encoder: encoder}}, session),
+    do: configured(action, %{encoder | session: session}, :interactive)
+
+  defp search_options({:agent_memory_status, "project"}, %Tool{search: opts}, _),
+    do: {:agent_memory_status, "project", opts[:embedder]}
+
+  defp search_options({:agent_memory_search, scope, query} = action, %Tool{search: opts}, _) do
     if opts[:embedder],
       do: {:agent_memory_search, scope, query, Keyword.take(opts, [:timeout_ms, :embedder])},
       else: action
   end
 
-  defp search_options(action, _), do: action
+  defp search_options(action, _, _), do: action
 
   defp enrolled(policy, action) do
     if ProjectMemory.current?(policy),
@@ -202,11 +235,25 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
       {:error, reason} ->
         {:error, failure(reason)}
 
+      {:ok, data, reason} ->
+        report_search(data, reason, action, format)
+
       {:ok, data} when format == :json ->
         {:ok, data |> JSON.encode!() |> Sanitize.json()}
 
       {:ok, data} ->
         {:ok, render_action(data, action)}
+    end
+  end
+
+  defp report_search(rows, reason, action, format) do
+    notice = if reason, do: "Using word search (#{reason})."
+
+    if format == :json do
+      if notice, do: IO.puts(:stderr, "lmx: " <> notice)
+      {:ok, rows |> JSON.encode!() |> Sanitize.json()}
+    else
+      {:ok, Enum.join(List.wrap(notice) ++ [render_action(rows, action)], "\n")}
     end
   end
 
@@ -291,6 +338,13 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   defp operation(target, {:agent_memory_search, scope, query}),
     do: operation(target, {:agent_memory_search, scope, query, [timeout_ms: 1000]})
 
+  defp operation(
+         {:project, dir},
+         {:agent_memory_search, _, query, [encoder: encoder, caller: caller]}
+       )
+       when encoder.policy.directory == dir,
+       do: ProjectSearch.project(encoder, query, caller)
+
   defp operation(target, {:agent_memory_search, scope, query, opts}) do
     with {:ok, history} <- history_search(target, query, opts),
          {:ok, rows} <-
@@ -329,10 +383,15 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
          do: {:ok, Map.delete(row, "excerpt")}
   end
 
-  defp operation({:project, dir} = target, {:agent_memory_status, _}) do
+  defp operation({:project, _} = target, {:agent_memory_status, scope}),
+    do: operation(target, {:agent_memory_status, scope, nil})
+
+  defp operation({:project, dir} = target, {:agent_memory_status, _, encoder}) do
     with {:ok, counts} <- Storage.status(target),
-         {:ok, history} <- ProjectMemory.counts(dir),
-         do: {:ok, Map.merge(counts, history)}
+         {:ok, history} <- ProjectMemory.counts(dir) do
+      search = Map.put(search_status(encoder), "automatic", "words")
+      {:ok, Map.put(Map.merge(counts, history), "memory_search", search)}
+    end
   end
 
   defp operation(target, {:agent_memory_status, _}), do: Storage.status(target)
@@ -360,6 +419,20 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   defp merge_matches([], other), do: other
   defp merge_matches([row | rest], other), do: [row | merge_matches(other, rest)]
 
+  defp search_status(%Encoder{} = encoder) do
+    %{
+      "mode" => encoder.mode,
+      "provider" => "ollama",
+      "model" => encoder.model,
+      "effective" => if(Encoder.active?(encoder), do: "search", else: "words")
+    }
+  end
+
+  defp search_status(%Lemieux.Embeddings{id: id}),
+    do: %{"mode" => "one-shot", "model" => id, "effective" => "search"}
+
+  defp search_status(nil), do: %{"mode" => "off", "effective" => "words"}
+
   defp history_search({:project, dir}, query, opts), do: ProjectMemory.search(dir, query, opts)
   defp history_search(_, _, _), do: {:ok, []}
 
@@ -367,7 +440,11 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
 
   defp render_action(%{"enabled" => true, "scope" => scope}, {:agent_memory_configure, _, _}),
     do:
-      "Project memory enabled · #{String.slice(scope, 0, 12)}. New interactive sessions save explicit project decisions and successful check summaries locally. Matching evidence and existing project keys can reach the configured model. Inspect with /agent-memory list project."
+      "Project memory enabled · #{String.slice(scope, 0, 12)}. New interactive sessions save explicit project decisions and successful check summaries locally. Matching evidence and existing project keys can reach the configured model. If you set memory_search, the local encoder can also receive readable decisions and search queries. Inspect with /agent-memory list project."
+
+  defp render_action(%{"index_cleanup" => "failed"}, {:agent_memory_configure, _, _}),
+    do:
+      "Project memory disabled. Could not remove the private vector index. Check permissions and retry disable."
 
   defp render_action(%{"enabled" => false}, {:agent_memory_configure, _, _}),
     do: "Project memory disabled. Saved records remain available to the local operator."
@@ -400,6 +477,13 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
 
   defp render(%{"forgotten" => key}, scope),
     do: "Forgot #{scope} memory #{Sanitize.visible(key)}."
+
+  defp render(%{"memory_search" => search} = counts, scope) do
+    choice = Enum.join([search["mode"] | List.wrap(search["model"])], " · ")
+
+    render(Map.delete(counts, "memory_search"), scope) <>
+      "\nSearch · #{Sanitize.visible(choice)} · explicit #{search["effective"]} · automatic words"
+  end
 
   defp render(%{"history" => history} = counts, _) do
     "Project #{String.slice(counts["scope"], 0, 12)} · enabled #{counts["enabled"]}\n" <>

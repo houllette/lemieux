@@ -101,6 +101,9 @@ defmodule Lemieux.CLI.HelpTest do
       assert text =~ "configured"
       assert text =~ "/agent-memory why"
       assert text =~ "--memory-embedder"
+      assert text =~ "--no-memory-search"
+      assert text =~ "memory_search"
+      assert text =~ "agent queries"
       assert text =~ "set KEY TEXT"
     end
 

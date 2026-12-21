@@ -3,7 +3,7 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
   alias Lemieux.Contract
   alias Lemieux.Extensions.SourceMemory.Index
   alias Lemieux.Extensions.Workspace.Containment
-  alias Lemieux.Store.JSONL
+  alias Lemieux.Store.JSONL.Claim
 
   @limit 128
   @max_bytes 16_384
@@ -76,7 +76,9 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
     end
   end
 
-  defp all_slots(dir) do
+  @doc false
+  @spec all_slots(directory :: Path.t()) :: {:ok, [map()]} | {:error, term()}
+  def all_slots(dir) do
     with {:ok, names} <- names(dir), do: read_slots(dir, names)
   end
 
@@ -163,7 +165,7 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
         try do
           fun.()
         after
-          JSONL.unlock(%{dir: dir}, @lock, token)
+          Claim.release(token)
         end
 
       error ->
@@ -174,7 +176,7 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
   defp claim(_dir, 0), do: {:error, :busy}
 
   defp claim(dir, attempts) do
-    case JSONL.lock(%{dir: dir}, @lock) do
+    case Claim.acquire(dir, @lock) do
       {:error, {:locked, _owner}} ->
         Process.sleep(5)
         claim(dir, attempts - 1)

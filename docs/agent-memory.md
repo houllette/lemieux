@@ -16,8 +16,10 @@ budget. Use `lmx --agent-memory off` for a single session.
 1. In the workspace, run `lmx agent-memory enable` or type
    `/agent-memory enable` in an ordinary interactive session.
    Enabling lets **new interactive sessions** send matching history and
-   existing project keys to the configured model. It starts with future
-   inputs. It leaves earlier transcripts alone.
+   existing project keys to the configured model. If you have also
+   [configured a local encoder](#configure-local-project-search), it can
+   receive those decisions and deliberate search queries. Capture starts
+   with future inputs. It leaves earlier transcripts alone.
 2. Start a **new** session in the same workspace. Send one line such as
    `Project decision: Use quartz for press exports.` You can also use
    `Project constraint:` or `Remember for this project:`. Look for a saved
@@ -164,10 +166,10 @@ when keys are required. Supply keys again when starting a new invocation.
 The default added-input budget is 2,048 bytes for automatic session recall
 and 16,384 for explicit keys. `--memory-max-bytes` accepts 1 through 65,536.
 `--memory-timeout-ms` sets the selection and lookup deadline from 1 through
-10,000 ms. The default is 150 ms, 500 ms for enrolled projects and
-10,000 ms with `--memory-embedder`. The byte count includes citations
-and JSON escaping.
-Capture and lookup need no extra inference service. A tool call and
+10,000 ms. The default is 150 ms, 500 ms for enrolled automatic recall,
+2,000 ms for configured interactive project searches and 10,000 ms with
+`--memory-embedder`. The byte count includes citations and JSON escaping.
+Capture and word lookup need no extra inference service. A tool call and
 subsequent turn consume the run's ordinary request budget.
 
 The `json` and `stream-json` final result includes `memory` when enabled.
@@ -226,27 +228,126 @@ would be wrong.
 
 ```sh
 lmx --agent-memory project --memory-auto
+```
+
+### Configure local project search
+
+To find project decisions by paraphrase, install and start a trusted
+Ollama server on this machine. Install the embedding model separately
+and check that `ollama list` includes it. Review the server's logging,
+retention and forwarding settings first. A service on loopback can still
+keep or forward everything it receives.
+
+Add this field to your personal `~/.lmx/config.json`, keeping your other
+settings. The example uses Nomic v1.5.
+
+```json
+{
+  "memory_search": {
+    "provider": "ollama",
+    "model": "nomic-embed-text:v1.5"
+  }
+}
+```
+
+Enroll each workspace where you want this behavior. Leave `agent_memory`
+unset. Setting it to `"project"` changes the lifetime and can grant the
+model write access to durable keys. The search setting grants no write
+access and cannot enroll a workspace.
+
+```sh
+lmx agent-memory enable
+lmx agent-memory status
+lmx agent-memory search "What color should we use for printing?"
+lmx agent-memory search "quartz" --no-memory-search
+```
+
+Open a new standard interactive session in that workspace. Try
+`/agent-memory search project printing color` and check
+`/agent-memory status project`. Status reports the effective policy
+without contacting the service. It cannot tell you whether the server is
+running or the index has finished building.
+
+- With a provider and model, `mode` defaults to `"auto"`. Today both
+  `"auto"` and `"search"` add vector matches to **deliberate project
+  searches**. Choose `"search"` to keep that restriction if automatic
+  selection expands later. Ordinary interactive prompts still use words.
+- With no setting or `"memory_search": {"mode": "off"}`, search uses
+  words. Pass `--no-memory-search` to skip indexing and encoder calls
+  for one invocation. `--memory-embedder MODEL` overrides the setting for
+  [one run](#one-run-with-an-encoder). The two flags conflict.
+- Personal search settings apply to enrolled interactive sessions and
+  the operator's project search command. A session created before
+  enrollment keeps its original access. Explicit lifetimes, headless runs,
+  named agents, replacement tool catalogs, disabled memory extensions,
+  custom system prompts and `--config none` do not acquire this default.
+  A read-only session still has read access. Project keys remain read-only
+  to the model under enrollment.
+
+**What reaches the encoder.** The CLI checks model metadata at
+`http://127.0.0.1:11434/api/tags` and uses the local `/v1/embeddings`
+endpoint through ReqLLM. There is no configurable URL, automatic model
+download, chat credential lookup or hosted fallback. Configured indexing
+can send **all current readable project decisions**, including those saved
+before you chose the encoder. This can happen as soon as a session starts,
+even if you never search. Each document contains a durable key and its
+quote, or just the user or operator quote from a captured decision. Session
+memory, conversation logs, test outcomes, generated hints and aliases stay
+out of these batches. A filter skips common secret patterns in decisions
+and queries. It cannot identify every secret.
+
+Search text may come from you or from an authorized model call to
+`agent_memory` or `episode_search`. The model can put conversation
+details into a query. Tool results remain in the transcript. For model queries, the CLI also checks
+that the memory tools survived the final request. A search checks the
+caller's permissions, source filters and current revisions.
+The history tool returns references. Reading a quotation still requires
+`episode_fetch`. A vector can rank a source but cannot authorize it.
+
+**Cold starts and fallback.** A terminal builds the index in the background,
+updates it after commits and checks for changes from other terminals.
+Closing the session stops its worker. A standalone `agent-memory search`
+can spend up to ten seconds catching up. During an incomplete build, timeout,
+model change or service failure, the CLI tries a fresh word search and
+reports a reason. With `--json` the result stays an array and the notice
+goes to standard error. Tools can return `word_fallback`. If access has
+been withdrawn, the caller can lose the result entirely. See the
+[full-journal measurements](#measuring-project-search) for examples.
+
+**Stop or rebuild.** Set `"memory_search": {"mode": "off"}` to stop configured
+searches across workspaces. Use
+`lmx agent-memory disable` in one workspace to revoke enrollment, invalidate
+open readers and remove its index. A request already sent cannot be recalled.
+The operator can still inspect, correct and forget sources locally.
+
+Treat vectors as sensitive. The private file
+`agent-memory/<scope>/.memory-vectors` is under `LMX_HOME` or the config
+directory. Use the scope printed by `lmx agent-memory status --json`.
+Only document vectors and digests persist in this file. A correction,
+withdrawal or expiry invalidates old results immediately. Unused bytes can
+remain until a successful rebuild or removal. To clear derived data without
+changing enrollment, stop configured sessions and delete only that file and
+its `.memory-vectors.pending` staging file if present. The next configured
+session or project search rebuilds from the original stores. This preserves
+withdrawals and reviewed aliases.
+
+### One run with an encoder
+
+```sh
 lmx agent-memory search "publication format" --memory-embedder nomic-embed-text:v1.5
 lmx --memory-embedder nomic-embed-text:v1.5
 ```
 
-The second command enables semantic search for that lookup. The third
-permits slash commands and model-initiated searches in an interactive
-session to use the same encoder. Both disclose the query and readable
-candidates to an OpenAI-compatible embeddings endpoint at `127.0.0.1:11434`.
-Install and trust the local service and model first. Check the service's
-logging and forwarding policy. No automatic download, cloud fallback or
-persistent vector cache is involved. Disable the flag to return to local
-word matching.
-
-Episode search combines word and vector matches, starting with words.
-The encoder can see the most recent 128 authorized candidates within
-the search filters and byte allowance. Readable keyed records can all
-be sent. Missing or late encoders leave word search available. A changed
-source can invalidate the result. Interactive automatic selection stays
-local. On an explicitly configured headless project run, combining
-`--memory-auto` and `--memory-embedder` also authorizes automatic key
-matching with the encoder. Tool results remain in the transcript.
+The first command selects an encoder for that lookup. The second allows
+slash commands and model searches to use it during this interactive run.
+Trust the local service and installed model first. This explicit flag sends
+queries and readable candidates to `127.0.0.1:11434`, including session
+records where permitted. It bypasses the persistent index. History search
+can send up to 128 recent authorized candidates within the filters and byte
+allowance. All readable keys in the selected scope may be sent. A changed
+source can invalidate the result. On an explicitly configured headless
+project run, combining `--memory-auto` and `--memory-embedder` also
+authorizes automatic key matching with the encoder.
 
 An embedded host can supply `embedder: Lemieux.Embeddings.local("all-minilm:22m")`
 or `Lemieux.Embeddings.new/2` with its own named callback. Pass
@@ -255,7 +356,8 @@ authorization and model identity. The callback receives `:query` and
 `:document` batches separately. The local adapter uses Nomic's search
 prefixes for `nomic-embed-text:v1.5`. Change the encoder ID if model
 weights or preprocessing change. The default minimum cosine for a
-semantic-only tool result is 0.30. Standalone AgentMemory automatic\nvector matching uses 0.75 and a
+semantic-only tool result is 0.30. Standalone AgentMemory automatic
+vector matching uses 0.75 and a
 0.10 lead over the runner-up. Treat these cutoffs as heuristics.
 
 Use [document retrieval](extensions.md#search-an-authorized-document-collection)
@@ -605,6 +707,77 @@ Median preparation across the three groups ranged from 1–2 ms for words,
 about two seconds of cold startup for each encoder. The corpus is small,
 the provider is scripted, and the first two groups informed the thresholds.
 Measure on independent tasks before granting automatic recall.
+
+### Measuring project search
+
+The [project search script](https://github.com/houllette/lemieux/blob/main/scripts/measure_project_search.exs)
+creates a temporary CLI journal with 512 synthetic decisions and 128
+durable keys. It deletes the directory on exit. The first command runs
+offline with a three-dimensional scripted encoder. The second uses a
+trusted local Ollama server and a separately installed model.
+
+```sh
+MIX_ENV=test ERL_FLAGS='+S 4:4' mix run scripts/measure_project_search.exs
+MIX_ENV=test ERL_FLAGS='+S 4:4' mix run scripts/measure_project_search.exs --local nomic-embed-text:v1.5
+```
+
+This sample used an Apple M4 Pro, macOS 27.3, Elixir 1.20.5, OTP 29,
+four schedulers and Ollama 0.40.25 on an isolated loopback port
+(`--port 49736`). Nomic produced 768 dimensions with model digest
+`0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f`.
+After one warmup, each method ran the same query, “printing color”,
+20 times. The target was the oldest decision, “Use quartz for press
+exports.” Word search missed. Request-local encoding saw only the most
+recent 128 eligible history records. The index placed the target first
+with the fixture and second with Nomic in the sample output. All 20
+indexed lookups in each run put it in the top three. These timings
+describe one case and cannot establish general relevance.
+
+| Method | Select p50 / p95, ms | Verify p50 / p95, ms | Total p50 / p95, ms | Peak increase, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Words, offline run | 66 / 72 | 0 / 0 | 66 / 72 | 10.5 |
+| Request-local fixture | 822 / 881 | 0 / 0 | 822 / 881 | 6.5 |
+| Indexed fixture | 125 / 142 | 54 / 65 | 175 / 208 | 10.5 |
+| Words, Nomic run | 66 / 72 | 0 / 0 | 66 / 72 | 3.7 |
+| Request-local Nomic | 2,274 / 3,841 | 36 / 45 | 2,307 / 4,219 | 10.6 |
+| Indexed Nomic | 223 / 283 | 54 / 101 | 282 / 378 | 12.0 |
+
+Selection includes journal reads, ranking and any encoder calls. Verification
+reopens the selected sources and checks revisions. Zero indicates an empty
+shortlist. Percentiles use nearest rank separately for each phase and the
+total. The clock excludes session and VM startup. Peak increase samples
+BEAM process and binary memory every 10 ms above each starting level. It
+varies with garbage collection, can miss peaks and excludes Ollama.
+
+Per warm lookup, words needed no encoder calls. Request-local search
+encoded the question twice and sent 256 documents in two batches. Indexed
+search encoded just the question and checked the model digest four times.
+Neither baseline persists vectors. The script reports call counts as
+`[queries, document batches, documents, digest checks]`.
+
+| Index operation | Fixture ms / peak MiB | Nomic ms / peak MiB | Documents / batches | Digest checks |
+| --- | ---: | ---: | ---: | ---: |
+| Empty index, warm model | 472 / 4.5 | 5922 / 24.7 | 640 / 40 | 42 |
+| Reopen from disk | 100 / 7.8 | 143 / 11.5 | 0 / 0 | 1 |
+| Change one key | 106 / 8.1 | 202 / 20.5 | 1 / 1 | 3 |
+| Withdraw oldest decision | 121 / 5.2 | 156 / 13.4 | 0 / 0 | 2 |
+
+Each operation ran once. The full files occupied 48,842 and 2,007,242
+bytes respectively. Incremental time starts at reconciliation after the
+commit. Allow another 50 ms to coalesce local notifications, or a
+three-second poll for other terminals when idle. Errors can extend that
+delay. Between withdrawal and reconciliation the script verified the
+fresh word fallback. After reconciliation the withdrawn source remained
+absent. The offline tests also interrupt a build and a journal read,
+reopen from another VM, rotate access and substitute a different digest
+under one tag.
+
+Ranking still misses. With Nomic, “sheet dimensions” missed the intended
+paper key in the first eight results on both vector paths. “Which sheet
+dimensions should we use?” found it first. Even an exact word hit for
+“quartz” came second after a key in combined results. These timings and
+misses support deliberate lookup only. No additional automatic quotations
+were enabled.
 
 ### Measuring retrieval across sessions
 
