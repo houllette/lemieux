@@ -141,7 +141,7 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
         result = Index.bounded(fn -> proposal(r, query) end, max(1, budget - 3))
 
         if System.monotonic_time(:microsecond) <= deadline,
-          do: report(result, reason),
+          do: finish(result, reason, r, query),
           else: report({:error, :timeout}, reason)
     end
   end
@@ -150,7 +150,10 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
     with {:ok, result} <- Search.probe(r, query), do: result
   end
 
-  defp report({:ok, _, :corroborated, _} = selected, _), do: selected
+  defp finish({:verify, pin, proof}, _, r, query),
+    do: {:ok, pin, :corroborated, fn -> Search.verify_probe(r, query, proof) end}
+
+  defp finish(result, reason, _, _), do: report(result, reason)
 
   defp report({:proposed, ref}, reason),
     do: {:abstain, if(reason == :miss, do: :review, else: reason), :proposed, ref}

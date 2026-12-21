@@ -17,9 +17,12 @@ defmodule Lemieux.CLI.ProjectMemory.Corroboration do
   @spec enabled?(encoder :: Encoder.t(), digest :: binary()) :: boolean()
   def enabled?(encoder, digest), do: is_float(floor_for(encoder, digest))
 
-  defp floor_for(%{mode: "auto", model: model}, digest) do
-    case @models[model] do
-      {^digest, floor} -> floor
+  defp floor_for(%{mode: "auto", model: model, embedder: %{id: "local:" <> id}}, digest) do
+    with {^digest, floor} <- @models[model],
+         [port, ^model] <- String.split(id, ":", parts: 2),
+         {number, ""} when number in 1..65_535 <- Integer.parse(port) do
+      floor
+    else
       _ -> nil
     end
   end
@@ -41,19 +44,32 @@ defmodule Lemieux.CLI.ProjectMemory.Corroboration do
     with %{outcome: :ranked, pins: [pin | _]} <- Ranking.rank(rows, q.limit),
          best = Enum.find(rows, &(&1.pin == pin)),
          true <- Ranking.vector_match?(best) do
-      with floor when is_float(floor) <- floor_for(r.encoder, digest),
-           true <- clear?(best, rows, floor),
-           false <- MapSet.member?(r.visible, pin["entry_id"]),
-           %{text: quote} <- Enum.find(documents, &(&1.pin == pin)),
-           true <- answers?(q, quote) do
-        {:select, pin}
-      else
-        _ -> {:proposed, Snapshot.fingerprint(pin)}
-      end
+      qualify(floor_for(r.encoder, digest), {best, rows}, documents, q, r.visible)
     else
       %{outcome: :conflict} -> :conflict
       _ -> :miss
     end
+  end
+
+  defp qualify(floor, {best, rows}, documents, q, visible) do
+    with true <- is_float(floor) and clear?(best, rows, floor),
+         false <- MapSet.member?(visible, best.pin["entry_id"]),
+         %{text: quote} <- Enum.find(documents, &(&1.pin == best.pin)),
+         true <- answers?(q, quote) do
+      if competing?(documents, best, q), do: :conflict, else: {:select, best.pin}
+    else
+      _ -> {:proposed, Snapshot.fingerprint(best.pin)}
+    end
+  end
+
+  # The lexical gate catches competing strong word hits. Two paraphrases
+  # can both meet the answer test below that gate. Even a large vector
+  # lead cannot decide which of two current answers to use. An answer
+  # needs two literal anchors, so rows with fewer cannot qualify.
+  defp competing?(documents, best, q) do
+    Enum.any?(documents, fn row ->
+      length(row.words) >= 2 and Ranking.source(row) != best.source and answers?(q, row.text)
+    end)
   end
 
   defp clear?(best, rows, floor) do
@@ -69,13 +85,13 @@ defmodule Lemieux.CLI.ProjectMemory.Corroboration do
   # A key, alias or model description is never evidence for either.
   @restricted ~r/\b(?:no|not|never|without|except|only|unless|instead|before|previous\w*|formerly|used to|deprecated|old|why|who|whose)\b|n['’]t\b/iu
   @command ~r/\b(?:run|use|invoke|execute|with)\s+(?:['`][^'`\n]+['`]|(?:[\w.-]*\/)+[\w.-]+|(?:make|git|mix|npm|pnpm|yarn|bun|cargo|python3?|go|docker|bundle|rake|gradle|mvn|just|uv|poetry|pip|ruby|node|bash|sh)\s+[\w.:-]+)/iu
-  @callable ~r/\b(?:[a-z]\w*[A-Z]\w+|[a-z]\w*_\w+|[a-z]\w*\/\d+|[a-z]\w*\([^)]*\))\b/u
+  @callable ~r/\b(?:[a-z]\w*[A-Z]\w+|[a-z]\w*_\w+|[a-z]\w*\/\d+|[a-z]\w*\([^)]*\))(?!\w)/u
   @amount ~S"(?:\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|hundred)"
   @count ~r/(?<![\w.\/:-])#{@amount}\s+([\p{L}]+)\b/iu
   @duration ~r/(?<![\w.\/:-])#{@amount}\s*(?:milliseconds?|ms|seconds?|minutes?|hours?|days?|weeks?|months?|years?)\b/iu
-  @bound ~r/\b(?:at most|up to|max(?:imum)?(?: of)?|(?:limit|cap)(?:\s+[\w-]+){0,5}\s+(?:at|to|of))\s+#{@amount}(?![\w.\/:-]|\s*(?:am|pm)\b)/iu
+  @bound ~r/\b(?:at most|up to|max(?:imum)?(?: of)?|(?:limit|cap)(?:\s+[\w-]+){0,5}\s+(?:at|to|of))\s+#{@amount}(?![\w\/:-]|\.\d|\s*(?:am|pm)\b)/iu
 
-  @library ~r/\b(?:[Uu]s(?:e|ing)|with|through|via)\s+(?:lib[a-z][\w-]+|[A-Z][a-zA-Z]*[A-Z0-9][\w-]+|`[\w.-]+`)\b/u
+  @library ~r/\b(?:[Uu]s(?:e|ing)|with|through|via)\s+(?:lib[a-z][\w-]+|[A-Z][a-zA-Z]*[A-Z0-9][\w-]+|`[\w.-]+`)(?!\w)/u
   @keyboard ~r/\b(?:Esc(?:ape)?|Tab|Shift|Return|Enter|Space|Alt|Control|Ctrl|Delete|Backspace|F\d{1,2}|Arrow\S+)\b/u
   @unit ~r/\b(?:(?:milli|centi|kilo|mega|giga|micro|hecto)?(?:met(?:er|re)|byte|bit|gram|pascal|lit(?:er|re)|second|hertz)s?|inch(?:es)?|pounds?|feet|miles?|pixels?|points?|degrees?)\b/iu
   @rate ~r/\b\d+(?:\.\d+)?\s*(?:[kmg]?(?:bps|bit\/s))\b/iu

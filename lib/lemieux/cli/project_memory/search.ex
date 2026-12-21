@@ -174,13 +174,11 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
          true <- Index.complete?(s, index) or {:error, :indexing} do
       permit = fn -> permitted(r, s, query) end
 
-      check = verifier(s, index.space, permit)
-
       rank = fn docs, vector, digest ->
         documents = docs.keys ++ docs.history
         rows = scored(documents, query, index, vector)
         decision = Corroboration.decide(r, digest, query, rows, documents)
-        selected(decision, check, docs)
+        selected(decision, s, index.space, docs)
       end
 
       Index.query(s, index, query.text, permit, rank)
@@ -190,25 +188,55 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
     end
   end
 
-  # The planner invokes this after its own pinned read. A change to a
-  # competitor, visibility, model or grant during expansion also vetoes
-  # delivery. No index or candidate text goes into the receipt.
-  defp verifier(s, space, permit) do
-    fn previous ->
-      with :ok <- Index.compatible(s.encoder, space),
-           {:ok, ^previous} <- permit.(),
-           :ok <- Snapshot.check(s) do
-        :ok
-      else
-        _ -> {:error, :stale}
-      end
-    end
+  # Returning a closure over the catalog and ranked documents copies all
+  # of them through both worker mailboxes. Return only the immutable
+  # checks needed to repeat authorization against the caller's own cut.
+  # Revision pins identify the full span. Alias visibility can change
+  # independently of visibility of the underlying pin.
+  defp selected({:select, pin}, s, space, docs) do
+    proof = %{
+      grant: s.grant,
+      expires: s.expires,
+      space: space,
+      spans: Map.from_keys(Map.keys(s.docs), true),
+      authorized: identities(docs)
+    }
+
+    {:verify, pin, proof}
   end
 
-  defp selected({:select, pin}, check, docs),
-    do: {:ok, pin, :corroborated, fn -> check.(docs) end}
+  defp selected(decision, _, _, _), do: decision
 
-  defp selected(decision, _, _), do: decision
+  defp identities(docs) do
+    for row <- docs.keys ++ docs.history, do: {row.pin["span"] || Snapshot.id(row.pin), row.alias}
+  end
+
+  # The planner invokes this after its own pinned read. A change to a
+  # competitor, visibility, model or grant during expansion also vetoes
+  # delivery. Recompute all postings including previously denied results.
+  @spec verify_probe(request :: map(), query :: map(), proof :: map()) :: :ok | {:error, :stale}
+  def verify_probe(%{read: {keys, {journal, manifest, catalog}}} = r, query, proof) do
+    cut = %{
+      encoder: r.encoder,
+      grant: proof.grant,
+      journal: journal,
+      manifest: manifest,
+      catalog: catalog,
+      keys: keys,
+      expires: proof.expires,
+      docs: proof.spans,
+      prepared: nil
+    }
+
+    with :ok <- Index.compatible(r.encoder, proof.space),
+         {:ok, current} <- permitted(r, cut, query),
+         true <- identities(current) == proof.authorized,
+         :ok <- Snapshot.check(cut) do
+      :ok
+    else
+      _ -> {:error, :stale}
+    end
+  end
 
   defp permitted(r, s, query) do
     with :ok <- offered(r),

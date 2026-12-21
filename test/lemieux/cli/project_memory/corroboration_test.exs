@@ -227,6 +227,9 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
 
   test "independent floors for similarity and margin apply to the entire visible pool", ctx do
     c = local(ctx, "thresholds")
+    refute Corroboration.enabled?(%{c.encoder | mode: "search"}, @digest)
+    refute Corroboration.enabled?(put_in(c.encoder.embedder.id, "other"), @digest)
+    refute Corroboration.enabled?(put_in(c.encoder.embedder.id, "local:11434:other"), @digest)
     query = %{text: @prompt, words: Terms.query(@prompt), limit: 1}
     pin = %{"entry_id" => "winner", "revision" => "origin"}
 
@@ -241,7 +244,7 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
     }
 
     next = %{best | source: :other, pin: %{"entry_id" => "other"}, semantic: 0.60, lexical: 0.1}
-    sources = [%{pin: pin, text: @command}]
+    sources = [%{pin: pin, text: @command, words: []}]
     request = %{encoder: c.encoder, visible: MapSet.new()}
 
     choose = fn r, rows -> Corroboration.decide(r, @digest, query, rows, sources) end
@@ -352,5 +355,36 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
     assert {:ok, 1} = Task.await(task)
     assert {[_], %{"support" => "corroborated"}} = ask(s, p, @prompt)
     assert_received {:query, [@prompt]}
+  end
+
+  test "two equivalent commands conflict even with a decisive vector margin", ctx do
+    c = local(ctx, "paired")
+    question = "Which command validates signed receipts?"
+
+    factory = fn model ->
+      {base, digest} = c.host[:memory_encoder].(model)
+
+      encoder =
+        Embeddings.new(base.id, fn _, texts ->
+          {:ok, Enum.map(texts, fn t -> if t =~ "bin/check", do: [0, 1], else: [1, 0] end)}
+        end)
+
+      {encoder, digest}
+    end
+
+    target = {:project, c.dir}
+    {:ok, _} = Storage.set(target, "archives", "Run bin/audit to verify signed receipts.")
+
+    {:ok, _} =
+      Episodes.put(c.grant, %{id: "review"}, [
+        Source.source("Run bin/check to check signed receipts.")
+      ])
+
+    {embedder, _} = factory.(@model)
+    assert {:ok, 2} = Index.reconcile(%{c.encoder | embedder: embedder})
+    {s, p} = start(c, answers(1), memory_encoder: factory)
+    result = ask(s, p, question)
+    withheld(result, s)
+    assert {[], %{"semantic" => "conflict"}} = result
   end
 end
