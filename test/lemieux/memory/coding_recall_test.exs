@@ -68,6 +68,20 @@ defmodule Lemieux.Memory.CodingRecallTest do
     match(c, "queue transactions", ["jobs"])
   end
 
+  test "a standing policy cannot establish when its last execution happened", c do
+    save(c, "release", "Production releases use a signed tag.")
+    match(c, "production releases", ["release"])
+
+    for query <- [
+          "When was the last production release?",
+          "How often do production releases use a signed tag?",
+          "When did production releases use a signed tag?"
+        ] do
+      match(c, query, [])
+      assert {:ok, [_]} = Episodes.search(c.history, %{text: query})
+    end
+  end
+
   test "measurements, exceptions, other scopes and numeric conflicts require explicit search",
        c do
     save(c, "paper", "Print job 42 with letter paper for parcel labels.")

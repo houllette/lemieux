@@ -15,7 +15,7 @@ defmodule Lemieux.Memory.Focus do
 
     not Enum.any?(words, &(&1 in @different)) and
       not Regex.match?(
-        ~r/\b(?:how many|how much|who (?:owns|is responsible)|(?:other|different|another|new) (?:project|repo(?:sitory)?|workspace|customer|account|tenant))\b/iu,
+        ~r/\b(?:how (?:many|much|long|often|recently)|when (?:was|were|did|has|have)|what (?:day|date) (?:was|did)|who (?:owns|is responsible)|(?:other|different|another|new) (?:project|repo(?:sitory)?|workspace|customer|account|tenant))\b/iu,
         query
       )
   end
