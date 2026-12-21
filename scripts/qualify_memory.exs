@@ -1,33 +1,34 @@
 # Run from the repository root with MIX_ENV=test. See
-# test/fixtures/memory_qualification/README.md for the locked protocol.
+# test/fixtures/memory_qualification/README.md for the original protocol
+# and test/fixtures/memory_recheck/README.md for --recheck.
 defmodule QualifyMemory do
   @moduledoc false
 
   alias Lemieux.CLI.ProjectMemory.Encoder
   alias Lemieux.{Contract, Embeddings, ID}
   alias Lemieux.Extensions.Workspace.Containment
-  alias Lemieux.Providers.Scripted
   alias LemieuxTest.MemoryQualification, as: Qualification
-  alias LemieuxTest.ProjectSearchFixtures
+  alias LemieuxTest.MemoryQualification.{Candidate, Timing}
   alias LemieuxTest.RankingFixtures, as: Corpus
   alias LemieuxTest.RecallEvaluation
   alias LemieuxTest.RecallFixtures, as: Fixture
 
-  @dir Path.expand("../test/fixtures/memory_qualification", __DIR__)
+  @shipped List.first(System.argv()) == "--shipped"
+  @candidate List.first(System.argv()) == "--recheck"
+  @revision @shipped or @candidate
+  @suite if(@revision, do: "memory_recheck", else: "memory_qualification")
+  @dir Path.expand("../test/fixtures/" <> @suite, __DIR__)
   @protocol File.read!(Path.join(@dir, "protocol.json"))
   @plan JSON.decode!(@protocol)
-  @queries [
-    {"proposal", "printing color", nil},
-    {"exact", "rule.1", "Use letter paper."},
-    {"supported", "press exports", "Use quartz for press exports."},
-    {"ambiguous", "internal setting", nil}
-  ]
+  @final if(@revision, do: "fresh", else: "final")
 
   @spec run(args :: [String.t()]) :: :ok
   def run(args) do
     {:ok, sup} = Lemieux.Supervisor.start_link(name: QualificationRuntime)
 
     try do
+      args = if @revision, do: tl(args), else: args
+      if @shipped, do: true = hd(args) in ["development", "regression", "final"]
       execute(args)
       :ok
     after
@@ -42,16 +43,25 @@ defmodule QualifyMemory do
   end
 
   defp execute([split, arm])
-       when split in ["development", "final"] and arm in ["words", "aliases"],
+       when split in ["development", "regression", "final"] and arm in ["words", "aliases"],
        do: accuracy(split, arm, fn _ -> raise "the word controls must never encode" end)
 
-  defp execute([stage, "--local", arm, port]) when stage in ["development", "final", "timing"] do
+  defp execute(["timing", "--local", arm, port]) do
+    if @revision, do: raise("select a host listed in the protocol")
     true = arm in @plan["encoders"]
-    factory = local(arm, String.to_integer(port))
+    timing(arm, local(arm, String.to_integer(port)), nil)
+  end
 
-    if stage == "timing",
-      do: timing(arm, factory),
-      else: accuracy(stage, arm, factory)
+  defp execute(["timing", "--local", arm, port, runner]) do
+    true = arm in @plan["encoders"]
+    true = @plan["timing"]["hosts"][runner] == Atom.to_string(elem(:os.type(), 1))
+    timing(arm, local(arm, String.to_integer(port)), runner)
+  end
+
+  defp execute([stage, "--local", arm, port])
+       when stage in ["development", "regression", "final"] do
+    true = arm in @plan["encoders"]
+    accuracy(stage, arm, local(arm, String.to_integer(port)))
   end
 
   defp execute(["answers", "--local", model, port, file]) do
@@ -60,7 +70,7 @@ defmodule QualifyMemory do
     port = String.to_integer(port)
     :ok = installed(model, port)
     results = file |> File.stream!() |> Enum.map(&JSON.decode!/1)
-    for project <- Corpus.projects("final"), do: answers(project, results, model, port)
+    for project <- Corpus.projects(@final), do: answers(project, results, model, port)
   end
 
   defp check_lock! do
@@ -97,6 +107,12 @@ defmodule QualifyMemory do
     try do
       File.chmod!(tmp, 0o700)
       {opts, calls} = Qualification.instrument(arm, factory)
+
+      opts =
+        if @candidate,
+          do: Keyword.update!(opts, :factory, &Candidate.factory/1),
+          else: opts
+
       work.(Fixture.workspace(tmp, QualificationRuntime, opts), calls)
     after
       File.rm_rf!(tmp)
@@ -104,105 +120,69 @@ defmodule QualifyMemory do
   end
 
   defp accuracy(split, arm, factory) do
-    if split == "final", do: check_lock!()
+    if split in ["regression", "final"], do: check_lock!()
 
-    for project <- Corpus.projects(split) do
+    cohort =
+      case split do
+        "regression" -> "final"
+        "final" -> @final
+        _ -> split
+      end
+
+    for project <- Corpus.projects(cohort) do
       workspace(arm, factory, fn c, calls ->
-        result = Qualification.run(c, project, arm, calls)
-        print(split, arm, Qualification.pack(result))
+        record(Qualification.run(c, project, arm, calls), split, arm)
       end)
     end
   end
 
-  # Alternate which member of the pair goes first. Cold means there is
-  # no published index. Sessions use the real CLI plan, with background
-  # publication deliberately held until every cold observation is complete.
-  defp timing(arm, factory) do
-    for [history, keys] <- @plan["timing"]["journals"] do
-      workspace("aliases", factory, fn words, _ ->
-        workspace(arm, factory, &paired(words, &1, &2, history, keys))
-      end)
+  defp record(result, split, arm) do
+    if @shipped,
+      do: print("shipped-" <> split, arm, deliveries(result)),
+      else: print(split, arm, Qualification.pack(result))
+  end
+
+  # These are post-decision regressions on already published questions.
+  # Keep one compact record per project, separate from the locked votes.
+  defp deliveries(result) do
+    rows = result.cases
+
+    %{
+      project: result.project,
+      corpus: result.corpus,
+      count: length(rows),
+      top3: Enum.count(rows, &(&1.rank in 1..3)),
+      timeouts: Enum.count(rows, &(&1.semantic == "timeout" or &1.outcome == "timeout")),
+      bytes: Enum.sum(Enum.map(rows, & &1.bytes)),
+      delivered: for(r <- rows, r.delivered, into: %{}, do: {r.id, r.delivered}),
+      proposed: for(r <- rows, r.proposed, into: %{}, do: {r.id, r.proposed}),
+      outcomes: Enum.frequencies_by(rows, &(&1.support || &1.semantic || &1.outcome))
+    }
+  end
+
+  # The replay keeps the original four paths. The revised run also
+  # records a separately timed supported paraphrase and a stage profile.
+  defp timing(arm, factory, runner) do
+    check_lock!()
+    timing = @plan["timing"]
+
+    for journal <- timing["journals"] do
+      options = %{
+        journal: journal,
+        detail: @revision,
+        samples: timing["samples_per_path"],
+        traces: timing["profile_turns"] || 0
+      }
+
+      result = pair(arm, factory, options)
+      print("timing", arm, Map.put(result, :runner, runner))
     end
   end
 
-  defp paired(words, configured, calls, history, keys) do
-    for c <- [words, configured], do: :ok = ProjectSearchFixtures.seed(c, history, keys)
-    cold = measure(words, configured, calls)
-    build = Qualification.build(configured, calls)
-    true = build.indexed == history + keys
-    warm = measure(words, configured, calls)
-
-    print("timing", configured.encoder.model, %{
-      history: history,
-      keys: keys,
-      cold: cold,
-      build: build,
-      warm: warm
-    })
-  end
-
-  defp measure(words, configured, calls) do
-    Map.new(@queries, fn {path, query, expected} ->
-      before = Qualification.counts(calls)
-      {cpu, _} = :erlang.statistics(:runtime)
-
-      pairs =
-        for i <- 1..@plan["timing"]["samples_per_path"],
-            do: comparison([words, configured], query, expected, i)
-
-      {stop, _} = :erlang.statistics(:runtime)
-      {path, %{cpu_ms: stop - cpu, calls: Qualification.delta(calls, before), pairs: pairs}}
+  defp pair(arm, factory, options) do
+    workspace("aliases", factory, fn words, _ ->
+      workspace(arm, factory, &Timing.paired(words, &1, &2, options))
     end)
-  end
-
-  defp comparison(contexts, query, expected, i) do
-    contexts
-    |> order(i)
-    |> Enum.map(&turn(&1, query, expected))
-    |> order(i)
-  end
-
-  defp order(pair, i) when rem(i, 2) == 0, do: Enum.reverse(pair)
-  defp order(pair, _), do: pair
-
-  defp turn(c, text, expected) do
-    {session, {Scripted, agent} = p} = Fixture.start(c, [Scripted.complete("ok")])
-
-    try do
-      {wall, {blocks, receipt}} = :timer.tc(fn -> Fixture.ask(session, p, text) end)
-      [request] = Scripted.requests(p)
-      true = receipt["request_id"] == request.context.request_id
-      :ok = verify_turn(request, blocks, receipt, expected)
-
-      [
-        receipt["latency_us"],
-        wall,
-        receipt["added_bytes"],
-        receipt["outcome"],
-        receipt["semantic"]
-      ]
-    after
-      GenServer.stop(session)
-      Agent.stop(agent)
-    end
-  end
-
-  defp verify_turn(_, [], %{"delivered" => false, "sources" => [], "added_bytes" => 0}, _),
-    do: :ok
-
-  defp verify_turn(
-         request,
-         [text],
-         %{"delivered" => true, "sources" => [source], "added_bytes" => bytes},
-         expected
-       )
-       when is_binary(expected) do
-    [payload] = for e <- request.entries, e.payload["source"] == "source_memory", do: e.payload
-    ^bytes = byte_size(JSON.encode!(%{"type" => "user", "payload" => payload})) + 1
-    [_, data] = String.split(text, "\n", parts: 2)
-    [%{"excerpt" => ^expected} = row] = JSON.decode!(data)
-    ^source = Map.take(row, Map.keys(source))
-    :ok
   end
 
   # Replay the single source that actually reached the provider as a

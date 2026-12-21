@@ -361,7 +361,7 @@ defmodule Lemieux.Extensions.SourceMemory do
   defp pin_visible(receipt, _, _, _), do: receipt
 
   defp pin_selection(receipt, %{support: support} = selection)
-       when support in [:exact, :words, :alias],
+       when support in [:exact, :words, :alias, :corroborated],
        do:
          pin_selection(
            Map.put(receipt, "support", Atom.to_string(support)),

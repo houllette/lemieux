@@ -12,8 +12,6 @@ defmodule Lemieux.Embeddings do
   local/2 uses ReqLLM's OpenAI-compatible embeddings path on IPv4 loopback.
   Install a local embedding model in the trusted server separately.
   """
-  alias Lemieux.RepositoryContext.Worker
-
   @enforce_keys [:id, :encode]
   @derive {Inspect, only: [:id]}
   defstruct [:id, :encode]
@@ -45,16 +43,45 @@ defmodule Lemieux.Embeddings do
       base_url: url
     }
 
+    options = [
+      base_url: url,
+      api_key: "local",
+      total_timeout: 10_000,
+      req_http_options: [redirect: false, retry: false]
+    ]
+
     new("local:#{port}:#{model}", fn intent, texts ->
-      with :ok <- ensure_catalog() do
-        ReqLLM.Embedding.embed(spec, inputs(model, intent, texts),
-          base_url: url,
-          api_key: "local",
-          total_timeout: 10_000,
-          req_http_options: [redirect: false, retry: false]
-        )
-      end
+      local_batch(spec, inputs(model, intent, texts), options)
     end)
+  end
+
+  # The high-level embedding helper enumerates every provider's models on
+  # each call, even for an inline model with explicit capabilities. Use
+  # ReqLLM's provider preparation and deadline directly for this fixed
+  # loopback model. The provider still owns encoding, HTTP and decoding.
+  defp local_batch(spec, texts, options) do
+    deadline = ReqLLM.TimeoutBudget.deadline(options)
+
+    with {:ok, provider} <- ReqLLM.provider(spec.provider),
+         {:ok, request} <- provider.prepare_request(:embedding, spec, texts, options),
+         {:ok, %{status: code, body: %{"data" => rows}}}
+         when code in 200..299 and is_list(rows) and length(rows) == length(texts) <-
+           ReqLLM.TimeoutBudget.request(request, deadline) do
+      ordered(rows)
+    else
+      _ -> {:error, :unavailable}
+    end
+  end
+
+  # Sorting alone lets a duplicate or missing index bind an unrelated
+  # vector to a real source revision.
+  defp ordered(rows) do
+    pairs = for %{"index" => i, "embedding" => vector} when is_integer(i) <- rows, do: {i, vector}
+    {indices, vectors} = pairs |> Enum.sort() |> Enum.unzip()
+
+    if indices == Enum.to_list(0..(length(rows) - 1)),
+      do: {:ok, vectors},
+      else: {:error, :unavailable}
   end
 
   # Nomic was trained with different retrieval prefixes for each intent.
@@ -63,25 +90,6 @@ defmodule Lemieux.Embeddings do
        do: Enum.map(texts, &("search_#{intent}: " <> &1))
 
   defp inputs(_, _, texts), do: texts
-
-  # ReqLLM validates even inline embedding models against the lazy bundled
-  # catalog. Its first decode exceeds the retrieval heap on a cold VM.
-  # Give only that trusted load extra space, under the caller's deadline.
-  defp ensure_catalog do
-    if LLMDB.Store.epoch() == 0 do
-      load = fn ->
-        LLMDB.providers()
-        :ready
-      end
-
-      case Worker.run(load, 10_000, max_heap_words: 64_000_000) do
-        {:ok, :ready} -> :ok
-        _ -> {:error, :unavailable}
-      end
-    else
-      :ok
-    end
-  end
 
   @doc "Checks a local model name, excluding URLs and Ollama cloud tags."
   @spec valid_local_model?(model :: term()) :: boolean()

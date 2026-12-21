@@ -165,9 +165,11 @@ defmodule Lemieux.Memory.Episodes.Journal do
   defp read(journal, name, limit) do
     path = Path.join(journal.path, name)
 
-    with {:ok, %{type: :regular, links: 1, size: size, mode: mode}} <- File.lstat(path),
+    with {:ok, info} <- :file.read_link_info(path, [:raw, time: :posix]),
+         %File.Stat{type: :regular, links: 1, size: size, mode: mode} <-
+           File.Stat.from_record(info),
          true <- size <= limit and Bitwise.band(mode, 0o077) == 0 do
-      File.read(path)
+      :file.read_file(path, [:raw])
     else
       _ -> :error
     end

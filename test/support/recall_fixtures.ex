@@ -15,7 +15,8 @@ defmodule LemieuxTest.RecallFixtures do
     model = Keyword.get(opts, :model, "fixture:local")
     mode = Keyword.get(opts, :mode, "auto")
     settings = %{"model" => model, "mode" => mode, "provider" => "ollama"}
-    File.write!(path, JSON.encode!(%{"capture" => false, "memory_search" => settings}))
+    config = if mode, do: %{"memory_search" => settings}, else: %{}
+    File.write!(path, JSON.encode!(Map.put(config, "capture", false)))
     {:ok, config} = Config.load(path)
     args = ["--config", path, "--no-sandbox", "--model", "test:model"]
     {:ok, options} = Options.parse(args, command: :tui)

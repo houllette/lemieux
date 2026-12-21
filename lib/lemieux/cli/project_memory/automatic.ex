@@ -9,7 +9,6 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
     Index,
     Ranking,
     Search,
-    Snapshot,
     Store,
     Support,
     Vectors
@@ -49,14 +48,17 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
   # Reopening the same consent file 128 times per pass can exhaust the
   # turn budget before checking for conflicts. The final pinned read
   # always uses the original grant.
-  @spec keys(policy :: map(), narrow :: function()) :: {:ok, list()} | {:error, term()}
+  @spec keys(policy :: map(), narrow :: function()) ::
+          {:ok, list(), function()} | {:error, term()}
   def keys(policy, narrow) do
     memory = Memory.local({:project, policy.directory}, policy.scope, :read_only)
 
     with true <- ProjectMemory.current?(policy) or {:error, :unauthorized},
-         {:ok, _} = result <- Memory.list(narrow.(memory)),
-         true <- ProjectMemory.current?(policy) or {:error, :unauthorized},
-         do: result
+         grant = narrow.(memory),
+         {:ok, keys} <- Memory.list(grant),
+         true <- ProjectMemory.current?(policy) or {:error, :unauthorized} do
+      {:ok, keys, fn -> Memory.authorize_list(grant, keys) end}
+    end
   end
 
   # Neither the local service nor its derived files participate in a
@@ -68,12 +70,12 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
     request = Map.merge(access, %{encoder: encoder, filters: filters, caller: :passive, limit: 8})
 
     with {:ok, query} <- Query.new(filters, [mode: :automatic], request.limit),
-         {:ok, keys} <- access.list_keys.() do
+         {:ok, keys, permit} <- access.list_keys.() do
       decisions = Enum.filter(keys, &eligible_key?/1)
       literal = String.downcase(String.trim(text))
 
       case Enum.find(decisions, &(&1["key"] == literal)) do
-        nil -> topic(request, query, decisions, keys)
+        nil -> topic(Map.put(request, :permit, permit), query, decisions, keys)
         row -> {:ok, Ranking.key_ref(row), :exact, &exact/0}
       end
     end
@@ -100,7 +102,7 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
           {:ok, pin, support, verifier(r.list_keys, keys, check)}
 
         {:abstain, reason} ->
-          measure(Map.put(r, :read, {keys, catalog}), query, reason)
+          measure(Map.merge(r, %{read: {keys, catalog}, named: named}), query, reason)
 
         error ->
           error
@@ -112,7 +114,7 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
   # A second terminal can introduce a conflict without touching the winner.
   defp verifier(list, keys, check) do
     fn ->
-      with {:ok, current} <- list.(),
+      with {:ok, current, _} <- list.(),
            true <- current == keys or {:error, :stale},
            do: check.()
     end
@@ -127,7 +129,7 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
     budget = div(deadline - now, 1_000)
 
     cond do
-      r.retry || budget < 1 || length(query.words) < 2 ->
+      not r.probe? or budget < 1 or length(query.words) < 2 ->
         {:abstain, reason, :skipped, nil}
 
       not File.regular?(Vectors.path(r.encoder.policy.directory)) ->
@@ -139,29 +141,25 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
         result = Index.bounded(fn -> proposal(r, query) end, max(1, budget - 3))
 
         if System.monotonic_time(:microsecond) <= deadline,
-          do: report(result, reason),
+          do: finish(result, reason, r, query),
           else: report({:error, :timeout}, reason)
     end
   end
 
-  # The pool checked both grants and candidate sets after the encoder
-  # returned. Recheck the generation after ranking. Only a fingerprint
-  # leaves this worker, so there is no need to expand any quotations.
-  # A delivery always goes through the planner's separate pinned read.
   defp proposal(r, query) do
-    with {:ok, rows, guard} <- Search.pool(r, query),
-         %{outcome: :ranked, pins: [pin | _]} <- Ranking.rank(rows, query.limit),
-         true <- Enum.any?(rows, &(&1.pin == pin and Ranking.vector_match?(&1))),
-         :ok <- Snapshot.check(guard.snapshot) do
-      {:proposed, Snapshot.fingerprint(pin)}
-    end
+    with {:ok, result} <- Search.probe(r, query), do: result
   end
+
+  defp finish({:verify, pin, proof}, _, r, query),
+    do: {:ok, pin, :corroborated, fn -> Search.verify_probe(r, query, proof) end}
+
+  defp finish(result, reason, _, _), do: report(result, reason)
 
   defp report({:proposed, ref}, reason),
     do: {:abstain, if(reason == :miss, do: :review, else: reason), :proposed, ref}
 
-  defp report(false, reason), do: {:abstain, reason, :miss, nil}
-  defp report(%{outcome: result}, reason), do: {:abstain, reason, result, nil}
+  defp report(:miss, reason), do: {:abstain, reason, :miss, nil}
+  defp report(:conflict, reason), do: {:abstain, reason, :conflict, nil}
   defp report(:words, reason), do: {:abstain, reason, :skipped, nil}
 
   defp report({:error, error}, _) when error in [:unauthorized, :capture_pending, :stale],

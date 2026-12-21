@@ -4,7 +4,7 @@ defmodule Lemieux.Extensions.Continuity.ProjectFocus do
   alias Lemieux.Contract
   alias Lemieux.Extensions.AgentMemory.Tool
   alias Lemieux.Extensions.Continuity.{EpisodeReader, EpisodeTool}
-  alias Lemieux.Extensions.Retrieval
+  alias Lemieux.Extensions.{Retrieval, SourceMemory}
 
   # Only a session miss can reach the host's combined selector. Both
   # searches and every candidate's read must pass the ordinary tool policy.
@@ -40,13 +40,25 @@ defmodule Lemieux.Extensions.Continuity.ProjectFocus do
         authorize: authorize,
         session: ctx.session,
         visible: policy.visible,
-        retry: ctx.retry,
+        probe?: probe?(ctx),
         deadline: ctx.projection_started_at + policy.timeout_ms * 1000
       }
 
       selected = select.(text, access)
       prepare(selected, access, grant, Contract.digest(filters), ctx, policy)
     end
+  end
+
+  # A retry can revalidate a previously selected paraphrase. Never
+  # reconsider a suggestion or a miss for delivery. The planner checks
+  # the exact previous pins and SourceMemory checks confirmed dispatch.
+  defp probe?(%{retry: nil}), do: true
+
+  defp probe?(ctx) do
+    match?(
+      {:ok, %{"support" => "corroborated", "sources" => [_]}},
+      SourceMemory.receipt(ctx.session, "continuity.recall")
+    )
   end
 
   defp prepare({:ok, pin, support, check}, access, grant, digest, ctx, policy) do

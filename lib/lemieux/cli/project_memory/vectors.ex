@@ -87,10 +87,40 @@ defmodule Lemieux.CLI.ProjectMemory.Vectors do
     for n <- vector, into: <<>>, do: <<n / norm::float-32>>
   end
 
+  # Run large batches on small linked heaps. Keeping the scoring loop
+  # on the journal reader's heap makes each collection walk its catalog
+  # and grants. Only authorized packed vectors enter the tasks.
+  @spec scores(rows :: [binary() | nil], query :: binary()) :: [float()]
+  def scores(rows, query) when length(rows) * byte_size(query) >= 256 * 1024 do
+    rows
+    |> Enum.chunk_every(div(length(rows) + 1, 2))
+    |> Enum.map(fn batch -> Task.async(fn -> score_batch(batch, query) end) end)
+    |> Task.await_many(:infinity)
+    |> Enum.concat()
+  end
+
+  def scores(rows, query), do: score_batch(rows, query)
+
+  defp score_batch(rows, query) do
+    Enum.map(rows, fn
+      nil -> 0.0
+      document -> similarity(query, document)
+    end)
+  end
+
   @spec similarity(query :: binary(), document :: binary()) :: float()
   def similarity(query, document), do: dot(query, document, 0.0)
 
   defp dot(<<>>, <<>>, acc), do: acc
+
+  # Consume four coordinates at a time. Preserve both the on-disk format
+  # and the accumulation order, including for arbitrary embedding widths.
+  defp dot(
+         <<a::float-32, b::float-32, c::float-32, d::float-32, xs::binary>>,
+         <<w::float-32, x::float-32, y::float-32, z::float-32, ys::binary>>,
+         acc
+       ),
+       do: dot(xs, ys, acc + a * w + b * x + c * y + d * z)
 
   defp dot(<<x::float-32, xs::binary>>, <<y::float-32, ys::binary>>, acc),
     do: dot(xs, ys, acc + x * y)

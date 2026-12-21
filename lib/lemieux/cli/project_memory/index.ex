@@ -164,24 +164,43 @@ defmodule Lemieux.CLI.ProjectMemory.Index do
 
   @spec compatible(encoder :: Encoder.t(), space :: binary()) :: :ok | {:error, atom()}
   def compatible(encoder, space) do
-    case Encoder.space(encoder) do
-      {:ok, ^space} -> :ok
-      {:ok, _} -> {:error, :incompatible}
+    with {:ok, _} <- checked_digest(encoder, space), do: :ok
+  end
+
+  defp checked_digest(encoder, space) do
+    case Encoder.identity(encoder) do
+      {:ok, ^space, digest} -> {:ok, digest}
+      {:ok, _, _} -> {:error, :incompatible}
       error -> error
     end
   end
 
-  @spec query(snapshot :: map(), index :: map(), query :: String.t(), authorize :: (-> term())) ::
-          {:ok, binary()} | {:error, term()}
-  def query(s, index, query, authorize) do
-    with :ok <- compatible(s.encoder, index.space),
-         :ok <- authorize.(),
+  # Nothing derived from the vector leaves this boundary until the model,
+  # entire caller-visible set and underlying generation have been checked
+  # again. Include ranking in that interval. A previously hidden competitor
+  # becoming readable invalidates the answer just like a removed source.
+  @spec query(
+          snapshot :: map(),
+          index :: map(),
+          query :: String.t(),
+          authorize :: function(),
+          rank :: function()
+        ) ::
+          {:ok, term()} | {:error, term()} | :words
+  def query(s, index, query, authorize, rank) do
+    with {:ok, digest} <- checked_digest(s.encoder, index.space),
+         {:ok, eligible} <- authorize.(),
          :ok <- Snapshot.check(s),
          {:ok, [vector]} <- Embeddings.embed(s.encoder.embedder, :query, [query]),
          true <- length(vector) == index.width or {:error, :incompatible},
+         result = rank.(eligible, Vectors.pack(vector), digest),
          :ok <- compatible(s.encoder, index.space),
+         {:ok, ^eligible} <- authorize.(),
          :ok <- Snapshot.check(s) do
-      {:ok, Vectors.pack(vector)}
+      {:ok, result}
+    else
+      {:ok, _} -> {:error, :stale}
+      error -> error
     end
   end
 end

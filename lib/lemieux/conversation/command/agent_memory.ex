@@ -8,7 +8,17 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   @behaviour Lemieux.Conversation.Command
 
   alias Lemieux.CLI.{ProjectMemory, Sanitize}
-  alias Lemieux.CLI.ProjectMemory.{Encoder, Explanation, Index, Indexer, Snapshot, Status}
+
+  alias Lemieux.CLI.ProjectMemory.{
+    Encoder,
+    Explanation,
+    Index,
+    Indexer,
+    Ranking,
+    Snapshot,
+    Status
+  }
+
   alias Lemieux.CLI.ProjectMemory.Search, as: ProjectSearch
   alias Lemieux.Conversation.Dispatch
   alias Lemieux.Extensions.AgentMemory.{Receipt, Storage, Tool}
@@ -463,7 +473,7 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
              Keyword.put(opts, :limit, 8)
            ) do
       keys = Enum.map(rows, &Map.delete(&1, "scope"))
-      {:ok, Enum.take(merge_matches(keys, history), 8)}
+      {:ok, join_matches(keys, history)}
     end
   end
 
@@ -528,6 +538,15 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
     do: {:error, :rebuild_stale}
 
   defp reindexed({:error, _}), do: {:error, :rebuild_failed}
+
+  # Two stores can point to the same approved span. Keep the first
+  # route (including a literal key) and take the limit only after
+  # deduplication. Identical text from different originals stays distinct.
+  defp join_matches(keys, []), do: Enum.take(keys, 8)
+
+  defp join_matches(keys, history) do
+    keys |> merge_matches(history) |> Enum.uniq_by(&Ranking.source/1) |> Enum.take(8)
+  end
 
   defp merge_matches([], other), do: other
   defp merge_matches([row | rest], other), do: [row | merge_matches(other, rest)]

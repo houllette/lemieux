@@ -1,18 +1,14 @@
 defmodule Lemieux.CLI.ProjectMemory.Support do
   @moduledoc false
 
-  alias Lemieux.CLI.ProjectMemory.Ranking
+  alias Lemieux.CLI.ProjectMemory.{Ranking, RequestedFact}
   alias Lemieux.Memory.Terms
 
   @incidental ~w(please remind me use using used)
   @reference ~w(handle happen goes run)
   # An attribute word alone provides no support. Accept a conventional
   # spelling of its value only alongside the ordinary word threshold.
-  @format ~r/\b(?:CSV|TSV|JSONL?|NDJSON|XML|HTML|YAML|TOML|Parquet|PDF|PNG|JPEG|SVG|WebP|UTF-?8)\b/iu
   @tests ~r/\b(?:unit|integration|smoke|regression|acceptance|end[- ]to[- ]end) suite\b/iu
-  @place ~r/\b(?:in|into|at|from|under|inside)\s+([[:alnum:]_.-]*\/\S+|the\s+[\p{L}\d_-]+(?:\s+[\p{L}\d_-]+){0,2})/iu
-  @period ~r/\b(?:seconds?|minutes?|hours?|days?|weeks?|months?|quarters?|years?|morning|evening|past|future|next|format)\b/iu
-  @time ~r/\b(?:midnight|noon|[0-2]?\d:\d\d|[ap]m|utc|(?:mon|tues|wednes|thurs|fri|satur|sun)days?)\b/iu
 
   # Preserve the old word threshold as a minimum, including its veto on
   # competing matches. Two matching nouns alone cannot justify dropping
@@ -98,22 +94,14 @@ defmodule Lemieux.CLI.ProjectMemory.Support do
     named = Enum.any?(q.words, &match?({:identifier, _}, &1))
 
     case question(q.text) do
-      :place -> missing -- ~w(come saved stored) == [] and location?(text)
-      :time -> variants?(missing, text) and Regex.match?(@time, text)
+      :place -> missing -- ~w(come saved stored) == [] and RequestedFact.location?(text)
+      :time -> variants?(missing, text) and RequestedFact.scheduled?(text)
       :other -> false
       nil -> detail?(missing, named, text)
     end
   end
 
-  # Require a path or a named destination. Phrases like "in the CSV
-  # format" and "in the next week" describe a different property.
-  defp location?(text) do
-    Enum.any?(Regex.scan(@place, text), fn [_, phrase] ->
-      not Enum.any?([@time, @period, @format], &Regex.match?(&1, phrase))
-    end)
-  end
-
-  defp detail?(["format"], _, text), do: Regex.match?(@format, text)
+  defp detail?(["format"], _, text), do: RequestedFact.format?(text)
   defp detail?(["test"], true, text), do: Regex.match?(@tests, text)
   defp detail?(missing, true, _), do: missing -- @reference == []
   defp detail?(missing, false, text), do: variants?(missing, text)

@@ -2,7 +2,18 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
   @moduledoc false
 
   alias Lemieux.CLI.ProjectMemory
-  alias Lemieux.CLI.ProjectMemory.{Capture, Encoder, Index, Ranking, Snapshot, Store, Vectors}
+
+  alias Lemieux.CLI.ProjectMemory.{
+    Capture,
+    Corroboration,
+    Encoder,
+    Index,
+    Ranking,
+    Snapshot,
+    Store,
+    Vectors
+  }
+
   alias Lemieux.Memory
   alias Lemieux.Memory.Episodes
   alias Lemieux.Memory.Episodes.{Evidence, Query, Semantic}
@@ -112,15 +123,17 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
   def pool(r, query) do
     with true <- not Capture.sensitive?(query.text) or {:error, :sensitive},
          :ok <- offered(r),
-         {:ok, s} <- snapshot(r),
+         {:ok, s} <- Snapshot.open(r.encoder),
          {:ok, eligible} <- eligible(r, s, query),
          true <- needs_vector?(eligible, s, query.text),
          {:ok, index} <- Index.load(s, r.caller == :operator),
-         fresh = Map.delete(r, :read),
-         check = fn -> check(fresh, s, query, eligible) end,
-         {:ok, vector} <- Index.query(s, index, query.text, check),
-         :ok <- check.() do
-      rows = Ranking.candidates(eligible, query, &similarity(&1, index, vector))
+         check = fn -> check(r, s, query, eligible) end,
+         permit = fn -> confirm(check, eligible) end,
+         rank = fn docs, vector, _digest ->
+           named = Enum.map(docs.keys, &Ranking.key_document(&1, query))
+           scored(named ++ docs.history, query, index, vector)
+         end,
+         {:ok, rows} <- Index.query(s, index, query.text, permit, rank) do
       allowed = MapSet.new(rows, & &1.pin)
 
       {:ok, rows,
@@ -131,27 +144,129 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
     end
   end
 
-  defp snapshot(%{caller: :passive, read: {keys, catalog}} = r),
-    do: Snapshot.from_read(r.encoder, keys, catalog)
+  defp confirm(check, eligible) do
+    with :ok <- check.(), do: {:ok, eligible}
+  end
 
-  defp snapshot(r), do: Snapshot.open(r.encoder)
+  # A passive probe can only read an already complete index. Decode the
+  # numeric file alongside the in-memory journal cut. The linked reader
+  # receives just a directory and dies with the bounded lookup on timeout.
+  @spec probe(request :: map(), query :: map()) :: term()
+  def probe(%{caller: :passive} = r, %{text: text} = query) do
+    # Prepared postings omit filtering by date, tags and task. They are
+    # valid only for the CLI's unfiltered automatic decision query.
+    with false <- Capture.sensitive?(text),
+         {:ok, ^query} <- Query.new(%{text: text, kind: :decision}, [mode: :automatic], r.limit) do
+      lookup(r, query)
+    else
+      _ -> {:error, :unauthorized}
+    end
+  end
+
+  defp lookup(%{read: {keys, catalog}} = r, query) do
+    directory = r.encoder.policy.directory
+    reader = Task.async(fn -> Vectors.read(directory) end)
+    snapshot = Snapshot.from_read(r.encoder, keys, catalog, query)
+    vectors = Task.await(reader, :infinity)
+
+    with {:ok, s} <- snapshot,
+         {:ok, index} <- vectors,
+         true <- Index.complete?(s, index) or {:error, :indexing} do
+      permit = fn -> permitted(r, s, query) end
+
+      rank = fn docs, vector, digest ->
+        documents = docs.keys ++ docs.history
+        rows = scored(documents, query, index, vector)
+        decision = Corroboration.decide(r, digest, query, rows, documents)
+        selected(decision, s, index.space, docs)
+      end
+
+      Index.query(s, index, query.text, permit, rank)
+    else
+      bad when bad in [:missing, :invalid] -> {:error, :indexing}
+      error -> error
+    end
+  end
+
+  # Returning a closure over the catalog and ranked documents copies all
+  # of them through both worker mailboxes. Return only the immutable
+  # checks needed to repeat authorization against the caller's own cut.
+  # Revision pins identify the full span. Alias visibility can change
+  # independently of visibility of the underlying pin.
+  defp selected({:select, pin}, s, space, docs) do
+    proof = %{
+      grant: s.grant,
+      expires: s.expires,
+      space: space,
+      spans: Map.from_keys(Map.keys(s.docs), true),
+      authorized: identities(docs)
+    }
+
+    {:verify, pin, proof}
+  end
+
+  defp selected(decision, _, _, _), do: decision
+
+  defp identities(docs) do
+    for row <- docs.keys ++ docs.history, do: {row.pin["span"] || Snapshot.id(row.pin), row.alias}
+  end
+
+  # The planner invokes this after its own pinned read. A change to a
+  # competitor, visibility, model or grant during expansion also vetoes
+  # delivery. Recompute all postings including previously denied results.
+  @spec verify_probe(request :: map(), query :: map(), proof :: map()) :: :ok | {:error, :stale}
+  def verify_probe(%{read: {keys, {journal, manifest, catalog}}} = r, query, proof) do
+    cut = %{
+      encoder: r.encoder,
+      grant: proof.grant,
+      journal: journal,
+      manifest: manifest,
+      catalog: catalog,
+      keys: keys,
+      expires: proof.expires,
+      docs: proof.spans,
+      prepared: nil
+    }
+
+    with :ok <- Index.compatible(r.encoder, proof.space),
+         {:ok, current} <- permitted(r, cut, query),
+         true <- identities(current) == proof.authorized,
+         :ok <- Snapshot.check(cut) do
+      :ok
+    else
+      _ -> {:error, :stale}
+    end
+  end
+
+  defp permitted(r, s, query) do
+    with :ok <- offered(r),
+         :ok <- r.permit.(),
+         {:ok, rows} <- eligible(r, s, query),
+         true <- rows.keys != [] or rows.history != [] do
+      {:ok, rows}
+    else
+      false -> :words
+      error -> error
+    end
+  end
 
   # A tool's read grant may exclude a key, a fork, this very conversation
   # or a source the caller cannot fetch. Only the enrolled host builds the
   # index. Project membership never substitutes for a tool's own authority.
+  defp eligible(%{caller: :passive, named: named} = r, s, query) do
+    with {:ok, rows} <- history_rows(r.history, s, query) do
+      {:ok,
+       %{
+         keys: Enum.filter(named, &Map.has_key?(s.docs, &1.pin["span"])),
+         history: Enum.filter(rows, &Map.has_key?(s.docs, Snapshot.id(&1.pin)))
+       }}
+    end
+  end
+
   defp eligible(r, s, query) do
     with {:ok, keys} <- key_rows(r, s, query),
-         {:ok, history} <- history_rows(r.history, s, query) do
-      if r.caller == :passive do
-        {:ok,
-         %{
-           keys: Enum.filter(keys, &Map.has_key?(s.docs, Snapshot.id(&1))),
-           history: Enum.filter(history, &Map.has_key?(s.docs, Snapshot.id(&1.pin)))
-         }}
-      else
-        {:ok, %{keys: keys, history: history}}
-      end
-    end
+         {:ok, history} <- history_rows(r.history, s, query),
+         do: {:ok, %{keys: keys, history: history}}
   end
 
   defp key_rows(%{memory: nil}, _, _), do: {:ok, []}
@@ -173,10 +288,6 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
     end
   end
 
-  # Only the initial project question can use the planner's authorized
-  # list. The checks around embedding re-read the same live grant.
-  defp readable_keys(%{caller: :passive, read: {keys, _}}, _), do: {:ok, keys}
-  defp readable_keys(%{caller: :passive, list_keys: list}, _), do: list.()
   defp readable_keys(%{memory: grant}, %{memory: grant, keys: keys}), do: {:ok, keys}
 
   defp readable_keys(%{memory: %{target: target, scope: scope} = grant}, %{
@@ -191,7 +302,9 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
   defp history_rows(grant, s, query) do
     with {:ok, access} <- Episodes.embedding_access(grant),
          true <- access.binding == Episodes.binding_digest(s.grant) or {:error, :unauthorized} do
-      {:ok, Store.ranking_rows(s.catalog, access, query)}
+      if s.prepared,
+        do: {:ok, Store.authorized(s.catalog, access, s.prepared)},
+        else: {:ok, Store.ranking_rows(s.catalog, access, query)}
     end
   end
 
@@ -234,11 +347,9 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
          Enum.any?(eligible.history, &Map.has_key?(s.docs, Snapshot.id(&1.pin))))
   end
 
-  defp similarity(row, index, vector) do
-    case Map.fetch(index.rows, Snapshot.id(row)) do
-      {:ok, packed} -> Vectors.similarity(vector, packed)
-      :error -> 0.0
-    end
+  defp scored(documents, query, index, vector) do
+    rows = for %{pin: pin} <- documents, do: index.rows[pin["span"] || Snapshot.id(pin)]
+    Ranking.candidates(documents, query, Vectors.scores(rows, vector))
   end
 
   @spec fetch(request :: map(), selection :: map()) :: result()

@@ -50,10 +50,15 @@ defmodule LemieuxTest.RecallEvaluation do
     end
   end
 
-  defp verify_explanation(session, receipt) do
+  @spec verify_explanation(pid(), map()) :: :ok
+  def verify_explanation(session, receipt) do
     {:ok, json} = AgentMemory.manage({:session, session}, {:agent_memory_why, "session"}, :json)
     report = JSON.decode!(json)
     true = report["delivered"] == receipt["delivered"]
+    outcome = receipt["outcome"]
+    ^outcome = report["outcome"]
+    true = report["semantic"] == receipt["semantic"]
+    true = report["support"] == if(receipt["delivered"], do: receipt["support"])
     true = report["added_bytes"] == receipt["added_bytes"]
 
     true =

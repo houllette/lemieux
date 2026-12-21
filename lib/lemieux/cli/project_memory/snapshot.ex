@@ -18,25 +18,27 @@ defmodule Lemieux.CLI.ProjectMemory.Snapshot do
          {:ok, grant} <- ProjectMemory.grant(policy, :read, true),
          memory = ProjectMemory.decisions(policy),
          {:ok, keys} <- Memory.list(memory),
-         {:ok, journal, manifest, catalog} <- Store.snapshot(policy, :existing) do
-      build(encoder, grant, memory, keys, {journal, manifest, catalog})
-    end
+         {:ok, journal, manifest, catalog} <- Store.snapshot(policy, :existing),
+         {:ok, snapshot} <- build(encoder, grant, memory, keys, {journal, manifest, catalog}, nil),
+         :ok <- check(snapshot),
+         do: {:ok, snapshot}
   end
 
   # A passive lookup has already opened the journal and read the keys.
-  # Use that exact cut for ranking. The stock check below rejects any
-  # missing key, changed manifest or expired source before disclosure.
-  @spec from_read(encoder :: Encoder.t(), keys :: list(), catalog :: tuple()) ::
+  # Prepare immutable pins and word matches once. This cut is provisional
+  # until Index.query checks the complete inventory under the writer lock.
+  # It cannot build or publish an index.
+  @spec from_read(encoder :: Encoder.t(), keys :: list(), catalog :: tuple(), query :: map()) ::
           {:ok, map()} | {:error, term()}
-  def from_read(%{policy: policy} = encoder, keys, catalog) do
+  def from_read(%{policy: policy} = encoder, keys, catalog, query) do
     with true <- Encoder.active?(encoder) or {:error, :disabled},
          {:ok, grant} <- ProjectMemory.grant(policy, :read, true) do
-      build(encoder, grant, ProjectMemory.decisions(policy), keys, catalog)
+      build(encoder, grant, ProjectMemory.decisions(policy), keys, catalog, query)
     end
   end
 
-  defp build(encoder, grant, memory, keys, {journal, manifest, catalog}) do
-    with {:ok, rows} <- decisions(catalog, grant) do
+  defp build(encoder, grant, memory, keys, {journal, manifest, catalog}, query) do
+    with {:ok, rows, prepared} <- decisions(catalog, grant, query) do
       docs = documents(keys ++ rows)
 
       expires =
@@ -55,12 +57,13 @@ defmodule Lemieux.CLI.ProjectMemory.Snapshot do
         catalog: catalog,
         keys: keys,
         history: rows,
+        prepared: prepared,
         docs: docs,
         generation: generation,
         expires: expires
       }
 
-      with :ok <- check(snapshot), do: {:ok, snapshot}
+      {:ok, snapshot}
     end
   end
 
@@ -87,17 +90,23 @@ defmodule Lemieux.CLI.ProjectMemory.Snapshot do
     end
   end
 
-  defp decisions(catalog, grant) do
+  defp decisions(catalog, grant, question) do
     with {:ok, access} <- Episodes.embedding_access(grant),
          {:ok, query} <- Query.new(%{kind: :decision}, [], 512),
+         query = if(question, do: %{query | words: question.words}, else: query),
          pins = Catalog.candidates(catalog, access.binding, query),
-         true <- length(pins) <= 512 or {:error, :capacity} do
-      pins
-      |> Enum.map(& &1.pin)
-      |> Enum.filter(access.permit)
-      |> Enum.chunk_every(grant.max_results)
-      |> Enum.reduce_while({:ok, []}, &page(&1, &2, catalog, access, grant.max_bytes))
+         true <- length(pins) <= 512 or {:error, :capacity},
+         {:ok, rows} <- verify_pages(pins, catalog, access, grant) do
+      {:ok, rows, if(question, do: pins)}
     end
+  end
+
+  defp verify_pages(pins, catalog, access, grant) do
+    pins
+    |> Enum.map(& &1.pin)
+    |> Enum.filter(access.permit)
+    |> Enum.chunk_every(grant.max_results)
+    |> Enum.reduce_while({:ok, []}, &page(&1, &2, catalog, access, grant.max_bytes))
   end
 
   # The stock reader is fixed for the in-memory scan. Revalidate its

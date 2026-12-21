@@ -4,7 +4,7 @@ defmodule Lemieux.CLI.AgentMemory do
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.ProjectMemory
-  alias Lemieux.CLI.ProjectMemory.{Automatic, Encoder, Search}
+  alias Lemieux.CLI.ProjectMemory.{Automatic, Encoder, RequestedFact, Search}
   alias Lemieux.Conversation.Command
   alias Lemieux.Embeddings
   alias Lemieux.Environment.{Local, Sandbox}
@@ -286,6 +286,7 @@ defmodule Lemieux.CLI.AgentMemory do
            enabled: true,
            policy: policy,
            current?: fn -> ProjectMemory.current?(policy) end,
+           quote_supported?: &RequestedFact.supported?/2,
            decisions: ProjectMemory.decisions(policy)
          }}
 

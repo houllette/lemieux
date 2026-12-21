@@ -9,6 +9,9 @@ defmodule LemieuxTest.RankingFixtures do
   @root Path.expand("../fixtures/memory_ranking", __DIR__)
 
   @spec projects(split :: String.t()) :: [map()]
+  def projects("fresh"),
+    do: read(Path.expand("../fixtures/memory_recheck", __DIR__), "final")
+
   def projects("final"),
     do: read(Path.expand("../fixtures/memory_qualification", __DIR__), "final")
 
@@ -78,8 +81,17 @@ defmodule LemieuxTest.RankingFixtures do
     {entry.id, Contract.sha256(Entry.encode!(entry)), revision}
   end
 
-  defp put(c, key, entry, _, _) do
-    {:ok, _} = Storage.put({:project, c.dir}, "fixture", entry, key, entry.payload["text"])
+  defp put(c, key, entry, opts, _) do
+    target = {:project, c.dir}
+
+    previous =
+      if old = opts["previous"] do
+        prior = entry(old, entry.seq - 1)
+        {:ok, _} = Storage.put(target, "fixture", prior, key, old)
+        prior.id
+      end
+
+    {:ok, _} = Storage.put(target, "fixture", entry, key, entry.payload["text"], previous)
     {entry.id, Contract.sha256(Entry.encode!(entry)), nil}
   end
 

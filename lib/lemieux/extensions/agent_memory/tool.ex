@@ -262,12 +262,14 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
   @doc false
   @spec search_grant(struct(), Memory.t(), String.t(), map()) :: Memory.t()
   def search_grant(tool, target, lifetime, ctx) do
+    permit = Retrieval.permission(tool, ctx)
+
     grant = fn action, key, source ->
       args = %{"action" => Atom.to_string(action), "lifetime" => lifetime}
       args = if key, do: Map.put(args, "key", key), else: args
 
       if (is_nil(target.authorize) or target.authorize.(action, key, source) == :allow) and
-           Retrieval.permitted?(tool, args, ctx), do: :allow, else: :deny
+           permit.(args), do: :allow, else: :deny
     end
 
     %{target | authorize: grant, access: :read_only}

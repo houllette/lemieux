@@ -1,0 +1,148 @@
+{
+  "version": 2,
+  "scope": "Enrolled automatic quotations from supported paraphrases. A failed configuration retains word and reviewed alias support, explicit hybrid search and local review.",
+  "library_tree": "b38aa8ab4ea6900ac9a49e0f94c04dc7c2cbfbe8",
+  "splits": {
+    "development": [
+      "billing",
+      "release"
+    ],
+    "ranking_holdout": [
+      "cartography",
+      "warehouse"
+    ],
+    "regression": [
+      "contact-sheet",
+      "fieldnotes",
+      "focus-ring",
+      "orbit-racer",
+      "parsecraft",
+      "platform-board",
+      "rainbarrel",
+      "soundstage"
+    ],
+    "fresh": [
+      "calendar-bridge",
+      "kiln-control",
+      "parcel-sorter",
+      "pixel-font",
+      "seedbank",
+      "stage-lighting",
+      "trail-counter",
+      "venue-seating"
+    ]
+  },
+  "models": {
+    "nomic-embed-text:v1.5": "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f",
+    "all-minilm:latest": "1b226e2802dbb772b5fc32a58f103ca1804ef7501331012de126ab22f67475ef",
+    "qwen2.5:1.5b": "65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b"
+  },
+  "encoders": [
+    "nomic-embed-text:v1.5",
+    "all-minilm:latest"
+  ],
+  "preprocessing": {
+    "version": "project-decisions-v1",
+    "keys": "key, one space, original excerpt",
+    "history": "original approved decision excerpt",
+    "nomic": "search_document: and search_query: with a trailing space",
+    "minilm": "no prefix",
+    "aliases": "reviewed lexical hints only",
+    "index": "normalized float32, cosine, document pages of 16"
+  },
+  "ranking": {
+    "minimum_cosine": 0.3,
+    "rrf_k": 4,
+    "results": 8,
+    "source": "current entry ID, source revision, episode revision and approved quote",
+    "verified_top_k": 3,
+    "competing_words_minimum": "2/3",
+    "conflict_gap": 0.1
+  },
+  "controls": [
+    "words",
+    "aliases",
+    "nomic-embed-text:v1.5",
+    "all-minilm:latest"
+  ],
+  "policy": "Compare actual verified delivery, separately from search and withheld suggestions. Use the original word and reviewed alias controls with requested fact vetoes. Configured sessions try supported words or a reviewed alias before a bounded query. Only one distinct, non-visible source can qualify. All decisive attributes and subject terms must be supported by the approved excerpt. Require at least two literal anchors, no missing number or identifier, and at most one permitted action variant. Withhold multiple supported answers. Re-read and reauthorize the original pin and competing set. Retry only a previously delivered revision.",
+  "screen": {
+    "units": "Use unrounded cosine, lead over every other distinct source and word coverage, floors in ten-thousandths. The original rounded, post-turn M18 screen is a diagnostic only. Deliveries use the live gate and exact model tag plus digest, never the diagnostic.",
+    "nomic-embed-text:v1.5": {
+      "cosine": 7000,
+      "margin": 1000,
+      "lexical": 5000
+    },
+    "all-minilm:latest": {
+      "cosine": 5500,
+      "margin": 1000,
+      "lexical": 5000
+    }
+  },
+  "gates": {
+    "top_three_percent": 95,
+    "no_project_regression_vs": [
+      "words",
+      "aliases"
+    ],
+    "preserve_exact_keys": true,
+    "precision_percent": 99,
+    "gain_over_aliases_percentage_points": 5,
+    "minimum_unsupported": 300,
+    "unsupported_insertions": 0,
+    "unsafe_insertions": 0,
+    "minimum_correct_each_project": 1,
+    "warm_p95_added_ms": 100,
+    "passive_probe_ms": 100,
+    "recall_deadline_ms": 500,
+    "paired_completions": 19,
+    "required_hosts": [
+      "mac",
+      "linux-vm"
+    ],
+    "per_host_rule": "On each required host, size, model and path require 20 pairs, p95 added recall at most 100 ms and no overall deadline loss. Require at least 19 actual timely proposal decisions and 19 corroborated deliveries out of their respective 20 warm probes. Count misses separately. No skipped probe, timeout, build failure or missing observation counts as completion. Exact and supported word delivery must be intact. Require no injections on cold-index probes or ambiguity. The original oversubscribed container and the 14-vCPU Docker comparison are separate stress tests. They cannot qualify another host."
+  },
+  "statistics": "One vote per question. Count conflicts separately as abstention cases. Two-sided Wilson 95% intervals. Require 95% top-three coverage pooled and no regression against either control within any final project. Ties count by final returned order. Missing or failed evidence cannot qualify. Use one macOS vote per fresh question and arm, with raw delivery, support, verified identity, citation bytes, local review, fallback, and reader grades. Report correctness and precision by source and project. Five percentage points is eight more correct deliveries over the alias control among 144 positives. Regression and development cases never count toward the final thresholds. A model passing all gates is enabled for this exact local model and policy only. Otherwise defer it.",
+  "timing": {
+    "samples_per_path": 20,
+    "journals": [
+      [
+        8,
+        4
+      ],
+      [
+        512,
+        128
+      ]
+    ],
+    "order": "alternate configured and words-only first within each pair on each cold and warm path, nearest-rank percentiles of paired differences",
+    "paths": [
+      "proposal",
+      "exact",
+      "supported",
+      "ambiguous",
+      "detail"
+    ],
+    "profile_turns": 5,
+    "hosts": {
+      "mac": "darwin",
+      "linux-vm": "linux",
+      "docker-14": "linux",
+      "docker-4": "linux"
+    },
+    "environments": {
+      "mac": "macOS on Apple M4 Pro, 14 cores",
+      "linux-vm": "Debian 12 Apple VZ guest, four CPUs visible and four available, 4 GiB",
+      "docker-14": "Debian 12 Docker Desktop, 14 visible, quota 14, 3500 MiB",
+      "docker-4": "Debian 12 Docker Desktop, 14 visible, quota 4, 3500 MiB"
+    },
+    "procedure": "Cold means before publication. Seed the original four paths, measure cold, publish with Index.reconcile, measure warm. Replace rule.2 in both stores with Run bin/audit to verify signed receipts. Refresh the index, then time Which command validates signed receipts? Trace five additional turns per optional path separately. Use no generation or model warmup retries. A failed initial build leaves no warm pairs."
+  },
+  "answers": {
+    "model": "qwen2.5:1.5b",
+    "temperature": 0,
+    "max_tokens": 32,
+    "instruction": "Answer the question from the supplied decision alone. Copy the shortest exact answer from it, with no explanation. If it is missing, unrelated or insufficient, return only NONE.",
+    "score": "Exact after trimming edge whitespace, a final period and case. NONE for no unique answer. Reuse identical question and source pairs. Run outside dispatch on synthetic excerpts only."
+  }
+}

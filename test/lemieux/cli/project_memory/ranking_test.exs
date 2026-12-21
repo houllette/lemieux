@@ -316,4 +316,22 @@ defmodule Lemieux.CLI.ProjectMemory.RankingTest do
 
     %{c.encoder | embedder: embedder}
   end
+
+  test "plain project search shows a shared quote once and preserves distinct originals", c do
+    text = "Use quartz for press exports."
+    {origin, entry, _, _} = event = source(text)
+    {:ok, _} = Episodes.put(c.grant, %{id: "origin"}, [event])
+    {:ok, _} = Storage.put({:project, c.dir}, origin, entry, "copy", text)
+    {:ok, _} = Episodes.put(c.grant, %{id: "other"}, [source(text, 2)])
+
+    action = {:agent_memory_search, "project", "quartz"}
+    assert {:ok, json} = AgentMemory.manage({:project, c.dir}, action, :json)
+    assert [first, second] = JSON.decode!(json)
+    assert first["key"] == "copy"
+    assert first["entry_id"] == entry.id
+    assert second["key"] == "@other"
+    refute second["entry_id"] == entry.id
+    assert second["excerpt"] == first["excerpt"]
+    refute_received {:query, _}
+  end
 end

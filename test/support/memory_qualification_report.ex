@@ -8,20 +8,21 @@ defmodule LemieuxTest.MemoryQualification.Report do
   @dir Path.expand("../fixtures/memory_qualification", __DIR__)
   @policies [:delivered, :candidate, :screened]
 
-  @spec read() :: map()
-  def read do
-    bytes = File.read!(Path.join(@dir, "protocol.json"))
+  @recheck Path.expand("../fixtures/memory_recheck", __DIR__)
+
+  @spec read(suite :: :original | :recheck | :regression) :: map()
+  def read(suite \\ :original) do
+    dir = if suite == :original, do: @dir, else: @recheck
+    bytes = File.read!(Path.join(dir, "protocol.json"))
     plan = JSON.decode!(bytes)
-    protocol = Contract.sha256(bytes)
-    projects = Map.new(Corpus.projects("final"), &{&1.name, &1})
-    answers = load("answers", "answers", protocol, plan)
-    accuracy = load("requests", "final", protocol, plan)
-    timing = load("timing", "timing", protocol, plan)
+    lock = %{dir: dir, digest: Contract.sha256(bytes), plan: plan}
+    split = if suite == :recheck, do: "fresh", else: "final"
+    projects = Map.new(Corpus.projects(split), &{&1.name, &1})
+    {accuracy, marks, timing} = data(suite, lock, projects)
+
     arms = ["words", "aliases" | plan["encoders"]]
     expected = for arm <- arms, project <- Map.keys(projects), do: {arm, project}
     true = Enum.sort(expected) == Enum.sort(Enum.map(accuracy, &{&1["arm"], &1["project"]}))
-    true = Enum.sort(Map.keys(projects)) == Enum.sort(Enum.map(answers, & &1["project"]))
-    marks = Map.new(answers, &answer_rows(&1, projects, plan))
     rows = Enum.flat_map(accuracy, &trials(&1, projects, marks, plan))
 
     %{
@@ -29,13 +30,22 @@ defmodule LemieuxTest.MemoryQualification.Report do
       projects: group(rows, :project),
       sources: group(rows, :source),
       timings: Enum.flat_map(timing, &times/1),
-      builds: Enum.map(timing, &Map.take(&1, ~w(arm platform history keys build))),
+      builds: Enum.map(timing, &Map.take(&1, ~w(arm platform runner history keys build update))),
       work: accuracy |> Enum.group_by(& &1["arm"]) |> Map.new(&aggregate/1)
     }
   end
 
-  defp load(name, stage, digest, plan) do
-    for line <- File.stream!(Path.join(@dir, name <> ".jsonl")) do
+  defp data(:regression, lock, _), do: {load(lock, "regression", "regression"), nil, []}
+
+  defp data(_, lock, projects) do
+    answers = load(lock, "answers", "answers")
+    true = Enum.sort(Map.keys(projects)) == Enum.sort(Enum.map(answers, & &1["project"]))
+    marks = Map.new(answers, &answer_rows(&1, projects, lock.plan))
+    {load(lock, "requests", "final"), marks, load(lock, "timing", "timing")}
+  end
+
+  defp load(%{dir: dir, digest: digest, plan: plan}, name, stage) do
+    for line <- File.stream!(Path.join(dir, name <> ".jsonl")) do
       %{"stage" => ^stage, "protocol" => ^digest, "arm" => model, "digest" => id} =
         data =
         JSON.decode!(line)
@@ -91,13 +101,16 @@ defmodule LemieuxTest.MemoryQualification.Report do
         screened: Trial.score(%{row | delivered: screened}, :delivered)
       }
 
-      readings = %{
-        none: Map.fetch!(grades, nil),
-        oracle: Map.fetch!(grades, oracle),
-        delivered: Map.fetch!(grades, row.delivered),
-        candidate: Map.fetch!(grades, candidate),
-        screened: Map.fetch!(grades, screened)
-      }
+      readings =
+        if grades do
+          %{
+            none: Map.fetch!(grades, nil),
+            oracle: Map.fetch!(grades, oracle),
+            delivered: Map.fetch!(grades, row.delivered),
+            candidate: Map.fetch!(grades, candidate),
+            screened: Map.fetch!(grades, screened)
+          }
+        end
 
       Map.merge(row, %{
         project: project.name,
@@ -143,9 +156,13 @@ defmodule LemieuxTest.MemoryQualification.Report do
       search_us: percentiles(Enum.map(rows, & &1.search_us)),
       passive_us: percentiles(Enum.map(rows, & &1.passive_us)),
       automatic: Map.new(@policies, &{&1, delivery(rows, &1)}),
-      answers: Map.new([:none, :oracle | @policies], &{&1, answers(rows, &1)})
+      decisions: Enum.frequencies_by(rows, &(&1[:support] || &1.semantic || &1.outcome)),
+      answers: readings(rows)
     }
   end
+
+  defp readings([%{readings: nil} | _]), do: %{}
+  defp readings(rows), do: Map.new([:none, :oracle | @policies], &{&1, answers(rows, &1)})
 
   defp delivery(rows, policy) do
     count = Enum.frequencies_by(rows, & &1.scores[policy])
@@ -184,6 +201,9 @@ defmodule LemieuxTest.MemoryQualification.Report do
       %{
         arm: run["arm"],
         platform: run["platform"],
+        runner: run["runner"],
+        outcomes: Enum.frequencies_by(pairs, &timing_outcome/1),
+        slowest_added_us: Enum.max(delta),
         phase: phase,
         path: path,
         records: run["history"] + run["keys"],
@@ -196,10 +216,17 @@ defmodule LemieuxTest.MemoryQualification.Report do
         configured_us: percentiles(local),
         added_us: percentiles(delta),
         probes_timed_out: Enum.count(pairs, fn [_, v] -> List.last(v) == "timeout" end),
-        missed_deadline: Enum.count(pairs, fn [_, v] -> Enum.at(v, 3) == "timeout" end)
+        missed_deadline: Enum.count(pairs, &missed_deadline?/1)
       }
     end
   end
+
+  defp missed_deadline?(pair) do
+    Enum.any?(pair, fn turn -> hd(turn) > 500_000 or Enum.at(turn, 3) == "timeout" end)
+  end
+
+  defp timing_outcome([_, [_, _, _, outcome, support, probe]]), do: probe || support || outcome
+  defp timing_outcome([_, [_, _, _, outcome, probe]]), do: probe || outcome
 
   defp percentiles(values) do
     sorted = Enum.sort(values)

@@ -1,7 +1,7 @@
 defmodule Lemieux.CLI.ProjectMemory.Status do
   @moduledoc false
 
-  alias Lemieux.CLI.ProjectMemory.{Capture, Encoder, Index, Snapshot, Vectors}
+  alias Lemieux.CLI.ProjectMemory.{Capture, Corroboration, Encoder, Index, Snapshot, Vectors}
   alias Lemieux.Embeddings
 
   # The file can be valid for a different model, consent epoch or set
@@ -59,6 +59,7 @@ defmodule Lemieux.CLI.ProjectMemory.Status do
 
             describe(encoder, state, count, indexed, reason, Index.building?(directory))
             |> Map.put("model_digest", digest)
+            |> semantic_status(encoder, digest)
 
           _ ->
             unavailable(encoder, count, "model_unavailable")
@@ -67,6 +68,14 @@ defmodule Lemieux.CLI.ProjectMemory.Status do
       with :ok <- Snapshot.check(snapshot), do: {:ok, result}
     end
   end
+
+  defp semantic_status(%{"state" => "ready"} = status, encoder, digest) do
+    if Corroboration.enabled?(encoder, digest),
+      do: Map.put(status, "semantic", "corroborated"),
+      else: status
+  end
+
+  defp semantic_status(status, _, _), do: status
 
   defp classify(:invalid, _, _), do: {"invalid", 0, "invalid_index"}
   defp classify(:missing, _, %{docs: docs}) when map_size(docs) == 0, do: {"empty", 0, nil}
@@ -123,9 +132,16 @@ defmodule Lemieux.CLI.ProjectMemory.Status do
           " · #{status["indexed"]} of #{status["eligible"]} indexed · #{status["pending"]} pending"
 
     automatic =
-      if status["semantic"] == "review_only",
-        do: "supported quotes · semantic matches for local review",
-        else: "words"
+      case status["semantic"] do
+        "corroborated" ->
+          "supported quotes · verified paraphrases · other matches for local review"
+
+        "review_only" ->
+          "supported quotes · semantic matches for local review"
+
+        _ ->
+          "words"
+      end
 
     [
       "Search · #{choice} · explicit #{status["effective"]}",
