@@ -333,6 +333,81 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     refute input(List.last(Scripted.requests(p))) =~ @decision
   end
 
+  test "a visible project decision can block an older key without being inserted again", c do
+    command(c, ["enable"])
+    {session, provider} = start(c, List.duplicate(Scripted.complete("ok"), 3))
+    say(session, "Project decision: " <> @decision)
+    old = "Use A4 paper for parcel labels."
+    command(c, ["set", "paper.size", old])
+    say(session, "Parcel labels paper?")
+    current = List.last(Scripted.requests(provider))
+    assert [] == injected(current)
+    assert input(current) =~ @decision
+    refute input(current) =~ old
+
+    assert {:ok, _} = Session.clear(session)
+    say(session, "Parcel labels paper?")
+    after_clear = List.last(Scripted.requests(provider))
+    assert [key] = injected(after_clear)
+    assert key =~ old
+    refute input(after_clear) =~ @decision
+  end
+
+  test "an exact key is still usable when a topic would select conflicting project evidence", c do
+    command(c, ["enable"])
+    {writer, _} = start(c, [Scripted.complete("ok")])
+    say(writer, "Project decision: " <> @decision)
+    other = "Use A4 paper for parcel labels."
+    key = command(c, ["set", "paper.size", other])
+    {reader, provider} = start(c, List.duplicate(Scripted.complete("ok"), 3))
+
+    say(reader, "Parcel labels paper?")
+    assert [first] = Scripted.requests(provider)
+    assert [] == injected(first)
+    assert slash(reader, "why") =~ "conflict"
+    assert slash(reader, "why") =~ "search project"
+    results = command(c, ["search", "parcel labels"])
+    assert Enum.sort(Enum.map(results, & &1["excerpt"])) == Enum.sort([@decision, other])
+
+    say(reader, "paper.size")
+    assert [explicit] = injected(List.last(Scripted.requests(provider)))
+    assert explicit =~ other
+    command(c, ["forget", "paper.size", key["entry_id"]])
+    say(reader, "Parcel labels paper?")
+    assert [current] = injected(List.last(Scripted.requests(provider)))
+    assert current =~ @decision
+    refute current =~ other
+  end
+
+  test "ambiguous project keys cannot become a miss that falls through to history", c do
+    command(c, ["enable"])
+    {writer, _} = start(c, [Scripted.complete("ok")])
+    say(writer, "Project decision: " <> @decision)
+    command(c, ["set", "one", "Use A4 paper for parcel labels."])
+    command(c, ["set", "two", "Use A5 paper for parcel labels."])
+
+    {reader, provider} = start(c, [Scripted.complete("ok")])
+    say(reader, "Parcel labels paper?")
+    assert [request] = Scripted.requests(provider)
+    assert [] == injected(request)
+  end
+
+  test "a tie inside history cannot leave a conflicting project key as the only match", c do
+    command(c, ["enable"])
+
+    for decision <- [@decision, "Use A5 paper for parcel labels."] do
+      {writer, _} = start(c, [Scripted.complete("ok")])
+      say(writer, "Project decision: " <> decision)
+    end
+
+    command(c, ["set", "one", "Use A4 paper for parcel labels."])
+
+    {reader, provider} = start(c, [Scripted.complete("ok")])
+    say(reader, "Parcel labels paper?")
+    assert [request] = Scripted.requests(provider)
+    assert [] == injected(request)
+  end
+
   test "one project grant survives restart, a correction and a withdrawal in another terminal",
        c do
     {old, _} = start(c, [Scripted.complete("ok")])

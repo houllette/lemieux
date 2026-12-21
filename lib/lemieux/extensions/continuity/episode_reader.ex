@@ -59,6 +59,26 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
     %EpisodeTool{operation: operation, config: Map.merge(config, sources)}
   end
 
+  @spec uncontested(text :: String.t(), context :: map(), policy :: map()) ::
+          :ok | :deny | {:error, term()}
+  def uncontested(text, ctx, policy) do
+    query = %{text: text}
+    args = EpisodeTool.arguments(query)
+
+    with true <- Retrieval.permitted?(tool(policy, :search), args, ctx),
+         {:ok, grant} <- reader(policy.episodes.reader, ctx.session_id),
+         # A visible decision can veto a competing quote without becoming
+         # eligible for automatic insertion. A clear removes that veto.
+         eligible = earlier(grant, checkpoints(ctx, policy), policy.visible),
+         {:ok, []} <- search(eligible, query, policy) do
+      :ok
+    else
+      {:ok, _} -> {:error, :conflict}
+      false -> :deny
+      error -> error
+    end
+  end
+
   @spec select(intent :: term(), context :: map(), policy :: map(), namespace :: String.t()) ::
           term()
   def select(:explicit, ctx, policy, _) do
@@ -186,7 +206,9 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
   # Same-session evidence still needs proof of a real cut. A child cannot
   # bypass that check by treating a copied prefix as an independent origin.
   @spec earlier(grant :: Episodes.t(), context :: map()) :: Episodes.t()
-  def earlier(grant, ctx) do
+  def earlier(grant, ctx), do: earlier(grant, ctx, MapSet.new())
+
+  defp earlier(grant, ctx, visible) do
     excluded = MapSet.new(Session.fork_origins(ctx.session))
     local? = ctx[:local_checkpoints] == true
     session = ctx.session
@@ -204,7 +226,8 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
                 grant.authorize.(:read, pin)
 
               local? and pin["event"] == "decision" and
-                  Session.summarized_entry_ids(session, [pin["entry_id"]]) == [pin["entry_id"]] ->
+                  (MapSet.member?(visible, pin["entry_id"]) or
+                     Session.summarized_entry_ids(session, [pin["entry_id"]]) == [pin["entry_id"]]) ->
                 grant.authorize.(:read, pin)
 
               true ->

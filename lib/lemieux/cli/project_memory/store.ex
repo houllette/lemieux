@@ -127,7 +127,7 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
   def search(policy, access, query) do
     read(policy, access.scope, :existing, fn catalog ->
       rows = Catalog.candidates(with_runners(catalog, query), access.binding, query)
-      {:ok, Query.select(rows, query, access.permit)}
+      Query.resolve(rows, query, access.permit)
     end)
   end
 

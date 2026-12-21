@@ -4,7 +4,7 @@ defmodule Lemieux.Extensions.Continuity.LocalFocus do
   alias Lemieux.Extensions.AgentMemory.Tool
   alias Lemieux.Extensions.Retrieval
   alias Lemieux.Memory
-  alias Lemieux.Memory.{Focus, Search}
+  alias Lemieux.Memory.Focus
   alias Lemieux.Session
 
   # Rank in the same bounded worker as the final read. Filter denied keys
@@ -50,13 +50,25 @@ defmodule Lemieux.Extensions.Continuity.LocalFocus do
     grant = Tool.search_grant(tool, Tool.durable(tool), "project", ctx)
 
     with true <- Retrieval.permitted?(tool, args, ctx),
-         {:ok, rows} <- Search.select(grant, query, [min_score: 1.0], :automatic),
-         {:ok, keys, versions} <- Retrieval.pins(rows) do
+         {:ok, rows} <- Memory.list(grant),
+         {:ok, row} <- project_decision(rows, query),
+         {:ok, keys, versions} <- Retrieval.pins([row]) do
       {:ok, keys, versions, %{project: grant, via: "project"}}
     else
-      :skip -> {:episodes, %{text: query}}
+      :miss -> {:episodes, %{text: query}}
+      :skip -> {:error, :conflict}
       false -> :deny
       error -> error
+    end
+  end
+
+  defp project_decision(rows, query) do
+    exact = query |> String.trim() |> String.downcase()
+    decisions = Enum.filter(rows, &(&1["kind"] == "decision"))
+
+    case Enum.find(decisions, &(&1["key"] == exact)) do
+      nil -> Focus.choose(decisions, query)
+      row -> {:ok, row}
     end
   end
 end

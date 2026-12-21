@@ -241,6 +241,13 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
       nil ->
         {:ok, %{"why" => "No recall attempted."}}
 
+      %{"delivered" => false, "outcome" => "conflict"} ->
+        {:ok,
+         %{
+           "why" =>
+             "No evidence added (conflict). Use /agent-memory search project QUERY to compare matching records."
+         }}
+
       %{"delivered" => false, "outcome" => outcome} ->
         {:ok, %{"why" => "No evidence added (#{outcome})."}}
 

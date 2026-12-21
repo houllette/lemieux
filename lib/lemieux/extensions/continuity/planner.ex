@@ -102,7 +102,9 @@ defmodule Lemieux.Extensions.Continuity.Planner do
       max_bytes: policy.max_bytes,
       timeout_ms: policy.timeout_ms,
       bind: fn context -> bind(context, policy, offered) end,
-      select: fn _, context -> select(episodes, query, context, policy) end,
+      select: fn _, context ->
+        select(episodes, query, context, Map.put(policy, :visible, visible))
+      end,
       authorize: fn context -> grant(context, policy) end,
       lookup: reader
     )
@@ -203,7 +205,9 @@ defmodule Lemieux.Extensions.Continuity.Planner do
         EpisodeReader.select(filters, ctx, policy, @namespace)
 
       {:ok, keys, pins, %{project: _}} = result when policy.focus == :local ->
-        check_project(ctx, keys, pins, result)
+        with :ok <- check_project(ctx, keys, pins),
+             :ok <- unambiguous(episodes, input, keys, ctx, policy),
+             do: result
 
       {:ok, _, _, _} ->
         :skip
@@ -213,10 +217,23 @@ defmodule Lemieux.Extensions.Continuity.Planner do
     end
   end
 
-  defp check_project(ctx, keys, pins, result) do
+  defp check_project(ctx, keys, pins) do
     if ctx.retry && Retrieval.previous(ctx, @namespace) != {:ok, keys, pins},
       do: {:error, :stale},
-      else: result
+      else: :ok
+  end
+
+  # Only a literal key disambiguates two authorized project sources.
+  # A topic may have plausible matches in both keys and captured history.
+  # A retry still has to prove that the previous key is uncontested.
+  defp unambiguous(:follow_up, _, _, _, _), do: :skip
+  defp unambiguous(:removed, _, _, _, _), do: :deny
+  defp unambiguous(:disabled, _, _, _, _), do: :ok
+
+  defp unambiguous(:available, {:ok, query}, [key], ctx, policy) do
+    if EpisodeReader.automatic?(policy.episodes) and String.downcase(String.trim(query)) != key,
+      do: EpisodeReader.uncontested(query, ctx, policy),
+      else: :ok
   end
 
   defp focus({:notification, event}, bound, policy, _) do

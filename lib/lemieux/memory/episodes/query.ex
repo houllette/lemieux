@@ -126,6 +126,17 @@ defmodule Lemieux.Memory.Episodes.Query do
   # A derived hint can influence ranking only under all of its source grants.
   @spec select(candidates :: [map()], query :: map(), permit :: (map() -> boolean())) :: [map()]
   def select(candidates, q, permit) do
+    case resolve(candidates, q, permit) do
+      {:ok, pins} -> pins
+      {:error, :conflict} -> []
+    end
+  end
+
+  # The local project host combines two record formats. A tie in one
+  # cannot count as a miss and silently elect a record in the other.
+  @spec resolve(candidates :: [map()], query :: map(), permit :: (map() -> boolean())) ::
+          {:ok, [map()]} | {:error, :conflict}
+  def resolve(candidates, q, permit) do
     candidates
     |> Enum.filter(&permit.(&1.pin))
     |> Enum.map(&score(&1, q, permit))
@@ -133,11 +144,14 @@ defmodule Lemieux.Memory.Episodes.Query do
     |> Enum.sort_by(fn {score, row} -> {-score, -row.time, row.pin["episode_id"], row.offset} end)
     |> choose(q)
     |> limit(q)
-    |> Enum.map(fn {_, row} -> row.pin end)
   end
 
-  defp limit(rows, %{mode: :automatic, limit: limit}) when length(rows) > limit, do: []
-  defp limit(rows, q), do: Enum.take(rows, q.limit)
+  defp limit(:conflict, _), do: {:error, :conflict}
+
+  defp limit(rows, %{mode: :automatic, limit: limit}) when length(rows) > limit,
+    do: {:error, :conflict}
+
+  defp limit(rows, q), do: {:ok, Enum.map(Enum.take(rows, q.limit), fn {_, row} -> row.pin end)}
 
   defp score(row, %{text: nil}, _), do: {1.0, row}
 
@@ -165,14 +179,19 @@ defmodule Lemieux.Memory.Episodes.Query do
     weak = q.text != nil and (not Focus.eligible?(q.text) or length(q.words) < 2 or best < 2 / 3)
     tied = other != nil and best - elem(other, 0) < 0.1
 
-    if weak or tied do
-      []
-    else
-      rows
-      |> Enum.filter(fn {score, row} ->
-        row.pin["episode_revision"] == first.pin["episode_revision"] and score >= 2 / 3
-      end)
-      |> Enum.sort_by(fn {_, row} -> row.offset end)
+    cond do
+      weak ->
+        []
+
+      tied ->
+        :conflict
+
+      true ->
+        rows
+        |> Enum.filter(fn {score, row} ->
+          row.pin["episode_revision"] == first.pin["episode_revision"] and score >= 2 / 3
+        end)
+        |> Enum.sort_by(fn {_, row} -> row.offset end)
     end
   end
 end

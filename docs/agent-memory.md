@@ -206,7 +206,15 @@ measurements, exceptions, live status or a different scope. It can still
 miss a paraphrase or retrieve a related fact that fails to answer the
 question. Use the original source to check.
 
-Enrolled projects check words automatically. For a run with explicit
+Enrolled projects check words automatically. When the same topic matches
+a project key and captured history, the terminal withholds both. A tie
+within either store also blocks automatic selection. Check
+`/agent-memory why`, compare the sources with `/agent-memory search project QUERY`
+and correct or forget the outdated record. Naming the exact key still
+selects that key. A project decision already visible in this conversation
+can block a competing key without being quoted again.
+
+For a run with explicit
 `--agent-memory project`, enable passive key retrieval with
 `--memory-auto`. It looks for one unambiguous decision using the current
 user's words. Exact recall flags and missing session decisions take
