@@ -13,7 +13,9 @@ defmodule QualifyMemory do
   alias LemieuxTest.RecallEvaluation
   alias LemieuxTest.RecallFixtures, as: Fixture
 
-  @revision List.first(System.argv()) == "--recheck"
+  @shipped List.first(System.argv()) == "--shipped"
+  @candidate List.first(System.argv()) == "--recheck"
+  @revision @shipped or @candidate
   @suite if(@revision, do: "memory_recheck", else: "memory_qualification")
   @dir Path.expand("../test/fixtures/" <> @suite, __DIR__)
   @protocol File.read!(Path.join(@dir, "protocol.json"))
@@ -25,7 +27,9 @@ defmodule QualifyMemory do
     {:ok, sup} = Lemieux.Supervisor.start_link(name: QualificationRuntime)
 
     try do
-      execute(if(@revision, do: tl(args), else: args))
+      args = if @revision, do: tl(args), else: args
+      if @shipped, do: true = hd(args) in ["development", "regression", "final"]
+      execute(args)
       :ok
     after
       Supervisor.stop(sup)
@@ -103,7 +107,12 @@ defmodule QualifyMemory do
     try do
       File.chmod!(tmp, 0o700)
       {opts, calls} = Qualification.instrument(arm, factory)
-      opts = if @revision, do: Keyword.update!(opts, :factory, &Candidate.factory/1), else: opts
+
+      opts =
+        if @candidate,
+          do: Keyword.update!(opts, :factory, &Candidate.factory/1),
+          else: opts
+
       work.(Fixture.workspace(tmp, QualificationRuntime, opts), calls)
     after
       File.rm_rf!(tmp)
@@ -122,10 +131,33 @@ defmodule QualifyMemory do
 
     for project <- Corpus.projects(cohort) do
       workspace(arm, factory, fn c, calls ->
-        result = Qualification.run(c, project, arm, calls)
-        print(split, arm, Qualification.pack(result))
+        record(Qualification.run(c, project, arm, calls), split, arm)
       end)
     end
+  end
+
+  defp record(result, split, arm) do
+    if @shipped,
+      do: print("shipped-" <> split, arm, deliveries(result)),
+      else: print(split, arm, Qualification.pack(result))
+  end
+
+  # These are post-decision regressions on already published questions.
+  # Keep one compact record per project, separate from the locked votes.
+  defp deliveries(result) do
+    rows = result.cases
+
+    %{
+      project: result.project,
+      corpus: result.corpus,
+      count: length(rows),
+      top3: Enum.count(rows, &(&1.rank in 1..3)),
+      timeouts: Enum.count(rows, &(&1.semantic == "timeout" or &1.outcome == "timeout")),
+      bytes: Enum.sum(Enum.map(rows, & &1.bytes)),
+      delivered: for(r <- rows, r.delivered, into: %{}, do: {r.id, r.delivered}),
+      proposed: for(r <- rows, r.proposed, into: %{}, do: {r.id, r.proposed}),
+      outcomes: Enum.frequencies_by(rows, &(&1.support || &1.semantic || &1.outcome))
+    }
   end
 
   # The replay keeps the original four paths. The revised run also

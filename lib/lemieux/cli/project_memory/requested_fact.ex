@@ -21,11 +21,50 @@ defmodule Lemieux.CLI.ProjectMemory.RequestedFact do
   @date ~r/\b(?:\d{4}-\d\d-\d\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+\d{1,2})\b/iu
   @time ~r/\b(?:midnight|noon|[0-2]?\d:\d\d|[ap]m|utc|(?:mon|tues|wednes|thurs|fri|satur|sun)days?)\b/iu
 
+  @predicate ~r/^\s*(?:can|could|will|would|may|must|is|are|was|were|did|do|does|has|have|how does)\b/iu
+  @name ~r/^\s*(?:which|what)(?: is| are)?\b.*\b(?:name|title|identifier|label)s?\s*\??\s*$/iu
+  @scale ~r/^\s*(?:how (?:thick|thin|wide|tall|deep)|(?:which|what)(?: is| are)?(?: the)? (?:dimensions?|width|height|depth|thickness))\b/iu
+  @length ~r/\b\d+(?:\.\d+)?\s*(?:[cmkµ]?m|in|ft|px|pt|[cd]?pi|pixels?|points?|feet|inch(?:es)?|(?:milli|centi|kilo)?met(?:er|re)s?)\b|\b\d+\s*[x×]\s*\d+\b/iu
+  @volume ~r/^\s*(?:how loud|(?:what|which)(?: is)?(?: the)? (?:volume level|loudness))\b/iu
+  @level ~r/\b(?:\d+(?:\.\d+)?\s*(?:dB[A-Z]?|decibels?)|loud|quiet|soft|silent)\b/iu
+  @rate ~r/^\s*(?:at )?(?:which|what)(?: is)?(?: the)? (?:rate|frequency)\b/iu
+  @ratio ~r/\b\d+(?:\.\d+)?\s*(?:%|(?:percent|[kmgt]?Hz|fps|[kmgt]?bps|per\s+\w+)\b|\/\w+)/iu
+  @schema ~r/\bschema\b/iu
+  @shape ~r/\bschema\s+(?:is|has|contains|requires|includes|defines|uses)\s+\S+|(?:fields?|schema):\s+\S+|\{[^{}]+:[^{}]+\}/iu
+
   @spec supported?(row :: map(), question :: String.t()) :: boolean()
   def supported?(row, question) do
     literal = row["kind"] == "decision" and String.downcase(String.trim(question)) == row["key"]
-    literal or covered?(question, row["excerpt"])
+    literal or (covered?(question, row["excerpt"]) and subject?(row, question))
   end
+
+  # A closed question asks whether a specific predicate holds. Losing
+  # even one qualifier (who can use the feature, whether it is async)
+  # can turn the answer into a claim the source never made. A key may
+  # locate a decision, but cannot cover one gap and hide a second one.
+  defp subject?(%{"excerpt" => quote} = row, question) do
+    missing = Terms.query(question) -- Terms.document(quote)
+    details = missing -- ~w(can could will would may must please use each s)
+    label = Terms.document(row["key"] || "")
+
+    cond do
+      Regex.match?(@predicate, question) -> predicate?(details, question)
+      Regex.match?(@name, question) -> details -- ~w(name title identifier label) == []
+      row["kind"] != "decision" -> true
+      true -> (details -- label) in [details, []]
+    end
+  end
+
+  defp predicate?([], _), do: true
+
+  # In "how does f handle X?" the operation on X is the answer. A
+  # condition on X still needs literal evidence.
+  defp predicate?(["handle"], question), do: Regex.match?(~r/^\s*how does\b/iu, question)
+
+  defp predicate?([word], question) when word in ~w(accept support take),
+    do: flags(question) != [] or Regex.match?(@dry, question)
+
+  defp predicate?(_, _), do: false
 
   @spec covered?(question :: String.t(), quote :: String.t()) :: boolean()
   def covered?(question, quote) do
@@ -63,6 +102,10 @@ defmodule Lemieux.CLI.ProjectMemory.RequestedFact do
 
   defp requirements(text) do
     for {request, evidence} <- [
+          {@scale, [@length]},
+          {@volume, [@level]},
+          {@rate, [@ratio]},
+          {@schema, [@shape]},
           {@dry, [@dry]},
           {@switch, [@flag, ~r/\b(?:takes?|accepts?|supports?) no (?:flags|options)\b/iu]},
           {@arguments, [@signature]},

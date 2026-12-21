@@ -2,7 +2,9 @@ defmodule Lemieux.CLI.ProjectMemory.RequestedFactTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.CLI.ProjectMemory
+  alias Lemieux.CLI.ProjectMemory.RequestedFact
   alias Lemieux.Conversation.Command.AgentMemory
+  alias LemieuxTest.MemoryQualification
   alias LemieuxTest.RankingFixtures, as: Corpus
   alias LemieuxTest.RecallEvaluation, as: Evaluation
   alias LemieuxTest.RecallFixtures, as: Fixture
@@ -128,7 +130,6 @@ defmodule Lemieux.CLI.ProjectMemory.RequestedFactTest do
   end
 
   test "detail words in a subject are distinct from requesting that detail" do
-    alias Lemieux.CLI.ProjectMemory.RequestedFact
     assert RequestedFact.covered?("location privacy", "Strip GPS metadata.")
     assert RequestedFact.covered?("Which printing color?", "Use quartz for press exports.")
     assert RequestedFact.covered?("Safety track format?", "The recorder writes FLAC.")
@@ -175,6 +176,62 @@ defmodule Lemieux.CLI.ProjectMemory.RequestedFactTest do
       {context, truth} = setup_project(c, project, false, mode)
       trials = Enum.map(queries, &Evaluation.trial(context, project, truth, &1))
       assert Enum.map(trials, & &1.delivery) == [:abstain, :abstain, :abstain, :abstain, :correct]
+    end
+  end
+
+  @tag timeout: :timer.minutes(3)
+  test "every unsupported word insertion from the second trial stays out of dispatch", c do
+    # The untouched archive is evidence of errors discovered in this run.
+    # Once seen, those questions are regressions only.
+    projects = Corpus.projects("fresh")
+
+    errors =
+      for line <-
+            File.stream!(Path.expand("../../../fixtures/memory_recheck/requests.jsonl", __DIR__)),
+          record = JSON.decode!(line),
+          record["arm"] == "aliases",
+          project = Enum.find(projects, &(&1.name == record["project"])),
+          row <- MemoryQualification.unpack(record, project),
+          row.delivery == :wrong,
+          do: {project.name, row.id}
+
+    assert length(errors) == 13
+
+    for project <- projects,
+        questions = Enum.filter(project.questions, &({project.name, hd(&1)} in errors)),
+        questions != [] do
+      {context, truth} = setup_project(c, project, true, nil)
+
+      for [id, text, _] = q <- questions do
+        trial = Evaluation.trial(context, project, truth, q)
+
+        assert match?(%{delivery: :abstain, bytes: 0, receipt: nil}, trial),
+               inspect({project.name, id, text, trial})
+      end
+    end
+  end
+
+  test "a subject can share the right words while its qualifier or measurement is missing" do
+    for {question, missing, present} <- [
+          {"Is buildLedger async?", "buildLedger writes a ledger.", "buildLedger is async."},
+          {"Can guests use the team dashboard?", "Use the team dashboard for internal reports.",
+           "Guests can use the team dashboard."},
+          {"How does syncLedger handle invalid pages?", "syncLedger handles pages.",
+           "syncLedger handles invalid pages by skipping them."},
+          {"How wide should chapter dividers be?", "Draw chapter dividers in teal.",
+           "Draw chapter dividers 3 mm wide."},
+          {"What dimensions are chapter icons?", "Save chapter icons as SVG.",
+           "Draw chapter icons at 24 x 24 pixels."},
+          {"What rate do we pay on cash advances?", "Record cash advances in the ledger.",
+           "Pay 4.5% on cash advances."},
+          {"What is the testing queue name?", "Name the production queue main.",
+           "Name the testing queue integration."},
+          {"What is the delivery event schema?", "Save delivery events in a log.",
+           "The delivery event schema contains id and time."}
+        ] do
+      row = %{"kind" => "decision", "key" => "opaque"}
+      refute RequestedFact.supported?(Map.put(row, "excerpt", missing), question), question
+      assert RequestedFact.supported?(Map.put(row, "excerpt", present), question), question
     end
   end
 end
