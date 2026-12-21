@@ -213,7 +213,8 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   defp failure(:unsupported_platform),
     do: "Project memory needs macOS or Linux. On Windows, use lmx under WSL2."
 
-  defp failure(:conflict), do: "The saved entry changed. List it again before making a change."
+  defp failure(reason) when reason in [:conflict, :stale],
+    do: "The saved entry changed. List it again before making a change."
 
   defp failure(:invalid_correction),
     do: "A correction needs nonblank text of at most 512 UTF-8 bytes."

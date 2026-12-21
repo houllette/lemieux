@@ -238,7 +238,7 @@ defmodule Lemieux.Memory.Episodes.Journal do
     active = MapSet.new([@manifest, @marker | names(files)])
 
     entries
-    |> Enum.reject(&MapSet.member?(active, &1))
+    |> Enum.reject(&(MapSet.member?(active, &1) or JSONL.staged_lock?(journal.lock, &1)))
     |> Enum.reduce_while(:ok, fn name, _ ->
       with true <- Regex.match?(~r/\A[0-9a-f]{64}\.episode\z/, name),
            :ok <- remove(Path.join(journal.path, name)) do
