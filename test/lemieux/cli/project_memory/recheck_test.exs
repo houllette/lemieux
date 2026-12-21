@@ -12,6 +12,7 @@ defmodule Lemieux.CLI.ProjectMemory.RecheckTest do
   alias LemieuxTest.RecallFixtures
 
   @root Path.expand("../../../fixtures/memory_recheck", __DIR__)
+  @replay "296e2a5986f38045a38bb11438e85f4f7d50bb4cdefe07b4b3ba6c72b6056f43"
   @results "3227bd7223a10689dbfc19bf548171537060c29d780e71139f65e1d0d5d3a4f0"
   @manifest "f31645b4c80a50abcab9d751c4faba5def8c0b3e9d1e597b8488cc163984f518"
 
@@ -317,4 +318,48 @@ defmodule Lemieux.CLI.ProjectMemory.RecheckTest do
     do: row.configured_quotes == row.samples and row.words_quotes == row.samples
 
   defp enough_results?(row, _), do: row.words_quotes + row.configured_quotes == 0
+
+  test "the post-trial replay preserves supported quotes and ships no candidate-only insertions" do
+    assert Contract.sha256(read("shipped.jsonl")) == @replay
+
+    observed =
+      read("shipped.jsonl") |> String.split("\n", trim: true) |> Enum.map(&JSON.decode!/1)
+
+    assert length(observed) == 64
+    assert length(Enum.uniq_by(observed, &{&1["stage"], &1["arm"], &1["project"]})) == 64
+
+    for {split, stage, archive} <- [
+          {"fresh", "shipped-final", "requests.jsonl"},
+          {"final", "shipped-regression", "regression.jsonl"}
+        ] do
+      projects = Map.new(Corpus.projects(split), &{&1.name, &1})
+
+      for line <- File.stream!(Path.join(@root, archive)) do
+        trial = JSON.decode!(line)
+        project = Map.fetch!(projects, trial["project"])
+        key = {stage, trial["arm"], project.name}
+        [replay] = Enum.filter(observed, &({&1["stage"], &1["arm"], &1["project"]} == key))
+
+        assert Map.take(replay, ~w(corpus digest protocol)) ==
+                 Map.take(trial, ~w(corpus digest protocol))
+
+        assert replay["count"] == length(project.questions)
+        assert replay["timeouts"] == 0
+        assert replay["outcomes"]["corroborated"] == nil
+        rows = Trial.unpack(trial, project)
+        assert replay["top3"] >= Enum.count(rows, &(&1.rank in 1..3))
+        assert replay["delivered"] == supported_deliveries(rows)
+        assert MapSet.disjoint?(keys(replay["delivered"]), keys(replay["proposed"]))
+      end
+    end
+  end
+
+  defp keys(map), do: map |> Map.keys() |> MapSet.new()
+
+  defp supported_deliveries(rows) do
+    for row <- rows,
+        row.delivery == :correct and row.support != "corroborated",
+        into: %{},
+        do: {row.id, row.delivered}
+  end
 end

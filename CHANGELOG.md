@@ -9,6 +9,17 @@ API.
 
 ## Unreleased
 
+- [Automatic project recall](docs/agent-memory.md#automatic-project-recall)
+  checks the quotation for the requested detail, including arguments,
+  flags, output, paths and formats. Plain project search shows one result
+  for two routes to the same source. `/agent-memory why` distinguishes
+  an ineligible prompt (`unqualified`) from an unavailable service.
+  JSON clients matching exact outcome strings should accept this value.
+- [Full-journal measurements](docs/agent-memory.md#qualifying-automatic-quotes)
+  now count completed local lookups separately from timeouts. A second
+  trial found both local encoders useful for search. Neither qualified
+  for automatic insertion of semantic suggestions.
+
 - Check [local memory status and repair an index](docs/agent-memory.md#check-and-repair-the-index)
   with `lmx agent-memory status` and `lmx agent-memory reindex`. Configured
   status checks metadata without inference. Its JSON `memory_search.effective`

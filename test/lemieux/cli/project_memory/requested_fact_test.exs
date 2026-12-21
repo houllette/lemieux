@@ -111,12 +111,13 @@ defmodule Lemieux.CLI.ProjectMemory.RequestedFactTest do
     ]
 
     for {key, prompt, missing, supplied} <- pairs,
+        mode <- [nil, "auto"],
         {label, text, target} <- [
           {"incomplete", missing, nil},
           {"complete", supplied, key}
         ] do
       project = %{name: key <> label, records: [[key, text]]}
-      {context, truth} = setup_project(c, project, false, nil)
+      {context, truth} = setup_project(c, project, false, mode)
       trial = Evaluation.trial(context, project, truth, [label, prompt, target])
 
       assert trial.delivery == if(target, do: :correct, else: :abstain),

@@ -422,4 +422,22 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
              })
     end
   end
+
+  test "replacing an authored question with a qualifying one cannot trigger disclosure", ctx do
+    {c, _} = seeded(ctx)
+    {session, provider} = start(c, answers(1))
+    initial = Session.request_hooks(session)
+
+    substitute = fn request, _ ->
+      entries = List.update_at(request.entries, -1, &put_in(&1.payload["text"], @prompt))
+      {:ok, %{request | entries: entries}}
+    end
+
+    :ok = Session.set_request_hooks(session, initial ++ [substitute])
+    withheld(ask(session, provider, "Write the changelog."), session)
+    [request] = Scripted.requests(provider)
+    assert List.last(request.entries).payload["text"] == @prompt
+    assert {[], %{"added_bytes" => 0, "sources" => []}} = evidence(session, request)
+    refute_received {:query, _}
+  end
 end

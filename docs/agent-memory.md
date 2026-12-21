@@ -421,16 +421,26 @@ archives cannot answer how to encrypt them. A key such as `bank.currency`
 can locate a rule about transfers. To answer which bank to use, the quote
 itself must support that detail. A reviewed alias can help identify a
 decision. Only the original source text can reach the model.
-Conflicting or ambiguous sources block insertion. Historical test results
-remain available through deliberate search.
+
+Even without a configured encoder, the planner checks the approved
+excerpt for the requested detail. For example, “Run `bin/export` to
+publish labels” says nothing about its arguments, whether it accepts
+`--dry-run` or what it prints. Similarly, a directory of image files
+cannot establish their format or dimensions. The checks recognize
+common English requests and can miss a valid answer. A literal key or
+[deliberate search](#configure-local-project-search) can still find the
+decision. Conflicting or ambiguous sources block automatic insertion.
+Historical test results remain available through deliberate search.
 
 When there is no supported match, the planner can try the local encoder
 with one authored text span of up to 1,024 bytes. It skips transformed
 prompts, tool results, common secret patterns, project changes and
 requests for current status. It checks the final tool permissions and
 the current records. The optional lookup gets at most 100 ms inside the
-existing recall deadline. It never waits for a rebuild. A cold, offline
-or slow encoder leaves supported word matches available.
+default 500 ms recall deadline. It never waits for a rebuild. A cold,
+offline or slow encoder leaves supported word matches available. A
+successful lookup can still be a miss. A timeout means the lookup
+ran out of time. Neither adds a quote.
 
 Use `/agent-memory why` to check what reached the model. It compares the
 receipt with the final recorded request, including a retry. A confirmed
@@ -973,14 +983,15 @@ remaining eligible turns. MiniLM suggested seven correct sources and
 four wrong ones. None of those suggestions added evidence. On a full
 640-record journal with a scripted encoder, all 20 optional probes
 reached the time limit. Supported word matches and literal keys still
-reached the provider every time. These development results explain
-why semantic suggestions stay local. They do not establish how often
-new questions will receive the right answer.
+reached the provider every time. These development results illustrate
+why we measure completed lookups and actual provider requests separately.
+See the [later comparison](#qualifying-automatic-quotes) for full-journal
+results after the lookup changes.
 
 ### Qualifying automatic quotes
 
-The [independent qualification report](https://github.com/houllette/lemieux/blob/main/test/fixtures/memory_qualification/README.md)
-compares both encoders on eight new projects. For 128 answerable
+The [first qualification report](https://github.com/houllette/lemieux/blob/main/test/fixtures/memory_qualification/README.md)
+compared both encoders on eight projects. For 128 answerable
 questions, reviewed aliases put the right source in the top three 116
 times. Nomic did so 128 times and MiniLM 127. All preserved exact keys.
 
@@ -989,10 +1000,31 @@ With either model, configured `auto` delivered 60 correct quotes, missed
 delivered 90 correct quotes and four wrong ones. Even the stricter
 proposed rule for adding semantic matches would have quoted an
 unsupported decision on 22 of 328 questions with Nomic and 20 with
-MiniLM. Neither met the rollout criteria. Use
-[`/agent-memory suggestion`](#automatic-project-recall) to inspect a
-match or [search explicitly](#configure-local-project-search) for a
-decision that did not appear automatically.
+MiniLM. Neither met the rollout criteria.
+
+A [second trial](https://github.com/houllette/lemieux/blob/main/test/fixtures/memory_recheck/README.md)
+required support for the requested detail in every candidate quote.
+On eight fresh projects, both models ranked the right source in the
+first three for 143/144 answerable questions. The trial delivered 97
+correct quotes with Nomic and 96 with MiniLM. Neither inserted evidence
+on the 320 unsupported questions or eight conflicts. Both fell short of
+the required 111 correct quotes. **Suggestions remain local.**
+
+We fixed the four earlier word errors and the additional errors from
+the second trial. On a replay of the 144 new answerable questions the
+shipping matcher supplied 88 correct quotes using words alone and 103
+with reviewed aliases. Configured `auto` applied its stricter support
+check and supplied 54 with either encoder. None of these replay arms
+supplied wrong evidence. The fixes used these examples, so a new project
+may behave differently. Use [`/agent-memory suggestion`](#automatic-project-recall)
+to inspect a match or [search explicitly](#configure-local-project-search)
+for a decision that did not appear automatically.
+
+On a warm 640-record journal, all 80 optional lookups completed on macOS
+and in a four-CPU Linux VM. A separate [timing report](https://github.com/houllette/lemieux/blob/main/test/fixtures/memory_recheck/timing.md)
+includes the missed cold deadline and failed builds on Docker Desktop.
+If indexing fails under load, check the CPU resources visible to the
+local server and [check the index](#check-and-repair-the-index).
 
 ### Measuring retrieval across sessions
 
