@@ -195,6 +195,7 @@ defmodule LemieuxTest.MemoryQualification do
       delivery: trial.delivery,
       outcome: trial.outcome,
       support: trial.support,
+      citation: trial.receipt,
       semantic: trial.semantic,
       bytes: trial.bytes,
       passive_us: trial.us
@@ -230,7 +231,7 @@ defmodule LemieuxTest.MemoryQualification do
   # Keep the raw rows auditable without writing requests, vector values,
   # absolute file names or another copy of all questions to the report.
   @original ~w(id rank first delivered proposed outcome semantic bytes passive_us search_us fallback duplicate_hits signal)a
-  @fields @original ++ [:support]
+  @fields @original ++ [:support, :citation]
 
   @spec pack(result :: map()) :: map()
   def pack(result) do

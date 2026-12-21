@@ -5,7 +5,7 @@ defmodule Lemieux.CLI.ProjectMemory.Explanation do
 
   @outcomes ~w(selected reused already_visible withheld visible ambiguous conflict unsupported review
                miss timeout over_budget unauthorized unavailable not_found invalid_query capture_pending
-               retry_withheld source_transformed stale disabled skipped not_requested)
+               retry_withheld source_transformed stale disabled skipped not_requested unqualified)
   @lookups ~w(proposed skipped timeout disabled indexing incompatible unavailable conflict ambiguous
               stale sensitive miss)
   @search "Use /agent-memory search project QUERY to compare matching records."
@@ -103,6 +103,7 @@ defmodule Lemieux.CLI.ProjectMemory.Explanation do
   defp details(outcome, _) when outcome in ~w(unauthorized disabled),
     do: ["Check project access and /agent-memory status project."]
 
+  defp details("unqualified", _), do: ["This input was ineligible for automatic recall.", @search]
   defp details("timeout", _), do: ["Recall reached its deadline.", @search]
   defp details("retry_withheld", _), do: ["The retry could not reuse verified evidence.", @search]
 
