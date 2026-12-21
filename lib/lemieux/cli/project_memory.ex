@@ -13,7 +13,7 @@ defmodule Lemieux.CLI.ProjectMemory do
   @spec configure(directory :: Path.t(), enabled :: boolean()) :: {:ok, map()} | {:error, term()}
   def configure(directory, enabled) do
     with :ok <- Project.directory(directory, true) do
-      Store.locked(directory, fn _, _ -> change(directory, enabled) end)
+      Project.locked(directory, fn -> change(directory, enabled) end)
     end
   end
 
@@ -21,11 +21,28 @@ defmodule Lemieux.CLI.ProjectMemory do
   # outstanding readers even after an immediate disable / enable cycle.
   defp change(directory, enabled) do
     case load(directory) do
-      {:ok, %{enabled: ^enabled} = policy} -> {:ok, status(policy)}
-      {:error, reason} when reason != :enoent -> {:error, reason}
-      _ -> publish(directory, enabled)
+      {:ok, %{enabled: false} = policy} when not enabled ->
+        {:ok, status(policy)}
+
+      {:ok, _} when not enabled ->
+        publish(directory, false)
+
+      {:ok, policy} ->
+        Store.locked(directory, fn _, _ -> enable(policy) end)
+
+      {:error, :enoent} when not enabled ->
+        {:ok, %{"enabled" => false, "scope" => Path.basename(directory)}}
+
+      {:error, :enoent} ->
+        Store.locked(directory, fn _, _ -> publish(directory, true) end, :create)
+
+      error ->
+        error
     end
   end
+
+  defp enable(%{enabled: true} = policy), do: {:ok, status(policy)}
+  defp enable(policy), do: publish(policy.directory, true)
 
   defp publish(directory, enabled) do
     path = Path.join(directory, @enrollment)
@@ -120,6 +137,15 @@ defmodule Lemieux.CLI.ProjectMemory do
   defp permitted?(:capture, action), do: action == :put
   defp permitted?(:operator, _), do: true
 
+  @spec prune(directory :: Path.t()) :: :ok | {:error, term()}
+  def prune(directory) do
+    case operator(directory) do
+      {:ok, policy} -> Store.prune(policy)
+      :off -> :ok
+      error -> error
+    end
+  end
+
   @spec list(directory :: Path.t()) :: {:ok, [map()]} | {:error, term()}
   def list(directory) do
     with {:ok, policy} <- operator(directory),
@@ -175,7 +201,9 @@ defmodule Lemieux.CLI.ProjectMemory do
     attrs = %{id: row["episode_id"], supersedes: [row["episode_revision"]]}
 
     with {:ok, _} <-
-           Episodes.put(grant, attrs, [{"operator", source, %{kind: :decision, excerpt: text}}]),
+           Episodes.put(grant, attrs, [
+             {"operator:" <> source.id, source, %{kind: :decision, excerpt: text}}
+           ]),
          do: {:ok, %{"key" => key, "entry_id" => source.id, "origin" => "operator"}}
   end
 
@@ -187,6 +215,9 @@ defmodule Lemieux.CLI.ProjectMemory do
       ~w(entry_id session_id episode_revision source_revision event occurred_at source_workspace excerpt)
     )
     |> Map.put("key", "@" <> row["episode_id"])
-    |> Map.put("origin", if(row["session_id"] == "operator", do: "operator", else: "episode"))
+    |> Map.put(
+      "origin",
+      if(String.starts_with?(row["session_id"], "operator:"), do: "operator", else: "episode")
+    )
   end
 end

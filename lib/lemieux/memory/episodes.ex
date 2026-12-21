@@ -84,8 +84,10 @@ defmodule Lemieux.Memory.Episodes do
   end
 
   defp backend?(module) do
+    required = Backend.behaviour_info(:callbacks) -- Backend.behaviour_info(:optional_callbacks)
+
     Code.ensure_loaded?(module) and
-      Enum.all?(Backend.behaviour_info(:callbacks), fn {name, arity} ->
+      Enum.all?(required, fn {name, arity} ->
         function_exported?(module, name, arity)
       end)
   end
@@ -296,6 +298,41 @@ defmodule Lemieux.Memory.Episodes do
     do: pin == Map.take(row, ~w(key revision))
 
   defp matches_pin?(pin, row), do: pin == Evidence.ref(row)
+
+  # Each entry is independently protected by the original fetch budget.
+  # This private projection operation never returns a new quote. It lets
+  # a disk backend verify all previously cited entries in one snapshot.
+  @doc false
+  @spec verified(grant :: t(), claims :: [pin()]) :: [pin()]
+  def verified(_, []), do: []
+
+  def verified(%{backend: {module, _}} = grant, claims) do
+    if function_exported?(module, :verify, 3) do
+      verify_batch(grant, claims)
+    else
+      for pin <- claims, {:ok, [row]} <- [fetch(grant, [pin])], do: Evidence.ref(row)
+    end
+  end
+
+  defp verify_batch(%{backend: {module, state}} = grant, claims) do
+    with {:ok, pairs} <- pins(claims, 128),
+         :ok <- check(grant, :fetch),
+         {:ok, rows} when length(rows) <= length(pairs) <-
+           invoke(fn -> module.verify(state, access(grant), pairs) end),
+         valid = verified_rows(grant, pairs, rows),
+         :ok <- check(grant, :fetch) do
+      valid
+    else
+      _ -> []
+    end
+  end
+
+  defp verified_rows(grant, pairs, rows) do
+    for %{"key" => key, "revision" => revision} = row <- rows,
+        {key, revision} in pairs,
+        validate(grant, [row], 1, :fetch) == :ok,
+        do: Evidence.ref(row)
+  end
 
   @doc false
   @spec references(grant :: t(), origin :: String.t()) ::

@@ -265,6 +265,12 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
 
   defp operation(target, {:agent_memory_status, _}), do: Storage.status(target)
 
+  defp operation({:project, dir} = target, {:agent_memory_prune, scope}) do
+    with :ok <- ProjectMemory.prune(dir),
+         :ok <- Storage.prune(target),
+         do: operation(target, {:agent_memory_status, scope})
+  end
+
   defp operation(target, {:agent_memory_prune, _}) do
     with :ok <- Storage.prune(target), do: Storage.status(target)
   end

@@ -155,7 +155,9 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
 
   # The stock transcript lock records the local VM owner, so killing a VM
   # during a write cannot strand a project. Hold it only for one operation.
-  defp locked(dir, fun) do
+  @doc false
+  @spec locked(directory :: Path.t(), fun :: (-> term())) :: term()
+  def locked(dir, fun) do
     case claim(dir, 20) do
       {:ok, token} ->
         try do

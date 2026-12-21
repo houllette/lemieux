@@ -20,6 +20,10 @@ defmodule Lemieux.Memory.Episodes.Backend do
     durable cutoff. Omitting them would make a withdrawn message look like
     untracked dialogue.
 
+  * Optional `verify/3` checks up to 128 earlier citations together during
+    projection. Resolve each as a separate radius-zero fetch, omitting
+    any that are no longer authorized. The fallback uses `fetch/4`.
+
   The read callbacks receive a scope, its epoch-bound digest and a source
   permission predicate. Run policy outside the writer's critical section.
   A reference carries no excerpt. Add only `"excerpt"` to it on fetch.
@@ -39,6 +43,9 @@ defmodule Lemieux.Memory.Episodes.Backend do
               radius :: non_neg_integer()
             ) ::
               result()
+  @callback verify(state :: term(), access :: access(), pins :: pins()) :: result()
+  @optional_callbacks verify: 3
+
   @callback references(state :: term(), access :: access(), origin :: String.t()) ::
               {:ok, integer(), %{String.t() => [map()] | :withheld}} | {:error, term()}
 end

@@ -322,6 +322,119 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     refute "episode_search" in names(session)
   end
 
+  defmodule Narrow do
+    @behaviour Lemieux.Extension
+    @impl true
+    def apply(harness, _) do
+      Lemieux.Harness.append_hooks(harness,
+        prepare_next_turn: fn request, _ ->
+          {:ok,
+           %{request | tools: Enum.reject(request.tools, &(Tool.name(&1) == "episode_fetch"))}}
+        end
+      )
+    end
+  end
+
+  test "a narrower final tool offer prevents new project capture", c do
+    command(c, ["enable"])
+    c = %{c | runtime: Keyword.put(c.runtime, :extensions, [Narrow])}
+    {writer, p} = start(c, [Scripted.complete("ok")])
+    say(writer, "Project decision: " <> @decision)
+    [request] = Scripted.requests(p)
+    refute Enum.any?(request.tools, &(Tool.name(&1) == "episode_fetch"))
+    assert [] == command(c, ["list"])
+  end
+
+  test "lost storage fails closed, with an independent way to withdraw consent", c do
+    command(c, ["enable"])
+    assert {:ok, policy} = ProjectMemory.enrollment(c.dir)
+    assert {:ok, grant} = ProjectMemory.grant(policy, :read)
+    history = Path.join(c.dir, "history")
+    File.rename!(history, history <> ".preserved")
+    assert {:error, _} = Episodes.search(grant, %{id: "unknown"})
+    refute File.exists?(history)
+    assert {:error, _} = ProjectMemory.configure(c.dir, true)
+    assert %{"enabled" => false} = command(c, ["disable"])
+    assert {:error, :unauthorized} = Episodes.search(grant, %{id: "unknown"})
+    File.mkdir!(history)
+    File.chmod!(history, 0o700)
+    assert {:error, _} = ProjectMemory.configure(c.dir, true)
+    assert [] == File.ls!(history)
+    File.rmdir!(history)
+    File.rename!(history <> ".preserved", history)
+    manifest = Path.join(history, "episodes.json")
+    command(c, ["enable"])
+    File.write!(manifest, "broken")
+    assert %{"enabled" => false} = command(c, ["disable"])
+    assert :off = ProjectMemory.enrollment(c.dir)
+    assert {:error, _} = ProjectMemory.configure(c.dir, true)
+  end
+
+  test "prune clears only retired prefixes and prevents replay while keeping replacements live",
+       c do
+    command(c, ["enable"])
+    assert {:ok, policy} = ProjectMemory.operator(c.dir)
+    assert {:ok, grant} = ProjectMemory.grant(policy, :operator)
+
+    records =
+      for n <- 1..3 do
+        id = "record-#{n}"
+        entry = Entry.new(:user, %{"text" => @decision}, id: id, seq: n)
+        sources = [{"author", entry, %{kind: :decision, excerpt: @decision}}]
+        {:ok, _} = Episodes.put(grant, %{id: id}, sources)
+        sources
+      end
+
+    corrected = command(c, ["set", "@record-1", "Use card stock.", "--if-entry", "record-1"])
+    command(c, ["forget", "@record-3", "record-3"])
+    assert %{"history" => 2} = command(c, ["prune"])
+    assert {:error, :conflict} = Episodes.put(grant, %{id: "record-1"}, hd(records))
+    assert {:error, :pruned} = Episodes.put(grant, %{id: "replay"}, hd(records))
+    assert {:ok, 1, %{"record-3" => :withheld}} = Episodes.references(grant, "author")
+    assert %{"entry_id" => "record-2"} = command(c, ["show", "@record-2"])
+    assert %{"entry_id" => id} = command(c, ["show", "@record-1"])
+    assert id == corrected["entry_id"]
+    command(c, ["forget", "@record-2", "record-2"])
+    assert %{"history" => 1} = command(c, ["prune"])
+    assert {:ok, 3, refs} = Episodes.references(grant, "author")
+    assert refs == %{}
+    assert {:error, :pruned} = Episodes.put(grant, %{id: "record-3"}, List.last(records))
+  end
+
+  test "batch verification rechecks each prior reference and honors the per-source budget", c do
+    command(c, ["enable"])
+    {:ok, policy} = ProjectMemory.operator(c.dir)
+    {:ok, grant} = ProjectMemory.grant(policy, :operator)
+
+    pins =
+      for n <- 1..9 do
+        id = "row-#{n}"
+        entry = Entry.new(:user, %{"text" => @decision}, id: id, seq: n)
+
+        {:ok, _} =
+          Episodes.put(grant, %{id: id}, [
+            {"writer", entry, %{kind: :decision, excerpt: @decision}}
+          ])
+
+        {:ok, [pin]} = Episodes.search(grant, %{id: id})
+        pin
+      end
+
+    pairs = Enum.map(pins, &Map.take(&1, ~w(key revision)))
+    assert Episodes.verified(grant, pairs) == pins
+    assert :ok = Episodes.forget(grant, hd(pins)["episode_revision"])
+
+    denied = fn
+      :read, %{"entry_id" => "row-2"} -> :deny
+      a, p -> grant.authorize.(a, p)
+    end
+
+    assert Episodes.verified(%{grant | authorize: denied}, pairs) == Enum.drop(pins, 2)
+    assert Episodes.verified(%{grant | max_bytes: 32}, pairs) == []
+    assert Episodes.verified(%{grant | ready: fn -> false end}, pairs) == []
+    assert Episodes.verified(grant, [hd(pairs) | pairs]) == []
+  end
+
   test "disabling or re-enabling invalidates open readers and writers", c do
     command(c, ["enable"])
     assert {:ok, policy} = ProjectMemory.enrollment(c.dir)

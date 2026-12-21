@@ -18,7 +18,16 @@ defmodule Lemieux.Memory.Episodes.Journal do
           {:ok, t(), Catalog.t()} | {:error, term()}
   def open(nil, _, _), do: {:ok, nil, %Catalog{}}
 
-  def open(path, scope, limit) when is_binary(path) and path != "" do
+  def open(path, scope, limit), do: open(path, scope, limit, :create)
+
+  @spec open(
+          path :: Path.t(),
+          scope :: String.t(),
+          limit :: pos_integer(),
+          mode :: :create | :existing
+        ) ::
+          {:ok, t(), Catalog.t()} | {:error, term()}
+  def open(path, scope, limit, mode) when is_binary(path) and path != "" do
     path = Path.expand(path)
 
     with true <- Disk.supported?(:os.type()) or {:error, :unsupported_platform},
@@ -26,7 +35,7 @@ defmodule Lemieux.Memory.Episodes.Journal do
          {:ok, lock} <- Store.lock(JSONL.new(path), @lock) do
       journal = %{path: path, scope: Contract.sha256(scope), lock: lock, files: %{}}
 
-      case recover(journal, limit) do
+      case recover(journal, limit, mode) do
         {:ok, _, _} = success ->
           success
 
@@ -37,7 +46,7 @@ defmodule Lemieux.Memory.Episodes.Journal do
     end
   end
 
-  def open(_, _, _), do: {:error, :invalid_path}
+  def open(_, _, _, _), do: {:error, :invalid_path}
 
   @spec generation(journal :: t()) :: {:ok, String.t()} | :error
   def generation(journal) do
@@ -51,11 +60,11 @@ defmodule Lemieux.Memory.Episodes.Journal do
 
   # Only an empty directory can start a collection. Never interpret an
   # unreadable manifest, an orphaned batch or a failed load as first use.
-  defp recover(journal, limit) do
+  defp recover(journal, limit, mode) do
     with :ok <- remove(Path.join(journal.path, @pending)),
          {:ok, files} <- File.ls(journal.path) do
       case List.delete(files, Path.basename(journal.lock.path)) do
-        [] -> initialize(journal)
+        [] when mode == :create -> initialize(journal)
         entries -> load(journal, limit, entries)
       end
     end

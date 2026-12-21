@@ -210,6 +210,27 @@ defmodule Lemieux.Memory.Episodes.Catalog do
       not Enum.any?(episode["sources"], &pruned?(catalog, &1))
   end
 
+  # A cutoff is inclusive. A later withdrawal must never move a cutoff
+  # past an earlier live entry or resolve a conflict by deleting one side.
+  @spec retired_prefixes(catalog :: t()) :: map()
+  def retired_prefixes(catalog) do
+    sources =
+      for {revision, episode} <- catalog.records,
+          heads = catalog.heads[episode["id"]],
+          keep <- [live?(catalog, revision) or (MapSet.size(heads) > 1 and revision in heads)],
+          source <- episode["sources"],
+          do: {source["session_id"], source["position"], keep}
+
+    sources
+    |> Enum.group_by(&elem(&1, 0))
+    |> Enum.flat_map(fn {id, positions} ->
+      first = Enum.min(for({_, n, true} <- positions, do: n), fn -> :infinity end)
+      prefix = for {_, n, false} <- positions, n < first, do: n
+      if prefix == [], do: [], else: [{id, Enum.max(prefix)}]
+    end)
+    |> Map.new()
+  end
+
   @spec candidates(catalog :: t(), binding :: String.t(), query :: map()) :: [map()]
   def candidates(catalog, binding, query) do
     for key <- Query.candidates(catalog, query),

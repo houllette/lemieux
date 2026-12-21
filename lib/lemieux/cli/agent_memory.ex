@@ -157,7 +157,8 @@ defmodule Lemieux.CLI.AgentMemory do
             Keyword.merge(agent,
               mode: :project,
               directory: episode.directory,
-              automatic_recall: true
+              automatic_recall: true,
+              timeout_ms: enrolled_timeout(options, agent)
             ),
           else: agent
 
@@ -169,6 +170,14 @@ defmodule Lemieux.CLI.AgentMemory do
         timeout_ms: agent[:timeout_ms],
         agent_memory: agent}}
     end
+  end
+
+  # A full private journal is verified separately for projection, selection,
+  # fetch and final delivery. Keep an explicit host deadline authoritative.
+  defp enrolled_timeout(options, agent) do
+    if options.given[:memory_timeout_ms],
+      do: agent[:timeout_ms],
+      else: max(500, agent[:timeout_ms])
   end
 
   # Enrollment is a local TUI default for new sessions. It cannot widen an

@@ -400,13 +400,15 @@ defmodule Lemieux.Session.Calls do
   def call(:checkpoint_job_budget, _from, state),
     do: {:reply, :ok, Accounting.checkpoint_job(state)}
 
-  def call(:audited_input_entries, _from, state) do
+  def call({:audited_input_entries, required}, _from, state) do
     entries = state.reversed_entries
 
     audited =
       case Enum.find(entries, &(&1.type == :request)) do
-        %{payload: %{"kind" => "turn", "audited_entry_sha256" => hashes}} when is_map(hashes) ->
-          audited_input_entries(entries, hashes)
+        %{payload: %{"kind" => "turn", "audited_entry_sha256" => hashes} = payload}
+        when is_map(hashes) ->
+          offered = for %{"name" => name} <- payload["tools"] || [], do: name
+          if required -- offered == [], do: audited_input_entries(entries, hashes), else: []
 
         _ ->
           []

@@ -12,13 +12,14 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
   # Keep the stock host small. Larger deployments can own a long-lived Local.
   @limit 512
 
-  @spec locked(directory :: Path.t(), operation :: function()) :: term()
-  def locked(directory, operation) do
+  @spec locked(directory :: Path.t(), operation :: function(), mode :: :create | :existing) ::
+          term()
+  def locked(directory, operation, mode \\ :existing) do
     path = Path.join(directory, "history")
 
     with :ok <- Project.directory(directory, false),
-         :ok <- Project.directory(path, true),
-         {:ok, journal, catalog} <- open(path, Path.basename(directory), 20) do
+         :ok <- Project.directory(path, mode == :create),
+         {:ok, journal, catalog} <- open(path, Path.basename(directory), mode, 20) do
       try do
         operation.(journal, catalog)
       after
@@ -27,13 +28,13 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
     end
   end
 
-  defp open(_, _, 0), do: {:error, :busy}
+  defp open(_, _, _, 0), do: {:error, :busy}
 
-  defp open(path, scope, attempts) do
-    case Journal.open(path, scope, @limit) do
+  defp open(path, scope, mode, attempts) do
+    case Journal.open(path, scope, @limit, mode) do
       {:error, {:locked, _}} ->
         Process.sleep(5)
-        open(path, scope, attempts - 1)
+        open(path, scope, mode, attempts - 1)
 
       result ->
         result
@@ -42,16 +43,37 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
 
   @impl true
   def apply_event(%{scope: scope} = policy, scope, event) do
-    locked(policy.directory, fn journal, catalog ->
-      with true <- ProjectMemory.current?(policy) or {:error, :unauthorized},
-           :ok <- check_head(catalog, event),
-           {:ok, changed} <- Catalog.change(catalog, event, @limit) do
-        commit(journal, catalog, changed)
-      end
+    update(policy, fn catalog ->
+      with :ok <- check_head(catalog, event), do: Catalog.change(catalog, event, @limit)
     end)
   end
 
   def apply_event(_, _, _), do: {:error, :unauthorized}
+
+  # Consent must remain revocable even when the journal cannot open.
+  # Serialize writers and changes to the independent consent file in
+  # the parent directory. Never invoke an external policy under this lock.
+  defp update(policy, change) do
+    with :ok <- Project.directory(policy.directory, false) do
+      Project.locked(policy.directory, fn ->
+        locked(policy.directory, &apply_change(policy, change, &1, &2))
+      end)
+    end
+  end
+
+  defp apply_change(policy, change, journal, catalog) do
+    with true <- ProjectMemory.current?(policy) or {:error, :unauthorized},
+         {:ok, changed} <- change.(catalog) do
+      commit(journal, catalog, changed)
+    end
+  end
+
+  @spec prune(policy :: map()) :: :ok | {:error, term()}
+  def prune(%{operator: true} = policy) do
+    update(policy, fn catalog ->
+      Catalog.change(catalog, {:prune, Catalog.retired_prefixes(catalog)}, @limit)
+    end)
+  end
 
   # Concurrent replacements must never create competing heads. A writer
   # that inspected an older head must review the winning correction first.
@@ -95,6 +117,19 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
       with {:ok, rows} <- Catalog.fetch(catalog, access.binding, pins, radius),
            true <- Enum.all?(rows, &access.permit.(Evidence.ref(&1))) or {:error, :unauthorized},
            do: {:ok, rows}
+    end)
+  end
+
+  @impl true
+  def verify(policy, access, pairs) do
+    read(policy, access.scope, fn catalog ->
+      rows =
+        for pair <- pairs,
+            {:ok, [row]} <- [Catalog.fetch(catalog, access.binding, [pair], 0)],
+            access.permit.(Evidence.ref(row)),
+            do: row
+
+      {:ok, rows}
     end)
   end
 

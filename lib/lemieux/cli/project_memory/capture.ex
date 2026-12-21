@@ -15,6 +15,7 @@ defmodule Lemieux.CLI.ProjectMemory.Capture do
   @test_command ~r/\A(?:mix test|cargo test|(?:python3? -m )?pytest|go test)(?: [a-zA-Z0-9_\.\/:-]+)*\z/
   @success ~r/^(?:[1-9]\d* tests?, 0 failures?|Result: [1-9]\d* passed|[1-9]\d* passed in [\d.]+s|test result: ok\. [1-9]\d* passed; 0 failed)\b/m
   @namespace "continuity.sources"
+  @required_tools ~w(agent_memory episode_search episode_fetch)
 
   @impl true
   def init(opts), do: {:ok, Map.new(opts)}
@@ -72,7 +73,8 @@ defmodule Lemieux.CLI.ProjectMemory.Capture do
          true <- ctx.current_input.source in [:unknown, :direct_interactive],
          {:ok, %{value: %{"phase" => phase}}} when phase not in ["planning", "review"] <-
            Workflow.read(ctx.session),
-         [%{type: :user} = user | tools] <- Session.audited_input_entries(ctx.session),
+         [%{type: :user} = user | tools] <-
+           Session.audited_input_entries(ctx.session, @required_tools),
          [_ | _] = approved <- Enum.reject([decision(user), outcome(tools, ctx.cwd)], &is_nil/1) do
       save(approved, ctx, policy)
     end
