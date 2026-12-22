@@ -1,5 +1,7 @@
 defmodule Lemieux.CLI.ProjectMemory.RecallEvaluationTest do
-  use ExUnit.Case, async: true
+  # The delivery floor measures real journal reads inside the 100 ms probe.
+  # Isolate them from other fixtures sharing the VM file server.
+  use ExUnit.Case, async: false
 
   alias Lemieux.CLI.ProjectMemory.{Index, Ranking, Support}
   alias Lemieux.Memory.Terms
