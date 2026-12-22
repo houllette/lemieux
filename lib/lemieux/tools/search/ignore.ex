@@ -25,6 +25,8 @@ defmodule Lemieux.Tools.Search.Ignore do
   @enforce_keys [:regex, :negate?, :directory_only?]
   defstruct [:regex, :negate?, :directory_only?]
 
+  @type t :: rule()
+
   @typedoc "One compiled ignore rule."
   @type rule :: %__MODULE__{regex: Regex.t(), negate?: boolean(), directory_only?: boolean()}
 

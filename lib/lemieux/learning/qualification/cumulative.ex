@@ -30,6 +30,7 @@ defmodule Lemieux.Learning.Qualification.Cumulative do
     "primary_tests" => 2 * length(@controls)
   }
 
+  @doc "Returns the policy for accumulating evidence across tasks."
   @spec policy() :: map()
   def policy, do: @policy
 
@@ -47,6 +48,7 @@ defmodule Lemieux.Learning.Qualification.Cumulative do
     |> Map.put("alpha_per_test", alpha)
   end
 
+  @doc "Checks whether the registration specifies a cumulative study."
   @spec registered?(attrs :: map()) :: boolean()
   def registered?(attrs) do
     runtime = attrs["runtime"]
@@ -199,6 +201,7 @@ defmodule Lemieux.Learning.Qualification.Cumulative do
   defp price?(nil, nil), do: true
   defp price?(value, cap), do: is_number(value) and value >= 0 and (is_nil(cap) or value <= cap)
 
+  @doc "Adds eligible prior observations to this task's study context."
   @spec context(plan :: map(), context :: map(), prior :: [map()]) :: map()
   def context(plan, context, prior) do
     seed = plan["runtime"]["seeds"][context["stream_id"]]
@@ -219,6 +222,7 @@ defmodule Lemieux.Learning.Qualification.Cumulative do
     })
   end
 
+  @doc "Checks an observation against the expected cumulative context."
   @spec valid_row?(row :: map(), context :: map()) :: boolean()
   def valid_row?(row, context) do
     bound?(row, context) and row["configuration_sha256"] == context["configuration_sha256"] and

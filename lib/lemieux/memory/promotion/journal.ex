@@ -10,6 +10,7 @@ defmodule Lemieux.Memory.Promotion.Journal do
 
   # Existence is explicit. A missing file on reopen might be the only
   # surviving distinction between a withdrawn link and an ordinary record.
+  @doc "Opens the promotion journal and optionally initializes it."
   @spec open(policy :: map(), initialize :: boolean()) :: :ok | {:error, term()}
   def open(%{path: path} = policy, true) do
     with :ok <- safe(path),
@@ -27,6 +28,7 @@ defmodule Lemieux.Memory.Promotion.Journal do
 
   def open(policy, false), do: run(policy, fn _ -> :ok end)
 
+  @doc "Runs a promotion operation against the journal document."
   @spec run(policy :: map(), operation :: (map() -> term())) :: term()
   def run(policy, operation) do
     locked(policy, fn ->
@@ -85,6 +87,7 @@ defmodule Lemieux.Memory.Promotion.Journal do
     end
   end
 
+  @doc "Saves the updated promotion document under the active policy."
   @spec save(policy :: map(), document :: map()) :: :ok | {:error, term()}
   def save(policy, document) do
     bytes = JSON.encode!(Map.put(document, "sha256", Contract.digest(document)))

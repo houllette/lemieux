@@ -19,6 +19,13 @@ defmodule Lemieux.Approval.Runtime do
   @moduledoc false
   @derive {Inspect, only: [:mode, :ttl_ms]}
   defstruct [:mode, :ttl_ms, :context, :key]
+
+  @type t :: %__MODULE__{
+          mode: :legacy | :scoped,
+          ttl_ms: pos_integer(),
+          context: (map() -> term()) | nil,
+          key: binary() | nil
+        }
 end
 
 defmodule Lemieux.Approval do

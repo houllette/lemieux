@@ -4,6 +4,7 @@ defmodule Lemieux.Extensions.Planning.Reducer do
 
   @statuses ~w(pending in_progress completed deleted)
 
+  @doc "Validates a stored plan before applying another command."
   @spec valid?(plan :: term()) :: boolean()
   def valid?(%{"version" => 1, "tasks" => tasks, "next_id" => next})
       when is_list(tasks) and length(tasks) <= 64 and is_integer(next) and next > 0 do
@@ -14,6 +15,7 @@ defmodule Lemieux.Extensions.Planning.Reducer do
 
   def valid?(_plan), do: false
 
+  @doc "Applies a planning command and returns the updated plan or a validation error."
   @spec apply(plan :: map(), command :: map()) :: {:ok, map()} | {:error, term()}
   def apply(plan, %{"action" => "create", "title" => title} = command) do
     task = %{

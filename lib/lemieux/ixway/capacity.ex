@@ -20,6 +20,7 @@ defmodule Lemieux.Ixway.Capacity do
   @legacy ~r/\ANo pooled Codex account could take this request: the account has used 100% of a quota window(?: \(resets (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) UTC\))?\./
   @denied "No pooled Codex account could take this request: OpenAI reports the account has no quota available."
 
+  @doc "Recognizes a pooled quota refusal in a route result and retains its reset information."
   @spec normalize(Lemieux.Provider.Route.result()) :: Lemieux.Provider.Route.result()
   def normalize({:error, %API.Stream{cause: %Request{} = request}} = result),
     do: normalize_request(result, request)

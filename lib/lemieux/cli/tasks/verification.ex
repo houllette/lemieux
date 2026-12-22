@@ -4,6 +4,7 @@ defmodule Lemieux.CLI.Tasks.Verification do
   alias Lemieux.Extensions.Verify.Work
   alias Lemieux.Session
 
+  @doc "Builds task rows from the recorded verification state."
   @spec rows(info :: map()) :: [map()]
   def rows(info) do
     live = Work.list(info.supervisor, info.id)

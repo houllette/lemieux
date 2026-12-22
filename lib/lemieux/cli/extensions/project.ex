@@ -7,6 +7,7 @@ defmodule Lemieux.CLI.Extensions.Project do
 
   alias Lemieux.CLI.Extensions.Package
 
+  @doc "Creates a starter extension project in the requested directory."
   @spec create(directory :: Path.t(), name :: String.t()) :: :ok | {:error, String.t()}
   def create(directory, name) do
     with nil <- Package.pin_error(%{"hex" => name, "version" => "0.1.0"}),

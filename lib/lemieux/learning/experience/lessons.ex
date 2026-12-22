@@ -30,12 +30,18 @@ defmodule Lemieux.Learning.Experience.Lessons do
 
   @type t :: {module(), state :: term()}
   @type summary :: map()
+  @doc "Appends one verified immutable lesson."
   @callback append(state :: term(), lesson :: Lesson.t()) :: :ok | {:error, term()}
+  @doc "Loads the full content of a lesson by identifier."
   @callback read(state :: term(), id :: String.t()) :: {:ok, Lesson.t()} | {:error, term()}
+  @doc "Returns lesson summaries for history inspection."
   @callback history(state :: term()) :: {:ok, [summary()]} | {:error, term()}
+  @doc "Prunes lesson content while recording the reason and time."
   @callback prune(state :: term(), id :: String.t(), reason :: String.t(), at :: DateTime.t()) ::
               :ok | {:error, term()}
+  @doc "Lists the identifiers of stored lessons."
   @callback inventory(state :: term()) :: {:ok, [String.t()]} | {:error, term()}
+  @doc "Reads a lesson within the caller's byte allowance."
   @callback fetch(state :: term(), id :: String.t(), max_bytes :: pos_integer()) ::
               {:ok, {:retained, Lesson.t()} | {:pruned, map()}, non_neg_integer()}
               | {:error, term()}

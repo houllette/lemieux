@@ -3,6 +3,7 @@ defmodule Lemieux.CLI.ACP.ConfigOptions do
 
   alias Lemieux.Session
 
+  @doc "Lists the configuration choices the session can offer this ACP client."
   @spec list(session :: pid(), version :: 1 | 2) :: [map()]
   def list(session, version \\ 1) do
     info = Session.info(session)
@@ -25,6 +26,7 @@ defmodule Lemieux.CLI.ACP.ConfigOptions do
       else: options
   end
 
+  @doc "Applies a client selection to the named session setting."
   @spec set(session :: pid(), params :: map(), version :: 1 | 2) :: :ok | {:error, term()}
   def set(session, %{"configId" => id, "value" => value} = params, version)
       when is_binary(value) do

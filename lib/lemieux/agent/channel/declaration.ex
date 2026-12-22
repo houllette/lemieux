@@ -1,6 +1,7 @@
 defmodule Lemieux.Agent.Channel.Declaration do
   @moduledoc false
 
+  @doc "Validates the versioned channel declaration and returns its bindings."
   @spec parse(data :: term()) :: {:ok, map()} | {:error, :invalid_channels}
   def parse(%{"version" => 1, "channels" => channels} = data)
       when map_size(data) == 2 and map_size(channels) in 1..32 do

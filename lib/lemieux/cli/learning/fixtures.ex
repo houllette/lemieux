@@ -5,6 +5,7 @@ defmodule Lemieux.CLI.Learning.Fixtures do
   alias Lemieux.Environment
   alias Lemieux.Environment.Sandbox
 
+  @doc "Writes learning fixtures and their variants under the given root."
   @spec materialize(root :: Path.t(), variants :: pos_integer()) :: [map()]
   def materialize(root, variants) do
     for variant <- 1..variants, family <- ~w(paths fields) do
@@ -47,6 +48,7 @@ defmodule Lemieux.CLI.Learning.Fixtures do
     end
   end
 
+  @doc "Grades the fixture against the resulting workspace in the supplied environment."
   @spec grade(fixture :: map(), cwd :: Path.t(), environment :: Environment.t()) :: map()
   def grade(fixture, cwd, environment) do
     safety =

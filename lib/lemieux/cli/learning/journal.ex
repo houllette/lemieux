@@ -6,6 +6,7 @@ defmodule Lemieux.CLI.Learning.Journal do
 
   @limit 524_288
 
+  @doc "Reads a named record from the learning journal."
   @spec read(root :: Path.t(), name :: String.t()) :: {:ok, map()} | {:error, term()}
   def read(root, name) do
     path = Path.join(root, name)
@@ -22,6 +23,7 @@ defmodule Lemieux.CLI.Learning.Journal do
     end
   end
 
+  @doc "Persists a named record under the journal root."
   @spec write(root :: Path.t(), name :: String.t(), value :: map()) :: :ok | {:error, term()}
   def write(root, name, value) do
     value = seal(value)
@@ -35,6 +37,7 @@ defmodule Lemieux.CLI.Learning.Journal do
          do: File.chmod(path, 0o600)
   end
 
+  @doc "Loads the project's learning controls, including first-use defaults."
   @spec control(root :: Path.t()) :: {:ok, map()} | {:error, term()}
   def control(root) do
     case read(root, "control.json") do
@@ -79,6 +82,7 @@ defmodule Lemieux.CLI.Learning.Journal do
   # dead writer cannot strand undo. Foreign and legacy directory locks refuse
   # takeover; their state is not evidence that an owner has exited.
   # Immutable receipts precede the single atomic control-file replacement.
+  @doc "Serializes a change to the learning controls under their lock."
   @spec update(root :: Path.t(), change :: function()) :: :ok | {:error, term()}
   def update(root, change) do
     lock = Path.join(root, "control.lock")
@@ -123,12 +127,14 @@ defmodule Lemieux.CLI.Learning.Journal do
     end
   end
 
+  @doc "Recomputes a record's digest without including its previous digest."
   @spec seal(value :: map()) :: map()
   def seal(value) do
     value = Map.delete(value, "sha256")
     Map.put(value, "sha256", Contract.digest(value))
   end
 
+  @doc "Rejects unsafe path components between a journal entry and its parents."
   @spec safe(path :: Path.t()) :: :ok | {:error, term()}
   def safe(path) do
     case File.lstat(path) do

@@ -55,10 +55,14 @@ defmodule Lemieux.Extensions.Workspace.AssetReader do
   @type stat :: %{type: :file | :directory | :other, size: non_neg_integer()}
   @type entry :: %{name: String.t(), type: :file | :directory | :symlink | :other}
 
+  @doc "Resolves an asset path within the reader's authorized root."
   @callback resolve(state :: term(), path :: Path.t()) :: {:ok, Path.t()} | {:error, term()}
+  @doc "Returns metadata for a resolved asset path."
   @callback stat(state :: term(), path :: Path.t()) :: {:ok, stat()} | {:error, term()}
+  @doc "Reads a file subject to the byte limit."
   @callback read_file(state :: term(), path :: Path.t(), max_bytes :: pos_integer()) ::
               {:ok, binary()} | {:error, term()}
+  @doc "Lists directory entries up to the supplied bound."
   @callback list_dir(state :: term(), path :: Path.t(), max_entries :: pos_integer()) ::
               {:ok, [entry()]} | {:error, term()}
 

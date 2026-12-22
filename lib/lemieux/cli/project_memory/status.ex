@@ -7,6 +7,7 @@ defmodule Lemieux.CLI.ProjectMemory.Status do
   # The file can be valid for a different model, consent epoch or set
   # of revisions. Count reusable rows separately from whether the whole
   # generation may serve a search. Never build an index to answer status.
+  @doc "Reports enrollment and the state of the memory search backend."
   @spec report(encoder :: Encoder.t() | Embeddings.t() | nil, enrolled? :: boolean()) :: map()
   def report(%Encoder{} = encoder, true) do
     case Index.bounded(fn -> inspect_index(encoder) end, 2_000) do
@@ -119,6 +120,7 @@ defmodule Lemieux.CLI.ProjectMemory.Status do
        else: "local"
   end
 
+  @doc "Formats the memory search status for terminal display."
   @spec render(status :: map()) :: String.t()
   def render(status) do
     digest = if status["model_digest"], do: String.slice(status["model_digest"], 0, 12)

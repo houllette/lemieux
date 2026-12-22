@@ -14,12 +14,15 @@ defmodule Lemieux.Session.Configuration do
   @recorded_only ~w(cwd tool_profile harness_assembly)a
   @configuration @restored ++ @recorded_only
 
+  @doc "Lists the settings restored from a recorded session."
   @spec restored_keys() :: [atom()]
   def restored_keys, do: @restored
 
+  @doc "Lists the keys that belong in a session configuration record."
   @spec configuration_keys() :: [atom()]
   def configuration_keys, do: @configuration
 
+  @doc "Returns the session defaults used during setup."
   @spec defaults() :: map()
   def defaults do
     %{

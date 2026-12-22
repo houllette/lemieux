@@ -11,6 +11,7 @@ defmodule Lemieux.WebFetch.Markdown do
 
   @links ~r/\[[^\]\n]*\]\(<?([^\s)>]+)>?(?:\s+"[^"]*")?\)|^\s*\[[^\]\n]+\]:\s*<?([^\s>]+)>?|https?:\/\/[^\s<>"\]]+/m
 
+  @doc "Converts Markdown to readable text and resolves links against the source URL."
   @spec to_text(markdown :: String.t(), url :: String.t()) :: map()
   def to_text(markdown, url) do
     prose = without_code(markdown)

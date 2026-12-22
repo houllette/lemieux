@@ -3,6 +3,9 @@ defmodule Lemieux.Extensions.Goal.Tool do
   @behaviour Lemieux.Tool.Configured
   alias Lemieux.Extensions.Goal
   defstruct [:config, :action]
+
+  @type t :: %__MODULE__{config: Lemieux.Extensions.Goal.t(), action: :get | :update}
+  @doc "Builds a goal reader or updater bound to the supplied configuration."
   @spec new(config :: struct(), action :: :get | :update) :: struct()
   def new(config, action), do: %__MODULE__{config: config, action: action}
   @impl true

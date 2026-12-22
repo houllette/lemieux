@@ -5,6 +5,7 @@ defmodule Lemieux.Learning.Extension.Consumer do
   alias Lemieux.Learning.Extension.Build
   alias Lemieux.Learning.Extension.Tree
 
+  @doc "Loads the verified extension build and writes the result for the supplied input."
   @spec run(args :: [String.t()]) :: :ok
   def run([root, input_path, output_path]) do
     {:ok, receipt} = Tree.read(Path.join(root, "build.json"))

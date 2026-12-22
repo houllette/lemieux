@@ -59,6 +59,7 @@ defmodule Lemieux.Extensions do
   alias Lemieux.Extensions.SystemOne.Inference
   alias Lemieux.Extensions.Verify
 
+  @doc "Builds the coding extension list for a selected model and provider."
   @spec coding(model :: String.t(), provider :: Lemieux.Provider.t(), opts :: keyword()) ::
           keyword(Lemieux.Extension.spec())
   def coding(model, provider, opts \\ []) do

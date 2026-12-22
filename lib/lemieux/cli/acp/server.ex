@@ -19,10 +19,17 @@ defmodule Lemieux.CLI.ACP.Server do
   alias Lemieux.Store
   alias Lemieux.Transcript
 
+  @doc "Starts the ACP server with the host's session and transport options."
+  @spec start_link(opts :: keyword()) :: GenServer.on_start()
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+  @doc "Queues a line of JSON for the server to decode."
+  @spec receive_line(server :: GenServer.server(), line :: binary()) :: :ok
   def receive_line(server, line), do: GenServer.cast(server, {:line, line})
+  @doc "Queues an already decoded client message."
+  @spec receive_message(server :: GenServer.server(), message :: term()) :: :ok
   def receive_message(server, message), do: GenServer.cast(server, {:message, message})
 
+  @doc "Sends a session-scoped request to the client and waits for its reply."
   @spec client_request(
           server :: pid(),
           session_id :: String.t(),
@@ -33,6 +40,7 @@ defmodule Lemieux.CLI.ACP.Server do
   def client_request(server, session_id, method, params),
     do: GenServer.call(server, {:client_request, session_id, method, params}, :infinity)
 
+  @doc "Forwards a tool's progress to the client that owns the session."
   @spec tool_event(
           server :: pid(),
           session_id :: String.t(),

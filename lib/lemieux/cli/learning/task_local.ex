@@ -45,6 +45,7 @@ defmodule Lemieux.CLI.Learning.TaskLocal do
   @minimum @refinement_requests + 2 * @trial_requests
   @time 480_000
 
+  @doc "Checks and runs the task-local refinement policy for this context."
   @spec run(context :: map(), config :: map()) :: :allow | {:deny, String.t()}
   def run(context, config) do
     with {:ok, %{value: value}} <- Session.document(context.session, @namespace),
@@ -392,6 +393,7 @@ defmodule Lemieux.CLI.Learning.TaskLocal do
     :allow
   end
 
+  @doc "Applies an eligible refinement to the outgoing task request."
   @spec apply(request :: Lemieux.Request.t(), context :: map(), config :: map()) ::
           {:ok, Lemieux.Request.t(), map()} | :unavailable
   def apply(request, context, config) do
@@ -457,6 +459,7 @@ defmodule Lemieux.CLI.Learning.TaskLocal do
   # The same check governs the temporary application and a later, inert
   # description. Neither a declared decision nor the outer digest alone
   # establishes what changed relative to the stock parent.
+  @doc "Returns a verified change only for the matching model and reasoning effort."
   @spec verified_delta(receipt :: map(), model :: String.t(), effort :: String.t()) ::
           {:ok, map()} | :unavailable
   def verified_delta(receipt, model, effort) do

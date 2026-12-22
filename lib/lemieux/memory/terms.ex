@@ -10,9 +10,11 @@ defmodule Lemieux.Memory.Terms do
   @camel ~r/(?<=[\p{Ll}\d])(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/u
   @type term_key :: String.t() | {:identifier, String.t()}
 
+  @doc "Derives lookup keys from a query."
   @spec query(text :: String.t()) :: [term_key()]
   def query(text), do: tokens(text, :query)
 
+  @doc "Derives index keys from a source document."
   @spec document(text :: String.t()) :: [term_key()]
   def document(text), do: tokens(text, :document)
 
@@ -58,6 +60,7 @@ defmodule Lemieux.Memory.Terms do
       else: word
   end
 
+  @doc "Checks whether matched keys are compatible with the requested terms."
   @spec compatible?(query :: [term_key()], matches :: [term_key()]) :: boolean()
   def compatible?(query, matches) do
     Enum.all?(query -- matches, fn

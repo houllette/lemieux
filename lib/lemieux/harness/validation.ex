@@ -1,6 +1,7 @@
 defmodule Lemieux.Harness.Validation do
   @moduledoc false
 
+  @doc "Validates a strategy against the required behaviour and normalizes its options."
   @spec strategy!(value :: term(), field :: atom(), behaviour :: module()) :: {module(), term()}
   def strategy!({module, state}, field, behaviour) when is_atom(module) and not is_nil(module),
     do: {callbacks!(module, field, behaviour), state}
@@ -35,6 +36,7 @@ defmodule Lemieux.Harness.Validation do
     module
   end
 
+  @doc "Requires an extension description that can be represented safely as JSON."
   @spec description!(description :: map(), module :: module()) :: map()
   def description!(description, module) do
     # Encoder exceptions can contain private values. Check the data shape

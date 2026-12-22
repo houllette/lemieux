@@ -28,6 +28,21 @@ defmodule Lemieux.CLI.CodexModels.Watcher do
     due: nil
   ]
 
+  @type t :: %__MODULE__{
+          app: pid(),
+          options: Lemieux.CLI.Options.t(),
+          opts: keyword(),
+          tasks: GenServer.server(),
+          task: Task.t() | nil,
+          deadline: reference() | nil,
+          scope: term(),
+          published: tuple() | nil,
+          clock: Lemieux.Clock.t(),
+          poll_timer: reference() | nil,
+          models: list(),
+          due: integer() | nil
+        }
+
   @doc "Starts catalog discovery for the CLI's direct connection, owned by the screen."
   @spec start(app :: pid(), options :: Lemieux.CLI.Options.t(), opts :: keyword()) ::
           GenServer.on_start() | :ignore

@@ -20,6 +20,7 @@ defmodule Lemieux.CLI.Learning.Retention do
   alias Lemieux.Learning.Experience.Lessons
   alias Lemieux.Learning.Experience.Lessons.File, as: LessonFiles
 
+  @doc "Removes retained learning data within the selected project's scope."
   @spec forget(home :: Path.t(), cwd :: Path.t(), root :: Path.t()) :: :ok | {:error, term()}
   def forget(home, cwd, root) do
     Journal.operation(root, fn ->

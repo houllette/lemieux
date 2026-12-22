@@ -47,18 +47,22 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
 
   @surface ["system_suffix", "tool_descriptions"]
 
+  @doc "Checks that qualification is enabled and has no recorded opt-out."
   @spec enabled?(config :: map()) :: boolean()
   def enabled?(config),
     do: config[:enabled] == true and not File.exists?(Path.join(config.root, "disabled"))
 
+  @doc "Persists the host's decision to stop qualification."
   @spec opt_out(config :: map()) :: :ok | {:error, term()}
   def opt_out(config),
     do: Installation.write(Path.join(config.root, "disabled"), %{"enabled" => false})
 
+  @doc "Summarizes the host's qualification and activation settings."
   @spec inspect(config :: map()) :: map()
   def inspect(config),
     do: %{"enabled" => enabled?(config), "default_activation" => false, "root" => config.root}
 
+  @doc "Runs a qualification episode with the supplied host context."
   @spec episode(config :: map(), context :: map()) :: {:ok, map()} | {:error, term()}
   def episode(config, context) do
     fixture = Map.fetch!(config.fixtures, context["task"]["id"])
@@ -1195,6 +1199,7 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
     end)
   end
 
+  @doc "Bounds the token allowance needed for the supplied request or value."
   @spec token_bound(term()) :: pos_integer()
   def token_bound(%Request{} = request),
     do:
@@ -1219,6 +1224,7 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
     }
   end
 
+  @doc "Builds a baseline with the selected model, effort and request count."
   @spec baseline(model :: String.t(), effort :: String.t(), requests :: pos_integer()) :: map()
   def baseline(model, effort, requests \\ 16),
     do:

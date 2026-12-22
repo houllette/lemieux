@@ -758,10 +758,12 @@ defmodule Lemieux.Conversation do
   @spec help() :: String.t()
   def help, do: help(nil)
 
+  @doc "Renders command help for a conversation or a host command policy."
   @spec help(conversation_or_policy :: t() | command_policy()) :: String.t()
   def help(%__MODULE__{} = conversation), do: help(conversation, nil)
   def help(command_policy), do: help_for(Builtin.all(), command_policy)
 
+  @doc "Renders this conversation's command help under the supplied policy."
   @spec help(conversation :: t(), command_policy :: command_policy()) :: String.t()
   def help(%__MODULE__{commands: commands}, command_policy),
     do: help_for(commands, command_policy)
@@ -809,10 +811,12 @@ defmodule Lemieux.Conversation do
   @spec commands() :: [Command.spec()]
   def commands, do: commands(nil)
 
+  @doc "Lists the commands available for a conversation or host policy."
   @spec commands(conversation_or_policy :: t() | command_policy()) :: [Command.spec()]
   def commands(%__MODULE__{} = conversation), do: commands(conversation, nil)
   def commands(command_policy), do: Command.listed(Builtin.all(), command_policy)
 
+  @doc "Lists this conversation's commands after applying the host policy."
   @spec commands(conversation :: t(), command_policy :: command_policy()) :: [Command.spec()]
   def commands(%__MODULE__{commands: commands}, command_policy),
     do: Command.listed(commands, command_policy)
@@ -852,6 +856,7 @@ defmodule Lemieux.Conversation do
   @spec command_action?(effect()) :: boolean()
   def command_action?(effect), do: Command.action?(Builtin.all(), effect)
 
+  @doc "Checks an effect against the commands registered for this conversation."
   @spec command_action?(conversation :: t(), effect()) :: boolean()
   def command_action?(%__MODULE__{commands: commands}, effect),
     do: Command.action?(commands, effect)

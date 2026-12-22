@@ -19,9 +19,11 @@ defmodule Lemieux.Learning.Refinement.Support do
   """
   alias Lemieux.Learning.Refinement.Evidence
 
+  @doc "Returns the strict evidence policy for refinement."
   @spec strict() :: map()
   def strict, do: %{"id" => "strict/v1"}
 
+  @doc "Validates the supplied refinement policy."
   @spec verify(policy :: term()) :: :ok | {:error, term()}
   def verify(%{"id" => "strict/v1"} = policy) when map_size(policy) == 1, do: :ok
 
@@ -43,12 +45,14 @@ defmodule Lemieux.Learning.Refinement.Support do
 
   def verify(_policy), do: {:error, :invalid_support_policy}
 
+  @doc "Checks whether the policy selects an experimental evidence rule."
   @spec experimental?(policy :: term()) :: boolean()
   def experimental?(%{"id" => id} = policy),
     do: id in ~w(experimental_mean/v1 experimental_mean/v2) and verify(policy) == :ok
 
   def experimental?(_policy), do: false
 
+  @doc "Evaluates candidate and control observations under the selected policy."
   @spec supported?(
           control :: list(),
           candidate :: list(),

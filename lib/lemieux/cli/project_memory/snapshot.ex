@@ -12,6 +12,7 @@ defmodule Lemieux.CLI.ProjectMemory.Snapshot do
   # Take a stock reader grant, never operator or model-write authority.
   # Opening the journal once avoids re-reading 512 files for every page.
   # The immutable catalog is confined to this lookup or reconciliation.
+  @doc "Opens a consistent view of the available keys, history and documents."
   @spec open(encoder :: Encoder.t()) :: {:ok, map()} | {:error, term()}
   def open(%{policy: policy} = encoder) do
     with true <- Encoder.active?(encoder) or {:error, :disabled},
@@ -28,6 +29,7 @@ defmodule Lemieux.CLI.ProjectMemory.Snapshot do
   # Prepare immutable pins and word matches once. This cut is provisional
   # until Index.query checks the complete inventory under the writer lock.
   # It cannot build or publish an index.
+  @doc "Builds a snapshot from a prior authorized read."
   @spec from_read(encoder :: Encoder.t(), keys :: list(), catalog :: tuple(), query :: map()) ::
           {:ok, map()} | {:error, term()}
   def from_read(%{policy: policy} = encoder, keys, catalog, query) do
@@ -67,6 +69,7 @@ defmodule Lemieux.CLI.ProjectMemory.Snapshot do
     end
   end
 
+  @doc "Identifies a pinned selection by its recorded source identity."
   @spec fingerprint(pin :: map()) :: binary()
   def fingerprint(pin) do
     ref = [pin["entry_id"], pin["source_revision"] || pin["revision"]]
@@ -77,6 +80,7 @@ defmodule Lemieux.CLI.ProjectMemory.Snapshot do
   # in a fresh, authorized cut, refusing even a duplicate match. Reuse the
   # same eligibility and publication checks as the index without requiring
   # a working encoder or rerunning a query.
+  @doc "Reopens a unique suggestion by fingerprint against the current sources."
   @spec suggestion(encoder :: Encoder.t(), fingerprint :: binary()) ::
           {:ok, map()} | {:error, :no_suggestion}
   def suggestion(encoder, fingerprint) do
@@ -139,12 +143,14 @@ defmodule Lemieux.CLI.ProjectMemory.Snapshot do
 
   # The episode revision already covers its exact source and collection.
   # A named key's revision alone identifies the entry, not the approved span.
+  @doc "Returns the document identity for a source row."
   @spec id(row :: map()) :: binary()
   def id(%{"kind" => "episode", "revision" => revision}), do: revision
   def id(row), do: Contract.digest(row, ["scope"])
 
   # A cheap change detector for other terminals. This stamp cannot grant
   # access to search results. Queries always take a fresh validated snapshot.
+  @doc "Records the source state used to detect later changes."
   @spec stamp(snapshot :: map()) :: map()
   def stamp(s) do
     %{
@@ -156,6 +162,7 @@ defmodule Lemieux.CLI.ProjectMemory.Snapshot do
     }
   end
 
+  @doc "Checks the current sources against a previously recorded stamp."
   @spec unchanged?(encoder :: Encoder.t(), stamp :: map() | nil) :: boolean()
   def unchanged?(_, nil), do: false
 
@@ -173,11 +180,13 @@ defmodule Lemieux.CLI.ProjectMemory.Snapshot do
     end
   end
 
+  @doc "Validates a snapshot before its results are used."
   @spec check(snapshot :: map()) :: :ok | {:error, term()}
   def check(snapshot), do: commit(snapshot, fn -> :ok end)
 
   # All CLI journal writes and all key writes take this same parent lock.
   # Never wait for the service or execute external policy while holding it.
+  @doc "Publishes an index only while the snapshot is current."
   @spec commit(snapshot :: map(), publish :: (-> term())) :: term()
   def commit(%{encoder: encoder} = snapshot, publish) do
     with true <- Encoder.active?(encoder) or {:error, :disabled},

@@ -5,6 +5,7 @@ defmodule Lemieux.Learning.Refinement.Edits do
   alias Lemieux.Learning.Discovery.Candidate
   alias Lemieux.Learning.Discovery.Surface
 
+  @doc "Checks candidate edits against the plan, baseline and supporting artifacts."
   @spec admit(plan :: struct(), baseline :: map(), candidates :: list(), artifacts :: map()) ::
           {list(), list()}
   def admit(plan, baseline, candidates, artifacts) do

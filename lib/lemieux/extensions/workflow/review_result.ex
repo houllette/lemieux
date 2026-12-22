@@ -3,6 +3,8 @@ defmodule Lemieux.Extensions.Workflow.ReviewResult do
   alias Lemieux.Session
   alias Lemieux.StructuredResult
 
+  @doc "Defines the structured review contract for the summary and findings."
+  @spec schema() :: map()
   def schema do
     %{
       "type" => "object",
@@ -34,6 +36,8 @@ defmodule Lemieux.Extensions.Workflow.ReviewResult do
     }
   end
 
+  @doc "Validates the last assistant response and persists the outcome with its review target."
+  @spec record(session :: pid(), workflow :: map()) :: :ok | {:error, term()}
   def record(session, workflow) do
     snapshot = Session.snapshot(session)
     entries = Enum.reverse(snapshot.entries)

@@ -1,6 +1,7 @@
 defmodule Lemieux.Extensions.A2UI.DiagramSchema do
   @moduledoc false
 
+  @doc "Returns the named schemas used by A2UI diagrams."
   @spec schemas() :: map()
   def schemas do
     %{
@@ -40,6 +41,7 @@ defmodule Lemieux.Extensions.A2UI.DiagramSchema do
     }
   end
 
+  @doc "Builds the schema accepted by the diagram preview."
   @spec preview() :: map()
   def preview do
     definitions = schemas()

@@ -73,9 +73,11 @@ defmodule Lemieux.CLI.Learning.AssetSearch do
   "decision":"approve"|"reject","reason":"specific source-backed reason"}.
   """
 
+  @doc "Returns the default asset search protocol."
   @spec protocol() :: map()
   def protocol, do: protocol([])
 
+  @doc "Builds a search protocol with the selected options."
   @spec protocol(opts :: keyword()) :: map()
   def protocol(opts) do
     protocol = %{
@@ -98,6 +100,7 @@ defmodule Lemieux.CLI.Learning.AssetSearch do
       else: protocol
   end
 
+  @doc "Runs candidate probes and returns the search receipt and supporting records."
   @spec run(record :: map(), context :: map(), opts :: keyword()) ::
           {:ok, map(), [map()]} | {:error, term()}
   def run(record, context, opts) do

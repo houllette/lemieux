@@ -11,6 +11,7 @@ defmodule Lemieux.Session.Delegation do
 
   # On resume the process has its own root id. The durable child marker
   # still applies to every coordinator a host can start with this parent.
+  @doc "Rejects attempts to start nested delegation from a child session."
   @spec top_level(context :: map()) :: :ok | {:error, :delegated_parent}
   def top_level(%{id: id, root_session_id: id, delegated?: false}), do: :ok
   def top_level(_context), do: {:error, :delegated_parent}
@@ -18,6 +19,7 @@ defmodule Lemieux.Session.Delegation do
   # The root pid and authorization callback are live authority, never
   # restored. A child's own id is only a constraint. Record it before
   # the first prompt, since a crash can leave no result envelope.
+  @doc "Restores or initializes delegation state when a root session opens."
   @spec open(state :: map(), source :: :startup | :resume) :: map()
   def open(%{root_session_id: root, id: id} = state, :startup) when root != id do
     origin = %{
@@ -69,6 +71,7 @@ defmodule Lemieux.Session.Delegation do
   # the store append and its acknowledgement, the observer still sees the
   # terminal event. Clearing the owner also avoids re-reading the whole
   # transcript on the first historical lookup after normal retirement.
+  @doc "Updates delegation tracking for a recorded transcript event."
   @spec recorded(state :: map(), type :: atom(), payload :: map()) :: map()
   def recorded(%{subagent_access: grants} = state, type, %{"group_id" => id} = payload)
       when is_map_key(grants, id) do
@@ -90,6 +93,7 @@ defmodule Lemieux.Session.Delegation do
   # The parent is the only writer of its own transcript. A killed coordinator
   # cannot run terminate/2, and an awaiter may observe its exit before our DOWN
   # arrives. Both paths converge here, under the same writer and monitor.
+  @doc "Reconciles the tracked group with its current completion state."
   @spec reconcile(state :: map(), group_id :: String.t()) :: map()
   def reconcile(state, group_id) do
     case state.subagent_access[group_id] do

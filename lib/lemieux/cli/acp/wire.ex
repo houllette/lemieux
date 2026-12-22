@@ -4,6 +4,7 @@ defmodule Lemieux.CLI.ACP.Wire do
   alias Lemieux.Entry
   alias Lemieux.Environment.Local
 
+  @doc "Builds the negotiated server capabilities and authentication response."
   @spec initialize(version :: 1 | 2, auth_methods :: [map()]) :: map()
   def initialize(version, auth_methods \\ []) do
     info = %{"name" => "lmx", "version" => Lemieux.version()}
@@ -36,6 +37,8 @@ defmodule Lemieux.CLI.ACP.Wire do
     end
   end
 
+  @doc "Converts a displayable transcript entry to a session update."
+  @spec entry(version :: 1 | 2, entry :: Entry.t()) :: map() | nil
   def entry(version, %Entry{type: type, id: id, payload: payload})
       when type in [:user, :assistant] do
     prefix = if type == :user, do: "user", else: "agent"
@@ -66,6 +69,8 @@ defmodule Lemieux.CLI.ACP.Wire do
 
   def entry(_version, _entry), do: nil
 
+  @doc "Builds a text chunk with the originating message ID."
+  @spec chunk(kind :: String.t(), fragment :: map()) :: map()
   def chunk(kind, %{id: id, text: text}) do
     %{
       "sessionUpdate" => kind,
@@ -74,6 +79,7 @@ defmodule Lemieux.CLI.ACP.Wire do
     }
   end
 
+  @doc "Encodes a tool call for the negotiated ACP version."
   @spec tool(version :: 1 | 2, call :: map(), cwd :: Path.t() | nil) :: map()
   def tool(version, call, cwd \\ nil) do
     packet = %{
@@ -98,6 +104,7 @@ defmodule Lemieux.CLI.ACP.Wire do
     end
   end
 
+  @doc "Encodes a tool start or file diff for the owning call."
   @spec tool_event(
           call_id :: String.t(),
           event :: :started | {:diff, Path.t(), String.t() | nil, String.t()},
@@ -184,6 +191,8 @@ defmodule Lemieux.CLI.ACP.Wire do
   defp output(text) when is_binary(text), do: text
   defp output(value), do: JSON.encode!(value)
 
+  @doc "Builds a one-time allow or reject prompt for a tool call."
+  @spec permission(version :: 1 | 2, session_id :: String.t(), call :: map()) :: map()
   def permission(version, session_id, call) do
     options = [
       %{"optionId" => "allow", "name" => "Allow once", "kind" => "allow_once"},
@@ -197,6 +206,8 @@ defmodule Lemieux.CLI.ACP.Wire do
       else: Map.put(base, "toolCall", tool(version, call) |> Map.delete("sessionUpdate"))
   end
 
+  @doc "Translates a session stop reason to an ACP prompt result."
+  @spec stop_reason(reason :: term()) :: String.t()
   def stop_reason(:cancelled), do: "cancelled"
   def stop_reason(:length), do: "max_tokens"
   def stop_reason({:budget, _details}), do: "max_turn_requests"

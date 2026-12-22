@@ -9,6 +9,7 @@ defmodule Lemieux.Memory.Focus do
   @different ~w(statistics stats metrics count counts exceptions exception status live currently now online today latest uptime change replace revise forget withdraw override revoke ignore instead)
   @continue ~r/\A(?:please\s+)?(?:continue|resume|carry on)(?:\s+(?:the\s+)?(?:(?:last|previous|current|same)\s+)?(?:task|work))?[.!]?\z/iu
 
+  @doc "Checks whether a standing decision could answer the prompt."
   @spec eligible?(query :: String.t()) :: boolean()
   def eligible?(query) do
     words = Memory.search_terms(query)
@@ -20,9 +21,11 @@ defmodule Lemieux.Memory.Focus do
       )
   end
 
+  @doc "Recognizes a follow-up that refers to the prior focus."
   @spec continuation?(query :: String.t()) :: boolean()
   def continuation?(query), do: Regex.match?(@continue, String.trim(query))
 
+  @doc "Chooses a supported decision or declines to focus the request."
   @spec choose(decisions :: [map()], query :: String.t()) :: {:ok, map()} | :miss | :skip
   def choose(decisions, query) do
     cond do

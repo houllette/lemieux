@@ -12,6 +12,7 @@ defmodule Lemieux.Tool.Exposure do
   alias Lemieux.Session
   alias Lemieux.Tool
 
+  @doc "Defers the named tools in the model catalog until the request count is reached."
   @spec after_requests(
           harness :: Harness.t(),
           names :: [String.t()],

@@ -10,6 +10,7 @@ defmodule Lemieux.CLI.Learning.Calibration do
   Complete, accounted task failures still count as failures.
   """
 
+  @doc "Summarizes observed trial outcomes against the calibration plan."
   @spec report(plan :: map(), rows :: [map()]) :: map()
   def report(plan, rows) do
     baseline = Enum.filter(rows, &(&1["arm"] == "disabled"))

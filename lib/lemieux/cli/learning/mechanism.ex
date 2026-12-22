@@ -13,6 +13,7 @@ defmodule Lemieux.CLI.Learning.Mechanism do
   alias Lemieux.Evidence.Run
   alias Lemieux.Learning.Qualification
 
+  @doc "Audits lesson retention, exposure and observed actions against the withheld arm."
   @spec audit(root :: Path.t(), plan :: map(), report :: map()) :: {:ok, map()} | {:error, term()}
   def audit(root, plan, report) do
     with :ok <- Qualification.verify(plan),
@@ -94,6 +95,7 @@ defmodule Lemieux.CLI.Learning.Mechanism do
       else: required
   end
 
+  @doc "Checks the audit receipt against the proposed runtime, model and effort."
   @spec gate(receipt :: map(), runtime :: map(), model :: String.t(), effort :: String.t()) ::
           :ok | {:error, term()}
   def gate(receipt, runtime, model, effort) do

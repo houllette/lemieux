@@ -13,6 +13,7 @@ defmodule Lemieux.CLI.Runtime.Evaluation.Fingerprint do
   alias Lemieux.Tool.Descriptor
   alias Lemieux.Tools
 
+  @doc "Computes a comparable identity for the prepared evaluation runtime."
   @spec build(prepared :: map(), options :: Lemieux.CLI.Options.t(), host :: keyword()) ::
           {:ok, map()} | {:error, term()}
   def build(prepared, options, host) do

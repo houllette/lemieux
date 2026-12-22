@@ -3,6 +3,7 @@ defmodule Lemieux.Extensions.Watches.Record do
   alias Lemieux.Background.Label
   alias Lemieux.ID.Shorthand
 
+  @doc "Returns a display label for the watch source and target."
   @spec label(watch :: map()) :: String.t()
   def label(%{"label" => label}) when is_binary(label) and byte_size(label) > 0,
     do: label |> String.split("\n") |> hd() |> text(240)
@@ -16,6 +17,7 @@ defmodule Lemieux.Extensions.Watches.Record do
   def label(%{"source" => source, "target" => target}),
     do: "#{source} · run #{target["run_id"] || target["task_id"]}"
 
+  @doc "Formats a stored status for display."
   @spec status_name(status :: String.t()) :: String.t()
   def status_name(status) when status in ~w(success passed completed), do: "Completed"
   def status_name(status) when status in ~w(failure failed), do: "Failed"
@@ -27,6 +29,8 @@ defmodule Lemieux.Extensions.Watches.Record do
   def status_name("failed · exit " <> code), do: "Failed · exit #{code}"
   def status_name(status), do: status |> String.replace("_", " ") |> String.capitalize()
 
+  @doc "Checks that the target is a JSON object of at most 4,096 bytes."
+  @spec validate_target(target :: term()) :: :ok | {:error, :invalid_target | :target_too_large}
   def validate_target(target) when is_map(target) do
     if byte_size(JSON.encode!(target)) <= 4096, do: :ok, else: {:error, :target_too_large}
   rescue
@@ -35,6 +39,8 @@ defmodule Lemieux.Extensions.Watches.Record do
 
   def validate_target(_target), do: {:error, :invalid_target}
 
+  @doc "Checks identity, lifecycle and time fields against the owning session."
+  @spec valid?(record :: map(), session_id :: String.t()) :: boolean()
   def valid?(%{key: key, value: watch}, session_id) do
     identity?(watch, key, session_id) and lifecycle?(watch) and
       Enum.all?(~w(created_at deadline next_poll_at attempts), &is_integer(watch[&1]))
@@ -52,6 +58,8 @@ defmodule Lemieux.Extensions.Watches.Record do
         (is_map(watch["result"]) or is_nil(watch["result"])) and
         (watch["status"] == "watching" or is_integer(watch["finished_at"]))
 
+  @doc "Resolves the polling timeout and rejects values outside one millisecond to 30 days."
+  @spec timeout(opts :: keyword()) :: {:ok, pos_integer()} | {:error, :invalid_timeout}
   def timeout(opts) do
     value = Keyword.get(opts, :timeout_ms, :timer.hours(1))
 
@@ -60,6 +68,8 @@ defmodule Lemieux.Extensions.Watches.Record do
       else: {:error, :invalid_timeout}
   end
 
+  @doc "Bounds watch text and substitutes a marker for invalid UTF-8."
+  @spec text(value :: term(), limit :: pos_integer()) :: String.t()
   def text(value, limit) when is_binary(value) do
     value = if String.valid?(value), do: value, else: "(invalid UTF-8 output)"
 
@@ -83,6 +93,8 @@ defmodule Lemieux.Extensions.Watches.Record do
       else: text(value, div(limit, 6))
   end
 
+  @doc "Keeps the allowed result fields and bounds the size of retained logs."
+  @spec result(result :: map()) :: map()
   def result(result) do
     fields = ~w(outcome summary logs url run_id repository sha task_name description)
 
@@ -105,8 +117,12 @@ defmodule Lemieux.Extensions.Watches.Record do
     )
   end
 
+  @doc "Drops the result and marks the output as expired."
+  @spec forget(watch :: map()) :: map()
   def forget(watch), do: watch |> Map.put("result", nil) |> Map.put("output_expired", true)
 
+  @doc "Formats the watch result as evidence for the model."
+  @spec message(watch :: map()) :: String.t()
   def message(%{"source" => "background"} = watch) do
     result = watch["result"] || %{}
 
@@ -134,6 +150,8 @@ defmodule Lemieux.Extensions.Watches.Record do
       "Summarize only these newly completed results; do not repeat earlier completion announcements."
   end
 
+  @doc "Builds an event with separate model evidence and terminal text."
+  @spec event(watch :: map()) :: map()
   def event(watch) do
     # Model evidence keeps its explicit trust boundary and complete bounded
     # result. Reusing that JSON as terminal copy hid even successful outcomes
@@ -184,6 +202,7 @@ defmodule Lemieux.Extensions.Watches.Record do
         )
   end
 
+  @doc "Chooses a task name with a short identifier as a fallback."
   @spec task_name(watch :: map()) :: String.t()
   def task_name(%{"task_name" => name}) when is_binary(name) and name != "", do: name
 
@@ -192,6 +211,7 @@ defmodule Lemieux.Extensions.Watches.Record do
 
   def task_name(watch), do: Shorthand.of(watch["target"]["task_id"] || watch["id"])
 
+  @doc "Builds a display card for one background result."
   @spec card(watch :: map()) :: map()
   def card(watch) do
     result = watch["result"] || %{}
@@ -209,6 +229,7 @@ defmodule Lemieux.Extensions.Watches.Record do
     }
   end
 
+  @doc "Combines watch results for a single delivery."
   @spec batch(watches :: [map()]) :: map()
   def batch(watches) do
     watches = Enum.sort_by(watches, & &1["id"])

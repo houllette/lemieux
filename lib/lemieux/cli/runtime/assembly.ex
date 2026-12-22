@@ -12,6 +12,7 @@ defmodule Lemieux.CLI.Runtime.Assembly do
   # the current host. Workspace/user transformations then run once over that
   # equipment. Recording only the final module catalog loses wrapped tools;
   # replaying transforms over their final output duplicates added tools.
+  @doc "Restores a recorded tool catalog after checking the required extensions."
   @spec seed(
           recorded :: map(),
           extensions :: [Lemieux.Extension.spec()],
@@ -93,6 +94,7 @@ defmodule Lemieux.CLI.Runtime.Assembly do
   defp module(name) when is_binary(name), do: String.to_existing_atom(name)
   defp module(module) when is_atom(module), do: module
 
+  @doc "Applies the extension list and records the assembled catalog for future resumes."
   @spec apply(harness :: Harness.t(), extensions :: [Lemieux.Extension.spec()], opts :: keyword()) ::
           {:ok, Harness.t()} | {:error, term()}
   def apply(harness, extensions, opts \\ []) do

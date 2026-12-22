@@ -14,6 +14,7 @@ defmodule Lemieux.Session.Assessment do
   # Check before queueing for a scarce slot. Commit only once admitted, with
   # a second check against whatever the worker has spent in the meantime.
   # A queued check can then disappear without consuming a request.
+  @doc "Runs a child progress assessment through the session's provider accounting."
   @spec run(
           session :: pid(),
           provider :: Provider.t(),
@@ -75,6 +76,7 @@ defmodule Lemieux.Session.Assessment do
 
   defp call(session, action), do: GenServer.call(session, {:assessment, action})
 
+  @doc "Handles the assessment owner's reservation and settlement messages."
   @spec handle(state :: map(), owner :: pid(), action :: term()) :: {:reply, term(), map()}
   def handle(state, _owner, {:check, model, estimate}) do
     {:reply, check(state, model, estimate), state}
@@ -128,6 +130,7 @@ defmodule Lemieux.Session.Assessment do
 
   defp check(_state, _model, _estimate), do: {:error, :cancelled}
 
+  @doc "Cancels a child assessment while leaving the root session alone."
   @spec cancel(state :: map()) :: map()
   def cancel(%{id: id, root_session_id: id} = state), do: state
 
@@ -138,6 +141,7 @@ defmodule Lemieux.Session.Assessment do
 
   def cancel(state), do: %{state | assessment: :closed}
 
+  @doc "Settles any outstanding assessment charge and removes its monitor."
   @spec settle(state :: map()) :: map()
   def settle(%{assessment: charge} = state) do
     Process.demonitor(charge.monitor, [:flush])
@@ -170,6 +174,7 @@ defmodule Lemieux.Session.Assessment do
     |> Accounting.checkpoint_job()
   end
 
+  @doc "Recognizes the transcript receipt for a progress assessment."
   @spec receipt?(entry :: Lemieux.Entry.t()) :: boolean()
   def receipt?(%{type: :extension_state, payload: %{"namespace" => @namespace}}), do: true
   def receipt?(_entry), do: false

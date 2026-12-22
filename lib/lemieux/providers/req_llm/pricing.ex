@@ -14,6 +14,7 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
   # known field absent makes a catalog's batch discount unresolved, turning
   # both budget estimates and reported costs into unknown pricing. Preserve
   # explicit host context, including an intentionally incomplete one.
+  @doc "Extracts the pricing context for a request."
   @spec pricing_context(options :: keyword()) :: map() | keyword() | nil
   def pricing_context(options),
     do: Keyword.get(options, :pricing_context, %{api: "realtime"})
@@ -23,6 +24,7 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
   # tokens for a Sonnet-class model, about a dollar a request — so
   # `--max-cost-usd 5` stopped a session after two or three turns that had
   # cost cents. Unknown pricing still answers `nil`, and the gate still refuses.
+  @doc "Estimates the cost of a request using the selected model and options."
   @spec estimate(
           request :: Request.t(),
           model :: LLMDB.Model.t(),
@@ -201,6 +203,7 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
     Float.round(cost / 1_000_000, 6)
   end
 
+  @doc "Accounts for reported usage including the applicable cost basis."
   @spec account_usage(usage :: map(), model :: String.t()) :: map()
   def account_usage(usage, model) do
     usage = price_at_list_rates(usage, model)
@@ -235,6 +238,7 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
 
   # Only compare identical USD tariffs. Repricing both sides avoids treating
   # a list-price fallback, subscription or missing meter as money saved.
+  @doc "Adds the estimated savings attributable to cached tokens."
   @spec cache_savings(usage :: map(), model :: LLMDB.Model.t(), options :: keyword()) :: map()
   def cache_savings(usage, model, options) do
     with %{"status" => "priced"} <- usage["pricing"],
@@ -272,6 +276,7 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
   defp comparison_reference("openai_codex:" <> id), do: "openai:" <> id
   defp comparison_reference(model), do: model
 
+  @doc "Computes a list-price comparison from the model's published rates."
   @spec price_at_list_rates(usage :: map(), model :: String.t()) :: map()
   def price_at_list_rates(usage, model) when is_map(usage) and is_binary(model) do
     with false <- is_number(Usage.cost_usd(usage)),

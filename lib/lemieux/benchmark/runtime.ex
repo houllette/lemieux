@@ -27,6 +27,7 @@ defmodule Lemieux.Benchmark.Runtime do
   @enforce_keys [:name, :module]
   defstruct [:name, :module, options: []]
 
+  @doc "Executes one benchmark task using the runtime's configured options."
   @callback run(task :: Task.t(), opts :: keyword()) ::
               result()
 

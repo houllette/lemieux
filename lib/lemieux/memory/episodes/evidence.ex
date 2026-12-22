@@ -9,9 +9,11 @@ defmodule Lemieux.Memory.Episodes.Evidence do
   @ids ~w(session_id entry_id episode_id)
   @optional ~w(locator tool source_workspace outcome)
 
+  @doc "Identifies a source position within a particular episode revision."
   @spec key(revision :: String.t(), offset :: integer()) :: String.t()
   def key(revision, offset), do: Contract.sha256([revision, ":", Integer.to_string(offset)])
 
+  @doc "Builds a bound evidence row from an episode and one of its sources."
   @spec row(episode :: map(), source :: map(), offset :: integer(), binding :: String.t()) ::
           map()
   def row(episode, source, offset, binding) do
@@ -34,9 +36,11 @@ defmodule Lemieux.Memory.Episodes.Evidence do
     Map.put(citation, "revision", Contract.digest(citation))
   end
 
+  @doc "Extracts the reference needed to find this evidence again."
   @spec ref(row :: map()) :: map()
   def ref(row), do: Map.take(row, @fields)
 
+  @doc "Validates the fields required for an episode reference."
   @spec valid_ref?(row :: term()) :: boolean()
   def valid_ref?(%{"kind" => "episode", "range" => [start, size]} = row) do
     Map.keys(row) -- @fields == [] and
@@ -55,6 +59,7 @@ defmodule Lemieux.Memory.Episodes.Evidence do
       row["key"] == key(row["episode_revision"], row["offset"])
   end
 
+  @doc "Checks the complete evidence row before use."
   @spec valid?(row :: term()) :: boolean()
   def valid?(%{"excerpt" => text, "range" => [_, size]} = row)
       when is_binary(text) and byte_size(text) == size do

@@ -4,6 +4,7 @@ defmodule Lemieux.Benchmark.Command do
   @default_timeout :timer.minutes(10)
   @default_output 1_000_000
 
+  @doc "Parses and runs a benchmark command with the supplied host options."
   @spec run([String.t()], keyword()) :: {:ok, map()} | {:error, term()}
   def run(argv, opts \\ [])
 

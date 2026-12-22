@@ -8,6 +8,7 @@ defmodule Lemieux.Store.JSONL.Claim do
   # our VM is alive but cannot tell which of its workers have gone away.
   # Have an unlinked owner monitor the worker and drop its cross-VM claim
   # on cancellation too. JSONL can still reclaim a dead VM's claim.
+  @doc "Acquires the named claim in a transcript directory."
   @spec acquire(directory :: Path.t(), name :: String.t()) :: {:ok, map()} | {:error, term()}
   def acquire(directory, name) do
     with {:ok, guard} <- GenServer.start(__MODULE__, self()) do
@@ -15,6 +16,7 @@ defmodule Lemieux.Store.JSONL.Claim do
     end
   end
 
+  @doc "Releases the acquired transcript claim."
   @spec release(claim :: map()) :: :ok
   def release(%{guard: guard}), do: GenServer.stop(guard)
 

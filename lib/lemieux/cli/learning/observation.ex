@@ -9,6 +9,7 @@ defmodule Lemieux.CLI.Learning.Observation do
   # Ordinary tasks have no capability to read the host's private evidence
   # directory. Release a small verified observation after retrieval commits
   # exposure; do not advertise an inaccessible proposer-workspace file.
+  @doc "Projects selected notes into the lesson store."
   @spec project(store :: Lessons.t(), notes :: [map()]) :: {:ok, [map()]} | {:error, term()}
   def project(store, notes) do
     Enum.reduce_while(notes, {:ok, []}, fn note, {:ok, projected} ->
@@ -58,6 +59,7 @@ defmodule Lemieux.CLI.Learning.Observation do
   # The generic excerpt can end halfway through a warning, before the
   # instruction even starts. Reconstruct a complete change from the retained
   # bytes, including for earlier receipts. Never execute it on a later task.
+  @doc "Extracts model guidance supported by the recorded observation."
   @spec guidance(receipt :: map(), model :: String.t()) :: map()
   def guidance(receipt, model) do
     with %{"options" => %{"reasoning_effort" => effort}} when is_binary(effort) <-

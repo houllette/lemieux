@@ -7,6 +7,7 @@ defmodule Lemieux.Extensions.Continuity.Redaction do
 
   # Preserve the IDs used for compaction boundaries and tool pairing. In
   # particular, model-selected writes can repeat a quote in their arguments.
+  @doc "Substitutes a marked placeholder for the withheld entry payload."
   @spec replace(entry :: Entry.t()) :: Entry.t()
   def replace(entry) do
     %{entry | payload: placeholder(entry), meta: Map.put(entry.meta, "continuity_withheld", true)}
@@ -25,6 +26,7 @@ defmodule Lemieux.Extensions.Continuity.Redaction do
 
   # Entry IDs survive replacement. A later answer is independent only if the
   # final snapshot proves the model saw the placeholder for that ID.
+  @doc "Records the identities of withheld entries for the request audit."
   @spec audit(request :: Request.t()) :: Request.t()
   def audit(request) do
     ids = for entry <- request.entries, entry.meta["continuity_withheld"], do: entry.id
@@ -37,6 +39,7 @@ defmodule Lemieux.Extensions.Continuity.Redaction do
     end
   end
 
+  @doc "Verifies that the snapshot contains the digest of the replacement entry."
   @spec confirmed?(entry :: Entry.t() | nil, snapshot :: map()) :: boolean()
   def confirmed?(%{id: id, type: type} = entry, snapshot)
       when type in [:user, :assistant, :tool_result] do

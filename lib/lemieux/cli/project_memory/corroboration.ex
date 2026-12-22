@@ -7,6 +7,7 @@ defmodule Lemieux.CLI.ProjectMemory.Corroboration do
   # dispatch. The stock CLI supplies no verifier. A qualification host
   # may test one alongside its own encoder. It can only check the leading
   # source, never supply a new pin, skip a grant or choose another row.
+  @doc "Checks whether the encoder and digest qualify for corroboration."
   @spec enabled?(encoder :: Encoder.t(), digest :: binary()) :: boolean()
   def enabled?(%{mode: "auto", verifier: module} = encoder, digest) when not is_nil(module),
     do: module.enabled?(encoder, digest)
@@ -16,6 +17,7 @@ defmodule Lemieux.CLI.ProjectMemory.Corroboration do
   # Only the winner of the existing combined ranking can advance.
   # An ambiguous word result never reaches this point. Compare every
   # distinct competitor before truncation, including weak word matches.
+  @doc "Combines the available retrieval evidence into a decision for this request."
   @spec decide(
           request :: map(),
           digest :: binary(),

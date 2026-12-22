@@ -11,6 +11,7 @@ defmodule Lemieux.Learning.Refinement.Evidence do
           runtime :: map()
         ) ::
           {:ok, map()} | {:error, term()}
+  @doc "Records evidence linking an observation to its assessment and runtime."
   @spec record(
           observation :: map(),
           assessment :: term(),
@@ -151,6 +152,7 @@ defmodule Lemieux.Learning.Refinement.Evidence do
 
   defp turn_limit_notice?(_notice), do: false
 
+  @doc "Checks whether the candidate has sufficient evidence relative to its control."
   @spec supported?(
           control :: list(),
           candidate :: list(),

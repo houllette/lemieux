@@ -11,6 +11,7 @@ defmodule Lemieux.Providers.ReqLLM.ResponseMetadata do
   # ReqLLM 1.27 also invokes cancel on errors, which closes the original
   # handle. This boundary owns cancellation instead: read the terminal
   # metadata before closing it, and always close the transport before return.
+  @doc "Collects selected response metadata while the stream is consumed."
   @spec capture(
           response :: ReqLLM.StreamResponse.t(),
           options :: map(),
@@ -44,6 +45,7 @@ defmodule Lemieux.Providers.ReqLLM.ResponseMetadata do
     :exit, {:noproc, _} -> %{}
   end
 
+  @doc "Builds the request observation from captured metadata and the stream outcome."
   @spec event(
           request :: Lemieux.Request.t(),
           metadata :: map(),
@@ -67,6 +69,7 @@ defmodule Lemieux.Providers.ReqLLM.ResponseMetadata do
      }}
   end
 
+  @doc "Validates the response header selection and model header options."
   @spec options!(options :: keyword()) :: map()
   def options!(options) do
     options = Keyword.validate!(options, headers: [], model_header: nil)

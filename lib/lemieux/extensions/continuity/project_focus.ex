@@ -9,6 +9,7 @@ defmodule Lemieux.Extensions.Continuity.ProjectFocus do
   # Only a session miss can reach the host's combined selector. Both
   # searches and every candidate's read must pass the ordinary tool policy.
   # A visible decision can veto an insertion but cannot itself be restored.
+  @doc "Invokes the project selector within the current memory policy."
   @spec select(selector :: function(), text :: String.t(), context :: map(), policy :: map()) ::
           term()
   def select(select, text, ctx, policy) do

@@ -15,10 +15,12 @@ defmodule Lemieux.Session.Accounting do
   alias Lemieux.Session.Document
   alias Lemieux.Session.Instrumentation
   alias Lemieux.Session.Recovery
+  alias Lemieux.Session.State
   alias Lemieux.Session.ToolWave
   alias Lemieux.Telemetry
   alias Lemieux.Usage
 
+  @doc "Recognizes transcript entries that consume one request from the budget."
   @spec request?(entry :: Entry.t()) :: boolean()
   def request?(%Entry{type: :request}), do: true
 
@@ -33,6 +35,9 @@ defmodule Lemieux.Session.Accounting do
 
   def request?(_entry), do: false
 
+  @doc "Checks both session and job allowances for the next provider request."
+  @spec request_budget(state :: State.t(), request :: Lemieux.Request.t()) ::
+          :ok | {:error, map()}
   def request_budget(state, request) do
     estimate = estimate(state, request)
 
@@ -40,6 +45,12 @@ defmodule Lemieux.Session.Accounting do
          do: JobBudget.check(state.job_budget, estimate, 1)
   end
 
+  @doc "Reserves the request's estimated cost and a job slot before dispatch."
+  @spec reserve_request(
+          state :: State.t(),
+          request :: Lemieux.Request.t(),
+          limit :: number() | nil
+        ) :: {:ok, State.t()} | {:error, map() | :estimate_unavailable_or_too_high}
   def reserve_request(state, request, limit \\ nil) do
     estimate =
       if is_nil(limit),
@@ -66,6 +77,7 @@ defmodule Lemieux.Session.Accounting do
   # The worker and a progress assessment can both be in flight. The child
   # serializes reservations and counts each dispatch exactly once, including
   # failed calls that never produced output.
+  @doc "Checks the session request and cost limits including unsettled work."
   @spec session_budget(state :: map(), model :: String.t(), estimate :: number() | nil) ::
           :ok | {:error, map()}
   def session_budget(%{request_count: n, max_requests: cap}, model, _estimate)
@@ -85,6 +97,8 @@ defmodule Lemieux.Session.Accounting do
        else: {:error, %{spent: spent, estimate: estimate, cap: state.max_cost_usd, model: model}}
   end
 
+  @doc "Persists the latest job budget through the session that owns it."
+  @spec checkpoint_job(state :: State.t()) :: State.t()
   def checkpoint_job(%{job_budget_owned?: false} = state) do
     JobBudget.checkpoint(state.job_budget)
     state
@@ -121,6 +135,7 @@ defmodule Lemieux.Session.Accounting do
     checkpoint_job(%{state | job_lease: nil})
   end
 
+  @doc "Runs a provider request under the selected route's admission policy."
   @spec run_provider(
           provider :: Provider.t(),
           route :: map(),
@@ -132,6 +147,7 @@ defmodule Lemieux.Session.Accounting do
     run_admitted(route, request.params, metadata, emit, fn -> {:ok, provider, request} end)
   end
 
+  @doc "Acquires provider capacity before fetching and running the request."
   @spec run_admitted(
           route :: map(),
           params :: keyword(),
@@ -290,6 +306,16 @@ defmodule Lemieux.Session.Accounting do
     end
   end
 
+  @doc "Derives the admission key from the host override or current model route."
+  @spec provider_limit_key(
+          state ::
+            %{
+              required(:provider) => Provider.t(),
+              required(:model) => String.t(),
+              optional(atom()) => term()
+            }
+            | %{required(:provider_limit_key) => term(), optional(atom()) => term()}
+        ) :: term()
   def provider_limit_key(%{provider_limit_key: fun, provider: provider, model: model})
       when is_function(fun, 2),
       do: fun.(provider, model)
@@ -300,6 +326,8 @@ defmodule Lemieux.Session.Accounting do
   def provider_limit_key(%{provider: provider, model: model}),
     do: {elem(provider, 0), ModelSpec.provider(model), model}
 
+  @doc "Returns the known spend only when all charge receipts are accounted for."
+  @spec measured_spend(entries :: [Lemieux.Entry.t()]) :: number() | nil
   def measured_spend(entries) do
     case receipts(entries) do
       {:complete, cost} -> cost
@@ -309,6 +337,7 @@ defmodule Lemieux.Session.Accounting do
 
   # Providers without prices may still report every token. A missing
   # receipt also makes the token totals incomplete.
+  @doc "Checks for unsettled dispatches before totaling transcript costs."
   @spec receipts(entries :: [Entry.t()]) :: {:complete, number() | nil} | :missing
   def receipts(entries) do
     # Every dispatched request can incur cost even if the stream ended before
@@ -371,9 +400,18 @@ defmodule Lemieux.Session.Accounting do
   # A helper may be killed without a result. A pending charge makes the
   # next admission fail closed, while the underlying total can still
   # accumulate unrelated usage. Only the reserving process can close it.
+  @doc "Withholds the session total while an external charge is outstanding."
+  @spec spent(state :: State.t()) :: number() | nil
   def spent(%{external_charges: charges}) when map_size(charges) > 0, do: nil
   def spent(state), do: state.spent_usd
 
+  @doc "Reserves, settles or releases a charge tied to a document revision."
+  @spec document_charge(
+          state :: State.t(),
+          key :: tuple(),
+          action :: {:reserve, number()} | :settle | :release | nil,
+          usage :: map() | nil
+        ) :: {:ok, State.t(), map()} | {:error, atom()}
   def document_charge(state, _key, nil, _usage), do: {:ok, state, %{}}
 
   def document_charge(state, {owner, name, revision}, {:reserve, estimate}, nil)
@@ -409,10 +447,14 @@ defmodule Lemieux.Session.Accounting do
 
   defp charge_owner?(state, _), do: Core.status(state) == :idle
 
+  @doc "Settles the request reservation before recording external usage."
+  @spec account_external_usage(state :: State.t(), usage :: map()) :: State.t()
   def account_external_usage(state, usage) do
     state |> settle_request(usage) |> account_document_usage(usage)
   end
 
+  @doc "Adds a document's recorded usage to session spending."
+  @spec account_document_usage(state :: State.t(), usage :: map()) :: State.t()
   def account_document_usage(state, usage) do
     spent =
       case {state.spent_usd, Usage.cost_usd(usage)} do
@@ -428,6 +470,8 @@ defmodule Lemieux.Session.Accounting do
   # budget's established semantics; this is the explicit split for front ends.
   # Which entries carry delegated usage is `Lemieux.Context.delegated_usages/1`'s
   # rule, shared rather than restated.
+  @doc "Reports direct and delegated usage separately and in total."
+  @spec usage_summary(state :: State.t(), context :: Lemieux.Context.t()) :: map()
   def usage_summary(state, context) do
     direct = %{
       "input_tokens" => context.spent.input,
@@ -442,6 +486,8 @@ defmodule Lemieux.Session.Accounting do
     %{direct: direct, delegated: delegated, total: Usage.add(direct, delegated)}
   end
 
+  @doc "Settles a provider request and clears the pending charge."
+  @spec account_usage(state :: State.t(), usage :: map()) :: State.t()
   def account_usage(state, usage) do
     state = settle_request(state, usage)
 
@@ -454,6 +500,8 @@ defmodule Lemieux.Session.Accounting do
     %{state | spent_usd: spent, request_cost_pending?: false}
   end
 
+  @doc "Settles the tool reservation against its outcome and reported cost."
+  @spec account_tool_cost(state :: State.t(), result :: map()) :: State.t()
   def account_tool_cost(state, result) do
     {reservation, leases} = Map.pop(state.job_tool_leases, result.call_id)
 
@@ -482,6 +530,8 @@ defmodule Lemieux.Session.Accounting do
   defp account_direct_tool_cost(state, %{cost: _unknown}), do: %{state | spent_usd: nil}
   defp account_direct_tool_cost(state, _result), do: state
 
+  @doc "Accounts for a summary request or records its missing usage after a crash."
+  @spec account_compaction(state :: State.t(), result :: {term(), term()}) :: State.t()
   def account_compaction(state, {:crashed, _reason}), do: account_missing_usage(state)
 
   def account_compaction(state, {_outcome, events}) do
@@ -497,6 +547,8 @@ defmodule Lemieux.Session.Accounting do
     end
   end
 
+  @doc "Settles an outstanding request whose provider supplied no usage."
+  @spec account_missing_usage(state :: State.t()) :: State.t()
   def account_missing_usage(%{request_cost_pending?: true} = state) do
     JobBudget.settle(state.job_budget, state.job_lease, nil)
     checkpoint_job(%{state | spent_usd: nil, request_cost_pending?: false, job_lease: nil})
@@ -507,6 +559,8 @@ defmodule Lemieux.Session.Accounting do
   # Preparation can change the estimate after retry admission. If that makes
   # dispatch impossible, finish the failed attempt with its original typed
   # error; replacing it with a budget stop loses the host's retry-after signal.
+  @doc "Stops a turn at its budget limit, preserving a pending retry failure."
+  @spec budget_stop(state :: State.t(), payload :: map()) :: State.t()
   def budget_stop(%{retry_failure: {turn, reason}} = state, _payload) do
     Recovery.fold(%{state | turn: turn, retry_failure: nil, retry_note: nil}, {:error, reason})
   end

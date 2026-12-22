@@ -5,6 +5,7 @@ defmodule Lemieux.CLI.Extensions.Code do
   # that have not been loaded yet, before putting any new directory on the
   # path. Checking only the extension's entry module let two otherwise valid
   # bundles silently run whichever dependency happened to load first.
+  @doc "Installs extension code from the selected paths and reports the loaded identities."
   @spec install(paths :: [Path.t()], name :: String.t()) ::
           {:ok, [{String.t(), String.t()}]} | {:error, String.t()}
   def install(paths, name) do
@@ -25,6 +26,7 @@ defmodule Lemieux.CLI.Extensions.Code do
 
   # Check the whole ordered set before any path is installed. Two clean
   # bundles can disagree about a private dependency in a previously empty VM.
+  @doc "Checks for conflicting code before loading a set of extensions."
   @spec preflight(paths :: [Path.t()], name :: String.t(), seen :: map()) ::
           {:ok, map()} | {:error, String.t()}
   def preflight(paths, name, seen) do
@@ -161,6 +163,7 @@ defmodule Lemieux.CLI.Extensions.Code do
     end)
   end
 
+  @doc "Compiles extension source and checks the resulting module."
   @spec compile(path :: Path.t(), source :: String.t(), module :: module()) ::
           {:ok, map()} | {:error, String.t()}
   def compile(path, source, module) do

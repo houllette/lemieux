@@ -13,6 +13,8 @@ defmodule Lemieux.Extensions.Continuity.EpisodeTool do
   @derive {Inspect, only: [:operation]}
   defstruct [:operation, :config]
 
+  @type t :: %__MODULE__{operation: :search | :fetch, config: map()}
+
   @filters %{
     "query" => :text,
     "task" => :task,
@@ -111,6 +113,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeTool do
     }
   end
 
+  @doc "Converts search filters into the episode tool's argument format."
   @spec arguments(filters :: map()) :: map()
   def arguments(filters) do
     Map.new(filters, fn
@@ -176,6 +179,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeTool do
 
   defp restrict(grant, _, _, _, _), do: grant
 
+  @doc "Scopes the search grant to the current tool binding and context."
   @spec search_grant(grant :: Episodes.t(), config :: map(), context :: map(), binding :: tuple()) ::
           Episodes.t()
   def search_grant(grant, config, ctx, binding) do

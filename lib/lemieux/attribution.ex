@@ -48,10 +48,12 @@ defmodule Lemieux.Attribution do
   alias Lemieux.Usage
   @unknown "host_or_unknown"
 
+  @doc "Labels tool-result feedback with the extension and category that supplied it."
   @spec notice(context :: map(), source :: module(), text :: String.t(), category :: atom()) ::
           Feedback.t()
   def notice(_context, source, text, category), do: feedback(source, text, category, :notice)
 
+  @doc "Labels a continuation with the extension and category that requested it."
   @spec turn(context :: map(), source :: module(), text :: String.t(), category :: atom()) ::
           Feedback.t()
   def turn(_context, source, text, category), do: feedback(source, text, category, :turn)

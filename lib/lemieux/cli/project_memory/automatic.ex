@@ -22,6 +22,7 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
   @switch ~r/\b(?:(?:new|other|another|different)\s+(?:task|topic)|(?:switch|move|jump|back)\s+to|(?:in|for)\s+(?:project|workspace|repo(?:sitory)?)\s+\S+)/iu
   @follow_up ~r/\A(?:ok(?:ay)?|yes|no|thanks?|go on|do it|try again|what else|and then|sounds good)[.!?]*\z/iu
 
+  @doc "Checks whether a prompt is eligible for automatic recall."
   @spec eligible?(text :: String.t()) :: boolean()
   def eligible?(text) do
     not (Capture.sensitive?(text) or Capture.instruction?(text) or
@@ -31,6 +32,7 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
   # Keep the session's priority, including its single-checkpoint resume
   # rule. A near match on a different attribute cannot authorize a quote
   # or a second search in another store.
+  @doc "Checks whether a session row supports the requested fact."
   @spec session_supported?(row :: map(), text :: String.t()) :: boolean()
   def session_supported?(row, text) do
     query = %{text: text, words: Terms.query(text)}
@@ -48,6 +50,7 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
   # Reopening the same consent file 128 times per pass can exhaust the
   # turn budget before checking for conflicts. The final pinned read
   # always uses the original grant.
+  @doc "Reads current project decisions and returns a way to recheck access."
   @spec keys(policy :: map(), narrow :: function()) ::
           {:ok, list(), function()} | {:error, term()}
   def keys(policy, narrow) do
@@ -63,6 +66,7 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
 
   # Neither the local service nor its derived files participate in a
   # trusted word decision. A cold index cannot erase a competing source.
+  @doc "Selects an automatic suggestion within the supplied access scope."
   @spec select(encoder :: Encoder.t(), text :: String.t(), access :: map()) :: term()
   def select(encoder, text, access) do
     filters = %{text: text, kind: :decision}

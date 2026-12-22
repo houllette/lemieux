@@ -5,6 +5,7 @@ defmodule Lemieux.TUI.ContinueSignal do
   # System.trap_signal does not accept SIGCONT. OTP's tty reader already
   # enables this signal on the VM's signal server. Subscribe for just the
   # standalone screen's lifetime, including on OTP boots without a tty reader.
+  @doc "Subscribes the standalone screen to terminal resume signals."
   @spec watch() :: :ok
   def watch do
     :ok = :os.set_signal(:sigcont, :handle)

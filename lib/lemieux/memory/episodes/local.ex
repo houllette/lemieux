@@ -24,6 +24,7 @@ defmodule Lemieux.Memory.Episodes.Local do
 
   alias Lemieux.Memory.Episodes.{Catalog, Event, Evidence, Journal, Query}
 
+  @doc "Starts the local episode store with the supplied policy and storage options."
   @spec start_link(options :: keyword()) :: GenServer.on_start()
   def start_link(options) do
     {opts, config} = Keyword.split(options, [:name])

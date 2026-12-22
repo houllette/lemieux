@@ -13,6 +13,15 @@ defmodule Lemieux.Extensions.AgentMemory.Tool do
   @enforce_keys [:mode]
   defstruct [:mode, :directory, :memory, :controls, search: [], access: :read_write]
 
+  @type t :: %__MODULE__{
+          mode: :session | :project,
+          directory: Path.t() | nil,
+          memory: Memory.t() | nil,
+          controls: map() | nil,
+          search: keyword(),
+          access: :read_only | :read_write
+        }
+
   @impl true
   def name(_tool), do: "agent_memory"
 

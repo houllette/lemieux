@@ -10,6 +10,7 @@ defmodule Lemieux.Memory.Episodes.Semantic do
   @max_records 128
   @min_similarity 0.30
 
+  @doc "Ranks episode results in a bounded index under a current reader grant."
   @spec rank(
           grant :: Episodes.t(),
           query :: map(),
@@ -98,6 +99,7 @@ defmodule Lemieux.Memory.Episodes.Semantic do
 
   # Alternate ranks to preserve literal matches without requiring cosine
   # scores to have the same scale as word coverage. Apply one final limit.
+  @doc "Combines lexical and semantic matches up to the result limit."
   @spec merge(words :: term(), semantic :: list(), limit :: integer()) :: term()
   def merge(words, [], _), do: {:ok, words}
 

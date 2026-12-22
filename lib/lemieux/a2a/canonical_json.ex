@@ -4,6 +4,7 @@ defmodule Lemieux.A2A.CanonicalJSON do
   # RFC 8785. Keep the input in the interoperable JSON subset. Rejecting
   # oversized integers avoids signing a rounded value different from the one
   # an application sees after parsing the card with Elixir's JSON decoder.
+  @doc "Encodes a value as canonical JSON, rejecting values outside the interoperable domain."
   @spec encode(value :: term()) :: {:ok, binary()} | {:error, String.t()}
   def encode(value) do
     {:ok, value |> serialize() |> IO.iodata_to_binary()}

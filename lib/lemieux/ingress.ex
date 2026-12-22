@@ -25,6 +25,7 @@ defmodule Lemieux.Ingress do
           optional(:channel) => String.t(),
           source: source()
         }
+  @doc "Verifies a caller's claim for an input or approval in the given context."
   @callback attest(
               state :: term(),
               caller :: pid(),

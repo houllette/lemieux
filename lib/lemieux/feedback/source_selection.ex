@@ -17,6 +17,7 @@ defmodule Lemieux.Feedback.SourceSelection do
   @max_file 65_536
   @max_total 262_144
 
+  @doc "Copies the selected source files for the feedback command."
   @spec copy(source :: Path.t(), target :: Path.t(), selection :: map(), command :: [String.t()]) ::
           {:ok, map()} | {:error, term()}
   def copy(source, target, %{paths: paths, image: image}, command)
@@ -48,6 +49,7 @@ defmodule Lemieux.Feedback.SourceSelection do
     }
   end
 
+  @doc "Checks the source selection against the snapshot and command."
   @spec verify(selection :: map(), snapshot :: map(), command :: [String.t()]) ::
           :ok | {:error, :selection_changed}
   def verify(%{"image" => image} = selection, snapshot, command) do

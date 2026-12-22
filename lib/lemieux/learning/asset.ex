@@ -34,6 +34,7 @@ defmodule Lemieux.Learning.Asset do
     "configuration" => :configuration
   }
 
+  @doc "Builds a versioned asset from its attributes and source context."
   @spec new(attrs :: map(), context :: map()) :: {:ok, Version.t()} | {:error, term()}
   def new(attrs, context) do
     with :ok <- validate(attrs, context) do
@@ -55,6 +56,7 @@ defmodule Lemieux.Learning.Asset do
     end
   end
 
+  @doc "Checks a recorded asset version against the supplied context."
   @spec verify(version :: Version.t(), context :: map()) :: :ok | {:error, term()}
   def verify(%Version{content: content} = version, context) when is_map(content) do
     with {:ok, rebuilt} <- new(Map.take(content, @fields), context),

@@ -23,12 +23,15 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedValues do
   @maximum 8_388_608
   @lines ~r/(?<=\n)/u
 
+  @doc "Returns the wire identifier for shared values."
   @spec encoding() :: String.t()
   def encoding, do: @encoding
 
+  @doc "Returns the byte limit for a reconstructed value tree."
   @spec maximum_expanded_bytes() :: pos_integer()
   def maximum_expanded_bytes, do: @maximum
 
+  @doc "Replaces repeated values in the reflection record with shared references."
   @spec compact(record :: map()) :: map()
   def compact(record) do
     bytes = Contract.encode!(record)
@@ -58,6 +61,7 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedValues do
     end
   end
 
+  @doc "Resolves shared values and rejects invalid or oversized expansions."
   @spec expand(record :: map()) :: {:ok, map()} | {:error, atom()}
   def expand(%{"text_encoding" => @encoding} = record) do
     with %{} = texts <- record["text_table"],

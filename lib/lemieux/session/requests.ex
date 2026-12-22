@@ -17,6 +17,7 @@ defmodule Lemieux.Session.Requests do
   alias Lemieux.Session.Prompts
   alias Lemieux.Session.Questions
   alias Lemieux.Session.Recovery
+  alias Lemieux.Session.State
   alias Lemieux.Session.Window
   alias Lemieux.Supervisor, as: Sup
   alias Lemieux.Telemetry
@@ -25,6 +26,8 @@ defmodule Lemieux.Session.Requests do
 
   # A slow catalog lookup must not freeze the menus, but the next request
   # still needs the right window before admission and compaction.
+  @doc "Starts a turn or holds it until the context window lookup settles."
+  @spec start_turn(state :: State.t()) :: State.t()
   def start_turn(%{window_lookup: %{} = lookup} = state),
     do: %{state | window_lookup: %{lookup | waiting?: true}}
 
@@ -60,6 +63,8 @@ defmodule Lemieux.Session.Requests do
     |> Core.emit({:waiting_for_mcp, %{servers: Enum.sort(servers), timeout_ms: remaining}})
   end
 
+  @doc "Drains queued input and builds the next turn from the current conversation."
+  @spec build_turn(state :: State.t()) :: State.t()
   def build_turn(state) do
     # Drained here rather than where a steer arrives, because this is the one
     # place a request is built: whatever was said while the model was working
@@ -141,6 +146,8 @@ defmodule Lemieux.Session.Requests do
   # What a request carries of the transcript: attachments shed and old tool
   # output stubbed as configured. One list, so the request, the fallback
   # request evidence is built from, and a price forecast all agree.
+  @doc "Collects session settings for construction of the next request."
+  @spec request_opts(state :: State.t()) :: keyword()
   def request_opts(state) do
     [
       keep_attachments: state.compaction.keep_attachments,
@@ -181,6 +188,8 @@ defmodule Lemieux.Session.Requests do
   # Tool-free is the aside's contract, not its default: a `prepare_next_turn`
   # hook may rewrite the request but cannot hand an aside a tool, and the
   # schema stays the aside's. Anything else is the hook's to change.
+  @doc "Checks the prepared request for compaction before provider dispatch."
+  @spec dispatch_request(state :: State.t(), request :: Lemieux.Request.t()) :: State.t()
   def dispatch_request(%{aside: %Aside{} = aside} = state, request),
     do:
       state
@@ -257,6 +266,8 @@ defmodule Lemieux.Session.Requests do
       else: %{request | context: Map.put(request.context, :request_local_tail, length(tail))}
   end
 
+  @doc "Stops request preparation and records the hook failure."
+  @spec request_hook_failed(state :: State.t(), reason :: term()) :: State.t()
   def request_hook_failed(state, reason) do
     description = "prepare_next_turn hook failed: #{Compacting.describe(reason)}"
     Logger.warning("lemieux: #{description}")
@@ -361,6 +372,14 @@ defmodule Lemieux.Session.Requests do
     }
   end
 
+  @doc "Runs a summary request with the route's execution and tracing context."
+  @spec run_compaction_provider(
+          route :: map(),
+          provider :: Lemieux.Provider.t(),
+          request :: Lemieux.Request.t(),
+          metadata :: map(),
+          request_id :: String.t()
+        ) :: tuple()
   def run_compaction_provider(route, provider, request, metadata, request_id) do
     request = %{request | context: Map.put(request.context, :execution, route.execution)}
 
@@ -376,6 +395,7 @@ defmodule Lemieux.Session.Requests do
   # Only the scalar measured for this dispatch crosses the process
   # boundary. Provider.task_request/2 can drop audit records, which
   # Request.input_bytes/1 already excludes from the provider input.
+  @doc "Builds provider admission and execution details for the recorded request."
   @spec provider_route(state :: map(), snapshot :: map()) :: map()
   def provider_route(state, %{"input_bytes" => bytes}) do
     %{
@@ -388,6 +408,8 @@ defmodule Lemieux.Session.Requests do
     }
   end
 
+  @doc "Emits first-response telemetry once when the provider makes visible progress."
+  @spec maybe_emit_first_delta(state :: State.t(), event :: term()) :: State.t()
   def maybe_emit_first_delta(%{first_delta_emitted?: false} = state, event) do
     if provider_progress_event?(event) do
       duration = System.monotonic_time() - state.turn_started_at
@@ -410,6 +432,8 @@ defmodule Lemieux.Session.Requests do
   # failure is retried. It no longer resets the count: a stream that dies after
   # a few words every time would otherwise be retried forever. A response that
   # completes resets it — see `apply_effect/2`.
+  @doc "Records whether the provider has emitted output relevant to retry policy."
+  @spec note_provider_progress(state :: State.t(), event :: term()) :: State.t()
   def note_provider_progress(state, event) do
     if provider_progress_event?(event),
       do: %{state | provider_progress?: true},

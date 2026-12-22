@@ -9,6 +9,7 @@ defmodule Lemieux.CLI.Runtime.Inputs do
   # Explain, interactive sessions and workers must resolve the same values
   # before connecting a provider or applying any extension. Current host
   # ceilings override history, and are applied again after composition.
+  @doc "Resolves the model and options from the command, transcript and host overrides."
   @spec resolve(options :: Options.t(), recorded :: map(), overrides :: keyword()) ::
           {String.t(), keyword()}
   def resolve(options, recorded, overrides) do
@@ -21,6 +22,7 @@ defmodule Lemieux.CLI.Runtime.Inputs do
   # it on every resume. The exception is a transcript with no configuration
   # recorded — written before lemieux recorded any, or by a host that does not —
   # where there is nothing to be faithful to.
+  @doc "Chooses the model for a new or resumed session."
   @spec session_model(
           options :: Options.t(),
           model :: String.t(),
@@ -38,6 +40,7 @@ defmodule Lemieux.CLI.Runtime.Inputs do
   defp requested_model(%Options{given: given} = options, recorded),
     do: given[:model] || recorded["model"] || options.model
 
+  @doc "Resolves model-specific reasoning effort while respecting a resume."
   @spec configured_effort(
           opts :: keyword(),
           config :: Config.t(),
@@ -53,6 +56,7 @@ defmodule Lemieux.CLI.Runtime.Inputs do
     end
   end
 
+  @doc "Applies host defaults and recorded values to the session inputs."
   @spec defaults(
           opts :: keyword(),
           options :: Options.t(),

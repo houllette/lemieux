@@ -9,6 +9,7 @@ defmodule Lemieux.CLI.Learning.Projects.Corpus do
   Reference source and private answers stay outside the task workspace.
   """
 
+  @doc "Writes the corpus variants for one partition to the fixture root."
   @spec materialize(root :: Path.t(), partition :: String.t(), variants :: pos_integer()) :: [
           map()
         ]

@@ -4,6 +4,7 @@ if Code.ensure_loaded?(Protobuf) do
     alias Lemieux.A2A.{Proto, Status}
     @type_url "type.googleapis.com/google.rpc.ErrorInfo"
 
+    @doc "Encodes JSON fields as a binary protobuf message."
     @spec pack(type :: module(), fields :: map()) :: {:ok, binary()} | {:error, :encode}
     def pack(type, fields) do
       case Protobuf.JSON.from_decoded(fields, type, ignore_unknown_fields: true) do
@@ -52,6 +53,7 @@ if Code.ensure_loaded?(Protobuf) do
 
     defp restore_null_parts(message, _), do: message
 
+    @doc "Decodes a binary protobuf message to its JSON field representation."
     @spec unpack(type :: module(), data :: binary()) :: {:ok, map()} | {:error, :decode}
     def unpack(type, data) do
       # to_encodable leaves enum values as atoms. Complete the ProtoJSON
@@ -64,6 +66,7 @@ if Code.ensure_loaded?(Protobuf) do
       _ -> {:error, :decode}
     end
 
+    @doc "Packs the status code, message and details for a gRPC response."
     @spec pack_status(status :: map()) :: {:ok, binary()} | {:error, :encode}
     def pack_status(%{"code" => code, "message" => message, "details" => [info]}) do
       with {:ok, bytes} <- pack(Proto.ErrorInfo, Map.delete(info, "@type")) do
@@ -74,6 +77,7 @@ if Code.ensure_loaded?(Protobuf) do
     end
 
     # Never resolve arbitrary peer-supplied Any type URLs to BEAM modules.
+    @doc "Extracts the A2A error reason from encoded status details when present."
     @spec unpack_reason(data :: binary()) :: String.t() | nil
     def unpack_reason(data) do
       data

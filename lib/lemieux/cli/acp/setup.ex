@@ -13,6 +13,7 @@ defmodule Lemieux.CLI.ACP.Setup do
   alias Lemieux.CLI.Options
   alias Lemieux.ModelSpec
 
+  @doc "Collects and saves a model and credentials in the terminal setup flow."
   @spec run(options :: Options.t(), opts :: keyword()) :: :ok | {:error, integer()}
   def run(options, opts) do
     with path when is_binary(path) <- Config.path(options.config),
@@ -91,6 +92,7 @@ defmodule Lemieux.CLI.ACP.Setup do
   @name "Configure Lemieux"
   @description "Choose a model and configure provider credentials in a terminal."
 
+  @doc "Advertises authentication methods supported by the client and launcher."
   @spec methods(
           version :: 1 | 2,
           argv :: [String.t()],

@@ -3,6 +3,7 @@ defmodule Lemieux.CLI.Startup do
 
   # Host-only progress: no renderer or callback is recorded in a harness or
   # transcript. Callers can name additional work without a fixed stage registry.
+  @doc "Reports startup progress around an operation and returns its result."
   @spec step(
           opts :: keyword(),
           id :: atom() | String.t(),
@@ -17,6 +18,7 @@ defmodule Lemieux.CLI.Startup do
     result
   end
 
+  @doc "Labels a startup operation with its extension identity."
   @spec extension(opts :: keyword(), extension :: Lemieux.Extension.spec(), work :: (-> result)) ::
           result
         when result: var
@@ -25,6 +27,7 @@ defmodule Lemieux.CLI.Startup do
   def extension(opts, module, work),
     do: step(opts, "extension:#{inspect(module)}", "Initialize #{inspect(module)}", work)
 
+  @doc "Applies a single extension while reporting startup progress."
   @spec assemble_extension(
           harness :: Lemieux.Harness.t(),
           extension :: Lemieux.Extension.spec(),
