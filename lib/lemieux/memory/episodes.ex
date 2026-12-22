@@ -158,9 +158,9 @@ defmodule Lemieux.Memory.Episodes do
   Attach a derived search hint to the specified live episode revision.
   The revision pins every ordered source. The hint has its own digest and
   generator. Supply the previous hint digest when replacing one. Search
-  never uses the hint as quoted evidence. A literal prefix of a source
-  stays versioned but adds no search terms for that source, so a truncated
-  word cannot create an unrelated match.
+  never uses the hint as quoted evidence. If the hint copies the beginning
+  of any source, it stays versioned but adds no search terms to the episode.
+  A truncated word could otherwise match an unrelated passage.
   """
   @spec summarize(grant :: t(), revision :: String.t(), attrs :: map()) ::
           {:ok, String.t()} | {:error, term()}

@@ -124,7 +124,9 @@ defmodule Lemieux.Memory.Episodes.Catalog do
   # A summary changes no sources, heads or ownership. Reindex just its
   # spans, using the same rule on live updates and on journal recovery.
   defp update_summary(catalog, revision, hint) do
-    previous = catalog.summaries[revision]
+    sources = catalog.records[revision]["sources"]
+    previous = hint_text(catalog.summaries[revision], sources)
+    next = hint_text(hint, sources)
 
     hints =
       if hint,
@@ -132,22 +134,21 @@ defmodule Lemieux.Memory.Episodes.Catalog do
         else: Map.delete(catalog.summaries, revision)
 
     postings =
-      catalog.records[revision]["sources"]
+      sources
       |> Enum.with_index()
-      |> Enum.reduce(catalog.postings, fn {source, offset}, index ->
-        key = Evidence.key(revision, offset)
-        Query.replace_hint(index, key, hint_text(previous, source), hint_text(hint, source))
+      |> Enum.reduce(catalog.postings, fn {_, offset}, index ->
+        Query.replace_hint(index, Evidence.key(revision, offset), previous, next)
       end)
 
     %{catalog | summaries: hints, postings: postings}
   end
 
-  defp hint_text(nil, _source), do: nil
+  defp hint_text(nil, _sources), do: nil
 
-  defp hint_text(%{"text" => text}, source) do
-    # A literal prefix adds no evidence. If it ends partway through a
-    # word, indexing it separately would even invent a new search term.
-    unless String.starts_with?(source["excerpt"], text), do: text
+  defp hint_text(%{"text" => text}, sources) do
+    # A hint belongs to the whole episode. A prefix ending midway through
+    # "Yorkshire" must not add "York" to any of its other passages either.
+    unless Enum.any?(sources, &String.starts_with?(&1["excerpt"], text)), do: text
   end
 
   defp bounded(catalog, limit) do
@@ -208,13 +209,15 @@ defmodule Lemieux.Memory.Episodes.Catalog do
         retired: retired
     }
 
+    hint = hint_text(catalog.summaries[revision], episode["sources"])
+
     episode["sources"]
     |> Enum.with_index()
     |> Enum.reduce(updated, fn {source, offset}, acc ->
       origin = source["session_id"]
       entries = Map.put(Map.get(acc.owners, origin, %{}), source["entry_id"], revision)
       acc = %{acc | owners: Map.put(acc.owners, origin, entries)}
-      if episode["forgotten"], do: acc, else: index(acc, episode, source, offset)
+      if episode["forgotten"], do: acc, else: index(acc, episode, source, offset, hint)
     end)
   end
 
@@ -222,17 +225,16 @@ defmodule Lemieux.Memory.Episodes.Catalog do
   # resolves supersession and checks the current grant. Only a search
   # needs to tokenize the entire history. Never reuse a pin-only view
   # for writes or as an empty word index.
-  defp index(catalog, episode, source, offset) do
+  defp index(catalog, episode, source, offset, hint) do
     revision = episode["revision"]
     key = Evidence.key(revision, offset)
     catalog = %{catalog | keys: Map.put(catalog.keys, key, {revision, offset})}
-    if catalog.postings, do: searchable(catalog, key, episode, source), else: catalog
+    if catalog.postings, do: searchable(catalog, key, episode, source, hint), else: catalog
   end
 
-  defp searchable(catalog, key, episode, source) do
+  defp searchable(catalog, key, episode, source, hint) do
     postings = Query.index(catalog.postings, key, episode, source)
-    hint = catalog.summaries[episode["revision"]]
-    postings = Query.replace_hint(postings, key, nil, hint_text(hint, source))
+    postings = Query.replace_hint(postings, key, nil, hint)
 
     %{
       catalog
