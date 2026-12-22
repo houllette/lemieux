@@ -77,6 +77,30 @@ defmodule Lemieux.Memory.Episodes.Query do
     index_words(add(postings, key, fields), key, source["excerpt"], :word)
   end
 
+  @spec replace_hint(
+          postings :: map(),
+          key :: String.t(),
+          previous :: String.t() | nil,
+          next :: String.t() | nil
+        ) :: map()
+  def replace_hint(postings, _key, text, text), do: postings
+
+  def replace_hint(postings, key, previous, next) do
+    updated = if previous, do: drop_hint(postings, key, previous), else: postings
+    if next, do: index_words(updated, key, next, :hint), else: updated
+  end
+
+  defp drop_hint(postings, key, text) do
+    Enum.reduce(Terms.document(text), postings, fn word, acc ->
+      field = {:hint, word}
+      remaining = MapSet.delete(Map.fetch!(acc, field), key)
+
+      if MapSet.size(remaining) == 0,
+        do: Map.delete(acc, field),
+        else: Map.put(acc, field, remaining)
+    end)
+  end
+
   @spec index_words(postings :: map(), key :: String.t(), text :: String.t(), type :: atom()) ::
           map()
   def index_words(postings, key, text, type),

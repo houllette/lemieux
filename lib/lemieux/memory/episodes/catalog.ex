@@ -87,14 +87,13 @@ defmodule Lemieux.Memory.Episodes.Catalog do
         {:error, :stale}
 
       true ->
-        hints = Map.put(catalog.summaries, revision, hint)
-        {:ok, rebuild(%{catalog | summaries: hints})}
+        {:ok, update_summary(catalog, revision, hint)}
     end
   end
 
   def change(catalog, {:clear_summary, revision, previous}, _) do
     if live?(catalog, revision) and catalog.summaries[revision]["revision"] == previous do
-      {:ok, rebuild(%{catalog | summaries: Map.delete(catalog.summaries, revision)})}
+      {:ok, update_summary(catalog, revision, nil)}
     else
       {:error, :stale}
     end
@@ -120,6 +119,35 @@ defmodule Lemieux.Memory.Episodes.Catalog do
 
     hints = Map.filter(catalog.summaries, fn {rev, _} -> live?(updated, rev) end)
     bounded(rebuild(%{updated | records: records, retired: retired, summaries: hints}), limit)
+  end
+
+  # A summary changes no sources, heads or ownership. Reindex just its
+  # spans, using the same rule on live updates and on journal recovery.
+  defp update_summary(catalog, revision, hint) do
+    previous = catalog.summaries[revision]
+
+    hints =
+      if hint,
+        do: Map.put(catalog.summaries, revision, hint),
+        else: Map.delete(catalog.summaries, revision)
+
+    postings =
+      catalog.records[revision]["sources"]
+      |> Enum.with_index()
+      |> Enum.reduce(catalog.postings, fn {source, offset}, index ->
+        key = Evidence.key(revision, offset)
+        Query.replace_hint(index, key, hint_text(previous, source), hint_text(hint, source))
+      end)
+
+    %{catalog | summaries: hints, postings: postings}
+  end
+
+  defp hint_text(nil, _source), do: nil
+
+  defp hint_text(%{"text" => text}, source) do
+    # A literal prefix adds no evidence. If it ends partway through a
+    # word, indexing it separately would even invent a new search term.
+    unless String.starts_with?(source["excerpt"], text), do: text
   end
 
   defp bounded(catalog, limit) do
@@ -204,7 +232,7 @@ defmodule Lemieux.Memory.Episodes.Catalog do
   defp searchable(catalog, key, episode, source) do
     postings = Query.index(catalog.postings, key, episode, source)
     hint = catalog.summaries[episode["revision"]]
-    postings = if hint, do: Query.index_words(postings, key, hint["text"], :hint), else: postings
+    postings = Query.replace_hint(postings, key, nil, hint_text(hint, source))
 
     %{
       catalog
