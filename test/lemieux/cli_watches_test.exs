@@ -139,6 +139,82 @@ defmodule Lemieux.CLIWatchesTest do
     end
   end
 
+  describe "GitHub command streams" do
+    defp observe(events) do
+      GitHub.observe(%{environment: {LemieuxTest.ScriptedEnvironment, events}, cwd: "."}, @target)
+    end
+
+    defp status_body(status, conclusion) do
+      JSON.encode!(%{
+        id: 123,
+        head_sha: @target["sha"],
+        repository: %{full_name: @target["repository"]},
+        status: status,
+        conclusion: conclusion
+      })
+    end
+
+    test "collects split headers and JSON and skips the failed-log read for success" do
+      events = fn status, outcome ->
+        [
+          {:data, "HTTP/2 200 OK\r\n"},
+          {:data, "\r\n" <> status_body(status, outcome)},
+          {:exit_status, 0}
+        ]
+      end
+
+      assert {:pending, "GitHub Actions: queued"} = observe(events.("queued", nil))
+
+      assert {:done, %{"outcome" => "success", "logs" => ""}} =
+               observe(events.("completed", "success"))
+
+      assert {:error, :unavailable, "GitHub returned invalid status JSON."} =
+               observe([{:data, "HTTP/2 200 OK\n\n[]"}, {:exit_status, 0}])
+    end
+
+    test "HTTP rate-limit information takes precedence over gh's exit status" do
+      for {headers, milliseconds} <- [
+            {"429 Too Many Requests", 60_000},
+            {"429 Too Many Requests\nRetry-After: invalid", 60_000},
+            {"403 Forbidden\nX-RateLimit-Remaining: 0\nX-RateLimit-Reset: 1", 1_000}
+          ] do
+        assert {:retry, ^milliseconds, _} =
+                 observe([{:data, "HTTP/2 #{headers}\n\n{}"}, {:exit_status, 1}])
+      end
+    end
+
+    test "distinguishes absent, broken, unauthenticated and temporarily unavailable readers" do
+      assert {:error, :unavailable, _} = observe({:error, :enoent})
+      assert {:error, :unavailable, _} = observe([{:exit_status, 127}])
+      assert {:error, :unavailable, _} = observe([{:error, :closed}])
+
+      assert {:error, :authentication, _} =
+               observe([{:data, "please run gh auth login"}, {:exit_status, 1}])
+
+      assert {:retry, 30_000, _} = observe([{:exit_status, 1}])
+    end
+
+    test "even unavailable or truncated failure logs preserve the outcome and run identity" do
+      for {log, hint} <- [
+            {{:error, :unavailable, "gh failed"}, "logs unavailable"},
+            {{:ok, String.duplicate("x", 12_000)}, "log capture truncated"}
+          ] do
+        read = fn
+          "gh api " <> _, 65_536 ->
+            {:ok, "HTTP/2 200 OK\n\n" <> status_body("completed", "failure")}
+
+          "gh run view " <> _, 16_384 ->
+            log
+        end
+
+        assert {:done, %{"outcome" => "failure", "logs" => logs, "run_id" => "123"}} =
+                 GitHub.observe(%{run: read}, @target)
+
+        assert logs =~ hint
+      end
+    end
+  end
+
   test "a normal CLI session automatically mounts and reconnects watches without a jobs daemon",
        %{tmp_dir: dir} do
     runtime = :"cli_watch_test_#{System.unique_integer([:positive])}"
