@@ -9,9 +9,11 @@ defmodule Lemieux.Learning.RuntimeEvidence do
 
   @invariants ~w(model provider_identity disabled_extensions retry_policy verification host_config_sha256 code strategy_code)
 
+  @doc "Extracts the runtime properties that must stay fixed for comparison."
   @spec invariants(freeze :: map()) :: map()
   def invariants(freeze), do: Map.take(freeze, @invariants)
 
+  @doc "Checks an observation against the runtime identity and allowed changes."
   @spec verify(observation :: map(), identity :: map(), changes :: map() | nil) ::
           :ok | {:error, term()}
   def verify(observation, identity, changes \\ nil) do

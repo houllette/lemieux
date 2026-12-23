@@ -83,27 +83,7 @@ defmodule Lemieux.TUI.DiffPanelTest do
   } do
     repository(dir)
     files = for i <- 1..40, do: %{path: "lib/測試#{i}.ex", status: " M"}
-    state = tui(cwd: dir)
-    token = make_ref()
-
-    state = %{
-      state
-      | modal: %{
-          kind: :diff,
-          session: state.session,
-          token: token,
-          files: [],
-          loading?: true,
-          tree: nil,
-          selected: nil,
-          omitted: 0,
-          view: :tree,
-          preview: [],
-          pending: nil,
-          offset: 0,
-          notice: "reading"
-        }
-    }
+    {state, token} = waiting(cwd: dir)
 
     state = DiffPanel.answer(state, {:diff_files, token, {:ok, %{files: files, omitted: 3}}})
     assert {:noreply, fallback} = DiffPanel.key(key("down"), put_in(state.modal.tree, nil))
@@ -121,5 +101,83 @@ defmodule Lemieux.TUI.DiffPanelTest do
 
       assert is_list(TUI.render(resized, %Frame{width: width, height: height}))
     end
+  end
+
+  test "tree and plain navigation keep long or escaped filenames distinct" do
+    {state, token} = waiting()
+    prefix = String.duplicate("a", 230)
+    files = for name <- ["x\e", prefix <> "1", prefix <> "2"], do: %{path: name, status: " M"}
+    state = DiffPanel.answer(state, {:diff_files, token, {:ok, %{files: files, omitted: 0}}})
+    [first, second, last] = state.modal.files
+    assert first.display == "x\\x1B"
+    assert second.tree_path != last.tree_path
+    assert String.length(second.tree_path) < 221
+    assert last.path == prefix <> "2"
+    assert press(state, "down").modal.selected != first.tree_path
+    assert press(state, "z").modal.selected == first.tree_path
+    fallback = put_in(state.modal.tree, nil)
+    assert press(fallback, "end").modal.selected == last.tree_path
+    assert press(fallback, "page_down").modal.selected == last.tree_path
+    previous = fallback |> press("end") |> press("up")
+    assert previous.modal.selected == second.tree_path
+    assert press(fallback, "page_up").modal.selected == first.tree_path
+    assert press(fallback, "home").modal.selected == first.tree_path
+    assert press(fallback, "z").modal.selected == first.tree_path
+  end
+
+  test "preview navigation clamps to the visible patch and ignores pasted input" do
+    {state, token} = waiting()
+    state = put_in(state.modal.view, :preview)
+    state = put_in(state.modal.pending, token)
+    text = Enum.map_join(1..150, "\n", &"+row #{&1}")
+    state = DiffPanel.answer(state, {:diff_preview, token, {:ok, text}})
+    assert press(state, "up").modal.offset == 0
+    assert press(state, "down").modal.offset == 1
+    page = press(state, "page_down")
+    assert page.modal.offset > 1
+    assert press(page, "page_up").modal.offset == 0
+    last = press(page, "end")
+    assert last.modal.offset > page.modal.offset
+    assert press(last, "down").modal.offset == last.modal.offset
+    assert press(last, "z").modal.offset == last.modal.offset
+    assert press(last, "home").modal.offset == 0
+    assert {:noreply, ^last} = DiffPanel.paste(%ExRatatui.Event.Paste{content: "ignored"}, last)
+  end
+
+  test "an empty or failed diff request cannot open a phantom file" do
+    {state, token} = waiting()
+    failed = DiffPanel.answer(state, {:diff_files, token, {:error, "unavailable"}})
+    assert failed.modal.notice == "unavailable"
+    refute failed.modal.loading?
+    empty = DiffPanel.answer(state, {:diff_files, token, {:ok, %{files: [], omitted: 0}}})
+    assert empty.modal.notice =~ "No changes"
+    assert press(empty, "enter").modal.view == :tree
+    pending = put_in(state.modal.pending, token)
+    failure = DiffPanel.answer(pending, {:diff_preview, token, {:error, "deleted"}})
+    assert failure.modal.pending == nil
+    assert failure.modal.preview == [{:lmx, "deleted"}]
+  end
+
+  defp waiting(opts \\ []) do
+    state = tui(opts)
+    token = make_ref()
+
+    modal = %{
+      kind: :diff,
+      session: state.session,
+      token: token,
+      files: [],
+      loading?: true,
+      tree: nil,
+      selected: nil,
+      omitted: 0,
+      view: :tree,
+      preview: [],
+      pending: nil,
+      offset: 0,
+      notice: "reading"
+    }
+
+    {%{state | modal: modal}, token}
   end
 end

@@ -77,6 +77,37 @@ defmodule Lemieux.CLI.MCPReviewTest do
     assert lmx(ctx, ["list"]) =~ "(trusted)"
   end
 
+  test "forgetting trust takes effect immediately and handles removed project config", ctx do
+    assert lmx(ctx, ["trust", "--yes"]) =~ "Trusted"
+    assert lmx(ctx, ["untrust"]) =~ "Forgot the decision"
+    refute lmx(ctx, ["list"]) =~ "(trusted)"
+    path = Path.join(ctx.repo, ".mcp.json")
+    File.write!(path, "not JSON")
+    assert lmx(ctx, ["list"]) =~ "cannot be read"
+    File.rm!(path)
+    assert lmx(ctx, ["list"]) =~ "no .mcp.json"
+    assert lmx(ctx, ["untrust"]) =~ "no .mcp.json"
+  end
+
+  test "a stateless host cannot persist trust decisions or import clients", ctx do
+    for {args, reason} <- [
+          {["trust", "--yes"], "state directory"},
+          {["untrust"], "no trust decisions"},
+          {["import", "codex"], "config file"},
+          {["missing"], "usage:"},
+          {["list", "--missing"], "unrecognised option"}
+        ] do
+      error =
+        capture_io(:stderr, fn ->
+          assert {:error, 1} = CLI.run(["mcp" | args] ++ ["--config", "none"], cwd: ctx.repo)
+        end)
+
+      assert error =~ reason
+    end
+
+    refute lmx(%{ctx | config: "none"}, ["list"]) =~ "(trusted)"
+  end
+
   describe "Sanitize.visible/1" do
     test "writes out every control character, newline and tab included" do
       assert Sanitize.visible("a\e[31mb\r\n\tc\a\0") == ~S"a\e[31mb\r\n\tc\a\0"

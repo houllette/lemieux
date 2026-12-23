@@ -42,6 +42,16 @@ defmodule Lemieux.Extensions.Goal do
     verify_timeout_ms: 5_000
   ]
 
+  @type t :: %__MODULE__{
+          policy_id: String.t(),
+          checks: %{String.t() => (map() -> term())},
+          snapshot: (map() -> term()),
+          max_requests: pos_integer(),
+          reviewer: map() | nil,
+          max_continuations: non_neg_integer(),
+          verify_timeout_ms: pos_integer()
+        }
+
   @impl true
   def apply(harness, opts) do
     config = struct!(__MODULE__, opts)

@@ -12,6 +12,7 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
   # Keep the stock host small. Larger deployments can own a long-lived Local.
   @limit 512
 
+  @doc "Runs a project store operation with the appropriate lock and access mode."
   @spec locked(
           directory :: Path.t(),
           operation :: function(),
@@ -72,6 +73,7 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
     end
   end
 
+  @doc "Reads the operator hint associated with a specific source revision."
   @spec hint(policy :: map(), source :: map()) :: {:ok, map() | nil} | {:error, term()}
   def hint(%{operator: true} = policy, source) do
     read(policy, policy.scope, :pins, fn catalog ->
@@ -82,12 +84,14 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
     end)
   end
 
+  @doc "Clears a hint using the expected revisions to guard against stale changes."
   @spec clear_hint(policy :: map(), revision :: binary(), previous :: binary() | nil) ::
           :ok | {:error, term()}
   def clear_hint(%{operator: true} = policy, revision, previous) do
     update(policy, &Catalog.change(&1, {:clear_summary, revision, previous}, @limit))
   end
 
+  @doc "Applies the project's history retention rules."
   @spec prune(policy :: map()) :: :ok | {:error, term()}
   def prune(%{operator: true} = policy) do
     update(policy, fn catalog ->
@@ -128,6 +132,7 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
     read(policy, access.scope, :existing, &search_catalog(&1, access, query))
   end
 
+  @doc "Searches the episode catalog with the supplied authority and filters."
   @spec search_catalog(catalog :: Catalog.t(), access :: map(), query :: map()) ::
           {:ok, [map()]} | {:error, term()}
   def search_catalog(catalog, access, query) do
@@ -139,6 +144,7 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
   # paraphrase can beat every literal hit. All other filters still apply,
   # including the reader's origin restrictions. Only human-reviewed hints
   # can supply an alternative name in configured search.
+  @doc "Collects authorized catalog rows for ranking."
   @spec ranking_rows(catalog :: Catalog.t(), access :: map(), query :: map()) :: [map()]
   def ranking_rows(catalog, access, query) do
     ranked(with_runners(catalog, query), access, %{query | text: nil})
@@ -147,6 +153,7 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
   # Passive word recall only needs the matched postings. Opening and
   # validating every document for the optional vector pass belongs inside
   # its own short deadline, even on a full journal.
+  @doc "Retrieves matching rows using word search."
   @spec word_rows(policy :: map(), access :: map(), query :: map()) :: term()
   def word_rows(policy, access, query) do
     with {:ok, journal, generation, catalog} <- snapshot(policy, :existing) do
@@ -174,6 +181,7 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
     authorized(catalog, access, Catalog.candidates(catalog, access.binding, query))
   end
 
+  @doc "Filters candidate episodes by current catalog permissions."
   @spec authorized(catalog :: Catalog.t(), access :: map(), candidates :: list()) :: [map()]
   def authorized(catalog, access, candidates) do
     for row <- candidates,
@@ -257,6 +265,7 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
   end
 
   # Full local inventory is a human operation. It returns identifiers only.
+  @doc "Returns the inventory and metadata for a specific project binding."
   @spec inventory(policy :: map(), binding :: binary()) ::
           {:ok, [map()], map()} | {:error, term()}
   def inventory(%{operator: true} = policy, binding) do
@@ -268,6 +277,7 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
     end)
   end
 
+  @doc "Reports capacity for the current number of stored records."
   @spec capacity(used :: non_neg_integer()) :: map()
   def capacity(used) do
     %{"history_used" => used, "history_remaining" => @limit - used}
@@ -286,6 +296,7 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
 
   defp read(_, _, _, _), do: {:error, :unauthorized}
 
+  @doc "Reads a consistent view of the project store in the requested mode."
   @spec snapshot(policy :: map(), mode :: :existing | :pins) :: term()
   def snapshot(policy, mode) do
     locked(

@@ -17,6 +17,7 @@ defmodule Lemieux.CLI.Diagnostics do
   alias Lemieux.Tool.Exposure
   alias Lemieux.Tool.Profile
 
+  @doc "Summarizes the prepared session and its host settings for diagnostics."
   @spec report(options :: Lemieux.CLI.Options.t(), prepared :: map()) :: map()
   def report(options, prepared) do
     %{

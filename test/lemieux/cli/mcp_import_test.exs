@@ -88,4 +88,27 @@ defmodule Lemieux.CLI.MCPImportTest do
     assert {:ok, effective} = MCPConfig.claude_code(path, project: ctx.project)
     assert Enum.map(effective, & &1["name"]) |> Enum.sort() == ["proja-prod-db", "user-docs"]
   end
+
+  test "Codex import reads the selected home and an unknown client cannot change the result",
+       ctx do
+    File.mkdir_p!(Path.join(ctx.home, ".codex"))
+
+    File.write!(Path.join(ctx.home, ".codex/config.toml"), """
+    [mcp_servers.docs]
+    command = "local-docs"
+    args = ["--stdio"]
+    """)
+
+    import_client = fn client ->
+      CLI.run(["mcp", "import", client, "--config", ctx.config], cwd: ctx.project, home: ctx.home)
+    end
+
+    output = capture_io(fn -> assert :ok = import_client.("codex") end)
+    assert output =~ "Imported 1 server(s) from codex: docs"
+    persisted = File.read!(ctx.config)
+    assert get_in(JSON.decode!(persisted), ["mcp_servers", "docs", "command"]) == "local-docs"
+    error = capture_io(:stderr, fn -> assert {:error, 1} = import_client.("other") end)
+    assert error =~ "reads claude or codex"
+    assert File.read!(ctx.config) == persisted
+  end
 end

@@ -5,6 +5,7 @@ defmodule Lemieux.Contribution.Runtime do
   @timeout 1_000
   @max_jobs 16
 
+  @doc "Starts contribution sources for an owner when any are configured."
   @spec start(owner :: pid(), sources :: [Contribution.t()], context :: map()) ::
           {:ok, pid() | nil}
   def start(_owner, [], _context), do: {:ok, nil}
@@ -12,6 +13,7 @@ defmodule Lemieux.Contribution.Runtime do
   def start(owner, sources, context),
     do: GenServer.start(__MODULE__, {owner, Contribution.registry!(sources), context})
 
+  @doc "Closes the contribution runtime if one was started."
   @spec close(runtime :: pid() | nil) :: :ok
   def close(nil), do: :ok
 
@@ -22,6 +24,7 @@ defmodule Lemieux.Contribution.Runtime do
     :exit, _reason -> :ok
   end
 
+  @doc "Collects status information from the active contributions."
   @spec status(runtime :: pid() | nil, context :: map()) :: [map()]
   def status(nil, _context), do: []
 
@@ -40,6 +43,7 @@ defmodule Lemieux.Contribution.Runtime do
     end
   end
 
+  @doc "Routes a command to the named contribution in its namespace."
   @spec command(
           runtime :: pid() | nil,
           namespace :: String.t(),

@@ -10,6 +10,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeHistory do
 
   # Only pins enter the verification task. In particular, a search result,
   # a tool's output and a generated answer never become original evidence.
+  @doc "Derives episode claims for the current selection."
   @spec claims(config :: map() | nil, current :: [map()]) :: list()
   def claims(nil, _), do: []
 
@@ -41,6 +42,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeHistory do
 
   defp pinned?(_), do: false
 
+  @doc "Revalidates episode claims against the current read grant."
   @spec verify(config :: map() | nil, id :: String.t(), claims :: list(), grant :: String.t()) ::
           {:ok, String.t(), integer(), map()} | {:error, term()}
   def verify(nil, _, _, grant), do: {:ok, grant, -1, %{}}
@@ -62,6 +64,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeHistory do
 
   # Hosts mark enrolled sources before publishing them. A later session
   # with no grant still has to recognize protected originals in its tail.
+  @doc "Retains the origin information needed to check referenced entries."
   @spec protect_origins(refs :: map(), entries :: [struct()]) :: map()
   def protect_origins(refs, entries) do
     for %{
@@ -75,6 +78,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeHistory do
     end
   end
 
+  @doc "Drops obsolete references while preserving dependencies of recent entries."
   @spec prune(refs :: map(), recent :: [map()], floor :: integer()) :: map()
   def prune(refs, _, -1), do: refs
 

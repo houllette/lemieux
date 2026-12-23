@@ -43,6 +43,40 @@ defmodule Lemieux.Background.Task do
     :subscribers
   ]
 
+  @type t :: %__MODULE__{
+          id: String.t(),
+          clock: Lemieux.Clock.t(),
+          session_id: String.t(),
+          supervisor: atom(),
+          command: String.t(),
+          name: String.t(),
+          description: String.t(),
+          cwd: Path.t(),
+          environment: Lemieux.Environment.t(),
+          env: list(),
+          runner: function() | nil,
+          timeout_ms: pos_integer(),
+          retention_ms: pos_integer(),
+          max_output_bytes: pos_integer(),
+          owner_ref: reference() | nil,
+          worker: Elixir.Task.t() | nil,
+          command_timer: reference() | nil,
+          retention_timer: reference() | nil,
+          started_at: String.t(),
+          started_monotonic: integer(),
+          finished_at: String.t() | nil,
+          finished_monotonic: integer() | nil,
+          status: atom(),
+          exit_status: integer() | nil,
+          error: term(),
+          output_head: binary(),
+          output_tail: binary(),
+          output_bytes: non_neg_integer(),
+          waiters: map(),
+          subscribers: map()
+        }
+
+  @doc "Starts a background task under the selected runtime."
   @spec start_link(opts :: keyword()) :: GenServer.on_start()
   def start_link(opts) do
     supervisor = Keyword.fetch!(opts, :supervisor)

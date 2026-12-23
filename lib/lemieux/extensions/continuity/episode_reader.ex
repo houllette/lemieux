@@ -19,6 +19,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
     pins: []
   ]
 
+  @doc "Validates the episode reader options or leaves reading disabled."
   @spec configure(options :: keyword() | nil) :: {:ok, map() | nil} | :error
   def configure(nil), do: {:ok, nil}
 
@@ -62,16 +63,19 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
 
   defp valid_pins?(_), do: false
 
+  @doc "Checks whether the configured reader allows automatic recall."
   @spec automatic?(config :: map() | nil) :: boolean()
   def automatic?(%{mode: mode}), do: mode in [:automatic, :both]
   def automatic?(_), do: false
 
+  @doc "Builds the episode tools allowed by the continuity policy."
   @spec tools(policy :: map()) :: [struct()]
   def tools(%{episodes: %{mode: mode}} = policy) when mode in [:tool, :both],
     do: Enum.map([:search, :fetch], &tool(policy, &1))
 
   def tools(_), do: []
 
+  @doc "Constructs the selected episode search or fetch tool."
   @spec tool(policy :: map(), operation :: :search | :fetch) :: struct()
   def tool(policy, operation) do
     config = Map.take(policy, [:authorize, :max_bytes, :timeout_ms])
@@ -86,6 +90,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
     %EpisodeTool{operation: operation, config: Map.merge(config, sources)}
   end
 
+  @doc "Checks for conflicting history before using a proposed answer."
   @spec uncontested(text :: String.t(), context :: map(), policy :: map()) ::
           :ok | :deny | {:error, term()}
   def uncontested(text, ctx, policy) do
@@ -106,6 +111,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
     end
   end
 
+  @doc "Resolves an episode selection for the supplied intent and namespace."
   @spec select(intent :: term(), context :: map(), policy :: map(), namespace :: String.t()) ::
           term()
   def select(:explicit, ctx, policy, _) do
@@ -150,6 +156,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
     Episodes.search(grant, query, mode: :automatic, relationships: policy.episodes.relationships)
   end
 
+  @doc "Builds a selection from pinned episodes under the reader's grant."
   @spec selection(
           pins :: list(),
           grant :: Episodes.t(),
@@ -181,6 +188,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
     end
   end
 
+  @doc "Looks up a selection in the authorized scope."
   @spec lookup(policy :: map(), context :: map(), scope :: String.t(), selected :: map()) ::
           term()
   def lookup(policy, ctx, scope, selected) do
@@ -214,6 +222,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
 
   defp pairs(rows), do: Enum.map(rows, &Map.take(&1, ~w(key revision)))
 
+  @doc "Obtains and validates a reader grant for the requested identity."
   @spec reader(callback :: function(), id :: String.t()) :: {:ok, Episodes.t()} | {:error, atom()}
   def reader(callback, id) do
     case callback.(id) do
@@ -223,6 +232,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
     end
   end
 
+  @doc "Checks whether the reader still grants the previously issued access."
   @spec current(callback :: function(), id :: String.t(), previous :: Episodes.t()) ::
           :ok | {:error, atom()}
   def current(callback, id, previous) do
@@ -239,9 +249,11 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
 
   # Same-session evidence still needs proof of a real cut. A child cannot
   # bypass that check by treating a copied prefix as an independent origin.
+  @doc "Restricts the reader to earlier episodes for the current context."
   @spec earlier(grant :: Episodes.t(), context :: map()) :: Episodes.t()
   def earlier(grant, ctx), do: earlier(grant, ctx, MapSet.new())
 
+  @doc "Restricts the reader to earlier episodes within the visible set."
   @spec earlier(grant :: Episodes.t(), context :: map(), visible :: MapSet.t()) :: Episodes.t()
   def earlier(grant, ctx, visible) do
     excluded = MapSet.new(Session.fork_origins(ctx.session))

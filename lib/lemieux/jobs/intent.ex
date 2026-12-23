@@ -1,5 +1,6 @@
 defmodule Lemieux.Jobs.Intent do
   @moduledoc false
+  @doc "Checks the job intent before it is recorded for execution."
   @spec validate(intent :: term()) :: :ok | {:error, term()}
   def validate(intent) when is_map(intent) do
     if prompt?(intent["prompt"]) and workspace?(intent["cwd"]) and

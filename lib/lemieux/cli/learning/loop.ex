@@ -125,6 +125,7 @@ defmodule Lemieux.CLI.Learning.Loop do
         if(state.replay_enabled?, do: "bounded_verification_replay", else: "disabled_by_host")
     }
 
+  @doc "Reports the project's learning state and controls."
   @spec inspect(home :: Path.t(), cwd :: Path.t()) :: {:ok, map()} | {:error, term()}
   def inspect(home, cwd) do
     root = root(home, cwd)
@@ -155,16 +156,19 @@ defmodule Lemieux.CLI.Learning.Loop do
     end
   end
 
+  @doc "Persists the project's choice to enable or pause learning."
   @spec set_enabled(home :: Path.t(), cwd :: Path.t(), enabled :: boolean()) ::
           :ok | {:error, term()}
   def set_enabled(home, cwd, enabled) when is_boolean(enabled),
     do: Journal.update(root(home, cwd), &{:ok, Map.put(&1, "enabled", enabled)})
 
+  @doc "Updates the project controls to undo the last learning change."
   @spec undo(home :: Path.t(), cwd :: Path.t()) :: :ok | {:error, term()}
   def undo(home, cwd) do
     Journal.update(root(home, cwd), &undo_control(&1, root(home, cwd)))
   end
 
+  @doc "Applies the retention policy for forgetting the project's learning state."
   @spec forget(home :: Path.t(), cwd :: Path.t()) :: :ok | {:error, term()}
   def forget(home, cwd), do: Retention.forget(home, cwd, root(home, cwd))
 

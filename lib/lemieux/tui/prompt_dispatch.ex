@@ -22,6 +22,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
             waiting: {:prepare, Task.t()} | {:reply, :gen_server.request_id()}
           }
 
+    @doc "Starts prompt dispatch with the queued context notes."
     @spec start(
             state :: TUI.t(),
             text :: String.t(),
@@ -67,6 +68,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       _kind, _reason -> {:error, "prompt preparation failed"}
     end
 
+    @doc "Incorporates a dispatch reply into the current terminal state."
     @spec receive_reply(state :: TUI.t(), message :: term()) :: TUI.t()
     def receive_reply(
           %{history: %{dispatch: %{waiting: {:prepare, task}} = dispatch}} = state,
@@ -85,6 +87,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
+    @doc "Cancels the pending prompt dispatch."
     @spec cancel(state :: TUI.t()) :: TUI.t()
     def cancel(%{history: %{dispatch: %{waiting: waiting} = dispatch}} = state) do
       case waiting do

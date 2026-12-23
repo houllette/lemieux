@@ -9,6 +9,9 @@ defmodule Lemieux.CLI.ACP.Tool do
 
   defstruct [:tool, :server, :filesystem]
 
+  @type t :: %__MODULE__{tool: NativeTool.t(), server: pid(), filesystem: map()}
+
+  @doc "Attaches the client's filesystem capabilities to the applicable native tools."
   @spec attach(tools :: [NativeTool.t()], server :: pid(), filesystem :: map()) :: [
           NativeTool.t()
         ]

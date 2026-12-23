@@ -10,27 +10,36 @@ defmodule Lemieux.Session.Catalog do
   alias Lemieux.Session.Compacting
   alias Lemieux.Session.Core
   alias Lemieux.Session.Setup
+  alias Lemieux.Session.State
   alias Lemieux.Session.Window
   alias Lemieux.Tool
   alias Lemieux.Tool.Descriptor
   alias Lemieux.Tool.Profile
 
+  @doc "Lists local tool names allowed by the session's profile."
+  @spec local_tool_names(state :: State.t()) :: [String.t()]
   def local_tool_names(state) do
     state.tool_profile
     |> Profile.filter(state.local_tools)
     |> Enum.map(&Tool.name/1)
   end
 
+  @doc "Combines the local tools with available remote tools."
+  @spec tool_catalog(state :: State.t()) :: [Tool.t()]
   def tool_catalog(state), do: state.local_tools ++ remote_tools(state)
 
   # Every enabled server's tools, with names settled across servers by
   # `Lemieux.MCP.disambiguate/1`: two servers offering a tool that sanitises to
   # the same name must not reach a provider as one name for two tools.
+  @doc "Excludes tools belonging to MCP servers that currently have errors."
+  @spec remote_tools(state :: State.t()) :: [Tool.t()]
   def remote_tools(state),
     do: Enum.reject(discovered_remote_tools(state), &Map.has_key?(state.mcp_errors, &1.server))
 
   # Keep cached descriptors for inspection after a transport closes. Names are
   # settled before filtering unavailable servers so unrelated names stay stable.
+  @doc "Collects the tools discovered on the configured MCP servers."
+  @spec discovered_remote_tools(state :: State.t()) :: [Tool.t()]
   def discovered_remote_tools(state) do
     state.mcp_servers
     |> Enum.flat_map(fn config ->
@@ -40,6 +49,8 @@ defmodule Lemieux.Session.Catalog do
     |> MCP.disambiguate()
   end
 
+  @doc "Reports each tool's source, access state and deferred visibility."
+  @spec tool_statuses(state :: State.t()) :: [map()]
   def tool_statuses(state) do
     deferred = Tool.Exposure.pending(state.hooks, state.request_count, state.explicit_tools)
 
@@ -66,6 +77,10 @@ defmodule Lemieux.Session.Catalog do
   # Paired with the name, because `{:tools_disallowed, _}` is the only thing a
   # host or a person ever sees about a refusal and "not authorized" on its own
   # sends them looking at the wrong setting.
+  @doc "Pairs each tool refused by the host profile with its reason."
+  @spec tool_denials(profile :: Profile.t(), tools :: [Tool.t()]) :: [
+          {String.t(), Profile.denial()}
+        ]
   def tool_denials(profile, tools) do
     for tool <- tools,
         {:deny, reason} <- [Profile.decision(profile, tool)],
@@ -76,18 +91,36 @@ defmodule Lemieux.Session.Catalog do
   defp tool_source(%Descriptor{executor: %RemoteTool{server: server}}), do: {:mcp, server}
   defp tool_source(_tool), do: :local
 
+  @doc "Filters the tool catalog by host profile and session choices."
+  @spec enabled_tools(tools :: [Tool.t()], disabled :: MapSet.t(), profile :: Profile.t()) :: [
+          Tool.t()
+        ]
   def enabled_tools(tools, disabled, profile) do
     profile
     |> Profile.filter(tools)
     |> Enum.reject(&MapSet.member?(disabled, Tool.name(&1)))
   end
 
+  @doc "Adds or removes tool names from the disabled set."
+  @spec update_disabled_tools(
+          disabled :: MapSet.t(),
+          names :: [String.t()],
+          enabled? :: boolean()
+        ) :: MapSet.t()
   def update_disabled_tools(disabled, names, true),
     do: MapSet.difference(disabled, MapSet.new(names))
 
   def update_disabled_tools(disabled, names, false),
     do: MapSet.union(disabled, MapSet.new(names))
 
+  @doc "Checks and records the requested tool access change before replying."
+  @spec change_tool_access(
+          state :: State.t(),
+          catalog :: [Tool.t()],
+          names :: [String.t()],
+          disabled_tools :: MapSet.t(),
+          enabled? :: boolean()
+        ) :: {:reply, {:ok, [String.t()]} | {:error, term()}, State.t()}
   def change_tool_access(state, _catalog, names, disabled_tools, enabled?)
       when disabled_tools == state.disabled_tools do
     action = if enabled?, do: :enabled, else: :disabled
@@ -133,11 +166,16 @@ defmodule Lemieux.Session.Catalog do
   # `:subagent_result`: the `:subagent_group_result` that follows repeats the same
   # usage, and `Lemieux.Context.delegated_usages/1` says why folding both would
   # count a fan-out twice.
+  @doc "Publishes a fresh context position when delegated usage settles."
+  @spec delegated_settled(state :: State.t(), type :: atom()) :: State.t()
   def delegated_settled(state, :subagent_result),
     do: Core.emit(state, {:context, Compacting.context(state)})
 
   def delegated_settled(state, _type), do: state
 
+  @doc "Validates the target model and retains only compatible request settings."
+  @spec change_model(state :: State.t(), model :: String.t()) ::
+          {:reply, {:ok, String.t()} | {:error, term()}, State.t()}
   def change_model(state, model) do
     params =
       if state.params[:standard_access] == true and
@@ -148,6 +186,9 @@ defmodule Lemieux.Session.Catalog do
     change_model(state, model, params)
   end
 
+  @doc "Selects standard access even when the model name stays the same."
+  @spec select_standard_model(state :: State.t(), model :: String.t()) ::
+          {:reply, {:ok, String.t()} | {:error, term()}, State.t()}
   def select_standard_model(%{model: model} = state, model) do
     state = %{state | params: Keyword.put(state.params, :standard_access, true)}
     {:reply, {:ok, model}, Setup.record_config(state)}
@@ -190,6 +231,8 @@ defmodule Lemieux.Session.Catalog do
   # session ever gets — for a model newer than the catalog, the only one. It
   # replaces what the provider said or the fallback stood in for, never what a
   # host configured, and a model change asks the provider again.
+  @doc "Learns a provider-reported window without overriding a configured value."
+  @spec learn_window(state :: State.t(), reason :: term()) :: State.t()
   def learn_window(%{context_window_source: :configured} = state, _reason), do: state
 
   def learn_window(state, reason) do
@@ -202,6 +245,8 @@ defmodule Lemieux.Session.Catalog do
     end
   end
 
+  @doc "Lists models compatible with the current session requirements."
+  @spec models(state :: State.t()) :: [String.t()]
   def models(state) do
     requirements =
       if state.tools == [], do: [chat: true], else: [chat: true, tools: true]
@@ -219,6 +264,13 @@ defmodule Lemieux.Session.Catalog do
   # Compare against the current model and apply the choice in one call. A
   # picker may already have the compatible list. It is a hint only: the
   # selected model still goes through change_model/2 and its validation.
+  @doc "Selects the preferred model when offered, falling back to the provider's first choice."
+  @spec select_provider(
+          state :: State.t(),
+          provider :: String.t(),
+          preferred :: String.t() | nil,
+          offered :: [String.t()] | nil
+        ) :: {:reply, {:ok, String.t()} | {:error, term()}, State.t()}
   def select_provider(state, provider, preferred, offered) do
     case offered || models_for(state, provider) do
       [first | _rest] = models ->
@@ -230,6 +282,8 @@ defmodule Lemieux.Session.Catalog do
     end
   end
 
+  @doc "Returns the effort, speed and priority choices for the current model."
+  @spec model_options(state :: State.t()) :: map()
   def model_options(state) do
     %{
       reasoning_efforts: Provider.reasoning_efforts(state.provider, state.model),
@@ -238,11 +292,16 @@ defmodule Lemieux.Session.Catalog do
     }
   end
 
+  @doc "Filters available models to the named provider."
+  @spec models_for(state :: State.t(), provider :: String.t()) :: [String.t()]
   def models_for(state, provider) do
     provider = provider |> String.trim() |> String.downcase()
     Enum.filter(models(state), &(ModelSpec.provider(&1) == provider))
   end
 
+  @doc "Validates and records a fast mode selection for the current model."
+  @spec change_fast_mode(state :: State.t(), mode :: String.t()) ::
+          {:reply, {:ok, String.t()} | {:error, term()}, State.t()}
   def change_fast_mode(state, mode) do
     current = Priority.fast_mode(state.params)
     mode = mode |> String.trim() |> String.downcase() |> fast_choice(current)
@@ -260,6 +319,9 @@ defmodule Lemieux.Session.Catalog do
     end
   end
 
+  @doc "Applies a supported priority tier or reports the available choices."
+  @spec change_priority(state :: State.t(), requested :: String.t()) ::
+          {:reply, {:ok, String.t()} | {:error, term()}, State.t()}
   def change_priority(state, requested) do
     tier = requested |> String.trim() |> String.downcase()
     choices = Provider.priority_tiers(state.provider, state.model)
@@ -311,6 +373,12 @@ defmodule Lemieux.Session.Catalog do
   defp fast_choice("toggle", _current), do: "off"
   defp fast_choice(mode, _current), do: mode
 
+  @doc "Clears a priority setting that the selected provider and model cannot use."
+  @spec compatible_priority_params(
+          params :: keyword(),
+          provider :: Provider.t(),
+          model :: String.t()
+        ) :: keyword()
   def compatible_priority_params(params, provider, model) do
     supported? =
       case Keyword.fetch(params, :priority) do
@@ -325,8 +393,12 @@ defmodule Lemieux.Session.Catalog do
     if supported?, do: params, else: Priority.clear(params)
   end
 
+  @doc "Returns the explicit reasoning effort or nil for the provider default."
+  @spec reasoning_effort(state :: State.t()) :: String.t() | nil
   def reasoning_effort(state), do: normalize_effort(Keyword.get(state.params, :reasoning_effort))
 
+  @doc "Normalizes effort names and treats the default as an absent setting."
+  @spec normalize_effort(effort :: atom() | String.t()) :: String.t() | nil
   def normalize_effort(nil), do: nil
   def normalize_effort(:default), do: nil
   def normalize_effort("default"), do: nil
@@ -342,11 +414,16 @@ defmodule Lemieux.Session.Catalog do
     end
   end
 
+  @doc "Sets the effort request parameter or removes it to restore the default."
+  @spec put_reasoning_effort(params :: keyword(), effort :: String.t() | nil) :: keyword()
   def put_reasoning_effort(params, nil), do: Keyword.delete(params, :reasoning_effort)
 
   def put_reasoning_effort(params, effort),
     do: Keyword.put(params, :reasoning_effort, effort)
 
+  @doc "Records and announces a changed reasoning effort."
+  @spec change_reasoning_effort(state :: State.t(), effort :: String.t() | nil) ::
+          {:reply, {:ok, String.t()}, State.t()}
   def change_reasoning_effort(state, effort) do
     previous = reasoning_effort(state)
 

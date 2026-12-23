@@ -22,6 +22,7 @@ defmodule Lemieux.Jobs.Recovery do
     end
   end
 
+  @doc "Checks a proposed recovery cost against journaled spending."
   @spec validate_cost(journal :: Journal.t(), id :: String.t(), cost :: number()) ::
           :ok | {:error, term()}
   def validate_cost(journal, id, cost) do
@@ -37,6 +38,7 @@ defmodule Lemieux.Jobs.Recovery do
 
   defp add_cost(_record, total), do: total
 
+  @doc "Checks whether an interrupted effect can be retried."
   @spec retryable?(effect :: map()) :: boolean()
   def retryable?(%{"kind" => "tool", "descriptor" => descriptor}) do
     effects = descriptor["effects"]
@@ -49,6 +51,7 @@ defmodule Lemieux.Jobs.Recovery do
 
   def retryable?(_effect), do: false
 
+  @doc "Checks that a reconciliation decision is valid for the pending effect."
   @spec valid_reconciliation?(effect :: map(), decision :: map()) :: boolean()
   def valid_reconciliation?(_effect, %{"status" => "not_run"}), do: true
 
@@ -74,6 +77,7 @@ defmodule Lemieux.Jobs.Recovery do
 
   defp valid_provider_entry?(_entry, _request_id), do: false
 
+  @doc "Repairs journal state from stored session evidence."
   @spec repair(journal :: Journal.t(), job :: map(), store :: Store.t()) :: :ok | {:error, term()}
   def repair(journal, job, store) do
     with {:ok, grouped} <- assess(journal, job["id"], %{}, &group_receipt/2) do
@@ -281,6 +285,7 @@ defmodule Lemieux.Jobs.Recovery do
   defp entry_type("assistant"), do: :assistant
   defp entry_type("error"), do: :error
 
+  @doc "Determines why a recovered job stopped using its journal and entries."
   @spec stop_reason(journal :: Journal.t(), job :: map(), entries :: [Entry.t()]) ::
           {:ok, atom() | nil} | {:error, term()}
   def stop_reason(journal, %{"recover" => true} = job, entries) do
@@ -328,6 +333,7 @@ defmodule Lemieux.Jobs.Recovery do
   defp reason("error"), do: :error
   defp reason(_reason), do: nil
 
+  @doc "Collects unsettled effects from the named sessions."
   @spec pending(store :: Store.t(), sessions :: [String.t()]) :: {:ok, [map()]} | {:error, term()}
   def pending(store, sessions) do
     Enum.reduce_while(sessions, {:ok, []}, fn id, {:ok, acc} ->

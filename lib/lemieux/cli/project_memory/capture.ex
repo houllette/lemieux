@@ -93,9 +93,11 @@ defmodule Lemieux.CLI.ProjectMemory.Capture do
 
   defp capture(_, _, _), do: :allow
 
+  @doc "Detects text that reads as an instruction for future turns."
   @spec instruction?(text :: String.t()) :: boolean()
   def instruction?(text), do: Regex.match?(@directive, String.trim(text))
 
+  @doc "Checks text for content that should be withheld from memory processing."
   @spec sensitive?(text :: String.t()) :: boolean()
   def sensitive?(text), do: Regex.match?(@sensitive, text)
 

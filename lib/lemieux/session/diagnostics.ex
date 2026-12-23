@@ -2,7 +2,10 @@ defmodule Lemieux.Session.Diagnostics do
   @moduledoc false
   alias Lemieux.Diagnostic
   alias Lemieux.Session.Core
+  alias Lemieux.Session.State
 
+  @doc "Classifies a persisted diagnostic for the current run."
+  @spec observe(state :: State.t(), entry :: Lemieux.Entry.t()) :: State.t()
   def observe(state, entry) do
     case Diagnostic.from_payload(entry.payload) do
       nil ->
@@ -13,6 +16,8 @@ defmodule Lemieux.Session.Diagnostics do
     end
   end
 
+  @doc "Summarizes outstanding internal errors when the run closes."
+  @spec finish(state :: State.t()) :: State.t()
   def finish(%{internal_errors: errors} = state) when map_size(errors) == 0, do: state
 
   def finish(state) do
@@ -32,6 +37,8 @@ defmodule Lemieux.Session.Diagnostics do
     )
   end
 
+  @doc "Forwards child events while tracking diagnostic entries from the child."
+  @spec child(state :: State.t(), event :: term()) :: State.t()
   def child(state, {:subagent, path, {:entry, entry}} = event) do
     case Diagnostic.from_payload(entry.payload) do
       nil ->

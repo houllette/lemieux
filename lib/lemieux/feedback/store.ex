@@ -14,9 +14,12 @@ defmodule Lemieux.Feedback.Store do
   @type t :: {module(), state :: term()}
   @type feedback_id :: String.t()
 
+  @doc "Appends an immutable feedback revision."
   @callback append(state :: term(), feedback :: Feedback.t()) :: :ok | {:error, term()}
+  @doc "Returns the revisions of one feedback record in order."
   @callback read(state :: term(), feedback_id :: feedback_id()) ::
               {:ok, [Feedback.t()]} | {:error, term()}
+  @doc "Lists the identifiers available in this feedback store."
   @callback list_feedback(state :: term()) :: {:ok, [feedback_id()]} | {:error, term()}
 
   @doc "Appends one immutable revision."

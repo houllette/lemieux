@@ -33,6 +33,7 @@ defmodule Lemieux.Learning.Qualification.Endpoints do
     "primary_tests" => 6
   }
 
+  @doc "Returns the endpoint policy used to evaluate a qualification run."
   @spec policy() :: map()
   def policy, do: @policy
 
@@ -56,6 +57,7 @@ defmodule Lemieux.Learning.Qualification.Endpoints do
       plan["ablation"] == "withheld_proposer_experience/v1" and powered?(plan)
   end
 
+  @doc "Computes endpoint results from a plan and its observed rows."
   @spec report(plan :: map(), rows :: [map()]) :: {:ok, map()} | {:error, term()}
   def report(plan, rows) do
     with :ok <- preflight(plan),

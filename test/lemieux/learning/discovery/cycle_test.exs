@@ -167,6 +167,32 @@ defmodule Lemieux.Learning.Discovery.CycleTest do
     %{config: config, log: log, tmp_dir: tmp_dir}
   end
 
+  test "the cycle command reports its archive, then refuses a repeat before invoking the provider",
+       ctx do
+    alias Mix.Tasks.Lemieux.Discovery.Cycle, as: Task
+
+    config =
+      Keyword.put(ctx.config, :allowance, %{"maximum_tokens" => 1_000_000, "window_days" => 30})
+
+    path = LemieuxTest.DiscoveryConfig.write(ctx.tmp_dir, config)
+    status = fn -> ExUnit.CaptureIO.capture_io(fn -> Task.run([path, "--status"]) end) end
+    assert status.() =~ "Next cycle: admitted"
+    assert Agent.get(ctx.log, & &1) == []
+    output = ExUnit.CaptureIO.capture_io(fn -> Task.run([path]) end)
+    assert output =~ "confirmed on test:target"
+    assert output =~ "Recommendation: export"
+    assert output =~ "Spend:"
+    calls = Agent.get(ctx.log, &length/1)
+    assert calls > 0
+    report = status.()
+    assert report =~ "Cycles: 1"
+    assert report =~ "Last:"
+    assert report =~ "Next cycle: refused"
+    assert_raise Mix.Error, ~r/allowance would be exceeded on tokens/, fn -> Task.run([path]) end
+    assert Agent.get(ctx.log, &length/1) == calls
+    assert Cycle.status(config)["cycles"] == 1
+  end
+
   test "a saturated cycle directs the reviewer to a specific recurring failure", ctx do
     path = ctx.config[:manifest]
     File.write!(path, String.replace(File.read!(path), "(hard)", "(easy)"))

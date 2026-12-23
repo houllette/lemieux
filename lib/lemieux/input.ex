@@ -2,6 +2,14 @@ defmodule Lemieux.Input.Capture do
   @moduledoc false
   @derive {Inspect, only: []}
   defstruct [:id, :token, :text, :expires, :timer]
+
+  @type t :: %__MODULE__{
+          id: String.t(),
+          token: reference(),
+          text: String.t(),
+          expires: integer(),
+          timer: reference()
+        }
 end
 
 defmodule Lemieux.Input do

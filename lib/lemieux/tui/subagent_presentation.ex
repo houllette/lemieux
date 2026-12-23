@@ -6,8 +6,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Transcript
     alias Lemieux.TUI.TranscriptPresentation
 
-    @doc false
-    @spec present(map(), [term()], term()) :: map()
     # One row per child, updated where it sits. One row per *event* put three
     # scouts' statuses and tool activity in arrival order, so reading any one meant
     # picking its name out of interleaved streams. `group_started` draws nothing: it
@@ -21,6 +19,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp subagent_rows(_path, _event), do: []
 
+    @doc "Updates the terminal's per-child activity rows from delegation events."
+    @spec present(state :: map(), path :: [term()], event :: term()) :: map()
     def present(state, [_root_id], {:child_queued, payload}) do
       child_id = payload["child_id"]
 

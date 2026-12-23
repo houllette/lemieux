@@ -3,6 +3,7 @@ defmodule Lemieux.A2A.Transport.StreamResponse do
 
   alias Lemieux.A2A.{GRPC, JSONRPC, Message, ProtoJSON, SSE, Task}
 
+  @doc "Consumes a chunk and retains incomplete frames for the next read."
   @spec consume(state :: map(), chunk :: binary(), request :: map(), opts :: keyword()) :: tuple()
   def consume(state, chunk, request, opts) do
     max = Keyword.get(opts, :max_frame_bytes, 256_000)
@@ -36,6 +37,7 @@ defmodule Lemieux.A2A.Transport.StreamResponse do
 
   defp notify(_, _, _), do: :ok
 
+  @doc "Extracts a response from a frame using the original request binding."
   @spec unwrap(frame :: map() | binary(), request :: map(), opts :: keyword()) :: tuple()
   def unwrap(%{"id" => id} = envelope, %{binding: :jsonrpc, id: id, operation: op}, opts) do
     with {:ok, value} <- JSONRPC.result(envelope, opts), do: output(op, value)
@@ -52,6 +54,7 @@ defmodule Lemieux.A2A.Transport.StreamResponse do
   defp output(:delete_task_push_notification_config, nil), do: {:ok, %{}}
   defp output(operation, json), do: ProtoJSON.output(operation, json)
 
+  @doc "Checks whether the stream delivered a terminal task or a standalone message."
   @spec finished?(value :: term()) :: boolean()
   def finished?(%Task{} = task), do: not Task.active?(task)
   def finished?(%{"messageId" => _id}), do: true
@@ -60,6 +63,7 @@ defmodule Lemieux.A2A.Transport.StreamResponse do
   defp response_id(%Task{id: id}), do: id
   defp response_id(message), do: message["taskId"] || message["messageId"]
 
+  @doc "Checks response identity against the requested task and context."
   @spec matches(response :: Task.t() | map(), request :: map()) :: :ok | {:error, String.t()}
   def matches(%Task{id: id, context_id: context}, request) do
     if request.task_id in [nil, id] and request.context_id in [nil, context],

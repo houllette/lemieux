@@ -8,17 +8,23 @@ defmodule Lemieux.Writers.Custody do
   alias Lemieux.Supervisor, as: Sup
   alias Lemieux.Writers.Workspace
 
+  @doc "Starts the process that owns writer workspace leases."
   @spec start_link(opts :: keyword()) :: GenServer.on_start()
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+  @doc "Acquires a workspace and monitors the writer responsible for it."
   @spec prepare(server :: GenServer.server(), plan :: Lemieux.Writers.Plan.t()) :: term()
   def prepare(pid, plan), do: GenServer.call(pid, {:prepare, plan}, :infinity)
+  @doc "Starts a session under an active writer lease."
   @spec session(server :: GenServer.server(), id :: String.t(), opts :: keyword()) :: term()
   def session(pid, id, opts), do: GenServer.call(pid, {:session, id, opts}, :infinity)
+  @doc "Releases the resources belonging to the named lease."
   @spec release(server :: GenServer.server(), id :: String.t()) :: term()
   def release(pid, id), do: GenServer.call(pid, {:release, id}, :infinity)
+  @doc "Closes admission and releases all remaining leases."
   @spec drain(server :: GenServer.server()) :: term()
   def drain(pid), do: GenServer.call(pid, :drain, :infinity)
 
+  @doc "Marks the workspace result as captured before the lease is released."
   @spec captured(server :: GenServer.server(), id :: String.t()) :: :ok
   def captured(pid, id), do: GenServer.call(pid, {:captured, id})
 

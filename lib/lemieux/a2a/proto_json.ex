@@ -5,6 +5,7 @@ defmodule Lemieux.A2A.ProtoJSON do
 
   # Duplicate keys are ambiguous across JSON implementations, especially in
   # signed cards. Check before the decoder has discarded either occurrence.
+  @doc "Decodes a JSON payload for conversion against the binding schema."
   @spec decode(data :: binary()) :: {:ok, term()} | {:error, :json}
   def decode(data) do
     decoders = [
@@ -26,13 +27,16 @@ defmodule Lemieux.A2A.ProtoJSON do
 
   defp insert(_, _, _), do: throw(:duplicate)
 
+  @doc "Converts the input parameters for an A2A operation."
   @spec input(operation :: atom(), params :: term()) :: tuple()
   def input(operation, params), do: convert(Bindings.operations()[operation].input, params, :read)
 
+  @doc "Converts the result using the operation's response type."
   @spec output(operation :: atom(), fields :: term()) :: tuple()
   def output(:card, fields), do: convert(Proto.AgentCard, fields, :read)
   def output(op, fields), do: convert(Bindings.operations()[op].output, fields, :read)
 
+  @doc "Identifies equivalent messages across bindings for replay detection."
   @spec fingerprint(message :: map()) :: String.t()
   def fingerprint(message) do
     # A replay can change bindings. A repeated field with no entries,
@@ -47,6 +51,7 @@ defmodule Lemieux.A2A.ProtoJSON do
     end
   end
 
+  @doc "Converts an agent card for signing, restoration or validation."
   @spec card(fields :: map(), mode :: :sign | :restore | :validate) :: tuple()
   def card(fields, mode), do: convert(Proto.AgentCard, fields, mode)
 

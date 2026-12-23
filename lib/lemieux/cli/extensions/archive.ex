@@ -6,6 +6,7 @@ defmodule Lemieux.CLI.Extensions.Archive do
 
   @max_bytes 16 * 1024 * 1024
 
+  @doc "Reads a bounded local package archive for installation."
   @spec read(file :: Path.t()) :: Registry.fetched()
   def read(file) do
     with {:ok, %{type: :regular, size: size}} when size <= @max_bytes <- File.lstat(file),
@@ -16,6 +17,7 @@ defmodule Lemieux.CLI.Extensions.Archive do
     end
   end
 
+  @doc "Validates and unpacks a pinned extension archive into the package cache."
   @spec install(pin :: Package.pin(), root :: Path.t(), tar :: binary(), checksum :: String.t()) ::
           {:ok, map()} | {:error, String.t()}
   def install(%{"hex" => name, "version" => version} = pin, root, tar, checksum) do

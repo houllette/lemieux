@@ -4,6 +4,7 @@ defmodule Lemieux.Agent.Resource do
 
   # Start under the guardian, after its owner monitor exists. Creating a
   # session first and then monitoring the caller leaves an orphan on kill.
+  @doc "Starts a guarded resource whose lifetime is tied to its owner."
   @spec acquire(
           start ::
             (pid() -> {:ok, term()} | {:error, term()})
@@ -31,6 +32,7 @@ defmodule Lemieux.Agent.Resource do
     end
   end
 
+  @doc "Requests cleanup and waits for the resource guard to stop."
   @spec release(guard :: pid()) :: :ok | {:error, atom()}
   def release(guard) do
     monitor = Process.monitor(guard)

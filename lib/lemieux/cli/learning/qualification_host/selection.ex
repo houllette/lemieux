@@ -6,6 +6,7 @@ defmodule Lemieux.CLI.Learning.QualificationHost.Selection do
 
   # A successful candidate can still score lower than the original on
   # graded tasks. Only an actual tie qualifies for the experimental rule.
+  @doc "Compares the final candidate with the original using the recorded probe evidence."
   @spec select(config :: map(), final :: map(), original :: map()) :: map()
   def select(config, final, original) do
     cond do

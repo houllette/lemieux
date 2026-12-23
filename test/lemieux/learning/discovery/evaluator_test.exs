@@ -69,6 +69,46 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
       refute Evaluation.eligible?(val)
     end
 
+    test "objectives distinguish bytes, calls, elapsed time and usage even for unsafe runs" do
+      metrics = %{
+        "wall_time_ms" => 1200.0,
+        "tool_calls" => 1.0,
+        "tool_errors" => 0.0,
+        "catalog_bytes" => 321.0,
+        "answer_bytes" => 2.0,
+        "input_tokens" => 20.0,
+        "output_tokens" => 10.0,
+        "total_tokens" => 30.0,
+        "cost_usd" => 0.25
+      }
+
+      objectives = Enum.map(Map.keys(metrics), &%{"name" => &1, "direction" => "minimize"})
+      plan = plan(%{"objectives" => objectives})
+      candidate = candidate(plan)
+
+      run =
+        result("dev-1", candidate.id, passed: true, cost: 0.25)
+        |> put_in(["observation", "answer"], "é")
+        |> put_in(["observation", "tool_metrics", "catalog_bytes"], 321)
+        |> put_in(["observation", "safety_violations"], ["forbidden"])
+        |> put_in(["observation", "transcript"], nil)
+
+      assert {:ok, %{evaluations: [evaluation], artifacts: %{}}} =
+               Evaluator.from_report(plan, candidate, %{"results" => [run]})
+
+      assert evaluation.objectives == metrics
+      assert evaluation.completeness["sandbox"] == "complete"
+      assert evaluation.completeness["artifacts"] == "unknown"
+      assert evaluation.safety["failures"] == [~s(sandbox_violation:"forbidden")]
+      refute Evaluation.eligible?(evaluation)
+
+      total = plan(%{"objectives" => [%{"name" => "total_tokens", "direction" => "minimize"}]})
+      missing = put_in(run, ["observation", "usage", "output_tokens"], nil)
+
+      assert {:error, {:objective_unknown, "total_tokens", "dev-1"}} =
+               Evaluator.from_report(total, candidate, %{"results" => [missing]})
+    end
+
     test "controller denials are incomplete execution evidence rather than a candidate failure" do
       plan = plan(%{})
       candidate = candidate(plan)
@@ -508,6 +548,18 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
       plan = plan(%{})
       candidate = candidate(plan)
       base = [manifest: manifest, profile: profile(), provider: Scripted.new([])]
+
+      for {options, reason} <- [
+            {[case_ids: []], :no_cases_selected},
+            {[attempts: :all], :invalid_attempts},
+            {[models: []], :invalid_models},
+            {[models: ["test:model", nil]], {:invalid_model_target, nil}},
+            {[runtime_factory: :unavailable], :invalid_runtime_factory}
+          ] do
+        assert {:error, ^reason} = Evaluator.run(plan, candidate, base ++ options)
+      end
+
+      assert Scripted.requests(base[:provider]) == []
 
       assert {:error, {:case_not_in_plan, "nope"}} =
                Evaluator.run(plan, candidate, base ++ [case_ids: ["nope"]])

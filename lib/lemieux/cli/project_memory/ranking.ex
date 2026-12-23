@@ -10,6 +10,7 @@ defmodule Lemieux.CLI.ProjectMemory.Ranking do
 
   # Retain the key's approved span as a digest. A revision alone identifies
   # the original transcript entry, which can contain several decisions.
+  @doc "Builds a reference to a decision key and its source span."
   @spec key_ref(row :: map()) :: map()
   def key_ref(row) do
     row
@@ -17,11 +18,13 @@ defmodule Lemieux.CLI.ProjectMemory.Ranking do
     |> Map.put("span", Snapshot.id(row))
   end
 
+  @doc "Pairs retrieved documents with scores and query evidence."
   @spec candidates(documents :: [map()], query :: map(), scores :: [float()]) :: [map()]
   def candidates(documents, query, scores) do
     Enum.zip_with(documents, scores, &candidate(&1, query, &2))
   end
 
+  @doc "Builds a decision document for comparison with the current query."
   @spec key_document(row :: map(), query :: map()) :: map()
   def key_document(row, query) do
     terms = MapSet.new(Terms.document(row["key"] <> " " <> row["excerpt"]))
@@ -37,6 +40,7 @@ defmodule Lemieux.CLI.ProjectMemory.Ranking do
 
   defp normalize(text), do: text |> String.trim() |> String.downcase()
 
+  @doc "Returns the source identity used to group related candidates."
   @spec source(row :: map()) :: tuple()
   def source(%{pin: pin, text: text}), do: source(pin, text)
   def source(%{"excerpt" => text} = row), do: source(row, text)
@@ -64,6 +68,7 @@ defmodule Lemieux.CLI.ProjectMemory.Ranking do
   # Rank sources across both stores before taking a single limit. A second
   # route to the same quote must neither vote twice nor crowd out disagreement.
   # Neither this result nor the scores confer permission to insert anything.
+  @doc "Orders the candidates and limits the resulting selection."
   @spec rank(candidates :: [map()], limit :: pos_integer()) :: map()
   def rank(candidates, limit) do
     rows = distinct(candidates)
@@ -88,6 +93,7 @@ defmodule Lemieux.CLI.ProjectMemory.Ranking do
     %{outcome: outcome(ranked, words), pins: Enum.map(Enum.take(ranked, limit), & &1.pin)}
   end
 
+  @doc "Checks whether vector evidence supports the matched row."
   @spec vector_match?(row :: map()) :: boolean()
   def vector_match?(row), do: row.semantic >= @minimum
 

@@ -4,7 +4,10 @@ defmodule Lemieux.Session.Notification do
   alias Lemieux.Session.Core
   alias Lemieux.Session.Document
   alias Lemieux.Session.Prompts
+  alias Lemieux.Session.State
 
+  @doc "Checks the notification identity, text bound and receipt identifiers."
+  @spec validate(event :: term()) :: :ok | {:error, term()}
   def validate(%{"id" => id, "text" => text} = event)
       when is_binary(id) and byte_size(id) in 1..200 and is_binary(text) and
              byte_size(text) in 1..24_000,
@@ -28,6 +31,9 @@ defmodule Lemieux.Session.Notification do
   # The receipt is written before inference. After a crash between the receipt
   # and dispatch we prefer a visible result without an answer to spending twice.
   # Historical receipts never restore permission to continue.
+  @doc "Checks for duplicate receipts and delivers a new notification only while idle."
+  @spec deliver(state :: State.t(), event :: map(), opts :: keyword()) ::
+          {:reply, :ok | :duplicate | {:error, term()}, State.t()}
   def deliver(state, event, opts) do
     receipts = event["receipt_ids"] || [event["id"]]
 

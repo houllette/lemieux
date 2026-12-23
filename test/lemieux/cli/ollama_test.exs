@@ -7,10 +7,11 @@ defmodule Lemieux.CLI.OllamaTest do
   test "Ixway routing skips all direct Ollama discovery" do
     assert {:ok, options} = Options.parse(["--ixway", "http://localhost:4003"])
 
-    assert Ollama.models(options,
-             get: fn _, _ -> flunk("direct discovery in Ixway mode") end,
-             api_key: "unused"
-           ) == []
+    direct = fn url, _ -> send(self(), {:direct, url}) end
+    assert Ollama.models(options, get: direct, api_key: "unused") == []
+    assert Ollama.local_model(options, get: direct) == {:error, :unreachable}
+    assert Ollama.serving(options, "ollama:chat", get: direct) == {:error, :unreachable}
+    refute_received {:direct, _}
   end
 
   test "discovers every installed local tag without an API key" do
@@ -141,6 +142,48 @@ defmodule Lemieux.CLI.OllamaTest do
   describe "local_model/2" do
     defp tags_answer(models),
       do: fn _url, _opts -> {:ok, %Req.Response{status: 200, body: %{"models" => models}}} end
+
+    test "a refused tag does not block discovery of a usable one, even with malformed metadata" do
+      {:ok, options} = Options.parse([])
+
+      get =
+        tags_answer([
+          42,
+          %{},
+          %{"name" => "first", "modified_at" => "2026-04-09T00:00:00Z"},
+          %{"name" => "second", "capabilities" => [nil], "modified_at" => "bad"}
+        ])
+
+      post = fn _, opts ->
+        case opts[:json]["model"] do
+          "first" ->
+            send(self(), :refused_first)
+            {:ok, %Req.Response{status: 404}}
+
+          "second" ->
+            {:ok, %Req.Response{status: 200, body: %{"capabilities" => ["tools"]}}}
+        end
+      end
+
+      assert {:ok, %{model: "ollama:second", capabilities: ["tools"]}} =
+               Ollama.local_model(options, get: get, post: post)
+
+      assert_received :refused_first
+      assert Ollama.models(options, get: get, api_key: nil) == ["ollama:first", "ollama:second"]
+    end
+
+    test "transport exits and exceptions distinguish a lost listing from a lost description" do
+      {:ok, options} = Options.parse([])
+      get = tags_answer([%{"name" => "chat:1"}])
+
+      for failed <- [fn _, _ -> exit(:closed) end, fn _, _ -> raise "lost" end] do
+        assert :unreachable = Ollama.served(options, get: failed)
+        assert [] = Ollama.models(options, get: failed, api_key: nil)
+
+        assert {:ok, %{model: "ollama:chat:1"}} =
+                 Ollama.local_model(options, get: get, post: failed)
+      end
+    end
 
     test "asks /api/show for tools and the trained context length, waiting longer than completion" do
       test = self()

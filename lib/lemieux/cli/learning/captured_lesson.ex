@@ -8,6 +8,7 @@ defmodule Lemieux.CLI.Learning.CapturedLesson do
   alias Lemieux.Learning.Experience.Lesson
   alias Lemieux.Learning.Promotion
 
+  @doc "Retains eligible lessons from captured work under the supplied authority."
   @spec retain(
           records :: [map()],
           workspace :: Path.t(),
@@ -31,6 +32,7 @@ defmodule Lemieux.CLI.Learning.CapturedLesson do
     end)
   end
 
+  @doc "Builds a lesson from one capture and its task context."
   @spec build(record :: map(), task_id :: String.t(), context :: map(), opts :: keyword()) ::
           {:ok, Lesson.t()} | {:error, term()}
   def build(record, task_id, context, opts \\ []) do

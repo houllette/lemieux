@@ -72,7 +72,7 @@ terminal or process-control changes. Use **`mix precommit`** for the full
 local source gate. It audits both dependency locks, compiles with warnings
 as errors, formats, runs Credo, regenerates usage rules, checks xref, builds
 docs, runs ordinary tests and Temper, runs coverage in a fresh VM with the
-85% floor, checks Dialyzer and validates the standalone host. Inspect and
+90% floor, checks Dialyzer and validates the standalone host. Inspect and
 commit relevant formatting and usage rule changes. `mix ci` checks formatting
 and generated rules without rewriting them. Both stop at the first failure.
 
@@ -109,7 +109,8 @@ outside load, pass `--max-cases 4` to `mix test`.
 | Run one test | `mix test test/path/to/file_test.exs:LINE` |
 | Run the suite on a heavily loaded machine | `mix test --max-cases 4` |
 | Run the ordinary suite with warnings as errors | `mix test.fast` |
-| Run the coverage suite and enforce the 85% floor | `mix test.cover` |
+| Enforce the complete Plumbline Level 5 standard on the pinned toolchain | `mix quality` |
+| Run the coverage suite and enforce the 90% floor | `mix test.cover` |
 | Observe multiple offline test orders, preserving failures | `scripts/check_flakes.sh --runs 3 --seed 101 --max-cases 4 [test/PATH_test.exs]` |
 | Review recorded flake evidence / verify recording | `mix temper.report` / `mix temper.doctor` |
 | Run the multi-node suite (needs `epmd`; the alias starts it) | `mix test.distributed` |
@@ -130,6 +131,13 @@ outside load, pass `--max-cases 4` to `mix test`.
 | Refresh AGENTS.md usage rules | `mix usage_rules.sync --yes` |
 | Check those rules are current | `mix usage_rules.sync --check` |
 | Search dependency docs | `mix usage_rules.search_docs "term" -p package` |
+
+On the pinned toolchain, `mix quality` runs the protected Plumbline checks,
+including serial coverage and Dialyzer, inside both local gates. Use
+`mix plumbline.climb --agent --limit 1` to inspect the first repair after a
+failure. Preview `mix plumbline.lock` only after measuring the current tree.
+Contract or lock changes require maintainer review. Never regenerate a
+contract or update the lock just to clear a failure.
 
 The `precommit` alias in `mix.exs` is the authoritative list for this project.
 

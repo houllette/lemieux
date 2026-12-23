@@ -6,6 +6,7 @@ defmodule Lemieux.Extensions.Capture.Inputs do
 
   @skip ~w(.git .lmx _build deps node_modules .venv venv __pycache__ target)
 
+  @doc "Captures bounded workspace inputs through the supplied environment."
   @spec capture(environment :: Environment.t(), cwd :: Path.t(), limits :: map()) :: map()
   def capture(environment, cwd, limits) do
     initial = %{
@@ -114,6 +115,7 @@ defmodule Lemieux.Extensions.Capture.Inputs do
   # no Git database. Keep "complete" literal and retain the exact omission in
   # the digest. A dependency tree, nested checkout or truncated walk can
   # change a verifier's result, even when the exit code happens to match.
+  @doc "Checks whether the recorded input can be replayed."
   @spec replayable?(input :: map()) :: boolean()
   def replayable?(input) do
     verify(input) == :ok and
@@ -131,6 +133,7 @@ defmodule Lemieux.Extensions.Capture.Inputs do
 
   def stream_file(module, cwd, path), do: stream_file({module, nil}, cwd, path)
 
+  @doc "Restores the captured input in the destination workspace."
   @spec materialize(input :: map(), destination :: Path.t()) :: {:ok, Path.t()} | {:error, term()}
   def materialize(input, destination) do
     with :ok <- verify(input),
@@ -156,6 +159,7 @@ defmodule Lemieux.Extensions.Capture.Inputs do
     end
   end
 
+  @doc "Checks the captured input against its recorded content identity."
   @spec verify(input :: map()) :: :ok | {:error, term()}
   def verify(
         %{"version" => 1, "files" => files, "skipped" => skipped, "size_bytes" => size} = input

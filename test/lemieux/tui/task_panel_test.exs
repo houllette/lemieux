@@ -837,4 +837,109 @@ defmodule Lemieux.TUI.TaskPanelTest do
     assert_receive {:opened, "https://example.test/run/42"}
     refute_receive {:opened, "file:///tmp/unsafe"}, 20
   end
+
+  test "mouse focus and pasted watch targets cannot modify the draft", ctx do
+    panel = ctx.state |> press("f6") |> loaded()
+
+    assert press(put_in(panel.session_view.tasks.sources, []), "a").modal.notice =~
+             "No external observation sources"
+
+    state = put_in(panel.session_view.tasks.sources, ["github", "other"]) |> press("a")
+    assert press(state, "left").modal.form.source == 1
+    state = state |> press("right") |> press("enter")
+    assert state.modal.form.source == 0
+    area = TaskPanel.area(state, TUI.Screen.panes(state))
+    mouse = %Mouse{kind: "down", button: "left", x: area.x + 2, y: area.y + 3}
+    assert {:noreply, state} = TUI.handle_event(mouse, state)
+    assert state.modal.form.index == 1
+    assert screen(state) =~ "Repository"
+    paste = %ExRatatui.Event.Paste{content: "owner/\r\nrepo"}
+    assert {:noreply, state} = TUI.handle_event(paste, state)
+    state = press(state, "enter") |> press(" ") |> press("back_tab")
+    assert state.modal.form.values["repository"] == "owner/repo"
+    assert ExRatatui.textarea_get_value(state.modal.form.input) == "owner/repo"
+    assert {:noreply, state} = TUI.handle_event(%{mouse | y: area.y + 7}, state)
+    assert state.modal.form.index == 5
+    refute state.modal.form.follow_up?
+    assert press(state, " ").modal.form.follow_up?
+    assert typed(press(state, "esc") |> press("esc")) == "keep this draft"
+    assert length(Scripted.requests(ctx.provider)) == 2
+  end
+
+  test "task controls respect who owns execution and whether the result was delivered", ctx do
+    state = ctx.state |> press("f6") |> loaded()
+    original = TaskPanel.cache(state).detail
+
+    for {changes, key, message} <- [
+          {%{}, "t", "does not accept steering"},
+          {%{kind: :agent}, "s", "Agent assignments"},
+          {%{kind: :verification}, "s", "Verification belongs to this turn"},
+          {%{managed?: true}, "x", "agent manages completion"},
+          {%{running?: false}, "c", "already finished"},
+          {%{running?: false, source: "background"}, "w", "result is in History"},
+          {%{delivered?: true}, "f", "while tracking is active"}
+        ] do
+      row = Map.merge(original, changes)
+      selected = put_in(state.session_view.tasks.rows, [row])
+      result = press(selected, key)
+      assert result.modal.notice =~ message
+      assert result.modal.operation == nil
+      assert result.modal.confirm == nil
+    end
+
+    check = put_in(state.session_view.tasks.rows, [Map.put(original, :kind, :verification)])
+    assert press(check, "c").modal.confirm.prompt =~ "The answer is kept"
+    assert {:ok, %{rows: [%{running?: true, watching?: true}]}} = Tasks.snapshot(ctx.session)
+    assert length(Scripted.requests(ctx.provider)) == 2
+  end
+
+  test "a refresh is coalesced and old action replies cannot revive a disconnected panel", ctx do
+    state = ctx.state |> press("f6") |> loaded()
+    pending = TaskPanel.refresh(state)
+    assert TaskPanel.refresh(pending) == pending
+    token = TaskPanel.cache(pending).token
+    assert_receive {:tasks_result, _, ^token, :snapshot, {:ok, _}}
+
+    failed =
+      TaskPanel.answer(pending, ctx.session, token, :snapshot, {:error, :session_disconnected})
+
+    assert TaskPanel.cache(failed).error =~ "disconnected"
+    lost = TaskPanel.refresh(put_in(failed.resume.down, :lost))
+    assert TaskPanel.cache(lost).sources == []
+    assert TaskPanel.cache(lost).timer == nil
+    assert TaskPanel.answer(lost, ctx.session, make_ref(), :action, :ok) == lost
+
+    unsupported =
+      TaskPanel.answer(
+        pending,
+        ctx.session,
+        token,
+        :snapshot,
+        {:error, :native_tasks_unavailable}
+      )
+
+    refute TaskPanel.cache(unsupported).supported?
+    assert TaskPanel.cache(TaskPanel.refresh(unsupported)).error =~ "does not expose native tasks"
+  end
+
+  test "paging and wheel movement pause output following until End", ctx do
+    state = ctx.state |> press("f6") |> loaded()
+
+    state =
+      put_in(state.session_view.tasks.detail.logs, Enum.map_join(1..100, "\n", &"row #{&1}"))
+
+    state = state |> press("home") |> press("page_down")
+    assert state.modal.offset == 10
+    refute state.modal.follow?
+    assert {:noreply, state} = TaskPanel.mouse(%Mouse{kind: "scroll_up", x: 1, y: 1}, state)
+    assert state.modal.offset == 7
+    assert press(state, "end").modal.follow?
+    assert {:noreply, ^state} = TaskPanel.paste(%ExRatatui.Event.Paste{content: "ignored"}, state)
+
+    assert {:noreply, closed} =
+             TaskPanel.mouse(%Mouse{kind: "down", button: "left", x: 0, y: 0}, state)
+
+    assert closed.modal == nil
+    assert typed(closed) == "keep this draft"
+  end
 end

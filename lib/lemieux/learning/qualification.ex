@@ -42,9 +42,11 @@ defmodule Lemieux.Learning.Qualification do
   @research_arms @arms ++ ["no_experience"]
   @required ~w(id model effort runtime tasks seed_case_ids initial_library_sha256 repetitions allowance alpha claim)
 
+  @doc "Lists the experiment arms in the qualification protocol."
   @spec arms() :: [String.t()]
   def arms, do: @arms
 
+  @doc "Builds a qualification plan from the supplied registration."
   @spec plan(attrs :: map()) :: {:ok, map()} | {:error, term()}
   def plan(attrs) when is_map(attrs) do
     required = plan_fields(attrs)
@@ -104,6 +106,7 @@ defmodule Lemieux.Learning.Qualification do
   defp plan_fields(%{"analysis" => _}), do: ["analysis" | @required]
   defp plan_fields(_legacy), do: @required
 
+  @doc "Checks that a plan satisfies the qualification protocol."
   @spec verify(plan :: map()) :: :ok | {:error, term()}
   def verify(plan) do
     with :ok <- Contract.verify_digest(plan, "sha256"),

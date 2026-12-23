@@ -10,10 +10,12 @@ defmodule Lemieux.Extensions.SourceMemory.Index.Disk do
   # Win32's OTP mode bits cannot establish private ACLs, and OTP replaces
   # an existing rename destination in multiple steps there. A killed writer
   # could leave an acknowledged decision or its later withdrawal missing.
+  @doc "Checks whether the platform supports the disk index."
   @spec supported?(os :: {atom(), atom()}) :: boolean()
   def supported?({:unix, _}), do: true
   def supported?(_os), do: false
 
+  @doc "Opens a size-bounded index and reads its existing rows."
   @spec open(path :: Path.t() | nil, limit :: pos_integer()) ::
           {:ok, t(), [map()]} | {:error, term()}
   def open(nil, _limit), do: {:ok, nil, []}
@@ -40,10 +42,12 @@ defmodule Lemieux.Extensions.SourceMemory.Index.Disk do
     end
   end
 
+  @doc "Releases the open index resources."
   @spec close(disk :: t()) :: :ok
   def close(nil), do: :ok
   def close({path, lock}), do: Store.unlock(JSONL.new(path), @lock_id, lock)
 
+  @doc "Persists the supplied index rows."
   @spec write(disk :: t(), rows :: [map()]) :: :ok | {:error, term()}
   def write(nil, _row), do: :ok
 
@@ -60,6 +64,7 @@ defmodule Lemieux.Extensions.SourceMemory.Index.Disk do
     replace(pending, target, bytes, 65_536)
   end
 
+  @doc "Replaces the target through a pending file within the specified size bound."
   @spec replace(
           pending :: Path.t(),
           target :: Path.t(),
@@ -90,6 +95,7 @@ defmodule Lemieux.Extensions.SourceMemory.Index.Disk do
 
   # This directory is host-owned and dedicated to memory. Refuse an existing
   # shared directory instead of silently changing permissions on it.
+  @doc "Ensures the index directory is private."
   @spec private_directory(path :: Path.t()) :: :ok | {:error, term()}
   def private_directory(path) do
     with :ok <- File.mkdir_p(Path.dirname(path)) do

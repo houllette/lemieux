@@ -8,6 +8,7 @@ defmodule Lemieux.Session.MCPServers do
   alias Lemieux.Session.Catalog
   alias Lemieux.Session.Core
   alias Lemieux.Session.Requests
+  alias Lemieux.Session.State
   alias Lemieux.Supervisor, as: Sup
   alias Lemieux.Tool
   alias Lemieux.Tool.Profile
@@ -20,6 +21,9 @@ defmodule Lemieux.Session.MCPServers do
   # say `false` so a server needing a browser sign-in settles as needs_auth
   # instead of holding up the session, and without the override that server
   # could never be signed in to from `/mcp`.
+  @doc "Connects requested MCP servers and returns the updated state, connections and failures."
+  @spec connect_mcp_servers(state :: State.t(), configs :: [map()], overrides :: keyword()) ::
+          {State.t(), map(), map()}
   def connect_mcp_servers(state, configs, overrides \\ []) do
     opts = Keyword.merge(mcp_connect_options(state), overrides)
 
@@ -93,6 +97,9 @@ defmodule Lemieux.Session.MCPServers do
     )
   end
 
+  @doc "Starts background connection tasks for the enabled servers."
+  @spec start_mcp_connections(state :: State.t(), configs :: [map()], overrides :: keyword()) ::
+          State.t()
   def start_mcp_connections(state, configs, overrides \\ []) do
     opts =
       state
@@ -118,6 +125,9 @@ defmodule Lemieux.Session.MCPServers do
     Core.emit(state, {:mcp_server, mcp_server_status(state, config)})
   end
 
+  @doc "Applies one startup result and resumes any work waiting for discovery."
+  @spec settle_mcp_connection(state :: State.t(), ref :: reference(), result :: term()) ::
+          State.t()
   def settle_mcp_connection(state, ref, result) do
     {{name, _task}, pending} = Map.pop(state.mcp_pending, ref)
     state = %{state | mcp_pending: pending}
@@ -161,6 +171,8 @@ defmodule Lemieux.Session.MCPServers do
   # Called by the explicit operations for the servers they are about to
   # connect themselves, so a slower startup attempt cannot land afterwards and
   # replace what they connected.
+  @doc "Stops pending connection tasks for the named servers."
+  @spec forget_mcp_connecting(state :: State.t(), names :: [String.t()]) :: State.t()
   def forget_mcp_connecting(state, names) do
     {dropped, kept} =
       Enum.split_with(state.mcp_pending, fn {_ref, {name, _task}} -> name in names end)
@@ -209,8 +221,12 @@ defmodule Lemieux.Session.MCPServers do
     Requests.build_turn(%{state | mcp_wait: nil})
   end
 
+  @doc "Returns the connection status for each configured server."
+  @spec mcp_server_statuses(state :: State.t()) :: [map()]
   def mcp_server_statuses(state), do: Enum.map(state.mcp_servers, &mcp_server_status(state, &1))
 
+  @doc "Summarizes the current connection, tools and notices for one server."
+  @spec mcp_server_status(state :: State.t(), config :: map()) :: map()
   def mcp_server_status(state, config) do
     name = config["name"]
     {tools, clients} = Map.get(state.mcp_connections, name, {[], []})
@@ -253,6 +269,9 @@ defmodule Lemieux.Session.MCPServers do
     end
   end
 
+  @doc "Enables or disables a server and refreshes the available tools."
+  @spec change_mcp_enabled(state :: State.t(), name :: String.t(), enabled? :: boolean()) ::
+          State.t()
   def change_mcp_enabled(state, name, false) do
     state
     |> forget_mcp_connecting([name])
@@ -279,6 +298,8 @@ defmodule Lemieux.Session.MCPServers do
     |> refresh_mcp_tools()
   end
 
+  @doc "Disconnects clients and drops their entries from the connection table."
+  @spec disconnect_mcp_connections(state :: State.t(), names :: MapSet.t()) :: State.t()
   def disconnect_mcp_connections(state, names) do
     {removed, kept} = Map.split(state.mcp_connections, MapSet.to_list(names))
 
@@ -290,6 +311,14 @@ defmodule Lemieux.Session.MCPServers do
     %{state | mcp_connections: kept}
   end
 
+  @doc "Replaces one server's tools and announces the discovery change."
+  @spec replace_mcp_tools(
+          state :: State.t(),
+          name :: String.t(),
+          tools :: list(),
+          clients :: [pid()],
+          change :: map()
+        ) :: State.t()
   def replace_mcp_tools(state, name, tools, clients, change) do
     state =
       state
@@ -301,6 +330,8 @@ defmodule Lemieux.Session.MCPServers do
     Core.emit(state, {:mcp_server, mcp_server_status(state, config)})
   end
 
+  @doc "Rebuilds the active catalog from local and available remote tools."
+  @spec refresh_mcp_tools(state :: State.t()) :: State.t()
   def refresh_mcp_tools(state) do
     catalog = state.local_tools ++ Catalog.remote_tools(state)
     tools = Catalog.enabled_tools(catalog, state.disabled_tools, state.tool_profile)
@@ -321,6 +352,8 @@ defmodule Lemieux.Session.MCPServers do
 
   # Each enabled server's live client, by name: what `Session.mcp_clients/2`
   # answers and what a prompt's `@server:uri` references are read through.
+  @doc "Lists live clients of enabled, fully connected servers in name order."
+  @spec connected_clients(state :: State.t()) :: [{String.t(), pid()}]
   def connected_clients(state) do
     clients =
       for {name, {_tools, [client | _rest]}} <- state.mcp_connections,
@@ -333,6 +366,9 @@ defmodule Lemieux.Session.MCPServers do
     Enum.sort_by(clients, &elem(&1, 0))
   end
 
+  @doc "Looks up the configured server and its current connection information."
+  @spec inspect_server(state :: State.t(), name :: String.t()) ::
+          {:ok, map()} | {:error, :unknown_server}
   def inspect_server(state, name) do
     case Enum.find(state.mcp_servers, &(&1["name"] == name)) do
       nil ->
@@ -399,6 +435,13 @@ defmodule Lemieux.Session.MCPServers do
     reason
   end
 
+  @doc "Associates a client with its active connector or closes a late arrival."
+  @spec connection_started(
+          state :: State.t(),
+          name :: String.t(),
+          client :: pid(),
+          connector :: pid()
+        ) :: State.t()
   def connection_started(state, name, client, connector) do
     connected =
       case Map.get(state.mcp_connections, name) do
@@ -424,6 +467,8 @@ defmodule Lemieux.Session.MCPServers do
     end
   end
 
+  @doc "Marks a closed client only if it still belongs to this server."
+  @spec connection_closed(state :: State.t(), name :: String.t(), client :: pid()) :: State.t()
   def connection_closed(state, name, client) do
     case Map.get(state.mcp_connections, name) do
       {_tools, clients} ->
@@ -453,6 +498,8 @@ defmodule Lemieux.Session.MCPServers do
     Core.emit(state, {:mcp_server, mcp_server_status(state, config)})
   end
 
+  @doc "Lists the MCP status records exposed by the session."
+  @spec mcp_statuses(state :: State.t()) :: [map()]
   def mcp_statuses(state) do
     Enum.map(state.mcp_servers, fn config ->
       {tools, _clients} = Map.get(state.mcp_connections, config["name"], {[], []})

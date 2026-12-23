@@ -3,6 +3,7 @@ defmodule Lemieux.Benchmark.Summary do
 
   alias Lemieux.Benchmark.Resources
 
+  @doc "Aggregates benchmark results by runtime for the report."
   @spec build(results :: [map()], runtime_names :: [String.t()]) :: map()
   def build(results, runtime_names) do
     by_runtime = Map.new(runtime_names, &{&1, runtime(results, &1)})

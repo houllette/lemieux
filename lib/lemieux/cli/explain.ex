@@ -33,6 +33,7 @@ defmodule Lemieux.CLI.Explain do
   alias Lemieux.CLI.Sanitize
   alias Lemieux.Harness
 
+  @doc "Prints the resolved setup for a command without starting an agent turn."
   @spec run(argv :: [String.t()], opts :: keyword()) :: :ok | {:error, pos_integer()}
   def run(argv, opts) do
     case Options.parse(argv, command: :explain) do

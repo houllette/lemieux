@@ -15,6 +15,7 @@ defmodule Lemieux.Memory.Episodes.Catalog do
 
   @type t :: %__MODULE__{}
 
+  @doc "Restores the episode catalog from its stored records and retention state."
   @spec restore(
           records :: map(),
           hints :: map(),
@@ -34,6 +35,7 @@ defmodule Lemieux.Memory.Episodes.Catalog do
 
   def restore(_, _, _, _, _, _), do: {:error, :capacity}
 
+  @doc "Applies an episode event under the catalog size limit."
   @spec change(catalog :: t(), event :: tuple(), limit :: pos_integer()) ::
           {:ok, t()} | {:error, atom()}
   def change(%{postings: nil}, _, _), do: {:error, :read_only}
@@ -265,6 +267,7 @@ defmodule Lemieux.Memory.Episodes.Catalog do
 
   # A cutoff is inclusive. A later withdrawal must never move a cutoff
   # past an earlier live entry or resolve a conflict by deleting one side.
+  @doc "Returns the retired prefixes retained to prevent stale history from returning."
   @spec retired_prefixes(catalog :: t()) :: map()
   def retired_prefixes(catalog) do
     sources =
@@ -284,6 +287,7 @@ defmodule Lemieux.Memory.Episodes.Catalog do
     |> Map.new()
   end
 
+  @doc "Finds catalog rows matching the query and reader binding."
   @spec candidates(catalog :: t(), binding :: String.t(), query :: map()) :: [map()]
   def candidates(catalog, binding, query) do
     for key <- Query.candidates(catalog, query),
@@ -318,6 +322,7 @@ defmodule Lemieux.Memory.Episodes.Catalog do
       words: words
     }
 
+  @doc "Resolves pinned sources with the requested amount of neighboring context."
   @spec fetch(catalog :: t(), binding :: String.t(), pins :: list(), radius :: integer()) ::
           {:ok, [map()]} | {:error, :stale}
   def fetch(catalog, binding, pins, radius) do
@@ -340,6 +345,7 @@ defmodule Lemieux.Memory.Episodes.Catalog do
     end)
   end
 
+  @doc "Finds references to an origin within the specified binding."
   @spec references(catalog :: t(), binding :: String.t(), origin :: String.t()) ::
           {:ok, integer(), map()}
   def references(catalog, binding, origin) do

@@ -24,6 +24,7 @@ defmodule Lemieux.CLI.Learning.StudyAllowance do
 
   @type t :: %{controller: pid(), budget: pid(), lock: Path.t(), timeout_ms: pos_integer()}
 
+  @doc "Opens the study allowance with the supplied limits and persisted registration."
   @spec open(directory :: Path.t(), limits :: keyword()) :: {:ok, t()} | {:error, term()}
   def open(directory, limits) do
     directory = Path.expand(directory)
@@ -157,6 +158,7 @@ defmodule Lemieux.CLI.Learning.StudyAllowance do
     Map.get(checkpoint, "budget_tokens", checkpoint["accounting"]["tokens"])
   end
 
+  @doc "Wraps a role's provider so its requests count against the study allowance."
   @spec provider(handle :: t(), role :: atom(), provider :: Lemieux.Provider.t()) ::
           Lemieux.Provider.t()
   def provider(handle, role, provider),
@@ -181,9 +183,11 @@ defmodule Lemieux.CLI.Learning.StudyAllowance do
     end
   end
 
+  @doc "Reports current usage and reservations for the study."
   @spec snapshot(handle :: t()) :: map()
   def snapshot(handle), do: Controller.snapshot(handle.controller)
 
+  @doc "Closes the study allowance and releases its resources."
   @spec close(handle :: t()) :: :ok | {:error, term()}
   def close(handle) do
     _snapshot = snapshot(handle)

@@ -8,6 +8,8 @@ defmodule Lemieux.Extensions.Knowledge.Tool do
   @derive {Inspect, only: [:operation]}
   defstruct [:operation, :config]
 
+  @type t :: %__MODULE__{operation: :search | :fetch, config: map()}
+
   @impl true
   def name(%{operation: :search}), do: "knowledge_search"
   def name(%{operation: :fetch}), do: "knowledge_fetch"

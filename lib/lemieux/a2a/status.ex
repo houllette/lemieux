@@ -24,6 +24,7 @@ defmodule Lemieux.A2A.Status do
   @type_url "type.googleapis.com/google.rpc.ErrorInfo"
   @domain "a2a-protocol.org"
 
+  @doc "Builds the structured error detail for an A2A reason."
   @spec info(name :: String.t()) :: map()
   def info(name) do
     %{
@@ -34,6 +35,7 @@ defmodule Lemieux.A2A.Status do
     }
   end
 
+  @doc "Finds the A2A reason in a list of status details."
   @spec reason(details :: term()) :: String.t() | nil
   def reason(details) when is_list(details) do
     Enum.find_value(details, fn
@@ -47,6 +49,7 @@ defmodule Lemieux.A2A.Status do
 
   def reason(_), do: nil
 
+  @doc "Maps an A2A error to the status format of the selected binding."
   @spec error(binding :: :http | :grpc, name :: String.t(), message :: String.t()) :: map()
   def error(binding, name, message) do
     {http, grpc, status} = Map.get(@codes, name, @codes["InternalError"])

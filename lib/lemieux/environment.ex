@@ -103,12 +103,15 @@ defmodule Lemieux.Environment do
     end
   end
 
+  @doc "Reads the bytes of a file relative to the environment's working directory."
   @callback read_file(state :: term(), cwd :: Path.t(), path :: Path.t()) ::
               {:ok, binary()} | {:error, term()}
 
+  @doc "Lists entries visible in a directory under the environment's access policy."
   @callback list_dir(state :: term(), cwd :: Path.t(), path :: Path.t()) ::
               {:ok, [directory_entry()]} | {:error, term()}
 
+  @doc "Writes the supplied bytes and reports whether the file was created or replaced."
   @callback write_file(
               state :: term(),
               cwd :: Path.t(),
@@ -116,17 +119,21 @@ defmodule Lemieux.Environment do
               contents :: iodata()
             ) :: {:ok, :created | :overwritten} | {:error, term()}
 
+  @doc "Starts a command and returns an enumerable of its output events."
   @callback run(
               state :: term(),
               command :: String.t(),
               opts :: keyword()
             ) :: {:ok, Enumerable.t()} | {:error, term()}
 
+  @doc "Opens a file for incremental reads in the environment."
   @callback stream_file(state :: term(), cwd :: Path.t(), path :: Path.t()) ::
               {:ok, Enumerable.t()} | {:error, term()}
 
+  @doc "Returns the policy for handling credentials in this environment."
   @callback credentials(state :: term()) :: Credentials.policy()
 
+  @doc "Deletes a file within the environment's permitted workspace."
   @callback delete_file(state :: term(), cwd :: Path.t(), path :: Path.t()) ::
               :ok | {:error, term()}
 

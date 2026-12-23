@@ -6,6 +6,7 @@ defmodule Lemieux.CLI.Learning.Installation do
   # serializes calls and blocks serving until recover/3 succeeds on restart.
   # Only opaque version references and audit data are persisted, never executable
   # harnesses or authority. File sync + rename is not power-loss certification.
+  @doc "Journals an installation across its apply and verification steps."
   @spec run(
           path :: Path.t(),
           prior :: map(),
@@ -35,6 +36,7 @@ defmodule Lemieux.CLI.Learning.Installation do
     end
   end
 
+  @doc "Resumes an interrupted installation using a fresh authority check."
   @spec recover(path :: Path.t(), install :: function(), fresh_authority :: function()) :: term()
   def recover(path, install, fresh_authority) do
     with {:ok, bytes} <- File.read(path),
@@ -58,6 +60,7 @@ defmodule Lemieux.CLI.Learning.Installation do
     end
   end
 
+  @doc "Replaces the installation record through a temporary file."
   @spec write(path :: Path.t(), record :: map()) :: :ok | {:error, term()}
   def write(path, record) do
     temporary = path <> "." <> Lemieux.ID.generate() <> ".tmp"

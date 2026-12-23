@@ -2,6 +2,7 @@ defmodule Lemieux.Learning.Discovery.MetaTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.Extension.Profile
+  alias Lemieux.Learning.Discovery.Campaign
   alias Lemieux.Learning.Discovery.Meta
   alias Lemieux.Learning.Discovery.Plan
   alias Lemieux.Learning.Proposer
@@ -250,6 +251,32 @@ defmodule Lemieux.Learning.Discovery.MetaTest do
     # The outer proposer's workspace received the inner report as evidence.
     proposal = Path.join([dir, "proposals", "proposal-002", "evidence", "transcripts"])
     assert Enum.any?(File.ls!(proposal), &String.ends_with?(&1, "-meta_report.md"))
+  end
+
+  test "the meta commands label development evidence and expose an inconclusive pair", ctx do
+    alias Mix.Tasks.Lemieux.Discovery, as: DiscoveryTask
+    path = LemieuxTest.DiscoveryConfig.write(ctx.tmp_dir, ctx.config)
+    summary = ExUnit.CaptureIO.capture_io(fn -> DiscoveryTask.run([path, "--meta"]) end)
+    assert summary =~ "2 candidates"
+    assert summary =~ "no confirmation or activation"
+
+    assert {:ok, %{candidates: [seed, edited]}} =
+             Campaign.read_result(ctx.config[:output_dir])
+
+    output =
+      ExUnit.CaptureIO.capture_io(fn ->
+        DiscoveryTask.Confirm.run([path, edited.id, "--meta"])
+      end)
+
+    assert output =~ "Meta confirmation of #{edited.id}: inconclusive"
+    assert output =~ "development-grade evidence over n=1"
+    assert output =~ "control #{seed.id}, variant #{edited.id}"
+    assert output =~ "inner_b: control"
+    assert output =~ "nothing is activated"
+
+    assert File.regular?(
+             Path.join([ctx.config[:output_dir], "confirmations", edited.id, "report.md"])
+           )
   end
 
   test "the confirmation lane pairs a proposer profile against the seed on the validation inner campaigns",

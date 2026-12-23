@@ -6,6 +6,7 @@ defmodule Lemieux.CLI.Extensions.Manager do
 
   @type result :: :ok | {:error, String.t()}
 
+  @doc "Dispatches a command that manages installed extensions."
   @spec run(args :: [String.t()], flags :: keyword(), opts :: keyword()) :: result()
   def run(args, flags, opts) do
     root = Keyword.get_lazy(opts, :extensions_dir, &Extensions.default_root/0)
@@ -25,6 +26,7 @@ defmodule Lemieux.CLI.Extensions.Manager do
 
   # Before the terminal takes over, only prompt for a missing installation.
   # Verification errors must remain visible. They cannot authorize a repair.
+  @doc "Checks the configured package pins during CLI startup."
   @spec startup(options :: Lemieux.CLI.Options.t(), opts :: keyword()) :: result()
   def startup(options, opts) do
     pins = for {:hex, pin} <- options.extensions, do: pin

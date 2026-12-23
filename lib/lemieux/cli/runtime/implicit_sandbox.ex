@@ -20,6 +20,7 @@ defmodule Lemieux.CLI.Runtime.ImplicitSandbox do
   alias Lemieux.Environment.Sandbox
   alias Lemieux.Extensions.Permissions
 
+  @doc "Derives the sandbox activation predicate from the current permission handle."
   @spec activation(handle :: Permissions.Handle.t() | nil) :: keyword()
   def activation(%Permissions.Handle{} = handle), do: [active: predicate(handle)]
   def activation(nil), do: []
@@ -49,6 +50,7 @@ defmodule Lemieux.CLI.Runtime.ImplicitSandbox do
 
   defp full_auto(handle), do: fn -> Permissions.mode(handle) == :full_auto end
 
+  @doc "Identifies the environment and permissions used by the implicit sandbox."
   @spec digest(environment :: Environment.t(), permissions :: {module(), keyword()} | nil) ::
           String.t()
   def digest(environment, permissions) do

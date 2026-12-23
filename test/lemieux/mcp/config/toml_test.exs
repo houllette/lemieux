@@ -85,4 +85,75 @@ defmodule Lemieux.MCP.Config.TOMLTest do
     assert {:error, unterminated} = TOML.decode(~s(a = "never closed\n))
     assert unterminated =~ "unterminated"
   end
+
+  test "nested server settings are scoped to the most recent array entry" do
+    text = """
+    [[profiles]]
+    name = "first"
+    [[profiles]]
+    name = "second"
+    [profiles.mcp_servers.'local.server']
+    env.MODE = "offline"
+    env.OPTIONS = {}
+    """
+
+    assert {:ok, %{"profiles" => [first, second]}} = TOML.decode(text)
+    assert first == %{"name" => "first"}
+
+    assert second["mcp_servers"]["local.server"]["env"] == %{
+             "MODE" => "offline",
+             "OPTIONS" => %{}
+           }
+  end
+
+  test "CRLF, a final comment and basic string escapes round trip without changing literal text" do
+    text =
+      "  [mcp_servers.test]\r\n" <>
+        "command = \"\"\"\r\n" <>
+        ~S|\U0001F600\t| <>
+        "\nrun\"\"\"\r\n" <>
+        ~S|args = ["\b\t\n\f\r\"\\", '''raw\n''']| <> " # end"
+
+    assert {:ok, %{"mcp_servers" => %{"test" => server}}} = TOML.decode(text)
+    assert server == %{"command" => "😀\t\nrun", "args" => ["\b\t\n\f\r\"\\", "raw\\n"]}
+  end
+
+  test "unrelated numeric preferences can precede a server declaration" do
+    assert {:ok, %{"values" => [63, 5, :infinity, :neg_infinity, :nan], "server" => true}} =
+             TOML.decode("values = [0o77, 0b101, +inf, -inf, nan]\nserver = true")
+  end
+
+  test "damaged keys, strings, numbers and collection separators name the offending line" do
+    for {fragment, reason} <- [
+          {"= 1", "expected a key"},
+          {"arg 1", "expected"},
+          {"arg =", "expected a value"},
+          {"arg = 0b2", "invalid number"},
+          {"arg = 'ok' extra", "unexpected"},
+          {"arg = ['a' 'b']", "expected , or ]"},
+          {"arg = {a = 'b' c = 3}", "expected , or }"},
+          {~S|arg = "\q"|, "invalid escape"},
+          {~S|arg = "\uZZZZ"|, "invalid unicode escape"},
+          {~S|arg = "\U00110000"|, "invalid unicode escape"}
+        ] do
+      assert {:error, message} = TOML.decode("[server]\n" <> fragment)
+      assert String.starts_with?(message, "line 2: " <> reason), message
+    end
+
+    for value <- [
+          "'unfinished",
+          "'unfinished\nx'",
+          "\"unfinished",
+          "\"\"\"unfinished",
+          "'''unfinished"
+        ] do
+      assert {:error, "line 2: unterminated string"} = TOML.decode("[server]\narg = " <> value)
+    end
+  end
+
+  test "a scalar cannot be reused for nested settings or an array of tables" do
+    for fragment <- ["env.MODE = 'slow'", "[env.server]", "[[env]]"] do
+      assert {:error, "line 2: env is not a" <> _} = TOML.decode("env = 1\n" <> fragment)
+    end
+  end
 end

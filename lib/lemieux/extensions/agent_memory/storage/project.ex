@@ -11,9 +11,11 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
   @lock "agent-memory"
   @floor ".source-cutoff"
 
+  @doc "Returns the project store's size limit."
   @spec limit() :: pos_integer()
   def limit, do: @limit
 
+  @doc "Compacts or drops project memory records to enforce the storage limit."
   @spec prune(directory :: Path.t(), compact :: (map(), integer() -> map() | nil)) ::
           :ok | {:error, term()}
   def prune(dir, compact) do

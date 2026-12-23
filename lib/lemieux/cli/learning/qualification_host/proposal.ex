@@ -5,6 +5,7 @@ defmodule Lemieux.CLI.Learning.QualificationHost.Proposal do
   alias Lemieux.Learning.Discovery.Digest
   alias Lemieux.Learning.Discovery.Plan
 
+  @doc "Collects the plan and task evidence used to review a proposed change."
   @spec evidence(plan :: Plan.t(), original :: map(), task_request :: String.t()) :: map()
   def evidence(plan, original, task_request) do
     %{
@@ -28,6 +29,7 @@ defmodule Lemieux.CLI.Learning.QualificationHost.Proposal do
 
   # The reference and the bytes must be built together. The host retains
   # these exact bytes so the discovery digest can verify its excerpts.
+  @doc "Builds the evaluation inputs and associated file from the original task."
   @spec evaluation_input(plan :: Plan.t(), original :: map()) :: {map(), {String.t(), binary()}}
   def evaluation_input(plan, original) do
     bytes = JSON.encode!(original.observation["transcript"] || [])

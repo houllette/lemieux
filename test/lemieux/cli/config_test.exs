@@ -1340,6 +1340,77 @@ defmodule Lemieux.CLI.ConfigTest do
     assert {:error, _not_an_object} = Config.load(write_config(dir, %{"skills" => ["x"]}))
   end
 
+  test "bounded host options accept their endpoints and identify the offending section",
+       %{tmp_dir: dir} do
+    sources = Map.new(1..16, &{"builder-#{&1}", "check"})
+    long_command = String.duplicate("x", 4096)
+    commands = List.duplicate(long_command, 32)
+
+    settings = %{
+      "permissions" => %{"non_interactive" => "deny"},
+      "sandbox" => %{"backend" => "bubblewrap", "network" => false, "hidden" => ["secrets"]},
+      "watches" => %{"sources" => sources},
+      "capture" => %{"verification_commands" => commands},
+      "verify" => %{"max_continuations" => 5, "timeout_ms" => 1}
+    }
+
+    assert {:ok, config} = Config.load(write_config(dir, settings))
+    assert Config.get(config, "watches")["sources"] == sources
+    assert Config.get(config, "capture")["verification_commands"] == commands
+
+    for {section, key, invalid} <- [
+          {"permissions", "non_interactive", "ask"},
+          {"sandbox", "backend", "shell"},
+          {"sandbox", "network", "false"},
+          {"sandbox", "writable", [""]},
+          {"watches", "sources", ["source"]},
+          {"watches", "sources", Map.put(sources, "another", "ok")},
+          {"watches", "sources", %{"github" => "shadow"}},
+          {"watches", "sources", %{"background" => "shadow"}},
+          {"watches", "sources", %{"two words" => "poll"}},
+          {"watches", "sources", %{"ci" => long_command <> "!"}},
+          {"capture", "verification_commands", ["short" | commands]},
+          {"capture", "verification_commands", [long_command <> "!"]},
+          {"verify", "max_continuations", 6},
+          {"verify", "timeout_ms", 0}
+        ] do
+      path = write_config(dir, put_in(settings, [section, key], invalid))
+      assert {:error, reason} = Config.load(path)
+      assert reason =~ section
+    end
+  end
+
+  test "Ixway routing allows attribution headers but refuses secrets and malformed values",
+       %{tmp_dir: dir} do
+    path = fn headers -> write_config(dir, %{"ixway" => %{"headers" => headers}}) end
+    headers = %{"x-ixway-project" => "local", "tracestate" => "vendor=value"}
+    assert {:ok, config} = Config.load(path.(headers))
+    assert Config.get(config, "ixway")["headers"] == headers
+
+    for bad <- [[], %{"x-ixway-key" => "private"}, %{"x-ixway-id" => "a\nb"}] do
+      assert {:error, reason} = Config.load(path.(bad))
+      assert reason =~ "headers"
+      refute reason =~ "private"
+    end
+  end
+
+  test "settings reject type coercions and malformed price bands at load time", %{tmp_dir: dir} do
+    for {key, value} <- [
+          {"prompt_caching", true},
+          {"learning", "false"},
+          {"scrub_credentials", "true"},
+          {"rex_tab_name", 1},
+          {"hooks", []},
+          {"compaction_price_tiers", []},
+          {"compaction_price_tiers", %{"openai:model" => ["free"]}},
+          {"systemone_providers", %{"local" => %{"base_url" => 42}}},
+          {"systemone_providers", %{"local" => %{"headers" => %{"x-tag" => 1}}}}
+        ] do
+      assert {:error, message} = Config.load(write_config(dir, %{key => value}))
+      assert message =~ key
+    end
+  end
+
   defp write_config(dir, content) do
     path = Path.join(dir, "config.json")
     File.write!(path, JSON.encode!(content))

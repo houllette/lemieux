@@ -15,6 +15,7 @@ defmodule Lemieux.CLI.Learning.RepositoryPreparation do
   alias Lemieux.Environment.Local
   alias Lemieux.Environment.Sandbox
 
+  @doc "Prepares a repository study through the supplied command runner and returns its path."
   @spec prepare(opts :: keyword(), runner :: ([String.t()], keyword() -> binary())) :: Path.t()
   def prepare(opts, runner \\ &run/2) do
     instance = instance!(opts)

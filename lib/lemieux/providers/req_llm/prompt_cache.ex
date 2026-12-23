@@ -9,6 +9,7 @@ defmodule Lemieux.Providers.ReqLLM.PromptCache do
   alias ReqLLM.Context
 
   @type mode :: :auto | :provider_default | :off
+  @doc "Normalizes the prompt cache mode or raises for an unsupported choice."
   @spec mode!(value :: atom() | String.t()) :: mode()
   def mode!(value) when value in [:auto, "auto"], do: :auto
   def mode!(value) when value in [:provider_default, "provider_default"], do: :provider_default
@@ -25,6 +26,7 @@ defmodule Lemieux.Providers.ReqLLM.PromptCache do
 
   # Hoist cache options before merging defaults with per-request settings.
   # A nested false must survive a request that sets unrelated provider options.
+  @doc "Selects cache options appropriate to the provider."
   @spec options(options :: keyword(), provider :: atom()) :: keyword()
   def options(options, provider) do
     case Keyword.fetch(options, :provider_options) do
@@ -75,6 +77,7 @@ defmodule Lemieux.Providers.ReqLLM.PromptCache do
   defp keep_scope(_, rest, remaining) when rest in [[], %{}], do: remaining
   defp keep_scope(key, rest, remaining), do: [{key, rest} | remaining]
 
+  @doc "Derives a cache policy for the request and its actual transport."
   @spec policy(
           request :: Request.t(),
           model :: LLMDB.Model.t() | nil,
@@ -234,6 +237,7 @@ defmodule Lemieux.Providers.ReqLLM.PromptCache do
     end
   end
 
+  @doc "Applies cache settings to the context and request options together."
   @spec apply_policy(policy :: map(), context :: Context.t(), options :: keyword()) ::
           {Context.t(), keyword()}
   def apply_policy(policy, ctx, options) do
@@ -437,6 +441,7 @@ defmodule Lemieux.Providers.ReqLLM.PromptCache do
     %{ctx | messages: messages}
   end
 
+  @doc "Checks whether the policy allows cache writes."
   @spec writes?(policy :: map()) :: boolean()
   def writes?(%{kind: :responses} = policy) do
     policy.mode != :off and (policy.auto or policy.mode == :provider_default) and
@@ -448,6 +453,7 @@ defmodule Lemieux.Providers.ReqLLM.PromptCache do
 
   def writes?(_), do: false
 
+  @doc "Builds a receipt describing the request's cache policy."
   @spec receipt(policy :: map(), request :: Request.t()) :: map()
   def receipt(policy, request) do
     %{
@@ -459,6 +465,7 @@ defmodule Lemieux.Providers.ReqLLM.PromptCache do
     }
   end
 
+  @doc "Computes the identity used to compare prompt cache decisions."
   @spec digest(policy :: map(), request :: Request.t()) :: String.t()
   def digest(policy, request) do
     {request.model, request.output_schema, policy.kind, Enum.sort(policy.scope), policy.mode,

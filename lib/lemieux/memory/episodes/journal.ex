@@ -15,12 +15,14 @@ defmodule Lemieux.Memory.Episodes.Journal do
   @max_batch 512 * 1024
   @type t :: map() | nil
 
+  @doc "Opens the scoped episode journal with a retention limit."
   @spec open(path :: Path.t() | nil, scope :: String.t(), limit :: pos_integer()) ::
           {:ok, t(), Catalog.t()} | {:error, term()}
   def open(nil, _, _), do: {:ok, nil, %Catalog{}}
 
   def open(path, scope, limit), do: open(path, scope, limit, :create)
 
+  @doc "Opens an episode journal in the specified access mode."
   @spec open(
           path :: Path.t(),
           scope :: String.t(),
@@ -54,12 +56,14 @@ defmodule Lemieux.Memory.Episodes.Journal do
   defp claim(path, :create), do: Store.lock(JSONL.new(path), @lock)
   defp claim(path, _), do: Claim.acquire(path, @lock)
 
+  @doc "Reads the journal generation used to detect stale state."
   @spec generation(journal :: t()) :: {:ok, String.t()} | :error
   def generation(journal) do
     with {:ok, bytes} <- read(journal, @manifest, @max_manifest),
          do: {:ok, Contract.sha256(bytes)}
   end
 
+  @doc "Closes the episode journal."
   @spec close(journal :: t()) :: :ok
   def close(nil), do: :ok
   def close(%{lock: %{guard: _} = lock}), do: Claim.release(lock)
@@ -175,6 +179,7 @@ defmodule Lemieux.Memory.Episodes.Journal do
     end
   end
 
+  @doc "Persists a catalog transition against its expected prior state."
   @spec commit(journal :: t(), old :: Catalog.t(), new :: Catalog.t()) ::
           {:ok, t()} | {:error, term()}
   def commit(nil, _, _), do: {:ok, nil}

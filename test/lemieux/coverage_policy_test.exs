@@ -61,7 +61,7 @@ defmodule Lemieux.CoveragePolicyTest do
     assert Enum.all?(@topology_modules, &ignored?(&1, ignored))
     assert Enum.all?(@support_modules ++ @derived_modules, &ignored?(&1, ignored))
     refute Enum.any?(@critical_modules, &ignored?(&1, ignored))
-    assert Keyword.fetch!(coverage, :summary) == [threshold: 85]
+    assert Keyword.fetch!(coverage, :summary) == [threshold: 90]
   end
 
   test "support exclusions come from test scaffolding, not library files" do

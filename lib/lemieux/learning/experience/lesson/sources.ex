@@ -9,6 +9,7 @@ defmodule Lemieux.Learning.Experience.Lesson.Sources do
   @collections ~w(seeds candidates evaluations raw derived artifacts)
   @max_nodes 512
 
+  @doc "Verifies the source evidence behind a lesson against its artifacts."
   @spec verify(experience :: map(), artifacts :: map()) :: {:ok, map()} | {:error, term()}
   def verify(experience, artifacts) when is_map(experience) and is_map(artifacts) do
     with :ok <- shape(experience),

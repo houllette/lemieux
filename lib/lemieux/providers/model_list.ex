@@ -5,6 +5,7 @@ defmodule Lemieux.Providers.ModelList do
 
   @timeout 350
 
+  @doc "Fetches the model list for the given endpoint and credential."
   @spec entries(base_url :: String.t(), key :: String.t() | nil, opts :: keyword()) :: [term()]
   def entries(base_url, key, opts \\ []) do
     # A receive timeout bounds one idle interval. A queued request or a
@@ -32,6 +33,7 @@ defmodule Lemieux.Providers.ModelList do
     end
   end
 
+  @doc "Finds the published context window for one model in the response."
   @spec context_window(entries :: [term()], model_id :: String.t()) :: pos_integer() | nil
   def context_window(entries, model_id) do
     Enum.find_value(entries, fn

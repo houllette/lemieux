@@ -63,6 +63,14 @@ defmodule Lemieux.A2A.Server do
     @moduledoc false
     @derive {Inspect, only: [:admitted]}
     defstruct [:opts, :session_opts, tasks: %{}, replies: %{}, admitted: 0]
+
+    @type t :: %__MODULE__{
+            opts: keyword(),
+            session_opts: keyword(),
+            tasks: map(),
+            replies: map(),
+            admitted: non_neg_integer()
+          }
   end
 
   alias Lemieux.A2A.{

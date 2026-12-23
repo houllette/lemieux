@@ -21,12 +21,14 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
 
   @type result :: {:ok, [map()], atom() | nil} | {:error, term()}
 
+  @doc "Searches the project under interactive or operator authority."
   @spec project(encoder :: Encoder.t(), query :: String.t(), caller :: :operator | :interactive) ::
           result()
   def project(encoder, query, caller) do
     with {:ok, request} <- request(encoder, query, caller), do: run(request)
   end
 
+  @doc "Builds a search request for the caller and resolved encoder."
   @spec request(encoder :: Encoder.t(), query :: String.t(), caller :: atom()) ::
           {:ok, map()} | {:error, term()}
   def request(encoder, query, caller) do
@@ -43,6 +45,7 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
     end
   end
 
+  @doc "Searches decision keys within a matching project scope."
   @spec keys(encoder :: Encoder.t(), memory :: Memory.t(), query :: String.t()) :: result()
   def keys(
         %{policy: %{directory: dir, scope: scope}} = encoder,
@@ -61,6 +64,7 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
 
   def keys(_, _, _), do: {:error, :unauthorized}
 
+  @doc "Searches the history allowed by an episode grant and filters."
   @spec history(encoder :: Encoder.t(), grant :: Episodes.t(), filters :: map()) :: result()
   def history(
         %{policy: %{directory: dir, scope: scope, epoch: epoch}} = encoder,
@@ -108,6 +112,7 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
     end
   end
 
+  @doc "Chooses a result or signals that word search is needed."
   @spec select(request :: map(), query :: map()) :: {:ok, map()} | {:error, term()} | :words
   def select(r, query) do
     with {:ok, rows, guard} <- pool(r, query) do
@@ -118,6 +123,7 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
   # One verified embedding for the entire project. Keep this boundary
   # available to the offline comparison so all policies see the same
   # authorized candidates and go through the same final verification.
+  @doc "Collects candidate rows and their ranking evidence."
   @spec pool(request :: map(), query :: map()) ::
           {:ok, [map()], map()} | {:error, term()} | :words
   def pool(r, query) do
@@ -151,6 +157,7 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
   # A passive probe can only read an already complete index. Decode the
   # numeric file alongside the in-memory journal cut. The linked reader
   # receives just a directory and dies with the bounded lookup on timeout.
+  @doc "Probes the prepared data for an automatic memory query."
   @spec probe(request :: map(), query :: map()) :: term()
   def probe(%{caller: :passive} = r, %{text: text} = query) do
     # Prepared postings omit filtering by date, tags and task. They are
@@ -214,6 +221,7 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
   # The planner invokes this after its own pinned read. A change to a
   # competitor, visibility, model or grant during expansion also vetoes
   # delivery. Recompute all postings including previously denied results.
+  @doc "Checks that the proof from a previous probe is still current."
   @spec verify_probe(request :: map(), query :: map(), proof :: map()) :: :ok | {:error, :stale}
   def verify_probe(%{read: {keys, {journal, manifest, catalog}}} = r, query, proof) do
     cut = %{
@@ -352,6 +360,7 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
     Ranking.candidates(documents, query, Vectors.scores(rows, vector))
   end
 
+  @doc "Fetches the selected content using the request's access policy."
   @spec fetch(request :: map(), selection :: map()) :: result()
   def fetch(r, selection) do
     with :ok <- validate(selection, r.limit),
@@ -434,6 +443,7 @@ defmodule Lemieux.CLI.ProjectMemory.Search do
     end
   end
 
+  @doc "Reduces an internal search error to a displayable reason code."
   @spec safe_reason(reason :: term()) :: atom()
   def safe_reason(reason)
       when reason in [:timeout, :disabled, :stale, :sensitive, :indexing, :incompatible],

@@ -9,6 +9,7 @@ defmodule Lemieux.Memory.Search do
   @defaults [limit: 3, embedder: nil, min_score: 0.30, timeout_ms: 150]
   @common ~w(a an and are as at be by did do does for from had has have how i in is it my of on or our should that the this to was we what when where which with you)
 
+  @doc "Validates and runs a time-bounded memory search."
   @spec run(memory :: Memory.t(), query :: String.t(), opts :: keyword()) ::
           {:ok, [map()]} | {:error, term()}
   def run(memory, query, opts) do
@@ -19,6 +20,7 @@ defmodule Lemieux.Memory.Search do
 
   # A user-initiated search can still answer from fresh local evidence
   # when an optional encoder times out. Never replay an old shortlist.
+  @doc "Retries an explicit search locally if the optional embedder is unavailable."
   @spec explicit(memory :: Memory.t(), query :: String.t(), options :: keyword()) ::
           {:ok, [map()]} | {:error, term()}
   def explicit(memory, query, options) do
@@ -54,6 +56,7 @@ defmodule Lemieux.Memory.Search do
     end
   end
 
+  @doc "Checks whether a query satisfies the search input limits."
   @spec valid_query?(query :: term()) :: boolean()
   def valid_query?(query),
     do:
@@ -71,6 +74,7 @@ defmodule Lemieux.Memory.Search do
     end
   end
 
+  @doc "Chooses matching memory under the requested search mode."
   @spec select(
           memory :: Memory.t(),
           query :: String.t(),
@@ -143,6 +147,7 @@ defmodule Lemieux.Memory.Search do
 
   defp document(row), do: row["key"] <> " " <> row["excerpt"]
 
+  @doc "Extracts the search terms in a text query."
   @spec terms(text :: String.t()) :: [String.t()]
   def terms(text) do
     text

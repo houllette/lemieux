@@ -100,6 +100,36 @@ defmodule Lemieux.Extensions.PermissionsTest do
       assert {:error, _reason} = Rule.parse("Bash(unclosed")
     end
 
+    test "wildcards distinguish an MCP server boundary from ordinary command arguments" do
+      assert {:error, _} = Rule.parse_all("Bash")
+      assert {:error, _} = Rule.parse(42)
+      assert {:ok, tools} = Rule.parse_all(["mcp__repo__*"])
+      assert Rule.covers?(tools, %{name: "mcp__repo__status", arguments: %{}}, %{})
+      refute Rule.covers?(tools, %{name: "mcp__repo2__status", arguments: %{}}, %{})
+
+      assert {:ok, commands} = Rule.parse_all(["Bash(mix test test/*.exs)"])
+      assert Rule.covers?(commands, bash("mix test test/foo.exs"), %{})
+      refute Rule.covers?(commands, bash("mix test test/fooXexs"), %{})
+      refute Rule.covers?(commands, bash("mix test test/foo.exs && git status"), %{})
+    end
+
+    test "whole-tool and anchored path rules resolve independently of the current directory" do
+      for rule <- ["Write()", "Write(*)"] do
+        assert {:ok, all} = Rule.parse_all([rule])
+        assert Rule.covers?(all, write("elsewhere"), %{})
+      end
+
+      for {rule, path} <- [
+            {"/root/a", "/root/a"},
+            {"//root/a", "/root/a"},
+            {"~/a", Path.join(System.user_home!(), "a")}
+          ] do
+        assert {:ok, rules} = Rule.parse_all(["Write(#{rule})"])
+        assert Rule.hits?(rules, write(path), %{cwd: "/work"})
+        refute Rule.hits?(rules, write("a"), %{cwd: "/work"})
+      end
+    end
+
     test "a prefix rule covers its command with arguments, not a longer word",
          %{tmp_dir: tmp_dir} do
       {:ok, rules} = Rule.parse_all(["Bash(npm run test:*)"])

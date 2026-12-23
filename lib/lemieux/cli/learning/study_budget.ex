@@ -3,6 +3,7 @@ defmodule Lemieux.CLI.Learning.StudyBudget do
   alias Lemieux.CLI.Learning.AssetPolicy
 
   @spec research(requests :: pos_integer(), profile? :: boolean(), assets? :: boolean()) :: map()
+  @doc "Computes the research allowance for the requested profile and asset lanes."
   @spec research(
           requests :: pos_integer(),
           profile? :: boolean(),

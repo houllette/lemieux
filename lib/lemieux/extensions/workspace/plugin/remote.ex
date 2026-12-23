@@ -40,6 +40,7 @@ defmodule Lemieux.Extensions.Workspace.Plugin.Remote do
           diagnostics: [String.t()]
         }
 
+  @doc "Fetches the marketplace manifest for a remote plugin source."
   @spec marketplace(source :: String.t(), opts :: keyword()) ::
           {:ok, fetched_manifest()} | {:error, String.t()}
   def marketplace(source, opts \\ []) when is_binary(source) and is_list(opts) do

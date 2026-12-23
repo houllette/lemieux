@@ -1,6 +1,7 @@
 defmodule Lemieux.CLI.ProjectMemory.RecallEvaluationTest do
-  # The delivery floor measures real journal reads inside the 100 ms probe.
-  # Isolate them from other fixtures sharing the VM file server.
+  # These trials score quotes delivered through the real CLI. Contention
+  # on the VM's file server made correct lookups time out, counting them
+  # as misses. Keep the host deadline and the accuracy floors intact.
   use ExUnit.Case, async: false
 
   alias Lemieux.CLI.ProjectMemory.{Index, Ranking, Support}

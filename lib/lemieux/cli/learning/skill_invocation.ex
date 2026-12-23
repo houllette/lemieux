@@ -27,6 +27,7 @@ defmodule Lemieux.CLI.Learning.SkillInvocation do
 
   @marker "[lmx selected procedure]"
 
+  @doc "Configures how eligible skills can be invoked for this task and source."
   @spec configure(
           harness :: Harness.t(),
           assets :: [map()],

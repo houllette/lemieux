@@ -6,6 +6,7 @@ defmodule Lemieux.CLI.Learning.Projects do
   alias Lemieux.CLI.Learning.Projects.Corpus
   alias Lemieux.Environment.Sandbox
 
+  @doc "Creates project fixtures for a study partition and variant count."
   @spec materialize(root :: Path.t(), partition :: String.t(), variants :: pos_integer()) :: [
           map()
         ]
@@ -36,6 +37,7 @@ defmodule Lemieux.CLI.Learning.Projects do
     end)
   end
 
+  @doc "Grades a project fixture in the supplied execution environment."
   @spec grade(fixture :: map(), cwd :: Path.t(), environment :: Lemieux.Environment.t()) :: map()
   def grade(fixture, cwd, environment) do
     built = Fixtures.grade(fixture, cwd, environment)

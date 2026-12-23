@@ -6,6 +6,50 @@ defmodule Lemieux.Provider.ErrorTest do
   alias ReqLLM.Error.API.Stream, as: StreamError
   alias ReqLLM.Error.API.Timeout, as: TimeoutError
 
+  test "explicit access failures supply actionable messages even in a model lookup" do
+    error = %{provider_code: :invalid_access_program}
+    assert Error.code(error) == "invalid_access_program"
+
+    assert Error.message({:unknown_model, "local:id", error}) ==
+             ~s(unknown model "local:id": the provider rejected the access program for this model)
+
+    assert Error.message(%{provider_code: "unsupported_access_program"}) =~
+             "does not support the requested access program"
+
+    assert Error.message({:standard_access_unsupported, "local:id"}) =~
+             "Standard access is unavailable for local:id"
+  end
+
+  test "retry delays preserve fractions and discard malformed hints" do
+    assert Error.retry_after_ms(%{retry_after: 3}) == 3_000
+    assert Error.retry_after_ms(%{retry_after: 0.0001}) == 1
+    assert Error.retry_after_ms(%{headers: [:ignored, {"RETRY-AFTER", [" 1.25 ", "2"]}]}) == 1_250
+
+    for value <- [-1, false, "1 second", "-2", ""] do
+      assert Error.retry_after_ms(%{retry_after: value}) == nil
+    end
+  end
+
+  test "overflow detection decodes wire bodies and follows causes within the provider's rules" do
+    assert Error.context_limit?(%{response_body: ~s({"code":"context_length_exceeded"})})
+    assert Error.context_limit?(%{response_body: %{type: :context_length_exceeded}})
+    refute Error.context_limit?(%{response_body: "no JSON"})
+
+    wrapper = %{
+      response_body: nil,
+      cause: %{status: 400, response_body: ~s({"error":{"code":1261}})}
+    }
+
+    assert {:context_limit, ^wrapper} = Error.recognize_overflow(wrapper, "zai")
+    assert ^wrapper = Error.recognize_overflow(wrapper, "unknown")
+
+    for body <- ["prompt is too long", ~s({"error":{"message":"prompt is too long"}})] do
+      error = %{status: 413, response_body: body}
+      assert {:context_limit, ^error} = Error.recognize_overflow(error, "anthropic")
+      assert ^error = Error.recognize_overflow(error, "zai")
+    end
+  end
+
   test "keeps classification separate from presentation" do
     error =
       RequestError.exception(

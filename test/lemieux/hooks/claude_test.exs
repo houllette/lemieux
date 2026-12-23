@@ -142,6 +142,61 @@ defmodule Lemieux.Hooks.ClaudeTest do
       assert warning =~ "disableAllHooks"
     end
 
+    test "versioned Claude hooks retain fractional seconds and honor explicit milliseconds" do
+      hooks = [
+        %{"command" => "check", "timeout" => 0.125},
+        %{"command" => "review file", "args" => [], "timeoutMs" => 42, "timeout" => 10},
+        %{"command" => "unused", "type" => "prompt"}
+      ]
+
+      settings = %{"version" => 1, "dialect" => "claude", "hooks" => %{"PreToolUse" => hooks}}
+
+      assert {:ok,
+              %{
+                hooks: [
+                  before_tool_call: %Command{timeout: 125},
+                  before_tool_call: %Command{timeout: 42}
+                ],
+                warnings: [exec, skipped]
+              }} =
+               Config.load(settings, credentials: nil)
+
+      assert exec =~ "program alone"
+      assert skipped =~ "prompt"
+    end
+
+    test "malformed file, unsupported versions and invalid native commands have diagnostics",
+         %{tmp_dir: dir} do
+      path = Path.join(dir, "hooks.json")
+      File.write!(path, "{!}")
+      assert {:error, message} = Config.load(path)
+      assert message =~ "could not parse hook config #{path}"
+      File.write!(path, "[]")
+      assert {:error, message} = Config.load(path)
+      assert message =~ "expected an object"
+
+      assert {:ok, %{hooks: [], warnings: []}} = Config.load(%{})
+      assert {:error, version} = Config.load(%{"version" => 2})
+      assert version =~ "unsupported version 2"
+      assert {:error, missing} = Config.load(%{"version" => 1})
+      assert missing =~ "needs a hooks object"
+
+      for {events, expected} <- [
+            {%{}, "list"},
+            {[1], "object"},
+            {[%{}], "command"},
+            {[%{"command" => "check", "type" => "prompt"}], "unsupported hook type"},
+            {[%{"command" => "check", "timeout" => -1}], "timeout"},
+            {[%{"command" => "check", "matcher" => []}], "matcher"},
+            {[%{"command" => "check", "name" => 1}], "name"},
+            {[%{"command" => "check", "env" => []}], "env"},
+            {[%{"command" => "check", "args" => "--all"}], "args"}
+          ] do
+        assert {:error, reason} = Config.load(%{"preToolUse" => events})
+        assert reason =~ expected
+      end
+    end
+
     test "a bare events object from a configuration file loads in the dialect asked for" do
       events = %{"preToolUse" => [%{"matcher" => "bash", "command" => "./p.sh"}]}
 

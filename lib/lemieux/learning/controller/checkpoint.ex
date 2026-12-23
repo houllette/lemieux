@@ -3,6 +3,7 @@ defmodule Lemieux.Learning.Controller.Checkpoint do
   alias Lemieux.Contract
   alias Lemieux.Learning.Controller.Accounting
 
+  @doc "Verifies a recorded controller checkpoint against the job and its size limit."
   @spec verify(recorded :: map(), job_id :: String.t(), maximum :: pos_integer()) ::
           :ok | {:error, term()}
   def verify(recorded, job_id, maximum) when is_map(recorded) do

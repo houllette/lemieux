@@ -4,6 +4,7 @@ defmodule Lemieux.CLI.Tasks.Activity do
 
   # Observation attempts are evidence about one activity, not additional tasks.
   # Their stable identity also keeps selection intact after pause/resume.
+  @doc "Groups watch activity with its prior records."
   @spec group(watches :: [map()]) :: [%{watch: map(), history: [map()]}]
   def group(watches) do
     watches
@@ -16,6 +17,7 @@ defmodule Lemieux.CLI.Tasks.Activity do
     end)
   end
 
+  @doc "Returns the identity used to group one watch's activity."
   @spec id(watch :: map()) :: String.t()
   def id(%{"source" => "background", "target" => %{"task_id" => id}}), do: "task:" <> id
 
@@ -24,6 +26,7 @@ defmodule Lemieux.CLI.Tasks.Activity do
     "watch:" <> Base.encode16(:crypto.hash(:sha256, identity), case: :lower)
   end
 
+  @doc "Adds task details and activity history to a display row."
   @spec decorate(row :: map(), task :: map() | nil, history :: [map()]) :: map()
   def decorate(row, task, history) do
     latest = List.first(history) || %{}

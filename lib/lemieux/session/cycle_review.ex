@@ -17,6 +17,7 @@ defmodule Lemieux.Session.CycleReview do
 
   # One check per prompt. The grace period only defers the window rule.
   # A stuck wave, exhausted budget or host policy can still stop any request.
+  @doc "Checks the recent tool cycle and records the result of a requested review."
   @spec check(state :: map(), message :: String.t()) :: map()
   def check(%{wave: %{review_until: until}} = state, message) when is_integer(until) do
     if state.turns_taken < until,

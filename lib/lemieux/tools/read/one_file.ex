@@ -14,6 +14,8 @@ defmodule Lemieux.Tools.Read.OneFile do
   @enforce_keys [:path]
   defstruct [:path]
 
+  @type t :: %__MODULE__{path: Path.t()}
+
   @impl true
   def name(_tool), do: Read.name()
 

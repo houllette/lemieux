@@ -6,6 +6,7 @@ defmodule Lemieux.Extensions.AgentMemory.Receipt do
   @namespaces ~w(agent_memory.recall continuity.recall)
   @success ~w(selected reused already_visible)
 
+  @doc "Renders the memory notice for a matching transcript entry."
   @spec notice(entry :: Entry.t()) :: String.t() | nil
   def notice(%{
         type: :extension_state,
@@ -29,6 +30,7 @@ defmodule Lemieux.Extensions.AgentMemory.Receipt do
 
   def notice(_entry), do: nil
 
+  @doc "Finds the last agent memory receipt in the transcript."
   @spec latest(entries :: [Entry.t()]) :: map() | nil
   def latest(entries) do
     case Enum.find(
@@ -40,6 +42,7 @@ defmodule Lemieux.Extensions.AgentMemory.Receipt do
     end
   end
 
+  @doc "Summarizes memory use in the selected mode."
   @spec summary(mode :: atom(), entries :: [Entry.t()]) :: map()
   def summary(mode, entries) do
     snapshots = for %{type: :request, payload: p} <- entries, into: %{}, do: {p["id"], p}
@@ -85,6 +88,7 @@ defmodule Lemieux.Extensions.AgentMemory.Receipt do
     }
   end
 
+  @doc "Checks recorded memory delivery against the transcript."
   @spec verify(receipt :: map(), entries :: [Entry.t()]) :: map()
   def verify(receipt, entries) do
     snapshot =

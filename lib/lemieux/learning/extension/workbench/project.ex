@@ -3,6 +3,7 @@ defmodule Lemieux.Learning.Extension.Workbench.Project do
 
   alias Lemieux.Benchmark.Manifest
 
+  @doc "Builds a workbench project from a benchmark manifest and selected names."
   @spec new(manifest :: Manifest.t(), names :: [String.t()]) :: map()
   def new(manifest, names) do
     tasks = Enum.map(manifest.tasks, &task/1)
@@ -16,6 +17,7 @@ defmodule Lemieux.Learning.Extension.Workbench.Project do
     }
   end
 
+  @doc "Converts a benchmark task to its workbench representation."
   @spec task(task :: Lemieux.Benchmark.Task.t()) :: map()
   def task(task) do
     %{
@@ -33,6 +35,7 @@ defmodule Lemieux.Learning.Extension.Workbench.Project do
     }
   end
 
+  @doc "Validates a project against the available registry and project directory."
   @spec validate(project :: map(), registry :: map(), base_dir :: Path.t()) ::
           :ok | {:error, term()}
   def validate(
@@ -50,6 +53,7 @@ defmodule Lemieux.Learning.Extension.Workbench.Project do
 
   def validate(_project, _registry, _base_dir), do: {:error, :invalid_workbench_project}
 
+  @doc "Checks that the selected names are available."
   @spec selection(selected :: term(), available :: [String.t()]) :: :ok | {:error, term()}
   def selection(selected, available) when is_list(selected) and selected != [] do
     if Enum.uniq(selected) == selected and Enum.all?(selected, &(&1 in available)),
@@ -59,6 +63,7 @@ defmodule Lemieux.Learning.Extension.Workbench.Project do
 
   def selection(_selected, _available), do: {:error, :invalid_selection}
 
+  @doc "Validates a named variant against registered extensions."
   @spec variant(name :: term(), variant :: term(), registry :: map()) :: :ok | {:error, term()}
   def variant(name, %{"base" => base, "overrides" => overrides}, registry)
       when is_map(overrides) do
@@ -69,6 +74,7 @@ defmodule Lemieux.Learning.Extension.Workbench.Project do
 
   def variant(_name, _variant, _registry), do: {:error, :invalid_variant}
 
+  @doc "Checks whether a value can be used as a workbench name."
   @spec name?(name :: term()) :: boolean()
   def name?(name) when is_binary(name),
     do: Regex.match?(~r/\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}\z/, name)

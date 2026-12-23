@@ -12,6 +12,7 @@ defmodule Lemieux.TUI.EffectsTest do
   alias Lemieux.CLI.SessionIndex
   alias Lemieux.TUI.Effects
   alias Lemieux.TUI.Keys
+  alias Lemieux.TUI.Lifecycle
 
   defp perform(state, effect) do
     assert {:noreply, state} = Effects.run(state, [effect])
@@ -67,6 +68,66 @@ defmodule Lemieux.TUI.EffectsTest do
         preview: "another repository"
       }
     ]
+  end
+
+  test "catalog status belongs to the currently selected model, provider and effort" do
+    state = tui(models: ["test:one", "test:two"], providers: ["test"], efforts: ["low", "high"])
+    state = put_in(state.conversation.model, "test:one")
+    assert lmx_text(perform(state, :model_status)) =~ "model: one · 2 available"
+    assert lmx_text(perform(state, :provider_status)) =~ "provider: test · 1 available"
+    assert lmx_text(perform(state, :reasoning_effort_status)) =~ "2 available · type /effort"
+    none = put_in(state.catalog.efforts, [])
+    assert lmx_text(perform(none, :reasoning_effort_status)) =~ "no reasoning effort levels"
+  end
+
+  test "session changes respect host capabilities and an outstanding switch" do
+    state = tui()
+    assert lmx_text(Lifecycle.new_session(state)) =~ "new sessions are not available"
+    assert lmx_text(Lifecycle.resume_session(state, "id")) =~ "resume is not available"
+
+    assert lmx_text(Lifecycle.restart(state, model: "test:one", effort: "low")) =~
+             "--model test:one --effort low"
+
+    busy = put_in(state.resume.busy?, true)
+    assert lmx_text(Lifecycle.new_session(busy)) =~ "already switching sessions"
+    assert lmx_text(Lifecycle.resume_session(busy, "id")) =~ "already resuming"
+    holder = %{process: "other", os_pid: 9, host: "host", since: "yesterday"}
+
+    assert Lifecycle.describe({:error, {:session_locked, holder}}) =~
+             "other pid 9 on host since yesterday"
+
+    assert Lifecycle.describe({:session_locked, %{}}) =~ "another lmx"
+  end
+
+  test "switching failures reach the screen and leave it ready to try again" do
+    for {failed, reason} <- [
+          {fn -> raise "denied" end, "denied"},
+          {fn -> exit(:closed) end, :closed}
+        ] do
+      state = tui(new_session: fn _ -> failed.() end, resume_session: fn _, _ -> failed.() end)
+      opening = Lifecycle.new_session(state)
+      assert_receive {:new_result, {:error, ^reason}} = reply
+      assert {:noreply, ready} = Lemieux.TUI.handle_info(reply, opening)
+      refute ready.resume.busy?
+      assert lmx_text(ready) =~ "could not start a new session"
+
+      resuming = Lifecycle.resume_session(ready, "id")
+      assert_receive {:resume_result, "id", {:error, ^reason}} = reply
+      assert {:noreply, ready} = Lemieux.TUI.handle_info(reply, resuming)
+      refute ready.resume.busy?
+      assert lmx_text(ready) =~ "could not resume"
+    end
+  end
+
+  test "out-of-band tool status stays off the transcript and clearing preserves typed history" do
+    state = tui(history: ["typed"], lines: [{:model, "old"}], scroll: 2)
+    assert Effects.fold(state, {:mcp_status, []}) == state
+    assert Effects.fold(state, {:mcp_result, :reload, :ok}) == state
+    cleared = Lifecycle.cleared(put_in(state.history.index, 0))
+    assert cleared.lines == []
+    assert cleared.scroll == 0
+    assert cleared.history.entries == ["typed"]
+    assert cleared.history.index == nil
   end
 
   describe "/resume" do

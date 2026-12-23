@@ -23,6 +23,7 @@ defmodule Lemieux.CLI.Learning.Replay do
   @fixed ~w(Makefile makefile GNUmakefile checks.py main.py runner.py conftest.py
             pyproject.toml setup.cfg setup.py tox.ini pytest.ini package.json)
 
+  @doc "Builds a replay fixture from a captured record and the corresponding transcript."
   @spec new(record :: map(), entries :: [Entry.t()], destination :: Path.t(), opts :: keyword()) ::
           {:ok, map()} | {:error, term()}
   def new(record, entries, destination, opts) do
@@ -148,6 +149,7 @@ defmodule Lemieux.CLI.Learning.Replay do
     end
   end
 
+  @doc "Evaluates the replay workspace against the fixture's checks."
   @spec grade(fixture :: map(), cwd :: Path.t(), environment :: Environment.t()) :: map()
   def grade(fixture, cwd, environment) do
     if fixture.authorized?.() == true do

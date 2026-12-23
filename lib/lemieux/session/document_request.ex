@@ -10,9 +10,20 @@ defmodule Lemieux.Session.DocumentRequest do
   alias Lemieux.Session.Document
   alias Lemieux.Session.Instrumentation
   alias Lemieux.Session.Requests
+  alias Lemieux.Session.State
   alias Lemieux.Supervisor, as: Sup
   alias Lemieux.Usage
 
+  @doc "Checks the revision and reserves a single-use provider request for a document."
+  @spec start(
+          state :: State.t(),
+          from :: GenServer.from() | (State.t(), term() -> State.t()),
+          namespace :: String.t(),
+          revision :: non_neg_integer(),
+          request :: Lemieux.Request.t(),
+          build :: (term() -> term()),
+          opts :: keyword()
+        ) :: {:noreply, State.t()} | {:reply, {:error, term()}, State.t()}
   def start(state, from, namespace, revision, request, build, opts) do
     request = %{
       request
@@ -113,6 +124,8 @@ defmodule Lemieux.Session.DocumentRequest do
     {:noreply, %{state | document_request: pending}}
   end
 
+  @doc "Accumulates provider events for the pending document update."
+  @spec event(state :: State.t(), event :: term()) :: State.t()
   def event(state, {:text_delta, text}),
     do: update(state, :text, [text | state.document_request.text])
 
@@ -137,6 +150,8 @@ defmodule Lemieux.Session.DocumentRequest do
   defp update(state, key, value),
     do: %{state | document_request: Map.put(state.document_request, key, value)}
 
+  @doc "Settles the request and checkpoints the document outcome before replying."
+  @spec finish(state :: State.t(), returned :: term()) :: State.t()
   def finish(state, returned) do
     pending = state.document_request
     Clock.cancel(state.clock, pending.timer)
@@ -221,6 +236,8 @@ defmodule Lemieux.Session.DocumentRequest do
 
   defp text(pending), do: pending.text |> Enum.reverse() |> Enum.join()
 
+  @doc "Stops the pending document task and settles the cancellation."
+  @spec cancel(state :: State.t(), reason :: term()) :: State.t()
   def cancel(%{document_request: nil} = state, _reason), do: state
 
   def cancel(state, reason) do

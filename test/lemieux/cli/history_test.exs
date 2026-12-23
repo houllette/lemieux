@@ -53,6 +53,84 @@ defmodule Lemieux.CLI.HistoryTest do
     end)
   end
 
+  test "the log separates measured helper work from claims and omits private content", context do
+    state = fn namespace, value, usage ->
+      Entry.new(:extension_state, %{"namespace" => namespace, "value" => value}, usage: usage)
+    end
+
+    :ok =
+      Store.append(context.store, "observed", [
+        Entry.new(:session, %{"model" => "test:model", "tools" => ["stale"]}),
+        Entry.new(:request, %{"tools" => []}),
+        Entry.new(:fork, %{"from" => "parent", "at" => "entry"}),
+        Entry.new(:assistant, %{
+          "content" => [
+            %{"type" => "thinking", "text" => "private notes"},
+            %{"type" => "unknown", "text" => "private unknown"}
+          ],
+          "tool_calls" => [%{"name" => "status", "arguments" => %{"count" => 1}}]
+        }),
+        Entry.new(:tool_result, %{"output" => "first\nprivate detail"}),
+        Entry.new(:tool_result, %{"output" => nil}),
+        state.(
+          "systemone_inference.view",
+          %{"applied" => false, "views" => [], "effort" => "low"},
+          nil
+        ),
+        state.("systemone_inference.extraction", %{"latency_ms" => 27}, %{"cost_usd" => 1}),
+        state.("systemone_inference.extraction", %{"latency_ms" => 5, "stopped" => true}, %{}),
+        state.("systemone_inference.extraction", %{"latency_ms" => "private claim"}, %{}),
+        state.(
+          "lemieux.mcp.selection",
+          %{"suggested_for" => "r1", "selected" => %{"private" => %{}}},
+          nil
+        ),
+        Entry.new(:cancelled, %{})
+      ])
+
+    log = lmx(["log", "observed"], context)
+    assert_received {:result, :ok}
+
+    for expected <- [
+          "tools: none",
+          "forked from parent at entry",
+          "status",
+          "first …",
+          "System One shadow: low reasoning effort",
+          "1 call · 27 ms · $1",
+          "1 call (failed) · 5 ms · unknown cost",
+          "1 suggested schemas",
+          "cancelled"
+        ] do
+      assert log =~ expected
+    end
+
+    refute log =~ "private"
+    refute log =~ "stale"
+  end
+
+  test "bad selectors and missing request ids return actionable usage errors", context do
+    for {argv, message} <- [
+          {["request", "stored"], "log SESSION --jsonl"},
+          {["request", "stored", "absent"], "no request absent"},
+          {["fork", "stored", "--at-seq=-1"], "must be non-negative"},
+          {["fork", "stored", "--at-turn=0"], "must be positive"},
+          {["fork", "stored", "--at-seq", "99"], "no sequence 99"},
+          {["fork", "stored", "--at-turn", "99"], "no completed turn 99"}
+        ] do
+      error =
+        capture_io(:stderr, fn ->
+          assert {:error, 1} =
+                   CLI.run(argv ++ ["--sessions-dir", context.tmp_dir], store: context.store)
+        end)
+
+      assert error =~ message
+    end
+
+    assert {:ok, entries} = Store.read(context.store, "stored")
+    assert Enum.map(entries, & &1.id) == Enum.map(context.entries, & &1.id)
+  end
+
   describe "log" do
     test "renders a stored transcript", context do
       output = lmx(["log", "stored"], context)

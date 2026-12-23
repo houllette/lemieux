@@ -11,6 +11,7 @@ defmodule Lemieux.Session.Setup do
   alias Lemieux.Session.Configuration
   alias Lemieux.Session.Core
   alias Lemieux.Session.Guard
+  alias Lemieux.Session.State
   alias Lemieux.Session.ToolWave
   alias Lemieux.Store
   alias Lemieux.Tool
@@ -24,6 +25,8 @@ defmodule Lemieux.Session.Setup do
   # A store that cannot lock claims nothing; one whose claim is held by another
   # live writer is the one refusal worth a sentence of its own, because the fix
   # is somebody else's terminal.
+  @doc "Acquires the session's transcript claim when locking is enabled."
+  @spec claim_transcript(opts :: keyword()) :: {:ok, term()} | {:error, term()}
   def claim_transcript(opts) do
     if Keyword.get(opts, :transcript_lock, true) do
       case Store.lock(Keyword.fetch!(opts, :store), Keyword.fetch!(opts, :id)) do
@@ -36,6 +39,8 @@ defmodule Lemieux.Session.Setup do
     end
   end
 
+  @doc "Converts the MCP startup allowance to a monotonic deadline."
+  @spec mcp_grace_deadline(clock :: Lemieux.Clock.t(), ms :: timeout()) :: integer() | :infinity
   def mcp_grace_deadline(_clock, :infinity), do: :infinity
 
   def mcp_grace_deadline(clock, ms) when is_integer(ms) and ms >= 0,
@@ -50,6 +55,8 @@ defmodule Lemieux.Session.Setup do
 
   # Once per model: a status line that learns the window is unknown from every
   # request has nothing new to say after the first.
+  @doc "Announces an unknown context window once for the current model."
+  @spec notice_unknown_window(state :: State.t()) :: State.t()
   def notice_unknown_window(%{context_window: nil, window_notice: model, model: model} = state),
     do: state
 
@@ -67,6 +74,8 @@ defmodule Lemieux.Session.Setup do
   # them as unknown is what makes such a transcript resumable; the text
   # `Lemieux.Tool.Receipt` writes is what keeps the model from repeating a call
   # whose effect may already have happened.
+  @doc "Closes unanswered calls left by an interrupted session."
+  @spec answer_lost_calls(state :: State.t()) :: State.t()
   def answer_lost_calls(state) do
     state
     |> Core.entries()
@@ -89,6 +98,8 @@ defmodule Lemieux.Session.Setup do
   # Only when it differs from what the transcript already says. Shared by
   # startup and live reconfiguration so both leave the same event-sourced
   # account of what future turns will use.
+  @doc "Writes a configuration entry only when the effective settings changed."
+  @spec record_config(state :: State.t()) :: State.t()
   def record_config(state) do
     config = config(state)
 
@@ -99,6 +110,8 @@ defmodule Lemieux.Session.Setup do
     end
   end
 
+  @doc "Keeps server order while letting newer definitions replace earlier names."
+  @spec merge_mcp_servers(incoming :: [map()], existing :: [map()]) :: [map()]
   def merge_mcp_servers(incoming, existing) do
     servers = existing ++ incoming
     order = servers |> Enum.map(&Map.fetch!(&1, "name")) |> Enum.uniq()
@@ -110,13 +123,19 @@ defmodule Lemieux.Session.Setup do
   # Counted from when this process starts, on the session's clock, so a
   # resumed session's time is the host's new allowance rather than whatever
   # was left of an old one.
+  @doc "Converts a positive session allowance to an absolute deadline."
+  @spec deadline_at(clock :: Lemieux.Clock.t(), ms :: term()) :: integer() | nil
   def deadline_at(clock, ms) when is_integer(ms) and ms > 0, do: Clock.now_ms(clock) + ms
   def deadline_at(_clock, _ms), do: nil
 
+  @doc "Reads an optional positive integer or raises for an invalid supplied value."
+  @spec optional_positive_option(opts :: keyword(), key :: atom()) :: pos_integer() | nil
   def optional_positive_option(opts, key) do
     if is_nil(opts[key]), do: nil, else: positive_option(opts, key, nil)
   end
 
+  @doc "Validates the optional nonnegative spending limit."
+  @spec max_cost_usd(opts :: keyword()) :: number() | nil
   def max_cost_usd(opts) do
     case Keyword.get(opts, :max_cost_usd) do
       nil ->
@@ -131,6 +150,8 @@ defmodule Lemieux.Session.Setup do
     end
   end
 
+  @doc "Checks the selected message implementation and returns its module."
+  @spec messages_option(opts :: keyword()) :: module()
   def messages_option(opts) do
     case Keyword.get(opts, :messages, Messages) do
       module when is_atom(module) and not is_nil(module) ->
@@ -144,12 +165,18 @@ defmodule Lemieux.Session.Setup do
 
   # Normalised to the pair once, the way `:store` arrives, so every dispatch
   # through the seam is one shape.
+  @doc "Resolves the compaction strategy and its initial state."
+  @spec compaction_option(opts :: keyword()) :: {module(), term()}
   def compaction_option(opts),
     do: Validation.strategy!(Keyword.get(opts, :compaction, Compaction), :compaction, Compaction)
 
+  @doc "Resolves the session guard and its initial state."
+  @spec guard_option(opts :: keyword()) :: {module(), term()}
   def guard_option(opts),
     do: Validation.strategy!(Keyword.get(opts, :guard, Guard), :guard, Guard)
 
+  @doc "Reads a boolean setting and rejects other supplied values."
+  @spec boolean_option(opts :: keyword(), key :: atom(), default :: boolean()) :: boolean()
   def boolean_option(opts, key, default) do
     case Keyword.get(opts, key, default) do
       value when is_boolean(value) -> value
@@ -157,6 +184,8 @@ defmodule Lemieux.Session.Setup do
     end
   end
 
+  @doc "Merges tool result stubbing options with defaults, or returns nil when disabled."
+  @spec stub_option(opts :: keyword()) :: keyword() | nil
   def stub_option(opts) do
     case Keyword.get(opts, :stub_tool_results, []) do
       false ->
@@ -171,6 +200,8 @@ defmodule Lemieux.Session.Setup do
     end
   end
 
+  @doc "Validates how many recent media items remain visible."
+  @spec keep_media_option(opts :: keyword()) :: :all | non_neg_integer()
   def keep_media_option(opts) do
     case Keyword.get(opts, :keep_media, Configuration.defaults().keep_media) do
       :all ->
@@ -185,6 +216,8 @@ defmodule Lemieux.Session.Setup do
     end
   end
 
+  @doc "Validates the host's optional override of the model's input modalities."
+  @spec modalities_option(opts :: keyword()) :: [atom()] | nil
   def modalities_option(opts) do
     case Keyword.get(opts, :input_modalities) do
       nil ->
@@ -201,6 +234,8 @@ defmodule Lemieux.Session.Setup do
     end
   end
 
+  @doc "Resolves the approval timeout in milliseconds or allows an infinite wait."
+  @spec approval_timeout_option(opts :: keyword()) :: timeout()
   def approval_timeout_option(opts) do
     case Keyword.get(opts, :approval_timeout, Configuration.defaults().approval_timeout) do
       :infinity ->
@@ -215,6 +250,9 @@ defmodule Lemieux.Session.Setup do
     end
   end
 
+  @doc "Reads a positive integer setting with a supplied default."
+  @spec positive_option(opts :: keyword(), key :: atom(), default :: pos_integer() | nil) ::
+          pos_integer()
   def positive_option(opts, key, default) do
     case Keyword.get(opts, key, default) do
       value when is_integer(value) and value > 0 ->
@@ -225,6 +263,8 @@ defmodule Lemieux.Session.Setup do
     end
   end
 
+  @doc "Checks all evidence artifact references and preserves their original order."
+  @spec validate_evidence_artifacts(artifacts :: term()) :: {:ok, list()} | {:error, term()}
   def validate_evidence_artifacts(artifacts) when is_list(artifacts) do
     Enum.reduce_while(artifacts, {:ok, []}, fn artifact, {:ok, validated} ->
       case evidence_artifact(artifact) do
@@ -258,6 +298,9 @@ defmodule Lemieux.Session.Setup do
   # replacing the request's catalog leaves a model free to infer that an old
   # name is still callable. This system entry makes the new boundary explicit
   # and is replayed on resume like the calls whose availability it corrects.
+  @doc "Builds a system entry describing the updated tool selection."
+  @spec tool_profile_notice(state :: State.t(), tools :: [Lemieux.Tool.t()]) ::
+          {:system, map(), nil}
   def tool_profile_notice(state, tools) do
     names = Enum.map(tools, &Tool.name/1)
     {:system, %{"text" => Messages.render(state.messages, :tools_changed, [names])}, nil}
@@ -290,6 +333,8 @@ defmodule Lemieux.Session.Setup do
   # resuming host decides which code and authority may reconstruct the tools.
   defp record(state, :harness_assembly), do: state.evidence.harness_context["assembly"]
 
+  @doc "Finds the latest recorded session configuration in transcript order."
+  @spec recorded_config(entries :: [Lemieux.Entry.t()]) :: map() | nil
   def recorded_config(entries) do
     entries
     |> Enum.filter(&(&1.type == :session))
@@ -314,6 +359,14 @@ defmodule Lemieux.Session.Setup do
   # it: an option that was not passed comes from the transcript. Restoring the
   # tool set is the one with teeth — a session deliberately started with fewer
   # tools must not get them back by being resumed.
+  @doc "Prefers an explicit option, then the recorded value, then the supplied default."
+  @spec resolve(
+          opts :: keyword(),
+          key :: atom(),
+          recorded :: map() | nil,
+          recorded_key :: String.t(),
+          default :: term()
+        ) :: term()
   def resolve(opts, key, recorded, recorded_key, default) do
     cond do
       Keyword.has_key?(opts, key) ->
@@ -330,18 +383,25 @@ defmodule Lemieux.Session.Setup do
     end
   end
 
+  @doc "Resolves the configured or restored tools into the session catalog."
+  @spec resolve_tools(opts :: keyword(), recorded :: map() | nil) :: [Lemieux.Tool.t()]
   def resolve_tools(opts, recorded) do
     case resolve(opts, :tools, recorded, "tools", &Tools.default/0) do
       tools when is_list(tools) -> Enum.map(tools, &tool_module/1)
     end
   end
 
+  @doc "Restores the disabled tool names as a set unless overridden."
+  @spec resolve_disabled_tools(opts :: keyword(), recorded :: map() | nil) :: MapSet.t()
   def resolve_disabled_tools(opts, recorded) do
     opts
     |> resolve(:disabled_tools, recorded, "disabled_tools", fn -> [] end)
     |> MapSet.new()
   end
 
+  @doc "Requires renewed host authorization for a recorded nonlegacy tool profile."
+  @spec resolve_tool_profile(opts :: keyword(), recorded :: map() | nil) ::
+          Lemieux.Tool.Profile.t()
   def resolve_tool_profile(opts, recorded) do
     cond do
       Keyword.has_key?(opts, :tool_profile) ->
@@ -365,6 +425,8 @@ defmodule Lemieux.Session.Setup do
 
   defp recorded_profile_requires_authorization?(_recorded), do: false
 
+  @doc "Merges recorded request parameters with the host's current selections."
+  @spec resolve_params(opts :: keyword(), recorded :: map() | nil) :: keyword()
   def resolve_params(opts, recorded) do
     supplied = Keyword.get(opts, :params, [])
     restored = restored_params(recorded)

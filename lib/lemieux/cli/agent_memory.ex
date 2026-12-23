@@ -16,6 +16,7 @@ defmodule Lemieux.CLI.AgentMemory do
 
   @modes %{"off" => :off, "session" => :session, "project" => :project}
 
+  @doc "Resolves the memory mode from the command, flags and personal configuration."
   @spec mode(parsed :: keyword(), config :: Config.t(), command :: atom() | nil) ::
           {:ok, :off | :session | :project} | {:error, String.t()}
   def mode(parsed, config, command) when command in [nil, :tui, :run, :explain] do
@@ -41,6 +42,7 @@ defmodule Lemieux.CLI.AgentMemory do
   def mode(_parsed, _config, _command), do: {:ok, :off}
 
   # A personal default must never grant a portable definition any inputs.
+  @doc "Builds the memory settings for an agent definition."
   @spec definition(options :: struct()) :: {:ok, map()} | {:error, String.t()}
   def definition(options) do
     given = options.given
@@ -66,6 +68,7 @@ defmodule Lemieux.CLI.AgentMemory do
     end
   end
 
+  @doc "Selects the continuity extension for a definition-backed session."
   @spec definition_spec(options :: struct(), context :: map()) ::
           {:ok, Lemieux.Extension.spec() | nil} | {:error, String.t()}
   def definition_spec(options, context) do
@@ -132,6 +135,7 @@ defmodule Lemieux.CLI.AgentMemory do
 
   defp check_keys(_mode, _keys), do: {:error, "--recall-key requires project agent memory"}
 
+  @doc "Chooses memory access for this session, including resume and profile constraints."
   @spec spec(options :: struct(), opts :: keyword(), context :: map(), profile? :: boolean()) ::
           {:ok, Lemieux.Extension.spec() | nil} | {:error, String.t()}
   def spec(options, opts, context, profile?) do
@@ -263,6 +267,7 @@ defmodule Lemieux.CLI.AgentMemory do
       enrollment_allowed?(options.config)
   end
 
+  @doc "Checks whether the existing configuration allows automatic memory enrollment."
   @spec enrollment_allowed?(config :: Config.t()) :: boolean()
   def enrollment_allowed?(config) do
     disabled = Config.get(config, "disabled_extensions", [])
@@ -299,6 +304,7 @@ defmodule Lemieux.CLI.AgentMemory do
     end
   end
 
+  @doc "Derives project capture from the selected continuity policy and access level."
   @spec capture(spec :: Lemieux.Extension.spec() | nil) :: Lemieux.Extension.spec() | nil
   def capture({Continuity, opts}) do
     agent = opts[:agent_memory]
@@ -320,6 +326,7 @@ defmodule Lemieux.CLI.AgentMemory do
   # Equipment must precede catalog restrictions. Protect the final summarizer
   # even when a later host extension replaced the original strategy. Removing
   # tools on resume must not expose a withdrawn quote in the saved summary.
+  @doc "Enforces memory policy on the assembled harness, including resumed sessions."
   @spec protect(harness :: Harness.t(), spec :: Lemieux.Extension.spec() | nil, context :: map()) ::
           Harness.t()
   def protect(harness, {Continuity, opts}, _) do

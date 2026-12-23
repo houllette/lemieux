@@ -6,6 +6,13 @@ defmodule Lemieux.Extensions.Watches.Tool do
 
   defstruct [:manager, :sources, allow_follow_up: false]
 
+  @type t :: %__MODULE__{
+          manager:
+            GenServer.server() | (map() -> {:ok, GenServer.server()} | {:error, term()}) | nil,
+          sources: [String.t()] | nil,
+          allow_follow_up: boolean()
+        }
+
   @doc "The manager may be a server reference or a context-to-server resolver."
   @spec new(opts :: keyword()) :: struct()
   def new(opts),

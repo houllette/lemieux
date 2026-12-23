@@ -9,6 +9,7 @@ defmodule Lemieux.CLI.Learning.Recording do
   alias Lemieux.Session.Accounting
   alias Lemieux.Usage
 
+  @doc "Wraps a provider to record learning requests through the supplied meter."
   @spec new(meter :: pid(), provider :: Provider.t(), opts :: keyword()) :: Provider.t()
   def new(meter, provider, opts \\ []),
     do:

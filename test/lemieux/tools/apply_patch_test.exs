@@ -17,6 +17,7 @@ defmodule Lemieux.Tools.ApplyPatchTest do
 
     def read_file(_test, cwd, path), do: Local.read_file(nil, cwd, path)
     def list_dir(_test, cwd, path), do: Local.list_dir(nil, cwd, path)
+    def write_file({:refuse, path, reason}, _cwd, path, _contents), do: {:error, reason}
     def write_file(_test, cwd, path, contents), do: Local.write_file(nil, cwd, path, contents)
     def run(_test, _command, _opts), do: {:error, :no_commands_here}
 
@@ -280,6 +281,36 @@ defmodule Lemieux.Tools.ApplyPatchTest do
 
     assert {:error, message} = apply_patch(patch(""), ctx)
     assert message =~ "no file operations"
+  end
+
+  test "write failure reports exactly which earlier changes reached disk", %{
+    ctx: ctx,
+    tmp_dir: dir
+  } do
+    input = patch("*** Add File: a\n+one\n*** Add File: b\n+two\n*** Add File: c\n+three\n")
+
+    block = fn path, error -> %{ctx | environment: {Deleting, {:refuse, path, error}}} end
+    assert {:error, first} = apply_patch(input, block.("a", :outside_worktree))
+    assert first =~ "could not write a: is outside the working directory"
+    assert first =~ "No files were changed."
+    assert File.ls!(dir) == []
+    assert {:error, second} = apply_patch(input, block.("b", :eacces))
+    assert second =~ "could not write b"
+    assert second =~ "These were changed before it: A a"
+    assert File.ls!(dir) == ["a"]
+    assert read(dir, "a") == "one\n"
+  end
+
+  test "adding and removing the same path has no net effect and a directory cannot be deleted",
+       %{tmp_dir: dir, ctx: ctx} do
+    input = patch("*** Add File: temporary\n+text\n*** Delete File: temporary\n")
+    assert {:ok, "Success. The patch left every file as it was."} = apply_patch(input, ctx)
+    refute File.exists?(Path.join(dir, "temporary"))
+
+    File.mkdir_p!(Path.join(dir, "folder"))
+    assert {:error, reason} = apply_patch(patch("*** Delete File: folder\n"), ctx)
+    assert reason =~ "folder: is a directory"
+    assert File.dir?(Path.join(dir, "folder"))
   end
 
   test "deletes go through the environment's own delete when it has one", %{

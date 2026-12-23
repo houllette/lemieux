@@ -61,6 +61,15 @@ defmodule Lemieux.Extensions.MCPDiscovery do
     threshold_bytes: 40_000
   ]
 
+  @type t :: %__MODULE__{
+          binding: String.t() | nil,
+          ttl_ms: pos_integer(),
+          max_tools: pos_integer(),
+          pinned: [String.t()],
+          mode: :on | :auto,
+          threshold_bytes: non_neg_integer()
+        }
+
   @namespace "lemieux.mcp.selection"
   @default_threshold 40_000
 

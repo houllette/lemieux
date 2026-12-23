@@ -4,6 +4,7 @@ defmodule Lemieux.Extensions.SourceMemory.Capture.Group do
   alias Lemieux.{Entry, Store, Transcript}
   alias Lemieux.Memory.Episodes
 
+  @doc "Projects a grouped source at its transcript position."
   @spec project(state :: map(), origin :: String.t(), entry :: Entry.t(), position :: integer()) ::
           :ok | {:error, term()}
   def project(state, origin, entry, position) do
@@ -53,6 +54,7 @@ defmodule Lemieux.Extensions.SourceMemory.Capture.Group do
 
   # During replay build this once. An approval cannot reattribute a
   # copied prefix or reach ahead to an entry beyond its commit boundary.
+  @doc "Indexes the grouped sources found in transcript entries."
   @spec sources(entries :: [Entry.t()]) :: map()
   def sources(entries) do
     entries

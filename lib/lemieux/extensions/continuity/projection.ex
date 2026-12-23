@@ -24,6 +24,7 @@ defmodule Lemieux.Extensions.Continuity.Projection do
   # Compaction callbacks execute in the session. Only host grants and
   # bounded references cross the worker boundary. Reading session memory
   # with Memory.list/1 would call the session that is waiting for us.
+  @doc "Builds a view of transcript entries under the current continuity policy."
   @spec new(policy :: map(), entries :: [Entry.t()], context :: map()) :: t()
   def new(policy, entries, context) do
     recent = Enum.reverse(entries)
@@ -254,6 +255,7 @@ defmodule Lemieux.Extensions.Continuity.Projection do
 
   defp valid_manifest?(_, _), do: false
 
+  @doc "Prepares older entries and dependency evidence unless the view is stale."
   @spec prepare(view :: t(), elder :: [Entry.t()]) :: {:ok, [Entry.t()], map()} | :stale
   def prepare(%{grant: nil}, _elder), do: :stale
 
@@ -282,6 +284,7 @@ defmodule Lemieux.Extensions.Continuity.Projection do
     end
   end
 
+  @doc "Filters entries through the view's visibility decisions."
   @spec filter(view :: t(), entries :: [Entry.t()]) :: [Entry.t()]
   def filter(view, entries), do: Enum.map(entries, &project(view, &1))
 

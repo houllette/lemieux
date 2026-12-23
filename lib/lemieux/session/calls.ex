@@ -28,6 +28,7 @@ defmodule Lemieux.Session.Calls do
   alias Lemieux.Session.Questions
   alias Lemieux.Session.Recovery
   alias Lemieux.Session.Setup
+  alias Lemieux.Session.State
   alias Lemieux.Session.Subscribers
   alias Lemieux.Session.ToolWave
   alias Lemieux.Subagent.Budget
@@ -39,6 +40,9 @@ defmodule Lemieux.Session.Calls do
   # is the wrong answer, and so is "no such tool" for one it is about to offer.
   # Snapshots, `info/1` and cancels are answered at once — they are how a host
   # stays responsive while it waits.
+  @doc "Dispatches a synchronous session request, allowing a deferred reply."
+  @spec call(request :: term(), from :: GenServer.from(), state :: State.t()) ::
+          {:reply, term(), State.t()} | {:noreply, State.t()}
   def call(request, from, %{mcp_pending: pending} = state)
       when map_size(pending) > 0 and
              (request in [:mcp_status, :tool_status, :tool_catalog, :mcp_operation_complete] or
@@ -869,6 +873,8 @@ defmodule Lemieux.Session.Calls do
     end
   end
 
+  @doc "Handles wait cancellation and asynchronous subagent publications."
+  @spec cast(request :: term(), state :: State.t()) :: {:noreply, State.t()}
   def cast({:end_wait, tag}, state),
     do: {:noreply, %{state | subscribers: Subscribers.unwatch(state.subscribers, tag)}}
 

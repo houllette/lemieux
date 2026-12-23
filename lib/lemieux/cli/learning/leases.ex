@@ -54,6 +54,7 @@ defmodule Lemieux.CLI.Learning.Leases do
   @impl true
   def abort(config, id), do: remove(Path.join(config.root, id))
 
+  @doc "Computes the source identity used to validate a learning lease."
   @spec source_digest(root :: Path.t()) :: {:ok, String.t()} | {:error, term()}
   def source_digest(root) do
     with {:ok, snapshot} <- WorkspaceSnapshot.capture(root), do: {:ok, digest(snapshot)}

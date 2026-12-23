@@ -4,6 +4,11 @@ defmodule Lemieux.MixProject do
   # Dependabot evaluates a temporary copy of mix.exs without copying VERSION.
   # Keep this literal in sync with VERSION; MixProjectTest enforces the pair.
   @version "1.6.0"
+
+  # Plumbline needs 1.20. Keep the 1.19 library, test and package lanes
+  # installable without giving consumers a quality-tool dependency.
+  @plumbline? Version.match?(System.version(), "~> 1.20")
+  @coverage_flags ~w(--preload-modules --warnings-as-errors --raise --max-cases 1)
   @source_url "https://github.com/houllette/lemieux"
   @description "The Elixir runtime behind the lmx coding agent: runs the model/tool loop " <>
                  "itself and records every session as an append-only transcript you can " <>
@@ -53,13 +58,14 @@ defmodule Lemieux.MixProject do
       # in that test.
       elixirc_paths: elixirc_paths(Mix.env()),
       test_ignore_filters: [
+        "test/plumbline/standard.exs",
         &String.starts_with?(&1, "test/package_consumer/"),
         # Executable fixtures run in child VMs, never in ExUnit's own VM.
         &String.starts_with?(&1, "test/fixtures/")
       ],
       test_coverage: [
         ignore_modules: coverage_ignored_modules(),
-        summary: [threshold: 85]
+        summary: [threshold: 90]
       ],
       start_permanent: Mix.env() == :prod,
       deps: deps(),
@@ -122,6 +128,13 @@ defmodule Lemieux.MixProject do
         precommit: :test,
         "precommit.full": :test,
         ci: :test,
+        quality: :test,
+        plumbline: :test,
+        "plumbline.ci": :test,
+        "plumbline.climb": :test,
+        "plumbline.challenge": :test,
+        "plumbline.lock": :test,
+        "plumbline.api.generate": :test,
         "test.distributed": :test,
         "test.cover": :test,
         "test.fast": :test,
@@ -169,6 +182,8 @@ defmodule Lemieux.MixProject do
   end
 
   defp deps do
+    plumbline_envs = if @plumbline?, do: [:dev, :test], else: []
+
     [
       # The only provider seam there is. Every model call in this library goes
       # through req_llm; hand-rolled provider adapters are out of scope by
@@ -212,6 +227,7 @@ defmodule Lemieux.MixProject do
       # packages its NIF in a real release `priv` directory.
       {:ex_ratatui, "~> 0.21", optional: true},
       {:ascii, "~> 0.4.1", optional: true},
+      {:plumbline, "== 0.9.0", only: plumbline_envs, runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
       {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false},
@@ -549,92 +565,94 @@ defmodule Lemieux.MixProject do
     ]
   end
 
+  # Plumbline 0.9 calls test directly with its own coverage tool, seed
+  # and API exclusions. Keep the same serial instrumentation as test.cover
+  # without changing ordinary tests or the exports from coverage shards.
+  defp run_tests(args) do
+    args =
+      if Mix.Project.config()[:test_coverage][:plumbline] do
+        args ++ @coverage_flags
+      else
+        args
+      end
+
+    Mix.Task.run("test", args)
+  end
+
+  defp verify_quality([]) do
+    Code.require_file("scripts/quality.exs")
+    Lemieux.Quality.verify_current!()
+  end
+
+  defp verify_quality(_args), do: Mix.raise("mix quality takes no arguments")
+
+  # A release must check the tree as tagged. Only local precommit may
+  # reformat sources or regenerate rules. A bare sync prompts and hangs CI.
+  defp source_checks(mode, extra_checks \\ []) do
+    format = if mode == :write, do: "format", else: "format --check-formatted"
+    rules = if mode == :write, do: "usage_rules.sync --yes", else: "usage_rules.sync --check"
+
+    checks = [
+      "deps.unlock --check-unused",
+      # The audits read mix.lock only and MUST precede compile. Compiling
+      # drops the Hex archive from the code path for the rest of the alias.
+      "hex.audit",
+      "deps.audit",
+      # A second deps.audit in this VM would silently do nothing.
+      "cmd env MIX_ENV=test mix deps.audit --path dist/lmx",
+      "deps.drift",
+      "compile --warnings-as-errors",
+      format,
+      "credo --strict",
+      rules,
+      "xref graph --label compile-connected --fail-above 0",
+      "docs --warnings-as-errors",
+      # Without --raise the alias continued after a failure and ended
+      # on the release host's green test result.
+      "test --warnings-as-errors --raise",
+      "temper.doctor",
+      "temper.report"
+    ]
+
+    # Instrumentation changes timing. Always run both suites in separate
+    # VMs so coverage also propagates exit-time failures. Plumbline runs
+    # coverage and Dialyzer itself on the pinned toolchain.
+    analysis = if @plumbline?, do: ["cmd mix quality"], else: ["cmd mix test.cover", "dialyzer"]
+
+    host = [
+      "cmd --cd dist/lmx mix deps.get",
+      "cmd --cd dist/lmx mix deps.unlock --check-unused",
+      "cmd --cd dist/lmx mix hex.audit",
+      "cmd --cd dist/lmx mix compile --warnings-as-errors",
+      "cmd --cd dist/lmx mix #{format}",
+      "cmd --cd dist/lmx mix test --warnings-as-errors"
+    ]
+
+    # Plumbline fingerprints files under test/ and examples/, including
+    # the caches built by their nested Mix projects. Finish those builds
+    # before measuring so the full gate leaves a current assessment.
+    checks ++ extra_checks ++ analysis ++ host
+  end
+
   defp aliases do
     [
-      precommit: [
-        "deps.unlock --check-unused",
-        # The audits read mix.lock only, and MUST precede compile: `mix
-        # compile` drops the Hex archive from the code path for the rest of
-        # the alias, so a later hex.audit dies with "task could not be found".
-        "hex.audit",
-        "deps.audit",
-        # The installed binary resolves its own lock, so it is audited too. In
-        # its own process: Mix runs a task once per invocation, so a second
-        # `deps.audit` here would silently do nothing.
-        "cmd env MIX_ENV=test mix deps.audit --path dist/lmx",
-        "deps.drift",
-        "compile --warnings-as-errors",
-        "format",
-        "credo --strict",
-        # Igniter-backed and interactive: bare, it prompts and hangs a
-        # non-interactive shell. --yes writes, --check (what CI runs) doesn't.
-        "usage_rules.sync --yes",
-        "xref graph --label compile-connected --fail-above 0",
-        "docs --warnings-as-errors",
-        # --raise: without it a failing suite only sets the exit status at
-        # exit, and the alias ran on to end on the release host's green
-        # "35 passed" line.
-        "test --warnings-as-errors --raise",
-        "temper.doctor",
-        "temper.report",
-        # Coverage changes execution timing and can fail with a green ordinary
-        # suite (CI observed a provider fixture's five-second Task.await expire).
-        # Keep both observations: a fresh VM avoids instrumenting this run, and
-        # a child process propagates coverage's exit-time failure to the gate.
-        "cmd mix test.cover",
-        # Cache the PLT across local runs.
-        "dialyzer",
-        # The installed executable has its own application callback and
-        # dependency lock, so validate it as a separate Mix project.
-        "cmd --cd dist/lmx mix deps.get",
-        "cmd --cd dist/lmx mix deps.unlock --check-unused",
-        "cmd --cd dist/lmx mix hex.audit",
-        "cmd --cd dist/lmx mix compile --warnings-as-errors",
-        "cmd --cd dist/lmx mix format",
-        "cmd --cd dist/lmx mix test --warnings-as-errors"
-      ],
-      # The same gate with nothing rewritten, for pipelines. `precommit`
-      # formats and regenerates the usage rules so a contributor can commit
-      # the result; a release job that ran it validated a tree it had just
-      # changed, and would have passed an unformatted tag.
-      ci: [
-        "deps.unlock --check-unused",
-        "hex.audit",
-        "deps.audit",
-        "cmd env MIX_ENV=test mix deps.audit --path dist/lmx",
-        "deps.drift",
-        "compile --warnings-as-errors",
-        "format --check-formatted",
-        "credo --strict",
-        "usage_rules.sync --check",
-        "xref graph --label compile-connected --fail-above 0",
-        "docs --warnings-as-errors",
-        "test --warnings-as-errors --raise",
-        "temper.doctor",
-        "temper.report",
-        "cmd mix test.cover",
-        "dialyzer",
-        "cmd --cd dist/lmx mix deps.get",
-        "cmd --cd dist/lmx mix deps.unlock --check-unused",
-        "cmd --cd dist/lmx mix hex.audit",
-        "cmd --cd dist/lmx mix compile --warnings-as-errors",
-        "cmd --cd dist/lmx mix format --check-formatted",
-        "cmd --cd dist/lmx mix test --warnings-as-errors"
-      ],
+      test: &run_tests/1,
+      quality: ["plumbline.ci", &verify_quality/1],
+      precommit: source_checks(:write),
+      ci: source_checks(:check),
       # Extend the local gate with the multi-node suite, the Hex
       # package consumer, every example project CI checks, and the Python
       # release helpers. It needs network access (audits and each example's
       # own deps.get) and python3, and it is slow; run it before a release or
       # when a change reaches the examples or the package boundary.
-      "precommit.full": [
-        "precommit",
-        # Its own process: Mix runs a task once per invocation, and
-        # `precommit` has already run `test`.
-        "cmd mix test.distributed",
-        "cmd scripts/check_package.sh",
-        "cmd python3 scripts/check_examples.py builder capture computer_use hello learned_skill_witness portable_procedure relations_memory research review security systemone_compaction verifier",
-        "cmd python3 -m unittest discover -s test -p 'test_*.py'"
-      ],
+      "precommit.full":
+        source_checks(:write, [
+          # The ordinary suite has already run `test` in this VM.
+          "cmd mix test.distributed",
+          "cmd scripts/check_package.sh",
+          "cmd python3 scripts/check_examples.py builder capture computer_use hello learned_skill_witness portable_procedure relations_memory research review security systemone_compaction verifier",
+          "cmd python3 -m unittest discover -s test -p 'test_*.py'"
+        ]),
       # The release host is a separate Mix project with its own lock, so a
       # bump here never reaches the binary on its own. Shared dependencies must
       # resolve identically so the release ships the versions the library tests.
@@ -651,7 +669,7 @@ defmodule Lemieux.MixProject do
       # startup events at two different seeds, while ordinary and targeted runs
       # passed. Collect line coverage serially; test.fast retains the ordinary
       # concurrency and timing evidence. Neither assertions nor deadlines change.
-      "test.cover": "test --cover --preload-modules --warnings-as-errors --raise --max-cases 1",
+      "test.cover": Enum.join(["test", "--cover" | @coverage_flags], " "),
       "test.fast": "test --warnings-as-errors --raise",
       # The distributed suite runs as a second `mix` process. Mix runs a task
       # once per invocation, so a second `test` in the same alias was silently

@@ -4,6 +4,7 @@ defmodule Lemieux.Learning.Asset.Reader do
   alias Lemieux.Contract
   alias Lemieux.Extensions.Workspace.AssetReader
 
+  @doc "Builds an asset reader selector for the skill files and host fallback."
   @spec selector(files :: map(), skill_root :: Path.t(), host_selector :: term()) ::
           AssetReader.selector()
   def selector(files, skill_root, host_selector) do

@@ -73,7 +73,9 @@ defmodule Lemieux.Subagent.Group do
   alias Lemieux.Subagent.Budget
   alias Lemieux.Subagent.Definition
   alias Lemieux.Subagent.Evidence
+  alias Lemieux.Subagent.Group.ChildSession
   alias Lemieux.Subagent.Group.Result, as: GroupResult
+  alias Lemieux.Subagent.Group.Timing
   alias Lemieux.Subagent.Request, as: SubagentRequest
   alias Lemieux.Subagent.Result
   alias Lemieux.Subagent.Snapshot
@@ -83,17 +85,10 @@ defmodule Lemieux.Subagent.Group do
   alias Lemieux.Tool
   alias Lemieux.Usage
 
-  # The group's own deadline when the caller names none: a ceiling on waiting, not
-  # a guard against loops — those are the budgets and the repeat rules — so it is
-  # set where a working child never meets it. There is deliberately no runtime
-  # maximum above it; the one this replaced was three minutes, could not be raised
-  # by any host, and was the clock that killed working scouts.
-  @default_group_timeout :timer.hours(1)
   # How long a check waits for the child's snapshot. A child that cannot
   # answer in this long has its own problem, and its own clocks; the check
   # falls open rather than letting the child's state wedge the coordinator.
   @check_snapshot_ms 5_000
-  @default_judge_timeout :timer.seconds(60)
   # How long a cancelled child is given to checkpoint its own work before the
   # group stops waiting for it. Long enough for a session to finish persisting
   # a turn, short enough that a hung child cannot hold a `cancel/3` caller
@@ -223,7 +218,7 @@ defmodule Lemieux.Subagent.Group do
     # `Lemieux.Clock.Manual`. Telemetry durations stay on native monotonic
     # time: they measure what happened, they do not decide anything.
     clock = Keyword.get(opts, :clock)
-    deadline = deadline(opts, requests, clock)
+    deadline = Timing.deadline(opts, requests, clock)
     group_timer = Clock.send_after(clock, self(), :group_timeout, deadline.budget_ms)
 
     children =
@@ -298,7 +293,7 @@ defmodule Lemieux.Subagent.Group do
       cancel_grace: Keyword.get(opts, :cancel_grace_ms, @default_cancel_grace),
       deadline: deadline,
       group_timer: group_timer,
-      progress: progress_policy(opts),
+      progress: Timing.progress_policy(opts),
       evidence: %{
         check_sources: Keyword.get(opts, :check_sources, false) == true,
         acceptance_checks: Keyword.get(opts, :acceptance_checks, %{})
@@ -388,77 +383,6 @@ defmodule Lemieux.Subagent.Group do
 
     append_parent(state, :subagent_group_result, payload)
   end
-
-  # One deadline, composed from every clock with a claim on the group: the caller's
-  # timeout, an optional host allowance, and the longest child timeout the
-  # definitions declare. A group outliving the shortest of those was outliving
-  # whatever authorized it. The caller's own number is taken as given — a runtime
-  # cap it could not raise was the deadline that killed working children — and
-  # `deadline_source` still accepts the `"runtime_maximum"` those transcripts
-  # recorded.
-  defp deadline(opts, requests, clock) do
-    requested = Keyword.get(opts, :timeout, @default_group_timeout)
-    host = Keyword.get(opts, :deadline_ms, :infinity)
-    longest_child = requests |> Enum.map(& &1.definition.timeout) |> Enum.max(fn -> 0 end)
-
-    budget =
-      [requested, host]
-      |> Enum.filter(&is_integer/1)
-      |> Enum.min()
-      |> max(1)
-
-    %{
-      budget_ms: budget,
-      at: Clock.now_ms(clock) + budget,
-      source: source(requested, host, budget),
-      longest_child_ms: longest_child
-    }
-  end
-
-  defp source(requested, host, budget) do
-    if is_integer(host) and host == budget and host < requested, do: "host", else: "group"
-  end
-
-  # Who decides at a soft deadline. `:model` (the default) lets the transcript
-  # rules settle the clear cases and asks a model about the rest; `:activity` never
-  # asks; `false` arms no checks, leaving the hard deadline as the only clock; a
-  # function is the host's own assessor. The judge defaults to the child's own
-  # provider and model, because that is the one route the group knows it has.
-  defp progress_policy(opts) do
-    policy = Keyword.get(opts, :progress, [])
-
-    unless Keyword.keyword?(policy) do
-      raise ArgumentError, "progress must be a keyword list, got: #{inspect(policy)}"
-    end
-
-    assess = Keyword.get(policy, :assess, :model)
-
-    unless assess in [:model, :activity, false] or is_function(assess, 1) do
-      raise ArgumentError,
-            "progress assess must be :model, :activity, false or a one-argument function, " <>
-              "got: #{inspect(assess)}"
-    end
-
-    %{
-      assess: assess,
-      provider: Keyword.get(policy, :provider),
-      model: Keyword.get(policy, :model),
-      timeout_ms: Keyword.get(policy, :timeout_ms, @default_judge_timeout)
-    }
-  end
-
-  defp assess_label(%{assess: :model}), do: "model"
-  defp assess_label(%{assess: :activity}), do: "activity"
-  defp assess_label(%{assess: false}), do: "none"
-  defp assess_label(%{assess: _fun}), do: "host"
-
-  # What is left of the composed deadline, which is the ceiling on every child
-  # timer. A definition may declare two minutes; if the group has thirty
-  # seconds left, the child gets thirty seconds.
-  defp remaining(state),
-    do: max(state.deadline.at - Clock.now_ms(state.clock), 0)
-
-  defp child_timeout(state, definition), do: min(definition.timeout, remaining(state))
 
   @impl GenServer
   def handle_call(:group_ref, _from, state), do: {:reply, build_group_ref(state), state}
@@ -725,7 +649,7 @@ defmodule Lemieux.Subagent.Group do
   # to start both before acquiring a session and before sending its prompt.
   defp if_active(state, run) do
     cond do
-      remaining(state) == 0 ->
+      Timing.remaining(state) == 0 ->
         cancel_all(state, :timeout, {:deadline, state.deadline.source}, nil)
 
       is_nil(state.parent) or not Process.alive?(state.parent) ->
@@ -737,43 +661,10 @@ defmodule Lemieux.Subagent.Group do
   end
 
   defp start_child(state, child) do
-    request = child.request
-    definition = request.definition
-    provider = provider(state, request)
-    extra = child_options(state.child_options, request)
+    definition = child.request.definition
 
-    protected = [
-      id: child.id,
-      supervisor: state.supervisor,
-      provider: provider,
-      provider_limiter: state.context.provider_limiter,
-      provider_limit_key: state.context.provider_limit_key,
-      root_session_id: state.root_id,
-      job_budget: state.context.job_budget,
-      execution: Map.get(state.context, :execution),
-      job_limits: nil,
-      store: state.context.store,
-      model: definition.model,
-      system: system_prompt(state, request, child.id),
-      output_schema: output_schema(definition),
-      tools: definition.tools,
-      hooks: state.context.hooks,
-      cwd: state.context.cwd,
-      environment: state.context.environment,
-      max_turns: definition.max_turns,
-      max_cost_usd: definition.max_cost_usd,
-      max_requests: child.max_requests,
-      # One time for the whole tree. A test that drives the group on a
-      # `Lemieux.Clock.Manual` drives its children's deadlines and retry
-      # backoff with the same clock, rather than leaving them on the real
-      # clock, which no amount of advancing reaches.
-      clock: state.clock,
-      lifetime_owner: self(),
-      subscriber: self()
-    ]
-
-    case start_session(Keyword.merge(extra, protected)) do
-      {:ok, session} ->
+    case ChildSession.start(state, child) do
+      {:ok, session, provider} ->
         monitor = Process.monitor(session)
         now = Clock.now_ms(state.clock)
 
@@ -787,7 +678,7 @@ defmodule Lemieux.Subagent.Group do
               provider: provider,
               monitor: monitor,
               started_at: now,
-              deadline_at: now + child_timeout(state, definition)
+              deadline_at: now + Timing.child_timeout(state, definition)
           }
           |> arm_clock(state)
 
@@ -807,41 +698,13 @@ defmodule Lemieux.Subagent.Group do
 
         if_active(state, fn active ->
           active = publish(active, :child_started, %{"child_id" => child.id})
-          prompt_child(active, child)
+          ChildSession.prompt(active, child)
           pressure(active)
         end)
 
       {:error, reason} ->
         fail_child(state, child.id, {:start_failed, reason})
     end
-  end
-
-  # `Lemieux.start_session/1` raises in its caller for a provider that is not
-  # a `{module, state}` pair — a host's mistake, reported where it was made.
-  # Here the caller is this coordinator, and the provider is whatever a host's
-  # `:provider_factory` or `:providers` map handed one child: the raise took
-  # the whole group down with it, siblings and all, where before that check
-  # only the child failed. So the shape is checked first, and a malformed
-  # provider fails its own child as any other start failure does — named by
-  # key, never by value, since a provider's state carries its credentials and
-  # the reason is written into the envelope the parent model reads.
-  defp start_session(opts) do
-    case Keyword.get(opts, :provider) do
-      {module, _state} when is_atom(module) and not is_nil(module) ->
-        Lemieux.start_session(opts)
-
-      _malformed ->
-        {:error, {:invalid_session_options, :provider}}
-    end
-  end
-
-  defp prompt_child(state, child) do
-    group = self()
-    prompt = SubagentTask.prompt(child.request.task)
-
-    Task.Supervisor.start_child(Sup.task_supervisor(state.supervisor), fn ->
-      send(group, {:child_prompted, child.id, Session.prompt(child.session, prompt)})
-    end)
   end
 
   defp cancel_all(%{result: %GroupResult{}} = state, _status, _reason, from) do
@@ -1309,7 +1172,7 @@ defmodule Lemieux.Subagent.Group do
 
   # Cancelling an entirely queued batch can settle its last child from
   # inside begin_cancel. The outer call still owes the canceller a reply.
-  defp evidence_options(state), do: Map.put(state.evidence, :remaining, remaining(state))
+  defp evidence_options(state), do: Map.put(state.evidence, :remaining, Timing.remaining(state))
 
   defp maybe_finish(%{result: %GroupResult{}} = state), do: settled(state)
 
@@ -1400,7 +1263,7 @@ defmodule Lemieux.Subagent.Group do
       status: child.status,
       definition_id: child.request.definition.id,
       transcript_id: child.id,
-      input: child_input(state, child, session),
+      input: ChildSession.input(state, child, session),
       session: session,
       result: child.result
     }
@@ -1442,7 +1305,7 @@ defmodule Lemieux.Subagent.Group do
         # The soft clock beside the hard one: how often this child is asked
         # whether it is still progressing, and who answers.
         "progress_interval_ms" => definition.progress_interval,
-        "assess" => assess_label(state.progress),
+        "assess" => Timing.assess_label(state.progress),
         "reserved_cost_usd" => definition.max_cost_usd,
         "reserved_requests" => child.max_requests,
         "tree_requests" => state.root_requests,
@@ -1504,66 +1367,6 @@ defmodule Lemieux.Subagent.Group do
 
     state
   end
-
-  defp system_prompt(state, request, child_id) do
-    definition = request.definition
-
-    [
-      "You are a depth-one delegated investigator. The parent owns the decision and every write.",
-      "Use only the supplied read-only tools. Do not attempt to delegate, modify repository files, or mutate an external system. If read-only bash is supplied, run analysis scripts inline within its enforced sandbox. For long scripts use background true, do independent reading, then yield; the host waits for completion without model polling.",
-      "Your context is fresh by design. Treat the explicit brief, policy, snapshot, and references as complete; report uncertainty instead of inventing missing parent context.",
-      definition.system_prompt,
-      "Definition id: #{definition.id}",
-      "Definition digest: #{Definition.digest(definition)}",
-      "Root session id: #{state.root_id}",
-      "Parent session id: #{state.parent_id}",
-      "Group id: #{state.id}",
-      "Child id: #{child_id}",
-      "Inherited policy: #{JSON.encode!(state.policy)}",
-      "Return exactly one JSON object matching this schema; do not wrap it in Markdown:\n#{JSON.encode!(definition.result_schema.schema())}"
-    ]
-    |> Enum.join("\n\n")
-  end
-
-  defp child_input(state, child, session) do
-    request = child.request
-
-    input = %{
-      "definition_id" => request.definition.id,
-      "definition_digest" => Definition.digest(request.definition),
-      "model" => request.definition.model,
-      "route" => Map.get(request.definition.metadata, "route", %{}),
-      "tools" => Enum.map(request.definition.tools, &Tool.name/1),
-      "task" => SubagentTask.to_map(request.task),
-      "system_prompt" => system_prompt(state, request, child.id),
-      "user_prompt" => SubagentTask.prompt(request.task)
-    }
-
-    case session && Enum.find(Map.get(session, :entries, []), &(&1.type == :request)) do
-      nil -> input
-      entry -> Map.put(input, "request", entry.payload)
-    end
-  end
-
-  defp provider(%{provider_factory: fun}, request) when is_function(fun, 1), do: fun.(request)
-
-  defp provider(%{provider_factory: fun}, request) when is_function(fun, 2),
-    do: fun.(request.definition, request.task)
-
-  defp provider(state, request) do
-    Map.get(state.providers, request.definition.id, state.context.provider)
-  end
-
-  defp child_options(fun, request) when is_function(fun, 1), do: fun.(request)
-  defp child_options(options, _request) when is_list(options), do: options
-
-  # Provider-native structured output is frequently a forced synthetic tool call.
-  # Offering it beside investigative tools stops the child ever choosing `read`,
-  # and Lemieux cannot execute the provider's private tool. Tool-using children
-  # follow the schema in their system prompt and are validated after the final
-  # assistant response.
-  defp output_schema(%Definition{tools: []} = definition), do: definition.result_schema.schema()
-  defp output_schema(%Definition{}), do: nil
 
   defp terminal_status({:budget, _payload}), do: :budget_exhausted
   defp terminal_status(:cancelled), do: :cancelled
