@@ -878,6 +878,82 @@ defmodule Lemieux.TUI.InputTest do
       assert press(shown, "esc").tools.mcp_flow == nil
     end
 
+    test "empty and busy server lists leave the composer and session alone", %{session: session} do
+      state = tui(session: session) |> command("/mcp")
+
+      for key <- ~w(enter r o d D z) do
+        assert press(state, key).tools.mcp_flow == state.tools.mcp_flow
+      end
+
+      busy = put_in(state.tools.mcp_flow.busy?, true)
+      assert press(busy, "esc").tools.mcp_flow == busy.tools.mcp_flow
+      assert press(busy, "a").tools.mcp_flow == busy.tools.mcp_flow
+      state = state |> type("a") |> press("enter")
+      assert is_binary(state.tools.mcp_flow.questionnaire.notice)
+      cancelled = state |> type("draft-name") |> press("esc")
+      assert cancelled.tools.mcp_flow.mode == :list
+      assert typed(cancelled) == ""
+    end
+
+    test "mouse navigation is bounded and only the current inspection can replace the tools" do
+      alias Lemieux.TUI.MCPInteraction
+      session = fake_session(snapshot("01MCPCURRENT"))
+      state = tui(session: session) |> command("/mcp")
+
+      flow =
+        Map.merge(state.tools.mcp_flow, %{
+          mode: :tools,
+          inspection_name: "target",
+          tool_selected: 0,
+          detail_scroll: 5,
+          inspection: %{tools: [%{}, %{}]}
+        })
+
+      state = put_in(state.tools.mcp_flow, flow)
+      scroll = %ExRatatui.Event.Mouse{kind: "scroll_down", x: 0, y: 0}
+      assert {:noreply, moved} = MCPInteraction.mouse(scroll, state)
+      assert moved.tools.mcp_flow.tool_selected == 1
+      assert moved.tools.mcp_flow.detail_scroll == 0
+      assert {:noreply, ^moved} = MCPInteraction.mouse(scroll, moved)
+      assert {:noreply, ^moved} = MCPInteraction.mouse(%{scroll | kind: "move"}, moved)
+      assert {:noreply, ^moved} = MCPInteraction.key(key("z"), moved, %{})
+
+      assert {:noreply, ^moved} =
+               MCPInteraction.inspection_result(moved, session, "old", {:error, :closed})
+
+      assert {:noreply, failed} =
+               MCPInteraction.inspection_result(moved, session, "target", {:error, :closed})
+
+      assert %{tools: [], server: %{status: :failed, error: reason}} =
+               failed.tools.mcp_flow.inspection
+
+      assert reason =~ "closed"
+    end
+
+    test "connection notices distinguish saved settings, disabled servers and available tools" do
+      alias Lemieux.TUI.MCPInteraction
+      add = {:mcp_add, "project", "local"}
+      reconnect = {:mcp_reconnect, "local"}
+
+      for {status, on_add, on_retry} <- [
+            {%{error: "offline"}, "connection failed: offline", "local: offline"},
+            {%{tool_count: 0}, "no tools", "no tools"},
+            {%{tool_count: 3}, "3 tools available", "connected with 3 tools"}
+          ] do
+        statuses = [%{name: "other", tool_count: 5}, Map.put(status, :name, "local")]
+        assert MCPInteraction.result_notice(add, :ok, statuses) =~ on_add
+        assert MCPInteraction.result_notice(reconnect, :ok, statuses) =~ on_retry
+      end
+
+      assert MCPInteraction.result_notice(reconnect, :ok, [%{name: "local", enabled?: false}]) =~
+               "off"
+
+      assert MCPInteraction.result_notice(reconnect, {:error, :server_disabled}, []) =~ "Press o"
+      assert MCPInteraction.result_notice({:mcp_toggle, "local", true}, :ok, []) =~ "local is on"
+      assert MCPInteraction.result_notice(add, :ok, []) == "Server saved."
+      assert MCPInteraction.result_notice(reconnect, :ok, []) == "MCP status refreshed."
+    end
+
     test "MCP inspection preserves both selections and scrolls nested schemas" do
       schema = %{
         "type" => "object",
