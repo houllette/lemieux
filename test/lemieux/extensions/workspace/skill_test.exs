@@ -30,6 +30,44 @@ defmodule Lemieux.Extensions.Workspace.SkillTest do
     assert skill.path == Path.expand(path)
   end
 
+  test "invalid metadata reports the file and the field that needs correction", %{tmp_dir: dir} do
+    for {body, hint} <- [
+          {"- a\n- list", "YAML object"},
+          {"  a: b: c", "frontmatter"},
+          {"name: #{String.duplicate("a", 65)}", "longer than 64"},
+          {"name: Bad", "lowercase letters"},
+          {"name: 123", "needs a name"},
+          {"name: audit", "needs a description"},
+          {"name: audit\ndescription: ' '", "needs a description"},
+          {"name: audit\ndescription: #{String.duplicate("a", 1025)}", "longer than 1024"},
+          {"name: audit\ndescription: Review\nuser-invocable: 1", "must be true or false"}
+        ] do
+      path = write(dir, "audit/SKILL.md", "---\n#{body}\n---\nbody")
+      assert {:error, reason} = Skill.read(path)
+      assert reason =~ path
+      assert reason =~ hint
+    end
+  end
+
+  test "render preserves trailing arguments and file errors explain what is available", %{
+    tmp_dir: dir
+  } do
+    path =
+      write(dir, "audit/SKILL.md", "---\nname: audit\ndescription: Review\n---\nCheck the tests")
+
+    assert {:ok, skill} = Skill.read(path)
+    assert {:ok, rendered} = Skill.render(skill, "the tests")
+    assert rendered =~ "Check the tests\n\nARGUMENTS: the tests"
+    assert {:error, empty} = Skill.file(skill, " ")
+    assert empty =~ "needs a path"
+    assert {:error, missing} = Skill.file(skill, "a.md")
+    assert missing =~ "no other files"
+    write(dir, "audit/examples/one.md", "Example")
+    assert {:error, directory} = Skill.file(skill, "examples")
+    assert directory =~ "is a directory"
+    assert directory =~ "examples/one.md"
+  end
+
   test "discovery keeps valid neighbors and reports malformed skills", %{tmp_dir: tmp_dir} do
     write(
       tmp_dir,
