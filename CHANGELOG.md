@@ -9,6 +9,12 @@ API.
 
 ## Unreleased
 
+- [Episode search](docs/session-continuity.md#using-episodes) updates only
+  the affected index entries when a summary changes. A summary copied from
+  the start of any source no longer adds search terms to other passages
+  in that episode. This prevents matches on partial words. Existing
+  journals remain readable without migration.
+
 - [Automatic project recall](docs/agent-memory.md#automatic-project-recall)
   checks the quotation for the requested detail, including arguments,
   flags, output, paths and formats. Plain project search shows one result

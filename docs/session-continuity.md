@@ -384,7 +384,10 @@ can select a unique episode directly. Explicit search orders matches
 by coverage, then recency, retaining source order on ties. Search hints
 from `Episodes.summarize/3` require permission for every contributing
 source. The hint has its own revision and generator. Its words never
-supply the quote. Local word search includes code paths, module names
+supply the quote. If a hint copies the start of one passage, it adds
+no terms to the episode. For example, a preview of “Yorkshire” cut at
+“York” cannot make another passage match “York”.
+Local word search includes code paths, module names
 and arities. The automatic path abstains on mismatched identifiers,
 numbers and common status, exception and measurement questions.
 

@@ -89,14 +89,13 @@ defmodule Lemieux.Memory.Episodes.Catalog do
         {:error, :stale}
 
       true ->
-        hints = Map.put(catalog.summaries, revision, hint)
-        {:ok, rebuild(%{catalog | summaries: hints})}
+        {:ok, update_summary(catalog, revision, hint)}
     end
   end
 
   def change(catalog, {:clear_summary, revision, previous}, _) do
     if live?(catalog, revision) and catalog.summaries[revision]["revision"] == previous do
-      {:ok, rebuild(%{catalog | summaries: Map.delete(catalog.summaries, revision)})}
+      {:ok, update_summary(catalog, revision, nil)}
     else
       {:error, :stale}
     end
@@ -122,6 +121,36 @@ defmodule Lemieux.Memory.Episodes.Catalog do
 
     hints = Map.filter(catalog.summaries, fn {rev, _} -> live?(updated, rev) end)
     bounded(rebuild(%{updated | records: records, retired: retired, summaries: hints}), limit)
+  end
+
+  # A summary changes no sources, heads or ownership. Reindex just its
+  # spans, using the same rule on live updates and on journal recovery.
+  defp update_summary(catalog, revision, hint) do
+    sources = catalog.records[revision]["sources"]
+    previous = hint_text(catalog.summaries[revision], sources)
+    next = hint_text(hint, sources)
+
+    hints =
+      if hint,
+        do: Map.put(catalog.summaries, revision, hint),
+        else: Map.delete(catalog.summaries, revision)
+
+    postings =
+      sources
+      |> Enum.with_index()
+      |> Enum.reduce(catalog.postings, fn {_, offset}, index ->
+        Query.replace_hint(index, Evidence.key(revision, offset), previous, next)
+      end)
+
+    %{catalog | summaries: hints, postings: postings}
+  end
+
+  defp hint_text(nil, _sources), do: nil
+
+  defp hint_text(%{"text" => text}, sources) do
+    # A hint belongs to the whole episode. A prefix ending midway through
+    # "Yorkshire" must not add "York" to any of its other passages either.
+    unless Enum.any?(sources, &String.starts_with?(&1["excerpt"], text)), do: text
   end
 
   defp bounded(catalog, limit) do
@@ -182,13 +211,15 @@ defmodule Lemieux.Memory.Episodes.Catalog do
         retired: retired
     }
 
+    hint = hint_text(catalog.summaries[revision], episode["sources"])
+
     episode["sources"]
     |> Enum.with_index()
     |> Enum.reduce(updated, fn {source, offset}, acc ->
       origin = source["session_id"]
       entries = Map.put(Map.get(acc.owners, origin, %{}), source["entry_id"], revision)
       acc = %{acc | owners: Map.put(acc.owners, origin, entries)}
-      if episode["forgotten"], do: acc, else: index(acc, episode, source, offset)
+      if episode["forgotten"], do: acc, else: index(acc, episode, source, offset, hint)
     end)
   end
 
@@ -196,17 +227,16 @@ defmodule Lemieux.Memory.Episodes.Catalog do
   # resolves supersession and checks the current grant. Only a search
   # needs to tokenize the entire history. Never reuse a pin-only view
   # for writes or as an empty word index.
-  defp index(catalog, episode, source, offset) do
+  defp index(catalog, episode, source, offset, hint) do
     revision = episode["revision"]
     key = Evidence.key(revision, offset)
     catalog = %{catalog | keys: Map.put(catalog.keys, key, {revision, offset})}
-    if catalog.postings, do: searchable(catalog, key, episode, source), else: catalog
+    if catalog.postings, do: searchable(catalog, key, episode, source, hint), else: catalog
   end
 
-  defp searchable(catalog, key, episode, source) do
+  defp searchable(catalog, key, episode, source, hint) do
     postings = Query.index(catalog.postings, key, episode, source)
-    hint = catalog.summaries[episode["revision"]]
-    postings = if hint, do: Query.index_words(postings, key, hint["text"], :hint), else: postings
+    postings = Query.replace_hint(postings, key, nil, hint)
 
     %{
       catalog
