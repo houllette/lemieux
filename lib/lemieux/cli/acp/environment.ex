@@ -23,6 +23,7 @@ defmodule Lemieux.CLI.ACP.Environment do
   @max_diff_bytes 65_536
   @binary_extensions ~w(.png .jpg .jpeg .gif .webp .bmp .ico .pdf .mp3 .mp4 .wav .zip .gz)
 
+  @doc "Routes text access through the editor within the existing filesystem policy."
   @spec wrap(environment :: Environment.t(), bridge :: map()) :: Environment.t()
   def wrap({Sandbox, sandbox}, bridge),
     do: {Sandbox, %{sandbox | inner: wrap(sandbox.inner, bridge)}}

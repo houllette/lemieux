@@ -15,10 +15,13 @@ defmodule Lemieux.Session.Recovery do
   alias Lemieux.Session.Prompts
   alias Lemieux.Session.Requests
   alias Lemieux.Session.Setup
+  alias Lemieux.Session.State
   alias Lemieux.Session.ToolWave
   alias Lemieux.Supervisor, as: Sup
   alias Lemieux.Turn
 
+  @doc "Appends pending steers in arrival order before dispatch."
+  @spec drain_steers(state :: State.t()) :: State.t()
   def drain_steers(%{reversed_steers: []} = state), do: state
 
   def drain_steers(state) do
@@ -27,8 +30,12 @@ defmodule Lemieux.Session.Recovery do
     |> Enum.reduce(%{state | reversed_steers: []}, &append_steer/2)
   end
 
+  @doc "Returns the queued steer texts in delivery order."
+  @spec queued_steers(state :: State.t()) :: [String.t()]
   def queued_steers(state), do: state.reversed_steers |> Enum.reverse() |> Enum.map(&steer_text/1)
 
+  @doc "Removes a queued steer by its identifier or matching text."
+  @spec remove_steer(steers :: list(), selector :: {:id, String.t()} | String.t()) :: list()
   def remove_steer(steers, {:id, id}), do: List.keydelete(steers, id, 0)
 
   def remove_steer(steers, text) do
@@ -53,6 +60,8 @@ defmodule Lemieux.Session.Recovery do
     )
   end
 
+  @doc "Discards queued steers and records the affected identifiers."
+  @spec discard_steers(state :: State.t()) :: State.t()
   def discard_steers(state) do
     case Enum.flat_map(state.reversed_steers, fn
            {id, _text} -> [id]
@@ -63,6 +72,8 @@ defmodule Lemieux.Session.Recovery do
     end
   end
 
+  @doc "Starts the next queued follow-up when one is available."
+  @spec maybe_follow_up(state :: State.t()) :: State.t()
   def maybe_follow_up(%{reversed_follow_ups: []} = state), do: state
 
   def maybe_follow_up(state) do
@@ -73,6 +84,8 @@ defmodule Lemieux.Session.Recovery do
     |> Prompts.start_follow_up_hook(text)
   end
 
+  @doc "Advances the turn and applies the resulting effects in order."
+  @spec fold(state :: State.t(), event :: term()) :: State.t()
   def fold(state, event) do
     {turn, effects} = Turn.step(state.turn, event)
 
@@ -82,6 +95,8 @@ defmodule Lemieux.Session.Recovery do
   # The provider stopped without a terminal event. Nothing else will arrive,
   # so the turn is closed here or the session stays busy forever — which is
   # the failure that looks like a hung agent rather than a failed one.
+  @doc "Closes a provider turn even if the stream ended without a terminal event."
+  @spec close(state :: State.t(), result :: term()) :: State.t()
   def close(%{turn: nil} = state, _result), do: state
 
   def close(%{compaction: %{context_recovery_reason: reason}} = state, _result)
@@ -116,6 +131,8 @@ defmodule Lemieux.Session.Recovery do
   defp close_reason(:ok), do: :incomplete_stream
   defp close_reason(other), do: {:unexpected_provider_return, other}
 
+  @doc "Checks whether a context overflow can be retried after compaction."
+  @spec recoverable_context_error?(state :: State.t(), reason :: term()) :: boolean()
   def recoverable_context_error?(state, reason) do
     state.compaction.auto_compaction? and ProviderError.context_limit?(reason) and
       not state.compaction.context_recovery_attempted? and
@@ -165,6 +182,8 @@ defmodule Lemieux.Session.Recovery do
   # would do — which is exactly why neither should be tidied away. A retry that
   # resent a partial answer as though it were finished is the failure with no
   # evidence in the transcript, so it gets two locks.
+  @doc "Checks the active retry policy against this failure and attempt."
+  @spec retryable_now?(state :: State.t(), reason :: term()) :: boolean()
   def retryable_now?(%{provider_retry_policy: nil}, _reason), do: false
 
   def retryable_now?(state, reason) do
@@ -180,6 +199,8 @@ defmodule Lemieux.Session.Recovery do
       retry_admitted?(state)
   end
 
+  @doc "Marks a transient error as deferred when its delay exceeds policy."
+  @spec stop_error(state :: State.t(), reason :: term()) :: term()
   def stop_error(%{provider_retry_policy: policy}, reason) do
     if delay_exceeds_policy?(policy, reason) and not ProviderError.account?(reason) and
          ProviderError.transient?(reason, policy.classify),
@@ -210,6 +231,8 @@ defmodule Lemieux.Session.Recovery do
       Accounting.request_budget(state, request) == :ok
   end
 
+  @doc "Schedules the provider retry and preserves any interrupted output."
+  @spec begin_provider_retry(state :: State.t(), reason :: term()) :: State.t()
   def begin_provider_retry(state, reason) do
     after_output? = progressed?(state)
     state = checkpoint_partial(state)
@@ -288,6 +311,8 @@ defmodule Lemieux.Session.Recovery do
     |> max(0)
   end
 
+  @doc "Builds the retry details exposed to subscribers."
+  @spec retry_note(retry :: map()) :: map()
   def retry_note(retry) do
     %{
       "attempt" => retry.attempt,
@@ -298,6 +323,8 @@ defmodule Lemieux.Session.Recovery do
     }
   end
 
+  @doc "Validates and normalizes retry options or disables automatic retries."
+  @spec retry_policy(opts :: false | keyword()) :: map() | nil
   def retry_policy(false), do: nil
 
   def retry_policy(opts) when is_list(opts) do
@@ -334,6 +361,8 @@ defmodule Lemieux.Session.Recovery do
   # Admission is `{module, ref}` so a host may swap the algorithm and not only
   # the process. A bare pid or name is the older shape and means the shipped
   # limiter; `nil` disables admission.
+  @doc "Resolves the provider admission module and handle for this runtime."
+  @spec admission_option(opts :: keyword(), supervisor :: atom()) :: {module(), term()} | nil
   def admission_option(opts, supervisor) do
     case Keyword.get(opts, :provider_limiter, :default) do
       :default -> Sup.provider_admission(supervisor)
@@ -346,6 +375,8 @@ defmodule Lemieux.Session.Recovery do
   # The last thing the conversation did was fail on the provider's side.
   # A turn budget or a cancellation also ends in an entry, but not one that
   # sending the request again would change.
+  @doc "Checks whether the last recorded stop permits a manual provider retry."
+  @spec retryable_stop?(state :: State.t()) :: boolean()
   def retryable_stop?(state) do
     case Enum.find(
            state.reversed_entries,

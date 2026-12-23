@@ -2,9 +2,11 @@ defmodule Lemieux.Extensions.Knowledge.Reader do
   @moduledoc false
   alias Lemieux.Contract
 
+  @doc "Checks whether the caller may use the configured knowledge source."
   @spec authorized?(map(), map()) :: boolean()
   def authorized?(config, ctx), do: config.authorize.(ctx) == :allow
 
+  @doc "Finds matching knowledge records in the caller's authorized scope."
   @spec search(map(), term(), map()) :: {:ok, [map()]} | {:error, atom()}
   def search(config, query, ctx) do
     {module, state} = config.source
@@ -20,6 +22,7 @@ defmodule Lemieux.Extensions.Knowledge.Reader do
     end
   end
 
+  @doc "Fetches the named records after checking access."
   @spec fetch(map(), [String.t()], map()) :: {:ok, [map()]} | {:error, atom()}
   def fetch(config, keys, ctx) do
     {module, state} = config.source
@@ -54,6 +57,7 @@ defmodule Lemieux.Extensions.Knowledge.Reader do
 
   defp valid?(_), do: false
 
+  @doc "Checks that text meets the specified length bound."
   @spec text?(term(), pos_integer()) :: boolean()
   def text?(s, limit),
     do: is_binary(s) and byte_size(s) in 1..limit and String.valid?(s) and String.trim(s) != ""
@@ -71,6 +75,7 @@ defmodule Lemieux.Extensions.Knowledge.Reader do
     Map.put(record, "revision", Contract.digest(record))
   end
 
+  @doc "Executes the selected knowledge tool within the supplied context."
   @spec perform(struct(), map(), map()) :: {:ok, map()} | {:error, atom()}
   def perform(%{operation: :search, config: config}, %{"query" => q} = args, ctx)
       when map_size(args) == 1 do

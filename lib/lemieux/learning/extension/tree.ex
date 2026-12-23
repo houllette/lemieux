@@ -3,9 +3,11 @@ defmodule Lemieux.Learning.Extension.Tree do
 
   alias Lemieux.Contract
 
+  @doc "Reads the files that make up an extension tree."
   @spec files(root :: Path.t()) :: {:ok, map()} | {:error, term()}
   def files(root), do: walk(root, "", %{})
 
+  @doc "Copies an extension tree to a separate destination."
   @spec copy(source :: Path.t(), target :: Path.t()) :: :ok | {:error, term()}
   def copy(source, target) do
     # The inventory includes the root and every directory. Sorted paths create
@@ -31,6 +33,7 @@ defmodule Lemieux.Learning.Extension.Tree do
 
   defp copy_path(source, target, _metadata), do: File.cp(source, target)
 
+  @doc "Records a digest and metadata for the named tree."
   @spec seal(root :: Path.t(), name :: String.t(), metadata :: map()) ::
           {:ok, map()} | {:error, term()}
   def seal(root, name, metadata) do
@@ -41,6 +44,7 @@ defmodule Lemieux.Learning.Extension.Tree do
     end
   end
 
+  @doc "Checks a sealed tree against its expected digest."
   @spec verify(root :: Path.t(), name :: String.t(), digest :: String.t()) ::
           {:ok, map()} | {:error, term()}
   def verify(root, name, digest) do
@@ -56,11 +60,13 @@ defmodule Lemieux.Learning.Extension.Tree do
     end
   end
 
+  @doc "Reads a structured extension record from disk."
   @spec read(path :: Path.t()) :: {:ok, map()} | {:error, term()}
   def read(path) do
     with {:ok, bytes} <- File.read(path), do: Contract.decode(bytes)
   end
 
+  @doc "Persists a structured extension record at the supplied path."
   @spec write(path :: Path.t(), data :: map()) :: :ok | {:error, term()}
   def write(path, data), do: File.write(path, Contract.encode!(data), [:exclusive])
 

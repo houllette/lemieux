@@ -11,9 +11,11 @@ defmodule Lemieux.CLI.ProjectMemory.Vectors do
   @max_bytes 11 * 1024 * 1024
   @limit 640
 
+  @doc "Locates the vector index within the project directory."
   @spec path(directory :: Path.t()) :: Path.t()
   def path(directory), do: Path.join(directory, ".memory-vectors")
 
+  @doc "Reads the vector index, distinguishing missing and invalid data."
   @spec read(directory :: Path.t()) :: {:ok, map()} | :missing | :invalid
   def read(directory) do
     file = path(directory)
@@ -57,6 +59,7 @@ defmodule Lemieux.CLI.ProjectMemory.Vectors do
 
   # The caller holds the project writer lock through the final generation
   # comparison and rename. A killed publisher may leave only this staging file.
+  @doc "Persists the project's vector index."
   @spec write(directory :: Path.t(), index :: map()) :: :ok | {:error, term()}
   def write(dir, %{space: space, generation: generation, width: width, rows: rows}) do
     records = for {id, value} <- rows, do: [id, value]
@@ -68,6 +71,7 @@ defmodule Lemieux.CLI.ProjectMemory.Vectors do
     with :ok <- remove(pending), do: Disk.replace(pending, file, bytes, @max_bytes)
   end
 
+  @doc "Removes the stored vector index."
   @spec clear(directory :: Path.t()) :: :ok | {:error, term()}
   def clear(dir) do
     file = path(dir)
@@ -81,6 +85,7 @@ defmodule Lemieux.CLI.ProjectMemory.Vectors do
     end
   end
 
+  @doc "Packs a numeric vector into its compact binary representation."
   @spec pack(vector :: [number()]) :: binary()
   def pack(vector) do
     norm = :math.sqrt(Enum.reduce(vector, 0.0, &(&1 * &1 + &2)))
@@ -90,6 +95,7 @@ defmodule Lemieux.CLI.ProjectMemory.Vectors do
   # Run large batches on small linked heaps. Keeping the scoring loop
   # on the journal reader's heap makes each collection walk its catalog
   # and grants. Only authorized packed vectors enter the tasks.
+  @doc "Scores an ordered set of rows against a packed query."
   @spec scores(rows :: [binary() | nil], query :: binary()) :: [float()]
   def scores(rows, query) when length(rows) * byte_size(query) >= 256 * 1024 do
     rows
@@ -108,6 +114,7 @@ defmodule Lemieux.CLI.ProjectMemory.Vectors do
     end)
   end
 
+  @doc "Computes the similarity of two packed vectors."
   @spec similarity(query :: binary(), document :: binary()) :: float()
   def similarity(query, document), do: dot(query, document, 0.0)
 

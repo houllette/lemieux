@@ -17,8 +17,11 @@ defmodule Lemieux.Session.Audit do
   alias Lemieux.Session.Core
   alias Lemieux.Session.Instrumentation
   alias Lemieux.Session.Requests
+  alias Lemieux.Session.State
   alias Lemieux.Tool.Profile
 
+  @doc "Merges request-specific capture options with the current harness evidence."
+  @spec request_snapshot_opts(state :: State.t(), extra :: keyword()) :: keyword()
   def request_snapshot_opts(state, extra) do
     harness = state.evidence.current_harness_snapshot
     # Projection/compaction may omit the triggering input from the model view.
@@ -42,6 +45,8 @@ defmodule Lemieux.Session.Audit do
     )
   end
 
+  @doc "Validates the requested evidence level, defaulting to full capture."
+  @spec evidence_level_option(opts :: keyword()) :: :full | :digests | :off
   def evidence_level_option(opts) do
     case Keyword.get(opts, :evidence, :full) do
       level when level in [:full, :digests, :off] ->
@@ -52,6 +57,12 @@ defmodule Lemieux.Session.Audit do
     end
   end
 
+  @doc "Records the effective request harness when its snapshot has changed."
+  @spec prepare_harness_snapshot(
+          state :: State.t(),
+          request :: Lemieux.Request.t(),
+          projection :: Lemieux.Tool.Descriptor.projection() | nil
+        ) :: State.t()
   def prepare_harness_snapshot(state, request, projection \\ nil) do
     state = remember_pending_request(state, request)
     context = state.evidence.harness_context
@@ -164,12 +175,16 @@ defmodule Lemieux.Session.Audit do
 
   defp current_correlations(state), do: state.evidence.correlation_ids
 
+  @doc "Holds the original request so hook changes can be attributed to the current run."
+  @spec remember_pending_request(state :: State.t(), request :: Lemieux.Request.t()) :: State.t()
   def remember_pending_request(%{evidence: %{current_run: run}} = state, %Request{} = request)
       when is_map(run),
       do: Core.put_evidence(state, :current_run, Map.put(run, :pending_request, request))
 
   def remember_pending_request(state, %Request{}), do: state
 
+  @doc "Records how a request hook changed the pending provider input."
+  @spec note_request_hook_outcome(state :: State.t(), request :: Lemieux.Request.t()) :: State.t()
   def note_request_hook_outcome(
         %{evidence: %{current_run: %{pending_request: %Request{} = original} = run}} = state,
         %Request{} = effective
@@ -198,6 +213,8 @@ defmodule Lemieux.Session.Audit do
 
   def note_request_hook_outcome(state, %Request{}), do: state
 
+  @doc "Records a failed request hook in the current run's evidence."
+  @spec note_request_hook_failure(state :: State.t(), reason :: term()) :: State.t()
   def note_request_hook_failure(%{evidence: %{current_run: run}} = state, reason)
       when is_map(run) do
     outcome = %{
@@ -226,6 +243,8 @@ defmodule Lemieux.Session.Audit do
   defp request_kind(%{aside: %Aside{kind: kind}}), do: kind
   defp request_kind(_state), do: :turn
 
+  @doc "Closes the run evidence and clears transient input at the end of the turn."
+  @spec finalize_run(state :: State.t(), stop_reason :: term()) :: State.t()
   def finalize_run(%{evidence: %{current_run: nil}} = state, _stop_reason),
     do: Input.clear(%{state | aside: nil})
 
@@ -311,6 +330,8 @@ defmodule Lemieux.Session.Audit do
     end
   end
 
+  @doc "Ensures the current run has a harness snapshot when evidence is enabled."
+  @spec ensure_harness_snapshot(state :: State.t()) :: State.t()
   def ensure_harness_snapshot(%{evidence: %{current_run: nil}} = state), do: state
 
   def ensure_harness_snapshot(

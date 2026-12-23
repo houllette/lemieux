@@ -1,5 +1,8 @@
 defmodule Lemieux.CLI.ProjectMemory.RecallEvaluationTest do
-  use ExUnit.Case, async: true
+  # These trials score quotes delivered through the real CLI. Contention
+  # on the VM's file server made correct lookups time out, counting them
+  # as misses. Keep the host deadline and the accuracy floors intact.
+  use ExUnit.Case, async: false
 
   alias Lemieux.CLI.ProjectMemory.{Index, Ranking, Support}
   alias Lemieux.Memory.Terms

@@ -13,6 +13,7 @@ defmodule Lemieux.Learning.Discovery.ConfirmTest do
   alias Lemieux.Learning.Proposer
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store.JSONL
+  alias Mix.Tasks.Lemieux.Discovery, as: DiscoveryTask
 
   @moduletag :tmp_dir
 
@@ -150,6 +151,50 @@ defmodule Lemieux.Learning.Discovery.ConfirmTest do
     {:ok, result} = Campaign.run(config)
     [seed, improved] = result.candidates
     %{config: config, log: log, seed: seed, improved: improved}
+  end
+
+  test "the confirmation command reports both arms and leaves the candidate inactive", ctx do
+    alias Mix.Tasks.Lemieux.Discovery.Confirm, as: ConfirmTask
+    path = LemieuxTest.DiscoveryConfig.write(ctx.tmp_dir, ctx.config)
+
+    assert_raise Mix.Error, ~r/Confirmation could not complete/, fn ->
+      ConfirmTask.run([path, "absent"])
+    end
+
+    output =
+      ExUnit.CaptureIO.capture_io(fn ->
+        ConfirmTask.run([
+          path,
+          ctx.improved.id,
+          "--model",
+          "test:target",
+          "--legacy-rule",
+          "--minimum-pairs",
+          "2",
+          "--minimum-effect",
+          "0.1"
+        ])
+      end)
+
+    assert output =~ "Confirmation of #{ctx.improved.id}: pass"
+    assert output =~ "control #{ctx.seed.id}, variant #{ctx.improved.id}, model test:target"
+    assert output =~ "Cluster pairs:"
+    assert output =~ "Resources:"
+    assert output =~ "nothing is activated"
+    assert File.dir?(Path.join(ctx.config[:output_dir], "confirmations"))
+  end
+
+  test "resuming a completed campaign names the archive and does not call the provider", ctx do
+    path = LemieuxTest.DiscoveryConfig.write(ctx.tmp_dir, ctx.config)
+    calls = Agent.get(ctx.log, &length/1)
+
+    error =
+      assert_raise Mix.Error, ~r/not_resumable, :completed/, fn ->
+        DiscoveryTask.run([path, "--resume"])
+      end
+
+    assert Exception.message(error) =~ ctx.config[:output_dir]
+    assert Agent.get(ctx.log, &length/1) == calls
   end
 
   test "confirmation shares a reserved allocation and preserves both preregistered arms", ctx do

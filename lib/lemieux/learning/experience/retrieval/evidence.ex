@@ -10,6 +10,7 @@ defmodule Lemieux.Learning.Experience.Retrieval.Evidence do
   alias Lemieux.Learning.Discovery.Policy
   alias Lemieux.Learning.Experience.Lesson
 
+  @doc "Builds a bounded evidence note for one lesson."
   @spec note(lesson :: Lesson.t(), max_bytes :: pos_integer()) :: map()
   def note(lesson, max_bytes) do
     %{
@@ -27,6 +28,7 @@ defmodule Lemieux.Learning.Experience.Retrieval.Evidence do
     }
   end
 
+  @doc "Materializes retrieved lessons under the note and artifact byte limits."
   @spec materialize(
           lessons :: [Lesson.t()],
           max_bytes :: pos_integer(),
@@ -149,6 +151,7 @@ defmodule Lemieux.Learning.Experience.Retrieval.Evidence do
 
   defp profile_guard(_lesson, _candidate), do: []
 
+  @doc "Identifies the value at the requested profile path."
   @spec value_digest(profile :: map(), path :: String.t()) :: String.t()
   def value_digest(profile, path) do
     value = Enum.reduce_while(String.split(path, "."), {:present, profile}, &value_at/2)

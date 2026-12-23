@@ -16,6 +16,7 @@ defmodule Lemieux.CLI.Status do
   alias Lemieux.Contribution.Runtime, as: Contributions
   alias Lemieux.Conversation.Command.Status
 
+  @doc "Displays the status of the configured CLI runtime."
   @spec run(argv :: [String.t()], opts :: keyword()) :: :ok | {:error, pos_integer()}
   def run(argv, opts) do
     with {:ok, options} <- Options.parse(argv, command: :status),

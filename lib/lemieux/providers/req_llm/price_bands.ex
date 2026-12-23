@@ -13,6 +13,7 @@ defmodule Lemieux.Providers.ReqLLM.PriceBands do
     "cache_write_tokens" => :cache_write_per_million
   }
 
+  @doc "Derives compaction price bands from the model's published rates."
   @spec from_model(model :: LLMDB.Model.t()) :: [Price.band()]
   def from_model(%{provider: provider, pricing: %{currency: "USD", components: rows}} = model)
       when provider in [:openai, :google] and is_list(rows) do

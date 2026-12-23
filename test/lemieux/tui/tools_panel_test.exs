@@ -61,6 +61,46 @@ defmodule Lemieux.TUI.ToolsPanelTest do
     end
   end
 
+  test "paste filters tools, refreshing holds the selection and control-C closes the tray", ctx do
+    state = ctx.state |> command("/tools") |> loaded()
+    assert {:noreply, filtered} = ToolsPanel.paste(%{text: "read"}, state)
+    assert filtered.modal.selected == "read"
+    refreshing = press(filtered, "r", ["ctrl"])
+    assert refreshing.modal.loading?
+    assert ToolsPanel.refresh(refreshing) == refreshing
+    assert press(refreshing, "enter").modal == refreshing.modal
+    ready = loaded(refreshing)
+    assert ready.modal.query == "read"
+    assert ready.modal.selected == "read"
+    assert press(ready, "c", ["ctrl"]).modal == nil
+    assert Enum.find(Session.tool_status(ctx.session), &(&1.name == "read")).enabled?
+  end
+
+  test "tool status errors release the pending request without discarding the list", ctx do
+    state = ctx.state |> command("/tools") |> loaded()
+    token = make_ref()
+    waiting = put_in(state.modal.token, token)
+
+    for {reason, message} <- [
+          {:busy, "Wait for the current turn"},
+          {:session_disconnected, "disconnected"},
+          {:other, "Could not change tools"}
+        ] do
+      answered = ToolsPanel.answer(waiting, ctx.session, token, {:error, reason})
+      assert answered.modal.notice =~ message
+      assert answered.modal.token == nil
+      assert answered.modal.rows == state.modal.rows
+    end
+  end
+
+  test "wheel selection stops at either end of the list", ctx do
+    state = ctx.state |> command("/tools") |> loaded() |> press("home")
+    assert {:noreply, down} = ToolsPanel.mouse(%Mouse{kind: "scroll_down", x: 0, y: 0}, state)
+    assert down.modal.selected == List.last(state.modal.rows).name
+    assert {:noreply, up} = ToolsPanel.mouse(%Mouse{kind: "scroll_up", x: 0, y: 0}, down)
+    assert up.modal.selected == hd(state.modal.rows).name
+  end
+
   test "keyboard and mouse toggle both ways and update the next request without chat receipts",
        ctx do
     state = ctx.state |> command("/tools") |> loaded() |> type("read")

@@ -1,6 +1,7 @@
 defmodule Lemieux.Benchmark.Budget do
   @moduledoc false
 
+  @doc "Adds known and missing costs to the report and marks an exceeded cap as a hard failure."
   @spec apply(report :: map(), cap :: number() | nil, estimate :: number() | nil) :: map()
   def apply(report, cap, estimate) do
     costs =

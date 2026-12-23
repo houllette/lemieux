@@ -23,6 +23,7 @@ defmodule Lemieux.CLI.Learning.Repositories do
   alias Lemieux.Environment
   alias Lemieux.Environment.Sandbox
 
+  @doc "Materializes the repository fixtures and records the manifest evidence."
   @spec materialize(manifest_path :: Path.t(), root :: Path.t()) :: {[map()], map()}
   def materialize(manifest_path, root) do
     :ok = File.mkdir_p(root)
@@ -146,6 +147,7 @@ defmodule Lemieux.CLI.Learning.Repositories do
 
   defp relative?(_path), do: false
 
+  @doc "Runs the repository fixture's grading checks in the supplied environment."
   @spec grade(fixture :: map(), cwd :: Path.t(), environment :: Environment.t()) :: map()
   def grade(fixture, cwd, environment) do
     private? = fixture.cases != fixture.probe_cases

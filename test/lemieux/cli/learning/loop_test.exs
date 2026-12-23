@@ -162,6 +162,46 @@ defmodule Lemieux.CLI.Learning.LoopTest do
     assert inspect_command(ctx).message =~ "recall withheld"
   end
 
+  test "learning commands preserve opt-out through erasure and refuse invalid arguments", ctx do
+    state = %{home: ctx.options.host.state_dir, enabled: true}
+    context = %{cwd: ctx.cwd}
+    assert inspect_command(ctx).message =~ "awaiting experience"
+    assert %{state: :error, message: reason} = Loop.command(state, "undo", "", context)
+    assert reason =~ "refused"
+    assert %{state: :error} = Loop.command(state, "off", "another-project", context)
+    assert inspect_command(ctx).badge == "learning"
+    assert %{badge: "learning off"} = Loop.command(state, "off", "", context)
+    assert %{badge: "learning off"} = Loop.command(state, "forget", "", context)
+    assert {:ok, info} = Loop.inspect(state.home, ctx.cwd)
+    refute info["enabled"]
+    File.write!(Path.join(info["evidence_directory"], "control.json"), "invalid")
+    assert %{state: :unavailable, message: message} = inspect_command(ctx)
+    assert message =~ "original task retained"
+  end
+
+  test "inspect distinguishes pending, prepared and inconclusive evidence from delivery", ctx do
+    alias Lemieux.CLI.Learning.Journal
+    home = ctx.options.host.state_dir
+    assert {:ok, info} = Loop.inspect(home, ctx.cwd)
+    root = info["evidence_directory"]
+
+    for {action, expected} <- [
+          {"refinement_intent", "verification pending"},
+          {"task_local_context", "recall prepared"},
+          {"task_local_refinement", "task-local refinement"},
+          {"abstained", "refinement inconclusive"}
+        ] do
+      assert :ok =
+               Journal.update(root, fn control ->
+                 {:ok, Map.put(control, "last", %{"action" => action, "learning_requests" => 2})}
+               end)
+
+      status = inspect_command(ctx)
+      assert status.message =~ expected
+      refute status.message =~ "delivered"
+    end
+  end
+
   defp inspect_command(ctx) do
     state = %{home: ctx.options.host.state_dir, enabled: true}
     Loop.command(state, "inspect", "", %{cwd: ctx.cwd})

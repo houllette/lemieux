@@ -11,6 +11,7 @@ defmodule Lemieux.A2A.Transport.Exchange do
     grpc: "application/grpc"
   }
 
+  @doc "Checks whether a URL is usable as a transport endpoint."
   @spec valid_url?(url :: term()) :: boolean()
   def valid_url?(url) when is_binary(url) do
     case URI.new(url) do
@@ -25,11 +26,13 @@ defmodule Lemieux.A2A.Transport.Exchange do
 
   def valid_url?(_), do: false
 
+  @doc "Sends one operation through the selected binding."
   @spec call(url :: String.t(), operation :: atom(), params :: map(), opts :: keyword()) ::
           tuple()
   def call(url, operation, params, opts),
     do: request(url, operation, params, opts, &result/3)
 
+  @doc "Requests an agent card from the discovery endpoint."
   @spec discovery(url :: String.t(), opts :: keyword()) :: tuple()
   def discovery(url, opts), do: request(url, :card, %{}, opts, &with_headers/3)
 

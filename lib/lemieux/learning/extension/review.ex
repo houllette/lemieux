@@ -13,6 +13,7 @@ defmodule Lemieux.Learning.Extension.Review do
   alias Lemieux.Contract
   alias Lemieux.Experiment.CodeGate
 
+  @doc "Checks that the review covers the submitted files and gate evidence."
   @spec verify(files :: map(), gate :: map(), review :: map()) :: :ok | {:error, term()}
   def verify(files, gate, review) when is_map(files) and is_map(gate) and is_map(review) do
     digest = Contract.digest(files)

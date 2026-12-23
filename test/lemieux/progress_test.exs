@@ -128,6 +128,37 @@ defmodule Lemieux.ProgressTest do
                verdict
     end
 
+    test "a partial wave names only calls still waiting for results" do
+      calls = [%{"id" => "call-2", "name" => "read"}, %{"id" => "call-3", "name" => "bash"}]
+      wave = Entry.new(:assistant, %{"tool_calls" => calls}, seq: 1)
+      partial = [wave, read("a", 2)]
+      assert %{in_flight: %{kind: :tool, name: "bash"}} = Progress.evidence(partial)
+
+      finished = partial ++ [result("bash", %{}, "done", 3)]
+      assert %{in_flight: %{name: "bash"}} = Progress.evidence(finished)
+    end
+
+    test "the judge sees bounded, valid text and a singular call heading" do
+      entries = [
+        read("lib", 1),
+        Entry.new(:assistant, %{"content" => [%{"type" => "text", "text" => "the\n  clue"}]},
+          seq: 2
+        ),
+        Entry.new(:compaction, %{}, seq: 3),
+        Entry.new(:error, %{"reason" => String.duplicate("⚡", 1000)}, seq: 4)
+      ]
+
+      text = entries |> Progress.evidence() |> Progress.describe()
+      assert String.valid?(text)
+      assert text =~ "In flight: nothing"
+      assert text =~ "(oldest first), 1:"
+      assert text =~ "the child wrote: the clue"
+      assert text =~ "the child compacted its context"
+      assert text =~ "error: ⚡"
+      assert text =~ "…"
+      refute text =~ String.duplicate("⚡", 1000)
+    end
+
     test "a quiet interval with nothing in flight is a stall" do
       entries = [Entry.new(:cancelled, %{"reason" => "x"}, seq: 9)]
 
@@ -211,6 +242,20 @@ defmodule Lemieux.ProgressTest do
       assert request.system =~ ~s(Prefer "progressing" when unsure)
       assert [%Entry{type: :user, payload: %{"text" => text}}] = request.entries
       assert text =~ "Objective: Find the bug"
+    end
+
+    test "the final message overrides partial text and a content-free message keeps it" do
+      for {delta, content, expected} <- [
+            {"stalled", [%{"type" => "text", "text" => ~s({"verdict":"progressing"})}],
+             "the assessor said progressing"},
+            {"still progressing", [], "still progressing"}
+          ] do
+        events = [{:text_delta, delta}, {:message, %{"content" => content}}, {:done, :stop}]
+        provider = Scripted.new([events], estimated_cost_usd: 0.0)
+
+        assert %Verdict{outcome: :progressing, by: :model, note: ^expected} =
+                 Progress.assess(inconclusive(), provider: provider, model: "m")
+      end
     end
 
     test "a fenced or worded answer is still read" do

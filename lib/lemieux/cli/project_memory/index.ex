@@ -13,12 +13,14 @@ defmodule Lemieux.CLI.ProjectMemory.Index do
   @page 16
   @writer "memory-vectors"
 
+  @doc "Checks for an index build in the project directory."
   @spec building?(directory :: Path.t()) :: boolean()
   def building?(directory), do: JSONL.claimed?(%{dir: directory}, @writer)
 
   # A repair must be able to replace even a well-formed but incorrect
   # vector. Start with no reusable rows. Keep the published file in place
   # until the same final checks as an incremental refresh permit a rename.
+  @doc "Rebuilds the project's vectors for the selected encoder."
   @spec reindex(encoder :: Encoder.t()) :: {:ok, map()} | {:error, term()}
   def reindex(encoder) do
     bounded(
@@ -38,11 +40,13 @@ defmodule Lemieux.CLI.ProjectMemory.Index do
     with {:ok, space} <- Encoder.space(s.encoder), do: rebuild(s, empty(space))
   end
 
+  @doc "Reconciles stored index entries with the current project sources."
   @spec reconcile(encoder :: Encoder.t()) :: {:ok, non_neg_integer()} | {:error, atom()}
   def reconcile(encoder) do
     with {:ok, stamp} <- refresh(encoder, nil), do: {:ok, stamp.count}
   end
 
+  @doc "Refreshes the index when the previous source stamp is stale."
   @spec refresh(encoder :: Encoder.t(), stamp :: map() | nil) :: {:ok, map()} | {:error, term()}
   def refresh(encoder, stamp) do
     bounded(fn -> do_refresh(encoder, stamp) end, 60_000)
@@ -65,6 +69,7 @@ defmodule Lemieux.CLI.ProjectMemory.Index do
     File.regular?(Vectors.path(encoder.policy.directory))
   end
 
+  @doc "Runs an index operation under a wall-clock timeout."
   @spec bounded(work :: (-> term()), timeout_ms :: pos_integer()) :: term()
   def bounded(work, timeout_ms) do
     case Worker.run(work, timeout_ms) do
@@ -75,6 +80,7 @@ defmodule Lemieux.CLI.ProjectMemory.Index do
     end
   end
 
+  @doc "Loads the index for a snapshot and builds it when requested."
   @spec load(snapshot :: map(), build? :: boolean()) :: {:ok, map()} | {:error, term()}
   def load(%{docs: docs} = s, true) when map_size(docs) == 0 do
     with :ok <- Snapshot.commit(s, fn -> Vectors.clear(s.encoder.policy.directory) end),
@@ -102,6 +108,7 @@ defmodule Lemieux.CLI.ProjectMemory.Index do
 
   defp empty(space), do: %{generation: nil, space: space, width: nil, rows: %{}}
 
+  @doc "Checks that the index covers the documents in the snapshot."
   @spec complete?(snapshot :: map(), index :: map()) :: boolean()
   def complete?(s, index) do
     index.generation == s.generation and map_size(index.rows) == map_size(s.docs) and
@@ -162,6 +169,7 @@ defmodule Lemieux.CLI.ProjectMemory.Index do
     end
   end
 
+  @doc "Checks the active encoder against a recorded vector space."
   @spec compatible(encoder :: Encoder.t(), space :: binary()) :: :ok | {:error, atom()}
   def compatible(encoder, space) do
     with {:ok, _} <- checked_digest(encoder, space), do: :ok
@@ -179,6 +187,7 @@ defmodule Lemieux.CLI.ProjectMemory.Index do
   # entire caller-visible set and underlying generation have been checked
   # again. Include ranking in that interval. A previously hidden competitor
   # becoming readable invalidates the answer just like a removed source.
+  @doc "Ranks an authorized query against the supplied snapshot and index."
   @spec query(
           snapshot :: map(),
           index :: map(),

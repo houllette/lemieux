@@ -4,6 +4,7 @@ defmodule Lemieux.A2A.Page do
   # Carry the ordering key, not an offset or a pointer to the last item.
   # The next page still works if that item changed status or expired. The hash
   # breaks timestamp ties without an unbounded user-supplied id in the token.
+  @doc "Returns a page in descending key order and an empty token on the last page."
   @spec fetch(items :: list(), params :: map(), key :: (term() -> {integer(), binary()})) ::
           {:ok, list(), String.t()} | {:error, String.t()}
   def fetch(items, params, key) do

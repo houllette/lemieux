@@ -1,6 +1,7 @@
 defmodule Lemieux.CLI.SessionIndexTest do
   use ExUnit.Case, async: true
 
+  alias Lemieux.CLI.Options
   alias Lemieux.CLI.SessionIndex
   alias Lemieux.Entry
   alias Lemieux.ID.Shorthand
@@ -8,6 +9,43 @@ defmodule Lemieux.CLI.SessionIndexTest do
   alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
+
+  defmodule Archive do
+    def list_sessions(items), do: {:ok, Enum.map(items, &elem(&1, 0))}
+    def read(items, id), do: List.keyfind(items, id, 0) |> elem(1)
+  end
+
+  test "custom stores skip vanished entries, offer unreadable ones and stop at the limit" do
+    entries = [
+      Entry.new(:session, %{"cwd" => "/work"}),
+      Entry.new(:user, %{"text" => "continue this"})
+    ]
+
+    store =
+      {Archive,
+       [
+         {"old", {:error, :eio}},
+         {"one", {:ok, entries}},
+         {"gone", {:error, :not_found}},
+         {"future", {:error, {:unreadable, "future", 2}}}
+       ]}
+
+    assert {:ok, [%{id: "one", preview: "continue this"}, %{id: "future", updated_at: nil}]} =
+             SessionIndex.recent(store, limit: 2)
+
+    assert SessionIndex.latest(store, "/work") == "one"
+    assert {:error, :eio} = SessionIndex.recent(store, limit: :infinity)
+    assert SessionIndex.recent(store: store) == []
+  end
+
+  test "continuing without an earlier session explains the fallback" do
+    {:ok, opts} = Options.parse(["--config", "none", "--continue"])
+
+    assert {:ok, ^opts, [message]} =
+             SessionIndex.continuation(opts, {Archive, [{"empty", {:ok, []}}]}, "/work")
+
+    assert message =~ "no earlier session ran in /work"
+  end
 
   test "returns recent sessions newest first with useful picker labels", %{tmp_dir: tmp_dir} do
     store = JSONL.new(tmp_dir)

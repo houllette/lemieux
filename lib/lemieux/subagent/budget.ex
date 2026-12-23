@@ -7,6 +7,7 @@ defmodule Lemieux.Subagent.Budget do
   # is shorter than a transcript, so seed it from the root's own spawn/result
   # pairs. An interrupted spawn still owes its full reservation. A group
   # summary repeats the same work and never contributes a second charge.
+  @doc "Reconstructs prior delegated usage for the root session."
   @spec history(reversed_entries :: [Lemieux.Entry.t()], root_id :: String.t()) :: map()
   def history(reversed_entries, root_id) do
     initial = %{
@@ -51,6 +52,7 @@ defmodule Lemieux.Subagent.Budget do
 
   defp record(_entry, account, _root_id), do: account
 
+  @doc "Chooses the tighter of the existing and proposed numeric bounds."
   @spec narrowest(previous :: number() | nil, proposed :: number() | nil) :: number() | nil
   def narrowest(nil, proposed), do: proposed
   def narrowest(previous, nil), do: previous
@@ -58,6 +60,7 @@ defmodule Lemieux.Subagent.Budget do
 
   # A host may apply a request ceiling even to dollar-priced children. Split
   # the remaining allowance only among definitions without their own ceiling.
+  @doc "Allocates child request limits within the remaining group allowance."
   @spec request_bounds(requests :: list(), history :: map(), ceiling :: pos_integer() | nil) ::
           [pos_integer() | nil]
   def request_bounds(requests, history, ceiling) do

@@ -200,7 +200,51 @@ defmodule Lemieux.CLIJobsTest do
     assert JSON.decode!(reply)["result"]["status"] == "running"
     :gen_tcp.close(socket)
     assert {:ok, %{"status" => "running"}} = Jobs.get(manager, job["id"], :local)
+
+    id = job["id"]
+    assert {:ok, %{"status" => "running"}} = Server.request(path, %{"op" => "get", "id" => id})
+
+    assert {:ok, [%{"value" => %{"status" => "started", "effect" => %{"kind" => "provider"}}}]} =
+             Server.request(path, %{"op" => "effects", "id" => id})
+
+    assert {:error, "not_interrupted"} = Server.request(path, %{"op" => "recover", "id" => id})
+
+    assert {:error, "invalid_reconciliation"} =
+             Server.request(path, %{
+               "op" => "reconcile",
+               "id" => id,
+               "key" => "budget",
+               "decision" => %{}
+             })
+
+    stale = %{
+      "id" => id,
+      "epoch" => "old",
+      "session_id" => job["session_id"],
+      "call_id" => "call"
+    }
+
+    for command <- [
+          %{"op" => "answer", "answer" => "yes"},
+          %{"op" => "resolve", "decision" => "allow"},
+          %{"op" => "resolve", "decision" => "deny", "reason" => "old"}
+        ] do
+      assert {:error, "stale_attempt"} = Server.request(path, Map.merge(stale, command))
+    end
+
+    # A second observer can attach to the same attempt and see its cancellation.
+    observer =
+      Task.async(fn ->
+        Server.request(path, %{"op" => "attach", "id" => id}, &send(owner, {:observed, &1}))
+      end)
+
+    assert_receive {:observed, %{"snapshot" => %{"id" => ^id, "status" => "running"}}}
     assert {:ok, "ok"} = Server.request(path, %{"op" => "cancel", "id" => job["id"]})
+
+    assert_receive {:observed,
+                    %{"job_id" => ^id, "event" => ["status", %{"status" => "cancelled"}]}}
+
+    assert {:ok, %{"id" => ^id}} = Task.await(observer)
     GenServer.stop(server)
     assert Task.await(worker) == ""
   end
@@ -224,6 +268,20 @@ defmodule Lemieux.CLIJobsTest do
 
     assert_receive {:serving, server}
     path = Path.join(context.socket_dir, "worker.sock")
+
+    assert {:error, "not_found"} = Server.request(path, %{"op" => "attach", "id" => "missing"})
+
+    assert {:ok, socket} =
+             :gen_tcp.connect({:local, String.to_charlist(path)}, 0, [
+               :binary,
+               packet: :line,
+               active: false
+             ])
+
+    :ok = :gen_tcp.send(socket, "[]\n")
+    assert {:ok, bytes} = :gen_tcp.recv(socket, 0, 5_000)
+    assert %{"ok" => false, "error" => "invalid_json_command"} = JSON.decode!(bytes)
+    :gen_tcp.close(socket)
 
     assert {:error, "invalid_job_command"} =
              Server.request(path, %{"op" => "run_code", "code" => "unsafe"})

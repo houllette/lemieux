@@ -6,6 +6,7 @@ defmodule Lemieux.Jobs.Ledger do
   # The session is given the shared ledger instead of starting its own.
   # Persist the effective policy before dispatch so a later host cannot
   # loosen a prior attempt's ceilings, even after an interrupted start.
+  @doc "Resolves the job's resource limits and current overrides."
   @spec limits(job :: map(), opts :: keyword()) :: map()
   def limits(job, opts) do
     submitted = job["intent"]["limits"]
@@ -35,6 +36,7 @@ defmodule Lemieux.Jobs.Ledger do
 
   defp stricter(left, right), do: Map.merge(left, right, fn _key, a, b -> min(a, b) end)
 
+  @doc "Starts accounting for the job using the journal and execution handle."
   @spec start(
           journal :: Journal.t(),
           job :: map(),
@@ -72,6 +74,7 @@ defmodule Lemieux.Jobs.Ledger do
     )
   end
 
+  @doc "Reads the latest persisted budget snapshot for the job."
   @spec snapshot(journal :: Journal.t(), id :: String.t()) ::
           {:ok, map() | nil} | {:error, term()}
   def snapshot(journal, id) do

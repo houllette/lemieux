@@ -482,6 +482,20 @@ defmodule Lemieux.ExtensionConfirmationTest do
              )
   end
 
+  test "invalid reservations and sample rules leave no confirmation to reopen", context do
+    for {path, value, error} <- [
+          {["extension_policy"], [], :invalid_confirmation_policy},
+          {["extension_policy", "maximum_total_tokens"], 0, :invalid_confirmation_policy},
+          {["extension_policy", "max_cost_per_attempt_usd"], 11, :invalid_confirmation_policy},
+          {["metric", "minimum_effect"], 0, :invalid_cluster_experiment},
+          {["stopping_rule", "minimum_pairs"], 1, :invalid_cluster_experiment}
+        ] do
+      attrs = put_in(context.attrs, path, value)
+      assert {:error, ^error} = prepare(%{context | attrs: attrs})
+      refute File.exists?(Path.join(context.tmp_dir, "confirmation"))
+    end
+  end
+
   test "exposed cases, related clusters and renamed input duplicates are refused", context do
     {:ok, exposed} =
       Corpus.expose(context.corpus, ["fresh-a"], %{

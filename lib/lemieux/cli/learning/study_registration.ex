@@ -8,6 +8,7 @@ defmodule Lemieux.CLI.Learning.StudyRegistration do
 
   @maximum 8_388_608
 
+  @doc "Loads the existing registration and prepares a writer for the requested limits."
   @spec load(directory :: Path.t(), limits :: keyword()) ::
           {:ok, map() | nil, function()} | {:error, term()}
   def load(directory, limits) do
@@ -50,6 +51,7 @@ defmodule Lemieux.CLI.Learning.StudyRegistration do
   defp persister(directory, _path, _registration),
     do: &checkpoint_write(Path.join(directory, "controller.json"), &1, &1)
 
+  @doc "Records an approved amendment to a study's prior limits."
   @spec amend(
           directory :: Path.t(),
           previous :: keyword(),
@@ -159,6 +161,7 @@ defmodule Lemieux.CLI.Learning.StudyRegistration do
   defp registered(_directory, _registration, _current),
     do: {:error, :study_allowance_changed_or_invalid}
 
+  @doc "Reserves capacity for a request whose final usage is unknown."
   @spec reserve_unknown(
           directory :: Path.t(),
           limits :: keyword(),

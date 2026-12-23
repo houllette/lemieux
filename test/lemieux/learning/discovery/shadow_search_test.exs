@@ -386,6 +386,54 @@ defmodule Lemieux.Learning.Discovery.ShadowSearchTest do
     assert Enum.count(state.events, &(&1["type"] == "evaluation_incomplete")) >= 3
   end
 
+  test "invalid mode and resume state cannot trigger a proposal" do
+    plan = plan(maximum_candidates: 1, seed: 1)
+    opts = [sandbox: @immutable, exposed_corpus: @immutable]
+    unused = fn _, _, _ -> flunk("unexpected work") end
+    assert {:error, :shadow_mode_required, _} = Shadow.run(plan, unused, unused, opts)
+
+    assert {:error, :invalid_resume, _} =
+             Shadow.run(plan, unused, unused, opts ++ [mode: :shadow, resume: :unknown])
+  end
+
+  test "search and linear discovery retain failed proposal and evaluation categories" do
+    plan = plan(maximum_candidates: 2, seed: 1)
+    accounting = %{"tokens" => 1, "cost_usd" => 0.0, "time_ms" => 1}
+    seed = candidate(plan, 1, @seed_bytes, "seed", seed_parent(plan), %{})
+    propose = fn _, _, _ -> {:ok, seed, accounting} end
+    unused = fn _, _, _ -> flunk("unexpected evaluation") end
+
+    for search? <- [true, false] do
+      opts = [
+        mode: :shadow,
+        search: search?,
+        sandbox: @immutable,
+        exposed_corpus: @immutable,
+        artifacts: %{Contract.sha256(@seed_bytes) => @seed_bytes}
+      ]
+
+      for {reply, expected} <- [
+            {{:error, :offline}, {:proposer_failed, :offline}},
+            {:invalid, {:invalid_proposer_return, :invalid_proposer_return}}
+          ] do
+        assert {:error, ^expected, state} =
+                 Shadow.run(plan, fn _, _, _ -> reply end, unused, opts)
+
+        assert state.status == :failed
+      end
+
+      for {reply, expected} <- [
+            {{:error, :offline}, {:evaluator_failed, :offline}},
+            {:invalid, {:invalid_evaluator_return, :invalid_evaluator_return}}
+          ] do
+        assert {:error, ^expected, state} =
+                 Shadow.run(plan, propose, fn _, _, _ -> reply end, opts)
+
+        assert state.status == :failed
+      end
+    end
+  end
+
   test "the legacy linear loop is unchanged when search is not requested" do
     plan = plan(maximum_candidates: 2, seed: 1)
     {:ok, counter} = Agent.start_link(fn -> 0 end)

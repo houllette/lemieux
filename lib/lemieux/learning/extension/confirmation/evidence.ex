@@ -5,6 +5,7 @@ defmodule Lemieux.Learning.Extension.Confirmation.Evidence do
   alias Lemieux.Experiment.Decision
   alias Lemieux.Experiment.Plan
 
+  @doc "Evaluates confirmation evidence from the task report against the registered policy."
   @spec evaluate(plan :: Plan.t(), policy :: map(), tasks :: [map()], report :: map()) ::
           {:ok, map()} | {:error, term()}
   def evaluate(plan, policy, tasks, report) do

@@ -81,6 +81,62 @@ defmodule Lemieux.Tools.GrepTest do
       ]
   end
 
+  test "an explicit file overrides the glob and numeric options are bounded", %{ctx: ctx} do
+    assert Grep.read_only?()
+    assert Grep.parallel_safe?()
+
+    args = %{
+      "pattern" => "foo",
+      "path" => "lib/a.ex",
+      "glob" => "*.md",
+      "max_results" => 1.9,
+      "context" => " 1 "
+    }
+
+    assert {:ok, first, _} = grep(args, ctx)
+    assert first =~ "defmodule A"
+    assert first =~ "def foo"
+    refute first =~ "def bar"
+    assert {:ok, all, _} = grep(%{args | "glob" => "", "max_results" => "many"}, ctx)
+    assert all =~ "def bar"
+    assert {:error, reason} = grep(%{args | "glob" => []}, ctx)
+    assert reason =~ "glob must be a string"
+  end
+
+  test "partial ripgrep streams decode byte fields and report why the results are incomplete",
+       %{tmp_dir: dir} do
+    records = [
+      %{type: "begin", data: %{path: %{bytes: Base.encode64("./lib/source")}}},
+      %{type: "match", data: %{line_number: 7, lines: %{bytes: Base.encode64("match\n")}}}
+    ]
+
+    output = Enum.map_join(records, "\n", &JSON.encode!/1) <> "\n"
+
+    for {tail, status, hint} <- [
+          {"partial", {:timeout, 1}, "timed out"},
+          {"partial", {:output_limit, 1000}, "only the first part was searched"},
+          {"permission denied", {:exit_status, 2},
+           "some files could not be searched: permission denied"}
+        ] do
+      env = {LemieuxTest.ScriptedEnvironment, [{:data, output <> tail}, status]}
+      assert {:ok, text, metadata} = grep(%{"pattern" => "match"}, context(dir, env))
+      assert text =~ "lib/source:7:match"
+      assert text =~ hint
+      assert metadata["backend"] == "rg"
+    end
+  end
+
+  test "context belonging to the first excluded match stays out of the results", %{tmp_dir: dir} do
+    write(dir, "gaps.txt", "match\nkeep\n\n\n\norphan\nmatch\n")
+    args = %{"pattern" => "match", "path" => "gaps.txt", "max_results" => 1, "context" => 1}
+
+    for {_, env} <- backends(dir) do
+      assert {:ok, text, _} = grep(args, context(dir, env))
+      assert text =~ "keep"
+      refute text =~ "orphan"
+    end
+  end
+
   test "returns matching lines as path:line:text with a count", %{ctx: ctx} do
     assert {:ok, text, metadata} = grep(%{"pattern" => "def foo,"}, ctx)
 

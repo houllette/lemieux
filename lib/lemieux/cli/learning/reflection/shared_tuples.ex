@@ -26,11 +26,14 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedTuples do
   @fields ~w(text_encoding base_encoding text_table value_table schema_table observation_table line_table record raw_record_sha256 raw_record_bytes reference_legend)
   @legend "[-1,n]: text_table[n]; [-2,n]: value_table[n]; [-3,n,...]: schema_table[n] row; [-4,...]: exact text join; [-5,pairs]: literal object; [-6,items]: literal array; [-7,n]: observation_table[n]; [-8,pieces]: exact inline text; [-9,line,n]: decimal line number, tab and exact line_table[n] body."
 
+  @doc "Returns the wire identifier for shared tuples."
   @spec encoding() :: String.t()
   def encoding, do: @encoding
+  @doc "Returns the reconstruction limit for tuple-encoded records."
   @spec maximum_expanded_bytes() :: pos_integer()
   def maximum_expanded_bytes, do: @maximum
 
+  @doc "Shares repeated source bodies while retaining their individual line numbers."
   @spec compact(record :: map()) :: map()
   def compact(record) do
     base = SharedValues.compact(record)
@@ -66,6 +69,7 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedTuples do
     end
   end
 
+  @doc "Reconstructs the numbered source lines from bounded tuple references."
   @spec expand(record :: map()) :: {:ok, map()} | {:error, atom()}
   def expand(%{"text_encoding" => @encoding} = record) do
     with true <- Enum.sort(Map.keys(record)) == Enum.sort(@fields),

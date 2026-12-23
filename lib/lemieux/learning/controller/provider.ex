@@ -6,6 +6,7 @@ defmodule Lemieux.Learning.Controller.Provider do
   alias Lemieux.Request
   alias Lemieux.Usage
 
+  @doc "Wraps a provider with the learning controller's role-specific accounting."
   @spec new(
           controller :: GenServer.server(),
           role :: atom(),

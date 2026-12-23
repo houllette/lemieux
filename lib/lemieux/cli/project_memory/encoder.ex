@@ -12,6 +12,7 @@ defmodule Lemieux.CLI.ProjectMemory.Encoder do
 
   @type t :: %__MODULE__{}
 
+  @doc "Validates the configured memory search settings."
   @spec valid?(settings :: term()) :: boolean()
   def valid?(%{"mode" => "off"} = settings) when map_size(settings) == 1, do: true
 
@@ -23,6 +24,7 @@ defmodule Lemieux.CLI.ProjectMemory.Encoder do
 
   def valid?(_), do: false
 
+  @doc "Checks the search flags for incompatible choices."
   @spec flags(flags :: keyword()) :: :ok | {:error, String.t()}
   def flags(flags) do
     cond do
@@ -39,6 +41,7 @@ defmodule Lemieux.CLI.ProjectMemory.Encoder do
 
   # Resolve only AFTER the host has granted enrollment. An operator may
   # inspect withdrawn records locally, but that authority cannot index them.
+  @doc "Resolves the encoder using the host configuration and project policy."
   @spec resolve(
           config :: Config.t(),
           flags :: keyword(),
@@ -94,6 +97,7 @@ defmodule Lemieux.CLI.ProjectMemory.Encoder do
 
   # A running terminal may lose consent. It cannot silently switch to a
   # replacement model or a newly enabled workspace.
+  @doc "Checks whether the encoder is available for this policy."
   @spec active?(encoder :: t()) :: boolean()
   def active?(encoder) do
     with true <- equipped?(encoder),
@@ -122,11 +126,13 @@ defmodule Lemieux.CLI.ProjectMemory.Encoder do
 
   # Changing the key/excerpt document format, the intent prefixes or the
   # normalization requires a new version, even for unchanged model weights.
+  @doc "Returns the identity of the active embedding space."
   @spec space(encoder :: t()) :: {:ok, binary()} | {:error, atom()}
   def space(encoder) do
     with {:ok, space, _} <- identity(encoder), do: {:ok, space}
   end
 
+  @doc "Resolves both the embedding space and the model digest that defines it."
   @spec identity(encoder :: t()) :: {:ok, binary(), binary()} | {:error, atom()}
   def identity(encoder) do
     with true <- active?(encoder) or {:error, :disabled},
@@ -151,6 +157,7 @@ defmodule Lemieux.CLI.ProjectMemory.Encoder do
 
   # /api/tags is metadata only. Do not use chat discovery, provider URLs,
   # credentials or redirects here. The encoder itself goes through ReqLLM.
+  @doc "Looks up the selected model digest on the local service."
   @spec local_digest(model :: String.t(), port :: pos_integer()) ::
           {:ok, String.t()} | {:error, :unavailable}
   def local_digest(model, port) when port in 1..65_535 do

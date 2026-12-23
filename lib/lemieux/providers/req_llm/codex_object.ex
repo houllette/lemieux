@@ -13,6 +13,7 @@ defmodule Lemieux.Providers.ReqLLM.CodexObject do
   # copied private option at the preparation/streaming boundary. Caller options
   # still pass through prepare_request/4 first, so unknown input is rejected.
   # Remove this bridge when the minimum ReqLLM version fixes that boundary.
+  @doc "Starts a structured Codex stream with the supplied output schema."
   @spec stream(
           model :: LLMDB.Model.t(),
           context :: ReqLLM.Context.t(),

@@ -22,9 +22,11 @@ defmodule Lemieux.CLI.Learning.AssetPolicy do
     "single_candidate_composition" => "reuse_exact_evaluations"
   }
 
+  @doc "Returns the policy that governs asset search."
   @spec policy() :: map()
   def policy, do: @policy
 
+  @doc "Checks whether a policy matches the supported search rules."
   @spec valid?(policy :: term()) :: boolean()
   def valid?(policy), do: policy == @policy
 
@@ -58,6 +60,7 @@ defmodule Lemieux.CLI.Learning.AssetPolicy do
 
   defp text_values(_other), do: []
 
+  @doc "Derives the admission decision for a candidate record."
   @spec admission(record :: map()) :: map()
   def admission(%{
         "selected" => %{
@@ -80,6 +83,7 @@ defmodule Lemieux.CLI.Learning.AssetPolicy do
   defp admission_decision(false),
     do: %{"decision" => "search", "reason" => "public_verification_failed"}
 
+  @doc "Checks whether a task matches the asset's declared triggers."
   @spec matches?(triggers :: [String.t()], task :: String.t()) :: boolean()
   def matches?(triggers, task) when is_list(triggers) and is_binary(task) do
     task = String.downcase(task)
@@ -93,6 +97,7 @@ defmodule Lemieux.CLI.Learning.AssetPolicy do
 
   def matches?(_triggers, _task), do: false
 
+  @doc "Returns the probe count for a one- or two-candidate search."
   @spec probe_count(candidates :: 1 | 2) :: pos_integer()
   def probe_count(1), do: 4
   def probe_count(2), do: 8

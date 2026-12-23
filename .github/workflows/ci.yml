@@ -147,6 +147,44 @@ jobs:
           path: cover/*.html
           if-no-files-found: ignore
 
+  plumbline:
+    name: Plumbline Level 5 (Type checked)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Compare with the standard before this change
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/main' }}
+        run: |
+          # The first adoption PR and its merge have no previous lock.
+          # Only that base revision may bootstrap. The local Level 5
+          # lock is mandatory even then.
+          base=$(git rev-parse --verify "$BASE^{commit}")
+          if [ "$base" != 88ac795a4139244fd2fa31fe2ac14450d2f5cdde ]; then
+            approved=$(mktemp)
+            git show "$base:test/plumbline/standard.lock" > "$approved"
+            echo "PLUMBLINE_BASE_LOCK=$approved" >> "$GITHUB_ENV"
+          fi
+      - uses: ./.github/actions/setup
+        id: setup
+        with:
+          cache-key: plumbline
+          python: "true"
+      - name: Check dependency resolution
+        run: git diff --exit-code -- mix.lock
+      - uses: actions/cache@v6
+        with:
+          path: _build/plts
+          key: plt-${{ runner.os }}-${{ steps.setup.outputs.otp-version }}-${{ steps.setup.outputs.elixir-version }}-${{ hashFiles('mix.lock') }}
+          restore-keys: |
+            plt-${{ runner.os }}-${{ steps.setup.outputs.otp-version }}-${{ steps.setup.outputs.elixir-version }}-
+      - name: Require the protected and measured standard
+        run: mix quality
+
   static:
     name: Compile, lint and docs
     runs-on: ubuntu-24.04
@@ -264,7 +302,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     if: ${{ !cancelled() }}
-    needs: [static, ordinary, ordinary-serial, distributed, sandbox]
+    needs: [static, ordinary, ordinary-serial, distributed, sandbox, plumbline]
     steps:
       - name: Require every test and lint lane
         env:
@@ -280,6 +318,7 @@ jobs:
           test "${{ needs.ordinary.result }}" = success
           test "${{ needs.distributed.result }}" = success
           test "${{ needs.sandbox.result }}" = success
+          test "${{ needs.plumbline.result }}" = success
       - uses: actions/checkout@v7
         with:
           persist-credentials: false

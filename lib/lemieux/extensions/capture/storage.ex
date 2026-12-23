@@ -9,6 +9,7 @@ defmodule Lemieux.Extensions.Capture.Storage do
   # The claim lives outside the content directory: forgetting that directory
   # must never unlink a live lock and admit a second writer. A dead bounded
   # worker is reclaimed using the transcript store's local-owner protocol.
+  @doc "Runs a capture operation under the lock for its workspace."
   @spec with_lock(root :: Path.t(), scope :: map(), work :: (-> result)) ::
           result | {:error, term()}
         when result: var
@@ -29,6 +30,7 @@ defmodule Lemieux.Extensions.Capture.Storage do
     end
   end
 
+  @doc "Checks whether the capture is still current for the given time."
   @spec current?(root :: Path.t(), scope :: map(), at :: DateTime.t()) ::
           {:ok, boolean()} | {:error, term()}
   def current?(root, scope, at) do
@@ -48,6 +50,7 @@ defmodule Lemieux.Extensions.Capture.Storage do
     end
   end
 
+  @doc "Forgets capture data for the selected workspace."
   @spec forget(root :: Path.t(), scope :: map()) :: :ok | {:error, term()}
   def forget(root, scope) do
     with_lock(root, scope, fn -> forget_locked(root, scope) end)
@@ -108,11 +111,14 @@ defmodule Lemieux.Extensions.Capture.Storage do
     |> Enum.reduce_while(:ok, fn name, :ok -> result(File.rm(Path.join(dir, name))) end)
   end
 
+  @doc "Derives the capture scope from the working directory."
   @spec scope(cwd :: Path.t()) :: map()
   def scope(cwd), do: %{"id" => "local/" <> Contract.sha256(Path.expand(cwd))}
+  @doc "Locates a workspace's records under the capture root."
   @spec directory(root :: Path.t(), scope :: map()) :: Path.t()
   def directory(root, scope), do: Path.join(root, Contract.digest(scope))
 
+  @doc "Persists a named capture record in its workspace scope."
   @spec write(root :: Path.t(), scope :: map(), name :: String.t(), value :: map()) ::
           :ok | {:error, term()}
   def write(root, scope, name, value) do
@@ -132,6 +138,7 @@ defmodule Lemieux.Extensions.Capture.Storage do
     end
   end
 
+  @doc "Reads a named record from a workspace's capture directory."
   @spec read(root :: Path.t(), scope :: map(), name :: String.t()) ::
           {:ok, map()} | {:error, term()}
   def read(root, scope, name) do
@@ -151,6 +158,7 @@ defmodule Lemieux.Extensions.Capture.Storage do
     end
   end
 
+  @doc "Loads the retained capture history for the workspace."
   @spec history(root :: Path.t(), scope :: map()) :: {:ok, [map()]} | {:error, term()}
   def history(root, scope) do
     dir = directory(root, scope)
@@ -176,6 +184,7 @@ defmodule Lemieux.Extensions.Capture.Storage do
     end
   end
 
+  @doc "Cleans up the named records within the specified scope."
   @spec cleanup(root :: Path.t(), scope :: map(), names :: [String.t()]) :: :ok
   def cleanup(root, scope, names) do
     dir = directory(root, scope)
@@ -197,6 +206,7 @@ defmodule Lemieux.Extensions.Capture.Storage do
     if Regex.match?(~r/\Ainput_[a-f0-9]{64}\.json\z/, name), do: File.rm(Path.join(dir, name))
   end
 
+  @doc "Enforces retention limits on capture history."
   @spec prune(
           root :: Path.t(),
           scope :: map(),
@@ -225,6 +235,7 @@ defmodule Lemieux.Extensions.Capture.Storage do
       else: result(File.rm(Path.join(directory(root, scope), record["id"] <> ".json")))
   end
 
+  @doc "Applies age and count limits to the stored inputs."
   @spec prune_inputs(
           root :: Path.t(),
           scope :: map(),
@@ -322,6 +333,7 @@ defmodule Lemieux.Extensions.Capture.Storage do
     end
   end
 
+  @doc "Checks parent directories before accessing a capture path."
   @spec ancestors(path :: Path.t()) :: :ok | {:error, term()}
   def ancestors(path) do
     case File.lstat(path) do

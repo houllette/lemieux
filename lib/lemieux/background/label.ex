@@ -2,10 +2,12 @@ defmodule Lemieux.Background.Label do
   @moduledoc false
   alias Lemieux.ID.Shorthand
 
+  @doc "Derives a short task label for a given collision attempt."
   @spec candidate(id :: String.t(), attempt :: non_neg_integer()) :: String.t()
   def candidate(id, 0), do: Shorthand.of(id)
   def candidate(id, attempt), do: Shorthand.of("#{id}:#{attempt}")
 
+  @doc "Produces a compact display summary of the background work."
   @spec summary(value :: term()) :: String.t()
   def summary(value) when is_binary(value) do
     value =

@@ -324,6 +324,22 @@ defmodule Lemieux.CLI.ACPTest do
     server =
       start_supervised!({Server, options: options, host: [], emit: &send(owner, {:wire, &1})})
 
+    request(server, 0, "session/new", %{"cwd" => dir})
+
+    assert_receive {:wire,
+                    %{"id" => 0, "error" => %{"code" => -32_600, "message" => "Initialize first"}}}
+
+    request(server, "old", "initialize", %{"protocolVersion" => 0})
+
+    assert_receive {:wire,
+                    %{
+                      "id" => "old",
+                      "error" => %{
+                        "code" => -32_022,
+                        "data" => %{"requested" => 0, "supported" => [1, 2]}
+                      }
+                    }}
+
     request(server, 1, "initialize", %{})
     assert_receive {:wire, %{"id" => 1, "error" => %{"code" => -32_602}}}
     request(server, 2, "initialize", %{"protocolVersion" => 42})
@@ -778,5 +794,177 @@ defmodule Lemieux.CLI.ACPTest do
     request(server, 4, "unknown", %{})
     assert_receive {:wire, %{"id" => 4, "error" => %{"code" => -32_601}}}
     assert :sys.get_state(server).version == 2
+  end
+
+  test "invalid envelopes and server options never create a session", %{tmp_dir: dir} do
+    {server, provider, _store} = connect(dir, [])
+    Server.receive_message(server, %{"method" => "session/new"})
+    assert_receive {:wire, %{"id" => nil, "error" => %{"code" => -32_600}}}
+    request(server, [], "session/new", %{"cwd" => dir})
+    assert_receive {:wire, %{"id" => nil, "error" => %{"code" => -32_600}}}
+    request(server, 3, "initialize", %{"protocolVersion" => 1})
+    assert_receive {:wire, %{"id" => 3, "error" => %{"code" => -32_600}}}
+
+    for params <- [
+          [],
+          %{},
+          %{"cwd" => dir, "replayFrom" => 1},
+          %{"cwd" => dir, "mcpServers" => [%{"url" => "https://example.invalid"}]},
+          %{
+            "cwd" => dir,
+            "mcpServers" => [
+              %{
+                "command" => "unused",
+                "name" => "s",
+                "env" => [%{"name" => "KEY", "value" => "ok"}, %{}]
+              }
+            ]
+          }
+        ] do
+      request(server, 4, "session/new", params)
+      assert_receive {:wire, %{"id" => 4, "error" => %{"code" => -32_602}}}
+    end
+
+    assert :sys.get_state(server).sessions == %{}
+    assert Scripted.requests(provider) == []
+  end
+
+  test "session listing returns a bounded continuation and rejects invalid cursors", %{
+    tmp_dir: dir
+  } do
+    {server, _provider, store} = connect(dir, [])
+
+    for n <- 1..51 do
+      at = DateTime.add(~U[2026-01-01 00:00:00Z], n, :second)
+      id = String.pad_leading("#{n}", 3, "0")
+
+      :ok =
+        Store.append(store, id, [
+          Lemieux.Entry.new(:session, %{"cwd" => dir, "model" => "test:model"}, at: at),
+          Lemieux.Entry.new(:user, %{"text" => "message #{n}"}, at: at)
+        ])
+    end
+
+    request(server, 2, "session/list", %{"cwd" => dir})
+    assert_receive {:wire, %{"id" => 2, "result" => %{"sessions" => page, "nextCursor" => "50"}}}
+    assert length(page) == 50
+    request(server, 3, "session/list", %{"cwd" => dir, "cursor" => "50"})
+    assert_receive {:wire, %{"id" => 3, "result" => last}}
+    assert [%{"sessionId" => "001"}] = last["sessions"]
+    refute Map.has_key?(last, "nextCursor")
+    refute Enum.any?(page, &(&1["sessionId"] == "001"))
+
+    for invalid <- [
+          %{"cwd" => []},
+          %{"cursor" => 1},
+          %{"cursor" => "10001"},
+          %{"cursor" => "-1"},
+          %{"cursor" => "2suffix"}
+        ] do
+      request(server, 4, "session/list", invalid)
+      assert_receive {:wire, %{"id" => 4, "error" => %{"code" => -32_602}}}
+    end
+  end
+
+  test "an idle session rejects invalid commands and cross-workspace resumes", %{tmp_dir: dir} do
+    {server, provider, _store} = connect(dir, [])
+    id = open(server, dir)
+
+    for {method, params} <- [
+          {"session/cancel", %{}},
+          {"session/close", %{}},
+          {"session/resume", %{"cwd" => dir}},
+          {"session/prompt", %{"sessionId" => id, "prompt" => []}},
+          {"_lemieux/steer", %{"sessionId" => id, "text" => 0}},
+          {"_lemieux/fork", %{"sessionId" => id, "atSeq" => -1}},
+          {"_lemieux/configure", %{"sessionId" => id, "reasoningEffort" => "unknown"}},
+          {"session/resume", %{"sessionId" => id, "cwd" => Path.dirname(dir)}}
+        ] do
+      request(server, 3, method, params)
+      assert_receive {:wire, %{"id" => 3, "error" => %{"code" => -32_602}}}
+    end
+
+    request(server, 4, "session/close", %{"sessionId" => id})
+    assert_receive {:wire, %{"id" => 4, "result" => %{}}}
+    request(server, 5, "session/resume", %{"sessionId" => id, "cwd" => Path.dirname(dir)})
+    assert_receive {:wire, %{"id" => 5, "error" => %{"code" => -32_602}}}
+
+    for method <- ["session/resume", "session/set_config_option"] do
+      request(server, 6, method, %{"sessionId" => "UNKNOWN", "cwd" => dir})
+      assert_receive {:wire, %{"id" => 6, "error" => %{"code" => -32_002}}}
+    end
+
+    assert Scripted.requests(provider) == []
+  end
+
+  test "a resource link becomes text and v2 resume advertises the durable idle state", %{
+    tmp_dir: dir
+  } do
+    {server, provider, store} = connect(dir, [Scripted.complete("read it")], 2)
+    id = open(server, dir)
+
+    request(server, 3, "session/prompt", %{
+      "sessionId" => id,
+      "prompt" => [
+        %{"type" => "text", "text" => "explain"},
+        %{"type" => "resource_link", "uri" => "file:///example", "name" => "file"}
+      ]
+    })
+
+    assert_receive {:wire, %{"id" => 3, "result" => %{"messageId" => _}}}
+    assert_receive {:wire, %{"params" => %{"update" => %{"state" => "idle"}}}}
+    assert {:ok, entries} = Store.read(store, id)
+
+    assert Enum.find(entries, &(&1.type == :user)).payload["text"] ==
+             "explain\nResource file: file:///example"
+
+    request(server, 4, "session/resume", %{"sessionId" => id, "cwd" => dir})
+    assert_receive {:wire, %{"params" => %{"update" => %{"state" => "idle"}}}}
+
+    assert_receive {:wire,
+                    %{
+                      "params" => %{
+                        "update" => %{
+                          "sessionUpdate" => "session_info_update",
+                          "updatedAt" => timestamp
+                        }
+                      }
+                    }}
+
+    assert {:ok, _, 0} = DateTime.from_iso8601(timestamp)
+    assert_receive {:wire, %{"id" => 4, "result" => %{"sessionId" => ^id}}}
+    assert length(Scripted.requests(provider)) == 1
+  end
+
+  test "cancellation notifications ignore unknown sessions and stop only the active turn", %{
+    tmp_dir: dir
+  } do
+    owner = self()
+
+    {server, provider, _store} =
+      connect(dir, [
+        fn _ ->
+          send(owner, :started)
+          [{:delay, 60_000}]
+        end
+      ])
+
+    id = open(server, dir)
+    prompt(server, id)
+    assert_receive :started
+    request(server, 4, "_lemieux/steer", %{"sessionId" => id, "text" => "check first"})
+    assert_receive {:wire, %{"id" => 4, "result" => %{}}}
+
+    for session <- ["UNKNOWN", id] do
+      Server.receive_message(server, %{
+        "jsonrpc" => "2.0",
+        "method" => "session/cancel",
+        "params" => %{"sessionId" => session}
+      })
+    end
+
+    assert_receive {:wire, %{"id" => 3, "result" => %{"stopReason" => "cancelled"}}}
+    assert length(Scripted.requests(provider)) == 1
+    refute_received {:wire, %{"id" => nil}}
   end
 end

@@ -2,9 +2,11 @@
 defmodule Lemieux.A2A.Bindings do
   @moduledoc false
 
+  @doc "Returns the fully qualified gRPC service name."
   @spec service() :: String.t()
   def service, do: "lf.a2a.v1.A2AService"
 
+  @doc "Lists the request and response bindings for each A2A operation."
   @spec operations() :: keyword()
   def operations do
     [
@@ -110,6 +112,7 @@ defmodule Lemieux.A2A.Bindings do
     ]
   end
 
+  @doc "Describes the protobuf fields for one message type."
   @spec fields(message :: module()) :: [tuple()]
   def fields(Lemieux.A2A.Proto.SendMessageConfiguration),
     do: [

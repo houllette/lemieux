@@ -13,6 +13,7 @@ defmodule Lemieux.CLI.Limits do
   # does: `export LMX_MAX_TURNS=` or a template's unfilled line used to be
   # refused as "requires a positive integer", so every command stopped
   # before it started over a limit nobody had set.
+  @doc "Resolves session and job limits from command flags and configuration."
   @spec parse(parsed :: keyword(), config :: Config.t()) ::
           {:ok, keyword()} | {:error, String.t()}
   def parse(parsed, config) do
@@ -54,6 +55,7 @@ defmodule Lemieux.CLI.Limits do
     end)
   end
 
+  @doc "Restores recorded limits unless the current invocation supplies a value."
   @spec restore(current :: keyword(), recorded :: map()) :: keyword()
   def restore(current, recorded) do
     recorded = get_in(recorded, ["harness_assembly", "limits"]) || %{}
@@ -76,6 +78,7 @@ defmodule Lemieux.CLI.Limits do
 
   # :job_limits contains independent ceilings. A present request count
   # says nothing about a missing dollar cap, including a zero-dollar cap.
+  @doc "Merges limits while preserving unspecified fields inside the job budget."
   @spec merge(defaults :: keyword(), current :: keyword()) :: keyword()
   def merge(defaults, current) do
     Keyword.merge(defaults, current, fn
@@ -87,6 +90,7 @@ defmodule Lemieux.CLI.Limits do
     end)
   end
 
+  @doc "Records effective limits in the harness assembly for subsequent resumes."
   @spec remember(harness :: Lemieux.Harness.t()) :: Lemieux.Harness.t()
   def remember(harness) do
     Lemieux.Harness.update_harness_context(harness, fn context ->

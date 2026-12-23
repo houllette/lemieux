@@ -12,6 +12,7 @@ defmodule Lemieux.Learning.Promotion.Guidance do
   alias Lemieux.Tool
   alias Lemieux.Tools
 
+  @doc "Checks whether the grant authorizes guidance in this context."
   @spec authorized?(grant :: map(), context :: map()) :: boolean()
   def authorized?(%{"description_tools" => []}, _context), do: true
 
@@ -24,6 +25,7 @@ defmodule Lemieux.Learning.Promotion.Guidance do
 
   def authorized?(_grant, _context), do: false
 
+  @doc "Prepares a guidance overlay for the requested base harness."
   @spec prepare(request :: map(), context :: map(), base :: Harness.t()) ::
           {:ok, Overlay.t(), map() | nil} | {:error, term()}
   def prepare(request, context, base) do
@@ -159,6 +161,7 @@ defmodule Lemieux.Learning.Promotion.Guidance do
     Overlay.from_map(Map.put(base, "sha256", Contract.digest(base)))
   end
 
+  @doc "Applies the prepared guidance overlay to the harness."
   @spec apply(base :: Harness.t(), overlay :: Overlay.t()) :: Harness.t()
   def apply(base, overlay) do
     harness =

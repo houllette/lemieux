@@ -22,6 +22,7 @@ defmodule Lemieux.CLI.Learning.AssetLane do
   alias Lemieux.Learning.Refinement
   alias Lemieux.Tool
 
+  @doc "Evaluates task-local assets and archives selected versions before activation."
   @spec run(config :: map(), details :: map(), attempt :: function(), choose :: function()) ::
           map()
   def run(config, details, attempt, choose) do

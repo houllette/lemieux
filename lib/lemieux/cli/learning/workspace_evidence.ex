@@ -11,6 +11,7 @@ defmodule Lemieux.CLI.Learning.WorkspaceEvidence do
   alias Lemieux.Benchmark.WorkspaceSnapshot
   alias Lemieux.Contract
 
+  @doc "Records the workspace evidence needed to compare the task against its source."
   @spec capture(source :: Path.t(), workspace :: Path.t()) :: map()
   def capture(source, workspace) do
     with {:ok, before} <- WorkspaceSnapshot.capture(source),

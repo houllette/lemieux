@@ -5,6 +5,7 @@ defmodule Lemieux.CLI.Learning.Command do
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Sanitize
 
+  @doc "Parses and dispatches the learning command and reports its exit status."
   @spec run(argv :: [String.t()], opts :: keyword()) :: :ok | {:error, pos_integer()}
   def run(argv, opts) do
     with {:ok, options} <- Options.parse(argv, command: :status),

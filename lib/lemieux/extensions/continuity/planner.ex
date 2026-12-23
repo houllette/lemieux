@@ -19,6 +19,7 @@ defmodule Lemieux.Extensions.Continuity.Planner do
 
   @namespace "continuity.recall"
 
+  @doc "Prepares a request using only the continuity evidence allowed by the policy."
   @spec prepare(request :: Request.t(), context :: map(), policy :: map()) ::
           {:ok, Request.t()} | {:deny, String.t()}
   def prepare(request, ctx, policy) do

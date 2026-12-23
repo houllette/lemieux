@@ -47,6 +47,25 @@ defmodule Lemieux.Session.State.Compaction do
             verify_room?: false,
             context_recovery_attempted?: false,
             context_recovery_reason: nil
+
+  @type t :: %__MODULE__{
+          strategy: {module(), term()} | nil,
+          auto_compaction?: boolean(),
+          window_cap: pos_integer() | nil,
+          preflight_attempted?: boolean(),
+          keep_recent_tokens: non_neg_integer() | nil,
+          summary_model: String.t() | nil,
+          summary_params: keyword(),
+          summary_max_bytes: pos_integer(),
+          price_tiers: map() | :auto | nil,
+          price_expected_output_tokens: non_neg_integer(),
+          price_minimum_savings_usd: number(),
+          compacting: map() | nil,
+          failures: non_neg_integer(),
+          retry_at: non_neg_integer() | nil,
+          verify_room?: boolean(),
+          context_recovery_attempted?: boolean()
+        }
 end
 
 defmodule Lemieux.Session.State.Wave do
@@ -67,6 +86,19 @@ defmodule Lemieux.Session.State.Wave do
             repeats: 0,
             recent_calls: [],
             review_until: nil
+
+  @type t :: %__MODULE__{
+          tool_tasks: map(),
+          tool_scopes: map(),
+          tool_results: map(),
+          tool_receipts: map(),
+          tool_order: list(),
+          tool_batches: [list()],
+          last_wave: term(),
+          repeats: non_neg_integer(),
+          recent_calls: list(),
+          review_until: integer() | nil
+        }
 end
 
 defmodule Lemieux.Session.State.Evidence do
@@ -86,6 +118,17 @@ defmodule Lemieux.Session.State.Evidence do
             current_run: nil,
             run_sequence: 0,
             last_run_evidence: nil
+
+  @type t :: %__MODULE__{
+          level: :full | :digests | :off,
+          harness_context: map(),
+          correlation_ids: map(),
+          evidence_artifacts: list(),
+          current_harness_snapshot: map() | nil,
+          current_run: map() | nil,
+          run_sequence: non_neg_integer(),
+          last_run_evidence: map() | nil
+        }
 end
 
 defmodule Lemieux.Session.State do
@@ -257,4 +300,32 @@ defmodule Lemieux.Session.State do
   ]
 
   defstruct @fields
+
+  @type t :: %__MODULE__{
+          id: String.t() | nil,
+          supervisor: atom(),
+          provider: Lemieux.Provider.t() | nil,
+          store: Lemieux.Store.t() | nil,
+          clock: Lemieux.Clock.t(),
+          model: String.t() | nil,
+          params: keyword(),
+          tools: [Lemieux.Tool.t()],
+          hooks: list(),
+          request_count: non_neg_integer(),
+          next_seq: non_neg_integer(),
+          reversed_entries: [Lemieux.Entry.t()],
+          recorded_config: map(),
+          compaction: Compaction.t(),
+          wave: Wave.t(),
+          evidence: Evidence.t(),
+          mcp_pending: map(),
+          mcp_ready?: boolean(),
+          mcp_waiters: list(),
+          mcp_connections: map(),
+          turns_taken: non_neg_integer(),
+          parked: map(),
+          subagent_groups: map(),
+          subagent_access: map(),
+          work_owner_monitors: map()
+        }
 end

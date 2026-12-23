@@ -3,9 +3,11 @@ defmodule Lemieux.RepositoryContext.Worker do
 
   # The guardian owns the worker's lifetime. Task.async_nolink alone leaves
   # work alive when a session cancels the tool that is awaiting it.
+  @doc "Runs repository work in a worker with a time limit."
   @spec run(work :: (-> term()), timeout_ms :: pos_integer()) :: {:ok, term()} | {:error, atom()}
   def run(work, timeout_ms), do: run(work, timeout_ms, [])
 
+  @doc "Runs the bounded worker with the supplied process options."
   @spec run(work :: (-> term()), timeout_ms :: pos_integer(), opts :: keyword()) ::
           {:ok, term()} | {:error, atom()}
   def run(work, timeout_ms, opts) do

@@ -34,6 +34,7 @@ defmodule Lemieux.Session.Boot do
   # its guardian from inside the initializing child, before any host callback.
   # Guardian loss also covers acquisition timeout while the caller stays alive. This option
   # is live host authority and is never recorded or restored from transcripts.
+  @doc "Binds the session's lifetime to the supplied owner when present."
   @spec own_lifetime(owner :: pid() | nil) :: :ok
   def own_lifetime(nil), do: :ok
 
@@ -53,6 +54,8 @@ defmodule Lemieux.Session.Boot do
     :ok
   end
 
+  @doc "Claims the transcript and builds session state before starting background work."
+  @spec boot(opts :: keyword()) :: {:ok, State.t(), {:continue, :connect_mcp}} | {:stop, term()}
   def boot(opts) do
     own_lifetime(Keyword.get(opts, :lifetime_owner))
     # OTP only calls terminate/2 for a supervisor shutdown when the child
@@ -336,6 +339,7 @@ defmodule Lemieux.Session.Boot do
     end
   end
 
+  @doc "Builds the session context made available to contribution sources."
   @spec contribution_context(state :: map()) :: map()
   def contribution_context(state),
     do: %{environment: state.environment, cwd: state.cwd, session_id: state.id}
@@ -348,6 +352,9 @@ defmodule Lemieux.Session.Boot do
     end
   end
 
+  @doc "Connects MCP servers and records the effective session configuration after boot."
+  @spec continue_with(continuation :: :connect_mcp | :record_config, state :: State.t()) ::
+          {:noreply, State.t()} | {:noreply, State.t(), {:continue, :record_config}}
   def continue_with(:connect_mcp, %{mcp_servers: []} = state),
     do: {:noreply, %{state | mcp_ready?: true}, {:continue, :record_config}}
 

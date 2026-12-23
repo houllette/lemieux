@@ -7,11 +7,13 @@ defmodule Lemieux.Benchmark.WorkspaceSnapshot do
 
   @type format :: :contents | :file_modes
 
+  @doc "Records a workspace in the requested comparison format."
   @spec capture(root :: Path.t(), format()) :: {:ok, t()} | {:error, term()}
   def capture(root, format \\ :contents) when is_binary(root), do: walk({root, format}, "", %{})
 
   # A control must only receive the inputs covered by its snapshot. In
   # particular, an unchecked dependency or Git hook must not decide its result.
+  @doc "Copies the review fixture into the benchmark workspace."
   @spec copy_review_fixture(source :: Path.t(), destination :: Path.t()) :: :ok | {:error, term()}
   def copy_review_fixture(source, destination) do
     with {:ok, names} <- File.ls(source),
@@ -33,6 +35,7 @@ defmodule Lemieux.Benchmark.WorkspaceSnapshot do
     end
   end
 
+  @doc "Computes a deterministic fingerprint of a workspace snapshot."
   @spec digest(snapshot :: t()) :: String.t()
   def digest(snapshot) when is_map(snapshot) do
     snapshot
@@ -41,6 +44,7 @@ defmodule Lemieux.Benchmark.WorkspaceSnapshot do
     |> Lemieux.Contract.sha256()
   end
 
+  @doc "Lists paths whose recorded state differs between the two snapshots."
   @spec changed(before :: t(), after_snapshot :: t()) :: [String.t()]
   def changed(before, after_snapshot) when is_map(before) and is_map(after_snapshot) do
     before

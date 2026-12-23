@@ -8,6 +8,7 @@ defmodule Lemieux.Learning.Proposer.Experience do
   alias Lemieux.Learning.Experience.Retrieval
   alias Lemieux.Learning.Experience.Retrieval.Evidence
 
+  @doc "Prepares the experience evidence available to a proposal."
   @spec prepare(plan :: Plan.t(), context :: map()) :: {:ok, map()} | {:error, term()}
   def prepare(plan, %{experience: configure} = context) when is_function(configure, 1) do
     case configure.(context) do
@@ -48,6 +49,7 @@ defmodule Lemieux.Learning.Proposer.Experience do
 
   def prepare(_plan, context), do: {:ok, context}
 
+  @doc "Validates a candidate profile against the parent and experience manifest."
   @spec validate(
           context :: map(),
           parent :: map(),
@@ -75,10 +77,12 @@ defmodule Lemieux.Learning.Proposer.Experience do
 
   def validate(_context, _parent, _profile, _manifest, validation), do: validation
 
+  @doc "Returns the proposal's recorded experience facts when available."
   @spec facts(context :: map()) :: map() | nil
   def facts(%{retrieved_experience: result}), do: result.receipt
   def facts(_context), do: nil
 
+  @doc "Lists the experience cases represented in this context."
   @spec cases(context :: map()) :: [String.t()]
   def cases(%{retrieved_experience: %{exposure: %{source_case_ids: cases}}}), do: cases
   def cases(_context), do: []

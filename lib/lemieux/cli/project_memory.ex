@@ -12,6 +12,7 @@ defmodule Lemieux.CLI.ProjectMemory do
   @max_bytes 512
   @read [:read, :search, :fetch, :references]
 
+  @doc "Persists the project scope and enrollment choice."
   @spec configure(directory :: Path.t(), enabled :: boolean()) :: {:ok, map()} | {:error, term()}
   def configure(directory, enabled) do
     with :ok <- Project.directory(directory, true) do
@@ -70,6 +71,7 @@ defmodule Lemieux.CLI.ProjectMemory do
          do: {:ok, status(policy)}
   end
 
+  @doc "Loads the active policy for a project, returning `:off` when unenrolled."
   @spec enrollment(directory :: Path.t()) :: {:ok, map()} | :off | {:error, term()}
   def enrollment(directory) do
     case load(directory) do
@@ -80,6 +82,7 @@ defmodule Lemieux.CLI.ProjectMemory do
     end
   end
 
+  @doc "Loads the recorded policy for an explicit operator request."
   @spec operator(directory :: Path.t()) :: {:ok, map()} | :off | {:error, term()}
   def operator(directory) do
     case load(directory) do
@@ -89,6 +92,7 @@ defmodule Lemieux.CLI.ProjectMemory do
     end
   end
 
+  @doc "Returns the enabled flag and scope for display."
   @spec status(policy :: map()) :: map()
   def status(policy), do: %{"enabled" => policy.enabled, "scope" => policy.scope}
 
@@ -111,12 +115,14 @@ defmodule Lemieux.CLI.ProjectMemory do
     end
   end
 
+  @doc "Checks whether an issued policy still matches the stored enrollment."
   @spec current?(policy :: map()) :: boolean()
   def current?(policy) do
     (policy.operator or policy.enabled) and
       load(policy.directory) == {:ok, %{policy | operator: false}}
   end
 
+  @doc "Builds a memory handle for decisions in this project's scope."
   @spec decisions(policy :: map()) :: Lemieux.Memory.t()
   def decisions(policy) do
     grant = Lemieux.Memory.local({:project, policy.directory}, policy.scope, :read_only)
@@ -124,6 +130,7 @@ defmodule Lemieux.CLI.ProjectMemory do
     %{grant | authorize: authorize}
   end
 
+  @doc "Issues episode access for a role and the requested embedding permission."
   @spec grant(policy :: map(), role :: :read | :capture | :operator, embed? :: boolean()) ::
           {:ok, Episodes.t()} | {:error, term()}
   def grant(policy, role, embed? \\ false) do
@@ -149,6 +156,7 @@ defmodule Lemieux.CLI.ProjectMemory do
   defp permitted?(:capture, action, _), do: action == :put
   defp permitted?(:operator, _, _), do: true
 
+  @doc "Prunes stored project history under the current policy."
   @spec prune(directory :: Path.t()) :: :ok | {:error, term()}
   def prune(directory) do
     case operator(directory) do
@@ -158,11 +166,13 @@ defmodule Lemieux.CLI.ProjectMemory do
     end
   end
 
+  @doc "Lists project memory entries visible to the operator."
   @spec list(directory :: Path.t()) :: {:ok, [map()]} | {:error, term()}
   def list(directory) do
     with {:ok, pins, _} <- inventory(directory), do: {:ok, Enum.map(pins, &reference/1)}
   end
 
+  @doc "Summarizes stored project memory counts."
   @spec counts(directory :: Path.t()) :: {:ok, map()} | {:error, term()}
   def counts(directory) do
     with {:ok, pins, info} <- inventory(directory),
@@ -184,6 +194,7 @@ defmodule Lemieux.CLI.ProjectMemory do
     end
   end
 
+  @doc "Searches the project's authorized memory for the supplied text."
   @spec search(directory :: Path.t(), query :: String.t(), opts :: keyword()) ::
           {:ok, [map()]} | {:error, term()}
   def search(directory, query, opts \\ []) do
@@ -198,6 +209,7 @@ defmodule Lemieux.CLI.ProjectMemory do
     end
   end
 
+  @doc "Applies an operator action to the specified memory key."
   @spec manage(directory :: Path.t(), key :: String.t(), action :: tuple()) ::
           {:ok, map()} | {:error, term()}
   def manage(directory, "@" <> id, action) do
@@ -211,6 +223,7 @@ defmodule Lemieux.CLI.ProjectMemory do
   # The interactive operator must retain the session's original epoch.
   # Resolving a fresh operator by path here could silently authorize a
   # review that began before another terminal disabled and re-enabled it.
+  @doc "Applies a change under the current policy, rejecting stale authority."
   @spec edit_current(policy :: map(), action :: tuple()) :: {:ok, map()} | {:error, term()}
   def edit_current(policy, action) do
     case elem(action, 2) do
@@ -316,6 +329,7 @@ defmodule Lemieux.CLI.ProjectMemory do
     end
   end
 
+  @doc "Builds an addressable episode reference with source and revision information."
   @spec reference(row :: map()) :: map()
   def reference(row) do
     row

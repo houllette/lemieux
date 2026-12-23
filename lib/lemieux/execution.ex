@@ -20,7 +20,9 @@ defmodule Lemieux.Execution do
   alias Lemieux.Usage
 
   @type t :: {module(), term()} | nil
+  @doc "Records a pending effect and returns the token used to settle it."
   @callback start(state :: term(), effect :: map()) :: {:ok, term()} | {:error, term()}
+  @doc "Records the outcome for the token issued when the effect started."
   @callback finish(state :: term(), token :: term(), result :: map()) :: :ok
 
   @doc "Records an effect before dispatch; a refusal has no effect."

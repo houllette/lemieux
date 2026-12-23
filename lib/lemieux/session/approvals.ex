@@ -10,19 +10,34 @@ defmodule Lemieux.Session.Approvals do
   alias Lemieux.Session.Core
   alias Lemieux.Session.Prompts
   alias Lemieux.Session.Questions
+  alias Lemieux.Session.State
   alias Lemieux.Session.ToolWave
 
+  @doc "Selects the subscriber event for a pending approval or question."
+  @spec announcement(kind :: :approval | :question) :: :tool_approval | :question
   def announcement(:approval), do: :tool_approval
   def announcement(:question), do: :question
 
+  @doc "Converts a resolution into the waiting caller's reply."
+  @spec answer_for(resolution :: {:decision, term()} | {:answer, term()}) :: term()
   def answer_for({:decision, decision}), do: decision
   def answer_for({:answer, text}), do: {:ok, text}
 
+  @doc "Maps a decision or answer to its recorded status."
+  @spec resolution_status(resolution :: {:decision, term()} | {:answer, term()}) ::
+          :allowed | :rewritten | :denied | :answered
   def resolution_status({:decision, :allow}), do: :allowed
   def resolution_status({:decision, {:rewrite, _arguments}}), do: :rewritten
   def resolution_status({:decision, {:deny, _reason}}), do: :denied
   def resolution_status({:answer, _text}), do: :answered
 
+  @doc "Builds an approval record with the initial unknown resolver."
+  @spec approval_payload(
+          call_id :: String.t(),
+          kind :: atom(),
+          status :: atom(),
+          payload :: term()
+        ) :: map()
   def approval_payload(call_id, kind, status, payload) do
     %{
       "call_id" => call_id,
@@ -49,6 +64,7 @@ defmodule Lemieux.Session.Approvals do
   defp approval_detail(payload) when is_binary(payload), do: %{"text" => payload}
   defp approval_detail(_payload), do: %{}
 
+  @doc "Parks a caller until its approval or question has been resolved."
   @spec park(
           state :: map(),
           from :: GenServer.from(),
@@ -144,6 +160,7 @@ defmodule Lemieux.Session.Approvals do
         task.pid == caller
       end)
 
+  @doc "Finds the current scoped approval request for a call."
   @spec request_for(state :: map(), call_id :: String.t()) ::
           {:ok, Request.t()} | {:error, atom()}
   def request_for(state, call_id) do
@@ -154,6 +171,7 @@ defmodule Lemieux.Session.Approvals do
     end
   end
 
+  @doc "Resolves a waiting call through the legacy approval interface."
   @spec resolve_legacy(state :: map(), call_id :: String.t(), resolution :: term()) :: tuple()
   def resolve_legacy(state, call_id, resolution) do
     if match?(%{id: ^call_id}, state.deferred_question) and match?({:answer, _}, resolution) do
@@ -193,6 +211,7 @@ defmodule Lemieux.Session.Approvals do
   defp legacy_valid?(:question, {:answer, answer}), do: is_binary(answer) or is_map(answer)
   defp legacy_valid?(_kind, _invalid), do: false
 
+  @doc "Checks the scoped request and caller before applying a decision."
   @spec resolve_scoped(
           state :: map(),
           from :: GenServer.from(),
@@ -251,6 +270,7 @@ defmodule Lemieux.Session.Approvals do
     {:reply, :ok, state}
   end
 
+  @doc "Builds the transcript record for a pending call's resolution."
   @spec record(call_id :: String.t(), waiting :: map(), status :: atom(), payload :: term()) ::
           map()
   def record(call_id, %{request: %Request{} = request} = waiting, status, _payload) do
@@ -262,6 +282,7 @@ defmodule Lemieux.Session.Approvals do
   def record(call_id, waiting, status, payload),
     do: approval_payload(call_id, waiting.kind, status, payload)
 
+  @doc "Expires a pending approval only when the request identity still matches."
   @spec expire(state :: map(), call_id :: String.t(), request_id :: String.t()) :: tuple()
   def expire(state, call_id, request_id) do
     case state.parked[call_id] do
@@ -284,18 +305,27 @@ defmodule Lemieux.Session.Approvals do
     end
   end
 
+  @doc "Builds the timeout reply expected by an approval or question caller."
+  @spec timed_out(state :: State.t(), kind :: :approval | :question) ::
+          {:deny | :error, String.t()}
   def timed_out(state, :approval),
     do: {:deny, Messages.render(state.messages, :approval_timed_out, [state.approval_timeout])}
 
   def timed_out(state, :question),
     do: {:error, Messages.render(state.messages, :question_timed_out, [state.approval_timeout])}
 
+  @doc "Replies to the parked caller and resumes its tool clock."
+  @spec release(state :: State.t(), call_id :: String.t(), waiting :: map(), answer :: term()) ::
+          State.t()
   def release(state, call_id, waiting, answer) do
     cancel_timer(state, waiting.timer)
     GenServer.reply(waiting.from, answer)
     resume_tool_clock(state, Map.get(waiting, :clock_call_id, call_id))
   end
 
+  @doc "Schedules the waiting deadline unless the timeout is infinite."
+  @spec park_timer(state :: State.t(), timeout :: timeout(), message :: term()) ::
+          reference() | nil
   def park_timer(_state, :infinity, _call_id), do: nil
 
   def park_timer(state, timeout, message),
@@ -304,6 +334,13 @@ defmodule Lemieux.Session.Approvals do
   # A tool's deadline carries when it falls due, because the clock cannot say
   # how much of a cancelled timer was left, and a parked call's deadline is
   # held as exactly that.
+  @doc "Starts a tool timer with a token and an absolute deadline for later pauses."
+  @spec tool_timer(
+          state :: State.t(),
+          ref :: reference(),
+          timeout_ms :: non_neg_integer(),
+          delay_ms :: non_neg_integer()
+        ) :: {:timer, reference(), integer(), reference()}
   def tool_timer(state, ref, timeout_ms, delay_ms) do
     token = make_ref()
     due = Clock.now_ms(state.clock) + delay_ms
@@ -314,6 +351,8 @@ defmodule Lemieux.Session.Approvals do
     {:timer, timer, due, token}
   end
 
+  @doc "Cancels a live wait or tool timer, ignoring paused or absent timers."
+  @spec cancel_timer(state :: State.t(), timer :: reference() | tuple() | nil) :: :ok
   def cancel_timer(state, {:timer, timer, _due, _token}), do: Clock.cancel(state.clock, timer)
   def cancel_timer(state, timer) when is_reference(timer), do: Clock.cancel(state.clock, timer)
   def cancel_timer(_state, _timer), do: :ok
@@ -322,6 +361,8 @@ defmodule Lemieux.Session.Approvals do
   # again from there when the call is released. A timer that had already fired
   # cannot be held: its message is on its way, and the call times out as it
   # would have.
+  @doc "Preserves the remaining tool allowance while its caller waits for a decision."
+  @spec pause_tool_clock(state :: State.t(), call_id :: String.t()) :: State.t()
   def pause_tool_clock(state, call_id) do
     case tool_task_for(state, call_id) do
       {ref, {task, call, stream_ref, started, {:timer, timer, due, _token}, descriptor}} ->

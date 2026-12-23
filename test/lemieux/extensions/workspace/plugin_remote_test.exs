@@ -321,6 +321,120 @@ defmodule Lemieux.Extensions.Workspace.PluginRemoteTest do
     end
   end
 
+  test "a subdirectory checkout stays inside its cached repository", %{tmp_dir: dir} do
+    repo = Path.join(dir, "repository")
+    skill(Path.join(repo, "sub"), "review")
+    File.ln_s!("../../outside", Path.join(repo, "escape"))
+    commit(repo, "nested plugin")
+    opts = [cache_dir: Path.join(dir, "cache")]
+    source = %{"source" => "git-subdir", "url" => "file://" <> repo, "path" => "sub"}
+    assert {:ok, path, []} = Remote.plugin(source, opts)
+    assert File.regular?(Path.join(path, "skills/review/SKILL.md"))
+
+    for relative <- ["/root", "..", "sub/../../outside", ".", "escape"] do
+      assert {:error, reason} = Remote.plugin(%{source | "path" => relative}, opts)
+      assert reason =~ "unsafe subdirectory" or reason =~ "escapes its repository"
+    end
+  end
+
+  test "invalid sources, empty catalogs and oversized responses cannot populate a cache", %{
+    tmp_dir: dir
+  } do
+    cache = Path.join(dir, "cache")
+
+    for {source, message} <- [
+          {%{"source" => "github", "repo" => "invalid"}, "invalid GitHub"},
+          {%{"source" => "tar"}, "not supported"},
+          {nil, "invalid source"}
+        ] do
+      assert {:error, reason} = Remote.plugin(source, cache_dir: cache)
+      assert reason =~ message
+    end
+
+    assert {:error, "could not read marketplace " <> _} =
+             Remote.marketplace(Path.join(dir, "absent.json"))
+
+    for {response, message} <- [
+          {{:ok, 200, :binary.copy("x", 2_000_001)}, "larger than"},
+          {:invalid, "invalid result"}
+        ] do
+      assert {:error, reason} =
+               Remote.marketplace("https://example.invalid/index.json",
+                 cache_dir: cache,
+                 get: fn _ -> response end
+               )
+
+      assert reason =~ message
+    end
+
+    refute File.exists?(cache)
+  end
+
+  test "shorthand URLs choose the requested ref and failed clones redact credentials", %{
+    tmp_dir: dir
+  } do
+    git = fn args ->
+      send(self(), {:attempt, args})
+      {"unavailable", 1}
+    end
+
+    opts = [cache_dir: dir, git: git]
+
+    for {source, branch} <- [{"org/repo", []}, {"org/repo@release", ["--branch", "release"]}] do
+      assert {:error, _} = Remote.marketplace(source, opts)
+      assert_received {:attempt, args}
+
+      assert Enum.drop(args, -1) ==
+               ["clone", "--depth", "1"] ++ branch ++ ["--", "https://github.com/org/repo.git"]
+    end
+
+    assert {:error, message} =
+             Remote.plugin(
+               %{"source" => "url", "url" => "https://user:private@example.invalid/plugin.git"},
+               opts
+             )
+
+    assert message =~ "example.invalid"
+    refute message =~ "user:private"
+  end
+
+  test "a checkout whose revision cannot be verified is discarded", %{tmp_dir: dir} do
+    pin = String.duplicate("a", 40)
+    source = %{"source" => "github", "repo" => "org/repo", "sha" => pin}
+
+    git = fn
+      ["clone" | args] ->
+        assert "https://github.com/org/repo.git" in args
+        File.mkdir_p!(List.last(args))
+        {"", 0}
+
+      ["-C", path, "rev-parse", "HEAD"] ->
+        if File.exists?(Path.join(path, "fetched")),
+          do: {String.duplicate("b", 40), 0},
+          else: {"missing", 1}
+
+      ["-C", path, "fetch", "--depth", "1", "origin", ^pin] ->
+        File.touch!(Path.join(path, "fetched"))
+        {"", 0}
+
+      ["-C", _, "checkout", "--quiet", "--detach", ^pin] ->
+        {"", 0}
+    end
+
+    assert {:error, reason} = Remote.plugin(source, cache_dir: dir, git: git)
+    assert reason =~ "expected pinned sha #{pin}"
+    assert File.ls!(dir) == []
+
+    marker = Path.join(dir, "file")
+    File.touch!(marker)
+
+    assert {:error, "could not create plugin cache " <> _} =
+             Remote.plugin(%{"source" => "git-subdir", "url" => "org/repo", "path" => "sub"},
+               cache_dir: marker,
+               git: git
+             )
+  end
+
   defp remote_catalog(tmp_dir) do
     repository = Path.join(tmp_dir, "remote-marketplace")
     skill(Path.join(repository, "plugins/quality"), "review")

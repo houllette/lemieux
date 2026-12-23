@@ -50,6 +50,22 @@ defmodule Lemieux.CLITasksTest do
     }
   end
 
+  test "invalid deadlines and disconnected sessions cannot register or steer tasks", ctx do
+    for invalid <- ["later", "0", "1h", "43201"] do
+      assert {:error, :invalid_deadline} =
+               Tasks.add(ctx.session, "github", %{"minutes" => invalid}, false)
+    end
+
+    assert {:ok, %{rows: []}} = Tasks.snapshot(ctx.session)
+    assert Scripted.requests(ctx.provider) == []
+
+    task = Task.async(fn -> :ok end)
+    assert :ok = Task.await(task)
+    assert {:error, :session_disconnected} = Tasks.action(task.pid, "missing", :cancel)
+    assert {:error, :session_disconnected} = Tasks.steer(task.pid, "missing", "more")
+    assert {:error, :session_disconnected} = Tasks.add(task.pid, "github", %{}, false)
+  end
+
   test "an unfinished plan yields after automatic tracking and continuation runs once by default",
        ctx do
     provider =
@@ -205,6 +221,8 @@ defmodule Lemieux.CLITasksTest do
     assert_receive {:lemieux, _, {:finished, :stop}}
     assert {:ok, %{rows: [row]}} = Tasks.snapshot(ctx.session)
     assert row.running? and row.watching?
+    assert {:error, :running} = Tasks.action(ctx.session, row.id, :clear)
+    assert {:error, :not_an_agent} = Tasks.steer(ctx.session, row.id, "more")
     assert row.follow_up?
     assert row.label == "printf READY; sleep 60"
     assert is_binary(row.name)
@@ -233,6 +251,7 @@ defmodule Lemieux.CLITasksTest do
     assert {:ok, %{rows: [cancelled]}} = Tasks.snapshot(ctx.session, row.id)
     assert cancelled.status == "cancelled"
     refute cancelled.watching?
+    assert {:error, :already_finished} = Tasks.action(ctx.session, row.id, :watch)
     assert :ok = Tasks.action(ctx.session, row.id, :clear)
     assert {:ok, %{detail: %{logs: ""}}} = Tasks.snapshot(ctx.session, row.id)
     assert length(Scripted.requests(ctx.provider)) == 2

@@ -10,6 +10,7 @@ defmodule Lemieux.CLI.Learning.Delivery do
   alias Lemieux.Contract
   alias Lemieux.RequestSnapshot
 
+  @doc "Renders selected notes for inclusion in a request."
   @spec text(notes :: [map()]) :: String.t()
   def text([]), do: ""
 
@@ -19,6 +20,7 @@ defmodule Lemieux.CLI.Learning.Delivery do
       "\nCheck applicability against current files and policy. No persistent change is qualified."
   end
 
+  @doc "Records the intended notes and base text for one request."
   @spec prepare(request_id :: String.t(), base :: String.t(), notes :: [map()]) :: map()
   def prepare(request_id, base, notes) do
     added = text(notes)
@@ -40,6 +42,7 @@ defmodule Lemieux.CLI.Learning.Delivery do
 
   defp guidance?(_note), do: false
 
+  @doc "Compares the delivery receipt with the recorded request entries."
   @spec verify(receipt :: map(), entries :: [Lemieux.Entry.t()]) :: map()
   def verify(receipt, entries) do
     id = receipt["request_id"]

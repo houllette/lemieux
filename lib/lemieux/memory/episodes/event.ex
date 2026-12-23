@@ -8,6 +8,7 @@ defmodule Lemieux.Memory.Episodes.Event do
   @span_fields [:kind, :excerpt, :range, :locator, :workspace_revision]
   @kinds [:decision, :dialogue, :observation, :outcome]
 
+  @doc "Builds a validated episode event from policy, attributes and source entries."
   @spec build(policy :: map(), attrs :: map(), sources :: list()) ::
           {:ok, map()} | {:error, :invalid_episode}
   def build(policy, %{id: id} = attrs, sources) when length(sources) in 1..8 do
@@ -100,6 +101,7 @@ defmodule Lemieux.Memory.Episodes.Event do
 
   defp source(_, _), do: nil
 
+  @doc "Checks whether the policy permits capturing a transcript entry."
   @spec eligible?(entry :: Entry.t(), policy :: map()) :: boolean()
   def eligible?(entry, policy) do
     original?(entry, policy.tools) and (not policy.external or canonical?(entry))
@@ -157,17 +159,21 @@ defmodule Lemieux.Memory.Episodes.Event do
     end
   end
 
+  @doc "Checks an episode identifier against the supported format."
   @spec id?(value :: term()) :: boolean()
   def id?(s),
     do: is_binary(s) and byte_size(s) in 1..256 and String.valid?(s) and String.trim(s) != ""
 
+  @doc "Accepts an absent identifier or a valid episode identifier."
   @spec optional_id?(value :: term()) :: boolean()
   def optional_id?(s), do: is_nil(s) or id?(s)
 
+  @doc "Checks the representation of an episode digest."
   @spec digest?(value :: term()) :: boolean()
   def digest?(s),
     do: is_binary(s) and byte_size(s) == 64 and Regex.match?(~r/\A[a-f0-9]{64}\z/, s)
 
+  @doc "Validates a collection of episode identifiers."
   @spec ids?(values :: term()) :: boolean()
   def ids?(values) when length(values) <= 16,
     do: Enum.uniq(values) == values and Enum.all?(values, &id?/1)
@@ -179,6 +185,7 @@ defmodule Lemieux.Memory.Episodes.Event do
 
   defp digests?(_), do: false
 
+  @doc "Checks whether a value represents a supported timestamp in seconds."
   @spec seconds?(value :: term()) :: boolean()
   def seconds?(n), do: n in -62_167_219_200..253_402_300_799
 end

@@ -2,6 +2,7 @@ defmodule Lemieux.RepositoryContext.Reader do
   @moduledoc false
   alias Lemieux.Environment
 
+  @doc "Checks the format of a repository-relative path."
   @spec path?(path :: term()) :: boolean()
   def path?(path) when is_binary(path) and byte_size(path) in 1..1_024 do
     String.valid?(path) and Path.type(path) == :relative and
@@ -12,9 +13,11 @@ defmodule Lemieux.RepositoryContext.Reader do
 
   def path?(_path), do: false
 
+  @doc "Checks whether the repository policy permits the requested path."
   @spec allowed?(repo :: map(), context :: map(), path :: term()) :: boolean()
   def allowed?(repo, context, path), do: match?({:ok, _, _, _}, authorize(repo, context, path))
 
+  @doc "Reads an allowed path subject to the byte limit."
   @spec read(repo :: map(), context :: map(), path :: String.t(), max_bytes :: pos_integer()) ::
           {:ok, binary()} | {:error, term()}
   def read(repo, context, path, max_bytes) do
@@ -66,6 +69,7 @@ defmodule Lemieux.RepositoryContext.Reader do
     end
   end
 
+  @doc "Collects a stream without exceeding the byte allowance."
   @spec bounded(stream :: Enumerable.t(), max_bytes :: pos_integer()) ::
           {:ok, binary()} | {:error, atom()}
   def bounded(stream, max_bytes) do
@@ -81,6 +85,7 @@ defmodule Lemieux.RepositoryContext.Reader do
     end
   end
 
+  @doc "Computes the content digest used by repository evidence."
   @spec digest(bytes :: binary()) :: String.t()
   def digest(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
 end

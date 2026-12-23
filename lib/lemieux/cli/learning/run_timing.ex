@@ -1,6 +1,7 @@
 defmodule Lemieux.CLI.Learning.RunTiming do
   @moduledoc false
 
+  @doc "Runs an operation and reports its phase duration when a collector is present."
   @spec measure(collector :: pid() | nil, phase :: String.t(), operation :: (-> result)) :: result
         when result: var
   def measure(nil, _phase, operation), do: operation.()

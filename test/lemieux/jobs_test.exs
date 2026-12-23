@@ -517,6 +517,81 @@ defmodule Lemieux.JobsTest do
     GenServer.stop(rebuilt)
   end
 
+  test "queued jobs retain their schedule and fresh host authorization after restart", context do
+    provider = Scripted.new([])
+    {:ok, manager} = host(context, provider)
+    later = DateTime.utc_now() |> DateTime.add(3600) |> DateTime.to_iso8601()
+    {:ok, %{"id" => id}} = Jobs.submit(manager, intent(context, [{"run_at", later}]), :owner)
+    GenServer.stop(manager)
+
+    {:ok, restored} = host(context, provider, max_pending: 1, max_subscribers: 1)
+    assert {:ok, [%{"id" => ^id, "status" => "queued"}]} = Jobs.list(restored, nil, :owner)
+    assert {:error, :queue_full} = Jobs.submit(restored, intent(context), :owner)
+    assert {:error, :invalid_subscriber} = Jobs.attach(restored, id, :not_a_pid, :owner)
+    assert {:ok, snapshot} = Jobs.attach(restored, id, self(), :owner)
+    assert {:ok, ^snapshot} = Jobs.attach(restored, id, self(), :owner)
+    assert :ok = Jobs.detach(restored, id)
+    assert :ok = Jobs.detach(restored, id)
+
+    assert {:error, :unauthorized} = Jobs.list(restored)
+    assert {:error, :unauthorized} = Jobs.effects(restored, id)
+    assert {:error, :unauthorized} = Jobs.recover(restored, id)
+    assert {:error, :unauthorized} = Jobs.answer(restored, id, "old", "s", "c", "answer")
+    assert {:error, :unauthorized} = Jobs.resolve(restored, id, "old", "s", "c", :allow)
+    assert {:error, :unauthorized} = Jobs.reconcile(restored, id, "budget", %{})
+    assert {:error, :unauthorized} = Jobs.cancel(restored, id)
+    assert {:error, :invalid_job_id} = Jobs.get(restored, nil, :owner)
+
+    assert {:error, :invalid_cursor} =
+             Jobs.effects(restored, id, String.duplicate("a", 201), :owner)
+
+    assert {:ok, %{"status" => "queued"}} = Jobs.get(restored, id, :owner)
+    assert :ok = Jobs.cancel(restored, id, :owner)
+    assert :ok = Jobs.cancel(restored, id, :owner)
+    assert {:error, :stale_or_stopped_job} = Jobs.start({restored, id, "old"}, %{})
+    assert {:error, :stale_receipt} = Jobs.finish({restored, id, "old"}, "late", %{})
+    assert {:ok, []} = Jobs.effects(restored, id, nil, :owner)
+    assert {:ok, %{"status" => "cancelled"}} = Jobs.get(restored, id, :owner)
+    assert Scripted.requests(provider) == []
+    GenServer.stop(restored)
+  end
+
+  test "bad host factory results block only that job and release the worker slot", context do
+    provider = Scripted.new([])
+    owner = self()
+
+    factory = fn job ->
+      send(owner, {:preparing, self(), job["id"]})
+
+      receive do
+        {:return, result} -> result
+      after
+        60_000 -> {:error, :fixture_expired}
+      end
+    end
+
+    {:ok, manager} = host(context, provider, factory: factory, max_active: 1)
+
+    for {result, reason} <- [
+          {{:error, :host_busy}, ":host_busy"},
+          {:unexpected, ":invalid_factory_result"},
+          {{:ok, %{}}, ":invalid_factory_options"}
+        ] do
+      assert {:ok, %{"id" => id}} = Jobs.submit(manager, intent(context), :owner)
+      assert_receive {:preparing, worker, ^id}
+      assert {:ok, _} = Jobs.attach(manager, id, self(), :owner)
+      send(worker, {:return, result})
+
+      assert_receive {:lemieux_job, ^id,
+                      {:status, %{"status" => "blocked", "failure" => ^reason}}}
+
+      assert {:ok, []} = Jobs.effects(manager, id, nil, :owner)
+    end
+
+    assert Scripted.requests(provider) == []
+    GenServer.stop(manager)
+  end
+
   test "queue bounds, scheduling and admission persist without dispatch", context do
     provider = Scripted.new([])
     {:ok, manager} = host(context, provider, max_pending: 1)

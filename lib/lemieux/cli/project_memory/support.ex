@@ -13,6 +13,7 @@ defmodule Lemieux.CLI.ProjectMemory.Support do
   # Preserve the old word threshold as a minimum, including its veto on
   # competing matches. Two matching nouns alone cannot justify dropping
   # the word that specified the requested fact (for example "encrypted").
+  @doc "Chooses supporting evidence from documents visible to the caller."
   @spec choose(documents :: list(), query :: map(), visible :: MapSet.t()) :: term()
   def choose(documents, query, visible) do
     rows = Enum.filter(documents, &(&1.words != [] and Terms.compatible?(query.words, &1.words)))

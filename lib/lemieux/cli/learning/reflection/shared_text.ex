@@ -19,12 +19,15 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedText do
   @maximum 8_388_608
   @minimum 128
 
+  @doc "Returns the wire identifier for shared text."
   @spec encoding() :: String.t()
   def encoding, do: @encoding
 
+  @doc "Returns the byte limit on reconstructed reflection text."
   @spec maximum_expanded_bytes() :: pos_integer()
   def maximum_expanded_bytes, do: @maximum
 
+  @doc "Replaces repeated text with references in the reflection record."
   @spec compact(record :: map()) :: map()
   def compact(record) do
     bytes = Contract.encode!(record)
@@ -78,6 +81,7 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedText do
     end
   end
 
+  @doc "Resolves text references while checking the expanded size."
   @spec expand(record :: map()) :: {:ok, map()} | {:error, atom()}
   def expand(
         %{

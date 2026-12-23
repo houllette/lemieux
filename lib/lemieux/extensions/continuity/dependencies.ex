@@ -9,6 +9,7 @@ defmodule Lemieux.Extensions.Continuity.Dependencies do
   alias Lemieux.Memory.Episodes.Evidence
   alias Lemieux.Session.Document
 
+  @doc "Collects continuity dependencies from recent entries and captured sources."
   @spec collect(recent :: [Entry.t()], session_id :: String.t(), captured :: map()) ::
           {:ok, map()} | :error
   def collect(recent, id, captured) do
@@ -17,6 +18,7 @@ defmodule Lemieux.Extensions.Continuity.Dependencies do
     end
   end
 
+  @doc "Combines two sets of continuity references."
   @spec combine(left :: map(), right :: map()) :: map()
   def combine(left, right), do: Map.merge(left, right, fn _, a, b -> merge(a, b) end)
 
@@ -27,6 +29,7 @@ defmodule Lemieux.Extensions.Continuity.Dependencies do
   # The durable grant can retire one key without retiring all the others.
   # Recheck exact live revisions under that grant. An empty slot after a
   # withdrawal must still identify the affected original and its answers.
+  @doc "Adds the project claims that must be checked for this view."
   @spec project(refs :: map(), checks :: {Memory.t(), [map()]} | nil) :: map()
   def project(refs, nil), do: refs
 
@@ -37,6 +40,7 @@ defmodule Lemieux.Extensions.Continuity.Dependencies do
     end)
   end
 
+  @doc "Rechecks a project claim and withholds it when the source cannot be confirmed."
   @spec check_project(memory :: Memory.t(), claim :: map()) :: [map()] | :withheld
   def check_project(memory, %{"key" => key, "entry_id" => id} = claim) do
     with {:ok, [%{"entry_id" => ^id, "revision" => revision} = row]} <-
@@ -109,6 +113,7 @@ defmodule Lemieux.Extensions.Continuity.Dependencies do
   # assistant may echo it again in prose. Follow the request that actually
   # produced each answer. Matching words would miss paraphrases. Never treat
   # the derived answer itself as a new citation.
+  @doc "Links recent answers to their referenced sources under the current grant."
   @spec link_answers(
           recent :: [Entry.t()],
           refs :: map(),
@@ -231,6 +236,7 @@ defmodule Lemieux.Extensions.Continuity.Dependencies do
   defp from_summary(_, cut, summaries),
     do: Map.get(summaries, cut["request_id"], :withheld)
 
+  @doc "Resolves citations or withholds the result when a dependency is unavailable."
   @spec cited(refs :: map(), rows :: [map()]) :: [map()] | :withheld
   def cited(_, []), do: :withheld
 
@@ -243,6 +249,7 @@ defmodule Lemieux.Extensions.Continuity.Dependencies do
     end)
   end
 
+  @doc "Checks whether a reference is accounted for in the dependency set."
   @spec known?(refs :: map(), ref :: term()) :: boolean()
   def known?(refs, %{"kind" => "episode", "key" => key, "entry_id" => id} = ref),
     do: ref in List.wrap(refs[{:episode, key}]) or ref in List.wrap(refs[id])

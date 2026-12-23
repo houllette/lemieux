@@ -12,6 +12,7 @@ defmodule Lemieux.Extensions.Continuity.Delivery do
   # Selection can race a correction after the initial projection. Carry
   # only the affected pins on transient entries. A new winning source
   # cannot make an answer quoting the displaced source safe to send.
+  @doc "Marks the entry with the references and binding used for delivery."
   @spec mark(entry :: struct(), references :: term(), binding :: binary() | nil) :: struct()
   def mark(entry, refs, binding) when is_list(refs) and is_binary(binding) do
     pins = Enum.flat_map(refs, &pin/1)
@@ -31,6 +32,7 @@ defmodule Lemieux.Extensions.Continuity.Delivery do
   defp pin(%{"store" => "project"} = ref), do: [ref]
   defp pin(_), do: []
 
+  @doc "Confirms which memory references survived into the outgoing request."
   @spec confirm(request :: struct(), context :: map(), policy :: map()) :: struct()
   def confirm(request, ctx, policy) do
     checks =

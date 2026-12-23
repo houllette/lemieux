@@ -8,6 +8,7 @@ defmodule Lemieux.CLI.ProjectMemory.Indexer do
 
   # Only the CLI mounts this child, after the session actually started.
   # Preparation, explain and embedded supervisors leave no worker behind.
+  @doc "Starts indexing for the session when its settings allow it."
   @spec start(session :: pid(), opts :: keyword()) :: :ok
   def start(session, opts) do
     encoder = Enum.find_value(opts[:harness].tools || [], &configured/1)
@@ -25,6 +26,7 @@ defmodule Lemieux.CLI.ProjectMemory.Indexer do
   defp configured(%Tool{controls: %{encoder: %Encoder{} = encoder}}), do: encoder
   defp configured(_), do: nil
 
+  @doc "Looks up the runtime's indexer for one session."
   @spec find(runtime :: atom(), session :: pid()) :: {:ok, pid()} | :none
   def find(runtime, session) do
     case Registry.lookup(Sup.background_registry(runtime), {__MODULE__, session}) do
@@ -33,6 +35,7 @@ defmodule Lemieux.CLI.ProjectMemory.Indexer do
     end
   end
 
+  @doc "Notifies the session indexer of a source change."
   @spec changed(runtime :: atom(), session :: pid()) :: :ok
   def changed(runtime, session) do
     case find(runtime, session) do
@@ -44,6 +47,7 @@ defmodule Lemieux.CLI.ProjectMemory.Indexer do
   # The screen already dispatches command work outside the render loop.
   # Keep the caller waiting for a real result, while the indexer remains
   # responsive to cancellation and to the session going away.
+  @doc "Requests a rebuild or cancellation from the session indexer."
   @spec repair(runtime :: atom(), session :: pid(), action :: :reindex | :cancel) ::
           {:ok, map()} | {:error, term()}
   def repair(runtime, session, action) do
@@ -55,6 +59,7 @@ defmodule Lemieux.CLI.ProjectMemory.Indexer do
     :exit, {_, {GenServer, :call, _}} -> {:error, :cancelled}
   end
 
+  @doc "Starts the worker bound to a particular runtime, session and encoder."
   @spec start_link(job :: {atom(), pid(), Encoder.t()}) :: GenServer.on_start()
   def start_link({runtime, session, _} = job) do
     name = {:via, Registry, {Sup.background_registry(runtime), {__MODULE__, session}}}

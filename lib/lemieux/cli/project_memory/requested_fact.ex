@@ -32,6 +32,7 @@ defmodule Lemieux.CLI.ProjectMemory.RequestedFact do
   @schema ~r/\bschema\b/iu
   @shape ~r/\bschema\s+(?:is|has|contains|requires|includes|defines|uses)\s+\S+|(?:fields?|schema):\s+\S+|\{[^{}]+:[^{}]+\}/iu
 
+  @doc "Checks whether the approved source span supports the question."
   @spec supported?(row :: map(), question :: String.t()) :: boolean()
   def supported?(row, question) do
     literal = row["kind"] == "decision" and String.downcase(String.trim(question)) == row["key"]
@@ -66,6 +67,7 @@ defmodule Lemieux.CLI.ProjectMemory.RequestedFact do
 
   defp predicate?(_, _), do: false
 
+  @doc "Tests the quoted text for the particular fact the question asks for."
   @spec covered?(question :: String.t(), quote :: String.t()) :: boolean()
   def covered?(question, quote) do
     preserves_scope?(question, quote) and flags(question) -- flags(quote) == [] and
@@ -84,6 +86,7 @@ defmodule Lemieux.CLI.ProjectMemory.RequestedFact do
 
   # A format or a deadline can follow exactly the same preposition
   # as a destination. A path can itself include a format extension.
+  @doc "Recognizes a request for a location."
   @spec location?(text :: String.t()) :: boolean()
   def location?(text) do
     Regex.match?(@path, text) or
@@ -92,9 +95,11 @@ defmodule Lemieux.CLI.ProjectMemory.RequestedFact do
       end)
   end
 
+  @doc "Recognizes a request about the expected format."
   @spec format?(text :: String.t()) :: boolean()
   def format?(text), do: Regex.match?(@format, text)
 
+  @doc "Recognizes a request about a schedule."
   @spec scheduled?(text :: String.t()) :: boolean()
   def scheduled?(text), do: Regex.match?(@time, text) or Regex.match?(@date, text)
 

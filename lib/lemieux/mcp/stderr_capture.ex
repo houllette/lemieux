@@ -43,6 +43,19 @@ defmodule Lemieux.MCP.StderrCapture do
       dropping?: false,
       remaining: 16_384
     ]
+
+    @type t :: %__MODULE__{
+            socket: :gen_tcp.socket(),
+            port: :inet.port_number(),
+            token: binary(),
+            reader: pid(),
+            owner_ref: reference(),
+            server: String.t(),
+            secrets: [binary()],
+            buffer: binary(),
+            dropping?: boolean(),
+            remaining: non_neg_integer()
+          }
   end
 
   @budget 16_384

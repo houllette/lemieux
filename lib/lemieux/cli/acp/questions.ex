@@ -1,6 +1,7 @@
 defmodule Lemieux.CLI.ACP.Questions do
   @moduledoc false
 
+  @doc "Builds an ACP form request for a pending session question."
   @spec request(session_id :: String.t(), question :: map()) :: map()
   def request(session_id, question) do
     fields = fields(question)
@@ -25,6 +26,7 @@ defmodule Lemieux.CLI.ACP.Questions do
     }
   end
 
+  @doc "Converts the client's form response into an answer for the session."
   @spec answer(question :: map(), result :: term()) :: String.t() | map()
   def answer(question, %{"action" => "accept", "content" => content}) when is_map(content) do
     values = Enum.map(fields(question), fn {id, _field} -> content[id] end)

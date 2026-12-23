@@ -321,6 +321,18 @@ defmodule Lemieux.ExtensionWorkbenchTest do
     assert View.attempt(report, 1) =~ "timeout"
   end
 
+  test "browsing and correcting invalid input do not construct an agent", context do
+    input = "help\n\ncases\nvariants\nreports\ninspect\n\ncase\nfirst\n\n\n-1\nunknown\n"
+    output = capture_io(input, fn -> assert ExtensionWorkbench.run(context.config) == 0 end)
+    assert output =~ "first: first"
+    assert output =~ "workspace: #{context.task["cwd"]}"
+    assert output =~ "baseline (base baseline)"
+    assert output =~ "No runs yet"
+    assert output =~ "Action failed: :no_runs"
+    assert output =~ "Action failed: :positive_integer_required"
+    refute_received :factory_called
+  end
+
   test "operator curates a case, tunes a variant, compares and inspects a regression", context do
     input =
       Enum.join(

@@ -6,6 +6,7 @@ defmodule Lemieux.Extensions.Capture.Signals do
   @verification ~r/(?:\b(?:mix|npm|cargo|go|make)\s+(?:test|check)\b|\bpytest\b|tests\/run\.sh)/
   @correction ~r/\A\s*(?:no|wrong|that's not|undo|revert|not what I asked|you broke)(?![\w])/i
 
+  @doc "Detects verification signals from the transcript and configured commands."
   @spec detect(entries :: [Entry.t()], commands :: [String.t()]) :: [map()]
   def detect(entries, commands) do
     initial = %{

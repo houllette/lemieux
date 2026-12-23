@@ -9,6 +9,9 @@ defmodule Lemieux.Checkpoint.Effects do
   # Compare each call's own window. A turn-wide or HEAD-to-worktree diff
   # attributes the person's existing edits to the agent and rechecks read-only
   # commands. Unknown snapshots remain unknown, never an empty change list.
+  @doc """
+  Returns checkpoint effects keyed by call ID using each call's own before and after state.
+  """
   @spec read(session :: Path.t(), call_ids :: [String.t()]) :: map()
   def read(session, call_ids) do
     wanted = MapSet.new(call_ids)

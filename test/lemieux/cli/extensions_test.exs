@@ -402,6 +402,67 @@ defmodule Lemieux.CLI.ExtensionsTest do
     end
   end
 
+  describe "offline preflight" do
+    test "listing identifies broken manifests without executing their code", %{tmp_dir: root} do
+      a = Path.join(root, "a")
+      b = Path.join(root, "b")
+      c = Path.join(root, "c")
+      write_manifest(a, %{"module" => "A", "ebin" => ["ebin"], "versions" => nil})
+      write_manifest(b, %{"module" => 42, "name" => nil})
+      File.mkdir_p!(c)
+      File.write!(Path.join(c, "extension.json"), "[")
+
+      assert [
+               %{directory: ^a, kind: :ebin, status: {:error, versions}},
+               %{name: "b", module: nil, kind: :unknown, status: {:error, invalid}},
+               %{directory: ^c, status: {:error, malformed}}
+             ] = Extensions.list(root: root)
+
+      assert versions =~ "versions"
+      assert invalid =~ "name"
+      assert malformed =~ "JSON object"
+    end
+
+    test "validates script paths without running them and detects duplicate names and missing pins",
+         %{tmp_dir: root} do
+      for name <- ["one", "two"] do
+        dir = Path.join(root, name)
+        write_manifest(dir, %{"module" => "Audit", "script" => "audit.exs"})
+        File.write!(Path.join(dir, "audit.exs"), ~S(raise "preflight must not execute"))
+      end
+
+      assert :ok = Extensions.check_set([{:name, "one"}], root, %{})
+
+      assert {:error, conflict} =
+               Extensions.check_set([{:name, "one"}, {:name, "two"}], root, %{})
+
+      assert conflict =~ "Conflicting extension name audit"
+      assert {:error, name} = Extensions.check_set([{:name, "../one"}], root, %{})
+      assert name =~ "not an extension name"
+      assert {:error, missing} = Extensions.check_set([{:hex, %{"hex" => "audit"}}], root, %{})
+      assert missing =~ "lmx extension sync"
+    end
+
+    test "the last path component has to be a real file or directory of the declared kind",
+         %{tmp_dir: dir} do
+      File.mkdir!(Path.join(dir, "folder.exs"))
+      File.touch!(Path.join(dir, "file"))
+      File.ln_s!("file", Path.join(dir, "link.exs"))
+
+      for {loader, error} <- [
+            {%{"script" => "folder.exs"}, "must be a file"},
+            {%{"script" => "missing.exs"}, "enoent"},
+            {%{"script" => "link.exs"}, "symlink"},
+            {%{"ebin" => ["file"]}, "must be a directory"}
+          ] do
+        write_manifest(dir, Map.put(loader, "module", "Audit"))
+        assert {:error, reason} = Extensions.check_set([{:dir, dir}], dir, %{})
+        assert reason =~ error
+        assert reason =~ Path.join(dir, "extension.json")
+      end
+    end
+  end
+
   describe "selection by name" do
     test "config's extensions selects by name under the personal root", %{tmp_dir: tmp_dir} do
       root = Path.join(tmp_dir, "extensions")

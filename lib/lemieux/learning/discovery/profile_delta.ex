@@ -2,6 +2,7 @@ defmodule Lemieux.Learning.Discovery.ProfileDelta do
   @moduledoc false
   alias Lemieux.Learning.Discovery.Surface
 
+  @doc "Computes the supported changes between a parent and candidate profile."
   @spec changes(parent :: map(), candidate :: map()) :: {:ok, map()} | {:error, term()}
   def changes(parent, candidate) when is_map(parent) and is_map(candidate) do
     paths = Surface.changed_paths(parent, candidate)

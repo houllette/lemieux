@@ -53,6 +53,44 @@ defmodule Lemieux.TUI.ToolTextTest do
     assert Enum.all?(rows, &(String.length(text(&1)) <= 16))
   end
 
+  test "a replayed question retains its option numbers and ignores malformed fields" do
+    question = %{
+      call_id: "q",
+      question: "Where?",
+      instructions: "Choose one",
+      fields: [nil],
+      options: [nil, %{}, %{label: "Here", description: "This folder", preview: "/here"}]
+    }
+
+    assert [
+             {:tool_question, "q", "Where?\nChoose one"},
+             {:tool_option, "q", 3, "Here", "This folder\n/here"}
+           ] = ToolText.question_rows(question)
+
+    assert [{:tool_question, "q", _}] =
+             ToolText.question_rows(%{question | fields: "bad", options: "bad"})
+  end
+
+  test "each announcement prevents duplicates but an early answer cannot hide the question" do
+    for row <- [
+          {:tool_question, "id", "Continue?"},
+          {:tool_option, "id", 1, "Yes", nil},
+          {:todo_item, "id", "pending", "Check"},
+          {:tool_code, "id", :add, []},
+          {:tool_code, "id", :context, 1, []}
+        ] do
+      assert ToolText.row?(row)
+      assert ToolText.call_id(row) == "id"
+      assert ToolText.announced?([row], "id")
+      refute ToolText.announced?([row], "other")
+    end
+
+    answer = {:tool_answer, "id", "Yes"}
+    assert ToolText.call_id(answer) == "id"
+    assert ToolText.answer?(answer, "id")
+    refute ToolText.announced?([answer], "id")
+  end
+
   test "ask_user calls leave a compact receipt outside the question panel" do
     rows =
       ToolText.call(%{

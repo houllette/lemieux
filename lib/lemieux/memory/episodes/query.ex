@@ -16,6 +16,7 @@ defmodule Lemieux.Memory.Episodes.Query do
     kind: nil
   }
 
+  @doc "Normalizes the episode filters and requested result limit."
   @spec new(filters :: map(), options :: keyword(), limit :: pos_integer()) ::
           {:ok, map()} | {:error, :invalid_query}
   def new(%{relation: relation, subject: name} = route, options, limit) do
@@ -64,6 +65,7 @@ defmodule Lemieux.Memory.Episodes.Query do
   defp anchored?(q, :automatic), do: not is_nil(q.text || q.id || q.task)
   defp anchored?(_, :explicit), do: true
 
+  @doc "Adds one episode source to the query index."
   @spec index(postings :: map(), key :: String.t(), episode :: map(), source :: map()) :: map()
   def index(postings, key, episode, source) do
     fields = [
@@ -77,6 +79,7 @@ defmodule Lemieux.Memory.Episodes.Query do
     index_words(add(postings, key, fields), key, source["excerpt"], :word)
   end
 
+  @doc "Adds typed search terms for the supplied text."
   @spec index_words(postings :: map(), key :: String.t(), text :: String.t(), type :: atom()) ::
           map()
   def index_words(postings, key, text, type),
@@ -90,6 +93,7 @@ defmodule Lemieux.Memory.Episodes.Query do
     end)
   end
 
+  @doc "Finds source identifiers that may match the query."
   @spec candidates(index :: map(), query :: map()) :: MapSet.t()
   def candidates(index, q) do
     filters = [id: q.id, task: q.task, kind: q.kind && Atom.to_string(q.kind)]
@@ -124,6 +128,7 @@ defmodule Lemieux.Memory.Episodes.Query do
 
   # Permissions run in the reader, never inside the serialized writer.
   # A derived hint can influence ranking only under all of its source grants.
+  @doc "Selects permitted rows from the matching candidates."
   @spec select(candidates :: [map()], query :: map(), permit :: (map() -> boolean())) :: [map()]
   def select(candidates, q, permit) do
     case resolve(candidates, q, permit) do
@@ -134,6 +139,7 @@ defmodule Lemieux.Memory.Episodes.Query do
 
   # The local project host combines two record formats. A tie in one
   # cannot count as a miss and silently elect a record in the other.
+  @doc "Resolves the query with the supplied per-row access check."
   @spec resolve(candidates :: [map()], query :: map(), permit :: (map() -> boolean())) ::
           {:ok, [map()]} | {:error, :conflict}
   def resolve(candidates, q, permit) do

@@ -18,6 +18,7 @@ defmodule Lemieux.Learning.Controller.Accounting do
     end)
   end
 
+  @doc "Checks that reserves agree with the recorded learning work."
   @spec valid_reserves?(reserves :: term(), records :: map()) :: boolean()
   def valid_reserves?(reserves, records) when is_map(reserves) and map_size(reserves) <= 32,
     do: Enum.all?(reserves, &valid_reserve?(&1, records))
@@ -55,6 +56,7 @@ defmodule Lemieux.Learning.Controller.Accounting do
         is_binary(receipt["prior_checkpoint_sha256"]) and
         Regex.match?(~r/\A[a-f0-9]{64}\z/, receipt["prior_checkpoint_sha256"])
 
+  @doc "Summarizes consumption and outstanding work against the initial token budget."
   @spec summarize(records :: map(), initial_tokens :: non_neg_integer() | nil) :: map()
   def summarize(records, initial_tokens) do
     runs = records |> Map.values() |> Enum.filter(&(&1["decision"] == "run"))
@@ -85,6 +87,7 @@ defmodule Lemieux.Learning.Controller.Accounting do
   defp add(a, b) when is_number(a) and is_number(b), do: a + b
   defp add(_a, _b), do: nil
 
+  @doc "Checks the remaining allowance for a role and its estimated request."
   @spec capacity(state :: map(), role :: String.t(), estimate :: map(), now :: integer()) ::
           :ok | {:stop | :skip, String.t()}
   def capacity(state, role, estimate, now) do

@@ -18,6 +18,7 @@ defmodule Lemieux.Learning.Qualification.Paired do
   No asymptotic approximation or additional dependency is needed.
   """
 
+  @doc "Compares paired binary outcomes at the supplied significance level."
   @spec compare(pairs :: [{boolean(), boolean()}], alpha :: float()) :: map()
   def compare(pairs, alpha) do
     wins = Enum.count(pairs, &(&1 == {false, true}))
@@ -39,6 +40,7 @@ defmodule Lemieux.Learning.Qualification.Paired do
     }
   end
 
+  @doc "Estimates power for the assumed number and distribution of independent clusters."
   @spec power(clusters :: pos_integer(), assumptions :: map(), alpha :: float()) :: map()
   def power(clusters, assumptions, alpha) do
     discordance = assumptions["win_probability"] + assumptions["loss_probability"]

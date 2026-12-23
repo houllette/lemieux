@@ -6,6 +6,7 @@ defmodule Lemieux.CLI.Learning.Container do
   alias Lemieux.Environment.Local
   alias Lemieux.Environment.Sandbox
 
+  @doc "Constructs a container-backed environment for a learning trial."
   @spec new(image :: String.t(), opts :: keyword()) ::
           {:ok, Lemieux.Environment.t()} | {:error, term()}
   def new(image, opts \\ []) do
@@ -39,6 +40,7 @@ defmodule Lemieux.CLI.Learning.Container do
   # Only a curator requests this. Resolve a local image once, then pin that
   # identity and the same isolation on both controls. The timeout runs inside
   # the container so a disconnected client cannot leave a busy verifier.
+  @doc "Builds the executable and arguments for a verifier in the named image."
   @spec verifier(image :: String.t(), command :: [String.t()]) ::
           {:ok, String.t(), [String.t()]} | {:error, term()}
   def verifier(image, [program | _] = command) when is_binary(image) and is_binary(program) do
@@ -121,6 +123,7 @@ defmodule Lemieux.CLI.Learning.Container do
   # always use the networkless, capability-dropped container below; advertising
   # that existing host seam avoids asking once per probe without bypassing deny
   # rules or changing the inherited permission handle.
+  @doc "Checks whether the container state enforces the sandbox."
   @spec sandboxed?(state :: map()) :: boolean()
   def sandboxed?(%{image: "sha256:" <> _, user: user, workdir: workdir})
       when is_binary(user) and workdir in ["/workspace", "/app"], do: true

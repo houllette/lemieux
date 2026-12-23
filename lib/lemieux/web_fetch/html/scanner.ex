@@ -23,6 +23,7 @@ defmodule Lemieux.WebFetch.HTML.Scanner do
     title: false
   }
 
+  @doc "Scans HTML into a bounded representation of its readable content."
   @spec scan(html :: String.t()) :: map()
   def scan(html) do
     walk(html, %{

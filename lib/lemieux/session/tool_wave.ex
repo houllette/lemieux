@@ -19,6 +19,7 @@ defmodule Lemieux.Session.ToolWave do
   alias Lemieux.Session.Prompts
   alias Lemieux.Session.Questions
   alias Lemieux.Session.Recovery
+  alias Lemieux.Session.State
   alias Lemieux.Supervisor, as: Sup
   alias Lemieux.Telemetry
   alias Lemieux.Tool
@@ -39,6 +40,8 @@ defmodule Lemieux.Session.ToolWave do
   # any other tool can say the same.
   @in_progress ~w(running pending queued in_progress)
 
+  @doc "Applies one turn effect to the session, preserving dispatch order."
+  @spec apply_effect(state :: State.t(), effect :: term()) :: State.t()
   def apply_effect(state, {:emit, {:error, reason} = event}) do
     hooks = state.hooks
     context = Prompts.hook_context(state)
@@ -285,6 +288,8 @@ defmodule Lemieux.Session.ToolWave do
     }
   end
 
+  @doc "Looks up the configured descriptor for a requested tool."
+  @spec call_descriptor(state :: State.t(), call :: map()) :: Descriptor.t() | nil
   def call_descriptor(state, call) do
     case Tool.fetch(state.tools, call.name) do
       {:ok, tool} -> Tool.descriptor(tool)
@@ -292,6 +297,9 @@ defmodule Lemieux.Session.ToolWave do
     end
   end
 
+  @doc "Caps the tool's deadline at the host maximum."
+  @spec descriptor_timeout(descriptor :: Descriptor.t() | nil, host_max :: pos_integer()) ::
+          pos_integer()
   def descriptor_timeout(nil, host_max), do: host_max
   def descriptor_timeout(descriptor, host_max), do: Descriptor.timeout_ms(descriptor, host_max)
 
@@ -381,6 +389,8 @@ defmodule Lemieux.Session.ToolWave do
     "[#{count} #{noun} from this result #{if count == 1, do: "is", else: "are"} not shown: #{why}]"
   end
 
+  @doc "Settles a completed tool task and advances the remaining wave."
+  @spec tool_finished(state :: State.t(), ref :: reference(), outcome :: term()) :: State.t()
   def tool_finished(state, ref, outcome) do
     {{task, call, _stream_ref, started, timer, descriptor}, tasks} =
       Map.pop(state.wave.tool_tasks, ref)
@@ -471,6 +481,9 @@ defmodule Lemieux.Session.ToolWave do
   defp descriptor_identity(nil), do: nil
   defp descriptor_identity(descriptor), do: descriptor.identity
 
+  @doc "Finds a running call only when its execution reference also matches."
+  @spec running_call(state :: State.t(), call_id :: String.t(), execution_ref :: reference()) ::
+          map() | nil
   def running_call(state, call_id, execution_ref) do
     Enum.find_value(state.wave.tool_tasks, fn
       {_ref, {_task, %{id: ^call_id} = call, ^execution_ref, _started, _timer, _descriptor}} ->
@@ -521,6 +534,9 @@ defmodule Lemieux.Session.ToolWave do
     })
   end
 
+  @doc "Records the stop reason and closes outstanding work for the turn."
+  @spec stop(state :: State.t(), reason :: term(), said :: String.t(), details :: map()) ::
+          State.t()
   def stop(state, reason, said, details \\ %{}) do
     stop_reason = reason |> Instrumentation.telemetry_stop_reason() |> Atom.to_string()
 
@@ -598,6 +614,8 @@ defmodule Lemieux.Session.ToolWave do
     |> :erlang.phash2()
   end
 
+  @doc "Builds the transcript payload for a tool result."
+  @spec payload(result :: map()) :: map()
   def payload(result) do
     base = %{
       "call_id" => result.call_id,
@@ -631,6 +649,8 @@ defmodule Lemieux.Session.ToolWave do
     end)
   end
 
+  @doc "Persists any recoverable work from the active turn."
+  @spec checkpoint_turn(state :: State.t()) :: State.t()
   def checkpoint_turn(%{turn: %Turn{} = turn} = state) do
     case Turn.checkpoint(turn) do
       nil -> state
@@ -640,6 +660,8 @@ defmodule Lemieux.Session.ToolWave do
 
   def checkpoint_turn(state), do: state
 
+  @doc "Records outcomes for cancelled calls in their original order."
+  @spec checkpoint_cancelled_tools(state :: State.t()) :: State.t()
   def checkpoint_cancelled_tools(%{wave: %{tool_order: []}} = state), do: state
 
   def checkpoint_cancelled_tools(state) do

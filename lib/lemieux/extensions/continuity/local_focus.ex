@@ -10,6 +10,7 @@ defmodule Lemieux.Extensions.Continuity.LocalFocus do
   # Rank in the same bounded worker as the final read. Filter denied keys
   # before measuring ambiguity. An omitted message is eligible only when
   # this session actually summarized it since the last clear.
+  @doc "Finds supporting local memory among the entries visible to this session."
   @spec select(query :: String.t(), context :: map(), agent :: map(), visible :: MapSet.t()) ::
           term()
   def select(query, ctx, agent, visible) do

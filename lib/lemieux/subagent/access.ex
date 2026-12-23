@@ -4,6 +4,7 @@ defmodule Lemieux.Subagent.Access do
   # A capability can outlive its coordinator. Keep the original callback and
   # the exact set of child ids at the owning session, outside the ref and the
   # transcript. Editing a ref must never select a different child or policy.
+  @doc "Builds a bounded access context from the group's state."
   @spec new(state :: map()) :: map()
   def new(state) do
     %{
@@ -15,6 +16,7 @@ defmodule Lemieux.Subagent.Access do
     }
   end
 
+  @doc "Applies the host authorization decision to a group or child action."
   @spec allow(access :: map(), action :: atom(), child_id :: String.t() | nil) ::
           :ok | {:error, term()}
   def allow(access, action, child_id) do

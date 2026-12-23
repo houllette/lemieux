@@ -7,6 +7,7 @@ defmodule Lemieux.CLI.Learning.RefinementLesson do
   alias Lemieux.Learning.Promotion
   alias Lemieux.Learning.Refinement
 
+  @doc "Retains the refinement lesson supported by a receipt when authorized."
   @spec retain(
           receipt :: map() | nil,
           task_id :: String.t(),

@@ -9,6 +9,7 @@ defmodule Lemieux.Benchmark.Runner do
   alias Lemieux.Benchmark.Task
   alias Lemieux.Benchmark.Workspace
 
+  @doc "Runs the manifest against the selected runtimes and assembles their report."
   @spec run(Manifest.t(), [Runtime.t()], keyword()) :: {:ok, map()} | {:error, term()}
   def run(%Manifest{} = manifest, runtimes, opts)
       when is_list(runtimes) and runtimes != [] and is_list(opts) do

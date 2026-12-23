@@ -21,6 +21,7 @@ defmodule Lemieux.Session.Compacting do
   alias Lemieux.Session.Instrumentation
   alias Lemieux.Session.Recovery
   alias Lemieux.Session.Requests
+  alias Lemieux.Session.State
   alias Lemieux.Session.ToolWave
   alias Lemieux.Session.Window
   alias Lemieux.Supervisor, as: Sup
@@ -39,8 +40,16 @@ defmodule Lemieux.Session.Compacting do
 
   # The prepared request, including host hook changes, is the only truthful
   # input to an admission decision. Compaction still runs between turns.
+  @doc "Continues the current turn through request preparation."
+  @spec continue(state :: State.t()) :: State.t()
   def continue(state), do: Requests.start_turn(state)
 
+  @doc "Chooses the automatic compaction trigger, respecting backoff and preflight state."
+  @spec due?(
+          state :: State.t(),
+          request :: Lemieux.Request.t(),
+          measurement :: Lemieux.Request.measurement() | nil
+        ) :: false | :length_limited | {:threshold | :price | :advice, map()}
   def due?(%{compaction: %{auto_compaction?: false}}, _request, _measurement), do: false
   # After a failed summary the threshold waits out a backoff counted in
   # requests. It used to stop for the rest of the session, so one gateway
@@ -82,6 +91,7 @@ defmodule Lemieux.Session.Compacting do
 
   defp length_limited?(_state, _request, _measurement), do: false
 
+  @doc "Stops the session when the prepared request cannot fit the context window."
   @spec stop_at_context_limit(state :: map()) :: map()
   def stop_at_context_limit(state) do
     state
@@ -94,6 +104,8 @@ defmodule Lemieux.Session.Compacting do
     )
   end
 
+  @doc "Checks that compaction advice has a supported shape and bounds."
+  @spec valid_compaction_advice?(advice :: term()) :: boolean()
   def valid_compaction_advice?(
         %{
           model: model,
@@ -121,6 +133,8 @@ defmodule Lemieux.Session.Compacting do
 
   defp advice_due?(_state, _request), do: false
 
+  @doc "Discards advice that no longer applies to this request."
+  @spec prune_advice(state :: State.t(), request :: Lemieux.Request.t()) :: State.t()
   def prune_advice(%{compaction: %{advice: advice}} = state, request) when is_map(advice) do
     if advice_due?(state, request),
       do: state,
@@ -164,6 +178,12 @@ defmodule Lemieux.Session.Compacting do
   # the session says so, rather than paying for a summary every few requests
   # on a window its own instructions nearly fill. Measured on a 4,096-token
   # window: two summaries in eight requests and no answer.
+  @doc "Checks whether the previous automatic summary freed enough room for this request."
+  @spec verify_room(
+          state :: State.t(),
+          request :: Lemieux.Request.t(),
+          measurement :: Lemieux.Request.measurement() | nil
+        ) :: State.t()
   def verify_room(%{compaction: %{verify_room?: true}} = state, request, measurement) do
     state = Core.put_compaction(state, :verify_room?, false)
     tokens = forecast(state, request, measurement).input_tokens
@@ -259,6 +279,8 @@ defmodule Lemieux.Session.Compacting do
     end
   end
 
+  @doc "Computes the session's current position in its context window."
+  @spec context(state :: State.t()) :: Lemieux.Context.t()
   def context(state) do
     Context.position(Core.entries(state),
       window: Window.known(state),
@@ -273,8 +295,17 @@ defmodule Lemieux.Session.Compacting do
   # Returns the state with a summarising task running, or `nil` when there is
   # nothing worth cutting — which lets `continue/1` fall through to the turn
   # rather than having two ways to say "carry on".
+  @doc "Starts a summary, returning nil when an automatic attempt has nothing to summarize."
+  @spec start_compacting(state :: State.t(), from :: GenServer.from() | nil) ::
+          State.t() | {:noreply, State.t()} | nil
   def start_compacting(state, from), do: start_compacting(state, from, nil)
 
+  @doc "Starts a summary while retaining any provider error that triggered recovery."
+  @spec start_compacting(
+          state :: State.t(),
+          from :: GenServer.from() | nil,
+          recovery_reason :: term()
+        ) :: State.t() | {:noreply, State.t()} | nil
   def start_compacting(state, from, recovery_reason) do
     sendable = sendable(state, Core.behavior_entries(state), Requests.request_opts(state))
 
@@ -291,6 +322,9 @@ defmodule Lemieux.Session.Compacting do
   # ones. What stays above and below is the trigger: *when* to summarise is the
   # loop's, because only it knows it is between turns.
 
+  @doc "Asks the selected strategy to split history into a summary and retained tail."
+  @spec compaction_plan(state :: State.t(), entries :: [Lemieux.Entry.t()]) ::
+          {:ok, Lemieux.Compaction.plan()} | :nothing_to_do
   def compaction_plan(state, entries) do
     {module, cstate} = state.compaction.strategy
     module.plan(cstate, entries, plan_opts(state))
@@ -347,6 +381,7 @@ defmodule Lemieux.Session.Compacting do
 
   # A host can rotate the data a strategy sees. Render the summary and tail
   # against one view so a request cannot contain halves of two projections.
+  @doc "Renders the current system prompt and sendable history through the active projection."
   @spec render(state :: map(), entries :: [Lemieux.Entry.t()], opts :: keyword()) ::
           {String.t() | nil, [Lemieux.Entry.t()], map()}
   def render(state, entries, opts) do
@@ -362,6 +397,10 @@ defmodule Lemieux.Session.Compacting do
     {system, module.applied(cstate, entries, opts), audit}
   end
 
+  @doc "Returns the entries that remain visible to the provider after compaction."
+  @spec sendable(state :: State.t(), entries :: [Lemieux.Entry.t()], opts :: keyword()) :: [
+          Lemieux.Entry.t()
+        ]
   def sendable(state, entries, opts \\ []) do
     {module, cstate} = projection(state, entries)
     module.applied(cstate, entries, opts)
@@ -382,6 +421,8 @@ defmodule Lemieux.Session.Compacting do
     module.instructions(cstate, previous, sections: state.compaction.summary_sections)
   end
 
+  @doc "Combines the latest summary with the current system prompt."
+  @spec with_summary(state :: State.t(), entries :: [Lemieux.Entry.t()]) :: String.t() | nil
   def with_summary(state, entries) do
     {module, cstate} = projection(state, entries)
     module.with_summary(cstate, state.system, module.summary(cstate, entries))
@@ -391,6 +432,9 @@ defmodule Lemieux.Session.Compacting do
   # *sendable* one, so the compaction this writes also supersedes any earlier
   # one — otherwise clearing twice would leave the first summary in the system
   # prompt and the session would not be clear at all.
+  @doc "Cuts the visible conversation through the newest transcript entry."
+  @spec clear_context(state :: State.t()) ::
+          {:reply, {:ok, map()} | {:error, :nothing_to_do}, State.t()}
   def clear_context(state) do
     entries = Core.behavior_entries(state)
 
@@ -645,6 +689,8 @@ defmodule Lemieux.Session.Compacting do
 
   # A summary waiting out its retry has no task and no running telemetry: its
   # failed attempt was accounted when it failed.
+  @doc "Cancels the summary task or its pending retry and replies to any waiting caller."
+  @spec cancel_compacting(state :: State.t(), compacting :: map() | nil) :: :ok
   def cancel_compacting(_state, nil), do: :ok
 
   def cancel_compacting(state, %{task: nil, retry: %{timer: timer}} = compacting) do
@@ -667,6 +713,8 @@ defmodule Lemieux.Session.Compacting do
     reply_compacting_cancelled(compacting)
   end
 
+  @doc "Cancels an outstanding MCP grace timer when present."
+  @spec cancel_mcp_wait(state :: State.t(), wait :: map() | nil) :: :ok
   def cancel_mcp_wait(state, %{timer: timer}) when is_reference(timer),
     do: Clock.cancel(state.clock, timer)
 
@@ -675,6 +723,8 @@ defmodule Lemieux.Session.Compacting do
   defp reply_compacting_cancelled(%{from: nil}), do: :ok
   defp reply_compacting_cancelled(%{from: from}), do: GenServer.reply(from, {:error, :cancelled})
 
+  @doc "Retries an eligible failed summary or settles the completed compaction."
+  @spec finish_compacting(state :: State.t(), result :: tuple()) :: State.t()
   def finish_compacting(state, result) do
     case summary_retry(state, result) do
       {:retry, state} -> state
@@ -761,6 +811,8 @@ defmodule Lemieux.Session.Compacting do
     })
   end
 
+  @doc "Restarts a delayed summary request after its backoff period."
+  @spec resume_compaction(state :: State.t(), compacting :: map()) :: State.t()
   def resume_compaction(state, compacting) do
     state =
       state
@@ -831,6 +883,7 @@ defmodule Lemieux.Session.Compacting do
   # can be drained in order once the request is over. An accumulator would need
   # somewhere mutable to live; the mailbox already is that, and messages a
   # process sends itself keep their order.
+  @doc "Runs the summary request through the provider and collects its events."
   @spec summarise(
           provider :: Provider.t(),
           route :: map(),
@@ -882,6 +935,9 @@ defmodule Lemieux.Session.Compacting do
 
   defp text_of(_payload), do: ""
 
+  @doc "Settles the summary task and returns the waiting caller and recovery context."
+  @spec compaction_finished(state :: State.t(), result :: tuple()) ::
+          {State.t(), GenServer.from() | nil, term()}
   def compaction_finished(state, result) do
     %{
       plan: plan,
@@ -976,6 +1032,8 @@ defmodule Lemieux.Session.Compacting do
       else: {:error, "summariser exceeded summary_max_bytes"}
   end
 
+  @doc "Finds the latest usage event, defaulting to an empty map when absent."
+  @spec summary_usage(events :: list()) :: map()
   def summary_usage(events) do
     Enum.find_value(Enum.reverse(events), %{}, fn
       {:usage, usage} when is_map(usage) -> usage
@@ -998,6 +1056,8 @@ defmodule Lemieux.Session.Compacting do
   # An explicit `compact/2` leaves the session idle: whoever asked for it was
   # not waiting for a turn. A threshold compaction is standing in front of one,
   # so the turn goes ahead.
+  @doc "Resumes the pending turn or returns control to the manual caller."
+  @spec after_compaction(outcome :: {State.t(), GenServer.from() | nil, term()}) :: State.t()
   def after_compaction({state, nil, nil}), do: Requests.start_turn(state)
 
   def after_compaction({%{compaction: %{last_failure: failure}} = state, nil, recovery_reason})
@@ -1146,6 +1206,8 @@ defmodule Lemieux.Session.Compacting do
     end
   end
 
+  @doc "Formats a compaction failure for display."
+  @spec describe(reason :: term()) :: String.t()
   def describe(reason) when is_binary(reason), do: reason
   def describe(reason), do: inspect(reason)
 end

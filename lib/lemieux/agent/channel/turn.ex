@@ -11,6 +11,7 @@ defmodule Lemieux.Agent.Channel.Turn do
 
   @identity "lemieux.channel"
 
+  @doc "Runs one inbound channel turn in the bound agent context."
   @spec run(binding :: Channel.t(), id :: String.t(), context :: map(), actor :: String.t()) ::
           {:ok, Channel.reply()} | :ignore | {:error, term()}
   def run(binding, id, %{message: message, address: address}, actor) do

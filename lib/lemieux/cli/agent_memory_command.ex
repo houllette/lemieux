@@ -7,6 +7,7 @@ defmodule Lemieux.CLI.AgentMemoryCommand do
 
   @usage "lmx agent-memory enable | disable | list | search QUERY [--memory-embedder MODEL | --no-memory-search] | review | status | reindex | prune | show KEY | alias @ID ENTRY_ID NAME | unalias @ID ENTRY_ID | set KEY TEXT [--if-entry ID] [--ttl SECONDS] | forget KEY ENTRY_ID [--json] [--config PATH|none] [-C DIR]"
 
+  @doc "Runs the command-line controls for agent memory."
   @spec run(argv :: [String.t()], opts :: keyword()) :: :ok | {:error, pos_integer()}
   def run(argv, opts) do
     {flags, args, invalid} =

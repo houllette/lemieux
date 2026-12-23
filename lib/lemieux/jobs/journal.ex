@@ -15,7 +15,9 @@ defmodule Lemieux.Jobs.Journal do
   """
   @type t :: {module(), term()}
   @type stored_record :: %{key: String.t(), revision: pos_integer(), value: map()}
+  @doc "Reads a journal record with its current version."
   @callback read(state :: term(), key :: String.t()) :: {:ok, stored_record()} | {:error, term()}
+  @doc "Writes a record only if the expected version still matches."
   @callback write(
               state :: term(),
               key :: String.t(),
@@ -23,6 +25,7 @@ defmodule Lemieux.Jobs.Journal do
               value :: map()
             ) ::
               {:ok, stored_record()} | {:error, term()}
+  @doc "Returns a bounded page of records after the supplied cursor."
   @callback scan(
               state :: term(),
               prefix :: String.t(),
@@ -30,7 +33,9 @@ defmodule Lemieux.Jobs.Journal do
               limit :: pos_integer()
             ) ::
               {:ok, [stored_record()]} | {:error, term()}
+  @doc "Acquires an exclusive claim and returns its release token."
   @callback lock(state :: term(), key :: String.t()) :: {:ok, term()} | {:error, term()}
+  @doc "Releases the caller's claim using the token from the lock operation."
   @callback unlock(state :: term(), key :: String.t(), lock :: term()) :: :ok
 
   @doc "Optional indexed scan of nonterminal jobs for startup; include every nonterminal record."

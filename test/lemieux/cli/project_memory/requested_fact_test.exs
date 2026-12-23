@@ -1,5 +1,8 @@
 defmodule Lemieux.CLI.ProjectMemory.RequestedFactTest do
-  use ExUnit.Case, async: true
+  # These controls require an explicit "unsupported" decision. Concurrent
+  # journal traffic exhausted the CLI's 500 ms budget and returned "timeout"
+  # before the evidence could be checked.
+  use ExUnit.Case, async: false
 
   alias Lemieux.CLI.ProjectMemory
   alias Lemieux.CLI.ProjectMemory.RequestedFact

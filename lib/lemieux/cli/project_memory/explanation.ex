@@ -14,6 +14,7 @@ defmodule Lemieux.CLI.ProjectMemory.Explanation do
   # A proposal stored before a later hook changed the request must never
   # contribute bytes, attribution or a suggestion here. Only return public
   # categories and bounded references, even for an imported transcript.
+  @doc "Explains the evidence and outcome of a memory search receipt."
   @spec report(receipt :: map() | nil) :: map()
   def report(nil), do: report(%{"outcome" => "not_requested"})
 

@@ -126,4 +126,57 @@ defmodule Lemieux.CLI.FeedbackTest do
     assert stderr =~ "no entry missing"
     assert {:ok, []} = FeedbackStore.list_feedback(feedback_store)
   end
+
+  test "invalid local feedback requests leave the store and provider untouched", %{tmp_dir: dir} do
+    sessions = Path.join(dir, "sessions")
+    store = JSONL.new(sessions)
+    provider = Scripted.new([])
+    opts = [sessions_dir: sessions, store: store, provider: provider]
+    feedback = CLI.Feedback.store(opts)
+    assert feedback == FeedbackJSONL.new(Path.join(dir, "feedback"))
+
+    for {argv, expected} <- [
+          {[], "needs a session id"},
+          {["--unknown"], "unrecognised feedback option"},
+          {["absent", "--text", "text"], "no such session"},
+          {["absent", "--scope", "invalid", "--text", "text"], "unknown feedback scope"},
+          {["absent", "--text", ""], "feedback text cannot be empty"},
+          {["draft-case"], "needs exactly one feedback id"},
+          {["draft-case", "id", "--other"], "unrecognised feedback option"},
+          {["draft-case", "id"], "draft-case needs --source"},
+          {[
+             "draft-case",
+             "id",
+             "--source",
+             dir,
+             "--output",
+             dir,
+             "--prompt",
+             "fix",
+             "--verifier",
+             "make test",
+             "--include",
+             "Makefile"
+           ], "needs both --include"}
+        ] do
+      message =
+        capture_io(:stderr, fn ->
+          assert {:error, _} = CLI.Feedback.run(argv, opts)
+        end)
+
+      assert message =~ expected
+    end
+
+    capture_io("", fn ->
+      message =
+        capture_io(:stderr, fn ->
+          assert {:error, _} = CLI.Feedback.run(["absent"], opts)
+        end)
+
+      assert message =~ "feedback text cannot be empty"
+    end)
+
+    assert {:ok, []} = FeedbackStore.list_feedback(feedback)
+    assert Scripted.requests(provider) == []
+  end
 end

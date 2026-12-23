@@ -386,6 +386,99 @@ defmodule Lemieux.A2A.ServerTest do
     assert Bitwise.band(File.stat!(Path.join(directory, "tasks.json")).mode, 0o777) == 0o600
   end
 
+  test "invalid roles, large messages and incompatible output modes consume no task slot", ctx do
+    {pid, provider} = server(ctx, [Scripted.complete("ok")], max_input_bytes: 512, max_tasks: 1)
+    message = Message.new("hello")
+
+    assert {:error, "InvalidParams", "send a user message"} =
+             immediate(pid, %{message | "role" => "ROLE_AGENT"})
+
+    assert {:error, "InvalidParams", "message exceeds input limit"} =
+             immediate(pid, String.duplicate("a", 512))
+
+    assert {:error, "ContentTypeNotSupported", "no mutually supported output mode"} =
+             Server.request(
+               :send_message,
+               %{
+                 "message" => message,
+                 "configuration" => %{"acceptedOutputModes" => ["image/png"]}
+               },
+               server: pid
+             )
+
+    assert {:ok, %{"tasks" => []}} = Server.list_tasks(%{}, server: pid)
+    assert Scripted.requests(provider) == []
+    assert {:ok, task} = ask(pid, message)
+    assert task.state == :completed
+
+    assert {:error, "UnsupportedOperation", "task retention is at capacity"} =
+             immediate(pid, "new")
+
+    assert {:ok, ^task} = ask(pid, message)
+    assert length(Scripted.requests(provider)) == 1
+  end
+
+  test "watchers are bounded per task and releasing a subscription restores capacity", context do
+    {pid, _} = server(context, [[{:delay, 60_000}]])
+    message = Message.new("watch")
+    assert {:ok, task} = immediate(pid, message)
+    params = %{"id" => task.id}
+
+    assert {:error, "InvalidParams", "a watcher pid is required"} =
+             Server.request(:subscribe_to_task, params, server: pid)
+
+    watchers =
+      for _ <- 1..16 do
+        Task.async(fn ->
+          receive do
+            :done -> :ok
+          after
+            60_000 -> :expired
+          end
+        end)
+      end
+
+    try do
+      for watcher <- watchers do
+        assert {:ok, _} = Server.subscribe(task.id, watcher.pid, server: pid, snapshot: true)
+      end
+
+      assert {:error, "UnsupportedOperation: task subscriber limit reached"} =
+               Server.subscribe(task.id, self(), server: pid)
+
+      assert {:error, "UnsupportedOperation", "task subscriber limit reached"} =
+               immediate(pid, message, stream: self())
+
+      assert {:ok, _} =
+               Server.request(:unsubscribe, params, server: pid, stream: hd(watchers).pid)
+
+      assert {:ok, _} = Server.subscribe(task.id, self(), server: pid)
+      assert_receive {:a2a, _, {:status, %A2ATask{state: :working}}}
+      assert {:ok, _} = Server.cancel_task(task.id, server: pid)
+      assert_receive {:a2a, _, {:status, %A2ATask{state: :canceled}}}
+    after
+      Enum.each(watchers, &send(&1.pid, :done))
+      assert List.duplicate(:ok, 16) == Task.await_many(watchers)
+    end
+  end
+
+  test "a caller deadline and an unavailable runtime carry different recovery advice", ctx do
+    {pid, _provider} = server(ctx, [])
+    :ok = :sys.suspend(pid)
+
+    try do
+      assert {:error, "InternalError", "caller timed out; retrieve the task before retrying"} =
+               Server.request(:card, %{}, server: pid, timeout: 0)
+    after
+      :ok = :sys.resume(pid)
+    end
+
+    stop_supervised!(Server)
+
+    assert {:error, "InternalError", "this runtime is not answering to other agents"} =
+             Server.request(:card, %{}, server: pid)
+  end
+
   test "retention prunes results and frees task slots", context do
     {pid, _} =
       server(context, [Scripted.complete("one"), Scripted.complete("two")],

@@ -5,9 +5,11 @@ defmodule Lemieux.CLI.Extensions.Cache do
 
   @type files :: [{String.t(), binary()}]
 
+  @doc "Returns the private package cache under an extension root."
   @spec home(root :: Path.t()) :: Path.t()
   def home(root), do: Path.join(root, ".hex")
 
+  @doc "Creates the private directories needed for cached extensions."
   @spec prepare(root :: Path.t()) :: :ok | {:error, String.t()}
   def prepare(root) do
     with :ok <- Logs.mkdir_private(home(root)),
@@ -20,6 +22,7 @@ defmodule Lemieux.CLI.Extensions.Cache do
 
   # Two processes must not overwrite each other's newer lock or registry
   # key list. Readers see only complete, atomically renamed files.
+  @doc "Runs a cache operation under the lock for its path."
   @spec exclusive(path :: Path.t(), fun :: (-> result)) :: result | {:error, String.t()}
         when result: term()
   def exclusive(path, fun) do
@@ -39,6 +42,7 @@ defmodule Lemieux.CLI.Extensions.Cache do
     end
   end
 
+  @doc "Replaces a cache record through a temporary file."
   @spec write(path :: Path.t(), record :: map()) :: :ok | {:error, String.t()}
   def write(path, record) do
     temp = path <> temporary_suffix()
@@ -59,10 +63,12 @@ defmodule Lemieux.CLI.Extensions.Cache do
 
   # Use a fixed, one-component cache key. Never concatenate names, versions
   # or paths supplied by an archive or lock into a filesystem destination.
+  @doc "Locates the cache entry for a package digest."
   @spec directory(root :: Path.t(), sha :: String.t()) :: Path.t()
   def directory(root, sha),
     do: Path.join(home(root), Contract.sha256([sha, ":", System.otp_release()]))
 
+  @doc "Stores package files and returns their content identity."
   @spec store(root :: Path.t(), sha :: String.t(), files :: files()) ::
           {:ok, String.t()} | {:error, String.t()}
   def store(root, sha, files) do
@@ -144,6 +150,7 @@ defmodule Lemieux.CLI.Extensions.Cache do
     end
   end
 
+  @doc "Checks cached files against their expected content identity."
   @spec verify(root :: Path.t(), sha :: String.t(), expected :: String.t()) ::
           :ok | {:error, String.t()}
   def verify(root, sha, expected) do

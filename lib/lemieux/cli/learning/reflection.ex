@@ -117,6 +117,7 @@ defmodule Lemieux.CLI.Learning.Reflection do
 
   defp project_entry(entry), do: entry
 
+  @doc "Distills a captured record into hypotheses and supporting evidence."
   @spec distill(record :: map(), opts :: keyword()) :: {:ok, [map()], map()} | {:error, term()}
   def distill(record, opts) do
     record = prepare(record)
@@ -261,6 +262,7 @@ defmodule Lemieux.CLI.Learning.Reflection do
     end)
   end
 
+  @doc "Retains authorized hypotheses from a reflection run as task lessons."
   @spec retain(
           record :: map(),
           hypotheses :: [map()],
@@ -281,6 +283,7 @@ defmodule Lemieux.CLI.Learning.Reflection do
     end)
   end
 
+  @doc "Builds the lesson for one hypothesis in its original task context."
   @spec build(
           record :: map(),
           task_id :: String.t(),

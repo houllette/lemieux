@@ -35,6 +35,14 @@ defmodule Lemieux.Session.Prompts do
   alias Lemieux.Telemetry
   alias Lemieux.Tool
 
+  @doc "Applies user-prompt policy and schedules the reply to the prompt caller."
+  @spec start_prompt_hook(
+          state :: State.t(),
+          from :: GenServer.from(),
+          text :: String.t(),
+          attestation :: map(),
+          literal? :: boolean()
+        ) :: {:noreply, State.t()}
   def start_prompt_hook(state, from, text, attestation \\ Ingress.unknown(), literal? \\ false) do
     source = if state.aside, do: :aside, else: :prompt
     state = Input.begin(state, source, text, attestation)
@@ -57,6 +65,9 @@ defmodule Lemieux.Session.Prompts do
   defp submit(state, from, text, true), do: resume(state, {:prompt, from}, text, [])
   defp submit(state, from, text, false), do: expand(state, {:prompt, from}, text)
 
+  @doc "Runs a queued follow-up through the input and prompt policies."
+  @spec start_follow_up_hook(state :: State.t(), text :: String.t() | {String.t(), map()}) ::
+          State.t()
   def start_follow_up_hook(state, text) when is_binary(text),
     do: start_follow_up_hook(state, {text, Ingress.unknown()})
 
@@ -77,6 +88,9 @@ defmodule Lemieux.Session.Prompts do
 
   # External evidence must never expand @references from a job's log into
   # workspace reads. It still meets the current user_prompt policy.
+  @doc "Applies prompt hooks to a notification without expanding file references."
+  @spec start_notification_hook(state :: State.t(), event :: map(), opts :: keyword()) ::
+          State.t()
   def start_notification_hook(state, event, opts \\ []) do
     text = event["text"]
     turns = if Keyword.get(opts, :preserve_turns, false), do: state.turns_taken, else: 0
@@ -149,6 +163,8 @@ defmodule Lemieux.Session.Prompts do
     |> Compacting.continue()
   end
 
+  @doc "Opens a new evidence run and advances its sequence number."
+  @spec begin_run(state :: State.t()) :: State.t()
   def begin_run(state) do
     sequence = state.evidence.run_sequence + 1
 
@@ -250,6 +266,9 @@ defmodule Lemieux.Session.Prompts do
   defp resume(state, :follow_up, text, attachments),
     do: accept_prompt(state, text, attachments)
 
+  @doc "Refreshes stored attachments or replies immediately when there are none."
+  @spec start_refresh(state :: State.t(), from :: GenServer.from()) ::
+          {:reply, {:ok, non_neg_integer()}, State.t()} | {:noreply, State.t()}
   def start_refresh(state, from) do
     case attached_references(state) do
       [] -> {:reply, {:ok, 0}, state}
@@ -294,6 +313,8 @@ defmodule Lemieux.Session.Prompts do
   defp refreshed(state, changed),
     do: Messages.render(state.messages, :attachments_refreshed, [Enum.map(changed, & &1["path"])])
 
+  @doc "Runs the stop hook when configured or finishes the turn directly."
+  @spec start_stop_hook(state :: State.t(), stop_reason :: term()) :: State.t()
   def start_stop_hook(state, stop_reason) do
     if Hooks.registered?(state.hooks, :stop) do
       hooks = state.hooks
@@ -311,11 +332,15 @@ defmodule Lemieux.Session.Prompts do
     end
   end
 
+  @doc "Tracks a supervised hook task with the action it must resume."
+  @spec start_hook(state :: State.t(), action :: term(), fun :: (-> term())) :: State.t()
   def start_hook(state, action, fun) do
     task = Task.Supervisor.async(Sup.task_supervisor(state.supervisor), fun)
     %{state | hook_task: %{task: task, action: action}}
   end
 
+  @doc "Applies a completed hook result to the action that requested it."
+  @spec finish_hook(state :: State.t(), action :: term(), result :: term()) :: State.t()
   def finish_hook(state, {:expand, resume, text}, attachments) when is_list(attachments),
     do: resume(state, resume, text, attachments)
 
@@ -415,6 +440,8 @@ defmodule Lemieux.Session.Prompts do
     end
   end
 
+  @doc "Resumes the turn after the deferred question has an answer."
+  @spec resume_question_answer(state :: State.t()) :: State.t()
   def resume_question_answer(state) do
     state
     |> begin_run()
@@ -423,6 +450,8 @@ defmodule Lemieux.Session.Prompts do
     |> Compacting.continue()
   end
 
+  @doc "Handles outstanding questions and queued work when the turn stops."
+  @spec finish_stop(state :: State.t(), stop_reason :: term()) :: State.t()
   def finish_stop(state, stop_reason) do
     if Questions.continue_at_stop?(state, stop_reason) do
       Compacting.continue(state)
@@ -451,6 +480,8 @@ defmodule Lemieux.Session.Prompts do
     |> Recovery.maybe_follow_up()
   end
 
+  @doc "Settles the interrupted hook action and reports the failure to its caller."
+  @spec hook_crashed(state :: State.t(), action :: term(), reason :: term()) :: State.t()
   def hook_crashed(state, action, reason) do
     state =
       if Diagnostic.internal_crash?(reason) do
@@ -522,6 +553,8 @@ defmodule Lemieux.Session.Prompts do
 
   defp reply_cancelled_hook(_hook), do: :ok
 
+  @doc "Launches a supervised observer without blocking the session loop."
+  @spec observe_async(state :: State.t(), fun :: (-> term())) :: State.t()
   def observe_async(state, fun) do
     case Task.Supervisor.start_child(Sup.task_supervisor(state.supervisor), fun) do
       {:ok, _pid} ->
@@ -533,6 +566,8 @@ defmodule Lemieux.Session.Prompts do
     end
   end
 
+  @doc "Forwards an attention change to the optional observer."
+  @spec observe_attention(state :: State.t(), payload :: map()) :: State.t()
   def observe_attention(%{attention_observer: nil} = state, _payload), do: state
 
   def observe_attention(%{attention_observer: observer} = state, payload) do
@@ -540,11 +575,16 @@ defmodule Lemieux.Session.Prompts do
     state
   end
 
+  @doc "Reports that work has resumed when no parked call remains."
+  @spec observe_working(state :: State.t()) :: State.t()
   def observe_working(%{parked: parked} = state) when map_size(parked) == 0,
     do: observe_attention(state, %{state: :working})
 
   def observe_working(state), do: state
 
+  @doc "Starts a session-bound observer when attention hooks are registered."
+  @spec start_attention_observer(supervisor :: atom(), hooks :: list(), session :: pid()) ::
+          pid() | nil
   def start_attention_observer(supervisor, hooks, session) do
     if Hooks.registered?(hooks, :attention),
       do: do_start_attention_observer(supervisor, hooks, session)
@@ -584,6 +624,8 @@ defmodule Lemieux.Session.Prompts do
   # aside's veto ends it as `:hook_failed`, so without this a rule meant for
   # a person's task would turn a reflection cut off at its output limit into
   # a failure.
+  @doc "Builds the current session context passed to host hooks."
+  @spec hook_context(state :: State.t()) :: map()
   def hook_context(state) do
     %{
       cwd: state.cwd,
@@ -625,6 +667,8 @@ defmodule Lemieux.Session.Prompts do
 
   # Elicitation can name a question inside a call. Worker identity still
   # identifies its waiting entry when the question and tool IDs differ.
+  @doc "Removes waiting calls owned by a worker that exited."
+  @spec drop_parked_worker(state :: State.t(), pid :: pid()) :: State.t()
   def drop_parked_worker(state, pid) do
     Enum.reduce(state.parked, state, fn
       {_id, %{from: {^pid, _tag}}} = park, acc -> cancel_park(park, acc)
@@ -640,6 +684,8 @@ defmodule Lemieux.Session.Prompts do
     |> observe_working()
   end
 
+  @doc "Cancels active work and discards queued actions belonging to the abandoned turn."
+  @spec do_cancel(state :: State.t(), reason :: term()) :: State.t()
   def do_cancel(state, reason) do
     state =
       state

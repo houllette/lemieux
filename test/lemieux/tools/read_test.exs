@@ -97,6 +97,28 @@ defmodule Lemieux.Tools.ReadTest do
     assert listing == "2\tb\n3\tc\n\n[showing lines 2-3 of 4]"
   end
 
+  test "directory windows distinguish an empty folder from an offset past the end", %{
+    ctx: ctx,
+    tmp_dir: dir
+  } do
+    assert Read.parallel_safe?()
+    assert Read.read_only?()
+    assert {:error, "read needs a path"} = Read.run(%{}, ctx)
+    File.mkdir_p!(Path.join(dir, "sub"))
+    assert {:ok, "sub is an empty directory"} = Read.run(%{"path" => "sub"}, ctx)
+    write(dir, "sub/a", "one")
+    write(dir, "sub/b", "two")
+
+    assert {:ok, "sub has 2 entries; offset 3 is past the end"} =
+             Read.run(%{"path" => "sub", "offset" => "3"}, ctx)
+
+    assert {:ok, "1\ta\n2\tb"} =
+             Read.run(%{"path" => "sub", "offset" => "bad", "limit" => nil}, ctx)
+
+    assert {:ok, size} = Read.run(%{"path" => "sub/a", "offset" => 2}, ctx)
+    assert size =~ "1 line"
+  end
+
   test "a files-only host environment gets an actionable directory error", %{ctx: ctx} do
     ctx = %{ctx | environment: {FilesOnlyEnvironment, :eisdir}}
 

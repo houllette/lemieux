@@ -34,6 +34,7 @@ defmodule Lemieux.CLI.Extensions.Catalog do
     """)
   end
 
+  @doc "Prints the selection and metadata for the requested extensions."
   @spec inspect_set(args :: [String.t()], flags :: keyword(), root :: Path.t()) ::
           :ok | {:error, String.t()}
   def inspect_set(args, flags, root) do
@@ -154,6 +155,7 @@ defmodule Lemieux.CLI.Extensions.Catalog do
   defp status(:ok), do: "loads"
   defp status({:error, reason}), do: "will not load: #{reason}"
 
+  @doc "Prints the inventory of extensions shipped with the CLI."
   @spec inventory() :: :ok
   def inventory do
     IO.puts(

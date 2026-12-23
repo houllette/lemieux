@@ -6,12 +6,16 @@ defmodule Lemieux.Session.Questions do
   alias Lemieux.Session.Approvals
   alias Lemieux.Session.Core
   alias Lemieux.Session.Prompts
+  alias Lemieux.Session.State
   alias Lemieux.Session.Subscribers
 
   # One attention surface per session. A pending receipt answers the provider
   # tool call immediately; the eventual human input is a separate, identified
   # user entry at the next request boundary. Only an explicit host-authorized
   # submission can continue an idle task.
+  @doc "Records a deferred question when an attached channel can answer it."
+  @spec defer(state :: State.t(), call_id :: String.t(), payload :: map()) ::
+          {:reply, {:deferred, String.t()} | {:error, String.t()}, State.t()}
   def defer(state, call_id, payload) do
     cond do
       occupied?(state) ->
@@ -38,11 +42,16 @@ defmodule Lemieux.Session.Questions do
     end
   end
 
+  @doc "Checks whether a pending question already occupies the answer slot."
+  @spec occupied?(state :: State.t()) :: boolean()
   def occupied?(state),
     do:
       state.deferred_question != nil or
         Enum.any?(state.parked, fn {_, w} -> w.kind == :question end)
 
+  @doc "Validates an answer and either queues it or requests continuation."
+  @spec answer(state :: State.t(), id :: String.t(), answer :: term(), mode :: :queue | :continue) ::
+          {:reply, :ok | {:ok, atom()} | {:error, atom()}, State.t()}
   def answer(state, id, answer, mode \\ :queue)
 
   def answer(%{deferred_question: %{id: id} = question} = state, id, answer, mode) do
@@ -81,13 +90,19 @@ defmodule Lemieux.Session.Questions do
 
   defp resumable?(_state), do: false
 
+  @doc "Checks for an answered question waiting to enter the transcript."
+  @spec answered?(state :: State.t()) :: boolean()
   def answered?(state), do: Enum.any?(state.deferred_answers, &(&1["status"] == "answered"))
 
+  @doc "Checks whether this stop permits the requested continuation."
+  @spec continue_at_stop?(state :: State.t(), stop_reason :: term()) :: boolean()
   def continue_at_stop?(state, stop_reason) do
     state.deferred_resume == :requested and stop_reason in [:stop, :ok] and
       is_nil(state.aside) and state.turns_taken < state.max_turns
   end
 
+  @doc "Remembers the consumed turn allowance when stopping to wait for an answer."
+  @spec stopped(state :: State.t(), stop_reason :: term()) :: State.t()
   def stopped(state, stop_reason) do
     waiting =
       stop_reason in [:stop, :ok] and not is_nil(state.deferred_question) and
@@ -113,10 +128,14 @@ defmodule Lemieux.Session.Questions do
     |> Core.append({:approval, payload, nil})
   end
 
+  @doc "Times out a deferred question only if its identifier still matches."
+  @spec expire(state :: State.t(), id :: String.t()) :: State.t()
   def expire(%{deferred_question: %{id: id}} = state, id), do: close(state, id, "timed_out")
 
   def expire(state, _stale), do: state
 
+  @doc "Closes outstanding question work during session cancellation."
+  @spec cancel(state :: State.t()) :: State.t()
   def cancel(state) do
     state =
       case state.deferred_question do
@@ -157,11 +176,15 @@ defmodule Lemieux.Session.Questions do
     |> Core.append({:approval, payload, nil})
   end
 
+  @doc "Returns the pending deferred question in the session's waiting-call format."
+  @spec pending(state :: State.t()) :: [map()]
   def pending(%{deferred_question: nil}), do: []
 
   def pending(%{deferred_question: %{id: id, payload: payload}}),
     do: [%{call_id: id, kind: :question, payload: payload}]
 
+  @doc "Appends queued answers to the conversation and clears the delivery queue."
+  @spec drain(state :: State.t()) :: State.t()
   def drain(state) do
     Enum.reduce(state.deferred_answers, clear_answers(state), fn answer, state ->
       data = %{"question_id" => answer["call_id"], "answer" => answer["detail"]["answer"]}
@@ -188,6 +211,8 @@ defmodule Lemieux.Session.Questions do
 
   # A fork cannot inherit the source session's human attention or a queued
   # response. Resume restores data and deadlines, never an execution task.
+  @doc "Rebuilds pending questions and undelivered answers from recorded entries."
+  @spec restore(state :: State.t()) :: State.t()
   def restore(state) do
     {question, answers} =
       Enum.reduce(Core.entries(state), {nil, []}, fn

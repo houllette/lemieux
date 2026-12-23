@@ -3,6 +3,7 @@ defmodule Lemieux.IxwayReceiptTest do
 
   alias Lemieux.Conversation
   alias Lemieux.Ixway
+  alias Lemieux.Ixway.Receipt
   alias Lemieux.Provider
   alias Lemieux.Request
   alias Lemieux.Session
@@ -15,6 +16,93 @@ defmodule Lemieux.IxwayReceiptTest do
   @receipt_token "private-receipt-token"
   @key "private-gateway-key"
   @catalog_source "llm_db 0.12.0 openai/gpt-5.6-sol #{String.duplicate("a", 64)}"
+
+  test "absent receipt metadata is silent, partial metadata is reported without credentials" do
+    connection = Ixway.new(endpoint: "http://127.0.0.1")
+    context = %{request_id: @request_id, route_result_sink: self()}
+
+    headers =
+      Receipt.headers([{"X-Ixway-Request-Id", [@request_id, "other"]}, {"Authorization", @key}])
+
+    assert headers == %{"x-ixway-request-id" => @request_id}
+    assert :ok = Receipt.start(connection, headers, context)
+    refute_received {:route_observation, _, _}
+
+    for {key, value} <- [
+          {"x-ixway-receipt-url", @receipt_path},
+          {"x-ixway-receipt-token", @receipt_token}
+        ] do
+      assert :ok = Receipt.start(connection, Map.put(headers, key, value), context)
+
+      assert_received {:route_observation, @request_id,
+                       %{"data" => %{"reason" => "receipt_metadata_missing"}} = observation}
+
+      refute inspect(observation) =~ @receipt_token
+    end
+  end
+
+  test "a stopped task supervisor makes the receipt unavailable without losing the answer" do
+    supervisor = start_supervised!(Task.Supervisor)
+    stop_supervised!(Task.Supervisor)
+
+    context = %{
+      request_id: @request_id,
+      route_result_sink: self(),
+      route_task_supervisor: supervisor
+    }
+
+    headers = %{
+      "x-ixway-request-id" => @request_id,
+      "x-ixway-receipt-url" => @receipt_path,
+      "x-ixway-receipt-token" => @receipt_token
+    }
+
+    assert :ok = Receipt.start(Ixway.new(endpoint: "http://127.0.0.1"), headers, context)
+
+    assert_received {:route_observation, @request_id,
+                     %{"data" => %{"reason" => "receipt_unavailable"}}}
+  end
+
+  test "a matching host cannot redirect a receipt through another port or a query string" do
+    for url <- ["http://127.0.0.1:4567" <> @receipt_path, @receipt_path <> "?key=test"] do
+      {provider, cleanup} = server_provider([], receipt_url: url)
+      on_exit(cleanup)
+      assert :ok = run(provider)
+
+      assert_receive {:route_observation, "request-1",
+                      %{"data" => %{"reason" => "invalid_receipt_url"}}}
+    end
+  end
+
+  test "malformed comparison fields cannot be presented as a catalog price" do
+    estimate = %{
+      "state" => "estimated",
+      "amount" => "0.10",
+      "currency" => "USD",
+      "basis" => "api_catalog_token_equivalent",
+      "billed" => false,
+      "reference_provider" => "openai",
+      "reference_source" => @catalog_source,
+      "excludes" => []
+    }
+
+    for {key, invalid} <- [
+          {"billed", true},
+          {"amount", 1},
+          {"reference_provider", 0},
+          {"reference_source", []},
+          {"excludes", false},
+          {"state", "future"}
+        ] do
+      data = %{"api_equivalent" => Map.put(estimate, key, invalid)}
+      {provider, cleanup} = server_provider([reply(200, data)])
+      on_exit(cleanup)
+      assert :ok = run(provider)
+
+      assert_receive {:route_observation, "request-1",
+                      %{"data" => %{"reason" => "invalid_estimate", "amount" => nil}}}
+    end
+  end
 
   test "a streamed answer completes before a pending receipt settles" do
     estimate = %{
