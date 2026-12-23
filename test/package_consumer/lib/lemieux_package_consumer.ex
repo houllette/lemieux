@@ -33,6 +33,8 @@ defmodule LemieuxPackageConsumer do
   def verify(phase, directory) when phase in ["seed", "resume", "tighten"] do
     # Recording is the contributor's toolchain, never an embedder's dependency.
     false = Code.ensure_loaded?(Temper.Formatter)
+    false = Code.ensure_loaded?(Plumbline)
+    false = Code.ensure_loaded?(Doctor.Config)
     false = Code.ensure_loaded?(ExRatatui)
     false = Code.ensure_loaded?(Protobuf)
     :ok = verify_a2a()

@@ -120,7 +120,7 @@ mise exec -- mix precommit    # includes the ordinary suite; it must exit 0
 
 `mix precommit` runs CI's main checks locally: the dependency audits,
 warnings-as-errors compilation, formatting, Credo, xref, the docs build, the
-ordinary suite, a separate coverage run enforcing the 85% floor, Dialyzer,
+ordinary suite, a separate coverage run enforcing the 90% floor, Dialyzer,
 and the checks of the `dist/lmx` release host. Coverage starts a fresh VM and
 collects cases serially, avoiding contention from instrumentation; the ordinary
 suite keeps its concurrency, timing and flake evidence. The first run
@@ -243,12 +243,38 @@ environment or working-directory state must stay serial unless they first
 isolate that state. Prefer readiness and release signals to sleeps; keep
 real timers in tests whose assertion is specifically about a deadline.
 
+### Plumbline Level 5
+
+Run `mise exec -- mix quality` on the pinned toolchain. This is the same
+[Plumbline](https://hex.pm/packages/plumbline) gate that `Lint & test`
+requires. It measures the current tree and verifies the complete
+[approved standard](test/plumbline/standard.lock). The package and the
+1.19 test matrix do not depend on Plumbline.
+
+The [plan](.plumbline.exs) includes strict Credo, a 1,500-line file
+limit, 90% coverage, Doctor, Dialyzer and the [Reach policy](.reach.exs).
+It also checks the declarations hosts implement in `Store`, `Extension`
+and `Provider`, [named scenarios](test/plumbline/standard.exs) for
+transcripts and tool approval, and the existing lifecycle and boundary
+tests. The [compiled boundary test](test/lemieux/boundary_test.exs) still
+checks the direction of imports across all layers.
+
+Use `mix plumbline --only api` or `mix plumbline --only obligations` for
+focused feedback. After a full assessment, `mix plumbline.climb --limit 1`
+shows the next repair. Rerun the assessment after editing the inputs.
+`mix plumbline.lock` previews the proposed standard without writing it.
+CI compares the lock against an independent copy from the base revision.
+Changing approved files, even to add a compatible declaration, needs
+maintainer review of the contract and the change to its protection.
+Do not regenerate snapshots or lower the standard in response to a failure.
+
 ### Coverage measures product code in the current VM
 
 `mise exec -- mix test.cover` must
-reach **85% executable-line coverage**. CI runs a separate coverage job on
+reach **90% executable-line coverage**. CI runs a separate coverage job on
 every pull request and push to main. The local `precommit` and `ci` gates
-run that same alias in a separate VM. The ordinary suite stays uninstrumented
+run serial coverage in a fresh VM. Plumbline runs generated API tests
+separately on the pinned toolchain. The ordinary suite stays uninstrumented
 for comparable timing and flake evidence.
 On macOS, raise the file-descriptor limit as described above before covering
 the suite. Coverage does not establish that an assertion detects a bug or
@@ -410,11 +436,11 @@ git push --force-with-lease
 
 | Check | What it runs |
 | --- | --- |
-| Lint & test | static checks, both ordinary test shards, the multi-node suite and real Linux bubblewrap tests |
+| Lint & test | Plumbline Level 5, static checks, both ordinary test shards, the multi-node suite and real Linux bubblewrap tests |
 | Elixir floor (1.19 / OTP 28) | compilation and the suite on the oldest Elixir minor that `mix.exs` accepts |
 | Security | `mix hex.audit` and `mix deps.audit` for the library and for `dist/lmx`, and lockfile drift between the two |
 | Dialyzer | `mix dialyzer` |
-| Coverage threshold | three serial-per-runner shards, verified receipts and one combined report enforcing the 85% floor in `mix.exs` |
+| Coverage threshold | three serial-per-runner shards, verified receipts and one combined report enforcing the 90% floor in `mix.exs` |
 | Hex package (pinned) and Hex package (floor Elixir 1.19.0 / OTP 27.0) | builds the package and compiles it as a dependency (`scripts/check_package.sh`) |
 | Example NAME | each example project, and the bundled System One compaction extension, against this checkout (`scripts/check_example.sh NAME`) |
 | Standalone release host | compilation, the format check and the tests of `dist/lmx` |
@@ -432,7 +458,7 @@ serial coverage lane builds the portable extension's consumer cold. Its case
 inventory and instrumented lines must match the combined shard results.
 The comparison reports hits unique to either run and fails if the shards lose
 a hit outside the source-anchored variance recorded in
-[`test/coverage-variance.json`](test/coverage-variance.json). The 85% floor
+[`test/coverage-variance.json`](test/coverage-variance.json). The 90% floor
 still counts every instrumented line.
 Choose `serial_comparison` on a manual CI run, or include `[serial CI]` in a
 PR's title when starting a PR run, to request the same comparison on demand.

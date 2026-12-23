@@ -22,6 +22,20 @@ defmodule RepositoryRulesTest do
     assert policy["conditions"]["ref_name"]["include"] == ["refs/heads/main"]
   end
 
+  test "Lint & test requires a successful Plumbline run with the approved base lock" do
+    jobs = workflow("ci")["jobs"]
+    assert "plumbline" in jobs["test"]["needs"]
+
+    assert Enum.any?(jobs["test"]["steps"], fn step ->
+             (step["run"] || "") =~ ~s(test "${{ needs.plumbline.result }}" = success)
+           end)
+
+    job = Map.fetch!(jobs, "plumbline")
+    refute job["if"]
+    assert Enum.any?(job["steps"], &(&1["run"] == "mix quality"))
+    assert Enum.any?(job["steps"], &String.contains?(&1["run"] || "", "PLUMBLINE_BASE_LOCK"))
+  end
+
   test "sole-maintainer merges still require a pull request and resolved conversations" do
     rules = read_json(".github/rulesets/main.json")["rules"]
     pull = Enum.find(rules, &(&1["type"] == "pull_request"))["parameters"]

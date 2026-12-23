@@ -23,10 +23,18 @@ defmodule Lemieux.MixProjectTest do
   test "local gates enforce the same coverage check as CI in a separate VM" do
     aliases = Mix.Project.config()[:aliases]
 
+    quality? = Version.match?(System.version(), "~> 1.20")
+    check = if quality?, do: "cmd mix quality", else: "cmd mix test.cover"
+
     for gate <- [:precommit, :ci] do
-      assert "cmd mix test.cover" in aliases[gate],
+      assert check in aliases[gate],
              "#{gate} must check the coverage suite separately from ordinary tests"
     end
+
+    assert ["plumbline.ci", verify] = aliases[:quality]
+    assert is_function(verify, 1)
+    assert Lemieux.MixProject.cli()[:preferred_envs][:quality] == :test
+    assert Code.ensure_loaded?(Plumbline) == quality?
 
     assert aliases[:"test.cover"] ==
              "test --cover --preload-modules --warnings-as-errors --raise --max-cases 1"
@@ -37,6 +45,50 @@ defmodule Lemieux.MixProjectTest do
 
     assert File.read!("scripts/test_shards.py") =~ ~s("test.cover" if args.mode == "coverage")
     assert File.read!(".github/workflows/ci.yml") =~ "run: mix test.coverage"
+  end
+
+  if Version.match?(System.version(), "~> 1.20") do
+    Code.require_file("scripts/quality.exs")
+
+    test "a passing run must measure and protect the complete Level 5 plan" do
+      plan = Plumbline.Plan.current()
+      checks = Map.new(Plumbline.Plan.executions(plan), &{&1.id, %{exit_code: 0}})
+      policy = Plumbline.Lock.policy(plan, :type_checked)
+
+      report = %{
+        measured: :type_checked,
+        protected: :type_checked,
+        state: :measured,
+        plan: plan,
+        observations: checks,
+        coverage: 91.4,
+        floor: 90,
+        lock: %{policy: policy},
+        api: %{status: :protected},
+        behavior: %{status: :protected},
+        failures: [],
+        advisories: []
+      }
+
+      assert :ok = Lemieux.Quality.verify!(report)
+
+      for change <- [
+            %{measured: :documented},
+            %{protected: nil},
+            %{state: :stale},
+            %{floor: 89},
+            %{coverage: nil},
+            %{coverage: 89.99},
+            %{api: %{status: :changed}},
+            %{behavior: %{status: :unprotected}},
+            %{observations: Map.delete(checks, "reach.check")},
+            %{lock: %{policy: Map.delete(policy, "check obligations")}},
+            %{advisories: ["doctor"]},
+            %{failures: ["api"]}
+          ] do
+        assert_raise Mix.Error, fn -> Lemieux.Quality.verify!(Map.merge(report, change)) end
+      end
+    end
   end
 
   test "a coverage failure stops the gate even when every test passes", %{tmp_dir: tmp_dir} do
