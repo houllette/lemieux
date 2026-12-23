@@ -17,5 +17,6 @@ defmodule LemieuxTest.ScriptedEnvironment do
   def write_file(_state, _cwd, _path, _contents), do: {:error, :enotsup}
 
   @impl Lemieux.Environment
+  def run({:error, _reason} = error, _command, _opts), do: error
   def run(events, _command, _opts) when is_list(events), do: {:ok, events}
 end

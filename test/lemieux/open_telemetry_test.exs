@@ -20,6 +20,7 @@ defmodule Lemieux.OpenTelemetryTest do
 
     @impl true
     def current_context(config) do
+      maybe_fail(config, :current_context)
       Process.get({__MODULE__, Keyword.fetch!(config, :handler_id)})
     end
 
@@ -32,6 +33,7 @@ defmodule Lemieux.OpenTelemetryTest do
 
     @impl true
     def activate_context(context, config) do
+      maybe_fail(config, :activate_context)
       token = {:token, make_ref()}
       send(Keyword.fetch!(config, :owner), {:otel, :activate, context, token, self()})
       token
@@ -39,6 +41,7 @@ defmodule Lemieux.OpenTelemetryTest do
 
     @impl true
     def detach_context(token, config) do
+      maybe_fail(config, :detach_context)
       send(Keyword.fetch!(config, :owner), {:otel, :detach, token, self()})
       :ok
     end
@@ -63,8 +66,13 @@ defmodule Lemieux.OpenTelemetryTest do
 
     @impl true
     def end_span(span, config) do
+      maybe_fail(config, :end_span)
       send(Keyword.fetch!(config, :owner), {:otel, :end, span})
       :ok
+    end
+
+    defp maybe_fail(config, operation) do
+      if operation in Keyword.get(config, :fail, []), do: raise("exporter unavailable")
     end
   end
 
@@ -410,6 +418,139 @@ defmodule Lemieux.OpenTelemetryTest do
   test "attachment fails locally when the host has no OpenTelemetry API", context do
     assert OpenTelemetry.attach(context.handler, adapter: UnavailableAdapter) ==
              {:error, :opentelemetry_unavailable}
+  end
+
+  test "an unavailable provider bridge rolls back attachment and a retry detaches both",
+       context do
+    assert [:lemieux, :session, :cancel] in OpenTelemetry.events()
+    assert OpenTelemetry.available?(adapter: FakeAdapter)
+    refute OpenTelemetry.available?(adapter: UnavailableAdapter)
+
+    assert {:error, :opentelemetry_unavailable} =
+             attach(context, req_llm: true, req_llm_options: [adapter: UnavailableAdapter])
+
+    assert :ok = attach(context, req_llm: true, req_llm_options: [adapter: FakeAdapter])
+    assert {:error, :already_exists} = attach(context)
+    assert :ok = OpenTelemetry.detach(context.handler)
+    assert :ok = attach(context, req_llm: true, req_llm_options: [adapter: FakeAdapter])
+    assert :ok = OpenTelemetry.detach(context.handler)
+  end
+
+  test "invalid policy never installs a partial handler", context do
+    for option <- [[agent_spans: :some], [require_parent: nil], [req_llm: :on]] do
+      assert_raise ArgumentError, fn -> attach(context, option) end
+    end
+
+    assert :ok = attach(context)
+
+    assert_raise ArgumentError, ~r/propagate_trace_context/, fn ->
+      OpenTelemetry.inject_req_options(propagate_trace_context: :sometimes)
+    end
+  end
+
+  test "map HTTP options keep existing trace headers and unrelated request settings" do
+    options = [
+      propagate_trace_context: true,
+      req_http_options: %{
+        headers: %{"TRACEPARENT" => "host"},
+        receive_timeout: 50
+      }
+    ]
+
+    result =
+      OpenTelemetry.inject_req_options(options, fn [] ->
+        %{"traceparent" => "provider", "tracestate" => "a=b"}
+      end)
+
+    assert [req_http_options: %{receive_timeout: 50, headers: headers}] = result
+    assert Enum.sort(headers) == [{"TRACEPARENT", "host"}, {"tracestate", "a=b"}]
+  end
+
+  test "a cancelled prompt records the failed compaction and closes only its own spans",
+       context do
+    :ok = attach(context)
+    meta = %{session_id: "a", root_session_id: "a", request_id: "r", kind: :compaction}
+    Telemetry.start([:session, :prompt], meta)
+    assert_receive {:otel, :start, prompt, "invoke_agent lemieux", _, _, nil}
+    started = Telemetry.start([:compaction], meta)
+    assert_receive {:otel, :start, compaction, "lemieux compaction", _, attrs, ^prompt}
+    assert attrs["lemieux.compaction.kind"] == "compaction"
+    Telemetry.event([:provider, :first_delta], %{}, meta)
+    assert_receive {:otel, :event, ^compaction, "lemieux.provider.first_delta", %{}}
+    Telemetry.stop([:compaction], started, Map.put(meta, :outcome, :error))
+    assert_receive {:otel, :status, ^compaction, :error}
+    assert_receive {:otel, :end, ^compaction}
+    Telemetry.event([:session, :cancel], %{}, Map.put(meta, :stop_reason, :cancelled))
+
+    assert_receive {:otel, :event, ^prompt, "lemieux.session.cancel",
+                    %{"lemieux.stop_reason" => "cancelled"}}
+
+    assert :ok = OpenTelemetry.drop_session("a")
+    assert_receive {:otel, :end, ^prompt}
+    Telemetry.event([:session, :cancel], %{}, meta)
+    refute_received {:otel, :event, ^prompt, _, _}
+    refute_received {:otel, :end, _}
+  end
+
+  test "session cleanup, expiry and detach never end borrowed context", context do
+    :ok = attach(context)
+    meta = %{session_id: "a", root_session_id: "a", request_id: "r"}
+    Telemetry.start([:session, :prompt], meta)
+    Telemetry.start([:turn], meta)
+    assert_receive {:otel, :start, prompt, _, _, _, nil}
+    assert_receive {:otel, :start, turn, _, _, _, ^prompt}
+    :ok = OpenTelemetry.bind_prompt_parent("b", [{context.handler, :host}])
+    assert 0 == OpenTelemetry.prune_stale_spans(context.handler, 60_000)
+    assert :ok = OpenTelemetry.drop_session("a")
+    assert_receive {:otel, :end, ^prompt}
+    assert_receive {:otel, :end, ^turn}
+
+    Telemetry.start([:session, :prompt], meta)
+    assert_receive {:otel, :start, expired, _, _, _, nil}
+    assert 2 == OpenTelemetry.prune_stale_spans(context.handler, 0)
+    assert_receive {:otel, :end, ^expired}
+    assert 0 == OpenTelemetry.prune_stale_spans(context.handler, 0)
+    Telemetry.start([:session, :prompt], meta)
+    assert_receive {:otel, :start, last, _, _, _, nil}
+    assert :ok = OpenTelemetry.detach(context.handler)
+    assert_receive {:otel, :end, ^last}
+    refute_received {:otel, :end, _}
+  end
+
+  test "a failing exporter cannot suppress a host operation or retain stale spans", context do
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        :ok = attach(context, fail: [:current_context, :activate_context, :end_span])
+        assert OpenTelemetry.capture_contexts() == []
+        meta = %{session_id: "broken", root_session_id: "broken", request_id: "r"}
+        Telemetry.start([:session, :prompt], meta)
+        Telemetry.start([:turn], meta)
+        assert :called == OpenTelemetry.with_context("broken", :turn, "r", fn -> :called end)
+        assert 2 == OpenTelemetry.prune_stale_spans(context.handler, 0)
+        assert 0 == OpenTelemetry.prune_stale_spans(context.handler, 0)
+      end)
+
+    for operation <- ~w(current_context activate_context end_span) do
+      assert log =~ "adapter #{operation} failed"
+    end
+  end
+
+  test "a failed detach preserves the original exception", context do
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        :ok = attach(context, fail: [:detach_context])
+        meta = %{session_id: "broken", root_session_id: "broken", request_id: "r"}
+        Telemetry.start([:session, :prompt], meta)
+        Telemetry.start([:turn], meta)
+
+        assert_raise RuntimeError, "host failure", fn ->
+          OpenTelemetry.with_context("broken", :turn, "r", fn -> raise "host failure" end)
+        end
+
+        assert :ok = OpenTelemetry.detach(context.handler)
+      end)
+
+    assert log =~ "adapter detach_context failed"
   end
 
   defp attach(context, options \\ []) do
