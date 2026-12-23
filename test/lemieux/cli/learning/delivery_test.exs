@@ -83,6 +83,77 @@ defmodule Lemieux.CLI.Learning.DeliveryTest do
     end
   end
 
+  @tag :tmp_dir
+  test "task-local guidance needs the exact prompt, binding, sources and current file bytes", %{
+    tmp_dir: dir
+  } do
+    alias Lemieux.CLI.Learning.TaskLocal
+    alias Lemieux.Tool
+    alias Lemieux.Tools.{Read, Write}
+
+    delta = %{
+      "system_suffix" => "\nCheck first.",
+      "tool_descriptions" => %{"read" => "Inspect first."}
+    }
+
+    root = Path.join(dir, "journal")
+    path = Path.join(dir, "check")
+    File.write!(path, "frozen")
+    context = %{session_id: "session", cwd: dir, environment: Lemieux.Environment.local()}
+
+    config = %{
+      replay_enabled?: true,
+      policy?: true,
+      authorized?: fn -> true end,
+      allowed_sources?: &(&1 == ["lesson"]),
+      root: root,
+      binding: "original",
+      prompt_id: "p1"
+    }
+
+    evidence = %{
+      "prompt_id" => "p1",
+      "binding" => "original",
+      "lesson_ids" => ["lesson"],
+      "refinement" => receipt(delta),
+      "delta" => delta,
+      "immutable_sha256" => %{"check" => Contract.sha256("frozen")}
+    }
+
+    name = "application-" <> Contract.sha256(context.session_id) <> ".json"
+    :ok = Journal.write(root, name, evidence)
+    request = Request.new("test:model", system: "base", tools: [Read, Write])
+
+    assert {:ok, updated, record} = TaskLocal.apply(request, context, config)
+    assert updated.system == "base\nCheck first."
+    assert [read, Write] = updated.tools
+    assert Tool.description(read) == "Inspect first."
+    assert Tool.name(read) == "read"
+    assert record == Journal.seal(evidence)
+    assert request.tools == [Read, Write]
+
+    for changed <- [
+          %{config | prompt_id: "p2"},
+          %{config | binding: "new"},
+          %{config | allowed_sources?: fn _ -> false end},
+          %{config | authorized?: fn -> false end}
+        ] do
+      assert :unavailable = TaskLocal.apply(request, context, changed)
+    end
+
+    :ok = Journal.write(root, name, put_in(evidence, ["delta", "system_suffix"], "unverified"))
+    assert :unavailable = TaskLocal.apply(request, context, config)
+    :ok = Journal.write(root, name, evidence)
+
+    for contents <- ["changed", :binary.copy("x", 1_048_577)] do
+      File.write!(path, contents)
+      assert :unavailable = TaskLocal.apply(request, context, config)
+    end
+
+    File.rm!(path)
+    assert :unavailable = TaskLocal.apply(request, context, config)
+  end
+
   defp snapshot(system, level) do
     request = Request.new("test:model", system: system, entries: [])
     Entry.new(:request, RequestSnapshot.build(request, id: "id", evidence: level))
