@@ -588,7 +588,7 @@ defmodule Lemieux.MixProject do
 
   # A release must check the tree as tagged. Only local precommit may
   # reformat sources or regenerate rules. A bare sync prompts and hangs CI.
-  defp source_checks(mode) do
+  defp source_checks(mode, extra_checks \\ []) do
     format = if mode == :write, do: "format", else: "format --check-formatted"
     rules = if mode == :write, do: "usage_rules.sync --yes", else: "usage_rules.sync --check"
 
@@ -628,7 +628,10 @@ defmodule Lemieux.MixProject do
       "cmd --cd dist/lmx mix test --warnings-as-errors"
     ]
 
-    checks ++ analysis ++ host
+    # Plumbline fingerprints files under test/ and examples/, including
+    # the caches built by their nested Mix projects. Finish those builds
+    # before measuring so the full gate leaves a current assessment.
+    checks ++ extra_checks ++ analysis ++ host
   end
 
   defp aliases do
@@ -642,15 +645,14 @@ defmodule Lemieux.MixProject do
       # release helpers. It needs network access (audits and each example's
       # own deps.get) and python3, and it is slow; run it before a release or
       # when a change reaches the examples or the package boundary.
-      "precommit.full": [
-        "precommit",
-        # Its own process: Mix runs a task once per invocation, and
-        # `precommit` has already run `test`.
-        "cmd mix test.distributed",
-        "cmd scripts/check_package.sh",
-        "cmd python3 scripts/check_examples.py builder capture computer_use hello learned_skill_witness portable_procedure relations_memory research review security systemone_compaction verifier",
-        "cmd python3 -m unittest discover -s test -p 'test_*.py'"
-      ],
+      "precommit.full":
+        source_checks(:write, [
+          # The ordinary suite has already run `test` in this VM.
+          "cmd mix test.distributed",
+          "cmd scripts/check_package.sh",
+          "cmd python3 scripts/check_examples.py builder capture computer_use hello learned_skill_witness portable_procedure relations_memory research review security systemone_compaction verifier",
+          "cmd python3 -m unittest discover -s test -p 'test_*.py'"
+        ]),
       # The release host is a separate Mix project with its own lock, so a
       # bump here never reaches the binary on its own. Shared dependencies must
       # resolve identically so the release ships the versions the library tests.

@@ -1,5 +1,9 @@
 # Used by "mix format"
 [
+  # The consumer is a separate Mix project. Formatting its downloaded
+  # dependencies rewrote vendored files and added their .formatter.exs files
+  # to Plumbline's policy after the first package check.
+  excludes: ["test/package_consumer/{deps,_build}/**/*.{ex,exs}"],
   inputs: [
     "{mix,.formatter,.credo,.plumbline,.reach}.exs",
     "{config,lib,test}/**/*.{ex,exs}",

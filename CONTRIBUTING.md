@@ -262,6 +262,9 @@ checks the direction of imports across all layers.
 Use `mix plumbline --only api` or `mix plumbline --only obligations` for
 focused feedback. After a full assessment, `mix plumbline.climb --limit 1`
 shows the next repair. Rerun the assessment after editing the inputs.
+Use `mix plumbline --report` to read the saved result. The extended
+gate builds the consumer and examples before measuring because their
+local build files also affect whether the result is current.
 `mix plumbline.lock` previews the proposed standard without writing it.
 CI compares the lock against an independent copy from the base revision.
 Changing approved files, even to add a compatible declaration, needs

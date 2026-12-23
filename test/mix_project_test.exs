@@ -20,6 +20,45 @@ defmodule Lemieux.MixProjectTest do
     assert status == 0, output
   end
 
+  test "the root formatter owns consumer sources but never its fetched formatters", %{
+    tmp_dir: dir
+  } do
+    File.cp!(".formatter.exs", Path.join(dir, ".formatter.exs"))
+    consumer = Path.join(dir, "test/package_consumer")
+    source = Path.join(consumer, "lib/example.ex")
+    File.mkdir_p!(Path.dirname(source))
+    File.write!(source, "defmodule Consumer,do: :ok\n")
+
+    generated =
+      for path <- ["deps/fixture/.formatter.exs", "_build/test/lib/fixture/generated.ex"] do
+        file = Path.join(consumer, path)
+        File.mkdir_p!(Path.dirname(file))
+        File.write!(file, "[:untouched,   :generated]\n")
+        file
+      end
+
+    {output, status} = System.cmd("mix", ["format"], cd: dir, stderr_to_stdout: true)
+    assert status == 0, output
+    assert File.read!(source) == "defmodule Consumer, do: :ok\n"
+    for file <- generated, do: assert(File.read!(file) == "[:untouched,   :generated]\n")
+  end
+
+  test "the extended gate measures after building the nested Mix projects" do
+    aliases = Mix.Project.config()[:aliases]
+    full = aliases[:"precommit.full"]
+    assert aliases[:precommit] -- full == []
+
+    if Version.match?(System.version(), "~> 1.20") do
+      before_quality = Enum.take_while(full, &(&1 != "cmd mix quality"))
+      assert "cmd scripts/check_package.sh" in before_quality
+
+      assert Enum.any?(
+               before_quality,
+               &String.starts_with?(&1, "cmd python3 scripts/check_examples.py ")
+             )
+    end
+  end
+
   test "local gates enforce the same coverage check as CI in a separate VM" do
     aliases = Mix.Project.config()[:aliases]
 
