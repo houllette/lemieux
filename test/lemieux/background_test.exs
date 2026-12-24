@@ -346,7 +346,8 @@ defmodule Lemieux.BackgroundTest do
   end
 
   test "a task is stopped when its owning session exits", context do
-    owner = spawn(fn -> receive do: (:stop -> :ok) end)
+    owner = start_supervised!({Task, fn -> Process.sleep(:infinity) end})
+    gate = CommandGate.new()
 
     assert {:ok, task_id} =
              Background.start(
@@ -354,15 +355,23 @@ defmodule Lemieux.BackgroundTest do
                session_id: "session-1",
                owner: owner,
                environment: Environment.local(),
-               command: "sleep 30",
+               command: gate.command,
                cwd: context.tmp_dir
              )
 
-    registry = Lemieux.Supervisor.background_registry(context.runtime)
-    [{task, _}] = Registry.lookup(registry, {"session-1", task_id})
+    socket = CommandGate.ready(gate)
+    task = task_pid(context, task_id)
     monitor = Process.monitor(task)
+
+    waiter =
+      Task.async(fn -> Background.await(context.runtime, "session-1", task_id, :infinity) end)
+
+    LemieuxTest.Sync.state(task, &(map_size(&1.waiters) == 1))
+
     Process.exit(owner, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^task, _reason}
+    assert_receive {:DOWN, ^monitor, :process, ^task, :normal}
+    assert {:error, :not_found} = Task.await(waiter)
+    assert :ok = CommandGate.closed(socket)
     assert Background.poll(context.runtime, "session-1", task_id) == {:error, :not_found}
   end
 

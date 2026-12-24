@@ -51,6 +51,16 @@ defmodule Lemieux.Memory.Episodes.GrantTest do
     assert {:error, _} = Episodes.new(nil)
   end
 
+  test "inspecting a grant reveals its read limits and keeps host policy private", %{grant: grant} do
+    text = inspect(grant)
+    assert text =~ "max_results: #{grant.max_results}"
+    assert text =~ "max_bytes: #{grant.max_bytes}"
+
+    for key <- ~w(backend scope epoch authorize ready external tools) do
+      refute text =~ "#{key}:"
+    end
+  end
+
   test "an unavailable adapter never counts as an empty collection", c do
     for failure <- [
           fn -> {:error, :offline} end,

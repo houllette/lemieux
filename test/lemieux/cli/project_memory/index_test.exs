@@ -4,7 +4,7 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
   import LemieuxTest.ProjectSearchFixtures
 
   alias Lemieux.CLI.ProjectMemory
-  alias Lemieux.CLI.ProjectMemory.{Encoder, Index, Search, Vectors}
+  alias Lemieux.CLI.ProjectMemory.{Encoder, Index, Indexer, Search, Vectors}
   alias Lemieux.{Contract, Embeddings}
   alias Lemieux.Extensions.AgentMemory.Storage
   alias Lemieux.Memory.Episodes
@@ -15,6 +15,35 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
   defp reopen(c) do
     assert {:ok, policy} = ProjectMemory.enrollment(c.dir)
     Encoder.resolve(c.config, [memory_timeout_ms: c.encoder.timeout_ms], policy, c.opts)
+  end
+
+  test "the indexer backs off for a missing model but treats a busy journal as contention", c do
+    assert :ok = seed(c, 1, 0)
+    runtime = :"index_recovery_#{System.unique_integer([:positive])}"
+    start_supervised!({Lemieux.Supervisor, name: runtime})
+    digest = Path.join(c.tmp_dir, "model.digest")
+    encoder = %{c.encoder | digest: fn -> File.read(digest) end}
+    indexer = start_supervised!({Indexer, {runtime, self(), encoder}})
+
+    # Watch the retry decision directly. Waiting for the next timer to fire
+    # would couple a recovery assertion to the machine's scheduling delay.
+    LemieuxTest.Sync.state(indexer, &(&1.backoff > 2_000))
+    assert :missing = Vectors.read(c.dir)
+    refute_received {:document, _}
+
+    File.write!(digest, Contract.sha256("weights"))
+    assert {:ok, %{count: 1}} = Indexer.repair(runtime, self(), :reindex)
+    assert_receive {:document, [_]}
+    assert %{backoff: 2_000} = :sys.get_state(indexer)
+    published = File.read!(Vectors.path(c.dir))
+
+    assert {:error, :busy} =
+             ProjectMemory.Store.locked(c.dir, fn _, _ ->
+               Indexer.repair(runtime, self(), :reindex)
+             end)
+
+    assert %{backoff: 2_000} = :sys.get_state(indexer)
+    assert File.read!(Vectors.path(c.dir)) == published
   end
 
   @tag timeout: :timer.minutes(3)
