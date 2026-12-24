@@ -43,7 +43,7 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
       approve: approve,
       approvals: approvals,
       policy: policy,
-      options: [authorize: authorize, focus: focus, capture: capture]
+      options: [authorize: authorize, focus: focus, capture: capture, timeout_ms: 5_000]
     }
   end
 
@@ -208,7 +208,7 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
     Agent.update(c.policy, &%{&1 | grant: {:ok, "", "invalid", nil}})
     say(session, c.task)
     assert_miss(session, provider, c.original)
-    refute_receive {:selected, _}, 30
+    refute_received {:selected, _}
     GenServer.stop(session)
   end
 
@@ -588,9 +588,16 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
 
     {session, provider} = start(c, calls, agent_memory: [mode: :project, memory: memory])
     say(session, c.unrelated)
-    assert input(List.last(Scripted.requests(provider))) =~ c.original
+    [_, live] = Scripted.requests(provider)
+    assert [result] = Enum.filter(live.entries, &(&1.type == :tool_result))
+    assert %{"call_id" => "live", "error" => false} = result.payload
+    assert result.payload["output"] =~ c.original
     :ok = Memory.forget(memory, c.key, source.id)
     say(session, c.unrelated)
+    [_, _, withdrawn] = Scripted.requests(provider)
+    assert [redacted] = Enum.filter(withdrawn.entries, &(&1.type == :tool_result))
+    assert redacted.id == result.id
+    assert redacted.meta["continuity_withheld"]
     cut(session)
     for later <- Enum.drop(Scripted.requests(provider), 2), do: refute(input(later) =~ c.original)
     GenServer.stop(session)

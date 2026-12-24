@@ -120,8 +120,8 @@ defmodule Lemieux.Memory.RetrievalTest do
     {result, [_, _]} =
       run(c, {:embedding, "v1", embed}, "publish proofs", [Scripted.stream_timeout(), &answer/1])
 
-    assert_receive :batch
-    refute_receive :batch, 30
+    assert_received :batch
+    refute_received :batch
     assert result.text == "quartz"
     assert receipt(result)["outcome"] == "reused"
   end

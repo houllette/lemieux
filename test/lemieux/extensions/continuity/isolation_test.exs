@@ -4,7 +4,7 @@ defmodule Lemieux.Extensions.Continuity.IsolationTest do
   import LemieuxTest.ContinuityFixtures
 
   alias Lemieux.{Entry, Memory, Session, Store}
-  alias Lemieux.Extensions.{Continuity, SourceMemory}
+  alias Lemieux.Extensions.Continuity
   alias Lemieux.Extensions.SourceMemory.{Capture, Index}
   alias Lemieux.Providers.Scripted
 
@@ -42,7 +42,11 @@ defmodule Lemieux.Extensions.Continuity.IsolationTest do
     assert {:error, :not_found} = Index.lookup(index, c.scope, [c.key], nil)
     {left, provider} = open(c, answers(5), [resume: c.id] ++ opts)
     say(left, c.task)
-    assert {:ok, %{"added_bytes" => 0}} = SourceMemory.receipt(left, "continuity.recall")
+    [missing] = Scripted.requests(provider)
+
+    assert {:ok, %{"outcome" => "not_found", "added_bytes" => 0, "sources" => []}} =
+             Memory.receipt(left, missing.context.request_id, "continuity.recall")
+
     assert cut(left) == "ok"
 
     for req <- Scripted.requests(provider) do
@@ -56,10 +60,9 @@ defmodule Lemieux.Extensions.Continuity.IsolationTest do
     assert [quote] = injected(request)
     assert quote =~ c.original and quote =~ b.source.id
     refute quote =~ a.source.id or quote =~ change.id or quote =~ "quartz"
-    assert {:ok, receipt} = SourceMemory.receipt(right, "continuity.recall")
 
     assert {:ok, %{"delivered" => true, "sources" => [ref]}} =
-             Memory.receipt(right, receipt["request_id"], "continuity.recall")
+             Memory.receipt(right, request.context.request_id, "continuity.recall")
 
     assert ref["entry_id"] == b.source.id and ref["session_id"] == c.other_id
     for session <- [left, right], do: GenServer.stop(session)
@@ -88,7 +91,10 @@ defmodule Lemieux.Extensions.Continuity.IsolationTest do
 
     authorize = fn id -> {:ok, Map.fetch!(grants, id), "epoch", nil} end
     focus = fn query, _ -> if query == c.task, do: {:ok, [c.key]}, else: :skip end
-    extension = {Continuity, authorize: authorize, focus: focus, capture: capture}
+
+    extension =
+      {Continuity, authorize: authorize, focus: focus, capture: capture, timeout_ms: 5_000}
+
     {index, capture, [subscriber: capture, extensions: [extension]]}
   end
 

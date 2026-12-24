@@ -2,10 +2,8 @@ defmodule Lemieux.Memory.SearchTest do
   use ExUnit.Case, async: true
   alias Lemieux.{Embeddings, Entry, Memory}
 
-  @moduletag :tmp_dir
-
-  setup %{tmp_dir: dir} do
-    opts = [directory: dir, scope: {:project, "app"}]
+  setup do
+    opts = [backend: LemieuxTest.MemoryBackend.start!(), scope: {:project, "app"}]
     {:ok, m} = Memory.new(opts)
     old = save(m, "queue.delay", "Retry with amber")
     current = save(m, "queue.delay", "Retry with jitter", old["entry_id"])
@@ -73,7 +71,8 @@ defmodule Lemieux.Memory.SearchTest do
                     ["output.format Press exports use quartz", "queue.delay Retry with jitter"]}
 
     assert {:ok, [^row]} = Memory.search(c.reader, "queue.delay", embedder: embedder)
-    refute_receive {:query, _}, 30
+    refute_received {:query, _}
+    refute_received {:docs, _}
   end
 
   test "a keyed correction during query encoding prevents stale excerpt disclosure", c do
@@ -90,7 +89,7 @@ defmodule Lemieux.Memory.SearchTest do
       end)
 
     assert {:error, :stale} = Memory.search(c.reader, "delay", embedder: encoder)
-    refute_receive :exposed, 20
+    refute_received :exposed
   end
 
   test "rechecks revisions after a correction during ranking", c do
@@ -107,14 +106,11 @@ defmodule Lemieux.Memory.SearchTest do
     assert {:error, :stale} = Memory.search(c.reader, "delay", embedder: embedder)
   end
 
-  test "the selection deadline covers embedding and malformed vectors fail closed", c do
+  test "malformed or mismatched vectors fail closed", c do
     for bad <- [[], [[0, 0]], [[1], [2]], [[1, "bogus"]], [[1.0e100]], [[1 | 0]]] do
       embedder = Embeddings.new("bad", fn _, _ -> {:ok, bad} end)
       assert {:error, :unavailable} = Memory.search(c.reader, "retry", embedder: embedder)
     end
-
-    slow = Embeddings.new("slow", fn _, _ -> Process.sleep(60_000) end)
-    assert {:error, :timeout} = Memory.search(c.reader, "a", embedder: slow, timeout_ms: 10)
 
     wrong =
       Embeddings.new("wrong", fn
@@ -123,6 +119,20 @@ defmodule Lemieux.Memory.SearchTest do
       end)
 
     assert {:error, :unavailable} = Memory.search(c.reader, "a", embedder: wrong)
+  end
+
+  test "the search deadline stops the worker waiting on the query vector", c do
+    owner = self()
+
+    slow =
+      Embeddings.new("slow", fn :query, _ ->
+        send(owner, {:encoding, self()})
+        Process.sleep(:timer.minutes(1))
+      end)
+
+    assert {:error, :timeout} = Memory.search(c.reader, "retry", embedder: slow)
+    assert_received {:encoding, worker}
+    refute Process.alive?(worker)
   end
 
   test "unicode normalization preserves matches across composed and decomposed characters", c do

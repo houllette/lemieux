@@ -4,23 +4,12 @@ defmodule Lemieux.Memory.BackendTest do
   alias Lemieux.Extensions.{AgentMemory, Continuity}
   alias Lemieux.Providers.Scripted
   alias LemieuxTest.ContinuityFixtures, as: Host
-
-  defmodule Store do
-    @behaviour Memory.Backend
-    @impl true
-    def transact(pid, scope, change) do
-      Agent.get_and_update(pid, fn state ->
-        case change.(state[scope]) do
-          {:ok, bytes, reply} -> {reply, Map.put(state, scope, bytes)}
-          error -> {error, state}
-        end
-      end)
-    end
-  end
+  alias LemieuxTest.MemoryBackend
 
   setup do
-    {:ok, pid} = Agent.start_link(fn -> %{} end)
-    opts = [backend: {Store, pid}, scope: {:principal, "one"}]
+    backend = MemoryBackend.start!()
+    {MemoryBackend, pid} = backend
+    opts = [backend: backend, scope: {:principal, "one"}]
     {:ok, m} = Memory.new(opts)
     %{pid: pid, m: m, opts: opts}
   end
@@ -79,7 +68,7 @@ defmodule Lemieux.Memory.BackendTest do
       bytes = File.read!("test/fixtures/agent_memory/v1.json")
       %{"version" => 1, "scope" => scope} = JSON.decode!(bytes)
       Agent.update(pid, &Map.put(&1, scope, bytes))
-      opts = [backend: {Store, pid}, scope: {:agent, "press"}]
+      opts = [backend: {MemoryBackend, pid}, scope: {:agent, "press"}]
       {:ok, reader} = Memory.new([access: :read_only] ++ opts)
       %{legacy: bytes, scope: scope, named: opts, reader: reader}
     end

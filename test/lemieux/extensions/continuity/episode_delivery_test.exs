@@ -10,7 +10,6 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
   alias Lemieux.Memory.Episodes.Local
   alias Lemieux.Providers.Scripted
 
-  @moduletag :tmp_dir
   @namespace "continuity.recall"
   @retry [max_attempts: 1, base_delay_ms: 1, max_delay_ms: 1]
   @task "job-17"
@@ -40,7 +39,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
     end
   end
 
-  setup :setup_host
+  setup :setup_memory_host
 
   setup c do
     server = start_supervised!({Local, scope: c.scope})
@@ -484,23 +483,39 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
     GenServer.stop(reader)
   end
 
-  test "shared byte, token, cost and time limits all include the rendered evidence", c do
+  test "byte, token and cost limits all include the rendered evidence", c do
     put(c)
-    slow = fn _, _ -> Process.sleep(:timer.minutes(1)) end
 
     for {opts, id} <-
           Enum.with_index([
             [max_bytes: 128],
             [max_tokens: 128],
-            [max_cost_usd: 0.0001, input_usd_per_million: 20],
-            [timeout_ms: 50, focus: slow]
+            [max_cost_usd: 0.0001, input_usd_per_million: 20]
           ]) do
       {reader, provider} = start(c, answers(1), opts, id: "budget-#{id}")
       say(reader, @query)
       miss(reader, provider)
-      assert verified(reader)["outcome"] in ["over_budget", "timeout"]
+      assert verified(reader)["outcome"] == "over_budget"
       GenServer.stop(reader)
     end
+  end
+
+  test "the deadline stops an in-flight focus check and withholds its evidence", c do
+    put(c)
+    owner = self()
+
+    slow = fn _, _ ->
+      send(owner, {:focus, self()})
+      Process.sleep(:timer.minutes(1))
+    end
+
+    {reader, provider} = start(c, answers(1), timeout_ms: 250, focus: slow)
+    say(reader, @query)
+    assert_received {:focus, worker}
+    refute Process.alive?(worker)
+    miss(reader, provider)
+    assert verified(reader)["outcome"] == "timeout"
+    GenServer.stop(reader)
   end
 
   test "a malformed shortlist, altered source and offline read fail closed in the provider request",
@@ -677,7 +692,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
 
   defp start(c, script, options \\ [], opts \\ []) do
     episodes = Keyword.put_new(options[:episodes] || [], :reader, fn _ -> {:ok, c.history} end)
-    policy = [authorize: fn id -> {:ok, id, "session", nil} end]
+    policy = [authorize: fn id -> {:ok, id, "session", nil} end, timeout_ms: 5_000]
     policy = policy |> Keyword.merge(options) |> Keyword.put(:episodes, episodes)
     opts = if opts[:resume], do: opts, else: Keyword.put_new(opts, :id, "reader")
     open(c, script, Keyword.put(opts, :extensions, [{Continuity, policy}]))

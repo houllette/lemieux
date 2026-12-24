@@ -42,10 +42,7 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
     {qualified, [req]} = run(c, "Prepare export", [done()], recall_keys: [@key])
     assert has_injection?(req)
 
-    receipt =
-      Enum.find(qualified.entries, &(&1.payload["namespace"] == "agent_memory.recall")).payload[
-        "value"
-      ]
+    assert [receipt] = receipts(qualified)
 
     snapshot = Enum.find(qualified.entries, &(&1.type == :request))
     assert SourceMemory.delivered?(receipt, snapshot.payload)
@@ -122,12 +119,7 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
     assert {:ok, result} = Session.await(session, "Prepare the export.")
     assert has_injection?(List.last(Scripted.requests(provider)))
 
-    receipt =
-      List.last(
-        for e <- result.entries,
-            e.payload["namespace"] == "agent_memory.recall",
-            do: e.payload["value"]
-      )
+    receipt = List.last(receipts(result))
 
     snapshot = List.last(for e <- result.entries, e.type == :request, do: e.payload)
     assert SourceMemory.delivered?(receipt, snapshot)
@@ -458,8 +450,8 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
         Keyword.update!(options, :harness, &Harness.append_hooks(&1, before_tool_call: policy))
       )
 
-    assert [%{"key" => @key, "excerpt" => @old, "revision" => revision}] =
-             result(answer)["matches"]
+    assert %{"matches" => [%{"key" => @key, "excerpt" => @old, "revision" => revision}]} =
+             result(answer)
 
     assert byte_size(revision) == 64
     assert [_, second] = Scripted.requests(provider)
@@ -480,32 +472,37 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
     {_, [auto]} = run(c, "nightly exports", [done()], automatic_recall: true)
     assert has_injection?(auto)
     assert inspect(auto.entries) =~ "quartz"
-    {_, [single]} = run(c, "exports worldwide", [done()], automatic_recall: true)
-    refute has_injection?(single)
+    assert_withheld(run(c, "exports worldwide", [done()], automatic_recall: true), "unqualified")
 
     {_, [pinned]} =
       run(c, "nightly exports", [done()], automatic_recall: true, recall_keys: ["tests"])
 
     assert inspect(pinned.entries) =~ "violet"
     refute inspect(pinned.entries) =~ "quartz"
-    {_, [over]} = run(c, "nightly exports", [done()], automatic_recall: true, max_bytes: 32)
-    refute has_injection?(over)
+    over = run(c, "nightly exports", [done()], automatic_recall: true, max_bytes: 32)
+    assert_withheld(over, "over_budget")
   end
 
   test "automatic recall skips a shared topic and near ties across the threshold", c do
     {:ok, _} = Storage.set({:project, c.index}, @key, @old)
     {:ok, _} = Storage.set({:project, c.index}, "check", "Test with violet")
-    {_, [weak]} = run(c, "Who owns nightly exports?", [done()], automatic_recall: true)
-    refute has_injection?(weak)
+    weak = run(c, "Who owns nightly exports?", [done()], automatic_recall: true)
+    assert_withheld(weak, "unqualified")
+    owner = self()
 
     encoder =
       Lemieux.Embeddings.new("close", fn
-        :query, _ -> {:ok, [[1, 0]]}
-        :document, _ -> {:ok, [[0.8, 0.6], [0.74, 0.67]]}
+        :query, _ ->
+          {:ok, [[1, 0]]}
+
+        :document, [_, _] ->
+          send(owner, :ranked_both)
+          {:ok, [[0.8, 0.6], [0.74, 0.67]]}
       end)
 
-    {_, [close]} = run(c, "another task", [done()], automatic_recall: true, embedder: encoder)
-    refute has_injection?(close)
+    close = run(c, "another task", [done()], automatic_recall: true, embedder: encoder)
+    assert_withheld(close, "unqualified")
+    assert_received :ranked_both
   end
 
   test "automatic retrieval refuses a denied search and never embeds attached context", c do
@@ -518,30 +515,32 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
         {:ok, [[1]]}
       end)
 
-    for {hooks, ranges} <- [{[before_tool_call: fn _, _ -> {:deny, "no"} end], nil}, {[], []}] do
+    deny = [before_tool_call: fn _, _ -> {:deny, "no"} end]
+
+    for {hooks, ranges, reason} <- [{deny, nil, "unauthorized"}, {[], [], "unqualified"}] do
       provider = Scripted.new([done()])
       opts = opts(c, provider, automatic_recall: true, embedder: encoder)
 
       {:ok, session} =
         Lemieux.start_session(Keyword.update!(opts, :harness, &Harness.append_hooks(&1, hooks)))
 
-      assert {:ok, _} =
+      assert {:ok, result} =
                Session.await(
                  session,
                  "nightly exports",
                  if(ranges, do: [authored_ranges: ranges], else: [])
                )
 
-      assert [req] = Scripted.requests(provider)
-      refute has_injection?(req)
+      assert_withheld({result, Scripted.requests(provider)}, reason)
+      GenServer.stop(session)
     end
 
-    refute_receive {:seen, _}, 30
+    refute_received {:seen, _}
   end
 
   @tag capture_log: true
   test "automatic retry checks the original selection and never re-embeds", c do
-    {:ok, _} = Storage.set({:project, c.index}, @key, @old)
+    {:ok, original} = Storage.set({:project, c.index}, @key, @old)
     parent = self()
 
     embedder =
@@ -553,7 +552,7 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
     provider = Scripted.new([Scripted.stream_timeout(), done()])
     options = opts(c, provider, automatic_recall: true, embedder: embedder)
 
-    assert {:ok, _} =
+    assert {:ok, result} =
              Lemieux.run(
                "publish proofs",
                Keyword.put(options, :provider_retry,
@@ -564,10 +563,34 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
              )
 
     assert [one, two] = Scripted.requests(provider)
+
+    assert [
+             %{"outcome" => "selected", "sources" => [source]} = first,
+             %{"outcome" => "reused", "sources" => [source]} = retry
+           ] = receipts(result)
+
+    assert source["entry_id"] == original["entry_id"]
+    assert first["request_id"] == one.context.request_id
+    assert retry["request_id"] == two.context.request_id
     assert has_injection?(one) and has_injection?(two)
-    assert_receive {:embedding, :query}
-    assert_receive {:embedding, :document}
-    refute_receive {:embedding, _}, 30
+    assert_received {:embedding, :query}
+    assert_received {:embedding, :document}
+    refute_received {:embedding, _}
+  end
+
+  defp receipts(result) do
+    for %{payload: %{"namespace" => "agent_memory.recall", "value" => value}} <- result.entries,
+        do: value
+  end
+
+  # A timeout also produces an empty request. Check the decision that
+  # withheld the quote as well as what reached the provider.
+  defp assert_withheld({result, [request]}, reason) do
+    assert [%{"outcome" => ^reason, "added_bytes" => 0, "sources" => []} = receipt] =
+             receipts(result)
+
+    assert receipt["request_id"] == request.context.request_id
+    refute has_injection?(request)
   end
 
   defp opts(c, provider, overrides) do
@@ -575,6 +598,9 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
 
     spec = [
       mode: mode,
+      # Selection and authorization are the assertions here. A slow disk
+      # must not turn either into an optional recall timeout.
+      timeout_ms: 5_000,
       directory: if(mode == :project, do: c.index),
       recall_keys: Keyword.get(overrides, :recall_keys, []),
       required: Keyword.get(overrides, :required, false)

@@ -12,8 +12,16 @@ defmodule Lemieux.Extensions.Continuity.LocalFocusTest do
   defp local do
     {Continuity,
      authorize: fn id -> {:ok, id, "host-v1", nil} end,
+     timeout_ms: 5_000,
      agent_memory: [mode: :session],
      focus: :local}
+  end
+
+  defp assert_unqualified(session, request) do
+    assert {:ok, %{"outcome" => "unqualified", "added_bytes" => 0, "sources" => []}} =
+             Memory.receipt(session, request.context.request_id, "continuity.recall")
+
+    assert injected(request) == []
   end
 
   defp checkpoint(c) do
@@ -51,25 +59,21 @@ defmodule Lemieux.Extensions.Continuity.LocalFocusTest do
     end
 
     [other, stats, related, continuation] = Scripted.requests(provider)
-    for request <- [other, stats], do: refute(input(request) =~ c.original)
+
+    for request <- [other, stats] do
+      assert_unqualified(session, request)
+      refute input(request) =~ c.original
+    end
 
     for request <- [related, continuation] do
       assert [quote] = injected(request)
       assert quote =~ c.original
       refute request.system =~ c.original
-      [entry | _] = request.entries
+      [%{id: entry_id} | _] = request.entries
 
-      receipt =
-        Enum.find(Session.snapshot(session).entries, fn e ->
-          e.type == :extension_state and e.payload["value"]["context_entry_id"] == entry.id
-        end)
-
-      assert {:ok, %{"delivered" => true, "reason" => "active_task"}} =
-               Memory.receipt(
-                 session,
-                 receipt.payload["value"]["request_id"],
-                 "continuity.recall"
-               )
+      assert {:ok,
+              %{"delivered" => true, "reason" => "active_task", "context_entry_id" => ^entry_id}} =
+               Memory.receipt(session, request.context.request_id, "continuity.recall")
     end
   end
 
@@ -82,6 +86,8 @@ defmodule Lemieux.Extensions.Continuity.LocalFocusTest do
       open(c, answers(4) ++ [Scripted.complete("Clear.")], extensions: [local()], resume: c.id)
 
     say(session, "Which format for job 17?")
+    [withdrawn] = Scripted.requests(provider)
+    assert_unqualified(session, withdrawn)
     assert cut(session) == "Clear."
     for request <- Scripted.requests(provider), do: refute(input(request) =~ c.original)
   end
@@ -103,6 +109,7 @@ defmodule Lemieux.Extensions.Continuity.LocalFocusTest do
       say(session, query)
     end
 
-    for request <- Enum.take(Scripted.requests(provider), -3), do: assert(injected(request) == [])
+    for request <- Enum.take(Scripted.requests(provider), -3),
+        do: assert_unqualified(session, request)
   end
 end

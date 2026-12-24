@@ -8,13 +8,23 @@ defmodule LemieuxTest.ContinuityFixtures do
   alias Lemieux.Providers.Scripted
 
   @spec setup_host(map()) :: map()
-  def setup_host(%{tmp_dir: dir}) do
+  def setup_host(%{tmp_dir: dir}), do: host(Store.JSONL.new(dir))
+
+  # Exercise the same session and transcript protocol without a file
+  # round trip for every tool call on an in-memory episode grant.
+  @spec setup_memory_host(context :: map()) :: map()
+  def setup_memory_host(_) do
+    {:ok, store} = Store.Memory.new()
+    host(store)
+  end
+
+  defp host(store) do
     runtime = :"continuity_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: runtime})
 
     %{
       runtime: runtime,
-      store: Store.JSONL.new(dir),
+      store: store,
       id: "conversation-a",
       other_id: "conversation-b",
       scope: "tenant-1/project-a/conversation-a",

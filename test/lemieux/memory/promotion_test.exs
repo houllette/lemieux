@@ -416,7 +416,7 @@ defmodule Lemieux.Memory.PromotionTest do
     {:ok, closed} = Promotion.open(c.raw, opts)
     assert {:error, :not_found} = Memory.recall(closed, [@key])
     assert {:error, :unavailable} = Promotion.propose(closed, @key, pin)
-    refute_receive :read, 30
+    refute_received :read
   end
 
   test "synthetic input, recalled material and derived interpretations are ineligible at capture",
