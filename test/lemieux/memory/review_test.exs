@@ -31,8 +31,20 @@ defmodule Lemieux.Memory.ReviewTest do
     assert {:error, :invalid_budget} = Review.propose(m, max_tokens: 1)
     assert {:error, :invalid_budget} = Review.propose(m, max_cost_usd: 1)
     assert {:ok, [_]} = Review.propose(m, limit: 1)
-    {:ok, slow} = Memory.new(c.opts ++ [authorize: fn _, _, _ -> Process.sleep(:infinity) end])
-    assert {:error, :timeout} = Review.propose(slow, timeout_ms: 30)
+  end
+
+  test "the proposal deadline stops a blocked authorization before listing records", c do
+    owner = self()
+
+    authorize = fn :list, nil, _ ->
+      send(owner, {:authorizing, self()})
+      Process.sleep(:timer.minutes(1))
+    end
+
+    {:ok, slow} = Memory.new(Keyword.put(c.opts, :authorize, authorize))
+    assert {:error, :timeout} = Review.propose(slow, timeout_ms: 150)
+    assert_received {:authorizing, worker}
+    refute Process.alive?(worker)
   end
 
   test "both cited revisions and current authority must survive review", c do
@@ -81,12 +93,13 @@ defmodule Lemieux.Memory.ReviewTest do
     {:ok, [proposal]} = Review.propose(m)
     parent = self()
 
-    {pid, monitor} =
-      spawn_monitor(fn ->
-        send(parent, {:committed, Review.approve(m, proposal)})
-        Process.sleep(:infinity)
-      end)
+    commit = fn ->
+      send(parent, {:committed, Review.approve(m, proposal)})
+      Process.sleep(:timer.minutes(1))
+    end
 
+    pid = start_supervised!({Task, commit})
+    monitor = Process.monitor(pid)
     assert_receive {:committed, :ok}
     Process.exit(pid, :kill)
     assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
