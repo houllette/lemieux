@@ -629,14 +629,20 @@ defmodule Lemieux.MixProject do
     # coverage and Dialyzer itself on the pinned toolchain.
     analysis = if @plumbline?, do: ["cmd mix quality"], else: ["cmd mix test.cover", "dialyzer"]
 
-    host = [
-      "cmd --cd dist/lmx mix deps.get",
-      "cmd --cd dist/lmx mix deps.unlock --check-unused",
-      "cmd --cd dist/lmx mix hex.audit",
-      "cmd --cd dist/lmx mix compile --warnings-as-errors",
-      "cmd --cd dist/lmx mix #{format}",
-      "cmd --cd dist/lmx mix test --warnings-as-errors"
-    ]
+    # The preferred environment of this alias does not reach child Mix
+    # processes. Without an explicit environment, a clean gate compiles
+    # the host and its dependencies in dev and then rebuilds them in test.
+    host =
+      for task <- [
+            "deps.get",
+            "deps.unlock --check-unused",
+            "hex.audit",
+            "compile --warnings-as-errors",
+            format,
+            "test --warnings-as-errors"
+          ] do
+        "cmd --cd dist/lmx env MIX_ENV=test mix #{task}"
+      end
 
     # Plumbline fingerprints files under test/ and examples/, including
     # the caches built by their nested Mix projects. Finish those builds

@@ -76,6 +76,13 @@ defmodule Lemieux.MixProjectTest do
 
       assert "format" in commands == (gate != :ci)
       assert "format --check-formatted" in commands == (gate == :ci and not quality?)
+
+      host = for "cmd --cd dist/lmx " <> command <- commands, do: command
+
+      assert Enum.filter(host, &String.ends_with?(&1, " --warnings-as-errors")) == [
+               "env MIX_ENV=test mix compile --warnings-as-errors",
+               "env MIX_ENV=test mix test --warnings-as-errors"
+             ]
     end
 
     assert ["plumbline.ci", verify] = aliases[:quality]
