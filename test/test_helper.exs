@@ -242,6 +242,25 @@ case Path.wildcard("tmp/*Test") do
     end
 end
 
+# Mix leaves its build paths uncached during compilation. Once cover has
+# compiled the project, the set of filenames is stable. Runtime fingerprints
+# look up every instrumented module twice per preparation. Cache just these
+# directory listings, keeping search order and rereading the BEAMs each time.
+if :code.which(Lemieux) == :cover_compiled do
+  paths = :code.get_path()
+
+  for {name, dir} <- [
+        lemieux: Mix.Project.compile_path(),
+        consolidated: Mix.Project.consolidation_path()
+      ],
+      path = String.to_charlist(dir),
+      path in paths do
+    true = :code.replace_path(name, path, :cache)
+  end
+
+  ^paths = :code.get_path()
+end
+
 # Multi-node tests need epmd and name the whole VM. Keeping them in the ordinary
 # run made CI depend on an operating-system daemon it had not started; the
 # `test.distributed` alias starts it explicitly and opts these cases back in.
