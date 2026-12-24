@@ -306,19 +306,28 @@ defmodule Lemieux.Store.JSONLTest do
     test "a claim is exclusive while its holder lives", %{store: store, tmp_dir: tmp_dir} do
       assert {:ok, lock} = Store.lock(store, "s1")
 
-      owner = self()
-
-      contender =
-        spawn(fn -> send(owner, {:contended, Store.lock(store, "s1")}) end)
-
-      assert_receive {:contended, {:error, {:locked, holder}}}
-      refute Process.alive?(contender)
+      contender = Task.async(fn -> Store.lock(store, "s1") end)
+      assert {:error, {:locked, holder}} = Task.await(contender)
       assert holder["os_pid"] == System.pid()
       assert holder["path"] == Path.join(tmp_dir, "s1.lock")
       refute Map.has_key?(holder, "token")
 
       :ok = Store.unlock(store, "s1", lock)
       assert {:ok, _again} = Store.lock(store, "s1")
+    end
+
+    test "a disappearing lock exhausts retries without deleting another claim", %{
+      store: store,
+      tmp_dir: dir
+    } do
+      # A dangling link gives every attempt the same race. The name is
+      # taken at link time, but reading the holder returns :enoent.
+      path = Path.join(dir, "s1.lock")
+      File.ln_s!("absent", path)
+
+      assert {:error, :lock_contended} = Store.lock(store, "s1")
+      assert File.read_link!(path) == "absent"
+      assert File.ls!(dir) == ["s1.lock"]
     end
 
     test "a claim whose holder process died is taken over", %{store: store} do

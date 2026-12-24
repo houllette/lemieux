@@ -176,23 +176,28 @@ defmodule Lemieux.AgentSessionOptionsTest do
     assert policy(observation)["classifier"] == "host"
   end
 
-  test "a deadline during backoff retains the observed retry without sending another request",
+  test "a deadline racing a retry still counts it without sending another request",
        ctx do
     clock = start_supervised!(Manual)
     provider = Scripted.new([Scripted.http_error(503), Scripted.complete("never sent")])
 
-    task =
-      Task.async(fn ->
-        run(ctx,
-          provider: provider,
-          clock: clock,
-          session_options: [clock: clock, provider_retry: [base_delay_ms: 60_000]]
-        )
-      end)
+    # Put the deadline in the caller's mailbox before the session emits
+    # its retry. Cancellation then has to drain the retry before returning.
+    classify = fn _ ->
+      Manual.advance(clock, ctx.task.timeout_ms)
+      :default
+    end
 
-    Manual.await_timer(clock, &match?({:provider_retry, _}, &1.message))
-    Manual.advance(clock, ctx.task.timeout_ms)
-    assert {:error, :timeout, observation} = Task.await(task, :infinity)
+    assert {:error, :timeout, observation} =
+             run(ctx,
+               provider: provider,
+               clock: clock,
+               session_options: [
+                 clock: clock,
+                 provider_retry: [base_delay_ms: 60_000, classify: classify]
+               ]
+             )
+
     assert observation["provider_retries"]["count"] == 1
     assert observation["provider_retries"]["delay_ms"] == 60_000
     assert length(Scripted.requests(provider)) == 1
