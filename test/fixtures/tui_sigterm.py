@@ -1,16 +1,18 @@
 """Open a terminal UI on a pseudo-terminal, send its VM SIGTERM once it is up,
 and report what the terminal received.
 
-    python3 tui_sigterm.py OPEN_SECONDS MARKER [--keys] COMMAND [ARG...]
+    python3 tui_sigterm.py OPEN_SECONDS MARKER [--keys | --log] COMMAND [ARG...]
 
 COMMAND runs as the pseudo-terminal's session leader, in this process's
 environment and working directory, and must become the VM itself (`mix`
 execs `elixir`, which execs `erl`, which execs the emulator), so that the
 signal goes to the VM and not to a wrapper that would forward it. Once
-MARKER has been drawn and a second has passed, the VM is sent SIGTERM; it
-then has twenty seconds to exit.
+MARKER has been drawn the VM gets SIGTERM and has twenty seconds to exit.
+With --log, request a log line after the prompt appears and wait for its
+acknowledgment before signaling. The --keys probe exits on its own.
 
-Prints one JSON object: `opened` (whether MARKER was drawn), `seconds` (from
+Prints one JSON object with `opened` (whether MARKER was drawn), `logged`
+(whether the log probe acknowledged the request), `seconds` (from
 the signal to the VM's exit; null if it did not exit), `status` (the exit
 status, or minus the signal that ended it), `stopped_at` (where in `output`
 the signal was sent, in bytes) and `output` (every byte the terminal
@@ -32,7 +34,8 @@ open_seconds = float(sys.argv[1])
 marker = sys.argv[2].encode()
 command = sys.argv[3:]
 keys = command[0] == "--keys"
-if keys:
+log = command[0] == "--log"
+if keys or log:
     command = command[1:]
 
 pid, fd = pty.fork()
@@ -81,27 +84,39 @@ def until(check, seconds):
     return check()
 
 
-opened = until(lambda: marker in output or exited(), open_seconds) and marker in output
+logged = False
 seconds = None
 stopped_at = len(output)
 
 try:
-    if opened and not exited():
-        if keys and keyboard_query_answered:
-            # Send Shift+Enter only when the application has asked for the protocol.
+    opened = until(lambda: marker in output or exited(), open_seconds) and marker in output
+    if opened and keys:
+        if keyboard_query_answered and not exited():
             os.write(fd, b"first\x1b[13;2:1u\x1b[13;1:3usecond")
-            until(lambda: b"KEYBOARD_PROBE_DONE" in output or exited(), 8)
-        # The host registers its trap right after the screen starts; the
-        # marker is drawn later, once the session is up. A second more is
-        # margin, not a guess about the order.
-        until(lambda: False, 1)
+        # This probe stops its own screen. SIGTERM could hide a failed exit
+        # or race a child already reaped by waitpid.
+        until(exited, 20)
+    elif opened and not exited():
+        if log:
+            request = os.path.join(os.environ["HOME"], "log-request")
+            with open(request, "x"):
+                pass
+            until(lambda: not os.path.exists(request) or exited(), 5)
+            logged = not os.path.exists(request)
+
+        # The signal handler is installed during boot. The ready prompt
+        # appears after the session starts.
         stopped_at = len(output)
         signalled = time.monotonic()
-        os.kill(pid, signal.SIGTERM)
-        if until(exited, 20):
-            seconds = time.monotonic() - signalled
-        # What was written last may still be waiting to be read.
-        until(lambda: False, 0.5)
+        if not exited():
+            os.kill(pid, signal.SIGTERM)
+            if until(exited, 20):
+                seconds = time.monotonic() - signalled
+
+    # A reaped child can only have buffered output left in the PTY.
+    if exited():
+        while select.select([fd], [], [], 0)[0] and drain(0):
+            pass
 finally:
     if not exited():
         os.kill(pid, signal.SIGKILL)
@@ -110,6 +125,7 @@ finally:
 
 print(json.dumps({
     "opened": opened,
+    "logged": logged,
     "seconds": seconds,
     "status": status,
     "stopped_at": stopped_at,
