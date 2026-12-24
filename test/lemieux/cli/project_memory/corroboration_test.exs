@@ -1,5 +1,7 @@
 defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
-  use ExUnit.Case, async: true
+  # Keep the real status deadline clear of the full journal rebuild.
+  # A timed-out status also reports review_only, even for a verified model.
+  use ExUnit.Case, async: true, group: :project_memory_index
 
   import LemieuxTest.RecallFixtures
   import LemieuxTest.ContinuityFixtures, only: [answers: 1, say: 2]
@@ -69,7 +71,7 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
       assert trial.bytes > 0
       assert trial.proposal == :none
       assert_received {:query, [@prompt]}
-      assert %{"semantic" => "corroborated"} = Status.report(c.encoder, true)
+      assert %{"state" => "ready", "semantic" => "corroborated"} = Status.report(c.encoder, true)
     end
   end
 
@@ -84,7 +86,7 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
       assert {:ok, 1} = Index.reconcile(c.encoder)
       trial = RecallEvaluation.trial(c, project, truth, ["command", @prompt, "@sign"])
       assert %{delivery: :miss, semantic: "proposed", proposal: :correct, bytes: 0} = trial
-      assert %{"semantic" => "review_only"} = Status.report(c.encoder, true)
+      assert %{"state" => "ready", "semantic" => "review_only"} = Status.report(c.encoder, true)
     end
   end
 
@@ -415,7 +417,7 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
       project = %{records: [["@sign", @command]]}
       truth = Corpus.seed(c, project, true)
       assert {:ok, 1} = Index.reconcile(c.encoder)
-      assert %{"semantic" => "review_only"} = Status.report(c.encoder, true)
+      assert %{"state" => "ready", "semantic" => "review_only"} = Status.report(c.encoder, true)
       trial = RecallEvaluation.trial(c, project, truth, ["command", @prompt, "@sign"])
       assert %{delivery: :miss, proposal: :correct, bytes: 0, receipt: nil} = trial
 

@@ -1,5 +1,5 @@
 defmodule Lemieux.CLI.ProjectMemory.IndexTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: true, group: :project_memory_index
 
   import LemieuxTest.ProjectSearchFixtures
 
