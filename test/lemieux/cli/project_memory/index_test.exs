@@ -10,7 +10,12 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
   alias Lemieux.Memory.Episodes
 
   @moduletag :tmp_dir
-  setup :setup_index
+  setup :setup_search
+
+  defp reopen(c) do
+    assert {:ok, policy} = ProjectMemory.enrollment(c.dir)
+    Encoder.resolve(c.config, [memory_timeout_ms: c.encoder.timeout_ms], policy, c.opts)
+  end
 
   @tag timeout: :timer.minutes(3)
   test "a restart reuses the entire 512-revision journal and 128 keys, with a single query vector",
@@ -27,8 +32,7 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
     refute bytes =~ "rule.1"
     refute bytes =~ "letter"
     refute bytes =~ "origin-1"
-    assert {:ok, policy} = ProjectMemory.enrollment(c.dir)
-    fresh = Encoder.resolve(c.config, [], policy, c.opts)
+    fresh = reopen(c)
     assert {:ok, 640} = Index.reconcile(fresh)
 
     assert {:ok, [%{"key" => "@item-1", "excerpt" => "Use quartz for press exports."}], nil} =
@@ -140,8 +144,7 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
     assert {:error, :disabled} = Task.await(job)
     assert {:error, :unauthorized} = Search.project(c.encoder, "printing color", :operator)
     assert :missing = Vectors.read(c.dir)
-    assert {:ok, policy} = ProjectMemory.enrollment(c.dir)
-    fresh = Encoder.resolve(c.config, [], policy, c.opts)
+    fresh = reopen(c)
     assert {:ok, 3} = Index.reconcile(fresh)
     assert length(documents(3)) == 3
   end

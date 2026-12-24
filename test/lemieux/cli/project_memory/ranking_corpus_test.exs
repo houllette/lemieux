@@ -7,25 +7,28 @@ defmodule Lemieux.CLI.ProjectMemory.RankingCorpusTest do
   alias LemieuxTest.RankingFixtures, as: Corpus
 
   @moduletag :tmp_dir
+  @floors %{"billing" => {11, 14}, "release" => {15, 16}}
+
+  setup_all do
+    projects = Corpus.projects("development")
+    assert Enum.sort(Enum.map(projects, & &1.name)) == Enum.sort(Map.keys(@floors))
+    %{projects: Map.new(projects, &{&1.name, &1})}
+  end
 
   # Exercise the same enrolled, on-disk path as the comparison script.
   # Only development cases run in CI. The token hashes are a deterministic
   # regression check on ranking mechanics, never model qualification.
-  test "development searches preserve verified revisions and first and top-three hits", c do
-    floors = %{"billing" => {11, 14}, "release" => {15, 16}}
-    projects = Corpus.projects("development")
-    assert Enum.sort(Enum.map(projects, & &1.name)) == Enum.sort(Map.keys(floors))
-
-    for project <- projects do
-      dir = Path.join(c.tmp_dir, project.name)
-      File.mkdir!(dir)
-      context = ProjectSearchFixtures.setup_index(%{tmp_dir: dir})
+  for {name, floors} <- @floors do
+    @tag project: name, floors: floors
+    test "#{name} searches preserve verified revisions and first and top-three hits", c do
+      project = Map.fetch!(c.projects, c.project)
+      context = ProjectSearchFixtures.setup_search(c)
       truth = Corpus.seed(context, project, true)
 
       embedder =
         Embeddings.new("hashed", fn _, texts -> {:ok, Enum.map(texts, &Corpus.hashed/1)} end)
 
-      encoder = %{context.encoder | embedder: embedder, timeout_ms: 10_000}
+      encoder = %{context.encoder | embedder: embedder}
       assert {:ok, count} = Index.reconcile(encoder)
       assert count == map_size(truth)
 
@@ -37,7 +40,7 @@ defmodule Lemieux.CLI.ProjectMemory.RankingCorpusTest do
           check(expected, truth, sources)
         end
 
-      {first, three} = Map.fetch!(floors, project.name)
+      {first, three} = c.floors
       assert Enum.count(ranks, &(&1 == 0)) >= first
       assert Enum.count(ranks, &(&1 in 0..2)) >= three
     end

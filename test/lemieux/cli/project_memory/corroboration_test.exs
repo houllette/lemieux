@@ -1,5 +1,5 @@
 defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   import LemieuxTest.RecallFixtures
   import LemieuxTest.ContinuityFixtures, only: [answers: 1, say: 2]
@@ -44,7 +44,7 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
       {encoder, fn -> {:ok, digest} end}
     end
 
-    workspace(Path.join(ctx.root, label), ctx.runtime,
+    offline_workspace(Path.join(ctx.root, label), ctx.runtime,
       model: model,
       factory: Candidate.factory(factory)
     )
@@ -83,7 +83,7 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
       truth = Corpus.seed(c, project, true)
       assert {:ok, 1} = Index.reconcile(c.encoder)
       trial = RecallEvaluation.trial(c, project, truth, ["command", @prompt, "@sign"])
-      assert %{delivery: :miss, proposal: :correct, bytes: 0} = trial
+      assert %{delivery: :miss, semantic: "proposed", proposal: :correct, bytes: 0} = trial
       assert %{"semantic" => "review_only"} = Status.report(c.encoder, true)
     end
   end
@@ -137,11 +137,13 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
     ]
 
     {s, p} = start(c, script, provider_retry: @retry)
-    assert {[text], %{"outcome" => "reused"} = last} = ask(s, p, @prompt)
-    assert text =~ @command
-    assert %{"delivered" => true, "support" => "corroborated"} = why(s)
+    result = ask(s, p, @prompt)
     [first, second] = Scripted.requests(p)
     previous = verified(s, first, revision)
+    assert %{"outcome" => "selected", "support" => "corroborated"} = previous
+    assert {[text], %{"outcome" => "reused"} = last} = result
+    assert text =~ @command
+    assert %{"delivered" => true, "support" => "corroborated"} = why(s)
     assert last["sources"] == previous["sources"]
     assert last["added_bytes"] == previous["added_bytes"]
     assert last == verified(s, second, revision)
@@ -201,7 +203,9 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
   end
 
   defp withheld(result, s) do
-    assert {[], %{"delivered" => false, "sources" => [], "added_bytes" => 0}} = result
+    assert {[], %{"delivered" => false, "sources" => [], "added_bytes" => 0} = receipt} = result
+    refute receipt["outcome"] == "timeout"
+    refute receipt["semantic"] == "timeout"
     assert %{"sources" => [], "delivered" => false, "added_bytes" => 0} = why(s)
   end
 
@@ -407,7 +411,7 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
         {base, fn -> {:ok, digest} end}
       end
 
-      c = workspace(Path.join(ctx.root, name), ctx.runtime, model: name, factory: factory)
+      c = offline_workspace(Path.join(ctx.root, name), ctx.runtime, model: name, factory: factory)
       project = %{records: [["@sign", @command]]}
       truth = Corpus.seed(c, project, true)
       assert {:ok, 1} = Index.reconcile(c.encoder)

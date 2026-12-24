@@ -1,8 +1,6 @@
 defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
-  # Each real journal lookup shares the VM's file server. Concurrent
-  # filesystem cases have exhausted the 100 ms probe before the fixture
-  # can even signal that it is ready for cancellation or revocation.
-  # Keep the production deadline and all races inside these tests.
+  # The deadline test uses a real 100 ms probe. Give it the file server
+  # to itself so it can reach the blocked encoder before the deadline.
   use ExUnit.Case, async: false
 
   import LemieuxTest.RecallFixtures
@@ -21,10 +19,10 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp} do
+  setup %{tmp_dir: tmp} = context do
     runtime = :"lmx_recall_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: runtime})
-    workspace(tmp, runtime)
+    offline_workspace(tmp, runtime, default_timeouts: context[:default_timeouts])
   end
 
   defp explanation(session) do
@@ -45,6 +43,8 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
   defp silent({blocks, receipt}) do
     assert blocks == []
     assert %{"delivered" => false, "added_bytes" => 0, "sources" => []} = receipt
+    refute receipt["outcome"] == "timeout"
+    refute receipt["semantic"] == "timeout"
     receipt
   end
 
@@ -65,7 +65,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     for query <- queries do
       receipt = silent(ask(s, p, query))
       assert receipt["outcome"] == "unsupported"
-      assert_receive {:query, [^query]}
+      assert_received {:query, [^query]}
       refute inspect(receipt) =~ query
     end
   end
@@ -99,7 +99,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     assert %{"outcome" => "review", "semantic" => "proposed"} =
              silent(ask(s, p, "Which printing color?"))
 
-    assert_receive {:query, ["Which printing color?"]}
+    assert_received {:query, ["Which printing color?"]}
     assert %{"semantic" => "proposed", "delivered" => false, "added_bytes" => 0} = explanation(s)
     action = {:agent_memory_suggestion, "project", %{c.encoder | session: s}}
     assert {:ok, source} = Command.manage({:project, c.dir}, action, :json)
@@ -403,12 +403,17 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     %{c | host: Keyword.put(c.host, :memory_encoder, factory)}
   end
 
+  @tag :default_timeouts
   test "a slow measurement ends locally and cannot complete into the next request", c do
     episode(c, "ink", "Use quartz for press exports.")
     assert {:ok, 1} = Index.reconcile(c.encoder)
     {s, p} = start(blocked(c), answers(2))
-    assert %{"semantic" => "timeout"} = silent(ask(s, p, "Which printing color?"))
-    assert_receive {:waiting, worker}
+
+    assert {[],
+            %{"semantic" => "timeout", "delivered" => false, "added_bytes" => 0, "sources" => []}} =
+             ask(s, p, "Which printing color?")
+
+    assert_received {:waiting, worker}
     refute Process.alive?(worker)
     send(worker, :finish)
     assert {[quote], %{"support" => "words"}} = ask(s, p, "press exports")

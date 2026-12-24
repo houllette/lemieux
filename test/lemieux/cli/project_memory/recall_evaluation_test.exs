@@ -44,7 +44,8 @@ defmodule Lemieux.CLI.ProjectMemory.RecallEvaluationTest do
 
     for project <- projects do
       c =
-        RecallFixtures.workspace(Path.join(tmp, project.name), runtime,
+        RecallFixtures.offline_workspace(Path.join(tmp, project.name), runtime,
+          default_timeouts: true,
           model: "hashed",
           factory: &RecallEvaluation.hashed/1
         )

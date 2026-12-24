@@ -1,7 +1,5 @@
 defmodule Lemieux.CLI.ProjectMemory.ProbeTest do
-  # These races run inside the real 100 ms limit. Do not pit them
-  # against the suite's concurrent filesystem and scheduler fixtures.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias Lemieux.CLI.ProjectMemory
   alias Lemieux.CLI.ProjectMemory.{Index, Vectors}
@@ -18,7 +16,7 @@ defmodule Lemieux.CLI.ProjectMemory.ProbeTest do
   setup %{tmp_dir: dir} do
     runtime = :"lmx_probe_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: runtime})
-    c = Fixture.workspace(dir, runtime)
+    c = Fixture.offline_workspace(dir, runtime)
     {:ok, _} = Storage.set({:project, c.dir}, "paper", "Use letter paper.", nil, 3600)
 
     {:ok, revision} =
