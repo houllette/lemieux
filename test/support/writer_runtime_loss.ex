@@ -34,11 +34,19 @@ defmodule LemieuxTest.WriterRuntimeLoss do
           {String.t(), String.t()}
   def run(root, directory, phase) do
     owner = self()
-    {pid, ref} = spawn_monitor(fn -> integrate(owner, root, directory, phase) end)
+
+    {pid, ref} =
+      spawn_monitor(fn ->
+        outcome = integrate(owner, root, directory, phase)
+        send(owner, {:returned, self(), outcome})
+      end)
 
     receive do
       {:paused, ^pid, key} ->
         {key, System.pid()}
+
+      {:returned, ^pid, outcome} ->
+        raise "writer returned before #{phase}: #{inspect(outcome)}"
 
       {:DOWN, ^ref, :process, ^pid, reason} ->
         raise "writer exited before #{phase}: #{inspect(reason)}"
@@ -79,7 +87,6 @@ defmodule LemieuxTest.WriterRuntimeLoss do
         else: {:ok, evidence}
     end
 
-    result = module.integrate(state, [artifact], checks, fn -> :ok end)
-    exit({:did_not_pause, result})
+    module.integrate(state, [artifact], checks, fn -> :ok end)
   end
 end
