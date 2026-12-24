@@ -10,7 +10,12 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
 
   @moduletag :tmp_dir
   @namespace "continuity.recall"
-  setup :setup_host
+
+  # Reopen the journal alongside the on-disk index in the recovery case.
+  # A slow journal write can exhaust the receipt deadline in policy tests.
+  setup c do
+    if c[:disk_index], do: setup_host(c), else: setup_memory_host(c)
+  end
 
   setup c do
     {:ok, policy} =

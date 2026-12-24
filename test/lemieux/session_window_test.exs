@@ -16,16 +16,17 @@ defmodule Lemieux.SessionWindowTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Request
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
+  alias Lemieux.Store.Memory
   alias Lemieux.Tools
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
+  setup do
     runtime = :"lemieux_window_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: runtime})
 
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
+    {:ok, store} = Memory.new()
+    %{runtime: runtime, store: store}
   end
 
   defp start_session(context, script, opts \\ []) do
@@ -57,7 +58,7 @@ defmodule Lemieux.SessionWindowTest do
 
   defp say(session, text) do
     :ok = Session.prompt(session, text)
-    assert_receive {:lemieux, _id, {:finished, _reason}}, 5_000
+    assert_receive {:lemieux, _id, {:finished, :stop}}
   end
 
   defp compactions(session),
