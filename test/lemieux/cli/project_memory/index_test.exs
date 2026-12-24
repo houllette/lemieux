@@ -17,6 +17,33 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
     Encoder.resolve(c.config, [memory_timeout_ms: c.encoder.timeout_ms], policy, c.opts)
   end
 
+  test "a repair queued during a refresh uses the latest sources without a second writer", c do
+    assert :ok = seed(c, 1, 0)
+    runtime = :"index_refresh_#{System.unique_integer([:positive])}"
+    start_supervised!({Lemieux.Supervisor, name: runtime})
+    session = self()
+    encoder = pausing_encoder(c.encoder, :document)
+    indexer = start_supervised!({Indexer, {runtime, session, encoder}})
+    assert_receive {:encoding, first, [original]}
+
+    assert {:ok, _} = Storage.set({:project, c.dir}, "paper", "Use letter paper.")
+    assert :ok = Indexer.changed(runtime, session)
+    assert %{pending: true, task: refresh} = :sys.get_state(indexer)
+    repair = Task.async(fn -> Indexer.repair(runtime, session, :reindex) end)
+    LemieuxTest.Sync.state(indexer, &match?(%{repair: {:queued, _}, task: ^refresh}, &1))
+    assert {:error, :indexing} = Indexer.repair(runtime, session, :reindex)
+    refute_received {:encoding, _, _}
+
+    send(first, :resume)
+    assert_receive {:encoding, next, texts}
+    assert Enum.sort(texts) == Enum.sort([original, "paper Use letter paper."])
+    assert :missing = Vectors.read(c.dir)
+    send(next, :resume)
+    assert {:ok, %{count: 2}} = Task.await(repair)
+    assert {:ok, %{rows: rows}} = Vectors.read(c.dir)
+    assert map_size(rows) == 2
+  end
+
   test "the indexer backs off for a missing model but treats a busy journal as contention", c do
     assert :ok = seed(c, 1, 0)
     runtime = :"index_recovery_#{System.unique_integer([:positive])}"
@@ -323,22 +350,24 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
   end
 
   defp suspend(c, intent, action) do
-    owner = self()
-
-    paused =
-      replace_encoder(c.encoder, fn ^intent, texts ->
-        send(owner, {:encoding, self(), texts})
-
-        receive do
-          :resume -> {:ok, Enum.map(texts, &vector/1)}
-        after
-          :timer.minutes(1) -> :error
-        end
-      end)
-
+    paused = pausing_encoder(c.encoder, intent)
     job = Task.async(fn -> action.(paused) end)
     assert_receive {:encoding, worker, _}
     {job, worker}
+  end
+
+  defp pausing_encoder(encoder, intent) do
+    owner = self()
+
+    replace_encoder(encoder, fn ^intent, texts ->
+      send(owner, {:encoding, self(), texts})
+
+      receive do
+        :resume -> {:ok, Enum.map(texts, &vector/1)}
+      after
+        :timer.minutes(1) -> :error
+      end
+    end)
   end
 
   defp documents(n, acc \\ [])
