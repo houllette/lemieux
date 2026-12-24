@@ -1,7 +1,7 @@
 defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
-  # Keep the real status deadline clear of the full journal rebuild.
-  # A timed-out status also reports review_only, even for a verified model.
-  use ExUnit.Case, async: true, group: :project_memory_index
+  # Status uses the real two-second deadline on the VM's shared file
+  # server. A timeout also reports review_only, even for a verified model.
+  use ExUnit.Case, async: false
 
   import LemieuxTest.RecallFixtures
   import LemieuxTest.ContinuityFixtures, only: [answers: 1, say: 2]

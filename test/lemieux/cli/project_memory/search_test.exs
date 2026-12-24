@@ -1,4 +1,5 @@
 defmodule Lemieux.CLI.ProjectMemory.SearchTest do
+  # Keep the full journal rebuild out of the timed fallback and status checks.
   use ExUnit.Case, async: true, group: :project_memory_index
 
   import LemieuxTest.ProjectSearchFixtures
