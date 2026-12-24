@@ -18,7 +18,6 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
   alias Lemieux.Memory.{Episodes, Focus, Terms}
   alias Lemieux.Memory.Episodes.Query
 
-  @measurement_ms 100
   @switch ~r/\b(?:(?:new|other|another|different)\s+(?:task|topic)|(?:switch|move|jump|back)\s+to|(?:in|for)\s+(?:project|workspace|repo(?:sitory)?)\s+\S+)/iu
   @follow_up ~r/\A(?:ok(?:ay)?|yes|no|thanks?|go on|do it|try again|what else|and then|sounds good)[.!?]*\z/iu
 
@@ -129,7 +128,7 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
   # the final revision check in the cap. Never try to finish an index here.
   defp measure(r, query, reason) do
     now = System.monotonic_time(:microsecond)
-    deadline = min(now + @measurement_ms * 1_000, now + div(r.deadline - now, 2))
+    deadline = now + min(r.encoder.probe_timeout_ms * 1_000, div(r.deadline - now, 2))
     budget = div(deadline - now, 1_000)
 
     cond do

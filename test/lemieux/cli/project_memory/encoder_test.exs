@@ -5,6 +5,7 @@ defmodule Lemieux.CLI.ProjectMemory.EncoderTest do
   alias Lemieux.CLI.ProjectMemory.Encoder
   alias Lemieux.Contract
   alias LemieuxTest.HTTPFixture
+  alias LemieuxTest.ProjectSearchFixtures
 
   @moduletag :tmp_dir
   @settings %{"provider" => "ollama", "model" => "nomic-embed-text:v1.5"}
@@ -27,6 +28,7 @@ defmodule Lemieux.CLI.ProjectMemory.EncoderTest do
             %{"mode" => "off", "provider" => "ollama"},
             %{@settings | "provider" => "openai"},
             Map.put(@settings, "mode", "true"),
+            Map.put(@settings, "probe_timeout_ms", 5_000),
             Map.put(@settings, "url", "http://elsewhere"),
             Map.put(@settings, "api_key", "private")
           ] ++
@@ -45,6 +47,20 @@ defmodule Lemieux.CLI.ProjectMemory.EncoderTest do
         ] do
       assert {:ok, cfg} = config(tmp, %{"memory_search" => value})
       assert Config.get(cfg, "memory_search") == value
+    end
+  end
+
+  test "only a host supplying the encoder can set a separate probe budget", context do
+    c = ProjectSearchFixtures.setup_index(context)
+    flags = [memory_timeout_ms: 10_000]
+    assert %{timeout_ms: 2_000, probe_timeout_ms: 100} = c.encoder
+
+    assert %{timeout_ms: 10_000, probe_timeout_ms: 100} =
+             Encoder.resolve(c.config, flags, c.policy, memory_probe_timeout_ms: 5_000)
+
+    for {ms, expected} <- [{5_000, 5_000}, {0, 100}, {:infinity, 100}, {5_001, 100}] do
+      opts = Keyword.put(c.opts, :memory_probe_timeout_ms, ms)
+      assert %{probe_timeout_ms: ^expected} = Encoder.resolve(c.config, flags, c.policy, opts)
     end
   end
 

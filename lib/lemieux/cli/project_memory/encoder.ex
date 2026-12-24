@@ -7,7 +7,16 @@ defmodule Lemieux.CLI.ProjectMemory.Encoder do
   alias Lemieux.Extensions.Continuity.EpisodeTool
 
   @derive {Inspect, only: [:mode, :model]}
-  @enforce_keys [:mode, :model, :policy, :path, :embedder, :digest, :timeout_ms]
+  @enforce_keys [
+    :mode,
+    :model,
+    :policy,
+    :path,
+    :embedder,
+    :digest,
+    :timeout_ms,
+    :probe_timeout_ms
+  ]
   defstruct [:session, :verifier | @enforce_keys]
 
   @type t :: %__MODULE__{}
@@ -66,7 +75,8 @@ defmodule Lemieux.CLI.ProjectMemory.Encoder do
         embedder: embedder,
         digest: digest,
         verifier: verifier,
-        timeout_ms: Keyword.get(flags, :memory_timeout_ms, 2_000)
+        timeout_ms: Keyword.get(flags, :memory_timeout_ms, 2_000),
+        probe_timeout_ms: probe_timeout(opts)
       }
     else
       _ -> nil
@@ -74,6 +84,16 @@ defmodule Lemieux.CLI.ProjectMemory.Encoder do
   end
 
   def resolve(_, _, _, _), do: nil
+
+  # Only a host supplying its own encoder can budget a different probe.
+  # Raising the interactive search limit must never extend a local model's
+  # passive work. Automatic also caps it at half the remaining turn budget.
+  defp probe_timeout(opts) do
+    case {opts[:memory_encoder], opts[:memory_probe_timeout_ms]} do
+      {factory, ms} when is_function(factory, 1) and ms in 1..5_000 -> ms
+      _ -> 100
+    end
+  end
 
   # Only a trusted host providing the actual implementation can attach
   # an evidence policy. The local adapter, model metadata, personal file
