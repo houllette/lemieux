@@ -123,6 +123,27 @@ you can also set `:binding`, `:tenant` and `:extensions` directly. The older
 `Lemieux.A2A.Transport.HTTP.discover/2` returns just the card and JSON-RPC URL.
 Use `negotiate/2` to retain routing and capability checks.
 
+### Confirming extensions
+
+An agent card tells you what the peer offers. To see which extensions the
+peer confirmed for one call, pass `:on_extensions` alongside the negotiated
+options. The callback runs in the caller after the client validates the
+response, including the end of a stream.
+
+```elixir
+report = fn uris -> IO.inspect(uris, label: "Confirmed extensions") end
+Lemieux.A2A.ask(endpoint, "List entry points", [on_extensions: report] ++ opts)
+```
+
+The callback receives each requested URI the peer confirmed once. An empty
+list means no confirmation, including when an older peer omits the header.
+The client skips the callback for public discovery and errors. Keep it short.
+If it raises, the exception reaches the caller after the peer has already
+processed the request. Never use an acknowledgement as an authorization check
+or as proof that a retry ran the task again.
+
+### Caching public cards
+
 Use `A2A.Discovery.fetch(origin, verify_card: trusted_keys)` for conditional
 public discovery. Keep the third element of `{:ok, card, entry}` in the calling
 VM and supply it as `previous: entry` on the next fetch. The client honors
@@ -363,6 +384,13 @@ Set `:extensions` on the server to a list of AgentExtension maps, for example
 extensions the host implements. Missing required extensions fail before
 admission. Unknown optional extensions are ignored.
 
+On success, `Handler.http/3` and `REST.dispatch/5` include `a2a-extensions`
+in the returned headers when at least one extension is active. Forward the
+headers even when opening an SSE stream. Each URI appears once in server
+declaration order. This is the same selection the initial `:prepare_message`
+callback receives. A retry negotiates its own response headers and reuses
+the retained result.
+
 ### Public discovery and extended cards
 
 Serve `GET /.well-known/agent-card.json` with
@@ -418,7 +446,12 @@ Mount `lf.a2a.v1.A2AService` over HTTP/2 with TLS. A server using generated
 stubs can call `A2A.GRPC.dispatch(method, fields, metadata, opts)` with
 ProtoJSON maps. For binary requests, pass one unframed protobuf message to
 `A2A.GRPC.handle(method, bytes, metadata, opts)`. On success write the returned
-protobuf bytes. For server streaming, use `A2A.GRPC.decode(op, :output, bytes)`
+protobuf bytes. For either entry point, pass `return_metadata: true` to get
+`{:ok, response, fields}` and send `fields` as initial gRPC metadata before
+the first message. This carries extension acknowledgements. The default
+success tuple remains `{:ok, response}`.
+
+For server streaming, use `A2A.GRPC.decode(op, :output, bytes)`
 to obtain the initial response, enumerate `A2A.Handler.responses(first, opts)`
 and encode **each** response once with `A2A.GRPC.encode(op, :output, item)`.
 The host's gRPC library owns framing and trailers. On error use the returned
@@ -553,7 +586,7 @@ Use the following additional evidence and check real hosts separately.
 | Area | Additional check |
 | --- | --- |
 | Discovery, versions and card signatures | ExUnit verifies selection, caching, unknown versions, key rotation, validity and revocation. The SDK check verifies signatures in both directions. |
-| Binding equivalence and transport security | Both clients exercise all 11 methods over HTTPS and gRPC over TLS. The Elixir probe rejects an unknown CA and missing credentials, checks owner isolation and recovers the same task across bindings. TLS alerts from the negative probe are expected. |
+| Binding equivalence and transport security | Both clients exercise all 11 methods over HTTPS and gRPC over TLS. The Elixir probe checks unary and streaming extension acknowledgements, rejects an unknown CA and missing credentials, checks owner isolation and recovers the same task across bindings. TLS alerts from the negative probe are expected. |
 | Authorization and scoping | ExUnit covers task visibility, notification management, auth-required discussion, grant, denial, restart and cancellation. Production certificate policy, token issuance, scope enforcement and egress controls belong to the host. |
 | Custom binding | The distributed suite exercises `urn:lemieux:a2a:distribution`. A breaking change to a custom binding requires a new URI. |
 

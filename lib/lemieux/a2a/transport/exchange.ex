@@ -27,10 +27,38 @@ defmodule Lemieux.A2A.Transport.Exchange do
   def valid_url?(_), do: false
 
   @doc "Sends one operation through the selected binding."
-  @spec call(url :: String.t(), operation :: atom(), params :: map(), opts :: keyword()) ::
-          tuple()
-  def call(url, operation, params, opts),
-    do: request(url, operation, params, opts, &result/3)
+  @spec call(
+          url :: String.t(),
+          operation :: atom(),
+          params :: map(),
+          opts :: keyword(),
+          validate :: (term(), map() -> tuple())
+        ) :: tuple()
+  def call(url, operation, params, opts, validate \\ fn value, _ -> {:ok, value} end) do
+    request(url, operation, params, opts, fn response, request, opts ->
+      with {:ok, decoded} <- result(response, request, opts),
+           {:ok, _} = checked <- Error.check(validate.(decoded, request), opts) do
+        confirm_extensions(response, operation, opts)
+        checked
+      end
+    end)
+  end
+
+  # Report only after response identity, signatures and stream completion
+  # have been checked. Peer headers cannot opt the host into new behavior.
+  defp confirm_extensions(response, operation, opts) do
+    if operation != :card and is_function(opts[:on_extensions], 1) do
+      requested = Keyword.get(opts, :extensions, [])
+
+      confirmed =
+        response
+        |> Req.Response.get_header("a2a-extensions")
+        |> Handler.extension_uris()
+        |> Enum.filter(&(&1 in requested))
+
+      opts[:on_extensions].(confirmed)
+    end
+  end
 
   @doc "Requests an agent card from the discovery endpoint."
   @spec discovery(url :: String.t(), opts :: keyword()) :: tuple()
@@ -117,7 +145,7 @@ defmodule Lemieux.A2A.Transport.Exchange do
       not Card.compatible?(Keyword.get(opts, :version, "1.0")) ->
         {:error, "unsupported A2A version"}
 
-      not Card.extension_uris?(Keyword.get(opts, :extensions, [])) ->
+      not valid_extensions?(opts) ->
         {:error, "invalid A2A extensions"}
 
       not permitted?(request, opts) ->
@@ -126,6 +154,11 @@ defmodule Lemieux.A2A.Transport.Exchange do
       true ->
         JSONRPC.validate_params(request.operation, params)
     end
+  end
+
+  defp valid_extensions?(opts) do
+    Card.extension_uris?(Keyword.get(opts, :extensions, [])) and
+      (is_nil(opts[:on_extensions]) or is_function(opts[:on_extensions], 1))
   end
 
   @push_ops ~w(create_task_push_notification_config get_task_push_notification_config
@@ -237,7 +270,7 @@ defmodule Lemieux.A2A.Transport.Exchange do
 
     case Keyword.get(opts, :extensions, []) do
       [] -> base
-      uris -> [{"a2a-extensions", Enum.join(uris, ",")} | base]
+      uris -> [{"a2a-extensions", Enum.join(Enum.uniq(uris), ",")} | base]
     end
   end
 

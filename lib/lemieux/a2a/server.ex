@@ -173,8 +173,16 @@ defmodule Lemieux.A2A.Server do
   """
   @spec request(operation :: atom(), params :: map(), opts :: keyword()) :: tuple()
   def request(operation, params, opts \\ []) do
-    call({operation, params, opts}, opts)
+    case request_with_extensions(operation, params, opts) do
+      {:ok, result, _extensions} -> {:ok, result}
+      result -> result
+    end
   end
+
+  @doc false
+  @spec request_with_extensions(operation :: atom(), params :: map(), opts :: keyword()) ::
+          tuple()
+  def request_with_extensions(operation, params, opts), do: call({operation, params, opts}, opts)
 
   @doc """
   Delivers a trusted host decision for a task awaiting external authorization.
@@ -248,8 +256,13 @@ defmodule Lemieux.A2A.Server do
     state = prune(state)
 
     with :ok <- validate_call(operation, params, opts),
-         :ok <- allowed(operation, params, opts, state.opts) do
-      perform(operation, params, opts, from, state)
+         {:ok, active} <- allowed(operation, params, opts, state.opts) do
+      # Return the decision made by the server that admitted this call. A
+      # second card lookup could hit a replacement server after a restart.
+      case perform(operation, params, Keyword.put(opts, :extensions, active), from, state) do
+        {:reply, {:ok, result}, updated} -> {:reply, {:ok, result, active}, updated}
+        other -> other
+      end
     else
       {:error, reason} -> failure(state, "InvalidParams", reason)
       {:error, name, reason} -> failure(state, name, reason)
@@ -257,20 +270,30 @@ defmodule Lemieux.A2A.Server do
   end
 
   defp validate_call(operation, params, opts) do
-    if is_binary(principal(opts)) and principal(opts) != "" and byte_size(principal(opts)) <= 512 and
-         (is_nil(opts[:stream]) or is_pid(opts[:stream])),
-       do: JSONRPC.validate_params(operation, params),
-       else: {:error, "invalid caller identity or watcher"}
+    cond do
+      not is_list(Keyword.get(opts, :extensions, [])) ->
+        {:error, "extensions must be a list"}
+
+      is_binary(principal(opts)) and principal(opts) != "" and byte_size(principal(opts)) <= 512 and
+          (is_nil(opts[:stream]) or is_pid(opts[:stream])) ->
+        JSONRPC.validate_params(operation, params)
+
+      true ->
+        {:error, "invalid caller identity or watcher"}
+    end
   end
 
-  defp allowed(:unsubscribe, _, _, _), do: :ok
+  defp allowed(:unsubscribe, _, _, _), do: {:ok, []}
 
   defp allowed(operation, params, opts, server) do
+    declarations = Keyword.get(server, :extensions, [])
+    requested = Keyword.get(opts, :extensions, [])
+
     cond do
       params["tenant"] != server[:tenant] ->
         {:error, "InvalidParams", "tenant does not match this interface"}
 
-      not Card.supports?(Keyword.get(server, :extensions, []), Keyword.get(opts, :extensions, [])) ->
+      not Card.supports?(declarations, requested) ->
         {:error, "ExtensionSupportRequired", "declare all required extensions"}
 
       (is_pid(opts[:stream]) or operation == :subscribe_to_task) and server[:streaming] == false ->
@@ -280,7 +303,7 @@ defmodule Lemieux.A2A.Server do
         {:error, "PushNotificationNotSupported", "push notifications are disabled"}
 
       true ->
-        :ok
+        {:ok, Card.active_extensions(declarations, requested)}
     end
   end
 
@@ -531,15 +554,10 @@ defmodule Lemieux.A2A.Server do
   end
 
   defp prepare_content(state, message, config, opts, from) do
-    active =
-      for %{"uri" => uri} <- Keyword.get(state.opts, :extensions, []),
-          uri in Keyword.get(opts, :extensions, []),
-          do: uri
-
     context = %{
       principal: principal(opts),
       tenant: state.opts[:tenant],
-      extensions: active,
+      extensions: opts[:extensions],
       metadata: opts[:metadata],
       accepted_output_modes: Map.get(config, "acceptedOutputModes", [])
     }
@@ -652,7 +670,7 @@ defmodule Lemieux.A2A.Server do
           render: opts[:render],
           accepted_modes: config["acceptedOutputModes"],
           runtime: runtime,
-          from: wait_for(config, from),
+          from: wait_for(config, from, opts[:extensions]),
           owner: principal(opts),
           accepted: %{message["messageId"] => ProtoJSON.fingerprint(message)},
           awaiting: nil,
@@ -784,7 +802,13 @@ defmodule Lemieux.A2A.Server do
       task = %{task | history: Enum.take(tracked.task.history ++ [Message.project(message)], -64)}
 
       tracked =
-        %{tracked | task: task, awaiting: nil, question: nil, from: wait_for(config, from)}
+        %{
+          tracked
+          | task: task,
+            awaiting: nil,
+            question: nil,
+            from: wait_for(config, from, opts[:extensions])
+        }
         |> watch_add(opts[:stream])
         |> Push.attach(opts[:notification])
 
@@ -1058,12 +1082,12 @@ defmodule Lemieux.A2A.Server do
     end)
   end
 
-  defp wait_for(%{"returnImmediately" => true}, _from), do: nil
-  defp wait_for(config, from), do: {from, config}
+  defp wait_for(%{"returnImmediately" => true}, _from, _active), do: nil
+  defp wait_for(config, from, active), do: {from, config, active}
   defp respond(%{from: nil}, _task), do: :ok
 
-  defp respond(tracked, task),
-    do: GenServer.reply(elem(tracked.from, 0), {:ok, history(task, elem(tracked.from, 1))})
+  defp respond(%{from: {from, config, active}}, task),
+    do: GenServer.reply(from, {:ok, history(task, config), active})
 
   defp watch_add(tracked, watcher) when is_pid(watcher) do
     if A2ATask.terminal?(tracked.task) or

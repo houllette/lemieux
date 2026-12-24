@@ -66,8 +66,8 @@ defmodule Lemieux.A2A.ClientTest do
 
   defp serve("POST", "/base", body, headers, opts) do
     case Handler.http(body, headers, opts) do
-      {200, %{"content-type" => "text/event-stream"}, %{"result" => first, "id" => id}} ->
-        {:chunked, "text/event-stream",
+      {200, %{"content-type" => "text/event-stream"} = fields, %{"result" => first, "id" => id}} ->
+        {:chunked, fields,
          Stream.map(Handler.responses(first, opts), &SSE.frame(JSONRPC.reply(id, &1)))}
 
       result ->
@@ -77,8 +77,8 @@ defmodule Lemieux.A2A.ClientTest do
 
   defp serve(verb, "/base" <> target, body, headers, opts) do
     case REST.dispatch(verb, target, body, headers, opts) do
-      {200, %{"content-type" => "text/event-stream"}, first} ->
-        {:chunked, "text/event-stream", Stream.map(Handler.responses(first, opts), &SSE.frame/1)}
+      {200, %{"content-type" => "text/event-stream"} = fields, first} ->
+        {:chunked, fields, Stream.map(Handler.responses(first, opts), &SSE.frame/1)}
 
       result ->
         result
@@ -106,6 +106,32 @@ defmodule Lemieux.A2A.ClientTest do
 
   for binding <- [:jsonrpc, :http_json] do
     @binding binding
+    test "#{binding} reports the confirmed subset once per unary or streaming request", %{
+      url: url
+    } do
+      owner = self()
+      notify = fn uris -> send(owner, {:confirmed, uris}) end
+
+      opts = [
+        binding: @binding,
+        extensions: ["urn:other", @ext, @ext],
+        tenant: @tenant,
+        on_extensions: notify
+      ]
+
+      assert {:ok, %Card{}} = A2A.card(url, opts)
+      assert_received {:request, "GET", "/.well-known/agent-card.json", _, _}
+      assert {:error, _} = A2A.task(url, "missing", opts)
+      assert_received {:request, _, _, _, _}
+      refute_received {:confirmed, _}
+      assert {:ok, %Card{}} = A2A.extended_card(url, opts)
+      assert_received {:request, _, _, %{"a2a-extensions" => "urn:other," <> @ext}, _}
+      assert_received {:confirmed, [@ext]}
+      assert {:ok, %{state: :input_required}} = A2A.ask(url, "ask", [stream: self()] ++ opts)
+      assert_received {:confirmed, [@ext]}
+      refute_received {:confirmed, _}
+    end
+
     test "#{binding} routes the full lifecycle and every optional operation", %{url: url} do
       opts = [
         binding: @binding,
@@ -184,6 +210,39 @@ defmodule Lemieux.A2A.ClientTest do
     end
   end
 
+  test "confirmation ignores unsolicited and repeated URIs and tolerates peers that omit the header" do
+    owner = self()
+    notify = fn uris -> send(owner, {:confirmed, uris}) end
+    opts = [extensions: [@ext], on_extensions: notify]
+
+    for {fields, expected} <- [
+          {%{"a2a-extensions" => "urn:unrequested, #{@ext}, #{@ext}"}, [@ext]},
+          {%{}, []}
+        ] do
+      url =
+        HTTPAgent.start(fn _, body ->
+          id = JSON.decode!(body)["id"]
+          {200, fields, JSONRPC.reply(id, %{"message" => Message.agent("hello")})}
+        end)
+
+      assert {:ok, %{"role" => "ROLE_AGENT"}} = A2A.ask(url, "go", opts)
+      assert_received {:confirmed, ^expected}
+    end
+  end
+
+  test "a success header does not confirm a mismatched task response" do
+    url =
+      HTTPAgent.start(fn _, body ->
+        id = JSON.decode!(body)["id"]
+        wrong = %{"id" => "other", "status" => %{"state" => "TASK_STATE_COMPLETED"}}
+        {200, %{"a2a-extensions" => @ext}, JSONRPC.reply(id, wrong)}
+      end)
+
+    opts = [extensions: [@ext], on_extensions: fn _ -> flunk("unverified response") end]
+    assert {:error, reason} = A2A.task(url, "expected", opts)
+    assert reason =~ "identity"
+  end
+
   test "the standard client refuses to send secrets to a nonlocal plaintext endpoint" do
     url = "http://example.invalid"
     opts = [error_format: :structured]
@@ -219,7 +278,8 @@ defmodule Lemieux.A2A.ClientTest do
           [capabilities: %{}, stream: self()],
           [version: "2.0"],
           [binding: :unknown],
-          [extensions: ["bad\r\n"]]
+          [extensions: ["bad\r\n"]],
+          [on_extensions: :invalid]
         ] do
       assert {:error, %Error{kind: :invalid_request}} =
                A2A.ask(url, "work", [error_format: :structured] ++ opts)

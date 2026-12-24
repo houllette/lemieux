@@ -145,7 +145,15 @@ defmodule Lemieux.A2A.JSONRPC do
 
   @doc false
   @spec perform(envelope :: map(), handler :: (method(), map() -> tuple())) :: map()
-  def perform(%{"method" => name, "id" => id} = envelope, handler)
+  def perform(envelope, handler) do
+    {reply, _metadata} = perform_with_metadata(envelope, handler)
+    reply
+  end
+
+  @doc false
+  @spec perform_with_metadata(envelope :: map(), handler :: (method(), map() -> tuple())) ::
+          {map(), map()}
+  def perform_with_metadata(%{"method" => name, "id" => id} = envelope, handler)
       when is_binary(name) and (is_binary(id) or is_integer(id)) do
     params = Map.get(envelope, "params", %{})
 
@@ -153,17 +161,18 @@ defmodule Lemieux.A2A.JSONRPC do
          {:ok, params} <- ProtoJSON.input(operation, params),
          :ok <- validate_params(operation, params) do
       case handler.(operation, params) do
-        {:ok, result} -> reply(id, result)
-        {:error, error_name, message} -> error(id, error_name, message)
+        {:ok, result, metadata} -> {reply(id, result), metadata}
+        {:ok, result} -> {reply(id, result), %{}}
+        {:error, error_name, message} -> {error(id, error_name, message), %{}}
       end
     else
-      :error -> error(id, "MethodNotFound", "unknown method")
-      {:error, reason} -> error(id, "InvalidParams", reason)
+      :error -> {error(id, "MethodNotFound", "unknown method"), %{}}
+      {:error, reason} -> {error(id, "InvalidParams", reason), %{}}
     end
   end
 
-  def perform(envelope, _handler),
-    do: error(envelope["id"], "InvalidRequest", "invalid method or id")
+  def perform_with_metadata(envelope, _handler),
+    do: {error(envelope["id"], "InvalidRequest", "invalid method or id"), %{}}
 
   @doc """
   Checks `params` against what the specification requires of `operation`: a

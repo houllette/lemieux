@@ -354,11 +354,9 @@ defmodule Lemieux.A2A.Card do
         {:error, "a required extension is unavailable"}
 
       true ->
-        active = for %{"uri" => uri} <- declarations, uri in supported, do: uri
-
         options = [
           binding: elem(interface, 0),
-          extensions: active,
+          extensions: active_extensions(declarations, supported),
           capabilities: card.capabilities
         ]
 
@@ -390,6 +388,12 @@ defmodule Lemieux.A2A.Card do
   end
 
   def extension_uris?(_), do: false
+
+  @doc false
+  @spec active_extensions(declarations :: [map()], requested :: [String.t()]) :: [String.t()]
+  def active_extensions(declarations, requested) do
+    for %{"uri" => uri} <- declarations, uri in requested, uniq: true, do: uri
+  end
 
   @doc false
   @spec compatible?(version :: term()) :: boolean()

@@ -5,6 +5,11 @@ defmodule Lemieux.A2A.GRPC do
   a single unframed protobuf message to `handle/4`. The host supplies the
   authenticated principal, tenant's server, metadata, size limits and TLS.
 
+  Pass `:return_metadata` as `true` to either entry point for
+  `{:ok, response, metadata}`. Send the map as initial gRPC metadata before
+  writing the first message. It confirms any activated A2A extensions.
+  Without this option successes remain `{:ok, response}`.
+
   For a successful stream, enumerate `Lemieux.A2A.Handler.responses/2`
   on the first decoded response. Encode each item with `encode/3` and
   direction `:output`. Halt enumeration on disconnect. For an error,
@@ -15,7 +20,7 @@ defmodule Lemieux.A2A.GRPC do
   alias Lemieux.A2A.{Bindings, Handler, JSONRPC, ProtoCodec, ProtoJSON, Status}
 
   @type direction :: :input | :output
-  @type result :: {:ok, map()} | {:error, map()}
+  @type result :: {:ok, map()} | {:ok, map(), map()} | {:error, map()}
 
   @doc "Runs a ProtoJSON request and returns the first response or a google.rpc.Status map."
   @spec dispatch(
@@ -26,14 +31,11 @@ defmodule Lemieux.A2A.GRPC do
         ) :: result()
   def dispatch(method, params, metadata, opts) do
     with {:ok, operation} <- lookup(method),
-         true <- is_binary(opts[:principal]) and opts[:principal] != "",
-         {:ok, result} <-
-           Handler.request(operation, params, Handler.service_options(metadata, opts)) do
-      {:ok, result}
+         {:ok, result, fields} <- request(operation, params, metadata, opts) do
+      success(result, fields, opts)
     else
-      false -> error("Unauthenticated", "host authentication required")
       :error -> error("MethodNotFound", "unknown gRPC method")
-      {:error, name, reason} -> error(name, reason)
+      {:error, status} -> {:error, status}
     end
   end
 
@@ -44,13 +46,13 @@ defmodule Lemieux.A2A.GRPC do
           metadata :: Enumerable.t(),
           opts :: keyword()
         ) ::
-          {:ok, binary()} | {:error, map()}
+          {:ok, binary()} | {:ok, binary(), map()} | {:error, map()}
   def handle(method, payload, metadata, opts) do
     with {:ok, operation} <- lookup(method),
          {:ok, params} <- decode(operation, :input, payload),
-         {:ok, result} <- dispatch(method, params, metadata, opts),
+         {:ok, result, fields} <- request(operation, params, metadata, opts),
          {:ok, bytes} <- encode(operation, :output, result) do
-      {:ok, bytes}
+      success(bytes, fields, opts)
     else
       :error -> error("MethodNotFound", "unknown gRPC method")
       {:error, :unavailable} -> error("UnsupportedOperation", "protobuf unavailable")
@@ -58,6 +60,21 @@ defmodule Lemieux.A2A.GRPC do
       {:error, :encode} -> error("InvalidAgentResponse", "invalid response message")
       {:error, status} -> {:error, status}
     end
+  end
+
+  defp request(operation, params, metadata, opts) do
+    with true <- is_binary(opts[:principal]) and opts[:principal] != "",
+         service = Handler.service_options(metadata, opts),
+         {:ok, _, _} = reply <- Handler.request_with_metadata(operation, params, service) do
+      reply
+    else
+      false -> error("Unauthenticated", "host authentication required")
+      {:error, name, reason} -> error(name, reason)
+    end
+  end
+
+  defp success(result, fields, opts) do
+    if opts[:return_metadata], do: {:ok, result, fields}, else: {:ok, result}
   end
 
   defp lookup("/lf.a2a.v1.A2AService/" <> method), do: JSONRPC.from_method(method)
