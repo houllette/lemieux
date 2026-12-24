@@ -276,8 +276,17 @@ defmodule Lemieux.BackgroundCompletionTest do
     store = JSONL.new(Path.join(ctx.dir, "job-sessions"))
 
     factory = fn _job ->
-      {:ok,
-       [provider: provider, model: "test:job", store: store, tools: [%Analysis{owner: owner}]]}
+      # Jobs.attach/2 only delivers future events. Hold the first turn until
+      # the test can observe it, even if dispatch wins the race with attach.
+      send(owner, {:preparing, self()})
+
+      receive do
+        :attached ->
+          {:ok,
+           [provider: provider, model: "test:job", store: store, tools: [%Analysis{owner: owner}]]}
+      after
+        60_000 -> {:error, :fixture_held_too_long}
+      end
     end
 
     manager =
@@ -298,8 +307,14 @@ defmodule Lemieux.BackgroundCompletionTest do
              })
 
     id = job["id"]
+    session_id = job["session_id"]
+    assert_receive {:preparing, factory_pid}
     assert {:ok, _} = Jobs.attach(manager, id)
-    assert_receive {:analysis, worker, session_id}
+    send(factory_pid, :attached)
+
+    assert_receive {:lemieux_job, ^id, {:status, %{"status" => "running"}}}
+    assert_receive {:lemieux_job, ^id, {:session, ^session_id, {:tool_call, %{name: "analyze"}}}}
+    assert_receive {:analysis, worker, ^session_id}
     assert_receive {:lemieux_job, ^id, {:session, ^session_id, {:finished, :stop}}}
     assert {:ok, %{"status" => "running"}} = Jobs.get(manager, id)
     send(worker, :finish)
