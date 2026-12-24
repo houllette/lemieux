@@ -118,4 +118,24 @@ defmodule LemieuxTest.ContinuityFixtures do
 
   @spec input(Request.t()) :: String.t()
   def input(request), do: request |> Request.input() |> JSON.encode!()
+
+  # Every refusal produces the same empty injection. Check the decision
+  # for the actual dispatch, including when a previous turn had a quote.
+  @spec assert_withheld(
+          session :: pid(),
+          provider :: Lemieux.Provider.t(),
+          text :: String.t(),
+          outcome :: String.t()
+        ) :: map()
+  def assert_withheld(session, provider, text, outcome) do
+    request = List.last(Scripted.requests(provider))
+    assert [] = injected(request)
+    refute input(request) =~ text
+
+    assert {:ok,
+            %{"outcome" => ^outcome, "delivered" => false, "added_bytes" => 0, "sources" => []} =
+              receipt} = Memory.receipt(session, request.context.request_id, "continuity.recall")
+
+    receipt
+  end
 end

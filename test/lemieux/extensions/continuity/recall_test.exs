@@ -85,7 +85,7 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
     {session, provider} = reader(c, answers(5))
     assert {:ok, _} = Capture.recover(c.capture, c.id)
     say(session, c.task)
-    assert_miss(session, provider, c.original)
+    assert_withheld(session, provider, c.original, "not_found")
     assert cut(session) == "ok"
     for later <- Scripted.requests(provider), do: refute(input(later) =~ c.original)
 
@@ -110,7 +110,7 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
     assert verified(resumed)["delivered"]
     assert :ok = withdraw(c, resumed, source)
     say(resumed, c.task)
-    assert_miss(resumed, provider, c.original)
+    assert_withheld(resumed, provider, c.original, "not_found")
     GenServer.stop(resumed)
   end
 
@@ -140,8 +140,7 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
 
     Agent.update(access, fn _ -> :deny end)
     say(session, c.task)
-    assert_miss(session, provider, c.original)
-    assert verified(session)["outcome"] == "unauthorized"
+    assert_withheld(session, provider, c.original, "unauthorized")
     GenServer.stop(session)
   end
 
@@ -150,18 +149,22 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
     write(c, c.summary)
     {session, provider} = reader(c, answers(6))
     say(session, c.unrelated)
-    assert_miss(session, provider, c.original)
+    assert_withheld(session, provider, c.original, "unqualified")
 
     for task <- [:ambiguous, :other_task] do
       Agent.update(c.policy, &%{&1 | task: task})
       say(session, c.task)
-      assert_miss(session, provider, c.original)
+      assert_withheld(session, provider, c.original, "unqualified")
     end
 
-    for grant <- [{:ok, c.other, "grant-1", nil}, :deny, {:error, :capture_pending}] do
+    for {grant, outcome} <- [
+          {{:ok, c.other, "grant-1", nil}, "unqualified"},
+          {:deny, "unauthorized"},
+          {{:error, :capture_pending}, "capture_pending"}
+        ] do
       Agent.update(c.policy, &%{&1 | task: :export, grant: grant})
       say(session, c.task)
-      assert_miss(session, provider, c.original)
+      assert_withheld(session, provider, c.original, outcome)
     end
 
     GenServer.stop(session)
@@ -185,7 +188,7 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
     base = Harness.append_hooks(Harness.new(tools: []), prepare_next_turn: hide)
     {reader, provider} = reader(c, answers(1), [], base: base)
     say(reader, c.task)
-    assert_miss(reader, provider, c.original)
+    assert_withheld(reader, provider, c.original, "unauthorized")
     GenServer.stop(reader)
   end
 
@@ -202,12 +205,11 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
     {session, provider} = reader(c, answers(2), focus: rotate)
     say(session, c.task)
     assert_receive {:selected, "grant-1"}
-    assert_miss(session, provider, c.original)
-    assert verified(session)["outcome"] == "stale"
+    assert_withheld(session, provider, c.original, "stale")
 
     Agent.update(c.policy, &%{&1 | grant: {:ok, "", "invalid", nil}})
     say(session, c.task)
-    assert_miss(session, provider, c.original)
+    assert_withheld(session, provider, c.original, "unavailable")
     refute_received {:selected, _}
     GenServer.stop(session)
   end
@@ -220,7 +222,7 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
     Agent.update(c.policy, &%{&1 | grant: {:ok, c.scope, "replacement", nil}})
 
     say(session, c.unrelated)
-    assert_miss(session, provider, c.original)
+    assert_withheld(session, provider, c.original, "unqualified")
     say(session, c.task)
     last = List.last(Scripted.requests(provider))
     assert [_] = injected(last)
@@ -282,13 +284,13 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
     assert {:ok, _} = Capture.recover(c.capture, fork)
     {child, child_provider} = reader(c, answers(1), [authorize: authorize], resume: fork)
     say(child, c.task)
-    assert_miss(child, child_provider, c.original)
+    assert_withheld(child, child_provider, c.original, "not_found")
     GenServer.stop(child)
 
     {session, provider} = reader(c, answers(1))
     assert {:ok, _} = Session.clear(session)
     say(session, c.task)
-    assert_miss(session, provider, c.original)
+    assert_withheld(session, provider, c.original, "unauthorized")
     GenServer.stop(session)
   end
 
@@ -304,8 +306,7 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
     {session, provider} = reader(c, answers(2), [], subscriber: nil)
     correction = say(session, c.corrected)
     say(session, c.task)
-    assert_miss(session, provider, c.original)
-    assert verified(session)["outcome"] == "capture_pending"
+    assert_withheld(session, provider, c.original, "capture_pending")
     assert :ok = Session.subscribe(session, c.capture)
     assert {:ok, _} = Capture.recover(c.capture, c.id)
     GenServer.stop(session)
@@ -333,8 +334,7 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
         ] do
       {session, provider} = reader(c, answers(1), options)
       say(session, c.task)
-      assert_miss(session, provider, c.original)
-      assert verified(session)["outcome"] == outcome
+      assert_withheld(session, provider, c.original, outcome)
       GenServer.stop(session)
     end
   end
@@ -344,19 +344,19 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
        c do
     write(c)
 
-    for opts <- [
-          [recall_keys: [c.key, "absent"]],
-          [recall_revisions: [String.duplicate("0", 64)]],
-          [max_bytes: 64],
-          [max_tokens: 5],
-          [max_cost_usd: 0.00001, input_usd_per_million: 20]
+    for {opts, outcome} <- [
+          {[recall_keys: [c.key, "absent"]], "not_found"},
+          {[recall_revisions: [String.duplicate("0", 64)]], "stale"},
+          {[max_bytes: 64], "over_budget"},
+          {[max_tokens: 5], "over_budget"},
+          {[max_cost_usd: 0.00001, input_usd_per_million: 20], "over_budget"}
         ] do
       policy = Keyword.merge([recall_keys: [c.key], required: true], opts)
       {session, provider} = reader(c, [], policy)
       assert {:ok, %{stop_reason: :hook_failed}} = Session.await(session, c.task)
       assert Scripted.requests(provider) == []
 
-      assert {:ok, %{"added_bytes" => 0, "required" => true}} =
+      assert {:ok, %{"outcome" => ^outcome, "added_bytes" => 0, "required" => true}} =
                SourceMemory.receipt(session, @namespace)
 
       GenServer.stop(session)
@@ -739,12 +739,5 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
     {:ok, receipt} = SourceMemory.receipt(session, @namespace)
     assert {:ok, verified} = Memory.receipt(session, receipt["request_id"], @namespace)
     verified
-  end
-
-  defp assert_miss(session, provider, text) do
-    last = List.last(Scripted.requests(provider))
-    refute input(last) =~ text
-    assert injected(last) == []
-    assert %{"delivered" => false, "added_bytes" => 0} = verified(session)
   end
 end
