@@ -7,7 +7,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
   import LemieuxTest.ContinuityFixtures, only: [answers: 1]
 
   alias Lemieux.CLI.ProjectMemory
-  alias Lemieux.CLI.ProjectMemory.Index
+  alias Lemieux.CLI.ProjectMemory.{Automatic, Index}
   alias Lemieux.Conversation.Command.AgentMemory, as: Command
   alias Lemieux.Embeddings
   alias Lemieux.Extensions.AgentMemory.Storage
@@ -401,6 +401,45 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     end
 
     %{c | host: Keyword.put(c.host, :memory_encoder, factory)}
+  end
+
+  test "a completed proposal must arrive within the probe cap and half the remaining turn", c do
+    episode(c, "ink", "Use quartz for press exports.")
+    assert {:ok, 1} = Index.reconcile(c.encoder)
+
+    # Every worker finishes normally. Only the handoff to the planner crosses
+    # the deadline, by one microsecond on the second call of each pair.
+    select = fn remaining, elapsed ->
+      time = :atomics.new(1, [])
+      base = c.encoder.embedder
+
+      query =
+        Embeddings.new(base.id, fn :query, texts ->
+          :atomics.put(time, 1, elapsed)
+          base.encode.(:query, texts)
+        end)
+
+      access = %{
+        session: nil,
+        history: c.grant,
+        authorize: fn -> :ok end,
+        list_keys: fn -> {:ok, [], fn -> :ok end} end,
+        visible: MapSet.new(),
+        probe?: true,
+        deadline: remaining,
+        monotonic_us: fn -> :atomics.get(time, 1) end
+      }
+
+      result = Automatic.select(%{c.encoder | embedder: query}, "printing color", access)
+      assert_received {:query, ["printing color"]}
+      result
+    end
+
+    for {remaining, limit} <- [{8_000_000, 4_000_000}, {12_000_000, 5_000_000}] do
+      assert {:abstain, :review, :proposed, ref} = select.(remaining, limit)
+      assert is_binary(ref)
+      assert {:abstain, :miss, :timeout, nil} = select.(remaining, limit + 1)
+    end
   end
 
   @tag :default_timeouts

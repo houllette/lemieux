@@ -127,7 +127,10 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
   # proposal. Include opening the full snapshot, metadata, embedding and
   # the final revision check in the cap. Never try to finish an index here.
   defp measure(r, query, reason) do
-    now = System.monotonic_time(:microsecond)
+    # Both reads must use the same time base as the selector's turn deadline.
+    # The bounded worker still enforces its own real timeout.
+    monotonic_us = Map.get(r, :monotonic_us, fn -> System.monotonic_time(:microsecond) end)
+    now = monotonic_us.()
     deadline = now + min(r.encoder.probe_timeout_ms * 1_000, div(r.deadline - now, 2))
     budget = div(deadline - now, 1_000)
 
@@ -143,7 +146,7 @@ defmodule Lemieux.CLI.ProjectMemory.Automatic do
         # handoff margin and reject late arrivals against the original clock.
         result = Index.bounded(fn -> proposal(r, query) end, max(1, budget - 3))
 
-        if System.monotonic_time(:microsecond) <= deadline,
+        if monotonic_us.() <= deadline,
           do: finish(result, reason, r, query),
           else: report({:error, :timeout}, reason)
     end
