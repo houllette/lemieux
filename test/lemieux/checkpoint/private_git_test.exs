@@ -200,23 +200,26 @@ defmodule Lemieux.Checkpoint.PrivateGitTest do
     assert File.read!(Path.join(ctx.work, "named.txt")) == "named by a command\n"
   end
 
-  # A driverless file is added by name, and `git add` refuses a name
-  # outside a sparse checkout: one there must not fail every snapshot.
+  # A sparse path passed explicitly to git add can fail the whole snapshot.
+  # Cover both the driverless list and the unfiltered list on older Git.
   test "a driverless file outside a sparse checkout is left as the index has it", ctx do
     git(ctx.work, ["init", "-q"])
     put(ctx.work, ".gitattributes", "*.txt filter=nowhere\nout/*.txt -filter\n")
     put(ctx.work, "in/named.txt", "named v0\n")
-    put(ctx.work, "in/plain.md", "plain v0\n")
+    put(ctx.work, "in/plain[1].md", "plain v0\n")
     put(ctx.work, "out/unset.txt", "unset v0\n")
+    put(ctx.work, "out/plain.md", "outside\n")
     commit_all(ctx.work)
     git(ctx.work, ["sparse-checkout", "set", "in"])
     refute File.exists?(Path.join(ctx.work, "out/unset.txt"))
+    refute File.exists?(Path.join(ctx.work, "out/plain.md"))
 
-    assert {:ok, %{restored: ["in/plain.md"]}} =
+    assert {:ok, %{restored: ["in/plain[1].md"]}} =
              undo_command(ctx.store, ctx.work, fn ->
-               put(ctx.work, "in/plain.md", "plain by a command\n")
+               put(ctx.work, "in/plain[1].md", "plain by a command\n")
              end)
 
-    assert File.read!(Path.join(ctx.work, "in/plain.md")) == "plain v0\n"
+    assert File.read!(Path.join(ctx.work, "in/plain[1].md")) == "plain v0\n"
+    refute File.exists?(Path.join(ctx.work, "out/plain.md"))
   end
 end
