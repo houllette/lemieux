@@ -28,8 +28,11 @@ defmodule Lemieux.A2A.Handler do
          :ok <- media_type(headers, ["application/json"]),
          {:ok, envelope} <- JSONRPC.decode(body) do
       opts = service_options(headers, opts)
-      reply = JSONRPC.perform(envelope, &request(&1, &2, opts))
-      {200, http_headers(envelope["method"], reply), reply}
+
+      {reply, metadata} =
+        JSONRPC.perform_with_metadata(envelope, &request_with_metadata(&1, &2, opts))
+
+      {200, Map.merge(http_headers(envelope["method"], reply), metadata), reply}
     else
       {:error, "InvalidRequest", reason} ->
         {401, @json, JSONRPC.error(nil, "InvalidRequest", reason)}
@@ -117,14 +120,19 @@ defmodule Lemieux.A2A.Handler do
         _ -> nil
       end
 
-    extensions =
-      for value <- Map.get(fields, "a2a-extensions", []),
-          uri <- String.split(value, ","),
-          trimmed = String.trim(uri),
-          trimmed != "",
-          do: trimmed
-
+    extensions = extension_uris(Map.get(fields, "a2a-extensions", []))
     Keyword.merge(opts, version: version, extensions: extensions)
+  end
+
+  @doc false
+  @spec extension_uris(values :: [String.t()]) :: [String.t()]
+  def extension_uris(values) do
+    for value <- values,
+        uri <- String.split(value, ","),
+        trimmed = String.trim(uri),
+        trimmed != "",
+        uniq: true,
+        do: trimmed
   end
 
   @doc """
@@ -133,6 +141,13 @@ defmodule Lemieux.A2A.Handler do
   """
   @spec request(operation :: atom(), params :: map(), opts :: keyword()) :: tuple()
   def request(operation, params, opts) do
+    with {:ok, result, _metadata} <- request_with_metadata(operation, params, opts),
+         do: {:ok, result}
+  end
+
+  @doc false
+  @spec request_with_metadata(operation :: atom(), params :: map(), opts :: keyword()) :: tuple()
+  def request_with_metadata(operation, params, opts) do
     with :ok <- authorized(opts),
          :ok <- version(opts),
          :ok <- supported(operation),
@@ -171,14 +186,7 @@ defmodule Lemieux.A2A.Handler do
   defp streaming(:subscribe_to_task, params, opts) do
     # The operation already returns the initial snapshot. Repeating its
     # status would close a fresh subscription to an interrupted task.
-    case Server.request(
-           :subscribe_to_task,
-           params,
-           Keyword.merge(opts, stream: self(), snapshot: true)
-         ) do
-      {:ok, task} -> {:ok, %{"task" => Task.to_json(task)}}
-      result -> result
-    end
+    perform(:subscribe_to_task, params, Keyword.merge(opts, stream: self(), snapshot: true))
   end
 
   @doc """
@@ -247,26 +255,32 @@ defmodule Lemieux.A2A.Handler do
     do: Server.request(:unsubscribe, %{"id" => id}, Keyword.put(opts, :stream, self()))
 
   defp perform(operation, params, opts) do
-    case Server.request(operation, params, opts) do
-      {:ok, %Task{} = task} when operation == :send_message ->
-        {:ok, %{"task" => Task.to_json(task)}}
-
-      {:ok, %Task{} = task} ->
-        {:ok, Task.to_json(task)}
-
-      {:ok, %{"messageId" => _} = message} when operation == :send_message ->
-        {:ok, %{"message" => message}}
-
-      {:ok, %Card{} = card} ->
-        case Signature.publish(Card.to_json(card), opts) do
-          {:ok, signed} -> {:ok, signed}
-          {:error, _} -> {:error, "InternalError", "agent card unavailable"}
-        end
-
-      result ->
-        result
+    with {:ok, result, active} <- Server.request_with_extensions(operation, params, opts),
+         {:ok, payload} <- payload(operation, result, opts) do
+      {:ok, payload, metadata(active)}
     end
   end
+
+  defp metadata([]), do: %{}
+  defp metadata(active), do: %{"a2a-extensions" => Enum.join(active, ", ")}
+
+  defp payload(operation, %Task{} = task, _)
+       when operation in [:send_message, :subscribe_to_task],
+       do: {:ok, %{"task" => Task.to_json(task)}}
+
+  defp payload(_, %Task{} = task, _), do: {:ok, Task.to_json(task)}
+
+  defp payload(:send_message, %{"messageId" => _} = message, _),
+    do: {:ok, %{"message" => message}}
+
+  defp payload(_, %Card{} = card, opts) do
+    case Signature.publish(Card.to_json(card), opts) do
+      {:ok, signed} -> {:ok, signed}
+      {:error, _} -> {:error, "InternalError", "agent card unavailable"}
+    end
+  end
+
+  defp payload(_, result, _), do: {:ok, result}
 
   defp authorized(opts) do
     if is_binary(opts[:principal]) and opts[:principal] != "",

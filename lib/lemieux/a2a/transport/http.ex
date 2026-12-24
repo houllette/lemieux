@@ -7,6 +7,12 @@ defmodule Lemieux.A2A.Transport.HTTP do
   credentials. Pass `:verify_card` with a trusted `Lemieux.A2A.Signature` key map
   to require a valid signature on every fetched public or extended card.
 
+  To observe extension negotiation, supply `on_extensions: fn uris -> ... end`.
+  The callback runs in the caller after a successful operation, once the full
+  response or stream has been validated. It receives only requested URIs
+  confirmed by the peer, or an empty list if none were confirmed. Public
+  discovery and errors skip the callback.
+
   `:stream` selects streaming and receives snapshots, statuses and deltas.
   Sending also accepts `:metadata`, `:history_length`, `:accepted_output_modes`,
   `:push_config` and `:return_immediately`. All operations accept `:headers`,
@@ -34,24 +40,11 @@ defmodule Lemieux.A2A.Transport.HTTP do
   @impl Lemieux.A2A.Transport
   def send_message(url, message, opts \\ []) do
     params = Request.send_message(message, opts)
-    message = params["message"]
 
     if is_pid(opts[:stream]) do
       Exchange.call(url, :send_streaming_message, params, opts)
     else
-      with {:ok, result} <- Exchange.call(url, :send_message, params, opts),
-           {:ok, response} <- Error.check(send_result(result), opts),
-           :ok <-
-             Error.check(
-               StreamResponse.matches(response, %{
-                 operation: :send_message,
-                 task_id: message["taskId"],
-                 context_id: message["contextId"]
-               }),
-               opts
-             ) do
-        {:ok, response}
-      end
+      Exchange.call(url, :send_message, params, opts, &match_response(send_result(&1), &2))
     end
   end
 
@@ -70,17 +63,14 @@ defmodule Lemieux.A2A.Transport.HTTP do
   def cancel_task(url, id, opts),
     do: task(url, :cancel_task, Request.cancel_task(id, opts), opts)
 
-  defp task(url, method, params, opts) do
-    with {:ok, json} <- Exchange.call(url, method, params, opts),
-         {:ok, task} <- Error.check(Task.from_json(json), opts),
-         :ok <-
-           Error.check(
-             StreamResponse.matches(task, %{task_id: params["id"], context_id: nil}),
-             opts
-           ) do
-      {:ok, task}
-    end
+  defp task(url, method, params, opts),
+    do: Exchange.call(url, method, params, opts, &match_response(Task.from_json(&1), &2))
+
+  defp match_response({:ok, response}, request) do
+    with :ok <- StreamResponse.matches(response, request), do: {:ok, response}
   end
+
+  defp match_response(error, _), do: error
 
   @impl Lemieux.A2A.Transport
   def card(url), do: card(url, [])
@@ -125,9 +115,9 @@ defmodule Lemieux.A2A.Transport.HTTP do
   def operation(url, method, params, opts) do
     opts = Keyword.put(opts, :sensitive, method == :create_task_push_notification_config)
 
-    with {:ok, result} <- Exchange.call(url, method, params, opts),
-         :ok <- Error.check(check_card(method, result, opts), opts),
-         do: Error.check(validate(method, result, params), opts)
+    Exchange.call(url, method, params, opts, fn result, _request ->
+      with :ok <- check_card(method, result, opts), do: validate(method, result, params)
+    end)
   end
 
   defp check_card(method, json, opts) when method in [:card, :get_extended_agent_card],

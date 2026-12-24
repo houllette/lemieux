@@ -9,6 +9,11 @@ API.
 
 ## Unreleased
 
+- [A2A clients](docs/a2a.md#confirming-extensions) can use `:on_extensions`
+  to see which requested extensions a peer confirmed. The HTTP adapters
+  return those URIs in `A2A-Extensions`, including on streams. gRPC hosts
+  can request the same initial metadata with `return_metadata: true`.
+
 - [Episode search](docs/session-continuity.md#using-episodes) updates only
   the affected index entries when a summary changes. A summary copied from
   the start of any source no longer adds search terms to other passages
