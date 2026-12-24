@@ -314,6 +314,11 @@ in the ignored `.temper/` directory. Temper is a development dependency;
 embedding applications and the production `lmx` release do not load it.
 The separate release-host and example suites are outside this initial pilot.
 
+Plumbline supplies its own formatter for the API, behavior and minimum-test
+checks. The test alias adds Temper alongside it. These focused runs write
+`history-*-contracts.jsonl` so the coverage inventory contains exactly one
+full suite. CI checks recording before retention rewrites the history files.
+
 ```sh
 mise exec -- mix temper.report          # findings and failing seeds
 mise exec -- mix temper.report --json   # machine-readable evidence

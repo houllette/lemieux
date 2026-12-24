@@ -570,10 +570,24 @@ defmodule Lemieux.MixProject do
   # without changing ordinary tests or the exports from coverage shards.
   defp run_tests(args) do
     args =
-      if Mix.Project.config()[:test_coverage][:plumbline] do
-        args ++ @coverage_flags
-      else
-        args
+      cond do
+        Mix.Project.config()[:test_coverage][:plumbline] ->
+          args ++ @coverage_flags
+
+        Enum.any?(args, &(&1 in ~w(Plumbline.TestEvents Plumbline.TestEvents.All))) ->
+          # Plumbline sets a CLI formatter in its separate contract VMs,
+          # overriding test_helper.exs. Record those checks alongside the
+          # full run without adding their cases to its coverage inventory.
+          Application.put_env(
+            :temper,
+            :history_path,
+            ".temper/history-{partition}-contracts.jsonl"
+          )
+
+          args ++ ["--formatter", "Temper.Formatter"]
+
+        true ->
+          args
       end
 
     Mix.Task.run("test", args)
