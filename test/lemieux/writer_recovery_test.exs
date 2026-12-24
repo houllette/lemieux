@@ -310,28 +310,26 @@ defmodule Lemieux.WriterRecoveryTest do
   end
 
   defp kill_runtime(root, directory, phase) do
-    paths = Enum.flat_map(:code.get_path(), &["-pa", List.to_string(&1)])
+    # Integration checks and Git take variable time. Let the test deadline
+    # bound the operation and stop at the actual durable write before SIGKILL.
+    options = %{connection: :standard_io, args: [~c"+S", ~c"2:2", ~c"-pa" | :code.get_path()]}
 
-    arguments =
-      ["--erl", "+S 2:2"] ++
-        paths ++ ["test/fixtures/writer_runtime_loss.ex", root, directory, phase]
+    peer =
+      start_supervised!(%{
+        id: {:runtime, phase},
+        restart: :temporary,
+        start: {:peer, :start_link, [options]}
+      })
 
-    port =
-      Port.open({:spawn_executable, System.find_executable("elixir")}, [
-        :binary,
-        :exit_status,
-        {:line, 4096},
-        args: arguments
-      ])
+    ref = Process.monitor(peer)
+    {:ok, _} = :peer.call(peer, :application, :ensure_all_started, [:elixir])
 
-    on_exit(fn -> if Port.info(port), do: Port.close(port) end)
-    assert_receive {^port, {:data, {:eol, "runtime ready"}}}
-    assert_receive {^port, {:data, {:eol, "artifact ready"}}}
-    assert_receive {^port, {:data, {:eol, bytes}}}
-    %{"transaction_id" => key, "os_pid" => os_pid} = JSON.decode!(String.trim(bytes))
+    {key, os_pid} =
+      :peer.call(peer, LemieuxTest.WriterRuntimeLoss, :run, [root, directory, phase], :infinity)
+
+    assert os_pid != System.pid()
     assert {_output, 0} = System.cmd("kill", ["-KILL", os_pid], stderr_to_stdout: true)
-    assert_receive {^port, {:exit_status, status}}
-    assert status != 0
+    assert_receive {:DOWN, ^ref, :process, ^peer, _}
     key
   end
 end
