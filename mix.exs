@@ -592,8 +592,16 @@ defmodule Lemieux.MixProject do
     format = if mode == :write, do: "format", else: "format --check-formatted"
     rules = if mode == :write, do: "usage_rules.sync --yes", else: "usage_rules.sync --check"
 
-    checks = [
-      "deps.unlock --check-unused",
+    # Plumbline checks formatting, unused dependencies and strict Credo on
+    # the pinned toolchain. Only the local formatter actually rewrites files.
+    lint =
+      if @plumbline? do
+        if mode == :write, do: ["format"], else: []
+      else
+        ["deps.unlock --check-unused", format, "credo --strict"]
+      end
+
+    build = [
       # The audits read mix.lock only and MUST precede compile. Compiling
       # drops the Hex archive from the code path for the rest of the alias.
       "hex.audit",
@@ -601,10 +609,12 @@ defmodule Lemieux.MixProject do
       # A second deps.audit in this VM would silently do nothing.
       "cmd env MIX_ENV=test mix deps.audit --path dist/lmx",
       "deps.drift",
-      "compile --warnings-as-errors",
-      format,
-      "credo --strict",
+      "compile --warnings-as-errors"
+    ]
+
+    checks = [
       rules,
+      # This forbids compile-connected references. Plumbline checks cycles.
       "xref graph --label compile-connected --fail-above 0",
       "docs --warnings-as-errors",
       # Without --raise the alias continued after a failure and ended
@@ -631,7 +641,7 @@ defmodule Lemieux.MixProject do
     # Plumbline fingerprints files under test/ and examples/, including
     # the caches built by their nested Mix projects. Finish those builds
     # before measuring so the full gate leaves a current assessment.
-    checks ++ extra_checks ++ analysis ++ host
+    build ++ lint ++ checks ++ extra_checks ++ analysis ++ host
   end
 
   defp aliases do

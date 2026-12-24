@@ -84,8 +84,10 @@ audits and dependency resolution.
 
 The [CI workflow](.github/workflows/ci.yml) also checks the oldest supported
 toolchain, Linux bubblewrap, containerized learning replay, documentation
-links, public wording and workflows. It partitions tests and coverage across
-runners. See [public readiness](.github/workflows/public-readiness.yml) for
+links, public wording and workflows. It partitions ordinary tests across
+runners. Plumbline supplies coverage and Dialyzer on every PR. Scheduled
+and requested comparisons also check coverage shards against a cold serial
+run. See [public readiness](.github/workflows/public-readiness.yml) for
 commit identity and secret scanning. Packaging and qualifying platform
 archives is a separate release step.
 

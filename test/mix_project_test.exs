@@ -65,9 +65,17 @@ defmodule Lemieux.MixProjectTest do
     quality? = Version.match?(System.version(), "~> 1.20")
     check = if quality?, do: "cmd mix quality", else: "cmd mix test.cover"
 
-    for gate <- [:precommit, :ci] do
-      assert check in aliases[gate],
-             "#{gate} must check the coverage suite separately from ordinary tests"
+    for gate <- [:precommit, :"precommit.full", :ci] do
+      commands = aliases[gate]
+      assert Enum.count(commands, &(&1 == "test --warnings-as-errors --raise")) == 1
+      assert Enum.filter(commands, &(&1 in ["cmd mix quality", "cmd mix test.cover"])) == [check]
+
+      for command <- ["dialyzer", "credo --strict", "deps.unlock --check-unused"] do
+        assert command in commands == not quality?
+      end
+
+      assert "format" in commands == (gate != :ci)
+      assert "format --check-formatted" in commands == (gate == :ci and not quality?)
     end
 
     assert ["plumbline.ci", verify] = aliases[:quality]
@@ -89,7 +97,7 @@ defmodule Lemieux.MixProjectTest do
   if Version.match?(System.version(), "~> 1.20") do
     Code.require_file("scripts/quality.exs")
 
-    test "a passing run must measure and protect the complete Level 5 plan" do
+    test "only a complete protected measurement can supply CI results", %{tmp_dir: dir} do
       plan = Plumbline.Plan.current()
       checks = Map.new(Plumbline.Plan.executions(plan), &{&1.id, %{exit_code: 0}})
       policy = Plumbline.Lock.policy(plan, :type_checked)
@@ -109,7 +117,7 @@ defmodule Lemieux.MixProjectTest do
         advisories: []
       }
 
-      assert :ok = Lemieux.Quality.verify!(report)
+      output = Path.join(dir, "step-output")
 
       for change <- [
             %{measured: :documented},
@@ -118,6 +126,7 @@ defmodule Lemieux.MixProjectTest do
             %{floor: 89},
             %{coverage: nil},
             %{coverage: 89.99},
+            %{observations: Map.put(checks, "dialyzer", %{exit_code: 1})},
             %{api: %{status: :changed}},
             %{behavior: %{status: :unprotected}},
             %{observations: Map.delete(checks, "reach.check")},
@@ -125,8 +134,15 @@ defmodule Lemieux.MixProjectTest do
             %{advisories: ["doctor"]},
             %{failures: ["api"]}
           ] do
-        assert_raise Mix.Error, fn -> Lemieux.Quality.verify!(Map.merge(report, change)) end
+        assert_raise Mix.Error, fn ->
+          Lemieux.Quality.verify!(Map.merge(report, change), output)
+        end
+
+        refute File.exists?(output)
       end
+
+      assert :ok = Lemieux.Quality.verify!(report, output)
+      assert File.read!(output) == "coverage=91.4\nfloor=90\ndialyzer=0\n"
     end
   end
 

@@ -32,8 +32,42 @@ defmodule RepositoryRulesTest do
 
     job = Map.fetch!(jobs, "plumbline")
     refute job["if"]
-    assert Enum.any?(job["steps"], &(&1["run"] == "mix quality"))
+    assert Enum.count(job["steps"], &String.contains?(&1["run"] || "", "mix quality")) == 1
     assert Enum.any?(job["steps"], &String.contains?(&1["run"] || "", "PLUMBLINE_BASE_LOCK"))
+  end
+
+  test "the required coverage and Dialyzer checks consume one Plumbline measurement" do
+    jobs = workflow("ci")["jobs"]
+    measurement = jobs["plumbline"]
+    assert Enum.any?(measurement["steps"], &(&1["with"]["name"] == "coverage-report"))
+    quality = Enum.find(measurement["steps"], &(&1["id"] == "quality"))
+    assert quality["run"] =~ ~s(LEMIEUX_QUALITY_OUTPUT="$GITHUB_OUTPUT" mix quality)
+    assert quality["run"] =~ ~s(test_shards.py inventory "$history" cover/cases.json)
+
+    for output <- ~w(coverage floor dialyzer) do
+      assert measurement["outputs"][output] == "${{ steps.quality.outputs.#{output} }}"
+    end
+
+    for {id, variable} <- [{"coverage", "MEASURED"}, {"dialyzer", "EXIT_CODE"}] do
+      job = Map.fetch!(jobs, id)
+      assert "plumbline" in List.wrap(job["needs"])
+      assert job["if"] =~ "!cancelled()"
+      assert [step] = job["steps"]
+
+      assert step["env"]["QUALITY"] == "${{ needs.plumbline.result }}"
+      assert step["env"][variable] == "${{ needs.plumbline.outputs.#{id} }}"
+    end
+
+    # Keep a cold, same-seed comparison available without paying for a
+    # second instrumented suite on every push.
+    trigger = jobs["ordinary-serial"]["if"]
+    assert trigger =~ "serial_comparison"
+    assert jobs["coverage-shards"]["if"] == trigger
+    assert jobs["coverage-serial"]["if"] == trigger
+    assert jobs["coverage-serial"]["env"]["LEMIEUX_COLD_PORTABLE_CONSUMER"] == "1"
+    assert hd(jobs["coverage"]["steps"])["env"]["COMPARE"] == trigger
+    assert "coverage-comparison" in jobs["coverage"]["needs"]
+    assert Enum.sort(jobs["coverage-comparison"]["needs"]) == ~w(coverage-serial coverage-shards)
   end
 
   test "sole-maintainer merges still require a pull request and resolved conversations" do

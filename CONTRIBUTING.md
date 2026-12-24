@@ -231,9 +231,14 @@ Avoid `--slowest` for this comparison: Mix enables tracing for it, which
 runs cases serially and disables test timeouts. It helps inspect an individual
 test, but it changes the conditions of the ordinary suite. Keep coverage
 runs separate as well. On macOS, coverage HTML generation can need a larger
-file-descriptor limit; `ulimit -n 4096` followed by
-`mise exec -- mix test --cover --preload-modules --max-cases 4` covers the
-ordinary suite while avoiding demand-loaded instrumentation during startup.
+file-descriptor limit. Use `ulimit -n 4096` followed by
+`mise exec -- mix test.cover` for the same serial settings as CI.
+
+For focused runtime fingerprint tests, try
+`mise exec -- mix test --preload-modules test/lemieux/learning/refinement_test.exs`.
+This lets repeated comparisons read the identities of already loaded modules.
+Preloading changes module availability, so keep the ordinary run for tests
+of startup behavior.
 
 The root test helper gives future child BEAM processes two schedulers each;
 the parent keeps the scheduler count it booted with. This bounds contention
@@ -273,12 +278,14 @@ Do not regenerate snapshots or lower the standard in response to a failure.
 
 ### Coverage measures product code in the current VM
 
-`mise exec -- mix test.cover` must
-reach **90% executable-line coverage**. CI runs a separate coverage job on
-every pull request and push to main. The local `precommit` and `ci` gates
-run serial coverage in a fresh VM. Plumbline runs generated API tests
-separately on the pinned toolchain. The ordinary suite stays uninstrumented
-for comparable timing and flake evidence.
+`mise exec -- mix test.cover` must reach **90% executable-line coverage**.
+On the pinned toolchain, `mix quality` runs serial coverage in a fresh VM
+at seed 0 and checks generated API tests separately. That one assessment
+supplies coverage and Dialyzer for CI and for the local `precommit` and
+`ci` gates. CI checks the Temper record from that run against every test
+file and publishes the case inventory and HTML as `coverage-report`.
+The ordinary suite runs without instrumentation so it still exercises
+concurrent behavior and records comparable timing and flake evidence.
 On macOS, raise the file-descriptor limit as described above before covering
 the suite. Coverage does not establish that an assertion detects a bug or
 that a scripted provider behaves like a hosted model.
@@ -442,8 +449,8 @@ git push --force-with-lease
 | Lint & test | Plumbline Level 5, static checks, both ordinary test shards, the multi-node suite and real Linux bubblewrap tests |
 | Elixir floor (1.19 / OTP 28) | compilation and the suite on the oldest Elixir minor that `mix.exs` accepts |
 | Security | `mix hex.audit` and `mix deps.audit` for the library and for `dist/lmx`, and lockfile drift between the two |
-| Dialyzer | `mix dialyzer` |
-| Coverage threshold | three serial-per-runner shards, verified receipts and one combined report enforcing the 90% floor in `mix.exs` |
+| Dialyzer | verifies the Dialyzer result from the protected Plumbline run, including the check for unused filters |
+| Coverage threshold | verifies Plumbline's measured percentage and floor, plus any requested comparison of coverage shards |
 | Hex package (pinned) and Hex package (floor Elixir 1.19.0 / OTP 27.0) | builds the package and compiles it as a dependency (`scripts/check_package.sh`) |
 | Example NAME | each example project, and the bundled System One compaction extension, against this checkout (`scripts/check_example.sh NAME`) |
 | Standalone release host | compilation, the format check and the tests of `dist/lmx` |
@@ -455,10 +462,12 @@ git push --force-with-lease
 | Secret scan (full history) | gitleaks over every reachable commit, pull-request heads included |
 
 The shard planner assigns every test file once and balances the assignments
-using per-file Temper timings. The scheduled CI comparison also runs the
-unpartitioned suite and serial coverage from the same source and seed. The
-serial coverage lane builds the portable extension's consumer cold. Its case
-inventory and instrumented lines must match the combined shard results.
+using per-file Temper timings. The scheduled CI comparison checks ordinary
+shards against an unpartitioned run. It also checks three coverage shards
+against a cold serial run that builds the portable extension's consumer
+from scratch. These comparisons use a rotating seed shared by both sides
+and include the API tests. Each pair must have the same case inventory
+and the coverage runs must measure the same instrumented lines.
 The comparison reports hits unique to either run and fails if the shards lose
 a hit outside the source-anchored variance recorded in
 [`test/coverage-variance.json`](test/coverage-variance.json). The 90% floor
