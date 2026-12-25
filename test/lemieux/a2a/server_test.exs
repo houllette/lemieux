@@ -480,16 +480,27 @@ defmodule Lemieux.A2A.ServerTest do
   end
 
   test "retention prunes results and frees task slots", context do
+    retention = :timer.minutes(1)
+
     {pid, _} =
       server(context, [Scripted.complete("one"), Scripted.complete("two")],
         max_tasks: 1,
-        retention_ms: 1
+        retention_ms: retention
       )
 
     message = Message.new("one")
+    started = System.system_time(:millisecond)
     assert {:ok, first} = ask(pid, message)
-    Process.sleep(5)
-    assert {:error, _} = Server.get_task(first.id, server: pid)
+    finished = System.system_time(:millisecond)
+    assert {:ok, ^first} = ask(pid, message)
+    assert {:error, "UnsupportedOperation" <> _} = ask(pid, "other")
+
+    # Age just the retained result. The real lookup must prune it, free
+    # the only slot and release the idempotency binding on the message.
+    expires = :sys.get_state(pid).tasks[first.id].expires
+    assert (expires - retention) in started..finished
+    :sys.replace_state(pid, fn state -> put_in(state.tasks[first.id].expires, 0) end)
+    assert {:error, "TaskNotFound" <> _} = Server.get_task(first.id, server: pid)
     assert {:ok, second} = ask(pid, message)
     refute second.id == first.id
   end
