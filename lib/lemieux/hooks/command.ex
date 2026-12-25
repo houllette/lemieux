@@ -484,13 +484,7 @@ defmodule Lemieux.Hooks.Command do
       nil -> :ok
     end
 
-    close(port)
-  end
-
-  defp close(port) do
-    Port.close(port)
-  rescue
-    ArgumentError -> :ok
+    Local.close_port(port)
   end
 
   # The group first, then — when there is no such group, because this

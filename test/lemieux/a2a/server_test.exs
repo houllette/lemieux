@@ -503,6 +503,12 @@ defmodule Lemieux.A2A.ServerTest do
     assert {:error, "TaskNotFound" <> _} = Server.get_task(first.id, server: pid)
     assert {:ok, second} = ask(pid, message)
     refute second.id == first.id
+
+    # An idle server must also release expired results without a lookup.
+    # Deliver the periodic tick and inspect state before any client call.
+    :sys.replace_state(pid, fn state -> put_in(state.tasks[second.id].expires, 0) end)
+    send(pid, :prune)
+    refute Map.has_key?(:sys.get_state(pid).tasks, second.id)
   end
 
   test "private paths and symlink aliases are blocked while source can be read", context do

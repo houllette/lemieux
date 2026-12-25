@@ -9,6 +9,9 @@ API.
 
 ## Unreleased
 
+- MCP now finishes closing its diagnostic reader even if the command
+  exits during port cleanup.
+
 - [Checkpoints](docs/tool-contracts.md) preserve tracked files with Git
   filters on older versions of Git that accept attribute selectors in
   `ls-files` but reject them in `add`. Unfiltered edits still participate

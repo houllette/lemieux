@@ -541,8 +541,11 @@ defmodule Lemieux.TUI.ScreenFeaturesTest do
 
       declined = press(state, "2")
       assert declined.modal == nil
-      assert_receive {:mcp_trust_result, :denied, :ok, _file}
+      assert_receive {:mcp_trust_result, :denied, :ok, file} = result
+      assert file == pending.file
       assert Lemieux.MCP.Trust.status(dir, dir, servers) == :denied
+      assert {:noreply, shown} = TUI.handle_info(result, declined)
+      assert screen(shown) =~ ~r/will\s+not\s+be\s+started/
     end
 
     # A decision is one digest over the servers asked about. Asked over the

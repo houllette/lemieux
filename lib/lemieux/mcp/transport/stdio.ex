@@ -78,6 +78,7 @@ defmodule Lemieux.MCP.Transport.Stdio do
 
   alias Lemieux.Environment.Credentials
   alias Lemieux.Environment.Inherited
+  alias Lemieux.Environment.Local
   alias Lemieux.MCP
   alias Lemieux.MCP.ManagedStdio
   alias Lemieux.MCP.StderrCapture
@@ -234,7 +235,7 @@ defmodule Lemieux.MCP.Transport.Stdio do
     {:closed, {:stdio_limit, kind}, %{state | buffer: ""}}
   end
 
-  defp process(port) when is_port(port), do: {:ok, port, fn -> close_port(port) end}
+  defp process(port) when is_port(port), do: {:ok, port, fn -> Local.close_port(port) end}
 
   defp process(%ManagedStdio{pid: pid} = process),
     do: {:ok, pid, fn -> ManagedStdio.close(process) end}
@@ -285,7 +286,7 @@ defmodule Lemieux.MCP.Transport.Stdio do
            port: port,
            diagnostics: capture,
            close: fn ->
-             close_port(port)
+             Local.close_port(port)
              StderrCapture.close(capture)
            end
          }}
@@ -467,10 +468,5 @@ defmodule Lemieux.MCP.Transport.Stdio do
     _error -> :ok
   catch
     _kind, _reason -> :ok
-  end
-
-  defp close_port(port) do
-    if Port.info(port), do: Port.close(port)
-    :ok
   end
 end
