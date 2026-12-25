@@ -193,6 +193,12 @@ it excludes the multi-node tests, which `mix test.distributed` runs. On a
 busy machine (a language server, Docker, another build), run it with
 `--max-cases 4`.
 
+The default multi-node run loads the files listed in
+`:distributed_test_paths` in `mix.exs`. Add a file there when you put its
+first `:distributed` case in it. The ordinary suite checks the list against
+compiled test tags. Use `mix test.distributed test` to discover multi-node
+cases across the full test tree, or pass a test path to focus the run.
+
 ### Choose tests by the regression they prevent
 
 Start with the public behavior that could break, then choose the cheapest
