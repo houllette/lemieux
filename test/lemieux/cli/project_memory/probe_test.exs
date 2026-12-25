@@ -1,5 +1,7 @@
 defmodule Lemieux.CLI.ProjectMemory.ProbeTest do
-  use ExUnit.Case, async: true
+  # These probes deliberately update a live journal inside a bounded query.
+  # Keep them off the file server while the large restart fixture rebuilds.
+  use ExUnit.Case, async: true, group: :project_memory_index
 
   alias Lemieux.CLI.ProjectMemory
   alias Lemieux.CLI.ProjectMemory.{Index, Vectors}
@@ -64,12 +66,13 @@ defmodule Lemieux.CLI.ProjectMemory.ProbeTest do
     c: c,
     revision: revision
   } do
-    replace = fn ->
-      {:ok, operator} = ProjectMemory.operator(c.dir)
-      {:ok, other} = ProjectMemory.grant(operator, :operator)
-      attrs = %{id: "ink", supersedes: [revision]}
-      {:ok, _} = Episodes.put(other, attrs, [Source.source("Use indigo for press exports.", 2)])
-    end
+    # Only the correction needs to race the query. Give the second reader
+    # its own grant before the window opens, as a running terminal would.
+    {:ok, operator} = ProjectMemory.operator(c.dir)
+    {:ok, other} = ProjectMemory.grant(operator, :operator)
+    attrs = %{id: "ink", supersedes: [revision]}
+    correction = Source.source("Use indigo for press exports.", 2)
+    replace = fn -> {:ok, _} = Episodes.put(other, attrs, [correction]) end
 
     assert %{"outcome" => "stale"} = probe(c, replace)
     assert {:ok, 2} = Index.reconcile(c.encoder)
