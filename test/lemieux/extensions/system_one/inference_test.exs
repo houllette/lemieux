@@ -4,7 +4,7 @@ defmodule Lemieux.Extensions.SystemOne.InferenceTest do
   alias Lemieux.Extensions.SystemOne.Inference
   alias Lemieux.{Harness, RequestSnapshot, Session}
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
+  alias Lemieux.Store.{JSONL, Memory}
   alias Lemieux.Tools.Read
   alias LemieuxTest.SystemOne, as: Test
   alias LemieuxTest.SystemOne.Efforts
@@ -33,6 +33,9 @@ defmodule Lemieux.Extensions.SystemOne.InferenceTest do
       features: Keyword.get(setup, :features, [:effort, :evidence]),
       mode: mode,
       client: data.client,
+      # A cold ReqLLM call under load can trip the interactive circuit breaker
+      # before the stub replies. ClientTest exercises the deadline itself.
+      timeout_ms: 10_000,
       input_per_million: 0.0,
       output_per_million: 0.0
     ]
@@ -41,6 +44,7 @@ defmodule Lemieux.Extensions.SystemOne.InferenceTest do
     {:ok, harness} = Harness.assemble(Harness.new(tools: [Read]), recipe)
     scripted = Scripted.new(steps)
     provider = if setup[:unsupported], do: scripted, else: {Efforts, scripted}
+    {:ok, store} = Memory.new()
 
     {:ok, session} =
       Lemieux.start_session(
@@ -49,7 +53,7 @@ defmodule Lemieux.Extensions.SystemOne.InferenceTest do
         model: "test:fixed",
         harness: harness,
         cwd: data.dir,
-        store: JSONL.new(data.dir),
+        store: store,
         params: Keyword.get(setup, :params, [])
       )
 
@@ -103,6 +107,10 @@ defmodule Lemieux.Extensions.SystemOne.InferenceTest do
     )
 
     {session, [first, second]} = run(data, :always, read_steps())
+
+    assert {:ok, %{value: %{"attempts" => 5, "stopped" => false}}} =
+             Session.document(session, "systemone_inference")
+
     assert first.model == "test:fixed"
     assert second.model == first.model
     assert first.params[:reasoning_effort] == "low"
@@ -116,7 +124,6 @@ defmodule Lemieux.Extensions.SystemOne.InferenceTest do
     assert original.id == sent.id
     refute original.payload["output"] =~ "followed by its line number"
     assert original.payload["output"] =~ "archive in batch 70"
-    assert {:ok, %{value: %{"attempts" => 5}}} = Session.document(session, "systemone_inference")
 
     assert {:ok, %{value: %{"views" => [report]}}} =
              Session.document(session, "systemone_inference.view")
@@ -246,6 +253,7 @@ defmodule Lemieux.Extensions.SystemOne.InferenceTest do
 
     assert {:ok, _} = Inference.init(mode: :deterministic, features: [:evidence])
     assert {:ok, opts} = Inference.init(mode: :always, client: data.client, features: [:effort])
+    assert opts[:timeout_ms] == 2_000
     refute inspect(Inference.describe(opts)) =~ "typesafe-test-key"
   end
 
@@ -259,7 +267,13 @@ defmodule Lemieux.Extensions.SystemOne.InferenceTest do
       {:answers, @simple}
     end)
 
-    opts = [mode: :always, features: [:effort], client: data.client]
+    opts = [
+      mode: :always,
+      features: [:effort],
+      client: data.client,
+      timeout_ms: :timer.minutes(1)
+    ]
+
     {:ok, harness} = Harness.assemble(Harness.new(tools: []), [{Inference, opts}])
     scripted = Scripted.new([Scripted.complete("ordinary answer")])
 
