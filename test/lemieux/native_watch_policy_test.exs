@@ -75,6 +75,8 @@ defmodule Lemieux.NativeWatchPolicyTest do
     requests = Scripted.requests(provider)
     assert length(requests) == 4
     assert List.last(requests).system =~ "Write a short session label"
+
+    stop_session(session, store)
   end
 
   defmodule Source do
@@ -148,6 +150,8 @@ defmodule Lemieux.NativeWatchPolicyTest do
     send(reader, :finish)
     assert_receive {:lemieux, ^id, {:finished, :max_turns}}
     assert length(Scripted.requests(provider)) == 2
+
+    stop_session(session, store)
   end
 
   test "normal CLI watches continue automatically and the resumed turn cannot bypass tool boundaries",
@@ -208,5 +212,14 @@ defmodule Lemieux.NativeWatchPolicyTest do
              entry.type == :tool_result and entry.payload["call_id"] == "outside" and
                inspect(entry.payload) =~ "denied by the permission rule"
            end)
+
+    stop_session(session, store)
+  end
+
+  # The test owns the store. ExUnit stops supervised sessions after the
+  # test exits, too late for their final hooks to read that transcript.
+  defp stop_session(session, store) do
+    :ok = GenServer.stop(session)
+    :ok = Memory.close(store)
   end
 end
