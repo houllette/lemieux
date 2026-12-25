@@ -71,7 +71,21 @@ defmodule Lemieux.Environment.LocalTeardownTest do
     child = pid_file(dir, "child.pid")
     ref = Process.monitor(owner)
 
-    Process.exit(owner, :shutdown)
+    # Queue shutdown, then stand the watchdog down before the owner can
+    # signal the group. Otherwise the watchdog alone could kill the child
+    # and hide a broken owner teardown. Releasing the lost port must also
+    # preserve the owner's original exit reason.
+    port = watchdog(owner)
+    monitor = Port.monitor(port)
+    :erlang.suspend_process(owner)
+
+    try do
+      Process.exit(owner, :shutdown)
+      assert Port.command(port, "done\n")
+      assert_receive {:DOWN, ^monitor, :port, ^port, :normal}
+    after
+      :erlang.resume_process(owner)
+    end
 
     assert_receive {:DOWN, ^ref, :process, ^owner, :shutdown}
     assert :ok = Shell.wait_for_exit(child)
@@ -105,9 +119,7 @@ defmodule Lemieux.Environment.LocalTeardownTest do
     {owner, events} = run(dir, "(sleep 60 > /dev/null 2>&1 & echo $! > child.pid)")
     # The owner keeps the watchdog port open until the stream reaches
     # EOF. The watchdog's exit is the last moment it could kill the child.
-    {:links, links} = Process.info(owner, :links)
-    [watchdog] = Enum.filter(links, &is_port/1)
-    {:os_pid, pid} = Port.info(watchdog, :os_pid)
+    {:os_pid, pid} = Port.info(watchdog(owner), :os_pid)
     assert Enum.to_list(events) == [{:exit_status, 0}]
     child = pid_file(dir, "child.pid")
 
@@ -119,6 +131,12 @@ defmodule Lemieux.Environment.LocalTeardownTest do
     end
 
     assert :ok = Shell.wait_for_exit(child)
+  end
+
+  defp watchdog(owner) do
+    {:links, links} = Process.info(owner, :links)
+    [port] = Enum.filter(links, &is_port/1)
+    port
   end
 
   # run/2 returns a stream monitored by its caller. Identify the owner
