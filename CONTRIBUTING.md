@@ -188,10 +188,11 @@ machine.
 
 ## Running the tests
 
-`mix test` runs the ordinary suite. It runs one test case per scheduler, and
-it excludes the multi-node tests, which `mix test.distributed` runs. On a
-busy machine (a language server, Docker, another build), run it with
-`--max-cases 4`.
+`mix test` runs the ordinary suite. By default it runs one case per
+scheduler locally, up to seven at once. File copies and subprocesses can
+slow each other down beyond that point. On a busy machine try
+`mix test --max-cases 4`. CI keeps its own limit for shared runners.
+Run the multi-node tests separately with `mix test.distributed`.
 
 The default multi-node run loads the files listed in
 `:distributed_test_paths` in `mix.exs`. Add a file there when you put its

@@ -275,22 +275,15 @@ end
 # below the 60s test timeout. `refute_receive`, which always waits its full
 # timeout, keeps ExUnit's 100ms.
 #
-# One case per scheduler, half of ExUnit's default. Under outside load, how
-# many cases run at once decides how long each waits for a CPU, and the suite's
-# waits are timers: on 14 cores, 28 cases at load 32 had 59 timing failures,
-# and `--max-cases 4` at load 41 had none. Nor is it slower: on the same
-# machine at load 17 to 20, 14 cases took 51s and 28 took 75s, with a test
-# timing out (2026-10-03). `--max-cases` on the command line still overrides
-# it.
+# File copies and subprocesses compete for the same disk. At fourteen
+# schedulers, six runs each at seven and fourteen cases took about the same
+# time on average. Fourteen made individual cases wait much longer under
+# load, with two missed five-second waits. Seven passed all six runs. Keep
+# smaller machines at one case per scheduler. --max-cases still overrides
+# this default, including --max-cases 4 on a busy machine.
 #
-# On a CI runner, half that again, and no fewer than two. One case per
-# scheduler was measured on a workstation whose cores were its own; a hosted
-# runner's four schedulers are shares of a busy host, and the 0.8.1 release
-# rehearsals (2026-10-06) lost three runs to three different tests, each a
-# five-second wait that a stalled scheduler let expire, on code that passed
-# the same job minutes before. Fewer cases at once is fewer of the suite's
-# own subprocesses and timers competing for those shares. `CI` is the
-# variable GitHub Actions sets; a developer's machine keeps one per scheduler.
+# Hosted runners share cores. Keep the smaller CI limit that avoided
+# five-second receive timeouts in the 0.8.1 release rehearsals.
 #
 # Logs are kept per test and shown with its failure. A passing run used to
 # print some 160 Logger lines between the dots, which taught people that a red
@@ -298,7 +291,7 @@ end
 max_cases =
   if System.get_env("CI") == "true",
     do: max(div(System.schedulers_online(), 2), 2),
-    else: System.schedulers_online()
+    else: min(System.schedulers_online(), 7)
 
 ExUnit.start(
   formatters: [ExUnit.CLIFormatter, Temper.Formatter],

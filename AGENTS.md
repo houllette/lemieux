@@ -93,8 +93,9 @@ archives is a separate release step.
 
 The suite needs `python3` (its MCP and process fixtures are Python), `git`
 2.28 or newer, `make` and a `kill` executable, and it must not run as root;
-`mix test.distributed` also needs `epmd`. The ordinary suite runs one case per scheduler. Under heavy
-outside load, pass `--max-cases 4` to `mix test`.
+`mix test.distributed` also needs `epmd`. The local ordinary suite runs one
+case per scheduler up to seven at once. Under heavy outside load, pass
+`--max-cases 4` to `mix test`.
 
 | Task | Command |
 | --- | --- |
