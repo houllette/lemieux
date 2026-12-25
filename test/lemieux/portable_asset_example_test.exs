@@ -37,10 +37,27 @@ defmodule Lemieux.PortableAssetExampleTest do
 
     assert status == 0, log
 
-    timings = JSON.decode!(File.read!(Path.join(output, "consumer/timings.json")))
-    refute "lemieux" in timings["warmed_hex_apps"]
-    refute "portable_procedure" in timings["warmed_hex_apps"]
-    assert Enum.empty?(timings["warmed_hex_apps"]) == not reuse?
+    consumer = Path.join(output, "consumer")
+    timings = JSON.decode!(File.read!(Path.join(consumer, "timings.json")))
+    library = Path.join(consumer, "_build/lib")
+
+    # A copied relative priv link used to point outside the consumer.
+    # The example can appear to work without ever reading the catalog.
+    catalog = "llm_db/priv/llm_db/catalog.cdb"
+    assert File.read!(Path.join(library, catalog)) == File.read!(Path.join("deps", catalog))
+    assert File.dir?(Path.join(library, "req_llm/priv"))
+    refute File.exists?(Path.join(library, "plumbline"))
+
+    warmed = timings["warmed_hex_apps"] ++ timings["warmed_git_apps"]
+    refute "lemieux" in warmed
+    refute "portable_procedure" in warmed
+
+    if reuse? do
+      assert "llm_db" in warmed
+      assert "req_llm" in warmed
+    else
+      assert warmed == []
+    end
 
     report = JSON.decode!(File.read!(Path.join(output, "review.json")))
     assert :ok = Contract.verify_digest(report, "sha256")
