@@ -1,6 +1,13 @@
 defmodule RepositoryRulesTest do
   use ExUnit.Case, async: true
 
+  # Make workflow-only edits visible to mix test --stale.
+  @external_resource ".github/rulesets/main.json"
+  @external_resource ".github/rulesets/releases.json"
+  @external_resource ".github/workflows/ci.yml"
+  @external_resource ".github/workflows/public-readiness.yml"
+  @external_resource ".github/workflows/release.yml"
+
   @observations %{"ci" => ~w(observe-source-reuse)}
 
   test "the protected branch requires the terminal gates for CI and public readiness" do

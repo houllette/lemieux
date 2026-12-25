@@ -1,6 +1,14 @@
 defmodule Lemieux.MixProjectTest do
   use ExUnit.Case, async: true
 
+  # These inputs are read at runtime, outside Mix's module dependency graph.
+  @external_resource ".formatter.exs"
+  @external_resource ".github/workflows/ci.yml"
+  @external_resource "VERSION"
+  @external_resource "mix.exs"
+  @external_resource "scripts/check_lock_drift.exs"
+  @external_resource "scripts/test_shards.py"
+
   @moduletag :tmp_dir
 
   test "the package version matches the standalone release version" do
@@ -102,7 +110,9 @@ defmodule Lemieux.MixProjectTest do
   end
 
   if Version.match?(System.version(), "~> 1.20") do
-    Code.require_file("scripts/quality.exs")
+    @quality_script "scripts/quality.exs"
+    @external_resource @quality_script
+    Code.require_file(@quality_script)
 
     test "only a complete protected measurement can supply CI results", %{tmp_dir: dir} do
       plan = Plumbline.Plan.current()

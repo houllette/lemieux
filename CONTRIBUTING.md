@@ -107,10 +107,13 @@ mise exec -- mix test.fast test/lemieux/turn_test.exs
 
 After a failure use `mix test --failed`. In a worktree with a stale-test
 manifest, use `mix test --stale` to expand the selection to changed modules.
-The first stale run loads the whole suite. Run the relevant native checks on
-macOS for terminal or process-control changes. For ordinary source changes,
-report the focused local checks and wait for the full required PR checks
-before merging.
+The first stale run loads the whole suite. If a test reads a repository file
+at runtime, use `@external_resource` so Mix selects the test when that file
+changes. The workflow checks track `.github/workflows/ci.yml` this way.
+
+Run the relevant native checks on macOS for terminal or process-control
+changes. For ordinary source changes, report the focused local checks and
+wait for the full required PR checks before merging.
 
 For a full local check, use:
 
