@@ -38,18 +38,26 @@ defmodule RepositoryRulesTest do
   test "the required coverage and Dialyzer checks consume one Plumbline measurement" do
     jobs = workflow("ci")["jobs"]
 
-    # Check every job. A standalone analysis in another lane would leave
-    # the required statuses green but repeat work already done by quality.
-    # mix test.coverage combines exports without running the suite.
-    analysis = ~r/\bmix\s+(quality|plumbline\.ci|dialyzer|test\.cover|test\s+--cover)\b/
+    # Count task invocations across all steps, including the local aliases
+    # that run the whole gate. The other direct runs exercise a specific
+    # environment or the standalone host. test.coverage only joins exports.
+    tasks = ~w(ci precommit precommit.full quality plumbline.ci dialyzer
+               test test.fast test.full test.cover test.distributed)
 
     runs =
       for {id, job} <- jobs,
           %{"run" => script} <- job["steps"],
-          [_, task] <- Regex.scan(analysis, script),
+          [_, task] <- Regex.scan(~r/\bmix\s+([\w.]+)/, script),
+          task in tasks,
           do: {id, task}
 
-    assert runs == [{"plumbline", "quality"}]
+    assert Enum.sort(runs) == [
+             {"distributed", "test.distributed"},
+             {"learning-replay", "test"},
+             {"plumbline", "quality"},
+             {"release-host", "test"},
+             {"sandbox", "test"}
+           ]
 
     measurement = jobs["plumbline"]
     assert Enum.any?(measurement["steps"], &(&1["with"]["name"] == "coverage-report"))
@@ -76,13 +84,20 @@ defmodule RepositoryRulesTest do
     trigger = jobs["ordinary-serial"]["if"]
     assert trigger =~ "serial_comparison"
 
-    comparisons =
+    shards =
       for {id, job} <- jobs,
-          %{"uses" => "./.github/actions/test-shard", "with" => %{"mode" => "coverage"}} <-
+          %{"uses" => "./.github/actions/test-shard", "with" => %{"mode" => mode}} <-
             job["steps"],
-          do: {id, job["if"]}
+          do: {id, mode, job["if"]}
 
-    assert Enum.sort(comparisons) == [{"coverage-serial", trigger}, {"coverage-shards", trigger}]
+    assert Enum.sort(shards) == [
+             {"coverage-serial", "coverage", trigger},
+             {"coverage-shards", "coverage", trigger},
+             {"floor-shards", "ordinary", nil},
+             {"ordinary", "ordinary", nil},
+             {"ordinary-serial", "ordinary", trigger}
+           ]
+
     assert jobs["coverage-serial"]["env"]["LEMIEUX_COLD_PORTABLE_CONSUMER"] == "1"
     assert hd(jobs["coverage"]["steps"])["env"]["COMPARE"] == trigger
     assert "coverage-comparison" in jobs["coverage"]["needs"]
