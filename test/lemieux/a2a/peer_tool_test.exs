@@ -108,6 +108,9 @@ defmodule Lemieux.A2A.PeerToolTest do
       config,
       JSON.encode!(%{
         "version" => 1,
+        # Capturing and learning from a workspace can take longer than
+        # the peer exchange itself, even when the peer answers immediately.
+        "capture" => false,
         "permissions" => %{"mode" => "auto", "allow" => ["ask_agent"]},
         "a2a_peers" => %{"backend" => %{"url" => endpoint()}}
       })
@@ -124,8 +127,6 @@ defmodule Lemieux.A2A.PeerToolTest do
         Scripted.complete("Reviewed peer evidence")
       ])
 
-    # Capture inspects the session's workspace. Keep the checkout and
-    # the test's own transcript outside it.
     workspace = Path.join(dir, "workspace")
     File.mkdir!(workspace)
 
