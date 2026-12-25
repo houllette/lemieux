@@ -1,6 +1,7 @@
 defmodule Lemieux.WriterRecoveryTest do
   use ExUnit.Case, async: true
   import ExUnit.CaptureLog
+  import LemieuxTest.GitFixture, only: [git: 2]
   import LemieuxTest.WriterFixtures
 
   alias Lemieux.Jobs.Journal
@@ -10,6 +11,10 @@ defmodule Lemieux.WriterRecoveryTest do
   alias Lemieux.Writers.Worktree
 
   @moduletag :tmp_dir
+
+  setup_all do
+    LemieuxTest.GitFixture.seed(%{"original.txt" => "original\n"})
+  end
 
   setup {LemieuxTest.WriterFixtures, :workspace}
 
@@ -177,10 +182,6 @@ defmodule Lemieux.WriterRecoveryTest do
     git(ctx.root, ["add", ".gitattributes"])
 
     git(ctx.root, [
-      "-c",
-      "user.name=Fixture",
-      "-c",
-      "user.email=fixture@example.invalid",
       "commit",
       "--quiet",
       "-m",
