@@ -109,8 +109,7 @@ defmodule Lemieux.JobsTest do
         journal: context.journal,
         store: context.store,
         factory: factory,
-        authorize: authorize,
-        poll_ms: 10
+        authorize: authorize
       ]
       |> Keyword.merge(extra)
     )
@@ -126,13 +125,36 @@ defmodule Lemieux.JobsTest do
     assert_receive {:DOWN, ^root, :process, ^session, _reason}
   end
 
+  # The journal may return a short page. Keep the real filesystem, ordering
+  # and locks, but cross several page boundaries with a handful of jobs.
+  defmodule ShortPages do
+    @behaviour Journal
+
+    @impl true
+    def scan(journal, "job-", cursor, 100), do: Journal.scan(journal, "job-", cursor, 2)
+
+    @impl true
+    defdelegate read(journal, key), to: Journal
+    @impl true
+    defdelegate write(journal, key, revision, value), to: Journal
+    @impl true
+    defdelegate lock(journal, key), to: Journal
+    @impl true
+    defdelegate unlock(journal, key, token), to: Journal
+  end
+
+  defp short_pages(context, ids) do
+    for id <- ids, do: historical_job(context, id)
+    %{context | journal: {ShortPages, context.journal}}
+  end
+
   defp historical_job(context, id) do
     job = %{"version" => 1, "status" => "completed", "id" => id, "sessions" => ["s" <> id]}
     {:ok, _} = Journal.write(context.journal, "job-" <> id, 0, job)
   end
 
   test "denied first and middle pages do not hide later readable jobs", context do
-    for i <- 1..302, do: historical_job(context, String.pad_leading(to_string(i), 3, "0"))
+    context = short_pages(context, ~w(1 2 3 4 5 6 7 8))
 
     policy = fn
       :list, _, _ -> :ok
@@ -140,17 +162,17 @@ defmodule Lemieux.JobsTest do
     end
 
     {:ok, manager} = host(context, Scripted.new([]), authorize: policy)
-    assert {:ok, [%{"id" => "101"}]} = Jobs.list(manager, nil, ["101", "302"])
-    assert {:ok, [%{"id" => "302"}]} = Jobs.list(manager, "101", ["101", "302"])
-    assert {:ok, [%{"id" => "301"}]} = Jobs.list(manager, "101", ["301"])
-    assert {:ok, []} = Jobs.list(manager, "302", ["302"])
+    assert {:ok, [%{"id" => "3"}]} = Jobs.list(manager, nil, ["3", "8"])
+    assert {:ok, [%{"id" => "8"}]} = Jobs.list(manager, "3", ["3", "8"])
+    assert {:ok, [%{"id" => "7"}]} = Jobs.list(manager, "3", ["7"])
+    assert {:ok, []} = Jobs.list(manager, "8", ["8"])
     assert {:ok, []} = Jobs.list(manager, nil, [])
     GenServer.stop(manager)
   end
 
   test "a denied page yields to another request and rechecks authorization before continuing",
        context do
-    for i <- 100..200, do: historical_job(context, to_string(i))
+    context = short_pages(context, ~w(1 2 3))
     owner = self()
     revoked = :atomics.new(1, [])
 
@@ -161,14 +183,14 @@ defmodule Lemieux.JobsTest do
       :read, _, :admin ->
         :atomics.put(revoked, 1, 1)
 
-      :read, %{"id" => "199"}, :reader ->
+      :read, %{"id" => "2"}, :reader ->
         send(owner, :end_of_page)
 
         receive do
           :resume -> {:error, :denied}
         end
 
-      :read, %{"id" => "200"}, :reader ->
+      :read, %{"id" => "3"}, :reader ->
         :ok
 
       :read, _, :reader ->
@@ -178,9 +200,9 @@ defmodule Lemieux.JobsTest do
     {:ok, manager} = host(context, Scripted.new([]), authorize: policy)
     listing = Task.async(fn -> Jobs.list(manager, nil, :reader) end)
     assert_receive :end_of_page
-    request = :gen_server.send_request(manager, {:get, "200", :admin})
+    request = :gen_server.send_request(manager, {:get, "3", :admin})
     send(manager, :resume)
-    assert {:reply, {:ok, %{"id" => "200"}}} = :gen_server.receive_response(request, :infinity)
+    assert {:reply, {:ok, %{"id" => "3"}}} = :gen_server.receive_response(request, :infinity)
     assert {:error, :revoked} = Task.await(listing)
     GenServer.stop(manager)
   end
