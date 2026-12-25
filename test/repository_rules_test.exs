@@ -32,12 +32,25 @@ defmodule RepositoryRulesTest do
 
     job = Map.fetch!(jobs, "plumbline")
     refute job["if"]
-    assert Enum.count(job["steps"], &String.contains?(&1["run"] || "", "mix quality")) == 1
     assert Enum.any?(job["steps"], &String.contains?(&1["run"] || "", "PLUMBLINE_BASE_LOCK"))
   end
 
   test "the required coverage and Dialyzer checks consume one Plumbline measurement" do
     jobs = workflow("ci")["jobs"]
+
+    # Check every job. A standalone analysis in another lane would leave
+    # the required statuses green but repeat work already done by quality.
+    # mix test.coverage combines exports without running the suite.
+    analysis = ~r/\bmix\s+(quality|plumbline\.ci|dialyzer|test\.cover|test\s+--cover)\b/
+
+    runs =
+      for {id, job} <- jobs,
+          %{"run" => script} <- job["steps"],
+          [_, task] <- Regex.scan(analysis, script),
+          do: {id, task}
+
+    assert runs == [{"plumbline", "quality"}]
+
     measurement = jobs["plumbline"]
     assert Enum.any?(measurement["steps"], &(&1["with"]["name"] == "coverage-report"))
     quality = Enum.find(measurement["steps"], &(&1["id"] == "quality"))
@@ -62,8 +75,14 @@ defmodule RepositoryRulesTest do
     # second instrumented suite on every push.
     trigger = jobs["ordinary-serial"]["if"]
     assert trigger =~ "serial_comparison"
-    assert jobs["coverage-shards"]["if"] == trigger
-    assert jobs["coverage-serial"]["if"] == trigger
+
+    comparisons =
+      for {id, job} <- jobs,
+          %{"uses" => "./.github/actions/test-shard", "with" => %{"mode" => "coverage"}} <-
+            job["steps"],
+          do: {id, job["if"]}
+
+    assert Enum.sort(comparisons) == [{"coverage-serial", trigger}, {"coverage-shards", trigger}]
     assert jobs["coverage-serial"]["env"]["LEMIEUX_COLD_PORTABLE_CONSUMER"] == "1"
     assert hd(jobs["coverage"]["steps"])["env"]["COMPARE"] == trigger
     assert "coverage-comparison" in jobs["coverage"]["needs"]
