@@ -53,7 +53,7 @@ defmodule Lemieux.JobsTest do
     @impl true
     def append(state, id, entries) do
       if Enum.any?(entries, &(&1.type == Map.get(state, :pause_type, :tool_result))) do
-        send(state.owner, {:before_result_append, self()})
+        send(state.owner, {:before_append, self()})
 
         receive do
           :persist -> :ok
@@ -64,7 +64,20 @@ defmodule Lemieux.JobsTest do
     end
 
     @impl true
-    def read(state, id), do: Lemieux.Store.read(state.store, id)
+    def read(state, id) do
+      result = Lemieux.Store.read(state.store, id)
+
+      # Only the manager's read after session startup decides whether to
+      # submit the intent. The startup reads can also find no transcript.
+      with {:error, :not_found} <- result,
+           %{runtime: runtime} <- state,
+           {:ok, writer} when writer != self() <- Lemieux.session(runtime, id) do
+        send(state.owner, {:missing_transcript, self(), id, writer})
+      end
+
+      result
+    end
+
     @impl true
     def list_sessions(state), do: Lemieux.Store.list_sessions(state.store)
     @impl true
@@ -642,7 +655,7 @@ defmodule Lemieux.JobsTest do
     id = job["id"]
     {:ok, _job} = Jobs.attach(manager, id, self(), :owner)
     assert_receive {:entered, _task}
-    assert_receive {:before_result_append, session}
+    assert_receive {:before_append, session}
     {:ok, effects} = Jobs.effects(manager, id, nil, :owner)
 
     assert Enum.any?(
@@ -832,7 +845,7 @@ defmodule Lemieux.JobsTest do
     {:ok, job} = Jobs.submit(manager, intent(context), :owner)
     id = job["id"]
     {:ok, _job} = Jobs.attach(manager, id, self(), :owner)
-    assert_receive {:before_result_append, session}
+    assert_receive {:before_append, session}
     Process.exit(session, :kill)
     assert_receive {:lemieux_job, ^id, {:status, %{"status" => "interrupted"}}}
     GenServer.stop(manager)
@@ -869,8 +882,19 @@ defmodule Lemieux.JobsTest do
     Process.unlink(manager)
     Process.exit(manager, :kill)
     assert_receive {:DOWN, ^monitor, :process, ^preparation, _reason}
+
+    # The new session can persist its header before recovery checks for
+    # a prompt. Hold that first append until the manager sees the missing
+    # transcript, then let the real store persist the whole turn.
+    storage = %{
+      owner: owner,
+      store: context.store,
+      pause_type: :session,
+      runtime: context.runtime
+    }
+
     fresh = Scripted.new([Scripted.complete("started from intent")])
-    {:ok, rebuilt} = host(context, fresh)
+    {:ok, rebuilt} = host(%{context | store: {PausedStore, storage}}, fresh)
     id = job["id"]
     {:ok, restored} = Jobs.attach(rebuilt, id, self(), :owner)
     session = job["session_id"]
@@ -878,6 +902,10 @@ defmodule Lemieux.JobsTest do
     assert restored["budget"] == nil
     assert {:error, :not_found} = Store.read(context.store, session)
     assert :ok = Jobs.recover(rebuilt, id, :owner)
+
+    assert_receive {:before_append, writer}
+    assert_receive {:missing_transcript, ^rebuilt, ^session, ^writer}
+    send(writer, :persist)
 
     # Recovery has to start a real request for the original session before
     # it can record the result. Observe those two durable steps separately.
