@@ -69,6 +69,43 @@ defmodule Lemieux.Environment.LocalKillFallbackTest do
     refute ExCmd.process_groups?()
   end
 
+  if :os.type() == {:unix, :linux} do
+    test "a signaller alone never targets the group a command inherited", context do
+      python = System.find_executable("python3")
+      marker = Path.join(context.work, "signal")
+      kill = Path.join(context.bin, "kill")
+
+      # No setsid, perl or shell on PATH. Record any group signal without
+      # actually sending it. The direct child must still be stopped.
+      File.write!(kill, "#!/bin/sh\necho signalled > #{LemieuxTest.Shell.quoted(marker)}\n")
+      File.chmod!(kill, 0o700)
+      System.put_env("PATH", context.bin)
+      assert System.find_executable("kill") == kill
+      refute ExCmd.process_groups?()
+
+      probe = """
+      import os, time
+      assert os.getpgrp() != os.getpid()
+      with open("child.pid", "w") as f:
+          print(os.getpid(), file=f)
+      print("!", end="", flush=True)
+      time.sleep(60)
+      """
+
+      assert {:ok, events} =
+               ExCmd.run([python, "-c", probe],
+                 cwd: context.work,
+                 timeout_ms: 60_000,
+                 max_output_bytes: 1024
+               )
+
+      assert [{:data, "!"}] = Enum.take(events, 1)
+      child = context.work |> Path.join("child.pid") |> File.read!() |> String.trim()
+      assert gone?(child)
+      refute File.exists?(marker)
+    end
+  end
+
   defp alive?(pid),
     do: match?({_output, 0}, System.cmd("/bin/sh", ["-c", "kill -0 #{pid} 2>/dev/null"]))
 
