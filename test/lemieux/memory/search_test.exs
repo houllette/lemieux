@@ -20,17 +20,17 @@ defmodule Lemieux.Memory.SearchTest do
   end
 
   test "rank only readable current records with deterministic ties and literal priority", c do
-    assert {:ok, [row]} = Memory.search(c.reader, "QUEUE.delay")
+    assert {:ok, [row]} = search(c.reader, "QUEUE.delay")
     assert row == c.current
-    assert {:ok, [row]} = Memory.search(c.reader, "What is the retry delay?")
+    assert {:ok, [row]} = search(c.reader, "What is the retry delay?")
     assert row == c.current
-    assert {:ok, []} = Memory.search(c.reader, "forbidden amber")
-    assert {:ok, []} = Memory.search(c.reader, "the and a")
-    assert {:ok, [first, second]} = Memory.search(c.reader, "quartz jitter")
+    assert {:ok, []} = search(c.reader, "forbidden amber")
+    assert {:ok, []} = search(c.reader, "the and a")
+    assert {:ok, [first, second]} = search(c.reader, "quartz jitter")
     assert [first, second] == [c.other, c.current]
-    assert {:ok, [^first]} = Memory.search(c.reader, "quartz jitter", limit: 1)
+    assert {:ok, [^first]} = search(c.reader, "quartz jitter", limit: 1)
     assert :ok = Memory.forget(c.writer, "queue.delay", row["entry_id"])
-    assert {:ok, []} = Memory.search(c.reader, "retry")
+    assert {:ok, []} = search(c.reader, "retry")
   end
 
   test "validates query and bounds before invoking a callback", c do
@@ -63,14 +63,14 @@ defmodule Lemieux.Memory.SearchTest do
           {:ok, [[0, 1], [2, 0]]}
       end)
 
-    assert {:ok, [row]} = Memory.search(c.reader, "space out attempts", embedder: embedder)
+    assert {:ok, [row]} = search(c.reader, "space out attempts", embedder: embedder)
     assert row == c.current
     assert_receive {:query, "space out attempts"}
 
     assert_receive {:docs,
                     ["output.format Press exports use quartz", "queue.delay Retry with jitter"]}
 
-    assert {:ok, [^row]} = Memory.search(c.reader, "queue.delay", embedder: embedder)
+    assert {:ok, [^row]} = search(c.reader, "queue.delay", embedder: embedder)
     refute_received {:query, _}
     refute_received {:docs, _}
   end
@@ -88,7 +88,7 @@ defmodule Lemieux.Memory.SearchTest do
           send(owner, :exposed)
       end)
 
-    assert {:error, :stale} = Memory.search(c.reader, "delay", embedder: encoder)
+    assert {:error, :stale} = search(c.reader, "delay", embedder: encoder)
     refute_received :exposed
   end
 
@@ -103,13 +103,13 @@ defmodule Lemieux.Memory.SearchTest do
           {:ok, [[0, 1], [1, 0]]}
       end)
 
-    assert {:error, :stale} = Memory.search(c.reader, "delay", embedder: embedder)
+    assert {:error, :stale} = search(c.reader, "delay", embedder: embedder)
   end
 
   test "malformed or mismatched vectors fail closed", c do
     for bad <- [[], [[0, 0]], [[1], [2]], [[1, "bogus"]], [[1.0e100]], [[1 | 0]]] do
       embedder = Embeddings.new("bad", fn _, _ -> {:ok, bad} end)
-      assert {:error, :unavailable} = Memory.search(c.reader, "retry", embedder: embedder)
+      assert {:error, :unavailable} = search(c.reader, "retry", embedder: embedder)
     end
 
     wrong =
@@ -118,7 +118,7 @@ defmodule Lemieux.Memory.SearchTest do
         :document, _ -> {:ok, [[0, 1], [1, 0]]}
       end)
 
-    assert {:error, :unavailable} = Memory.search(c.reader, "a", embedder: wrong)
+    assert {:error, :unavailable} = search(c.reader, "a", embedder: wrong)
   end
 
   test "the search deadline stops the worker waiting on the query vector", c do
@@ -143,8 +143,14 @@ defmodule Lemieux.Memory.SearchTest do
            ]
 
     row = save(c.writer, "rules", "Équipe 東京")
-    assert {:ok, [^row]} = Memory.search(c.reader, "e\u0301quipe")
-    assert {:ok, [^row]} = Memory.search(c.reader, "東京")
+    assert {:ok, [^row]} = search(c.reader, "e\u0301quipe")
+    assert {:ok, [^row]} = search(c.reader, "東京")
+  end
+
+  # Ranking and disclosure checks have no latency requirement. The held
+  # encoder above exercises the actual default deadline and worker cleanup.
+  defp search(reader, query, opts \\ []) do
+    Memory.search(reader, query, Keyword.put_new(opts, :timeout_ms, 5_000))
   end
 
   defp save(m, key, text, prior \\ nil) do

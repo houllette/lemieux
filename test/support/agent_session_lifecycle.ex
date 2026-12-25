@@ -3,6 +3,7 @@ defmodule LemieuxTest.AgentSessionLifecycle do
 
   alias Lemieux.Benchmark.Runtime.Native
   alias Lemieux.Providers.Scripted
+  alias Lemieux.Store.Memory
 
   @spec run(root :: Path.t(), adapter :: :agent | :native) :: {term(), term()}
   def run(root, adapter) do
@@ -26,11 +27,16 @@ defmodule LemieuxTest.AgentSessionLifecycle do
 
     {_, ref} =
       spawn_monitor(fn ->
+        # Only the runtime is shared. Keep transcript I/O and the separate
+        # acquisition deadline out of the first caller's exit ordering.
+        {:ok, store} = Memory.new()
         input = %{prompt: "work", cwd: root, timeout_ms: :timer.minutes(1)}
 
         options = [
           provider: Scripted.new([fn _ -> gate(owner, label) end]),
           model: "test:model",
+          store: store,
+          acquisition_timeout_ms: input.timeout_ms,
           sessions_dir: Path.join(root, "sessions")
         ]
 

@@ -6,7 +6,7 @@ defmodule Lemieux.NativeWatchPolicyTest do
   alias Lemieux.Extensions.Watches.Tool
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
+  alias Lemieux.Store.Memory
   alias Lemieux.Tool.Descriptor
   alias Lemieux.Tools.Bash
 
@@ -47,13 +47,15 @@ defmodule Lemieux.NativeWatchPolicyTest do
         Scripted.complete("Analysis fixture")
       ])
 
+    {:ok, store} = Memory.new()
+
     {:ok, session} =
       Runtime.start_session(options,
         supervisor: runtime,
         provider: provider,
         cwd: dir,
         interactive?: true,
-        store: JSONL.new(Path.join(dir, "sessions")),
+        store: store,
         tools: [tool]
       )
 
@@ -126,6 +128,8 @@ defmodule Lemieux.NativeWatchPolicyTest do
         Scripted.complete("Waiting.")
       ])
 
+    {:ok, store} = Memory.new()
+
     {:ok, session} =
       Runtime.start_session(options,
         supervisor: runtime,
@@ -133,7 +137,7 @@ defmodule Lemieux.NativeWatchPolicyTest do
         max_turns: 2,
         state_dir: dir,
         cwd: dir,
-        store: JSONL.new(Path.join(dir, "sessions")),
+        store: store,
         watch_sources: %{"build" => {Source, self()}}
       )
 
@@ -177,13 +181,15 @@ defmodule Lemieux.NativeWatchPolicyTest do
         Scripted.complete("The build finished; the command remains denied.")
       ])
 
+    {:ok, store} = Memory.new()
+
     {:ok, session} =
       Runtime.start_session(options,
         supervisor: runtime,
         provider: provider,
         state_dir: dir,
         cwd: dir,
-        store: JSONL.new(Path.join(dir, "sessions")),
+        store: store,
         watch_sources: %{"build" => {Source, self()}}
       )
 
