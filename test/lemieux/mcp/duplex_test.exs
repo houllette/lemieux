@@ -42,6 +42,15 @@ defmodule Lemieux.MCP.DuplexTest do
     Client.call_tool(client, "slow", %{"control_port" => port})
   end
 
+  defp after_progress(client) do
+    LemieuxTest.Sync.state(client, fn state ->
+      Enum.any?(state.pending, fn {_id, entry} -> entry.progress_count == 1 end)
+    end)
+
+    [request] = Map.to_list(:sys.get_state(client).pending)
+    request
+  end
+
   test "a stdio client is duplex once the handshake is over" do
     assert Client.info(start()).mode == :duplex
   end
@@ -75,10 +84,25 @@ defmodule Lemieux.MCP.DuplexTest do
   end
 
   test "a deadline counts silence: progress keeps a long call alive" do
-    client = start("duplex", tool_timeout: 400)
+    client = start("duplex", tool_timeout: :timer.minutes(1))
+    gate = CommandGate.new()
+    call = Task.async(fn -> held_call(client, gate) end)
+    socket = CommandGate.ready(gate)
+    [{id, first}] = Map.to_list(:sys.get_state(client).pending)
+    assert Process.read_timer(first.timer) in 1..60_000
 
-    args = %{"seconds" => 1.2, "progress" => true, "interval" => 0.05}
-    assert text(Client.call_tool(client, "slow", args)) =~ "slept"
+    assert :ok = :gen_tcp.send(socket, "p")
+    {^id, next} = after_progress(client)
+    assert Process.read_timer(first.timer) == false
+    assert Process.read_timer(next.timer) in 1..60_000
+
+    # A cancelled timer may already have queued its message. The next
+    # synchronous call observes the client after it processes that message.
+    send(client, {:mcp_deadline, id, first.token})
+    assert [%{request_id: ^id, progress_count: 1}] = Client.info(client).stdio.pending
+    assert :ok = CommandGate.release(socket)
+    assert text(Task.await(call)) == "released"
+    assert Process.read_timer(next.timer) == false
   end
 
   test "completed work and an unmatched response leave the call pending until its matching frame" do
@@ -122,7 +146,7 @@ defmodule Lemieux.MCP.DuplexTest do
   test "a silent call past its deadline fails, and is cancelled on the server" do
     client = start("duplex", tool_timeout: 300)
 
-    assert {:error, message} = Client.call_tool(client, "slow", %{"seconds" => 3})
+    assert {:error, message} = Client.call_tool(client, "slow", %{"seconds" => 60})
     assert message =~ "did not answer within 300ms of silence (request "
     assert [_withdrawn] = cancelled(client)
     assert Client.info(client).stdio.pending_count == 0
@@ -131,7 +155,14 @@ defmodule Lemieux.MCP.DuplexTest do
   test "a completed remote operation can time out and its late reply is tracked without replay" do
     log =
       capture_log([level: :debug], fn ->
-        client = start("duplex", tool_timeout: 1_500)
+        client = start("duplex", tool_timeout: :timer.minutes(1))
+        # The late frame must update only its own record. A later probe
+        # could complete on either side of the frame, leaving no peer record.
+        assert text(Client.call_tool(client, "fast", %{"text" => "prior"})) == "fast: prior"
+
+        [%{phase: :response, late_response?: false} = prior | _] =
+          Client.info(client).stdio.recent
+
         gate = CommandGate.new()
         {:ok, port} = :inet.port(gate.listener)
 
@@ -144,11 +175,13 @@ defmodule Lemieux.MCP.DuplexTest do
           end)
 
         socket = CommandGate.ready(gate)
+        {id, pending} = after_progress(client)
+        send(client, {:mcp_deadline, id, pending.token})
         assert {:error, message} = Task.await(call)
         assert message =~ "Progress notifications received: 1"
         assert message =~ "Check the remote state before retrying"
         assert :ok = CommandGate.closed(socket)
-        assert [id] = cancelled(client)
+        assert [^id] = cancelled(client)
         assert text(Client.call_tool(client, "fast", %{"text" => "next"})) == "fast: next"
 
         assert :ok =
@@ -160,7 +193,9 @@ defmodule Lemieux.MCP.DuplexTest do
                  unmatched_responses: 1
                } = Client.info(client).stdio
 
-        assert %{phase: :timed_out, late_response?: true, progress_count: 1, timeout_ms: 1_500} =
+        assert prior in recent
+
+        assert %{phase: :timed_out, late_response?: true, progress_count: 1, timeout_ms: 60_000} =
                  Enum.find(recent, &(&1.request_id == id))
       end)
 
