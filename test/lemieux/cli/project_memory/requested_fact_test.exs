@@ -1,5 +1,7 @@
 defmodule Lemieux.CLI.ProjectMemory.RequestedFactTest do
-  use ExUnit.Case, async: true
+  # The word controls enroll 18 separate workspaces. Contending for the
+  # file server during enrollment exhausted the test's minute under load.
+  use ExUnit.Case, async: false
 
   alias Lemieux.CLI.ProjectMemory
   alias Lemieux.CLI.ProjectMemory.RequestedFact

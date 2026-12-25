@@ -1,5 +1,8 @@
 defmodule Lemieux.CLI.ProjectMemory.RankingCorpusTest do
-  use ExUnit.Case, async: true
+  # Each search reopens the enrolled project and verifies its sources.
+  # Competing for the VM's file server made one project exceed a minute
+  # even though its individual searches were all within budget.
+  use ExUnit.Case, async: false
 
   alias Lemieux.CLI.ProjectMemory.{Index, Search}
   alias Lemieux.Embeddings

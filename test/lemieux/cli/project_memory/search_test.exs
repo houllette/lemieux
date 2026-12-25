@@ -1,6 +1,7 @@
 defmodule Lemieux.CLI.ProjectMemory.SearchTest do
-  # Keep the full journal rebuild out of the timed fallback and status checks.
-  use ExUnit.Case, async: true, group: :project_memory_index
+  # The fallback must reach the blocked encoder inside the real 500 ms
+  # budget. Other tests can spend it on the file server before encoding.
+  use ExUnit.Case, async: false
 
   import LemieuxTest.ProjectSearchFixtures
 
