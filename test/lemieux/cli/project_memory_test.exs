@@ -209,6 +209,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     assert slash(reader, "") =~ "disabled"
   end
 
+  @tag :disk_transcript
   test "an opt-out on resume withholds the original, quoted answer and saved project source", c do
     command(c, ["enable"])
     {first, _} = start(c, [Scripted.complete(@decision)])
@@ -361,6 +362,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     assert [] == injected(request)
   end
 
+  @tag :disk_transcript
   test "one project grant survives restart, a correction and a withdrawal in another terminal",
        c do
     {old, _} = start(c, [Scripted.complete("ok")])
@@ -466,7 +468,11 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
 
     File.write!(
       c.config,
-      JSON.encode!(%{"version" => 1, "disabled_extensions" => ["project_memory"]})
+      JSON.encode!(%{
+        "version" => 1,
+        "capture" => false,
+        "disabled_extensions" => ["project_memory"]
+      })
     )
 
     {local, _} = start(c, [])
