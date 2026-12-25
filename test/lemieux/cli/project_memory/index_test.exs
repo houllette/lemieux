@@ -118,22 +118,32 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
                generator: "v1"
              })
 
-    assert {:ok, 4} = Index.reconcile(c.encoder)
+    assert {:ok, %{count: 4} = summarized} = Index.refresh(c.encoder, nil)
     refute_received {:document, _}
+
+    # Key edits leave the episode journal unchanged. A correction also
+    # leaves the key count alone, so both checks need the prior stamp.
     assert {:ok, _} = Storage.set({:project, c.dir}, "third", "Use linen.")
-    assert {:ok, 5} = Index.reconcile(c.encoder)
+    assert {:ok, %{count: 5} = added} = Index.refresh(c.encoder, summarized)
     assert documents(1) == ["third Use linen."]
     assert {:ok, row} = Storage.recall({:project, c.dir}, "third")
     assert {:ok, _} = Storage.set({:project, c.dir}, "third", "Use A4.", row["entry_id"])
-    assert {:ok, 5} = Index.reconcile(c.encoder)
+    assert {:ok, %{count: 5} = corrected} = Index.refresh(c.encoder, added)
     assert documents(1) == ["third Use A4."]
     assert {:ok, [other]} = Episodes.search(c.grant, %{id: "item-2"})
     assert :ok = Episodes.forget(c.grant, other["episode_revision"])
-    assert {:ok, 4} = Index.reconcile(c.encoder)
+    assert {:ok, %{count: 4} = current} = Index.refresh(c.encoder, corrected)
     refute_received {:document, _}
 
+    # An intact index with a current stamp needs no model lookup. Losing
+    # its vector file requires a rebuild even with the same sources.
+    unavailable = %{c.encoder | digest: fn -> {:error, :unavailable} end}
+    assert {:ok, ^current} = Index.refresh(unavailable, current)
+
     File.rm!(Vectors.path(c.dir))
-    assert {:ok, 4} = Index.reconcile(c.encoder)
+    assert {:ok, %{count: 4}} = Index.refresh(c.encoder, current)
+    assert {:ok, %{rows: rows}} = Vectors.read(c.dir)
+    assert map_size(rows) == 4
     docs = documents(4)
     refute Enum.any?(docs, &String.contains?(&1, ["reviewed alias", "Deploy service 2", "linen"]))
     assert {:ok, [^pin]} = Episodes.search(c.grant, %{text: "reviewed alias"})
