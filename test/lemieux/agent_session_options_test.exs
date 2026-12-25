@@ -52,7 +52,7 @@ defmodule Lemieux.AgentSessionOptionsTest do
     owner = self()
     worker = spawn(fn -> run(ctx, provider: provider(), store: {HeldStore, owner}) end)
     assert_receive {:initializing, session}
-    monitor = Process.monitor(session)
+    monitor = LemieuxTest.Sync.monitor(session)
     Process.exit(worker, :kill)
     assert_receive {:DOWN, ^monitor, :process, ^session, :killed}
     assert Lemieux.sessions(ctx.runtime) == []
@@ -76,7 +76,7 @@ defmodule Lemieux.AgentSessionOptionsTest do
     [{_id, session}] = Lemieux.sessions(ctx.runtime)
     {:monitored_by, observers} = Process.info(caller, :monitored_by)
     [guardian] = observers -- [session]
-    guard_ref = Process.monitor(guardian)
+    guard_ref = LemieuxTest.Sync.monitor(guardian)
     request_ref = Process.monitor(request)
     session_ref = Process.monitor(session)
 

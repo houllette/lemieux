@@ -2,6 +2,19 @@ defmodule LemieuxTest.Sync do
   @moduledoc false
   import ExUnit.Assertions
 
+  @doc "Monitors a held process before another process is allowed to stop it."
+  @spec monitor(pid :: pid()) :: reference()
+  def monitor(pid) do
+    ref = Process.monitor(pid)
+
+    # A monitor and a stop from a different sender can arrive in either
+    # order. A synchronous request to the same target follows our monitor,
+    # so we can release the owner without racing a spurious :noproc.
+    assert {:monitored_by, observers} = Process.info(pid, :monitored_by)
+    assert self() in observers
+    ref
+  end
+
   @doc """
   Waits for an OTP state transition; predicates must be pure and never call the server.
   An optional trigger runs after observer registration and the initial snapshot,

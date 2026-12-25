@@ -72,7 +72,7 @@ defmodule Lemieux.MCP.TransportLifecycleTest do
     server = client(:independent)
     caller = Task.async(fn -> Client.list_tools(server) end)
     assert_receive {:listing, worker, id}
-    monitor = Process.monitor(worker)
+    monitor = LemieuxTest.Sync.monitor(worker)
     other = Task.async(fn -> Client.list_tools(server) end)
     assert_receive {:listing, kept, other_id}
     refute other_id == id
