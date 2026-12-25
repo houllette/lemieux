@@ -1,6 +1,6 @@
 defmodule LemieuxTest.ScriptedEnvironment do
   @moduledoc """
-  An environment whose `run/3` replays a fixed list of command events.
+  An environment whose `run/3` replays a list or stream of command events.
 
   The endings a command stream can reach are the part of the environment
   contract hardest to provoke on purpose: a broken transport and a chunk that
@@ -18,5 +18,7 @@ defmodule LemieuxTest.ScriptedEnvironment do
 
   @impl Lemieux.Environment
   def run({:error, _reason} = error, _command, _opts), do: error
-  def run(events, _command, _opts) when is_list(events), do: {:ok, events}
+
+  def run(events, _command, _opts) when is_list(events) or is_struct(events, Stream),
+    do: {:ok, events}
 end
