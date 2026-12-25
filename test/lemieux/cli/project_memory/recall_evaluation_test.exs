@@ -1,7 +1,8 @@
 defmodule Lemieux.CLI.ProjectMemory.RecallEvaluationTest do
-  # These trials score quotes delivered through the real CLI. Contention
-  # on the VM's file server made correct lookups time out, counting them
-  # as misses. Keep the host deadline and the accuracy floors intact.
+  # Score the quotes that reach the provider. A stalled lookup can look
+  # like a safe abstention or cost a correct hit. Use the offline host's
+  # budget and reject timeouts on both paths. AutomaticTest exercises the
+  # default cutoff and scripts/measure_memory_recall.exs measures latency.
   use ExUnit.Case, async: false
 
   alias Lemieux.CLI.ProjectMemory.{Index, Ranking, Support}
@@ -45,7 +46,6 @@ defmodule Lemieux.CLI.ProjectMemory.RecallEvaluationTest do
     for project <- projects do
       c =
         RecallFixtures.offline_workspace(Path.join(tmp, project.name), runtime,
-          default_timeouts: true,
           model: "hashed",
           factory: &RecallEvaluation.hashed/1
         )
@@ -60,6 +60,7 @@ defmodule Lemieux.CLI.ProjectMemory.RecallEvaluationTest do
       assert Enum.count(trials, &(&1.delivery == :abstain)) == 5
 
       for trial <- trials do
+        refute "timeout" in [trial.outcome, trial.semantic], inspect(trial)
         refute trial.delivery == :wrong, inspect(trial)
         assert_verified(trial)
       end
