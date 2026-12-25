@@ -23,7 +23,7 @@ inputs:
       or off for jobs that have no Mix project to cache.
     default: "restore"
   deps:
-    description: Run `mix deps.get` in the project after restoring caches.
+    description: Fetch dependencies against the committed lock after restoring caches.
     default: "true"
   python:
     description: >-
@@ -112,14 +112,18 @@ runs:
         key: ${{ steps.mix.outputs.key }}
         restore-keys: ${{ steps.mix.outputs.prefix }}
 
-    - name: Install dependencies
+    # Check the committed lock on the first fetch. An earlier plain
+    # deps.get would silently repair a stale lock before it was checked.
+    - name: Install locked dependencies
       if: inputs.deps == 'true'
       shell: bash
       working-directory: ${{ inputs.project }}
-      run: mix deps.get
+      run: mix deps.get --check-locked
 
+    # The prefetcher selects Linux and macOS archives. On Windows use
+    # Rustler's native build path, as the release workflow does.
     - name: Verify terminal NIF cache
-      if: inputs.deps == 'true'
+      if: inputs.deps == 'true' && runner.os != 'Windows'
       shell: bash
       working-directory: ${{ inputs.project }}
       run: |

@@ -477,7 +477,10 @@ git push --force-with-lease
 | Secret scan (full history) | gitleaks over every reachable commit, pull-request heads included |
 
 The pinned Linux jobs share a Mix build. Only **Compile, lint and docs**
-can save it. All readers can start cold and still resolve dependencies.
+can save it. All readers can start cold. The shared setup checks the
+committed lock on the first dependency fetch, even after a cache hit.
+The terminal library archive is verified against its package checksum
+every time it is used.
 Keep the platform, architecture, toolchain, Mix environment and project
 separate when adding a cache. Dialyzer stores its PLTs independently.
 The external examples fetch the pinned sources on every run and build

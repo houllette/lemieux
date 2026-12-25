@@ -24,7 +24,7 @@ for name in "$@"; do
   (
     source_dir=""
     scratch=""
-    nif_cache=""
+    temporary_nifs=""
     lock_backup=""
     repo=""
     case "$name" in
@@ -49,7 +49,7 @@ for name in "$@"; do
         rm -f "$lock_backup"
       fi
       if [ -n "$scratch" ]; then rm -rf "$scratch"; fi
-      if [ -n "$nif_cache" ]; then rm -rf "$nif_cache"; fi
+      if [ -n "$temporary_nifs" ]; then rm -rf "$temporary_nifs"; fi
       if [ -n "$source_dir" ]; then rm -rf "$source_dir"; fi
     }
     trap cleanup EXIT
@@ -94,7 +94,14 @@ for name in "$@"; do
     # fills this job-owned cache with the exact package checksum; Rustler
     # still verifies that checksum itself before extracting/loading the NIF.
     if [ "${CI:-}" = "true" ]; then
-      nif_cache=$(mktemp -d "${TMPDIR:-/tmp}/lemieux-nifs.XXXXXXXX")
+      # Match the directory restored by .github/actions/setup. Only
+      # remove a private fallback that this process created itself.
+      if [ -n "${RUNNER_TEMP:-}" ]; then
+        nif_cache="$RUNNER_TEMP/lemieux-terminal-nifs"
+      else
+        temporary_nifs=$(mktemp -d "${TMPDIR:-/tmp}/lemieux-nifs.XXXXXXXX")
+        nif_cache="$temporary_nifs"
+      fi
       elixir "$root/scripts/cache_terminal_nif.exs" "${MIX_DEPS_PATH:-deps}/ex_ratatui" "$nif_cache"
       export RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH="$nif_cache"
     fi

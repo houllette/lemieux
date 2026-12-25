@@ -52,10 +52,6 @@ jobs:
           cache-mode: save
           cache-key: installed-extensions-${{ matrix.target }}
           python: "true"
-          # Our terminal cache prefetcher supports macOS and Linux. Use
-          # Rustler's normal build path on Windows as in release.yml.
-          deps: ${{ runner.os == 'Windows' && 'false' || 'true' }}
-      - run: mix deps.get --check-locked
       - name: Build and unpack an unsigned test archive
         run: |
           mix release --overwrite
