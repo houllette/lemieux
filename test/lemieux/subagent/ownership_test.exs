@@ -176,15 +176,28 @@ defmodule Lemieux.Subagent.OwnershipTest do
   end
 
   test "orderly coordinator shutdown records why the running child stopped", ctx do
-    {ref, [child], group} = start(ctx, [{"hold", gated("hold")}])
+    {ref, [gone, child], group} = start(ctx, [{"gone", gated("gone")}, {"hold", gated("hold")}])
+    assert_receive {:waiting, "gone", first_worker}
+    first_down = Process.monitor(first_worker)
     assert_receive {:waiting, "hold", worker}
     worker_down = Process.monitor(worker)
+    {:ok, session} = Lemieux.session(ctx.runtime, gone.id)
+    down = Process.monitor(session)
 
-    # A kill skips terminate/2. Stop a live group while the provider is
-    # blocked so the child must record the coordinator's cancellation.
-    assert :ok = GenServer.stop(group, :shutdown)
+    # Hold the child's DOWN in the group's mailbox. Shutdown must tolerate a
+    # session that just disappeared and still cancel the live child itself.
+    :ok = :sys.suspend(group)
+
+    try do
+      Process.exit(session, :kill)
+      assert_receive {:DOWN, ^down, :process, ^session, :killed}
+    after
+      :ok = GenServer.stop(group, :shutdown)
+    end
+
+    assert_receive {:DOWN, ^first_down, :process, ^first_worker, _}
     assert_receive {:DOWN, ^worker_down, :process, ^worker, _}
-    assert {:ok, %{results: [%{status: :failed}]}} = Subagent.await(ref)
+    assert {:ok, %{results: [%{status: :failed}, %{status: :failed}]}} = Subagent.await(ref)
     assert {:ok, entries} = Store.read(ctx.store, child.id)
 
     assert [%{"reason" => "group_terminated"}] =
