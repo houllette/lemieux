@@ -58,6 +58,49 @@ defmodule Lemieux.AgentSessionOptionsTest do
     assert Lemieux.sessions(ctx.runtime) == []
   end
 
+  @tag :capture_log
+  test "the guardian finishes normally when the session exits during owner cancellation", ctx do
+    test = self()
+
+    provider =
+      Scripted.new([
+        fn _ ->
+          send(test, {:running, self()})
+          Scripted.delayed(:timer.minutes(1), Scripted.complete("late"))
+        end
+      ])
+
+    caller = spawn(fn -> run(ctx, provider: provider, timeout_ms: :timer.minutes(1)) end)
+    on_exit(fn -> Process.exit(caller, :kill) end)
+    assert_receive {:running, request}
+    [{_id, session}] = Lemieux.sessions(ctx.runtime)
+    {:monitored_by, observers} = Process.info(caller, :monitored_by)
+    [guardian] = observers -- [session]
+    guard_ref = Process.monitor(guardian)
+    request_ref = Process.monitor(request)
+    session_ref = Process.monitor(session)
+
+    # The guardian has already checked that the session is alive. Lose it
+    # after the cancellation arrives but before GenServer.call gets a reply.
+    stop = fn
+      _, {:in, {:"$gen_call", _, {:cancel, :owner_lost}}}, _ ->
+        send(test, :cancelling)
+        Process.exit(self(), :kill)
+
+      acc, _, _ ->
+        acc
+    end
+
+    :ok = :sys.install(session, {make_ref(), stop, nil})
+    Process.exit(caller, :kill)
+    assert_receive :cancelling
+    assert_receive {:DOWN, ^session_ref, :process, ^session, :killed}
+    assert_receive {:DOWN, ^guard_ref, :process, ^guardian, reason}
+    assert reason == :normal
+    assert_receive {:DOWN, ^request_ref, :process, ^request, _}
+    assert Lemieux.sessions(ctx.runtime) == []
+  end
+
   test "acquisition timeout interrupts initialization even while the caller remains alive", ctx do
     owner = self()
 
