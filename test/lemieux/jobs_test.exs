@@ -873,16 +873,24 @@ defmodule Lemieux.JobsTest do
     {:ok, rebuilt} = host(context, fresh)
     id = job["id"]
     {:ok, restored} = Jobs.attach(rebuilt, id, self(), :owner)
+    session = job["session_id"]
     assert restored["status"] == "interrupted"
     assert restored["budget"] == nil
+    assert {:error, :not_found} = Store.read(context.store, session)
     assert :ok = Jobs.recover(rebuilt, id, :owner)
-    assert_receive {:lemieux_job, ^id, {:status, %{"status" => "completed"}}}
-    [request] = Scripted.requests(fresh)
 
-    assert Enum.any?(
-             request.entries,
-             &(&1.type == :user and &1.payload["text"] == "fix the fixture")
-           )
+    # Recovery has to start a real request for the original session before
+    # it can record the result. Observe those two durable steps separately.
+    assert_receive {:lemieux_job, ^id, {:session, ^session, {:entry, %Entry{type: :request}}}}
+
+    assert_receive {:lemieux_job, ^id,
+                    {:status,
+                     %{"status" => "completed", "result" => %{"text" => "started from intent"}}}}
+
+    assert [request] = Scripted.requests(fresh)
+
+    assert [%Entry{payload: %{"text" => "fix the fixture"}}] =
+             Enum.filter(request.entries, &(&1.type == :user))
 
     GenServer.stop(rebuilt)
   end

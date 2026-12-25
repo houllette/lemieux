@@ -219,50 +219,39 @@ defmodule Lemieux.WriterRecoveryTest do
 
   test "parent cancellation interrupts integration and its guardian restores accepted paths",
        ctx do
-    observer = self()
-    {module, state} = ctx.workspace
-
-    workspace =
-      {module, %{state | journal: {ObservingJournal, %{journal: state.journal, owner: observer}}}}
-
-    ctx = %{ctx | workspace: workspace}
-
-    checks = fn cwd ->
-      if cwd == ctx.root do
-        send(observer, {:checking_primary, self()})
-
-        receive do
-          :finish -> :ok
-        end
-      else
-        send(observer, :checking_candidate)
-      end
-
-      {:ok, %{"status" => "passed", "check" => "held check"}}
-    end
-
-    {group, result} = ready(ctx, checks: checks)
-    waiter = Task.async(fn -> Writers.integrate(group, digests(result), :owner) end)
-    assert_receive :checking_candidate
-    assert_receive {:transaction, key, "prepared"}
-    assert_receive {:checking_primary, _worker}
-    assert :ok = Session.cancel(ctx.parent)
-    assert {:error, :cancelled} = Task.await(waiter)
-    assert_receive {:transaction, ^key, "rolled_back"}
-    refute File.exists?(Path.join(ctx.root, "one.txt"))
-    assert File.read!(Path.join(ctx.root, "unrelated.txt")) == "keep my work\n"
-    assert :ok = Writers.close(group, :owner)
+    assert {:error, :cancelled} =
+             interrupt_primary(ctx, :cancelled, fn _worker -> :ok = Session.cancel(ctx.parent) end)
   end
 
   test "killing the integration task leaves the guardian able to restore primary files", ctx do
+    assert {:error, {:integration_interrupted, :killed}} =
+             interrupt_primary(ctx, :failed, fn worker -> Process.exit(worker, :kill) end)
+  end
+
+  defp interrupt_primary(ctx, status, interrupt) do
     observer = self()
     {module, state} = ctx.workspace
     journal = {ObservingJournal, %{journal: state.journal, owner: observer}}
     ctx = %{ctx | workspace: {module, %{state | journal: journal}}}
 
+    # Let integrate/3 own Git setup. Interrupt from a separate process only
+    # once the accepted bytes are on disk. Otherwise the receive timeout
+    # measures creation of an entire worktree before a check can even start.
+    interrupter =
+      Task.async(fn ->
+        receive do
+          {:applied, worker} ->
+            applied = File.read(Path.join(ctx.root, "one.txt"))
+            monitor = Process.monitor(worker)
+            interrupt.(worker)
+            assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}
+            applied
+        end
+      end)
+
     checks = fn cwd ->
       if cwd == ctx.root do
-        send(observer, {:checking_primary, self()})
+        send(interrupter.pid, {:applied, self()})
         receive do: (:finish -> :ok)
       else
         send(observer, :checking_candidate)
@@ -272,17 +261,17 @@ defmodule Lemieux.WriterRecoveryTest do
     end
 
     {group, result} = ready(ctx, checks: checks)
-    waiter = Task.async(fn -> Writers.integrate(group, digests(result), :owner) end)
-    assert_receive :checking_candidate
-    assert_receive {:transaction, key, "prepared"}
-    assert_receive {:checking_primary, worker}
-    Process.exit(worker, :kill)
-    assert {:error, {:integration_interrupted, :killed}} = Task.await(waiter, :infinity)
+    outcome = Writers.integrate(group, digests(result), :owner)
+    assert {:ok, "one\n"} = Task.await(interrupter)
+    assert_received :checking_candidate
+    assert_received {:transaction, key, "prepared"}
     assert_receive {:transaction, ^key, "rolled_back"}
     refute File.exists?(Path.join(ctx.root, "one.txt"))
     assert File.read!(Path.join(ctx.root, "unrelated.txt")) == "keep my work\n"
+    assert {:ok, %{status: ^status}} = Writers.snapshot(group)
     assert Session.info(ctx.parent).status == :idle
     assert :ok = Writers.close(group, :owner)
+    outcome
   end
 
   test "a foreign edit during failed checks stays blocked rather than being overwritten", ctx do
