@@ -85,6 +85,20 @@ defmodule Lemieux.Tool.FileStateTest do
 
     send(session, :stop)
     assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+    registry = background_registry(context)
+    key = {FileState, context.session_id}
+    LemieuxTest.Sync.unregistered(registry, key)
+    assert FileState.seen(context, "a.txt") == :unseen
+
+    # The same session can disappear between lookup and reply. A read
+    # must no longer authorize a write, and a late record is a no-op.
+    reading = LemieuxTest.Sync.exit_on_call(registry, key)
+    assert FileState.seen(context, "a.txt") == :unseen
+    assert {:seen, "/work/a.txt"} = Task.await(reading)
+
+    writing = LemieuxTest.Sync.exit_on_call(registry, key)
+    assert :ok = FileState.record(context, "a.txt", "f")
+    assert {:record, "/work/a.txt", "f"} = Task.await(writing)
     assert FileState.seen(context, "a.txt") == :unseen
   end
 

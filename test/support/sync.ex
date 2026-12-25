@@ -56,6 +56,29 @@ defmodule LemieuxTest.Sync do
     end
   end
 
+  @doc """
+  Register a server that exits on its first call, without replying.
+  Await the task to check which request actually reached the server.
+  """
+  @spec exit_on_call(registry :: atom(), key :: term()) :: Task.t()
+  def exit_on_call(registry, key) do
+    owner = self()
+
+    task =
+      Task.async(fn ->
+        {:ok, _} = Registry.register(registry, key, nil)
+        send(owner, {:registered, self()})
+
+        receive do
+          {:"$gen_call", _from, request} -> request
+        end
+      end)
+
+    pid = task.pid
+    assert_receive {:registered, ^pid}
+    task
+  end
+
   @doc "Waits for the registry to process the terminated owner's exit signal."
   @spec unregistered(registry :: atom(), key :: term()) :: :ok
   def unregistered(registry, key) do
