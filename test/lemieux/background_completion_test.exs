@@ -73,6 +73,31 @@ defmodule Lemieux.BackgroundCompletionTest do
   end
 
   test "cancellation is idempotent when a peer guard outlives its runtime", %{runtime: runtime} do
+    # The guard can find a barrier that shuts down before acknowledging
+    # the stop request. Wait for the request to make that ordering certain.
+    parent = self()
+    registry = Lemieux.Supervisor.background_registry(runtime)
+
+    pid =
+      start_supervised!(
+        {Elixir.Task,
+         fn ->
+           {:ok, _} = Registry.register(registry, {:background_completion, "finished"}, nil)
+           send(parent, {:registered, self()})
+
+           receive do
+             {:system, _, {:terminate, :normal}} -> exit(:shutdown)
+           after
+             :timer.minutes(1) -> exit(:no_stop_request)
+           end
+         end}
+      )
+
+    ref = Process.monitor(pid)
+    assert_receive {:registered, ^pid}
+    assert :ok = Completion.cancel(runtime, "finished")
+    assert_receive {:DOWN, ^ref, :process, ^pid, :shutdown}
+
     :ok = stop_supervised(Lemieux.Supervisor)
     assert :ok = Completion.cancel(runtime, "finished")
   end

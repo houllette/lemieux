@@ -330,6 +330,46 @@ defmodule Lemieux.Store.JSONLTest do
       assert File.ls!(dir) == ["s1.lock"]
     end
 
+    test "a successor arriving during stale lock recovery keeps its claim", %{store: store} do
+      writer = Task.async(fn -> Store.lock(store, "s1") end)
+      ref = Process.monitor(writer.pid)
+      assert {:ok, %{path: path}} = Task.await(writer)
+      assert_receive {:DOWN, ^ref, :process, _, _}
+      stale = File.read!(path)
+      File.rm!(path)
+
+      assert {:ok, successor} = Store.lock(store, "s1")
+      contents = File.read!(path)
+      File.rename!(path, path <> ".next")
+
+      # Opening the FIFO pairs with the first read. Replace its name before
+      # returning the stale contents, so only the re-read sees the successor.
+      script = """
+      import os, signal, sys
+      path, stale = sys.argv[1:]
+      signal.alarm(60)
+      os.mkfifo(path)
+      print("ready", flush=True)
+      with open(path, "w") as first_read:
+          os.replace(path + ".next", path)
+          first_read.write(stale)
+      """
+
+      port =
+        Port.open({:spawn_executable, System.find_executable("python3")}, [
+          :binary,
+          :exit_status,
+          {:line, 100},
+          args: ["-c", script, path, stale]
+        ])
+
+      assert_receive {^port, {:data, {:eol, "ready"}}}
+      assert {:error, {:locked, %{"path" => ^path}}} = Store.lock(store, "s1")
+      assert_receive {^port, {:exit_status, 0}}
+      assert File.read!(path) == contents
+      assert :ok = Store.unlock(store, "s1", successor)
+    end
+
     test "a claim whose holder process died is taken over", %{store: store} do
       owner = self()
 

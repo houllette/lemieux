@@ -210,6 +210,14 @@ defmodule Lemieux.TUI.VerificationTest do
         {:verification, id, row.work_id}
       )
 
+    # A fast check can finish before its caller reaches :await. A late
+    # reader gets the original result, including the complete diagnostic.
+    work_id = row.work_id
+
+    assert %{"task_id" => ^work_id, "status" => "failed", "exit_status" => 1, "output" => log} =
+             GenServer.call(work, :await)
+
+    assert log =~ diagnostics
     monitor = Process.monitor(work)
     send(work, :expire)
     assert_receive {:DOWN, ^monitor, :process, ^work, :normal}
