@@ -61,6 +61,14 @@ for name in "$@"; do
       git -C "$source_dir" fetch --no-tags --depth=1 -q "https://github.com/houllette/$repo.git" "$revision"
       git -C "$source_dir" checkout --detach -q "$revision"
       cd "$source_dir"
+      # The source checkout must be fresh, including its lock and any
+      # package it produces. Give only Mix's reusable inputs stable paths.
+      if [ -n "${LEMIEUX_EXAMPLE_CACHE:-}" ]; then
+        # Match Mix's physical paths for relative priv/ links on macOS.
+        mkdir -p "$LEMIEUX_EXAMPLE_CACHE"
+        cache_root=$(CDPATH='' cd "$LEMIEUX_EXAMPLE_CACHE" && pwd -P)
+        export MIX_DEPS_PATH="$cache_root/deps" MIX_BUILD_ROOT="$cache_root/_build"
+      fi
     else
       if [ ! -f "$root/examples/extensions/$name/mix.exs" ]; then
         echo "no example project named $name" >&2
@@ -87,7 +95,7 @@ for name in "$@"; do
     # still verifies that checksum itself before extracting/loading the NIF.
     if [ "${CI:-}" = "true" ]; then
       nif_cache=$(mktemp -d "${TMPDIR:-/tmp}/lemieux-nifs.XXXXXXXX")
-      elixir "$root/scripts/cache_terminal_nif.exs" deps/ex_ratatui "$nif_cache"
+      elixir "$root/scripts/cache_terminal_nif.exs" "${MIX_DEPS_PATH:-deps}/ex_ratatui" "$nif_cache"
       export RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH="$nif_cache"
     fi
 
@@ -124,6 +132,10 @@ for name in "$@"; do
         # registry client, and its own modules would already be on the path.
         (
           cd "$root"
+          # This is a separate consumer with its own dependency graph.
+          if [ -n "${LEMIEUX_EXAMPLE_CACHE:-}" ]; then
+            unset MIX_DEPS_PATH MIX_BUILD_ROOT
+          fi
           if [ "${CI:-}" = true ]; then
             mix deps.get --check-locked
             elixir scripts/cache_terminal_nif.exs deps/ex_ratatui "$nif_cache"

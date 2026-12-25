@@ -1,7 +1,8 @@
 name: Set up Erlang, Elixir and Mix caches
 description: >-
   Installs the toolchain pinned in .tool-versions (or explicit versions for a
-  compatibility job) and restores one Mix project's deps and _build.
+  compatibility job) and restores dependencies and compiled libraries for
+  one Mix environment.
 
 inputs:
   project:
@@ -14,11 +15,13 @@ inputs:
     description: Explicit Elixir version, required with otp-version.
     default: ""
   cache-key:
+    description: Cache group. Only share a group between compatible builds.
+    default: "test"
+  cache-mode:
     description: >-
-      Names the job's cache. Jobs that build different things must not share
-      one: the first job to finish saves the key, and a job that only fetched
-      dependencies would leave every later compile starting from nothing.
-    required: true
+      Restore by default. Set save on one job that compiles the whole group,
+      or off for jobs that have no Mix project to cache.
+    default: "restore"
   deps:
     description: Run `mix deps.get` in the project after restoring caches.
     default: "true"
@@ -67,16 +70,47 @@ runs:
         elixir-version: ${{ inputs.elixir-version }}
         version-type: strict
 
-    - name: Cache deps and build
+    # Keep the restore and save paths identical. Only the selected compiler
+    # can populate a missing key. An audit-only job can finish first with no
+    # compiled dependencies, and a saved cache is immutable. Neither test
+    # results nor the separate Dialyzer PLTs belong in this archive.
+    - name: Identify the Mix cache
+      id: mix
+      if: inputs.cache-mode != 'off'
+      shell: bash
+      env:
+        PROJECT: ${{ inputs.project }}
+        BUILD_ENV: ${{ env.MIX_ENV || 'dev' }}
+        SCOPE: mix-v3-${{ inputs.cache-key }}-${{ runner.os }}-${{ runner.arch }}-${{ env.MIX_ENV || 'dev' }}-${{ steps.pinned.outputs.otp-version || steps.explicit.outputs.otp-version }}-${{ steps.pinned.outputs.elixir-version || steps.explicit.outputs.elixir-version }}
+        # Examples without a lockfile resolve from mix.exs.
+        DIGEST: ${{ hashFiles('mix.lock', format('{0}/mix.lock', inputs.project), format('{0}/mix.exs', inputs.project)) }}
+      run: |
+        {
+          echo "key=$SCOPE-$DIGEST"
+          echo "prefix=$SCOPE-"
+          echo 'paths<<END_PATHS'
+          echo "$PROJECT/deps"
+          echo "$PROJECT/_build/$BUILD_ENV/lib"
+          echo "!$PROJECT/_build/$BUILD_ENV/lib/*/.mix/.mix_test_failures"
+          echo "$RUNNER_TEMP/lemieux-terminal-nifs/libex_ratatui-*.so.tar.gz"
+          echo 'END_PATHS'
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Restore shared Mix build
+      if: inputs.cache-mode == 'restore'
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.mix.outputs.paths }}
+        key: ${{ steps.mix.outputs.key }}
+        restore-keys: ${{ steps.mix.outputs.prefix }}
+
+    - name: Restore and save Mix build on success
+      if: inputs.cache-mode == 'save'
       uses: actions/cache@v6
       with:
-        path: |
-          ${{ inputs.project }}/deps
-          ${{ inputs.project }}/_build
-        # Examples without a lockfile resolve from mix.exs, so it is hashed too.
-        key: mix-v2-${{ inputs.cache-key }}-${{ runner.os }}-${{ runner.arch }}-${{ env.MIX_ENV || 'dev' }}-${{ steps.pinned.outputs.otp-version || steps.explicit.outputs.otp-version }}-${{ steps.pinned.outputs.elixir-version || steps.explicit.outputs.elixir-version }}-${{ hashFiles('mix.lock', format('{0}/mix.lock', inputs.project), format('{0}/mix.exs', inputs.project)) }}
-        restore-keys: |
-          mix-v2-${{ inputs.cache-key }}-${{ runner.os }}-${{ runner.arch }}-${{ env.MIX_ENV || 'dev' }}-${{ steps.pinned.outputs.otp-version || steps.explicit.outputs.otp-version }}-${{ steps.pinned.outputs.elixir-version || steps.explicit.outputs.elixir-version }}-
+        path: ${{ steps.mix.outputs.paths }}
+        key: ${{ steps.mix.outputs.key }}
+        restore-keys: ${{ steps.mix.outputs.prefix }}
 
     - name: Install dependencies
       if: inputs.deps == 'true'

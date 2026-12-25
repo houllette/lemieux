@@ -65,7 +65,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: coverage
           python: "true"
       - uses: ./.github/actions/test-shard
         with:
@@ -87,7 +86,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: coverage
           python: "true"
       - uses: ./.github/actions/test-shard
         with:
@@ -107,7 +105,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: coverage
           python: "true"
       - uses: actions/download-artifact@v8
         with:
@@ -205,16 +202,15 @@ jobs:
       - uses: ./.github/actions/setup
         id: setup
         with:
-          cache-key: plumbline
           python: "true"
       - name: Check dependency resolution
         run: git diff --exit-code -- mix.lock
       - uses: actions/cache@v6
         with:
           path: _build/plts
-          key: plt-${{ runner.os }}-${{ steps.setup.outputs.otp-version }}-${{ steps.setup.outputs.elixir-version }}-${{ hashFiles('mix.lock') }}
+          key: plt-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup.outputs.otp-version }}-${{ steps.setup.outputs.elixir-version }}-${{ hashFiles('mix.lock') }}
           restore-keys: |
-            plt-${{ runner.os }}-${{ steps.setup.outputs.otp-version }}-${{ steps.setup.outputs.elixir-version }}-
+            plt-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup.outputs.otp-version }}-${{ steps.setup.outputs.elixir-version }}-
       - uses: ./.github/actions/temper
         with:
           phase: restore
@@ -250,7 +246,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: test
+          cache-mode: save
       # Plumbline checks compilation, formatting, lock entries, Credo and
       # cycles. This stricter graph check rejects any connected reference.
       - name: Check for compile-time dependencies
@@ -274,7 +270,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: test
           python: "true"
       - uses: ./.github/actions/test-shard
         with:
@@ -294,7 +289,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: test
           python: "true"
       - uses: ./.github/actions/test-shard
         with:
@@ -313,7 +307,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: test
           python: "true"
       - name: Run multi-node suite
         run: mix test.distributed
@@ -328,7 +321,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: test
           python: "true"
       - name: Install bubblewrap and allow unprivileged user namespaces
         run: |
@@ -416,7 +408,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: learning-replay
           python: "true"
       - name: Prepare the isolated replay image
         run: |
@@ -457,6 +448,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           cache-key: floor
+          cache-mode: ${{ matrix.shard == 1 && 'save' || 'restore' }}
           otp-version: "28.5.0.7"
           elixir-version: "1.19.6"
           python: "true"
@@ -498,8 +490,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-        with:
-          cache-key: security
 
       - name: Audit for retired packages
         run: mix hex.audit
@@ -547,6 +537,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           project: test/package_consumer
+          cache-mode: save
           cache-key: package-${{ matrix.otp || 'pinned' }}
           otp-version: ${{ matrix.otp }}
           elixir-version: ${{ matrix.elixir }}
@@ -578,7 +569,7 @@ jobs:
           - {example: research, path: examples/extensions/research}
           - {example: review, path: examples/extensions/review}
           - {example: security, path: examples/extensions/security}
-          - {example: systemone_compaction, path: dist/lmx}
+          - {example: systemone_compaction}
           - {example: verifier, path: examples/extensions/verifier}
     steps:
       - uses: actions/checkout@v7
@@ -586,17 +577,25 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          project: ${{ matrix.path }}
+          project: ${{ matrix.path || '.' }}
+          cache-mode: ${{ matrix.path && 'save' || 'off' }}
           cache-key: example-${{ matrix.example }}
           deps: "false"
           python: "true"
       - name: Check the example against this checkout
+        if: matrix.path
         env:
           EXAMPLE: ${{ matrix.example }}
         run: scripts/check_example.sh "$EXAMPLE"
+      - uses: ./.github/actions/external-example
+        if: ${{ !matrix.path }}
+        with:
+          example: ${{ matrix.example }}
       - name: Check passive recall against its embedded graph
         if: matrix.example == 'capture'
-        run: scripts/check_example.sh relations_memory
+        uses: ./.github/actions/external-example
+        with:
+          example: relations_memory
 
   release-host:
     name: Standalone release host
@@ -612,6 +611,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           project: dist/lmx
+          cache-mode: save
           cache-key: release-host
 
       - name: Compile release host
@@ -636,7 +636,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: docs-links
+          cache-mode: "off"
           deps: "false"
       - name: Check relative links, anchors and links to private repositories
         run: elixir scripts/check_links.exs

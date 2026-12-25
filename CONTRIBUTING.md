@@ -476,6 +476,13 @@ git push --force-with-lease
 | Commit identities | a noreply address on every new commit |
 | Secret scan (full history) | gitleaks over every reachable commit, pull-request heads included |
 
+The pinned Linux jobs share a Mix build. Only **Compile, lint and docs**
+can save it. All readers can start cold and still resolve dependencies.
+Keep the platform, architecture, toolchain, Mix environment and project
+separate when adding a cache. Dialyzer stores its PLTs independently.
+The external examples fetch the pinned sources on every run and build
+their packages anew. Release jobs never restore these Mix caches.
+
 The shard planner assigns every test file once and balances the assignments
 using per-file Temper timings. The scheduled CI comparison checks ordinary
 shards against an unpartitioned run. It also checks three coverage shards

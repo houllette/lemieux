@@ -49,6 +49,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           project: dist/lmx
+          cache-mode: save
           cache-key: installed-extensions-${{ matrix.target }}
           python: "true"
           # Our terminal cache prefetcher supports macOS and Linux. Use

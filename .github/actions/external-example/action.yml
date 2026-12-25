@@ -1,0 +1,25 @@
+name: Check a pinned external example
+description: Fetch the reviewed source afresh and reuse only its Mix dependencies and libraries.
+inputs:
+  example:
+    description: External example name accepted by scripts/check_example.sh
+    required: true
+runs:
+  using: composite
+  steps:
+    # The checkout and lock are temporary. The script pins the source
+    # revisions. Never restore a different revision's build or the archive
+    # that the tutorial must produce from scratch.
+    - uses: actions/cache@v6
+      with:
+        path: |
+          ${{ runner.temp }}/lemieux-examples/${{ inputs.example }}/deps
+          ${{ runner.temp }}/lemieux-examples/${{ inputs.example }}/_build/test/lib
+          !${{ runner.temp }}/lemieux-examples/${{ inputs.example }}/_build/test/lib/*/.mix/.mix_test_failures
+        key: example-v1-${{ inputs.example }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.tool-versions', 'scripts/check_example.sh', 'mix.lock', 'mix.exs') }}
+    - name: Check ${{ inputs.example }}
+      shell: bash
+      env:
+        EXAMPLE: ${{ inputs.example }}
+        LEMIEUX_EXAMPLE_CACHE: ${{ runner.temp }}/lemieux-examples/${{ inputs.example }}
+      run: scripts/check_example.sh "$EXAMPLE"

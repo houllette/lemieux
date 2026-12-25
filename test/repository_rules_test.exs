@@ -4,6 +4,8 @@ defmodule RepositoryRulesTest do
   # Make workflow-only edits visible to mix test --stale.
   @external_resource ".github/rulesets/main.json"
   @external_resource ".github/rulesets/releases.json"
+  @external_resource ".github/actions/setup/action.yml"
+  @external_resource ".github/workflows/eval.yml"
   @external_resource ".github/workflows/ci.yml"
   @external_resource ".github/workflows/public-readiness.yml"
   @external_resource ".github/workflows/release.yml"
@@ -109,6 +111,31 @@ defmodule RepositoryRulesTest do
     assert hd(jobs["coverage"]["steps"])["env"]["COMPARE"] == trigger
     assert "coverage-comparison" in jobs["coverage"]["needs"]
     assert Enum.sort(jobs["coverage-comparison"]["needs"]) == ~w(coverage-serial coverage-shards)
+  end
+
+  test "one compiler populates the shared test build and releases never restore it" do
+    {:ok, setup} = YamlElixir.read_from_file(".github/actions/setup/action.yml")
+    defaults = Map.new(setup["inputs"], fn {key, input} -> {key, input["default"]} end)
+
+    users =
+      for name <- ~w(ci public-readiness eval release),
+          {id, job} <- workflow(name)["jobs"],
+          %{"uses" => "./.github/actions/setup"} = step <- job["steps"],
+          inputs = Map.merge(defaults, step["with"] || %{}),
+          inputs["project"] == ".",
+          inputs["cache-mode"] != "off",
+          into: %{} do
+        {{name, id}, {inputs["cache-key"], inputs["cache-mode"]}}
+      end
+
+    assert {group, "save"} = users[{"ci", "static"}]
+    assert [{"ci", "static"}] == for({job, {^group, "save"}} <- users, do: job)
+
+    for id <- ~w(ordinary plumbline learning-replay security coverage-shards) do
+      assert users[{"ci", id}] == {group, "restore"}
+    end
+
+    refute Enum.any?(users, fn {{name, _id}, _cache} -> name == "release" end)
   end
 
   test "sole-maintainer merges still require a pull request and resolved conversations" do
