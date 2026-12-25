@@ -37,34 +37,40 @@ defmodule Lemieux.Checkpoint.GitTest do
     File.write!(path, contents)
   end
 
-  # Git trusts an index entry's cached stat when the entry is older than the
-  # index file. These tests commit and rewrite a file within one second, then
-  # act in a later one: the state in which a copied index, stamped "now",
-  # made git take the rewritten file for the committed one.
-  defp commit_then_rewrite_in_the_same_second(work) do
-    millisecond = rem(System.os_time(:millisecond), 1000)
-    if millisecond > 300, do: Process.sleep(1000 - millisecond + 5)
+  # Git can use whole-second mtimes without ctime. Pin the cached stat
+  # and the in-place rewrite to the same second, even across a long pause.
+  @file_time DateTime.to_unix(~U[2020-01-01 00:00:00Z])
 
-    put(work, "config.exs", "port: 4000\n")
+  defp commit_then_rewrite(work, index_time) do
+    git(work, ["config", "core.trustctime", "false"])
+    git(work, ["config", "core.checkStat", "minimal"])
+    path = Path.join(work, "config.exs")
+    File.write!(path, "port: 4000\n")
+    File.touch!(path, @file_time)
     git(work, ["add", "-A"])
     git(work, ["commit", "-qm", "init"])
     tree = work |> git(["rev-parse", "HEAD^{tree}"]) |> String.trim()
 
-    # In place and the same size, so inode and size match the index entry.
-    put(work, "config.exs", "port: 4001\n")
-    Process.sleep(1_100)
+    File.write!(path, "port: 4001\n")
+    File.touch!(path, @file_time)
+    File.touch!(Path.join(work, ".git/index"), index_time)
     tree
   end
 
   test "restore writes a file rewritten in the second its index entry was made", %{work: work} do
-    tree = commit_then_rewrite_in_the_same_second(work)
+    # A newer index trusts the stale stat. Restore needs an empty index.
+    tree = commit_then_rewrite(work, @file_time + 1)
+    assert git(work, ["diff-files", "--", "config.exs"]) == ""
 
     assert Git.restore(work, tree, ["config.exs"]) == {:ok, %{}}
     assert File.read!(Path.join(work, "config.exs")) == "port: 4000\n"
   end
 
   test "a snapshot sees a file rewritten in the second its index entry was made", %{work: work} do
-    committed = commit_then_rewrite_in_the_same_second(work)
+    # Git checks the contents while the index is as old as the entry.
+    # A private copy stamped with the current time would hide this change.
+    committed = commit_then_rewrite(work, @file_time)
+    assert git(work, ["diff-files", "--", "config.exs"]) =~ "config.exs"
 
     assert {:ok, snapshot} = Git.snapshot(work)
     assert {:ok, [{:modified, "config.exs"}]} = Git.changed(work, committed, snapshot.tree)
