@@ -609,7 +609,9 @@ is the guide for using them. This section is the contract underneath.
   putting it back. What a file tool changes in it is saved and undone like
   any other change, and a file marked `-filter` is snapshotted like any
   other file. A submodule is kept as the commit the superproject records
-  for it.
+  for it. On Git versions that reject attribute selectors in `git add`,
+  the snapshot uses `git ls-files` to select the same paths and skips
+  entries outside a sparse checkout.
 - What could not be recorded is noted with the turn
   (`Lemieux.Checkpoint.mark_unrecorded/4`), so undo reports it rather than
   answering as if the turn did nothing: a command run outside a git
