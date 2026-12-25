@@ -1,7 +1,7 @@
 defmodule Lemieux.CLI.ProjectMemory.ProbeTest do
-  # These races run inside the real 100 ms limit. Do not pit them
-  # against the suite's concurrent filesystem and scheduler fixtures.
-  use ExUnit.Case, async: false
+  # These probes deliberately update a live journal inside a bounded query.
+  # Keep them off the file server while the large restart fixture rebuilds.
+  use ExUnit.Case, async: true, group: :project_memory_index
 
   alias Lemieux.CLI.ProjectMemory
   alias Lemieux.CLI.ProjectMemory.{Index, Vectors}
@@ -18,7 +18,7 @@ defmodule Lemieux.CLI.ProjectMemory.ProbeTest do
   setup %{tmp_dir: dir} do
     runtime = :"lmx_probe_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: runtime})
-    c = Fixture.workspace(dir, runtime)
+    c = Fixture.offline_workspace(dir, runtime)
     {:ok, _} = Storage.set({:project, c.dir}, "paper", "Use letter paper.", nil, 3600)
 
     {:ok, revision} =
@@ -66,12 +66,13 @@ defmodule Lemieux.CLI.ProjectMemory.ProbeTest do
     c: c,
     revision: revision
   } do
-    replace = fn ->
-      {:ok, operator} = ProjectMemory.operator(c.dir)
-      {:ok, other} = ProjectMemory.grant(operator, :operator)
-      attrs = %{id: "ink", supersedes: [revision]}
-      {:ok, _} = Episodes.put(other, attrs, [Source.source("Use indigo for press exports.", 2)])
-    end
+    # Only the correction needs to race the query. Give the second reader
+    # its own grant before the window opens, as a running terminal would.
+    {:ok, operator} = ProjectMemory.operator(c.dir)
+    {:ok, other} = ProjectMemory.grant(operator, :operator)
+    attrs = %{id: "ink", supersedes: [revision]}
+    correction = Source.source("Use indigo for press exports.", 2)
+    replace = fn -> {:ok, _} = Episodes.put(other, attrs, [correction]) end
 
     assert %{"outcome" => "stale"} = probe(c, replace)
     assert {:ok, 2} = Index.reconcile(c.encoder)

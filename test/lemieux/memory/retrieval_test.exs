@@ -5,13 +5,16 @@ defmodule Lemieux.Memory.RetrievalTest do
   alias Lemieux.{Entry, Harness, Memory, Store}
   alias Lemieux.Extensions.SourceMemory
   alias Lemieux.Providers.Scripted
+  alias LemieuxTest.MemoryBackend
   alias Standing.Retrieval
 
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
     start_supervised!({Lemieux.Supervisor, name: __MODULE__})
-    opts = [directory: dir, scope: {:project, "one"}]
+    report? = System.get_env("MEMORY_REPORT") == "1"
+    {storage, store} = stores(dir, report?)
+    opts = Keyword.put(storage, :scope, {:project, "one"})
     {:ok, m} = Memory.new(opts)
     first = save(m, "print.format", "Press exports use amber")
     save(m, "print.format", "Press exports use quartz", first["entry_id"])
@@ -33,7 +36,17 @@ defmodule Lemieux.Memory.RetrievalTest do
           ]
       )
 
-    %{m: m, reader: reader, store: Store.JSONL.new(Path.join(dir, "sessions"))}
+    %{m: m, reader: reader, store: store, report?: report?}
+  end
+
+  # The published comparison measures the file-backed stores. For the
+  # policy checks, a correction must land inside the sample's 500 ms
+  # lookup even when the file server is busy with other tests.
+  defp stores(dir, true), do: {[directory: dir], Store.JSONL.new(Path.join(dir, "sessions"))}
+
+  defp stores(_dir, false) do
+    {:ok, store} = Store.Memory.new()
+    {[backend: MemoryBackend.start!()], store}
   end
 
   test "compare a frozen question set with the same one-request answer policy", c do
@@ -42,6 +55,7 @@ defmodule Lemieux.Memory.RetrievalTest do
         for {question, expected} <- Retrieval.questions() do
           {result, [request]} = run(c, strategy, question, [&answer/1])
           r = receipt(result)
+          assert r["outcome"] in ["selected", "unqualified"], inspect({question, r})
           refute inspect(request.entries) =~ ~r/forbidden|remote|amber/
           actual = if result.text == "unknown", do: nil, else: result.text
 
@@ -53,7 +67,7 @@ defmodule Lemieux.Memory.RetrievalTest do
       false_hits = Enum.count(observations, &elem(&1, 1))
       method = if is_atom(strategy), do: strategy, else: :embedding
 
-      if System.get_env("MEMORY_REPORT") == "1" do
+      if c.report? do
         IO.puts(
           JSON.encode!(%{
             method: method,
@@ -75,17 +89,18 @@ defmodule Lemieux.Memory.RetrievalTest do
     parent = self()
 
     embed = fn texts ->
-      send(parent, {:seen, texts})
       {:ok, [row]} = Memory.recall(c.m, ["print.format"])
-      save(c.m, "print.format", "New decision", row["entry_id"])
+      replacement = save(c.m, "print.format", "New decision", row["entry_id"])
+      send(parent, {:corrected, texts, replacement["entry_id"]})
       Retrieval.concepts(texts)
     end
 
     {result, [_]} = run(c, {:embedding, "v1", embed}, "publish proofs", [&answer/1])
-    assert_receive {:seen, texts}
+    assert_received {:corrected, texts, id}
+    assert {:ok, [%{"entry_id" => ^id}]} = Memory.recall(c.reader, ["print.format"])
     refute inspect(texts) =~ ~r/forbidden|remote|amber/
     assert result.text == "unknown"
-    assert receipt(result)["outcome"] == "stale"
+    assert %{"outcome" => "stale", "added_bytes" => 0} = receipt(result)
   end
 
   test "abstain on ambiguity, provider failure, interrupted indexing or deletion", c do
@@ -105,6 +120,7 @@ defmodule Lemieux.Memory.RetrievalTest do
     {result, [_]} =
       run(c, {:embedding, "v1", &Retrieval.concepts/1}, "publish proofs", [&answer/1])
 
+    assert receipt(result)["outcome"] == "unqualified"
     assert result.text == "unknown"
   end
 
@@ -120,8 +136,8 @@ defmodule Lemieux.Memory.RetrievalTest do
     {result, [_, _]} =
       run(c, {:embedding, "v1", embed}, "publish proofs", [Scripted.stream_timeout(), &answer/1])
 
-    assert_receive :batch
-    refute_receive :batch, 30
+    assert_received :batch
+    refute_received :batch
     assert result.text == "quartz"
     assert receipt(result)["outcome"] == "reused"
   end

@@ -1,11 +1,16 @@
 defmodule Lemieux.CheckpointTest do
   use ExUnit.Case, async: true
+  import LemieuxTest.GitFixture, only: [git: 2]
 
   alias Lemieux.Checkpoint
   alias Lemieux.Checkpoint.Git
   alias Lemieux.Checkpoint.Store
 
   @moduletag :tmp_dir
+
+  setup_all do
+    LemieuxTest.GitFixture.seed(%{"tracked.txt" => "v0\n", ".gitignore" => "ignored/\n"})
+  end
 
   setup %{tmp_dir: tmp_dir} do
     work = Path.join(tmp_dir, "work")
@@ -37,25 +42,6 @@ defmodule Lemieux.CheckpointTest do
     :ok = Checkpoint.capture(store, ctx, name, tool: "write")
     put(ctx.cwd, name, contents)
     :ok = Checkpoint.record_after(store, ctx, name)
-  end
-
-  defp git(work, args) do
-    {output, 0} =
-      System.cmd(
-        "git",
-        [
-          "-c",
-          "user.name=t",
-          "-c",
-          "user.email=t@example.com",
-          "-c",
-          "commit.gpgsign=false" | args
-        ],
-        cd: work,
-        stderr_to_stdout: true
-      )
-
-    output
   end
 
   test "undo restores a changed file and deletes a created one", %{
@@ -224,12 +210,8 @@ defmodule Lemieux.CheckpointTest do
   end
 
   describe "git snapshots" do
-    setup %{work: work} do
-      git(work, ["init", "-q"])
-      put(work, "tracked.txt", "v0\n")
-      put(work, ".gitignore", "ignored/\n")
-      git(work, ["add", "-A"])
-      git(work, ["commit", "-qm", "init"])
+    setup ctx do
+      work = LemieuxTest.GitFixture.checkout(ctx, "work")
       put(work, "staged.txt", "staged\n")
       git(work, ["add", "staged.txt"])
       :ok

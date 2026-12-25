@@ -4,11 +4,12 @@ import select
 import sys
 
 pid = int(sys.argv[1])
+timeout = int(sys.argv[2]) / 1000
 try:
     if hasattr(os, "pidfd_open"):
         descriptor = os.pidfd_open(pid)
         try:
-            ready, _, _ = select.select([descriptor], [], [], 2)
+            ready, _, _ = select.select([descriptor], [], [], timeout)
         finally:
             os.close(descriptor)
     else:
@@ -17,11 +18,10 @@ try:
             event = select.kevent(pid, filter=select.KQ_FILTER_PROC,
                                   flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
                                   fflags=select.KQ_NOTE_EXIT)
-            ready = queue.control([event], 1, 2)
+            ready = queue.control([event], 1, timeout)
         finally:
             queue.close()
 except ProcessLookupError:
     ready = True
 
-if not ready:
-    sys.exit("process %s is still running" % pid)
+print("exited" if ready else "running")

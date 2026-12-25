@@ -53,7 +53,7 @@ defmodule Lemieux.JobsTest do
     @impl true
     def append(state, id, entries) do
       if Enum.any?(entries, &(&1.type == Map.get(state, :pause_type, :tool_result))) do
-        send(state.owner, {:before_result_append, self()})
+        send(state.owner, {:before_append, self()})
 
         receive do
           :persist -> :ok
@@ -64,7 +64,20 @@ defmodule Lemieux.JobsTest do
     end
 
     @impl true
-    def read(state, id), do: Lemieux.Store.read(state.store, id)
+    def read(state, id) do
+      result = Lemieux.Store.read(state.store, id)
+
+      # Only the manager's read after session startup decides whether to
+      # submit the intent. The startup reads can also find no transcript.
+      with {:error, :not_found} <- result,
+           %{runtime: runtime} <- state,
+           {:ok, writer} when writer != self() <- Lemieux.session(runtime, id) do
+        send(state.owner, {:missing_transcript, self(), id, writer})
+      end
+
+      result
+    end
+
     @impl true
     def list_sessions(state), do: Lemieux.Store.list_sessions(state.store)
     @impl true
@@ -109,8 +122,7 @@ defmodule Lemieux.JobsTest do
         journal: context.journal,
         store: context.store,
         factory: factory,
-        authorize: authorize,
-        poll_ms: 10
+        authorize: authorize
       ]
       |> Keyword.merge(extra)
     )
@@ -126,13 +138,36 @@ defmodule Lemieux.JobsTest do
     assert_receive {:DOWN, ^root, :process, ^session, _reason}
   end
 
+  # The journal may return a short page. Keep the real filesystem, ordering
+  # and locks, but cross several page boundaries with a handful of jobs.
+  defmodule ShortPages do
+    @behaviour Journal
+
+    @impl true
+    def scan(journal, "job-", cursor, 100), do: Journal.scan(journal, "job-", cursor, 2)
+
+    @impl true
+    defdelegate read(journal, key), to: Journal
+    @impl true
+    defdelegate write(journal, key, revision, value), to: Journal
+    @impl true
+    defdelegate lock(journal, key), to: Journal
+    @impl true
+    defdelegate unlock(journal, key, token), to: Journal
+  end
+
+  defp short_pages(context, ids) do
+    for id <- ids, do: historical_job(context, id)
+    %{context | journal: {ShortPages, context.journal}}
+  end
+
   defp historical_job(context, id) do
     job = %{"version" => 1, "status" => "completed", "id" => id, "sessions" => ["s" <> id]}
     {:ok, _} = Journal.write(context.journal, "job-" <> id, 0, job)
   end
 
   test "denied first and middle pages do not hide later readable jobs", context do
-    for i <- 1..302, do: historical_job(context, String.pad_leading(to_string(i), 3, "0"))
+    context = short_pages(context, ~w(1 2 3 4 5 6 7 8))
 
     policy = fn
       :list, _, _ -> :ok
@@ -140,17 +175,17 @@ defmodule Lemieux.JobsTest do
     end
 
     {:ok, manager} = host(context, Scripted.new([]), authorize: policy)
-    assert {:ok, [%{"id" => "101"}]} = Jobs.list(manager, nil, ["101", "302"])
-    assert {:ok, [%{"id" => "302"}]} = Jobs.list(manager, "101", ["101", "302"])
-    assert {:ok, [%{"id" => "301"}]} = Jobs.list(manager, "101", ["301"])
-    assert {:ok, []} = Jobs.list(manager, "302", ["302"])
+    assert {:ok, [%{"id" => "3"}]} = Jobs.list(manager, nil, ["3", "8"])
+    assert {:ok, [%{"id" => "8"}]} = Jobs.list(manager, "3", ["3", "8"])
+    assert {:ok, [%{"id" => "7"}]} = Jobs.list(manager, "3", ["7"])
+    assert {:ok, []} = Jobs.list(manager, "8", ["8"])
     assert {:ok, []} = Jobs.list(manager, nil, [])
     GenServer.stop(manager)
   end
 
   test "a denied page yields to another request and rechecks authorization before continuing",
        context do
-    for i <- 100..200, do: historical_job(context, to_string(i))
+    context = short_pages(context, ~w(1 2 3))
     owner = self()
     revoked = :atomics.new(1, [])
 
@@ -161,14 +196,14 @@ defmodule Lemieux.JobsTest do
       :read, _, :admin ->
         :atomics.put(revoked, 1, 1)
 
-      :read, %{"id" => "199"}, :reader ->
+      :read, %{"id" => "2"}, :reader ->
         send(owner, :end_of_page)
 
         receive do
           :resume -> {:error, :denied}
         end
 
-      :read, %{"id" => "200"}, :reader ->
+      :read, %{"id" => "3"}, :reader ->
         :ok
 
       :read, _, :reader ->
@@ -178,9 +213,9 @@ defmodule Lemieux.JobsTest do
     {:ok, manager} = host(context, Scripted.new([]), authorize: policy)
     listing = Task.async(fn -> Jobs.list(manager, nil, :reader) end)
     assert_receive :end_of_page
-    request = :gen_server.send_request(manager, {:get, "200", :admin})
+    request = :gen_server.send_request(manager, {:get, "3", :admin})
     send(manager, :resume)
-    assert {:reply, {:ok, %{"id" => "200"}}} = :gen_server.receive_response(request, :infinity)
+    assert {:reply, {:ok, %{"id" => "3"}}} = :gen_server.receive_response(request, :infinity)
     assert {:error, :revoked} = Task.await(listing)
     GenServer.stop(manager)
   end
@@ -620,7 +655,7 @@ defmodule Lemieux.JobsTest do
     id = job["id"]
     {:ok, _job} = Jobs.attach(manager, id, self(), :owner)
     assert_receive {:entered, _task}
-    assert_receive {:before_result_append, session}
+    assert_receive {:before_append, session}
     {:ok, effects} = Jobs.effects(manager, id, nil, :owner)
 
     assert Enum.any?(
@@ -810,7 +845,7 @@ defmodule Lemieux.JobsTest do
     {:ok, job} = Jobs.submit(manager, intent(context), :owner)
     id = job["id"]
     {:ok, _job} = Jobs.attach(manager, id, self(), :owner)
-    assert_receive {:before_result_append, session}
+    assert_receive {:before_append, session}
     Process.exit(session, :kill)
     assert_receive {:lemieux_job, ^id, {:status, %{"status" => "interrupted"}}}
     GenServer.stop(manager)
@@ -847,20 +882,43 @@ defmodule Lemieux.JobsTest do
     Process.unlink(manager)
     Process.exit(manager, :kill)
     assert_receive {:DOWN, ^monitor, :process, ^preparation, _reason}
+
+    # The new session can persist its header before recovery checks for
+    # a prompt. Hold that first append until the manager sees the missing
+    # transcript, then let the real store persist the whole turn.
+    storage = %{
+      owner: owner,
+      store: context.store,
+      pause_type: :session,
+      runtime: context.runtime
+    }
+
     fresh = Scripted.new([Scripted.complete("started from intent")])
-    {:ok, rebuilt} = host(context, fresh)
+    {:ok, rebuilt} = host(%{context | store: {PausedStore, storage}}, fresh)
     id = job["id"]
     {:ok, restored} = Jobs.attach(rebuilt, id, self(), :owner)
+    session = job["session_id"]
     assert restored["status"] == "interrupted"
     assert restored["budget"] == nil
+    assert {:error, :not_found} = Store.read(context.store, session)
     assert :ok = Jobs.recover(rebuilt, id, :owner)
-    assert_receive {:lemieux_job, ^id, {:status, %{"status" => "completed"}}}
-    [request] = Scripted.requests(fresh)
 
-    assert Enum.any?(
-             request.entries,
-             &(&1.type == :user and &1.payload["text"] == "fix the fixture")
-           )
+    assert_receive {:before_append, writer}
+    assert_receive {:missing_transcript, ^rebuilt, ^session, ^writer}
+    send(writer, :persist)
+
+    # Recovery has to start a real request for the original session before
+    # it can record the result. Observe those two durable steps separately.
+    assert_receive {:lemieux_job, ^id, {:session, ^session, {:entry, %Entry{type: :request}}}}
+
+    assert_receive {:lemieux_job, ^id,
+                    {:status,
+                     %{"status" => "completed", "result" => %{"text" => "started from intent"}}}}
+
+    assert [request] = Scripted.requests(fresh)
+
+    assert [%Entry{payload: %{"text" => "fix the fixture"}}] =
+             Enum.filter(request.entries, &(&1.type == :user))
 
     GenServer.stop(rebuilt)
   end

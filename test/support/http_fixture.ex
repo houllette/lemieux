@@ -16,7 +16,10 @@ defmodule LemieuxTest.HTTPFixture do
   defp serve(_listener, _handler, 0), do: :ok
 
   defp serve(listener, handler, remaining) do
-    with {:ok, socket} <- :gen_tcp.accept(listener, 10_000) do
+    # The test owns the listener. Its exit or an explicit close wakes accept.
+    # A timer can retire the server while a slow client is still starting,
+    # leaving it connected to a listening socket with nobody to answer.
+    with {:ok, socket} <- :gen_tcp.accept(listener) do
       {head, rest} = read_head(socket, "")
       headers = headers(head)
       body = read_body(socket, rest, String.to_integer(headers["content-length"] || "0"))

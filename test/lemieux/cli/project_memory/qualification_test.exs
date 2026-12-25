@@ -34,7 +34,7 @@ defmodule Lemieux.CLI.ProjectMemory.QualificationTest do
 
     for arm <- ["words", "aliases", "hashed"] do
       {options, counters} = Qualification.instrument(arm, &RecallEvaluation.hashed/1)
-      c = RecallFixtures.workspace(Path.join(tmp, arm), runtime, options)
+      c = RecallFixtures.offline_workspace(Path.join(tmp, arm), runtime, options)
       result = Qualification.run(c, project, arm, counters)
       [exact, reviewed, none] = result.cases
       saved = result |> Qualification.pack() |> JSON.encode!() |> JSON.decode!()
@@ -45,10 +45,13 @@ defmodule Lemieux.CLI.ProjectMemory.QualificationTest do
       end
 
       assert exact.rank == 1
+      assert exact.outcome == "selected"
       assert exact.delivery == :correct
       assert exact.bytes > 0
       assert exact.delivered == "ink.stock"
       assert reviewed.rank == if(arm == "words", do: nil, else: 1)
+      assert reviewed.delivery == if(arm == "words", do: :miss, else: :correct)
+      assert none.outcome == if(arm == "hashed", do: "miss", else: "unqualified")
       assert none.delivery == :abstain
       assert none.bytes == 0
       assert is_nil(none.delivered)
@@ -60,6 +63,7 @@ defmodule Lemieux.CLI.ProjectMemory.QualificationTest do
         assert result.build.storage_bytes > 0
         assert result.searches.queries == 2
         assert exact.semantic == nil
+        assert none.semantic == "miss"
       else
         assert result.build.documents == 0
         assert result.build.storage_bytes == 0

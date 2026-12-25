@@ -8,11 +8,10 @@ defmodule Lemieux.Extensions.Continuity.EpisodeToolTest do
   alias Lemieux.Memory.Episodes
   alias Lemieux.Providers.Scripted
 
-  @moduletag :tmp_dir
   @secret "private neighbor"
   @query "export procedure"
 
-  setup :setup_host
+  setup :setup_memory_host
 
   setup c do
     server = start_supervised!({Episodes.Local, scope: c.scope})
@@ -72,7 +71,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeToolTest do
     assert_received {:query, "shipping workflow"}
     assert_received {:docs, ["step one", long]}
     assert long == c.long
-    refute_receive {:query, _}, 20
+    refute_received {:query, _}
   end
 
   test "read-only tools expand the exact long quote with no new user authority", c do
@@ -96,7 +95,8 @@ defmodule Lemieux.Extensions.Continuity.EpisodeToolTest do
     assert input(last) =~ "blue seal"
     refute input(last) =~ @secret
     assert [search, fetch] = results(reader)
-    refute search.payload["error"] || fetch.payload["error"]
+    assert %{"call_id" => "one", "error" => false} = search.payload
+    assert %{"call_id" => "two", "error" => false} = fetch.payload
     assert %{"matches" => [pin]} = JSON.decode!(search.payload["output"])
     assert pin == c.pin
     assert %{"matches" => [row]} = JSON.decode!(fetch.payload["output"])
@@ -230,6 +230,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeToolTest do
     policy = [
       authorize: fn id -> {:ok, id, "epoch", nil} end,
       episodes: episodes,
+      timeout_ms: 5_000,
       max_bytes: Keyword.get(opts, :max_bytes, 8192)
     ]
 

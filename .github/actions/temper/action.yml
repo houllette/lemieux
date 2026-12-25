@@ -21,17 +21,19 @@ runs:
         restore-keys: |
           temper-v1-${{ github.workflow }}-${{ github.job }}-${{ inputs.lane }}-${{ runner.os }}-${{ hashFiles('.tool-versions', 'mix.lock', '.github/workflows/*.yml') }}-${{ github.ref }}-
 
-    - name: Bound history retention
-      if: ${{ always() && inputs.phase == 'report' }}
-      shell: bash
-      run: mix temper.clean --older-than 14 --keep-shas 10
-
+    # Cleaning rewrites history even when nothing expires. Check freshness
+    # first so a missing formatter cannot look like a newly recorded run.
     - name: Check recording setup
       if: ${{ always() && inputs.phase == 'report' }}
       shell: bash
       run: |
         mkdir -p .temper
         mix temper.doctor | tee .temper/doctor.txt
+
+    - name: Bound history retention
+      if: ${{ always() && inputs.phase == 'report' }}
+      shell: bash
+      run: mix temper.clean --older-than 14 --keep-shas 10
 
     - name: Report flake evidence
       if: ${{ always() && inputs.phase == 'report' }}

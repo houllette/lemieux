@@ -139,16 +139,24 @@ defmodule Lemieux.CLI.SavedPluginsTest do
 
   test "a resumed session that started bare stays bare", ctx do
     first = Scripted.new([[{:done, :stop}]])
-    lmx(["run", "--bare", "--config", ctx.config, "first"], ctx, first)
-    assert [%{system: started}] = Scripted.requests(first)
-    refute started =~ "Project rule."
+    result = lmx(["run", "--bare", "--config", ctx.config, "first"], ctx, first)
+    assert result.status == :ok, result.stderr
 
     assert {:ok, [session]} = Store.list_sessions(ctx.store)
     resumed = Scripted.new([[{:done, :stop}]])
     result = lmx(["run", "--resume", session, "--config", ctx.config, "again"], ctx, resumed)
 
     assert result.status == :ok, result.stderr
-    assert [%{system: ^started}] = Scripted.requests(resumed)
+
+    # The environment is refreshed on resume. Git status can succeed after
+    # timing out at startup without changing which workspace was loaded.
+    for provider <- [first, resumed] do
+      assert [%{system: system, tools: tools}] = Scripted.requests(provider)
+      refute system =~ "Project rule."
+      refute system =~ "review-kit:review"
+      refute system =~ "<!-- lmx-workspace-context:start -->"
+      refute "skill" in Enum.map(tools, &Lemieux.Tool.name/1)
+    end
   end
 
   test "a plugin typed on a bare command line is still refused", ctx do

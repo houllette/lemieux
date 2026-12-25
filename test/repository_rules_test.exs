@@ -1,6 +1,15 @@
 defmodule RepositoryRulesTest do
   use ExUnit.Case, async: true
 
+  # Make workflow-only edits visible to mix test --stale.
+  @external_resource ".github/rulesets/main.json"
+  @external_resource ".github/rulesets/releases.json"
+  @external_resource ".github/actions/setup/action.yml"
+  @external_resource ".github/workflows/eval.yml"
+  @external_resource ".github/workflows/ci.yml"
+  @external_resource ".github/workflows/public-readiness.yml"
+  @external_resource ".github/workflows/release.yml"
+
   @observations %{"ci" => ~w(observe-source-reuse)}
 
   test "the protected branch requires the terminal gates for CI and public readiness" do
@@ -32,8 +41,101 @@ defmodule RepositoryRulesTest do
 
     job = Map.fetch!(jobs, "plumbline")
     refute job["if"]
-    assert Enum.any?(job["steps"], &(&1["run"] == "mix quality"))
     assert Enum.any?(job["steps"], &String.contains?(&1["run"] || "", "PLUMBLINE_BASE_LOCK"))
+  end
+
+  test "the required coverage and Dialyzer checks consume one Plumbline measurement" do
+    jobs = workflow("ci")["jobs"]
+
+    # Count task invocations across all steps, including the local aliases
+    # that run the whole gate. The other direct runs exercise a specific
+    # environment or the standalone host. test.coverage only joins exports.
+    tasks = ~w(ci precommit precommit.full quality plumbline.ci dialyzer
+               test test.fast test.full test.cover test.distributed)
+
+    runs =
+      for {id, job} <- jobs,
+          %{"run" => script} <- job["steps"],
+          [_, task] <- Regex.scan(~r/\bmix\s+([\w.]+)/, script),
+          task in tasks,
+          do: {id, task}
+
+    assert Enum.sort(runs) == [
+             {"distributed", "test.distributed"},
+             {"learning-replay", "test"},
+             {"plumbline", "quality"},
+             {"release-host", "test"},
+             {"sandbox", "test"}
+           ]
+
+    measurement = jobs["plumbline"]
+    assert Enum.any?(measurement["steps"], &(&1["with"]["name"] == "coverage-report"))
+    quality = Enum.find(measurement["steps"], &(&1["id"] == "quality"))
+    assert quality["run"] =~ ~s(LEMIEUX_QUALITY_OUTPUT="$GITHUB_OUTPUT" mix quality)
+    assert quality["run"] =~ ~s(test_shards.py inventory "$history" cover/cases.json)
+
+    for output <- ~w(coverage floor dialyzer) do
+      assert measurement["outputs"][output] == "${{ steps.quality.outputs.#{output} }}"
+    end
+
+    for {id, variable} <- [{"coverage", "MEASURED"}, {"dialyzer", "EXIT_CODE"}] do
+      job = Map.fetch!(jobs, id)
+      assert "plumbline" in List.wrap(job["needs"])
+      assert job["if"] =~ "!cancelled()"
+      assert [step] = job["steps"]
+
+      assert step["env"]["QUALITY"] == "${{ needs.plumbline.result }}"
+      assert step["env"][variable] == "${{ needs.plumbline.outputs.#{id} }}"
+    end
+
+    # Keep a cold, same-seed comparison available without paying for a
+    # second instrumented suite on every push.
+    trigger = jobs["ordinary-serial"]["if"]
+    assert trigger =~ "serial_comparison"
+
+    shards =
+      for {id, job} <- jobs,
+          %{"uses" => "./.github/actions/test-shard", "with" => %{"mode" => mode}} <-
+            job["steps"],
+          do: {id, mode, job["if"]}
+
+    assert Enum.sort(shards) == [
+             {"coverage-serial", "coverage", trigger},
+             {"coverage-shards", "coverage", trigger},
+             {"floor-shards", "ordinary", nil},
+             {"ordinary", "ordinary", nil},
+             {"ordinary-serial", "ordinary", trigger}
+           ]
+
+    assert jobs["coverage-serial"]["env"]["LEMIEUX_COLD_PORTABLE_CONSUMER"] == "1"
+    assert hd(jobs["coverage"]["steps"])["env"]["COMPARE"] == trigger
+    assert "coverage-comparison" in jobs["coverage"]["needs"]
+    assert Enum.sort(jobs["coverage-comparison"]["needs"]) == ~w(coverage-serial coverage-shards)
+  end
+
+  test "one compiler populates the shared test build and releases never restore it" do
+    {:ok, setup} = YamlElixir.read_from_file(".github/actions/setup/action.yml")
+    defaults = Map.new(setup["inputs"], fn {key, input} -> {key, input["default"]} end)
+
+    users =
+      for name <- ~w(ci public-readiness eval release),
+          {id, job} <- workflow(name)["jobs"],
+          %{"uses" => "./.github/actions/setup"} = step <- job["steps"],
+          inputs = Map.merge(defaults, step["with"] || %{}),
+          inputs["project"] == ".",
+          inputs["cache-mode"] != "off",
+          into: %{} do
+        {{name, id}, {inputs["cache-key"], inputs["cache-mode"]}}
+      end
+
+    assert {group, "save"} = users[{"ci", "static"}]
+    assert [{"ci", "static"}] == for({job, {^group, "save"}} <- users, do: job)
+
+    for id <- ~w(ordinary plumbline learning-replay security coverage-shards) do
+      assert users[{"ci", id}] == {group, "restore"}
+    end
+
+    refute Enum.any?(users, fn {{name, _id}, _cache} -> name == "release" end)
   end
 
   test "sole-maintainer merges still require a pull request and resolved conversations" do

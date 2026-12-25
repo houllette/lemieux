@@ -147,7 +147,13 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
     if Bitwise.band(mode, 0o077) == 0, do: :ok, else: {:error, :private_directory_required}
   end
 
-  defp check_directory({:error, :enoent}, dir, true) do
+  defp check_directory({:error, :enoent}, dir, true), do: initialize_directory(dir)
+  defp check_directory({:error, reason}, _dir, _create?), do: {:error, reason}
+  defp check_directory(_other, _dir, _create?), do: {:error, :unsafe_memory_directory}
+
+  @doc "Publishes a private store after directory/2 has checked the path and found it absent."
+  @spec initialize_directory(directory :: Path.t()) :: :ok | {:error, term()}
+  def initialize_directory(dir) do
     # Publish an already-private directory. A simultaneous first write in
     # another VM must never see an empty, umask-created 0755 directory
     # between mkdir and chmod and mistake it for a shared store.
@@ -161,9 +167,6 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
       end
     end
   end
-
-  defp check_directory({:error, reason}, _dir, _create?), do: {:error, reason}
-  defp check_directory(_other, _dir, _create?), do: {:error, :unsafe_memory_directory}
 
   defp publish_directory(temp, dir) do
     case File.rename(temp, dir) do

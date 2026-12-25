@@ -6,11 +6,12 @@ defmodule Lemieux.TUI.TaskPanelTest do
   alias Lemieux.CLI.{Options, Runtime, Tasks}
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
+  alias Lemieux.Store.Memory
   alias Lemieux.TUI
   alias Lemieux.TUI.TaskPanel
   alias Lemieux.TUI.Theme
   alias Lemieux.TUI.Transcript
+  alias LemieuxTest.ScriptedEnvironment
   @moduletag :tmp_dir
 
   defmodule Source do
@@ -35,7 +36,7 @@ defmodule Lemieux.TUI.TaskPanelTest do
   setup %{tmp_dir: dir} do
     runtime = :"task_panel_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: runtime})
-    # This fixture exercises the task UI, not automatic sandbox approval.
+
     {:ok, options} =
       Options.parse([
         "--config",
@@ -47,6 +48,29 @@ defmodule Lemieux.TUI.TaskPanelTest do
         "--no-sandbox"
       ])
 
+    {:ok, store} = Memory.new()
+    %{dir: dir, runtime: runtime, options: options, store: store}
+  end
+
+  setup :start_command
+
+  defp start_command(%{empty_tasks: true}), do: :ok
+
+  defp start_command(ctx) do
+    # Use the real background task, watcher and session. The worker asks
+    # for its next event only after the task has accepted the first bytes.
+    owner = self()
+
+    events =
+      Stream.map([:output, :hold], fn
+        :output ->
+          {:data, "READY"}
+
+        :hold ->
+          send(owner, {:output_accepted, self()})
+          Process.sleep(:infinity)
+      end)
+
     provider =
       Scripted.new([
         Scripted.tool_call("start", "bash", %{
@@ -57,26 +81,22 @@ defmodule Lemieux.TUI.TaskPanelTest do
       ])
 
     {:ok, session} =
-      Runtime.start_session(options,
-        supervisor: runtime,
+      Runtime.start_session(ctx.options,
+        supervisor: ctx.runtime,
         provider: provider,
-        cwd: dir,
-        store: JSONL.new(Path.join(dir, "sessions"))
+        cwd: ctx.dir,
+        environment: {ScriptedEnvironment, events},
+        store: ctx.store
       )
 
     :ok = Session.prompt(session, "Start the fixture.")
-    assert_receive {:lemieux, _, {:finished, :stop}}
+    id = Session.id(session)
+    assert_receive {:lemieux, ^id, {:finished, :stop}}
+    assert_receive {:output_accepted, worker}
     assert {:ok, %{rows: [%{running?: true, watching?: true}]}} = Tasks.snapshot(session)
-    state = tui(session: session, id: Session.id(session), cwd: dir) |> type("keep this draft")
+    state = tui(session: session, id: id, cwd: ctx.dir) |> type("keep this draft")
 
-    %{
-      state: state,
-      session: session,
-      provider: provider,
-      runtime: runtime,
-      options: options,
-      dir: dir
-    }
+    %{state: state, session: session, provider: provider, worker: worker}
   end
 
   defp click(state, label) do
@@ -101,6 +121,7 @@ defmodule Lemieux.TUI.TaskPanelTest do
     assert hd(TaskPanel.cache(state).rows).status == "cancelled"
   end
 
+  @tag :empty_tasks
   test "native form registration observes an external run without a model turn", ctx do
     provider = Scripted.new([Scripted.complete("The deployment completed.")])
 
@@ -111,7 +132,7 @@ defmodule Lemieux.TUI.TaskPanelTest do
         cwd: ctx.dir,
         state_dir: nil,
         watch_sources: %{"deployment" => {Source, self()}},
-        store: JSONL.new(Path.join(ctx.dir, "sessions"))
+        store: ctx.store
       )
 
     id = Session.id(session)
@@ -146,15 +167,7 @@ defmodule Lemieux.TUI.TaskPanelTest do
   end
 
   test "Stop task stays first and clickable in a compact viewport", ctx do
-    [task] = Lemieux.Background.list(ctx.runtime, Session.id(ctx.session))
-
-    [{pid, _}] =
-      Registry.lookup(
-        Lemieux.Supervisor.background_registry(ctx.runtime),
-        {Session.id(ctx.session), task.id}
-      )
-
-    assert :ok = LemieuxTest.Sync.state(pid, &(&1.output_bytes > 0))
+    monitor = Process.monitor(ctx.worker)
     state = ctx.state |> press("f6") |> loaded()
     state = %{state | terminal: %{state.terminal | width: 24, height: 10}}
 
@@ -174,6 +187,7 @@ defmodule Lemieux.TUI.TaskPanelTest do
     stopped = updated(stopping)
     assert stopped.modal.notice =~ "Stop requested"
     assert hd(TaskPanel.cache(stopped).rows).status == "cancelled"
+    assert_receive {:DOWN, ^monitor, :process, _, :killed}
     assert TaskPanel.cache(stopped).detail.logs =~ "READY"
     assert length(Scripted.requests(ctx.provider)) == 2
   end
@@ -295,6 +309,7 @@ defmodule Lemieux.TUI.TaskPanelTest do
     assert length(Scripted.requests(ctx.provider)) == 2
   end
 
+  @tag :empty_tasks
   test "empty Active and History frames stay identical throughout periodic refreshes", ctx do
     provider = Scripted.new([])
 
@@ -303,7 +318,7 @@ defmodule Lemieux.TUI.TaskPanelTest do
         supervisor: ctx.runtime,
         provider: provider,
         cwd: ctx.dir,
-        store: JSONL.new(Path.join(ctx.dir, "empty-sessions"))
+        store: ctx.store
       )
 
     state = tui(session: session, id: Session.id(session)) |> press("f6")
@@ -328,8 +343,6 @@ defmodule Lemieux.TUI.TaskPanelTest do
     end
 
     assert Scripted.requests(provider) == []
-    {:ok, %{rows: [fixture]}} = Tasks.snapshot(ctx.session)
-    assert :ok = Tasks.action(ctx.session, fixture.id, :cancel)
   end
 
   test "a rebound Tasks shortcut toggles the tray and releases Shift+Up to transcript scrolling",
@@ -394,8 +407,10 @@ defmodule Lemieux.TUI.TaskPanelTest do
     state = state |> press("y") |> updated()
     assert hd(TaskPanel.cache(state).rows).status == "cancelled"
     refute hd(TaskPanel.cache(state).rows).watching?
+    assert TaskPanel.cache(state).detail.logs == "READY"
     state = state |> press("x") |> press("y") |> updated()
     assert TaskPanel.cache(state).detail.logs == ""
+    assert screen(state) =~ "No output."
     assert length(Scripted.requests(ctx.provider)) == 2
   end
 

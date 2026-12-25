@@ -9,16 +9,47 @@ defmodule LemieuxTest.RecallFixtures do
 
   @spec workspace(tmp :: Path.t(), runtime :: atom(), options :: keyword()) :: map()
   def workspace(tmp, runtime, opts \\ []) do
+    store = Store.JSONL.new(Path.join(tmp, "sessions"))
+    build(tmp, runtime, opts, [], store: store)
+  end
+
+  # Building the environment prompt and delegation snapshot launches
+  # five Git commands for every question, even in an empty fixture repo.
+  # Keep those extensions out of offline tests. Measurement scripts use
+  # workspace/3 with the original CLI settings.
+  @spec offline_workspace(tmp :: Path.t(), runtime :: atom(), options :: keyword()) :: map()
+  def offline_workspace(tmp, runtime, opts \\ []) do
+    opts = Keyword.put(opts, :disabled_extensions, ~w(environment_context delegation))
+
+    if opts[:default_timeouts] do
+      workspace(tmp, runtime, opts)
+    else
+      # The project journal and index stay on disk. Keep the independent
+      # transcripts in memory and give suspended probes time to resume.
+      {:ok, store} = Store.Memory.new()
+      flags = ["--memory-timeout-ms", "10000"]
+      build(tmp, runtime, opts, flags, store: store, memory_probe_timeout_ms: 5_000)
+    end
+  end
+
+  defp build(tmp, runtime, opts, flags, host_opts) do
     path = Path.join(tmp, "personal.json")
     work = Path.join(tmp, "repo")
     File.mkdir_p!(Path.join(work, ".git"))
     model = Keyword.get(opts, :model, "fixture:local")
     mode = Keyword.get(opts, :mode, "auto")
     settings = %{"model" => model, "mode" => mode, "provider" => "ollama"}
-    config = if mode, do: %{"memory_search" => settings}, else: %{}
-    File.write!(path, JSON.encode!(Map.put(config, "capture", false)))
+    config = %{"capture" => false}
+
+    config =
+      if disabled = opts[:disabled_extensions],
+        do: Map.put(config, "disabled_extensions", disabled),
+        else: config
+
+    config = if mode, do: Map.put(config, "memory_search", settings), else: config
+    File.write!(path, JSON.encode!(config))
     {:ok, config} = Config.load(path)
-    args = ["--config", path, "--no-sandbox", "--model", "test:model"]
+    args = ["--config", path, "--no-sandbox", "--model", "test:model" | flags]
     {:ok, options} = Options.parse(args, command: :tui)
     dir = AgentMemory.directory(options.host.state_dir, work)
     {:ok, _} = ProjectMemory.configure(dir, true)
@@ -26,17 +57,17 @@ defmodule LemieuxTest.RecallFixtures do
     {:ok, operator} = ProjectMemory.operator(dir)
     {:ok, grant} = ProjectMemory.grant(operator, :operator, true)
 
-    host = [
-      cwd: work,
-      supervisor: runtime,
-      store: Store.JSONL.new(Path.join(tmp, "sessions")),
-      personal?: false,
-      stdin_terminal?: true,
-      learning_replay: false,
-      memory_encoder: Keyword.get(opts, :factory, Fixture.factory(self()))
-    ]
+    host =
+      [
+        cwd: work,
+        supervisor: runtime,
+        personal?: false,
+        stdin_terminal?: true,
+        learning_replay: false,
+        memory_encoder: Keyword.get(opts, :factory, Fixture.factory(self()))
+      ] ++ host_opts
 
-    encoder = Encoder.resolve(config, [], policy, host)
+    encoder = Encoder.resolve(config, options.given, policy, host)
     %{dir: dir, grant: grant, policy: policy, host: host, args: args, encoder: encoder}
   end
 

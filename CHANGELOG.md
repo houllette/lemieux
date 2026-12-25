@@ -9,6 +9,17 @@ API.
 
 ## Unreleased
 
+- MCP now finishes closing its diagnostic reader even if the command
+  exits during port cleanup.
+
+- [Checkpoints](docs/tool-contracts.md) preserve tracked files with Git
+  filters on older versions of Git that accept attribute selectors in
+  `ls-files` but reject them in `add`. Unfiltered edits still participate
+  in undo.
+- Hosts that supply a [project memory encoder](docs/agent-memory.md#automatic-project-recall)
+  can set `:memory_probe_timeout_ms` for automatic lookups. The built-in
+  encoder keeps its 100 ms limit.
+
 - [A2A clients](docs/a2a.md#confirming-extensions) can use `:on_extensions`
   to see which requested extensions a peer confirmed. The HTTP adapters
   return those URIs in `A2A-Extensions`, including on streams. gRPC hosts

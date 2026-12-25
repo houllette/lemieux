@@ -65,6 +65,20 @@ defmodule Lemieux.Extensions.AgentMemory.StorageTest do
     refute File.read!(file) =~ "beta"
   end
 
+  test "a second initializer keeps the winning store only if it is private", %{tmp_dir: dir} do
+    path = Path.join(dir, "memory")
+    target = {:project, path}
+    assert {:ok, row} = store(target, user("winner"))
+
+    # The writer observed a missing directory, then another writer got there
+    # first. Never replace its contents or adopt a directory others can read.
+    assert :ok = Storage.Project.initialize_directory(path)
+    assert {:ok, [^row]} = Storage.list(target)
+    File.chmod!(path, 0o755)
+    assert {:error, :private_directory_required} = Storage.Project.initialize_directory(path)
+    assert File.ls!(dir) == ["memory"]
+  end
+
   test "concurrent independent keys survive and a raced correction has only one winner", %{
     tmp_dir: dir
   } do

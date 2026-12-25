@@ -5,20 +5,23 @@ defmodule Lemieux.Extensions.SystemOne.DiscoveryTest do
   alias Lemieux.Extensions.SystemOne.Inference
   alias Lemieux.MCP.RemoteTool
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
+  alias Lemieux.Store.Memory
   alias LemieuxTest.SystemOne, as: Test
-  @moduletag :tmp_dir
 
-  setup %{tmp_dir: dir} do
+  # Allow cold ReqLLM startup while exercising selection through the stub.
+  @routing_timeout 10_000
+
+  setup do
     runtime = Module.concat(__MODULE__, "D#{System.unique_integer([:positive])}")
     start_supervised!({Lemieux.Supervisor, name: runtime})
+    {:ok, store} = Memory.new()
 
     {:ok, session} =
       Lemieux.start_session(
         supervisor: runtime,
         provider: Scripted.new([]),
         model: "test:model",
-        store: JSONL.new(dir)
+        store: store
       )
 
     tools =
@@ -53,8 +56,14 @@ defmodule Lemieux.Extensions.SystemOne.DiscoveryTest do
     }
   end
 
-  defp select(data, mode),
-    do: Inference.selector(mode: mode, client: data.client, features: [:discovery])
+  defp select(data, mode) do
+    Inference.selector(
+      mode: mode,
+      client: data.client,
+      features: [:discovery],
+      timeout_ms: @routing_timeout
+    )
+  end
 
   test "a rewritten, missing or duplicated prompt cannot release the original text", data do
     [user] = data.request.entries
@@ -68,7 +77,7 @@ defmodule Lemieux.Extensions.SystemOne.DiscoveryTest do
   end
 
   test "a named automatic provider needs one wide decision per committed goal", data do
-    pick = Inference.selector(client: data.client)
+    pick = Inference.selector(client: data.client, timeout_ms: @routing_timeout)
     scores = Map.new(1..12, &{"tool_#{&1}", {:noul, &1 / 12}})
     Test.stub_sequence(data.client, [{:answers, scores}, {:answers, scores}])
     assert ["ops__l", "ops__k"] = pick.(data.request, data.ctx, 2)
@@ -182,7 +191,13 @@ defmodule Lemieux.Extensions.SystemOne.DiscoveryTest do
   end
 
   test "one wide pass ranks names in stable order and never sends a later query", data do
-    opts = [client: data.client, mode: :batched, features: [:wide_discovery]]
+    opts = [
+      client: data.client,
+      mode: :batched,
+      features: [:wide_discovery],
+      timeout_ms: @routing_timeout
+    ]
+
     pick = Inference.selector(opts)
     scores = Map.new(1..12, &{"tool_#{&1}", {:noul, &1 / 12}})
     Test.stub(data.client, scores)

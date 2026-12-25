@@ -43,25 +43,18 @@ defmodule Lemieux.Learning.RefinementTest do
     def inspect(state), do: {:ok, Agent.get(state, & &1.status)}
     @impl true
     def acquire(state, id, bindings) do
-      if Agent.get(state, &Map.get(&1, :hold_acquisition, false)), do: Process.sleep(60_000)
+      fixture = Agent.get(state, & &1)
+      if fixture.hold_acquisition, do: Process.sleep(:timer.minutes(1))
 
-      %{source: source, root: root, owner: owner, options: options, host: host} =
-        Agent.get(state, & &1)
-
-      dir = Path.join(root, id)
-      {:ok, _} = File.cp_r(source, dir)
-      send(owner, {:leased, dir})
-
-      {:ok, prepared} =
-        CLI.prepare(options, Keyword.put(host, :cwd, dir),
-          surface: ["system_suffix", "tool_descriptions"]
-        )
+      dir = fixture.cwd
+      checkout!(fixture.source, dir)
+      send(fixture.owner, {:leased, dir})
 
       {:ok,
        %{
          id: id,
          bindings: bindings,
-         runtime_identity: CLI.identity(prepared),
+         runtime_identity: fixture.identity,
          task: %Lemieux.Benchmark.Task{
            id: id,
            cwd: dir,
@@ -73,6 +66,13 @@ defmodule Lemieux.Learning.RefinementTest do
          },
          session: [environment: {Confined, nil}]
        }}
+    end
+
+    # A second lease cannot inherit files or overlap an unreleased one.
+    @spec checkout!(source :: Path.t(), dir :: Path.t()) :: :ok
+    def checkout!(source, dir) do
+      File.mkdir!(dir)
+      File.cp!(Path.join(source, "input.txt"), Path.join(dir, "input.txt"))
     end
 
     @impl true
@@ -161,27 +161,6 @@ defmodule Lemieux.Learning.RefinementTest do
         &{&1 <> "_sha256", Contract.sha256(&1)}
       )
 
-    isolation =
-      start_supervised!(
-        {Agent,
-         fn ->
-           %{
-             source: source,
-             root: dir,
-             owner: self(),
-             status: %{
-               "isolated" => true,
-               "clean" => true,
-               "bindings" => bindings,
-               "effects" => ["workspace_write"]
-             }
-           }
-         end}
-      )
-
-    owner = self()
-    Agent.update(isolation, &%{&1 | owner: owner})
-
     {:ok, options} =
       Options.parse([
         "--config",
@@ -194,8 +173,15 @@ defmodule Lemieux.Learning.RefinementTest do
         "test:model"
       ])
 
+    # The workflow probes sequentially. Prepare its reference in the
+    # exact per-test path the CLI will qualify, then discard the checkout.
+    # Each probe creates it anew and runs the real CLI factory, so a change
+    # to the code, policy or path still invalidates the reference.
+    cwd = Path.join(dir, "probe")
+    Isolated.checkout!(source, cwd)
+
     host = [
-      cwd: source,
+      cwd: cwd,
       provider: Scripted.new([]),
       store: store,
       supervisor: runtime,
@@ -206,8 +192,30 @@ defmodule Lemieux.Learning.RefinementTest do
       environment: {Confined, nil}
     ]
 
-    Agent.update(isolation, &Map.merge(&1, %{options: options, host: host}))
     {:ok, prepared} = CLI.prepare(options, host, surface: ["system_suffix", "tool_descriptions"])
+    File.rm_rf!(cwd)
+    identity = CLI.identity(prepared)
+    owner = self()
+
+    isolation =
+      start_supervised!(
+        {Agent,
+         fn ->
+           %{
+             source: source,
+             cwd: cwd,
+             owner: owner,
+             hold_acquisition: false,
+             identity: identity,
+             status: %{
+               "isolated" => true,
+               "clean" => true,
+               "bindings" => bindings,
+               "effects" => ["workspace_write"]
+             }
+           }
+         end}
+      )
 
     factory =
       CLI.factory(options, host,
@@ -231,7 +239,7 @@ defmodule Lemieux.Learning.RefinementTest do
             "unknown_cost" => "allow"
           },
           runtime_factory: factory,
-          runtime_identity: CLI.identity(prepared)
+          runtime_identity: identity
         ],
         Contract.sha256("corpus")
       )
@@ -275,7 +283,7 @@ defmodule Lemieux.Learning.RefinementTest do
       original: %{"answer" => "original output"},
       allocation: %{requests: 40, tokens: 10_000, time_ms: 60_000, cost_usd: nil},
       runtime_factory: factory,
-      runtime_identity: CLI.identity(prepared),
+      runtime_identity: identity,
       sessions_dir: Path.join(dir, "sessions"),
       controller: controller,
       isolation: {Isolated, isolation},
@@ -829,12 +837,12 @@ defmodule Lemieux.Learning.RefinementTest do
 
     assert Controller.snapshot(ctx.controller)["accounting"]["tokens"] == nil
     assert JobBudget.snapshot(ctx.budget).requests == 40
-    refute_receive {:request_running, _}, 30
+    refute_received {:request_running, _}
   end
 
   test "a pre-dispatch acquisition timeout retains its cause and still requires recovery", ctx do
     owner = self()
-    Agent.update(ctx.isolation, &Map.put(&1, :hold_acquisition, true))
+    Agent.update(ctx.isolation, &%{&1 | hold_acquisition: true})
 
     opts =
       options(ctx, ["GOOD"])
@@ -856,12 +864,12 @@ defmodule Lemieux.Learning.RefinementTest do
                       }
                     }}
 
-    refute_receive {:leased, _}, 30
+    refute_received {:leased, _}
 
     assert {:error, {:requires_recovery, "lease-timeout"}} =
              Refinement.run(ctx.handle, "lease-timeout", ctx.plan, opts)
 
-    refute_receive {:cause, _}, 30
+    refute_received {:cause, _}
   end
 
   test "a zero learning allowance resolves no provider", ctx do

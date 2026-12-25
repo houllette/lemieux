@@ -170,14 +170,22 @@ defmodule Lemieux.Extensions.KnowledgeTest do
       {result, [request]} = run(c, [retrieval: :both] ++ opts, [Scripted.complete("done")], hooks)
       assert evidence(request) == nil
       assert hd(receipts(result))["outcome"] == reason
-      if reason == "unauthorized", do: refute_receive({:search, _, _}, 30)
+      # The completed turn has already joined its retrieval worker.
+      if reason == "unauthorized", do: refute_received({:search, _, _})
     end
 
-    {:ok, state} = Knowledge.init([timeout_ms: 20] ++ c.opts)
+    {:ok, state} = Knowledge.init(c.opts)
     [tool, _] = Knowledge.tools(state)
     assert {:error, :unavailable} = Knowledge.call(tool, %{"query" => "bad"}, %{})
-    assert {:error, :timeout} = Knowledge.call(tool, %{"query" => "slow"}, %{})
+    assert_receive {:search, "bad", _}
     assert {:ok, %{"matches" => []}} = Knowledge.call(tool, %{"query" => "none"}, %{})
+    assert_receive {:search, "none", _}
+
+    # Only the blocked search should race the short deadline. Under load an
+    # exception in a healthy worker could otherwise be reported as a timeout.
+    {:ok, bounded} = Knowledge.init([timeout_ms: 20] ++ c.opts)
+    [search, _] = Knowledge.tools(bounded)
+    assert {:error, :timeout} = Knowledge.call(search, %{"query" => "slow"}, %{})
   end
 
   test "a source cannot widen the output schema or return an unbounded or ambiguous batch", c do

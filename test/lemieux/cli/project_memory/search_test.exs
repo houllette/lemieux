@@ -1,5 +1,7 @@
 defmodule Lemieux.CLI.ProjectMemory.SearchTest do
-  use ExUnit.Case, async: true
+  # The fallback must reach the blocked encoder inside the real 500 ms
+  # budget. Other tests can spend it on the file server before encoding.
+  use ExUnit.Case, async: false
 
   import LemieuxTest.ProjectSearchFixtures
 
@@ -12,7 +14,7 @@ defmodule Lemieux.CLI.ProjectMemory.SearchTest do
   alias Lemieux.Memory.Episodes.Query
 
   @moduletag :tmp_dir
-  setup :setup_index
+  setup :setup_search
 
   test "episode filters and each reader's source permissions precede vector ranking", c do
     seed(c, 2, 1)
@@ -107,7 +109,13 @@ defmodule Lemieux.CLI.ProjectMemory.SearchTest do
     broken = encoder(c, fn -> raise "private diagnostic" end)
     empty = encoder(c, fn -> {:ok, []} end)
     wrong = encoder(c, fn -> {:ok, [[1]]} end)
-    slow = encoder(c, fn -> Process.sleep(:timer.minutes(1)) end)
+    owner = self()
+
+    slow =
+      encoder(c, fn ->
+        send(owner, {:encoding, self()})
+        Process.sleep(:timer.minutes(1))
+      end)
 
     for {service, reason} <- [
           {offline, :unavailable},
@@ -120,6 +128,8 @@ defmodule Lemieux.CLI.ProjectMemory.SearchTest do
                Search.project(service, "quartz", :interactive)
     end
 
+    assert_received {:encoding, worker}
+    refute Process.alive?(worker)
     assert {:ok, [%{"key" => "rule.1"}], nil} = Search.project(offline, "rule.1", :interactive)
     refute_received {:query, _}
   end

@@ -209,6 +209,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     assert slash(reader, "") =~ "disabled"
   end
 
+  @tag :disk_transcript
   test "an opt-out on resume withholds the original, quoted answer and saved project source", c do
     command(c, ["enable"])
     {first, _} = start(c, [Scripted.complete(@decision)])
@@ -361,6 +362,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     assert [] == injected(request)
   end
 
+  @tag :disk_transcript
   test "one project grant survives restart, a correction and a withdrawal in another terminal",
        c do
     {old, _} = start(c, [Scripted.complete("ok")])
@@ -466,7 +468,11 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
 
     File.write!(
       c.config,
-      JSON.encode!(%{"version" => 1, "disabled_extensions" => ["project_memory"]})
+      JSON.encode!(%{
+        "version" => 1,
+        "capture" => false,
+        "disabled_extensions" => ["project_memory"]
+      })
     )
 
     {local, _} = start(c, [])
@@ -499,18 +505,26 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
   end
 
   test "an explicit interactive memory budget reaches the shared planner", c do
-    for bytes <- [512, 4096] do
-      assert {:ok, opt} =
-               Options.parse(["--config", c.config, "--memory-max-bytes", to_string(bytes)],
-                 command: :tui
-               )
+    for bytes <- [512, 4096], do: assert_budget(c, bytes, [], 150)
 
-      assert {:ok, {Continuity, opts}} =
-               AgentMemory.spec(opt, [], %{cwd: c.work, new?: true}, false)
+    assert {:ok, _} = ProjectMemory.configure(c.dir, true)
+    assert_budget(c, 512, [], 500)
+    assert_budget(c, 4096, ~w(--memory-timeout-ms 75), 75)
+  end
 
-      assert {:ok, %{max_bytes: ^bytes, agent_memory: %{max_bytes: ^bytes}}} =
-               Continuity.init(opts)
-    end
+  defp assert_budget(c, bytes, flags, timeout) do
+    args = ["--config", c.config, "--memory-max-bytes", to_string(bytes) | flags]
+    assert {:ok, opt} = Options.parse(args, command: :tui)
+
+    assert {:ok, {Continuity, opts}} =
+             AgentMemory.spec(opt, [], %{cwd: c.work, new?: true}, false)
+
+    assert {:ok,
+            %{
+              max_bytes: ^bytes,
+              timeout_ms: ^timeout,
+              agent_memory: %{max_bytes: ^bytes, timeout_ms: ^timeout}
+            }} = Continuity.init(opts)
   end
 
   test "a narrower final tool offer prevents new project capture", c do

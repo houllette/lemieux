@@ -202,6 +202,33 @@ defmodule Lemieux.Environment.SandboxTest do
     end
   end
 
+  test "a split denial adds one hint on failure even after more output", %{tmp_dir: dir} do
+    # Real shells can deliver the whole message in one chunk. Split the
+    # denial, then push it out of the rolling window before the command exits.
+    chunks = [
+      data: "Permission de",
+      data: "nied\n",
+      data: String.duplicate("x", 80),
+      data: "done\n"
+    ]
+
+    output = fn events ->
+      inner = {LemieuxTest.ScriptedEnvironment, events}
+      {:ok, stream} = Sandbox.run(sandbox(:seatbelt, inner: inner), "example", cwd: dir)
+      Enum.to_list(stream)
+    end
+
+    failed = output.(chunks ++ [exit_status: 1])
+    assert {^chunks, [data: hint, exit_status: 1]} = Enum.split(failed, length(chunks))
+    assert hint =~ "OS sandbox is active"
+
+    success = chunks ++ [exit_status: 0]
+    assert output.(success) == success
+
+    unrelated = [data: "not found\n", exit_status: 1]
+    assert output.(unrelated) == unrelated
+  end
+
   describe "running under Seatbelt" do
     unless @run_seatbelt?, do: @describetag(skip: "requires macOS sandbox-exec")
 

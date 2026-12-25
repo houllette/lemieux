@@ -120,8 +120,7 @@ defmodule Lemieux.BackgroundTest do
                owner: self(),
                environment: Environment.local(),
                command: gate.command,
-               cwd: context.tmp_dir,
-               timeout_ms: 2_000
+               cwd: context.tmp_dir
              )
 
     socket = CommandGate.ready(gate)
@@ -130,8 +129,7 @@ defmodule Lemieux.BackgroundTest do
     assert running.status == :running
     :ok = CommandGate.release(socket)
 
-    assert {:ok, finished} =
-             Background.await(context.runtime, "session-1", task_id, 2_000)
+    assert {:ok, finished} = Background.await(context.runtime, "session-1", task_id)
 
     assert finished.status == :exited
     assert finished.exit_status == 0
@@ -172,8 +170,7 @@ defmodule Lemieux.BackgroundTest do
     assert snapshot.status == :running
     :ok = CommandGate.release(socket)
 
-    assert {:ok, finished} =
-             Background.await(context.runtime, "session-1", task_id, 2_000)
+    assert {:ok, finished} = Background.await(context.runtime, "session-1", task_id)
 
     assert finished.status == :exited
     assert finished.output =~ "ready"
@@ -211,18 +208,7 @@ defmodule Lemieux.BackgroundTest do
 
   test "a finished task stays queryable for its retention period, then expires", context do
     clock = Manual.new()
-
-    assert {:ok, task_id} =
-             Background.start(
-               supervisor: context.runtime,
-               session_id: "session-1",
-               owner: self(),
-               environment: Environment.local(),
-               command: "echo done",
-               cwd: context.tmp_dir,
-               retention_ms: 60_000,
-               clock: clock
-             )
+    task_id = scripted_task(context, [exit_status: 0], retention_ms: 60_000, clock: clock)
 
     assert {:ok, %{status: :exited}} =
              Background.await(context.runtime, "session-1", task_id, :infinity)
@@ -255,8 +241,7 @@ defmodule Lemieux.BackgroundTest do
                cwd: context.tmp_dir
              )
 
-    assert {:ok, snapshot} =
-             Background.await(context.runtime, "session-1", task_id, 2_000)
+    assert {:ok, snapshot} = Background.await(context.runtime, "session-1", task_id)
 
     assert snapshot.status == :exited
     assert snapshot.exit_status == 7
@@ -273,7 +258,7 @@ defmodule Lemieux.BackgroundTest do
                session_id: "session-1",
                owner: self(),
                environment: Environment.local(),
-               command: "printf before; sleep 30",
+               command: "printf before; sleep 60",
                cwd: context.tmp_dir,
                # Large enough to cover starting the command, which the deadline
                # also pays for. At 50ms this raced process startup and lost
@@ -290,44 +275,27 @@ defmodule Lemieux.BackgroundTest do
   end
 
   test "bounds retained output while preserving its head and tail", context do
-    assert {:ok, task_id} =
-             Background.start(
-               supervisor: context.runtime,
-               session_id: "session-1",
-               owner: self(),
-               environment: Environment.local(),
-               command: "printf 1234567890",
-               cwd: context.tmp_dir,
-               max_output_bytes: 6
-             )
+    events = [data: "12", data: "34567", data: "890", exit_status: 0]
+    task_id = scripted_task(context, events, max_output_bytes: 6)
 
-    assert {:ok, snapshot} =
-             Background.await(context.runtime, "session-1", task_id, 2_000)
+    assert {:ok, snapshot} = Background.await(context.runtime, "session-1", task_id)
 
+    assert snapshot.status == :exited
     assert snapshot.output_bytes == 10
-    assert snapshot.output =~ "123"
-    assert snapshot.output =~ "890"
+    assert String.starts_with?(snapshot.output, "123")
+    assert String.ends_with?(snapshot.output, "890")
     assert snapshot.output =~ "4 bytes cut from the middle"
   end
 
   test "task ids cannot be inspected by another session", context do
-    assert {:ok, task_id} =
-             Background.start(
-               supervisor: context.runtime,
-               session_id: "session-1",
-               owner: self(),
-               environment: Environment.local(),
-               command: "sleep 1",
-               cwd: context.tmp_dir
-             )
-
+    task_id = scripted_task(context, exit_status: 0)
+    assert {:ok, %{id: ^task_id}} = Background.poll(context.runtime, "session-1", task_id)
     assert Background.poll(context.runtime, "session-2", task_id) == {:error, :not_found}
     assert :ok = Background.cancel(context.runtime, "session-1", task_id)
   end
 
   test "cancelling also stops the operating-system command", context do
     gate = CommandGate.new()
-    marker = Path.join(context.tmp_dir, "late-marker")
 
     assert {:ok, task_id} =
              Background.start(
@@ -342,11 +310,20 @@ defmodule Lemieux.BackgroundTest do
     socket = CommandGate.ready(gate)
     assert :ok = Background.cancel(context.runtime, "session-1", task_id)
     assert :ok = CommandGate.closed(socket)
-    refute File.exists?(marker)
+
+    # A worker may already have queued output when cancellation wins.
+    # Deliver that event after the stop and check the entire terminal snapshot.
+    assert {:ok, %{status: :cancelled} = cancelled} =
+             Background.poll(context.runtime, "session-1", task_id)
+
+    task = task_pid(context, task_id)
+    assert :stop = GenServer.call(task, {:command_event, {:data, "late"}})
+    assert {:ok, ^cancelled} = Background.poll(context.runtime, "session-1", task_id)
   end
 
   test "a task is stopped when its owning session exits", context do
-    owner = spawn(fn -> receive do: (:stop -> :ok) end)
+    owner = start_supervised!({Task, fn -> Process.sleep(:infinity) end})
+    gate = CommandGate.new()
 
     assert {:ok, task_id} =
              Background.start(
@@ -354,15 +331,23 @@ defmodule Lemieux.BackgroundTest do
                session_id: "session-1",
                owner: owner,
                environment: Environment.local(),
-               command: "sleep 30",
+               command: gate.command,
                cwd: context.tmp_dir
              )
 
-    registry = Lemieux.Supervisor.background_registry(context.runtime)
-    [{task, _}] = Registry.lookup(registry, {"session-1", task_id})
+    socket = CommandGate.ready(gate)
+    task = task_pid(context, task_id)
     monitor = Process.monitor(task)
+
+    waiter =
+      Task.async(fn -> Background.await(context.runtime, "session-1", task_id, :infinity) end)
+
+    LemieuxTest.Sync.state(task, &(map_size(&1.waiters) == 1))
+
     Process.exit(owner, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^task, _reason}
+    assert_receive {:DOWN, ^monitor, :process, ^task, :normal}
+    assert {:error, :not_found} = Task.await(waiter)
+    assert :ok = CommandGate.closed(socket)
     assert Background.poll(context.runtime, "session-1", task_id) == {:error, :not_found}
   end
 
@@ -370,20 +355,8 @@ defmodule Lemieux.BackgroundTest do
   # nowhere else to surface: without its own status the task would report
   # `exited (1)` and the poller would believe the command ran.
   test "a broken output stream fails the task by name", context do
-    events = [{:data, "partial"}, {:failed, :epipe}]
-
-    assert {:ok, task_id} =
-             Background.start(
-               supervisor: context.runtime,
-               session_id: "session-1",
-               owner: self(),
-               environment: {LemieuxTest.ScriptedEnvironment, events},
-               command: "echo hello",
-               cwd: context.tmp_dir,
-               timeout_ms: 2_000
-             )
-
-    assert {:ok, finished} = Background.await(context.runtime, "session-1", task_id, 2_000)
+    task_id = scripted_task(context, data: "partial", failed: :epipe)
+    assert {:ok, finished} = Background.await(context.runtime, "session-1", task_id)
 
     assert finished.status == :failed
     assert finished.exit_status == nil
@@ -496,6 +469,20 @@ defmodule Lemieux.BackgroundTest do
 
     assert {:ok, %{output: "yes"}} =
              Background.await(context.runtime, "session-1", task_id, 10_000)
+  end
+
+  defp scripted_task(context, events, opts \\ []) do
+    base = [
+      supervisor: context.runtime,
+      session_id: "session-1",
+      owner: self(),
+      environment: {LemieuxTest.ScriptedEnvironment, events},
+      command: "scripted",
+      cwd: context.tmp_dir
+    ]
+
+    assert {:ok, id} = Background.start(Keyword.merge(base, opts))
+    id
   end
 
   defp task_pid(context, task_id) do

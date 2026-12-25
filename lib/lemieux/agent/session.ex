@@ -144,10 +144,9 @@ defmodule Lemieux.Agent.Session do
   end
 
   defp mount(supervisor, detach?) when is_atom(supervisor) and is_boolean(detach?) do
-    case Process.whereis(supervisor) do
-      nil -> mounted(Sup.start_link(name: supervisor), supervisor, detach?)
-      _pid -> ready(supervisor)
-    end
+    # OTP already arbitrates the registered name. Let reuse and simultaneous
+    # startup take the same readiness path, even during the first mount.
+    mounted(Sup.start_link(name: supervisor), supervisor, detach?)
   end
 
   defp mounted({:ok, pid}, supervisor, true) do

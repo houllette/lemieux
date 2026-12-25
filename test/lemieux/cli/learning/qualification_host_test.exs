@@ -75,7 +75,8 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
       assert {:ok, row} = Host.episode(config, context(ctx.fixture, arm))
       assert row["passed"]
       assert row["allocated_requests"] == 5
-      refute_receive {:resolved, :probe}, 30
+      assert_received {:resolved, :task}
+      refute_received {:resolved, :probe}
     end
   end
 
@@ -506,8 +507,8 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
     assert {:ok, row} = Host.episode(config, context(ctx.fixture, "updating"))
     assert row["created_lesson_ids"] == []
     assert row["exposed_case_ids"] == []
-    refute_receive {:provider, :probe}, 30
-    assert_receive {:provider, :task}
+    assert_received {:provider, :task}
+    refute_received {:provider, :probe}
   end
 
   test "the first-party proposer is admitted, executed, promoted and exactly undone", ctx do

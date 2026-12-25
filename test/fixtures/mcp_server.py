@@ -414,6 +414,11 @@ def text(request_id, value, modern):
     return ok(request_id, {"content": [{"type": "text", "text": value}]}, modern=modern)
 
 
+def report_progress(token, progress=1, total=1):
+    write({"jsonrpc": "2.0", "method": "notifications/progress",
+           "params": {"progressToken": token, "progress": progress, "total": total}})
+
+
 def duplex_tool(request_id, name, arguments, params, modern):
     token = (params.get("_meta") or {}).get("progressToken")
 
@@ -430,12 +435,14 @@ def duplex_tool(request_id, name, arguments, params, modern):
                     if arguments.get("split_reply") or arguments.get("reply_after_cancellation"):
                         # Simulate completed work before the server sends its
                         # matching final response.
-                        write({"jsonrpc": "2.0", "method": "notifications/progress",
-                               "params": {"progressToken": token, "progress": 1, "total": 1}})
+                        report_progress(token)
                         if arguments.get("split_reply"):
                             write(text("unmatched-private-id", "unmatched-private-payload", modern))
                     control.sendall(b"ready\n")
-                    control.recv(1)
+                    # A progress pulse keeps the call held. A release byte
+                    # or cancellation closes out the operation.
+                    while control.recv(1) == b"p":
+                        report_progress(token)
                 finally:
                     with DUPLEX["lock"]:
                         DUPLEX["holds"].pop(request_id, None)
@@ -461,8 +468,7 @@ def duplex_tool(request_id, name, arguments, params, modern):
             time.sleep(interval)
             waited += interval
             if report and token is not None:
-                write({"jsonrpc": "2.0", "method": "notifications/progress",
-                       "params": {"progressToken": token, "progress": waited, "total": seconds}})
+                report_progress(token, waited, seconds)
         return text(request_id, "slept %s" % seconds, modern)
 
     if name == "fast":

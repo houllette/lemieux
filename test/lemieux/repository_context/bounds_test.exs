@@ -297,7 +297,7 @@ defmodule Lemieux.RepositoryContext.BoundsTest do
     caller = spawn(fn -> RepositoryContext.run(tool, %{"operation" => "map"}, ctx(root)) end)
     on_exit(fn -> Process.exit(caller, :kill) end)
     assert_receive {:worker, worker}
-    monitor = Process.monitor(worker)
+    monitor = LemieuxTest.Sync.monitor(worker)
     Process.exit(caller, :kill)
     assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
   end

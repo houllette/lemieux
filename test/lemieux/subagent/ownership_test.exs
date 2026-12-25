@@ -175,6 +175,37 @@ defmodule Lemieux.Subagent.OwnershipTest do
     assert Session.info(ctx.parent).status == :idle
   end
 
+  test "orderly coordinator shutdown records why the running child stopped", ctx do
+    {ref, [gone, child], group} = start(ctx, [{"gone", gated("gone")}, {"hold", gated("hold")}])
+    assert_receive {:waiting, "gone", first_worker}
+    first_down = Process.monitor(first_worker)
+    assert_receive {:waiting, "hold", worker}
+    worker_down = Process.monitor(worker)
+    {:ok, session} = Lemieux.session(ctx.runtime, gone.id)
+    down = Process.monitor(session)
+
+    # Hold the child's DOWN in the group's mailbox. Shutdown must tolerate a
+    # session that just disappeared and still cancel the live child itself.
+    :ok = :sys.suspend(group)
+
+    try do
+      Process.exit(session, :kill)
+      assert_receive {:DOWN, ^down, :process, ^session, :killed}
+    after
+      :ok = GenServer.stop(group, :shutdown)
+    end
+
+    assert_receive {:DOWN, ^first_down, :process, ^first_worker, _}
+    assert_receive {:DOWN, ^worker_down, :process, ^worker, _}
+    assert {:ok, %{results: [%{status: :failed}, %{status: :failed}]}} = Subagent.await(ref)
+    assert {:ok, entries} = Store.read(ctx.store, child.id)
+
+    assert [%{"reason" => "group_terminated"}] =
+             for(entry <- entries, entry.type == :cancelled, do: entry.payload)
+
+    assert Admission.snapshot(ctx.admission).active == 0
+  end
+
   test "loss of the coordinator stops outstanding work and reconciles the parent once", ctx do
     {ref, [first, held], group} = start(ctx, [{"fast", finished()}, {"hold", gated("hold")}])
     assert_receive {:waiting, "hold", worker}

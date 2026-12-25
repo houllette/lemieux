@@ -665,7 +665,7 @@ defmodule Lemieux.Learning.ControllerTest do
       end)
 
     assert_receive {:worker_started, worker}
-    monitor = Process.monitor(worker)
+    monitor = LemieuxTest.Sync.monitor(worker)
     Process.exit(caller, :kill)
     assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
     assert Controller.snapshot(controller)["accounting"]["tokens"] == nil

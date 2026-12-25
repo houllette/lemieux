@@ -13,15 +13,14 @@ defmodule Lemieux.Checkpoint.SymlinkParentTest do
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
-    work = Path.join(tmp_dir, "work")
+  setup_all do
+    LemieuxTest.GitFixture.seed(%{"README" => "readme\n"})
+  end
+
+  setup %{tmp_dir: tmp_dir} = ctx do
+    work = LemieuxTest.GitFixture.checkout(ctx, "work")
     outside = Path.join(tmp_dir, "outside")
-    File.mkdir_p!(work)
     File.mkdir_p!(outside)
-    git(work, ["init", "-q"])
-    File.write!(Path.join(work, "README"), "readme\n")
-    git(work, ["add", "-A"])
-    git(work, ["commit", "-qm", "init"])
 
     %{
       work: work,
@@ -29,19 +28,6 @@ defmodule Lemieux.Checkpoint.SymlinkParentTest do
       store: Path.join(tmp_dir, "checkpoints"),
       ctx: %{cwd: work, session_id: "s1", call_id: "c1", environment: Lemieux.Environment.local()}
     }
-  end
-
-  defp git(work, args) do
-    {output, 0} =
-      System.cmd(
-        "git",
-        ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] ++
-          args,
-        cd: work,
-        stderr_to_stdout: true
-      )
-
-    output
   end
 
   defp put(path, contents) do

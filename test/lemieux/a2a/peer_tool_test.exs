@@ -17,8 +17,8 @@ defmodule Lemieux.A2A.PeerToolTest do
     parent = self()
 
     LemieuxTest.HTTPAgent.start(fn _path, body, headers ->
-      send(parent, {:headers, headers})
       request = JSON.decode!(body)
+      send(parent, {:peer_request, request, headers})
       {200, %{"jsonrpc" => "2.0", "id" => request["id"], "result" => %{"task" => fixture()}}}
     end)
   end
@@ -91,7 +91,7 @@ defmodule Lemieux.A2A.PeerToolTest do
       A2AExtension.init(peers: %{"backend" => %{"url" => endpoint(), "bearer_env" => env}})
 
     assert {:ok, _} = Tool.invoke(state.tool, %{"peer" => "backend", "message" => "hello"}, %{})
-    assert_receive {:headers, headers}
+    assert_receive {:peer_request, _request, headers}
     assert headers["authorization"] == "Bearer fixture-token"
     descriptor = Tool.Descriptor.new(state.tool) |> Tool.Descriptor.to_map() |> JSON.encode!()
     refute descriptor =~ "fixture-token"
@@ -108,6 +108,9 @@ defmodule Lemieux.A2A.PeerToolTest do
       config,
       JSON.encode!(%{
         "version" => 1,
+        # Capturing and learning from a workspace can take longer than
+        # the peer exchange itself, even when the peer answers immediately.
+        "capture" => false,
         "permissions" => %{"mode" => "auto", "allow" => ["ask_agent"]},
         "a2a_peers" => %{"backend" => %{"url" => endpoint()}}
       })
@@ -124,24 +127,38 @@ defmodule Lemieux.A2A.PeerToolTest do
         Scripted.complete("Reviewed peer evidence")
       ])
 
+    workspace = Path.join(dir, "workspace")
+    File.mkdir!(workspace)
+
     {:ok, prepared} =
-      Runtime.prepare(options, provider: provider, supervisor: runtime, store: JSONL.new(dir))
+      Runtime.prepare(options,
+        cwd: workspace,
+        state_dir: dir,
+        provider: provider,
+        supervisor: runtime,
+        store: JSONL.new(dir)
+      )
 
     assert A2ACommand in prepared.harness.commands
     assert Enum.any?(prepared.harness.tools || [], &(Tool.name(&1) == "ask_agent"))
     assert {:ok, session} = Runtime.start(prepared)
     :ok = Session.prompt(session, "Ask the backend")
     id = Session.id(session)
+    assert_receive {:peer_request, rpc, _headers}
+    assert rpc["params"]["message"]["parts"] == [%{"text" => "hello"}]
     assert_receive {:lemieux, ^id, {:finished, :stop}}
-    [request, followup] = Scripted.requests(provider)
+
+    assert [request, followup] = Scripted.requests(provider)
     assert Enum.any?(request.tools, &(Tool.name(&1) == "ask_agent"))
 
     assert Enum.any?(
              followup.entries,
-             &(&1.type == :tool_result and &1.payload["output"] =~ "Independent response")
+             &(&1.type == :tool_result and &1.payload["call_id"] == "peer-call" and
+                 &1.payload["output"] =~ "Independent response")
            )
 
     refute Process.whereis(Lemieux.A2A.Server)
+    :ok = Runtime.stop_session(session)
   end
 
   test "CLI configuration validates endpoints and can disable the opt-in recipe", %{tmp_dir: dir} do

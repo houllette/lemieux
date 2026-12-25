@@ -355,9 +355,7 @@ defmodule Lemieux.Checkpoint.Git do
   # as the index has it loses nothing.
   #
   # A pathspec matching nothing fails `add` — a repository that tracks only
-  # filtered files or submodules — which is nothing to update. A git older
-  # than attribute pathspecs (2.13) refuses that magic, and updates every
-  # tracked file but the submodules.
+  # filtered files or submodules — which is nothing to update.
   defp update_tracked(private, [], []), do: ok(Repository.run(private, ["add", "--update"]))
 
   defp update_tracked(private, filtered, gitlinks) do
@@ -369,16 +367,30 @@ defmodule Lemieux.Checkpoint.Git do
         :ok
 
       {:error, _reason} = error ->
-        case Repository.run(private, ["ls-files", "-z", "--" | pathspec], literal: false) do
+        case Repository.run(private, ["ls-files", "-t", "-z", "--" | pathspec], literal: false) do
           {:ok, ""} ->
             :ok
 
-          {:ok, _to_update} ->
-            error
+          {:ok, tagged} when filtered != [] ->
+            update_listed(private, tagged, error)
 
-          {:error, _no_attribute_pathspecs} ->
-            ok(Repository.run(private, ["add", "--update", "--", "." | excluded], literal: false))
+          _other ->
+            error
         end
+    end
+  end
+
+  # Git 2.39 accepts attribute pathspecs in ls-files but rejects them in
+  # add. Use the exact same selection, in literal batches. An S entry is
+  # outside the sparse checkout and naming it explicitly fails git add.
+  # A malformed listing must never widen the selection to the entire tree.
+  defp update_listed(private, tagged, error) do
+    entries = paths(tagged)
+
+    if Enum.all?(entries, &match?(<<tag, " ", _::binary>> when tag in [?H, ?S], &1)) do
+      in_batches(private, ["add", "--update"], for("H " <> path <- entries, do: path))
+    else
+      error
     end
   end
 

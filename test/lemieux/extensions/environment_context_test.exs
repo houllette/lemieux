@@ -61,7 +61,8 @@ defmodule Lemieux.Extensions.EnvironmentContextTest do
     tmp_dir: tmp_dir
   } do
     dir = repository(tmp_dir)
-    nested = Path.join(dir, "nested")
+    # A valid working directory can itself contain a word from the origin.
+    nested = Path.join(dir, "private")
     File.mkdir_p!(nested)
 
     git(dir, [
@@ -76,13 +77,16 @@ defmodule Lemieux.Extensions.EnvironmentContextTest do
     harness = EnvironmentContext.apply(Harness.new(system: "base"), state)
 
     assert harness.system =~
-             "- Working directory: #{nested}\n- Git remote: github.com/acme/project"
+             "- Working directory: #{nested}\n- Git remote: github.com/acme/project\n"
 
     assert harness.system =~ "- Source: BEAM host; tool execution may use another machine"
-    refute harness.system =~ "replacement"
-    refute harness.system =~ "secret"
-    refute harness.system =~ "private"
-    refute harness.system =~ "hidden"
+
+    rest = String.replace(harness.system, "- Working directory: #{nested}\n", "", global: false)
+
+    for value <- ~w(replacement secret private hidden) do
+      refute rest =~ value
+    end
+
     assert block(cwd: nested) =~ "- Git remote: github.com/other/replacement"
   end
 

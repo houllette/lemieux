@@ -18,7 +18,7 @@ defmodule Lemieux.Memory.ReviewTest do
     current = save(m, "press.v2", "amber", -60)
     alias_row = save(m, "format", "amber")
     assert {:ok, before} = Memory.list(m)
-    assert {:ok, proposals} = Review.propose(m, stale_after_seconds: 300)
+    proposals = proposals(m, stale_after_seconds: 300)
     assert %{kind: :stale, retire: ^older, keep: nil} = Enum.find(proposals, &(&1.kind == :stale))
 
     assert %{kind: :conflict, retire: ^older, keep: ^current} =
@@ -30,16 +30,27 @@ defmodule Lemieux.Memory.ReviewTest do
     assert {:ok, ^before} = Memory.list(m)
     assert {:error, :invalid_budget} = Review.propose(m, max_tokens: 1)
     assert {:error, :invalid_budget} = Review.propose(m, max_cost_usd: 1)
-    assert {:ok, [_]} = Review.propose(m, limit: 1)
-    {:ok, slow} = Memory.new(c.opts ++ [authorize: fn _, _, _ -> Process.sleep(:infinity) end])
-    assert {:error, :timeout} = Review.propose(slow, timeout_ms: 30)
+    assert [_] = proposals(m, limit: 1)
+  end
+
+  test "the proposal deadline stops a blocked authorization before listing records", c do
+    owner = self()
+
+    authorize = fn :list, nil, _ ->
+      send(owner, {:authorizing, self()})
+      Process.sleep(:timer.minutes(1))
+    end
+
+    {:ok, slow} = Memory.new(Keyword.put(c.opts, :authorize, authorize))
+    assert {:error, :timeout} = Review.propose(slow)
+    assert_received {:authorizing, worker}
+    refute Process.alive?(worker)
   end
 
   test "both cited revisions and current authority must survive review", c do
     m = c.memory
-    save(m, "old", "quartz", -60)
-    keep = save(m, "new", "quartz")
-    {:ok, [proposal]} = Review.propose(m)
+    proposal = duplicate(m)
+    keep = proposal.keep
 
     {:ok, denied} =
       Memory.new(
@@ -65,7 +76,7 @@ defmodule Lemieux.Memory.ReviewTest do
           ]
       )
 
-    assert {:ok, []} = Review.propose(hidden)
+    assert [] = proposals(hidden)
     assert {:error, :unauthorized} = Review.approve(hidden, proposal)
     {:ok, other} = Memory.new(Keyword.put(c.opts, :scope, {:principal, "press"}))
     assert {:error, :invalid_proposal} = Review.approve(other, proposal)
@@ -76,17 +87,17 @@ defmodule Lemieux.Memory.ReviewTest do
 
   test "interrupted approvals can retry and cannot withdraw a concurrent replacement", c do
     m = c.memory
-    save(m, "old", "quartz", -60)
-    keep = save(m, "new", "quartz")
-    {:ok, [proposal]} = Review.propose(m)
+    proposal = duplicate(m)
+    keep = proposal.keep
     parent = self()
 
-    {pid, monitor} =
-      spawn_monitor(fn ->
-        send(parent, {:committed, Review.approve(m, proposal)})
-        Process.sleep(:infinity)
-      end)
+    commit = fn ->
+      send(parent, {:committed, Review.approve(m, proposal)})
+      Process.sleep(:timer.minutes(1))
+    end
 
+    pid = start_supervised!({Task, commit})
+    monitor = Process.monitor(pid)
     assert_receive {:committed, :ok}
     Process.exit(pid, :kill)
     assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
@@ -100,9 +111,9 @@ defmodule Lemieux.Memory.ReviewTest do
 
   test "a correction and approval cannot both commit", c do
     m = c.memory
-    old = save(m, "old", "quartz", -60)
-    keep = save(m, "new", "quartz")
-    {:ok, [proposal]} = Review.propose(m)
+    proposal = duplicate(m)
+    old = proposal.retire
+    keep = proposal.keep
     approve = fn -> Review.approve(m, proposal) end
     source = {"writer", user("amber", 0)}
     attrs = %{key: "old", excerpt: "amber", previous_entry_id: old["entry_id"]}
@@ -124,9 +135,8 @@ defmodule Lemieux.Memory.ReviewTest do
 
   test "retrying a busy approval cannot withdraw a later correction", c do
     m = c.memory
-    old = save(m, "old", "quartz", -60)
-    save(m, "new", "quartz")
-    {:ok, [proposal]} = Review.propose(m)
+    proposal = duplicate(m)
+    old = proposal.retire
     approve = fn -> Review.approve(m, proposal) end
     {:project, path} = m.target
 
@@ -135,8 +145,24 @@ defmodule Lemieux.Memory.ReviewTest do
     assert {:ok, [^old]} = Memory.recall(m, ["old"])
     attrs = %{key: "old", excerpt: "amber", previous_entry_id: old["entry_id"]}
     assert {:ok, replacement} = Memory.record(m, {"writer", user("amber", 0)}, attrs)
-    assert_conflict(busy, approve)
+    assert {:error, :conflict} = approve.()
     assert {:ok, [^replacement]} = Memory.recall(m, ["old"])
+  end
+
+  defp duplicate(m) do
+    old = save(m, "old", "quartz", -60)
+    keep = save(m, "new", "quartz")
+    assert [proposal] = proposals(m)
+    assert %{kind: :duplicate, retire: ^old, keep: ^keep} = proposal
+    proposal
+  end
+
+  # Listing the records took over 500 ms under load, before the test
+  # could even acquire the lock. The blocked authorization test exercises
+  # the default deadline and verifies that the worker has stopped.
+  defp proposals(m, opts \\ []) do
+    assert {:ok, rows} = Review.propose(m, Keyword.put(opts, :timeout_ms, 5_000))
+    rows
   end
 
   # The project writer can exhaust its bounded lock attempts before it

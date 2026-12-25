@@ -9,6 +9,14 @@ defmodule LemieuxTest.ProjectSearchFixtures do
   @spec settings() :: map()
   def settings, do: %{"memory_search" => %{"provider" => "ollama", "model" => "fixture:local"}}
 
+  # Use the operator budget for functional checks, including the full
+  # 640-source restart. Measurement scripts use the interactive default.
+  @spec setup_search(context :: map()) :: map()
+  def setup_search(context) do
+    c = setup_index(context)
+    put_in(c.encoder.timeout_ms, 10_000)
+  end
+
   @spec setup_index(map()) :: map()
   def setup_index(%{tmp_dir: tmp}) do
     path = Path.join(tmp, "personal.json")

@@ -22,7 +22,7 @@ defmodule Lemieux.Agent.ResourceTest do
       end)
 
     assert_receive {:acquiring, worker}
-    monitor = Process.monitor(worker)
+    monitor = LemieuxTest.Sync.monitor(worker)
     on_exit(fn -> Process.exit(worker, :kill) end)
     Process.exit(caller, :kill)
     assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}
@@ -54,32 +54,30 @@ defmodule Lemieux.Agent.ResourceTest do
   end
 
   test "a returned handle is released exactly once after owner loss" do
-    owner = self()
+    test = self()
+    releases = :counters.new(1, [])
 
-    caller =
-      spawn(fn ->
+    {caller, caller_ref} =
+      spawn_monitor(fn ->
         {:ok, :resource, guardian} =
           Resource.acquire(
             fn _ -> {:ok, :resource} end,
-            fn :resource ->
-              send(owner, :released)
-              :ok
-            end
+            fn :resource -> :counters.add(releases, 1, 1) end
           )
 
-        send(owner, {:guardian, guardian})
-
-        receive do
-          :never -> :ok
-        end
+        send(test, {:guardian, guardian})
+        Process.sleep(:infinity)
       end)
 
+    on_exit(fn -> Process.exit(caller, :kill) end)
     assert_receive {:guardian, guardian}
-    monitor = Process.monitor(guardian)
+    monitor = LemieuxTest.Sync.monitor(guardian)
+    assert :counters.get(releases, 1) == 0
     Process.exit(caller, :kill)
-    assert_receive :released
-    assert_receive {:DOWN, ^monitor, :process, ^guardian, :normal}
-    refute_receive :released, 50
+    assert_receive {:DOWN, ^caller_ref, :process, ^caller, :killed}
+    assert_receive {:DOWN, ^monitor, :process, ^guardian, reason}
+    assert reason == :normal
+    assert :counters.get(releases, 1) == 1
   end
 
   test "cleanup failure is reported rather than claiming release" do
