@@ -217,6 +217,7 @@ defmodule Lemieux.Writers do
       clock: clock,
       deadline_at: Clock.now_ms(clock) + opts[:timeout_ms],
       integration: nil,
+      integration_guards: [],
       integration_result: nil,
       accepted_digests: [],
       pending_plans: opts[:plans]
@@ -298,6 +299,8 @@ defmodule Lemieux.Writers do
 
       task =
         Task.Supervisor.async_nolink(Sup.task_supervisor(state.context.supervisor), fn ->
+          Process.put(:lemieux_writers_coordinator, coordinator)
+
           Workspace.call(state.opts[:workspace], :integrate, [
             accepted,
             state.opts[:checks],
@@ -310,6 +313,7 @@ defmodule Lemieux.Writers do
          state
          | status: :integrating,
            integration: {task, from},
+           integration_guards: [],
            accepted_digests: digests,
            timer: timer
        }}
@@ -368,10 +372,25 @@ defmodule Lemieux.Writers do
     Clock.cancel(state.clock, state.timer)
     unregister(state)
     proof = integration_proof(outcome, state.accepted_digests)
-    state = record(%{state | integration: nil, status: status, integration_result: proof})
+
+    state =
+      record(%{
+        state
+        | integration: nil,
+          integration_guards: [],
+          status: status,
+          integration_result: proof
+      })
+
     GenServer.reply(from, outcome)
     {:noreply, state}
   end
+
+  def handle_info({:integration_guard, pid}, %{integration: {_task, _from}} = state)
+      when is_pid(pid),
+      do: {:noreply, %{state | integration_guards: [pid | state.integration_guards]}}
+
+  def handle_info({:integration_guard, _pid}, state), do: {:noreply, state}
 
   def handle_info({ref, outcome}, state) when is_reference(ref) do
     case Map.pop(state.tasks, ref) do
@@ -440,6 +459,7 @@ defmodule Lemieux.Writers do
       record(%{
         state
         | integration: nil,
+          integration_guards: [],
           status: :failed,
           integration_result: integration_proof(outcome, state.accepted_digests)
       })
@@ -458,8 +478,8 @@ defmodule Lemieux.Writers do
   @impl true
   def terminate(_reason, state) do
     Enum.each(state.tasks, fn {_ref, {_id, task}} -> Task.shutdown(task, 0) end)
-    if state.integration, do: Task.shutdown(elem(state.integration, 0), 0)
-    if Process.alive?(state.custody), do: Custody.drain(state.custody)
+    if state.integration, do: cancel_integration(state)
+    drain_custody(state.custody)
     unregister(state)
   end
 
@@ -730,11 +750,11 @@ defmodule Lemieux.Writers do
     Enum.each(state.tasks, fn {_ref, {_id, task}} -> Task.shutdown(task, 0) end)
 
     if state.integration do
-      Task.shutdown(elem(state.integration, 0), 0)
+      cancel_integration(state)
       GenServer.reply(elem(state.integration, 1), {:error, :cancelled})
     end
 
-    if Process.alive?(state.custody), do: Custody.drain(state.custody)
+    drain_custody(state.custody)
 
     writers =
       Map.new(state.writers, fn {id, writer} ->
@@ -750,11 +770,50 @@ defmodule Lemieux.Writers do
           tasks: %{},
           writers: writers,
           integration: nil,
+          integration_guards: [],
           pending_plans: []
       })
 
     unregister(state)
     reply_waiters(state)
+  end
+
+  defp cancel_integration(%{integration: {task, _from}, integration_guards: guards}) do
+    guards = collect_guards(guards)
+    Task.shutdown(task, 0)
+    guards = guards |> collect_guards() |> Enum.uniq()
+    await_guards(guards, 5_000)
+  end
+
+  defp collect_guards(guards) do
+    receive do
+      {:integration_guard, pid} when is_pid(pid) -> collect_guards([pid | guards])
+    after
+      0 -> guards
+    end
+  end
+
+  defp await_guards([], _timeout_ms), do: :ok
+
+  defp await_guards(guards, timeout_ms) do
+    refs = Map.new(guards, fn pid -> {Process.monitor(pid), pid} end)
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    wait_for_guards(refs, deadline)
+  end
+
+  defp wait_for_guards(refs, _deadline) when map_size(refs) == 0, do: :ok
+
+  defp wait_for_guards(refs, deadline) do
+    remaining = max(0, deadline - System.monotonic_time(:millisecond))
+
+    receive do
+      {:DOWN, ref, :process, _pid, _reason} when is_map_key(refs, ref) ->
+        wait_for_guards(Map.delete(refs, ref), deadline)
+    after
+      remaining ->
+        Enum.each(refs, fn {ref, _pid} -> Process.demonitor(ref, [:flush]) end)
+        :ok
+    end
   end
 
   defp reply_waiters(state) do
@@ -768,30 +827,55 @@ defmodule Lemieux.Writers do
 
   defp unregister(state) do
     if Process.alive?(state.parent) do
-      Session.unregister_work_owner(state.parent, state.id)
-      Session.unsubscribe(state.parent, self())
+      unregister_work_owner(state.parent, state.id)
+      unsubscribe_parent(state.parent)
     end
   end
 
-  defp result(state) do
-    budget =
-      if Process.alive?(state.context.job_budget),
-        do: JobBudget.snapshot(state.context.job_budget)
+  defp unregister_work_owner(parent, id) do
+    Session.unregister_work_owner(parent, id)
+  catch
+    :exit, _reason -> :ok
+  end
 
+  defp unsubscribe_parent(parent) do
+    Session.unsubscribe(parent, self())
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp drain_custody(custody) do
+    if Process.alive?(custody), do: Custody.drain(custody)
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp snapshot_budget(budget) do
+    if Process.alive?(budget), do: JobBudget.snapshot(budget)
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp put_document(parent, name, revision, value) do
+    Session.put_document(parent, name, revision, value)
+  catch
+    :exit, _reason -> :gone
+  end
+
+  defp result(state) do
     %{
       id: state.id,
       status: state.status,
-      budget: budget,
+      budget: snapshot_budget(state.context.job_budget),
       integration: state.integration_result,
       writers: Enum.map(state.opts[:plans], &Map.put(state.writers[&1.id], :task, &1.task))
     }
   end
 
   defp json_budget(budget) do
-    if Process.alive?(budget) do
-      budget
-      |> JobBudget.snapshot()
-      |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
+    case snapshot_budget(budget) do
+      nil -> nil
+      snapshot -> Map.new(snapshot, fn {key, value} -> {Atom.to_string(key), value} end)
     end
   end
 
@@ -820,10 +904,10 @@ defmodule Lemieux.Writers do
           end)
       }
 
-      {:ok, document} =
-        Session.put_document(state.parent, "lemieux.writers." <> state.id, state.revision, value)
-
-      %{state | revision: document.revision}
+      case put_document(state.parent, "lemieux.writers." <> state.id, state.revision, value) do
+        {:ok, document} -> %{state | revision: document.revision}
+        :gone -> state
+      end
     else
       state
     end

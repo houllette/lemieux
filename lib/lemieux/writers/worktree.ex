@@ -613,40 +613,61 @@ defmodule Lemieux.Writers.Worktree do
   end
 
   defp guardian(owner, state, key) do
-    spawn(fn ->
-      ref = Process.monitor(owner)
+    pid =
+      spawn(fn ->
+        ref = Process.monitor(owner)
 
-      receive do
-        {:finished, ^owner} ->
-          Process.demonitor(ref, [:flush])
-          send(owner, {:guardian_stopped, self()})
+        receive do
+          {:finished, ^owner} ->
+            Process.demonitor(ref, [:flush])
+            send(owner, {:guardian_stopped, self()})
 
-        {:DOWN, ^ref, :process, ^owner, _reason} ->
-          recover({__MODULE__, state}, key)
-      end
-    end)
+          {:DOWN, ^ref, :process, ^owner, _reason} ->
+            recover({__MODULE__, state}, key)
+        end
+      end)
+
+    notify_guard(pid)
+    pid
   end
 
   defp lease_guard(owner, state, workspace) do
-    spawn(fn ->
-      ref = Process.monitor(owner)
+    pid =
+      spawn(fn ->
+        ref = Process.monitor(owner)
 
-      receive do
-        {:finished, ^owner} ->
-          Process.demonitor(ref, [:flush])
-          send(owner, {:guardian_stopped, self()})
+        receive do
+          {:finished, ^owner} ->
+            Process.demonitor(ref, [:flush])
+            send(owner, {:guardian_stopped, self()})
 
-        {:DOWN, ^ref, :process, ^owner, _reason} ->
-          release(state, workspace)
-      end
-    end)
+          {:DOWN, ^ref, :process, ^owner, _reason} ->
+            release(state, workspace)
+        end
+      end)
+
+    notify_guard(pid)
+    pid
+  end
+
+  defp notify_guard(pid) do
+    case Process.get(:lemieux_writers_coordinator) do
+      coordinator when is_pid(coordinator) -> send(coordinator, {:integration_guard, pid})
+      _none -> :ok
+    end
   end
 
   defp stop_guard(guardian) do
+    ref = Process.monitor(guardian)
     send(guardian, {:finished, self()})
 
     receive do
-      {:guardian_stopped, ^guardian} -> :ok
+      {:guardian_stopped, ^guardian} ->
+        Process.demonitor(ref, [:flush])
+        :ok
+
+      {:DOWN, ^ref, :process, ^guardian, _reason} ->
+        :ok
     end
   end
 

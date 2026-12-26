@@ -91,6 +91,8 @@ defmodule Lemieux.MCP.Client do
 
   require Logger
 
+  alias Lemieux.MCP.Client.Handshake
+  alias Lemieux.MCP.Client.Pager
   alias Lemieux.MCP.Protocol
   alias Lemieux.MCP.RemoteTool
   alias Lemieux.MCP.Transport.Stdio
@@ -249,7 +251,7 @@ defmodule Lemieux.MCP.Client do
       failure: nil,
       needs_auth: nil,
       owner_ref: owner && Process.monitor(owner),
-      startup_guard: startup_guard(Keyword.get(opts, :startup_owner)),
+      startup_guard: Handshake.startup_guard(Keyword.get(opts, :startup_owner)),
       startup_notify: Keyword.get(opts, :startup_notify),
       notify: Keyword.get(opts, :notify, owner),
       pending: %{},
@@ -265,155 +267,13 @@ defmodule Lemieux.MCP.Client do
       {:ok, transport} -> {:ok, %{state | transport: transport}, {:continue, :probe}}
       # Not a crash: a server that cannot start is a configuration problem, and
       # the session it belongs to should keep working without its tools.
-      {:error, reason} -> {:ok, fail(state, reason)}
+      {:error, reason} -> {:ok, Handshake.fail(state, reason)}
     end
-  end
-
-  # Startup can block inside a browser callback. A monitor handled in this
-  # GenServer's mailbox cannot stop that wait when its connection task is
-  # cancelled. This short-lived guard follows both processes independently;
-  # until discovery hands ownership back, cancellation kills the client and
-  # closes its sockets/Ports. Transport pipe managers also monitor the client.
-  defp startup_guard(nil), do: nil
-
-  defp startup_guard(owner) do
-    client = self()
-
-    spawn(fn ->
-      owner_ref = Process.monitor(owner)
-      client_ref = Process.monitor(client)
-
-      receive do
-        {:startup_finished, ^client, ref} -> send(client, {:startup_released, ref})
-        {:DOWN, ^client_ref, :process, ^client, _reason} -> :ok
-        {:DOWN, ^owner_ref, :process, ^owner, _reason} -> Process.exit(client, :kill)
-      end
-    end)
   end
 
   @impl GenServer
   def handle_continue(:probe, state) do
-    state = probe(state)
-
-    # The handshake was made one request at a time on purpose — nothing else
-    # can be in flight yet — and only now may the transport's own mode apply.
-    state =
-      if is_nil(state.failure),
-        do: %{state | started?: true, mode: transport_mode(state)},
-        else: state
-
-    {:noreply, state}
-  end
-
-  defp release_startup_guard(nil), do: :ok
-
-  defp release_startup_guard(guard) do
-    ref = Process.monitor(guard)
-    send(guard, {:startup_finished, self(), ref})
-
-    receive do
-      {:startup_released, ^ref} ->
-        Process.demonitor(ref, [:flush])
-        :ok
-
-      {:DOWN, ^ref, :process, ^guard, _reason} ->
-        exit(:startup_guard_stopped)
-    end
-  end
-
-  # Anything a transport says other than the three modes is read as serial,
-  # the one mode every transport supports.
-  defp transport_mode(%{module: module, transport: transport}) do
-    with true <- function_exported?(module, :mode, 1),
-         mode when mode in [:duplex, :independent] <- module.mode(transport) do
-      mode
-    else
-      _serial -> :serial
-    end
-  end
-
-  defp probe(state) do
-    case sync_request(state, :modern, "server/discover", %{}, state.startup_timeout) do
-      {:ok, %{"result" => result}, state} when is_map(result) ->
-        modern(state, Map.get(result, "supportedVersions"), result)
-
-      {:ok, %{"error" => error}, state} when is_map(error) ->
-        era_from_error(state, error)
-
-      {:ok, response, state} ->
-        fail(state, "the server returned an unreadable response: #{inspect(response)}")
-
-      {:error, reason, state} ->
-        fail(state, reason)
-    end
-  end
-
-  defp era_from_error(state, error) do
-    case Protocol.classify(error) do
-      {:modern, versions} ->
-        # Unlike a successful discovery that omits versions, this peer has
-        # explicitly rejected ours. Missing/malformed supported versions are
-        # no agreement, not permission to reuse the version it just refused.
-        case Protocol.choose(versions) do
-          {:ok, version} -> modern_state(state, version, %{})
-          {:error, reason} -> fail(state, reason)
-        end
-
-      :legacy ->
-        initialize(state)
-    end
-  end
-
-  defp modern(state, versions, result) when is_list(versions) and versions != [] do
-    case Protocol.choose(versions) do
-      {:ok, version} -> modern_state(state, version, result)
-      {:error, reason} -> fail(state, reason)
-    end
-  end
-
-  # A modern server that named no versions is taken at its word that it speaks
-  # the revision we asked it about, since that is what it just answered.
-  defp modern(state, _versions, result),
-    do: modern_state(state, Protocol.modern_version(), result)
-
-  defp modern_state(state, version, result) do
-    %{
-      state
-      | era: :modern,
-        version: version,
-        server_info: modern_server_info(result),
-        capabilities: json_map(Map.get(result, "capabilities"))
-    }
-  end
-
-  defp initialize(state) do
-    params = %{
-      "protocolVersion" => Protocol.newest_legacy_version(),
-      "capabilities" => %{},
-      "clientInfo" => %{"name" => "lemieux", "version" => Lemieux.version()}
-    }
-
-    case sync_request(state, :legacy, "initialize", params, state.startup_timeout) do
-      {:ok, %{"result" => result}, state} when is_map(result) ->
-        state = %{
-          state
-          | era: :legacy,
-            version: Map.get(result, "protocolVersion"),
-            server_info: Map.get(result, "serverInfo"),
-            capabilities: json_map(Map.get(result, "capabilities"))
-        }
-
-        send_message(state, Protocol.notification("notifications/initialized"))
-
-      {:ok, %{"error" => error}, state} when is_map(error) ->
-        fail(state, "the server refused to initialize: #{message(error)}")
-
-      {:ok, response, state} ->
-        fail(state, "the server returned an unreadable response: #{inspect(response)}")
-
-      {:error, reason, state} ->
-        fail(state, reason)
-    end
+    {:noreply, Handshake.run(state, &drained/1)}
   end
 
   # ---------------------------------------------------------------------------
@@ -451,7 +311,7 @@ defmodule Lemieux.MCP.Client do
           {:mcp_client_started, %{server: state.server, client: self(), connector: connector}}
         )
 
-    release_startup_guard(state.startup_guard)
+    Handshake.release_startup_guard(state.startup_guard)
     result = if state.failure, do: {:error, state.failure}, else: :ok
     {:reply, result, %{state | startup_guard: nil}}
   end
@@ -463,7 +323,7 @@ defmodule Lemieux.MCP.Client do
     timeout = if state.listed?, do: state.timeout, else: state.startup_timeout
 
     state =
-      collect_tools(state, [timeout: timeout, from: from], fn result, state ->
+      Pager.collect_tools(state, [timeout: timeout, from: from], &dispatch/5, fn result, state ->
         GenServer.reply(from, result)
         state
       end)
@@ -488,15 +348,22 @@ defmodule Lemieux.MCP.Client do
   end
 
   def handle_call({:list, kind}, from, state) do
-    if declared?(state, kind) do
+    if Pager.declared?(state, kind) do
       method = "#{kind}/list"
       opts = [timeout: state.timeout, from: from]
 
       state =
-        collect(state, method, nil, [], opts, &parse_list(kind, &1), fn result, state ->
-          GenServer.reply(from, list_reply(result))
-          state
-        end)
+        Pager.collect(
+          state,
+          method,
+          opts,
+          &Pager.parse_list(kind, &1),
+          &dispatch/5,
+          fn result, state ->
+            GenServer.reply(from, Pager.list_reply(result))
+            state
+          end
+        )
 
       {:noreply, state}
     else
@@ -515,103 +382,13 @@ defmodule Lemieux.MCP.Client do
   end
 
   defp tool_reply({:ok, %{"result" => result}}), do: Protocol.output(result)
-  defp tool_reply({:ok, %{"error" => error}}), do: {:error, message(error)}
-  defp tool_reply({:error, reason}), do: {:error, describe(reason)}
+  defp tool_reply({:ok, %{"error" => error}}), do: {:error, Handshake.message(error)}
+  defp tool_reply({:error, reason}), do: {:error, Handshake.describe(reason)}
 
   defp result_reply({:ok, %{"result" => result}}) when is_map(result), do: {:ok, result}
-  defp result_reply({:ok, %{"error" => error}}), do: {:error, message(error)}
+  defp result_reply({:ok, %{"error" => error}}), do: {:error, Handshake.message(error)}
   defp result_reply({:ok, other}), do: {:error, "an unreadable response: #{inspect(other)}"}
-  defp result_reply({:error, reason}), do: {:error, describe(reason)}
-
-  # A server that never declared the capability is not asked. One that
-  # declared nothing at all — the capabilities field absent — is asked, and
-  # "method not found" is read as none.
-  defp declared?(%{capabilities: nil}, _kind), do: true
-  defp declared?(%{capabilities: capabilities}, kind), do: Map.has_key?(capabilities, "#{kind}")
-
-  defp list_reply({:ok, items}), do: {:ok, items}
-  defp list_reply({:error, {:rpc, %{"code" => @method_not_found}}}), do: {:ok, []}
-  defp list_reply({:error, {:rpc, error}}), do: {:error, message(error)}
-  defp list_reply({:error, reason}), do: {:error, describe(reason)}
-
-  defp parse_list(:prompts, result), do: Protocol.prompts(result)
-  defp parse_list(:resources, result), do: Protocol.resources(result)
-
-  defp collect_tools(state, opts, done) do
-    collect(state, "tools/list", nil, [], opts, &{:ok, &1, Map.get(&1, "nextCursor")}, fn
-      {:ok, results}, state ->
-        {tools, state} = read_tools(state, results)
-        done.({:ok, tools}, %{state | listed?: true})
-
-      {:error, {:rpc, error}}, state ->
-        done.({:error, message(error)}, state)
-
-      {:error, reason}, state ->
-        done.({:error, describe(reason)}, state)
-    end)
-  end
-
-  # Pages are gathered raw and read together, so the tools are named against
-  # the whole list rather than one page of it.
-  defp read_tools(state, results) do
-    {tools, problems} =
-      Enum.reduce(results, {[], []}, fn result, {tools, problems} ->
-        {:ok, page, _next, page_problems} =
-          Protocol.tools_report(result, state.server,
-            protocol_version: state.version,
-            server_info: state.server_info
-          )
-
-        {tools ++ page, problems ++ page_problems}
-      end)
-
-    {tools, transport} = state.module.prepare_tools(state.transport, tools)
-    {tools, renamed} = tools |> Enum.map(&%{&1 | client: self()}) |> RemoteTool.assign_names()
-
-    # Informational: a host shows these from `info/1` beside the server's
-    # state, where somebody looking for a missing tool will look.
-    Enum.each(problems ++ renamed, &Logger.info("lemieux: #{&1}"))
-
-    {tools, %{state | transport: transport, notices: problems ++ renamed}}
-  end
-
-  # Cursors are opaque, but one already followed cannot advance a listing.
-  # Remember all of them: comparing only the previous cursor misses A → B → A
-  # and keeps paging forever. An incomplete catalog must be an error rather
-  # than a successful partial list that silently hides the server's tools.
-  defp collect(state, method, cursor, acc, opts, parse, done, seen \\ %{}) do
-    params = if cursor, do: %{"cursor" => cursor}, else: %{}
-
-    dispatch(state, method, params, opts, fn
-      {:ok, %{"result" => result}}, state when is_map(result) ->
-        case parse.(result) do
-          {:ok, items, next} when is_binary(next) ->
-            collect_next(state, method, next, acc ++ page(items), opts, parse, done, seen)
-
-          {:ok, items, _next} ->
-            done.({:ok, acc ++ page(items)}, state)
-        end
-
-      {:ok, %{"error" => error}}, state ->
-        done.({:error, {:rpc, error}}, state)
-
-      {:ok, other}, state ->
-        done.({:error, "an unreadable response: #{inspect(other)}"}, state)
-
-      {:error, reason}, state ->
-        done.({:error, reason}, state)
-    end)
-  end
-
-  defp collect_next(state, method, next, acc, opts, parse, done, seen) do
-    if Map.has_key?(seen, next),
-      do: done.({:error, "the server repeated a pagination cursor"}, state),
-      else: collect(state, method, next, acc, opts, parse, done, Map.put(seen, next, true))
-  end
-
-  # A tools listing is collected as whole results, the others as their items.
-  defp page(items) when is_list(items), do: items
-  defp page(result) when is_map(result), do: [result]
+  defp result_reply({:error, reason}), do: {:error, Handshake.describe(reason)}
 
   # ---------------------------------------------------------------------------
   # The request machinery
@@ -629,7 +406,7 @@ defmodule Lemieux.MCP.Client do
 
     case state.mode do
       :serial ->
-        case send_request(state, request, timeout) do
+        case Handshake.send_request(state, request, timeout, &drained/1) do
           {:ok, response, state} -> continue.({:ok, response}, state)
           {:error, reason, state} -> continue.({:error, reason}, state)
         end
@@ -874,7 +651,7 @@ defmodule Lemieux.MCP.Client do
         state
 
       _duplex ->
-        send_message(state, notification)
+        Handshake.send_message(state, notification)
     end
   end
 
@@ -997,11 +774,11 @@ defmodule Lemieux.MCP.Client do
 
   # A request the server is making of us.
   defp incoming(state, %{"id" => id, "method" => "ping"}),
-    do: send_message(state, Protocol.response(id, %{}))
+    do: Handshake.send_message(state, Protocol.response(id, %{}))
 
   defp incoming(state, %{"id" => id, "method" => method}),
     do:
-      send_message(
+      Handshake.send_message(
         state,
         Protocol.error_response(id, @method_not_found, "lemieux does not offer #{method}")
       )
@@ -1057,7 +834,7 @@ defmodule Lemieux.MCP.Client do
   defp refresh(%{refresh: nil, started?: true} = state) do
     state = %{state | refresh: :running}
 
-    collect_tools(state, [timeout: state.timeout], fn
+    Pager.collect_tools(state, [timeout: state.timeout], &dispatch/5, fn
       {:ok, tools}, state ->
         state =
           announce(
@@ -1093,7 +870,7 @@ defmodule Lemieux.MCP.Client do
     if is_nil(state.failure) and state.notify,
       do: send(state.notify, {:mcp_connection_closed, %{server: state.server, client: self()}})
 
-    state = fail(state, reason)
+    state = Handshake.fail(state, reason)
 
     state.pending
     |> Map.keys()
@@ -1104,70 +881,8 @@ defmodule Lemieux.MCP.Client do
     end)
   end
 
-  # ---------------------------------------------------------------------------
-  # Wire helpers
-  # ---------------------------------------------------------------------------
-
-  defp sync_request(state, era, method, params, timeout) do
-    id = state.next_id
-    request = Protocol.request(era, method, params, id: id, version: state.version)
-    send_request(%{state | next_id: id + 1}, request, timeout)
-  end
-
-  defp send_request(state, request, timeout) do
-    case state.module.call(state.transport, request, timeout) do
-      {:ok, response, transport} -> {:ok, response, drained(%{state | transport: transport})}
-      {:error, reason, transport} -> {:error, reason, drained(%{state | transport: transport})}
-    end
-  catch
-    # A port whose OS process died between the liveness check and the write
-    # exits its caller with `:epipe`. That is transport failure, not a reason
-    # to take down this client and the session waiting on it. Keep the last
-    # transport state so `terminate/2` can close whatever remains.
-    :exit, reason ->
-      {:error, "the MCP server #{state.server} stopped: #{inspect(reason)}", state}
-  end
-
-  defp send_message(state, message) do
-    case state.module.notify(state.transport, message) do
-      {:ok, transport} -> %{state | transport: transport}
-      {:error, reason, transport} -> fail(%{state | transport: transport}, reason)
-    end
-  catch
-    :exit, reason -> fail(state, "the MCP server #{state.server} stopped: #{inspect(reason)}")
-  end
-
-  # A server that needs somebody to sign in is not broken, and is reported as
-  # something a host can act on rather than only as a sentence.
-  defp fail(state, {:needs_auth, info}) when is_map(info) do
-    needs_auth = Map.put(info, :server, state.server)
-
-    %{
-      state
-      | needs_auth: needs_auth,
-        failure: "the MCP server #{state.server} needs authorization; sign in to use its tools"
-    }
-  end
-
-  defp fail(%{failure: failure} = state, _reason) when is_binary(failure), do: state
-  defp fail(state, reason), do: %{state | failure: describe(reason)}
-
-  defp modern_server_info(result) do
-    get_in(result, ["_meta", "io.modelcontextprotocol/serverInfo"])
-  end
-
   defp duration(timeout) when rem(timeout, 1000) == 0, do: "#{div(timeout, 1000)}s"
   defp duration(timeout), do: "#{timeout}ms"
-
-  defp message(%{"message" => message}), do: message
-  defp message(error), do: inspect(error)
-
-  defp describe(reason) when is_binary(reason), do: reason
-  defp describe({:needs_auth, _info}), do: "needs authorization"
-  defp describe(reason), do: inspect(reason)
-
-  defp json_map(value) when is_map(value), do: value
-  defp json_map(_value), do: nil
 
   @impl GenServer
   def terminate(_reason, state) do

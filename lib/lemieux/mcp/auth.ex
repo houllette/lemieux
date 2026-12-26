@@ -242,7 +242,8 @@ defmodule Lemieux.MCP.Auth do
   defp refresh(auth, binding, token, consent) do
     case Flow.refresh(binding.metadata, binding.client, token, binding.resource) do
       {:ok, refreshed} ->
-        keep(auth, binding, Map.put(refreshed, "requested_scopes", binding.scopes))
+        scopes = Enum.uniq(Map.get(token, "requested_scopes", []) ++ binding.scopes)
+        keep(auth, %{binding | scopes: scopes}, Map.put(refreshed, "requested_scopes", scopes))
 
       {:error, reason} ->
         # Forgotten before authorizing again, or a dead token is retried on

@@ -330,40 +330,66 @@ defmodule Lemieux.Subagent.Admission do
   end
 
   defp release_child(state, child_id, actual_cost, actual_requests \\ nil) do
-    record = state.active[child_id] || state.queued[child_id]
+    case fetch_child(state, child_id) do
+      {:ok, location, record} ->
+        {charged, charged_requests, unmeasured_delta} =
+          settlement(location, record, actual_cost, actual_requests)
 
-    if record do
-      charged = Money.charge(actual_cost, record.reserved_micros)
-      measured? = Money.to_micros(actual_cost) != :unknown
-      account = Map.fetch!(state.root_accounts, record.root_id)
+        account = Map.fetch!(state.root_accounts, record.root_id)
+        reserved_requests = Map.get(record, :reserved_requests, 0)
 
-      # Before this count was returned, six one-request scouts could
-      # consume a 2,880-request allowance. Only missing receipts now cost
-      # the full reservation.
-      reserved_requests = Map.get(record, :reserved_requests, 0)
-      charged_requests = actual_requests || reserved_requests
+        account = %{
+          account
+          | reserved_micros: max(account.reserved_micros - record.reserved_micros, 0),
+            spent_micros: account.spent_micros + charged,
+            unmeasured_micros:
+              account.unmeasured_micros + if(unmeasured_delta == 0, do: 0, else: charged),
+            reserved_requests: max(account.reserved_requests - reserved_requests, 0),
+            spent_requests: account.spent_requests + charged_requests,
+            unmeasured: account.unmeasured + unmeasured_delta,
+            children: MapSet.delete(account.children, child_id)
+        }
 
-      account = %{
-        account
-        | reserved_micros: max(account.reserved_micros - record.reserved_micros, 0),
-          spent_micros: account.spent_micros + charged,
-          unmeasured_micros: account.unmeasured_micros + if(measured?, do: 0, else: charged),
-          reserved_requests: max(account.reserved_requests - reserved_requests, 0),
-          spent_requests: account.spent_requests + charged_requests,
-          unmeasured: account.unmeasured + if(measured?, do: 0, else: 1),
-          children: MapSet.delete(account.children, child_id)
-      }
+        state
+        |> Map.update!(:active, &Map.delete(&1, child_id))
+        |> Map.update!(:queued, &Map.delete(&1, child_id))
+        |> Map.update!(:duplicates, &Map.delete(&1, record.duplicate_key))
+        |> put_in([:root_accounts, record.root_id], account)
+        |> remove_from_root_queue(record.root_id, child_id)
+        |> remove_from_group(record.group_id, child_id)
 
-      state
-      |> Map.update!(:active, &Map.delete(&1, child_id))
-      |> Map.update!(:queued, &Map.delete(&1, child_id))
-      |> Map.update!(:duplicates, &Map.delete(&1, record.duplicate_key))
-      |> put_in([:root_accounts, record.root_id], account)
-      |> remove_from_root_queue(record.root_id, child_id)
-      |> remove_from_group(record.group_id, child_id)
-    else
-      state
+      :error ->
+        state
     end
+  end
+
+  defp fetch_child(state, child_id) do
+    case Map.fetch(state.active, child_id) do
+      {:ok, record} ->
+        {:ok, :active, record}
+
+      :error ->
+        case Map.fetch(state.queued, child_id) do
+          {:ok, record} -> {:ok, :queued, record}
+          :error -> :error
+        end
+    end
+  end
+
+  # A child still in `state.queued` was never admitted or dispatched, so an
+  # unmeasured release (for example on group death) cannot have spent budget.
+  defp settlement(:queued, _record, nil, nil), do: {0, 0, 0}
+  defp settlement(:queued, _record, nil, actual_requests), do: {0, actual_requests, 0}
+
+  # Before this count was returned, six one-request scouts could
+  # consume a 2,880-request allowance. Only missing receipts now cost
+  # the full reservation.
+  defp settlement(_location, record, actual_cost, actual_requests) do
+    charged = Money.charge(actual_cost, record.reserved_micros)
+    measured? = Money.to_micros(actual_cost) != :unknown
+    reserved_requests = Map.get(record, :reserved_requests, 0)
+    charged_requests = actual_requests || reserved_requests
+    {charged, charged_requests, if(measured?, do: 0, else: 1)}
   end
 
   defp do_release_group(state, group_id, demonitor? \\ true) do

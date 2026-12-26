@@ -530,10 +530,22 @@ defmodule Lemieux.Ixway do
         0 -> %{}
       end
 
-    result
-    |> sanitize_stream_error(connection)
-    |> Capacity.normalize()
-    |> attach_disclosure(disclosure)
+    finished =
+      result
+      |> sanitize_stream_error(connection)
+      |> Capacity.normalize()
+      |> attach_disclosure(disclosure)
+
+    unless match?({:ok, _}, finished), do: drain_receipt(reference)
+    finished
+  end
+
+  defp drain_receipt(reference) do
+    receive do
+      {^reference, :receipt, _receipt} -> drain_receipt(reference)
+    after
+      0 -> :ok
+    end
   end
 
   @impl Lemieux.Provider.Route

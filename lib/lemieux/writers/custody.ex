@@ -26,7 +26,7 @@ defmodule Lemieux.Writers.Custody do
 
   @doc "Marks the workspace result as captured before the lease is released."
   @spec captured(server :: GenServer.server(), id :: String.t()) :: :ok
-  def captured(pid, id), do: GenServer.call(pid, {:captured, id})
+  def captured(pid, id), do: GenServer.call(pid, {:captured, id}, :infinity)
 
   @impl true
   def init(opts) do

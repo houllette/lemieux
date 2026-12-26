@@ -1131,4 +1131,55 @@ defmodule Lemieux.JobsTest do
     assert {:error, :not_interrupted} = Jobs.recover(rebuilt, id, :owner)
     GenServer.stop(rebuilt)
   end
+
+  @tag capture_log: true
+  test "a session or budget exiting before finished or stop_job does not crash the manager",
+       context do
+    owner = self()
+
+    provider =
+      Scripted.new([
+        fn _request ->
+          send(owner, :first_running)
+          Scripted.delayed(60_000, Scripted.complete("held"))
+        end,
+        fn _request ->
+          send(owner, :second_running)
+          Scripted.delayed(60_000, Scripted.complete("held"))
+        end
+      ])
+
+    {:ok, manager} = host(context, provider)
+    {:ok, first} = Jobs.submit(manager, intent(context), :owner)
+    assert_receive :first_running
+
+    first_id = first["id"]
+    %{session: session, budget: budget} = :sys.get_state(manager).active[first_id]
+    session_ref = Process.monitor(session)
+    budget_ref = Process.monitor(budget)
+
+    :sys.suspend(manager)
+    send(manager, {:lemieux, first["session_id"], {:finished, :stop}})
+    Process.exit(budget, :kill)
+    Process.exit(session, :kill)
+    assert_receive {:DOWN, ^budget_ref, :process, ^budget, :killed}
+    assert_receive {:DOWN, ^session_ref, :process, ^session, :killed}
+    :sys.resume(manager)
+
+    assert Process.alive?(manager)
+    assert {:ok, %{"status" => "completed"}} = Jobs.get(manager, first_id, :owner)
+
+    {:ok, second} = Jobs.submit(manager, intent(context), :owner)
+    assert_receive :second_running
+    second_id = second["id"]
+    %{budget: second_budget} = :sys.get_state(manager).active[second_id]
+    second_budget_ref = Process.monitor(second_budget)
+    Process.exit(second_budget, :kill)
+    assert_receive {:DOWN, ^second_budget_ref, :process, ^second_budget, :killed}
+
+    assert :ok = Jobs.cancel(manager, second_id, :owner)
+    assert Process.alive?(manager)
+    assert {:ok, %{"status" => "cancelled"}} = Jobs.get(manager, second_id, :owner)
+    GenServer.stop(manager)
+  end
 end

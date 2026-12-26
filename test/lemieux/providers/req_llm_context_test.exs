@@ -641,4 +641,53 @@ defmodule Lemieux.Providers.ReqLLMContextTest do
       assert module.input_modalities(state, "nonsense:model") == :unknown
     end
   end
+
+  describe "tool-call-only reasoning details and empty tool_calls" do
+    test "preserves reasoning_details on tool-call-only assistant turns with empty content" do
+      entry =
+        Entry.new(:assistant, %{
+          "content" => [],
+          "tool_calls" => [%{"id" => "call-1", "name" => "read", "arguments" => %{"path" => "a"}}],
+          "reasoning_details" => [
+            %{
+              "text" => nil,
+              "signature" => "sig-encrypted",
+              "encrypted?" => true,
+              "provider" => "anthropic",
+              "format" => "anthropic-thinking-v1",
+              "index" => 0,
+              "provider_data" => %{"data" => "opaque-blob"}
+            }
+          ]
+        })
+
+      [message] =
+        Request.new("anthropic:claude-sonnet-5", entries: [entry])
+        |> ReqLLMProvider.context()
+        |> Context.to_list()
+
+      assert message.role == :assistant
+      assert message.content == []
+      assert length(message.tool_calls) == 1
+      assert [%{signature: "sig-encrypted", encrypted?: true}] = message.reasoning_details
+    end
+
+    test "treats empty tool_calls list as absent so empty assistant turns are dropped" do
+      entries = [
+        Entry.new(:user, %{"text" => "hello"}),
+        Entry.new(:assistant, %{"content" => [], "tool_calls" => []}),
+        Entry.new(:assistant, %{
+          "content" => [%{"type" => "thinking", "text" => "only thought"}],
+          "tool_calls" => []
+        })
+      ]
+
+      messages =
+        Request.new("openai:gpt-5", entries: entries)
+        |> ReqLLMProvider.context()
+        |> Context.to_list()
+
+      assert [%Message{role: :user}] = messages
+    end
+  end
 end

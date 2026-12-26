@@ -372,6 +372,37 @@ defmodule Lemieux.MCP.AuthTest do
       # the read access the session already had.
       assert Enum.sort(scope(second)) == ["read", "write"]
     end
+
+    test "refreshing a stepped-up token preserves accumulated requested_scopes", context do
+      client = start(context, "oauth")
+      issuer = "http://127.0.0.1:#{context.port}"
+
+      assert {:ok, _tools} = Client.list_tools(client)
+      assert_received {:visited, _initial}
+
+      assert {:ok, %Result{model_text: "you may write"}} =
+               Client.call_tool(client, "privileged", %{})
+
+      assert_received {:visited, _step_up}
+      assert {:ok, stepped} = Store.fetch_token(context.store, issuer, issuer <> "/mcp")
+      assert Enum.sort(stepped["requested_scopes"]) == ["read", "write"]
+
+      # Expire the stepped-up token so the next call hits a 401 advertising only
+      # `scope="read"` and refreshes without dropping the earlier `write` scope.
+      assert {:ok, %{status: 200}} =
+               Req.post(issuer <> "/_fixture/expire",
+                 json: %{"access_token" => stepped["access_token"]},
+                 retry: false
+               )
+
+      assert {:ok, %Result{model_text: "echo: after refresh"}} =
+               Client.call_tool(client, "echo", %{"text" => "after refresh"})
+
+      refute_received {:visited, _reauthorized}
+      assert {:ok, refreshed} = Store.fetch_token(context.store, issuer, issuer <> "/mcp")
+      refute refreshed["access_token"] == stepped["access_token"]
+      assert Enum.sort(refreshed["requested_scopes"]) == ["read", "write"]
+    end
   end
 
   describe "without a way to open a browser" do

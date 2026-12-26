@@ -91,6 +91,29 @@ defmodule Lemieux.Subagent.AdmissionTest do
     assert %{active: 0, queued: 0, duplicates: 0} = Admission.snapshot(admission)
   end
 
+  test "a dead group releases never-dispatched queued children with zero cost, requests, and unmeasured count" do
+    admission = start_supervised!({Admission, max_active_runtime: 1, max_active_root: 3})
+    group = spawn(fn -> receive do: (:stop -> :ok) end)
+
+    children = [
+      %{child("one", :one, 0.2) | reserved_requests: 5},
+      %{child("two", :two, 0.3) | reserved_requests: 7}
+    ]
+
+    assert :ok = Admission.reserve(admission, "root", self(), "group", group, children, 1.0, 20)
+    LemieuxTest.Sync.state(admission, &(map_size(&1.active) == 1 and map_size(&1.queued) == 1))
+
+    Process.exit(group, :kill)
+    LemieuxTest.Sync.state(admission, &(map_size(&1.active) == 0 and map_size(&1.queued) == 0))
+
+    assert %{active: 0, queued: 0, roots: %{"root" => root}} = Admission.snapshot(admission)
+    assert root.reserved_micros == 0
+    assert root.reserved_requests == 0
+    assert root.spent_micros == 200_000
+    assert root.spent_requests == 5
+    assert root.unmeasured_children == 1
+  end
+
   test "enforces the root child ceiling across groups" do
     admission = start_supervised!({Admission, max_active_runtime: 8, max_active_root: 3})
 

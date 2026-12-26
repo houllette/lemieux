@@ -736,6 +736,7 @@ defmodule Lemieux.A2A.ServerTest do
     id = first["id"]
     assert first["status"]["state"] == "TASK_STATE_AUTH_REQUIRED"
     assert Message.text(first["status"]["message"]) == "Approve in the app"
+    assert [^response] = Handler.responses(response, opts) |> Enum.to_list()
     assert {:ok, %{id: ^id, state: :auth_required}} = Server.ask(message, opts)
 
     assert {:error, "TaskNotFound" <> _} =
@@ -759,8 +760,9 @@ defmodule Lemieux.A2A.ServerTest do
     journal = File.read!(Path.join(dir, "tasks.json"))
     refute journal =~ "untrusted in-band token"
     refute journal =~ "authorized work"
+    assert {:ok, subscribed} = Handler.request(:subscribe_to_task, %{"id" => id}, opts)
     assert {:ok, %{state: :working}} = Server.resolve_authorization(id, :granted, opts)
-    frames = Handler.responses(response, opts) |> Enum.to_list()
+    frames = Handler.responses(subscribed, opts) |> Enum.to_list()
     assert List.last(frames)["statusUpdate"]["status"]["state"] == "TASK_STATE_COMPLETED"
     assert {:ok, %{state: :completed, history: [^message]}} = Server.get_task(id, opts)
     assert [request] = Scripted.requests(provider)
@@ -974,5 +976,77 @@ defmodule Lemieux.A2A.ServerTest do
     end
 
     assert {:ok, _pid} = start_supervised({Server, base}, id: :valid)
+  end
+
+  test "policy denies uppercase secrets, in-repo symlinks to secrets, and supports stream_file",
+       context do
+    File.write!(Path.join(context.dir, ".env"), "secret")
+    File.mkdir_p!(Path.join(context.dir, "sub/.Git"))
+    File.write!(Path.join(context.dir, "sub/.ENV"), "upper-secret")
+    File.write!(Path.join(context.dir, "sub/.Git/config"), "[core]")
+    File.write!(Path.join(context.dir, "ID_RSA"), "private-key")
+    File.write!(Path.join(context.dir, "Secret.PEM"), "pem-key")
+    File.ln_s!(".env", Path.join(context.dir, "notes.txt"))
+    File.mkdir_p!(Path.join(context.dir, "docs"))
+    File.write!(Path.join(context.dir, "docs/public.ex"), "streamed source")
+    File.write!(Path.join(context.dir, "outside.ex"), "outside docs")
+    File.ln_s!("../outside.ex", Path.join(context.dir, "docs/escape.ex"))
+
+    {pid, _} = server(context, [])
+    env = :sys.get_state(pid).session_opts[:environment]
+
+    for denied <- ["sub/.ENV", "sub/.Git/config", "ID_RSA", "Secret.PEM", "notes.txt"] do
+      assert {:error, :data_scope_denied} =
+               Lemieux.Environment.read_file(env, context.dir, denied)
+
+      assert {:error, :data_scope_denied} =
+               Lemieux.Environment.stream_file(env, context.dir, denied)
+    end
+
+    assert {:ok, stream} = Lemieux.Environment.stream_file(env, context.dir, "docs/public.ex")
+    refute is_list(stream)
+    assert Enum.into(stream, "") == "streamed source"
+
+    stop_supervised!(Server)
+    {scoped_pid, _} = server(context, [], read_paths: ["docs/**"])
+    scoped_env = :sys.get_state(scoped_pid).session_opts[:environment]
+
+    assert {:error, :data_scope_denied} =
+             Lemieux.Environment.read_file(scoped_env, context.dir, "docs/escape.ex")
+  end
+
+  test "SendStreamingMessage returning auth_required completes promptly without hanging",
+       context do
+    prepare = fn _, _ -> {:auth_required, "Approve out of band", {:prompt, "protected"}} end
+
+    {pid, _} =
+      server(context, [Scripted.complete("unused")],
+        prepare_message: prepare,
+        authorization_message: fn _task, _message -> {:wait, "Still waiting"} end
+      )
+
+    opts = [server: pid, principal: "alice", version: "1.0"]
+
+    assert {:ok, %{"task" => %{"status" => %{"state" => "TASK_STATE_AUTH_REQUIRED"}}} = first} =
+             Handler.request(:send_streaming_message, %{"message" => Message.new("run")}, opts)
+
+    id = first["task"]["id"]
+    frames = Handler.responses(first, Keyword.put(opts, :stream_timeout, 500)) |> Enum.to_list()
+    assert frames == [first]
+    assert :sys.get_state(pid).tasks[id].watchers == %{}
+    refute_receive {:a2a, _, _}, 20
+
+    assert {:ok, subscribed} = Handler.request(:subscribe_to_task, %{"id" => id}, opts)
+
+    assert {:ok, %{state: :auth_required}} =
+             Server.ask(%{task_id: id, parts: [%{text: "ping"}]}, opts)
+
+    sub_frames =
+      Handler.responses(subscribed, Keyword.put(opts, :stream_timeout, 500)) |> Enum.to_list()
+
+    assert [
+             ^subscribed,
+             %{"statusUpdate" => %{"status" => %{"state" => "TASK_STATE_AUTH_REQUIRED"}}}
+           ] = sub_frames
   end
 end

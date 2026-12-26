@@ -165,17 +165,27 @@ defmodule Lemieux.ProviderLimiter do
     {:noreply, state |> release(key, id) |> dispatch(key)}
   end
 
+  def handle_cast({:penalize, _key, 0}, state), do: {:noreply, state}
+
   def handle_cast({:penalize, key, retry_after_ms}, state) do
     {bucket, state} = bucket(state, key)
-    blocked_until = now(state) + retry_after_ms
-    bucket = %{bucket | blocked_until: max(bucket.blocked_until, blocked_until)}
-    Clock.send_after(state.clock, self(), {:dispatch, key}, retry_after_ms)
-    {:noreply, put_bucket(state, key, bucket)}
+    current = now(state)
+    blocked_until = current + retry_after_ms
+
+    if blocked_until > max(current, bucket.blocked_until) do
+      Clock.send_after(state.clock, self(), {:dispatch, key}, retry_after_ms)
+      {:noreply, put_bucket(state, key, %{bucket | blocked_until: blocked_until})}
+    else
+      {:noreply, state}
+    end
   end
 
   @impl GenServer
   def handle_info({:dispatch, key}, state) do
-    {:noreply, state |> update_bucket(key, &woken(state, &1)) |> dispatch(key)}
+    case fetch_bucket(state, key) do
+      {:ok, bucket} -> {:noreply, do_dispatch(state, key, woken(state, bucket))}
+      :error -> {:noreply, state}
+    end
   end
 
   def handle_info({:DOWN, monitor, :process, _pid, _reason}, state) do
@@ -194,8 +204,10 @@ defmodule Lemieux.ProviderLimiter do
   end
 
   defp dispatch(state, key) do
-    {bucket, state} = bucket(state, key)
-    do_dispatch(state, key, bucket)
+    case fetch_bucket(state, key) do
+      {:ok, bucket} -> do_dispatch(state, key, bucket)
+      :error -> state
+    end
   end
 
   defp do_dispatch(state, key, bucket) when map_size(bucket.active) >= state.max_concurrency,
@@ -204,7 +216,7 @@ defmodule Lemieux.ProviderLimiter do
   defp do_dispatch(state, key, bucket) do
     case next(bucket) do
       {nil, bucket} ->
-        put_bucket(state, key, bucket)
+        finalize_idle_bucket(state, key, bucket)
 
       {request, remaining} ->
         if grantable?(state, bucket, request.tokens) do
@@ -218,6 +230,33 @@ defmodule Lemieux.ProviderLimiter do
         end
     end
   end
+
+  defp finalize_idle_bucket(state, key, bucket) do
+    cond do
+      evictable?(state, bucket) ->
+        delete_bucket(state, key)
+
+      idle_and_refilling?(state, bucket) ->
+        put_bucket(state, key, arm_wake(state, bucket, key, state.token_limit))
+
+      true ->
+        put_bucket(state, key, bucket)
+    end
+  end
+
+  defp evictable?(state, bucket) do
+    map_size(bucket.active) == 0 and map_size(bucket.queues) == 0 and
+      now(state) >= bucket.blocked_until and full_tokens?(state, bucket) and
+      is_nil(bucket.wake_at)
+  end
+
+  defp idle_and_refilling?(state, bucket) do
+    map_size(bucket.active) == 0 and map_size(bucket.queues) == 0 and
+      now(state) >= bucket.blocked_until and not full_tokens?(state, bucket)
+  end
+
+  defp full_tokens?(%{token_limit: :infinity}, _bucket), do: true
+  defp full_tokens?(%{token_limit: limit}, %{available_tokens: available}), do: available >= limit
 
   defp grant(state, bucket, key, request) do
     lease = %{
@@ -241,8 +280,13 @@ defmodule Lemieux.ProviderLimiter do
   end
 
   defp release(state, key, lease_id, demonitor? \\ true) do
-    {bucket, state} = bucket(state, key)
+    case fetch_bucket(state, key) do
+      {:ok, bucket} -> release_from_bucket(state, key, bucket, lease_id, demonitor?)
+      :error -> state
+    end
+  end
 
+  defp release_from_bucket(state, key, bucket, lease_id, demonitor?) do
     case Map.pop(bucket.active, lease_id) do
       {nil, _active} ->
         state
@@ -266,25 +310,39 @@ defmodule Lemieux.ProviderLimiter do
   # The monitor indexes the affected root and is the request identity.
   # A cancelled caller need not rebuild any other root's request queue.
   defp remove_queued(state, key, root, monitor) do
-    update_bucket(state, key, fn bucket ->
-      queue = :queue.delete_with(&(&1.monitor == monitor), Map.fetch!(bucket.queues, root))
+    case fetch_bucket(state, key) do
+      {:ok, bucket} ->
+        queue = :queue.delete_with(&(&1.monitor == monitor), Map.fetch!(bucket.queues, root))
 
-      if :queue.is_empty(queue) do
-        %{
-          bucket
-          | queues: Map.delete(bucket.queues, root),
-            roots: :queue.delete(root, bucket.roots)
-        }
-      else
-        %{bucket | queues: Map.put(bucket.queues, root, queue)}
-      end
-    end)
+        bucket =
+          if :queue.is_empty(queue) do
+            %{
+              bucket
+              | queues: Map.delete(bucket.queues, root),
+                roots: :queue.delete(root, bucket.roots)
+            }
+          else
+            %{bucket | queues: Map.put(bucket.queues, root, queue)}
+          end
+
+        put_bucket(state, key, bucket)
+
+      :error ->
+        state
+    end
+  end
+
+  defp fetch_bucket(state, key) do
+    case Map.fetch(state.buckets, key) do
+      {:ok, bucket} -> {:ok, refill(state, bucket)}
+      :error -> :error
+    end
   end
 
   defp bucket(state, key) do
-    case Map.fetch(state.buckets, key) do
+    case fetch_bucket(state, key) do
       {:ok, bucket} ->
-        {refill(state, bucket), state}
+        {bucket, state}
 
       :error ->
         bucket = %{
@@ -302,11 +360,7 @@ defmodule Lemieux.ProviderLimiter do
   end
 
   defp put_bucket(state, key, bucket), do: put_in(state.buckets[key], bucket)
-
-  defp update_bucket(state, key, fun) do
-    {bucket, state} = bucket(state, key)
-    put_bucket(state, key, fun.(bucket))
-  end
+  defp delete_bucket(state, key), do: %{state | buckets: Map.delete(state.buckets, key)}
 
   # A request short only of tokens has nothing else coming to wake it. No
   # lease is active to release, no penalty timer is pending, and the bucket

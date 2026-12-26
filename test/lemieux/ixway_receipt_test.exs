@@ -460,6 +460,17 @@ defmodule Lemieux.IxwayReceiptTest do
     refute_receive {:lemieux, ^id, {:route_observation, _}}, 100
   end
 
+  test "post-stream failure drains the ixway receipt token from the caller mailbox" do
+    {provider, cleanup} = server_provider([], stream_status: :unanswered)
+    on_exit(cleanup)
+
+    assert {:error, {:unanswered, "ixway:team/coding", :length}} = run(provider)
+    refute_receive {_ref, :receipt, _headers}, 50
+
+    {:messages, messages} = Process.info(self(), :messages)
+    refute inspect(messages) =~ @receipt_token
+  end
+
   defp run(provider) do
     Provider.run(
       provider,
@@ -511,9 +522,29 @@ defmodule Lemieux.IxwayReceiptTest do
   end
 
   defp send_stream(socket, receipt_url, opts) do
-    if opts[:stream_status] == 503,
-      do: send_failed_stream(socket, receipt_url),
-      else: send_success_stream(socket, receipt_url)
+    case opts[:stream_status] do
+      503 -> send_failed_stream(socket, receipt_url)
+      :unanswered -> send_unanswered_stream(socket, receipt_url)
+      _ok -> send_success_stream(socket, receipt_url)
+    end
+  end
+
+  defp send_unanswered_stream(socket, receipt_url) do
+    data =
+      "data: " <>
+        JSON.encode!(%{
+          "choices" => [%{"index" => 0, "delta" => %{}, "finish_reason" => "length"}]
+        }) <>
+        "\n\ndata: [DONE]\n\n"
+
+    :gen_tcp.send(socket, [
+      "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n",
+      "x-ixway-request-id: #{@request_id}\r\n",
+      "x-ixway-receipt-url: #{receipt_url}\r\n",
+      "x-ixway-receipt-token: #{@receipt_token}\r\n",
+      "content-length: #{byte_size(data)}\r\nconnection: close\r\n\r\n",
+      data
+    ])
   end
 
   defp send_failed_stream(socket, receipt_url) do

@@ -129,6 +129,93 @@ defmodule Lemieux.Subagent.HardeningTest do
       assert measurements.terminated == 1
       assert metadata.outcome == :terminated
     end
+
+    test "awaiting an unknown child returns an error without crashing the group", context do
+      {group_ref, _children} = fan_out(context, [:hangs])
+      {:ok, group} = Subagent.group(group_ref)
+
+      assert {:error, :unauthorized} =
+               Group.await_child(group, group_ref.control_token, "unknown-child", 5_000)
+
+      assert Process.alive?(group)
+      assert :ok = Subagent.cancel(group_ref, :done)
+    end
+
+    test "applies per-child cancellation grace deadlines and isolates cancel waiters", context do
+      clock = Manual.new()
+
+      {group_ref, [first, second]} =
+        fan_out(context, [:hangs, :hangs],
+          clock: clock,
+          cancel_grace_ms: 1_000,
+          timeout: 60_000
+        )
+
+      {:ok, group} = Subagent.group(group_ref)
+
+      LemieuxTest.Sync.state(group, fn state ->
+        Enum.all?(state.children, fn {_id, child} -> child.status == :running end)
+      end)
+
+      {:ok, first_session} = Lemieux.session(context.runtime, first.id)
+      {:ok, second_session} = Lemieux.session(context.runtime, second.id)
+      :sys.suspend(first_session)
+      :sys.suspend(second_session)
+
+      cancel_first = Elixir.Task.async(fn -> Subagent.cancel(first, :first_reason) end)
+      LemieuxTest.Sync.state(group, &Map.has_key?(&1.cancel_deadlines, first.id))
+
+      Manual.advance(clock, 500, settle: group)
+
+      cancel_second = Elixir.Task.async(fn -> Subagent.cancel(second, :second_reason) end)
+      LemieuxTest.Sync.state(group, &Map.has_key?(&1.cancel_deadlines, second.id))
+
+      Manual.advance(clock, 500, settle: group)
+
+      assert :ok = Elixir.Task.await(cancel_first, 5_000)
+      refute Process.alive?(first_session)
+      assert Process.alive?(second_session)
+      assert Elixir.Task.yield(cancel_second, 20) == nil
+
+      Manual.advance(clock, 500, settle: group)
+
+      assert :ok = Elixir.Task.await(cancel_second, 5_000)
+      refute Process.alive?(second_session)
+      assert {:ok, result} = Subagent.await(group_ref, 5_000)
+      assert Enum.map(result.results, & &1.status) == [:cancelled, :cancelled]
+    end
+
+    test "preserves original cancel status and reason without spawning duplicate cancel work",
+         context do
+      clock = Manual.new()
+
+      {group_ref, [first]} =
+        fan_out(context, [:hangs], clock: clock, cancel_grace_ms: 1_000, timeout: 60_000)
+
+      {:ok, group} = Subagent.group(group_ref)
+      LemieuxTest.Sync.state(group, &(&1.children[first.id].status == :running))
+      {:ok, first_session} = Lemieux.session(context.runtime, first.id)
+      :sys.suspend(first_session)
+
+      cancel_first = Elixir.Task.async(fn -> Subagent.cancel(first, :original_reason) end)
+
+      assert_receive {:lemieux, _id,
+                      {:subagent, _path, {:child_cancelling, %{"reason" => ":original_reason"}}}}
+
+      cancel_group = Elixir.Task.async(fn -> Subagent.cancel(group_ref, :second_reason) end)
+      LemieuxTest.Sync.state(group, &(length(&1.cancel_waiters) == 2))
+
+      refute_receive {:lemieux, _id, {:subagent, _path, {:child_cancelling, _payload}}}, 50
+
+      Manual.advance(clock, 1_000, settle: group)
+
+      assert :ok = Elixir.Task.await(cancel_first, 5_000)
+      assert :ok = Elixir.Task.await(cancel_group, 5_000)
+      assert {:ok, %{results: [child]}} = Subagent.await(group_ref, 5_000)
+      assert child.status == :cancelled
+      assert Enum.any?(child.uncertainties, &(&1 =~ "original_reason"))
+      refute Enum.any?(child.uncertainties, &(&1 =~ "second_reason"))
+    end
   end
 
   describe "admission" do

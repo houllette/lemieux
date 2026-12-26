@@ -5,10 +5,12 @@ defmodule Lemieux.WritersTest do
   alias Lemieux.Checkpoint.Git
   alias Lemieux.CLI.Tasks
   alias Lemieux.Clock.Manual
+  alias Lemieux.Jobs.Journal
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Writers
   alias Lemieux.Writers.Artifact
+  alias Lemieux.Writers.Custody
   alias Lemieux.Writers.Plan
   alias Lemieux.Writers.Worktree
 
@@ -1205,4 +1207,164 @@ defmodule Lemieux.WritersTest do
     send(new, :stop)
     assert Session.info(ctx.parent).status == :idle
   end
+
+  test "a dead integration guardian does not hang stop_guard or hold the integration lock", ctx do
+    staged_monitors = start_supervised!({Agent, fn -> MapSet.new() end})
+
+    checks = fn cwd ->
+      {:monitored_by, monitors} = Process.info(self(), :monitored_by)
+
+      if cwd == ctx.root do
+        before = Agent.get(staged_monitors, & &1)
+
+        for pid <- monitors, not MapSet.member?(before, pid) do
+          ref = Process.monitor(pid)
+          Process.exit(pid, :kill)
+          assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+        end
+      else
+        Agent.update(staged_monitors, fn _ -> MapSet.new(monitors) end)
+      end
+
+      {:ok, %{"status" => "passed", "check" => "guardian exit"}}
+    end
+
+    {group, result} = ready(ctx, checks: checks)
+    assert {:ok, %{status: :integrated}} = Writers.integrate(group, digests(result), :owner)
+    assert File.read!(Path.join(ctx.root, "one.txt")) == "one\n"
+
+    # Integration lock was released so a follow-up check does not see a stuck lock.
+    {Worktree, state} = ctx.workspace
+    assert {:ok, lock} = Journal.lock(state.journal, "integration")
+    assert :ok = Journal.unlock(state.journal, "integration", lock)
+    assert :ok = Writers.close(group, :owner)
+  end
+
+  test "cancelling an in-flight integration waits for guardian rollback before returning", ctx do
+    owner = self()
+
+    checks = fn cwd ->
+      if cwd == ctx.root do
+        assert File.read!(Path.join(ctx.root, "one.txt")) == "one\n"
+        send(owner, :applied_to_root)
+
+        receive do
+          :never -> :ok
+        after
+          60_000 -> {:error, :fixture_expired}
+        end
+      else
+        {:ok, %{"status" => "passed", "check" => "candidate"}}
+      end
+    end
+
+    {group, result} = ready(ctx, checks: checks)
+    integration = Task.async(fn -> Writers.integrate(group, digests(result), :owner) end)
+    assert_receive :applied_to_root
+
+    assert :ok = Writers.cancel(group, :owner)
+    assert {:error, :cancelled} = Task.await(integration)
+    refute File.exists?(Path.join(ctx.root, "one.txt"))
+    assert File.read!(Path.join(ctx.root, "original.txt")) == "original\n"
+    assert :ok = Writers.close(group, :owner)
+  end
+
+  @tag capture_log: true
+  test "concurrent parent and budget exit during cleanup still replies to waiters", ctx do
+    observer = self()
+    plan = Plan.new(id: "one", task: "work", paths: ["one.txt"], tools: ["write"])
+
+    factory = fn _plan, _workspace ->
+      send(observer, :factory_waiting)
+
+      receive do
+        :finish -> {:error, :unused}
+      end
+    end
+
+    {:ok, group} = Writers.start(ctx.parent, [plan], options(factory, ctx))
+    assert_receive :factory_waiting
+    waiter = Task.async(fn -> Writers.await(group) end)
+    LemieuxTest.Sync.state(group.pid, &(map_size(&1.waiters) == 1))
+
+    budget = Session.delegation_context(ctx.parent).job_budget
+    _ = :sys.get_state(budget)
+    _ = :sys.get_state(ctx.parent)
+    :sys.suspend(budget)
+    :sys.suspend(ctx.parent)
+
+    send(group.pid, {:parent_cancel, :test})
+
+    wait_for_call(budget)
+    budget_ref = Process.monitor(budget)
+    Process.exit(budget, :kill)
+    assert_receive {:DOWN, ^budget_ref, :process, ^budget, :killed}
+
+    parent = ctx.parent
+    wait_for_call(parent)
+    parent_ref = Process.monitor(parent)
+    Process.exit(parent, :kill)
+    assert_receive {:DOWN, ^parent_ref, :process, ^parent, :killed}
+
+    assert {:ok, %{status: :cancelled, budget: nil}} = Task.await(waiter)
+    assert Process.alive?(group.pid)
+    assert :ok = Writers.close(group, :owner)
+  end
+
+  defp wait_for_call(pid, attempts \\ 500)
+
+  defp wait_for_call(pid, attempts) when attempts > 0 do
+    {:messages, messages} = Process.info(pid, :messages)
+
+    if Enum.any?(messages, &match?({:"$gen_call", _from, _req}, &1)) do
+      :ok
+    else
+      Process.sleep(10)
+      wait_for_call(pid, attempts - 1)
+    end
+  end
+
+  defp wait_for_call(pid, 0) do
+    flunk("timed out waiting for GenServer call to #{inspect(pid)}")
+  end
+
+  test "Custody.captured/2 calls custody with an infinite timeout" do
+    owner = self()
+
+    server =
+      spawn_link(fn ->
+        receive do
+          {:"$gen_call", from, {:captured, "writer-1"}} ->
+            send(owner, :received_captured)
+            GenServer.reply(from, :ok)
+        end
+      end)
+
+    assert :ok = Custody.captured(server, "writer-1")
+    assert_receive :received_captured
+
+    beam =
+      :lemieux
+      |> Application.app_dir("ebin")
+      |> Path.join("Elixir.Lemieux.Writers.Custody.beam")
+      |> String.to_charlist()
+
+    {:ok, {_mod, [abstract_code: {:raw_abstract_v1, forms}]}} =
+      :beam_lib.chunks(beam, [:abstract_code])
+
+    {:function, _anno, :captured, 2, clauses} =
+      Enum.find(forms, &match?({:function, _, :captured, 2, _}, &1))
+
+    assert contains_atom?(clauses, :infinity)
+  end
+
+  defp contains_atom?({:atom, _anno, atom}, atom), do: true
+
+  defp contains_atom?(tuple, atom) when is_tuple(tuple),
+    do: tuple |> Tuple.to_list() |> contains_atom?(atom)
+
+  defp contains_atom?(list, atom) when is_list(list),
+    do: Enum.any?(list, &contains_atom?(&1, atom))
+
+  defp contains_atom?(_other, _atom), do: false
 end
