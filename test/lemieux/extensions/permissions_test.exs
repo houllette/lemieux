@@ -76,6 +76,29 @@ defmodule Lemieux.Extensions.PermissionsTest do
       assert {:complex, _parts} = Shell.split("cat a >> log.txt")
     end
 
+    test "redirections to files via >& or >| are complex while descriptor and null targets stay simple" do
+      for command <- [
+            "mix test >& ~/.bashrc",
+            "mix test >&file",
+            "echo secret >| echo",
+            "echo x >&foo",
+            "echo hi >",
+            "echo hi >&"
+          ] do
+        assert {:complex, _parts} = Shell.split(command), "expected :complex for #{command}"
+      end
+
+      for command <- [
+            "mix test 2>&1",
+            "mix test >&2",
+            "mix test >&-",
+            "mix test >/dev/null",
+            "mix test >&/dev/null"
+          ] do
+        assert {:simple, [^command]} = Shell.split(command), "expected :simple for #{command}"
+      end
+    end
+
     test "substitution, grouping and here-docs cannot be judged by splitting" do
       assert {:complex, _parts} = Shell.split("echo `id`")
       assert {:complex, _parts} = Shell.split(~s|echo "$(id)"|)

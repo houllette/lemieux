@@ -578,6 +578,28 @@ defmodule Lemieux.Memory.PromotionTest do
     GenServer.stop(session)
   end
 
+  test "a killed promotion worker releases its lockfile via the claim guardian", c do
+    pin = publish(c, user("Use slate"))
+    {:ok, proposal} = Promotion.propose(c.memory, @key, pin)
+    parent = self()
+    Agent.update(c.backend, &%{&1 | mode: {:pause, parent}})
+    {pid, monitor} = spawn_monitor(fn -> Promotion.approve(c.memory, proposal) end)
+    assert_receive {:stored, ^pid}
+
+    lock_path = Path.join(Path.dirname(journal(c)), "promotion.lock")
+    assert File.exists?(lock_path)
+    holder = lock_path |> File.read!() |> JSON.decode!()
+    guard = holder["process"] |> String.to_charlist() |> :erlang.list_to_pid()
+    assert guard != pid
+    guard_monitor = Process.monitor(guard)
+
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
+    assert_receive {:DOWN, ^guard_monitor, :process, ^guard, :normal}
+    refute File.exists?(lock_path)
+    assert :ok = Promotion.reconcile(c.memory)
+  end
+
   defp user(text), do: Entry.new(:user, %{"text" => text})
   defp bytes(c), do: Agent.get(c.backend, &Map.get(&1, Memory.scope(c.raw)))
   defp journal(c), do: Path.join([c.opts[:directory], Memory.scope(c.raw), "links.json"])

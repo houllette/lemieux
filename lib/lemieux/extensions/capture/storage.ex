@@ -2,7 +2,7 @@ defmodule Lemieux.Extensions.Capture.Storage do
   @moduledoc false
   alias Lemieux.Contract
   alias Lemieux.Extensions.Capture
-  alias Lemieux.Store.JSONL
+  alias Lemieux.Store.JSONL.Claim
 
   @retention "forgotten.json"
 
@@ -21,11 +21,11 @@ defmodule Lemieux.Extensions.Capture.Storage do
          :ok <- File.mkdir_p(locks),
          :ok <- File.chmod(locks, 0o700),
          :ok <- ancestors(Path.join(locks, id <> ".lock")),
-         {:ok, claim} <- JSONL.lock(%{dir: locks}, id) do
+         {:ok, claim} <- Claim.acquire(locks, id) do
       try do
         work.()
       after
-        JSONL.unlock(%{dir: locks}, id, claim)
+        Claim.release(claim)
       end
     end
   end

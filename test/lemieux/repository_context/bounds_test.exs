@@ -1,6 +1,7 @@
 defmodule Lemieux.RepositoryContext.BoundsTest do
   use ExUnit.Case, async: true
   alias Lemieux.Environment.Local
+  alias Lemieux.Environment.Sandbox
   alias Lemieux.RepositoryContext
   alias Lemieux.RepositoryContext.Index
   alias Lemieux.RepositoryContext.Reader
@@ -177,6 +178,51 @@ defmodule Lemieux.RepositoryContext.BoundsTest do
     assert result.structured_content["items"] == []
     refute result.model_text =~ "PRIVATE SOURCE"
     assert result.metadata["source_bytes"] == 0
+  end
+
+  test "a sandboxed local alias cannot bypass the policy for its in-workspace target", %{
+    tmp_dir: root
+  } do
+    File.write!(Path.join(root, "private.ex"), "PRIVATE SOURCE")
+    File.write!(Path.join(root, "public.ex"), "PUBLIC SOURCE")
+    File.ln_s!("private.ex", Path.join(root, "denied_alias.ex"))
+    File.ln_s!("public.ex", Path.join(root, "allowed_alias.ex"))
+
+    sandbox =
+      {Sandbox,
+       %Sandbox{
+         backend: :seatbelt,
+         executable: "/usr/bin/sandbox-exec",
+         inner: Local,
+         shell: "/bin/bash"
+       }}
+
+    scoped = %{
+      id: "app",
+      backend:
+        {Index,
+         Index.new(
+           [
+             record("PRIVATE SOURCE", %{path: "denied_alias.ex"}),
+             record("PUBLIC SOURCE", %{path: "allowed_alias.ex"})
+           ],
+           revision: "r1"
+         )},
+      allow: fn path, _context -> path != "private.ex" end
+    }
+
+    tool = RepositoryContext.new(repositories: [scoped])
+
+    assert {:ok, result} =
+             RepositoryContext.run(tool, %{"operation" => "map"}, %{
+               cwd: root,
+               environment: sandbox
+             })
+
+    assert [%{"path" => "allowed_alias.ex", "text" => "PUBLIC SOURCE"}] =
+             result.structured_content["items"]
+
+    refute result.model_text =~ "PRIVATE SOURCE"
   end
 
   test "source bytes are bounded globally including oversized files", %{tmp_dir: root} do

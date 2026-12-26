@@ -3,8 +3,12 @@ defmodule Lemieux.Extensions.Continuity.LocalFocusTest do
 
   import LemieuxTest.ContinuityFixtures
   alias Lemieux.Extensions.Continuity
-  alias Lemieux.{Memory, Session}
+  alias Lemieux.Extensions.Continuity.EpisodeReader
+  alias Lemieux.Memory
+  alias Lemieux.Memory.Episodes
+  alias Lemieux.Memory.Episodes.Local
   alias Lemieux.Providers.Scripted
+  alias Lemieux.Session
 
   @moduletag :tmp_dir
   setup :setup_host
@@ -104,5 +108,38 @@ defmodule Lemieux.Extensions.Continuity.LocalFocusTest do
     end
 
     for request <- Enum.take(Scripted.requests(provider), -3), do: assert(injected(request) == [])
+  end
+
+  test "earlier/3 authorizes summarized same-session decisions without per-pin Session calls",
+       c do
+    {session, _} = open(c, answers(4) ++ [Scripted.complete(c.summary)] ++ answers(1))
+    summarized = say(session, c.original)
+    assert cut(session) == c.summary
+    unsummarized = say(session, "Later unsummarized note")
+
+    server = start_supervised!({Local, scope: c.scope})
+
+    {:ok, grant} =
+      Episodes.new(
+        backend: {Local, server},
+        scope: c.scope,
+        epoch: "v1",
+        authorize: fn _, _ -> :allow end
+      )
+
+    ctx = %{session: session, session_id: c.id, local_checkpoints: true}
+    restricted = EpisodeReader.earlier(grant, ctx)
+    visible = EpisodeReader.earlier(grant, ctx, MapSet.new([unsummarized.id]))
+    non_local = EpisodeReader.earlier(grant, %{session: session, session_id: c.id})
+    GenServer.stop(session)
+
+    pin = fn sid, event, eid -> %{"session_id" => sid, "event" => event, "entry_id" => eid} end
+
+    assert restricted.authorize.(:read, pin.(c.id, "decision", summarized.id)) == :allow
+    assert restricted.authorize.(:read, pin.(c.id, "decision", unsummarized.id)) == :deny
+    assert restricted.authorize.(:read, pin.(c.id, "dialogue", summarized.id)) == :deny
+    assert restricted.authorize.(:read, pin.(c.other_id, "decision", "other")) == :allow
+    assert visible.authorize.(:read, pin.(c.id, "decision", unsummarized.id)) == :allow
+    assert non_local.authorize.(:read, pin.(c.id, "decision", summarized.id)) == :deny
   end
 end

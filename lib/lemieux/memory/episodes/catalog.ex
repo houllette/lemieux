@@ -63,14 +63,9 @@ defmodule Lemieux.Memory.Episodes.Catalog do
         {:ok, catalog}
 
       episode ->
-        records = Map.put(catalog.records, revision, marker(episode))
-
-        {:ok,
-         rebuild(%{
-           catalog
-           | records: records,
-             summaries: Map.delete(catalog.summaries, revision)
-         })}
+        cleaned = unindex_episode(catalog, revision)
+        records = Map.put(cleaned.records, revision, marker(episode))
+        {:ok, %{cleaned | records: records}}
     end
   end
 
@@ -89,14 +84,15 @@ defmodule Lemieux.Memory.Episodes.Catalog do
         {:error, :stale}
 
       true ->
-        hints = Map.put(catalog.summaries, revision, hint)
-        {:ok, rebuild(%{catalog | summaries: hints})}
+        {:ok, update_summary(catalog, revision, previous, hint)}
     end
   end
 
   def change(catalog, {:clear_summary, revision, previous}, _) do
-    if live?(catalog, revision) and catalog.summaries[revision]["revision"] == previous do
-      {:ok, rebuild(%{catalog | summaries: Map.delete(catalog.summaries, revision)})}
+    existing = catalog.summaries[revision]
+
+    if live?(catalog, revision) and existing["revision"] == previous do
+      {:ok, update_summary(catalog, revision, existing, nil)}
     else
       {:error, :stale}
     end
@@ -161,6 +157,8 @@ defmodule Lemieux.Memory.Episodes.Catalog do
 
   # A source belongs to one revision in a given collection. This prevents
   # a second grouping of the very same turn from bypassing withdrawal.
+  # Live `:put` records every `supersedes` edge in `retired`, including
+  # predecessors that have not arrived yet.
   defp install(catalog, episode) do
     revision = episode["revision"]
     id = episode["id"]
@@ -175,6 +173,14 @@ defmodule Lemieux.Memory.Episodes.Catalog do
     heads =
       if MapSet.member?(retired, {id, revision}), do: MapSet.delete(heads, revision), else: heads
 
+    catalog =
+      Enum.reduce(parents, catalog, fn parent, acc ->
+        case acc.records[parent] do
+          %{"id" => ^id} -> unindex_episode(acc, parent)
+          _ -> acc
+        end
+      end)
+
     updated = %{
       catalog
       | records: Map.put(catalog.records, revision, episode),
@@ -182,14 +188,120 @@ defmodule Lemieux.Memory.Episodes.Catalog do
         retired: retired
     }
 
+    indexable? = episode["forgotten"] != true and not MapSet.member?(retired, {id, revision})
+    index_episode(updated, episode, indexable?)
+  end
+
+  defp index_episode(catalog, episode, indexable?) do
+    revision = episode["revision"]
+
     episode["sources"]
     |> Enum.with_index()
-    |> Enum.reduce(updated, fn {source, offset}, acc ->
+    |> Enum.reduce(catalog, fn {source, offset}, acc ->
       origin = source["session_id"]
       entries = Map.put(Map.get(acc.owners, origin, %{}), source["entry_id"], revision)
       acc = %{acc | owners: Map.put(acc.owners, origin, entries)}
-      if episode["forgotten"], do: acc, else: index(acc, episode, source, offset)
+      if indexable?, do: index(acc, episode, source, offset), else: acc
     end)
+  end
+
+  defp unindex_episode(catalog, revision) do
+    case catalog.records[revision] do
+      nil ->
+        %{catalog | summaries: Map.delete(catalog.summaries, revision)}
+
+      %{"forgotten" => true} ->
+        %{catalog | summaries: Map.delete(catalog.summaries, revision)}
+
+      episode ->
+        hint_fields = hint_fields(catalog.summaries[revision])
+
+        cleaned =
+          episode["sources"]
+          |> Enum.with_index()
+          |> Enum.reduce(catalog, fn {source, offset}, acc ->
+            unindex_source(acc, episode, source, offset, hint_fields)
+          end)
+
+        %{cleaned | summaries: Map.delete(cleaned.summaries, revision)}
+    end
+  end
+
+  defp unindex_source(catalog, episode, source, offset, hint_fields) do
+    key = Evidence.key(episode["revision"], offset)
+
+    if Map.has_key?(catalog.keys, key) do
+      catalog = %{catalog | keys: Map.delete(catalog.keys, key)}
+      drop_source_postings(catalog, key, episode, source, hint_fields)
+    else
+      catalog
+    end
+  end
+
+  defp drop_source_postings(%{postings: nil} = catalog, _key, _episode, _source, _hint_fields),
+    do: catalog
+
+  defp drop_source_postings(catalog, key, episode, source, hint_fields) do
+    fields = Map.keys(Query.index(%{}, key, episode, source)) ++ hint_fields
+    postings = remove_postings(catalog.postings, fields, key)
+    day = Integer.floor_div(source["time"], 86_400)
+
+    days =
+      if Map.has_key?(postings, {:day, day}),
+        do: catalog.days,
+        else: MapSet.delete(catalog.days, day)
+
+    %{catalog | postings: postings, days: days}
+  end
+
+  defp update_summary(catalog, revision, previous, hint) do
+    summaries =
+      if hint,
+        do: Map.put(catalog.summaries, revision, hint),
+        else: Map.delete(catalog.summaries, revision)
+
+    update_postings(%{catalog | summaries: summaries}, revision, {previous, hint})
+  end
+
+  defp update_postings(%{postings: nil} = catalog, _revision, _change), do: catalog
+
+  defp update_postings(catalog, revision, {previous, hint}) do
+    episode = catalog.records[revision]
+
+    keys =
+      episode["sources"]
+      |> Enum.with_index()
+      |> Enum.map(fn {_source, offset} -> Evidence.key(revision, offset) end)
+
+    old_fields = hint_fields(previous)
+
+    postings =
+      Enum.reduce(keys, catalog.postings, fn key, acc ->
+        acc = remove_postings(acc, old_fields, key)
+        if hint, do: Query.index_words(acc, key, hint["text"], :hint), else: acc
+      end)
+
+    %{catalog | postings: postings}
+  end
+
+  defp hint_fields(nil), do: []
+  defp hint_fields(hint), do: Map.keys(Query.index_words(%{}, "", hint["text"], :hint))
+
+  defp remove_postings(postings, fields, key) do
+    Enum.reduce(fields, postings, &delete_posting_key(&2, &1, key))
+  end
+
+  defp delete_posting_key(postings, field, key) do
+    case postings[field] do
+      nil -> postings
+      set -> put_or_delete_posting(postings, field, MapSet.delete(set, key))
+    end
+  end
+
+  defp put_or_delete_posting(postings, field, set) do
+    if MapSet.size(set) == 0,
+      do: Map.delete(postings, field),
+      else: Map.put(postings, field, set)
   end
 
   # A short-lived verification snapshot still validates every batch,
@@ -215,16 +327,45 @@ defmodule Lemieux.Memory.Episodes.Catalog do
     }
   end
 
+  # Preserves `catalog.retired` (already updated by `:prune` or loaded by
+  # `restore/6`) and only adds `{id, parent}` when `parent` is still in
+  # `catalog.records`, so pruned supersession edges are never resurrected.
   defp rebuild(catalog, searchable? \\ true) do
+    all_records = catalog.records
+
+    retired =
+      for {_rev, episode} <- all_records,
+          id = episode["id"],
+          parent <- episode["supersedes"],
+          match?(%{"id" => ^id}, all_records[parent]),
+          into: catalog.retired,
+          do: {id, parent}
+
     base = %__MODULE__{
+      records: all_records,
       postings: if(searchable?, do: %{}),
-      retired: catalog.retired,
+      retired: retired,
       floors: catalog.floors,
       summaries: catalog.summaries
     }
 
-    Enum.reduce(Map.values(catalog.records), base, &install(&2, &1))
+    Enum.reduce(all_records, base, fn {revision, episode}, acc ->
+      rebuild_episode(acc, revision, episode)
+    end)
   end
+
+  defp rebuild_episode(catalog, revision, episode) do
+    id = episode["id"]
+    retired? = MapSet.member?(catalog.retired, {id, revision})
+    heads = add_head(catalog.heads, id, revision, retired?)
+    updated = %{catalog | heads: heads}
+    index_episode(updated, episode, episode["forgotten"] != true and not retired?)
+  end
+
+  defp add_head(heads, id, _revision, true), do: Map.put_new(heads, id, MapSet.new())
+
+  defp add_head(heads, id, revision, false),
+    do: Map.update(heads, id, MapSet.new([revision]), &MapSet.put(&1, revision))
 
   defp live?(catalog, revision) do
     episode = catalog.records[revision]

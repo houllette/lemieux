@@ -127,9 +127,13 @@ defmodule Lemieux.Extensions.Permissions.Shell do
     scan(rest, [], finish(current, parts), :none, complex?)
   end
 
-  # `2>&1`, `>&2`, `&>/dev/null` are redirections, not background jobs.
-  defp scan([?>, ?& | rest], current, parts, :none, complex?),
-    do: scan(rest, [?&, ?> | current], parts, :none, complex?)
+  # `2>&1`, `>&2`, `>&-` and `>&/dev/null` are descriptor or null redirections;
+  # in bash, `>&file` redirects stdout and stderr to `file`.
+  defp scan([?>, ?& | rest], current, parts, :none, complex?) do
+    target = redirect_target(rest)
+    safe? = target == ~c"/dev/null" or descriptor_target?(target)
+    scan(rest, [?&, ?> | current], parts, :none, complex? or not safe?)
+  end
 
   defp scan([?&, ?> | rest], current, parts, :none, complex?),
     do: redirect(rest, [?>, ?& | current], parts, complex?)
@@ -147,6 +151,9 @@ defmodule Lemieux.Extensions.Permissions.Shell do
   defp scan([?>, ?> | rest], current, parts, :none, complex?),
     do: redirect(rest, [?>, ?> | current], parts, complex?)
 
+  defp scan([?>, ?| | rest], current, parts, :none, complex?),
+    do: redirect(rest, [?|, ?> | current], parts, complex?)
+
   defp scan([?> | rest], current, parts, :none, complex?),
     do: redirect(rest, [?> | current], parts, complex?)
 
@@ -156,14 +163,23 @@ defmodule Lemieux.Extensions.Permissions.Shell do
   # An output redirection writes a file the rule never mentioned, unless the
   # target is a descriptor or the null device.
   defp redirect(rest, current, parts, complex?) do
-    {target, _remaining} =
-      rest
-      |> Enum.drop_while(&(&1 in [?\s, ?\t]))
-      |> Enum.split_while(&(&1 not in [?\s, ?\t, ?;, ?|, ?&, ?\n]))
-
-    safe? = target == ~c"/dev/null" or match?([?& | _digits], target) or target == []
+    safe? = safe_redirect_target?(redirect_target(rest))
     scan(rest, current, parts, :none, complex? or not safe?)
   end
+
+  defp redirect_target(rest) do
+    rest
+    |> Enum.drop_while(&(&1 in [?\s, ?\t]))
+    |> Enum.take_while(&(&1 not in [?\s, ?\t, ?;, ?|, ?&, ?\n]))
+  end
+
+  defp safe_redirect_target?(~c"/dev/null"), do: true
+  defp safe_redirect_target?([?& | fd]), do: descriptor_target?(fd)
+  defp safe_redirect_target?(_target), do: false
+
+  defp descriptor_target?(~c"-"), do: true
+  defp descriptor_target?([_ | _] = fd), do: Enum.all?(fd, &(&1 in ?0..?9))
+  defp descriptor_target?(_fd), do: false
 
   defp finish(current, parts) do
     case current |> Enum.reverse() |> List.to_string() |> String.trim() do

@@ -59,7 +59,7 @@ defmodule Lemieux.RepositoryContext.Reader do
   # permitted alias inside the workspace bypasses a denied target. Remote
   # environments own physical resolution; never consult the BEAM host for it.
   defp resolve(environment, root, path) do
-    if Environment.name(environment) == "Lemieux.Environment.Local" do
+    if match?({:ok, _}, Environment.local_files(environment)) do
       case Path.safe_relative(path, root) do
         {:ok, resolved} -> {:ok, resolved}
         :error -> {:error, :denied}

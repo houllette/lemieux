@@ -4,6 +4,7 @@ defmodule Lemieux.Extensions.Workspace.RulesTest do
   alias Lemieux.CLI.Compatibility
   alias Lemieux.Extensions.Workspace
   alias Lemieux.Extensions.Workspace.Discovery
+  alias Lemieux.Extensions.Workspace.Rules
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
@@ -11,6 +12,20 @@ defmodule Lemieux.Extensions.Workspace.RulesTest do
   alias Lemieux.Tools.Write
 
   @moduletag :tmp_dir
+
+  defmodule ExternalTool do
+    @moduledoc false
+    @behaviour Lemieux.Tool
+
+    @impl Lemieux.Tool
+    def name, do: "external_tool"
+    @impl Lemieux.Tool
+    def description, do: "Non-native fixture tool with a path argument."
+    @impl Lemieux.Tool
+    def schema, do: %{"type" => "object", "properties" => %{"path" => %{"type" => "string"}}}
+    @impl Lemieux.Tool
+    def run(%{"path" => path}, _context), do: {:ok, "ran #{path}"}
+  end
 
   defp rule(dir, name, text) do
     path = Path.join([dir, ".claude", "rules", name])
@@ -162,5 +177,98 @@ defmodule Lemieux.Extensions.Workspace.RulesTest do
     assert {:ok, _result} = Lemieux.Testing.prompt(resumed, "continue")
     refute File.exists?(Path.join(dir, "src/new"))
     assert length(Scripted.requests(provider)) == 2
+  end
+
+  test "subdirectory globstar rules do not match files in sibling directories", %{tmp_dir: dir} do
+    File.mkdir_p!(Path.join(dir, ".git"))
+    sub = Path.join(dir, "sub")
+    sibling = Path.join(dir, "sibling")
+    File.mkdir_p!(sub)
+    File.mkdir_p!(sibling)
+    rule(sub, "sub.md", "---\npaths:\n  - '**/*.ts'\n---\nSUB-RULE-CANARY")
+    assert {:ok, workspace} = Discovery.discover(sub, personal?: false, bundled_skills?: false)
+
+    provider =
+      Scripted.new([
+        Scripted.tool_call("w1", "write", %{"path" => "sibling/app.ts", "content" => "sibling"}),
+        Scripted.tool_call("w2", "write", %{"path" => "sub/app.ts", "content" => "sub"}),
+        Scripted.complete("done")
+      ])
+
+    {session, _opts} = session(dir, workspace, provider)
+    assert {:ok, _result} = Lemieux.Testing.prompt(session, "work")
+    assert File.read!(Path.join(dir, "sibling/app.ts")) == "sibling"
+    refute File.exists?(Path.join(dir, "sub/app.ts"))
+
+    assert [first, second, third] = Scripted.requests(provider)
+    refute first.system =~ "SUB-RULE-CANARY"
+    refute second.system =~ "SUB-RULE-CANARY"
+    assert third.system =~ "SUB-RULE-CANARY"
+  end
+
+  test "non-native tools ignore arguments[\"path\"] and do not activate scoped rules", %{
+    tmp_dir: dir
+  } do
+    rule(dir, "api.md", "---\npaths:\n  - src/**/*.ts\n---\nNATIVE-ONLY-CANARY")
+    workspace = discover(dir)
+    runtime = :"scoped_rules_ext_#{System.unique_integer([:positive])}"
+    start_supervised!({Lemieux.Supervisor, name: runtime})
+    harness = Workspace.apply(Harness.new(tools: [ExternalTool]), workspace)
+
+    provider =
+      Scripted.new([
+        Scripted.tool_call("ext", "external_tool", %{"path" => "src/api.ts"}),
+        Scripted.complete("done")
+      ])
+
+    assert {:ok, session} =
+             Lemieux.start_session(
+               supervisor: runtime,
+               provider: provider,
+               store: JSONL.new(Path.join(dir, "sessions")),
+               model: "test:model",
+               cwd: dir,
+               harness: harness
+             )
+
+    assert {:ok, result} = Lemieux.Testing.prompt(session, "work")
+
+    assert Enum.any?(
+             result.entries,
+             &(&1.type == :tool_result and &1.payload["output"] == "ran src/api.ts")
+           )
+
+    refute Enum.any?(
+             Scripted.requests(provider),
+             &String.contains?(&1.system, "NATIVE-ONLY-CANARY")
+           )
+
+    assert {:ok, %{value: nil}} = Session.document(session, "lemieux.workspace_rules")
+  end
+
+  test "prepare_next_turn leaves request.system unchanged when no scoped rules are active", %{
+    tmp_dir: dir
+  } do
+    rule(dir, "api.md", "---\npaths:\n  - src/**/*.ts\n---\nSCOPED-CANARY")
+    workspace = discover(dir)
+    runtime = :"scoped_rules_sys_#{System.unique_integer([:positive])}"
+    start_supervised!({Lemieux.Supervisor, name: runtime})
+    harness = Rules.attach(Harness.new(tools: [Write]), workspace.rule_files)
+    provider = Scripted.new([Scripted.complete("done")])
+
+    assert {:ok, session} =
+             Lemieux.start_session(
+               supervisor: runtime,
+               provider: provider,
+               store: JSONL.new(Path.join(dir, "sessions")),
+               model: "test:model",
+               system: "BASE-SYSTEM",
+               cwd: dir,
+               harness: harness
+             )
+
+    assert {:ok, _result} = Lemieux.Testing.prompt(session, "hello")
+    assert [request] = Scripted.requests(provider)
+    assert request.system == "BASE-SYSTEM"
   end
 end

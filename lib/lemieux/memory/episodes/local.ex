@@ -82,6 +82,13 @@ defmodule Lemieux.Memory.Episodes.Local do
   end
 
   @impl true
+  def verify(server, access, pairs) do
+    read(server, access, {:verify, pairs}, fn rows ->
+      {:ok, Enum.filter(rows, &access.permit.(Evidence.ref(&1)))}
+    end)
+  end
+
+  @impl true
   def references(server, access, origin) do
     read(server, access, {:references, origin}, fn {:ok, floor, refs} ->
       allowed = Map.new(refs, fn {id, rows} -> {id, permitted(rows, access.permit)} end)
@@ -133,6 +140,12 @@ defmodule Lemieux.Memory.Episodes.Local do
 
   defp lookup(catalog, binding, {:fetch, pins, radius}),
     do: Catalog.fetch(catalog, binding, pins, radius)
+
+  defp lookup(catalog, binding, {:verify, pairs}) do
+    for pair <- pairs,
+        {:ok, [row]} <- [Catalog.fetch(catalog, binding, [pair], 0)],
+        do: row
+  end
 
   defp lookup(catalog, binding, {:references, origin}),
     do: Catalog.references(catalog, binding, origin)

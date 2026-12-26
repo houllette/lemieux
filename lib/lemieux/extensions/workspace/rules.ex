@@ -19,6 +19,7 @@ defmodule Lemieux.Extensions.Workspace.Rules do
   alias Lemieux.Tools.Search.GlobPattern
 
   @namespace "lemieux.workspace_rules"
+  @native_file_tools ~w(read write edit apply_patch grep glob)
 
   @doc "Loads personal rules, then ancestor-to-nearer repository rules."
   @spec discover(roots :: [{Path.t(), Path.t(), atom()}], scope :: map()) ::
@@ -183,18 +184,25 @@ defmodule Lemieux.Extensions.Workspace.Rules do
           |> Enum.filter(&(&1.patterns != [] and &1.digest in active))
           |> Enum.map_join("\n\n", &guidance/1)
 
-        {:ok, %{request | system: Enum.join([request.system || "", text], "\n\n")}}
+        append_guidance(request, text)
 
       _error ->
         {:deny, "Cannot reconstruct scoped workspace rules"}
     end
   end
 
-  defp activate(call, context, rules) do
+  defp append_guidance(request, ""), do: {:ok, request}
+
+  defp append_guidance(request, text),
+    do: {:ok, %{request | system: Enum.join([request.system || "", text], "\n\n")}}
+
+  defp activate(%{name: name} = call, context, rules) when name in @native_file_tools do
     paths = paths(call.arguments, context.cwd)
     matched = Enum.filter(rules, &matches?(&1, paths))
     if matched == [], do: :allow, else: activate_rules(context.session, matched, 2)
   end
+
+  defp activate(_call, _context, _rules), do: :allow
 
   defp activate_rules(session, matched, attempts) do
     case Session.document(session, @namespace) do
@@ -238,11 +246,11 @@ defmodule Lemieux.Extensions.Workspace.Rules do
   defp matches?(%{patterns: []}, _paths), do: false
 
   defp matches?(rule, paths) do
-    Enum.any?(paths, fn path ->
-      relative = Path.relative_to(path, rule.root)
+    root = Path.expand(rule.root)
 
-      not String.starts_with?(relative, "../") and
-        Enum.any?(rule.patterns, &GlobPattern.match?(&1, relative))
+    Enum.any?(paths, fn path ->
+      Containment.inside?(path, root) and path != root and
+        Enum.any?(rule.patterns, &GlobPattern.match?(&1, Path.relative_to(path, root)))
     end)
   end
 
