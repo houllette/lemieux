@@ -1028,8 +1028,7 @@ defmodule Lemieux.CLI.ACPTest do
     id1 = open(server, dir)
     id2 = open(server, dir)
 
-    dead_pid = spawn(fn -> :ok end)
-    ref = Process.monitor(dead_pid)
+    {dead_pid, ref} = spawn_monitor(fn -> :ok end)
     assert_receive {:DOWN, ^ref, :process, ^dead_pid, :normal}
 
     # Replace id1's pid directly so the next Session.* call catches :exit before any :DOWN arrives.

@@ -570,7 +570,7 @@ defmodule Lemieux.OpenTelemetryTest do
 
     monitor = Process.monitor(task.pid)
     assert :ok = Task.await(task)
-    assert_receive {:DOWN, ^monitor, :process, _, :normal}
+    assert_receive {:DOWN, ^monitor, :process, _, reason} when reason in [:normal, :noproc]
 
     Process.put({FakeAdapter, context.handler}, :host_agent)
     assert {context.handler, :host_agent} in OpenTelemetry.capture_contexts()
