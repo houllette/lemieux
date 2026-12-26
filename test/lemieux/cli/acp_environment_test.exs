@@ -92,4 +92,65 @@ defmodule Lemieux.CLI.ACP.EnvironmentTest do
     assert {:ok, :created} = Environment.write_file(environment, dir, "new", "text")
     assert File.read!(Path.join(dir, "new")) == "text"
   end
+
+  test "reads and streams unsaved editor buffers that do not yet exist on disk", %{tmp_dir: dir} do
+    path = Path.join(dir, "unsaved.ex")
+
+    environment =
+      Editor.wrap(
+        Environment.local(),
+        bridge(fn
+          "fs/read_text_file", %{"path" => ^path} ->
+            {:ok, %{"content" => "defmodule Unsaved do\nend\n"}}
+
+          "fs/read_text_file", %{"path" => other} ->
+            flunk("unexpected binary read: #{other}")
+        end)
+      )
+
+    assert {:ok, "defmodule Unsaved do\nend\n"} =
+             Environment.read_file(environment, dir, "unsaved.ex")
+
+    assert {:ok, ["defmodule Unsaved do\nend\n"]} =
+             Environment.stream_file(environment, dir, "unsaved.ex")
+
+    assert {:error, :enoent} = Environment.read_file(environment, dir, "missing.png")
+  end
+
+  test "diff-read errors do not abort write_file", %{tmp_dir: dir} do
+    path = Path.join(dir, "file.txt")
+    File.write!(path, "original")
+
+    environment =
+      Editor.wrap(
+        Environment.local(),
+        bridge(fn
+          "fs/read_text_file", %{"path" => ^path} -> {:error, :eio}
+          "fs/write_text_file", %{"path" => ^path, "content" => "updated"} -> {:ok, %{}}
+        end)
+      )
+
+    assert {:ok, :overwritten} = Environment.write_file(environment, dir, "file.txt", "updated")
+    assert_receive {:editor, {:diff, ^path, nil, "updated"}}
+  end
+
+  test "non-UTF-8 writes fall back to the inner environment instead of sending invalid JSON", %{
+    tmp_dir: dir
+  } do
+    bytes = <<0xFF, 0xFE, 0x00, 0x01>>
+    path = Path.join(dir, "blob.bin")
+
+    environment =
+      Editor.wrap(
+        Environment.local(),
+        bridge(fn
+          "fs/read_text_file", %{"path" => ^path} -> {:error, :enoent}
+          "fs/write_text_file", _params -> flunk("non-UTF-8 write must not go through JSON-RPC")
+        end)
+      )
+
+    assert {:ok, :created} = Environment.write_file(environment, dir, "blob.bin", bytes)
+    assert File.read!(path) == bytes
+    refute_receive {:editor, {:diff, _, _, _}}, 20
+  end
 end

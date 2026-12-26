@@ -166,8 +166,8 @@ defmodule Lemieux.CLI.Extensions do
   @manifest "extension.json"
   @schema_version 1
   @version_keys ~w(lemieux elixir otp)
-  @name_pattern ~r/^[A-Za-z0-9_][A-Za-z0-9_-]*$/
-  @module_pattern ~r/^[A-Z][A-Za-z0-9_]*(\.[A-Z][A-Za-z0-9_]*)*$/
+  @name_pattern ~r/\A[A-Za-z0-9_][A-Za-z0-9_-]*\z/
+  @module_pattern ~r/\A[A-Z][A-Za-z0-9_]*(\.[A-Z][A-Za-z0-9_]*)*\z/
 
   @typedoc """
   How the command line and the config file select an extension: a name under

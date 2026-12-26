@@ -936,17 +936,32 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # handled, and the startup task's reply is recognised by its reference
     # before a later clause could mistake it for another task's.
     @impl ExRatatui.App
-    def handle_info(message, state),
-      do:
-        Hover.transition(Chrome.transition(route_info(message, state)))
-        |> ProgramStatus.transition(state, message)
+    def handle_info(message, state) do
+      flushed? = not is_nil(state.terminal.scroll_pending)
+      hover_event = if flushed?, do: nil, else: message
+
+      route_info(message, state)
+      |> Chrome.transition()
+      |> Hover.transition(hover_event)
+      |> ProgramStatus.transition(state, message)
+    end
 
     defp route_info(message, state)
 
     defp route_info({:scroll_flush, token}, state), do: Pointer.scroll_flush(state, token)
 
-    defp route_info(message, %{terminal: %{scroll_pending: %{}}} = state),
-      do: handle_info(message, Pointer.flush_scroll(state))
+    defp route_info(message, %{terminal: %{scroll_pending: %{}}} = state) do
+      case route_info(message, Pointer.flush_scroll(state)) do
+        {:noreply, next, opts} ->
+          case Keyword.delete(opts, :render?) do
+            [] -> {:noreply, next}
+            rest -> {:noreply, next, rest}
+          end
+
+        other ->
+          other
+      end
+    end
 
     defp route_info(:terminal_continued, state), do: {:noreply, Lifecycle.report_resume(state)}
 
@@ -995,10 +1010,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
          do: {:noreply, Replies.handle(message, state)}
 
     defp route_info({:tasks_result, session, token, kind, result}, state),
-      do: {:noreply, TaskPanel.answer(state, session, token, kind, result)}
+      do: TaskPanel.answer_reply(state, session, token, kind, result)
 
     defp route_info({:tasks_tick, session, token}, state),
-      do: {:noreply, TaskPanel.tick(state, session, token)}
+      do: TaskPanel.tick_reply(state, session, token)
 
     defp route_info({:prompt_picker_result, session, token, result}, state),
       do: {:noreply, PromptPicker.loaded(state, session, token, result)}
@@ -1101,8 +1116,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp route_info({:mcp_authorize, _url}, state), do: {:noreply, state}
 
-    defp route_info({:mcp_ui_result, action, result, statuses}, state),
-      do: MCPInteraction.ui_result(state, action, result, statuses)
+    defp route_info(
+           {:mcp_ui_result, session, token, action, result, statuses, tool_statuses},
+           state
+         ),
+         do:
+           MCPInteraction.ui_result(
+             state,
+             session,
+             token,
+             action,
+             result,
+             statuses,
+             tool_statuses
+           )
 
     # The automatic refresh speaks only when it re-attached something: nobody asked
     # for it, so "every attached file is current" is a line about nothing, and a

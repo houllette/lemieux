@@ -23,6 +23,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Flash
     alias Lemieux.TUI.Keys
     alias Lemieux.TUI.Lifecycle
+    alias Lemieux.TUI.MCPInteraction
     alias Lemieux.TUI.PriorityPicker
     alias Lemieux.TUI.PromptDispatch
     alias Lemieux.TUI.PromptPicker
@@ -47,7 +48,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec run(
             state :: TUI.t(),
             effects :: list(),
-            typed :: binary() | nil | {:queued, binary(), [binary()]}
+            typed ::
+              binary() | nil | {:queued, binary(), [binary()]} | {:direct, binary(), [binary()]}
           ) :: reply()
     def run(state, effects, typed) do
       Enum.reduce_while(effects, {:noreply, state}, fn
@@ -90,7 +92,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp prompt_effect(text, {:queued, typed, notes}),
-      do: {:prompt, text, prompt_options(text, typed), notes}
+      do: {:prompt, text, prompt_options(text, typed), {:queued, notes}}
+
+    defp prompt_effect(text, {:direct, typed, notes}),
+      do: {:prompt, text, prompt_options(text, typed), {:direct, notes}}
 
     defp prompt_effect(text, typed), do: {:prompt, text, prompt_options(text, typed), nil}
 
@@ -401,16 +406,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp react(state, {:mcp_statuses, statuses}) do
       state
       |> Choices.put_mcp_names(statuses)
-      |> put_in([Access.key!(:tools), :mcp_flow], %{
-        statuses: statuses,
-        selected: 0,
-        mode: :list,
-        questionnaire: nil,
-        notice: nil,
-        busy?: false,
-        confirm_remove: nil,
-        confirm_delete: nil
-      })
+      |> put_in([Access.key!(:tools), :mcp_flow], MCPInteraction.initial_flow(statuses))
     end
 
     defp react(state, {:mcp_started, _action}), do: state

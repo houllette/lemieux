@@ -290,6 +290,23 @@ defmodule Lemieux.TUI.QueuedPromptTest do
     assert Enum.map(Scripted.requests(provider), &latest_input/1) == ["first!", "second"]
   end
 
+  test "non-queued prompt failure preserves consumed pending_context notes", ctx do
+    hooks = [user_prompt: fn _text, _context -> {:deny, "blocked by hook"} end]
+    provider = Scripted.new([])
+    session = session(ctx, provider, hooks)
+    note = "Output from `!ls`: README.md"
+
+    state =
+      tui(session: session, id: Session.id(session))
+      |> sized()
+      |> put_in([Access.key!(:conversation), Access.key!(:pending_context)], [note])
+
+    failed = state |> type("explain the files") |> press("enter")
+    assert failed.conversation.pending_context == [note]
+    assert screen(failed) =~ "blocked by hook"
+    assert Scripted.requests(provider) == []
+  end
+
   defp screen_with_session(ctx, provider, opts) do
     session = session(ctx, provider, [])
     tasks = start_supervised!(Task.Supervisor)

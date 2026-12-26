@@ -43,8 +43,24 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
       rows
       |> Enum.with_index()
       |> Enum.map(fn {cells, index} ->
-        line = Line.new(Enum.map(cells, &Span.new(&1.display, style: &1.style)))
+        line = Line.new(coalesce_spans(cells))
         Map.put(line, :copy, %{cells: cells, continuation?: index < length(rows) - 1})
+      end)
+    end
+
+    defp coalesce_spans([]), do: []
+
+    defp coalesce_spans(cells) do
+      cells
+      |> Enum.reduce([], fn %{display: display, style: style}, acc ->
+        case acc do
+          [{chunks_rev, ^style} | rest] -> [{[display | chunks_rev], style} | rest]
+          _other -> [{[display], style} | acc]
+        end
+      end)
+      |> Enum.reverse()
+      |> Enum.map(fn {chunks_rev, style} ->
+        chunks_rev |> Enum.reverse() |> IO.iodata_to_binary() |> Span.new(style: style)
       end)
     end
 

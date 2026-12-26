@@ -433,4 +433,42 @@ defmodule Lemieux.TUI.ToolTextRendererTest do
     assert seen ==
              inspect({%{id: "m1", name: "index__search", arguments: %{"query" => "q"}}, true})
   end
+
+  test "rolling preview matches collapsed output_rows across arbitrary chunking and stays bounded" do
+    samples = [
+      "single line",
+      "line 1\nline 2",
+      "line 1\nline 2\nline 3",
+      "line 1\nline 2\nline 3\nline 4",
+      "line 1\nline 2\nline 3\nline 4\n",
+      "line 1\nline 2\nline 3\nline 4\nline 5\nline 6",
+      "short\n" <> String.duplicate("x", 120) <> "\ntail"
+    ]
+
+    for sample <- samples do
+      chunks = for <<chunk::binary-size(3) <- sample>>, do: chunk
+      rem_size = rem(byte_size(sample), 3)
+
+      chunks =
+        if rem_size > 0,
+          do: chunks ++ [binary_part(sample, byte_size(sample) - rem_size, rem_size)],
+          else: chunks
+
+      preview = Enum.reduce(chunks, nil, &ToolText.append_preview(&2, &1))
+      assert ToolText.output_rows("c1", preview, 40) == ToolText.output_rows("c1", sample, 40)
+    end
+
+    huge =
+      Enum.reduce(1..500, nil, fn n, acc ->
+        ToolText.append_preview(acc, "line #{n} " <> String.duplicate("z", 500) <> "\n")
+      end)
+
+    assert length(huge.first) == 2
+    assert length(huge.last) == 2
+    assert huge.total_lines == 501
+    assert byte_size(huge.current) == 0
+
+    rows = ToolText.output_rows("c2", huge, 40)
+    assert Enum.any?(rows, fn {:tool_output, "c2", _, _, text} -> text =~ "497 lines hidden" end)
+  end
 end

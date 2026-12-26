@@ -41,19 +41,29 @@ if Code.ensure_loaded?(ExRatatui.App) do
       do: reply(kind, state, motion_opts(event, opts))
 
     defp reconcile(kind, state, opts, event) do
-      previous = state.terminal.hover
-      mouse = if is_struct(event, Mouse), do: event, else: previous.event
-      shape = shape(kind, state, mouse)
-      state = put_in(state.terminal.hover, %{previous | shape: shape, event: mouse})
-      opts = motion_opts(event, opts)
+      if kind != :stop and skip_reconcile?(event) do
+        reply(kind, state, opts)
+      else
+        previous = state.terminal.hover
+        mouse = if is_struct(event, Mouse), do: event, else: previous.event
+        shape = shape(kind, state, mouse)
+        state = put_in(state.terminal.hover, %{previous | shape: shape, event: mouse})
+        opts = motion_opts(event, opts)
 
-      opts =
-        if shape == previous.shape,
-          do: opts,
-          else: pointer_opts(opts, previous, shape)
+        opts =
+          if shape == previous.shape,
+            do: opts,
+            else: pointer_opts(opts, previous, shape)
 
-      reply(kind, state, opts)
+        reply(kind, state, opts)
+      end
     end
+
+    defp skip_reconcile?({:cursor_blink, _tick}), do: true
+    defp skip_reconcile?({:chrome_tick, _token}), do: true
+    defp skip_reconcile?({:activity_tick, _token}), do: true
+    defp skip_reconcile?(:repaint_done), do: true
+    defp skip_reconcile?(_event), do: false
 
     defp pointer_opts(opts, %{native?: true}, :restore),
       do: Keyword.put(opts, :pointer, :default)

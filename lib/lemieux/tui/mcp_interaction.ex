@@ -15,6 +15,21 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.QuestionFlow
     alias Lemieux.TUI.Screen
 
+    @doc "Builds the initial MCP manager modal flow state for `statuses`."
+    @spec initial_flow(statuses :: list()) :: map()
+    def initial_flow(statuses) when is_list(statuses) do
+      %{
+        statuses: statuses,
+        selected: 0,
+        mode: :list,
+        questionnaire: nil,
+        notice: nil,
+        busy?: false,
+        confirm_remove: nil,
+        confirm_delete: nil
+      }
+    end
+
     @doc false
     @spec key(ExRatatui.Event.Key.t(), map(), map()) :: tuple()
     def key(
@@ -389,24 +404,22 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp mcp_save(state, questionnaire, ctx) do
       {server, secrets} = questionnaire |> MCPForm.server() |> MCPForm.withheld()
       {path, save} = destination(state, MCPForm.scope(questionnaire))
-      Enum.each(secrets, fn {name, value} -> System.put_env(name, value) end)
-
-      state =
-        put_in(
-          state.tools.mcp_flow,
-          Map.put(state.tools.mcp_flow, :withheld, Enum.map(secrets, &elem(&1, 0)))
-        )
+      withheld_names = Enum.map(secrets, &elem(&1, 0))
 
       mcp_change(
         state,
         {:mcp_add, path, server["name"]},
-        fn ->
-          with :ok <- save.(server) do
-            Session.add_mcp_servers(state.session, [server], interactive_auth: true)
-          end
-        end,
-        ctx
+        fn -> save_and_add_mcp(state.session, save, server, secrets) end,
+        ctx,
+        withheld_names
       )
+    end
+
+    defp save_and_add_mcp(session, save, server, secrets) do
+      with :ok <- save.(server) do
+        Enum.each(secrets, fn {name, value} -> System.put_env(name, value) end)
+        Session.add_mcp_servers(session, [server], interactive_auth: true)
+      end
     end
 
     # The personal settings file is the host's to write
@@ -453,7 +466,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
-    defp mcp_change(state, action, work, ctx) do
+    defp mcp_change(state, action, work, ctx, withheld \\ []) do
       policy_action =
         case action do
           {:mcp_toggle, name, _enabled?} -> {:mcp_reconnect, name}
@@ -466,10 +479,18 @@ if Code.ensure_loaded?(ExRatatui.App) do
         :allow ->
           app = self()
           session = state.session
+          token = make_ref()
 
           Task.start(fn ->
-            result = work.()
-            send(app, {:mcp_ui_result, action, result, Session.mcp_status(session)})
+            {result, statuses, tool_statuses} =
+              try do
+                result = work.()
+                {result, Session.mcp_status(session), Session.tool_status(session)}
+              catch
+                :exit, _reason -> {{:error, :session_unavailable}, nil, nil}
+              end
+
+            send(app, {:mcp_ui_result, session, token, action, result, statuses, tool_statuses})
           end)
 
           flow =
@@ -478,7 +499,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
               busy?: true,
               notice: "Working…",
               confirm_remove: nil,
-              confirm_delete: nil
+              confirm_delete: nil,
+              pending_token: token,
+              withheld: withheld
             })
 
           {:noreply, put_in(state.tools.mcp_flow, flow)}
@@ -490,42 +513,80 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     # A change the manager sent off finished. The menus and the tool statuses
     # are refreshed whether or not the manager is still open; the manager, if
-    # it is, goes back to its list with the outcome as its notice.
+    # it is, goes back to its list with the outcome as its notice. Replies
+    # from another session or an earlier superseded request are ignored.
     @doc false
-    @spec ui_result(map(), term(), term(), list()) :: {:noreply, map()}
-    def ui_result(state, action, result, statuses) do
+    @spec ui_result(
+            state :: map(),
+            session :: pid() | nil,
+            token :: reference(),
+            action :: term(),
+            result :: term(),
+            statuses :: list() | nil,
+            tool_statuses :: list() | nil
+          ) :: {:noreply, map()}
+    def ui_result(
+          %{session: session} = state,
+          session,
+          token,
+          action,
+          result,
+          statuses,
+          tool_statuses
+        ) do
       state =
         state
-        |> Choices.put_mcp_names(statuses)
-        |> Choices.put_tool_statuses(Session.tool_status(state.session))
+        |> maybe_put_mcp_names(statuses)
+        |> maybe_put_tool_statuses(tool_statuses)
 
       flow = state.tools.mcp_flow
 
-      if is_nil(flow) do
-        {:noreply, state}
-      else
-        selected = min(flow.selected, max(length(statuses) - 1, 0))
-        notice = result_notice(action, result, statuses) <> exports(Map.get(flow, :withheld, []))
+      cond do
+        is_nil(flow) ->
+          {:noreply, state}
 
-        updated = %{
-          flow
-          | statuses: statuses,
-            selected: selected,
-            mode: :list,
-            busy?: false,
-            confirm_remove: nil,
-            confirm_delete: nil,
-            notice: notice
-        }
+        Map.get(flow, :pending_token) not in [nil, token] ->
+          {:noreply, state}
 
-        updated = Map.delete(updated, :withheld)
+        true ->
+          next_statuses = if is_list(statuses), do: statuses, else: flow.statuses
+          selected = min(flow.selected, max(length(next_statuses) - 1, 0))
+          withheld = if result == :ok, do: Map.get(flow, :withheld, []), else: []
+          notice = result_notice(action, result, next_statuses) <> exports(withheld)
 
-        if flow.mode == :add,
-          do: Editor.replace(state.input, Map.get(flow, :saved_draft, ""))
+          updated =
+            %{
+              flow
+              | statuses: next_statuses,
+                selected: selected,
+                mode: :list,
+                busy?: false,
+                confirm_remove: nil,
+                confirm_delete: nil,
+                notice: notice
+            }
+            |> Map.delete(:withheld)
+            |> Map.delete(:pending_token)
 
-        {:noreply, put_in(state.tools.mcp_flow, updated)}
+          if flow.mode == :add,
+            do: Editor.replace(state.input, Map.get(flow, :saved_draft, ""))
+
+          {:noreply, put_in(state.tools.mcp_flow, updated)}
       end
     end
+
+    def ui_result(state, _session, _token, _action, _result, _statuses, _tool_statuses),
+      do: {:noreply, state}
+
+    defp maybe_put_mcp_names(state, statuses) when is_list(statuses),
+      do: Choices.put_mcp_names(state, statuses)
+
+    defp maybe_put_mcp_names(state, _statuses), do: state
+
+    defp maybe_put_tool_statuses(state, statuses) when is_list(statuses),
+      do: Choices.put_tool_statuses(state, statuses)
+
+    defp maybe_put_tool_statuses(state, _statuses), do: state
 
     defp exports([]), do: ""
 

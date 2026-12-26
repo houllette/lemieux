@@ -77,6 +77,7 @@ defmodule Lemieux.CLI.Run do
   alias Lemieux.CLI.Runtime
   alias Lemieux.CLI.Sanitize
   alias Lemieux.CLI.SessionIndex
+  alias Lemieux.CLI.Startup.Checks
   alias Lemieux.Conversation
   alias Lemieux.Conversation.Doctor
   alias Lemieux.Entry
@@ -144,7 +145,7 @@ defmodule Lemieux.CLI.Run do
          {:ok, opts} <- usage(Runtime.with_routes(options, opts)),
          {:ok, contract, opts} <- usage(result_contract(contract, options, opts)),
          {:ok, options, opts} <- usage(ExtensionExperience.prepare(options, opts)),
-         :ok <- usage(one_of_continue_or_resume(options)),
+         :ok <- usage(Checks.one_of_continue_or_resume(options)),
          {:ok, prompt} <- usage(prompt(options.argv, opts)) do
       opts = Keyword.drop(opts, [:stdin, :stdin_terminal?])
 
@@ -253,12 +254,6 @@ defmodule Lemieux.CLI.Run do
     {:ok, contract, Keyword.put(opts, :extensions, extensions)}
   end
 
-  defp one_of_continue_or_resume(%Options{host: %{continue: true}, resume: resume})
-       when is_binary(resume),
-       do: {:error, "use --continue or --resume, not both"}
-
-  defp one_of_continue_or_resume(_options), do: :ok
-
   defp prompt(argv, opts) do
     cond do
       "-" in argv ->
@@ -351,7 +346,7 @@ defmodule Lemieux.CLI.Run do
     # No subscriber of its own: `Lemieux.Session.await/3` subscribes a relay
     # for the prompt, and a second subscription here would only fill this
     # process's mailbox with events nobody reads.
-    with :ok <- model_spec(options, opts),
+    with :ok <- Checks.model_spec(options, opts),
          :ok <- credential(options, opts),
          {:ok, opts} <- usage(Runtime.with_workspace(options, opts)),
          {:ok, prepared} <- prepared(Runtime.prepare(options, opts), context),
@@ -411,41 +406,7 @@ defmodule Lemieux.CLI.Run do
   rather than a guess at it (`Lemieux.CLI.Explain`).
   """
   @spec resolve_model(options :: Options.t(), opts :: keyword()) :: Options.t()
-  def resolve_model(options, opts) do
-    if host_route?(options, opts),
-      do: options,
-      else: options |> Models.resolve(opts) |> Models.local(opts)
-  end
-
-  defp host_route?(options, opts) do
-    Keyword.has_key?(opts, :provider) or options.ixway != nil or options.host.route != nil or
-      options.base_url != nil
-  end
-
-  # A model specification that `req_llm` cannot resolve — `gpt-4o` with no
-  # provider, a provider it has never heard of — used to start a session,
-  # write a transcript and then fail the first request with
-  # "gpt-4o is not a model I can reach: invalid_format". Resolving it here
-  # costs a catalog lookup and no request, and says how to write one. Only
-  # where lmx resolves the provider itself and the session is new: a host
-  # route serves its own model names, a resumed session runs on the model
-  # its transcript recorded, `ixway:` names are the gateway's, and a
-  # registered route's names are its own (`Lemieux.CLI.Runtime.route?/2`).
-  defp model_spec(options, opts) do
-    if host_route?(options, opts) or options.resume != nil or
-         ModelSpec.provider(options.model) == "ixway" or Runtime.route?(opts, options.model) do
-      :ok
-    else
-      case Lemieux.ModelCatalog.resolve(options.model) do
-        {:ok, _model} ->
-          :ok
-
-        {:error, reason} ->
-          {:error, :usage,
-           Errors.describe({:unknown_model, options.model, reason}, program: CLI.program(opts))}
-      end
-    end
-  end
+  defdelegate resolve_model(options, opts), to: Checks
 
   # A new session whose model has no key stops here, with the variable to
   # set, instead of after the runtime started and the first request was
@@ -455,7 +416,7 @@ defmodule Lemieux.CLI.Run do
   defp credential(options, opts) do
     provider = ModelSpec.provider(options.model)
 
-    if host_route?(options, opts) or options.resume != nil or
+    if Checks.host_route?(options, opts) or options.resume != nil or
          Models.credential(provider, options.config, opts) != :missing,
        do: :ok,
        else: {:error, :auth, Models.missing_key_message(options, CLI.program(opts))}

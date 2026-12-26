@@ -1,8 +1,10 @@
 defmodule Lemieux.CLI.ACPTest do
   use ExUnit.Case, async: true
 
+  alias Lemieux.CLI.ACP
   alias Lemieux.CLI.ACP.Server
   alias Lemieux.CLI.Options
+  alias Lemieux.CLI.Runtime
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store
   alias Lemieux.Store.JSONL
@@ -966,5 +968,142 @@ defmodule Lemieux.CLI.ACPTest do
     assert_receive {:wire, %{"id" => 3, "result" => %{"stopReason" => "cancelled"}}}
     assert length(Scripted.requests(provider)) == 1
     refute_received {:wire, %{"id" => nil}}
+  end
+
+  test "read_frames handles large byte-by-byte frames, exact limit, oversize, and partial EOF" do
+    large = String.duplicate("a", 128_000)
+    payload = large <> "\n{\"ok\":true}\npartial-without-newline"
+    {:ok, agent} = Agent.start_link(fn -> payload end)
+
+    read_byte = fn ->
+      Agent.get_and_update(agent, fn
+        <<byte::binary-size(1), rest::binary>> -> {byte, rest}
+        "" -> {:eof, ""}
+      end)
+    end
+
+    assert :ok =
+             ACP.read_frames(read_byte, fn line -> send(self(), {:frame, line}) end)
+
+    assert_receive {:frame, ^large}
+    assert_receive {:frame, "{\"ok\":true}"}
+    refute_receive {:frame, _partial}, 20
+
+    # Exact max_line passes; max_line + 1 fails incrementally without waiting for newline.
+    {:ok, exact_agent} = Agent.start_link(fn -> "abcd\n" end)
+
+    assert :ok =
+             ACP.read_frames(
+               fn ->
+                 Agent.get_and_update(exact_agent, fn
+                   <<b::binary-size(1), rest::binary>> -> {b, rest}
+                   "" -> {:eof, ""}
+                 end)
+               end,
+               fn line -> send(self(), {:exact, line}) end,
+               4
+             )
+
+    assert_receive {:exact, "abcd"}
+
+    {:ok, over_agent} = Agent.start_link(fn -> "abcde" end)
+
+    assert {:error, :oversized} =
+             ACP.read_frames(
+               fn ->
+                 Agent.get_and_update(over_agent, fn
+                   <<b::binary-size(1), rest::binary>> -> {b, rest}
+                   "" -> {:eof, ""}
+                 end)
+               end,
+               fn _line -> flunk("oversized line must not be emitted") end,
+               4
+             )
+  end
+
+  test "a dead session is isolated and never crashes ACP.Server or sibling sessions", %{
+    tmp_dir: dir
+  } do
+    {server, _provider, _store} = connect(dir, [Scripted.complete("sibling ok")])
+    id1 = open(server, dir)
+    id2 = open(server, dir)
+
+    dead_pid = spawn(fn -> :ok end)
+    ref = Process.monitor(dead_pid)
+    assert_receive {:DOWN, ^ref, :process, ^dead_pid, :normal}
+
+    # Replace id1's pid directly so the next Session.* call catches :exit before any :DOWN arrives.
+    real_pid1 = :sys.get_state(server).sessions[id1].pid
+    :sys.replace_state(server, fn s -> put_in(s.sessions[id1].pid, dead_pid) end)
+    Runtime.stop_session(real_pid1)
+
+    request(server, 10, "session/prompt", %{
+      "sessionId" => id1,
+      "prompt" => [%{"type" => "text", "text" => "hello"}]
+    })
+
+    assert_receive {:wire, %{"id" => 10, "error" => %{"code" => -32_603}}}
+    assert Process.alive?(server)
+    refute Map.has_key?(:sys.get_state(server).sessions, id1)
+    assert Map.has_key?(:sys.get_state(server).sessions, id2)
+
+    request(server, 11, "session/prompt", %{
+      "sessionId" => id2,
+      "prompt" => [%{"type" => "text", "text" => "still alive"}]
+    })
+
+    assert_receive {:wire, %{"id" => 11, "result" => %{"stopReason" => "end_turn"}}}
+  end
+
+  test "_lemieux/fork populates config_options, inherits servers, and enforces the 16-session cap",
+       %{tmp_dir: dir} do
+    mcp_fixture = Path.expand("../../fixtures/mcp_server.py", __DIR__)
+    {server, _provider, _store} = connect(dir, [Scripted.complete("done")])
+
+    request(server, 2, "session/new", %{
+      "cwd" => dir,
+      "mcpServers" => [
+        %{
+          "name" => "echo",
+          "command" => "python3",
+          "args" => [mcp_fixture, "duplex"],
+          "env" => []
+        }
+      ]
+    })
+
+    assert_receive {:wire, %{"id" => 2, "result" => %{"sessionId" => id}}}
+    prompt(server, id)
+    assert_receive {:wire, %{"id" => 3, "result" => %{"stopReason" => "end_turn"}}}
+
+    source_servers = :sys.get_state(server).sessions[id].servers
+    assert [%{"name" => "echo"}] = source_servers
+
+    request(server, 20, "_lemieux/fork", %{"sessionId" => id})
+    assert_receive {:wire, %{"id" => 20, "result" => %{"sessionId" => forked}}}
+    forked_state = :sys.get_state(server).sessions[forked]
+    assert is_list(forked_state.config_options) and forked_state.config_options != []
+    assert forked_state.servers == source_servers
+
+    # Fill up to the 16-session connection cap, then verify fork is rejected.
+    for n <- 3..16 do
+      req_id = 100 + n
+      request(server, req_id, "session/new", %{"cwd" => dir, "mcpServers" => []})
+      assert_receive {:wire, %{"id" => ^req_id, "result" => %{"sessionId" => _}}}
+    end
+
+    assert map_size(:sys.get_state(server).sessions) == 16
+    request(server, 200, "_lemieux/fork", %{"sessionId" => id})
+
+    assert_receive {:wire,
+                    %{
+                      "id" => 200,
+                      "error" => %{
+                        "code" => -32_603,
+                        "message" => "Connection session limit reached"
+                      }
+                    }}
+
+    assert map_size(:sys.get_state(server).sessions) == 16
   end
 end

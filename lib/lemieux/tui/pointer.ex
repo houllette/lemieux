@@ -5,6 +5,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
   defmodule Lemieux.TUI.Pointer do
     @moduledoc "Handles mouse input and the transcript viewport for a `Lemieux.TUI`."
 
+    alias ExRatatui.Layout.Rect
+    alias ExRatatui.Widgets.Tabs
     alias Lemieux.TUI
     alias Lemieux.TUI.Composer
     alias Lemieux.TUI.Editor
@@ -13,7 +15,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Notices
     alias Lemieux.TUI.PlanPanel
     alias Lemieux.TUI.QuestionPanel
-    alias Lemieux.TUI.RichText
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.Selection
     alias Lemieux.TUI.Snippets
@@ -66,11 +67,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # of is a bad trade however good the scrolling is.
     def mouse(%ExRatatui.Event.Mouse{kind: "down", button: "left"} = event, state) do
       state = %{state | terminal: %{state.terminal | draft_press: nil, link_press: nil}}
+      panes = Screen.panes(state)
 
-      if covered?(state, event) do
-        {:noreply, state}
-      else
-        click(state, event, target_at(state, event))
+      case resolve_target(state, event, panes) do
+        :covered -> {:noreply, state}
+        {:target, target} -> click(state, event, target, panes)
       end
     end
 
@@ -130,29 +131,31 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     def mouse(_event, state), do: {:noreply, state}
 
-    defp click(state, _event, :plan), do: {:noreply, PlanPanel.open(state)}
-    defp click(state, _event, :tasks), do: {:noreply, TaskPanel.open(state)}
-    defp click(state, _event, :latest), do: {:noreply, %{state | scroll: 0, selection: nil}}
+    defp click(state, _event, :plan, _panes), do: {:noreply, PlanPanel.open(state)}
+    defp click(state, _event, :tasks, _panes), do: {:noreply, TaskPanel.open(state)}
 
-    defp click(state, _event, {:tab, field, tab}),
+    defp click(state, _event, :latest, _panes),
+      do: {:noreply, %{state | scroll: 0, selection: nil}}
+
+    defp click(state, _event, {:tab, field, tab}, _panes),
       do: {:noreply, %{Map.put(state, field, tab) | command_index: 0}}
 
-    defp click(state, _event, {:link, target, point}),
+    defp click(state, _event, {:link, target, point}, _panes),
       do: {:noreply, put_in(state.terminal.link_press, {target, point})}
 
-    defp click(state, _event, {:snippet, target, point}),
+    defp click(state, _event, {:snippet, target, point}, _panes),
       do: {:noreply, put_in(%{state | selection: nil}.terminal.link_press, {target, point})}
 
-    defp click(state, event, nil) do
-      if input_at?(state, event) do
-        {:noreply, move_draft(%{state | selection: nil}, event, :move)}
+    defp click(state, event, nil, panes) do
+      if input_at?(state, event, panes) do
+        {:noreply, move_draft(%{state | selection: nil}, event, :move, panes)}
       else
-        {:noreply, begin_selection(state, event)}
+        {:noreply, begin_selection(state, event, panes)}
       end
     end
 
-    defp move_draft(state, event, mode) do
-      pane = Screen.panes(state).input
+    defp move_draft(state, event, mode, panes \\ nil) do
+      pane = (panes || Screen.panes(state)).input
       width = max(pane.width - 2, 1)
       height = max(pane.height - 2, 1)
       x = (event.x - pane.x - 1) |> max(0) |> min(width)
@@ -164,64 +167,129 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc "The enabled visible click action at a cell, shared with hover."
     @spec target_at(TUI.t(), ExRatatui.Event.Mouse.t()) :: term()
     def target_at(state, event) do
-      if covered?(state, event), do: nil, else: visible_target(state, event)
+      case resolve_target(state, event, Screen.panes(state)) do
+        :covered -> nil
+        {:target, target} -> target
+      end
     end
 
-    defp visible_target(state, event) do
+    defp resolve_target(state, event, panes) do
+      if overlay_covered?(state, event, panes) do
+        :covered
+      else
+        autocomplete = Composer.autocomplete(state, panes)
+        tab = tab_at(state, event, autocomplete)
+
+        if is_nil(tab) and in_widgets?(autocomplete, event) do
+          :covered
+        else
+          {:target, visible_target(state, event, panes, tab)}
+        end
+      end
+    end
+
+    defp visible_target(state, event, panes, tab) do
       cond do
-        input_at?(state, event) ->
+        input_at?(state, event, panes) ->
           nil
 
-        PlanPanel.title_at?(state, event) ->
+        plan_title_at?(state, event, panes) ->
           :plan
 
-        TaskPanel.badge_at?(state, event) ->
+        TaskPanel.badge_at?(state, event, panes) ->
           :tasks
 
-        scrollback_marker_at?(state, event) ->
+        scrollback_marker_at?(state, event, panes) ->
           :latest
 
-        tab = Composer.tab_at(state, event) ->
-          {:ok, field, tab} = tab
-          {:tab, field, tab}
+        tab != nil ->
+          {:ok, field, chosen} = tab
+          {:tab, field, chosen}
 
         true ->
-          case clicked_link(state, event) do
-            {target, point} -> {:link, target, point}
-            nil -> snippet_at(state, event)
+          transcript_target(state, event, panes)
+      end
+    end
+
+    defp transcript_target(state, event, panes) do
+      visible = view(state, panes)
+
+      case cell(state, panes, visible, event) do
+        nil ->
+          nil
+
+        point ->
+          width = Screen.inner(panes.transcript.width)
+
+          case notice_or_transcript_link(state, visible, point, width) do
+            nil -> snippet_at(state, visible, point, width)
+            target -> {:link, target, point}
           end
       end
     end
 
-    defp snippet_at(state, event) do
-      with point when not is_nil(point) <- cell(state, view(state), event),
-           target when not is_nil(target) <-
-             Snippets.at(state.lines, point, fn row ->
-               RichText.lines([row], Screen.columns(state), Screen.theme(state))
-             end) do
-        {:snippet, target, point}
-      else
-        _none -> nil
+    defp snippet_at(state, visible, point, width) do
+      if snippet_line?(visible, point) do
+        renderer = Screen.row_renderer(state, width)
+
+        case Snippets.at(state.lines, point, &renderer.(&1, width)) do
+          nil -> nil
+          target -> {:snippet, target, point}
+        end
       end
     end
 
-    defp covered?(%{modal: modal}, _event) when not is_nil(modal), do: true
-    defp covered?(%{overlay: overlay}, _event) when not is_nil(overlay), do: true
+    defp snippet_line?(visible, {depth, _column}) do
+      count = length(visible.rows)
+      index = count - 1 - (depth - visible.bottom)
 
-    defp covered?(%{tools: %{question_flow: flow}} = state, event) when not is_nil(flow),
-      do: event.y >= QuestionPanel.area(flow, Screen.panes(state)).y
+      if index >= 0 do
+        case Enum.at(visible.rows, index) do
+          %{} = line -> Map.has_key?(line, :copy)
+          _other -> false
+        end
+      else
+        false
+      end
+    end
 
-    defp covered?(%{tools: %{mcp_flow: flow}}, _event) when not is_nil(flow), do: true
+    defp overlay_covered?(%{modal: modal}, _event, _panes) when not is_nil(modal), do: true
+    defp overlay_covered?(%{overlay: overlay}, _event, _panes) when not is_nil(overlay), do: true
 
-    defp covered?(%{status: %{update: %{phase: phase}}}, _event)
-         when phase in [:apply, :restarting], do: true
+    defp overlay_covered?(%{tools: %{question_flow: flow}}, event, panes) when not is_nil(flow),
+      do: event.y >= QuestionPanel.area(flow, panes).y
 
-    defp covered?(state, event) do
-      Composer.tab_at(state, event) == nil and
-        Enum.any?(Composer.autocomplete(state, Screen.panes(state)), fn {_widget, area} ->
-          event.x >= area.x and event.x < area.x + area.width and
-            event.y >= area.y and event.y < area.y + area.height
+    defp overlay_covered?(%{tools: %{mcp_flow: flow}}, _event, _panes) when not is_nil(flow),
+      do: true
+
+    defp overlay_covered?(%{status: %{update: %{phase: phase}}}, _event, _panes)
+         when phase in [:apply, :restarting],
+         do: true
+
+    defp overlay_covered?(_state, _event, _panes), do: false
+
+    defp tab_at(state, %ExRatatui.Event.Mouse{x: x, y: y} = event, autocomplete) do
+      has_tab? =
+        Enum.any?(autocomplete, fn
+          {%Tabs{}, %Rect{} = area} -> y == area.y and x >= area.x
+          _other -> false
         end)
+
+      if has_tab?, do: Composer.tab_at(state, event), else: nil
+    end
+
+    defp in_widgets?(widgets, event) do
+      Enum.any?(widgets, fn {_widget, area} ->
+        event.x >= area.x and event.x < area.x + area.width and
+          event.y >= area.y and event.y < area.y + area.height
+      end)
+    end
+
+    defp plan_title_at?(state, %{x: x, y: y}, panes) do
+      case Screen.plan_area(state, panes) do
+        %Rect{x: left, y: ^y, width: width} -> x >= left and x < left + width
+        _other -> false
+      end
     end
 
     # Clamped by `Window.rows/5`, because how far back the transcript goes depends
@@ -231,9 +299,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec scroll(TUI.t(), integer()) :: TUI.t()
     def scroll(state, by) do
+      panes = Screen.panes(state)
       target = max(state.scroll + by, 0)
-      state = warm_rows(state, target + Screen.visible(state))
-      %{state | scroll: view(state, target).offset}
+      state = warm_rows(state, target + Screen.visible(state, panes.transcript), panes)
+      %{state | scroll: view(state, panes, target).offset}
     end
 
     @doc false
@@ -243,9 +312,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec flush_scroll(TUI.t()) :: TUI.t()
     def flush_scroll(state) do
+      panes = Screen.panes(state)
       state = put_in(state.terminal.scroll_pending, nil)
-      state = warm_rows(state, state.scroll + Screen.visible(state))
-      %{state | scroll: view(state).offset}
+      state = warm_rows(state, state.scroll + Screen.visible(state, panes.transcript), panes)
+      %{state | scroll: view(state, panes).offset}
     end
 
     # The frame timer a wheel burst set. Only the burst's own token paints;
@@ -265,14 +335,16 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     def open_link_result(state, _result), do: {:noreply, state}
 
-    defp input_at?(%{modal: nil, tools: %{question_flow: nil, mcp_flow: nil}} = state, event) do
-      pane = Screen.panes(state).input
-
+    defp input_at?(
+           %{modal: nil, tools: %{question_flow: nil, mcp_flow: nil}},
+           event,
+           %{input: pane}
+         ) do
       event.x > pane.x and event.x < pane.x + pane.width - 1 and
         event.y > pane.y and event.y < pane.y + pane.height - 1
     end
 
-    defp input_at?(_state, _event), do: false
+    defp input_at?(_state, _event, _panes), do: false
 
     defp defer_scroll(state, by) do
       pending =
@@ -294,8 +366,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       {:noreply, state, render?: false}
     end
 
-    defp warm_rows(state, wanted) do
-      width = Screen.columns(state)
+    defp warm_rows(state, wanted, panes) do
+      width = Screen.inner(panes.transcript.width)
       theme = Screen.theme(state)
 
       cached =
@@ -316,39 +388,26 @@ if Code.ensure_loaded?(ExRatatui.App) do
       put_in(state.terminal.row_cache, %{width: width, theme: theme, rows: cached})
     end
 
-    defp scrollback_marker_at?(%{scroll: 0}, _event), do: false
+    defp scrollback_marker_at?(%{scroll: 0}, _event, _panes), do: false
 
-    defp scrollback_marker_at?(state, %ExRatatui.Event.Mouse{x: x, y: y}) do
-      pane = Screen.transcript_pane(state)
+    defp scrollback_marker_at?(state, %ExRatatui.Event.Mouse{x: x, y: y}, %{transcript: pane}) do
       title = Screen.scrollback_title(state.scroll)
       start = pane.x + div(pane.width - String.length(title), 2)
 
       y == pane.y + pane.height - 1 and x >= start and x < start + String.length(title)
     end
 
-    defp begin_selection(state, event) do
-      case cell(state, view(state), event) do
+    defp begin_selection(state, event, panes) do
+      case cell(state, panes, view(state, panes), event) do
         nil -> %{state | selection: nil}
         point -> %{state | selection: Selection.start(point)}
       end
     end
 
-    defp clicked_link(state, event) do
-      visible = view(state)
-
-      with point when not is_nil(point) <- cell(state, visible, event),
-           target when not is_nil(target) <-
-             notice_or_transcript_link(state, visible, point) do
-        {target, point}
-      else
-        _other -> nil
-      end
-    end
-
-    defp notice_or_transcript_link(state, visible, {depth, _column} = point) do
-      case Notices.link_at(state, depth, Screen.columns(state)) do
+    defp notice_or_transcript_link(state, visible, {depth, _column} = point, width) do
+      case Notices.link_at(state, depth, width) do
         {:notice, target} -> target
-        :outside -> Links.target_at(visible, point, state.references.cwd, Screen.columns(state))
+        :outside -> Links.target_at(visible, point, state.references.cwd, width)
       end
     end
 
@@ -363,8 +422,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp extend_selection(state, %ExRatatui.Event.Mouse{x: x, y: y}) do
       state = autoscroll(state, y)
-      pane = Screen.transcript_pane(state)
-      view = view(state)
+      panes = Screen.panes(state)
+      pane = panes.transcript
+      view = view(state, panes)
 
       case length(view.rows) do
         0 ->
@@ -450,8 +510,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # somewhere else still selects the row under the pointer. The answer is the
     # depth the window says that row is at, which is what makes it outlive the
     # frame it was asked about.
-    defp cell(state, view, %ExRatatui.Event.Mouse{x: x, y: y}) do
-      pane = Screen.transcript_pane(state)
+    defp cell(state, %{transcript: pane}, view, %ExRatatui.Event.Mouse{x: x, y: y}) do
       count = length(view.rows)
       row = y - pane.y - 1
       column = x - pane.x - 1
@@ -465,15 +524,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # runs at frame rate and storing its output would make every frame write
     # to the struct. The arithmetic is the window's, and it is bounded by the
     # viewport rather than the transcript.
-    defp view(state, scroll \\ nil) do
-      pane = Screen.transcript_pane(state)
+    defp view(state, %{transcript: pane}, scroll \\ nil) do
+      width = Screen.inner(pane.width)
 
       Window.view(
         state.lines,
-        Screen.inner(pane.width),
+        width,
         Screen.visible(state, pane),
         scroll || state.scroll,
-        Screen.row_renderer(state, Screen.inner(pane.width))
+        Screen.row_renderer(state, width)
       )
     end
 

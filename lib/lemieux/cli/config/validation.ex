@@ -223,7 +223,7 @@ defmodule Lemieux.CLI.Config.Validation do
   end
 
   defp valid_server_name?(name),
-    do: is_binary(name) and Regex.match?(~r/^[A-Za-z0-9][A-Za-z0-9_.-]*$/, name)
+    do: is_binary(name) and Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9_.-]*\z/, name)
 
   defp validate_extension_options(options) do
     if Enum.all?(options, fn {name, value} -> Extensions.valid_name?(name) and is_map(value) end),
@@ -539,7 +539,7 @@ defmodule Lemieux.CLI.Config.Validation do
   @doc "Checks whether a name belongs in the ordinary providers table."
   @spec valid_provider_name?(name :: term()) :: boolean()
   def valid_provider_name?(name),
-    do: is_binary(name) and name != "ixway" and Regex.match?(~r/^[a-z][a-z0-9_]*$/, name)
+    do: is_binary(name) and name != "ixway" and Regex.match?(~r/\A[a-z][a-z0-9_]*\z/, name)
 
   defp provider_field(_provider, "api_key", key), do: expect(key_text?(key), @key_expectation)
 
@@ -555,14 +555,14 @@ defmodule Lemieux.CLI.Config.Validation do
   defp provider_field(_provider, "usage_api_key_env", name),
     do:
       expect(
-        is_binary(name) and Regex.match?(~r/^[A-Za-z_][A-Za-z0-9_]*$/, name),
+        is_binary(name) and Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, name),
         "It must name an environment variable holding an authorized reporting key."
       )
 
   defp provider_field("openai", "usage_project_id", id),
     do:
       expect(
-        is_binary(id) and Regex.match?(~r/^[A-Za-z0-9_-]{1,128}$/, id),
+        is_binary(id) and Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, id),
         "It must be a reporting project identifier."
       )
 
@@ -580,7 +580,7 @@ defmodule Lemieux.CLI.Config.Validation do
     do: expect(valid_effort?(effort), @effort_expectation)
 
   defp valid_effort?(value),
-    do: is_binary(value) and Regex.match?(~r/^[a-z][a-z0-9_-]*$/, value)
+    do: is_binary(value) and Regex.match?(~r/\A[a-z][a-z0-9_-]*\z/, value)
 
   defp validate_ixway(ixway) do
     with :ok <- known_fields(ixway, @ixway_fields, "ixway section") do
@@ -833,13 +833,13 @@ defmodule Lemieux.CLI.Config.Validation do
     do: expect(is_number(value) and value >= 0, "It must be a number, zero or more.")
 
   # A backend's name in a credentials section: search and System One
-  # providers share the rule, which is stricter than a model provider's
-  # (`valid_provider_name?/1` allows a hyphen, as req_llm's ids do).
+  # providers share the same lowercase-identifier rule as
+  # `valid_provider_name?/1` (which also reserves "ixway").
   defp valid_backend_name?(name),
-    do: is_binary(name) and Regex.match?(~r/^[a-z][a-z0-9_]*$/, name)
+    do: is_binary(name) and Regex.match?(~r/\A[a-z][a-z0-9_]*\z/, name)
 
   defp valid_env_name?(value),
-    do: is_binary(value) and Regex.match?(~r/^[A-Za-z_][A-Za-z0-9_]*$/, value)
+    do: is_binary(value) and Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, value)
 
   # Any header a vendor's API wants, except the one that carries the key:
   # `api_key` and `api_key_env` are what the file-permission check and the
@@ -858,7 +858,7 @@ defmodule Lemieux.CLI.Config.Validation do
   defp valid_system_one_headers?(_headers), do: false
 
   defp valid_header_name?(name),
-    do: is_binary(name) and Regex.match?(~r/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/, name)
+    do: is_binary(name) and Regex.match?(~r/\A[A-Za-z0-9!#$%&'*+.^_`|~-]+\z/, name)
 
   defp valid_system_one_url?(url) when is_binary(url) do
     case URI.new(String.trim(url)) do
@@ -896,7 +896,7 @@ defmodule Lemieux.CLI.Config.Validation do
 
   # An environment variable name, or one with `*` wildcards (`NPM_*`).
   defp valid_env_pattern?(value),
-    do: is_binary(value) and Regex.match?(~r/^[A-Za-z_*][A-Za-z0-9_*]*$/, value)
+    do: is_binary(value) and Regex.match?(~r/\A[A-Za-z_*][A-Za-z0-9_*]*\z/, value)
 
   # What a key field may hold: one line of text, the empty line included,
   # since `Config.without_empty_keys/2` reads that as a placeholder. What may be

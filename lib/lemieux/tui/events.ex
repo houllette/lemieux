@@ -25,6 +25,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.SubagentPresentation
     alias Lemieux.TUI.Submission
+    alias Lemieux.TUI.TaskPanel
     alias Lemieux.TUI.ToolText
     alias Lemieux.TUI.Transcript
     alias Lemieux.TUI.TranscriptPresentation
@@ -54,6 +55,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp project(state, event) do
       {conversation, effects} = Conversation.event(state.conversation, event)
       state = sync_event(%{state | conversation: conversation}, event)
+      state = maybe_refresh_tasks(state, event)
       {state, effects} = present_event(state, event, effects)
       state = diagnostic_hint(state, event)
       state = resolved_question_flow(state, event)
@@ -457,7 +459,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp present_event(state, {:tool_delta, delta}, effects) when is_map(delta) do
       id = Map.get(delta, :call_id) || Map.get(delta, "call_id") || "tool"
       text = Map.get(delta, :text) || Map.get(delta, "text") || ""
-      output = Map.get(state.tools.outputs, id, "") <> text
+
+      output =
+        state.tools.outputs
+        |> Map.get(id)
+        |> ToolText.append_preview(text)
 
       state =
         state
@@ -985,5 +991,47 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp resolved_question_flow(state, _event), do: state
+
+    # Re-arm task polling when background work, watches, subagents, writers,
+    # or verification begin while the task panel is closed and idle.
+    defp maybe_refresh_tasks(state, {:subagent, _path, {:child_started, _payload}}),
+      do: TaskPanel.maybe_refresh(state)
+
+    defp maybe_refresh_tasks(
+           state,
+           {:entry, %{type: :extension_state, payload: %{"namespace" => namespace}}}
+         )
+         when namespace in [
+                "lemieux.verify",
+                "lemieux.notification",
+                "lemieux.watches",
+                "lemieux.writers"
+              ],
+         do: TaskPanel.maybe_refresh(state)
+
+    defp maybe_refresh_tasks(state, {:tool_call, call}) when is_map(call) do
+      name = field(call, :name, "name", nil)
+      args = field(call, :arguments, "arguments", %{})
+
+      if task_starting_tool?(name, args), do: TaskPanel.maybe_refresh(state), else: state
+    end
+
+    defp maybe_refresh_tasks(state, {:entry, %{type: :tool_result, payload: payload}})
+         when is_map(payload) do
+      name = payload["name"]
+      args = payload["arguments"] || %{}
+
+      if task_starting_tool?(name, args), do: TaskPanel.maybe_refresh(state), else: state
+    end
+
+    defp maybe_refresh_tasks(state, _event), do: state
+
+    defp task_starting_tool?("bash", %{"background" => true}), do: true
+    defp task_starting_tool?("bash", %{background: true}), do: true
+
+    defp task_starting_tool?(name, _args) when name in ~w(watch delegate subagents writers),
+      do: true
+
+    defp task_starting_tool?(_name, _args), do: false
   end
 end

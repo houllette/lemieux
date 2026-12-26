@@ -131,7 +131,7 @@ defmodule Lemieux.CLI.Runtime.SecretPaths do
   end
 
   defp codex_auth_path do
-    case System.get_env("CODEX_HOME") do
+    case Options.env("CODEX_HOME") do
       nil -> nil
       home -> Path.expand(Path.join(home, "auth.json"))
     end

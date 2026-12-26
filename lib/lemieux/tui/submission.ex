@@ -18,6 +18,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Flash
     alias Lemieux.TUI.History
     alias Lemieux.TUI.Lifecycle
+    alias Lemieux.TUI.MCPInteraction
     alias Lemieux.TUI.MCPStatus
     alias Lemieux.TUI.Policy
     alias Lemieux.TUI.SkillLoading
@@ -94,17 +95,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       case Conversation.command_decision(Choices.command_policy(state), :mcp_status) do
         :allow ->
           statuses = mcp_statuses(state)
-
-          flow = %{
-            statuses: statuses,
-            selected: 0,
-            mode: :list,
-            step: :name,
-            form: %{},
-            notice: nil,
-            busy?: false,
-            confirm_remove: nil
-          }
+          flow = MCPInteraction.initial_flow(statuses)
 
           {:noreply,
            state
@@ -121,6 +112,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp send_input(typed, state, parsed) do
       {conversation, effects} = parsed || conversation_input(state, typed)
       effects = command_effects(typed, effects)
+      notes = state.conversation.pending_context -- conversation.pending_context
 
       case Enum.find(effects, &match?({:steer, _text}, &1)) do
         {:steer, text} ->
@@ -130,7 +122,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           state
           |> record_input(conversation, typed)
           |> echo_input(typed, effects)
-          |> Effects.run(effects, String.trim(typed))
+          |> Effects.run(effects, {:direct, String.trim(typed), notes})
       end
     end
 

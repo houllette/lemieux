@@ -870,7 +870,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
           history: History.browsing(state.history, nil),
           selection: nil,
           turn: Turn.idle_turn(),
-          scroll: 0
+          scroll: 0,
+          terminal: %{state.terminal | row_cache: nil}
       }
     end
 

@@ -329,7 +329,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     """
     @type in_flight :: %{
             calls: %{optional(String.t()) => map()},
-            outputs: %{optional(String.t()) => String.t()},
+            outputs: %{optional(String.t()) => String.t() | ToolText.preview()},
             approvals: %{optional(String.t()) => [ToolText.row()]},
             permissions: %{optional(String.t()) => map() | nil},
             question_flow: QuestionFlow.t() | nil,

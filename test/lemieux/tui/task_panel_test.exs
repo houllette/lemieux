@@ -942,4 +942,39 @@ defmodule Lemieux.TUI.TaskPanelTest do
     assert closed.modal == nil
     assert typed(closed) == "keep this draft"
   end
+
+  test "idle closed task panel suppresses redraws, pauses polling, and re-arms on task events",
+       ctx do
+    session = ctx.session
+    state = TaskPanel.reset(ctx.state)
+    token = TaskPanel.cache(state).token
+    assert_receive {:tasks_result, ^session, ^token, :snapshot, {:ok, _}}
+
+    idle_view = %{
+      rows: [],
+      selected: nil,
+      detail: nil,
+      sources: [],
+      monitoring?: false,
+      auto_continue?: false
+    }
+
+    assert {:noreply, idle, opts} =
+             TUI.handle_info({:tasks_result, session, token, :snapshot, {:ok, idle_view}}, state)
+
+    assert opts[:render?] == false
+    assert TaskPanel.cache(idle).timer == nil
+
+    # A task-starting event re-arms refresh when polling was paused.
+    assert {:noreply, rearmed} =
+             TUI.handle_info(
+               {:lemieux, idle.id,
+                {:tool_call, %{id: "bg1", name: "bash", arguments: %{"background" => true}}}},
+               idle
+             )
+
+    rearmed_token = TaskPanel.cache(rearmed).token
+    refute is_nil(rearmed_token)
+    assert_receive {:tasks_result, ^session, ^rearmed_token, :snapshot, {:ok, _}}
+  end
 end

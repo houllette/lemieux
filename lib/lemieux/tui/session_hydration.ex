@@ -60,6 +60,11 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
           command_menu?: true,
           scroll: 0,
           selection: nil,
+          terminal:
+            if(is_map(state.terminal),
+              do: Map.put(state.terminal, :row_cache, nil),
+              else: state.terminal
+            ),
           # The session's own inputs for up-arrow; what other sittings typed
           # stays where Ctrl-R finds it, with the file it is appended to.
           history: %{

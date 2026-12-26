@@ -14,36 +14,39 @@ if Code.ensure_loaded?(ExRatatui.App) do
     """
     alias ExRatatui.Event.{Key, Mouse}
     alias ExRatatui.Layout.Rect
-    alias ExRatatui.Style
-    alias ExRatatui.Text.{Line, Span}
-    alias ExRatatui.Widgets.{Block, Paragraph}
+    alias ExRatatui.Widgets.Block
     alias Lemieux.CLI.Tasks
     alias Lemieux.Conversation
     alias Lemieux.TUI
-    alias Lemieux.TUI.Activity
-    alias Lemieux.TUI.Composer
-
-    alias Lemieux.TUI.{
-      Choices,
-      Flash,
-      Keys,
-      Modal,
-      Screen,
-      Takeover,
-      TaskForm,
-      TaskSteer,
-      TaskText,
-      Transcript,
-      Width,
-      Window
-    }
+    alias Lemieux.TUI.Choices
+    alias Lemieux.TUI.Flash
+    alias Lemieux.TUI.Keys
+    alias Lemieux.TUI.Modal
+    alias Lemieux.TUI.TaskForm
+    alias Lemieux.TUI.TaskPanel.View
+    alias Lemieux.TUI.TaskSteer
+    alias Lemieux.TUI.Transcript
 
     @doc false
     @spec reset(state :: TUI.t(), info :: map() | :unknown) :: TUI.t()
     def reset(state, info \\ :unknown) do
-      cache = %{
+      state
+      |> put_in(
+        [Access.key!(:session_view), :tasks],
+        default_cache(state.session, supported?(info))
+      )
+      |> refresh()
+    end
+
+    @doc false
+    @spec cache(state :: TUI.t()) :: map()
+    def cache(state),
+      do: Map.get(state.session_view, :tasks) || default_cache(state.session, true)
+
+    defp default_cache(session, supported?) do
+      %{
         loaded?: false,
-        session: state.session,
+        session: session,
         token: nil,
         timer: nil,
         rows: [],
@@ -52,33 +55,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
         detail: nil,
         sources: [],
         monitoring?: false,
-        supported?: supported?(info),
+        supported?: supported?,
         error: nil
       }
-
-      state = put_in(state.session_view[:tasks], cache)
-      refresh(state)
     end
-
-    @doc false
-    @spec cache(state :: TUI.t()) :: map()
-    def cache(state),
-      do:
-        Map.get(state.session_view, :tasks) ||
-          %{
-            loaded?: false,
-            session: state.session,
-            token: nil,
-            timer: nil,
-            rows: [],
-            details: %{},
-            selected: nil,
-            detail: nil,
-            sources: [],
-            monitoring?: false,
-            supported?: true,
-            error: nil
-          }
 
     defp supported?(:unknown), do: true
 
@@ -101,7 +81,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
           reset(state)
 
         not data.supported? ->
-          put_in(state.session_view[:tasks], %{data | error: describe(:native_tasks_unavailable)})
+          put_in(
+            state.session_view[:tasks],
+            %{data | error: View.describe(:native_tasks_unavailable)}
+          )
 
         data.token != nil ->
           state
@@ -114,17 +97,45 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     @doc false
+    @spec maybe_refresh(state :: TUI.t()) :: TUI.t()
+    def maybe_refresh(%{session: session, session_view: %{tasks: data}} = state)
+        when not is_nil(session) do
+      if data.loaded? and data.supported? and is_nil(data.token) and is_nil(data.timer),
+        do: refresh(state),
+        else: state
+    end
+
+    def maybe_refresh(state), do: state
+
+    @doc false
     @spec tick(state :: TUI.t(), session :: pid(), token :: reference()) :: TUI.t()
     def tick(state, session, token) do
       data = cache(state)
-      if state.session == session and data.timer == token, do: refresh(state), else: state
+
+      if state.session == session and data.timer == token do
+        state
+        |> put_in([Access.key!(:session_view), :tasks], %{data | timer: nil})
+        |> refresh()
+      else
+        state
+      end
+    end
+
+    @doc false
+    @spec tick_reply(state :: TUI.t(), session :: pid(), token :: reference()) ::
+            {:noreply, TUI.t()} | {:noreply, TUI.t(), keyword()}
+    def tick_reply(state, session, token) do
+      next = tick(state, session, token)
+
+      if match?(%{kind: :tasks}, next.modal),
+        do: {:noreply, next},
+        else: {:noreply, next, render?: false}
     end
 
     @doc false
     @spec disconnected(state :: TUI.t()) :: TUI.t()
     def disconnected(state) do
       data = cache(state)
-
       rows = Enum.map(data.rows, &unavailable/1)
       detail = if data.detail, do: unavailable(data.detail)
 
@@ -140,16 +151,16 @@ if Code.ensure_loaded?(ExRatatui.App) do
       })
     end
 
-    defp unavailable(row),
-      do:
-        Map.merge(row, %{
-          running?: false,
-          watching?: false,
-          status: "unavailable",
-          status_label: "Unavailable",
-          active?: false,
-          tracking_label: "Session disconnected"
-        })
+    defp unavailable(row) do
+      Map.merge(row, %{
+        running?: false,
+        watching?: false,
+        status: "unavailable",
+        status_label: "Unavailable",
+        active?: false,
+        tracking_label: "Session disconnected"
+      })
+    end
 
     @doc false
     @spec answer(
@@ -163,9 +174,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       data = cache(state)
 
       if state.session == session and data.token == token do
-        timer = make_ref()
-        Process.send_after(self(), {:tasks_tick, session, timer}, 1000)
-        data = %{data | token: nil, timer: timer}
+        prev_commands = command_statuses(data.rows)
+        data = %{data | token: nil, timer: nil}
 
         data =
           case result do
@@ -173,20 +183,27 @@ if Code.ensure_loaded?(ExRatatui.App) do
               snapshot_data(data, view)
 
             {:error, :native_tasks_unavailable} ->
-              %{data | supported?: false, error: describe(:native_tasks_unavailable)}
+              %{data | supported?: false, error: View.describe(:native_tasks_unavailable)}
 
             {:error, reason} ->
-              %{data | error: describe(reason)}
+              %{data | error: View.describe(reason)}
+          end
+
+        data =
+          if should_poll?(state, data) do
+            timer = make_ref()
+            Process.send_after(self(), {:tasks_tick, session, timer}, 1000)
+            %{data | timer: timer}
+          else
+            data
           end
 
         state = reconcile(state, data)
+        results = command_statuses(data.rows)
 
-        results =
-          data.rows
-          |> Enum.filter(&(Map.get(&1, :kind) == :command and is_binary(Map.get(&1, :name))))
-          |> Enum.map(&%{"name" => &1.name, "status" => Map.get(&1, :status_label, &1.status)})
-
-        Transcript.complete_tasks(state, results)
+        if results != [] and results != prev_commands,
+          do: Transcript.complete_tasks(state, results),
+          else: state
       else
         state
       end
@@ -202,7 +219,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       notice =
         case result do
           :ok -> Map.get(state.modal, :operation_notice, "Updated.")
-          {:error, reason} -> describe(reason)
+          {:error, reason} -> View.describe(reason)
         end
 
       state = put_in(state.modal, %{state.modal | operation: nil, notice: notice})
@@ -212,6 +229,39 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     def answer(state, _session, _token, _kind, _result), do: state
+
+    @doc false
+    @spec answer_reply(
+            state :: TUI.t(),
+            session :: pid(),
+            token :: reference(),
+            kind :: atom(),
+            result :: term()
+          ) :: {:noreply, TUI.t()} | {:noreply, TUI.t(), keyword()}
+    def answer_reply(state, session, token, :snapshot, result) do
+      open? = match?(%{kind: :tasks}, state.modal)
+      prev_active = Enum.count(cache(state).rows, &active?/1)
+      prev_lines = state.lines
+      next = answer(state, session, token, :snapshot, result)
+      next_active = Enum.count(cache(next).rows, &active?/1)
+
+      if open? or prev_active != next_active or next.lines != prev_lines,
+        do: {:noreply, next},
+        else: {:noreply, next, render?: false}
+    end
+
+    def answer_reply(state, session, token, kind, result),
+      do: {:noreply, answer(state, session, token, kind, result)}
+
+    defp should_poll?(_state, %{supported?: false}), do: false
+    defp should_poll?(%{modal: %{kind: :tasks}}, _data), do: true
+    defp should_poll?(_state, %{rows: rows}), do: Enum.any?(rows, &active?/1)
+
+    defp command_statuses(rows) do
+      rows
+      |> Enum.filter(&(Map.get(&1, :kind) == :command and is_binary(Map.get(&1, :name))))
+      |> Enum.map(&%{"name" => &1.name, "status" => Map.get(&1, :status_label, &1.status)})
+    end
 
     defp snapshot_data(data, view) do
       details = Map.take(data.details, Enum.map(view.rows, & &1.id))
@@ -250,66 +300,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     @doc false
-    @spec title(state :: TUI.t(), width :: non_neg_integer()) :: [
-            ExRatatui.Widgets.Block.Title.t()
-          ]
-    def title(state, width) when width >= 20 do
-      running = Enum.count(cache(state).rows, &active?/1)
-      count = if running > 0, do: " #{running}", else: ""
-
-      shortcut = shortcut(state, width)
-
-      spinner =
-        if running > 0,
-          do: Activity.spinner(Map.get(state.terminal.cursor_blink, :frame, 0)) <> " ",
-          else: ""
-
-      label = " #{spinner}Tasks#{count}#{shortcut} "
-      style = if running > 0, do: %Style{fg: :light_yellow}, else: %Style{}
-
-      if decision(state, :open) == :allow,
-        do: [
-          %ExRatatui.Widgets.Block.Title{
-            content: label,
-            alignment: :right,
-            position: :top,
-            style: style
-          }
-        ],
-        else: []
-    end
-
-    def title(_state, _width), do: []
-
-    defp shortcut(_state, width) when width < 40, do: ""
-
-    defp shortcut(state, _width) do
-      cond do
-        Keys.action(state.status.keys, %{code: "up", modifiers: ["shift"]}) == :tasks and
-            not Composer.multiline_draft?(state) ->
-          " · Shift+Up"
-
-        Keys.action(state.status.keys, %{code: "f6", modifiers: []}) == :tasks ->
-          " · F6"
-
-        true ->
-          ""
-      end
-    end
+    @spec title(state :: TUI.t(), width :: non_neg_integer()) :: [Block.Title.t()]
+    defdelegate title(state, width), to: View
 
     @doc false
-    @spec badge_at?(state :: TUI.t(), event :: Mouse.t()) :: boolean()
-    def badge_at?(state, event) do
-      area = Screen.panes(state).input
-
-      case title(state, area.width) do
-        [title] ->
-          event.y == area.y and event.x >= area.x + area.width - Width.of(title.content) - 1
-
-        [] ->
-          false
-      end
-    end
+    @spec badge_at?(state :: TUI.t(), event :: Mouse.t(), panes :: map() | nil) :: boolean()
+    defdelegate badge_at?(state, event, panes \\ nil), to: View
 
     @doc false
     @spec key(event :: Key.t(), state :: TUI.t()) :: {:noreply, TUI.t()}
@@ -407,9 +403,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp choose(state, :refresh), do: refresh(state)
 
     defp choose(state, :inspect) do
-      content =
-        if selected(state) && selected(state)[:kind] == :agent, do: :instructions, else: :command
-
+      row = selected(state)
+      content = if row && row[:kind] == :agent, do: :instructions, else: :command
       choose(state, if(state.modal.content == :output, do: content, else: :output))
     end
 
@@ -435,70 +430,29 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp choose(state, action), do: choose_row(state, action, selected(state))
     defp choose_row(state, _action, nil), do: state
 
-    defp choose_row(state, :steer, %{kind: :agent, steerable?: true} = row),
+    defp choose_row(state, action, row) do
+      case View.unsupported_notice(action, row) do
+        notice when is_binary(notice) -> put_in(state.modal.notice, notice)
+        nil -> dispatch_row(state, action, row)
+      end
+    end
+
+    defp dispatch_row(state, :steer, %{kind: :agent, steerable?: true} = row),
       do: TaskSteer.open(state, row)
 
-    defp choose_row(state, :steer, _row),
-      do: put_in(state.modal.notice, "This task does not accept steering.")
+    defp dispatch_row(state, action, row) when action in [:cancel, :clear] do
+      put_in(state.modal.confirm, %{
+        action: action,
+        id: row.id,
+        prompt:
+          if(action == :cancel,
+            do: View.cancel_prompt(row),
+            else: "Clear retained logs? Transcript evidence is kept."
+          )
+      })
+    end
 
-    defp choose_row(state, action, %{kind: :agent})
-         when action in [:stop, :watch, :follow_up, :clear],
-         do:
-           put_in(
-             state.modal.notice,
-             "Agent assignments expose instructions, output, steering and cancellation."
-           )
-
-    defp choose_row(state, action, %{kind: :verification})
-         when action in [:watch, :stop, :follow_up, :clear],
-         do:
-           put_in(
-             state.modal.notice,
-             "Verification belongs to this turn. Stop task cancels the check; tracking cannot be paused."
-           )
-
-    defp choose_row(state, action, %{managed?: true})
-         when action in [:watch, :stop, :follow_up, :clear],
-         do:
-           put_in(
-             state.modal.notice,
-             "This agent manages completion. You can inspect or cancel its command."
-           )
-
-    defp choose_row(state, :cancel, %{kind: :external}),
-      do: put_in(state.modal.notice, "Stop unavailable: this source only supports observation.")
-
-    defp choose_row(state, :cancel, %{running?: false}),
-      do: put_in(state.modal.notice, "Stop unavailable: this task has already finished.")
-
-    defp choose_row(state, :follow_up, row) when not row.watching? or row.delivered?,
-      do: put_in(state.modal.notice, "Auto-resume can be changed while tracking is active.")
-
-    defp choose_row(state, :watch, %{source: "background", running?: false}),
-      do: put_in(state.modal.notice, "This activity has finished. Its result is in History.")
-
-    defp choose_row(state, action, row) when action in [:cancel, :clear],
-      do:
-        put_in(state.modal.confirm, %{
-          action: action,
-          id: row.id,
-          prompt:
-            if(action == :cancel,
-              do: cancel_prompt(row),
-              else: "Clear retained logs? Transcript evidence is kept."
-            )
-        })
-
-    defp choose_row(state, action, row), do: act(state, action, row.id)
-
-    defp cancel_prompt(%{agent_type: :writer} = row),
-      do: "Stop task #{row.name}? This cancels all writers in this batch."
-
-    defp cancel_prompt(%{kind: :verification}),
-      do: "Stop task Post-answer verification? The answer is kept and no repair request starts."
-
-    defp cancel_prompt(row),
-      do: "Stop task #{Map.get(row, :name, row.id)}? Its retained output is kept."
+    defp dispatch_row(state, action, row), do: act(state, action, row.id)
 
     defp act(state, action, id) do
       case decision(state, action) do
@@ -532,7 +486,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec add(state :: TUI.t(), source :: String.t(), values :: map(), follow_up? :: boolean()) ::
             TUI.t()
     def add(%{modal: %{operation: operation}} = state, _source, _values, _follow_up?)
-        when not is_nil(operation), do: state
+        when not is_nil(operation),
+        do: state
 
     def add(state, source, values, follow_up?) do
       case decision(state, :add) do
@@ -544,7 +499,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec steer(state :: TUI.t(), id :: String.t(), instruction :: String.t()) :: TUI.t()
     def steer(%{modal: %{operation: operation}} = state, _id, _instruction)
-        when not is_nil(operation), do: state
+        when not is_nil(operation),
+        do: state
 
     def steer(state, id, instruction) do
       case decision(state, :steer) do
@@ -616,17 +572,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp selected_content(_content, _row), do: :output
 
     defp scroll(state, by) do
-      g = geometry(state, Screen.panes(state))
-
-      maximum =
-        max(
-          length(
-            log_rows(cache(state).detail, g.logs.width, Screen.theme(state), state.modal.content)
-          ) -
-            max(g.logs.height - 1, 0),
-          0
-        )
-
+      maximum = View.max_scroll(state)
       offset = if state.modal.follow?, do: maximum, else: state.modal.offset
 
       state
@@ -635,11 +581,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
       |> put_in([Access.key!(:modal), :follow?], false)
     end
 
-    defp selected(state), do: Enum.find(cache(state).rows, &(&1.id == cache(state).selected))
+    @doc false
+    @spec selected(state :: TUI.t()) :: map() | nil
+    def selected(state), do: Enum.find(cache(state).rows, &(&1.id == cache(state).selected))
 
-    defp active?(row), do: Map.get(row, :active?, row.running? or row.watching?)
+    @doc false
+    @spec active?(row :: map()) :: boolean()
+    def active?(row), do: Map.get(row, :active?, row.running? or row.watching?)
 
-    defp visible_rows(state),
+    @doc false
+    @spec visible_rows(state :: TUI.t()) :: [map()]
+    def visible_rows(state),
       do: Enum.filter(cache(state).rows, &(active?(&1) == (state.modal.view == :active)))
 
     # Follow a selected activity into history when it finishes, keeping its
@@ -662,7 +614,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp reconcile(state, data), do: put_in(state.session_view[:tasks], data)
 
-    defp decision(state, action),
+    @doc false
+    @spec decision(state :: TUI.t(), action :: atom()) :: :allow | {:deny, String.t()}
+    def decision(state, action),
       do: Conversation.command_decision(Choices.command_policy(state), {:tasks, action})
 
     @doc false
@@ -687,508 +641,35 @@ if Code.ensure_loaded?(ExRatatui.App) do
       do: {:noreply, scroll(state, if(kind == "scroll_up", do: -3, else: 3))}
 
     def mouse(%Mouse{kind: "down", button: "left"} = event, state) do
-      geometry = geometry(state, Screen.panes(state))
-      hit = Enum.find(geometry.buttons, fn {_action, _label, rect} -> inside?(event, rect) end)
-
-      cond do
-        hit != nil ->
-          {action, _label, _rect} = hit
+      case View.mouse_target(state, event) do
+        {:button, action} ->
           {:noreply, choose(state, action)}
 
-        inside?(event, geometry.list) ->
-          index = geometry.start + max(event.y - geometry.list.y - geometry.list_header, 0)
+        {:list, index} ->
           current = Enum.find_index(visible_rows(state), &(&1.id == cache(state).selected)) || 0
 
           {:noreply,
            state |> put_in([Access.key!(:modal), :focus], :list) |> select(index - current)}
 
-        inside?(event, geometry.logs) ->
+        :logs ->
           {:noreply, put_in(state.modal.focus, :logs)}
 
-        not inside?(event, geometry.area) ->
+        :outside ->
           {:noreply, Modal.close(state)}
 
-        true ->
+        :inside ->
           {:noreply, state}
       end
     end
 
     def mouse(_event, state), do: {:noreply, state}
 
-    defp inside?(event, rect),
-      do:
-        event.x >= rect.x and event.x < rect.x + rect.width and
-          event.y >= rect.y and event.y < rect.y + rect.height
-
     @doc false
     @spec render(state :: TUI.t(), panes :: map()) :: [{term(), Rect.t()}]
-    def render(%{modal: %{form: %{kind: :steer}}} = state, panes),
-      do: TaskSteer.render(state, panes)
-
-    def render(%{modal: %{form: form}} = state, panes) when not is_nil(form),
-      do: TaskForm.render(state, panes)
-
-    def render(state, panes) do
-      g = geometry(state, panes)
-      theme = Screen.theme(state)
-      data = cache(state)
-
-      rows =
-        visible_rows(state)
-        |> Enum.slice(g.start, g.list_count)
-        |> Enum.map(&task_line(&1, data.selected, state.modal.focus, theme))
-
-      rows = if rows == [], do: [line(empty_text(state, data))], else: rows
-
-      log_rows = g.log_rows
-
-      maximum = max(length(log_rows) - max(g.logs.height - 1, 0), 0)
-      offset = if state.modal.follow?, do: maximum, else: min(state.modal.offset, maximum)
-      notice = notice(state)
-
-      Takeover.frame(
-        g.area,
-        " Tasks · #{if(state.modal.view == :active, do: "Active", else: "History")} #{length(visible_rows(state))} "
-      ) ++
-        draw(%Paragraph{text: rows, wrap: false, block: list_block(state, g, theme)}, g.list) ++
-        draw(%Paragraph{text: g.detail_rows, wrap: false}, g.detail) ++
-        draw(
-          %Paragraph{
-            text: g.preview_rows,
-            wrap: false,
-            block: %Block{
-              title: " #{inspect_label(data.detail)} · v expand ",
-              borders: [:top],
-              border_style: %Style{fg: theme.text.muted}
-            }
-          },
-          g.command
-        ) ++
-        draw(
-          %Paragraph{
-            text: log_rows,
-            scroll: {offset, 0},
-            wrap: false,
-            block: %Block{
-              title: output_title(state, data.detail),
-              borders: [:top],
-              border_style: focus_style(state.modal.focus == :logs, theme),
-              title_style: focus_style(state.modal.focus == :logs, theme)
-            }
-          },
-          g.logs
-        ) ++
-        draw(
-          %Paragraph{text: notice, wrap: true, style: %Style{fg: theme.voices.activity}},
-          g.notice
-        ) ++
-        Enum.flat_map(g.buttons, fn {_action, label, rect} ->
-          draw(%Paragraph{text: label, style: %Style{fg: theme.voices.you}}, rect)
-        end)
-    end
-
-    defp empty_text(_state, %{error: error}) when is_binary(error), do: error
-
-    # A refresh is background bookkeeping. Once an empty view is known, keep
-    # it on screen instead of flashing a loading label every polling interval.
-    defp empty_text(_state, %{loaded?: false, token: token}) when not is_nil(token),
-      do: "Loading tasks…"
-
-    defp empty_text(%{modal: %{view: :history}}, _data), do: "No completed tasks yet."
-
-    defp empty_text(_state, _data),
-      do: "No active tasks. Agents, commands and runs appear here automatically."
-
-    defp task_line(row, selected, focus, theme) do
-      selected? = row.id == selected
-      active? = selected? and focus == :list
-
-      %Line{
-        style: %Style{bg: if(active?, do: theme.blocks.code_bg)},
-        spans: [
-          %Span{content: if(selected?, do: "› ", else: "  "), style: focus_style(active?, theme)},
-          %Span{
-            content:
-              "#{if(row[:parent_id], do: "↳ ", else: "")}#{Map.get(row, :type_label, "Command")} · ",
-            style: %Style{fg: theme.text.muted}
-          },
-          %Span{
-            content: clean(row[:name] || row.label),
-            style: %Style{
-              fg: theme.children.name,
-              modifiers: if(selected?, do: [:bold], else: [])
-            }
-          },
-          %Span{
-            content: " · #{Map.get(row, :status_label, row.status)}",
-            style: %Style{fg: TaskText.colour(row, theme)}
-          },
-          %Span{
-            content: " · #{Map.get(row, :elapsed, "")} · ",
-            style: %Style{fg: theme.text.muted}
-          },
-          %Span{
-            content: Map.get(row, :description, ""),
-            style: %Style{fg: theme.text.muted, modifiers: [:italic]}
-          }
-        ]
-      }
-    end
-
-    defp list_block(_state, %{list_header: 0}, _theme), do: nil
-
-    defp list_block(state, _geometry, theme) do
-      active? = state.modal.focus == :list
-
-      %Block{
-        title: " Task list · #{if(active?, do: "focused", else: "Tab to focus")} ",
-        borders: [:top],
-        border_style: focus_style(active?, theme),
-        title_style: focus_style(active?, theme)
-      }
-    end
-
-    defp focus_style(true, theme), do: %Style{fg: theme.voices.you, modifiers: [:bold]}
-    defp focus_style(false, theme), do: %Style{fg: theme.text.muted}
-
-    defp output_title(state, detail) do
-      title =
-        if state.modal.content == :output,
-          do: output_heading(detail, state.modal.follow?),
-          else:
-            "#{inspect_label(detail)} · #{if(state.modal.content == :command, do: "full shell source", else: "full brief")}"
-
-      " #{title} · #{if(state.modal.focus == :logs, do: "focused", else: "Tab to focus")} "
-    end
-
-    defp output_heading(nil, _follow?), do: "Output"
-    defp output_heading(%{active?: false}, _follow?), do: "Result"
-    defp output_heading(_detail, true), do: "Output · following"
-    defp output_heading(_detail, false), do: "Output · paused"
-
-    defp line(text), do: %Line{spans: [%Span{content: text}]}
-    defp clean(text), do: String.replace(text, ~r/[\x00-\x1f\x7f]/u, " ")
-    defp log_text(nil, _content), do: "Select a task to inspect its output."
-
-    defp log_text(detail, :command),
-      do: Map.get(detail, :command) || "No local command is available for this activity."
-
-    defp log_text(detail, :instructions),
-      do: detail[:instructions] || "No agent brief is available."
-
-    defp log_text(%{logs: nil}, _content), do: "Loading output…"
-    defp log_text(%{logs: "", running?: true}, _content), do: "Waiting for output…"
-    defp log_text(%{logs: ""}, _content), do: "No output."
-    defp log_text(detail, _content), do: detail.logs || ""
-
-    defp log_rows(detail, width, theme, content),
-      do:
-        TaskText.lines(
-          log_text(detail, content),
-          content,
-          detail && detail[:kind],
-          max(width, 1),
-          theme
-        )
-
-    defp notice(%{modal: %{confirm: %{prompt: prompt}}}), do: "#{prompt}  Y confirm · Esc back"
-
-    defp notice(%{modal: %{operation: operation, operation_notice: "Stop requested" <> _}})
-         when not is_nil(operation),
-         do: "Stopping task…"
-
-    defp notice(%{modal: %{operation: operation}}) when not is_nil(operation),
-      do: "Updating task…"
-
-    defp notice(%{modal: %{notice: notice}}) when is_binary(notice), do: notice
-
-    defp notice(state) do
-      unavailable =
-        case selected(state) do
-          %{kind: :external} -> "Stop unavailable: observation only · "
-          %{running?: false} -> "Stop unavailable: task finished · "
-          _row -> ""
-        end
-
-      unavailable <>
-        if(state.modal.focus == :logs,
-          do: "Output focused · ↑↓ scroll · Home/End · Tab task list · Shift+↓ / Esc close",
-          else:
-            "Task list focused · ↑↓ select · v toggle details · Tab output · Shift+↓ / Esc close"
-        )
-    end
-
-    defp geometry(state, panes) do
-      data = cache(state)
-      theme = Screen.theme(state)
-      width = max(panes.input.width - 2, 1)
-
-      details = TaskText.details(data.detail, width, theme)
-
-      log_lines = log_rows(data.detail, width, theme, state.modal.content)
-
-      preview = preview_rows(data.detail, state.modal.content, width, theme)
-
-      buttons = buttons(state)
-      footer = button_height(buttons, width)
-      empty? = visible_rows(state) == [] and is_nil(data.detail)
-      list_height = min(max(length(visible_rows(state)), 1), 6) + if(empty?, do: 0, else: 1)
-      detail_height = if empty?, do: 0, else: min(length(details), 6)
-      command_height = if preview == [], do: 0, else: length(preview) + 1
-
-      log_height = log_height(empty?, log_lines, state.modal.content)
-
-      notice_height = notice_height(state, width, empty?)
-
-      gap = if empty?, do: 0, else: 2
-
-      # A confirmation must show its scope before accepting Y, even when a
-      # compact tray has no room left beside its footer.
-      takeover = if state.modal.confirm, do: &Takeover.area/2, else: &Takeover.tray/2
-
-      area =
-        takeover.(
-          panes,
-          2 + list_height + gap + detail_height + command_height + log_height + notice_height +
-            footer
-        )
-
-      inner = %Rect{
-        x: area.x + min(1, area.width),
-        y: area.y + min(1, area.height),
-        width: max(area.width - 2, 0),
-        height: max(area.height - 2, 0)
-      }
-
-      rows = visible_rows(state)
-      footer = min(footer, inner.height)
-      notice_y = max(inner.height - footer - notice_height, 0)
-
-      body =
-        body_layout(
-          notice_y,
-          length(rows),
-          length(details),
-          command_height,
-          length(log_lines),
-          empty?
-        )
-
-      count = body.count
-      selected = Enum.find_index(rows, &(&1.id == data.selected)) || 0
-      start = max(min(selected - div(count, 2), length(rows) - count), 0)
-      list = rect(inner, 0, body.list)
-      detail = rect(inner, body.list + body.gap, body.detail)
-      logs_y = detail.y + detail.height - inner.y + body.after_detail
-      command = rect(inner, logs_y, body.command)
-      logs = rect(inner, logs_y + body.command, max(notice_y - logs_y - body.command, 0))
-      notice = rect(inner, notice_y, notice_height)
-      buttons = place_buttons(buttons, inner, max(inner.height - footer, 0))
-
-      %{
-        area: area,
-        list: list,
-        list_count: count,
-        list_header: body.header,
-        detail: detail,
-        command: command,
-        logs: logs,
-        notice: notice,
-        buttons: buttons,
-        start: start,
-        log_rows: log_lines,
-        detail_rows: details,
-        preview_rows: preview
-      }
-    end
-
-    defp notice_height(_state, _width, true), do: 0
-    defp notice_height(%{modal: %{confirm: nil}}, _width, false), do: 1
-    defp notice_height(state, width, false), do: length(Window.wrap(notice(state), width))
-
-    defp body_layout(height, _rows, _details, _preview, _logs, true),
-      do: %{
-        count: min(height, 1),
-        list: min(height, 1),
-        header: 0,
-        gap: 0,
-        detail: 0,
-        after_detail: 0,
-        command: 0
-      }
-
-    defp body_layout(height, rows, details, preview, logs, false) do
-      minimum_logs = min(height, min(logs + 1, max(min(div(height, 2), 6), 2)))
-      header = min(height, 1)
-      count = min(min(rows, 6), max(height - minimum_logs - 3, 0))
-      list = count + header
-      spare = max(height - list, 0)
-      gap = if spare >= min(details, 6) + minimum_logs + 1, do: 1, else: 0
-      detail = min(min(details, 6), max(spare - minimum_logs - gap, 0))
-      remaining = max(spare - gap - detail, 0)
-      after_detail = if remaining > minimum_logs, do: 1, else: 0
-      command = if remaining - after_detail - minimum_logs >= preview, do: preview, else: 0
-
-      %{
-        count: count,
-        list: list,
-        header: header,
-        gap: gap,
-        detail: detail,
-        after_detail: after_detail,
-        command: command
-      }
-    end
-
-    defp preview_rows(detail, :output, width, theme) do
-      if inspectable?(detail) do
-        content = if detail[:kind] == :agent, do: :instructions, else: :command
-        detail |> log_rows(width, theme, content) |> Enum.take(2)
-      else
-        []
-      end
-    end
-
-    defp preview_rows(_detail, _content, _width, _theme), do: []
-    defp log_height(true, _lines, _content), do: 0
-    defp log_height(false, lines, :output), do: min(length(lines), 6) + 1
-    defp log_height(false, lines, _content), do: min(length(lines), 14) + 1
+    defdelegate render(state, panes), to: View
 
     @doc false
     @spec area(state :: TUI.t(), panes :: map()) :: Rect.t()
-    def area(%{modal: %{form: %{kind: :steer}}} = _state, panes), do: Takeover.tray(panes, 8)
-    def area(%{modal: %{form: form}}, panes) when not is_nil(form), do: Takeover.tray(panes, 12)
-    def area(state, panes), do: geometry(state, panes).area
-
-    defp inspectable?(%{kind: :agent}), do: true
-    defp inspectable?(%{command: command}), do: is_binary(command)
-    defp inspectable?(_row), do: false
-    defp inspect_label(%{kind: :agent}), do: "Instructions"
-    defp inspect_label(_row), do: "Command"
-
-    defp button_height(buttons, width) do
-      {_x, rows} =
-        Enum.reduce(buttons, {0, 1}, fn {_action, label}, {x, rows} ->
-          length = min(Width.of(label), width)
-          if x + length > width, do: {length + 1, rows + 1}, else: {x + length + 1, rows}
-        end)
-
-      rows
-    end
-
-    defp rect(inner, top, height),
-      do: %Rect{
-        x: inner.x,
-        y: inner.y + min(top, inner.height),
-        width: inner.width,
-        height: min(height, max(inner.height - top, 0))
-      }
-
-    defp draw(_widget, %{width: width, height: height}) when width <= 0 or height <= 0, do: []
-    defp draw(widget, rect), do: [{widget, rect}]
-
-    defp buttons(%{modal: %{confirm: confirm}}) when not is_nil(confirm),
-      do: [{:confirm, "[y Confirm]"}, {:back, "[Esc Back]"}]
-
-    defp buttons(state) do
-      active = Enum.count(cache(state).rows, &active?/1)
-      history = length(cache(state).rows) - active
-
-      (stop_button(selected(state)) ++
-         [{:active, "[1 Active #{active}]"}, {:history, "[2 History #{history}]"}] ++
-         inspector_button(selected(state), state.modal.content) ++
-         row_controls(selected(state), cache(state).monitoring?))
-      |> maybe(cache(state).sources != [], {:add, "[a Add watch]"})
-      |> Kernel.++([{:close, "[Esc Close]"}])
-    end
-
-    # First in the footer so narrow/short trays cannot clip the human stop
-    # control behind navigation and observation controls.
-    defp stop_button(%{running?: true, kind: kind})
-         when kind in [:command, :agent, :verification],
-         do: [{:cancel, "[c Stop task]"}]
-
-    defp stop_button(_row), do: []
-
-    defp inspector_button(%{command: command}, :output) when is_binary(command),
-      do: [{:inspect, "[v Expand command]"}]
-
-    defp inspector_button(%{command: command}, _content) when is_binary(command),
-      do: [{:inspect, "[v Show output]"}]
-
-    defp inspector_button(%{kind: :agent}, :output), do: [{:inspect, "[v Instructions]"}]
-    defp inspector_button(%{kind: :agent}, _content), do: [{:inspect, "[v Show output]"}]
-    defp inspector_button(_row, _content), do: []
-
-    defp row_controls(nil, _monitoring?), do: []
-
-    defp row_controls(%{kind: :agent} = row, _monitoring?),
-      do:
-        []
-        |> maybe(row[:steerable?], {:steer, "[t Steer agent]"})
-
-    defp row_controls(%{managed?: true}, _monitoring?), do: []
-
-    defp row_controls(row, monitoring?) do
-      []
-      |> maybe(row.watching?, {:stop, "[s Pause tracking]"})
-      |> maybe(
-        resumable?(row, monitoring?),
-        {:watch, "[w Resume tracking]"}
-      )
-      |> maybe(
-        row.watching? and not row.delivered?,
-        {:follow_up, "[f Auto-resume: #{if(row.follow_up?, do: "on", else: "off")}]"}
-      )
-      |> maybe(
-        not row.running? and (row.delivered? or row.watch_id == nil),
-        {:clear, "[x Clear logs]"}
-      )
-      |> maybe(is_binary(row.url) and row.url != "", {:link, "[o Open run]"})
-    end
-
-    defp resumable?(row, monitoring?),
-      do:
-        not row.watching? and monitoring? and
-          (row.running? or (row.source != "background" and row.observation == "stopped"))
-
-    defp maybe(list, true, item), do: list ++ [item]
-    defp maybe(list, _false, _item), do: list
-
-    defp place_buttons(buttons, inner, top) do
-      {placed, _x, _y} =
-        Enum.reduce(buttons, {[], 0, top}, fn {action, label}, {placed, x, y} ->
-          width = min(Width.of(label), inner.width)
-          {x, y} = if x + width > inner.width, do: {0, y + 1}, else: {x, y}
-
-          rect = %Rect{
-            x: inner.x + x,
-            y: inner.y + min(y, inner.height),
-            width: width,
-            height: if(y < inner.height, do: 1, else: 0)
-          }
-
-          {[{action, label, rect} | placed], x + width + 1, y}
-        end)
-
-      Enum.reverse(placed)
-    end
-
-    defp describe(:invalid_github_target),
-      do: "GitHub needs owner/repo, a numeric run ID and the full 40-character commit SHA."
-
-    defp describe(:already_delivered),
-      do: "This result was already delivered; it will not trigger another model turn."
-
-    defp describe(:invalid_deadline), do: "Choose a deadline from 1 to 43200 minutes."
-
-    defp describe(:external_job_cannot_be_cancelled),
-      do: "External jobs expose observation controls only."
-
-    defp describe(:session_disconnected), do: "This session is disconnected."
-    defp describe(:already_finished), do: "This task has already finished; its output is kept."
-    defp describe(:not_running), do: "This task is no longer running; its output is kept."
-    defp describe(:native_tasks_unavailable), do: "This host does not expose native tasks."
-    defp describe(reason), do: "Could not update task: #{inspect(reason)}"
+    defdelegate area(state, panes), to: View
   end
 end
