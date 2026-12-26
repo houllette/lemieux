@@ -481,4 +481,103 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     assert {"branch.#{branch}.remote", "a=b"} in settings
     assert Enum.filter(settings, fn {key, _value} -> key =~ "=" end) == []
   end
+
+  test "a tampered .git/commondir is refused even with a forged gitdir backlink", %{
+    work: work,
+    store: store,
+    ctx: ctx,
+    tmp_dir: tmp_dir
+  } do
+    victim = Path.join(tmp_dir, "victim")
+    File.mkdir_p!(victim)
+    git(victim, ["init", "-q"])
+
+    File.write!(Path.join(work, ".git/commondir"), Path.join(victim, ".git") <> "\n")
+    File.write!(Path.join(work, ".git/gitdir"), Path.join(work, ".git") <> "\n")
+
+    assert {:error, :foreign_work_tree} = Git.Repository.locate(work)
+    {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
+    assert {:error, :foreign_work_tree} = Checkpoint.snapshot(store, ctx, :before)
+  end
+
+  test "an external .git symlink or forged gitdir file is refused", %{tmp_dir: tmp_dir} do
+    victim = Path.join(tmp_dir, "victim")
+    File.mkdir_p!(victim)
+    git(victim, ["init", "-q"])
+
+    forged_file = Path.join(tmp_dir, "forged-file")
+    File.mkdir_p!(forged_file)
+    File.write!(Path.join(forged_file, ".git"), "gitdir: #{Path.join(victim, ".git")}\n")
+
+    forged_link = Path.join(tmp_dir, "forged-link")
+    File.mkdir_p!(forged_link)
+    File.ln_s!(Path.join(victim, ".git"), Path.join(forged_link, ".git"))
+
+    assert {:error, :foreign_work_tree} = Git.Repository.locate(forged_file)
+    assert {:error, :foreign_work_tree} = Git.Repository.locate(forged_link)
+  end
+
+  test "repo-local core.excludesfile and core.attributesfile are never copied", %{
+    work: work,
+    traps: traps
+  } do
+    excludes = Path.join(traps, "secret.ignore")
+    attrs = Path.join(traps, "secret.attributes")
+    File.write!(excludes, "*.md\n")
+    File.write!(attrs, "* filter=evil\n")
+
+    git(work, ["config", "core.excludesfile", excludes])
+    git(work, ["config", "core.attributesfile", attrs])
+
+    {:ok, repository} = Git.Repository.locate(work)
+    settings = Git.Repository.settings(repository, :work_tree)
+
+    refute {"core.excludesfile", excludes} in settings
+    refute {"core.attributesfile", attrs} in settings
+    assert {"core.excludesfile", "/dev/null"} in settings
+    assert {"core.attributesfile", "/dev/null"} in settings
+  end
+
+  test "a symlinked .git/index or .git/HEAD is refused rather than followed on the host", %{
+    work: work,
+    traps: traps
+  } do
+    decoy = Path.join(traps, "decoy")
+    File.write!(decoy, "ref: refs/heads/main\n")
+
+    index = Path.join(work, ".git/index")
+    original_index = File.read!(index)
+    File.rm!(index)
+    File.ln_s!(decoy, index)
+
+    assert {:error, {:private_index, :unsafe_index}} = Git.snapshot(work)
+    assert {:error, {:private_index, :unsafe_index}} = Git.status(work)
+
+    File.rm!(index)
+    File.write!(index, original_index)
+
+    head = Path.join(work, ".git/HEAD")
+    {:ok, repository} = Git.Repository.locate(work)
+    File.rm!(head)
+    File.ln_s!(decoy, head)
+
+    assert {:error, {:private_index, :unsafe_head}} =
+             Git.Repository.with_private(repository, [refs: true], fn _private -> :ok end)
+  end
+
+  test "host-side git commands time out rather than hanging on a FIFO", %{work: work} do
+    if mkfifo = System.find_executable("mkfifo") do
+      fifo = Path.join(work, "stall.fifo")
+      assert {_, 0} = System.cmd(mkfifo, [fifo], stderr_to_stdout: true)
+
+      {:ok, repository} = Git.Repository.locate(work)
+
+      assert {:error, {:git, :timeout, message}} =
+               Git.Repository.with_private(repository, [], fn private ->
+                 Git.Repository.run(private, ["hash-object", "--", "stall.fifo"], timeout_ms: 200)
+               end)
+
+      assert message =~ "timed out"
+    end
+  end
 end

@@ -4,6 +4,8 @@ defmodule Lemieux.BackgroundCompletionTest do
   alias Lemieux.Background
   alias Lemieux.Background.Completion
   alias Lemieux.CLI.Tasks
+  alias Lemieux.Clock.Manual
+  alias Lemieux.Environment
   alias Lemieux.Jobs
   alias Lemieux.Jobs.Journal.Files
   alias Lemieux.Providers.Scripted
@@ -11,6 +13,7 @@ defmodule Lemieux.BackgroundCompletionTest do
   alias Lemieux.Store.JSONL
   alias Lemieux.Subagent
   alias Lemieux.Subagent.{Definition, Request, Task}
+  alias Lemieux.Supervisor, as: Sup
   alias Lemieux.Tool.Result
   @moduletag :tmp_dir
 
@@ -357,5 +360,80 @@ defmodule Lemieux.BackgroundCompletionTest do
     assert length(Scripted.requests(provider)) == 2
     send(worker, :finish)
     assert {:ok, %{results: [%{status: :ok}]}} = Subagent.await(group, 5000)
+  end
+
+  test "delivers terminal snapshot even when the background task expires before poll", ctx do
+    clock = Manual.new()
+    owner = self()
+
+    provider =
+      Scripted.new([
+        fn request ->
+          assert Enum.any?(
+                   request.entries,
+                   &(&1.type == :user and &1.payload["text"] =~ "EXPIRED_RESULT")
+                 )
+
+          Scripted.complete("done with expired result")
+        end
+      ])
+
+    {:ok, session} =
+      Lemieux.start_session(
+        supervisor: ctx.runtime,
+        store: JSONL.new(Path.join(ctx.dir, "expired-completion")),
+        provider: provider,
+        model: "test:expired",
+        cwd: ctx.dir,
+        tools: [],
+        subscriber: self()
+      )
+
+    session_id = Session.id(session)
+
+    {:ok, task_id} =
+      Background.start(
+        supervisor: ctx.runtime,
+        session_id: session_id,
+        owner: session,
+        command: "fast expiring task",
+        cwd: ctx.dir,
+        environment: Environment.local(),
+        retention_ms: 10,
+        clock: clock,
+        runner: fn _, _ ->
+          send(owner, {:expired_worker, self()})
+
+          receive do
+            :finish -> {:ok, "EXPIRED_RESULT", 0}
+          after
+            60_000 -> {:error, :fixture_held_too_long}
+          end
+        end
+      )
+
+    assert_receive {:expired_worker, worker}
+    assert :waiting = Completion.settle(session)
+
+    registry = Sup.background_registry(ctx.runtime)
+    [{completion, _}] = Registry.lookup(registry, {:background_completion, session_id})
+    [{task_pid, _}] = Registry.lookup(registry, {session_id, task_id})
+    task_ref = Process.monitor(task_pid)
+
+    # Freeze Completion so the task finishes AND expires before Completion
+    # processes the terminal {:lemieux_background, %{task: snapshot}} message.
+    :ok = :sys.suspend(completion)
+    send(worker, :finish)
+    assert {:ok, %{status: :exited}} = Background.await(ctx.runtime, session_id, task_id)
+
+    Manual.advance(clock, 10, settle: task_pid)
+    assert_receive {:DOWN, ^task_ref, :process, ^task_pid, :normal}
+    LemieuxTest.Sync.unregistered(registry, {session_id, task_id})
+    assert Background.poll(ctx.runtime, session_id, task_id) == {:error, :not_found}
+
+    :ok = :sys.resume(completion)
+
+    assert_receive {:lemieux, ^session_id, {:finished, :stop}}
+    assert length(Scripted.requests(provider)) == 1
   end
 end

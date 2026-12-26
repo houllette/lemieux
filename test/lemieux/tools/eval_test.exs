@@ -12,6 +12,7 @@ defmodule Lemieux.Tools.EvalTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.Environment.Local
+  alias Lemieux.Eval.Runner
   alias Lemieux.Tools.Eval
 
   @moduletag :tmp_dir
@@ -231,6 +232,45 @@ defmodule Lemieux.Tools.EvalTest do
 
       assert output =~ "not shown"
       assert byte_size(output) < 100_000
+    end
+
+    test "recovers cleanly when the local peer exits unexpectedly", %{context: context} do
+      assert {:ok, output} = eval(context, "1 + 1")
+      assert output =~ "2"
+
+      assert {:error, message} = eval(context, "System.halt(0)")
+      assert message =~ "evaluation node"
+
+      assert {:ok, recovered} = eval(context, "2 + 2")
+      assert recovered =~ "4"
+    end
+
+    test "tight IO loops keep capture process memory bounded to max_output" do
+      code = """
+      Enum.each(1..20_000, fn _ -> IO.write(String.duplicate("x", 50)) end)
+      Enum.each(1..200, fn _ -> IO.write(String.duplicate("y", 10_000)) end)
+      gl = Process.group_leader()
+      :erlang.garbage_collect(gl)
+      {:memory, mem} = :erlang.process_info(gl, :memory)
+      {:binary, bins} = :erlang.process_info(gl, :binary)
+      refc = Enum.reduce(bins, 0, fn {_id, size, _refs}, acc -> acc + size end)
+      {mem, refc}
+      """
+
+      assert {:ok, %{output: output, result: result}} =
+               Runner.eval(code,
+                 timeout: 10_000,
+                 max_heap_words: 4_000_000,
+                 max_output: 256
+               )
+
+      assert output =~ "2999744 more bytes, not shown"
+      assert byte_size(output) < 512
+
+      {{mem, refc}, _binding} = Code.eval_string(result)
+
+      assert mem < 500_000
+      assert refc < 50_000
     end
   end
 

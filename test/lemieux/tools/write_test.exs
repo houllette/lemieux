@@ -147,6 +147,41 @@ defmodule Lemieux.Tools.WriteTest do
 
       assert refusal.model_text =~ "has not been read"
     end
+
+    test "partial, truncated, and past-EOF reads do not allow overwriting an existing file", %{
+      tmp_dir: tmp_dir,
+      ctx: ctx
+    } do
+      File.write!(Path.join(tmp_dir, "lines.txt"), Enum.map_join(1..10, "\n", &"line #{&1}\n"))
+      File.write!(Path.join(tmp_dir, "offset.txt"), Enum.map_join(1..10, "\n", &"line #{&1}\n"))
+      File.write!(Path.join(tmp_dir, "eof.txt"), "one\ntwo\n")
+      File.write!(Path.join(tmp_dir, "long.txt"), String.duplicate("x", 3_000) <> "\n")
+
+      File.write!(
+        Path.join(tmp_dir, "big.txt"),
+        Enum.map_join(1..200, "\n", &String.duplicate("#{&1} ", 500))
+      )
+
+      File.write!(Path.join(tmp_dir, "empty.txt"), "")
+
+      assert {:ok, _} = Read.run(%{"path" => "lines.txt", "offset" => 1, "limit" => 2}, ctx)
+      assert {:ok, _} = Read.run(%{"path" => "offset.txt", "offset" => 2}, ctx)
+      assert {:ok, _} = Read.run(%{"path" => "eof.txt", "offset" => 99}, ctx)
+      assert {:ok, _} = Read.run(%{"path" => "long.txt"}, ctx)
+      assert {:ok, _} = Read.run(%{"path" => "big.txt"}, ctx)
+
+      for name <- ~w(lines.txt offset.txt eof.txt long.txt big.txt) do
+        assert {:error, %Result{} = refusal} =
+                 Write.run(%{"path" => name, "content" => "overwritten"}, ctx),
+               name
+
+        assert refusal.model_text =~ "has not been read", name
+      end
+
+      assert {:ok, _} = Read.run(%{"path" => "empty.txt"}, ctx)
+      assert {:ok, output} = Write.run(%{"path" => "empty.txt", "content" => "filled"}, ctx)
+      assert output =~ "overwrote"
+    end
   end
 
   test "the tool describes itself well enough to be called" do

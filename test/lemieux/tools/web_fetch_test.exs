@@ -581,4 +581,24 @@ defmodule Lemieux.Tools.WebFetchTest do
     assert rewritten.structured_content["url"] == local(port, "/ok")
     assert_received {:web_fetch_request, "/ok", _headers}
   end
+
+  test "fetching multiple unique hostnames does not add children to Req.FinchSupervisor" do
+    port = Server.start(%{"/" => {200, [{"content-type", "text/plain"}], "ok"}})
+    before = DynamicSupervisor.count_children(Req.FinchSupervisor).active
+
+    fetch =
+      tool(
+        resolver: fn
+          "unique-" <> _rest -> {:ok, [{127, 0, 0, 1}]}
+          other -> Address.resolve(other)
+        end
+      )
+
+    for index <- 1..5 do
+      assert {:ok, %ToolResult{} = result} = fetch(fetch, "http://unique-#{index}.test:#{port}/")
+      assert result.model_text =~ "ok"
+    end
+
+    assert DynamicSupervisor.count_children(Req.FinchSupervisor).active == before
+  end
 end

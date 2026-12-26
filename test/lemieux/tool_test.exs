@@ -295,6 +295,43 @@ defmodule Lemieux.ToolTest do
       assert {:ok, result} = Tool.collect_result({:ok, "hello"}, fn _ -> :ok end, 30_000)
       assert result.model_text == "hello"
     end
+
+    test "preserves multi-byte UTF-8 characters split across streamed chunks" do
+      owner = self()
+
+      # Split both `—` (E2 80 94) and `🚀` (F0 9F 9A 80) across chunk boundaries.
+      stream = [
+        "hello ",
+        <<0xE2>>,
+        <<0x80, 0x94>>,
+        " ",
+        <<0xF0, 0x9F>>,
+        <<0x9A, 0x80>>,
+        " world"
+      ]
+
+      assert {:ok, result} =
+               Tool.collect_result({:stream, stream}, &send(owner, {:chunk, &1}), 30_000)
+
+      assert result.model_text == "hello — 🚀 world"
+      refute result.model_text =~ "\uFFFD"
+
+      # A genuinely truncated trailing byte at EOF is flushed cleanly as U+FFFD.
+      assert {:ok, truncated} =
+               Tool.collect_result({:stream, ["ok", <<0xE2>>]}, fn _ -> :ok end, 30_000)
+
+      assert truncated.model_text == "ok\uFFFD"
+
+      # An invalid byte earlier in a chunk does not corrupt a split valid char at the end.
+      assert {:ok, mixed} =
+               Tool.collect_result(
+                 {:stream, [<<0xFF, ?a, 0xE2>>, <<0x80, 0x94>>]},
+                 fn _ -> :ok end,
+                 30_000
+               )
+
+      assert mixed.model_text == "\uFFFDa—"
+    end
   end
 
   describe "one answer about effects and concurrency" do

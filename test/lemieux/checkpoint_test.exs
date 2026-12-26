@@ -4,6 +4,9 @@ defmodule Lemieux.CheckpointTest do
   alias Lemieux.Checkpoint
   alias Lemieux.Checkpoint.Git
   alias Lemieux.Checkpoint.Store
+  alias Lemieux.Environment
+  alias Lemieux.Environment.Local
+  alias Lemieux.Environment.Sandbox
 
   @moduletag :tmp_dir
 
@@ -748,5 +751,63 @@ defmodule Lemieux.CheckpointTest do
     assert Checkpoint.subject("rm notes.txt") == "`rm notes.txt`"
     assert Checkpoint.subject("cat <<EOF > x\nhello\nEOF") == "`cat <<EOF > x…`"
     assert Checkpoint.subject(String.duplicate("a", 100)) == "`#{String.duplicate("a", 60)}…`"
+  end
+
+  test "sandboxed write creating a new directory removes the empty directory on undo", %{
+    store: store,
+    work: work,
+    ctx: ctx
+  } do
+    sandbox =
+      {Sandbox,
+       %Sandbox{
+         backend: :seatbelt,
+         executable: "/nonexistent/sandbox-exec",
+         inner: Local,
+         shell: "/bin/sh"
+       }}
+
+    sandbox_ctx = %{ctx | environment: sandbox}
+    {:ok, 1} = Checkpoint.begin_turn(store, "s1")
+
+    assert :ok = Checkpoint.capture(store, sandbox_ctx, "new/nested/b.txt", tool: "write")
+
+    assert {:ok, :created} =
+             Environment.write_file(sandbox, work, "new/nested/b.txt", "created\n")
+
+    assert :ok = Checkpoint.record_after(store, sandbox_ctx, "new/nested/b.txt")
+
+    assert {:ok, report} = Checkpoint.undo(store, "s1", environment: sandbox)
+    assert report.deleted == ["new/nested/b.txt"]
+    refute File.exists?(Path.join(work, "new/nested/b.txt"))
+    refute File.exists?(Path.join(work, "new"))
+  end
+
+  test "parent_access lets checkpoints record and undo sibling-project edits", %{
+    store: store,
+    tmp_dir: tmp_dir
+  } do
+    workspace = Path.join(tmp_dir, "workspace")
+    app = Path.join(workspace, "app")
+    sibling = Path.join(workspace, "sibling")
+    File.mkdir_p!(app)
+    File.mkdir_p!(sibling)
+    put(sibling, "shared.txt", "v0\n")
+
+    allowed = Local.new(parent_access: {app, fn -> true end})
+    denied = Local.new(parent_access: {app, fn -> false end})
+    ctx = %{cwd: app, session_id: "s1", call_id: "c1", environment: allowed}
+
+    assert {:error, :outside_worktree} =
+             Checkpoint.capture(store, %{ctx | environment: denied}, "../sibling/shared.txt")
+
+    {:ok, 1} = Checkpoint.begin_turn(store, "s1")
+    assert :ok = Checkpoint.capture(store, ctx, Path.join(sibling, "shared.txt"), tool: "write")
+    put(sibling, "shared.txt", "v1\n")
+    assert :ok = Checkpoint.record_after(store, ctx, "../sibling/shared.txt")
+
+    assert {:ok, report} = Checkpoint.undo(store, "s1", environment: allowed)
+    assert report.restored == ["../sibling/shared.txt"]
+    assert contents(sibling, "shared.txt") == "v0\n"
   end
 end

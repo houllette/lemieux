@@ -108,14 +108,12 @@ defmodule Lemieux.Background.Completion do
 
   @impl true
   def handle_info(
-        {:lemieux_background, %{task: %{session_id: id, id: task_id}}},
+        {:lemieux_background, %{task: %{session_id: id, id: task_id} = snapshot}},
         %{id: id} = state
       ) do
     if Map.has_key?(state.pending, task_id) do
-      case Background.poll(state.supervisor, id, task_id) do
-        {:ok, task} -> {:noreply, deliver(put_in(state.pending[task_id], task))}
-        {:error, :not_found} -> {:noreply, state}
-      end
+      task = latest_task(state.supervisor, id, task_id, snapshot)
+      {:noreply, deliver(put_in(state.pending[task_id], task))}
     else
       {:noreply, state}
     end
@@ -153,6 +151,13 @@ defmodule Lemieux.Background.Completion do
     :exit, _gone -> :ok
   end
 
+  defp latest_task(supervisor, session_id, task_id, fallback) do
+    case Background.poll(supervisor, session_id, task_id) do
+      {:ok, task} -> task
+      {:error, :not_found} -> fallback
+    end
+  end
+
   defp deliver(%{pending: pending} = state) when map_size(pending) == 0, do: state
 
   defp deliver(state) do
@@ -160,7 +165,8 @@ defmodule Lemieux.Background.Completion do
       Enum.map(state.pending, fn {id, old} ->
         case Background.poll(state.supervisor, state.id, id) do
           {:ok, task} -> task
-          {:error, :not_found} -> %{old | status: :failed}
+          {:error, :not_found} when old.status == :running -> %{old | status: :failed}
+          {:error, :not_found} -> old
         end
       end)
 

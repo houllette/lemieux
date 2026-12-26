@@ -110,10 +110,7 @@ defmodule Lemieux.Tools.Search.Files do
     case Command.run(
            environment,
            absolute,
-           # No fsmonitor (empty, which every git version reads as off):
-           # listing files must not start a program the repository's
-           # configuration names.
-           "git -c core.fsmonitor= ls-files -z --cached --others --exclude-standard 2>/dev/null",
+           safe_git("ls-files -z --cached --others --exclude-standard 2>/dev/null"),
            max_bytes: max_files * 256,
            workspace_cwd: cwd
          ) do
@@ -135,13 +132,20 @@ defmodule Lemieux.Tools.Search.Files do
   end
 
   defp deleted(environment, cwd, absolute) do
-    case Command.run(environment, absolute, "git ls-files -z --deleted 2>/dev/null",
+    case Command.run(
+           environment,
+           absolute,
+           safe_git("ls-files -z --deleted 2>/dev/null"),
            workspace_cwd: cwd
          ) do
       {:ok, %{status: 0, output: output}} -> output |> split_null() |> MapSet.new()
       _other -> MapSet.new()
     end
   end
+
+  # No fsmonitor (empty, which every git version reads as off) and no hooks:
+  # listing files must not start a program the repository's configuration names.
+  defp safe_git(arguments), do: "git -c core.fsmonitor= -c core.hooksPath=/dev/null " <> arguments
 
   defp listing(files, backend, complete?, max_files) do
     files =

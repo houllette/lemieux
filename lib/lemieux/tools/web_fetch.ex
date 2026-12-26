@@ -13,10 +13,11 @@ defmodule Lemieux.Tools.WebFetch do
 
   The URL's host is resolved *before* anything connects, every resolved
   address must pass `Lemieux.WebFetch.Address` (public unicast only), and
-  the connection is then made to the validated address itself: the request
-  goes to `https://93.184.216.34/…` with Req's `connect_options: [hostname:
-  "example.com"]` keeping SNI, certificate verification and the `Host`
-  header on the original name. Checking the name and then connecting by name
+  the connection is then made to the validated address itself through a
+  one-shot process-less `Mint.HTTP1` socket with `hostname: uri.host`
+  keeping SNI, certificate verification and the `Host` header on the
+  original name without creating per-host Finch pools or atoms. Checking the
+  name and then connecting by name
   would resolve twice, and a resolver that answers a public address to the
   check and `127.0.0.1` to the socket — DNS rebinding — would walk straight
   through. Connecting to the address that was checked closes that gap;
@@ -34,7 +35,8 @@ defmodule Lemieux.Tools.WebFetch do
 
   ## Caps enforced while streaming
 
-  The body is read through Req's `:into` callback, and the read stops the
+  The body is read in passive mode chunk by chunk through `Mint.HTTP1.recv/3`,
+  and the read stops the
   moment it passes the cap, keeping the prefix and flagging the cut. Capping
   after the download would mean the download already happened: a 4 GB
   response would have to arrive before it could be refused, which is the
@@ -83,6 +85,7 @@ defmodule Lemieux.Tools.WebFetch do
   alias Lemieux.WebFetch.Address
   alias Lemieux.WebFetch.HTML
   alias Lemieux.WebFetch.Markdown
+  alias Mint.HTTP1
 
   @max_redirects 3
   @default_body_bytes 1_048_576
@@ -91,9 +94,6 @@ defmodule Lemieux.Tools.WebFetch do
   @default_connect_timeout_ms 5_000
   @default_receive_timeout_ms 15_000
   @max_url_chars 2_048
-  # Req keys one Finch pool per hostname-pinned request; idle pools go away
-  # after this rather than accumulating for every host a session ever read.
-  @pool_idle_ms 30_000
   @accepted_types ~w(text/html text/plain text/markdown application/json application/xml text/xml)
   @user_agent "lemieux-web-fetch"
   @redirect_statuses [301, 302, 303, 307, 308]
@@ -322,89 +322,175 @@ defmodule Lemieux.Tools.WebFetch do
   defp class_name(class), do: class |> Atom.to_string() |> String.replace("_", "-")
 
   defp request(tool, uri, address, cap) do
+    scheme = if uri.scheme == "https", do: :https, else: :http
+    ip_string = address |> :inet.ntoa() |> List.to_string()
+    port = uri.port || URI.default_port(uri.scheme)
     transport = [timeout: tool.connect_timeout_ms]
     transport = if tuple_size(address) == 8, do: [{:inet6, true} | transport], else: transport
+    connect_opts = [hostname: uri.host, mode: :passive, transport_opts: transport]
 
-    [
-      method: :get,
-      url: pinned_url(uri, address),
-      headers: [
-        {"user-agent", @user_agent},
-        {"accept",
-         "text/markdown, text/html;q=0.9, text/plain;q=0.8, application/json;q=0.7, application/xml;q=0.6, text/xml;q=0.6"},
-        {"accept-encoding", "identity"}
-      ],
-      # `hostname:` is what keeps SNI, certificate verification and the Host
-      # header on the original name while the socket goes to the address.
-      finch: [
-        conn_opts: [hostname: uri.host, transport_opts: transport],
-        protocols: [:http1],
-        pool_max_idle_time: @pool_idle_ms,
-        size: 2
-      ],
-      receive_timeout: tool.receive_timeout_ms,
-      redirect: false,
-      retry: false,
-      decode_body: false,
-      compressed: false,
-      into: &collect/2
-    ]
-    |> Req.new()
-    |> Req.Request.put_private(:web_fetch_cap, cap)
-    |> Req.request()
-    |> case do
-      {:ok, %Req.Response{} = response} ->
-        {:ok, response}
-
-      {:error, %Req.TransportError{reason: :timeout}} ->
-        {:error, "web_fetch timed out waiting for #{uri.host}"}
-
-      {:error, %Req.TransportError{reason: reason}} ->
-        {:error, "web_fetch could not connect to #{uri.host}: #{inspect(reason)}"}
-
-      {:error, exception} when is_exception(exception) ->
-        {:error, "web_fetch failed for #{uri.host}: #{safe_message(exception)}"}
+    # One-shot process-less HTTP/1.1 connection: keeps SNI, TLS certificate
+    # verification and the Host header on `uri.host` while connecting directly
+    # to the validated IP, without creating a Finch pool or BEAM atoms per host.
+    case HTTP1.connect(scheme, ip_string, port, connect_opts) do
+      {:ok, conn} -> perform_request(conn, tool, uri, cap)
+      {:error, error} -> format_error(uri, error)
     end
   end
 
-  # The scheme, port, path and query are the model's; only the host is
-  # replaced by the address that was just validated (see the moduledoc).
-  defp pinned_url(%URI{} = uri, address) do
-    port = if uri.port in [nil, URI.default_port(uri.scheme)], do: "", else: ":#{uri.port}"
-    query = if uri.query, do: "?" <> uri.query, else: ""
-    path = if uri.path in [nil, ""], do: "/", else: uri.path
-    "#{uri.scheme}://#{Address.to_host(address)}#{port}#{path}#{query}"
+  defp perform_request(conn, tool, uri, cap) do
+    headers = [
+      {"host", host_header(uri)},
+      {"user-agent", @user_agent},
+      {"accept",
+       "text/markdown, text/html;q=0.9, text/plain;q=0.8, application/json;q=0.7, application/xml;q=0.6, text/xml;q=0.6"},
+      {"accept-encoding", "identity"},
+      {"connection", "close"}
+    ]
+
+    try do
+      case send_and_receive(conn, tool, uri, headers, cap) do
+        {:ok, response} -> {:ok, response}
+        {:error, error} -> format_error(uri, error)
+      end
+    after
+      _ = HTTP1.close(conn)
+    end
   end
 
-  # Req's `:into` callback, called once per received chunk with the status and
-  # headers already known. This is where the cap lives: halting returns what has
-  # arrived and closes the connection, so nothing past the cap is read off the
-  # socket. A body nothing will use — a redirect, an error status, a refused
-  # content type — is not read at all.
-  defp collect({:data, chunk}, {request, response}) do
-    cap = request.private.web_fetch_cap
-    state = body_state(response)
+  defp send_and_receive(conn, tool, uri, headers, cap) do
+    case HTTP1.request(conn, "GET", request_target(uri), headers, nil) do
+      {:ok, conn, ref} ->
+        deadline = System.monotonic_time(:millisecond) + tool.receive_timeout_ms
+        initial = %{status: nil, headers: %{}, headers_done?: false, body: empty_body()}
+        receive_loop(conn, ref, deadline, cap, initial)
+
+      {:error, _conn, error} ->
+        {:error, error}
+    end
+  end
+
+  defp receive_loop(conn, ref, deadline, cap, acc) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    if remaining <= 0 do
+      {:error, %Mint.TransportError{reason: :timeout}}
+    else
+      case HTTP1.recv(conn, 0, remaining) do
+        {:ok, conn, responses} ->
+          handle_recv_ok(conn, ref, deadline, cap, acc, responses)
+
+        {:error, _conn, error, responses} ->
+          handle_recv_error(ref, cap, acc, responses, error)
+      end
+    end
+  end
+
+  defp handle_recv_ok(conn, ref, deadline, cap, acc, responses) do
+    case consume_responses(responses, ref, cap, acc) do
+      {:done, acc} -> {:ok, build_response(acc)}
+      {:error, error} -> {:error, error}
+      {:cont, acc} -> receive_loop(conn, ref, deadline, cap, acc)
+    end
+  end
+
+  defp handle_recv_error(ref, cap, acc, responses, error) do
+    case consume_responses(responses, ref, cap, acc) do
+      {:done, acc} -> {:ok, build_response(acc)}
+      {:error, response_error} -> {:error, response_error}
+      {:cont, _acc} -> {:error, error}
+    end
+  end
+
+  defp consume_responses(responses, ref, cap, acc) do
+    Enum.reduce_while(responses, {:cont, acc}, fn response, {:cont, acc} ->
+      case consume_response(response, ref, cap, acc) do
+        {:cont, acc} -> {:cont, {:cont, acc}}
+        terminal -> {:halt, terminal}
+      end
+    end)
+  end
+
+  defp consume_response({:status, ref, status}, ref, _cap, acc) do
+    {:cont, %{acc | status: status, headers: %{}, headers_done?: false}}
+  end
+
+  defp consume_response({:headers, ref, headers}, ref, _cap, acc) do
+    acc = %{acc | headers: merge_headers(acc.headers, headers)}
 
     cond do
-      not body_wanted?(response) ->
-        {:halt, {request, put_body_state(response, state)}}
+      acc.headers_done? or acc.status in 100..199 ->
+        {:cont, acc}
 
-      state.bytes + byte_size(chunk) > cap ->
-        keep = binary_part(chunk, 0, cap - state.bytes)
-        state = %{state | chunks: [keep | state.chunks], bytes: cap, truncated?: true}
-        {:halt, {request, put_body_state(response, state)}}
+      body_wanted?(build_response(acc)) ->
+        {:cont, %{acc | headers_done?: true}}
 
       true ->
-        state = %{state | chunks: [chunk | state.chunks], bytes: state.bytes + byte_size(chunk)}
-        {:cont, {request, put_body_state(response, state)}}
+        {:done, %{acc | headers_done?: true}}
     end
   end
 
-  defp body_state(response),
-    do: Map.get(response.private, :web_fetch, %{chunks: [], bytes: 0, truncated?: false})
+  # Halts as soon as the body crosses `cap` (or is unwanted), so nothing past
+  # the cap is read off the socket and `after` closes the connection immediately.
+  defp consume_response({:data, ref, chunk}, ref, cap, acc) do
+    body = acc.body
 
-  defp put_body_state(response, state),
-    do: %{response | private: Map.put(response.private, :web_fetch, state)}
+    cond do
+      not body_wanted?(build_response(acc)) ->
+        {:done, acc}
+
+      body.bytes + byte_size(chunk) > cap ->
+        keep = binary_part(chunk, 0, max(cap - body.bytes, 0))
+        body = %{body | chunks: [keep | body.chunks], bytes: cap, truncated?: true}
+        {:done, %{acc | body: body}}
+
+      true ->
+        body = %{body | chunks: [chunk | body.chunks], bytes: body.bytes + byte_size(chunk)}
+        {:cont, %{acc | body: body}}
+    end
+  end
+
+  defp consume_response({:done, ref}, ref, _cap, acc), do: {:done, acc}
+  defp consume_response({:error, ref, error}, ref, _cap, _acc), do: {:error, error}
+  defp consume_response(_other, _ref, _cap, acc), do: {:cont, acc}
+
+  defp merge_headers(map, headers) do
+    Enum.reduce(headers, map, fn {name, value}, acc ->
+      key = String.downcase(name, :ascii)
+      Map.update(acc, key, [value], &(&1 ++ [value]))
+    end)
+  end
+
+  defp build_response(acc) do
+    %Req.Response{status: acc.status || 0, headers: acc.headers, private: %{web_fetch: acc.body}}
+  end
+
+  defp empty_body, do: %{chunks: [], bytes: 0, truncated?: false}
+
+  defp host_header(%URI{} = uri) do
+    host = if String.contains?(uri.host, ":"), do: "[#{uri.host}]", else: uri.host
+    port = if uri.port in [nil, URI.default_port(uri.scheme)], do: "", else: ":#{uri.port}"
+    host <> port
+  end
+
+  defp request_target(%URI{} = uri) do
+    path = if uri.path in [nil, ""], do: "/", else: uri.path
+    if uri.query, do: path <> "?" <> uri.query, else: path
+  end
+
+  defp format_error(uri, %Mint.TransportError{reason: :timeout}),
+    do: {:error, "web_fetch timed out waiting for #{uri.host}"}
+
+  defp format_error(uri, %Mint.TransportError{reason: reason}),
+    do: {:error, "web_fetch could not connect to #{uri.host}: #{inspect(reason)}"}
+
+  defp format_error(uri, exception) when is_exception(exception),
+    do: {:error, "web_fetch failed for #{uri.host}: #{safe_message(exception)}"}
+
+  defp format_error(uri, reason),
+    do: {:error, "web_fetch failed for #{uri.host}: #{inspect(reason)}"}
+
+  defp body_state(response), do: Map.get(response.private, :web_fetch, empty_body())
 
   defp body_wanted?(response) do
     {type, _charset} = content_type(response)

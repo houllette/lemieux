@@ -23,7 +23,6 @@ defmodule Lemieux.Checkpoint.Undo do
   alias Lemieux.Checkpoint.Store
   alias Lemieux.Checkpoint.Window
   alias Lemieux.Environment
-  alias Lemieux.Environment.Local
   alias Lemieux.Tools.FileOps
 
   @await_ms 5_000
@@ -974,9 +973,7 @@ defmodule Lemieux.Checkpoint.Undo do
       else: []
   end
 
-  defp local?(Local), do: true
-  defp local?({Local, _state}), do: true
-  defp local?(_environment), do: false
+  defp local?(environment), do: match?({:ok, _state}, Environment.local_files(environment))
 
   ## Undoing an undo
 

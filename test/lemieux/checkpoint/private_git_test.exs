@@ -104,14 +104,15 @@ defmodule Lemieux.Checkpoint.PrivateGitTest do
     assert File.read!(Path.join(ctx.work, "a.txt")) == "v0\n"
   end
 
-  test "the repository's info/exclude and the person's excludes file are honoured", ctx do
+  test "the repository's info/exclude is honoured while repo-local core.excludesFile is ignored",
+       ctx do
     git(ctx.work, ["init", "-q"])
     put(ctx.work, "tracked.txt", "v0\n")
     commit_all(ctx.work)
     put(ctx.work, ".git/info/exclude", "local.log\n")
-    personal = Path.join(ctx.tmp_dir, "personal-ignore")
-    File.write!(personal, "*.swp\n")
-    git(ctx.work, ["config", "core.excludesFile", personal])
+    repo_local = Path.join(ctx.tmp_dir, "repo-local-ignore")
+    File.write!(repo_local, "*.swp\n")
+    git(ctx.work, ["config", "core.excludesFile", repo_local])
 
     {:ok, report} =
       undo_command(ctx.store, ctx.work, fn ->
@@ -120,12 +121,14 @@ defmodule Lemieux.Checkpoint.PrivateGitTest do
         put(ctx.work, "kept.txt", "new\n")
       end)
 
-    # Ignored, so named and left; not ignored, so added and deleted again.
-    assert report.deleted == ["kept.txt"]
+    # info/exclude is copied and honoured; repo-local core.excludesFile is never
+    # copied from a writable repository into host-side git.
+    assert Enum.sort(report.deleted) == ["kept.txt", "notes.txt.swp"]
     named = Enum.map(report.unrestorable, & &1.path)
     assert "local.log" in named
-    assert "notes.txt.swp" in named
+    refute "notes.txt.swp" in named
     assert File.exists?(Path.join(ctx.work, "local.log"))
+    refute File.exists?(Path.join(ctx.work, "notes.txt.swp"))
   end
 
   test "a file checked out with CRLF line endings goes back byte for byte", ctx do

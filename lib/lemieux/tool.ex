@@ -703,28 +703,25 @@ defmodule Lemieux.Tool do
   end
 
   def collect_result({:stream, enumerable}, emit, max_bytes) do
-    {chunks, _size, capped?, terminal} =
-      Enum.reduce_while(enumerable, {[], 0, false, nil}, fn
-        {:ok, %Result{} = result}, {chunks, size, _capped?, nil} ->
+    {chunks, pending, _size, capped?, terminal} =
+      Enum.reduce_while(enumerable, {[], <<>>, 0, false, nil}, fn
+        {:ok, %Result{} = result}, {chunks, pending, size, _capped?, nil} ->
+          chunks = flush_pending(pending, chunks, emit)
           result = result |> normalize_result() |> bound(max_bytes)
           emit.(result.model_text)
-          {:halt, {chunks, size, false, {:ok, result}}}
+          {:halt, {chunks, <<>>, size, false, {:ok, result}}}
 
-        {:error, reason}, {chunks, size, _capped?, nil} ->
+        {:error, reason}, {chunks, pending, size, _capped?, nil} ->
+          chunks = flush_pending(pending, chunks, emit)
           error = reason |> normalize_result() |> bound(max_bytes) |> stated(@no_reason)
           emit.(error.model_text)
-          {:halt, {chunks, size, false, {:error, error}}}
+          {:halt, {chunks, <<>>, size, false, {:error, error}}}
 
-        chunk, {chunks, size, _capped?, nil} ->
-          chunk = chunk |> IO.iodata_to_binary() |> sanitize()
-          emit.(chunk)
-          size = size + byte_size(chunk)
-
-          if size > 8_000_000,
-            do: {:halt, {chunks, size, true, nil}},
-            else: {:cont, {[chunk | chunks], size, false, nil}}
+        chunk, {chunks, pending, size, _capped?, nil} ->
+          accumulate_chunk(chunk, chunks, pending, size, emit)
       end)
 
+    chunks = if capped?, do: chunks, else: flush_pending(pending, chunks, emit)
     output = chunks |> Enum.reverse() |> IO.iodata_to_binary()
 
     case terminal do
@@ -742,6 +739,53 @@ defmodule Lemieux.Tool do
             else: output
 
         {:ok, output |> Result.new() |> bound(max_bytes) |> stated(@no_output)}
+    end
+  end
+
+  defp accumulate_chunk(chunk, chunks, pending, size, emit) do
+    bytes = pending <> IO.iodata_to_binary(chunk)
+    {clean, rest} = split_utf8(bytes)
+    if clean != "", do: emit.(clean)
+    size = size + byte_size(clean)
+
+    if size > 8_000_000 do
+      {:halt, {chunks, <<>>, size, true, nil}}
+    else
+      chunks = if clean == "", do: chunks, else: [clean | chunks]
+      {:cont, {chunks, rest, size, false, nil}}
+    end
+  end
+
+  defp flush_pending(<<>>, chunks, _emit), do: chunks
+
+  defp flush_pending(pending, chunks, emit) do
+    flushed = sanitize(pending)
+    emit.(flushed)
+    [flushed | chunks]
+  end
+
+  # Splits a streamed byte chunk into valid UTF-8 prefix text and an incomplete
+  # trailing UTF-8 sequence (at most 3 bytes) to be combined with the next chunk.
+  defp split_utf8(bytes), do: split_utf8(bytes, [])
+
+  defp split_utf8(bytes, []) when is_binary(bytes) do
+    case :unicode.characters_to_binary(bytes) do
+      valid when is_binary(valid) -> {valid, <<>>}
+      {:incomplete, valid, rest} -> {valid, rest}
+      {:error, valid, <<_bad, rest::binary>>} -> split_utf8(rest, ["\uFFFD", valid])
+    end
+  end
+
+  defp split_utf8(bytes, acc) when is_binary(bytes) do
+    case :unicode.characters_to_binary(bytes) do
+      valid when is_binary(valid) ->
+        {IO.iodata_to_binary(Enum.reverse([valid | acc])), <<>>}
+
+      {:incomplete, valid, rest} ->
+        {IO.iodata_to_binary(Enum.reverse([valid | acc])), rest}
+
+      {:error, valid, <<_bad, rest::binary>>} ->
+        split_utf8(rest, ["\uFFFD", valid | acc])
     end
   end
 
