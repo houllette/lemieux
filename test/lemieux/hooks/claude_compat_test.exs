@@ -436,6 +436,93 @@ defmodule Lemieux.Hooks.ClaudeCompatTest do
       assert :ok = Hooks.session_start(hooks, :startup, %{cwd: tmp_dir, session_id: "s"})
       assert File.exists?(ran)
     end
+
+    test "cancelling a prompt waiting on SessionStart preserves context for the next prompt",
+         ctx do
+      gate = Path.join(ctx.tmp_dir, "release-session-start")
+
+      assert {:ok, %{hooks: hooks}} =
+               claude(%{
+                 "SessionStart" => [
+                   %{
+                     "hooks" => [
+                       %{
+                         "type" => "command",
+                         "command" =>
+                           "while [ ! -f \"#{gate}\" ]; do sleep 0.02; done; " <>
+                             "echo 'Kept for second prompt.'"
+                       }
+                     ]
+                   }
+                 ]
+               })
+
+      provider = Scripted.new([[{:done, :stop}]])
+      session = session(ctx, hooks, provider)
+      first_prompt = Task.async(fn -> Session.prompt(session, "cancelled first") end)
+
+      holder =
+        wait_for_value(
+          fn ->
+            case Registry.lookup(
+                   Lemieux.Supervisor.background_registry(ctx.runtime),
+                   {SessionContext, session}
+                 ) do
+              [{pid, _value}] -> if :sys.get_state(pid).waiting != [], do: pid
+              [] -> nil
+            end
+          end,
+          100
+        )
+
+      assert is_pid(holder)
+      :ok = Session.cancel(session)
+      assert {:error, :cancelled} = Task.await(first_prompt)
+      assert_receive {:lemieux, _, {:finished, :cancelled}}
+
+      File.write!(gate, "go")
+      prompt!(session, "second prompt")
+
+      assert [sent] = user_texts(provider)
+
+      assert sent ==
+               "<session-start-hook-context>\nKept for second prompt.\n" <>
+                 "</session-start-hook-context>\n\nsecond prompt"
+    end
+
+    @tag :capture_log
+    test "an abnormal SessionStart hook exit settles context immediately without stalling", ctx do
+      assert {:ok, %{hooks: claude_hooks}} =
+               claude(%{
+                 "SessionStart" => [
+                   %{"hooks" => [%{"type" => "command", "command" => "echo 'never reached'"}]}
+                 ]
+               })
+
+      hooks =
+        [{:session_start, fn _payload, _ctx -> exit(:session_start_crash) end}] ++ claude_hooks
+
+      provider = Scripted.new([[{:done, :stop}]])
+      session = session(ctx, hooks, provider)
+
+      {microseconds, _result} = :timer.tc(fn -> prompt!(session, "does not stall") end)
+
+      assert microseconds < 5_000_000
+      assert user_texts(provider) == ["does not stall"]
+    end
+
+    defp wait_for_value(_fun, 0), do: nil
+
+    defp wait_for_value(fun, attempts) do
+      case fun.() do
+        nil ->
+          Process.sleep(20)
+          wait_for_value(fun, attempts - 1)
+
+        value ->
+          value
+      end
+    end
   end
 
   describe "a hook that runs too long" do
@@ -452,6 +539,51 @@ defmodule Lemieux.Hooks.ClaudeCompatTest do
 
       child = pid_file |> File.read!() |> String.trim()
       assert gone?(child, 50), "the hook's background child #{child} outlived its timeout"
+    end
+
+    test "a killed hook task stops its process group and removes its private temp directory", %{
+      tmp_dir: tmp_dir
+    } do
+      pid_file = Path.join(tmp_dir, "killed-child.pid")
+      ready_file = Path.join(tmp_dir, "ready")
+      marker = "shutdown-marker-#{System.unique_integer([:positive])}"
+
+      command = %Command{
+        command: "sleep 30 & echo $! > \"#{pid_file}\"; touch \"#{ready_file}\"; sleep 30",
+        timeout: 60_000
+      }
+
+      task = Task.async(fn -> Command.run(command, %{"marker" => marker}, %{cwd: tmp_dir}) end)
+      assert wait_until(fn -> File.exists?(ready_file) end, 100)
+      child = pid_file |> File.read!() |> String.trim()
+
+      hook_dir =
+        Path.join(System.tmp_dir!(), "lemieux-hook-*")
+        |> Path.wildcard()
+        |> Enum.find(fn dir ->
+          case File.read(Path.join(dir, "input.json")) do
+            {:ok, content} -> String.contains?(content, marker)
+            _error -> false
+          end
+        end)
+
+      assert is_binary(hook_dir)
+      assert File.dir?(hook_dir)
+      assert Task.shutdown(task, :brutal_kill) == nil
+
+      assert gone?(child, 50), "the killed hook's child #{child} survived Task.shutdown/2"
+      assert wait_until(fn -> not File.exists?(hook_dir) end, 50)
+    end
+
+    defp wait_until(_fun, 0), do: false
+
+    defp wait_until(fun, attempts) do
+      if fun.() do
+        true
+      else
+        Process.sleep(20)
+        wait_until(fun, attempts - 1)
+      end
     end
 
     test "is signalled without a kill executable, through the shell's builtin" do

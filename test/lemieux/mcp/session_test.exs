@@ -58,6 +58,42 @@ defmodule Lemieux.MCP.SessionTest do
     def close(_state), do: :ok
   end
 
+  defmodule BlockingProbe do
+    @moduledoc false
+    @behaviour Lemieux.MCP.Transport
+
+    @impl true
+    def configure(config, opts) do
+      send(
+        String.to_existing_atom(config["probe"]),
+        {:connecting, self(), opts[:interactive_auth]}
+      )
+
+      receive do
+        :proceed -> {:ok, %{}}
+      end
+    end
+
+    @impl true
+    def connect(config), do: {:ok, config}
+
+    @impl true
+    def call(state, %{"id" => id, "method" => "server/discover"}, _timeout),
+      do: {:ok, %{"id" => id, "result" => %{"supportedVersions" => ["2026-07-28"]}}, state}
+
+    def call(state, %{"id" => id, "method" => "tools/list"}, _timeout) do
+      tools = [%{"name" => "t", "inputSchema" => %{"type" => "object"}}]
+      {:ok, %{"id" => id, "result" => %{"tools" => tools}}, state}
+    end
+
+    @impl true
+    def notify(state, _message), do: {:ok, state}
+    @impl true
+    def prepare_tools(state, tools), do: {tools, state}
+    @impl true
+    def close(_state), do: :ok
+  end
+
   defmodule PromptsOnly do
     @moduledoc false
     @behaviour Lemieux.MCP.Transport
@@ -719,6 +755,96 @@ defmodule Lemieux.MCP.SessionTest do
 
       assert :ok = Session.reconnect_mcp(session, "probe")
       assert_receive {:configured, true}
+    end
+
+    test "re-enabling a server connects asynchronously with interactive_auth without freezing info",
+         context do
+      probe = :"mcp_enable_probe_#{System.unique_integer([:positive])}"
+      Process.register(self(), probe)
+
+      {:ok, session} =
+        Lemieux.start_session(
+          supervisor: context.runtime,
+          provider: Scripted.new([]),
+          store: context.store,
+          model: "test:model",
+          subscriber: self(),
+          tools: [],
+          mcp_servers: [
+            %{"name" => "blocking", "transport" => "blocking_probe", "probe" => "#{probe}"}
+          ],
+          mcp_transports: %{"blocking_probe" => __MODULE__.BlockingProbe},
+          mcp_connect_opts: [interactive_auth: false]
+        )
+
+      assert_receive {:connecting, first_task, false}
+      send(first_task, :proceed)
+      assert_receive {:lemieux, _, {:ready, _}}
+
+      assert :ok = Session.set_mcp_enabled(session, "blocking", false)
+      assert_receive {:lemieux, _, {:mcp_server, %{name: "blocking", status: :disabled}}}
+
+      enabler = Task.async(fn -> Session.set_mcp_enabled(session, "blocking", true) end)
+
+      assert_receive {:connecting, second_task, true}
+      assert_receive {:lemieux, _, {:mcp_server, %{name: "blocking", status: :connecting}}}
+      assert [%{name: "blocking", status: :connecting}] = Session.info(session).mcp
+
+      send(second_task, :proceed)
+      assert :ok = Task.await(enabler)
+
+      assert_receive {:lemieux, _,
+                      {:mcp_server, %{name: "blocking", status: :connected, tool_count: 1}}}
+    end
+
+    test "reconnecting a pending server does not wake waiters or emit ready prematurely",
+         context do
+      probe = :"mcp_reconnect_probe_#{System.unique_integer([:positive])}"
+      Process.register(self(), probe)
+
+      {:ok, session} =
+        Lemieux.start_session(
+          supervisor: context.runtime,
+          provider: Scripted.new([]),
+          store: context.store,
+          model: "test:model",
+          subscriber: self(),
+          tools: [],
+          mcp_servers: [
+            %{"name" => "blocking", "transport" => "blocking_probe", "probe" => "#{probe}"}
+          ],
+          mcp_transports: %{"blocking_probe" => __MODULE__.BlockingProbe},
+          mcp_connect_opts: [interactive_auth: false]
+        )
+
+      assert_receive {:connecting, _first_task, false}
+
+      status_waiter = Task.async(fn -> Session.mcp_status(session, 5_000) end)
+      assert wait_until(fn -> :sys.get_state(session).mcp_waiters != [] end, 50)
+
+      reconnector = Task.async(fn -> Session.reconnect_mcp(session, "blocking") end)
+      assert_receive {:connecting, second_task, true}
+
+      refute_receive {:lemieux, _, {:ready, _}}, 50
+      assert Task.yield(status_waiter, 50) == nil
+
+      send(second_task, :proceed)
+      assert :ok = Task.await(reconnector)
+      assert [%{name: "blocking", tool_count: 1, error: nil}] = Task.await(status_waiter)
+
+      assert_receive {:lemieux, _,
+                      {:ready, %{mcp: [%{name: "blocking", status: :connected, tool_count: 1}]}}}
+    end
+
+    defp wait_until(_fun, 0), do: false
+
+    defp wait_until(fun, attempts) do
+      if fun.() do
+        true
+      else
+        Process.sleep(20)
+        wait_until(fun, attempts - 1)
+      end
     end
 
     test "a server with zero tools reports why reconnect did not provide tools", context do

@@ -304,6 +304,47 @@ defmodule Lemieux.HooksTest do
       refute_receive {:started, _, _}
     end
 
+    test "resuming a session with no prompts still reports :resume to sessionStart", context do
+      parent = self()
+
+      hooks = [
+        session_start: fn payload, hook_context ->
+          send(parent, {:started, payload, hook_context})
+        end
+      ]
+
+      {:ok, session} =
+        Lemieux.start_session(
+          supervisor: context.runtime,
+          provider: Scripted.new([]),
+          store: context.store,
+          model: "test:model",
+          hooks: hooks
+        )
+
+      id = Session.id(session)
+      assert_receive {:started, %{source: :startup}, %{session_id: ^id}}
+
+      :ok =
+        DynamicSupervisor.terminate_child(
+          Lemieux.Supervisor.session_supervisor(context.runtime),
+          session
+        )
+
+      LemieuxTest.Sync.unregistered(Lemieux.Supervisor.registry(context.runtime), id)
+
+      {:ok, _resumed} =
+        Lemieux.resume_session(
+          supervisor: context.runtime,
+          provider: Scripted.new([]),
+          store: context.store,
+          resume: id,
+          hooks: hooks
+        )
+
+      assert_receive {:started, %{source: :resume}, %{session_id: ^id}}
+    end
+
     test "userPromptSubmitted may rewrite the prompt before it is persisted", context do
       hooks = [user_prompt: fn _prompt, _hook_context -> {:rewrite, "rewritten"} end]
       provider = Scripted.new([[{:done, :stop}]])

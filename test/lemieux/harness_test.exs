@@ -94,6 +94,45 @@ defmodule Lemieux.HarnessTest do
              ]
     end
 
+    test "all session parity fields flow through session_options/1 and are omitted when unset" do
+      defaults = Harness.session_options(Harness.new())
+
+      parity_fields = [
+        :mcp_grace_ms,
+        :deadline_ms,
+        :context_window_fallback,
+        :keep_media,
+        :stub_tool_results,
+        :input_modalities,
+        :evidence
+      ]
+
+      for field <- parity_fields do
+        refute Keyword.has_key?(defaults, field)
+      end
+
+      harness =
+        Harness.new(
+          mcp_grace_ms: 5_000,
+          deadline_ms: 30_000,
+          context_window_fallback: 128_000,
+          keep_media: 2,
+          stub_tool_results: false,
+          input_modalities: [:text, :image],
+          evidence: :digests
+        )
+
+      assert Harness.session_options(harness) == [
+               mcp_grace_ms: 5_000,
+               deadline_ms: 30_000,
+               context_window_fallback: 128_000,
+               keep_media: 2,
+               stub_tool_results: false,
+               input_modalities: [:text, :image],
+               evidence: :digests
+             ]
+    end
+
     test "system distinguishes unset from no prompt" do
       refute Keyword.has_key?(Harness.session_options(Harness.new()), :system)
       assert Harness.session_options(Harness.new(system: nil)) == [system: nil]

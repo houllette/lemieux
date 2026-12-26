@@ -80,6 +80,12 @@ defmodule Lemieux.Session.DocumentRequest do
     session = self()
     ref = make_ref()
 
+    OpenTelemetry.bind_document_parent(
+      state.id,
+      request_id,
+      Keyword.get(opts, :open_telemetry_parent_contexts, [])
+    )
+
     # Like an ordinary turn, this provider request belongs to the session.
     # terminate/2 cannot run after :kill, so an unlinked task would keep calling
     # the provider after its only writer and timeout owner had disappeared.
@@ -155,6 +161,7 @@ defmodule Lemieux.Session.DocumentRequest do
   def finish(state, returned) do
     pending = state.document_request
     Clock.cancel(state.clock, pending.timer)
+    OpenTelemetry.drop_document(state.id, pending.request_id)
     result = outcome(pending, returned)
     value = build(pending.build, result)
     # A missing price never becomes free after resume. Even a crash or invalid

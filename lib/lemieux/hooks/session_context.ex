@@ -64,37 +64,65 @@ defmodule Lemieux.Hooks.SessionContext do
 
   @impl GenServer
   def init(session) do
-    Process.monitor(session)
-    {:ok, %{texts: nil, taken?: false, waiting: []}}
+    {:ok, %{session_ref: Process.monitor(session), texts: nil, taken?: false, waiting: []}}
   end
 
   @impl GenServer
   def handle_call({:take, _ref}, _from, %{taken?: true} = state), do: {:reply, [], state}
 
-  def handle_call({:take, ref}, from, %{texts: nil} = state),
-    do: {:noreply, %{state | waiting: [{from, ref} | state.waiting]}}
+  def handle_call({:take, ref}, {pid, _tag} = from, %{texts: nil} = state) do
+    monitor = Process.monitor(pid)
+    {:noreply, %{state | waiting: [{from, ref, monitor} | state.waiting]}}
+  end
 
   def handle_call({:take, _ref}, _from, state),
     do: {:reply, state.texts, %{state | texts: nil, taken?: true}}
 
   @impl GenServer
+  def handle_cast({:put, _texts}, %{taken?: true} = state), do: {:noreply, state}
+
   def handle_cast({:put, texts}, %{waiting: []} = state),
     do: {:noreply, %{state | texts: (state.texts || []) ++ texts}}
 
-  # The longest waiter is the first prompt; anyone after it was a later one.
+  # The longest live waiter is the first prompt; anyone after it was a later
+  # one. Dead waiters (such as a cancelled first prompt) are dropped so the
+  # context is not delivered into a dead mailbox and lost for the next prompt.
   def handle_cast({:put, texts}, %{waiting: waiting} = state) do
-    [{first, _ref} | rest] = Enum.reverse(waiting)
-    GenServer.reply(first, texts)
-    Enum.each(rest, fn {from, _ref} -> GenServer.reply(from, []) end)
-    {:noreply, %{state | waiting: [], taken?: true}}
+    live =
+      waiting
+      |> Enum.reverse()
+      |> Enum.filter(fn {{pid, _tag}, _ref, monitor} ->
+        Process.demonitor(monitor, [:flush])
+        Process.alive?(pid)
+      end)
+
+    case live do
+      [] ->
+        {:noreply, %{state | waiting: [], texts: (state.texts || []) ++ texts}}
+
+      [{first, _ref, _monitor} | rest] ->
+        GenServer.reply(first, texts)
+        Enum.each(rest, fn {from, _ref, _monitor} -> GenServer.reply(from, []) end)
+        {:noreply, %{state | waiting: [], taken?: true}}
+    end
   end
 
-  def handle_cast({:cancel, ref}, state),
-    do: {:noreply, %{state | waiting: List.keydelete(state.waiting, ref, 1)}}
+  def handle_cast({:cancel, ref}, state) do
+    {dropped, kept} = Enum.split_with(state.waiting, fn {_from, r, _monitor} -> r == ref end)
+
+    Enum.each(dropped, fn {_from, _ref, monitor} -> Process.demonitor(monitor, [:flush]) end)
+
+    {:noreply, %{state | waiting: kept}}
+  end
 
   @impl GenServer
-  def handle_info({:DOWN, _ref, :process, _session, _reason}, state),
+  def handle_info({:DOWN, ref, :process, _session, _reason}, %{session_ref: ref} = state),
     do: {:stop, :normal, state}
+
+  def handle_info({:DOWN, monitor, :process, _pid, _reason}, state) do
+    waiting = Enum.reject(state.waiting, fn {_from, _ref, m} -> m == monitor end)
+    {:noreply, %{state | waiting: waiting}}
+  end
 
   # A caller that stops waiting withdraws, so output that arrives later
   # stays for the next prompt instead of going to a reply nobody reads.

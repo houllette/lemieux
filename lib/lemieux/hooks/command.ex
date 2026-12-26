@@ -217,9 +217,12 @@ defmodule Lemieux.Hooks.Command do
   def run(%__MODULE__{} = command, input, context) do
     case private_directory() do
       {:ok, directory} ->
+        guardian = start_guardian(directory)
+
         try do
-          command |> run_in(input, context, directory) |> said(command)
+          command |> run_in(input, context, directory, guardian) |> said(command)
         after
+          send(guardian, :done)
           File.rm_rf(directory)
         end
 
@@ -228,20 +231,52 @@ defmodule Lemieux.Hooks.Command do
     end
   end
 
-  defp run_in(command, input, context, directory) do
+  defp run_in(command, input, context, directory, guardian) do
     input_path = Path.join(directory, "input.json")
     error_path = Path.join(directory, "stderr")
 
     with :ok <- File.write(input_path, JSON.encode!(input)),
          :ok <- File.chmod(input_path, 0o600),
          {:ok, port} <- open(command, input_path, error_path, context) do
-      collect(port, command, error_path)
+      track_os_pid(guardian, port)
+      collect(port, command, error_path, guardian)
     else
       {:error, reason} ->
         {:warning, "could not run hook #{label(command)}: #{describe(reason)}"}
     end
   rescue
     error -> {:warning, "could not run hook #{label(command)}: #{Exception.message(error)}"}
+  end
+
+  # A killed hook task cannot run its `after` block, which would otherwise
+  # orphan the hook's process group and leak its private input directory.
+  # An unlinked guardian monitors the worker and cleans up both on exit.
+  defp start_guardian(directory) do
+    worker = self()
+    spawn(fn -> guardian_loop(Process.monitor(worker), directory, nil) end)
+  end
+
+  defp track_os_pid(guardian, port) do
+    case Port.info(port, :os_pid) do
+      {:os_pid, os_pid} -> send(guardian, {:track, os_pid})
+      nil -> :ok
+    end
+  end
+
+  defp guardian_loop(ref, directory, os_pid) do
+    receive do
+      {:track, tracked_pid} ->
+        guardian_loop(ref, directory, tracked_pid)
+
+      :done ->
+        Process.demonitor(ref, [:flush])
+        :ok
+
+      {:DOWN, ^ref, :process, _worker, _reason} ->
+        if os_pid, do: stop(os_pid)
+        File.rm_rf(directory)
+        :ok
+    end
   end
 
   defp said({:ok, %{"systemMessage" => message}} = outcome, command)
@@ -386,27 +421,38 @@ defmodule Lemieux.Hooks.Command do
   # produced pointed at the hook instead of the install.
   defp find_bash, do: Local.find_bash()
 
-  defp collect(port, command, error_path) do
+  defp collect(port, command, error_path, guardian) do
     deadline = System.monotonic_time(:millisecond) + command.timeout
 
-    receive_output(port, [], 0, deadline, command, error_path)
+    receive_output(port, [], 0, deadline, command, error_path, guardian)
   end
 
-  defp receive_output(port, acc, size, deadline, command, error_path) do
+  defp receive_output(port, acc, size, deadline, command, error_path, guardian) do
     remaining = max(deadline - System.monotonic_time(:millisecond), 0)
 
     receive do
       {^port, {:data, data}} ->
         kept = keep(data, size)
-        receive_output(port, [kept | acc], size + byte_size(kept), deadline, command, error_path)
+
+        receive_output(
+          port,
+          [kept | acc],
+          size + byte_size(kept),
+          deadline,
+          command,
+          error_path,
+          guardian
+        )
 
       {^port, {:exit_status, status}} ->
+        send(guardian, {:track, nil})
         stdout = acc |> Enum.reverse() |> IO.iodata_to_binary() |> Tool.sanitize()
         stderr = read_error(error_path)
         interpret(status, stdout, stderr, command)
     after
       remaining ->
         kill(port)
+        send(guardian, {:track, nil})
         {:warning, "hook #{label(command)} timed out after #{command.timeout}ms"}
     end
   end

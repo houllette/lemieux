@@ -285,17 +285,24 @@ defmodule Lemieux.Compaction do
   no user boundary lies at or after the suggested cut.
   """
   @spec plan(entries :: [Entry.t()], opts :: keyword()) :: {:ok, plan()} | :nothing_to_do
-  def plan(entries, opts \\ [])
+  def plan(entries, opts \\ []) do
+    entries
+    |> Enum.reject(&projection?/1)
+    |> do_plan(opts)
+  end
 
-  def plan(entries, _opts) when length(entries) < @minimum, do: :nothing_to_do
+  defp do_plan(entries, _opts) when length(entries) < @minimum, do: :nothing_to_do
 
-  def plan(entries, opts) do
+  defp do_plan(entries, opts) do
     index =
-      case keep_target(entries, opts) do
-        target when is_integer(target) and target > 0 ->
-          token_boundary(entries, target)
+      case plan_mode(opts) do
+        {:tokens, explicit_target, window} ->
+          weights = Enum.map(entries, &entry_tokens/1)
+          total = Enum.sum(weights)
+          target = keep_target(explicit_target, window, total)
+          token_boundary(entries, weights, total, target)
 
-        _none ->
+        :count ->
           keep = Keyword.get(opts, :keep, 0.3)
           suggested = length(entries) - max(round(length(entries) * keep), 1)
           boundary(entries, suggested, :user) || boundary(entries, suggested, :assistant)
@@ -315,19 +322,37 @@ defmodule Lemieux.Compaction do
   # neither, a window makes a token target. Half the conversation is the ceiling
   # because a target larger than what is there keeps everything, and a
   # compaction that summarised nothing would be paid for on every turn.
-  defp keep_target(entries, opts) do
+  defp plan_mode(opts) do
     case {Keyword.get(opts, :keep_recent_tokens), Keyword.get(opts, :keep),
           Keyword.get(opts, :window)} do
       {target, _keep, _window} when is_integer(target) and target > 0 ->
-        target
+        {:tokens, target, nil}
 
       {_target, nil, window} when is_integer(window) and window > 0 ->
-        max(min(round(window * @window_share), div(estimated_tokens(entries), 2)), 1)
+        {:tokens, nil, window}
 
       _count ->
-        nil
+        :count
     end
   end
+
+  defp keep_target(target, _window, _total) when is_integer(target) and target > 0, do: target
+
+  defp keep_target(nil, window, total) when is_integer(window) and window > 0 do
+    max(min(round(window * @window_share), div(total, 2)), 1)
+  end
+
+  @doc false
+  @spec projection?(entry :: Entry.t()) :: boolean()
+  def projection?(%Entry{type: :user, id: id, payload: payload, meta: %{"synthetic" => true}}) do
+    text = Map.get(payload, "text")
+
+    text in [@continuation, @summarise] or
+      (is_binary(id) and
+         (String.ends_with?(id, "-continued") or String.ends_with?(id, "-summarise")))
+  end
+
+  def projection?(%Entry{}), do: false
 
   @doc """
   The estimated size of `entries`, in tokens.
@@ -352,10 +377,7 @@ defmodule Lemieux.Compaction do
     end)
   end
 
-  defp token_boundary(entries, target) do
-    weights = Enum.map(entries, &entry_tokens/1)
-    total = Enum.sum(weights)
-
+  defp token_boundary(entries, weights, total, target) do
     {candidate, _remaining} =
       entries
       |> Enum.zip(weights)
@@ -369,12 +391,10 @@ defmodule Lemieux.Compaction do
         {candidate, remaining - weight}
       end)
 
-    candidate || assistant_boundary(entries, weights, target)
+    candidate || assistant_boundary(entries, weights, total, target)
   end
 
-  defp assistant_boundary(entries, weights, target) do
-    total = Enum.sum(weights)
-
+  defp assistant_boundary(entries, weights, total, target) do
     entries
     |> Enum.zip(weights)
     |> Enum.with_index()

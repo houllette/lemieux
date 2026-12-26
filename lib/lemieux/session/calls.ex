@@ -308,8 +308,8 @@ defmodule Lemieux.Session.Calls do
   end
 
   def call(:snapshot, _from, state) do
-    context = Compacting.context(state)
-    usage = Accounting.usage_summary(state, context)
+    {context, delegated_usages} = Compacting.context_with_delegated(state)
+    usage = Accounting.usage_summary(state, context, delegated_usages)
 
     snapshot = %{
       id: state.id,
@@ -348,7 +348,7 @@ defmodule Lemieux.Session.Calls do
   end
 
   def call(:info, _from, state) do
-    context = Compacting.context(state)
+    {context, delegated_usages} = Compacting.context_with_delegated(state)
 
     info = %{
       id: state.id,
@@ -371,7 +371,7 @@ defmodule Lemieux.Session.Calls do
       job: Lemieux.JobBudget.snapshot(state.job_budget),
       spent_usd: Accounting.spent(state),
       max_cost_usd: state.max_cost_usd,
-      usage: Accounting.usage_summary(state, context),
+      usage: Accounting.usage_summary(state, context, delegated_usages),
       context: context,
       context_window_known?: is_integer(state.context_window),
       ready?: state.mcp_ready?,
@@ -423,25 +423,10 @@ defmodule Lemieux.Session.Calls do
 
   def call(:fork_origins, _from, state), do: {:reply, state.fork_origins, state}
 
-  def call({:summarized_entry_ids, ids}, _from, state) do
-    history =
-      Stream.take_while(state.reversed_entries, &current_history?/1)
+  def call({:summarized_entry_ids, []}, _from, state), do: {:reply, [], state}
 
-    sources =
-      case Enum.find(history, &(&1.type == :compaction)) do
-        %{payload: %{"to" => cut}} when is_binary(cut) ->
-          wanted = MapSet.new(ids)
-
-          history
-          |> Stream.drop_while(&(&1.id != cut))
-          |> Stream.filter(&MapSet.member?(wanted, &1.id))
-          |> Enum.map(& &1.id)
-
-        _ ->
-          []
-      end
-
-    {:reply, sources, state}
+  def call({:summarized_entry_ids, selector}, _from, state) do
+    {:reply, summarized_entry_ids(state.reversed_entries, selector), state}
   end
 
   def call({:document, namespace}, _from, state),
@@ -599,7 +584,7 @@ defmodule Lemieux.Session.Calls do
 
   def call(:mcp_status, _from, state), do: {:reply, MCPServers.mcp_statuses(state), state}
 
-  def call({:set_mcp_enabled, name, enabled?}, _from, state) do
+  def call({:set_mcp_enabled, name, enabled?}, from, state) do
     cond do
       Core.busy?(state) ->
         {:reply, {:error, :busy}, state}
@@ -610,8 +595,12 @@ defmodule Lemieux.Session.Calls do
       MapSet.member?(state.mcp_disabled, name) != enabled? ->
         {:reply, :ok, state}
 
+      enabled? ->
+        state = MCPServers.change_mcp_enabled(state, name, true)
+        await_mcp_change(state, from)
+
       true ->
-        {:reply, :ok, MCPServers.change_mcp_enabled(state, name, enabled?)}
+        {:reply, :ok, MCPServers.change_mcp_enabled(state, name, false)}
     end
   end
 
@@ -626,16 +615,17 @@ defmodule Lemieux.Session.Calls do
     else
       configs = servers |> Enum.map(&MCP.config/1) |> Setup.merge_mcp_servers([])
       names = MapSet.new(configs, &Map.fetch!(&1, "name"))
-      state = MCPServers.forget_mcp_connecting(state, MapSet.to_list(names))
 
       state =
         state
+        |> MCPServers.forget_mcp_connecting(MapSet.to_list(names))
         |> MCPServers.disconnect_mcp_connections(names)
         |> Map.update!(:mcp_errors, &Map.drop(&1, MapSet.to_list(names)))
         |> Map.put(:mcp_servers, Setup.merge_mcp_servers(configs, state.mcp_servers))
         |> MCPServers.refresh_mcp_tools()
         |> Setup.record_config()
         |> MCPServers.start_mcp_connections(configs, opts)
+        |> MCPServers.mcp_settled()
 
       await_mcp_change(state, from)
     end
@@ -659,6 +649,7 @@ defmodule Lemieux.Session.Calls do
           |> Map.update!(:mcp_disabled, &MapSet.delete(&1, name))
           |> MCPServers.refresh_mcp_tools()
           |> Setup.record_config()
+          |> MCPServers.mcp_settled()
 
         {:reply, :ok, state}
     end
@@ -678,14 +669,14 @@ defmodule Lemieux.Session.Calls do
         {:reply, {:error, :server_disabled}, state}
 
       true ->
-        state = MCPServers.forget_mcp_connecting(state, [name])
-
         state =
           state
+          |> MCPServers.forget_mcp_connecting([name])
           |> MCPServers.disconnect_mcp_connections(MapSet.new([name]))
           |> Map.update!(:mcp_errors, &Map.delete(&1, name))
           |> MCPServers.refresh_mcp_tools()
           |> MCPServers.start_mcp_connections([config], interactive_auth: true)
+          |> MCPServers.mcp_settled()
 
         await_mcp_change(state, from)
     end
@@ -696,14 +687,15 @@ defmodule Lemieux.Session.Calls do
       {:reply, {:error, :busy}, state}
     else
       names = MapSet.new(state.mcp_servers, &Map.fetch!(&1, "name"))
-      state = MCPServers.forget_mcp_connecting(state, MapSet.to_list(names))
 
       state =
         state
+        |> MCPServers.forget_mcp_connecting(MapSet.to_list(names))
         |> MCPServers.disconnect_mcp_connections(names)
         |> Map.put(:mcp_errors, %{})
         |> MCPServers.refresh_mcp_tools()
         |> MCPServers.start_mcp_connections(state.mcp_servers, interactive_auth: true)
+        |> MCPServers.mcp_settled()
 
       await_mcp_change(state, from)
     end
@@ -924,6 +916,59 @@ defmodule Lemieux.Session.Calls do
         Lemieux.RequestSnapshot.entry_digest(entry) == hashes[entry.id]
     end)
   end
+
+  defp summarized_entry_ids(reversed_entries, selector) do
+    case find_compaction_cut(reversed_entries) do
+      {cut, rest} ->
+        filter = if selector == :all, do: :all, else: MapSet.new(selector)
+        collect_summarized_after_cut(rest, cut, filter)
+
+      nil ->
+        []
+    end
+  end
+
+  defp find_compaction_cut([]), do: nil
+
+  defp find_compaction_cut([entry | rest]) do
+    cond do
+      not current_history?(entry) ->
+        nil
+
+      entry.type == :compaction ->
+        case entry.payload do
+          %{"to" => cut} when is_binary(cut) -> {cut, rest}
+          _other -> nil
+        end
+
+      true ->
+        find_compaction_cut(rest)
+    end
+  end
+
+  defp collect_summarized_after_cut([], _cut, _filter), do: []
+
+  defp collect_summarized_after_cut([entry | rest] = entries, cut, filter) do
+    cond do
+      not current_history?(entry) -> []
+      entry.id == cut -> collect_summarized(entries, filter, [])
+      true -> collect_summarized_after_cut(rest, cut, filter)
+    end
+  end
+
+  defp collect_summarized([], _filter, acc), do: Enum.reverse(acc)
+
+  defp collect_summarized([entry | rest], filter, acc) do
+    if current_history?(entry) do
+      acc = if summarized_match?(entry.id, filter), do: [entry.id | acc], else: acc
+      collect_summarized(rest, filter, acc)
+    else
+      Enum.reverse(acc)
+    end
+  end
+
+  defp summarized_match?(_id, :all), do: true
+  defp summarized_match?(id, wanted), do: MapSet.member?(wanted, id)
 
   defp current_history?(%{type: :fork}), do: false
   defp current_history?(%{type: :compaction, payload: %{"summary" => nil}}), do: false

@@ -12,6 +12,38 @@ defmodule Lemieux.Session.BudgetTest do
 
   @moduletag :tmp_dir
 
+  defmodule UnreportedPaid do
+    @moduledoc false
+    @behaviour Lemieux.Tool
+
+    @impl true
+    def name, do: "unreported_paid"
+    @impl true
+    def description, do: "Declares external cost without reporting actual spend."
+    @impl true
+    def schema, do: %{"type" => "object"}
+    @impl true
+    def metadata, do: %{"effects" => %{"external_cost" => %{"maximum_usd" => 0.4}}}
+    @impl true
+    def run(_args, _context), do: {:ok, "completed without cost"}
+  end
+
+  defmodule CrashingPaid do
+    @moduledoc false
+    @behaviour Lemieux.Tool
+
+    @impl true
+    def name, do: "crashing_paid"
+    @impl true
+    def description, do: "Declares external cost and crashes."
+    @impl true
+    def schema, do: %{"type" => "object"}
+    @impl true
+    def metadata, do: %{"effects" => %{"external_cost" => %{"maximum_usd" => 0.4}}}
+    @impl true
+    def run(_args, _context), do: raise("paid tool crashed")
+  end
+
   setup %{tmp_dir: dir} do
     runtime = :"session_budget_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: runtime})
@@ -106,6 +138,129 @@ defmodule Lemieux.Session.BudgetTest do
 
       assert message =~ "deadline_ms"
     end
+  end
+
+  @tag :capture_log
+  test "unreported and crashing paid tools fail closed under max_cost_usd live and on resume",
+       ctx do
+    for tool <- [UnreportedPaid, CrashingPaid] do
+      provider =
+        Scripted.new(
+          [
+            Scripted.tool_call("paid-1", tool.name(), %{},
+              usage: %{"input_tokens" => 10, "output_tokens" => 2, "cost_usd" => 0.1}
+            ),
+            Scripted.complete("must not run",
+              usage: %{"input_tokens" => 10, "output_tokens" => 2, "cost_usd" => 0.1}
+            )
+          ],
+          estimated_cost_usd: 0.1
+        )
+
+      session = start(ctx, provider, tools: [tool], max_cost_usd: 1.0)
+      id = Session.id(session)
+      :ok = Session.prompt(session, "call paid tool")
+
+      assert_receive {:lemieux, ^id, {:finished, {:budget, %{spent: nil, cap: 1.0}}}}
+      assert Session.budget(session).spent_usd == nil
+
+      result_entry =
+        session
+        |> Session.snapshot()
+        |> Map.fetch!(:entries)
+        |> Enum.find(&(&1.type == :tool_result))
+
+      assert result_entry.payload["cost"] == %{"usd" => nil}
+
+      GenServer.stop(session)
+
+      resumed_provider =
+        Scripted.new([Scripted.complete("must not run after resume")], estimated_cost_usd: 0.1)
+
+      {:ok, resumed} =
+        Lemieux.resume_session(
+          supervisor: ctx.runtime,
+          store: ctx.store,
+          provider: resumed_provider,
+          resume: id,
+          tools: [tool],
+          max_cost_usd: 1.0
+        )
+
+      assert Session.budget(resumed).spent_usd == nil
+
+      assert {:ok, %{stop_reason: {:budget, %{spent: nil, cap: 1.0}}}} =
+               Session.await(resumed, "next")
+
+      assert Scripted.requests(resumed_provider) == []
+    end
+  end
+
+  test "cancelling a paid tool fails closed under max_cost_usd live and after resume", ctx do
+    observer = self()
+
+    hold = fn _call, _context ->
+      send(observer, {:paid_waiting, self()})
+      Process.sleep(:timer.minutes(1))
+      :allow
+    end
+
+    provider =
+      Scripted.new(
+        [
+          Scripted.tool_call("paid-cancel", UnreportedPaid.name(), %{},
+            usage: %{"input_tokens" => 10, "output_tokens" => 2, "cost_usd" => 0.1}
+          )
+        ],
+        estimated_cost_usd: 0.1
+      )
+
+    session =
+      start(ctx, provider,
+        tools: [UnreportedPaid],
+        hooks: [before_tool_call: hold],
+        max_cost_usd: 1.0
+      )
+
+    id = Session.id(session)
+    :ok = Session.prompt(session, "begin")
+    assert_receive {:paid_waiting, worker}
+    monitor = Process.monitor(worker)
+    :ok = Session.cancel(session)
+    assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}
+    assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+
+    assert Session.budget(session).spent_usd == nil
+
+    result_entry =
+      session
+      |> Session.snapshot()
+      |> Map.fetch!(:entries)
+      |> Enum.find(&(&1.type == :tool_result))
+
+    assert result_entry.payload["cost"] == %{"usd" => nil}
+
+    GenServer.stop(session)
+
+    resumed_provider =
+      Scripted.new([Scripted.complete("must not run")], estimated_cost_usd: 0.1)
+
+    {:ok, resumed} =
+      Lemieux.resume_session(
+        supervisor: ctx.runtime,
+        store: ctx.store,
+        provider: resumed_provider,
+        resume: id,
+        tools: [UnreportedPaid],
+        max_cost_usd: 1.0
+      )
+
+    assert Session.budget(resumed).spent_usd == nil
+
+    assert {:ok, %{stop_reason: {:budget, %{spent: nil, cap: 1.0}}}} =
+             Session.await(resumed, "next")
+
+    assert Scripted.requests(resumed_provider) == []
   end
 
   defp harness?(%Entry{type: :harness_snapshot}), do: true

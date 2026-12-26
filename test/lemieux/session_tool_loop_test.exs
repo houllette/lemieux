@@ -571,6 +571,48 @@ defmodule Lemieux.SessionToolLoopTest do
                List.last(entries)
     end
 
+    @tag :capture_log
+    test "stopping at max_turns flushes internal diagnostics and drops queued follow-ups",
+         context do
+      gate = %ResourceTool{name: "gate", owner: self()}
+
+      wave = [
+        {:tool_call, call("t1", "boom")},
+        {:tool_call, %{id: "t2", name: "gate", arguments: %{}}},
+        {:done, :tool_calls}
+      ]
+
+      {session, _provider} =
+        start_session(context, [wave], tools: [Echo, gate], max_turns: 1)
+
+      id = Session.id(session)
+      :ok = Session.prompt(session, "go")
+      assert_receive {:resource_started, "gate", gate_pid}
+
+      assert :ok = Session.follow_up(session, "do not leave queued")
+      assert Session.info(session).queued_follow_ups == ["do not leave queued"]
+
+      send(gate_pid, :release)
+      assert_receive {:lemieux, ^id, {:finished, :max_turns}}
+
+      assert Session.info(session).queued_follow_ups == []
+      assert {:ok, entries} = Store.read(context.store, id)
+
+      assert Enum.any?(entries, fn
+               %Entry{
+                 type: :extension_state,
+                 payload: %{
+                   "namespace" => "lemieux.errors",
+                   "value" => %{"status" => "turn_summary", "count" => 1}
+                 }
+               } ->
+                 true
+
+               _entry ->
+                 false
+             end)
+    end
+
     test "a larger explicit allowance lets a progressing assignment finish its edits",
          %{
            tmp_dir: tmp_dir
