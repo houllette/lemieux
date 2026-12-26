@@ -115,7 +115,7 @@ for name in "$@"; do
     case $name in
       relations_memory)
         mix format --check-formatted
-        mix compile --warnings-as-errors
+        mix compile --force --warnings-as-errors
         mix test --warnings-as-errors
         mix run "$root/examples/agents/standing/relationship_report.exs"
         ;;
@@ -128,7 +128,7 @@ for name in "$@"; do
         # ReqLLM rebuilds it for each local alias and can spend the entire
         # 750 ms deadline before connecting. Load it once in the test VM.
         # Mix runs compile only once, so keep the alias's warnings gate.
-        mix 'do' compile --warnings-as-errors + run -e '{:ok, _} = LLMDB.load()' + check
+        mix 'do' compile --force --warnings-as-errors + run -e '{:ok, _} = LLMDB.load()' + check
         ;;
       # The tutorial also proves the documented bundle build still works,
       # including package metadata and a clean, offline load in the host.
@@ -161,7 +161,10 @@ for name in "$@"; do
         ;;
       *)
         if [ -f .formatter.exs ]; then mix format --check-formatted; fi
-        mix compile --warnings-as-errors
+        # Force recompilation of the example app itself (not cached deps) so
+        # Elixir's incremental type checker cannot read a stale struct signature
+        # from a restored CI `_build` after `lemieux` adds or updates a field.
+        mix compile --force --warnings-as-errors
         if [ -d test ]; then mix test --warnings-as-errors; fi
         ;;
     esac
