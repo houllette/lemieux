@@ -5,6 +5,7 @@ defmodule Lemieux.Extensions.CheckpointsSessionTest do
 
   alias Lemieux.Checkpoint
   alias Lemieux.Checkpoint.Store, as: CheckpointStore
+  alias Lemieux.Checkpoint.Window
   alias Lemieux.Extensions.Checkpoints
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
@@ -14,17 +15,15 @@ defmodule Lemieux.Extensions.CheckpointsSessionTest do
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
+  setup_all do
+    LemieuxTest.GitFixture.seed(%{"tracked.txt" => "v0\n", "notes.txt" => "notes\n"})
+  end
+
+  setup %{tmp_dir: tmp_dir} = ctx do
     runtime = :"lemieux_checkpoints_session_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: runtime})
 
-    work = Path.join(tmp_dir, "work")
-    File.mkdir_p!(work)
-    git(work, ["init", "-q"])
-    File.write!(Path.join(work, "tracked.txt"), "v0\n")
-    File.write!(Path.join(work, "notes.txt"), "notes\n")
-    git(work, ["add", "-A"])
-    git(work, ["commit", "-qm", "init"])
+    work = LemieuxTest.GitFixture.checkout(ctx, "work")
 
     %{
       runtime: runtime,
@@ -32,25 +31,6 @@ defmodule Lemieux.Extensions.CheckpointsSessionTest do
       checkpoints: Path.join(tmp_dir, "checkpoints"),
       work: work
     }
-  end
-
-  defp git(work, args) do
-    {output, 0} =
-      System.cmd(
-        "git",
-        [
-          "-c",
-          "user.name=t",
-          "-c",
-          "user.email=t@example.com",
-          "-c",
-          "commit.gpgsign=false" | args
-        ],
-        cd: work,
-        stderr_to_stdout: true
-      )
-
-    output
   end
 
   defp start(context, script) do
@@ -75,20 +55,15 @@ defmodule Lemieux.Extensions.CheckpointsSessionTest do
 
   defp read(context, name), do: File.read(Path.join(context.work, name))
 
-  defp windows_closed?(context, id) do
-    windows =
-      Path.wildcard(Path.join([context.checkpoints, id, "turns", "*", "commands", "*.json"]))
-
-    windows != [] and
-      Enum.all?(windows, &match?({:ok, %{"after" => _tree}}, CheckpointStore.json(&1)))
-  end
-
-  defp eventually(check, attempts \\ 200) do
-    cond do
-      check.() -> :ok
-      attempts == 0 -> flunk("the condition never held")
-      true -> Process.sleep(25) && eventually(check, attempts - 1)
-    end
+  # A single output byte after the write is a barrier even if the shell's
+  # output arrives in fragments. Hold the command open until cancellation.
+  defp interrupt_after_write(context, session, call, expected) do
+    id = Session.id(session)
+    assert_receive {:lemieux, ^id, {:tool_call, %{id: ^call}}}
+    assert_receive {:lemieux, ^id, {:tool_delta, %{call_id: ^call, text: "x"}}}
+    assert read(context, "tracked.txt") == {:ok, expected}
+    :ok = Session.cancel(session)
+    assert_receive {:lemieux, ^id, {:finished, :cancelled}}
   end
 
   # The verifier's terminal repro: a turn that wrote a wanted file, then a turn
@@ -97,7 +72,7 @@ defmodule Lemieux.Extensions.CheckpointsSessionTest do
   test "a cancelled command's changes are undone, and the turn before it is left alone",
        context do
     write = %{"path" => "hello.txt", "content" => "hello\n"}
-    command = "rm notes.txt && printf 'cancelled\\n' > tracked.txt && sleep 30"
+    command = "rm notes.txt && printf 'cancelled\\n' > tracked.txt && printf x && sleep 60"
 
     session =
       start(context, [
@@ -108,14 +83,10 @@ defmodule Lemieux.Extensions.CheckpointsSessionTest do
 
     id = Session.id(session)
     :ok = Session.prompt(session, "write hello")
-    assert_receive {:lemieux, ^id, {:finished, :stop}}, 10_000
+    assert_receive {:lemieux, ^id, {:finished, :stop}}
 
     :ok = Session.prompt(session, "clean up")
-    assert_receive {:lemieux, ^id, {:tool_call, %{id: "t2"}}}, 10_000
-    eventually(fn -> read(context, "tracked.txt") == {:ok, "cancelled\n"} end)
-
-    :ok = Session.cancel(session)
-    assert_receive {:lemieux, ^id, {:finished, :cancelled}}, 10_000
+    interrupt_after_write(context, session, "t2", "cancelled\n")
 
     assert {:ok, report} = Checkpoint.undo(context.checkpoints, id)
     assert report.turn == 2
@@ -130,7 +101,7 @@ defmodule Lemieux.Extensions.CheckpointsSessionTest do
   # it used to fall inside the cancelled command's window and be reverted by
   # the next undo.
   test "a fix the person makes after a cancel is not undone with the next turn", context do
-    command = "printf 'by the command\\n' > tracked.txt && sleep 30"
+    command = "printf 'by the command\\n' > tracked.txt && printf x && sleep 60"
 
     session =
       start(context, [
@@ -141,18 +112,17 @@ defmodule Lemieux.Extensions.CheckpointsSessionTest do
 
     id = Session.id(session)
     :ok = Session.prompt(session, "go")
-    assert_receive {:lemieux, ^id, {:tool_call, %{id: "t1"}}}, 10_000
-    eventually(fn -> read(context, "tracked.txt") == {:ok, "by the command\n"} end)
-    :ok = Session.cancel(session)
-    assert_receive {:lemieux, ^id, {:finished, :cancelled}}, 10_000
+    interrupt_after_write(context, session, "t1", "by the command\n")
 
-    # The watcher takes the cancelled command's after-tree within moments; a
-    # person's fix comes after that, as it would at human speed.
-    eventually(fn -> windows_closed?(context, id) end)
+    # Apply the person's edit only after the cancelled command has its
+    # after-tree. An absent window must fail too.
+    turn = CheckpointStore.turn_dir(Path.join(context.checkpoints, id), 1)
+    assert :ok = Window.await(turn, ExUnit.configuration()[:assert_receive_timeout])
+    assert [%{"after" => %{"tree" => _}}] = Window.all(turn)
     File.write!(Path.join(context.work, "tracked.txt"), "the person's fix\n")
 
     :ok = Session.prompt(session, "list")
-    assert_receive {:lemieux, ^id, {:finished, :stop}}, 10_000
+    assert_receive {:lemieux, ^id, {:finished, :stop}}
 
     # The newest turn ran only `ls`: nothing to put back, and it says so.
     assert {:ok, %{turn: 2, restored: [], deleted: [], next: 1}} =

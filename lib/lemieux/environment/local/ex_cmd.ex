@@ -261,7 +261,7 @@ defmodule Lemieux.Environment.Local.ExCmd do
 
       {:error, reason} ->
         # Closed before it was given a group, it exits without signalling.
-        close_watchdog(watchdog)
+        if watchdog, do: Local.close_port(watchdog)
         send(parent, {:local_command_start_failed, self(), reason})
     end
   end
@@ -311,23 +311,13 @@ defmodule Lemieux.Environment.Local.ExCmd do
     ArgumentError -> nil
   end
 
-  defp close_watchdog(nil), do: :ok
-
-  defp close_watchdog(watchdog) do
-    Port.close(watchdog)
-    :ok
-  rescue
-    ArgumentError -> :ok
-  end
-
   # The command ended by itself: the watchdog stands down instead of taking
   # what it left in the background.
   defp release(nil), do: :ok
 
   defp release(watchdog) do
     Port.command(watchdog, "done\n")
-    Port.close(watchdog)
-    :ok
+    Local.close_port(watchdog)
   rescue
     # Its shell is already gone; there is nobody to stand down.
     ArgumentError -> :ok

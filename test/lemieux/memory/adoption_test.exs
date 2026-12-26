@@ -27,6 +27,7 @@ defmodule Lemieux.Memory.AdoptionTest do
 
     policy = [
       authorize: fn id -> {:ok, id, "active", nil} end,
+      timeout_ms: 5_000,
       agent_memory: [mode: :session],
       focus: fn query, _ -> if query == c.task, do: {:ok, [c.key]}, else: :skip end
     ]
@@ -39,13 +40,22 @@ defmodule Lemieux.Memory.AdoptionTest do
     assert {:ok, [^decision]} = Memory.recall(grant(managed), [c.key])
     say(managed, c.task)
     assert [first] = Scripted.requests(provider)
+
+    assert {:ok, %{"outcome" => "selected", "delivered" => true}} =
+             Memory.receipt(managed, first.context.request_id, "continuity.recall")
+
     assert [block] = injected(first)
     assert block =~ source.id and block =~ c.original
     refute input(first) =~ "indigo"
     assert cut(managed) == c.summary
     assert :ok = Memory.forget(grant(managed), c.key, source.id)
     say(managed, c.task)
-    refute input(List.last(Scripted.requests(provider))) =~ c.original
+    last = List.last(Scripted.requests(provider))
+
+    assert {:ok, %{"outcome" => "not_found", "added_bytes" => 0}} =
+             Memory.receipt(managed, last.context.request_id, "continuity.recall")
+
+    refute input(last) =~ c.original
 
     # Clear while the projection can still check its dependencies.
     # Unmounting alone would restore the previous summary's normal framing.

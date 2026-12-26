@@ -100,6 +100,7 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
     refute_received {:query, _}
   end
 
+  @tag :disk_transcript
   test "personal encoder choices never grant a new lifetime or start implicit searches elsewhere",
        c do
     c = configured(c)
@@ -182,7 +183,7 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
 
     {session, provider} = start(c, script, ~w(--permission-mode full_auto))
     assert_receive {:document, ["Use quartz."]}
-    await_rows(c, 1)
+    await_rows(c, session, 1)
     say(session, "Check my past decisions.")
     [request, result] = Scripted.requests(provider)
     refute Enum.any?(request.tools, &(Tool.name(&1) == "episode_fetch"))
@@ -199,7 +200,7 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
     command(c, ["set", "label.paper", @decision])
     {session, provider} = start(c, [Scripted.complete("ok")])
     assert_receive {:document, ["label.paper " <> @decision]}
-    await_rows(c, 1)
+    await_rows(c, session, 1)
 
     assert %{"memory_search" => %{"mode" => "search", "automatic" => "words"}} =
              command(c, ["status"])
@@ -280,7 +281,7 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
     assert injected(hd(Scripted.requests(p))) == []
     send(worker, :resume)
     assert_receive {:document, _}
-    await_rows(c, 1)
+    await_rows(c, session, 1)
 
     say(session, "Project decision: Use quartz for press exports.")
     assert_receive {:encoding, pending, :document, ["Use quartz for press exports."]}
@@ -298,22 +299,17 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
     {next, _} = start(c, [])
     assert_receive {:encoding, resumed, :document, ["Use quartz for press exports."]}
     send(resumed, :resume)
-    await_rows(c, 2)
+    await_rows(c, next, 2)
     GenServer.stop(next)
   end
 
-  defp await_rows(c, count, attempts \\ 250)
-  defp await_rows(_, _, 0), do: flunk("no complete vector index published")
-
-  defp await_rows(c, count, attempts) do
-    case Vectors.read(c.dir) do
-      {:ok, %{rows: rows}} when map_size(rows) == count ->
-        :ok
-
-      _ ->
-        Process.sleep(20)
-        await_rows(c, count, attempts - 1)
-    end
+  defp await_rows(c, session, count) do
+    # An encoder reports the input before the indexer publishes the result.
+    # Wait for that session to acknowledge the snapshot, then check the file.
+    assert {:ok, indexer} = Indexer.find(c.runtime[:supervisor], session)
+    LemieuxTest.Sync.state(indexer, &match?(%{stamp: %{count: ^count}}, &1))
+    assert {:ok, %{rows: rows}} = Vectors.read(c.dir)
+    assert map_size(rows) == count
   end
 
   test "a configured encoder is available to deliberate searches only in enrolled sessions", c do

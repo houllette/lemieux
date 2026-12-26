@@ -8,24 +8,12 @@ defmodule Lemieux.Writers.ToolTest do
   alias Lemieux.Writers.Worktree
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: dir} do
-    root = Path.join(dir, "repo")
-    File.mkdir_p!(root)
-    git(root, ["init", "--quiet"])
-    File.write!(Path.join(root, "base.txt"), "base\n")
-    git(root, ["add", "."])
+  setup_all do
+    LemieuxTest.GitFixture.seed(%{"base.txt" => "base\n"})
+  end
 
-    git(root, [
-      "-c",
-      "user.name=Fixture",
-      "-c",
-      "user.email=fixture@example.invalid",
-      "commit",
-      "--quiet",
-      "-m",
-      "base"
-    ])
-
+  setup %{tmp_dir: dir} = ctx do
+    root = LemieuxTest.GitFixture.checkout(ctx, "repo")
     runtime = :"writer_tool_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: runtime})
     store = JSONL.new(Path.join(dir, "sessions"))
@@ -659,11 +647,5 @@ defmodule Lemieux.Writers.ToolTest do
     assert {:ok, result} = run(ctx, args)
     assert JSON.decode!(result.model_text) == result.structured_content
     result.structured_content
-  end
-
-  defp git(cwd, args) do
-    {output, status} = System.cmd("git", args, cd: cwd, stderr_to_stdout: true)
-    assert status == 0, output
-    String.trim(output)
   end
 end

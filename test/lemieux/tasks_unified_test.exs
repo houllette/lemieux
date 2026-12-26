@@ -190,6 +190,10 @@ defmodule Lemieux.TasksUnifiedTest do
         ctx.parent
       )
 
+    # A panel may still hold the active row when its session goes away.
+    # Acting on it must recheck ownership even before the host resumes.
+    assert {:error, :not_running} = Tasks.Agents.cancel(ctx.parent, row)
+
     {:ok, resumed} =
       Lemieux.resume_session(
         supervisor: ctx.runtime,

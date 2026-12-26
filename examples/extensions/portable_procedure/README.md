@@ -24,7 +24,15 @@ Changing or withholding the policy changes the observed outcome.
 The command also creates a fresh Mix consumer with the exported project as a
 path dependency, resolves against the checkout's lock, compiles and runs it,
 and compares its installed result and asset identity with the frozen run.
-Dependency resolution can use Hex; no step calls a hosted model.
+Dependency resolution can use Hex. No step calls a hosted model.
+
+The command above builds dependencies from scratch. For repeated local tests,
+run it with `MIX_ENV=test` and append `--reuse-dependencies` with a new output
+directory. The consumer resolves its own dependencies first. It can reuse
+compiled Hex packages and Git dependencies pinned to a full commit when
+the lock entries match exactly. Lemieux and the exported procedure always
+build in the new consumer. Inspect `consumer/timings.json` for the reused
+applications and time spent in each step.
 
 | Episode | Normalized records | Scripted requests | Active procedure |
 | --- | --- | ---: | --- |

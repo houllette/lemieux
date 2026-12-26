@@ -26,6 +26,38 @@ defmodule Lemieux.Tool.FileStateTest do
     assert FileState.seen(context, "./a.txt") == {:ok, FileState.fingerprint("one")}
   end
 
+  test "two first reads keep both fingerprints in the same session record", %{context: context} do
+    # Hold the session's supervisor until both readers have missed the lookup.
+    # Each must record its file even if the other one starts the process.
+    supervisor = Lemieux.Supervisor.background_supervisor(context.supervisor)
+    trace = :trace.session_create(__MODULE__, self(), [])
+    :ok = :sys.suspend(supervisor)
+
+    tasks =
+      try do
+        for path <- ["a", "b"] do
+          task =
+            Task.async(fn ->
+              :trace.process(trace, self(), true, [:send])
+              FileState.record(context, path, FileState.fingerprint(path))
+            end)
+
+          reader = task.pid
+          assert_receive {:trace, ^reader, :send, {:"$gen_call", _, {:start_child, _}}, _}
+          task
+        end
+      after
+        :sys.resume(supervisor)
+        :trace.session_destroy(trace)
+      end
+
+    assert [:ok, :ok] = Task.await_many(tasks)
+
+    for path <- ["a", "b"] do
+      assert FileState.seen(context, path) == {:ok, FileState.fingerprint(path)}
+    end
+  end
+
   test "a context without a session is untracked" do
     assert FileState.seen(%{cwd: "/work"}, "a.txt") == :untracked
     assert FileState.record(%{cwd: "/work"}, "a.txt", "f") == :ok
@@ -53,6 +85,20 @@ defmodule Lemieux.Tool.FileStateTest do
 
     send(session, :stop)
     assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+    registry = background_registry(context)
+    key = {FileState, context.session_id}
+    LemieuxTest.Sync.unregistered(registry, key)
+    assert FileState.seen(context, "a.txt") == :unseen
+
+    # The same session can disappear between lookup and reply. A read
+    # must no longer authorize a write, and a late record is a no-op.
+    reading = LemieuxTest.Sync.exit_on_call(registry, key)
+    assert FileState.seen(context, "a.txt") == :unseen
+    assert {:seen, "/work/a.txt"} = Task.await(reading)
+
+    writing = LemieuxTest.Sync.exit_on_call(registry, key)
+    assert :ok = FileState.record(context, "a.txt", "f")
+    assert {:record, "/work/a.txt", "f"} = Task.await(writing)
     assert FileState.seen(context, "a.txt") == :unseen
   end
 

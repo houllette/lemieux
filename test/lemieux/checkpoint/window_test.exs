@@ -3,6 +3,7 @@ defmodule Lemieux.Checkpoint.WindowTest do
   # closes a cancelled command's window, undo waiting for it, and which
   # window an after-snapshot may close.
   use ExUnit.Case, async: true
+  import LemieuxTest.GitFixture, only: [git: 2]
 
   alias Lemieux.Checkpoint
   alias Lemieux.Checkpoint.Store
@@ -11,32 +12,18 @@ defmodule Lemieux.Checkpoint.WindowTest do
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
-    work = Path.join(tmp_dir, "work")
-    File.mkdir_p!(work)
-    git(work, ["init", "-q"])
-    File.write!(Path.join(work, "tracked.txt"), "v0\n")
-    git(work, ["add", "-A"])
-    git(work, ["commit", "-qm", "init"])
+  setup_all do
+    LemieuxTest.GitFixture.seed(%{"tracked.txt" => "v0\n"})
+  end
+
+  setup %{tmp_dir: tmp_dir} = ctx do
+    work = LemieuxTest.GitFixture.checkout(ctx, "work")
 
     %{
       store: Path.join(tmp_dir, "checkpoints"),
       work: work,
       ctx: %{cwd: work, session_id: "s1", call_id: "c1"}
     }
-  end
-
-  defp git(work, args) do
-    {output, 0} =
-      System.cmd(
-        "git",
-        ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] ++
-          args,
-        cd: work,
-        stderr_to_stdout: true
-      )
-
-    output
   end
 
   defp windows(store, turn),

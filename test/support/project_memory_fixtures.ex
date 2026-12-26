@@ -20,14 +20,14 @@ defmodule LemieuxTest.ProjectMemoryFixtures do
 
   @spec configured(context :: map()) :: map()
   def configured(c) do
-    File.write!(c.config, JSON.encode!(Map.put(Fixture.settings(), "capture", false)))
+    write_config(c.config, Fixture.settings())
     %{c | runtime: Keyword.put(c.runtime, :memory_encoder, Fixture.factory(self()))}
   end
 
   @spec project(context :: map()) :: map()
-  def project(%{tmp_dir: tmp}) do
+  def project(%{tmp_dir: tmp} = context) do
     config = Path.join(tmp, "personal.json")
-    File.write!(config, JSON.encode!(%{"version" => 1, "capture" => false}))
+    write_config(config, %{"version" => 1})
     File.chmod!(config, 0o600)
     work = Path.join(tmp, "repo")
     File.mkdir_p!(Path.join(work, ".git"))
@@ -39,13 +39,34 @@ defmodule LemieuxTest.ProjectMemoryFixtures do
     runtime = [
       cwd: work,
       supervisor: supervisor,
-      store: Store.JSONL.new(Path.join(tmp, "sessions")),
+      store: store(context),
       personal?: false,
       stdin_terminal?: true,
       learning_replay: false
     ]
 
     %{config: config, work: work, dir: dir, runtime: runtime}
+  end
+
+  # Keep real journals, vectors and enrollment on disk. Only the resume
+  # tests need the separate session transcript to survive a restart.
+  defp store(%{disk_transcript: true, tmp_dir: tmp}),
+    do: Store.JSONL.new(Path.join(tmp, "sessions"))
+
+  defp store(_context) do
+    {:ok, store} = Store.Memory.new()
+    store
+  end
+
+  # Environment and delegation each run Git for a prompt in the empty workspace.
+  defp write_config(path, settings) do
+    config =
+      Map.merge(settings, %{
+        "capture" => false,
+        "disabled_extensions" => ~w(environment_context delegation)
+      })
+
+    File.write!(path, JSON.encode!(config))
   end
 
   @spec command(ctx :: map(), args :: [String.t()]) :: term()
@@ -61,7 +82,19 @@ defmodule LemieuxTest.ProjectMemoryFixtures do
           {pid(), Lemieux.Provider.t()}
   def start(ctx, script, extra \\ [], command \\ :tui) do
     provider = Scripted.new(script)
-    args = ["--config", ctx.config, "--no-sandbox", "--model", "test:model" | extra]
+    # Under load the interactive deadline can correctly withhold every
+    # prior entry before a visibility assertion runs. Exercise the real
+    # default and explicit budgets separately in ProjectMemoryTest.
+    args = [
+      "--config",
+      ctx.config,
+      "--no-sandbox",
+      "--model",
+      "test:model",
+      "--memory-timeout-ms",
+      "10000" | extra
+    ]
+
     assert {:ok, options} = Options.parse(args, command: command)
     opts = Keyword.put(ctx.runtime, :provider, provider)
     assert {:ok, session} = Runtime.start_session(options, opts)

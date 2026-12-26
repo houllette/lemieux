@@ -306,19 +306,68 @@ defmodule Lemieux.Store.JSONLTest do
     test "a claim is exclusive while its holder lives", %{store: store, tmp_dir: tmp_dir} do
       assert {:ok, lock} = Store.lock(store, "s1")
 
-      owner = self()
-
-      contender =
-        spawn(fn -> send(owner, {:contended, Store.lock(store, "s1")}) end)
-
-      assert_receive {:contended, {:error, {:locked, holder}}}
-      refute Process.alive?(contender)
+      contender = Task.async(fn -> Store.lock(store, "s1") end)
+      assert {:error, {:locked, holder}} = Task.await(contender)
       assert holder["os_pid"] == System.pid()
       assert holder["path"] == Path.join(tmp_dir, "s1.lock")
       refute Map.has_key?(holder, "token")
 
       :ok = Store.unlock(store, "s1", lock)
       assert {:ok, _again} = Store.lock(store, "s1")
+    end
+
+    test "a disappearing lock exhausts retries without deleting another claim", %{
+      store: store,
+      tmp_dir: dir
+    } do
+      # A dangling link gives every attempt the same race. The name is
+      # taken at link time, but reading the holder returns :enoent.
+      path = Path.join(dir, "s1.lock")
+      File.ln_s!("absent", path)
+
+      assert {:error, :lock_contended} = Store.lock(store, "s1")
+      assert File.read_link!(path) == "absent"
+      assert File.ls!(dir) == ["s1.lock"]
+    end
+
+    test "a successor arriving during stale lock recovery keeps its claim", %{store: store} do
+      writer = Task.async(fn -> Store.lock(store, "s1") end)
+      ref = Process.monitor(writer.pid)
+      assert {:ok, %{path: path}} = Task.await(writer)
+      assert_receive {:DOWN, ^ref, :process, _, _}
+      stale = File.read!(path)
+      File.rm!(path)
+
+      assert {:ok, successor} = Store.lock(store, "s1")
+      contents = File.read!(path)
+      File.rename!(path, path <> ".next")
+
+      # Opening the FIFO pairs with the first read. Replace its name before
+      # returning the stale contents, so only the re-read sees the successor.
+      script = """
+      import os, signal, sys
+      path, stale = sys.argv[1:]
+      signal.alarm(60)
+      os.mkfifo(path)
+      print("ready", flush=True)
+      with open(path, "w") as first_read:
+          os.replace(path + ".next", path)
+          first_read.write(stale)
+      """
+
+      port =
+        Port.open({:spawn_executable, System.find_executable("python3")}, [
+          :binary,
+          :exit_status,
+          {:line, 100},
+          args: ["-c", script, path, stale]
+        ])
+
+      assert_receive {^port, {:data, {:eol, "ready"}}}
+      assert {:error, {:locked, %{"path" => ^path}}} = Store.lock(store, "s1")
+      assert_receive {^port, {:exit_status, 0}}
+      assert File.read!(path) == contents
+      assert :ok = Store.unlock(store, "s1", successor)
     end
 
     test "a claim whose holder process died is taken over", %{store: store} do

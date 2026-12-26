@@ -42,8 +42,15 @@ defmodule Lemieux.Extensions.CaptureObservationTest do
   end
 
   defmodule UnsupportedEnvironment do
-    def stream_file(_owner, _cwd, _path), do: {:error, :unsupported}
-    def read_file(_owner, _cwd, _path), do: raise("unbounded fallback must not run")
+    def stream_file(owner, _cwd, path) do
+      send(owner, {:stream, path})
+      {:error, :unsupported}
+    end
+
+    def read_file(owner, _cwd, path) do
+      send(owner, {:whole_file, path})
+      {:error, :enoent}
+    end
   end
 
   setup %{tmp_dir: dir} do
@@ -237,11 +244,18 @@ defmodule Lemieux.Extensions.CaptureObservationTest do
     context = %{ctx.context | environment: {UnsupportedEnvironment, self()}}
     harness = harness(ctx, failure_entries())
 
-    assert capture_log(fn ->
-             checkpoint(harness, context, Enum.take(failure_entries(), 1))
-             Hooks.session_end(harness.hooks, :normal, context)
-           end) == ""
+    # A worker exception can be swallowed by the hook, and concurrent tests
+    # can log during capture. Observe the environment calls themselves.
+    log =
+      capture_log(fn ->
+        checkpoint(harness, context, Enum.take(failure_entries(), 1))
+        assert_receive {:stream, ".lmx/capture.json"}
+        assert :ok = Hooks.session_end(harness.hooks, :normal, context)
+        assert_receive {:stream, ".lmx/capture.json"}
+      end)
 
+    refute_received {:whole_file, _}
+    refute log =~ "lmx capture: evidence unavailable"
     refute File.exists?(ctx.root)
   end
 
@@ -251,7 +265,7 @@ defmodule Lemieux.Extensions.CaptureObservationTest do
     checkpoint(harness, context, Enum.take(failure_entries(), 1))
     assert_receive {:policy_chunk, 1}
     assert_receive {:policy_chunk, 2}
-    refute_receive {:policy_chunk, 3}, 20
+    refute_received {:policy_chunk, 3}
     refute File.exists?(ctx.root)
   end
 

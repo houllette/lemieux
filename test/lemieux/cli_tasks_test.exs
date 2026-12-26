@@ -318,7 +318,7 @@ defmodule Lemieux.CLITasksTest do
   test "volatile managers end with their session and do not appear as sessions", ctx do
     {:ok, manager} = Lemieux.CLI.Watches.resolve(%{supervisor: ctx.runtime, session_id: ctx.id})
     assert Lemieux.sessions(ctx.runtime) == [{ctx.id, ctx.session}]
-    ref = Process.monitor(manager)
+    ref = LemieuxTest.Sync.monitor(manager)
     GenServer.stop(ctx.session)
     assert_receive {:DOWN, ^ref, :process, ^manager, :normal}
 

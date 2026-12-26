@@ -67,7 +67,9 @@ defmodule Lemieux.Memory.ReviewComparisonTest do
   end
 
   defp approve(m, source) do
-    {:ok, proposals} = Review.propose(m)
+    # Compare the surviving decisions after each approval. A slow listing
+    # should not end the comparison before the first decision is reviewed.
+    assert {:ok, proposals} = Review.propose(m, timeout_ms: 5_000)
 
     for p <- proposals do
       assert p.keep["entry_id"] == source.id

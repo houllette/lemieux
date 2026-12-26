@@ -10,7 +10,6 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
   alias Lemieux.Memory.Episodes.Local
   alias Lemieux.Providers.Scripted
 
-  @moduletag :tmp_dir
   @namespace "continuity.recall"
   @retry [max_attempts: 1, base_delay_ms: 1, max_delay_ms: 1]
   @task "job-17"
@@ -40,7 +39,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
     end
   end
 
-  setup :setup_host
+  setup :setup_memory_host
 
   setup c do
     server = start_supervised!({Local, scope: c.scope})
@@ -64,7 +63,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
 
     for prompt <- ["export", "export batch failures last night", c.unrelated] do
       say(reader, prompt)
-      miss(reader, provider)
+      assert_withheld(reader, provider, @text, "unqualified")
     end
 
     say(reader, @query)
@@ -82,7 +81,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
     refute JSON.encode!(receipt) =~ @text
     assert {:ok, _} = Episodes.put(c.history, %{id: "other"}, [decision("export profile indigo")])
     say(reader, @query)
-    miss(reader, provider)
+    assert_withheld(reader, provider, @text, "unqualified")
     say(reader, "export profile indigo")
     assert [quote] = injected(List.last(Scripted.requests(provider)))
     assert quote =~ "indigo"
@@ -141,7 +140,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
 
     for prompt <- ["Other job", "What is the live job status?"] do
       say(reader, prompt)
-      miss(reader, provider)
+      assert_withheld(reader, provider, @text, "unqualified")
     end
 
     GenServer.stop(reader)
@@ -211,7 +210,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
       {reader, provider} = start(c, answers(1), [], resume: id)
       if id == "owner", do: assert({:ok, _} = Session.clear(reader))
       say(reader, @query)
-      miss(reader, provider)
+      assert_withheld(reader, provider, @text, "unqualified")
       GenServer.stop(reader)
     end
   end
@@ -238,8 +237,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
       start(%{c | history: grant}, answers(2), focus: fn _, _ -> {:episodes, %{task: @task}} end)
 
     say(reader, c.task)
-    miss(reader, provider)
-    assert verified(reader)["outcome"] == "capture_pending"
+    assert_withheld(reader, provider, @text, "capture_pending")
     assert {:ok, 1} = Capture.recover(capture, "writer")
     say(reader, c.task)
     assert [quote] = injected(List.last(Scripted.requests(provider)))
@@ -251,7 +249,13 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
   test "policy can refuse, rewrite or revoke the selected fetch without exposing a quote", c do
     put(c)
 
-    for action <- [:deny_search, :deny_fetch, :rewrite, :revoke, :rotate] do
+    for {action, outcome} <- [
+          deny_search: "unauthorized",
+          deny_fetch: "unauthorized",
+          rewrite: "unauthorized",
+          revoke: "unauthorized",
+          rotate: "stale"
+        ] do
       {:ok, authority} = Agent.start_link(fn -> {:ok, c.history} end)
       reader = fn _ -> Agent.get(authority, & &1) end
 
@@ -283,7 +287,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
         start(c, answers(1), [episodes: [reader: reader]], base: base, id: Atom.to_string(action))
 
       say(session, @query)
-      miss(session, provider)
+      assert_withheld(session, provider, @text, outcome)
       GenServer.stop(session)
       Agent.stop(authority)
     end
@@ -310,7 +314,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
     base = Harness.append_hooks(Harness.new(tools: []), before_tool_call: hook)
     {session, provider} = start(c, answers(1), [episodes: [reader: reader]], base: base)
     say(session, @query)
-    miss(session, provider)
+    assert_withheld(session, provider, @text, "stale")
     assert Agent.get(route, & &1) == copy
     GenServer.stop(session)
     Agent.stop(route)
@@ -366,7 +370,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
 
     {reader, provider} = start(%{c | history: %{c.history | authorize: policy}}, answers(2))
     say(reader, @query)
-    miss(reader, provider)
+    assert_withheld(reader, provider, @text, "stale")
     refute input(hd(Scripted.requests(provider))) =~ "indigo"
     say(reader, @query)
     assert [block] = injected(List.last(Scripted.requests(provider)))
@@ -390,7 +394,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
     assert injected(retry) == [quote]
     assert %{"outcome" => "reused", "delivered" => true} = verified(reader)
     say(reader, @query)
-    miss(reader, provider)
+    assert_withheld(reader, provider, @text, "unqualified")
     GenServer.stop(reader)
   end
 
@@ -484,23 +488,37 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
     GenServer.stop(reader)
   end
 
-  test "shared byte, token, cost and time limits all include the rendered evidence", c do
+  test "byte, token and cost limits all include the rendered evidence", c do
     put(c)
-    slow = fn _, _ -> Process.sleep(:timer.minutes(1)) end
 
     for {opts, id} <-
           Enum.with_index([
             [max_bytes: 128],
             [max_tokens: 128],
-            [max_cost_usd: 0.0001, input_usd_per_million: 20],
-            [timeout_ms: 50, focus: slow]
+            [max_cost_usd: 0.0001, input_usd_per_million: 20]
           ]) do
       {reader, provider} = start(c, answers(1), opts, id: "budget-#{id}")
       say(reader, @query)
-      miss(reader, provider)
-      assert verified(reader)["outcome"] in ["over_budget", "timeout"]
+      assert_withheld(reader, provider, @text, "over_budget")
       GenServer.stop(reader)
     end
+  end
+
+  test "the deadline stops an in-flight focus check and withholds its evidence", c do
+    put(c)
+    owner = self()
+
+    slow = fn _, _ ->
+      send(owner, {:focus, self()})
+      Process.sleep(:timer.minutes(1))
+    end
+
+    {reader, provider} = start(c, answers(1), timeout_ms: 250, focus: slow)
+    say(reader, @query)
+    assert_received {:focus, worker}
+    refute Process.alive?(worker)
+    assert_withheld(reader, provider, @text, "timeout")
+    GenServer.stop(reader)
   end
 
   test "a malformed shortlist, altered source and offline read fail closed in the provider request",
@@ -508,16 +526,19 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
     put(c)
     {Local, server} = c.history.backend
 
-    for fault <- [:corrupt, :unavailable, :changed] do
+    for {fault, outcome} <- [
+          corrupt: "invalid_evidence",
+          unavailable: "unavailable",
+          changed: "invalid_evidence"
+        ] do
       history = %{c.history | backend: {Fault, {server, fault}}}
 
       {reader, provider} =
         start(%{c | history: history}, answers(1), [], id: Atom.to_string(fault))
 
       say(reader, @query)
-      miss(reader, provider)
+      assert_withheld(reader, provider, @text, outcome)
       refute input(hd(Scripted.requests(provider))) =~ "invented"
-      assert verified(reader)["outcome"] in ["invalid_evidence", "unavailable"]
       GenServer.stop(reader)
     end
   end
@@ -585,8 +606,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
 
     {session, provider} = start(c, answers(1), recall_keys: ["missing"])
     say(session, @query)
-    miss(session, provider)
-    assert verified(session)["reason"] == "explicit_keys"
+    assert %{"reason" => "explicit_keys"} = assert_withheld(session, provider, @text, "not_found")
     GenServer.stop(session)
   end
 
@@ -677,7 +697,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
 
   defp start(c, script, options \\ [], opts \\ []) do
     episodes = Keyword.put_new(options[:episodes] || [], :reader, fn _ -> {:ok, c.history} end)
-    policy = [authorize: fn id -> {:ok, id, "session", nil} end]
+    policy = [authorize: fn id -> {:ok, id, "session", nil} end, timeout_ms: 5_000]
     policy = policy |> Keyword.merge(options) |> Keyword.put(:episodes, episodes)
     opts = if opts[:resume], do: opts, else: Keyword.put_new(opts, :id, "reader")
     open(c, script, Keyword.put(opts, :extensions, [{Continuity, policy}]))
@@ -687,13 +707,6 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
     {:ok, receipt} = SourceMemory.receipt(reader, @namespace)
     assert {:ok, verified} = Memory.receipt(reader, receipt["request_id"], @namespace)
     verified
-  end
-
-  defp miss(reader, provider) do
-    request = List.last(Scripted.requests(provider))
-    assert [] = injected(request)
-    refute input(request) =~ @text
-    assert %{"delivered" => false, "added_bytes" => 0} = verified(reader)
   end
 
   defp quotes(block), do: block |> String.split("\n", parts: 2) |> List.last() |> JSON.decode!()

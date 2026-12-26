@@ -70,8 +70,16 @@ def case_inventory(history, offset, files):
     if observed != set(files):
         raise ValueError(f"Unexpected file inventory: {sorted(observed.symmetric_difference(files))}")
     if any(status not in {"passed", "skipped", "excluded"} for status in cases.values()):
-        raise ValueError("Shard contains a non-passing test outcome")
+        raise ValueError("Suite contains a non-passing test outcome")
     return [[*key, status] for key, status in sorted(cases.items())]
+
+
+def inventory(args):
+    """Check the full suite recorded by Plumbline without rerunning it."""
+    files = test_files()
+    cases = case_inventory(args.history, 0, files)
+    args.output.write_text(json.dumps(cases) + "\n")
+    print(f"Verified {len(cases)} case outcomes for {len(files)} files.")
 
 
 def seed():
@@ -186,6 +194,10 @@ def main():
     gate.add_argument("output", type=Path)
     gate.add_argument("--inventory", type=Path)
     gate.set_defaults(handler=verify)
+    suite = subcommands.add_parser("inventory")
+    suite.add_argument("history", type=Path)
+    suite.add_argument("output", type=Path)
+    suite.set_defaults(handler=inventory)
     timings = subcommands.add_parser("profile")
     timings.add_argument("run_id")
     timings.add_argument("history", type=Path, nargs="+")

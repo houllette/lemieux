@@ -3,8 +3,7 @@ defmodule Lemieux.Memory.CodingRecallTest do
   alias Lemieux.{Entry, Memory}
   alias Lemieux.Memory.{Episodes, Focus, Search}
 
-  @moduletag :tmp_dir
-  setup %{tmp_dir: tmp} do
+  setup do
     server = start_supervised!({Episodes.Local, scope: "repo"})
 
     {:ok, history} =
@@ -15,7 +14,9 @@ defmodule Lemieux.Memory.CodingRecallTest do
         authorize: fn _, _ -> :allow end
       )
 
-    {:ok, project} = Memory.new(directory: tmp, scope: {:project, "repo"})
+    {:ok, project} =
+      Memory.new(backend: LemieuxTest.MemoryBackend.start!(), scope: {:project, "repo"})
+
     %{history: history, project: project}
   end
 

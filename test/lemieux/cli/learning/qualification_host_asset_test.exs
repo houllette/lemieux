@@ -418,9 +418,11 @@ defmodule Lemieux.CLI.Learning.QualificationHostAssetTest do
     assert row["passed"] and row["qualification_complete"]
     assert row["asset_candidate_count"] == 0
     assert row["asset_application_count"] == 0
-    assert_receive {:draft, false}
-    assert_receive {:draft, true}
-    refute_receive {:draft, _}, 20
+    # episode/2 joins the probes. All provider callbacks have returned,
+    # so the mailbox now contains the complete sequence for this episode.
+    assert_received {:draft, false}
+    assert_received {:draft, true}
+    refute_received {:draft, _}
 
     evidence =
       Path.join(config.root, "1-#{ctx.fixture.id}-updating/evidence.json")
@@ -461,8 +463,8 @@ defmodule Lemieux.CLI.Learning.QualificationHostAssetTest do
     assert [candidate] = search["candidates"]
     assert candidate["rejection"] == "asset_not_exercised"
     assert length(candidate["evaluations"]) == 1
-    assert_receive :selective_probe
-    refute_receive :selective_probe, 30
+    assert_received :selective_probe
+    refute_received :selective_probe
     assert Lemieux.sessions(config.supervisor) == []
   end
 
@@ -480,8 +482,8 @@ defmodule Lemieux.CLI.Learning.QualificationHostAssetTest do
     assert length(candidate["evaluations"]) == 2
     assert [digest] = search["selected_asset_sha256"]
     assert row["asset_kind_evidence"]["skill"] == [digest]
-    for _ <- 1..4, do: assert_receive(:selective_probe)
-    refute_receive :selective_probe, 30
+    for _ <- 1..4, do: assert_received(:selective_probe)
+    refute_received :selective_probe
     assert Lemieux.sessions(config.supervisor) == []
   end
 
@@ -519,8 +521,8 @@ defmodule Lemieux.CLI.Learning.QualificationHostAssetTest do
 
     individual = Enum.flat_map(search["candidates"], & &1["evaluations"])
     refute Enum.any?(search["composition"], &(&1 in individual))
-    for _ <- 1..8, do: assert_receive(:selective_probe)
-    refute_receive :selective_probe, 30
+    for _ <- 1..8, do: assert_received(:selective_probe)
+    refute_received :selective_probe
     assert row["asset_kind_evidence"]["skill"] != []
     assert row["asset_kind_evidence"]["tool_description"] != []
   end

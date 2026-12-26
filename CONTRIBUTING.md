@@ -107,10 +107,13 @@ mise exec -- mix test.fast test/lemieux/turn_test.exs
 
 After a failure use `mix test --failed`. In a worktree with a stale-test
 manifest, use `mix test --stale` to expand the selection to changed modules.
-The first stale run loads the whole suite. Run the relevant native checks on
-macOS for terminal or process-control changes. For ordinary source changes,
-report the focused local checks and wait for the full required PR checks
-before merging.
+The first stale run loads the whole suite. If a test reads a repository file
+at runtime, use `@external_resource` so Mix selects the test when that file
+changes. The workflow checks track `.github/workflows/ci.yml` this way.
+
+Run the relevant native checks on macOS for terminal or process-control
+changes. For ordinary source changes, report the focused local checks and
+wait for the full required PR checks before merging.
 
 For a full local check, use:
 
@@ -188,10 +191,17 @@ machine.
 
 ## Running the tests
 
-`mix test` runs the ordinary suite. It runs one test case per scheduler, and
-it excludes the multi-node tests, which `mix test.distributed` runs. On a
-busy machine (a language server, Docker, another build), run it with
-`--max-cases 4`.
+`mix test` runs the ordinary suite. By default it runs one case per
+scheduler locally, up to seven at once. File copies and subprocesses can
+slow each other down beyond that point. On a busy machine try
+`mix test --max-cases 4`. CI keeps its own limit for shared runners.
+Run the multi-node tests separately with `mix test.distributed`.
+
+The default multi-node run loads the files listed in
+`:distributed_test_paths` in `mix.exs`. Add a file there when you put its
+first `:distributed` case in it. The ordinary suite checks the list against
+compiled test tags. Use `mix test.distributed test` to discover multi-node
+cases across the full test tree, or pass a test path to focus the run.
 
 ### Choose tests by the regression they prevent
 
@@ -231,9 +241,14 @@ Avoid `--slowest` for this comparison: Mix enables tracing for it, which
 runs cases serially and disables test timeouts. It helps inspect an individual
 test, but it changes the conditions of the ordinary suite. Keep coverage
 runs separate as well. On macOS, coverage HTML generation can need a larger
-file-descriptor limit; `ulimit -n 4096` followed by
-`mise exec -- mix test --cover --preload-modules --max-cases 4` covers the
-ordinary suite while avoiding demand-loaded instrumentation during startup.
+file-descriptor limit. Use `ulimit -n 4096` followed by
+`mise exec -- mix test.cover` for the same serial settings as CI.
+
+For focused runtime fingerprint tests, try
+`mise exec -- mix test --preload-modules test/lemieux/learning/refinement_test.exs`.
+This lets repeated comparisons read the identities of already loaded modules.
+Preloading changes module availability, so keep the ordinary run for tests
+of startup behavior.
 
 The root test helper gives future child BEAM processes two schedulers each;
 the parent keeps the scheduler count it booted with. This bounds contention
@@ -273,12 +288,14 @@ Do not regenerate snapshots or lower the standard in response to a failure.
 
 ### Coverage measures product code in the current VM
 
-`mise exec -- mix test.cover` must
-reach **90% executable-line coverage**. CI runs a separate coverage job on
-every pull request and push to main. The local `precommit` and `ci` gates
-run serial coverage in a fresh VM. Plumbline runs generated API tests
-separately on the pinned toolchain. The ordinary suite stays uninstrumented
-for comparable timing and flake evidence.
+`mise exec -- mix test.cover` must reach **90% executable-line coverage**.
+On the pinned toolchain, `mix quality` runs serial coverage in a fresh VM
+at seed 0 and checks generated API tests separately. That one assessment
+supplies coverage and Dialyzer for CI and for the local `precommit` and
+`ci` gates. CI checks the Temper record from that run against every test
+file and publishes the case inventory and HTML as `coverage-report`.
+The ordinary suite runs without instrumentation so it still exercises
+concurrent behavior and records comparable timing and flake evidence.
 On macOS, raise the file-descriptor limit as described above before covering
 the suite. Coverage does not establish that an assertion detects a bug or
 that a scripted provider behaves like a hosted model.
@@ -306,6 +323,11 @@ and toolchain through [Temper](https://github.com/volcov/temper). History stays
 in the ignored `.temper/` directory. Temper is a development dependency;
 embedding applications and the production `lmx` release do not load it.
 The separate release-host and example suites are outside this initial pilot.
+
+Plumbline supplies its own formatter for the API, behavior and minimum-test
+checks. The test alias adds Temper alongside it. These focused runs write
+`history-*-contracts.jsonl` so the coverage inventory contains exactly one
+full suite. CI checks recording before retention rewrites the history files.
 
 ```sh
 mise exec -- mix temper.report          # findings and failing seeds
@@ -442,8 +464,8 @@ git push --force-with-lease
 | Lint & test | Plumbline Level 5, static checks, both ordinary test shards, the multi-node suite and real Linux bubblewrap tests |
 | Elixir floor (1.19 / OTP 28) | compilation and the suite on the oldest Elixir minor that `mix.exs` accepts |
 | Security | `mix hex.audit` and `mix deps.audit` for the library and for `dist/lmx`, and lockfile drift between the two |
-| Dialyzer | `mix dialyzer` |
-| Coverage threshold | three serial-per-runner shards, verified receipts and one combined report enforcing the 90% floor in `mix.exs` |
+| Dialyzer | verifies the Dialyzer result from the protected Plumbline run, including the check for unused filters |
+| Coverage threshold | verifies Plumbline's measured percentage and floor, plus any requested comparison of coverage shards |
 | Hex package (pinned) and Hex package (floor Elixir 1.19.0 / OTP 27.0) | builds the package and compiles it as a dependency (`scripts/check_package.sh`) |
 | Example NAME | each example project, and the bundled System One compaction extension, against this checkout (`scripts/check_example.sh NAME`) |
 | Standalone release host | compilation, the format check and the tests of `dist/lmx` |
@@ -454,11 +476,23 @@ git push --force-with-lease
 | Commit identities | a noreply address on every new commit |
 | Secret scan (full history) | gitleaks over every reachable commit, pull-request heads included |
 
+The pinned Linux jobs share a Mix build. Only **Compile, lint and docs**
+can save it. All readers can start cold. The shared setup checks the
+committed lock on the first dependency fetch, even after a cache hit.
+The terminal library archive is verified against its package checksum
+every time it is used.
+Keep the platform, architecture, toolchain, Mix environment and project
+separate when adding a cache. Dialyzer stores its PLTs independently.
+The external examples fetch the pinned sources on every run and build
+their packages anew. Release jobs never restore these Mix caches.
+
 The shard planner assigns every test file once and balances the assignments
-using per-file Temper timings. The scheduled CI comparison also runs the
-unpartitioned suite and serial coverage from the same source and seed. The
-serial coverage lane builds the portable extension's consumer cold. Its case
-inventory and instrumented lines must match the combined shard results.
+using per-file Temper timings. The scheduled CI comparison checks ordinary
+shards against an unpartitioned run. It also checks three coverage shards
+against a cold serial run that builds the portable extension's consumer
+from scratch. These comparisons use a rotating seed shared by both sides
+and include the API tests. Each pair must have the same case inventory
+and the coverage runs must measure the same instrumented lines.
 The comparison reports hits unique to either run and fails if the shards lose
 a hit outside the source-anchored variance recorded in
 [`test/coverage-variance.json`](test/coverage-variance.json). The 90% floor

@@ -54,6 +54,27 @@ defmodule Lemieux.MCP.ManagedStdioTest do
                     %StdioLifecycle{kind: :wrapper_exit, status: 0, target_outcome: :unknown}}
   end
 
+  test "EOF with a lost executor reports no wrapper status" do
+    # Give ExCmd a real monitor but no exit receipt. Racing a subprocess
+    # against a short close deadline sometimes returns a status instead.
+    {pid, ref} = spawn_monitor(fn -> :ok end)
+    owner = self()
+    process = %ExCmd.Process{pid: pid, owner: owner, monitor_ref: ref, exit_ref: make_ref()}
+
+    state = %{
+      owner: owner,
+      process: process,
+      options: [observer: owner, close_grace_ms: 5_000],
+      exit_result: nil,
+      awaited?: false
+    }
+
+    assert {:stop, :normal, %{awaited?: true}} = ManagedStdio.handle_info({:read, :eof}, state)
+    assert_received {^owner, :eof}
+    assert_received {:mcp_stdio, ^owner, %StdioLifecycle{kind: :eof, status: nil}}
+    refute_received {^owner, {:exit_status, _}}
+  end
+
   test "owner death closes pipes even when the owner is killed", %{tmp_dir: dir} do
     parent = self()
 

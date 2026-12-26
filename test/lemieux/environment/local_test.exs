@@ -95,7 +95,7 @@ defmodule Lemieux.Environment.LocalTest do
     assert {:ok, events} =
              Local.run(
                nil,
-               "echo $$ > #{Shell.quoted(shell_pid_file)}; sleep 30 & " <>
+               "echo $$ > #{Shell.quoted(shell_pid_file)}; sleep 60 & " <>
                  "echo $! > #{Shell.quoted(child_pid_file)}; wait",
                cwd: tmp_dir,
                timeout_ms: timeout_ms
@@ -105,19 +105,8 @@ defmodule Lemieux.Environment.LocalTest do
     shell_pid = shell_pid_file |> File.read!() |> String.trim()
     child_pid = child_pid_file |> File.read!() |> String.trim()
 
-    assert wait_until_not_running(shell_pid) == :ok
-    assert wait_until_not_running(child_pid) == :ok
-  end
-
-  # pidfd/kqueue reports exit even before the OS reaps a zombie. Waiting on
-  # that event avoids repeatedly spawning ps and sleeping between probes.
-  defp wait_until_not_running(pid) do
-    fixture = Path.expand("../../fixtures/wait_process.py", __DIR__)
-
-    case System.cmd("python3", [fixture, pid], stderr_to_stdout: true) do
-      {_output, 0} -> :ok
-      {output, _status} -> {:error, output}
-    end
+    assert :ok = Shell.wait_for_exit(shell_pid)
+    assert :ok = Shell.wait_for_exit(child_pid)
   end
 
   # ExCmd offers input to a command that never asked for it, and when that

@@ -147,11 +147,20 @@ defmodule Lemieux.TUI.VerificationTest do
   test "post-answer verification is visible and targeted cancellation preserves the answer",
        ctx do
     {session, provider, row, pump, state} = held(ctx)
+    id = Session.id(session)
+
+    # One check can exit after the registry lookup. The running check
+    # must remain visible and cancellable even if its sibling never replies.
+    registry = Lemieux.Supervisor.background_registry(ctx.runtime)
+    closing = LemieuxTest.Sync.exit_on_call(registry, {:verification, id, "closing"})
+    work_id = row.work_id
+    assert {:ok, %{rows: [%{work_id: ^work_id, running?: true}]}} = Tasks.snapshot(session)
+    assert :snapshot = Task.await(closing)
+
     monitor = Process.monitor(pump)
     assert {:ok, _} = Verify.set_enabled(session, false)
     assert :ok = Tasks.action(session, row.id, :cancel)
     assert_receive {:DOWN, ^monitor, :process, ^pump, _}
-    id = Session.id(session)
     done = fold_to_finish(id, state)
     refute done.conversation.busy?
     assert screen(done) =~ "Verification cancelled · held-check"
@@ -210,6 +219,14 @@ defmodule Lemieux.TUI.VerificationTest do
         {:verification, id, row.work_id}
       )
 
+    # A fast check can finish before its caller reaches :await. A late
+    # reader gets the original result, including the complete diagnostic.
+    work_id = row.work_id
+
+    assert %{"task_id" => ^work_id, "status" => "failed", "exit_status" => 1, "output" => log} =
+             GenServer.call(work, :await)
+
+    assert log =~ diagnostics
     monitor = Process.monitor(work)
     send(work, :expire)
     assert_receive {:DOWN, ^monitor, :process, ^work, :normal}

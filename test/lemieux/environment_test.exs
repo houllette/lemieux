@@ -1,5 +1,6 @@
 defmodule Lemieux.EnvironmentTest do
-  use ExUnit.Case, async: true
+  # The first-call test adds a private directory to the VM code path.
+  use ExUnit.Case, async: false
 
   alias Lemieux.Environment
 
@@ -24,22 +25,45 @@ defmodule Lemieux.EnvironmentTest do
     end
   end
 
-  describe "list_dir/3, which the behaviour makes optional" do
-    test "asks a module the VM has not loaded yet, rather than assuming it cannot" do
-      # `function_exported?/3` answers about loaded modules, and loading is
-      # lazy. Unloaded first so the test is about the dispatcher rather than
-      # about whatever else happened to load this module already.
-      :code.purge(LemieuxTest.ListingEnvironment)
-      :code.delete(LemieuxTest.ListingEnvironment)
-      refute :erlang.module_loaded(LemieuxTest.ListingEnvironment)
+  defmodule StatefulListing do
+    def list_dir(owner, cwd, path) do
+      send(owner, {:listed, cwd, path})
+      {:ok, []}
+    end
+  end
 
-      assert Environment.list_dir(LemieuxTest.ListingEnvironment, "/tmp", "lib") ==
+  describe "list_dir/3, which the behaviour makes optional" do
+    @tag :tmp_dir
+    test "asks a module the VM has not loaded yet, rather than assuming it cannot", %{
+      tmp_dir: dir
+    } do
+      # Unloading a module from test/support discards the coverage server's
+      # instrumented code. Give the dispatcher a real, private BEAM instead.
+      {:module, listing, beam, _} =
+        defmodule FreshListing do
+          def list_dir(nil, "/tmp", path), do: {:ok, [%{name: path, type: :directory}]}
+        end
+
+      File.write!(Path.join(dir, "#{listing}.beam"), beam)
+      true = :code.delete(listing)
+      :code.purge(listing)
+      true = Code.append_path(dir)
+
+      on_exit(fn ->
+        Code.delete_path(dir)
+        :code.delete(listing)
+        :code.purge(listing)
+      end)
+
+      refute :erlang.module_loaded(listing)
+
+      assert Environment.list_dir(listing, "/tmp", "lib") ==
                {:ok, [%{name: "lib", type: :directory}]}
     end
 
     test "carries host state through to the callback" do
-      assert Environment.list_dir({LemieuxTest.ListingEnvironment, :state}, "/tmp", "src") ==
-               {:ok, [%{name: "src", type: :directory}]}
+      assert Environment.list_dir({StatefulListing, self()}, "/tmp", "src") == {:ok, []}
+      assert_received {:listed, "/tmp", "src"}
     end
 
     test "an environment without the callback says so" do

@@ -153,10 +153,10 @@ defmodule PortableAssetDemo do
       }
     ]
 
-    deps_ms = consumer_step!(consumer, "deps", ["mix", "deps.get"], options)
+    deps_ms = consumer_step!(consumer, "deps", resolve_command(reuse_dependencies?), options)
     started = System.monotonic_time(:millisecond)
 
-    warmed = if reuse_dependencies?, do: warm_dependencies(consumer), else: []
+    warmed = if reuse_dependencies?, do: warm_dependencies(consumer), else: %{}
     warm_ms = System.monotonic_time(:millisecond) - started
 
     compile_ms =
@@ -176,7 +176,8 @@ defmodule PortableAssetDemo do
         "warm_ms" => warm_ms,
         "compile_ms" => compile_ms,
         "run_ms" => run_ms,
-        "warmed_hex_apps" => warmed
+        "warmed_hex_apps" => Map.get(warmed, :hex, []),
+        "warmed_git_apps" => Map.get(warmed, :git, [])
       })
 
     consumer
@@ -202,27 +203,48 @@ defmodule PortableAssetDemo do
     System.monotonic_time(:millisecond) - started
   end
 
-  # The consumer has its own build directory, declaration and resolved lock.
-  # Seed third-party Hex builds from this VM's test build only when the exact
-  # locked input matches. Mix still validates its build manifests and compiles
-  # the checkout and exported extension through the consumer's actual graph.
+  defp resolve_command(false), do: ["mix", "deps.get"]
+
+  defp resolve_command(true) do
+    # deps.get retains unused entries from the checkout's lock. Ask the
+    # consumer which dependencies it actually resolved, before compiling.
+    inventory = ~S"""
+    apps = for {app, scm} <- Mix.Project.deps_scms(), scm in [Hex.SCM, Mix.SCM.Git], do: app
+    File.write!("dependencies.json", JSON.encode!(Enum.sort(apps)))
+    """
+
+    ["mix", "do", "deps.get", "+", "run", "--no-start", "--no-compile", "-e", inventory]
+  end
+
   defp warm_dependencies(consumer) do
     if Mix.env() != :test, do: raise("Dependency warming requires MIX_ENV=test")
     locked = Mix.Dep.Lock.read()
     resolved = Mix.Dep.Lock.read(Path.join(consumer, "mix.lock"))
+    apps = JSON.decode!(File.read!(Path.join(consumer, "dependencies.json")))
     library = Path.join(Mix.Project.build_path(), "lib")
 
     for {app, entry} <- resolved,
-        elem(entry, 0) == :hex,
+        name = Atom.to_string(app),
+        name in apps,
         locked[app] == entry,
-        source = Path.join(library, Atom.to_string(app)),
-        File.dir?(Path.join(source, "ebin")) do
-      destination = Path.join([consumer, "_build", "lib", Atom.to_string(app)])
-      File.mkdir_p!(Path.dirname(destination))
-      File.cp_r!(source, destination)
-      Atom.to_string(app)
+        reusable?(entry),
+        source = Path.join(library, name),
+        File.dir?(Path.join(source, "ebin")),
+        reduce: %{} do
+      warmed ->
+        destination = Path.join([consumer, "_build", "lib", name])
+        File.mkdir_p!(Path.dirname(destination))
+        # Mix links priv/ back to deps/ relative to the original build.
+        # A copied link points at the wrong tree in this nested consumer.
+        File.cp_r!(source, destination, dereference_symlinks: true)
+        Map.update(warmed, elem(entry, 0), [name], &[name | &1])
     end
   end
+
+  # Only an exact Git pin is equivalent to the reviewed source. The
+  # checkout and exported extension are path dependencies and build afresh.
+  defp reusable?({:git, _, ref, [ref: ref]}) when byte_size(ref) == 40, do: true
+  defp reusable?(entry), do: elem(entry, 0) == :hex
 
   defp episode(root, name, build) do
     cwd = Path.join(root, name)

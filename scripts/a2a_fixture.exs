@@ -5,9 +5,11 @@ defmodule Lemieux.A2AFixture do
   alias Lemieux.A2A
   alias Lemieux.A2A.{GRPC, Handler, JSONRPC, Message, REST, Server, SSE}
   alias Lemieux.Providers.Scripted
+  alias Lemieux.Store.JSONL
   alias LemieuxTest.HTTPAgent
 
   @sink "https://example.com/tck-push-webhook"
+  @extension "urn:example:fixture:1"
   @variants ~w(--minimal --required-extension --unconfigured)
   @complete "Hello from TCK"
 
@@ -183,6 +185,7 @@ defmodule Lemieux.A2AFixture do
 
         true ->
           [
+            extensions: [%{"uri" => @extension}],
             push_target: fn _, url -> approve(fixture, url) end,
             extended_card: fn _, card -> {:ok, %{card | description: "Extended TCK agent"}} end
           ]
@@ -193,7 +196,7 @@ defmodule Lemieux.A2AFixture do
         server_name: Server,
         supervisor: LemieuxA2ATCK,
         provider: Scripted.new(List.duplicate(&turn/1, 1200)),
-        store: Lemieux.Store.JSONL.new(root),
+        store: JSONL.new(root),
         cwd: root,
         model: "test:model",
         name: "Lemieux TCK",
@@ -201,7 +204,7 @@ defmodule Lemieux.A2AFixture do
           if("--minimal" in args, do: interfaces ++ [{:distribution, node()}], else: interfaces),
         max_tasks: 1200,
         max_concurrency: 120,
-        max_total_requests: 10000,
+        max_total_requests: 10_000,
         tools: [Lemieux.Tools.AskUser],
         output_modes: ["text/plain", "application/json"],
         prepare_message: fn msg, _ -> scenario(msg["messageId"]) end
@@ -240,28 +243,15 @@ defmodule Lemieux.A2AFixture do
         url = if binding == :grpc and is_nil(ca), do: "http://" <> address, else: address
         opts = [binding: binding, timeout: 5_000, error_format: :structured]
 
-        opts =
-          if ca do
-            # An HTTP/2 pool reconnects after a rejected handshake and may
-            # report the deadline. The successful request below uses the same
-            # endpoint and the fixture CA as its only extra trust anchor.
-            IO.puts("Checking rejection of the untrusted #{binding} certificate")
-
-            {:error, %{kind: reason}} =
-              A2A.task(url, "untrusted", Keyword.put(opts, :timeout, 1_500))
-
-            true = reason == :transport or (binding == :grpc and reason == :deadline)
-            opts = Keyword.put(opts, :tls, cacerts: [Base.decode64!(ca)])
-            expected = if binding == :grpc, do: 16, else: 401
-            {:error, %{status: ^expected}} = A2A.task(url, "missing-auth", opts)
-            Keyword.put(opts, :auth, {:bearer, "fixture-owner"})
-          else
-            opts
-          end
+        opts = authenticate(url, ca, opts)
 
         {:error, %{reason: "TASK_NOT_FOUND"}} = A2A.task(url, "absent", opts)
-        {:ok, _} = A2A.extended_card(url, opts)
-        {:ok, %{state: :completed} = done} = A2A.ask(url, "hello", [stream: self()] ++ opts)
+        observer = fn [@extension] -> send(self(), :confirmed) end
+        probe = [extensions: [@extension, "urn:unsupported"], on_extensions: observer] ++ opts
+        {:ok, _} = A2A.extended_card(url, probe)
+        confirmed!(binding)
+        {:ok, %{state: :completed} = done} = A2A.ask(url, "hello", [stream: self()] ++ probe)
+        confirmed!(binding)
         @complete = A2A.Task.text(done)
         id = "tck-input-required-smoke-#{binding}"
 
@@ -294,6 +284,28 @@ defmodule Lemieux.A2AFixture do
 
     [_shared_task_id] = Enum.uniq(task_ids)
     IO.puts("Cross-binding replay returned one task")
+  end
+
+  defp authenticate(_url, nil, opts), do: opts
+
+  defp authenticate(url, ca, opts) do
+    # An HTTP/2 pool reconnects after a rejected handshake and may report
+    # the deadline. Only the fixture CA changes for the successful handshake.
+    IO.puts("Checking rejection of the untrusted #{opts[:binding]} certificate")
+    {:error, %{kind: reason}} = A2A.task(url, "untrusted", Keyword.put(opts, :timeout, 1_500))
+    true = reason == :transport or (opts[:binding] == :grpc and reason == :deadline)
+    opts = Keyword.put(opts, :tls, cacerts: [Base.decode64!(ca)])
+    expected = if opts[:binding] == :grpc, do: 16, else: 401
+    {:error, %{status: ^expected}} = A2A.task(url, "missing-auth", opts)
+    Keyword.put(opts, :auth, {:bearer, "fixture-owner"})
+  end
+
+  defp confirmed!(binding) do
+    receive do
+      :confirmed -> :ok
+    after
+      0 -> raise "no extension acknowledgement from #{binding}"
+    end
   end
 
   defp replay(url, opts) do
@@ -379,8 +391,8 @@ defmodule Lemieux.A2AFixture do
 
   defp route("POST", path, body, headers, opts) when path in ["/rpc", "/rpc/"] do
     case Handler.http(body, headers, opts) do
-      {200, %{"content-type" => "text/event-stream"}, %{"id" => id, "result" => first}} ->
-        {:chunked, "text/event-stream",
+      {200, %{"content-type" => "text/event-stream"} = fields, %{"id" => id, "result" => first}} ->
+        {:chunked, fields,
          Stream.map(Handler.responses(first, opts), &SSE.frame(JSONRPC.reply(id, &1)))}
 
       response ->
@@ -390,8 +402,8 @@ defmodule Lemieux.A2AFixture do
 
   defp route(verb, "/rest" <> target, body, headers, opts) do
     case REST.dispatch(verb, target, body, headers, opts) do
-      {200, %{"content-type" => "text/event-stream"}, first} ->
-        {:chunked, "text/event-stream", Stream.map(Handler.responses(first, opts), &SSE.frame/1)}
+      {200, %{"content-type" => "text/event-stream"} = fields, first} ->
+        {:chunked, fields, Stream.map(Handler.responses(first, opts), &SSE.frame/1)}
 
       response ->
         response
@@ -401,19 +413,11 @@ defmodule Lemieux.A2AFixture do
   defp route("POST", "/grpc/" <> method, body, headers, opts) do
     {:ok, op} = JSONRPC.from_method(method)
 
-    case GRPC.handle(method, body, headers, opts) do
-      {:ok, bytes} ->
-        if Handler.stream?(op) do
-          {:ok, first} = GRPC.decode(op, :output, bytes)
+    case GRPC.handle(method, body, headers, Keyword.put(opts, :return_metadata, true)) do
+      {:ok, bytes, metadata} ->
+        fields = Map.put(metadata, "content-type", "application/octet-stream")
 
-          {:chunked, "application/octet-stream",
-           Stream.map(Handler.responses(first, opts), fn resp ->
-             {:ok, data} = GRPC.encode(op, :output, resp)
-             GRPC.frame(data)
-           end)}
-        else
-          {:chunked, "application/octet-stream", [GRPC.frame(bytes)]}
-        end
+        {:chunked, fields, grpc_frames(op, bytes, opts)}
 
       {:error, status} ->
         {:ok, data} = GRPC.encode_status(status)
@@ -422,4 +426,17 @@ defmodule Lemieux.A2AFixture do
   end
 
   defp route(_, _, _, _, _), do: {404, %{}}
+
+  defp grpc_frames(op, bytes, opts) do
+    if Handler.stream?(op) do
+      {:ok, first} = GRPC.decode(op, :output, bytes)
+
+      Stream.map(Handler.responses(first, opts), fn resp ->
+        {:ok, data} = GRPC.encode(op, :output, resp)
+        GRPC.frame(data)
+      end)
+    else
+      [GRPC.frame(bytes)]
+    end
+  end
 end

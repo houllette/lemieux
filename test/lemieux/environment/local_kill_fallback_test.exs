@@ -10,6 +10,7 @@ defmodule Lemieux.Environment.LocalKillFallbackTest do
   import ExUnit.CaptureLog
 
   alias Lemieux.Environment.Local.ExCmd
+  alias LemieuxTest.Shell
 
   @moduletag :tmp_dir
 
@@ -28,7 +29,7 @@ defmodule Lemieux.Environment.LocalKillFallbackTest do
 
     bin = Path.join(tmp_dir, "bin")
     File.mkdir_p!(bin)
-    %{bin: bin, work: tmp_dir}
+    %{bin: bin, work: tmp_dir, python: System.find_executable("python3")}
   end
 
   defp link_tools(bin, tools) do
@@ -39,7 +40,10 @@ defmodule Lemieux.Environment.LocalKillFallbackTest do
     System.put_env("PATH", bin)
   end
 
-  test "a timeout stops the command's children with the shell's own kill", context do
+  # A consumer stopping and a deadline expiring both enter shutdown/1.
+  # LocalTest exercises the deadline. Here, stop once the child is running,
+  # so an especially slow startup cannot use up the deadline before the fork.
+  test "stopping a stream stops the command's children with the shell's own kill", context do
     link_tools(context.bin, @tools)
     assert System.find_executable("kill") == nil
     assert ExCmd.process_groups?()
@@ -47,17 +51,17 @@ defmodule Lemieux.Environment.LocalKillFallbackTest do
     log =
       capture_log(fn ->
         {:ok, events} =
-          ExCmd.run("sleep 30 & echo $! > child.pid; wait",
+          ExCmd.run("sleep 60 & echo $! > child.pid; printf !; wait",
             cwd: context.work,
-            timeout_ms: 3_000,
+            timeout_ms: 60_000,
             max_output_bytes: 1_000_000
           )
 
-        assert List.last(Enum.to_list(events)) == {:timeout, 3_000}
+        assert [{:data, "!"}] = Enum.take(events, 1)
       end)
 
     child = context.work |> Path.join("child.pid") |> File.read!() |> String.trim()
-    assert gone?(child), "the command's child #{child} outlived its timeout"
+    assert :ok = Shell.wait_for_exit(child, context.python)
     refute log =~ "could not kill process group"
   end
 
@@ -69,18 +73,39 @@ defmodule Lemieux.Environment.LocalKillFallbackTest do
     refute ExCmd.process_groups?()
   end
 
-  defp alive?(pid),
-    do: match?({_output, 0}, System.cmd("/bin/sh", ["-c", "kill -0 #{pid} 2>/dev/null"]))
+  if :os.type() == {:unix, :linux} do
+    test "a signaller alone never targets the group a command inherited", context do
+      marker = Path.join(context.work, "signal")
+      kill = Path.join(context.bin, "kill")
 
-  defp gone?(pid, attempts \\ 100)
-  defp gone?(pid, 0), do: not alive?(pid)
+      # No setsid, perl or shell on PATH. Record any group signal without
+      # actually sending it. The direct child must still be stopped.
+      File.write!(kill, "#!/bin/sh\necho signalled > #{Shell.quoted(marker)}\n")
+      File.chmod!(kill, 0o700)
+      System.put_env("PATH", context.bin)
+      assert System.find_executable("kill") == kill
+      refute ExCmd.process_groups?()
 
-  defp gone?(pid, attempts) do
-    if alive?(pid) do
-      Process.sleep(50)
-      gone?(pid, attempts - 1)
-    else
-      true
+      probe = """
+      import os, time
+      assert os.getpgrp() != os.getpid()
+      with open("child.pid", "w") as f:
+          print(os.getpid(), file=f)
+      print("!", end="", flush=True)
+      time.sleep(60)
+      """
+
+      assert {:ok, events} =
+               ExCmd.run([context.python, "-c", probe],
+                 cwd: context.work,
+                 timeout_ms: 60_000,
+                 max_output_bytes: 1024
+               )
+
+      assert [{:data, "!"}] = Enum.take(events, 1)
+      child = context.work |> Path.join("child.pid") |> File.read!() |> String.trim()
+      assert :ok = Shell.wait_for_exit(child, context.python)
+      refute File.exists?(marker)
     end
   end
 end

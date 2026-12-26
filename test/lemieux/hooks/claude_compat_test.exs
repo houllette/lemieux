@@ -18,6 +18,7 @@ defmodule Lemieux.Hooks.ClaudeCompatTest do
   alias Lemieux.Request
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
+  alias LemieuxTest.Shell
 
   @moduletag :tmp_dir
 
@@ -430,7 +431,9 @@ defmodule Lemieux.Hooks.ClaudeCompatTest do
 
       assert {:ok, %{hooks: hooks}} =
                claude(%{
-                 "SessionStart" => [%{"hooks" => [%{"command" => "touch #{ran}; echo context"}]}]
+                 "SessionStart" => [
+                   %{"hooks" => [%{"command" => "touch #{Shell.quoted(ran)}; echo context"}]}
+                 ]
                })
 
       assert :ok = Hooks.session_start(hooks, :startup, %{cwd: tmp_dir, session_id: "s"})
@@ -530,7 +533,7 @@ defmodule Lemieux.Hooks.ClaudeCompatTest do
       pid_file = Path.join(tmp_dir, "child.pid")
 
       command = %Command{
-        command: "sleep 30 & echo $! > \"#{pid_file}\"; sleep 30",
+        command: "sleep 60 & echo $! > #{Shell.quoted(pid_file)}; wait",
         timeout: 500
       }
 
@@ -538,7 +541,7 @@ defmodule Lemieux.Hooks.ClaudeCompatTest do
       assert warning =~ "timed out after 500ms"
 
       child = pid_file |> File.read!() |> String.trim()
-      assert gone?(child, 50), "the hook's background child #{child} outlived its timeout"
+      assert :ok = Shell.wait_for_exit(child)
     end
 
     test "a killed hook task stops its process group and removes its private temp directory", %{
@@ -571,7 +574,7 @@ defmodule Lemieux.Hooks.ClaudeCompatTest do
       assert File.dir?(hook_dir)
       assert Task.shutdown(task, :brutal_kill) == nil
 
-      assert gone?(child, 50), "the killed hook's child #{child} survived Task.shutdown/2"
+      assert :ok = Shell.wait_for_exit(child)
       assert wait_until(fn -> not File.exists?(hook_dir) end, 50)
     end
 
@@ -613,19 +616,6 @@ defmodule Lemieux.Hooks.ClaudeCompatTest do
 
       assert Command.signal_command({:win32, :nt}, {:process, 77}, find) ==
                {"C:/Windows/System32/taskkill.exe", ["/F", "/T", "/PID", "77"]}
-    end
-
-    defp gone?(_pid, 0), do: false
-
-    defp gone?(pid, attempts) do
-      case System.cmd("sh", ["-c", "kill -0 #{pid} 2>/dev/null"]) do
-        {_output, 0} ->
-          Process.sleep(50)
-          gone?(pid, attempts - 1)
-
-        {_output, _status} ->
-          true
-      end
     end
   end
 

@@ -92,19 +92,18 @@ defmodule LemieuxTest.HTTPAgent do
 
   defp write_response(socket, result) do
     case result do
-      {:chunked, type, chunks} ->
-        stream_response(socket, type, chunks)
+      {:chunked, fields, chunks} ->
+        stream_response(socket, fields, chunks)
 
       {status, body} ->
         :gen_tcp.send(socket, response(status, JSON.encode!(body)))
 
       {status, fields, payload} when is_map(fields) ->
         body = if is_nil(payload), do: "", else: JSON.encode!(payload)
-        headers = Enum.map(fields, fn {k, v} -> [k, ": ", v, "\r\n"] end)
 
         :gen_tcp.send(socket, [
           "HTTP/1.1 #{status} #{reason(status)}\r\n",
-          headers,
+          headers(fields),
           "content-length: #{byte_size(body)}\r\nconnection: close\r\n\r\n",
           body
         ])
@@ -117,11 +116,14 @@ defmodule LemieuxTest.HTTPAgent do
     end
   end
 
-  defp stream_response(socket, type, chunks) do
-    :gen_tcp.send(
-      socket,
-      "HTTP/1.1 200 OK\r\ncontent-type: #{type}\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n"
-    )
+  defp headers(fields), do: Enum.map(fields, fn {k, v} -> [k, ": ", v, "\r\n"] end)
+
+  defp stream_response(socket, fields, chunks) do
+    :gen_tcp.send(socket, [
+      "HTTP/1.1 200 OK\r\n",
+      headers(fields),
+      "transfer-encoding: chunked\r\nconnection: close\r\n\r\n"
+    ])
 
     result =
       Enum.reduce_while(chunks, :ok, fn chunk, :ok ->

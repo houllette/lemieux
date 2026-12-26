@@ -98,18 +98,6 @@ defmodule Lemieux.TUI.EffectsRunTest do
     task
   end
 
-  defp watching(task) do
-    monitor = Process.monitor(task)
-
-    # A monitor is a signal to the target. Its reply/death comes from a
-    # different process, so calling monitor before releasing the session
-    # alone does not order the two signals at the task. Confirm the monitor
-    # reached the held task before the session is allowed to end its work.
-    assert {:monitored_by, observers} = Process.info(task, :monitored_by)
-    assert self() in observers
-    monitor
-  end
-
   test "work runs under the screen's task supervisor, and ends quietly with its session" do
     session = silent_session()
     {state, supervisor} = supervised(tui(session: session))
@@ -117,7 +105,7 @@ defmodule Lemieux.TUI.EffectsRunTest do
     {task, log} =
       with_log(fn ->
         task = held(state)
-        monitor = watching(task)
+        monitor = LemieuxTest.Sync.monitor(task)
         assert task in Task.Supervisor.children(supervisor)
         Process.exit(session, :kill)
         assert_receive {:DOWN, ^monitor, :process, ^task, :normal}
@@ -134,7 +122,7 @@ defmodule Lemieux.TUI.EffectsRunTest do
     {task, log} =
       with_log(fn ->
         task = held(tui(session: session))
-        monitor = watching(task)
+        monitor = LemieuxTest.Sync.monitor(task)
         assert {:links, links} = Process.info(self(), :links)
         assert task in links
         Process.exit(session, :kill)
@@ -150,7 +138,7 @@ defmodule Lemieux.TUI.EffectsRunTest do
     session = silent_session()
     {state, supervisor} = supervised(tui(session: session))
     task = held(state)
-    monitor = watching(task)
+    monitor = LemieuxTest.Sync.monitor(task)
 
     send(session, {:answer, :completed})
 

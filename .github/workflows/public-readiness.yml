@@ -34,14 +34,14 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          project: "."
-          cache-key: tutorial-hello
           deps: "false"
           python: "true"
       # The tutorial's steps, bundle build included, as `mix precommit.full`
       # runs them.
       - name: Run standalone extension tutorial
-        run: scripts/check_example.sh hello
+        uses: ./.github/actions/external-example
+        with:
+          example: hello
       - name: Release helper tests
         run: python -m unittest discover -s test -p 'test_*.py'
 

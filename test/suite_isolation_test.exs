@@ -288,3 +288,27 @@ defmodule LemieuxTest.SuiteIsolationTest do
     System.cmd("git", arguments, [cd: dir, stderr_to_stdout: true] ++ options)
   end
 end
+
+defmodule LemieuxTest.DistributedFilesTest do
+  # The synchronous phase starts after ExUnit has loaded all selected files.
+  # The full coverage run sees every module, including generated cases.
+  use ExUnit.Case, async: false
+
+  test "the multi-node suite includes every case tagged distributed" do
+    paths = Mix.Project.config()[:distributed_test_paths]
+    assert is_list(paths) and paths != []
+    for path <- paths, do: assert(File.regular?(path))
+
+    missing =
+      for {module, _} <- :code.all_loaded(),
+          function_exported?(module, :__ex_unit__, 0),
+          test <- module.__ex_unit__().tests,
+          Map.has_key?(test.tags, :distributed),
+          path = Path.relative_to_cwd(test.tags.file),
+          path not in paths,
+          uniq: true,
+          do: path
+
+    assert missing == [], "add #{inspect(missing)} to :distributed_test_paths in mix.exs"
+  end
+end

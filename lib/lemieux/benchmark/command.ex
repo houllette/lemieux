@@ -1,6 +1,8 @@
 defmodule Lemieux.Benchmark.Command do
   @moduledoc false
 
+  alias Lemieux.Environment.Local
+
   @default_timeout :timer.minutes(10)
   @default_output 1_000_000
 
@@ -96,7 +98,7 @@ defmodule Lemieux.Benchmark.Command do
         }
     after
       remaining ->
-        close(port)
+        Local.close_port(port)
 
         %{
           "output" => output(chunks, omitted),
@@ -116,11 +118,5 @@ defmodule Lemieux.Benchmark.Command do
 
   defp output(chunks, omitted) do
     output(chunks, 0) <> "\n\n... [#{omitted} more bytes omitted] ..."
-  end
-
-  defp close(port) do
-    Port.close(port)
-  catch
-    :error, :badarg -> :ok
   end
 end

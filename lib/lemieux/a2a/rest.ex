@@ -37,8 +37,8 @@ defmodule Lemieux.A2A.REST do
          :ok <- Handler.media_type(headers, [@media, "application/json"]),
          {:ok, operation, params, service} <- decode(verb, target, body),
          opts = Handler.service_options(Enum.to_list(headers) ++ service, opts),
-         {:ok, result} <- Handler.request(operation, params, opts) do
-      {200, content_headers(operation), result}
+         {:ok, result, metadata} <- Handler.request_with_metadata(operation, params, opts) do
+      {200, Map.merge(content_headers(operation), metadata), result}
     else
       {:error, name, reason} -> error(name, reason)
     end

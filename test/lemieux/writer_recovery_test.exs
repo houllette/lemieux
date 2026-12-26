@@ -1,6 +1,7 @@
 defmodule Lemieux.WriterRecoveryTest do
   use ExUnit.Case, async: true
   import ExUnit.CaptureLog
+  import LemieuxTest.GitFixture, only: [git: 2]
   import LemieuxTest.WriterFixtures
 
   alias Lemieux.Jobs.Journal
@@ -10,6 +11,10 @@ defmodule Lemieux.WriterRecoveryTest do
   alias Lemieux.Writers.Worktree
 
   @moduletag :tmp_dir
+
+  setup_all do
+    LemieuxTest.GitFixture.seed(%{"original.txt" => "original\n"})
+  end
 
   setup {LemieuxTest.WriterFixtures, :workspace}
 
@@ -177,10 +182,6 @@ defmodule Lemieux.WriterRecoveryTest do
     git(ctx.root, ["add", ".gitattributes"])
 
     git(ctx.root, [
-      "-c",
-      "user.name=Fixture",
-      "-c",
-      "user.email=fixture@example.invalid",
       "commit",
       "--quiet",
       "-m",
@@ -219,50 +220,39 @@ defmodule Lemieux.WriterRecoveryTest do
 
   test "parent cancellation interrupts integration and its guardian restores accepted paths",
        ctx do
-    observer = self()
-    {module, state} = ctx.workspace
-
-    workspace =
-      {module, %{state | journal: {ObservingJournal, %{journal: state.journal, owner: observer}}}}
-
-    ctx = %{ctx | workspace: workspace}
-
-    checks = fn cwd ->
-      if cwd == ctx.root do
-        send(observer, {:checking_primary, self()})
-
-        receive do
-          :finish -> :ok
-        end
-      else
-        send(observer, :checking_candidate)
-      end
-
-      {:ok, %{"status" => "passed", "check" => "held check"}}
-    end
-
-    {group, result} = ready(ctx, checks: checks)
-    waiter = Task.async(fn -> Writers.integrate(group, digests(result), :owner) end)
-    assert_receive :checking_candidate
-    assert_receive {:transaction, key, "prepared"}
-    assert_receive {:checking_primary, _worker}
-    assert :ok = Session.cancel(ctx.parent)
-    assert {:error, :cancelled} = Task.await(waiter)
-    assert_receive {:transaction, ^key, "rolled_back"}
-    refute File.exists?(Path.join(ctx.root, "one.txt"))
-    assert File.read!(Path.join(ctx.root, "unrelated.txt")) == "keep my work\n"
-    assert :ok = Writers.close(group, :owner)
+    assert {:error, :cancelled} =
+             interrupt_primary(ctx, :cancelled, fn _worker -> :ok = Session.cancel(ctx.parent) end)
   end
 
   test "killing the integration task leaves the guardian able to restore primary files", ctx do
+    assert {:error, {:integration_interrupted, :killed}} =
+             interrupt_primary(ctx, :failed, fn worker -> Process.exit(worker, :kill) end)
+  end
+
+  defp interrupt_primary(ctx, status, interrupt) do
     observer = self()
     {module, state} = ctx.workspace
     journal = {ObservingJournal, %{journal: state.journal, owner: observer}}
     ctx = %{ctx | workspace: {module, %{state | journal: journal}}}
 
+    # Let integrate/3 own Git setup. Interrupt from a separate process only
+    # once the accepted bytes are on disk. Otherwise the receive timeout
+    # measures creation of an entire worktree before a check can even start.
+    interrupter =
+      Task.async(fn ->
+        receive do
+          {:applied, worker} ->
+            applied = File.read(Path.join(ctx.root, "one.txt"))
+            monitor = Process.monitor(worker)
+            interrupt.(worker)
+            assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}
+            applied
+        end
+      end)
+
     checks = fn cwd ->
       if cwd == ctx.root do
-        send(observer, {:checking_primary, self()})
+        send(interrupter.pid, {:applied, self()})
         receive do: (:finish -> :ok)
       else
         send(observer, :checking_candidate)
@@ -272,17 +262,17 @@ defmodule Lemieux.WriterRecoveryTest do
     end
 
     {group, result} = ready(ctx, checks: checks)
-    waiter = Task.async(fn -> Writers.integrate(group, digests(result), :owner) end)
-    assert_receive :checking_candidate
-    assert_receive {:transaction, key, "prepared"}
-    assert_receive {:checking_primary, worker}
-    Process.exit(worker, :kill)
-    assert {:error, {:integration_interrupted, :killed}} = Task.await(waiter, :infinity)
+    outcome = Writers.integrate(group, digests(result), :owner)
+    assert {:ok, "one\n"} = Task.await(interrupter)
+    assert_received :checking_candidate
+    assert_received {:transaction, key, "prepared"}
     assert_receive {:transaction, ^key, "rolled_back"}
     refute File.exists?(Path.join(ctx.root, "one.txt"))
     assert File.read!(Path.join(ctx.root, "unrelated.txt")) == "keep my work\n"
+    assert {:ok, %{status: ^status}} = Writers.snapshot(group)
     assert Session.info(ctx.parent).status == :idle
     assert :ok = Writers.close(group, :owner)
+    outcome
   end
 
   test "a foreign edit during failed checks stays blocked rather than being overwritten", ctx do
@@ -310,28 +300,26 @@ defmodule Lemieux.WriterRecoveryTest do
   end
 
   defp kill_runtime(root, directory, phase) do
-    paths = Enum.flat_map(:code.get_path(), &["-pa", List.to_string(&1)])
+    # Integration checks and Git take variable time. Let the test deadline
+    # bound the operation and stop at the actual durable write before SIGKILL.
+    options = %{connection: :standard_io, args: [~c"+S", ~c"2:2", ~c"-pa" | :code.get_path()]}
 
-    arguments =
-      ["--erl", "+S 2:2"] ++
-        paths ++ ["test/fixtures/writer_runtime_loss.ex", root, directory, phase]
+    peer =
+      start_supervised!(%{
+        id: {:runtime, phase},
+        restart: :temporary,
+        start: {:peer, :start_link, [options]}
+      })
 
-    port =
-      Port.open({:spawn_executable, System.find_executable("elixir")}, [
-        :binary,
-        :exit_status,
-        {:line, 4096},
-        args: arguments
-      ])
+    ref = Process.monitor(peer)
+    {:ok, _} = :peer.call(peer, :application, :ensure_all_started, [:elixir])
 
-    on_exit(fn -> if Port.info(port), do: Port.close(port) end)
-    assert_receive {^port, {:data, {:eol, "runtime ready"}}}
-    assert_receive {^port, {:data, {:eol, "artifact ready"}}}
-    assert_receive {^port, {:data, {:eol, bytes}}}
-    %{"transaction_id" => key, "os_pid" => os_pid} = JSON.decode!(String.trim(bytes))
+    {key, os_pid} =
+      :peer.call(peer, LemieuxTest.WriterRuntimeLoss, :run, [root, directory, phase], :infinity)
+
+    assert os_pid != System.pid()
     assert {_output, 0} = System.cmd("kill", ["-KILL", os_pid], stderr_to_stdout: true)
-    assert_receive {^port, {:exit_status, status}}
-    assert status != 0
+    assert_receive {:DOWN, ^ref, :process, ^peer, _}
     key
   end
 end

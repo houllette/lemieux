@@ -11,34 +11,22 @@ defmodule Lemieux.Checkpoint.UnsavedTest do
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
-    work = Path.join(tmp_dir, "work")
-    File.mkdir_p!(work)
-    git(work, ["init", "-q"])
-    put(work, ".gitignore", ".env\nconfig/local/\n")
-    put(work, ".env.example", "API_KEY=changeme\n")
-    put(work, "config/app.exs", "app\n")
-    git(work, ["add", "-A"])
-    git(work, ["commit", "-qm", "init"])
+  setup_all do
+    LemieuxTest.GitFixture.seed(%{
+      ".gitignore" => ".env\nconfig/local/\n",
+      ".env.example" => "API_KEY=changeme\n",
+      "config/app.exs" => "app\n"
+    })
+  end
+
+  setup %{tmp_dir: tmp_dir} = ctx do
+    work = LemieuxTest.GitFixture.checkout(ctx, "work")
 
     %{
       store: Path.join(tmp_dir, "checkpoints"),
       work: work,
       ctx: %{cwd: work, session_id: "s1", call_id: "c1"}
     }
-  end
-
-  defp git(work, args) do
-    {output, 0} =
-      System.cmd(
-        "git",
-        ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] ++
-          args,
-        cd: work,
-        stderr_to_stdout: true
-      )
-
-    output
   end
 
   defp put(work, name, contents) do

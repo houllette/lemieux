@@ -6,7 +6,7 @@ defmodule Lemieux.NativeWatchPolicyTest do
   alias Lemieux.Extensions.Watches.Tool
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
+  alias Lemieux.Store.Memory
   alias Lemieux.Tool.Descriptor
   alias Lemieux.Tools.Bash
 
@@ -47,13 +47,15 @@ defmodule Lemieux.NativeWatchPolicyTest do
         Scripted.complete("Analysis fixture")
       ])
 
+    {:ok, store} = Memory.new()
+
     {:ok, session} =
       Runtime.start_session(options,
         supervisor: runtime,
         provider: provider,
         cwd: dir,
         interactive?: true,
-        store: JSONL.new(Path.join(dir, "sessions")),
+        store: store,
         tools: [tool]
       )
 
@@ -73,6 +75,8 @@ defmodule Lemieux.NativeWatchPolicyTest do
     requests = Scripted.requests(provider)
     assert length(requests) == 4
     assert List.last(requests).system =~ "Write a short session label"
+
+    stop_session(session, store)
   end
 
   defmodule Source do
@@ -126,6 +130,8 @@ defmodule Lemieux.NativeWatchPolicyTest do
         Scripted.complete("Waiting.")
       ])
 
+    {:ok, store} = Memory.new()
+
     {:ok, session} =
       Runtime.start_session(options,
         supervisor: runtime,
@@ -133,7 +139,7 @@ defmodule Lemieux.NativeWatchPolicyTest do
         max_turns: 2,
         state_dir: dir,
         cwd: dir,
-        store: JSONL.new(Path.join(dir, "sessions")),
+        store: store,
         watch_sources: %{"build" => {Source, self()}}
       )
 
@@ -144,6 +150,8 @@ defmodule Lemieux.NativeWatchPolicyTest do
     send(reader, :finish)
     assert_receive {:lemieux, ^id, {:finished, :max_turns}}
     assert length(Scripted.requests(provider)) == 2
+
+    stop_session(session, store)
   end
 
   test "normal CLI watches continue automatically and the resumed turn cannot bypass tool boundaries",
@@ -177,13 +185,15 @@ defmodule Lemieux.NativeWatchPolicyTest do
         Scripted.complete("The build finished; the command remains denied.")
       ])
 
+    {:ok, store} = Memory.new()
+
     {:ok, session} =
       Runtime.start_session(options,
         supervisor: runtime,
         provider: provider,
         state_dir: dir,
         cwd: dir,
-        store: JSONL.new(Path.join(dir, "sessions")),
+        store: store,
         watch_sources: %{"build" => {Source, self()}}
       )
 
@@ -202,5 +212,14 @@ defmodule Lemieux.NativeWatchPolicyTest do
              entry.type == :tool_result and entry.payload["call_id"] == "outside" and
                inspect(entry.payload) =~ "denied by the permission rule"
            end)
+
+    stop_session(session, store)
+  end
+
+  # The test owns the store. ExUnit stops supervised sessions after the
+  # test exits, too late for their final hooks to read that transcript.
+  defp stop_session(session, store) do
+    :ok = GenServer.stop(session)
+    :ok = Memory.close(store)
   end
 end

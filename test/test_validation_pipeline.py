@@ -49,6 +49,27 @@ class ShardEvidenceTest(unittest.TestCase):
         shards = test_shards.assign(files, {files[0]: 3000, files[1]: 2000}, 2)
         self.assertEqual(shards, [[files[0]], files[1:]])
 
+    def test_plumbline_inventory_requires_one_complete_suite(self):
+        args = argparse.Namespace(history=self.directory / "history.jsonl",
+                                  output=self.directory / "cases.json")
+        rows = [dict(kind="test", file=str(ROOT / file), module="Mod", name="test name",
+                     run_id="current", status="passed") for file in self.files]
+        end = dict(kind="suite", tests=len(rows), run_id="current", times_us={"run": 10})
+        for records, error in [
+            (rows, "completed suite"),
+            ([rows[0], dict(end, tests=1)], "file inventory"),
+            ([dict(rows[0], run_id="earlier"), rows[1], end], "exactly one"),
+            ([rows[0], dict(rows[1], status="failed"), end], "non-passing"),
+        ]:
+            args.history.write_text("".join(json.dumps(row) + "\n" for row in records))
+            with self.assertRaisesRegex(ValueError, error):
+                test_shards.inventory(args)
+            self.assertFalse(args.output.exists())
+        args.history.write_text("".join(json.dumps(row) + "\n" for row in [*rows, end]))
+        test_shards.inventory(args)
+        self.assertEqual(json.loads(args.output.read_text()),
+                         [[file, "Mod", "test name", "passed"] for file in self.files])
+
     def test_exports_are_copied_only_after_evidence_is_checked(self):
         test_shards.verify(self.args)
         self.assertEqual(sorted(path.name for path in self.args.output.iterdir()),

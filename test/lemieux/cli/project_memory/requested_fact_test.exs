@@ -1,7 +1,6 @@
 defmodule Lemieux.CLI.ProjectMemory.RequestedFactTest do
-  # These controls require an explicit "unsupported" decision. Concurrent
-  # journal traffic exhausted the CLI's 500 ms budget and returned "timeout"
-  # before the evidence could be checked.
+  # The word controls enroll 18 separate workspaces. Contending for the
+  # file server during enrollment exhausted the test's minute under load.
   use ExUnit.Case, async: false
 
   alias Lemieux.CLI.ProjectMemory
@@ -62,7 +61,7 @@ defmodule Lemieux.CLI.ProjectMemory.RequestedFactTest do
 
   defp setup_project(c, project, aliases, mode) do
     path = Path.join(c.tmp_dir, "#{project.name}-#{aliases}-#{mode}")
-    context = Fixture.workspace(path, c.runtime, mode: mode)
+    context = Fixture.offline_workspace(path, c.runtime, mode: mode)
     {context, Corpus.seed(context, project, aliases)}
   end
 
@@ -74,7 +73,7 @@ defmodule Lemieux.CLI.ProjectMemory.RequestedFactTest do
 
     {context, truth} = setup_project(c, project, true, nil)
 
-    assert %{delivery: :abstain, bytes: 0} =
+    assert %{delivery: :abstain, outcome: "unsupported", bytes: 0} =
              Evaluation.trial(context, project, truth, ["flags", "firing kiln options", nil])
 
     {entry, _, _} = truth["@kiln"]
@@ -90,7 +89,9 @@ defmodule Lemieux.CLI.ProjectMemory.RequestedFactTest do
     q = ["alias", "biscuit firing", "@kiln"]
     assert %{delivery: :correct} = Evaluation.trial(context, project, truth, q)
     assert {:ok, _} = edit.(nil)
-    assert %{delivery: :miss} = Evaluation.trial(context, project, truth, q)
+
+    assert %{delivery: :miss, outcome: "unqualified"} =
+             Evaluation.trial(context, project, truth, q)
   end
 
   test "changing only the evidence changes whether a detail can be quoted", c do
@@ -123,8 +124,8 @@ defmodule Lemieux.CLI.ProjectMemory.RequestedFactTest do
       {context, truth} = setup_project(c, project, false, mode)
       trial = Evaluation.trial(context, project, truth, [label, prompt, target])
 
-      assert trial.delivery == if(target, do: :correct, else: :abstain),
-             inspect({prompt, text, trial})
+      expected = if target, do: {:correct, "selected"}, else: {:abstain, "unsupported"}
+      assert {trial.delivery, trial.outcome} == expected, inspect({mode, prompt, text, trial})
 
       unless String.starts_with?(key, "@") do
         literal = Evaluation.trial(context, project, truth, ["literal", key, key])
@@ -178,8 +179,17 @@ defmodule Lemieux.CLI.ProjectMemory.RequestedFactTest do
 
     for mode <- [nil, "off", "search", "auto"] do
       {context, truth} = setup_project(c, project, false, mode)
-      trials = Enum.map(queries, &Evaluation.trial(context, project, truth, &1))
-      assert Enum.map(trials, & &1.delivery) == [:abstain, :abstain, :abstain, :abstain, :correct]
+
+      for [id, _, target] = question <- queries do
+        trial = Evaluation.trial(context, project, truth, question)
+
+        if target do
+          assert %{delivery: :correct, outcome: "selected"} = trial
+        else
+          assert %{delivery: :abstain, bytes: 0, receipt: nil} = trial
+          assert trial.outcome in ["unsupported", "unqualified"], inspect({mode, id, trial})
+        end
+      end
     end
   end
 
@@ -209,7 +219,10 @@ defmodule Lemieux.CLI.ProjectMemory.RequestedFactTest do
       for [id, text, _] = q <- questions do
         trial = Evaluation.trial(context, project, truth, q)
 
-        assert match?(%{delivery: :abstain, bytes: 0, receipt: nil}, trial),
+        assert match?(
+                 %{delivery: :abstain, outcome: "unsupported", bytes: 0, receipt: nil},
+                 trial
+               ),
                inspect({project.name, id, text, trial})
       end
     end

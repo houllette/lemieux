@@ -1,5 +1,6 @@
 defmodule Lemieux.WritersTest do
   use ExUnit.Case, async: true
+  import LemieuxTest.GitFixture, only: [git: 2]
   import LemieuxTest.WriterFixtures
 
   alias Lemieux.Checkpoint.Git
@@ -15,6 +16,10 @@ defmodule Lemieux.WritersTest do
   alias Lemieux.Writers.Worktree
 
   @moduletag :tmp_dir
+
+  setup_all do
+    LemieuxTest.GitFixture.seed(%{"original.txt" => "original\n"})
+  end
 
   setup {LemieuxTest.WriterFixtures, :workspace}
 
@@ -549,10 +554,6 @@ defmodule Lemieux.WritersTest do
     {group, result} = ready(ctx)
 
     git(ctx.root, [
-      "-c",
-      "user.name=Fixture",
-      "-c",
-      "user.email=fixture@example.invalid",
       "commit",
       "--quiet",
       "--allow-empty",
@@ -691,10 +692,6 @@ defmodule Lemieux.WritersTest do
     git(ctx.root, ["add", ".gitignore"])
 
     git(ctx.root, [
-      "-c",
-      "user.name=Fixture",
-      "-c",
-      "user.email=fixture@example.invalid",
       "commit",
       "--quiet",
       "-m",

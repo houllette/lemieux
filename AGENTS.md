@@ -84,15 +84,18 @@ audits and dependency resolution.
 
 The [CI workflow](.github/workflows/ci.yml) also checks the oldest supported
 toolchain, Linux bubblewrap, containerized learning replay, documentation
-links, public wording and workflows. It partitions tests and coverage across
-runners. See [public readiness](.github/workflows/public-readiness.yml) for
+links, public wording and workflows. It partitions ordinary tests across
+runners. Plumbline supplies coverage and Dialyzer on every PR. Scheduled
+and requested comparisons also check coverage shards against a cold serial
+run. See [public readiness](.github/workflows/public-readiness.yml) for
 commit identity and secret scanning. Packaging and qualifying platform
 archives is a separate release step.
 
 The suite needs `python3` (its MCP and process fixtures are Python), `git`
 2.28 or newer, `make` and a `kill` executable, and it must not run as root;
-`mix test.distributed` also needs `epmd`. The ordinary suite runs one case per scheduler. Under heavy
-outside load, pass `--max-cases 4` to `mix test`.
+`mix test.distributed` also needs `epmd`. The local ordinary suite runs one
+case per scheduler up to seven at once. Under heavy outside load, pass
+`--max-cases 4` to `mix test`.
 
 | Task | Command |
 | --- | --- |

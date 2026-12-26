@@ -48,11 +48,13 @@ env:
 # those triggers.
 
 jobs:
-  # Instrumentation stays serial within each isolated runner.
+  # Plumbline already runs serial coverage. Exercise the partitioner only
+  # when comparing a rotating seed with the cold, unpartitioned run.
   coverage-shards:
     name: Coverage shard ${{ matrix.shard }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    if: ${{ github.event_name == 'schedule' || inputs.serial_comparison == true || contains(github.event.pull_request.title, '[serial CI]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -63,14 +65,13 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: coverage
           python: "true"
       - uses: ./.github/actions/test-shard
         with:
           mode: coverage
           count: "3"
           index: "${{ matrix.shard }}"
-          artifact: coverage-${{ matrix.shard }}
+          artifact: coverage-shard-${{ matrix.shard }}
 
   coverage-serial:
     name: Serial coverage comparison
@@ -85,7 +86,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: coverage
           python: "true"
       - uses: ./.github/actions/test-shard
         with:
@@ -94,31 +94,21 @@ jobs:
           index: "1"
           artifact: serial-cover-1
 
-  coverage:
-    name: Coverage threshold
+  coverage-comparison:
+    name: Compare coverage inventories
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    if: ${{ !cancelled() }}
     needs: [coverage-shards, coverage-serial]
     steps:
-      - name: Require all coverage runs
-        env:
-          SHARDS_RESULT: ${{ needs.coverage-shards.result }}
-          SERIAL_RESULT: ${{ needs.coverage-serial.result }}
-          COMPARE: ${{ github.event_name == 'schedule' || inputs.serial_comparison == true || contains(github.event.pull_request.title, '[serial CI]') }}
-        run: |
-          test "$SHARDS_RESULT" = success
-          if [ "$COMPARE" = true ]; then test "$SERIAL_RESULT" = success; fi
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: coverage
           python: "true"
       - uses: actions/download-artifact@v8
         with:
-          pattern: coverage-*
+          pattern: coverage-shard-*
           merge-multiple: true
           path: shard
       - name: Verify every shard and the case inventory
@@ -126,15 +116,12 @@ jobs:
       - name: Enforce the coverage floor and write the report
         run: mix test.coverage
       - name: Collect covered line inventory
-        if: needs.coverage-serial.result == 'success'
         run: mix run --no-start scripts/coverage_lines.exs cover partitioned-lines.json
       - uses: actions/download-artifact@v8
-        if: needs.coverage-serial.result == 'success'
         with:
           name: serial-cover-1
           path: serial-shard
       - name: Compare coverage and tests with the serial run
-        if: needs.coverage-serial.result == 'success'
         run: |
           python3 scripts/test_shards.py verify coverage 1 serial-shard serial-cover --inventory serial-tests.json
           mix run --no-start scripts/coverage_lines.exs serial-cover serial-lines.json
@@ -143,14 +130,57 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
-          name: coverage-report
+          name: partitioned-coverage-report
           path: cover/*.html
           if-no-files-found: ignore
+
+  # Keep both branch protection contexts. A missing measurement or a
+  # skipped prerequisite must fail even when no comparison was requested.
+  coverage:
+    name: Coverage threshold
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    if: ${{ !cancelled() }}
+    needs: [plumbline, coverage-comparison]
+    steps:
+      - name: Require the protected coverage measurement and any requested comparison
+        env:
+          QUALITY: ${{ needs.plumbline.result }}
+          MEASURED: ${{ needs.plumbline.outputs.coverage }}
+          FLOOR: ${{ needs.plumbline.outputs.floor }}
+          COMPARISON: ${{ needs.coverage-comparison.result }}
+          COMPARE: ${{ github.event_name == 'schedule' || inputs.serial_comparison == true || contains(github.event.pull_request.title, '[serial CI]') }}
+        run: |
+          test "$QUALITY" = success
+          [[ "$MEASURED" =~ ^[0-9]+([.][0-9]+)?$ ]] || exit 1
+          test "$FLOOR" -ge 90
+          test "${MEASURED%%.*}" -ge "$FLOOR"
+          echo "Plumbline measured $MEASURED% coverage with a $FLOOR% floor."
+          if [ "$COMPARE" = true ]; then test "$COMPARISON" = success; fi
+
+  dialyzer:
+    name: Dialyzer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    if: ${{ !cancelled() }}
+    needs: plumbline
+    steps:
+      - name: Require the protected Dialyzer result
+        env:
+          QUALITY: ${{ needs.plumbline.result }}
+          EXIT_CODE: ${{ needs.plumbline.outputs.dialyzer }}
+        run: |
+          test "$QUALITY" = success
+          test "$EXIT_CODE" = 0
 
   plumbline:
     name: Plumbline Level 5 (Type checked)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    outputs:
+      coverage: ${{ steps.quality.outputs.coverage }}
+      floor: ${{ steps.quality.outputs.floor }}
+      dialyzer: ${{ steps.quality.outputs.dialyzer }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -172,18 +202,39 @@ jobs:
       - uses: ./.github/actions/setup
         id: setup
         with:
-          cache-key: plumbline
           python: "true"
       - name: Check dependency resolution
         run: git diff --exit-code -- mix.lock
       - uses: actions/cache@v6
         with:
           path: _build/plts
-          key: plt-${{ runner.os }}-${{ steps.setup.outputs.otp-version }}-${{ steps.setup.outputs.elixir-version }}-${{ hashFiles('mix.lock') }}
+          key: plt-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup.outputs.otp-version }}-${{ steps.setup.outputs.elixir-version }}-${{ hashFiles('mix.lock') }}
           restore-keys: |
-            plt-${{ runner.os }}-${{ steps.setup.outputs.otp-version }}-${{ steps.setup.outputs.elixir-version }}-
+            plt-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup.outputs.otp-version }}-${{ steps.setup.outputs.elixir-version }}-
+      - uses: ./.github/actions/temper
+        with:
+          phase: restore
       - name: Require the protected and measured standard
-        run: mix quality
+        id: quality
+        env:
+          MIX_TEST_PARTITION: plumbline-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          history=".temper/history-$MIX_TEST_PARTITION.jsonl"
+          test ! -e "$history"
+          LEMIEUX_QUALITY_OUTPUT="$GITHUB_OUTPUT" mix quality
+          python3 scripts/test_shards.py inventory "$history" cover/cases.json
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.quality.outcome != 'skipped' }}
+        with:
+          name: coverage-report
+          path: |
+            cover/*.html
+            cover/cases.json
+          if-no-files-found: ${{ steps.quality.outcome == 'success' && 'error' || 'ignore' }}
+      - uses: ./.github/actions/temper
+        if: ${{ !cancelled() && steps.quality.outcome != 'skipped' }}
+        with:
+          phase: report
 
   static:
     name: Compile, lint and docs
@@ -195,17 +246,11 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: test
-      - name: Check for unused dependencies
-        run: mix deps.unlock --check-unused
-      - name: Compile (warnings as errors)
-        run: mix compile --warnings-as-errors
-      - name: Check formatting
-        run: mix format --check-formatted
+          cache-mode: save
+      # Plumbline checks compilation, formatting, lock entries, Credo and
+      # cycles. This stricter graph check rejects any connected reference.
       - name: Check for compile-time dependencies
         run: mix xref graph --label compile-connected --fail-above 0
-      - name: Credo
-        run: mix credo --strict
       - name: Check AGENTS.md usage rules are in sync
         run: mix usage_rules.sync --check
       - name: Docs (warnings as errors)
@@ -225,7 +270,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: test
           python: "true"
       - uses: ./.github/actions/test-shard
         with:
@@ -245,7 +289,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: test
           python: "true"
       - uses: ./.github/actions/test-shard
         with:
@@ -264,7 +307,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: test
           python: "true"
       - name: Run multi-node suite
         run: mix test.distributed
@@ -279,7 +321,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: test
           python: "true"
       - name: Install bubblewrap and allow unprivileged user namespaces
         run: |
@@ -367,7 +408,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: learning-replay
           python: "true"
       - name: Prepare the isolated replay image
         run: |
@@ -408,6 +448,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           cache-key: floor
+          cache-mode: ${{ matrix.shard == 1 && 'save' || 'restore' }}
           otp-version: "28.5.0.7"
           elixir-version: "1.19.6"
           python: "true"
@@ -449,8 +490,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-        with:
-          cache-key: security
 
       - name: Audit for retired packages
         run: mix hex.audit
@@ -471,33 +510,6 @@ jobs:
 
       - name: Check the release host resolves shared dependencies identically
         run: mix deps.drift
-
-  dialyzer:
-    name: Dialyzer
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-        id: setup
-        with:
-          cache-key: dialyzer
-
-      # PLTs are expensive to build; cache them separately so a mix.lock
-      # change doesn't force a full rebuild. mix.exs writes them to
-      # _build/plts, outside the priv tree a release would package.
-      - name: Cache PLTs
-        uses: actions/cache@v6
-        with:
-          path: _build/plts
-          key: plt-${{ runner.os }}-${{ steps.setup.outputs.otp-version }}-${{ steps.setup.outputs.elixir-version }}-${{ hashFiles('mix.lock') }}
-          restore-keys: |
-            plt-${{ runner.os }}-${{ steps.setup.outputs.otp-version }}-${{ steps.setup.outputs.elixir-version }}-
-
-      - name: Dialyzer
-        run: mix dialyzer --format github
 
   # The library as an embedding host receives it: built into a Hex package and
   # compiled as a dependency without the optional TUI. The floor row installs
@@ -525,6 +537,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           project: test/package_consumer
+          cache-mode: save
           cache-key: package-${{ matrix.otp || 'pinned' }}
           otp-version: ${{ matrix.otp }}
           elixir-version: ${{ matrix.elixir }}
@@ -556,7 +569,7 @@ jobs:
           - {example: research, path: examples/extensions/research}
           - {example: review, path: examples/extensions/review}
           - {example: security, path: examples/extensions/security}
-          - {example: systemone_compaction, path: dist/lmx}
+          - {example: systemone_compaction}
           - {example: verifier, path: examples/extensions/verifier}
     steps:
       - uses: actions/checkout@v7
@@ -564,17 +577,25 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          project: ${{ matrix.path }}
+          project: ${{ matrix.path || '.' }}
+          cache-mode: ${{ matrix.path && 'save' || 'off' }}
           cache-key: example-${{ matrix.example }}
           deps: "false"
           python: "true"
       - name: Check the example against this checkout
+        if: matrix.path
         env:
           EXAMPLE: ${{ matrix.example }}
         run: scripts/check_example.sh "$EXAMPLE"
+      - uses: ./.github/actions/external-example
+        if: ${{ !matrix.path }}
+        with:
+          example: ${{ matrix.example }}
       - name: Check passive recall against its embedded graph
         if: matrix.example == 'capture'
-        run: scripts/check_example.sh relations_memory
+        uses: ./.github/actions/external-example
+        with:
+          example: relations_memory
 
   release-host:
     name: Standalone release host
@@ -590,6 +611,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           project: dist/lmx
+          cache-mode: save
           cache-key: release-host
 
       - name: Compile release host
@@ -614,7 +636,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          cache-key: docs-links
+          cache-mode: "off"
           deps: "false"
       - name: Check relative links, anchors and links to private repositories
         run: elixir scripts/check_links.exs

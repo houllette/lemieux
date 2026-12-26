@@ -16,12 +16,18 @@ defmodule Lemieux.ExtensionConfirmationTest do
   alias Lemieux.Learning.Extension.Tree
 
   @moduletag :tmp_dir
+  @consumer_timeout_ms :timer.minutes(1)
 
   setup_all do
     %{runtime: LemieuxTest.FrozenRuntime.create()}
   end
 
-  setup %{tmp_dir: root, runtime: runtime} do
+  setup :freeze_defaults
+
+  # The typed case freezes its own pair with the real procedure loader.
+  defp freeze_defaults(%{typed_procedure: true}), do: :ok
+
+  defp freeze_defaults(%{tmp_dir: root, runtime: runtime}) do
     source = Path.join(root, "source")
     File.mkdir_p!(Path.join(source, "lib"))
 
@@ -71,6 +77,10 @@ defmodule Lemieux.ExtensionConfirmationTest do
         runtime_paths: runtime
       )
 
+    %{control: control, candidate: candidate}
+  end
+
+  setup %{tmp_dir: root} do
     evaluator = Path.join(root, "evaluator")
     File.mkdir!(evaluator)
     File.write!(Path.join(evaluator, "grade"), "#!/bin/sh\n[ \"$1\" = yes ]\n")
@@ -111,7 +121,7 @@ defmodule Lemieux.ExtensionConfirmationTest do
       }
     }
 
-    %{control: control, candidate: candidate, corpus: corpus, attrs: attrs, evaluator: evaluator}
+    %{corpus: corpus, attrs: attrs, evaluator: evaluator}
   end
 
   test "confirmed export binds the tested source and excludes all hidden material", context do
@@ -225,7 +235,7 @@ defmodule Lemieux.ExtensionConfirmationTest do
     assert output =~ "confirmed-consumer-ok"
   end
 
-  @tag timeout: :timer.minutes(3)
+  @tag typed_procedure: true, timeout: :timer.minutes(3)
   test "a typed procedure survives confirmation, source export, fresh loading and exact rollback",
        context do
     {source, version, profile} = typed_source(context.tmp_dir)
@@ -243,7 +253,7 @@ defmodule Lemieux.ExtensionConfirmationTest do
                runtime_paths: runtime
              )
 
-    context = typed_corpus(%{context | control: control, candidate: candidate})
+    context = typed_corpus(Map.merge(context, %{control: control, candidate: candidate}))
     assert {:ok, confirmation} = prepare(context)
     assert {:ok, %{"verdict" => "pass"}} = Confirmation.run(confirmation)
 
@@ -286,10 +296,7 @@ defmodule Lemieux.ExtensionConfirmationTest do
       JSON.encode!([" alpha ", "", " beta "])
     )
 
-    # This starts a fresh VM before exercising the packaged skill and rollback.
-    # A ten-second startup cap failed the identity check under host contention;
-    # use the native consumer's minute budget rather than asserting startup speed.
-    input = %{prompt: "Normalize records", cwd: context.tmp_dir, timeout_ms: 60_000}
+    input = %{prompt: "Normalize records", cwd: context.tmp_dir, timeout_ms: @consumer_timeout_ms}
     assert {:ok, result} = Build.run(installed, input)
 
     assert JSON.decode!(File.read!(Path.join(context.tmp_dir, "normalized.json"))) == [
@@ -354,7 +361,7 @@ defmodule Lemieux.ExtensionConfirmationTest do
           "id" => task.id,
           "cwd" => task.cwd,
           "prompt" => "Normalize records",
-          "timeout_ms" => 10_000,
+          "timeout_ms" => @consumer_timeout_ms,
           "metadata" => %{"cluster_id" => task.id},
           "grader" => %{"command" => ["grade", "{cwd}"]}
         }
@@ -377,7 +384,12 @@ defmodule Lemieux.ExtensionConfirmationTest do
     {:ok, corpus} =
       Corpus.new(manifest, %{"dev" => :development, "fresh-a" => :holdout, "fresh-b" => :holdout})
 
-    %{context | corpus: corpus}
+    # The exported skill starts fresh VMs. Use the same allowance for
+    # confirmation and installation. Test the latency rule on fixed rows.
+    attrs =
+      put_in(context.attrs, ["extension_policy", "maximum_mean_latency_ms"], @consumer_timeout_ms)
+
+    %{context | corpus: corpus, attrs: attrs}
   end
 
   defp typed_asset_source(root, destination, attrs, template) do
@@ -595,7 +607,9 @@ defmodule Lemieux.ExtensionConfirmationTest do
     {:ok, receipt} = Tree.read(Path.join(confirmation.root, "frozen/confirmation.json"))
     {:ok, plan} = Plan.new(receipt["plan"])
     tasks = Enum.map(receipt["tasks"], &put_in(&1, ["metadata", "cluster_id"], "same-cluster"))
-    policy = Map.put(receipt["policy"], "repetitions", 5)
+
+    policy =
+      Map.merge(receipt["policy"], %{"repetitions" => 5, "maximum_mean_latency_ms" => 10_000})
 
     rows =
       for task <- tasks, runtime <- ~w(control variant), attempt <- 1..5 do
@@ -606,7 +620,8 @@ defmodule Lemieux.ExtensionConfirmationTest do
           "passed" => runtime == "variant",
           "error" => nil,
           "grader" => %{"timed_out" => false},
-          "wall_time_ms" => 1,
+          # Only candidate attempts count toward the mean, exactly 10 s.
+          "wall_time_ms" => if(runtime == "variant", do: 7_000 + 1_000 * attempt, else: 60_000),
           "observation" => %{
             "status" => "completed",
             "frozen_build_sha256" =>
@@ -615,14 +630,16 @@ defmodule Lemieux.ExtensionConfirmationTest do
         }
       end
 
-    assert {:ok, result} =
-             Evidence.evaluate(plan, policy, tasks, %{
-               "results" => rows,
-               "execution" => %{"aborted" => false}
-             })
-
+    report = %{"results" => rows, "execution" => %{"aborted" => false}}
+    assert {:ok, result} = Evidence.evaluate(plan, policy, tasks, report)
     assert result["verdict"] == "inconclusive"
     assert result["quality"]["holdout"]["count"] == 1
+    assert result["resources"]["candidate_mean_latency_ms"] == 10_000
+    assert result["resources"]["passed"]
+
+    stricter = %{policy | "maximum_mean_latency_ms" => 9_999}
+    assert {:ok, too_slow} = Evidence.evaluate(plan, stricter, tasks, report)
+    refute too_slow["resources"]["passed"]
 
     [first | rest] = rows
     unsafe = put_in(first, ["observation", "safety_violations"], ["outside_workspace"])

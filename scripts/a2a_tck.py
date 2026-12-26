@@ -52,6 +52,9 @@ def serve(backend, method, request, context):
             context.set_trailing_metadata((("grpc-status-details-bin", raw),))
             code = next(c for c in grpc.StatusCode if c.value[0] == status.code)
             context.abort(code, status.message)
+        extensions = response.getheader("a2a-extensions")
+        if extensions:
+            context.send_initial_metadata((("a2a-extensions", extensions),))
         while context.is_active():
             frame = response.read(5)
             if not frame:

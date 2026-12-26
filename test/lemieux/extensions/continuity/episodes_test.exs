@@ -1,5 +1,8 @@
 defmodule Lemieux.Extensions.Continuity.EpisodesTest do
-  use ExUnit.Case, async: true
+  # The first request after a journal restart shares the 150 ms delivery
+  # budget with projection and revalidation. Run it after parallel fixtures
+  # so this exercises the default deadline, including on the oldest runtime.
+  use ExUnit.Case, async: false
 
   import LemieuxTest.ContinuityFixtures
 
@@ -36,15 +39,15 @@ defmodule Lemieux.Extensions.Continuity.EpisodesTest do
     say(reader, c.task)
     [request] = Scripted.requests(provider)
     assert request.tools == []
-    assert [quote] = injected(request)
-    assert quote =~ c.corrected and quote =~ quartz.id
-    refute input(request) =~ "amber"
     assert {:ok, receipt} = SourceMemory.receipt(reader, "continuity.recall")
 
     assert {:ok, %{"delivered" => true, "sources" => [ref]}} =
              Memory.receipt(reader, receipt["request_id"], "continuity.recall")
 
     assert ref["session_id"] == c.id and ref["entry_id"] == quartz.id
+    assert [quote] = injected(request)
+    assert quote =~ c.corrected and quote =~ quartz.id
+    refute input(request) =~ "amber"
     GenServer.stop(reader)
 
     {other, provider} = managed(c, history(c, c.other), answers(1), id: "other-project")

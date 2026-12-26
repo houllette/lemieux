@@ -9,21 +9,20 @@ defmodule Lemieux.CLI.TUISigtermPtyTest do
   # The child is hermetic as far as it can be: `--config none`, a home
   # directory of its own (its transcript and crash directory go there), no
   # provider keys (the suite removed them from this VM's environment, which
-  # it inherits), so it opens on the provider panel and asks no model
-  # anything. It does ask a local Ollama which models it serves, as every
-  # start does.
+  # it inherits). An explicit local model starts at an empty prompt. No
+  # prompt is submitted. Waiting for onboarding left a ready terminal
+  # running for three minutes whenever it skipped the provider picker.
   use ExUnit.Case, async: true
 
   @moduletag :tmp_dir
   @fixture Path.expand("../../fixtures/tui_sigterm.py", __DIR__)
-  @marker "Choose a model provider"
+  # The cursor styles the first letter of the hint separately.
+  @marker "say what to change"
 
   if match?({:win32, _}, :os.type()),
     do: @moduletag(skip: "pseudo-terminals are a Unix facility")
 
-  # Runs `command` on a pseudo-terminal until its screen draws the provider
-  # panel, then sends it SIGTERM: the fixture's report, and every byte the
-  # terminal received.
+  # Return the fixture's report and every byte the terminal received.
   defp on_a_terminal(dir, command, env \\ [], marker \\ @marker) do
     {json, 0} =
       System.cmd("python3", [@fixture, "180", marker | command],
@@ -54,6 +53,7 @@ defmodule Lemieux.CLI.TUISigtermPtyTest do
       {"ERL_AFLAGS",
        String.trim(System.get_env("ERL_AFLAGS", "") <> " -req_llm load_dotenv false")},
       {"LMX_CONFIG", "none"},
+      {"LMX_MODEL", "ollama:lmx-pty"},
       {"LMX_PROJECT_MCP", "0"},
       {"TERM", "xterm-256color"}
     ]
@@ -114,7 +114,7 @@ defmodule Lemieux.CLI.TUISigtermPtyTest do
        %{tmp_dir: dir} do
     {result, output} = on_a_terminal(dir, [mix(), "lmx"])
 
-    assert result["opened"], "the terminal UI never drew its provider panel: #{tail(output)}"
+    assert result["opened"], "the terminal UI never drew its prompt: #{tail(output)}"
 
     assert is_number(result["seconds"]),
            "the VM did not exit within 20 s of SIGTERM: #{tail(output)}"
@@ -130,23 +130,32 @@ defmodule Lemieux.CLI.TUISigtermPtyTest do
   end
 
   # `LMX_LOG_LEVEL` prints log lines on standard error, which is this
-  # terminal, and they drew over the frame. A process here logs every tenth
-  # of a second from before the screen opens until the VM stops: its lines
-  # before the screen show it reaches the terminal, and while the screen is
-  # up (from the panel being drawn to the screen being left) none may.
-  @probe """
+  # terminal, and they drew over the frame. Prove that the logger reaches
+  # the terminal before startup, then make one more attempt after the PTY
+  # has seen the prompt. A quiet screen alone cannot prove the probe ran.
+  @probe ~S"""
   require Logger
-  probe = fn probe -> Logger.error("lmx-log-probe"); Process.sleep(100); probe.(probe) end
-  spawn(fn -> probe.(probe) end)
+  log = fn ->
+    Logger.error("lmx-log-probe")
+    Logger.flush()
+  end
+  log.()
+  spawn(fn ->
+    path = Path.join(System.fetch_env!("HOME"), "log-request")
+    Stream.repeatedly(fn -> Process.sleep(10) end) |> Enum.find(fn _ -> File.exists?(path) end)
+    log.()
+    File.rm!(path)
+  end)
   Mix.Task.run("lmx", [])
   """
 
   @tag timeout: 240_000
   test "with LMX_LOG_LEVEL set, no log line is drawn over the screen", %{tmp_dir: dir} do
     {result, output} =
-      on_a_terminal(dir, [mix(), "run", "-e", @probe], [{"LMX_LOG_LEVEL", "debug"}])
+      on_a_terminal(dir, ["--log", mix(), "run", "-e", @probe], [{"LMX_LOG_LEVEL", "debug"}])
 
-    assert result["opened"], "the terminal UI never drew its provider panel: #{tail(output)}"
+    assert result["opened"], "the terminal UI never drew its prompt: #{tail(output)}"
+    assert result["logged"], "the log probe did not complete while the screen was open"
     {drawn, _length} = :binary.match(output, @marker)
 
     {left, _length} =

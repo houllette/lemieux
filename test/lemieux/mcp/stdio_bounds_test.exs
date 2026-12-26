@@ -48,6 +48,9 @@ defmodule Lemieux.MCP.StdioBoundsTest do
 
     assert :ok = Stdio.close(state)
     assert :ok = Stdio.close(state)
+
+    assert {:error, reason, ^state} = Stdio.notify(state, %{"id" => 1})
+    assert reason == "the MCP server cat is no longer running"
   end
 
   test "invalid stdout is counted without exporting its content" do

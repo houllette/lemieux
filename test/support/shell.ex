@@ -13,4 +13,28 @@ defmodule LemieuxTest.Shell do
   """
   @spec quoted(value :: String.t()) :: String.t()
   def quoted(value) when is_binary(value), do: "'" <> String.replace(value, "'", "'\\''") <> "'"
+
+  @doc "Wait for OS exit, even when a dead child has not yet been reaped."
+  @spec wait_for_exit(pid :: String.t(), python :: Path.t()) :: :ok | {:error, String.t()}
+  def wait_for_exit(pid, python \\ "python3") do
+    if running?(pid, python, ExUnit.configuration()[:assert_receive_timeout]),
+      do: {:error, "process #{pid} is still running"},
+      else: :ok
+  end
+
+  @doc "Check liveness without counting a zombie as a running process."
+  @spec running?(pid :: String.t()) :: boolean()
+  def running?(pid), do: running?(pid, "python3", 0)
+
+  defp running?(pid, python, timeout) do
+    fixture = Path.expand("../fixtures/wait_process.py", __DIR__)
+
+    {result, 0} =
+      System.cmd(python, [fixture, pid, Integer.to_string(timeout)], stderr_to_stdout: true)
+
+    case String.trim(result) do
+      "running" -> true
+      "exited" -> false
+    end
+  end
 end

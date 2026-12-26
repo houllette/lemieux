@@ -44,9 +44,14 @@ defmodule Lemieux.MCP.StderrCaptureTest do
         assert byte_size(info.buffer) <= 2_048
         assert info.remaining == 0
         refute inspect(info) =~ "private-value"
+
+        # A wrapper can exit before close. Its vanished port must not
+        # prevent the independent diagnostics reader from being stopped.
+        reader = Process.monitor(info.reader)
+        assert Port.close(state.port)
         assert :ok = Stdio.close(state)
         refute Process.alive?(capture)
-        refute Process.alive?(info.reader)
+        assert_receive {:DOWN, ^reader, :process, _, _}
         assert :ok = Stdio.close(state)
       end)
 
@@ -73,10 +78,10 @@ defmodule Lemieux.MCP.StderrCaptureTest do
       end)
 
     assert_receive {:capture, capture}
-    reader = :sys.get_state(capture).reader
+    reader = Process.monitor(:sys.get_state(capture).reader)
     ref = Process.monitor(capture)
     Process.exit(owner, :kill)
     assert_receive {:DOWN, ^ref, :process, ^capture, :normal}
-    refute Process.alive?(reader)
+    assert_receive {:DOWN, ^reader, :process, _, _}
   end
 end

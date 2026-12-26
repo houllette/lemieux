@@ -437,11 +437,17 @@ When there is no supported match, the planner can try the local encoder
 with one authored text span of up to 1,024 bytes. It skips transformed
 prompts, tool results, common secret patterns, project changes and
 requests for current status. It checks the final tool permissions and
-the current records. The optional lookup gets at most 100 ms inside the
-default 500 ms recall deadline. It never waits for a rebuild. A cold,
+the current records. The built-in encoder gets at most 100 ms inside
+the default 500 ms recall deadline. It never waits for a rebuild. A cold,
 offline or slow encoder leaves supported word matches available. A
 successful lookup can still be a miss. A timeout means the lookup
 ran out of time. Neither adds a quote.
+
+A host that supplies its own `:memory_encoder` factory can also set
+`:memory_probe_timeout_ms` to an integer from 1 to 5,000. Other values
+use the 100 ms default. In every case the lookup can spend at most half
+of the time left for recall. Changing the timeout for deliberate searches
+does not extend this budget.
 
 Use `/agent-memory why` to check what reached the model. It compares the
 receipt with the final recorded request, including a retry. A confirmed

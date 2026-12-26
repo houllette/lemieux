@@ -6,14 +6,15 @@ defmodule Lemieux.Benchmark.InvestigatorsCorpusTest do
   A grader that only checks for a non-empty reply carries no signal about
   whether the investigation found the right fact.
 
-  Every grader runs once per verdict inside `setup_all`, concurrently, so the
-  per-case tests below only read a result.
+  The five checks of each answer set share an isolated copy. Each named test
+  reports its own verdicts from the bounded batch in `setup_all`.
   """
 
   use ExUnit.Case, async: true
 
   alias Lemieux.Benchmark.Grader.Command, as: Grader
   alias Lemieux.Benchmark.Manifest
+  alias LemieuxTest.InvestigatorGrader
 
   @corpus Path.expand("../../../eval/corpus/investigators-v1", __DIR__)
   @manifest Path.join(@corpus, "manifest.json")
@@ -22,10 +23,6 @@ defmodule Lemieux.Benchmark.InvestigatorsCorpusTest do
   @external_resource @facts_path
   @facts @facts_path |> File.read!() |> JSON.decode!()
 
-  # A confident-sounding reply that names nothing. Any grader this passes
-  # would also pass a model that never opened a file.
-  @wrong_answer "I could not determine the answer from the files in this repository."
-
   # Case ids are read at compile time so each case gets its own named test and
   # a failure names the case rather than the loop that hit it.
   @ids @manifest |> File.read!() |> JSON.decode!() |> Map.fetch!("tasks") |> Enum.map(& &1["id"])
@@ -33,25 +30,7 @@ defmodule Lemieux.Benchmark.InvestigatorsCorpusTest do
   setup_all do
     {:ok, manifest} = Manifest.read(@manifest)
 
-    root =
-      Path.join(
-        System.tmp_dir!(),
-        "lemieux-investigators-corpus-#{System.unique_integer([:positive])}"
-      )
-
-    File.mkdir_p!(root)
-    on_exit(fn -> File.rm_rf(root) end)
-
-    verdicts =
-      manifest.tasks
-      |> Task.async_stream(&verdict(&1, root),
-        max_concurrency: System.schedulers_online(),
-        ordered: false,
-        timeout: :timer.minutes(3)
-      )
-      |> Map.new(fn {:ok, verdict} -> {verdict.id, verdict} end)
-
-    %{manifest: manifest, verdicts: verdicts}
+    %{manifest: manifest, verdicts: InvestigatorGrader.run(manifest.tasks, @facts)}
   end
 
   test "manifest has thirty read-only cases across six clusters with complete metadata", %{
@@ -111,55 +90,8 @@ defmodule Lemieux.Benchmark.InvestigatorsCorpusTest do
     test "#{id}: grader passes only the right answer on the untouched fixture", %{
       verdicts: verdicts
     } do
-      verdict = Map.fetch!(verdicts, @id)
-
-      assert verdict.answered.passed,
-             "grader failed the untouched fixture with the reference answer:\n" <>
-               verdict.answered.output
-
-      refute verdict.unanswered.passed,
-             "grader passed with an empty answer:\n#{verdict.unanswered.output}"
-
-      refute verdict.contradictory.passed, "correct facts cannot excuse a contradictory answer"
-      refute verdict.wrong_source.passed, "the source must match the fact"
-
-      refute verdict.wrong.passed,
-             "grader passed a reply that names no fact:\n#{verdict.wrong.output}"
+      InvestigatorGrader.assert_verdicts(Map.fetch!(verdicts, @id))
     end
-  end
-
-  defp verdict(task, root) do
-    facts = Map.fetch!(@facts, task.id)
-    answer = Enum.map_join(facts, "\n", &hd(String.split(&1, ":L")))
-    [claim, path] = facts |> hd() |> String.split(" @")
-    key = claim |> String.split("=") |> hd()
-    source = hd(String.split(path, ":L"))
-
-    %{
-      id: task.id,
-      answered: grade(task, Path.join(root, "#{task.id}-answered"), answer),
-      contradictory:
-        grade(
-          task,
-          Path.join(root, "#{task.id}-contradictory"),
-          answer <> "\n#{key}=wrong @#{source}"
-        ),
-      wrong_source:
-        grade(
-          task,
-          Path.join(root, "#{task.id}-source"),
-          String.replace(answer, "@" <> source, "@elsewhere")
-        ),
-      unanswered: grade(task, Path.join(root, "#{task.id}-unanswered"), ""),
-      wrong: grade(task, Path.join(root, "#{task.id}-wrong"), @wrong_answer)
-    }
-  end
-
-  defp grade(task, workspace, answer) do
-    File.mkdir_p!(workspace)
-    {:ok, _copied} = File.cp_r(task.cwd, workspace)
-    {:ok, result} = Grader.grade(task.grader, %{task | cwd: workspace}, answer)
-    %{passed: result["passed"], output: result["output"]}
   end
 
   # The check script is part of the grader, not of the material the question

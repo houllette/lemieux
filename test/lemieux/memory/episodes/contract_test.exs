@@ -185,6 +185,92 @@ defmodule Lemieux.Memory.Episodes.ContractTest do
         assert [_] = search(reader)
       end
 
+      test "a literal prefix cannot invent a shorter name on update or recovery", c do
+        source = decision("Yorkshire freight", 0)
+        {:ok, rev} = Episodes.put(c.writer, @attrs, [source])
+        {:ok, first} = Episodes.summarize(c.writer, rev, %{text: "York", generator: "excerpt"})
+        assert {:ok, []} = Episodes.search(c.reader, %{text: "York"})
+        assert {:ok, [pin]} = Episodes.search(c.reader, %{text: "Yorkshire freight"})
+
+        {:ok, second} =
+          Episodes.summarize(c.writer, rev, %{
+            text: "coastal road",
+            generator: "label",
+            previous: first
+          })
+
+        assert {:ok, [^pin]} = Episodes.search(c.reader, %{text: "coastal road"})
+
+        {:ok, _} =
+          Episodes.summarize(c.writer, rev, %{
+            text: "York",
+            generator: "excerpt",
+            previous: second
+          })
+
+        reader = reopen(c)
+        assert {:ok, []} = Episodes.search(reader, %{text: "York"})
+        assert {:ok, []} = Episodes.search(reader, %{text: "coastal road"})
+        assert {:ok, [^pin]} = Episodes.search(reader, %{text: "Yorkshire freight"})
+      end
+
+      test "a prefix of any source cannot attach a partial word to a sibling span", c do
+        sources = [decision("Stansted delivery", 1), decision("County pass for Yorkshire", 2)]
+        assert {:ok, rev} = Episodes.put(c.writer, @attrs, sources)
+        assert {:ok, [county]} = Episodes.search(c.reader, %{text: "Yorkshire"})
+
+        assert {:ok, first} =
+                 Episodes.summarize(c.writer, rev, %{text: "road trip", generator: "label"})
+
+        assert {:ok, [_, _]} = Episodes.search(c.reader, %{text: "road trip"})
+
+        assert {:ok, shortened} =
+                 Episodes.summarize(c.writer, rev, %{
+                   previous: first,
+                   text: "County pass for York",
+                   generator: "excerpt"
+                 })
+
+        assert {:ok, []} = Episodes.search(c.reader, %{text: "York"})
+        assert {:ok, []} = Episodes.search(c.reader, %{text: "County York"}, mode: :automatic)
+        assert {:ok, [^county]} = Episodes.search(c.reader, %{text: "County pass"})
+        reader = reopen(c)
+        assert {:ok, []} = Episodes.search(reader, %{text: "York"})
+        assert {:ok, []} = Episodes.search(reader, %{text: "Stansted York"}, mode: :automatic)
+        assert {:ok, [^county]} = Episodes.search(reader, %{text: "County pass"})
+
+        assert {:ok, _} =
+                 Episodes.summarize(reader, rev, %{
+                   previous: shortened,
+                   text: "ticket office",
+                   generator: "label"
+                 })
+
+        assert {:ok, [_, _]} = Episodes.search(reader, %{text: "ticket office"})
+        assert {:ok, []} = Episodes.search(reader, %{text: "road trip"})
+      end
+
+      test "changing one hint preserves shared terms and unrelated source postings", c do
+        {:ok, a} = Episodes.put(c.writer, %{id: "east"}, [decision("pale blue", 0)])
+        {:ok, b} = Episodes.put(c.writer, %{id: "west"}, [decision("amber", 1)])
+        attrs = %{text: "harbour", generator: "alias"}
+        {:ok, digest} = Episodes.summarize(c.writer, a, attrs)
+        {:ok, _} = Episodes.summarize(c.writer, b, attrs)
+        assert {:ok, [_, _]} = Episodes.search(c.reader, %{text: "harbour"})
+
+        assert {:ok, _} =
+                 Episodes.summarize(
+                   c.writer,
+                   a,
+                   Map.merge(attrs, %{text: "ridge", previous: digest})
+                 )
+
+        reader = reopen(c)
+        assert {:ok, [%{"episode_id" => "west"}]} = Episodes.search(reader, %{text: "harbour"})
+        assert {:ok, [%{"episode_id" => "east"}]} = Episodes.search(reader, %{text: "ridge"})
+        assert {:ok, [%{"episode_id" => "east"}]} = Episodes.search(reader, %{text: "blue"})
+      end
+
       test "a hint is versioned separately, requires every contributor and never becomes a quote",
            c do
         assert {:ok, rev} =

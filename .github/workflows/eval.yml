@@ -32,8 +32,6 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup
-        with:
-          cache-key: offline-eval
 
       - name: Run deterministic evaluation
         env:

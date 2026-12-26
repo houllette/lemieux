@@ -108,6 +108,17 @@ defmodule Lemieux.Environment.Local do
   def credentials(%__MODULE__{credentials: policy}), do: policy
   def credentials(_state), do: :inherit
 
+  # A process can exit between Port.info/1 and Port.close/1. Close directly
+  # so a concurrent exit cannot interrupt the rest of the caller's cleanup.
+  @doc false
+  @spec close_port(port :: port()) :: :ok
+  def close_port(port) when is_port(port) do
+    Port.close(port)
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
   @doc """
   The bash this machine runs commands under, or `:error` when there is none
   to use.

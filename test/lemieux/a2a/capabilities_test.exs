@@ -1,7 +1,7 @@
 defmodule Lemieux.A2A.CapabilitiesTest do
   use ExUnit.Case, async: true
 
-  alias Lemieux.A2A.{Card, Handler, JSONRPC, Message, Push, Server}
+  alias Lemieux.A2A.{Card, GRPC, Handler, JSONRPC, Message, Push, REST, Server}
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store.JSONL
 
@@ -86,6 +86,100 @@ defmodule Lemieux.A2A.CapabilitiesTest do
 
     assert call(service, :send_message, params)["result"]["task"]["status"]["state"] ==
              "TASK_STATE_COMPLETED"
+  end
+
+  test "the response and message handler agree on active extensions, once in declaration order",
+       %{tmp_dir: dir} do
+    parent = self()
+    second = "urn:example:notes:1"
+
+    opts =
+      mount(dir,
+        extensions: [%{"uri" => @ext}, %{"uri" => second}, %{"uri" => "urn:inactive"}],
+        prepare_message: fn _, context ->
+          send(parent, {:active, context.extensions})
+          {:prompt, "go"}
+        end
+      )
+
+    fields = [
+      {"a2a-version", "1.0"},
+      {"A2A-Extensions", " #{second}, ,urn:unrecognized, "},
+      {"a2a-extensions", "#{@ext}, #{second}"}
+    ]
+
+    assert Handler.service_options(fields)[:extensions] == [second, "urn:unrecognized", @ext]
+    params = %{"message" => Message.new("go")}
+    body = JSONRPC.request(:send_message, params, 1) |> JSONRPC.encode()
+    assert {200, headers, %{"result" => %{"task" => task}}} = Handler.http(body, fields, opts)
+    assert_receive {:active, [@ext, ^second]}
+    assert headers["a2a-extensions"] == "#{@ext}, #{second}"
+    assert task["status"]["state"] == "TASK_STATE_COMPLETED"
+
+    # A retry is a new negotiation even when it reads an existing result.
+    retry = [{"a2a-version", "1.0"}, {"a2a-extensions", second}]
+
+    assert {200, headers, %{"task" => ^task}} =
+             REST.dispatch("POST", "/message:send", JSON.encode!(params), retry, opts)
+
+    assert headers["a2a-extensions"] == second
+    assert :sys.get_state(opts[:server]).admitted == 8
+
+    assert {:error, "InvalidParams", _} =
+             Server.request(:list_tasks, %{}, Keyword.put(opts, :extensions, :invalid))
+
+    assert {:ok, %{"totalSize" => 1}} = Server.list_tasks(%{}, opts)
+  end
+
+  test "stream headers acknowledge activation without changing frames, errors or public discovery",
+       %{tmp_dir: dir} do
+    opts =
+      mount(dir,
+        extensions: [%{"uri" => @ext, "required" => true}],
+        prepare_message: fn _, _ -> {:message, Message.agent("direct")} end
+      )
+
+    params = %{"message" => Message.new("hello")}
+    body = JSONRPC.request(:send_streaming_message, params, 2) |> JSONRPC.encode()
+    fields = %{"a2a-version" => "1.0", "a2a-extensions" => @ext}
+
+    assert {200, headers, %{"result" => first}} = Handler.http(body, fields, opts)
+    assert headers == %{"content-type" => "text/event-stream", "a2a-extensions" => @ext}
+    assert [%{"message" => reply}] = Enum.to_list(Handler.responses(first, opts))
+    assert Message.text(reply) == "direct"
+
+    assert {200, ^headers, ^first} =
+             REST.dispatch("POST", "/message:stream", JSON.encode!(params), fields, opts)
+
+    assert {200, error_headers, %{"error" => %{"code" => -32_008}}} =
+             Handler.http(body, %{fields | "a2a-extensions" => "urn:other"}, opts)
+
+    refute Map.has_key?(error_headers, "a2a-extensions")
+    assert {404, missing, _} = REST.dispatch("GET", "/tasks/missing", nil, fields, opts)
+    refute Map.has_key?(missing, "a2a-extensions")
+    assert {200, public, _} = REST.discovery(fields, opts)
+    refute Map.has_key?(public, "a2a-extensions")
+  end
+
+  test "gRPC exposes initial metadata on request and preserves the default return shape", %{
+    tmp_dir: dir
+  } do
+    opts = mount(dir, extensions: [%{"uri" => @ext}])
+    fields = %{"a2a-version" => "1.0", "a2a-extensions" => "urn:other, #{@ext}"}
+    assert {:ok, page} = GRPC.dispatch("ListTasks", %{}, fields, opts)
+    opts = Keyword.put(opts, :return_metadata, true)
+
+    assert {:ok, ^page, %{"a2a-extensions" => @ext} = metadata} =
+             GRPC.dispatch("ListTasks", %{}, fields, opts)
+
+    assert {:ok, bytes, ^metadata} = GRPC.handle("ListTasks", "", fields, opts)
+    assert {:ok, ^page} = GRPC.decode(:list_tasks, :output, bytes)
+
+    assert {:ok, ^page, empty} =
+             GRPC.dispatch("ListTasks", %{}, %{fields | "a2a-extensions" => "urn:other"}, opts)
+
+    assert empty == %{}
+    assert {:error, %{"code" => 5}} = GRPC.dispatch("GetTask", %{"id" => "x"}, fields, opts)
   end
 
   test "extended card is resolved only for the authenticated caller", %{tmp_dir: dir} do

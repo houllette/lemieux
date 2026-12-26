@@ -240,10 +240,8 @@ defmodule Lemieux.Subagent.LifecycleTest do
     {:ok, group_ref} =
       Subagent.spawn_many(parent, requests,
         max_cost_usd: 1.0,
-        # Generous, and never reached: only the hanging child has a short
-        # deadline, so a group deadline this long costs nothing while leaving
-        # a child that is merely slow — this suite runs a case per scheduler
-        # at once — room to finish rather than being recorded as a timeout.
+        # Only the hanging child has a short deadline. Give the group time
+        # to finish its other children even when several cases share a CPU.
         timeout: 5_000,
         cancel_grace_ms: 100,
         providers: providers

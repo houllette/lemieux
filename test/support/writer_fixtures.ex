@@ -11,24 +11,8 @@ defmodule LemieuxTest.WriterFixtures do
   alias Lemieux.Writers.Worktree
 
   @spec workspace(context :: map()) :: map()
-  def workspace(%{tmp_dir: dir}) do
-    root = Path.join(dir, "repo")
-    File.mkdir_p!(root)
-    git(root, ["init", "--quiet"])
-    File.write!(Path.join(root, "original.txt"), "original\n")
-    git(root, ["add", "original.txt"])
-
-    git(root, [
-      "-c",
-      "user.name=Fixture",
-      "-c",
-      "user.email=fixture@example.invalid",
-      "commit",
-      "--quiet",
-      "-m",
-      "fixture"
-    ])
-
+  def workspace(%{tmp_dir: dir} = ctx) do
+    root = LemieuxTest.GitFixture.checkout(ctx, "repo")
     runtime = :"writers_test_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: runtime})
     store = JSONL.new(Path.join(dir, "sessions"))
@@ -108,9 +92,4 @@ defmodule LemieuxTest.WriterFixtures do
   @spec report(summary :: String.t()) :: String.t()
   def report(summary),
     do: JSON.encode!(%{"summary" => summary, "critical_findings" => [], "uncertainties" => []})
-
-  @spec git(cwd :: Path.t(), args :: [String.t()]) :: {binary(), 0}
-  def git(cwd, args) do
-    assert {_output, 0} = System.cmd("git", args, cd: cwd, stderr_to_stdout: true)
-  end
 end

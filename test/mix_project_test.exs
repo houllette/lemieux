@@ -1,6 +1,14 @@
 defmodule Lemieux.MixProjectTest do
   use ExUnit.Case, async: true
 
+  # These inputs are read at runtime, outside Mix's module dependency graph.
+  @external_resource ".formatter.exs"
+  @external_resource ".github/workflows/ci.yml"
+  @external_resource "VERSION"
+  @external_resource "mix.exs"
+  @external_resource "scripts/check_lock_drift.exs"
+  @external_resource "scripts/test_shards.py"
+
   @moduletag :tmp_dir
 
   test "the package version matches the standalone release version" do
@@ -65,9 +73,24 @@ defmodule Lemieux.MixProjectTest do
     quality? = Version.match?(System.version(), "~> 1.20")
     check = if quality?, do: "cmd mix quality", else: "cmd mix test.cover"
 
-    for gate <- [:precommit, :ci] do
-      assert check in aliases[gate],
-             "#{gate} must check the coverage suite separately from ordinary tests"
+    for gate <- [:precommit, :"precommit.full", :ci] do
+      commands = aliases[gate]
+      assert Enum.count(commands, &(&1 == "test --warnings-as-errors --raise")) == 1
+      assert Enum.filter(commands, &(&1 in ["cmd mix quality", "cmd mix test.cover"])) == [check]
+
+      for command <- ["dialyzer", "credo --strict", "deps.unlock --check-unused"] do
+        assert command in commands == not quality?
+      end
+
+      assert "format" in commands == (gate != :ci)
+      assert "format --check-formatted" in commands == (gate == :ci and not quality?)
+
+      host = for "cmd --cd dist/lmx " <> command <- commands, do: command
+
+      assert Enum.filter(host, &String.ends_with?(&1, " --warnings-as-errors")) == [
+               "env MIX_ENV=test mix compile --warnings-as-errors",
+               "env MIX_ENV=test mix test --warnings-as-errors"
+             ]
     end
 
     assert ["plumbline.ci", verify] = aliases[:quality]
@@ -87,9 +110,11 @@ defmodule Lemieux.MixProjectTest do
   end
 
   if Version.match?(System.version(), "~> 1.20") do
-    Code.require_file("scripts/quality.exs")
+    @quality_script "scripts/quality.exs"
+    @external_resource @quality_script
+    Code.require_file(@quality_script)
 
-    test "a passing run must measure and protect the complete Level 5 plan" do
+    test "only a complete protected measurement can supply CI results", %{tmp_dir: dir} do
       plan = Plumbline.Plan.current()
       checks = Map.new(Plumbline.Plan.executions(plan), &{&1.id, %{exit_code: 0}})
       policy = Plumbline.Lock.policy(plan, :type_checked)
@@ -109,7 +134,7 @@ defmodule Lemieux.MixProjectTest do
         advisories: []
       }
 
-      assert :ok = Lemieux.Quality.verify!(report)
+      output = Path.join(dir, "step-output")
 
       for change <- [
             %{measured: :documented},
@@ -118,6 +143,7 @@ defmodule Lemieux.MixProjectTest do
             %{floor: 89},
             %{coverage: nil},
             %{coverage: 89.99},
+            %{observations: Map.put(checks, "dialyzer", %{exit_code: 1})},
             %{api: %{status: :changed}},
             %{behavior: %{status: :unprotected}},
             %{observations: Map.delete(checks, "reach.check")},
@@ -125,8 +151,15 @@ defmodule Lemieux.MixProjectTest do
             %{advisories: ["doctor"]},
             %{failures: ["api"]}
           ] do
-        assert_raise Mix.Error, fn -> Lemieux.Quality.verify!(Map.merge(report, change)) end
+        assert_raise Mix.Error, fn ->
+          Lemieux.Quality.verify!(Map.merge(report, change), output)
+        end
+
+        refute File.exists?(output)
       end
+
+      assert :ok = Lemieux.Quality.verify!(report, output)
+      assert File.read!(output) == "coverage=91.4\nfloor=90\ndialyzer=0\n"
     end
   end
 

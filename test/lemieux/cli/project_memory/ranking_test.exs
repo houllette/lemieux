@@ -12,7 +12,7 @@ defmodule Lemieux.CLI.ProjectMemory.RankingTest do
   alias Lemieux.Memory.Episodes.Query
 
   @moduletag :tmp_dir
-  setup :setup_index
+  setup :setup_search
 
   test "a semantic winner in either store beats a weaker result in the other with one query", c do
     seed(c, 2, 2)
@@ -176,7 +176,7 @@ defmodule Lemieux.CLI.ProjectMemory.RankingTest do
     seed(c, 1, 1)
     other = Path.join(c.tmp_dir, "second")
     File.mkdir!(other)
-    foreign = setup_index(%{tmp_dir: other})
+    foreign = setup_search(%{tmp_dir: other})
     seed(foreign, 1, 1)
     assert {:ok, 2} = Index.reconcile(c.encoder)
     grant = ProjectMemory.decisions(foreign.policy)

@@ -101,7 +101,7 @@ defmodule Lemieux.Memory.EpisodeBackgroundTest do
         assert report.unknown_costs == 1
         assert report.reasons == %{cancelled: 2, capacity: 1}
         assert report.reserved.cost_micros == 60
-        refute_receive {:started, _}, 30
+        refute_received {:started, _}
       end
 
       test "withdrawal while running invalidates completion and a queued copy", c do
@@ -115,7 +115,7 @@ defmodule Lemieux.Memory.EpisodeBackgroundTest do
         :ok = EpisodeQueue.drain(queue)
         assert :miss = EpisodeQueue.lookup(EpisodeQueue.cache(queue), job)
         assert %{calls: 1, unknown_costs: 1, reasons: %{stale: 2}} = EpisodeQueue.report(queue)
-        refute_receive {:started, _}, 30
+        refute_received {:started, _}
       end
 
       test "a rotated grant cannot publish an old completion", c do
@@ -243,7 +243,7 @@ defmodule Lemieux.Memory.EpisodeBackgroundTest do
     {:ok, _} = EpisodeQueue.submit(queue, job, %{@budget | tokens: 1})
     :ok = EpisodeQueue.drain(queue)
     assert %{calls: 0, unknown_costs: 0, reasons: %{budget: 1}} = EpisodeQueue.report(queue)
-    refute_receive :encoded, 30
+    refute_received :encoded
   end
 
   defp queue(c, opts \\ []) do

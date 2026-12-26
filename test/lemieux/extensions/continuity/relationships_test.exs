@@ -7,9 +7,8 @@ defmodule Lemieux.Extensions.Continuity.RelationshipsTest do
   alias Lemieux.Memory.Episodes
   alias Lemieux.Providers.Scripted
 
-  @moduletag :tmp_dir
   @query %{subject: "Queue", relation: :lineage}
-  setup :setup_host
+  setup :setup_memory_host
 
   setup c do
     server = start_supervised!({Episodes.Local, scope: c.scope})
@@ -110,7 +109,7 @@ defmodule Lemieux.Extensions.Continuity.RelationshipsTest do
                relationships: callback
              )
 
-    refute_receive :exposed, 20
+    refute_received :exposed
   end
 
   test "one planner owns delivery and the budget, including a withdrawal on the next turn", c do
@@ -258,6 +257,7 @@ defmodule Lemieux.Extensions.Continuity.RelationshipsTest do
       Keyword.merge(
         [
           authorize: fn id -> {:ok, id, "v1", nil} end,
+          timeout_ms: 5_000,
           focus: fn _, _ -> {:episodes, @query} end,
           episodes: [mode: mode, reader: fn _ -> {:ok, c.history} end, relationships: callback]
         ],

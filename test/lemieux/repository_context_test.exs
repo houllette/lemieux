@@ -287,25 +287,31 @@ defmodule Lemieux.RepositoryContextTest do
     refute result.metadata["fallback"]
   end
 
-  test "exact symbol matches rank before heavily referenced substring matches", %{
-    context: ctx,
-    root: root
-  } do
-    text = String.duplicate("hello\n", 112)
-    File.write!(Path.join(root, "a.ex"), text)
+  defmodule SymbolSource do
+    def stream_file(text, _cwd, "a.ex"), do: {:ok, [text]}
+  end
 
-    records =
-      [item(text, %{symbol: "hello"}), item(text, %{symbol: "hello_extra", line: 2})] ++
-        Enum.map(3..112, &item(text, %{kind: "reference", symbol: "hello_extra", line: &1}))
+  test "exact symbol matches rank before heavily referenced substring matches", %{context: ctx} do
+    # Keep the real index, source verification and distinct incoming edges.
+    # Resolving the same local path for every edge can exhaust the query
+    # budget before ranking runs on a busy filesystem.
+    text =
+      "def hello, do: :ok\ndef hello_extra, do: :ok\n" <> String.duplicate("hello_extra()\n", 110)
 
-    assert {:ok, result} =
-             RepositoryContext.run(
-               tool(records, max_results: 1),
-               %{"operation" => "map", "query" => "hello"},
-               ctx
-             )
+    ctx = %{ctx | environment: {SymbolSource, text}}
+    exact = item(text, %{symbol: "hello"})
+    popular = %{exact | symbol: "hello_extra", line: 2}
+    references = for line <- 3..112, do: %{popular | kind: "reference", line: line}
+    index = tool([exact, popular | references], max_results: 1)
 
-    assert [%{"symbol" => "hello"}] = result.structured_content["items"]
+    # Popularity must break a tie, but must not defeat an exact match.
+    for {query, winner} <- [{"hell", "hello_extra"}, {"hello", "hello"}] do
+      assert {:ok, result} =
+               RepositoryContext.run(index, %{"operation" => "map", "query" => query}, ctx)
+
+      assert %{"items" => [%{"kind" => "definition", "symbol" => ^winner}]} =
+               result.structured_content
+    end
   end
 
   test "references in another repository do not promote an unrelated same-named definition", %{
