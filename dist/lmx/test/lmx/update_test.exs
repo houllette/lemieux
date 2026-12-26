@@ -555,4 +555,322 @@ defmodule Lmx.UpdateTest do
                root: root
              )
   end
+
+  @tag :tmp_dir
+  test "discards 302 redirect bodies during download and enforces the byte cap across hops",
+       %{tmp_dir: tmp} = keys do
+    info = %{@info | "target" => Lmx.Release.target()}
+    archive = Path.join(tmp, "redirect-fixture.tar.gz")
+
+    :ok =
+      :erl_tar.create(
+        to_charlist(archive),
+        [
+          {~c"releases/10.2.0/release.json", JSON.encode!(Map.drop(info, ["sha256"]))},
+          {~c"bin/lmx", "fixture code: never execute"}
+        ],
+        [:compressed]
+      )
+
+    bytes = File.read!(archive)
+    info = %{info | "sha256" => :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)}
+    signed_offer = offer(info, keys.private)
+    redirect_html = "<html><body>You are being redirected to the release asset.</body></html>"
+    archive_path = "/houllette/lemieux/releases/download/v10.2.0/lmx_#{info["target"]}.tar.gz"
+    owner = self()
+
+    port =
+      start_http_server(
+        %{
+          archive_path => {302, [{"Location", "/cdn/archive.tar.gz"}], redirect_html},
+          "/cdn/archive.tar.gz" => {200, [{"Content-Type", "application/octet-stream"}], bytes}
+        },
+        owner
+      )
+
+    get = fn url, opts ->
+      uri = URI.parse(url)
+      Req.get("http://127.0.0.1:#{port}#{uri.path}", opts)
+    end
+
+    home = Path.join(tmp, "home")
+
+    assert {:ok, staged} = Update.stage(signed_offer, home: home, get: get, public_key: keys.key)
+    assert staged.info == info
+    assert_receive {:http_path, ^archive_path}
+    assert_receive {:http_path, "/cdn/archive.tar.gz"}
+
+    # The combined 302 HTML + 200 tarball exceeds max_download even though each
+    # response alone fits: redirect hops must not reset the download cap.
+    capped_home = Path.join(tmp, "capped")
+    assert byte_size(redirect_html) > 20
+
+    assert {:error, :download_failed} =
+             Update.stage(signed_offer,
+               home: capped_home,
+               get: get,
+               public_key: keys.key,
+               max_download: byte_size(bytes) + 10
+             )
+
+    assert Path.wildcard(Path.join(capped_home, "versions/*")) == []
+  end
+
+  @tag :tmp_dir
+  test "rejects https to http redirect downgrades for metadata and archive downloads",
+       %{tmp_dir: tmp} = keys do
+    info = %{@info | "target" => Lmx.Release.target()}
+    owner = self()
+    archive_path = "/houllette/lemieux/releases/download/v10.2.0/lmx_#{info["target"]}.tar.gz"
+    manifest_path = "/houllette/lemieux/releases/latest/download/update.json"
+
+    port =
+      start_http_server(
+        %{
+          archive_path =>
+            {302, [{"Location", "http://127.0.0.1/downgraded.tar.gz"}], "<html>redirect</html>"},
+          manifest_path =>
+            {302, [{"Location", "http://example.invalid/update.json"}], "<html>redirect</html>"}
+        },
+        owner
+      )
+
+    get = fn url, opts ->
+      uri = URI.parse(url)
+      send(owner, {:requested_url, url})
+      Req.get("http://127.0.0.1:#{port}#{uri.path}", opts)
+    end
+
+    assert {:error, :download_failed} =
+             Update.stage(offer(info, keys.private),
+               home: tmp,
+               get: get,
+               public_key: keys.key
+             )
+
+    assert_receive {:requested_url,
+                    "https://github.com/houllette/lemieux/releases/download/v10.2.0/lmx_" <> _}
+
+    refute_receive {:requested_url, "http://" <> _}, 100
+    assert Path.wildcard(Path.join(tmp, "versions/*")) == []
+
+    assert {:error, :update_unavailable} = Update.check(get: get, public_key: keys.key)
+    assert_receive {:requested_url, @latest}
+    refute_receive {:requested_url, "http://" <> _}, 100
+  end
+
+  @tag :tmp_dir
+  @tag :unix
+  test "lease retries when a transient update lock clears shortly after start", %{tmp_dir: tmp} do
+    lock = Path.join(tmp, ".update-lock")
+    File.write!(lock, System.pid())
+
+    releaser =
+      Task.async(fn ->
+        Process.sleep(80)
+        File.rm!(lock)
+      end)
+
+    lease = Update.lease(home: tmp, lease_file: nil, wait_ms: 2_000, poll_ms: 20)
+    Task.await(releaser)
+
+    assert is_binary(lease)
+    assert File.read!(lease) == System.pid()
+    assert :ok = Update.release_lease(lease)
+    refute File.exists?(lease)
+
+    transferred = Path.join(tmp, "transferred-lease")
+    File.write!(transferred, "1")
+    File.write!(lock, System.pid())
+
+    releaser =
+      Task.async(fn ->
+        Process.sleep(60)
+        File.rm!(lock)
+      end)
+
+    assert Update.lease(home: tmp, lease_file: transferred, wait_ms: 2_000, poll_ms: 20) == nil
+    Task.await(releaser)
+    assert File.read!(transferred) == System.pid()
+
+    File.write!(lock, System.pid())
+
+    assert_raise RuntimeError,
+                 ~r/cannot register CLI launch: \{:error, :update_in_progress\}/,
+                 fn ->
+                   Update.lease(home: tmp, lease_file: nil, wait_ms: 40, poll_ms: 10)
+                 end
+
+    File.rm!(lock)
+  end
+
+  defmodule PreCommitFailHandler do
+    @moduledoc false
+
+    def set_unpacked(rel_path, []) do
+      version = rel_path |> to_string() |> Path.dirname() |> Path.basename()
+      {:ok, to_charlist(version)}
+    end
+
+    def check_install_release(_new), do: {:ok, ~c"old", []}
+
+    def install_release(_new) do
+      marker = Process.get(:lmx_test_marker)
+      send(self(), {:install_release_called, is_binary(marker) and File.exists?(marker)})
+      {:error, {:old_processes, __MODULE__}}
+    end
+  end
+
+  @tag :tmp_dir
+  @tag :unix
+  test "hot activation cleans up its failure marker and falls back to restart on pre-commit refusal",
+       %{tmp_dir: tmp} do
+    {root, directory, next_info, payload} = hot_fixture(Path.join(tmp, "precommit"))
+    home = Path.join(tmp, "precommit")
+    tui = start_supervised!({Agent, fn -> %{user_state: %{session: nil}} end})
+    marker = Path.join([home, "failed-updates", next_info["build_id"]])
+    Process.put(:lmx_test_marker, marker)
+
+    assert {:ok, :restart} =
+             Update.activate(%{directory: directory, info: next_info, payload: payload}, tui,
+               home: home,
+               root: root,
+               extensions?: false,
+               release_handler: PreCommitFailHandler,
+               generate_config: fn _root, _vsn -> :ok end
+             )
+
+    assert_received {:install_release_called, true}
+    refute File.exists?(marker)
+    assert {:ok, ^directory} = File.read_link(Path.join(home, "current"))
+
+    # A marker creation error also falls back cleanly to restart without calling install_release.
+    blocked_home = Path.join(tmp, "marker_blocked")
+    {blocked_root, blocked_dir, blocked_info, blocked_payload} = hot_fixture(blocked_home)
+    File.write!(Path.join(blocked_home, "failed-updates"), "blocks mkdir_p")
+
+    assert {:ok, :restart} =
+             Update.activate(
+               %{directory: blocked_dir, info: blocked_info, payload: blocked_payload},
+               tui,
+               home: blocked_home,
+               root: blocked_root,
+               extensions?: false,
+               release_handler: PreCommitFailHandler,
+               generate_config: fn _root, _vsn -> :ok end
+             )
+
+    refute_received {:install_release_called, _}
+    assert {:ok, ^blocked_dir} = File.read_link(Path.join(blocked_home, "current"))
+  end
+
+  defp hot_fixture(home) do
+    current_version = Lemieux.version()
+    next_version = @info["version"]
+    root = Path.join(home, "root")
+    File.mkdir_p!(Path.join(root, "lib"))
+    File.mkdir_p!(Path.join([root, "releases", current_version]))
+
+    current_info = %{@info | "version" => current_version}
+
+    File.write!(
+      Path.join([root, "releases", current_version, "release.json"]),
+      JSON.encode!(Map.drop(current_info, ["sha256"]))
+    )
+
+    next_info = %{
+      @info
+      | "build_id" => String.duplicate("c", 64),
+        "upgrade_from" => [
+          %{"version" => current_version, "build_id" => current_info["build_id"]}
+        ]
+    }
+
+    directory = Path.join([home, "versions", "#{next_version}-cccccccccccc"])
+    File.mkdir_p!(Path.join([directory, "lib", "lemieux-#{next_version}"]))
+    File.mkdir_p!(Path.join([directory, "lib", "lmx-#{next_version}"]))
+    File.mkdir_p!(Path.join([directory, "releases", next_version]))
+    File.write!(Path.join([directory, "releases", next_version, "lmx.rel"]), "{release}.\n")
+
+    File.write!(
+      Path.join([directory, "releases", next_version, "release.json"]),
+      JSON.encode!(Map.drop(next_info, ["sha256"]))
+    )
+
+    File.ln_s!(root, Path.join(home, "current"))
+    {:ok, payload} = Lmx.Update.Payload.fingerprint(directory)
+    {root, directory, next_info, payload}
+  end
+
+  defp start_http_server(responses, owner) do
+    {:ok, listen} =
+      :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+
+    {:ok, port} = :inet.port(listen)
+    server = spawn(fn -> accept_loop(listen, responses, owner) end)
+
+    on_exit(fn ->
+      :gen_tcp.close(listen)
+      Process.exit(server, :shutdown)
+    end)
+
+    port
+  end
+
+  defp accept_loop(listen, responses, owner) do
+    case :gen_tcp.accept(listen) do
+      {:ok, socket} ->
+        spawn(fn -> handle_connection(socket, responses, owner) end)
+        accept_loop(listen, responses, owner)
+
+      {:error, _closed} ->
+        :ok
+    end
+  end
+
+  defp handle_connection(socket, responses, owner) do
+    case read_request_path(socket, "") do
+      {:ok, path} ->
+        send(owner, {:http_path, path})
+        {status, headers, body} = Map.get(responses, path, {404, [], "not found"})
+
+        head = [
+          "HTTP/1.1 #{status} #{status_text(status)}\r\n",
+          Enum.map(headers, fn {k, v} -> "#{k}: #{v}\r\n" end),
+          "Content-Length: #{byte_size(body)}\r\n",
+          "Connection: close\r\n\r\n"
+        ]
+
+        _ = :gen_tcp.send(socket, [head, body])
+
+      :error ->
+        :ok
+    end
+  after
+    :gen_tcp.close(socket)
+  end
+
+  defp read_request_path(socket, buffer) do
+    if String.contains?(buffer, "\r\n\r\n") do
+      parse_request_path(buffer)
+    else
+      case :gen_tcp.recv(socket, 0, 5_000) do
+        {:ok, chunk} -> read_request_path(socket, buffer <> chunk)
+        {:error, _} -> :error
+      end
+    end
+  end
+
+  defp parse_request_path(buffer) do
+    with [request_line | _] <- String.split(buffer, "\r\n", parts: 2),
+         [_method, path | _] <- String.split(request_line, " ") do
+      {:ok, path}
+    else
+      _ -> :error
+    end
+  end
+
+  defp status_text(200), do: "OK"
+  defp status_text(302), do: "Found"
+  defp status_text(404), do: "Not Found"
 end

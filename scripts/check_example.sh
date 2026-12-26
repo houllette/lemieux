@@ -26,6 +26,7 @@ for name in "$@"; do
     scratch=""
     nif_cache=""
     lock_backup=""
+    had_lock=false
     repo=""
     case "$name" in
       systemone_compaction)
@@ -45,14 +46,19 @@ for name in "$@"; do
     # shellcheck disable=SC2317,SC2329
     cleanup() {
       if [ -n "$lock_backup" ]; then
-        if [ "$had_lock" = true ]; then cp "$lock_backup" mix.lock; else rm -f mix.lock; fi
+        if [ "$had_lock" = true ] && [ -f "$lock_backup" ]; then
+          cp "$lock_backup" mix.lock
+        elif [ "$had_lock" != true ]; then
+          rm -f mix.lock
+        fi
         rm -f "$lock_backup"
+        lock_backup=""
       fi
-      if [ -n "$scratch" ]; then rm -rf "$scratch"; fi
-      if [ -n "$nif_cache" ]; then rm -rf "$nif_cache"; fi
-      if [ -n "$source_dir" ]; then rm -rf "$source_dir"; fi
+      if [ -n "$scratch" ]; then rm -rf "$scratch"; scratch=""; fi
+      if [ -n "$nif_cache" ]; then rm -rf "$nif_cache"; nif_cache=""; fi
+      if [ -n "$source_dir" ]; then rm -rf "$source_dir"; source_dir=""; fi
     }
-    trap cleanup EXIT
+    trap cleanup EXIT HUP INT TERM
 
     if [ -n "$repo" ]; then
       source_dir=$(mktemp -d "${TMPDIR:-/tmp}/lemieux-${repo}.XXXXXXXX")

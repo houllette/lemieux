@@ -18,7 +18,7 @@ itself, with no vendor CLI behind it, and `lmx` is built on its public API.
 ## Contents
 
 - [What makes it different](#what-makes-it-different)
-- [New in 1.5](#new-in-15)
+- [New in 1.6](#new-in-16)
 - [Also included](#also-included)
 - [Install](#install)
 - [Quickstart](#quickstart)
@@ -64,23 +64,27 @@ from:
   into the library. [First embedded agent](docs/first-embedded-agent.md) runs
   a complete session without an API key.
 
-## New in 1.5
+## New in 1.6
 
-- **GPT-6.3 Astra.** Select `/provider openai`, `/model gpt-6.3-astra`
-  and `/effort persistent` to keep reasoning across tool calls.
-  [Persistent reasoning](docs/providers.md#persistent-reasoning-with-gpt-63-astra)
-  is opt-in and can use more tokens.
-- **Session memory.** New interactive sessions can save and recall cited
-  decisions. Use `--agent-memory off` to disable it. Headless runs keep
-  memory off by default. [Search and review](docs/agent-memory.md#search-by-topic)
-  explains how to find a decision.
-- **Extension packages.** Inspect the built-in catalog with
-  `lmx extension catalog`, [install a pinned package](docs/extension-packages.md)
-  and check it with `lmx extension doctor`.
-- **Codex Pooler.** [Connect to your pool](docs/providers.md#use-codex-pooler)
-  to discover models and stream tool calls.
+- **Lower memory with concurrent sessions.** Idle sessions and memory stores
+  shrink their heaps after a minute (`hibernate_after: :infinity` opts out),
+  queued turns copy only when a worker slot opens, and large transcripts read
+  in chunks ([running many sessions](docs/embedding.md#running-many-sessions)).
+- **Searchable MCP prompt picker and terminal polish.** Open `/prompts` to
+  search MCP prompts and fill arguments before submitting
+  ([prompts and resources](docs/mcp.md#prompts-and-resources)). The
+  [terminal UI](docs/terminal-ui.md) shows the running shell command, keeps
+  scrollback steady, and keeps partial costs and cumulative tokens visible.
+- **Full auto sibling access and new model routes.**
+  [Full auto](docs/configuration.md#permissions) can read, search and edit
+  sibling projects under the starting directory's parent while an explicit
+  sandbox keeps its boundary (`auto` remains workspace-only). Select
+  [Baseten and configured OpenAI-compatible models](docs/configuration.md#baseten-and-openai-compatible-chat)
+  from the terminal pickers.
+- **A2A 1.0.1.** Adds HTTP+JSON and gRPC alongside JSON-RPC, signed agent
+  cards, tenant-aware discovery and push notifications ([A2A](docs/a2a.md)).
 
-[Updating from 1.4.0](docs/releases.md#upgrading-from-140-to-150) requires
+[Updating from 1.5.0](docs/releases.md#upgrading-from-150-to-160) requires
 a restart on every platform. Save drafts, restart and resume with `lmx -c`.
 See the [changelog](CHANGELOG.md) for the full list of changes.
 

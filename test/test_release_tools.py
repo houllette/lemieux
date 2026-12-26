@@ -344,6 +344,41 @@ class ReleaseToolsTest(unittest.TestCase):
             self.assertEqual((home / "args").read_bytes(), b"two lines\nsecond\0$(never execute)\0\0")
             self.assertEqual(list((home / "running").iterdir()), [])
 
+    def test_launcher_reclaims_stale_lock_and_checks_owner_portably(self):
+        if os.name == "nt":
+            self.skipTest("Unix launch protocol")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "bin").mkdir()
+            home = root / "home"
+            home.mkdir()
+            shutil.copy2(ROOT / "dist/lmx/priv/launcher.sh", root / "bin/lmx")
+            (root / "bin/lmx").chmod(0o755)
+            release = root / "bin/lmx-release"
+            release.write_text('#!/bin/sh\nset -eu\ncat "$LMX_LEASE_FILE" > "$LMX_INSTALL_HOME/booted"\n')
+            release.chmod(0o755)
+
+            dead = subprocess.Popen([sys.executable, "-c", "pass"])
+            dead.wait()
+            lock = home / ".update-lock"
+            lock.write_text(str(dead.pid))
+
+            env = dict(os.environ, LMX_INSTALL_HOME=str(home))
+            result = subprocess.run([str(root / "bin/lmx")], env=env, capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((home / "booted").is_file())
+            self.assertFalse(lock.exists())
+            self.assertFalse((home / ".update-lock.recovery").exists())
+
+            # Non-writable directory owned by the current user fails immediately with the owner message.
+            home.chmod(0o500)
+            try:
+                ro = subprocess.run([str(root / "bin/lmx")], env=env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(ro.returncode, 1)
+                self.assertIn("is not writable; lmx records each launch there", ro.stderr)
+            finally:
+                home.chmod(0o700)
+
     def test_launcher_restarts_current_release_only_with_a_receipt(self):
         import os
         import shutil

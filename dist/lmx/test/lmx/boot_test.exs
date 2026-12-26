@@ -60,6 +60,51 @@ defmodule Lmx.BootTest do
     assert Lmx.Boot.report("lmx: fallback path", :lmx_boot_test_no_such_device) == :ok
   end
 
+  @tag :tmp_dir
+  @tag :unix
+  test "a lease failure becomes a failure status and a message instead of escaping", %{
+    tmp_dir: dir
+  } do
+    File.write!(Path.join(dir, ".update-lock"), System.pid())
+    test = self()
+
+    stderr =
+      capture_io(:stderr, fn ->
+        assert Lmx.Boot.run(
+                 ["--version"],
+                 fn _argv ->
+                   send(test, :runner_called)
+                   0
+                 end,
+                 lease: fn ->
+                   Lmx.Update.lease(home: dir, lease_file: nil, wait_ms: 40, poll_ms: 10)
+                 end,
+                 release_lease: fn _lease -> send(test, :release_called) end
+               ) == 1
+      end)
+
+    assert stderr =~ "lmx crashed: cannot register CLI launch"
+    refute_received :runner_called
+    refute_received :release_called
+  end
+
+  test "a leased run releases its lease even when the command crashes" do
+    test = self()
+
+    stderr =
+      capture_io(:stderr, fn ->
+        assert Lmx.Boot.run(
+                 [],
+                 fn _argv -> raise "boom" end,
+                 lease: fn -> "/tmp/test-lease" end,
+                 release_lease: fn lease -> send(test, {:released, lease}) end
+               ) == 1
+      end)
+
+    assert stderr =~ "lmx crashed: boom"
+    assert_received {:released, "/tmp/test-lease"}
+  end
+
   # SIGTERM used to stop the VM outright: the turn was never recorded as
   # cancelled, and the agent's running command outlived lmx.
   @tag :tmp_dir

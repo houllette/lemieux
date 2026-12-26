@@ -539,10 +539,10 @@ class DownloadTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            with patch.object(installer.urllib.request, "urlopen", side_effect=serving(70_000)):
+            with patch.object(installer._OPENER, "open", side_effect=serving(70_000)):
                 with self.assertRaisesRegex(ValueError, "lmx_linux.tar.gz stalled: no data for 30 seconds"):
                     installer.download("https://example.invalid/lmx_linux.tar.gz", root / "stalled")
-            with patch.object(installer.urllib.request, "urlopen", side_effect=serving()):
+            with patch.object(installer._OPENER, "open", side_effect=serving()):
                 with self.assertRaisesRegex(ValueError, "SHA256SUMS is larger than 100,000 bytes"):
                     installer.download("https://example.invalid/SHA256SUMS", root / "large", 100_000)
                 # 200,000 bytes arrive in four reads. At 700 seconds a read the
@@ -557,10 +557,107 @@ class DownloadTest(unittest.TestCase):
                 self.assertEqual((root / "steady").stat().st_size, 200_000)
             missing = installer.urllib.error.HTTPError("https://example.invalid/SHA256SUMS.sig", 404, "Not Found",
                                                        {}, io.BytesIO(b"Not Found"))
-            with patch.object(installer.urllib.request, "urlopen", side_effect=missing):
+            with patch.object(installer._OPENER, "open", side_effect=missing):
                 with self.assertRaisesRegex(ValueError, "unsigned release"):
                     installer.download("https://example.invalid/SHA256SUMS.sig", root / "sig", 1_000,
                                        missing="refusing to install an unsigned release")
+
+    def test_redirects_require_https_and_never_downgrade(self):
+        import email.message
+        import urllib.response
+
+        routes = {
+            "https://github.com/houllette/lemieux/releases/latest/download/asset":
+                (302, b"<html>redirect</html>", "https://objects.githubusercontent.com/asset"),
+            "https://objects.githubusercontent.com/asset":
+                (200, b"https-asset-bytes", None),
+            "https://github.com/houllette/lemieux/releases/latest/download/downgrade":
+                (302, b"<html>downgrade</html>", "http://example.invalid/asset"),
+            "https://github.com/houllette/lemieux/releases/latest/download/downgrade-loopback":
+                (302, b"<html>downgrade</html>", "http://127.0.0.1/asset"),
+            "https://github.com/houllette/lemieux/releases/latest/download/ftp":
+                (302, b"<html>ftp</html>", "ftp://example.invalid/asset"),
+            "http://127.0.0.1:9999/loopback":
+                (302, b"<html>local</html>", "/payload"),
+            "http://127.0.0.1:9999/payload":
+                (200, b"verified-bytes", None),
+            "http://127.0.0.1:9999/escape":
+                (302, b"<html>escape</html>", "http://example.invalid/payload"),
+        }
+        seen = []
+
+        def serve(req):
+            seen.append(req.full_url)
+            status, body, location = routes[req.full_url]
+            headers = email.message.Message()
+            if location is not None:
+                headers["Location"] = location
+            response = urllib.response.addinfourl(io.BytesIO(body), headers, req.full_url, code=status)
+            response.msg = "Found" if status == 302 else "OK"
+            return response
+
+        class StubHTTPHandler(installer.urllib.request.HTTPHandler):
+            def http_open(self, req):
+                return serve(req)
+
+        class StubHTTPSHandler(installer.urllib.request.HTTPSHandler):
+            def https_open(self, req):
+                return serve(req)
+
+        # Subclassing HTTPHandler/HTTPSHandler replaces the real network handlers
+        # while exercising the real OpenerDirector + HTTPErrorProcessor + _HTTPSRedirectHandler chain.
+        opener = installer.urllib.request.build_opener(
+            StubHTTPHandler, StubHTTPSHandler, installer._HTTPSRedirectHandler
+        )
+        with tempfile.TemporaryDirectory() as directory, patch.object(installer, "_OPENER", opener):
+            root = Path(directory)
+
+            https_out = root / "https-asset"
+            installer.download("https://github.com/houllette/lemieux/releases/latest/download/asset", https_out)
+            self.assertEqual(https_out.read_bytes(), b"https-asset-bytes")
+
+            local_out = root / "loopback-asset"
+            installer.download("http://127.0.0.1:9999/loopback", local_out)
+            self.assertEqual(local_out.read_bytes(), b"verified-bytes")
+
+            seen.clear()
+            for name, url in (
+                ("downgrade", "https://github.com/houllette/lemieux/releases/latest/download/downgrade"),
+                ("downgrade-loopback", "https://github.com/houllette/lemieux/releases/latest/download/downgrade-loopback"),
+                ("ftp", "https://github.com/houllette/lemieux/releases/latest/download/ftp"),
+                ("escape", "http://127.0.0.1:9999/escape"),
+            ):
+                with self.subTest(case=name), self.assertRaisesRegex(ValueError, "refused non-HTTPS redirect"):
+                    installer.download(url, root / name)
+            self.assertEqual(
+                seen,
+                [
+                    "https://github.com/houllette/lemieux/releases/latest/download/downgrade",
+                    "https://github.com/houllette/lemieux/releases/latest/download/downgrade-loopback",
+                    "https://github.com/houllette/lemieux/releases/latest/download/ftp",
+                    "http://127.0.0.1:9999/escape",
+                ],
+            )
+
+    def test_reclaim_ignores_lock_removed_mid_recovery(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            lock = home / ".update-lock"
+            recovery = home / ".update-lock.recovery"
+            dead = subprocess.Popen([sys.executable, "-c", "pass"])
+            dead.wait()
+            lock.write_text(str(dead.pid))
+
+            real_kill = os.kill
+
+            def kill_and_unlink(pid, sig):
+                lock.unlink()
+                return real_kill(pid, sig)
+
+            with patch.object(installer.os, "kill", side_effect=kill_and_unlink):
+                installer.reclaim(lock, recovery)
+            self.assertFalse(lock.exists())
+            self.assertFalse(recovery.exists())
 
 
 if __name__ == "__main__":

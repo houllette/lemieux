@@ -651,12 +651,12 @@ jobs:
       # above bundles (0.11.0) rather than the runner image's, which is
       # older, reports differently and changes when the image does. Same
       # digest as above: bump both together. Locally:
-      #   docker run --rm --entrypoint shellcheck -v "$PWD:/repo:ro" -w /repo IMAGE scripts/*.sh
+      #   docker run --rm --entrypoint shellcheck -v "$PWD:/repo:ro" -w /repo IMAGE scripts/*.sh dist/lmx/priv/launcher.sh
       - name: Lint shell scripts
         run: >-
           docker run --rm --entrypoint shellcheck -v "$PWD:/repo:ro" -w /repo
           rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
-          scripts/*.sh
+          scripts/*.sh dist/lmx/priv/launcher.sh
 
       # The Linux release build checks every download against a checksum it
       # pins. Catch a .tool-versions bump that lacks one now, not at the tag.

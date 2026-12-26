@@ -125,7 +125,7 @@ outside load, pass `--max-cases 4` to `mix test`.
 | Check Markdown links the way GitHub renders them | `elixir scripts/check_links.exs` |
 | Check for private names and launch-state wording | `scripts/check_public_text.sh` |
 | Check the static Linux build pins this toolchain | `scripts/build-static-otp.sh --check-pins` |
-| Lint shell scripts with CI's ShellCheck (needs Docker) | `docker run --rm --entrypoint shellcheck -v "$PWD:/repo:ro" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 scripts/*.sh` |
+| Lint shell scripts with CI's ShellCheck (needs Docker) | `docker run --rm --entrypoint shellcheck -v "$PWD:/repo:ro" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 scripts/*.sh dist/lmx/priv/launcher.sh` |
 | Build the native `lmx` binary | `cd dist/lmx && LMX_TARGET=TARGET MIX_ENV=prod mix release --overwrite` |
 | Test the release host | `cd dist/lmx && mix test --warnings-as-errors` |
 | Refresh AGENTS.md usage rules | `mix usage_rules.sync --yes` |
@@ -299,8 +299,8 @@ Release signing keys:
   jobs that run the suite or the release helpers. `release.yml` calls
   `erlef/setup-beam` directly and restores no Mix cache, so a release artifact
   never starts from a cache another branch could have written, and its Linux
-  job builds its own static Erlang/OTP in a container; `eval.yml` also calls
-  `erlef/setup-beam` directly. Jobs that need no BEAM set up only what they
+  job builds its own static Erlang/OTP in a container; `eval.yml` uses
+  `./.github/actions/setup`. Jobs that need no BEAM set up only what they
   use (Docker for Lint workflows, a pinned gitleaks for
   the secret scan). Every job has a `timeout-minutes`. CI and Public readiness
   run on every push to main and every pull request, with no path filters; job

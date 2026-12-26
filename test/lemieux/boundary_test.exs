@@ -27,14 +27,20 @@ defmodule Lemieux.BoundaryTest do
     ~r/^Lemieux\.CLI(\.|$)/,
     ~r/^Lemieux\.TUI(\.|$)/,
     ~r/^Lemieux\.Conversation(\.|$)/,
-    ~r/^Lemieux\.Terminal$/,
-    ~r/^Lemieux\.Clipboard$/,
-    ~r/^Lemieux\.Extension\.CLI$/,
+    ~r/^Lemieux\.AccountUsage(\.|$)/,
+    ~r/^Lemieux\.Terminal(\.|$)/,
+    ~r/^Lemieux\.Clipboard(\.|$)/,
+    ~r/^Lemieux\.Extension\.CLI(\.|$)/,
     ~r/^Mix\.Tasks\./
   ]
 
   # The offline self-improvement toolchain. It reads what the loop records
   # and produces files a host chooses to apply; the loop never calls it.
+  # `Lemieux.Contract` and `Lemieux.Evidence` are not here: although their
+  # direct Elixir APIs are marked experimental, they are pure digest and
+  # run-evidence data modules with no learning dependencies, and core modules
+  # (`Lemieux.Session`, `Lemieux.Session.Audit`, `Lemieux.Session.Setup`,
+  # `Lemieux.Harness.Snapshot`) use them directly to record session evidence.
   @learning [
     ~r/^Lemieux\.Learning(\.|$)/,
     ~r/^Lemieux\.Benchmark(\.|$)/,
@@ -42,12 +48,13 @@ defmodule Lemieux.BoundaryTest do
     ~r/^Lemieux\.Asset(\.|$)/,
     ~r/^Lemieux\.Feedback(\.|$)/,
     ~r/^Lemieux\.Reflection(\.|$)/,
-    ~r/^Lemieux\.Extension\.Profile$/
+    ~r/^Lemieux\.Extension\.Profile(\.|$)/
   ]
 
   # Opt-in extras that ship in the library: the shipped extensions, a vendor
-  # gateway, a compatibility table, a pool sizer, the agent-to-agent protocol,
-  # the Elixir evaluator, and the runnable-agent behaviour.
+  # gateway, embeddings, a compatibility table, a pool sizer, the
+  # agent-to-agent protocol, the Elixir evaluator, research checks, and the
+  # runnable-agent behaviour.
   # `Lemieux.OpenTelemetry` is not here: it is a facade over an adapter
   # behaviour with no dependency of its own, and the loop calls it to carry
   # trace context, so it is core. `Lemieux.Extension` and `Lemieux.Harness`
@@ -55,14 +62,16 @@ defmodule Lemieux.BoundaryTest do
   # loop's own facade reads the struct, so they are core.
   @extras [
     ~r/^Lemieux\.Extensions(\.|$)/,
-    ~r/^Lemieux\.Ixway$/,
+    ~r/^Lemieux\.Ixway(\.|$)/,
     ~r/^Lemieux\.CodexPooler(\.|$)/,
+    ~r/^Lemieux\.Embeddings(\.|$)/,
     ~r/^Lemieux\.Memory(\.|$)/,
-    ~r/^Lemieux\.ModelCatalog$/,
-    ~r/^Lemieux\.ProviderPool$/,
+    ~r/^Lemieux\.ModelCatalog(\.|$)/,
+    ~r/^Lemieux\.ProviderPool(\.|$)/,
     ~r/^Lemieux\.A2A(\.|$)/,
     ~r/^Lemieux\.Eval(\.|$)/,
-    ~r/^Lemieux\.Tools\.Eval$/,
+    ~r/^Lemieux\.Tools\.Eval(\.|$)/,
+    ~r/^Lemieux\.Tools\.ResearchCheck(\.|$)/,
     ~r/^Lemieux\.Agent(\.|$)/,
     ~r/^Lemieux\.Jobs(\.|$)/,
     ~r/^Lemieux\.Writers(\.|$)/
