@@ -324,24 +324,49 @@ defmodule Lemieux.Environment.Local.ExCmd do
   end
 
   defp start_process(args, env, cwd, session) do
-    with {:ok, process} <-
-           Elixir.ExCmd.Process.start_link(args,
-             cd: cwd,
-             env: env,
-             stderr: :redirect_to_stdout
-           ) do
-      # The same call as `ExCmd.Process.os_pid/1`, acting as a startup barrier:
-      # `start_link` returns before `handle_continue` opens its helper. The server
-      # message is sent directly because upstream specifies an integer return but
-      # currently returns `{:ok, pid}`, and the wrapper's spec makes Dialyzer erase the
-      # real tuple branch below.
-      os_pid = GenServer.call(process.pid, :os_pid, :infinity)
-      {:ok, process, group_pid(session, process, os_pid)}
+    case Elixir.ExCmd.Process.start_link(args,
+           cd: cwd,
+           env: env,
+           stderr: :redirect_to_stdout
+         ) do
+      {:ok, process} ->
+        resolve_started_process(process, session)
+
+      {:error, reason} ->
+        {:error, reason}
     end
   rescue
     error -> {:error, Exception.message(error)}
   catch
     kind, reason -> {:error, Exception.format(kind, reason, __STACKTRACE__)}
+  end
+
+  defp resolve_started_process(process, session) do
+    # The same call as `ExCmd.Process.os_pid/1`, acting as a startup barrier:
+    # `start_link` returns before `handle_continue` opens its helper. The server
+    # message is sent directly because upstream specifies an integer return but
+    # currently returns `{:ok, pid}`, and the wrapper's spec makes Dialyzer erase the
+    # real tuple branch below.
+    os_pid = GenServer.call(process.pid, :os_pid, :infinity)
+    {:ok, process, group_pid(session, process, os_pid)}
+  rescue
+    error ->
+      stop_started_process(process)
+      {:error, Exception.message(error)}
+  catch
+    kind, reason ->
+      stop_started_process(process)
+      {:error, Exception.format(kind, reason, __STACKTRACE__)}
+  end
+
+  defp stop_started_process(process) do
+    _result = await_shutdown(process)
+
+    if Process.alive?(process.pid) do
+      Process.exit(process.pid, :kill)
+    end
+
+    :ok
   end
 
   # ExCmd reports the command's pid. Its per-command GenServer owns the one

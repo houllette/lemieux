@@ -627,5 +627,47 @@ defmodule Lemieux.TUI.TranscriptSelectionTest do
 
       assert screen(state) =~ "newest"
     end
+
+    test "row_cache survives Transcript.splice for untouched rows and clears on hydrate and clear" do
+      kept_row = {:model, "untouched line"}
+      removed_row = {:tool_output, "call_1", :first, :ok, "old preview"}
+      new_row = {:tool_output, "call_1", :first, :ok, "new preview"}
+
+      state =
+        sized(tui(lines: [removed_row, kept_row]))
+        |> put_in([Access.key!(:terminal), :row_cache], %{
+          width: 78,
+          theme: TUI.Theme.dark(),
+          rows: %{removed_row => [:old_cached], kept_row => [:kept_cached]}
+        })
+
+      spliced = TUI.Transcript.splice(state, [], [removed_row], [new_row], [kept_row])
+      assert spliced.terminal.row_cache.rows == %{kept_row => [:kept_cached]}
+
+      cleared = TUI.Lifecycle.cleared(spliced)
+      assert cleared.terminal.row_cache == nil
+
+      session = fake_session(snapshot("01HYDRATE"))
+
+      details = %{
+        session: session,
+        snapshot: snapshot("01HYDRATE"),
+        models: [],
+        providers: [],
+        model_metadata: %{},
+        efforts: [],
+        mcp: []
+      }
+
+      hydrated =
+        TUI.SessionHydration.hydrate(spliced, details, %{
+          view: %{width: 78, theme: TUI.Theme.dark(), renderers: TUI.Renderer.builtin()},
+          history_limit: 50,
+          empty_tools: TUI.Setup.no_tools(nil),
+          idle_turn: TUI.Turn.idle_turn()
+        })
+
+      assert hydrated.terminal.row_cache == nil
+    end
   end
 end

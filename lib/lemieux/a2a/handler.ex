@@ -180,14 +180,30 @@ defmodule Lemieux.A2A.Handler do
         &Map.put(&1, "returnImmediately", true)
       )
 
-    perform(:send_message, params, Keyword.put(opts, :stream, self()))
+    result = perform(:send_message, params, Keyword.put(opts, :stream, self()))
+    maybe_end_interrupted_stream(result)
+    result
   end
 
   defp streaming(:subscribe_to_task, params, opts) do
+    if is_binary(params["id"]), do: flush_end_stream(params["id"])
+
     # The operation already returns the initial snapshot. Repeating its
     # status would close a fresh subscription to an interrupted task.
     perform(:subscribe_to_task, params, Keyword.merge(opts, stream: self(), snapshot: true))
   end
+
+  defp maybe_end_interrupted_stream({:ok, %{"task" => %{"id" => id} = json}, _metadata}) do
+    case Task.from_json(json) do
+      {:ok, task} ->
+        if Task.interrupted?(task), do: send(self(), {:a2a, id, :end_stream})
+
+      _invalid ->
+        :ok
+    end
+  end
+
+  defp maybe_end_interrupted_stream(_result), do: :ok
 
   @doc """
   Enumerates a raw StreamResponse and its subsequent updates on the process
@@ -226,9 +242,12 @@ defmodule Lemieux.A2A.Handler do
 
   defp next_event(%Task{id: id} = task, timeout, stage) do
     receive do
+      {:a2a, ^id, :end_stream} ->
+        {:halt, :closed}
+
       {:a2a, ^id, {:status, updated} = event} ->
         status = SSE.response(task, event)
-        close = Task.terminal?(updated) or updated.state == :input_required
+        close = not Task.active?(updated)
         {finish_artifact(task, stage, close) ++ [status], if(close, do: :closed, else: stage)}
 
       {:a2a, ^id, {:delta, text}} ->
@@ -251,8 +270,18 @@ defmodule Lemieux.A2A.Handler do
   client disconnects. Takes the options `dispatch/2` takes.
   """
   @spec close_stream(id :: String.t(), opts :: keyword()) :: tuple()
-  def close_stream(id, opts),
-    do: Server.request(:unsubscribe, %{"id" => id}, Keyword.put(opts, :stream, self()))
+  def close_stream(id, opts) do
+    flush_end_stream(id)
+    Server.request(:unsubscribe, %{"id" => id}, Keyword.put(opts, :stream, self()))
+  end
+
+  defp flush_end_stream(id) do
+    receive do
+      {:a2a, ^id, :end_stream} -> flush_end_stream(id)
+    after
+      0 -> :ok
+    end
+  end
 
   defp perform(operation, params, opts) do
     with {:ok, result, active} <- Server.request_with_extensions(operation, params, opts),

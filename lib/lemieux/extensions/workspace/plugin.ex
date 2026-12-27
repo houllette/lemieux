@@ -257,19 +257,12 @@ defmodule Lemieux.Extensions.Workspace.Plugin do
     end
   end
 
-  # `Lemieux.MCP.Config` reads files, and a file is what an inline object is
-  # the contents of; routing it through one keeps a single definition of
-  # what an entry means rather than a second parser here.
+  # Parse inline `mcpServers` in memory through `Lemieux.MCP.Config` so a
+  # single parser defines what an entry means without writing inline server
+  # configuration to a temporary file.
   defp inline_mcp(paths, servers) do
-    path =
-      Path.join(System.tmp_dir!(), "lmx-plugin-mcp-#{System.unique_integer([:positive])}.json")
-
-    try do
-      File.write!(path, JSON.encode!(%{"mcpServers" => servers}))
-      mcp_file(paths, path, :required)
-    after
-      File.rm(path)
-    end
+    parsed = Lemieux.MCP.Config.parse(%{"mcpServers" => servers})
+    {:ok, Enum.map(parsed, &substitute(&1, paths)), []}
   end
 
   # `hooks/hooks.json`, or the manifest's `hooks` — a path to such a file or

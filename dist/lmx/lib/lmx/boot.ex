@@ -106,14 +106,12 @@ defmodule Lmx.Boot do
     :ok = hold_exit_for_signals()
     :ok = stop_on_sigterm()
     :ok = watch_launcher(System.get_env("LMX_LAUNCHER_PID"))
-    lease = Lmx.Update.lease()
 
     status =
-      try do
-        run(argv, &Lmx.CLI.run/1)
-      after
-        Lmx.Update.release_lease(lease)
-      end
+      run(argv, &Lmx.CLI.run/1,
+        lease: &Lmx.Update.lease/0,
+        release_lease: &Lmx.Update.release_lease/1
+      )
 
     finish(status)
   end
@@ -198,12 +196,19 @@ defmodule Lmx.Boot do
   Runs `runner` on `argv` and returns an OS exit status, whatever happens.
 
   Split from `main/0`, which halts, so the translation can be tested without
-  taking the test VM down.
+  taking the test VM down. When `:lease` is given, it is acquired inside the
+  same rescue boundary and released with `:release_lease` after `runner`
+  returns or fails, so lease errors become status 1 instead of escaping
+  `main/0`.
   """
-  @spec run(argv :: [String.t()], runner :: ([String.t()] -> non_neg_integer())) ::
-          non_neg_integer()
-  def run(argv, runner) when is_list(argv) and is_function(runner, 1) do
-    runner.(argv)
+  @spec run(
+          argv :: [String.t()],
+          runner :: ([String.t()] -> non_neg_integer()),
+          opts :: keyword()
+        ) :: non_neg_integer()
+  def run(argv, runner, opts \\ [])
+      when is_list(argv) and is_function(runner, 1) and is_list(opts) do
+    execute(argv, runner, opts)
   rescue
     error ->
       report("lmx crashed: " <> Exception.message(error))
@@ -216,6 +221,23 @@ defmodule Lmx.Boot do
     :throw, value ->
       report("lmx stopped on an uncaught throw: " <> inspect(value))
       1
+  end
+
+  defp execute(argv, runner, opts) do
+    case Keyword.fetch(opts, :lease) do
+      {:ok, acquire} ->
+        release = Keyword.get(opts, :release_lease, &Lmx.Update.release_lease/1)
+        lease = acquire.()
+
+        try do
+          runner.(argv)
+        after
+          release.(lease)
+        end
+
+      :error ->
+        runner.(argv)
+    end
   end
 
   @doc """

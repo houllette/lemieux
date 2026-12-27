@@ -370,12 +370,15 @@ defmodule Lemieux.Session.Accounting do
 
   defp known_spend(entries) do
     Enum.reduce_while(entries, 0.0, fn
-      %Entry{type: :tool_result, payload: payload}, total ->
-        case get_in(payload, ["cost", "usd"]) do
-          cost when is_number(cost) and cost >= 0 -> {:cont, total + cost}
-          nil -> {:cont, total}
-          _invalid -> {:halt, nil}
-        end
+      %Entry{type: :tool_result, payload: %{"cost" => %{"usd" => cost}}}, total
+      when is_number(cost) and cost >= 0 ->
+        {:cont, total + cost}
+
+      %Entry{type: :tool_result, payload: %{"cost" => _unknown}}, _total ->
+        {:halt, nil}
+
+      %Entry{type: :tool_result}, total ->
+        {:cont, total}
 
       %Entry{type: :compaction, payload: %{"summary" => nil, "request_id" => nil}}, total ->
         {:cont, total}
@@ -471,8 +474,12 @@ defmodule Lemieux.Session.Accounting do
   # Which entries carry delegated usage is `Lemieux.Context.delegated_usages/1`'s
   # rule, shared rather than restated.
   @doc "Reports direct and delegated usage separately and in total."
-  @spec usage_summary(state :: State.t(), context :: Lemieux.Context.t()) :: map()
-  def usage_summary(state, context) do
+  @spec usage_summary(
+          state :: State.t(),
+          context :: Context.t(),
+          delegated_usages :: [map()] | nil
+        ) :: map()
+  def usage_summary(state, context, delegated_usages \\ nil) do
     direct = %{
       "input_tokens" => context.spent.input,
       "output_tokens" => context.spent.output,
@@ -481,7 +488,12 @@ defmodule Lemieux.Session.Accounting do
       "cost_usd" => spent(state)
     }
 
-    delegated = state |> Core.entries() |> Context.delegated_usages() |> Usage.sum()
+    usages =
+      if is_list(delegated_usages),
+        do: delegated_usages,
+        else: state.reversed_entries |> Context.delegated_usages() |> Enum.reverse()
+
+    delegated = Usage.sum(usages)
 
     %{direct: direct, delegated: delegated, total: Usage.add(direct, delegated)}
   end
@@ -501,34 +513,60 @@ defmodule Lemieux.Session.Accounting do
   end
 
   @doc "Settles the tool reservation against its outcome and reported cost."
-  @spec account_tool_cost(state :: State.t(), result :: map()) :: State.t()
+  @spec account_tool_cost(state :: State.t(), result :: map()) :: {State.t(), map()}
   def account_tool_cost(state, result) do
     {reservation, leases} = Map.pop(state.job_tool_leases, result.call_id)
+    actual = reported_tool_cost(result)
 
-    if reservation do
-      {lease, estimate} = reservation
-      actual = get_in(result, [:cost, "usd"])
+    {state, result} =
+      case reservation do
+        {lease, estimate} ->
+          settle_reserved_tool(state, lease, estimate, actual, result)
 
-      free? =
-        estimate == 0 or result.outcome in [:denied, :invalid_arguments, :unavailable, :budget]
+        nil ->
+          {account_unreserved_tool_cost(state, result), result}
+      end
 
-      JobBudget.settle(state.job_budget, lease, actual || if(free?, do: 0))
-    end
+    state =
+      state
+      |> Map.put(:job_tool_leases, leases)
+      |> checkpoint_job()
 
-    state
-    |> Map.put(:job_tool_leases, leases)
-    |> checkpoint_job()
-    |> account_direct_tool_cost(result)
+    {state, result}
   end
 
-  defp account_direct_tool_cost(state, %{cost: %{"usd" => cost}})
-       when is_number(cost) and cost >= 0 do
+  defp settle_reserved_tool(state, lease, estimate, actual, result) do
+    free? =
+      estimate == 0 or
+        result.outcome in [:denied, :invalid_arguments, :unavailable, :budget]
+
+    measured = actual || if(free? and not Map.has_key?(result, :cost), do: 0)
+    JobBudget.settle(state.job_budget, lease, measured)
+
+    result =
+      if not free? and is_nil(actual),
+        do: Map.put(result, :cost, %{"usd" => nil}),
+        else: result
+
+    {apply_direct_tool_cost(state, measured), result}
+  end
+
+  defp reported_tool_cost(%{cost: %{"usd" => cost}}) when is_number(cost) and cost >= 0, do: cost
+  defp reported_tool_cost(_result), do: nil
+
+  defp apply_direct_tool_cost(state, cost) when is_number(cost) and cost >= 0 do
     spent = if is_number(state.spent_usd), do: state.spent_usd + cost
     %{state | spent_usd: spent}
   end
 
-  defp account_direct_tool_cost(state, %{cost: _unknown}), do: %{state | spent_usd: nil}
-  defp account_direct_tool_cost(state, _result), do: state
+  defp apply_direct_tool_cost(state, _unknown), do: %{state | spent_usd: nil}
+
+  defp account_unreserved_tool_cost(state, %{cost: %{"usd" => cost}})
+       when is_number(cost) and cost >= 0,
+       do: apply_direct_tool_cost(state, cost)
+
+  defp account_unreserved_tool_cost(state, %{cost: _unknown}), do: %{state | spent_usd: nil}
+  defp account_unreserved_tool_cost(state, _result), do: state
 
   @doc "Accounts for a summary request or records its missing usage after a crash."
   @spec account_compaction(state :: State.t(), result :: {term(), term()}) :: State.t()

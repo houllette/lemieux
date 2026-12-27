@@ -154,11 +154,21 @@ defmodule Lemieux.Session.Recovery do
 
     state =
       state
+      |> Instrumentation.finish_turn_telemetry(:error)
+      |> Map.put(:turn_ref, nil)
       |> Accounting.account_missing_usage()
       |> Core.put_compaction(:context_recovery_reason, reason)
       |> Core.emit({:context_recovery, %{action: :compact_and_retry, reason: reason}})
 
-    Compacting.start_compacting(state, nil, reason)
+    case Compacting.start_compacting(state, nil, reason) do
+      nil ->
+        state
+        |> Core.put_compaction(:context_recovery_reason, nil)
+        |> fold({:error, reason})
+
+      compacting ->
+        compacting
+    end
   end
 
   # -- provider retries -------------------------------------------------------

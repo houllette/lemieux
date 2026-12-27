@@ -35,26 +35,41 @@ defmodule Lemieux.Tools.ReadOnlyBashTest do
     assert {:error, :erofs} = Environment.delete_file({Sandbox, sandbox}, "/work", "x")
   end
 
-  test "narrowing an existing sandbox retains secret exclusions and credential scrubbing" do
-    sandbox = %Sandbox{
-      backend: :seatbelt,
-      executable: "/sandbox",
-      shell: "/bin/bash",
-      inner: Local.new(credentials: true),
-      writable: ["/tmp"],
-      hidden: ["/secret"],
-      network: true
-    }
+  test "narrowing an existing sandbox retains secret exclusions and credential scrubbing", %{
+    tmp_dir: dir
+  } do
+    secret = Path.join(dir, "secret")
+    File.mkdir_p!(secret)
+    real_secret = Sandbox.real(secret)
 
-    assert {:ok, {Sandbox, narrowed}} = ReadOnlyBash.environment({Sandbox, sandbox})
-    assert narrowed.read_only
-    assert narrowed.hidden == ["/secret"]
-    assert narrowed.inner == sandbox.inner
-    assert narrowed.writable == []
-    refute narrowed.network or narrowed.localhost
     assert Tool.read_only?(ReadOnlyBash)
+    assert Tool.parallel_safe?(ReadOnlyBash)
+    assert Tool.parallel_safe?(Tool.descriptor(ReadOnlyBash))
     assert {:error, message} = ReadOnlyBash.environment({__MODULE__, nil})
     assert message =~ "does not provide enforced"
+
+    invalid = %Sandbox{
+      backend: :invalid,
+      executable: "/sandbox",
+      shell: "/bin/bash",
+      inner: Local
+    }
+
+    assert {:error, _reason} = ReadOnlyBash.environment({Sandbox, invalid})
+
+    case Sandbox.new(inner: Local.new(credentials: true), hidden: [secret], network: true) do
+      {:ok, {Sandbox, sandbox} = env} ->
+        assert {:ok, {Sandbox, narrowed}} = ReadOnlyBash.environment(env)
+        assert narrowed.read_only
+        assert real_secret in narrowed.hidden
+        assert narrowed.inner == sandbox.inner
+        assert narrowed.writable == []
+        refute narrowed.network or narrowed.localhost
+
+      {:error, message} ->
+        if System.get_env("LMX_REQUIRE_SANDBOX") == "1", do: flunk(message)
+        assert is_binary(message)
+    end
   end
 
   test "real read-focused Python runs, while repository writes and network access fail closed", %{

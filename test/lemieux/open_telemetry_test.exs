@@ -3,6 +3,8 @@ defmodule Lemieux.OpenTelemetryTest do
 
   alias Lemieux.OpenTelemetry
   alias Lemieux.Providers.Scripted
+  alias Lemieux.Request
+  alias Lemieux.Session
   alias Lemieux.Store.JSONL
   alias Lemieux.Subagent
   alias Lemieux.Subagent.Definition
@@ -551,6 +553,125 @@ defmodule Lemieux.OpenTelemetryTest do
       end)
 
     assert log =~ "adapter detach_context failed"
+  end
+
+  test "attaching from a short-lived task preserves configs, span tracking and detach", context do
+    owner = self()
+
+    task =
+      Task.async(fn ->
+        OpenTelemetry.attach(context.handler,
+          adapter: FakeAdapter,
+          owner: owner,
+          agent_spans: :subagents,
+          require_parent: true
+        )
+      end)
+
+    monitor = Process.monitor(task.pid)
+    assert :ok = Task.await(task)
+    assert_receive {:DOWN, ^monitor, :process, _, reason} when reason in [:normal, :noproc]
+
+    Process.put({FakeAdapter, context.handler}, :host_agent)
+    assert {context.handler, :host_agent} in OpenTelemetry.capture_contexts()
+
+    {:ok, session} =
+      Lemieux.start_session(
+        supervisor: context.runtime,
+        provider: Scripted.new([Scripted.complete("done")]),
+        store: context.store,
+        model: "test:model",
+        tools: []
+      )
+
+    assert {:ok, %{stop_reason: :stop}} = Testing.prompt(session, "after task exit")
+    assert_receive {:otel, :start, turn, "lemieux turn", :internal, _attrs, :host_agent}
+    assert_receive {:otel, :activate, ^turn, token, provider_pid}
+    assert_receive {:otel, :detach, ^token, ^provider_pid}
+    assert :ok = OpenTelemetry.detach(context.handler)
+    refute {context.handler, :host_agent} in OpenTelemetry.capture_contexts()
+  end
+
+  test "drop_session closes only the named session's spans without affecting other sessions",
+       context do
+    :ok = attach(context)
+    meta_a = %{session_id: "sess-a", root_session_id: "sess-a", request_id: "req-a"}
+    meta_b = %{session_id: "sess-b", root_session_id: "sess-b", request_id: "req-b"}
+
+    Telemetry.start([:session, :prompt], meta_a)
+    Telemetry.start([:turn], meta_a)
+    Telemetry.start([:session, :prompt], meta_b)
+    Telemetry.start([:turn], meta_b)
+
+    assert_receive {:otel, :start, prompt_a, "invoke_agent lemieux", _, _, nil}
+    assert_receive {:otel, :start, turn_a, "lemieux turn", _, _, ^prompt_a}
+    assert_receive {:otel, :start, prompt_b, "invoke_agent lemieux", _, _, nil}
+    assert_receive {:otel, :start, turn_b, "lemieux turn", _, _, ^prompt_b}
+
+    assert :ok = OpenTelemetry.drop_session("sess-a")
+    assert_receive {:otel, :end, ^prompt_a}
+    assert_receive {:otel, :end, ^turn_a}
+    refute_received {:otel, :end, ^prompt_b}
+    refute_received {:otel, :end, ^turn_b}
+
+    assert :ok == OpenTelemetry.with_context("sess-b", :turn, "req-b", fn -> :ok end)
+    assert_receive {:otel, :activate, ^turn_b, token, _pid}
+    assert_receive {:otel, :detach, ^token, _pid}
+  end
+
+  test "document requests inherit caller OTel context and active prompt context", context do
+    :ok = attach(context, agent_spans: :subagents, require_parent: true)
+    Process.put({FakeAdapter, context.handler}, :host_doc)
+
+    {:ok, session} =
+      Lemieux.start_session(
+        supervisor: context.runtime,
+        provider: Scripted.new([Scripted.complete("label text")]),
+        store: context.store,
+        model: "test:model",
+        tools: []
+      )
+
+    assert {:ok, %{value: %{"text" => "label text"}}} =
+             Session.generate_document(
+               session,
+               "label",
+               0,
+               Request.new("test:model"),
+               fn {:ok, text} -> %{"text" => text} end
+             )
+
+    assert_receive {:otel, :activate, :host_doc, token, provider_pid}
+    assert provider_pid != self()
+    assert_receive {:otel, :detach, ^token, ^provider_pid}
+    assert_receive {:otel, :event, :host_doc, "lemieux.provider.request", _attrs}
+    refute_receive {:otel, :end, :host_doc}, 50
+
+    # Active prompt fallback (used by CycleReview and stop-hook document requests).
+    bind_parent(context.handler, "doc-prompt-session", :host_prompt)
+
+    Telemetry.start([:session, :prompt], %{
+      session_id: "doc-prompt-session",
+      root_session_id: "doc-prompt-session",
+      model: "test:model"
+    })
+
+    assert :ok ==
+             OpenTelemetry.with_context("doc-prompt-session", :document, "doc-req-1", fn ->
+               :ok
+             end)
+
+    assert_receive {:otel, :activate, :host_prompt, fallback_token, _pid}
+    assert_receive {:otel, :detach, ^fallback_token, _pid}
+
+    Telemetry.stop([:provider, :request], System.monotonic_time(), %{
+      session_id: "doc-prompt-session",
+      request_id: "doc-req-1",
+      kind: :document,
+      outcome: :ok
+    })
+
+    assert_receive {:otel, :event, :host_prompt, "lemieux.provider.request", _attrs}
   end
 
   defp attach(context, options \\ []) do

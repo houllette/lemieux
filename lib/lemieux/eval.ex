@@ -30,7 +30,7 @@ defmodule Lemieux.Eval do
   """
   @spec attach(session :: GenServer.server(), target :: String.t()) ::
           {:ok, node()} | {:error, String.t()}
-  def attach(session, target), do: Sandbox.attach(context(session), target)
+  def attach(session, target), do: Sandbox.attach(attach_context(session), target)
 
   @doc "Goes back to evaluating on the node lemieux started for this session."
   @spec detach(session :: GenServer.server()) :: :ok | {:error, String.t()}
@@ -40,9 +40,20 @@ defmodule Lemieux.Eval do
   @spec attached(session :: GenServer.server()) :: node() | nil
   def attached(session), do: Sandbox.target(context(session))
 
-  # The same shape a tool is given, minus the call it is not part of.
+  # `Session.info/1` avoids copying the transcript for lookups and detaches
+  # that never start a sandbox process.
   defp context(session) do
-    %{id: id, supervisor: supervisor} = Session.snapshot(session)
+    %{id: id, supervisor: supervisor} = Session.info(session)
     %{session_id: id, supervisor: supervisor}
+  end
+
+  # Attaching may start the session's sandbox GenServer before its first `eval`
+  # call, so it also carries the session's `:environment` without copying the
+  # transcript, preserving its credential scrubbing policy.
+  defp attach_context(session) do
+    %{id: id, supervisor: supervisor, environment: environment} =
+      Session.delegation_context(session)
+
+    %{session_id: id, supervisor: supervisor, environment: environment}
   end
 end

@@ -160,7 +160,7 @@ behind the examples.
 
 ## Experimental: learning and evaluation
 
-**Experimental.** These tools may change in any 0.x release. They are optional
+**Experimental.** These tools may change in a minor release. They are optional
 next steps once you have a working agent or extension, and nothing above
 depends on them.
 

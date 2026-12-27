@@ -30,8 +30,10 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     alias Lemieux.TUI.Diff
     alias Lemieux.TUI.Renderer
     alias Lemieux.TUI.Theme
+    alias Lemieux.TUI.ToolText.Preview
 
     @output_lines 4
+    @clipped_marker "… long lines clipped · full result in transcript"
     @code_lines 24
     @default_width 80
     @languages %{
@@ -71,6 +73,9 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
 
     @typedoc "Whether a result came back as a failure."
     @type tone :: :ok | :error
+
+    @typedoc "Bounded rolling preview of streamed tool output."
+    @type preview :: Preview.t()
 
     @type row ::
             {:tool_heading, String.t() | nil, kind(), String.t(), String.t()}
@@ -241,6 +246,17 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
       }
     end
 
+    @doc "Appends a streamed tool delta chunk to a bounded rolling preview."
+    @spec append_preview(preview :: Preview.t() | String.t() | nil, chunk :: String.t()) ::
+            Preview.t()
+    def append_preview(nil, chunk) when is_binary(chunk), do: Preview.append(Preview.new(), chunk)
+
+    def append_preview(%Preview{} = preview, chunk) when is_binary(chunk),
+      do: Preview.append(preview, chunk)
+
+    def append_preview(text, chunk) when is_binary(text) and is_binary(chunk),
+      do: Preview.new() |> Preview.append(text) |> Preview.append(chunk)
+
     @doc """
     Builds width-aware, capped rows for live or completed output.
 
@@ -251,11 +267,19 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     """
     @spec output_rows(
             call_id :: String.t(),
-            output :: String.t(),
+            output :: String.t() | Preview.t(),
             width :: pos_integer(),
             tone :: tone()
           ) :: [row()]
     def output_rows(call_id, output, width \\ @default_width, tone \\ :ok)
+
+    def output_rows(call_id, %Preview{} = preview, width, tone)
+        when is_binary(call_id) and is_integer(width) and width > 0 and tone in [:ok, :error] do
+      content_width = max(width - 4, 1)
+      {shown, marker} = Preview.collapsed(preview)
+      clipped = if preview.max_line_length > content_width, do: @clipped_marker
+      format_output_rows(call_id, shown, marker || clipped, content_width, tone)
+    end
 
     def output_rows(call_id, output, width, tone)
         when is_binary(call_id) and is_binary(output) and is_integer(width) and width > 0 and
@@ -264,6 +288,16 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
       content_width = max(width - 4, 1)
       {shown, marker} = collapsed(lines)
 
+      format_output_rows(
+        call_id,
+        shown,
+        marker || clipped_marker(lines, content_width),
+        content_width,
+        tone
+      )
+    end
+
+    defp format_output_rows(call_id, shown, marker, content_width, tone) do
       rows =
         shown
         |> Enum.with_index()
@@ -272,7 +306,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
           {:tool_output, call_id, position, tone, String.slice(line, 0, content_width)}
         end)
 
-      case marker || clipped_marker(lines, content_width) do
+      case marker do
         nil -> rows
         marker -> insert_marker(rows, call_id, String.slice(marker, 0, content_width), tone)
       end
@@ -567,8 +601,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     end
 
     defp clipped_marker(lines, width) do
-      if Enum.any?(lines, &(String.length(&1) > width)),
-        do: "… long lines clipped · full result in transcript"
+      if Enum.any?(lines, &(String.length(&1) > width)), do: @clipped_marker
     end
 
     defp insert_marker([first, second | rest], call_id, marker, tone) do

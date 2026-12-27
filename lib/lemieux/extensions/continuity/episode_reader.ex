@@ -258,7 +258,12 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
   def earlier(grant, ctx, visible) do
     excluded = MapSet.new(Session.fork_origins(ctx.session))
     local? = ctx[:local_checkpoints] == true
-    session = ctx.session
+
+    summarized =
+      if local?,
+        do: MapSet.new(Session.summarized_entry_ids(ctx.session, :all)),
+        else: MapSet.new()
+
     id = ctx.session_id
 
     %{
@@ -274,7 +279,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeReader do
 
               local? and pin["event"] == "decision" and
                   (MapSet.member?(visible, pin["entry_id"]) or
-                     Session.summarized_entry_ids(session, [pin["entry_id"]]) == [pin["entry_id"]]) ->
+                     MapSet.member?(summarized, pin["entry_id"])) ->
                 grant.authorize.(:read, pin)
 
               true ->

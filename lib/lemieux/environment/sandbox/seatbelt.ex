@@ -103,5 +103,18 @@ defmodule Lemieux.Environment.Sandbox.Seatbelt do
   defp string(value),
     do: ~s("#{value |> String.replace("\\", "\\\\") |> String.replace(~s("), ~s(\\"))}")
 
-  defp prefix(path), do: ~s(#"^#{Regex.escape(path)}/")
+  # Seatbelt compiles `#"..."` with POSIX extended regular expressions, not
+  # PCRE, and parses double quotes as string delimiters. Escape only POSIX ERE
+  # metacharacters first (including `\`), then escape `"` so quotes cannot
+  # terminate the SBPL literal.
+  @ere_metacharacters ~r/[.\[\](){}*+?^$|\\]/
+
+  defp prefix(path) do
+    escaped =
+      @ere_metacharacters
+      |> Regex.replace(path, fn char -> "\\" <> char end)
+      |> String.replace(~s("), ~s(\\"))
+
+    ~s(#"^#{escaped}/")
+  end
 end

@@ -782,24 +782,55 @@ defmodule Lemieux.Checkpoint do
 
   defp created_from(_environment, _cwd, _relative, _before), do: nil
 
-  defp local?(Local), do: true
-  defp local?({Local, _state}), do: true
-  defp local?(_environment), do: false
+  defp local?(environment), do: match?({:ok, _state}, Environment.local_files(environment))
 
   # Absolute paths inside a container can point to the same file as a
   # relative edit. Skipping the translation lost both undo and Verify's
   # evidence for those edits. Check the translated path on both observations.
+  # When `parent_access` widens the local file root to the parent directory,
+  # validate against that wider root and normalize the path relative to `cwd`.
   defp relative(%{cwd: cwd} = context, path) when is_binary(path) do
-    path = Environment.workspace_path(environment(context), cwd, path)
+    environment = environment(context)
+    path = Environment.workspace_path(environment, cwd, path)
+    root = file_root(environment, cwd)
 
-    case Path.safe_relative(Scope.relativize(cwd, path), cwd) do
-      {:ok, ""} -> {:error, :not_a_file}
-      {:ok, relative} -> {:ok, relative}
-      :error -> {:error, :outside_worktree}
+    cond do
+      path == "" ->
+        {:error, :not_a_file}
+
+      root != cwd ->
+        relative_in_root(root, cwd, path)
+
+      true ->
+        case Path.safe_relative(Scope.relativize(cwd, path), cwd) do
+          {:ok, ""} -> {:error, :not_a_file}
+          {:ok, relative} -> {:ok, relative}
+          :error -> {:error, :outside_worktree}
+        end
     end
   end
 
   defp relative(_context, _path), do: {:error, :invalid_path}
+
+  defp file_root(environment, cwd) do
+    case Environment.local_files(environment) do
+      {:ok, state} -> Local.file_root(state, cwd)
+      :custom -> cwd
+    end
+  end
+
+  defp relative_in_root(root, cwd, path) do
+    candidate =
+      if Path.type(path) == :relative,
+        do: Path.join(Path.basename(cwd), path),
+        else: Scope.relativize(root, path)
+
+    case Path.safe_relative(candidate, root) do
+      {:ok, ""} -> {:error, :not_a_file}
+      {:ok, relative} -> {:ok, Path.relative_to(Path.join(root, relative), cwd, force: true)}
+      :error -> {:error, :outside_worktree}
+    end
+  end
 
   defp environment(context), do: Map.get(context, :environment, Environment.local())
 

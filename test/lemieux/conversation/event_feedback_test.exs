@@ -1,6 +1,7 @@
 defmodule Lemieux.Conversation.EventFeedbackTest do
   use ExUnit.Case, async: true
   alias Lemieux.Conversation
+  alias Lemieux.Conversation.Accounting
 
   test "a budget stop returns control with spend, estimate and cap kept distinct" do
     {busy, [{:prompt, _}]} = Conversation.input(Conversation.new(), "check it")
@@ -67,5 +68,21 @@ defmodule Lemieux.Conversation.EventFeedbackTest do
 
     assert {^state, [{:say, "no tools are currently available"}]} =
              Conversation.event(state, {:tools_status, []})
+  end
+
+  test "after_compaction accounts for atom :cost_usd as well as string cost_usd" do
+    initial = Conversation.new()
+
+    after_atom = Accounting.after_compaction(initial, %{cost_usd: 0.25, input_tokens: 100})
+    assert after_atom.spent_usd == 0.25
+    assert after_atom.measured_spent_usd == 0.25
+    assert after_atom.unmeasured_requests == 0
+
+    after_string =
+      Accounting.after_compaction(after_atom, %{"cost_usd" => 0.5, "input_tokens" => 50})
+
+    assert after_string.spent_usd == 0.75
+    assert after_string.measured_spent_usd == 0.75
+    assert after_string.unmeasured_requests == 0
   end
 end

@@ -287,6 +287,45 @@ defmodule Lemieux.BackgroundTest do
     assert snapshot.output =~ "4 bytes cut from the middle"
   end
 
+  test "bounded queue tail matches exact head, omitted count, and tail across many chunks",
+       context do
+    chunks =
+      Enum.map(1..2_000, fn index ->
+        String.pad_leading(Integer.to_string(index), 50, "0")
+      end) ++
+        [String.duplicate("M", 1_000)] ++
+        Enum.map(1..500, fn index ->
+          String.pad_leading(Integer.to_string(index), 17, "a")
+        end)
+
+    full = IO.iodata_to_binary(chunks)
+    events = Enum.map(chunks, &{:data, &1}) ++ [{:exit_status, 0}]
+
+    assert {:ok, task_id} =
+             Background.start(
+               supervisor: context.runtime,
+               session_id: "session-1",
+               owner: self(),
+               environment: {LemieuxTest.ScriptedEnvironment, events},
+               command: "stream",
+               cwd: context.tmp_dir,
+               max_output_bytes: 201
+             )
+
+    assert {:ok, snapshot} = Background.await(context.runtime, "session-1", task_id, 5_000)
+
+    expected_head = binary_part(full, 0, 100)
+    expected_tail = binary_part(full, byte_size(full) - 101, 101)
+    expected_omitted = byte_size(full) - 201
+
+    assert snapshot.output_bytes == byte_size(full)
+
+    assert snapshot.output ==
+             expected_head <>
+               "\n\n… [#{expected_omitted} bytes cut from the middle by lemieux] …\n\n" <>
+               expected_tail
+  end
+
   test "task ids cannot be inspected by another session", context do
     task_id = scripted_task(context, exit_status: 0)
     assert {:ok, %{id: ^task_id}} = Background.poll(context.runtime, "session-1", task_id)

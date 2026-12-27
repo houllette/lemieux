@@ -6,6 +6,8 @@ defmodule Lemieux.Learning.ControllerTest do
   alias Lemieux.Provider
   alias Lemieux.Providers.Scripted
   alias Lemieux.Request
+  alias Lemieux.Session
+  alias Lemieux.Store.JSONL
 
   defmodule TerminalBeforeReturn do
     @behaviour Lemieux.Provider
@@ -811,5 +813,64 @@ defmodule Lemieux.Learning.ControllerTest do
     assert length(Scripted.requests(inner)) == 3
     assert JobBudget.snapshot(budget).requests == 3
     assert Controller.snapshot(controller)["accounting"]["tokens"] == 12
+  end
+
+  @tag :tmp_dir
+  test "settle checkpoints a session-owned job budget after settlement", %{tmp_dir: dir} do
+    runtime = :"controller_budget_#{System.unique_integer([:positive])}"
+    start_supervised!({Lemieux.Supervisor, name: runtime})
+    store = JSONL.new(dir)
+    limits = [max_requests: 5, max_cost_usd: 1.0]
+
+    {:ok, session} =
+      Lemieux.start_session(
+        supervisor: runtime,
+        store: store,
+        cwd: dir,
+        provider: Scripted.new([]),
+        model: "test:model",
+        tools: [],
+        job_limits: limits
+      )
+
+    id = Session.id(session)
+    budget = Session.delegation_context(session).job_budget
+    ctrl = controller(budget)
+
+    assert {:ok, _} = Controller.reserve(ctrl, "settled", :proposer, estimate())
+
+    assert {:ok, %{value: %{"active" => 1, "requests" => 1}}} =
+             Session.document(session, JobBudget.namespace())
+
+    assert :ok = Controller.reconcile(ctrl, "settled", usage())
+
+    assert {:ok,
+            %{
+              value: %{
+                "active" => 0,
+                "reserved_usd" => reserved_usd,
+                "spent_usd" => 0.08,
+                "requests" => 1
+              }
+            }} = Session.document(session, JobBudget.namespace())
+
+    assert reserved_usd == 0.0
+
+    GenServer.stop(ctrl)
+    GenServer.stop(session)
+
+    assert {:ok, resumed} =
+             Lemieux.resume_session(
+               supervisor: runtime,
+               store: store,
+               cwd: dir,
+               provider: Scripted.new([]),
+               resume: id,
+               tools: [],
+               job_limits: limits
+             )
+
+    assert %{job: %{active: 0, requests: 1, spent_usd: 0.08}} = Session.budget(resumed)
+    GenServer.stop(resumed)
   end
 end

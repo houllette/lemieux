@@ -126,7 +126,8 @@ defmodule PortableProcedure do
   which bytes reached the model before the write.
   """
   @spec audit(harness :: Harness.t()) :: Harness.t()
-  def audit(harness), do: Harness.append_hooks(harness, prepare_next_turn: &audit_entries/2)
+  def audit(%Harness{} = harness),
+    do: Harness.append_hooks(harness, prepare_next_turn: &audit_entries/2)
 
   defp audit_entries(%Request{} = request, _context) do
     ids =

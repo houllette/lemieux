@@ -4,19 +4,14 @@ defmodule Lemieux.CLI.ACP.Server do
 
   alias Lemieux.CLI.ACP.ConfigOptions
   alias Lemieux.CLI.ACP.Questions
+  alias Lemieux.CLI.ACP.Sessions
   alias Lemieux.CLI.ACP.Setup
-  alias Lemieux.CLI.ACP.Tool
   alias Lemieux.CLI.ACP.Wire
   alias Lemieux.CLI.Config, as: CLIConfig
   alias Lemieux.CLI.Errors
-  alias Lemieux.CLI.Models
-  alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
   alias Lemieux.CLI.SessionIndex
-  alias Lemieux.Harness
-  alias Lemieux.MCP.Config
   alias Lemieux.Session
-  alias Lemieux.Store
   alias Lemieux.Transcript
 
   @doc "Starts the ACP server with the host's session and transport options."
@@ -144,12 +139,16 @@ defmodule Lemieux.CLI.ACP.Server do
 
   defp notification("session/cancel", params, %{version: version} = state)
        when not is_nil(version) and is_map(params) do
-    case session(state, params) do
-      {:ok, session} -> Session.cancel(session.pid)
-      _unknown -> :ok
-    end
+    case Sessions.fetch(state, params) do
+      {:ok, session_id, _session} ->
+        case Sessions.call(state, session_id, &Session.cancel/1, &drop_dead/2) do
+          {:ok, _result, state} -> state
+          {:dead, state} -> state
+        end
 
-    state
+      _unknown ->
+        state
+    end
   end
 
   defp notification(_method, _params, state), do: state
@@ -209,20 +208,21 @@ defmodule Lemieux.CLI.ACP.Server do
 
   defp request(method, params, id, state)
        when method in ["session/new", "session/load", "session/resume"] do
-    with {:ok, state} <- refresh(state),
-         :ok <- workspace(params),
-         :ok <- replay_cursor(params),
-         :ok <- credentials(state),
+    with {:ok, state} <- Sessions.refresh_options(state),
+         :ok <- Sessions.validate_workspace(params),
+         :ok <- Sessions.validate_replay_cursor(params),
+         :ok <- Sessions.check_credentials(state),
          true <-
-           Map.has_key?(state.sessions, params["sessionId"]) or map_size(state.sessions) < 16,
-         {:ok, servers} <- servers(params),
-         {:ok, state, session_id} <- open_session(method, params, servers, state) do
-      replay? = method == "session/load" or params["replayFrom"] == %{"type" => "start"}
-      if replay?, do: replay(state, session_id)
-      if state.version == 2 and method == "session/resume", do: resume_updates(state, session_id)
+           Map.has_key?(state.sessions, params["sessionId"]) or
+             map_size(state.sessions) < Sessions.max_sessions(),
+         {:ok, servers} <- Sessions.validate_servers(params),
+         {:ok, state, session_id} <- Sessions.open(method, params, servers, state, &drop_dead/2),
+         {:ok, state} <- maybe_replay(method, params, state, session_id),
+         {:ok, state} <- maybe_resume_updates(method, state, session_id),
+         {:ok, options, state} <-
+           Sessions.call(state, session_id, &ConfigOptions.list(&1, state.version), &drop_dead/2) do
       session = state.sessions[session_id]
-      options = ConfigOptions.list(session.pid, state.version)
-      state = put_session(state, session_id, %{session | config_options: options})
+      state = Sessions.put(state, session_id, %{session | config_options: options})
 
       reply(state, id, %{
         "sessionId" => session_id,
@@ -232,6 +232,9 @@ defmodule Lemieux.CLI.ACP.Server do
       false ->
         failure(state, id, -32_603, "Connection session limit reached")
 
+      {:dead, state} ->
+        failure(state, id, -32_603, "Session is no longer running")
+
       {:error, :authentication_required} ->
         if state.auth_methods == [],
           do: failure(state, id, -32_602, "Configure provider credentials with lmx acp setup"),
@@ -239,6 +242,9 @@ defmodule Lemieux.CLI.ACP.Server do
             failure(state, id, -32_000, "Configure Lemieux to continue", %{
               "authMethods" => state.auth_methods
             })
+
+      {:error, state, reason} ->
+        operation_error(state, id, reason)
 
       {:error, reason} ->
         operation_error(state, id, reason)
@@ -248,11 +254,11 @@ defmodule Lemieux.CLI.ACP.Server do
   defp request("session/list", params, id, state) do
     store = Runtime.store(state.options, state.host)
 
-    with :ok <- list_workspace(params["cwd"]),
-         {:ok, offset} <- cursor(params["cursor"]),
+    with :ok <- Sessions.validate_list_workspace(params["cwd"]),
+         {:ok, offset} <- Sessions.cursor(params["cursor"]),
          {:ok, items} <- SessionIndex.recent(store, limit: offset + 51, cwd: params["cwd"]) do
       page = items |> Enum.drop(offset) |> Enum.take(50)
-      result = %{"sessions" => Enum.map(page, &descriptor/1)}
+      result = %{"sessions" => Enum.map(page, &Sessions.descriptor/1)}
 
       result =
         if length(items) > offset + 50,
@@ -266,15 +272,19 @@ defmodule Lemieux.CLI.ACP.Server do
   end
 
   defp request("session/prompt", params, id, state) do
-    with {:ok, session} <- session(state, params),
-         {:ok, text} <- prompt_text(params["prompt"]) do
-      case Session.prompt(session.pid, text) do
+    with {:ok, session_id, _session} <- Sessions.fetch(state, params),
+         {:ok, text} <- Sessions.prompt_text(params["prompt"]),
+         {:ok, result, state} <-
+           Sessions.call(state, session_id, &Session.prompt(&1, text), &drop_dead/2) do
+      session = state.sessions[session_id]
+
+      case result do
         :ok ->
-          update(state, params["sessionId"], running(state.version))
-          put_session(state, params["sessionId"], %{session | prompt: id})
+          update(state, session_id, running(state.version))
+          Sessions.put(state, session_id, %{session | prompt: id})
 
         {:error, :busy} when state.version == 2 and length(session.queued) < 16 ->
-          put_session(state, params["sessionId"], %{
+          Sessions.put(state, session_id, %{
             session
             | queued: [{id, text} | session.queued]
           })
@@ -283,25 +293,29 @@ defmodule Lemieux.CLI.ACP.Server do
           operation_error(state, id, reason)
       end
     else
+      {:dead, state} -> failure(state, id, -32_603, "Session is no longer running")
       {:error, reason} -> operation_error(state, id, reason)
     end
   end
 
   defp request("session/cancel", params, id, state) do
-    with {:ok, session} <- session(state, params), :ok <- Session.cancel(session.pid) do
+    with {:ok, session_id, _session} <- Sessions.fetch(state, params),
+         {:ok, :ok, state} <- Sessions.call(state, session_id, &Session.cancel/1, &drop_dead/2) do
       reply(state, id, %{})
     else
+      {:dead, state} -> failure(state, id, -32_603, "Session is no longer running")
+      {:ok, {:error, reason}, state} -> operation_error(state, id, reason)
       {:error, reason} -> operation_error(state, id, reason)
     end
   end
 
   defp request("session/close", params, id, state) do
-    case session(state, params) do
-      {:ok, session} ->
-        Session.cancel(session.pid)
+    case Sessions.fetch(state, params) do
+      {:ok, session_id, session} ->
+        Sessions.cancel_safe(session.pid)
         Runtime.stop_session(session.pid)
-        state = finish(state, params["sessionId"], :cancelled)
-        state = %{state | sessions: Map.delete(state.sessions, params["sessionId"])}
+        state = finish(state, session_id, :cancelled)
+        state = %{state | sessions: Map.delete(state.sessions, session_id)}
         reply(state, id, %{})
 
       {:error, {:unknown_session, _id}} ->
@@ -313,29 +327,54 @@ defmodule Lemieux.CLI.ACP.Server do
   end
 
   defp request("_lemieux/steer", params, id, state) do
-    with {:ok, session} <- session(state, params),
+    with {:ok, session_id, _session} <- Sessions.fetch(state, params),
          text when is_binary(text) <- params["text"],
-         :ok <- Session.steer(session.pid, text) do
+         {:ok, :ok, state} <-
+           Sessions.call(state, session_id, &Session.steer(&1, text), &drop_dead/2) do
       reply(state, id, %{})
     else
+      {:dead, state} -> failure(state, id, -32_603, "Session is no longer running")
+      {:ok, _error, state} -> failure(state, id, -32_602, "Invalid steering request")
       _error -> failure(state, id, -32_602, "Invalid steering request")
     end
   end
 
   defp request("_lemieux/fork", params, id, state) do
-    with {:ok, session} <- session(state, params),
-         %{status: :idle, cwd: cwd} <- Session.info(session.pid),
-         {:ok, selector} <- fork_selector(params),
+    with {:ok, session_id, session} <- Sessions.fetch(state, params),
+         true <- map_size(state.sessions) < Sessions.max_sessions(),
+         {:ok, %{status: :idle, cwd: cwd}, state} <-
+           Sessions.call(state, session_id, &Session.info/1, &drop_dead/2),
+         {:ok, selector} <- Sessions.fork_selector(params),
          {:ok, forked} <-
-           Transcript.fork(
-             Runtime.store(state.options, state.host),
-             params["sessionId"],
-             selector
-           ),
+           Transcript.fork(Runtime.store(state.options, state.host), session_id, selector),
          {:ok, state, forked} <-
-           open_session("session/resume", %{"sessionId" => forked, "cwd" => cwd}, [], state) do
+           Sessions.open(
+             "session/resume",
+             %{"sessionId" => forked, "cwd" => cwd},
+             session.servers,
+             state,
+             &drop_dead/2
+           ),
+         {:ok, options, state} <-
+           Sessions.call(state, forked, &ConfigOptions.list(&1, state.version), &drop_dead/2) do
+      forked_session = state.sessions[forked]
+      state = Sessions.put(state, forked, %{forked_session | config_options: options})
       reply(state, id, %{"sessionId" => forked})
     else
+      false ->
+        failure(state, id, -32_603, "Connection session limit reached")
+
+      {:dead, state} ->
+        failure(state, id, -32_603, "Session is no longer running")
+
+      {:error, state, _reason} ->
+        failure(
+          state,
+          id,
+          -32_602,
+          "Fork requires an idle session and a safe transcript boundary"
+        )
+
       _error ->
         failure(
           state,
@@ -347,11 +386,28 @@ defmodule Lemieux.CLI.ACP.Server do
   end
 
   defp request("_lemieux/configure", params, id, state) do
-    with {:ok, session} <- session(state, params),
-         :ok <- configure(session.pid, Map.delete(params, "sessionId")) do
-      info = Session.info(session.pid)
+    with {:ok, session_id, _session} <- Sessions.fetch(state, params),
+         {:ok, :ok, state} <-
+           Sessions.call(
+             state,
+             session_id,
+             &Sessions.configure(&1, Map.delete(params, "sessionId")),
+             &drop_dead/2
+           ),
+         {:ok, info, state} <- Sessions.call(state, session_id, &Session.info/1, &drop_dead/2) do
       reply(state, id, %{"model" => info.model, "reasoningEffort" => info.reasoning_effort})
     else
+      {:dead, state} ->
+        failure(state, id, -32_603, "Session is no longer running")
+
+      {:ok, _error, state} ->
+        failure(
+          state,
+          id,
+          -32_602,
+          "Configure accepts one supported model or reasoningEffort setting on an idle session"
+        )
+
       _error ->
         failure(
           state,
@@ -363,18 +419,48 @@ defmodule Lemieux.CLI.ACP.Server do
   end
 
   defp request("session/set_config_option", params, id, state) do
-    with {:ok, session} <- session(state, params),
-         :ok <- ConfigOptions.set(session.pid, params, state.version) do
-      state = config_update(state, params["sessionId"])
-      reply(state, id, %{"configOptions" => state.sessions[params["sessionId"]].config_options})
+    with {:ok, session_id, _session} <- Sessions.fetch(state, params),
+         {:ok, :ok, state} <-
+           Sessions.call(
+             state,
+             session_id,
+             &ConfigOptions.set(&1, params, state.version),
+             &drop_dead/2
+           ) do
+      state = config_update(state, session_id)
+
+      case Map.fetch(state.sessions, session_id) do
+        {:ok, session} -> reply(state, id, %{"configOptions" => session.config_options})
+        :error -> failure(state, id, -32_603, "Session is no longer running")
+      end
     else
-      {:error, {:unknown_session, _id} = reason} -> operation_error(state, id, reason)
-      _error -> failure(state, id, -32_602, "Unsupported or busy session configuration")
+      {:dead, state} ->
+        failure(state, id, -32_603, "Session is no longer running")
+
+      {:error, {:unknown_session, _id} = reason} ->
+        operation_error(state, id, reason)
+
+      {:ok, _error, state} ->
+        failure(state, id, -32_602, "Unsupported or busy session configuration")
+
+      _error ->
+        failure(state, id, -32_602, "Unsupported or busy session configuration")
     end
   end
 
   defp request(_method, _params, id, state),
     do: failure(state, id, -32_601, "Method not supported")
+
+  defp maybe_replay(method, params, state, session_id) do
+    if method == "session/load" or params["replayFrom"] == %{"type" => "start"},
+      do: Sessions.replay(state, session_id, &update/3, &drop_dead/2),
+      else: {:ok, state}
+  end
+
+  defp maybe_resume_updates("session/resume", %{version: 2} = state, session_id),
+    do: Sessions.resume_updates(state, session_id, &update/3, &drop_dead/2)
+
+  defp maybe_resume_updates(_method, state, _session_id), do: {:ok, state}
 
   defp filesystem(1, capabilities) do
     %{
@@ -384,203 +470,6 @@ defmodule Lemieux.CLI.ACP.Server do
   end
 
   defp filesystem(_version, _capabilities), do: %{}
-
-  defp configure(pid, %{"model" => model} = values)
-       when map_size(values) == 1 and is_binary(model),
-       do: configured(Session.set_model(pid, model))
-
-  defp configure(pid, %{"reasoningEffort" => effort} = values)
-       when map_size(values) == 1 and is_binary(effort),
-       do: configured(Session.set_reasoning_effort(pid, effort))
-
-  defp configure(_pid, _values), do: {:error, :invalid_configuration}
-  defp configured({:ok, _value}), do: :ok
-  defp configured(error), do: error
-  defp fork_selector(%{"atSeq" => seq}) when is_integer(seq) and seq >= 0, do: {:ok, {:seq, seq}}
-  defp fork_selector(%{"atSeq" => _invalid}), do: {:error, :invalid_selector}
-  defp fork_selector(_params), do: {:ok, nil}
-
-  defp workspace(%{"cwd" => cwd} = params) when is_binary(cwd) do
-    if Path.type(cwd) == :absolute and File.dir?(cwd) and
-         Map.get(params, "additionalDirectories", []) == [],
-       do: :ok,
-       else:
-         {:error, "cwd must be an existing absolute directory; additional roots are unsupported"}
-  end
-
-  defp workspace(_params), do: {:error, "cwd is required"}
-
-  defp list_workspace(nil), do: :ok
-
-  defp list_workspace(cwd) when is_binary(cwd) do
-    if Path.type(cwd) == :absolute, do: :ok, else: {:error, :invalid_cwd}
-  end
-
-  defp list_workspace(_cwd), do: {:error, :invalid_cwd}
-
-  defp replay_cursor(%{"replayFrom" => cursor}) when cursor not in [nil, %{"type" => "start"}],
-    do: {:error, "Unsupported replay cursor"}
-
-  defp replay_cursor(_params), do: :ok
-
-  defp servers(params) do
-    values = Map.get(params, "mcpServers", [])
-
-    if is_list(values) and Enum.all?(values, &stdio_server?/1) and unique_servers?(values),
-      do: {:ok, Enum.flat_map(values, &server_config/1)},
-      else: {:error, "Only valid stdio MCP servers are supported"}
-  end
-
-  defp unique_servers?(servers) do
-    names = Enum.map(servers, & &1["name"])
-    length(names) == length(Enum.uniq(names))
-  end
-
-  defp stdio_server?(%{"name" => name, "command" => command} = server) do
-    is_binary(name) and name != "" and is_binary(command) and command != "" and
-      is_list(Map.get(server, "args", [])) and is_list(Map.get(server, "env", [])) and
-      Enum.all?(Map.get(server, "args", []), &is_binary/1) and
-      Enum.all?(Map.get(server, "env", []), fn
-        %{"name" => key, "value" => value} -> is_binary(key) and is_binary(value)
-        _invalid -> false
-      end)
-  end
-
-  defp stdio_server?(_server), do: false
-
-  defp refresh(%{argv: nil} = state), do: {:ok, state}
-
-  defp refresh(state) do
-    with {:ok, options} <- Options.parse(state.argv, command: :acp),
-         do: {:ok, %{state | options: options}}
-  end
-
-  defp credentials(state) do
-    if Keyword.has_key?(state.host, :provider) or state.options.base_url != nil or
-         state.options.ixway != nil or state.options.host.route != nil or
-         Models.credential(Lemieux.ModelSpec.provider(state.options.model), state.options.config) !=
-           :missing,
-       do: :ok,
-       else: {:error, :authentication_required}
-  end
-
-  defp server_config(server) do
-    env = Map.new(Map.get(server, "env", []), &{&1["name"], &1["value"]})
-
-    Config.parse(
-      %{
-        server["name"] => %{
-          "command" => server["command"],
-          "args" => Map.get(server, "args", []),
-          "env" => env
-        }
-      },
-      source: "explicit"
-    )
-  end
-
-  defp open_session(method, %{"sessionId" => id, "cwd" => cwd}, servers, state)
-       when method != "session/new" and is_map_key(state.sessions, id) do
-    session = state.sessions[id]
-
-    case Session.info(session.pid) do
-      %{status: :idle, cwd: ^cwd} when session.servers == servers ->
-        {:ok, state, id}
-
-      _busy_or_different ->
-        {:error, "Session is busy or has a different workspace/MCP configuration"}
-    end
-  end
-
-  defp open_session(method, params, servers, state) do
-    resume = if method == "session/new", do: nil, else: params["sessionId"]
-    options = %{state.options | resume: resume}
-    host = Keyword.merge(state.host, cwd: params["cwd"], interactive?: true)
-
-    with :ok <- resume_workspace(method, resume, params["cwd"], state),
-         {:ok, prepared} <- Runtime.prepare(options, host),
-         harness = Harness.append_mcp_servers(prepared.harness, servers),
-         harness = %{harness | tools: Tool.attach(harness.tools, self(), state.filesystem)},
-         {:ok, pid} <- Runtime.start(%{prepared | harness: harness}, subscriber: self()) do
-      info = Session.info(pid)
-      Process.monitor(pid)
-
-      session = %{
-        pid: pid,
-        prompt: nil,
-        prompt_error: nil,
-        queued: [],
-        streamed: MapSet.new(),
-        servers: servers,
-        config_options: nil,
-        diffs: %{}
-      }
-
-      {:ok, put_session(state, info.id, session), info.id}
-    end
-  end
-
-  defp resume_workspace("session/new", _id, _cwd, _state), do: :ok
-
-  defp resume_workspace(_method, id, cwd, state) when is_binary(id) do
-    with false <- Map.has_key?(state.sessions, id),
-         {:ok, entries} <- Store.read(Runtime.store(state.options, state.host), id),
-         entry when not is_nil(entry) <- Enum.find(entries, &(&1.type == :session)),
-         true <- entry.payload["cwd"] == cwd do
-      :ok
-    else
-      {:error, _reason} -> {:error, {:unknown_session, id}}
-      _invalid -> {:error, "Session is open or belongs to another workspace"}
-    end
-  end
-
-  defp resume_workspace(_method, _id, _cwd, _state), do: {:error, "sessionId is required"}
-
-  defp replay(state, id) do
-    snapshot = Session.snapshot(state.sessions[id].pid)
-
-    Enum.each(snapshot.entries, fn entry ->
-      Enum.each(entry.payload["tool_calls"] || [], fn call ->
-        update(
-          state,
-          id,
-          Wire.tool(state.version, %{
-            id: call["id"],
-            name: call["name"],
-            arguments: call["arguments"]
-          })
-        )
-      end)
-
-      update(state, id, Wire.entry(state.version, entry))
-    end)
-  end
-
-  defp resume_updates(state, id) do
-    entry = state.sessions[id].pid |> Session.snapshot() |> Map.fetch!(:entries) |> List.last()
-    update(state, id, %{"sessionUpdate" => "state_update", "state" => "idle"})
-
-    update(state, id, %{
-      "sessionUpdate" => "session_info_update",
-      "updatedAt" => DateTime.to_iso8601(entry.at)
-    })
-  end
-
-  defp prompt_text(blocks) when is_list(blocks) and blocks != [] do
-    if Enum.all?(blocks, &text_block?/1),
-      do: {:ok, Enum.map_join(blocks, "\n", &block_text/1)},
-      else: {:error, "Only text and resource links are supported"}
-  end
-
-  defp prompt_text(_blocks), do: {:error, "prompt must contain text or resource links"}
-  defp text_block?(%{"type" => "text", "text" => text}), do: is_binary(text)
-
-  defp text_block?(%{"type" => "resource_link", "uri" => uri, "name" => name}),
-    do: is_binary(uri) and is_binary(name)
-
-  defp text_block?(_block), do: false
-  defp block_text(%{"type" => "text", "text" => text}), do: text
-  defp block_text(%{"uri" => uri, "name" => name}), do: "Resource #{name}: #{uri}"
 
   @impl true
   def handle_info({:lemieux, id, event}, state) do
@@ -613,19 +502,15 @@ defmodule Lemieux.CLI.ACP.Server do
     state = %{state | pending: pending}
 
     case Enum.find(state.sessions, fn {_id, session} -> session.pid == pid end) do
-      {id, _session} ->
-        state = finish(state, id, :error)
-        {:noreply, %{state | sessions: Map.delete(state.sessions, id)}}
-
-      nil ->
-        {:noreply, state}
+      {id, _session} -> {:noreply, drop_dead(state, id)}
+      nil -> {:noreply, state}
     end
   end
 
   defp event(state, id, {:text_delta, chunk}) do
     update(state, id, Wire.chunk("agent_message_chunk", chunk))
     session = state.sessions[id]
-    put_session(state, id, %{session | streamed: MapSet.put(session.streamed, chunk.id)})
+    Sessions.put(state, id, %{session | streamed: MapSet.put(session.streamed, chunk.id)})
   end
 
   defp event(state, id, {:thinking_delta, chunk}) do
@@ -645,7 +530,7 @@ defmodule Lemieux.CLI.ACP.Server do
 
     if entry.type == :tool_result,
       do:
-        put_session(state, id, %{
+        Sessions.put(state, id, %{
           session
           | diffs: Map.delete(session.diffs, entry.payload["call_id"])
         }),
@@ -653,7 +538,7 @@ defmodule Lemieux.CLI.ACP.Server do
   end
 
   defp event(state, id, {:tool_call, call}) do
-    update(state, id, Wire.tool(state.version, call, Session.info(state.sessions[id].pid).cwd))
+    update(state, id, Wire.tool(state.version, call, state.sessions[id].cwd))
     state
   end
 
@@ -687,13 +572,12 @@ defmodule Lemieux.CLI.ACP.Server do
   end
 
   defp event(state, id, {:question, question}) do
-    Session.answer(
-      state.sessions[id].pid,
-      question.call_id,
-      missing_answer(question, "unavailable")
-    )
+    answer = missing_answer(question, "unavailable")
 
-    state
+    case Sessions.call(state, id, &Session.answer(&1, question.call_id, answer), &drop_dead/2) do
+      {:ok, _result, state} -> state
+      {:dead, state} -> state
+    end
   end
 
   defp event(%{version: 1} = state, id, {:error, reason}) do
@@ -726,7 +610,7 @@ defmodule Lemieux.CLI.ACP.Server do
         packet = Wire.tool_event(call_id, event, state.version)
         update(state, id, packet)
         diffs = remember_diff(session.diffs, call_id, event, packet)
-        put_session(state, id, %{session | diffs: diffs})
+        Sessions.put(state, id, %{session | diffs: diffs})
 
       _closed ->
         state
@@ -739,14 +623,22 @@ defmodule Lemieux.CLI.ACP.Server do
   defp remember_diff(diffs, _call_id, _event, _packet), do: diffs
 
   defp config_update(state, id) do
-    session = state.sessions[id]
-    options = ConfigOptions.list(session.pid, state.version)
+    case Sessions.call(state, id, &ConfigOptions.list(&1, state.version), &drop_dead/2) do
+      {:ok, options, state} ->
+        session = state.sessions[id]
 
-    if options != session.config_options,
-      do:
-        update(state, id, %{"sessionUpdate" => "config_option_update", "configOptions" => options})
+        if options != session.config_options,
+          do:
+            update(state, id, %{
+              "sessionUpdate" => "config_option_update",
+              "configOptions" => options
+            })
 
-    put_session(state, id, %{session | config_options: options})
+        Sessions.put(state, id, %{session | config_options: options})
+
+      {:dead, state} ->
+        state
+    end
   end
 
   defp accepted(%{version: 2} = state, id, %{type: :user, id: message_id}) do
@@ -756,11 +648,20 @@ defmodule Lemieux.CLI.ACP.Server do
 
       request_id ->
         reply(state, request_id, %{"messageId" => message_id})
-        put_session(state, id, %{state.sessions[id] | prompt: nil})
+        Sessions.put(state, id, %{state.sessions[id] | prompt: nil})
     end
   end
 
   defp accepted(state, _id, _entry), do: state
+
+  defp drop_dead(state, id) do
+    if Map.has_key?(state.sessions, id) do
+      state = finish(state, id, :error)
+      %{state | sessions: Map.delete(state.sessions, id)}
+    else
+      state
+    end
+  end
 
   defp finish(state, id, reason) do
     session = state.sessions[id]
@@ -786,7 +687,7 @@ defmodule Lemieux.CLI.ACP.Server do
       end)
 
     state =
-      put_session(%{state | pending: pending}, id, %{
+      Sessions.put(%{state | pending: pending}, id, %{
         session
         | prompt: nil,
           prompt_error: nil,
@@ -809,15 +710,18 @@ defmodule Lemieux.CLI.ACP.Server do
   end
 
   defp next_prompt(state, id, [{request_id, text} | rest], _reason) do
-    session = state.sessions[id]
-
-    case Session.prompt(session.pid, text) do
-      :ok ->
+    case Sessions.call(state, id, &Session.prompt(&1, text), &drop_dead/2) do
+      {:ok, :ok, state} ->
+        session = state.sessions[id]
         update(state, id, running(state.version))
-        put_session(state, id, %{session | prompt: request_id, queued: Enum.reverse(rest)})
+        Sessions.put(state, id, %{session | prompt: request_id, queued: Enum.reverse(rest)})
 
-      {:error, reason} ->
+      {:ok, {:error, reason}, state} ->
         state = operation_error(state, request_id, reason)
+        next_prompt(state, id, rest, :error)
+
+      {:dead, state} ->
+        state = failure(state, request_id, -32_603, "Session is no longer running")
         next_prompt(state, id, rest, :error)
     end
   end
@@ -881,10 +785,21 @@ defmodule Lemieux.CLI.ACP.Server do
         %{state | pending: remaining}
 
       {pending, remaining} ->
-        pid = state.sessions[pending.session_id].pid
-        resolve(pid, pending, message["result"])
-        update(state, pending.session_id, running(state.version))
-        %{state | pending: remaining}
+        state = %{state | pending: remaining}
+
+        case Sessions.call(
+               state,
+               pending.session_id,
+               &resolve(&1, pending, message["result"]),
+               &drop_dead/2
+             ) do
+          {:ok, _result, state} ->
+            update(state, pending.session_id, running(state.version))
+            state
+
+          {:dead, state} ->
+            state
+        end
     end
   end
 
@@ -931,37 +846,6 @@ defmodule Lemieux.CLI.ACP.Server do
   defp running(2), do: %{"sessionUpdate" => "state_update", "state" => "running"}
   defp running(_version), do: nil
 
-  defp session(state, %{"sessionId" => id}) when is_binary(id) do
-    case Map.fetch(state.sessions, id) do
-      {:ok, session} -> {:ok, session}
-      :error -> {:error, {:unknown_session, id}}
-    end
-  end
-
-  defp session(_state, _params), do: {:error, "sessionId is required"}
-
-  defp put_session(state, id, session),
-    do: %{state | sessions: Map.put(state.sessions, id, session)}
-
-  defp cursor(nil), do: {:ok, 0}
-
-  defp cursor(text) when is_binary(text) do
-    case Integer.parse(text) do
-      {offset, ""} when offset >= 0 and offset <= 10_000 -> {:ok, offset}
-      _invalid -> {:error, :cursor}
-    end
-  end
-
-  defp cursor(_cursor), do: {:error, :cursor}
-
-  defp descriptor(item),
-    do: %{
-      "sessionId" => item.id,
-      "cwd" => item.cwd,
-      "title" => item.preview,
-      "updatedAt" => item.updated_at && DateTime.to_iso8601(item.updated_at)
-    }
-
   defp json_shape(value), do: value |> JSON.encode!() |> JSON.decode!()
   defp safe_reason(reason) when is_binary(reason), do: reason
   defp safe_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
@@ -1005,7 +889,7 @@ defmodule Lemieux.CLI.ACP.Server do
   def terminate(_reason, state) do
     Enum.each(state.sessions, fn {_id, session} ->
       if Process.alive?(session.pid) do
-        Session.cancel(session.pid)
+        Sessions.cancel_safe(session.pid)
         Runtime.stop_session(session.pid)
       end
     end)

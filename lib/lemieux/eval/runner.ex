@@ -95,9 +95,10 @@ defmodule Lemieux.Eval.Runner do
 
   defp evaluate(code, opts) do
     max_output = Keyword.fetch!(opts, :max_output)
+    max_heap_words = Keyword.fetch!(opts, :max_heap_words)
 
     Process.flag(:max_heap_size, %{
-      size: Keyword.fetch!(opts, :max_heap_words),
+      size: max_heap_words,
       kill: true,
       error_logger: false
     })
@@ -110,19 +111,170 @@ defmodule Lemieux.Eval.Runner do
       _no_cwd -> :ok
     end
 
-    {:ok, io} = StringIO.open("")
+    io = start_capture(max_output, max_heap_words)
     Process.group_leader(self(), io)
 
     outcome = attempt(code, max_output)
 
-    {:ok, {_input, output}} = StringIO.close(io)
-
-    written = cut(output, max_output)
+    {output, total_bytes} = close_capture(io)
+    written = format_captured(output, total_bytes, max_output)
 
     case outcome do
       {:ok, result} -> {:ok, %{output: written, result: result}}
       {:error, message} -> {:error, %{output: written, message: message}}
     end
+  end
+
+  # A bounded Erlang I/O protocol server instead of `StringIO`: output past
+  # `max_output` is counted and discarded immediately, and the capture process
+  # carries its own `:max_heap_size`, so a tight `IO.puts` loop cannot exhaust
+  # memory on an attached live application node.
+  defp start_capture(max_output, max_heap_words) do
+    heap_limit = min(max_heap_words, max(max_output * 4, 4_000_000))
+
+    spawn_link(fn ->
+      Process.flag(:max_heap_size, %{size: heap_limit, kill: true, error_logger: false})
+      capture_loop(%{limit: max_output, kept: [], kept_bytes: 0, total_bytes: 0})
+    end)
+  end
+
+  defp close_capture(io) do
+    ref = make_ref()
+    send(io, {:lemieux_capture_close, self(), ref})
+
+    receive do
+      {^ref, output, total_bytes} -> {output, total_bytes}
+    end
+  end
+
+  defp capture_loop(state) do
+    receive do
+      {:io_request, from, reply_as, request} ->
+        {reply, state} = handle_io_request(request, state)
+        send(from, {:io_reply, reply_as, reply})
+        capture_loop(state)
+
+      {:lemieux_capture_close, from, ref} ->
+        output = state.kept |> Enum.reverse() |> IO.iodata_to_binary()
+        send(from, {ref, output, state.total_bytes})
+        :ok
+    end
+  end
+
+  defp handle_io_request({:put_chars, encoding, chars}, state) do
+    record_chars(encoding, chars, state)
+  end
+
+  defp handle_io_request({:put_chars, encoding, module, function, args}, state) do
+    case apply_io(module, function, args) do
+      {:ok, chars} -> record_chars(encoding, chars, state)
+      :error -> {{:error, :put_chars}, state}
+    end
+  end
+
+  defp handle_io_request({:put_chars, chars}, state) do
+    record_chars(:latin1, chars, state)
+  end
+
+  defp handle_io_request({:put_chars, module, function, args}, state) do
+    case apply_io(module, function, args) do
+      {:ok, chars} -> record_chars(:latin1, chars, state)
+      :error -> {{:error, :put_chars}, state}
+    end
+  end
+
+  defp handle_io_request({:requests, requests}, state) when is_list(requests) do
+    handle_io_requests(requests, state)
+  end
+
+  defp handle_io_request(:getopts, state), do: {[binary: true, encoding: :unicode], state}
+  defp handle_io_request({:setopts, _opts}, state), do: {:ok, state}
+  defp handle_io_request({:get_geometry, _dim}, state), do: {{:error, :enotsup}, state}
+
+  defp handle_io_request(request, state)
+       when is_tuple(request) and elem(request, 0) in [:get_until, :get_line, :get_chars] do
+    {:eof, state}
+  end
+
+  defp handle_io_request(_other, state), do: {{:error, :request}, state}
+
+  defp handle_io_requests([], state), do: {:ok, state}
+
+  defp handle_io_requests([request | rest], state) do
+    case handle_io_request(request, state) do
+      {:ok, state} -> handle_io_requests(rest, state)
+      {error, state} -> {error, state}
+    end
+  end
+
+  defp apply_io(module, function, args) do
+    {:ok, apply(module, function, args)}
+  rescue
+    _error -> :error
+  catch
+    _kind, _reason -> :error
+  end
+
+  defp record_chars(encoding, chars, state) do
+    case to_binary(encoding, chars) do
+      {:ok, bytes} -> {:ok, append_capture(state, bytes)}
+      :error -> {{:error, :put_chars}, state}
+    end
+  end
+
+  defp to_binary(:unicode, chars) when is_binary(chars), do: {:ok, chars}
+
+  defp to_binary(:unicode, chars) do
+    case :unicode.characters_to_binary(chars, :unicode, :utf8) do
+      binary when is_binary(binary) -> {:ok, binary}
+      _invalid -> :error
+    end
+  end
+
+  defp to_binary(:latin1, chars) when is_binary(chars), do: {:ok, chars}
+
+  defp to_binary(:latin1, chars) do
+    {:ok, IO.iodata_to_binary(chars)}
+  rescue
+    ArgumentError -> :error
+  end
+
+  defp to_binary(_encoding, _chars), do: :error
+
+  defp append_capture(state, bytes) do
+    size = byte_size(bytes)
+    total = state.total_bytes + size
+    room = state.limit - state.kept_bytes
+
+    cond do
+      room <= 0 ->
+        %{state | total_bytes: total}
+
+      size <= room ->
+        %{
+          state
+          | kept: [:binary.copy(bytes) | state.kept],
+            kept_bytes: state.kept_bytes + size,
+            total_bytes: total
+        }
+
+      true ->
+        piece = :binary.copy(binary_part(bytes, 0, room))
+
+        %{
+          state
+          | kept: [piece | state.kept],
+            kept_bytes: state.limit,
+            total_bytes: total
+        }
+    end
+  end
+
+  defp format_captured(output, total_bytes, limit) when total_bytes <= limit, do: valid(output)
+
+  defp format_captured(output, total_bytes, _limit) do
+    cut = total_bytes - byte_size(output)
+    valid(output) <> "\n\n… [#{cut} more bytes, not shown] …"
   end
 
   # `Code.eval_string/3` and not `Code.compile_string/1`: the model is writing

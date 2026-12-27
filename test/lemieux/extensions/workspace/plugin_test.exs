@@ -127,6 +127,63 @@ defmodule Lemieux.Extensions.Workspace.PluginTest do
     assert [{:stop, _hook}] = loaded.hooks
   end
 
+  test "inline MCP servers parse in memory with plugin placeholders and no temp-file writes", %{
+    tmp_dir: tmp_dir
+  } do
+    plugin = Path.expand(Path.join(tmp_dir, "inline-stdio"))
+    data_root = Path.expand(Path.join(tmp_dir, "plugin-data"))
+
+    write(
+      plugin,
+      ".claude-plugin/plugin.json",
+      JSON.encode!(%{
+        "name" => "inline-stdio",
+        "mcpServers" => %{
+          "docs" => %{
+            "command" => "${CLAUDE_PLUGIN_ROOT}/bin/docs",
+            "args" => ["--data", "${CLAUDE_PLUGIN_DATA}"],
+            "env" => %{"API_TOKEN" => "inline-secret"}
+          }
+        }
+      })
+    )
+
+    assert {:ok, loaded} = Plugin.read(plugin, data_root: data_root)
+    assert loaded.diagnostics == []
+
+    expected_data = Path.join(data_root, "inline-stdio")
+
+    assert [
+             %{
+               "name" => "plugin_inline-stdio_docs",
+               "source" => "plugin",
+               "transport" => "stdio",
+               "command" => command,
+               "args" => ["--data", ^expected_data],
+               "env" => %{
+                 "API_TOKEN" => "inline-secret",
+                 "CLAUDE_PLUGIN_ROOT" => ^plugin,
+                 "CLAUDE_PLUGIN_DATA" => ^expected_data
+               }
+             }
+           ] = loaded.mcp_servers
+
+    assert command == Path.join(plugin, "bin/docs")
+
+    beam =
+      Path.join(
+        Application.app_dir(:lemieux, "ebin"),
+        "Elixir.Lemieux.Extensions.Workspace.Plugin.beam"
+      )
+
+    {:ok, {Plugin, [imports: imports]}} =
+      :beam_lib.chunks(String.to_charlist(beam), [:imports])
+
+    refute {System, :tmp_dir!, 0} in imports
+    refute {File, :write!, 2} in imports
+    refute {File, :write, 2} in imports
+  end
+
   test "loads legacy commands and a root skill as namespaced invocable skills", %{
     tmp_dir: tmp_dir
   } do

@@ -500,13 +500,26 @@ defmodule Lemieux.Hooks do
   """
   @spec session_start(hooks :: t(), source :: :startup | :resume, context :: map()) :: :ok
   def session_start(hooks, source, context) do
-    texts =
-      hooks
-      |> Keyword.get_values(:session_start)
-      |> Enum.flat_map(&start_session(&1, source, context))
+    needs_context? = session_context?(hooks, context)
+    ref = make_ref()
 
-    if session_context?(hooks, context), do: SessionContext.put(context, texts)
-    :ok
+    try do
+      texts =
+        hooks
+        |> Keyword.get_values(:session_start)
+        |> Enum.flat_map(&start_session(&1, source, context))
+
+      if needs_context? do
+        SessionContext.put(context, texts)
+        Process.put(ref, :settled)
+      end
+
+      :ok
+    after
+      if needs_context? and Process.delete(ref) != :settled do
+        SessionContext.put(context, [])
+      end
+    end
   end
 
   defp start_session(%Command{dialect: :claude} = command, source, context) do

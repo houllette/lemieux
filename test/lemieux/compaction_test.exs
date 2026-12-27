@@ -168,6 +168,56 @@ defmodule Lemieux.CompactionTest do
 
       assert Compaction.plan(entries, keep_recent_tokens: 100) == :nothing_to_do
     end
+
+    test "strips synthetic continuation entries so a second compaction keeps real boundaries" do
+      rounds =
+        Enum.flat_map(1..8, fn n ->
+          [
+            entry(:assistant, %{"tool_calls" => [%{"id" => "t#{n}", "name" => "read"}]}),
+            entry(:tool_result, %{"call_id" => "t#{n}", "output" => "contents #{n}"})
+          ]
+        end)
+
+      user = entry(:user, %{"text" => "fix the suite"})
+      first_cut = Enum.at(rounds, 3)
+
+      first_compaction =
+        entry(:compaction, %{
+          "summary" => "first summary",
+          "from" => user.id,
+          "to" => first_cut.id,
+          "entries" => 5
+        })
+
+      transcript = [user | rounds] ++ [first_compaction]
+      durable_ids = MapSet.new(transcript, & &1.id)
+
+      sent = Compaction.applied(transcript)
+      assert %Entry{type: :user, meta: %{"synthetic" => true}} = lead = hd(sent)
+      assert String.ends_with?(lead.id, "-continued")
+
+      assert {:ok, plan} = Compaction.plan(sent, keep_recent_tokens: 100)
+      refute Enum.any?(plan.elder, &String.ends_with?(&1.id, "-continued"))
+      refute Enum.any?(plan.tail, &String.ends_with?(&1.id, "-continued"))
+      assert MapSet.member?(durable_ids, List.first(plan.elder).id)
+      assert MapSet.member?(durable_ids, List.last(plan.elder).id)
+      assert plan.tail != []
+
+      second_compaction =
+        entry(:compaction, %{
+          "summary" => "second summary",
+          "from" => List.first(plan.elder).id,
+          "to" => List.last(plan.elder).id,
+          "entries" => length(plan.elder)
+        })
+
+      after_second = Compaction.applied(transcript ++ [second_compaction])
+      assert [_fresh_lead | retained] = after_second
+
+      assert retained
+             |> Enum.reject(&(&1.type == :compaction))
+             |> Enum.map(& &1.id) == Enum.map(plan.tail, & &1.id)
+    end
   end
 
   describe "a transcript that has been compacted" do

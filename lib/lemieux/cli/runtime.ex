@@ -140,39 +140,29 @@ defmodule Lemieux.CLI.Runtime do
   """
 
   alias Lemieux.CLI.AgentMemory
-  alias Lemieux.CLI.CodexProvider
   alias Lemieux.CLI.Config
-  alias Lemieux.CLI.Extensions, as: LoadedExtensions
   alias Lemieux.CLI.Limits
-  alias Lemieux.CLI.OAuth
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.ProjectMemory.Indexer
-  alias Lemieux.CLI.ProviderMux
   alias Lemieux.CLI.Routes
   alias Lemieux.CLI.Runtime.Assembly
-  alias Lemieux.CLI.Runtime.ImplicitSandbox
+  alias Lemieux.CLI.Runtime.Environment, as: RuntimeEnvironment
   alias Lemieux.CLI.Runtime.Inputs
+  alias Lemieux.CLI.Runtime.Provider, as: RuntimeProvider
   alias Lemieux.CLI.Runtime.Recipe
-  alias Lemieux.CLI.Runtime.SecretPaths
   alias Lemieux.CLI.Skills
   alias Lemieux.CLI.Startup
   alias Lemieux.CLI.Watches
-  alias Lemieux.Environment.Local
+  alias Lemieux.Environment.Credentials
   alias Lemieux.Environment.Sandbox
-  alias Lemieux.Extensions.MCP, as: MCPExtension
   alias Lemieux.Extensions.Permissions
   alias Lemieux.Extensions.Workspace
   alias Lemieux.Extensions.Workspace.Discovery
   alias Lemieux.Harness
   alias Lemieux.ID.Shorthand
   alias Lemieux.MCP.Auth
-  alias Lemieux.MCP.Auth.Store.File, as: FileStore
-  alias Lemieux.MCP.Config, as: MCPConfig
-  alias Lemieux.MCP.Trust
-  alias Lemieux.ModelCatalog
-  alias Lemieux.ModelSpec
+  alias Lemieux.MCP.Auth.Store, as: AuthStore
   alias Lemieux.Provider
-  alias Lemieux.Providers.ReqLLM, as: ReqLLMProvider
   alias Lemieux.Store.JSONL
   alias Lemieux.Tools
 
@@ -242,7 +232,7 @@ defmodule Lemieux.CLI.Runtime do
     # which the screen carries across the toggle by hand. A person's loaded
     # extension and a host's own belong in it as much as web search does; a
     # catalog that forgot them would lose their tools on the first toggle.
-    with {:ok, loaded} <- loaded(options, opts),
+    with {:ok, loaded} <- RuntimeProvider.loaded(options, opts),
          {:ok, extensions} <-
            Recipe.extensions(%{options | elixir: false, delegate: false}, opts, context, loaded),
          catalog =
@@ -360,14 +350,14 @@ defmodule Lemieux.CLI.Runtime do
          {:ok, {resume, recorded, revision}} <- snapshot(store, options.resume, opts),
          {:ok, permissions} <- permissions(options, opts),
          {:ok, environment} <-
-           environment(options, Keyword.put(opts, :permissions, permissions), store),
+           RuntimeEnvironment.build(options, Keyword.put(opts, :permissions, permissions), store),
          {requested, opts} = Inputs.resolve(options, recorded, opts),
-         {:ok, loaded} <- loaded(options, opts),
-         {:ok, routes} <- routes(options, opts, loaded),
+         {:ok, loaded} <- RuntimeProvider.loaded(options, opts),
+         {:ok, routes} <- RuntimeProvider.routes(options, opts, loaded),
          provider = Keyword.get_lazy(opts, :provider, fn -> provider(options, routes) end),
-         :ok <- reachable(opts, provider, requested),
+         :ok <- RuntimeProvider.reachable(opts, provider, requested),
          {:ok, provider, model} <-
-           prepare_provider(provider, requested),
+           RuntimeProvider.prepare(provider, requested),
          opts = Inputs.configured_effort(opts, options.config, model, resume),
          context = %{
            new?: is_nil(resume),
@@ -408,7 +398,11 @@ defmodule Lemieux.CLI.Runtime do
       # Keep ceilings in the recorded assembly and `lmx explain`. A notice is
       # rendered as a warning on every TUI start, even when nothing is wrong.
       harness = Limits.remember(harness)
-      harness = %{harness | notices: harness.notices ++ notices(options, opts, context)}
+
+      harness = %{
+        harness
+        | notices: harness.notices ++ RuntimeEnvironment.notices(options, opts, context)
+      }
 
       {:ok,
        %{
@@ -421,13 +415,16 @@ defmodule Lemieux.CLI.Runtime do
          agent_memory_root: memory_root,
          agent_memory_directory: AgentMemory.storage_directory(memory),
          checkpoints: Recipe.checkpoints_dir(options),
-         mcp_trust: mcp_trust(options, context),
+         mcp_trust: RuntimeEnvironment.mcp_trust(options, context),
          options:
            options
            |> authority(opts, store, provider, model, recorded, resume)
            |> maybe_put(:expected_revision, revision)
            |> Keyword.put(:watch_host, Watches.options(options, opts))
-           |> Keyword.put_new(:mcp_connect_opts, mcp_connect_opts(options, context))
+           |> Keyword.put_new(
+             :mcp_connect_opts,
+             RuntimeEnvironment.mcp_connect_opts(options, context)
+           )
            |> maybe_put_new(:input_modalities, Config.input_modalities(options.config))
        }}
     end
@@ -670,77 +667,6 @@ defmodule Lemieux.CLI.Runtime do
     )
   end
 
-  # A model whose provider is neither one req_llm knows nor a registered
-  # route cannot be served by the connection lmx built. A new session is
-  # told so before this, by the hosts' own model check; a resumed transcript
-  # whose route's extension is no longer selected is told here, before a
-  # session exists and with what brings the route back — it used to start,
-  # append the prompt and fail the first request as a provider unknown.
-  # A route's model goes to the route's preparation next. On a direct
-  # connection, a model without a usable transport is refused here. A
-  # missing key and a blocked provider keep the path they had, and a host's
-  # own provider serves whatever names it serves.
-  defp reachable(opts, provider, model) do
-    connection = connection(provider, model)
-
-    if Keyword.has_key?(opts, :provider) or ReqLLMProvider.route(connection) != nil do
-      :ok
-    else
-      case Provider.validate_model(connection, model, []) do
-        {:error, {:unknown_model, _spec, :unknown_provider}} -> {:error, unreachable(model)}
-        {:error, {:unknown_model, _spec, :unsupported_chat_transport}} = error -> error
-        _served_or_refused_on_its_own_path -> :ok
-      end
-    end
-  end
-
-  defp connection({ProviderMux, _state} = provider, model), do: ProviderMux.child(provider, model)
-  defp connection(provider, _model), do: provider
-
-  defp unreachable(model) do
-    provider = ModelSpec.provider(model)
-
-    "#{model} names #{provider}, which is not a provider lmx knows and not a model route a " <>
-      "loaded extension registers: if an extension registers #{provider}, select it " <>
-      "(--extension NAME, --extension-dir PATH or the config file's \"extensions\"); " <>
-      "otherwise choose another model with --model"
-  end
-
-  # The start model's route is readied and the model resolved on it, for a
-  # mux and for a sole routed connection alike; a direct connection and a
-  # host's own provider pass through with the model unchanged.
-  defp prepare_provider({ProviderMux, _state} = provider, model),
-    do: provider |> ProviderMux.prepare(model) |> named_key()
-
-  defp prepare_provider(provider, model),
-    do: provider |> ReqLLMProvider.prepare(model) |> named_key()
-
-  # The library names the variable it reads the gateway key from. This host
-  # also reads it from its config file, and the person most likely to meet
-  # this error left an empty placeholder there (issue #3), so the sentence
-  # says where the key goes in both.
-  @ixway_key_needed "Ixway requires a gateway model key: set IXWAY_API_KEY, or save it as " <>
-                      "ixway.api_key in the lmx config file."
-
-  defp named_key({:error, %Lemieux.Ixway.Error{reason: :api_key_required}}),
-    do: {:error, @ixway_key_needed}
-
-  # `Lemieux.Provider.Route.default_model/2`'s refusals, as sentences: the
-  # route is the person's choice, so the way forward is one of its models.
-  defp named_key({:error, {:no_default_model, name}}),
-    do:
-      {:error,
-       "#{name}:@default asks for the #{name} route's default model, and it advertises " <>
-         "none: choose one of its models with --model #{name}:ID"}
-
-  defp named_key({:error, {:default_model_outside_route, name, model}}),
-    do:
-      {:error,
-       "the #{name} route advertised #{model} as its default, which is not one of its own " <>
-         "models; a route's default must be #{name}:ID"}
-
-  defp named_key(result), do: result
-
   @doc """
   `opts` with the model routes this invocation registers, under `:routes`,
   the way the hosts call it before their own checks.
@@ -753,62 +679,13 @@ defmodule Lemieux.CLI.Runtime do
   """
   @spec with_routes(options :: Options.t(), opts :: keyword()) ::
           {:ok, keyword()} | {:error, String.t()}
-  def with_routes(%Options{} = options, opts) when is_list(opts) do
-    if Keyword.has_key?(opts, :provider) or Keyword.has_key?(opts, :routes) do
-      {:ok, opts}
-    else
-      with {:ok, loaded} <- loaded(options, opts),
-           {:ok, routes} <- routes(options, opts, loaded) do
-        {:ok, opts |> Keyword.put(:routes, routes) |> Keyword.put(:loaded_extensions, loaded)}
-      end
-    end
-  end
+  defdelegate with_routes(options, opts), to: RuntimeProvider
 
   @doc "Whether `model` names a route registered in `opts` by `with_routes/2`."
   @spec route?(opts :: keyword(), model :: String.t() | nil) :: boolean()
-  def route?(opts, model) when is_list(opts),
-    do: Routes.registered?(Keyword.get(opts, :routes, []), ModelSpec.provider(model))
-
-  # The registry `with_routes/2` built, else built here. A host that supplies
-  # `:provider` decides where requests go, so no route is registered for it:
-  # a route's missing credential must not stop a host that never sends to it.
-  defp routes(options, opts, loaded) do
-    cond do
-      Keyword.has_key?(opts, :routes) ->
-        {:ok, Keyword.fetch!(opts, :routes)}
-
-      Keyword.has_key?(opts, :provider) ->
-        {:ok, []}
-
-      true ->
-        with {:ok, routes} <- Routes.register(options, loaded),
-             :ok <- Routes.selected(options, routes),
-             do: {:ok, routes}
-    end
-  end
+  defdelegate route?(opts, model), to: RuntimeProvider
 
   defp interactive?(opts), do: Keyword.get(opts, :interactive?, false)
-
-  # The person's own extensions, loaded before assembly so a directory that
-  # will not load stops the start here, in a sentence, rather than as a
-  # session missing what was asked for. Nothing selected reads nothing.
-  defp loaded(%Options{extensions: []}, _opts), do: {:ok, []}
-
-  defp loaded(%Options{extensions: selections} = options, opts) do
-    case Keyword.fetch(opts, :loaded_extensions) do
-      {:ok, loaded} ->
-        {:ok, loaded}
-
-      :error ->
-        LoadedExtensions.load_all(selections,
-          config_path: Config.path(options.config),
-          root: Keyword.get_lazy(opts, :extensions_dir, &LoadedExtensions.default_root/0),
-          # Rebuilding a bundle must not reset the person's configured options.
-          options: Config.get(options.config, "extension_options", %{}),
-          startup_step: opts[:startup_step]
-        )
-    end
-  end
 
   @doc """
   The MCP server names the person's own configuration claims.
@@ -874,205 +751,15 @@ defmodule Lemieux.CLI.Runtime do
   """
   @spec permissions(options :: Options.t(), opts :: keyword()) ::
           {:ok, Permissions.Handle.t() | nil} | {:error, String.t()}
-  def permissions(%Options{} = options, opts) do
-    case {Keyword.get(opts, :permissions), options.host.permission_mode} do
-      {%Permissions.Handle{} = handle, _mode} -> {:ok, handle}
-      {_none, mode} when mode in [nil, "off"] -> {:ok, nil}
-      {_none, mode} -> Permissions.new(mode: mode, store: permission_store(options, opts))
-    end
-  end
-
-  defp permission_store(%Options{host: %{state_dir: nil}}, _opts), do: nil
-
-  defp permission_store(%Options{host: %{state_dir: dir}}, opts) do
-    workspace = opts |> Keyword.get_lazy(:cwd, &File.cwd!/0) |> Path.expand()
-    digest = :crypto.hash(:sha256, workspace) |> Base.encode16(case: :lower) |> binary_part(0, 16)
-    Path.join([dir, "permissions", digest <> ".json"])
-  end
+  defdelegate permissions(options, opts), to: RuntimeEnvironment
 
   @doc """
   The credential policy `lmx` runs commands, hooks, the eval node and MCP
   stdio servers under: `{:scrub, allowlist}` unless the config file's
   `"scrub_credentials"` is `false`. See `Lemieux.Environment.Credentials`.
   """
-  @spec credential_policy(options :: Options.t(), opts :: keyword()) ::
-          Lemieux.Environment.Credentials.policy()
-  def credential_policy(%Options{config: config}, _opts) do
-    if Config.get(config, "scrub_credentials", true) == false,
-      do: :inherit,
-      else: {:scrub, Config.get(config, "credential_allowlist", [])}
-  end
-
-  # The environment `lmx` gives a session that was not given one: a local
-  # environment withholding credentials, inside a sandbox when asked for. A
-  # sandbox that was asked for and cannot be had is an error, not a quiet
-  # fallback to running unsandboxed. The sandbox hides, beside its own list
-  # and the person's `"hidden"`, wherever this run keeps secrets — see
-  # `Lemieux.CLI.Runtime.SecretPaths` for why that is not just `~/.lmx`.
-  defp environment(options, opts, store) do
-    case Keyword.fetch(opts, :environment) do
-      {:ok, environment} -> {:ok, environment}
-      :error -> local_environment(options, opts, store)
-    end
-  end
-
-  defp local_environment(options, opts, store) do
-    settings = sandbox_settings(options)
-
-    access =
-      if settings in [nil, :auto] do
-        ImplicitSandbox.parent_access(
-          opts[:permissions],
-          Keyword.get_lazy(opts, :cwd, &File.cwd!/0)
-        )
-      end
-
-    local = Local.new(credentials: credential_policy(options, opts), parent_access: access)
-
-    case settings do
-      nil ->
-        {:ok, local}
-
-      :auto ->
-        activation = ImplicitSandbox.activation(opts[:permissions])
-
-        case sandbox_environment(options, opts, store, local, activation) do
-          {:ok, sandbox} -> {:ok, sandbox}
-          {:error, _unavailable} -> {:ok, local}
-        end
-
-      settings ->
-        sandbox_environment(options, opts, store, local, settings)
-    end
-  end
-
-  # Only the implicit default may fall back. `auto` then asks before commands;
-  # an explicit sandbox request still fails closed when construction fails.
-  defp sandbox_environment(options, opts, store, local, settings) do
-    cwd = Keyword.get_lazy(opts, :cwd, &File.cwd!/0)
-    root = Keyword.get_lazy(opts, :extensions_dir, &LoadedExtensions.default_root/0)
-    secrets = SecretPaths.paths(options, store, cwd, root)
-
-    settings
-    |> Keyword.put(:inner, local)
-    |> Keyword.update(:hidden, secrets, &(&1 ++ secrets))
-    |> Sandbox.new()
-    |> case do
-      {:ok, sandbox} -> {:ok, sandbox}
-      {:error, reason} -> {:error, "the sandbox could not start: #{reason}"}
-    end
-  end
-
-  defp sandbox_settings(%Options{host: %{sandbox: false}}), do: nil
-
-  defp sandbox_settings(%Options{host: %{sandbox: flag}, config: config} = options) do
-    case {flag, Config.get(config, "sandbox")} do
-      {true, %{} = settings} -> sandbox_options(settings)
-      {true, _other} -> []
-      {nil, true} -> []
-      {nil, false} -> nil
-      {nil, %{"enabled" => false}} -> nil
-      {nil, %{} = settings} -> sandbox_options(settings)
-      {nil, _unset} -> default_sandbox(options)
-    end
-  end
-
-  defp default_sandbox(%Options{host: %{permission_mode: mode}})
-       when mode in [nil, "off", "full_auto", "bypassPermissions"], do: nil
-
-  defp default_sandbox(_options), do: :auto
-
-  defp sandbox_options(settings) do
-    [
-      backend: settings |> Map.get("backend", "auto") |> String.to_existing_atom(),
-      network: Map.get(settings, "network"),
-      localhost: Map.get(settings, "localhost"),
-      writable: settings |> Map.get("writable", []) |> Enum.map(&Path.expand/1),
-      hidden: settings |> Map.get("hidden", []) |> Enum.map(&Path.expand/1)
-    ]
-    |> Enum.reject(fn {_key, value} -> is_nil(value) end)
-  end
-
-  # What only the host knows is worth a line at startup: fields the config
-  # file had that this build ignored, and repository servers that could not
-  # even be offered because there is nowhere to remember approving them.
-  defp notices(options, opts, context) do
-    Config.warnings(options.config) ++
-      hermetic_mcp_notice(options, context) ++
-      sandbox_notice(options, opts, context)
-  end
-
-  defp sandbox_notice(options, opts, context) do
-    if not Keyword.has_key?(opts, :environment) and sandbox_settings(options) == :auto and
-         not Sandbox.sandboxed?(context.environment),
-       do: [
-         "No OS sandbox is active. Workspace file edits are automatic; commands and external capabilities require approval."
-       ],
-       else: []
-  end
-
-  defp hermetic_mcp_notice(
-         %Options{mcp_config: nil, host: %{state_dir: nil}} = options,
-         %{new?: true} = context
-       ) do
-    if Discovery.project_mcp_config(context.cwd) != nil and not options.host.project_mcp_trusted,
-      do: [
-        "The repository's MCP servers were not started: with --config none there is no " <>
-          "record of trusting them. Pass --project-mcp to start them for this run."
-      ],
-      else: []
-  end
-
-  defp hermetic_mcp_notice(_options, _context), do: []
-
-  # What the terminal UI needs to ask about the repository's servers. It asks
-  # again itself, off the render loop (`Lemieux.TUI.Trust`), so it is handed
-  # the claimed names too: see `claimed_mcp_names/1` for what a question over
-  # a different set of servers would record.
-  defp mcp_trust(%Options{mcp_config: nil, host: %{state_dir: dir}} = options, %{
-         new?: true,
-         cwd: cwd
-       })
-       when is_binary(dir) do
-    unless options.host.project_mcp_trusted do
-      claimed = claimed_mcp_names(options)
-
-      case MCPExtension.project_trust(cwd, dir, except: claimed) do
-        nil -> nil
-        pending -> Map.merge(pending, %{store: dir, cwd: cwd, except: claimed})
-      end
-    end
-  end
-
-  defp mcp_trust(_options, _context), do: nil
-
-  # Startup never waits on a browser: a server that needs OAuth consent comes
-  # up as needing it, and `/mcp` finishes the flow when somebody is there.
-  # The credential policy withholds keys from stdio servers the same way it
-  # does from commands; names a person approved when trusting the repository
-  # may still be expanded into its configuration.
-  defp mcp_connect_opts(options, context) do
-    [
-      interactive_auth: false,
-      credentials: context.credentials,
-      allow_env: approved_env(options, context)
-    ]
-  end
-
-  defp approved_env(%Options{host: %{state_dir: dir}} = options, %{new?: true, cwd: cwd})
-       when is_binary(dir) do
-    claimed = claimed_mcp_names(options)
-
-    with file when is_binary(file) <- Discovery.project_mcp_config(cwd),
-         {:ok, servers} <- MCPConfig.read(file, source: "project") do
-      servers = Enum.reject(servers, &(&1["name"] in claimed))
-      Trust.allowed_env(dir, Path.dirname(file), servers)
-    else
-      _nothing -> []
-    end
-  end
-
-  defp approved_env(_options, _context), do: []
+  @spec credential_policy(options :: Options.t(), opts :: keyword()) :: Credentials.policy()
+  defdelegate credential_policy(options, opts), to: RuntimeEnvironment
 
   @doc """
   Discovers the workspace the terminal UI applies: persona, repository
@@ -1194,30 +881,14 @@ defmodule Lemieux.CLI.Runtime do
   is moved into it.
   """
   @spec auth(options :: Options.t(), redirect_opts :: keyword()) :: Auth.t()
-  def auth(%Options{} = options, redirect_opts \\ []) do
-    Auth.new(
-      store: credential_store(options.credentials),
-      redirect_uri: "http://127.0.0.1:#{options.oauth_callback_port}/callback",
-      redirect: fn url, uri -> OAuth.redirect(url, uri, redirect_opts) end,
-      clients: options.oauth_clients,
-      # What a person reads on the consent screen. No `client_id_metadata_url` yet:
-      # CIMD needs a JSON document hosted at a stable HTTPS URL somebody owns, which is
-      # a commitment rather than a line of code. Until then `lmx` registers dynamically
-      # where it can and takes a hand-made client id where it cannot.
-      client_name: "lmx"
-    )
-  end
+  defdelegate auth(options, redirect_opts \\ []), to: RuntimeEnvironment
 
   @doc false
   # Public so the one-time move from the old default is tested without a
   # session: the store a token file gets, moving the old default into lmx's
   # own only when the file is lmx's own.
-  @spec credential_store(path :: Path.t()) :: Lemieux.MCP.Auth.Store.t()
-  def credential_store(path) when is_binary(path) do
-    if path == OAuth.default_store(),
-      do: FileStore.new(path, migrate_from: OAuth.legacy_store()),
-      else: FileStore.new(path)
-  end
+  @spec credential_store(path :: Path.t()) :: AuthStore.t()
+  defdelegate credential_store(path), to: RuntimeEnvironment
 
   @doc """
   The store a command reads and writes, built from `--sessions-dir` unless the
@@ -1277,13 +948,8 @@ defmodule Lemieux.CLI.Runtime do
   `mix lemieux.eval`, a scaffolded bench script — asks for when it wants
   "whatever this machine is set up to use".
   """
-  @spec provider() :: Lemieux.Provider.t()
-  def provider do
-    case Options.parse([]) do
-      {:ok, options} -> provider(options)
-      {:error, reason} -> raise ArgumentError, reason
-    end
-  end
+  @spec provider() :: Provider.t()
+  defdelegate provider(), to: RuntimeProvider
 
   @doc """
   Builds the CLI connection with its runtime route and credential policy:
@@ -1294,15 +960,8 @@ defmodule Lemieux.CLI.Runtime do
   would print, as `provider/0` raises for options that do not parse: the
   callers of this arity are tooling with no sentence of their own.
   """
-  @spec provider(options :: Options.t()) :: Lemieux.Provider.t()
-  def provider(%Options{} = options) do
-    with {:ok, loaded} <- loaded(options, []),
-         {:ok, routes} <- routes(options, [], loaded) do
-      provider(options, routes)
-    else
-      {:error, reason} -> raise ArgumentError, reason
-    end
-  end
+  @spec provider(options :: Options.t()) :: Provider.t()
+  defdelegate provider(options), to: RuntimeProvider
 
   @doc """
   Builds the connection `lmx run` sends through, given the registered routes.
@@ -1313,30 +972,12 @@ defmodule Lemieux.CLI.Runtime do
   (`Lemieux.CLI.ProviderMux`), each answering for the models under its own
   name, and none when no route is registered.
   """
-  @spec provider(options :: Options.t(), routes :: Routes.t()) :: Lemieux.Provider.t()
-  def provider(%Options{} = options, routes) when is_list(routes) do
-    cond do
-      is_binary(options.ixway) -> sole(routes, "ixway", options)
-      is_binary(options.host.route) -> sole(routes, options.host.route, options)
-      routes == [] -> direct_provider(options)
-      true -> ProviderMux.new(routes, direct_provider(options))
-    end
-  end
-
-  # `Routes.selected/2` has already refused a `--router NAME` nobody
-  # registered where a host prepares; Ixway is built on the spot for a
-  # caller that passed a list without it.
-  defp sole(routes, name, options) do
-    case Routes.fetch(routes, name) do
-      {:ok, provider} -> provider
-      :error when name == "ixway" -> Routes.ixway(options)
-      :error -> raise ArgumentError, Routes.unregistered(name, routes)
-    end
-  end
+  @spec provider(options :: Options.t(), routes :: Routes.t()) :: Provider.t()
+  defdelegate provider(options, routes), to: RuntimeProvider
 
   @doc "Builds the TUI connection with the shipped routes alone: `tui_provider/2` over `Lemieux.CLI.Routes.builtin/1`."
-  @spec tui_provider(options :: Options.t()) :: Lemieux.Provider.t()
-  def tui_provider(%Options{} = options), do: tui_provider(options, Routes.builtin(options))
+  @spec tui_provider(options :: Options.t()) :: Provider.t()
+  defdelegate tui_provider(options), to: RuntimeProvider
 
   @doc """
   Builds the TUI connection: the direct providers with configured
@@ -1345,102 +986,20 @@ defmodule Lemieux.CLI.Runtime do
   provider. Called in the startup task because a configured pool can
   require a catalogue request for the picker.
   """
-  @spec tui_provider(options :: Options.t(), routes :: Routes.t()) :: Lemieux.Provider.t()
-  def tui_provider(%Options{} = options, routes) when is_list(routes) do
-    direct = direct_provider(options)
-
-    case {routes, shadowed_providers(options.config)} do
-      {[], []} ->
-        direct
-
-      {routes, blocked} ->
-        ProviderMux.new(Routes.for_picker(routes, options.model), direct,
-          blocked_providers: blocked
-        )
-    end
-  end
+  @spec tui_provider(options :: Options.t(), routes :: Routes.t()) :: Provider.t()
+  defdelegate tui_provider(options, routes), to: RuntimeProvider
 
   @doc """
   Readies the route the TUI's start model names before the session's model
   is selected, so the route's discovery overlaps the screen's own work; a
   model on no route leaves the provider as it is.
   """
-  @spec discover_tui_provider(provider :: Lemieux.Provider.t(), model :: String.t()) ::
-          {:ok, Lemieux.Provider.t()} | {:error, term()}
-  def discover_tui_provider({ProviderMux, _state} = provider, model) when is_binary(model),
-    do: provider |> ProviderMux.ready(ModelSpec.provider(model)) |> named_key()
-
-  def discover_tui_provider(provider, model) when is_binary(model),
-    do: provider |> ReqLLMProvider.ready() |> named_key()
+  @spec discover_tui_provider(provider :: Provider.t(), model :: String.t()) ::
+          {:ok, Provider.t()} | {:error, term()}
+  defdelegate discover_tui_provider(provider, model), to: RuntimeProvider
 
   @doc "Readies every registered route of a TUI connection before a model is selected."
-  @spec discover_tui_provider(provider :: Lemieux.Provider.t()) ::
-          {:ok, Lemieux.Provider.t()} | {:error, term()}
-  def discover_tui_provider({ProviderMux, _state} = provider),
-    do: provider |> ProviderMux.discover() |> named_key()
-
-  def discover_tui_provider(provider), do: {:ok, provider}
-
-  # Several ReqLLM logical providers can read one environment variable. A
-  # person who saved a key under one name has selected that route, not every
-  # other API sharing the variable (the three Z.AI routes do this today).
-  # Unrelated ambient credentials remain discoverable in the TUI.
-  # A saved vLLM key is independent of the shared OPENAI_API_KEY fallback.
-  defp shadowed_providers(config) do
-    configured = config |> Config.api_keys() |> Map.keys() |> MapSet.new()
-    providers = ReqLLM.Providers.list()
-
-    selected_envs =
-      providers
-      |> Enum.filter(&(&1 != :vllm and MapSet.member?(configured, Atom.to_string(&1))))
-      |> Enum.map(&ReqLLM.Providers.get_env_key/1)
-      |> Enum.reject(&is_nil/1)
-      |> MapSet.new()
-
-    providers
-    |> Enum.reject(&MapSet.member?(configured, Atom.to_string(&1)))
-    |> Enum.filter(fn provider ->
-      case ReqLLM.Providers.get_env_key(provider) do
-        nil -> false
-        env -> MapSet.member?(selected_envs, env)
-      end
-    end)
-    |> Enum.map(&Atom.to_string/1)
-  end
-
-  defp direct_provider(%Options{} = options) do
-    # Keep the command router usable from `mix run` and other callers that did
-    # not boot dependencies. In the release this is already started and the
-    # call is harmless.
-    {:ok, _started} = Application.ensure_all_started(:req_llm)
-
-    # One provider instance survives `/model` and `/provider` changes, so the timeout
-    # policy goes on the host instance rather than being chosen from the startup
-    # model — otherwise a session opened on Anthropic silently regains req_llm's
-    # 30-second transport timeout after switching to local Ollama. Semantic
-    # inactivity stays bounded while transport inactivity is allowed during long cold
-    # loads, prefill and reasoning.
-    keys = Config.api_keys(options.config)
-
-    []
-    |> maybe_put(:base_url, options.base_url)
-    |> Keyword.put(:base_urls, Config.provider_base_urls(options.config))
-    |> Keyword.put(
-      :configured_models,
-      options.config |> Config.preferred_models() |> Map.values()
-    )
-    |> Keyword.put(:discover_context_window, Config.provider_context_discovery(options.config))
-    |> maybe_put(:api_key_defaults, if(map_size(keys) == 0, do: nil, else: keys))
-    |> Keyword.merge(
-      ModelCatalog.provider_options() ++
-        [receive_timeout: :infinity, stream_idle_timeout: :timer.minutes(5)]
-    )
-    |> Keyword.put(:prompt_caching, Options.prompt_caching(options))
-    |> ReqLLMProvider.new()
-    |> then(fn provider ->
-      if Config.personal?(options.config),
-        do: CodexProvider.wrap(provider),
-        else: provider
-    end)
-  end
+  @spec discover_tui_provider(provider :: Provider.t()) ::
+          {:ok, Provider.t()} | {:error, term()}
+  defdelegate discover_tui_provider(provider), to: RuntimeProvider
 end

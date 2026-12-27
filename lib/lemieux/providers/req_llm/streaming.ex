@@ -188,6 +188,16 @@ defmodule Lemieux.Providers.ReqLLM.Streaming do
   # `route` is nil on the direct path; the route hooks are identity for it.
   # `served`, also direct-only, asks what window the answer was served with.
   defp stream_at(request, target, options, emit, state, model, served \\ nil) do
+    reference = make_ref()
+
+    try do
+      do_stream_at(request, target, options, emit, state, model, served, reference)
+    after
+      drain_receipt(reference)
+    end
+  end
+
+  defp do_stream_at(request, target, options, emit, state, model, served, reference) do
     route = state.route
     ctx = History.context(%{request | params: options}, target)
     policy = PromptCache.policy(request, model, options, state.prompt_caching, route, target)
@@ -197,14 +207,14 @@ defmodule Lemieux.Providers.ReqLLM.Streaming do
     # reference, and must never receive these messages as its own.
     facts = make_ref()
 
-    {outcome, metadata, reference} =
+    {outcome, metadata, stream_ref} =
       case stream_response(request, target, options, ctx) do
         {:ok, response} ->
-          {{result, reference}, metadata} =
+          {result, metadata} =
             ResponseMetadata.capture(
               response,
               state.response_metadata,
-              &process(&1, emit, route, facts)
+              &process(&1, emit, route, facts, reference)
             )
 
           {result, metadata, reference}
@@ -236,7 +246,7 @@ defmodule Lemieux.Providers.ReqLLM.Streaming do
       if result.usage, do: emit.({:usage, json(result.usage)})
       report_served_window(served, emit)
       emit.({:done, result.finish_reason || :stop})
-      if reference, do: Route.after_stream(route, request, reference)
+      if stream_ref, do: Route.after_stream(route, request, stream_ref)
       :ok
     else
       {:error, error} ->
@@ -244,6 +254,14 @@ defmodule Lemieux.Providers.ReqLLM.Streaming do
          error
          |> stream_error(stream, target)
          |> ProviderError.recognize_overflow(Wire.wire_provider(target))}
+    end
+  end
+
+  defp drain_receipt(reference) do
+    receive do
+      {^reference, :receipt, _receipt} -> drain_receipt(reference)
+    after
+      0 -> :ok
     end
   end
 
@@ -580,8 +598,7 @@ defmodule Lemieux.Providers.ReqLLM.Streaming do
     end
   end
 
-  defp process(response, emit, route, facts) do
-    reference = make_ref()
+  defp process(response, emit, route, facts, reference) do
     response = Route.observe_stream(route, response, reference)
 
     result =
@@ -599,7 +616,7 @@ defmodule Lemieux.Providers.ReqLLM.Streaming do
         end
       )
 
-    {Route.finish_stream(route, result, reference), reference}
+    Route.finish_stream(route, result, reference)
   end
 
   # Callbacks run in this process while it consumes the stream, so what they

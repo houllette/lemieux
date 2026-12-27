@@ -35,6 +35,7 @@ defmodule Lemieux.Tools.ReadOnlyBash do
   def metadata do
     Bash.metadata()
     |> Map.put(:effects, %{class: "read", resource_types: ["filesystem"]})
+    |> put_in([:runtime, :concurrency, :class], "parallel")
   end
 
   @impl true
@@ -59,10 +60,14 @@ defmodule Lemieux.Tools.ReadOnlyBash do
   @doc "Derives enforced read-only commands while retaining the host's secret exclusions."
   @spec environment(environment :: Environment.t()) ::
           {:ok, Environment.t()} | {:error, String.t()}
-  def environment({Sandbox, %Sandbox{} = sandbox}),
-    do:
-      {:ok,
-       {Sandbox, %{sandbox | read_only: true, writable: [], network: false, localhost: false}}}
+  def environment({Sandbox, %Sandbox{} = sandbox}) do
+    Sandbox.new(
+      backend: sandbox.backend,
+      inner: sandbox.inner,
+      hidden: sandbox.hidden,
+      read_only: true
+    )
+  end
 
   def environment({Local, _state} = local), do: Sandbox.new(inner: local, read_only: true)
   def environment(Local), do: Sandbox.new(inner: Local, read_only: true)

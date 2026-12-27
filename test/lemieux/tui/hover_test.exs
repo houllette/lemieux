@@ -334,4 +334,57 @@ defmodule Lemieux.TUI.HoverTest do
     assert_receive {:DOWN, ^monitor, :process, ^runtime, :normal}
     refute Process.alive?(runtime)
   end
+
+  test "scrolled transcripts hover code blocks cleanly, skip non-code snippets, and ignore non-layout ticks" do
+    filler = Enum.map_join(1..30, "\n", &"plain line #{&1}")
+
+    state =
+      TUI.new(hover_pointer: true, test_mode: {80, 24})
+      |> sized()
+      |> TUI.Transcript.say(:model, "intro\n```elixir\nIO.puts(:hi)\n```\n" <> filler)
+      |> TUI.Transcript.finish_line()
+      |> press("page_up")
+
+    assert state.scroll > 0
+    pane = Screen.transcript_pane(state)
+
+    snippet_cell =
+      Enum.find(for(y <- (pane.y + 1)..(pane.y + pane.height - 2), do: {pane.x + 2, y}), fn {x, y} ->
+        match?({:snippet, _, _}, Pointer.target_at(state, %Mouse{x: x, y: y}))
+      end)
+
+    non_code_cell =
+      Enum.find(for(y <- (pane.y + 1)..(pane.y + pane.height - 2), do: {pane.x + 2, y}), fn {x, y} ->
+        is_nil(Pointer.target_at(state, %Mouse{x: x, y: y}))
+      end)
+
+    assert {sx, sy} = snippet_cell
+    assert {nx, ny} = non_code_cell
+
+    assert {:noreply, over, opts} = move(state, sx, sy)
+    assert opts[:pointer] == :pointer
+    assert over.terminal.hover.shape == :pointer
+
+    # Non-layout info messages preserve hover state without calling target_at/2.
+    for msg <- [
+          {:cursor_blink, make_ref()},
+          {:chrome_tick, make_ref()},
+          {:activity_tick, make_ref()},
+          :repaint_done
+        ] do
+      result =
+        case TUI.handle_info(msg, over) do
+          {:noreply, s} -> {:noreply, s, []}
+          {:noreply, s, o} -> {:noreply, s, o}
+        end
+
+      assert {:noreply, ticked, _opts} = result
+
+      assert ticked.terminal.hover.shape == :pointer
+    end
+
+    assert {:noreply, plain, opts} = move(over, nx, ny)
+    assert opts[:pointer] == :default
+    assert plain.terminal.hover.shape == :restore
+  end
 end

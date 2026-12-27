@@ -2,8 +2,10 @@ defmodule Lemieux.CLI.TUIStartupTest do
   use ExUnit.Case, async: true
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
+  alias Lemieux.CLI.State
   alias Lemieux.CLI.TUI, as: Host
   alias Lemieux.Providers.Scripted
+  alias Lemieux.Session
   alias Lemieux.Store.JSONL
   alias Lemieux.TUI
   import Lemieux.TUI.TestSupport, only: [screen: 1]
@@ -166,6 +168,56 @@ defmodule Lemieux.CLI.TUIStartupTest do
     assert Enum.find(ready.terminal.boot.steps, &(&1.id == id)).status == "ok"
     assert Enum.find(ready.terminal.boot.steps, &(&1.id == :screen)).status == "ok"
     GenServer.stop(app)
+    Runtime.stop_sessions(runtime)
+  end
+
+  test "--base-url without --model preserves the configured model instead of switching to remembered or Ollama",
+       %{tmp_dir: dir} do
+    config_dir = Path.join(dir, "lmx")
+    File.mkdir_p!(config_dir)
+    config = Path.join(config_dir, "config.json")
+    File.write!(config, JSON.encode!(%{"version" => 1}))
+    File.chmod!(config, 0o600)
+
+    :ok = State.remember_model(config_dir, "openai:gpt-4o-mini")
+
+    {:ok, options} =
+      Options.parse(
+        ["--config", config, "--base-url", "https://gateway.example/v1", "--no-delegate"],
+        command: :tui
+      )
+
+    options = put_in(options.host.state_dir, config_dir)
+
+    runtime = :"lmx_base_url_#{System.unique_integer([:positive])}"
+    start_supervised!({Lemieux.Supervisor, name: runtime})
+    tasks = Lemieux.Supervisor.task_supervisor(runtime)
+
+    ollama = [
+      get: fn _url ->
+        {:ok, %{"models" => [%{"name" => "qwen3:8b", "modified_at" => "2026-01-01T00:00:00Z"}]}}
+      end,
+      post: fn _url, _body -> {:ok, %{"capabilities" => ["tools"]}} end
+    ]
+
+    mtplx = [get: fn _url -> {:error, :econnrefused} end]
+
+    for env <- [%{"OPENAI_API_KEY" => "sk-test"}, %{}] do
+      opts = [
+        cwd: dir,
+        store: JSONL.new(Path.join(dir, "sessions")),
+        supervisor: runtime,
+        env: env,
+        ollama: ollama,
+        mtplx: mtplx
+      ]
+
+      assert {:ok, session, ready} = Host.prepare_start(options, opts, self(), tasks)
+      assert Session.info(session).model == Options.default_model()
+      assert ready[:first_run] == nil
+      Runtime.stop_session(session)
+    end
+
     Runtime.stop_sessions(runtime)
   end
 

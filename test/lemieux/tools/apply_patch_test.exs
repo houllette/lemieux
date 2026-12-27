@@ -378,6 +378,25 @@ defmodule Lemieux.Tools.ApplyPatchTest do
 
       assert output =~ "overwrote"
     end
+
+    test "partial, truncated, and past-EOF reads do not allow deleting a file", %{
+      tmp_dir: tmp_dir,
+      ctx: ctx
+    } do
+      write(tmp_dir, "partial.txt", "one\ntwo\nthree\n")
+      write(tmp_dir, "eof.txt", "one\ntwo\n")
+      write(tmp_dir, "truncated.txt", String.duplicate("x", 3_000) <> "\n")
+
+      assert {:ok, _} = Read.run(%{"path" => "partial.txt", "limit" => 1}, ctx)
+      assert {:ok, _} = Read.run(%{"path" => "eof.txt", "offset" => 99}, ctx)
+      assert {:ok, _} = Read.run(%{"path" => "truncated.txt"}, ctx)
+
+      for name <- ~w(partial.txt eof.txt truncated.txt) do
+        assert {:error, message} = apply_patch(patch("*** Delete File: #{name}\n"), ctx), name
+        assert message =~ "has not been read in this session", name
+        assert File.exists?(Path.join(tmp_dir, name)), name
+      end
+    end
   end
 
   test "paths/1 lists every file a patch touches" do

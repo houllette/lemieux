@@ -741,6 +741,20 @@ defmodule Lemieux.CLI.ExtensionsTest do
       assert {:error, message} = Extensions.load(directory)
       assert message =~ "options"
     end
+
+    test "trailing newlines in extension name or module are refused", %{tmp_dir: tmp_dir} do
+      refute Extensions.valid_name?("audit\n")
+
+      bad_name = Path.join(tmp_dir, "bad-name")
+      ebin_extension(bad_name, %{"name" => "audit\n"})
+      assert {:error, name_error} = Extensions.load(bad_name)
+      assert name_error =~ "name"
+
+      bad_module = Path.join(tmp_dir, "bad-module")
+      ebin_extension(bad_module, %{"module" => "MyApp.Audit\n"})
+      assert {:error, module_error} = Extensions.load(bad_module)
+      assert module_error =~ "module"
+    end
   end
 
   describe "load/1" do

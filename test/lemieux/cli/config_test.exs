@@ -1411,6 +1411,41 @@ defmodule Lemieux.CLI.ConfigTest do
     end
   end
 
+  test "settings reject trailing newlines in identifier, env, and header fields", %{tmp_dir: dir} do
+    for settings <- [
+          %{"mcp_servers" => %{"docs\n" => %{"url" => "https://example.test"}}},
+          %{"providers" => %{"openai\n" => %{"api_key" => "sk-test"}}},
+          %{"providers" => %{"openai" => %{"usage_api_key_env" => "OPENAI_KEY\n"}}},
+          %{"providers" => %{"openai" => %{"usage_project_id" => "proj_123\n"}}},
+          %{"providers" => %{"openai" => %{"effort" => "high\n"}}},
+          %{"web_search_providers" => %{"brave\n" => %{"api_key" => "key"}}},
+          %{
+            "systemone_providers" => %{
+              "local" => %{"base_url" => "http://127.0.0.1:8080", "api_key_env" => "S1_KEY\n"}
+            }
+          },
+          %{
+            "systemone_providers" => %{
+              "local" => %{
+                "base_url" => "http://127.0.0.1:8080",
+                "api_key_header" => "X-Api-Key\n"
+              }
+            }
+          },
+          %{
+            "systemone_providers" => %{
+              "local" => %{
+                "base_url" => "http://127.0.0.1:8080",
+                "headers" => %{"X-Custom\n" => "value"}
+              }
+            }
+          },
+          %{"credential_allowlist" => ["NPM_*\n"]}
+        ] do
+      assert {:error, _reason} = Config.load(write_config(dir, settings)), inspect(settings)
+    end
+  end
+
   defp write_config(dir, content) do
     path = Path.join(dir, "config.json")
     File.write!(path, JSON.encode!(content))

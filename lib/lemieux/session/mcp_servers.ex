@@ -13,35 +13,6 @@ defmodule Lemieux.Session.MCPServers do
   alias Lemieux.Tool
   alias Lemieux.Tool.Profile
 
-  # The explicit operations — adding, re-enabling, reconnecting — still connect
-  # before they answer, because a host that asked for a server is waiting to
-  # hear whether it came up. Only startup connects in the background.
-  # `overrides` go over the host's connect options. The explicit operations a
-  # person asks for pass `interactive_auth: true`: the host's startup options
-  # say `false` so a server needing a browser sign-in settles as needs_auth
-  # instead of holding up the session, and without the override that server
-  # could never be signed in to from `/mcp`.
-  @doc "Connects requested MCP servers and returns the updated state, connections and failures."
-  @spec connect_mcp_servers(state :: State.t(), configs :: [map()], overrides :: keyword()) ::
-          {State.t(), map(), map()}
-  def connect_mcp_servers(state, configs, overrides \\ []) do
-    opts = Keyword.merge(mcp_connect_options(state), overrides)
-
-    Enum.reduce(configs, {state, %{}, %{}}, fn config, {state, connections, errors} ->
-      name = Map.fetch!(config, "name")
-
-      if MapSet.member?(state.mcp_disabled, name) do
-        {state, connections, errors}
-      else
-        result = MCP.connect_server(config, opts)
-        {tools, clients, failures} = connection(result)
-
-        {note_mcp_result(state, name, result), Map.put(connections, name, {tools, clients}),
-         Map.merge(errors, failures)}
-      end
-    end)
-  end
-
   # `Lemieux.MCP.connect_server/2`'s answer in the shape the session keeps:
   # tools and clients for the catalog, failures by name for `mcp_status/1`.
   # Consent-needing failures keep their structure in `mcp_needs_auth` too.
@@ -169,9 +140,10 @@ defmodule Lemieux.Session.MCPServers do
   defp settled_result(_state, _name, result), do: result
 
   # Called by the explicit operations for the servers they are about to
-  # connect themselves, so a slower startup attempt cannot land afterwards and
-  # replace what they connected.
-  @doc "Stops pending connection tasks for the named servers."
+  # reconnect or remove, so a slower startup attempt cannot land afterwards and
+  # replace what they connected. Callers settle waiters via `mcp_settled/1`
+  # only after starting any replacement connection tasks.
+  @doc "Stops pending connection tasks for the named servers without settling waiters."
   @spec forget_mcp_connecting(state :: State.t(), names :: [String.t()]) :: State.t()
   def forget_mcp_connecting(state, names) do
     {dropped, kept} =
@@ -179,12 +151,14 @@ defmodule Lemieux.Session.MCPServers do
 
     Enum.each(dropped, fn {_ref, {_name, task}} -> Task.shutdown(task, :brutal_kill) end)
 
-    mcp_settled(%{state | mcp_pending: Map.new(kept)})
+    %{state | mcp_pending: Map.new(kept)}
   end
 
-  defp mcp_settled(%{mcp_pending: pending} = state) when map_size(pending) > 0, do: state
+  @doc "Answers deferred catalog waiters and releases turn waits once no connections are pending."
+  @spec mcp_settled(state :: State.t()) :: State.t()
+  def mcp_settled(%{mcp_pending: pending} = state) when map_size(pending) > 0, do: state
 
-  defp mcp_settled(state) do
+  def mcp_settled(state) do
     state = answer_mcp_waiters(state)
 
     state =
@@ -273,29 +247,36 @@ defmodule Lemieux.Session.MCPServers do
   @spec change_mcp_enabled(state :: State.t(), name :: String.t(), enabled? :: boolean()) ::
           State.t()
   def change_mcp_enabled(state, name, false) do
-    state
-    |> forget_mcp_connecting([name])
-    |> disconnect_mcp_connections(MapSet.new([name]))
-    |> Map.update!(:mcp_disabled, &MapSet.put(&1, name))
-    |> Map.update!(:mcp_errors, &Map.delete(&1, name))
-    |> refresh_mcp_tools()
-  end
-
-  def change_mcp_enabled(state, name, true) do
     config = Enum.find(state.mcp_servers, &(Map.fetch!(&1, "name") == name))
 
     state =
       state
       |> forget_mcp_connecting([name])
       |> disconnect_mcp_connections(MapSet.new([name]))
-      |> Map.update!(:mcp_disabled, &MapSet.delete(&1, name))
+      |> Map.update!(:mcp_disabled, &MapSet.put(&1, name))
+      |> Map.update!(:mcp_errors, &Map.delete(&1, name))
+      |> Map.update!(:mcp_needs_auth, &Map.delete(&1, name))
+      |> refresh_mcp_tools()
 
-    {state, connections, errors} = connect_mcp_servers(state, [config])
+    state =
+      if config,
+        do: Core.emit(state, {:mcp_server, mcp_server_status(state, config)}),
+        else: state
+
+    mcp_settled(state)
+  end
+
+  def change_mcp_enabled(state, name, true) do
+    config = Enum.find(state.mcp_servers, &(Map.fetch!(&1, "name") == name))
 
     state
-    |> Map.update!(:mcp_connections, &Map.merge(&1, connections))
-    |> Map.update!(:mcp_errors, &Map.merge(&1, errors))
+    |> forget_mcp_connecting([name])
+    |> disconnect_mcp_connections(MapSet.new([name]))
+    |> Map.update!(:mcp_disabled, &MapSet.delete(&1, name))
+    |> Map.update!(:mcp_errors, &Map.delete(&1, name))
     |> refresh_mcp_tools()
+    |> start_mcp_connections([config], interactive_auth: true)
+    |> mcp_settled()
   end
 
   @doc "Disconnects clients and drops their entries from the connection table."

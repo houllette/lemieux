@@ -417,6 +417,8 @@ defmodule Lemieux.Session.ToolWave do
       })
     )
 
+    {state, result} = Accounting.account_tool_cost(state, result)
+
     state = %{
       state
       | wave: %{
@@ -426,8 +428,6 @@ defmodule Lemieux.Session.ToolWave do
             tool_receipts: receipts
         }
     }
-
-    state = Accounting.account_tool_cost(state, result)
 
     state = Core.append(state, {:tool_result, payload(result), nil})
 
@@ -551,14 +551,11 @@ defmodule Lemieux.Session.ToolWave do
 
     state
     |> Instrumentation.finish_turn_telemetry(reason)
-    |> Instrumentation.finish_prompt_telemetry(reason)
     |> Questions.stopped(reason)
     |> Recovery.discard_steers()
     |> Audit.ensure_harness_snapshot()
     |> Core.append({:error, error, nil})
-    |> Audit.finalize_run(reason)
-    |> then(&Core.emit(&1, {:context, Compacting.context(&1)}))
-    |> Core.emit({:finished, reason})
+    |> Prompts.close_run(reason)
   end
 
   # `max_turns` is a budget, not a guard: it catches a loop eventually, having paid
@@ -581,7 +578,10 @@ defmodule Lemieux.Session.ToolWave do
   # window; the turn budget still bounds a model that polls forever.
   defp note_wave(state, results) do
     settled = Enum.reject(results, &in_progress?/1)
-    recent = Enum.take(state.wave.recent_calls ++ settled, -@recent_calls)
+
+    recent =
+      (state.wave.recent_calls ++ Enum.map(settled, &recent_call/1))
+      |> Enum.take(-@recent_calls)
 
     wave =
       cond do
@@ -597,6 +597,10 @@ defmodule Lemieux.Session.ToolWave do
 
     %{state | wave: wave}
   end
+
+  # Keep only the fields Guard and CycleReview read so multi-MB attachments,
+  # structured_content and artifacts are not pinned on the Session heap.
+  defp recent_call(result), do: Map.take(result, [:call_id, :name, :arguments, :output, :error?])
 
   defp in_progress?(%{structured_content: %{"status" => status}}) when status in @in_progress,
     do: true
@@ -689,9 +693,8 @@ defmodule Lemieux.Session.ToolWave do
           # Reservations belong to the session, so killing the tool task cannot
           # settle them. Persist the same accounting as a lost ordinary result:
           # free tools release their hold; paid effects remain unmeasured.
-          state
-          |> Accounting.account_tool_cost(cancelled)
-          |> Core.append({:tool_result, payload(cancelled), nil})
+          {state, cancelled} = Accounting.account_tool_cost(state, cancelled)
+          Core.append(state, {:tool_result, payload(cancelled), nil})
 
         :error ->
           state

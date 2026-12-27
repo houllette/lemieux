@@ -373,20 +373,33 @@ defmodule Lemieux.Environment.Sandbox do
   # directory to a hidden file is the hidden file. Relative paths are taken
   # from `cwd` as `Lemieux.Environment.Local` takes them — a leading `~` is a
   # directory name there, not the home directory. A directory around a
-  # hidden path stays listable, names included, as it is to `ls`.
+  # hidden path stays listable, names included, as it is to `ls`. A symlink
+  # loop or chain deeper than the resolution bound fails closed (`:eacces`)
+  # so a long chain cannot bypass the hidden check.
   defp visible(%__MODULE__{hidden: []}, _cwd, _path), do: :ok
 
   defp visible(%__MODULE__{hidden: hidden} = sandbox, cwd, path)
        when is_binary(cwd) and is_binary(path) do
-    target = real(if Path.type(path) == :absolute, do: path, else: Path.join(cwd, path))
-
-    if active?(sandbox) and Enum.any?(hidden, &within?(target, &1)),
-      do: {:error, :eacces},
-      else: :ok
+    if active?(sandbox) do
+      raw = if Path.type(path) == :absolute, do: path, else: Path.join(cwd, path)
+      check_visible(raw, hidden)
+    else
+      :ok
+    end
   end
 
   # Not a path the inner environment will accept either; it says why.
   defp visible(_sandbox, _cwd, _path), do: :ok
+
+  defp check_visible(raw, hidden) do
+    case resolve_strict(raw) do
+      {:ok, target} ->
+        if Enum.any?(hidden, &within?(target, &1)), do: {:error, :eacces}, else: :ok
+
+      {:error, :eloop} ->
+        {:error, :eacces}
+    end
+  end
 
   defp active?(%__MODULE__{read_only: true}), do: true
   defp active?(%__MODULE__{active: nil}), do: true
@@ -405,32 +418,64 @@ defmodule Lemieux.Environment.Sandbox do
   def quote_shell(value) when is_binary(value),
     do: "'" <> String.replace(value, "'", "'\\''") <> "'"
 
+  @max_symlink_depth 32
+
   @doc false
   # The real path, because both sandboxes match the path the kernel sees:
   # `/tmp` is `/private/tmp` on macOS, and a profile naming the former allows
   # nothing.
   @spec real(path :: Path.t()) :: Path.t()
-  def real(path), do: path |> Path.expand() |> Path.split() |> resolve("/", 0)
+  def real(path) do
+    case resolve(path |> Path.expand() |> Path.split(), "/", 0, %{}) do
+      {:ok, resolved} -> resolved
+      {:error, :eloop, partial} -> partial
+    end
+  end
+
+  defp resolve_strict(path) do
+    case resolve(path |> Path.absname() |> Path.split(), "/", 0, %{}) do
+      {:ok, resolved} -> {:ok, resolved}
+      {:error, :eloop, _partial} -> {:error, :eloop}
+    end
+  end
 
   # Component by component: a symlink anywhere on the path is replaced by its
-  # target, which is then resolved from the root again. The depth bound stops
-  # a symlink loop; past it the path is returned as far as it got.
-  defp resolve([], resolved, _depth), do: resolved
-  defp resolve(["/" | rest], _resolved, depth), do: resolve(rest, "/", depth)
+  # target, preserving component traversal order for `..` and tracking both
+  # visited `{link, rest}` states and the depth bound. Exceeding either fails
+  # with `:eloop` so callers that enforce policy fail closed.
+  defp resolve([], resolved, _depth, _visited), do: {:ok, resolved}
+  defp resolve(["/" | rest], _resolved, depth, visited), do: resolve(rest, "/", depth, visited)
 
-  defp resolve([part | rest], resolved, depth) do
+  defp resolve(["." | rest], resolved, depth, visited),
+    do: resolve(rest, resolved, depth, visited)
+
+  defp resolve([".." | rest], resolved, depth, visited),
+    do: resolve(rest, Path.dirname(resolved), depth, visited)
+
+  defp resolve([part | rest], resolved, depth, visited) do
     candidate = Path.join(resolved, part)
 
     case File.read_link(candidate) do
-      {:ok, target} when depth < 32 ->
-        target
-        |> Path.expand(resolved)
-        |> Path.split()
-        |> Kernel.++(rest)
-        |> resolve("/", depth + 1)
+      {:ok, target} ->
+        follow_link(candidate, target, resolved, rest, depth, visited)
 
-      _not_a_link ->
-        resolve(rest, candidate, depth)
+      {:error, _not_a_link} ->
+        resolve(rest, candidate, depth, visited)
+    end
+  end
+
+  defp follow_link(candidate, target, resolved, rest, depth, visited) do
+    key = {candidate, rest}
+
+    if depth >= @max_symlink_depth or Map.has_key?(visited, key) do
+      {:error, :eloop, Path.join([candidate | rest])}
+    else
+      visited = Map.put(visited, key, true)
+      parts = Path.split(target) ++ rest
+
+      if Path.type(target) == :absolute,
+        do: resolve(parts, "/", depth + 1, visited),
+        else: resolve(parts, resolved, depth + 1, visited)
     end
   end
 

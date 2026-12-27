@@ -9,6 +9,29 @@ API.
 
 ## Unreleased
 
+- Harden security and runtime boundaries across search, sandboxing, permissions,
+  checkpoints, A2A, Eval, MCP, compaction, memory recall, TUI/ACP, and the
+  standalone `lmx` updater:
+  - Disable `core.fsmonitor` in git deleted-file lookups during read-only search,
+    fail closed past symlink depth limits in `Lemieux.Environment.Sandbox`,
+    reject `>& file` and `>| file` output redirections as complex in shell
+    permission rules, harden host-side git checkpoints and A2A/repository-context
+    symlink and case-insensitive denylists, scrub credentials on `Lemieux.Eval`
+    attach/detach, avoid temp-file writes for inline plugin MCP config, and
+    enforce strict `\A...\z` anchors across CLI config and extension validation.
+  - Fix mid-turn second compaction tail loss, `compaction_price_tiers: :auto`
+    target planning, fail-closed `max_cost_usd` accounting for lost/unknown-cost
+    paid tool calls, partial-read `FileState` recording, scoped workspace rule
+    containment, episode catalog prune retirement leaks, ReqLLM tool-only
+    `reasoning_details` preservation, A2A `:auth_required` streaming closes, MCP
+    OAuth refresh/header handling, UTF-8 chunk splitting, and `lmx --base-url`
+    model preservation in the TUI.
+  - Eliminate per-hostname `Finch` supervisor/atom leaks in `web_fetch`,
+    ephemeral ETS table ownership in `Lemieux.OpenTelemetry`, O(N²) ACP framing
+    and TUI hover/delta/task-panel redraw bottlenecks, N+1 memory recall
+    lookups, and `lmx` redirect-body download corruption / stale `.update-lock`
+    reclamation / pre-commit hot-upgrade quarantine bugs.
+
 - MCP now finishes closing its diagnostic reader even if the command
   exits during port cleanup.
 

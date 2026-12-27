@@ -45,8 +45,9 @@ Every documented module in the experimental namespaces (`Lemieux.Learning`,
 "**Experimental.** Not part of the stable public API.", and so does every
 `mix lemieux.*` task. That includes `Lemieux.Learning.Overlay`, whose Elixir
 API is experimental although `lmx` uses it to apply a learned overlay
-(`.lmx/harness.json`), and `Lemieux.Contract`, whose digests supported
-modules such as `Lemieux.Extension.Profile` use internally.
+(`.lmx/harness.json`), as well as `Lemieux.Contract` and `Lemieux.Evidence`,
+whose digests and run-evidence records supported core modules such as
+`Lemieux.Session` and `Lemieux.Extension.Profile` use internally.
 
 ### Claude Code compatibility
 
@@ -188,13 +189,14 @@ support a dollar limit.
 
 ## Upgrading Lemieux and extensions
 
-The 1.0-to-1.1 binary update requires a complete restart on every platform.
-New session/question state, background discovery, retained callbacks and
-dependency/native code have no supported hot migration. Save drafts before
-restarting and resume with `lmx -c`; the [upgrade steps](releases.md#upgrading-from-10-to-11)
-cover configuration, provider credentials and extension checks. Supported
-library contracts and extension API 1 remain compatible; no personal-config
-schema migration is required.
+Releases that change dependencies, native code, retained callbacks or live
+process state require a complete restart on every platform instead of a hot
+update. Save unsent drafts before restarting and resume with `lmx -c` or
+`lmx --resume SESSION`; [Installing and updating lmx](releases.md) carries
+the release-specific upgrade notes (for the latest release, see
+[Upgrading from 1.5.0 to 1.6.0](releases.md#upgrading-from-150-to-160)).
+Supported 1.x library contracts, personal config version 1 and extension
+API 1 remain compatible across 1.x releases.
 
 Read the changelog and this page before you replace a runtime. Keep the
 previous binary and a copy of your session directory, and never edit a

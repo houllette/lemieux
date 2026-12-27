@@ -191,13 +191,26 @@ defmodule Lemieux.Context do
       compaction policy, for explaining why a large real window can compact
       at low utilization. These never change the occupancy denominator.
   """
-  @spec position(entries :: [Entry.t()], opts :: keyword()) :: t()
+  @spec position(entries :: [Entry.t()] | {:newest_first, [Entry.t()]}, opts :: keyword()) :: t()
   def position(entries, opts \\ []) do
+    {context, _delegated_usages} = position_with_delegated(entries, opts)
+    context
+  end
+
+  @doc false
+  @spec position_with_delegated(
+          entries :: [Entry.t()] | {:newest_first, [Entry.t()]},
+          opts :: keyword()
+        ) :: {t(), [map()]}
+  def position_with_delegated(entries, opts \\ []) do
     window = Keyword.get(opts, :window)
-    {current, measured?, compacted?, reporting} = current(entries)
+
+    {{current, measured?, compacted?, reporting}, usages, spent, delegated_usages, delegated} =
+      scan(entries)
+
     tokens = token_total(current)
 
-    %__MODULE__{
+    context = %__MODULE__{
       tokens: tokens,
       measured?: measured?,
       compacted?: compacted?,
@@ -206,12 +219,14 @@ defmodule Lemieux.Context do
       compact_at: Keyword.get(opts, :compact_at),
       price_compaction?: Keyword.get(opts, :price_compaction?, false),
       cache_reporting: reporting,
-      cache_coverage: coverage(entries),
+      cache_coverage: coverage_from_usages(usages),
       fraction: if(measured?, do: fraction(tokens, window)),
       current: current,
-      spent: spent(entries),
-      delegated: entries |> delegated_usages() |> summed()
+      spent: spent,
+      delegated: delegated
     }
+
+    {context, delegated_usages}
   end
 
   @doc """
@@ -535,24 +550,93 @@ defmodule Lemieux.Context do
   defp payload_bytes(value) when is_float(value), do: 8
   defp payload_bytes(_value), do: 0
 
-  # Walked newest-first and stopped at the first thing that answers the
-  # question — either a usage to read, or the compaction that invalidated
-  # every usage before it.
-  defp current(entries) do
-    entries
-    |> Enum.reverse()
-    |> Enum.find(&(&1.type == :compaction or &1.type == :assistant))
-    |> case do
-      %Entry{type: :compaction} ->
-        {empty_breakdown(), false, true, %{}}
+  # Walked in one pass without reversing the whole transcript. For newest-first
+  # lists, the first compaction or assistant entry settles the current position;
+  # for oldest-first lists, the last one wins.
+  defp scan({:newest_first, entries}) when is_list(entries) do
+    {current, usages, spent, delegated_usages, delegated} =
+      Enum.reduce(
+        entries,
+        {:none, [], empty_spent(), [], empty_breakdown()},
+        fn entry, {current, usages, spent, delegated_usages, delegated} ->
+          current = if current == :none, do: classify_current(entry), else: current
+          {usages, spent} = accumulate_usage(entry, usages, spent)
+          {delegated_usages, delegated} = accumulate_delegated(entry, delegated_usages, delegated)
+          {current, usages, spent, delegated_usages, delegated}
+        end
+      )
 
-      %Entry{usage: usage} when is_map(usage) ->
-        {breakdown(usage), measured_usage?(usage), false, Map.get(usage, "cache_reporting", %{})}
+    {unwrap_current(current), usages, spent, delegated_usages, delegated}
+  end
 
-      _otherwise ->
-        {empty_breakdown(), false, false, %{}}
+  defp scan(entries) when is_list(entries) do
+    {current, usages, spent, delegated_usages, delegated} =
+      Enum.reduce(
+        entries,
+        {:none, [], empty_spent(), [], empty_breakdown()},
+        fn entry, {current, usages, spent, delegated_usages, delegated} ->
+          current = latest_current(current, entry)
+          {usages, spent} = accumulate_usage(entry, usages, spent)
+          {delegated_usages, delegated} = accumulate_delegated(entry, delegated_usages, delegated)
+          {current, usages, spent, delegated_usages, delegated}
+        end
+      )
+
+    {unwrap_current(current), Enum.reverse(usages), spent, Enum.reverse(delegated_usages),
+     delegated}
+  end
+
+  defp latest_current(current, entry) do
+    case classify_current(entry) do
+      :none -> current
+      found -> found
     end
   end
+
+  defp classify_current(%Entry{type: :compaction}),
+    do: {:found, {empty_breakdown(), false, true, %{}}}
+
+  defp classify_current(%Entry{type: :assistant, usage: usage}) when is_map(usage),
+    do:
+      {:found,
+       {breakdown(usage), measured_usage?(usage), false, Map.get(usage, "cache_reporting", %{})}}
+
+  defp classify_current(%Entry{type: :assistant}),
+    do: {:found, {empty_breakdown(), false, false, %{}}}
+
+  defp classify_current(_entry), do: :none
+
+  defp unwrap_current({:found, value}), do: value
+  defp unwrap_current(:none), do: {empty_breakdown(), false, false, %{}}
+
+  defp accumulate_usage(%Entry{usage: usage}, usages, spent) when is_map(usage) do
+    request = breakdown(usage)
+
+    {[usage | usages],
+     %{
+       input: spent.input + request.input,
+       output: spent.output + request.output,
+       cached: spent.cached + request.cached,
+       cache_write: spent.cache_write + request.cache_write,
+       requests: spent.requests + 1
+     }}
+  end
+
+  defp accumulate_usage(_entry, usages, spent), do: {usages, spent}
+
+  defp accumulate_delegated(
+         %Entry{type: :subagent_result, payload: %{"usage" => usage}},
+         delegated_usages,
+         delegated
+       )
+       when is_map(usage) do
+    {[usage | delegated_usages], add_breakdown(delegated, breakdown(usage))}
+  end
+
+  defp accumulate_delegated(_entry, delegated_usages, delegated),
+    do: {delegated_usages, delegated}
+
+  defp empty_spent, do: Map.put(empty_breakdown(), :requests, 0)
 
   # Normalized missing input is zero too. Trusting that zero, or falling back
   # to an older answer when the newest one lacks usage, made an unknown
@@ -626,35 +710,15 @@ defmodule Lemieux.Context do
       cache_write: Map.get(total, :cache_write, 0) + request.cache_write
     }
 
-  defp summed(usages),
-    do: Enum.reduce(usages, empty_breakdown(), &add_breakdown(&2, breakdown(&1)))
-
   defp empty_breakdown, do: %{input: 0, cached: 0, cache_write: 0, output: 0}
 
-  defp coverage(entries) do
-    usages = for %{usage: usage} <- entries, is_map(usage), do: usage
+  defp coverage_from_usages(usages) do
     summary = Lemieux.Usage.cache_summary(usages)
     comparisons = Enum.map(usages, & &1["cache_savings_usd"])
 
     if comparisons != [] and Enum.all?(comparisons, &is_number/1),
       do: Map.put(summary, "savings_usd", Enum.sum(comparisons)),
       else: summary
-  end
-
-  defp spent(entries) do
-    entries
-    |> Enum.filter(&is_map(&1.usage))
-    |> Enum.reduce(Map.put(empty_breakdown(), :requests, 0), fn entry, spent ->
-      request = breakdown(entry.usage)
-
-      %{
-        input: spent.input + request.input,
-        output: spent.output + request.output,
-        cached: spent.cached + request.cached,
-        cache_write: spent.cache_write + request.cache_write,
-        requests: spent.requests + 1
-      }
-    end)
   end
 
   # A usage map is whatever a provider sent, through a JSON round trip, and

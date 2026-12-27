@@ -640,6 +640,35 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
     end
   end
 
+  test "tight task and refinement time budgets bound per-request reservations", ctx do
+    for extra <- [
+          %{task_time_ms: 120_000, refinement_time_ms: 60_000},
+          %{task_time_ms: 120_000, refinement_time_ms: 60_000, request_timeout_ms: 15_000}
+        ] do
+      root = Path.join(ctx.tmp_dir, "tight-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(root)
+
+      config =
+        ctx.config
+        |> Map.merge(extra)
+        |> Map.merge(%{
+          root: root,
+          attempt_role: :probe,
+          provider: supported_provider(ctx.fixture.id, false)
+        })
+
+      episode =
+        ctx.fixture
+        |> context("updating")
+        |> put_in(["allowance", "time_ms"], 120_000)
+
+      assert {:ok, row} = Host.episode(config, episode)
+      assert row["passed"]
+      assert row["qualification_complete"]
+      assert row["promotion_count"] == 1
+    end
+  end
+
   defp promoted_request?(request) do
     Enum.any?(request.entries, fn entry ->
       entry.type == :session and String.ends_with?(entry.payload["cwd"] || "", "/promoted")

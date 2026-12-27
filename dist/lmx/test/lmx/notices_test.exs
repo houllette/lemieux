@@ -177,9 +177,34 @@ defmodule Lmx.NoticesTest do
 
       assert output =~ "warning: this release's crypto NIF loads libcrypto.3.dylib"
 
-      for candidate? <- [true, false], linkage <- [:static, :unknown] do
-        assert capture_io(fn -> Notices.check_linkage!(linkage, candidate?) end) == ""
+      for candidate? <- [true, false] do
+        assert capture_io(fn -> assert Notices.check_linkage!(:static, candidate?) == :ok end) ==
+                 ""
       end
+
+      assert capture_io(fn -> assert Notices.check_linkage!(:unknown, false) == :ok end) == ""
+    end
+
+    test "a Unix release candidate fails closed when OpenSSL linkage is unknown" do
+      for os_type <- [{:unix, :darwin}, {:unix, :linux}] do
+        assert_raise Mix.Error, ~r/could not verify static OpenSSL linkage/, fn ->
+          Notices.check_linkage!(:unknown, true, os_type)
+        end
+      end
+
+      if match?({:unix, _}, :os.type()) do
+        assert_raise Mix.Error, ~r/could not verify static OpenSSL linkage/, fn ->
+          Notices.check_linkage!(:unknown, true)
+        end
+      end
+
+      assert capture_io(fn ->
+               assert Notices.check_linkage!(:unknown, true, {:win32, :nt}) == :ok
+             end) == ""
+
+      assert capture_io(fn ->
+               assert Notices.check_linkage!(:unknown, false, {:unix, :linux}) == :ok
+             end) == ""
     end
 
     test "decides what the notice claims" do

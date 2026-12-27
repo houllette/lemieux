@@ -122,9 +122,11 @@ defmodule Lmx.Notices do
 
   @doc """
   Stops a release-candidate build whose crypto NIF loads OpenSSL from the
-  build machine (`linkage` is `{:dynamic, library}`), and only warns in any
+  build machine (`linkage` is `{:dynamic, library}`), or whose linkage could
+  not be verified on Unix (`linkage` is `:unknown`), and only warns in any
   other build. `candidate?` is what release CI and the documented candidate
-  builds set `LMX_REQUIRE_UPGRADE_PLAN=1` for.
+  builds set `LMX_REQUIRE_UPGRADE_PLAN=1` for. Windows and non-candidate
+  builds stay exempt from the `:unknown` check.
 
   Every published archive carries its own OpenSSL: the Linux build copies
   the static OTP `scripts/build-static-otp.sh` makes, and the Erlang/OTP the
@@ -134,14 +136,19 @@ defmodule Lmx.Notices do
   and the archive would fail to load `crypto` wherever that library is
   missing: Debian slim, a Mac without Homebrew. Nothing else in a release
   run would notice. The macOS runners have Homebrew's OpenSSL, so the smoke
-  tests pass on them either way. A local build may link the system's
-  OpenSSL and still be useful on that machine, so it gets the warning.
+  tests pass on them either way. Failing closed on `:unknown` on Unix catches
+  a missing inspection tool or relocated NIF instead of silently shipping an
+  unverified build. A local build may link the system's OpenSSL and still be
+  useful on that machine, so it gets the warning.
   """
   @spec check_linkage!(
           linkage :: :static | {:dynamic, String.t()} | :unknown,
-          candidate? :: boolean()
+          candidate? :: boolean(),
+          os_type :: {atom(), atom()}
         ) :: :ok
-  def check_linkage!({:dynamic, library}, true) do
+  def check_linkage!(linkage, candidate?, os_type \\ :os.type())
+
+  def check_linkage!({:dynamic, library}, true, _os_type) do
     Mix.raise(
       "this release's crypto NIF loads #{library} from the build machine's system, so the " <>
         "archive would not start crypto where that library is missing; build it on an " <>
@@ -149,14 +156,22 @@ defmodule Lmx.Notices do
     )
   end
 
-  def check_linkage!({:dynamic, library}, false) do
+  def check_linkage!({:dynamic, library}, false, _os_type) do
     Mix.shell().info(
       "warning: this release's crypto NIF loads #{library} from the build machine's " <>
         "system; the archive will not run where that library is missing"
     )
   end
 
-  def check_linkage!(_static_or_unknown, _candidate?), do: :ok
+  def check_linkage!(:unknown, true, {:unix, _}) do
+    Mix.raise(
+      "could not verify static OpenSSL linkage for this release candidate's crypto NIF " <>
+        "(missing crypto.so or otool/readelf); ensure the crypto NIF and inspection tool " <>
+        "are available (Lmx.Notices.check_linkage!/2)"
+    )
+  end
+
+  def check_linkage!(_static_or_exempt, _candidate?, _os_type), do: :ok
 
   @doc """
   How the release at `root` carries OpenSSL, read from its crypto NIF's

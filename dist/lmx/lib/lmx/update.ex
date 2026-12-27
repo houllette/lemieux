@@ -40,6 +40,10 @@ defmodule Lmx.Update do
   @max_download 150_000_000
   @max_manifest 100_000
   @max_signature 1_024
+  @max_redirects 5
+  @redirect_statuses [301, 302, 303, 307, 308]
+  @lease_wait_ms 15_000
+  @lease_poll_ms 50
   # The verified manifest rides along with the offer it produced; see stage/2.
   @proof "signed_manifest"
 
@@ -275,20 +279,30 @@ defmodule Lmx.Update do
   end
 
   # Bodies are cut off while they stream, so an oversized or trickling
-  # response never sits in memory. Error pages are discarded unread.
+  # response never sits in memory. Error and redirect pages are discarded
+  # unread, with their discarded bytes bounded across hops.
   defp bounded(limit) do
     started = System.monotonic_time(:millisecond)
+    bytes = :atomics.new(2, signed: false)
+    discard_limit = max(limit, 65_536)
 
     fn
       {:data, data}, {request, %{status: 200} = response} ->
+        total = :atomics.add_get(bytes, 1, byte_size(data))
         body = response.body <> data
 
-        if byte_size(body) > limit or System.monotonic_time(:millisecond) - started > 30_000,
-          do: raise("release metadata exceeds limit")
+        if total > limit or byte_size(body) > limit or
+             System.monotonic_time(:millisecond) - started > 30_000,
+           do: raise("release metadata exceeds limit")
 
         {:cont, {request, %{response | body: body}}}
 
-      {:data, _data}, {request, response} ->
+      {:data, data}, {request, response} ->
+        discarded = :atomics.add_get(bytes, 2, byte_size(data))
+
+        if discarded > discard_limit or System.monotonic_time(:millisecond) - started > 30_000,
+          do: raise("release metadata exceeds limit")
+
         {:cont, {request, response}}
     end
   end
@@ -409,15 +423,20 @@ defmodule Lmx.Update do
     get = Keyword.get(opts, :get, &Req.get/2)
     {:ok, file} = File.open(path, [:write, :binary, :exclusive])
     started = System.monotonic_time(:millisecond)
+    bytes = :atomics.new(1, signed: false)
+    limit = min(Keyword.get(opts, :max_download, @max_download), @max_download)
 
-    into = fn {:data, data}, {request, response} ->
-      bytes = Map.get(response.private, :lmx_bytes, 0) + byte_size(data)
+    into = fn
+      {:data, data}, {request, %{status: 200} = response} ->
+        check_download_budget!(bytes, byte_size(data), limit, started)
+        :ok = IO.binwrite(file, data)
+        {:cont, {request, response}}
 
-      if bytes > @max_download or System.monotonic_time(:millisecond) - started > 120_000,
-        do: raise("release download exceeds limit")
-
-      :ok = IO.binwrite(file, data)
-      {:cont, {request, Req.Response.put_private(response, :lmx_bytes, bytes)}}
+      {:data, data}, {request, response} ->
+        # Discard redirect and error bodies so non-200 bytes never enter the
+        # archive, while still counting them against the hop-wide byte cap.
+        check_download_budget!(bytes, byte_size(data), limit, started)
+        {:cont, {request, response}}
     end
 
     try do
@@ -437,13 +456,22 @@ defmodule Lmx.Update do
     end
   end
 
+  defp check_download_budget!(bytes, size, limit, started) do
+    total = :atomics.add_get(bytes, 1, size)
+
+    if total > limit or System.monotonic_time(:millisecond) - started > 120_000,
+      do: raise("release download exceeds limit")
+
+    :ok
+  end
+
   defp request(get, url, opts, timeout) do
     # Socket receive timeouts reset with each chunk. A task deadline also bounds
     # headers and slow trickles, while the caller still closes files and locks.
     task =
       Task.Supervisor.async_nolink(Lmx.Tasks, fn ->
         try do
-          get.(url, opts)
+          follow_redirects(get, url, opts, @max_redirects)
         rescue
           _ -> {:error, :request_failed}
         end
@@ -454,6 +482,82 @@ defmodule Lmx.Update do
       _ -> {:error, :request_timeout}
     end
   end
+
+  # Redirects are followed explicitly with `redirect: false` in request_options/0
+  # so every hop enforces HTTPS-only targets and shares the caller's byte cap.
+  defp follow_redirects(get, url, opts, remaining) do
+    case get.(url, opts) do
+      {:ok, %{status: status} = response} when status in @redirect_statuses ->
+        with true <- remaining > 0,
+             [location | _] <- redirect_location(response),
+             {:ok, next_url} <- allowed_redirect(url, location) do
+          follow_redirects(get, next_url, opts, remaining - 1)
+        else
+          false -> {:error, :too_many_redirects}
+          _ -> {:error, :insecure_redirect}
+        end
+
+      other ->
+        other
+    end
+  end
+
+  defp redirect_location(%Req.Response{} = response),
+    do: Req.Response.get_header(response, "location")
+
+  defp redirect_location(%{headers: headers}) when is_map(headers) do
+    Enum.find_value(headers, [], fn {key, value} ->
+      if String.downcase(to_string(key)) == "location", do: List.wrap(value)
+    end)
+  end
+
+  defp redirect_location(%{headers: headers}) when is_list(headers) do
+    for {key, value} <- headers, String.downcase(to_string(key)) == "location", do: value
+  end
+
+  defp redirect_location(_response), do: []
+
+  defp allowed_redirect(current_url, location) when is_binary(location) do
+    with {:ok, current} <- URI.new(current_url),
+         {:ok, parsed} <- URI.new(String.trim(location)),
+         target = URI.merge(current, parsed),
+         true <- allowed_redirect_uri?(current, target) do
+      {:ok, URI.to_string(%{target | userinfo: nil})}
+    else
+      _ -> {:error, :insecure_redirect}
+    end
+  end
+
+  defp allowed_redirect(_current_url, _location), do: {:error, :insecure_redirect}
+
+  defp allowed_redirect_uri?(%URI{} = current, %URI{} = target) do
+    current_scheme = downcase_scheme(current.scheme)
+    target_scheme = downcase_scheme(target.scheme)
+    host = target.host
+
+    cond do
+      not (is_binary(host) and host != "") ->
+        false
+
+      target_scheme == "https" ->
+        true
+
+      current_scheme == "http" and target_scheme == "http" and
+        loopback_host?(current.host) and loopback_host?(host) ->
+        true
+
+      true ->
+        false
+    end
+  end
+
+  defp downcase_scheme(scheme) when is_binary(scheme), do: String.downcase(scheme)
+  defp downcase_scheme(_scheme), do: nil
+
+  defp loopback_host?(host) when is_binary(host),
+    do: String.downcase(host) in ["localhost", "127.0.0.1", "::1"]
+
+  defp loopback_host?(_host), do: false
 
   @doc "Activates an idle TUI's staged release, or selects it for the next launch."
   @spec activate(staged :: map(), tui :: pid(), opts :: keyword()) ::
@@ -521,45 +625,99 @@ defmodule Lmx.Update do
     version = info["version"]
     old = Lemieux.version() |> to_charlist()
     new = to_charlist(version)
+    handler = Keyword.get(opts, :release_handler, :release_handler)
+    materialise = Keyword.get(opts, :generate_config, &generate_config/2)
 
     with :ok <- copy_version(directory, root, version),
          {:ok, ^new} <-
-           :release_handler.set_unpacked(
+           handler.set_unpacked(
              to_charlist(Path.join([root, "releases", version, "lmx.rel"])),
              []
            ),
-         :ok <- generate_config(root, version),
-         {:ok, _, _} <- :release_handler.check_install_release(new) do
-      # Allocate the failure guard before replacing code. Disk-full or a VM
-      # crash must not prevent rollback or let a retry select an unproven build.
-      marker = Path.join([opts[:home], "failed-updates", info["build_id"]])
-
-      with :ok <- File.mkdir_p(Path.dirname(marker)),
-           :ok <- File.write(marker, "live activation did not complete", [:exclusive]),
-           {:ok, _, _} <- :release_handler.install_release(new) do
-        if health_passed?(Keyword.get(opts, :health, &healthy?/2), tui, version) do
-          # The next launch uses the complete, pristine candidate. The running
-          # root remains an OTP workspace and is never reused as a staged archive.
-          case point_current(opts[:home], directory) do
-            :ok ->
-              File.rm(marker)
-
-              case :release_handler.make_permanent(new) do
-                :ok -> {:ok, :hot}
-                _ -> {:ok, :restart}
-              end
-
-            error ->
-              rollback(old, error)
-          end
-        else
-          rollback(old, :health_failed)
-        end
-      end
+         :ok <- materialise.(root, version),
+         {:ok, _, _} <- handler.check_install_release(new) do
+      activate_hot(%{
+        home: opts[:home],
+        directory: directory,
+        version: version,
+        tui: tui,
+        opts: opts,
+        old: old,
+        new: new,
+        handler: handler,
+        marker: Path.join([opts[:home], "failed-updates", info["build_id"]])
+      })
     else
       # Execution of old code can prevent soft purge on a second upgrade. Preflight and
       # copy errors must not strand a verified update in an unretryable state.
-      _error -> with :ok <- point_current(opts[:home], directory), do: {:ok, :restart}
+      _error -> fallback_to_restart(opts[:home], directory)
+    end
+  end
+
+  defp activate_hot(ctx) do
+    # Allocate the failure guard before replacing code. Disk-full or a VM
+    # crash must not prevent rollback or let a retry select an unproven build.
+    case create_failure_marker(ctx.marker) do
+      :ok ->
+        install_and_verify(ctx)
+
+      {:error, _reason} ->
+        fallback_to_restart(ctx.home, ctx.directory)
+    end
+  end
+
+  defp install_and_verify(ctx) do
+    case ctx.handler.install_release(ctx.new) do
+      {:ok, _, _} ->
+        finish_hot(ctx)
+
+      _error ->
+        # A pre-commit refusal (for example {:old_processes, mod}) never
+        # activated the new release, so drop the marker before falling back to
+        # restart rather than permanently quarantining a healthy build. Only a
+        # mid-install VM crash or a failed post-install health check leaves the
+        # quarantine marker intact.
+        File.rm(ctx.marker)
+        fallback_to_restart(ctx.home, ctx.directory)
+    end
+  end
+
+  defp finish_hot(ctx) do
+    if health_passed?(Keyword.get(ctx.opts, :health, &healthy?/2), ctx.tui, ctx.version) do
+      commit_hot(ctx)
+    else
+      rollback(ctx.old, :health_failed, ctx.handler)
+    end
+  end
+
+  defp commit_hot(ctx) do
+    # The next launch uses the complete, pristine candidate. The running
+    # root remains an OTP workspace and is never reused as a staged archive.
+    case point_current(ctx.home, ctx.directory) do
+      :ok ->
+        File.rm(ctx.marker)
+
+        case ctx.handler.make_permanent(ctx.new) do
+          :ok -> {:ok, :hot}
+          _ -> {:ok, :restart}
+        end
+
+      error ->
+        rollback(ctx.old, error, ctx.handler)
+    end
+  end
+
+  defp create_failure_marker(marker) do
+    case File.mkdir_p(Path.dirname(marker)) do
+      :ok -> File.write(marker, "live activation did not complete", [:exclusive])
+      error -> error
+    end
+  end
+
+  defp fallback_to_restart(home, directory) do
+    case point_current(home, directory) do
+      :ok -> {:ok, :restart}
+      error -> error
     end
   end
 
@@ -571,8 +729,8 @@ defmodule Lmx.Update do
     :exit, _ -> false
   end
 
-  defp rollback(old, reason) do
-    case :release_handler.install_release(old) do
+  defp rollback(old, reason, handler) do
+    case handler.install_release(old) do
       {:ok, _, _} -> {:error, {:rolled_back, reason}}
       error -> {:error, {:rollback_failed, error}}
     end
@@ -640,32 +798,76 @@ defmodule Lmx.Update do
     end
   end
 
-  @doc "Records this CLI process so concurrent sessions cannot hot install shared files."
-  @spec lease() :: Path.t() | nil
-  def lease do
-    if home = System.get_env("LMX_INSTALL_HOME") do
-      # Transfer the launch lease to the VM under the lock. SIGKILL of the
-      # launcher must not make its still-running child invisible to activation.
-      if path = System.get_env("LMX_LEASE_FILE") do
-        case locked(home, fn ->
-               File.write!(path, System.pid())
-               nil
-             end) do
-          nil -> nil
-          error -> raise "cannot register CLI launch: #{inspect(error)}"
+  @doc """
+  Records this CLI process so concurrent sessions cannot hot install shared files.
+
+  Waits briefly when `.update-lock` is held by another launch or an active
+  update instead of crashing a booting CLI immediately.
+
+  Options (for tests): `:home`, `:lease_file`, `:wait_ms` and `:poll_ms`.
+  """
+  @spec lease(opts :: keyword()) :: Path.t() | nil
+  def lease(opts \\ []) do
+    home = Keyword.get_lazy(opts, :home, fn -> System.get_env("LMX_INSTALL_HOME") end)
+
+    if home do
+      lease_file = Keyword.get_lazy(opts, :lease_file, fn -> System.get_env("LMX_LEASE_FILE") end)
+      wait_ms = Keyword.get(opts, :wait_ms, @lease_wait_ms)
+      poll_ms = Keyword.get(opts, :poll_ms, @lease_poll_ms)
+      deadline = System.monotonic_time(:millisecond) + wait_ms
+      acquire_lease(home, lease_file, deadline, poll_ms)
+    end
+  end
+
+  defp acquire_lease(home, path, deadline, poll_ms) when is_binary(path) and path != "" do
+    # Transfer the launch lease to the VM under the lock. SIGKILL of the
+    # launcher must not make its still-running child invisible to activation.
+    case locked_with_retry(
+           home,
+           fn ->
+             File.write!(path, System.pid())
+             :ok
+           end,
+           deadline,
+           poll_ms
+         ) do
+      :ok -> nil
+      error -> raise "cannot register CLI launch: #{inspect(error)}"
+    end
+  end
+
+  defp acquire_lease(home, _none, deadline, poll_ms) do
+    case locked_with_retry(
+           home,
+           fn ->
+             directory = Path.join(home, "running")
+             File.mkdir_p!(directory)
+             path = Path.join(directory, System.pid() <> "-" <> random())
+             File.write!(path, System.pid(), [:exclusive])
+             {:ok, path}
+           end,
+           deadline,
+           poll_ms
+         ) do
+      {:ok, path} -> path
+      error -> raise "cannot register CLI launch: #{inspect(error)}"
+    end
+  end
+
+  defp locked_with_retry(home, fun, deadline, poll_ms) do
+    case locked(home, fun) do
+      {:error, :update_in_progress} ->
+        remaining = deadline - System.monotonic_time(:millisecond)
+
+        if remaining > 0 do
+          Process.sleep(min(poll_ms, remaining))
+          locked_with_retry(home, fun, deadline, poll_ms)
+        else
+          {:error, :update_in_progress}
         end
-      else
-        case locked(home, fn ->
-               directory = Path.join(home, "running")
-               File.mkdir_p!(directory)
-               path = Path.join(directory, System.pid() <> "-" <> random())
-               File.write!(path, System.pid(), [:exclusive])
-               path
-             end) do
-          path when is_binary(path) -> path
-          error -> raise "cannot register CLI launch: #{inspect(error)}"
-        end
-      end
+
+      other ->
+        other
     end
   end
 
@@ -741,6 +943,7 @@ defmodule Lmx.Update do
   defp request_options,
     do: [
       decode_body: false,
+      redirect: false,
       retry: false,
       connect_options: [timeout: 2_000],
       receive_timeout: 5_000,

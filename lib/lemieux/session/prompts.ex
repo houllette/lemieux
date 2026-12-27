@@ -463,22 +463,37 @@ defmodule Lemieux.Session.Prompts do
   defp finalize_stop(state, stop_reason) do
     state
     |> Questions.stopped(stop_reason)
-    |> Core.put_compaction(:preflight_attempted?, false)
-    |> Core.put_compaction(:trigger, nil)
-    |> Core.put_compaction(:forecast, nil)
-    |> Map.merge(%{
-      stop_hook_active: false,
-      retry_note: nil,
-      retry_failure: nil,
-      current_request_id: nil
-    })
-    |> Instrumentation.finish_prompt_telemetry(stop_reason)
-    |> Diagnostics.finish()
-    |> Audit.finalize_run(stop_reason)
-    |> Core.emit({:context, Compacting.context(state)})
-    |> Core.emit({:finished, stop_reason})
-    |> Recovery.maybe_follow_up()
+    |> close_run(stop_reason, follow_ups: :drain)
   end
+
+  @doc "Resets per-run state, flushes diagnostics and evidence, and publishes completion."
+  @spec close_run(state :: State.t(), stop_reason :: term(), opts :: keyword()) :: State.t()
+  def close_run(state, stop_reason, opts \\ []) do
+    follow_ups = Keyword.get(opts, :follow_ups, :drop)
+
+    state =
+      state
+      |> Core.put_compaction(:preflight_attempted?, false)
+      |> Core.put_compaction(:trigger, nil)
+      |> Core.put_compaction(:forecast, nil)
+      |> Map.merge(%{
+        stop_hook_active: false,
+        retry_note: nil,
+        retry_failure: nil,
+        current_request_id: nil
+      })
+      |> drop_or_keep_follow_ups(follow_ups)
+      |> Instrumentation.finish_prompt_telemetry(stop_reason)
+      |> Diagnostics.finish()
+      |> Audit.finalize_run(stop_reason)
+      |> then(&Core.emit(&1, {:context, Compacting.context(&1)}))
+      |> Core.emit({:finished, stop_reason})
+
+    if follow_ups == :drain, do: Recovery.maybe_follow_up(state), else: state
+  end
+
+  defp drop_or_keep_follow_ups(state, :drop), do: %{state | reversed_follow_ups: []}
+  defp drop_or_keep_follow_ups(state, _keep), do: state
 
   @doc "Settles the interrupted hook action and reports the failure to its caller."
   @spec hook_crashed(state :: State.t(), action :: term(), reason :: term()) :: State.t()
@@ -753,13 +768,11 @@ defmodule Lemieux.Session.Prompts do
       |> drop_parked()
       |> Accounting.account_missing_usage()
       |> Instrumentation.finish_turn_telemetry(:cancelled)
-      |> Instrumentation.finish_prompt_telemetry(:cancelled)
 
     %{
       state
       | turn: nil,
         turn_ref: nil,
-        current_request_id: nil,
         task: nil,
         pending_dispatch: nil,
         hook_task: nil,
@@ -780,19 +793,11 @@ defmodule Lemieux.Session.Prompts do
         # forward would deliver it to whatever gets prompted next, which is not
         # what the person who cancelled asked for.
         reversed_steers: [],
-        reversed_follow_ups: [],
         subagent_groups: %{},
         work_owner_monitors: Map.new(settling)
     }
     |> Audit.ensure_harness_snapshot()
     |> Core.append({:cancelled, %{"reason" => Atom.to_string(reason)}, nil})
-    |> Diagnostics.finish()
-    |> Audit.finalize_run(:cancelled)
-    # Every other way a prompt ends publishes the position; this one did not,
-    # so a cancelled turn's own spend never reached a status line. The
-    # children are still stopping as this returns, and each result they write
-    # publishes it again through `delegated_settled/2`.
-    |> then(&Core.emit(&1, {:context, Compacting.context(&1)}))
-    |> Core.emit({:finished, :cancelled})
+    |> close_run(:cancelled)
   end
 end

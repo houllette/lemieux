@@ -14,6 +14,7 @@ defmodule Lemieux.Session.GuardTest do
   alias Lemieux.Session.Guard
   alias Lemieux.Store
   alias Lemieux.Store.JSONL
+  alias Lemieux.Tool.Result, as: ToolResult
 
   @moduletag :tmp_dir
 
@@ -84,6 +85,28 @@ defmodule Lemieux.Session.GuardTest do
     def run(_args, _context), do: {:error, "permission denied"}
   end
 
+  defmodule HeavyResult do
+    @moduledoc false
+    @behaviour Lemieux.Tool
+
+    @impl Lemieux.Tool
+    def name, do: "heavy"
+    @impl Lemieux.Tool
+    def description, do: "Returns a result with large structured payloads."
+    @impl Lemieux.Tool
+    def schema, do: %{"type" => "object", "properties" => %{}}
+
+    @impl Lemieux.Tool
+    def run(_args, _context) do
+      {:ok,
+       ToolResult.new("compact output",
+         structured_content: %{"blob" => String.duplicate("x", 1_000)},
+         content: [%{"type" => "text", "text" => "extra content"}],
+         artifacts: [%{"uri" => "artifact://large.bin"}]
+       )}
+    end
+  end
+
   setup %{tmp_dir: tmp_dir} do
     runtime = :"lemieux_guard_test_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: runtime})
@@ -96,14 +119,17 @@ defmodule Lemieux.Session.GuardTest do
 
     {:ok, session} =
       Lemieux.start_session(
-        [
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          tools: [Stuck]
-        ] ++ opts
+        Keyword.merge(
+          [
+            supervisor: context.runtime,
+            provider: provider,
+            store: context.store,
+            model: "test:model",
+            subscriber: self(),
+            tools: [Stuck]
+          ],
+          opts
+        )
       )
 
     {session, provider}
@@ -171,6 +197,29 @@ defmodule Lemieux.Session.GuardTest do
 
     assert [%{name: "stuck", error?: true}, %{name: "stuck"}, %{name: "stuck"}] =
              third.recent_calls
+  end
+
+  test "recent_calls retains only the projected fields needed by guards", context do
+    script = [
+      [{:tool_call, %{id: "t1", name: "heavy", arguments: %{}}}, {:done, :tool_calls}],
+      [{:done, :stop}]
+    ]
+
+    {session, _provider} =
+      start_session(context, script,
+        tools: [HeavyResult],
+        guard: {Watching, self()},
+        max_turns: 5
+      )
+
+    id = Session.id(session)
+    :ok = Session.prompt(session, "go")
+    assert_receive {:lemieux, ^id, {:finished, :stop}}
+    assert_receive {:view, %{recent_calls: [call]}}
+
+    assert Enum.sort(Map.keys(call)) == [:arguments, :call_id, :error?, :name, :output]
+    assert call.name == "heavy"
+    assert call.output == "compact output"
   end
 
   test "the default is the module that declares the behaviour", context do

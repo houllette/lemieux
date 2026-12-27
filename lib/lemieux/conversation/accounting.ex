@@ -167,7 +167,7 @@ defmodule Lemieux.Conversation.Accounting do
     context = Context.after_compaction(conversation.context, usage)
 
     if is_map(usage) do
-      cost = Map.get(usage, "cost_usd")
+      cost = Map.get(usage, "cost_usd") || Map.get(usage, :cost_usd)
 
       %{
         conversation

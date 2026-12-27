@@ -38,6 +38,7 @@ defmodule Lemieux.Background.Task do
     :error,
     :output_head,
     :output_tail,
+    :output_tail_bytes,
     :output_bytes,
     :waiters,
     :subscribers
@@ -70,7 +71,8 @@ defmodule Lemieux.Background.Task do
           exit_status: integer() | nil,
           error: term(),
           output_head: binary(),
-          output_tail: binary(),
+          output_tail: :queue.queue(binary()),
+          output_tail_bytes: non_neg_integer(),
           output_bytes: non_neg_integer(),
           waiters: map(),
           subscribers: map()
@@ -176,7 +178,8 @@ defmodule Lemieux.Background.Task do
       started_monotonic: Clock.now_ms(clock),
       status: :running,
       output_head: "",
-      output_tail: "",
+      output_tail: :queue.new(),
+      output_tail_bytes: 0,
       output_bytes: 0,
       waiters: %{},
       subscribers: %{}
@@ -207,8 +210,10 @@ defmodule Lemieux.Background.Task do
   def handle_call(:clear_output, _from, %{status: :running} = state),
     do: {:reply, {:error, :running}, state}
 
-  def handle_call(:clear_output, _from, state),
-    do: {:reply, :ok, %{state | output_head: "", output_tail: "", output_bytes: 0}}
+  def handle_call(:clear_output, _from, state) do
+    {:reply, :ok,
+     %{state | output_head: "", output_tail: :queue.new(), output_tail_bytes: 0, output_bytes: 0}}
+  end
 
   def handle_call({:subscribe, subscriber}, _from, %{status: status} = state)
       when status in @terminal do
@@ -425,18 +430,53 @@ defmodule Lemieux.Background.Task do
     needed = max(head_limit - byte_size(state.output_head), 0)
     head_bytes = min(needed, byte_size(data))
     <<for_head::binary-size(^head_bytes), remainder::binary>> = data
-    tail = keep_tail(state.output_tail <> remainder, tail_limit)
+    output_head = if head_bytes == 0, do: state.output_head, else: state.output_head <> for_head
+
+    {tail, tail_bytes} =
+      push_tail(state.output_tail, state.output_tail_bytes, remainder, tail_limit)
 
     %{
       state
-      | output_head: state.output_head <> for_head,
+      | output_head: output_head,
         output_tail: tail,
+        output_tail_bytes: tail_bytes,
         output_bytes: state.output_bytes + byte_size(data)
     }
   end
 
-  defp keep_tail(bytes, limit) when byte_size(bytes) <= limit, do: bytes
-  defp keep_tail(bytes, limit), do: binary_part(bytes, byte_size(bytes) - limit, limit)
+  defp push_tail(queue, bytes, <<>>, _limit), do: {queue, bytes}
+  defp push_tail(_queue, _bytes, _chunk, 0), do: {:queue.new(), 0}
+
+  defp push_tail(_queue, _bytes, chunk, limit) when byte_size(chunk) >= limit do
+    kept = :binary.copy(binary_part(chunk, byte_size(chunk) - limit, limit))
+    {:queue.in(kept, :queue.new()), limit}
+  end
+
+  defp push_tail(queue, bytes, chunk, limit) do
+    trim_tail(:queue.in(chunk, queue), bytes + byte_size(chunk), limit)
+  end
+
+  defp trim_tail(queue, bytes, limit) when bytes <= limit, do: {queue, bytes}
+
+  defp trim_tail(queue, bytes, limit) do
+    case :queue.peek(queue) do
+      {:value, oldest} when bytes - byte_size(oldest) >= limit ->
+        {{:value, ^oldest}, rest} = :queue.out(queue)
+        trim_tail(rest, bytes - byte_size(oldest), limit)
+
+      _keep ->
+        {queue, bytes}
+    end
+  end
+
+  defp materialize_tail(state) do
+    tail_limit = state.max_output_bytes - div(state.max_output_bytes, 2)
+    tail = state.output_tail |> :queue.to_list() |> IO.iodata_to_binary()
+
+    if byte_size(tail) <= tail_limit,
+      do: tail,
+      else: binary_part(tail, byte_size(tail) - tail_limit, tail_limit)
+  end
 
   defp finish(state, status, opts \\ [])
   defp finish(%{status: status} = state, _status, _opts) when status in @terminal, do: state
@@ -511,15 +551,16 @@ defmodule Lemieux.Background.Task do
   end
 
   defp output(state) when state.output_bytes <= state.max_output_bytes do
-    sanitize(state.output_head <> state.output_tail)
+    sanitize(state.output_head <> materialize_tail(state))
   end
 
   defp output(state) do
-    omitted = state.output_bytes - byte_size(state.output_head) - byte_size(state.output_tail)
+    tail = materialize_tail(state)
+    omitted = state.output_bytes - byte_size(state.output_head) - byte_size(tail)
 
     sanitize(state.output_head) <>
       "\n\n… [#{omitted} bytes cut from the middle by lemieux] …\n\n" <>
-      sanitize(state.output_tail)
+      sanitize(tail)
   end
 
   defp duration(%{finished_monotonic: nil} = state),

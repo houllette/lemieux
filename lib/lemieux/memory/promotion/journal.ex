@@ -1,11 +1,13 @@
 defmodule Lemieux.Memory.Promotion.Journal do
   @moduledoc false
 
-  alias Lemieux.{Contract, Store}
+  alias Lemieux.Contract
   alias Lemieux.Extensions.SourceMemory.Index.Disk
   alias Lemieux.Extensions.Workspace.Containment
+  alias Lemieux.Store.JSONL.Claim
 
   @lock "promotion"
+  @lock_attempts 20
   @max_bytes 2_097_152
 
   # Existence is explicit. A missing file on reopen might be the only
@@ -42,22 +44,32 @@ defmodule Lemieux.Memory.Promotion.Journal do
   end
 
   defp locked(%{path: path} = policy, operation) do
-    store = Store.JSONL.new(path)
-
     with :ok <- safe(path),
          {:ok, %{type: :directory, mode: mode}} <- File.lstat(path),
          true <- Bitwise.band(mode, 0o077) == 0,
-         {:ok, lock} <- Store.lock(store, @lock) do
+         {:ok, claim} <- acquire(path, @lock_attempts) do
       try do
         with :ok <- clear(staging(policy)), do: operation.()
       after
-        Store.unlock(store, @lock, lock)
+        Claim.release(claim)
       end
     else
       {:ok, _} -> {:error, :unsafe_memory_directory}
       false -> {:error, :unsafe_memory_directory}
-      {:error, {:locked, _}} -> {:error, :busy}
       error -> error
+    end
+  end
+
+  defp acquire(_path, 0), do: {:error, :busy}
+
+  defp acquire(path, attempts) do
+    case Claim.acquire(path, @lock) do
+      {:error, {:locked, _owner}} ->
+        Process.sleep(5)
+        acquire(path, attempts - 1)
+
+      result ->
+        result
     end
   end
 

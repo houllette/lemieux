@@ -8,6 +8,7 @@ defmodule Lemieux.A2A.Policy do
   """
   @behaviour Lemieux.Environment
   alias Lemieux.Environment
+  alias Lemieux.Environment.Sandbox
   alias Lemieux.Tool
   alias Lemieux.Tool.Profile
 
@@ -46,10 +47,16 @@ defmodule Lemieux.A2A.Policy do
     disabled = MapSet.new(Keyword.get(resolved, :disabled_tools, []))
     tools = Enum.reject(tools, &MapSet.member?(disabled, Tool.name(&1)))
 
+    allow = opts |> Keyword.get(:read_paths, ["**"]) |> Enum.map(&compile_allow/1)
+
+    deny =
+      (@denied ++ private_paths(resolved) ++ Keyword.get(opts, :deny_paths, []))
+      |> Enum.map(&compile_deny/1)
+
     scope = %{
       environment: Keyword.get(resolved, :environment, Environment.local()),
-      allow: Keyword.get(opts, :read_paths, ["**"]),
-      deny: @denied ++ private_paths(resolved) ++ Keyword.get(opts, :deny_paths, [])
+      allow: allow,
+      deny: deny
     }
 
     [max_requests: 8, max_turns: 12, tool_output_bytes: 64_000]
@@ -93,6 +100,12 @@ defmodule Lemieux.A2A.Policy do
   end
 
   @impl Lemieux.Environment
+  def stream_file(scope, cwd, path) do
+    with {:ok, relative} <- permitted(scope, cwd, path),
+         do: Environment.stream_file(scope.environment, cwd, relative)
+  end
+
+  @impl Lemieux.Environment
   def list_dir(scope, cwd, path) do
     with {:ok, relative} <- permitted(scope, cwd, path),
          {:ok, entries} <- Environment.list_dir(scope.environment, cwd, relative) do
@@ -110,9 +123,9 @@ defmodule Lemieux.A2A.Policy do
 
   defp permitted(scope, cwd, path) when is_binary(path) do
     with {:ok, relative} <- Path.safe_relative(path, cwd),
-         false <- Enum.any?(scope.deny, &matches?(relative, &1)),
-         true <- Enum.any?(scope.allow, &allowed?(relative, &1)) do
-      {:ok, relative}
+         {:ok, physical} <- resolve_local(scope, cwd, relative),
+         true <- permitted_path?(scope, relative) and permitted_path?(scope, physical) do
+      {:ok, physical}
     else
       _ -> {:error, :data_scope_denied}
     end
@@ -120,17 +133,56 @@ defmodule Lemieux.A2A.Policy do
 
   defp permitted(_scope, _cwd, _path), do: {:error, :invalid_path}
 
-  defp allowed?(path, pattern) do
-    path in ["", "."] or String.starts_with?(pattern, path <> "/") or
-      Regex.match?(Regex.compile!("^" <> expression(pattern) <> "$"), path)
+  defp resolve_local(scope, cwd, relative) do
+    if match?({:ok, _}, Environment.local_files(scope.environment)),
+      do: resolve_physical(cwd, relative),
+      else: {:ok, relative}
   end
 
+  defp resolve_physical(cwd, relative) do
+    real_cwd = Sandbox.real(cwd)
+    real_path = Sandbox.real(Path.join(real_cwd, relative))
+    prefix = if real_cwd == "/", do: "/", else: real_cwd <> "/"
+
+    cond do
+      real_path == real_cwd ->
+        {:ok, "."}
+
+      String.starts_with?(real_path, prefix) ->
+        {:ok, String.replace_prefix(real_path, prefix, "")}
+
+      true ->
+        :error
+    end
+  end
+
+  defp permitted_path?(scope, path) do
+    not Enum.any?(scope.deny, &matches?(path, &1)) and
+      Enum.any?(scope.allow, &allowed?(path, &1))
+  end
+
+  defp compile_allow(pattern) when is_binary(pattern),
+    do: {pattern, Regex.compile!("^" <> expression(pattern) <> "$")}
+
+  defp compile_deny("**"), do: :all
+
+  # A segment match protects nested secrets as well as repository-root ones.
+  # Case-insensitive matching blocks uppercase variants on case-insensitive filesystems.
+  defp compile_deny(pattern) when is_binary(pattern),
+    do: Regex.compile!("(^|/)" <> expression(pattern) <> "(/|$)", "i")
+
+  defp allowed?(path, _rule) when path in ["", "."], do: true
+
+  defp allowed?(path, {pattern, regex}),
+    do: String.starts_with?(pattern, path <> "/") or Regex.match?(regex, path)
+
+  defp allowed?(path, pattern) when is_binary(pattern),
+    do: allowed?(path, compile_allow(pattern))
+
+  defp matches?(_path, :all), do: true
   defp matches?(_path, "**"), do: true
-
-  defp matches?(path, pattern) do
-    # A segment match protects nested secrets as well as repository-root ones.
-    Regex.match?(Regex.compile!("(^|/)" <> expression(pattern) <> "(/|$)"), path)
-  end
+  defp matches?(path, %Regex{} = regex), do: Regex.match?(regex, path)
+  defp matches?(path, pattern) when is_binary(pattern), do: matches?(path, compile_deny(pattern))
 
   defp expression(pattern) do
     pattern |> Regex.escape() |> String.replace("\\*\\*", ".*") |> String.replace("\\*", "[^/]*")

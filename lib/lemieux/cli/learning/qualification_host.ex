@@ -542,7 +542,7 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
     provider =
       Controller.provider(state.controller, :reflection, config.provider.(:reflection),
         token_bound: &token_bound/1,
-        timeout_ms: 180_000
+        timeout_ms: request_timeout(config)
       )
 
     outcome =
@@ -629,7 +629,7 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
       provider =
         Controller.provider(controller, role, config.provider.(role),
           token_bound: &token_bound/1,
-          timeout_ms: 180_000
+          timeout_ms: request_timeout(config)
         )
 
       harness = if is_function(harness, 1), do: harness.(lease), else: harness
@@ -779,7 +779,7 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
           isolation: {Leases, lease},
           provider: fn role -> config.provider.(role) end,
           token_bound: &token_bound/1,
-          request_timeout_ms: 180_000,
+          request_timeout_ms: request_timeout(config),
           acquisition_timeout_ms: acquisition_timeout(config),
           on_incomplete: fn cause ->
             Installation.write(Path.join(dir, "refinement-cause.json"), cause)
@@ -1141,6 +1141,28 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
 
   defp initial_lessons(config, _context), do: config[:initial_lessons] || []
   defp acquisition_timeout(config), do: config[:acquisition_timeout_ms] || 5000
+
+  # Per-request reservations must fit inside the enclosing task and refinement
+  # time budgets. A session bounded by a short `:deadline_ms` (e.g. 120 s) has
+  # a smaller `task_time_ms` / `refinement_time_ms` than the 180 s default;
+  # reserving 180 s per call caused Controller admission to reject the first
+  # probe with `learning_allowance_exhausted`.
+  defp request_timeout(config) do
+    case config[:request_timeout_ms] do
+      ms when is_integer(ms) and ms > 0 ->
+        ms
+
+      _unset ->
+        case Enum.filter(
+               [config[:task_time_ms], config[:refinement_time_ms]],
+               &(is_integer(&1) and &1 > 0)
+             ) do
+          [] -> 180_000
+          bounds -> min(180_000, max(1_000, div(Enum.min(bounds), 2)))
+        end
+    end
+  end
+
   defp refinement_requests(config), do: config[:refinement_requests] || 112
   defp refinement_tokens(config), do: config[:refinement_tokens] || 1_500_000
 

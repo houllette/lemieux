@@ -11,6 +11,7 @@ defmodule Lemieux.EvalTest do
 
   use ExUnit.Case, async: true
 
+  alias Lemieux.Environment.Local
   alias Lemieux.Eval
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
@@ -46,18 +47,15 @@ defmodule Lemieux.EvalTest do
     assert sandboxes(runtime, session) == []
   end
 
-  test "detaching a session that never attached is a success on its own node",
+  test "detaching a session that never attached succeeds without booting a node",
        %{runtime: runtime, session: session} do
     assert :ok = Eval.detach(session)
     assert Eval.attached(session) == nil
-    assert [{_sandbox, _value}] = sandboxes(runtime, session)
+    assert sandboxes(runtime, session) == []
   end
 
   test "the node a host sends the session home to is the one the tool evaluates on",
        %{runtime: runtime, session: session, tmp_dir: tmp_dir} do
-    :ok = Eval.detach(session)
-    [{sandbox, _value}] = sandboxes(runtime, session)
-
     context = %{
       cwd: tmp_dir,
       session_id: Session.id(session),
@@ -68,6 +66,53 @@ defmodule Lemieux.EvalTest do
 
     assert {:ok, output} = Tools.Eval.run(%{"code" => "1 + 1"}, context)
     assert output =~ "2"
+    assert [{sandbox, _value}] = sandboxes(runtime, session)
+
+    assert :ok = Eval.detach(session)
     assert [{^sandbox, _value}] = sandboxes(runtime, session)
+
+    assert {:ok, output} = Tools.Eval.run(%{"code" => "2 + 2"}, context)
+    assert output =~ "4"
+    assert [{^sandbox, _value}] = sandboxes(runtime, session)
+  end
+
+  test "detaching a credential-scrubbing session before first eval does not leak credentials",
+       %{runtime: runtime, tmp_dir: tmp_dir} do
+    token = "LEMIEUX_EVAL_DETACH_TEST_#{System.unique_integer([:positive])}_TOKEN"
+    System.put_env(token, "top-secret-value")
+    on_exit(fn -> System.delete_env(token) end)
+
+    {:ok, session} =
+      Lemieux.start_session(
+        supervisor: runtime,
+        provider:
+          Scripted.new([
+            Scripted.tool_call("c1", "elixir", %{
+              "code" => ~s{System.get_env("#{token}") in [nil, ""]}
+            }),
+            Scripted.complete("done")
+          ]),
+        store: JSONL.new(Path.join(tmp_dir, "scrub")),
+        model: "test:model",
+        tools: [Tools.Eval],
+        environment: Local.new(credentials: {:scrub, []}),
+        cwd: tmp_dir,
+        subscriber: self()
+      )
+
+    id = Session.id(session)
+    assert :ok = Eval.detach(session)
+    assert sandboxes(runtime, session) == []
+
+    assert :ok = Session.prompt(session, "check env")
+    assert_receive {:lemieux, ^id, {:finished, :stop}}, 15_000
+
+    tool_result =
+      session
+      |> Session.snapshot()
+      |> Map.fetch!(:entries)
+      |> Enum.find(&(&1.type == :tool_result))
+
+    assert tool_result.payload["output"] =~ "true"
   end
 end

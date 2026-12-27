@@ -26,6 +26,7 @@ for name in "$@"; do
     scratch=""
     temporary_nifs=""
     lock_backup=""
+    had_lock=false
     repo=""
     case "$name" in
       systemone_compaction)
@@ -45,14 +46,19 @@ for name in "$@"; do
     # shellcheck disable=SC2317,SC2329
     cleanup() {
       if [ -n "$lock_backup" ]; then
-        if [ "$had_lock" = true ]; then cp "$lock_backup" mix.lock; else rm -f mix.lock; fi
+        if [ "$had_lock" = true ] && [ -f "$lock_backup" ]; then
+          cp "$lock_backup" mix.lock
+        elif [ "$had_lock" != true ]; then
+          rm -f mix.lock
+        fi
         rm -f "$lock_backup"
+        lock_backup=""
       fi
-      if [ -n "$scratch" ]; then rm -rf "$scratch"; fi
-      if [ -n "$temporary_nifs" ]; then rm -rf "$temporary_nifs"; fi
-      if [ -n "$source_dir" ]; then rm -rf "$source_dir"; fi
+      if [ -n "$scratch" ]; then rm -rf "$scratch"; scratch=""; fi
+      if [ -n "$temporary_nifs" ]; then rm -rf "$temporary_nifs"; temporary_nifs=""; fi
+      if [ -n "$source_dir" ]; then rm -rf "$source_dir"; source_dir=""; fi
     }
-    trap cleanup EXIT
+    trap cleanup EXIT HUP INT TERM
 
     if [ -n "$repo" ]; then
       source_dir=$(mktemp -d "${TMPDIR:-/tmp}/lemieux-${repo}.XXXXXXXX")
@@ -109,7 +115,7 @@ for name in "$@"; do
     case $name in
       relations_memory)
         mix format --check-formatted
-        mix compile --warnings-as-errors
+        mix compile --force --warnings-as-errors
         mix test --warnings-as-errors
         mix run "$root/examples/agents/standing/relationship_report.exs"
         ;;
@@ -122,7 +128,7 @@ for name in "$@"; do
         # ReqLLM rebuilds it for each local alias and can spend the entire
         # 750 ms deadline before connecting. Load it once in the test VM.
         # Mix runs compile only once, so keep the alias's warnings gate.
-        mix 'do' compile --warnings-as-errors + run -e '{:ok, _} = LLMDB.load()' + check
+        mix 'do' compile --force --warnings-as-errors + run -e '{:ok, _} = LLMDB.load()' + check
         ;;
       # The tutorial also proves the documented bundle build still works,
       # including package metadata and a clean, offline load in the host.
@@ -155,7 +161,10 @@ for name in "$@"; do
         ;;
       *)
         if [ -f .formatter.exs ]; then mix format --check-formatted; fi
-        mix compile --warnings-as-errors
+        # Force recompilation of the example app itself (not cached deps) so
+        # Elixir's incremental type checker cannot read a stale struct signature
+        # from a restored CI `_build` after `lemieux` adds or updates a field.
+        mix compile --force --warnings-as-errors
         if [ -d test ]; then mix test --warnings-as-errors; fi
         ;;
     esac

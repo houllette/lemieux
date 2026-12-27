@@ -73,6 +73,7 @@ defmodule Lemieux.Subagent.Group do
   alias Lemieux.Subagent.Budget
   alias Lemieux.Subagent.Definition
   alias Lemieux.Subagent.Evidence
+  alias Lemieux.Subagent.Group.Cancellation
   alias Lemieux.Subagent.Group.ChildSession
   alias Lemieux.Subagent.Group.Result, as: GroupResult
   alias Lemieux.Subagent.Group.Timing
@@ -279,12 +280,14 @@ defmodule Lemieux.Subagent.Group do
       result: nil,
       waiters: [],
       cancel_waiters: [],
-      # The children this cancellation is still waiting on. `cancel_child/4` waits for
-      # that child, not for every sibling: the whole-group version held its caller
-      # until the last unrelated child finished, which made cancelling one child cost
-      # the group's remaining deadline.
-      cancel_pending: MapSet.new(),
+      # Per-child cancellation grace deadlines (`%{child_id => deadline_at_ms}`).
+      # Each cancelled child keeps its own grace window, and `cancel_waiters`
+      # tracks `{from, MapSet.t(child_id)}` so each caller is replied to as soon
+      # as its own targets settle.
+      cancel_deadlines: %{},
       cancel_timer_ref: nil,
+      cancel_timer_at: nil,
+      cancel_timer_token: nil,
       cancel_started_at: nil,
       # How many children the grace deadline had to terminate, recorded before
       # they are completed: completing the last one settles the cancellation
@@ -399,21 +402,20 @@ defmodule Lemieux.Subagent.Group do
     end
   end
 
-  def handle_call({:await, token, child_id, tag}, {pid, _} = from, state) do
-    case allowed(state, token, :await, child_id) do
-      {:error, _reason} = error ->
-        {:reply, error, state}
+  def handle_call({:await, token, nil, tag}, from, state) do
+    case allowed(state, token, :await, nil) do
+      {:error, _reason} = error -> {:reply, error, state}
+      :ok -> await_result(state, nil, state.result, tag, from)
+    end
+  end
 
-      :ok ->
-        result = if child_id, do: state.children[child_id].result, else: state.result
-
-        if result do
-          {:reply, {:ok, result}, state}
-        else
-          monitor = Process.monitor(pid, tag: {:observer_down, tag})
-          waiter = {tag, child_id, from, monitor}
-          {:noreply, %{state | waiters: [waiter | state.waiters]}}
-        end
+  def handle_call({:await, token, child_id, tag}, from, state) do
+    with :ok <- allowed(state, token, :await, child_id),
+         {:ok, child} <- Map.fetch(state.children, child_id) do
+      await_result(state, child_id, child.result, tag, from)
+    else
+      {:error, _reason} = error -> {:reply, error, state}
+      :error -> {:reply, {:error, :not_found}, state}
     end
   end
 
@@ -460,6 +462,15 @@ defmodule Lemieux.Subagent.Group do
       :ok -> {:noreply, cancel_all(state, :cancelled, reason, from)}
       {:error, _reason} = error -> {:reply, error, state}
     end
+  end
+
+  defp await_result(state, _child_id, result, _tag, _from) when not is_nil(result),
+    do: {:reply, {:ok, result}, state}
+
+  defp await_result(state, child_id, nil, tag, {pid, _} = from) do
+    monitor = Process.monitor(pid, tag: {:observer_down, tag})
+    waiter = {tag, child_id, from, monitor}
+    {:noreply, %{state | waiters: [waiter | state.waiters]}}
   end
 
   @impl GenServer
@@ -531,7 +542,7 @@ defmodule Lemieux.Subagent.Group do
   def handle_info({:child_cancel_requested, child_id}, state) do
     case state.children[child_id] do
       %{status: status} = child when status not in @terminal ->
-        {:noreply, maybe_settled(force_complete(state, child))}
+        {:noreply, Cancellation.force_complete(state, child, cancel_callbacks())}
 
       _terminal_or_unknown ->
         {:noreply, state}
@@ -544,29 +555,11 @@ defmodule Lemieux.Subagent.Group do
   def handle_info({:parent_cancel, reason}, state),
     do: {:noreply, cancel_all(state, :cancelled, reason, nil)}
 
-  # The grace interval is over. Whatever is still running did not checkpoint
-  # itself in time, so it is terminated and recorded with whatever it had.
-  def handle_info(:cancel_grace, state) do
-    stragglers =
-      state.cancel_pending
-      |> Enum.map(&state.children[&1])
-      |> Enum.reject(&(is_nil(&1) or &1.status in @terminal))
+  def handle_info({:cancel_grace, token}, state),
+    do: {:noreply, Cancellation.handle_grace(state, token, cancel_callbacks())}
 
-    state = %{state | cancel_timer_ref: nil, cancel_terminated: length(stragglers)}
-
-    # Terminated first, then completed: a child that missed its grace may be wedged
-    # in a way that makes every call into it block, including the snapshot and the
-    # result append, so the coordinator stops talking to it before it needs anything
-    # from it. Its transcript is durable, and the parent's copy is what replay reads.
-    state =
-      Enum.reduce(stragglers, state, fn child, state ->
-        child = state.children[child.id]
-        if child.session, do: terminate_session(state, child.session)
-        force_complete(state, child)
-      end)
-
-    {:noreply, settled(state)}
-  end
+  def handle_info(:cancel_grace, state),
+    do: {:noreply, Cancellation.handle_grace(state, :earliest, cancel_callbacks())}
 
   def handle_info(
         {:DOWN, ref, :process, pid, reason},
@@ -707,167 +700,19 @@ defmodule Lemieux.Subagent.Group do
     end
   end
 
-  defp cancel_all(%{result: %GroupResult{}} = state, _status, _reason, from) do
-    if from, do: GenServer.reply(from, :ok)
-    state
-  end
+  defp cancel_all(state, status, reason, from),
+    do: Cancellation.cancel_all(state, status, reason, from, cancel_callbacks())
 
-  defp cancel_all(state, status, reason, from) do
-    running =
-      state.order |> Enum.map(&state.children[&1]) |> Enum.reject(&(&1.status in @terminal))
+  defp begin_cancel(state, children, status, reason, from),
+    do: Cancellation.begin(state, children, status, reason, from, cancel_callbacks())
 
-    begin_cancel(%{state | status: :cancelling}, running, status, reason, from)
-  end
-
-  # Every child is asked to stop at once, and the group keeps running so their
-  # answers can arrive. Cancelling serially meant a hung child delayed every
-  # sibling behind it and then the caller; here one hung child costs only the
-  # grace interval, once, for all of them.
-  defp begin_cancel(state, [], _status, _reason, from) do
-    if from, do: GenServer.reply(from, :ok)
-    state
-  end
-
-  defp begin_cancel(state, children, status, reason, from) do
-    started_at = state.cancel_started_at || System.monotonic_time()
-
-    Telemetry.event([:subagent, :cancel, :start], %{children: length(children)}, %{
-      group_id: state.id,
-      root_session_id: state.root_id,
-      stop_reason: status
-    })
-
-    state =
-      Enum.reduce(children, state, fn child, state ->
-        state |> remember_cancel(child, status, reason) |> ask_to_stop(child, status, reason)
-      end)
-
-    pending =
-      children
-      |> Enum.map(& &1.id)
-      |> Enum.reject(&(state.children[&1].status in @terminal))
-      |> MapSet.new()
-
-    state = %{
-      state
-      | cancel_started_at: started_at,
-        cancel_pending: MapSet.union(state.cancel_pending, pending),
-        cancel_waiters: if(from, do: [from | state.cancel_waiters], else: state.cancel_waiters)
+  defp cancel_callbacks do
+    %{
+      complete_child: &complete_child/4,
+      maybe_finish: &maybe_finish/1,
+      publish: &publish/3
     }
-
-    state = %{state | cancel_timer_ref: state.cancel_timer_ref || grace_timer(state)}
-
-    # A queued child never started, so it is already terminal and there is
-    # nothing left to wait for.
-    maybe_finish(state)
   end
-
-  defp remember_cancel(state, child, status, reason) do
-    stop_check(child)
-
-    state
-    |> put_in([:children, child.id, :cancel_reason], reason)
-    |> put_in([:children, child.id, :cancel_status], status)
-  end
-
-  defp ask_to_stop(state, %{status: :queued} = child, status, _reason) do
-    child = state.children[child.id]
-    complete_child(state, child, status, [])
-  end
-
-  defp ask_to_stop(state, %{session: session} = child, status, reason) when is_pid(session) do
-    state =
-      publish(state, :child_cancelling, %{
-        "child_id" => child.id,
-        "status" => Atom.to_string(status),
-        "reason" => describe_reason(reason)
-      })
-
-    group = self()
-
-    Task.Supervisor.start_child(Sup.task_supervisor(state.supervisor), fn ->
-      Completion.cancel(state.supervisor, child.id)
-      # The child's own status is the cancellation reason the session records; the
-      # caller's reason travels beside it in the envelope, because a session's stop
-      # reasons are a closed vocabulary and a host's are not. A stall is the exception:
-      # the child's transcript should say it stalled, not that it failed.
-      Session.cancel(session, session_reason(status, reason))
-      send(group, {:child_cancel_requested, child.id})
-    end)
-
-    state
-  end
-
-  defp ask_to_stop(state, child, status, _reason),
-    do: complete_child(state, state.children[child.id], status, [])
-
-  defp grace_timer(state),
-    do: Clock.send_after(state.clock, self(), :cancel_grace, state.cancel_grace)
-
-  # A child whose session replied to `cancel/2` has checkpointed its work, so its
-  # snapshot is worth reading now rather than at the grace deadline. Bounded,
-  # because this also runs for a child that missed its grace and may never answer
-  # again — an unbounded read there turns one wedged child into a wedged fan-out.
-  # What is lost is the in-memory usage, and a reservation charged in full is the
-  # right answer for a child nobody could measure.
-  @force_snapshot_ms 250
-
-  defp force_complete(state, child) do
-    complete_child(state, child, child.cancel_status || :cancelled, entries(state, child))
-  end
-
-  defp stop_check(%{check_pid: pid}) when is_pid(pid), do: Process.exit(pid, :kill)
-  defp stop_check(_child), do: :ok
-
-  defp entries(state, %{session: session} = child) when is_pid(session) do
-    stop_check(child)
-    GenServer.call(session, {:assessment, :close}, @force_snapshot_ms)
-    Session.snapshot(session, @force_snapshot_ms).entries
-  catch
-    :exit, _reason -> stored_entries(state, child.id)
-  end
-
-  defp entries(_state, _child), do: []
-
-  defp stored_entries(state, child_id) do
-    case Lemieux.Store.read(state.context.store, child_id) do
-      {:ok, entries} -> Lemieux.Transcript.expand(entries)
-      {:error, _reason} -> []
-    end
-  end
-
-  defp finish_cancel(state) do
-    terminated = state.cancel_terminated
-
-    if state.cancel_started_at do
-      Telemetry.stop(
-        [:subagent, :cancel],
-        state.cancel_started_at,
-        %{group_id: state.id, root_session_id: state.root_id, outcome: outcome(terminated)},
-        %{terminated: terminated}
-      )
-    end
-
-    Enum.each(state.cancel_waiters, &GenServer.reply(&1, :ok))
-
-    %{state | cancel_waiters: [], cancel_started_at: nil, cancel_terminated: 0}
-  end
-
-  defp outcome(0), do: :settled
-  defp outcome(_terminated), do: :terminated
-
-  defp terminate_session(state, session) do
-    DynamicSupervisor.terminate_child(Sup.session_supervisor(state.supervisor), session)
-  catch
-    :exit, _reason -> :ok
-  end
-
-  defp describe_reason(reason) when is_binary(reason), do: reason
-  defp describe_reason({:stalled, note}), do: "stalled: #{note}"
-  defp describe_reason(reason), do: inspect(reason)
-
-  defp session_reason(_status, {:stalled, _note}), do: :stalled
-  defp session_reason(status, _reason), do: status
 
   # -- progress checks --------------------------------------------------------
 
@@ -1036,7 +881,7 @@ defmodule Lemieux.Subagent.Group do
              background_waiting?(session) do
           state
         else
-          entries = entries(state, child)
+          entries = Cancellation.entries(state, child)
           # A session that was asked to stop reports `:cancelled` whatever the
           # reason was, so the status the group asked for wins over the one the
           # session reports: a child killed by its own deadline is a timeout.
@@ -1062,7 +907,7 @@ defmodule Lemieux.Subagent.Group do
           state,
           child,
           child.cancel_status || :failed,
-          entries(state, child),
+          Cancellation.entries(state, child),
           reason
         )
 
@@ -1105,7 +950,8 @@ defmodule Lemieux.Subagent.Group do
           %{
             result
             | uncertainties:
-                result.uncertainties ++ ["cancelled: #{describe_reason(cancel_reason)}"]
+                result.uncertainties ++
+                  ["cancelled: #{Cancellation.describe_reason(cancel_reason)}"]
           }
       end
 
@@ -1113,7 +959,7 @@ defmodule Lemieux.Subagent.Group do
       Evidence.attach(result, child.request, entries, state.context, evidence_options(state))
 
     append_child_result(child, result)
-    if child.session, do: terminate_session(state, child.session)
+    if child.session, do: Cancellation.terminate_session(state, child.session)
 
     parent_payload = Result.to_map(result) |> Map.put("group_id", state.id)
     # The worker has stopped and its receipt is known. Settle before
@@ -1135,7 +981,7 @@ defmodule Lemieux.Subagent.Group do
     state =
       state
       |> put_in([:children, child.id], child)
-      |> Map.update!(:cancel_pending, &MapSet.delete(&1, child.id))
+      |> Cancellation.on_child_terminal(child.id)
 
     state |> reply_waiters(child.id, result) |> pressure() |> maybe_finish()
   end
@@ -1174,7 +1020,7 @@ defmodule Lemieux.Subagent.Group do
   # inside begin_cancel. The outer call still owes the canceller a reply.
   defp evidence_options(state), do: Map.put(state.evidence, :remaining, Timing.remaining(state))
 
-  defp maybe_finish(%{result: %GroupResult{}} = state), do: settled(state)
+  defp maybe_finish(%{result: %GroupResult{}} = state), do: Cancellation.settle(state)
 
   defp maybe_finish(state) do
     if Enum.all?(state.children, fn {_id, child} -> child.status in @terminal end) do
@@ -1193,28 +1039,11 @@ defmodule Lemieux.Subagent.Group do
       state
       |> reply_waiters(nil, result)
       |> Map.merge(%{status: result.status, result: result, group_timer: nil})
-      |> settled()
+      |> Cancellation.settle()
     else
-      settled(state)
+      Cancellation.settle(state)
     end
   end
-
-  # A cancellation is over as soon as every child it touched is terminal,
-  # whether they stopped themselves or the grace deadline stopped them. The
-  # caller is answered then rather than at the end of the grace interval,
-  # so `cancel/3` costs the grace only when a child actually hangs.
-  defp settled(%{cancel_started_at: nil} = state), do: state
-
-  defp settled(state) do
-    if Enum.empty?(state.cancel_pending) do
-      cancel_timer(state, state.cancel_timer_ref)
-      finish_cancel(%{state | cancel_timer_ref: nil})
-    else
-      state
-    end
-  end
-
-  defp maybe_settled(state), do: settled(state)
 
   defp reply_waiters(state, child_id, result) do
     {done, kept} = Enum.split_with(state.waiters, &(elem(&1, 1) == child_id))
@@ -1239,7 +1068,7 @@ defmodule Lemieux.Subagent.Group do
   end
 
   defp session_view(state, %{status: status} = child, true) when status in @terminal do
-    %{id: child.id, status: :idle, entries: stored_entries(state, child.id)}
+    %{id: child.id, status: :idle, entries: Cancellation.stored_entries(state, child.id)}
   end
 
   defp session_view(_state, %{status: status} = child, false) when status in @terminal,

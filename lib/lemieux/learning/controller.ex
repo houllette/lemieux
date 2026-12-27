@@ -630,6 +630,7 @@ defmodule Lemieux.Learning.Controller do
 
       {lease, leases} ->
         :ok = JobBudget.settle(state.budget, lease, if(is_map(usage), do: usage["cost_usd"]))
+        :ok = JobBudget.checkpoint(state.budget)
         {ref, _owner} = Enum.find(state.refs, fn {_ref, {attempt, _owner}} -> attempt == id end)
         Process.demonitor(ref, [:flush])
 

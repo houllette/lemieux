@@ -22,6 +22,44 @@ defmodule Lemieux.SessionCompactionTest do
   @moduletag :tmp_dir
   setup {LemieuxTest.SessionFixtures, :runtime}
 
+  defmodule Ping do
+    @moduledoc false
+    @behaviour Lemieux.Tool
+
+    @impl true
+    def name, do: "ping"
+    @impl true
+    def description, do: "Returns its step marker."
+    @impl true
+    def schema, do: %{"type" => "object", "properties" => %{"step" => %{"type" => "integer"}}}
+    @impl true
+    def run(%{"step" => step}, _context), do: {:ok, "step #{step} " <> String.duplicate("x", 120)}
+  end
+
+  defmodule InvalidBoundaryCompaction do
+    @moduledoc false
+    @behaviour Lemieux.Compaction
+
+    @impl true
+    def plan(_state, entries, _opts) do
+      fake = Entry.new(:user, %{"text" => "bogus"})
+      {:ok, %{elder: [fake], tail: entries}}
+    end
+
+    @impl true
+    defdelegate applied(state, entries, opts), to: Compaction
+    @impl true
+    defdelegate conversation?(state, entries), to: Compaction
+    @impl true
+    defdelegate summary(state, entries), to: Compaction
+    @impl true
+    defdelegate sections(state, summary), to: Compaction
+    @impl true
+    defdelegate instructions(state, previous, opts), to: Compaction
+    @impl true
+    defdelegate with_summary(state, system, summary), to: Compaction
+  end
+
   defmodule PricedProvider do
     @behaviour Lemieux.Provider
     @impl true
@@ -380,6 +418,158 @@ defmodule Lemieux.SessionCompactionTest do
 
       assert_receive {:lemieux, _id, {:compacted, %{trigger: :price, usage: usage}}}
       assert usage["cost_usd"] == 0.25
+    end
+
+    test "compaction_price_tiers: :auto plans with 20,000 retained tokens and reuses the plan",
+         context do
+      {session, provider} =
+        start_compacting(
+          context,
+          List.duplicate(answer("ok", 1_000), 6),
+          context_window: 1_000_000,
+          compact_at: nil,
+          compaction: {__MODULE__.Recording, self()},
+          input_token_counter: &price_counter/1,
+          scripted_provider: PricedProvider,
+          compaction_price_tiers: :auto
+        )
+
+      for _n <- 1..4, do: say(session, String.duplicate("a", 100_000))
+      say(session, "prompt 5")
+
+      assert_receive {:planned, opts}
+      assert opts[:keep_recent_tokens] == 20_000
+      refute_receive {:planned, _duplicate}, 50
+      assert Enum.any?(Scripted.requests(provider), &(&1.context[:single_use] == true))
+    end
+
+    test "price tiers for another model do not force 20,000 retained tokens on an unpriced model",
+         context do
+      tiers = [
+        %{up_to: 200_000, input_per_million: 2.0, output_per_million: 12.0},
+        %{up_to: nil, input_per_million: 4.0, output_per_million: 18.0}
+      ]
+
+      script = for(_n <- 1..4, do: answer("ok", 10)) ++ [[{:text_delta, "s"}, {:done, :stop}]]
+
+      {session, _provider} =
+        start_compacting(context, script,
+          context_window: 1_000_000,
+          compaction: {__MODULE__.Recording, self()},
+          compaction_price_tiers: %{"other:model" => tiers}
+        )
+
+      for n <- 1..4, do: say(session, "prompt #{n}")
+      assert {:ok, _compacted} = Session.compact(session)
+      assert_receive {:planned, [window: 200_000]}
+    end
+
+    test "a second compaction after a mid-turn assistant cut preserves the retained tail",
+         context do
+      call_turn = fn step, tokens ->
+        Scripted.tool_call("c#{step}", "ping", %{"step" => step},
+          usage: %{"input_tokens" => tokens, "output_tokens" => 5}
+        )
+      end
+
+      script =
+        Enum.map(1..5, &call_turn.(&1, 1_000)) ++
+          [call_turn.(6, 9_000)] ++
+          [[{:text_delta, "first mid-turn summary"}, {:done, :stop}]] ++
+          Enum.map(7..11, &call_turn.(&1, 1_000)) ++
+          [call_turn.(12, 9_000)] ++
+          [[{:text_delta, "second mid-turn summary"}, {:done, :stop}]] ++
+          [answer("all done", 1_000)]
+
+      {session, provider} =
+        start_compacting(context, script,
+          tools: [Ping],
+          context_window: 10_000,
+          compact_at: 0.8,
+          keep_recent_tokens: 300
+        )
+
+      say(session, "fix the suite")
+
+      entries = Session.snapshot(session).entries
+      durable_ids = MapSet.new(entries, & &1.id)
+      compactions = Enum.filter(entries, &(&1.type == :compaction))
+      assert length(compactions) == 2
+
+      for compaction <- compactions do
+        assert MapSet.member?(durable_ids, compaction.payload["from"])
+        assert MapSet.member?(durable_ids, compaction.payload["to"])
+        refute String.ends_with?(compaction.payload["from"], "-continued")
+        refute String.ends_with?(compaction.payload["to"], "-continued")
+      end
+
+      summaries = Enum.filter(Scripted.requests(provider), &(&1.context[:single_use] == true))
+      assert length(summaries) == 2
+
+      for summary_req <- summaries do
+        refute Enum.any?(summary_req.entries, &String.ends_with?(&1.id, "-continued"))
+      end
+
+      final_request = List.last(Scripted.requests(provider))
+      assert final_request.system =~ "second mid-turn summary"
+
+      assert Enum.any?(final_request.entries, fn entry ->
+               entry.type == :tool_result and entry.payload["call_id"] == "c12"
+             end)
+
+      # Clearing right after a mid-turn cut must also record a durable `from` id.
+      assert {:ok, _cleared} = Session.clear(session)
+
+      clear_entry =
+        Session.snapshot(session).entries |> Enum.filter(&(&1.type == :compaction)) |> List.last()
+
+      assert MapSet.member?(durable_ids, clear_entry.payload["from"])
+      refute String.ends_with?(clear_entry.payload["from"], "-continued")
+    end
+
+    test "summarized_entry_ids(:all) returns all summarized ids since the last clear", context do
+      script =
+        four_roomy_turns() ++
+          [[{:text_delta, "a summary"}, {:done, :stop}], answer("carrying on", 1_000)]
+
+      {session, _provider} =
+        start_compacting(context, script, context_window: 10_000, compact_at: 0.8)
+
+      for n <- 1..4, do: say(session, "prompt #{n}")
+      assert Session.summarized_entry_ids(session, :all) == []
+
+      id = Session.id(session)
+      :ok = Session.prompt(session, "prompt 5")
+      assert_receive {:lemieux, ^id, {:compacted, compacted}}
+      assert_receive {:lemieux, ^id, {:finished, _reason}}
+
+      all_ids = Session.summarized_entry_ids(session, :all)
+      assert all_ids != []
+
+      for entry_id <- compacted.entries do
+        assert entry_id in all_ids
+      end
+
+      assert {:ok, _cleared} = Session.clear(session)
+      assert Session.summarized_entry_ids(session, :all) == []
+    end
+
+    @tag :capture_log
+    test "rejects a compaction plan whose boundary ids are not in the durable transcript",
+         context do
+      script =
+        for(_n <- 1..4, do: answer("ok", 10)) ++ [[{:text_delta, "summary"}, {:done, :stop}]]
+
+      {session, _provider} =
+        start_compacting(context, script,
+          context_window: 1_000_000,
+          compaction: InvalidBoundaryCompaction
+        )
+
+      for n <- 1..4, do: say(session, "prompt #{n}")
+      assert {:error, reason} = Session.compact(session)
+      assert reason =~ "boundary"
+      refute Enum.any?(Session.snapshot(session).entries, &(&1.type == :compaction))
     end
 
     test "preflights the final hook request before dispatch", context do

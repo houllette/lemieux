@@ -615,6 +615,7 @@ defmodule Lemieux.Jobs do
           epoch: job["epoch"],
           authority: authority,
           session: nil,
+          session_id: job["session_id"],
           budget: nil
         }
 
@@ -664,6 +665,7 @@ defmodule Lemieux.Jobs do
         {:ok, session} ->
           active = %{
             session: session,
+            session_id: job["session_id"],
             budget: budget,
             preparation: nil,
             monitor: Process.monitor(session),
@@ -681,7 +683,7 @@ defmodule Lemieux.Jobs do
           broadcast(state, job["id"], {:status, job})
 
         {:error, reason} ->
-          GenServer.stop(budget)
+          stop_process(budget)
           failed_start(state, job, reason)
       end
     else
@@ -715,13 +717,14 @@ defmodule Lemieux.Jobs do
   end
 
   defp session_event(state, id, session_id, {:finished, reason}) do
-    if state.active[id] && is_pid(state.active[id].session) &&
-         Session.id(state.active[id].session) == session_id do
-      if reason == :stop and Completion.settle(state.active[id].session) == :waiting,
-        do: state,
-        else: stop_job(state, id, terminal_status(reason), reason)
-    else
-      state
+    case state.active[id] do
+      %{session: session, session_id: ^session_id} when is_pid(session) ->
+        if reason == :stop and settle_completion(session) == :waiting,
+          do: state,
+          else: stop_job(state, id, terminal_status(reason), reason)
+
+      _other ->
+        state
     end
   end
 
@@ -752,9 +755,9 @@ defmodule Lemieux.Jobs do
       if active.preparation, do: Task.shutdown(active.preparation, 0)
       Enum.each(job["sessions"], &stop_session(state, &1, status))
 
-      if is_pid(active.budget) and Process.alive?(active.budget) do
-        JobBudget.snapshot(active.budget)
-        GenServer.stop(active.budget)
+      if is_pid(active.budget) do
+        snapshot_budget(active.budget)
+        stop_process(active.budget)
       end
 
       Process.demonitor(active.monitor, [:flush])
@@ -781,12 +784,36 @@ defmodule Lemieux.Jobs do
     case Lemieux.session(state.runtime, session_id) do
       {:ok, session} ->
         Completion.cancel(state.runtime, session_id)
-        if status not in ["completed", "interrupted"], do: Session.cancel(session, :job_stopped)
+        if status not in ["completed", "interrupted"], do: cancel_session(session, :job_stopped)
         DynamicSupervisor.terminate_child(Sup.session_supervisor(state.runtime), session)
 
       :error ->
         :ok
     end
+  end
+
+  defp settle_completion(session) do
+    Completion.settle(session)
+  catch
+    :exit, _reason -> :done
+  end
+
+  defp cancel_session(session, reason) do
+    Session.cancel(session, reason)
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp snapshot_budget(budget) do
+    JobBudget.snapshot(budget)
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp stop_process(pid) do
+    GenServer.stop(pid)
+  catch
+    :exit, _reason -> :ok
   end
 
   defp report(state, job, reason) do

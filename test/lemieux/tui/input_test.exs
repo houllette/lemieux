@@ -1089,7 +1089,7 @@ defmodule Lemieux.TUI.InputTest do
       assert state.tools.mcp_flow.busy?
       assert_receive {:added_mcp, [%{"name" => "manual", "transport" => "http"}]}
       assert_receive {:mcp_add_options, [interactive_auth: true]}
-      assert_receive {:mcp_ui_result, _, :ok, statuses} = result
+      assert_receive {:mcp_ui_result, ^session, _, _, :ok, statuses, _} = result
       assert {:noreply, finished} = TUI.handle_info(result, state)
       assert %{mode: :list, busy?: false} = finished.tools.mcp_flow
       assert screen(finished) =~ "connection failed: the server offered no tools"
@@ -1131,7 +1131,7 @@ defmodule Lemieux.TUI.InputTest do
 
       state = tui(session: session) |> command("/mcp") |> press("o")
       assert_receive {:mcp_enabled, "default", false}
-      assert_receive {:mcp_ui_result, _, :ok, _} = result
+      assert_receive {:mcp_ui_result, ^session, _, _, :ok, _, _} = result
       assert {:noreply, off} = TUI.handle_info(result, state)
       assert screen(off) =~ "Off for this session"
       assert screen(off) =~ "default is off for this session"
@@ -1153,7 +1153,7 @@ defmodule Lemieux.TUI.InputTest do
       removing = press(state, "d")
       assert removing.tools.mcp_flow.busy?
       assert_receive {:removed_mcp, "default"}
-      assert_receive {:mcp_ui_result, _, :ok, _} = result
+      assert_receive {:mcp_ui_result, ^session, _, _, :ok, _, _} = result
       assert {:noreply, removed} = TUI.handle_info(result, removing)
       assert %{statuses: [], mode: :list} = removed.tools.mcp_flow
       refute Enum.any?(removed.lines, &match?({:lmx, "MCP" <> _}, &1))
@@ -1183,7 +1183,7 @@ defmodule Lemieux.TUI.InputTest do
       deleting = press(state, "d", ["shift"])
       assert deleting.tools.mcp_flow.busy?
       assert_receive {:removed_mcp, "delete"}
-      assert_receive {:mcp_ui_result, _, :ok, _} = result
+      assert_receive {:mcp_ui_result, ^session, _, _, :ok, _, _} = result
       assert {:noreply, deleted} = TUI.handle_info(result, deleting)
       assert screen(deleted) =~ "deleted from"
       assert {:ok, [%{"name" => "keep"}]} = MCPConfig.read(path)
@@ -1203,7 +1203,7 @@ defmodule Lemieux.TUI.InputTest do
       deleting =
         tui(session: session, mcp_config: path) |> command("/mcp") |> press("D") |> press("D")
 
-      assert_receive {:mcp_ui_result, _, {:error, _}, statuses} = result
+      assert_receive {:mcp_ui_result, ^session, _, _, {:error, _}, statuses, _} = result
       refute_received {:removed_mcp, "default"}
       assert {:noreply, shown} = TUI.handle_info(result, deleting)
       assert [%{name: "default"}] = statuses
@@ -1237,7 +1237,7 @@ defmodule Lemieux.TUI.InputTest do
       # personal settings, then the review.
       state = state |> press("enter") |> press("down") |> press("enter") |> press("enter")
       assert_receive {:added_mcp, [%{"name" => "local", "args" => ["-m", "server"]}]}
-      assert_receive {:mcp_ui_result, _, :ok, _}
+      assert_receive {:mcp_ui_result, ^session, _, _, :ok, _, _}
 
       assert {:ok, [%{"name" => "local", "env" => %{"TOKEN" => "${MCP_TOKEN}"}}]} =
                MCPConfig.read(path)

@@ -33,6 +33,7 @@ defmodule Lemieux.CLI.TUI do
   alias Lemieux.CLI.Routes
   alias Lemieux.CLI.Runtime
   alias Lemieux.CLI.SessionIndex
+  alias Lemieux.CLI.Startup.Checks
   alias Lemieux.CLI.State
   alias Lemieux.CLI.UpdateCheck
   alias Lemieux.Conversation
@@ -55,7 +56,7 @@ defmodule Lemieux.CLI.TUI do
     with {:ok, options} <- Options.parse(argv, command: :tui),
          :ok <- no_stray_words(options.argv, argv, opts),
          :ok <- prompt(options),
-         :ok <- one_of_continue_or_resume(options),
+         :ok <- Checks.one_of_continue_or_resume(options),
          {:ok, options} <- stored_resume(options, opts),
          :ok <- early_model_spec(options, opts),
          :ok <- available(),
@@ -71,34 +72,11 @@ defmodule Lemieux.CLI.TUI do
   # Selected code can add routes or choose a profile model. Load it in the
   # startup task, after the first frame, then validate its resolved model.
   defp early_model_spec(options, opts) do
-    if Routes.builtin_name?(ModelSpec.provider(options.model)) or options.extensions != [] or
-         options.extension_profile != nil or options.build_ext or
-         Keyword.has_key?(opts, :extension_profile), do: :ok, else: model_spec(options, opts)
-  end
-
-  # `lmx run`'s check (`Lemieux.CLI.Run`), before a screen opens: a model
-  # specification `req_llm` cannot resolve — `--model gpt-4o`, with no
-  # provider — used to open an ordinary-looking screen whose first prompt
-  # answered "gpt-4o is not a model specification … /retry", advice that
-  # could not help. The same sentence and status as `lmx run` instead. Not
-  # for a host route, whose model names are its own, nor for `ixway:`
-  # names, which are the gateway's, nor for a registered route's names
-  # (`Lemieux.CLI.Runtime.route?/2`), nor where a transcript decides the
-  # model (`--resume`, `--continue`).
-  defp model_spec(options, opts) do
-    if host_route?(options, opts) or options.resume != nil or options.host.continue or
-         ModelSpec.provider(options.model) == "ixway" or Runtime.route?(opts, options.model) do
-      :ok
-    else
-      case Lemieux.ModelCatalog.resolve(options.model) do
-        {:ok, _model} ->
-          :ok
-
-        {:error, reason} ->
-          {:error, :usage,
-           Errors.describe({:unknown_model, options.model, reason}, program: CLI.program(opts))}
-      end
-    end
+    if options.host.continue or Routes.builtin_name?(ModelSpec.provider(options.model)) or
+         options.extensions != [] or options.extension_profile != nil or options.build_ext or
+         Keyword.has_key?(opts, :extension_profile),
+       do: :ok,
+       else: Checks.model_spec(options, opts)
   end
 
   # `--prompt ""` is `--prompt` with nothing to send, which the parser
@@ -164,12 +142,6 @@ defmodule Lemieux.CLI.TUI do
     ": the terminal UI takes a prompt only through --prompt: #{opening}; " <>
       "or answer it without the terminal UI: #{command}"
   end
-
-  defp one_of_continue_or_resume(%Options{host: %{continue: true}, resume: resume})
-       when is_binary(resume),
-       do: {:error, "use --continue or --resume, not both"}
-
-  defp one_of_continue_or_resume(_options), do: :ok
 
   # A missing transcript cannot be repaired by picking another model in the
   # startup screen. Resolve explicit requests before taking over the terminal.
@@ -634,7 +606,8 @@ defmodule Lemieux.CLI.TUI do
            boot_step(app, :profile, "Prepare extension profile", fn ->
              ExtensionExperience.prepare(options, opts)
            end),
-         :ok <- model_spec(options, opts) do
+         :ok <-
+           if(options.host.continue, do: :ok, else: Checks.model_spec(options, opts)) do
       prepare_session(options, opts, app, tasks)
     else
       {:error, :usage, message} -> {:error, message}
@@ -663,7 +636,9 @@ defmodule Lemieux.CLI.TUI do
     list_sessions = fn -> SessionIndex.recent(store) end
 
     options =
-      boot_step(app, :model, "Resolve startup model", fn -> resolve_model(options, opts) end)
+      boot_step(app, :model, "Resolve startup model", fn ->
+        Checks.resolve_model(options, opts)
+      end)
 
     # A route the start model is on — Ixway checking its instance and
     # catalogue, an extension's route doing its own discovery — asks over
@@ -807,26 +782,12 @@ defmodule Lemieux.CLI.TUI do
 
   defp started(error), do: error
 
-  # A model nobody chose follows `Lemieux.CLI.Models`, including a model the
-  # local Ollama daemon serves when no provider has a key. A host that
-  # supplied its own provider keeps the model it asked for.
-  defp resolve_model(options, opts) do
-    if Keyword.has_key?(opts, :provider),
-      do: options,
-      else: options |> Models.resolve(opts) |> Models.local(opts)
-  end
-
   # The panel is what says a key is missing: a startup notice saying it too
   # put two different instructions on the first screen. `opts` goes along so
   # its credential checks and its second look at Ollama answer to the same
   # `:env` and `:ollama` the start model was resolved with.
   defp first_run(options, opts) do
-    if host_route?(options, opts), do: nil, else: Models.first_run(options, opts)
-  end
-
-  defp host_route?(options, opts) do
-    Keyword.has_key?(opts, :provider) or options.ixway != nil or options.host.route != nil or
-      options.base_url != nil
+    if Checks.host_route?(options, opts), do: nil, else: Models.first_run(options, opts)
   end
 
   defp request_cap(options), do: options |> Options.limits() |> Keyword.get(:max_requests)

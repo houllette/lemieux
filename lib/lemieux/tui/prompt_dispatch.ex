@@ -22,16 +22,26 @@ if Code.ensure_loaded?(ExRatatui.App) do
             waiting: {:prepare, Task.t()} | {:reply, :gen_server.request_id()}
           }
 
-    @doc "Starts prompt dispatch with the queued context notes."
+    @doc "Starts prompt dispatch with any consumed context notes."
     @spec start(
             state :: TUI.t(),
             text :: String.t(),
             opts :: keyword(),
-            queued_notes :: [String.t()] | nil
+            notes_meta ::
+              {:queued, [String.t()]} | {:direct, [String.t()]} | [String.t()] | nil
           ) :: TUI.t()
-    def start(state, text, opts, queued_notes) do
+    def start(state, text, opts, notes_meta) do
       session = state.session
-      dispatch = %{session: session, queued?: is_list(queued_notes), notes: queued_notes || []}
+
+      {queued?, notes} =
+        case notes_meta do
+          {:queued, notes} -> {true, notes}
+          {:direct, notes} -> {false, notes}
+          notes when is_list(notes) -> {true, notes}
+          nil -> {false, []}
+        end
+
+      dispatch = %{session: session, queued?: queued?, notes: notes}
 
       case state.references.before_prompt do
         nil ->
@@ -139,7 +149,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       conversation = %{
         state.conversation
         | busy?: not is_nil(state.turn.started_at),
-          pending_context: state.conversation.pending_context ++ dispatch.notes
+          pending_context: dispatch.notes ++ state.conversation.pending_context
       }
 
       state = %{state | conversation: conversation}

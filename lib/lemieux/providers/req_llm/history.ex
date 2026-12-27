@@ -303,16 +303,11 @@ defmodule Lemieux.Providers.ReqLLM.History do
   defp assistant(parts, payload, thinks?) do
     calls = tool_calls(payload)
 
-    cond do
-      is_nil(calls) and Enum.all?(parts, &thinking_part?/1) ->
-        []
-
-      parts == [] ->
-        [Context.assistant([], tool_calls: calls)]
-
-      true ->
-        message = Context.assistant(Enum.map(parts, &content_part/1), tool_calls: calls)
-        [%{message | reasoning_details: if(thinks?, do: reasoning_details(payload))}]
+    if is_nil(calls) and Enum.all?(parts, &thinking_part?/1) do
+      []
+    else
+      message = Context.assistant(Enum.map(parts, &content_part/1), tool_calls: calls)
+      [%{message | reasoning_details: if(thinks?, do: reasoning_details(payload))}]
     end
   end
 
@@ -331,7 +326,7 @@ defmodule Lemieux.Providers.ReqLLM.History do
 
   defp restore_replay(messages, _payload, _model), do: messages
 
-  defp tool_calls(%{"tool_calls" => calls}) when is_list(calls) do
+  defp tool_calls(%{"tool_calls" => calls}) when is_list(calls) and calls != [] do
     Enum.map(calls, &{&1["name"], &1["arguments"] || %{}, [id: &1["id"]]})
   end
 

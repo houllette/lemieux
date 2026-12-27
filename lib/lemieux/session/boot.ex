@@ -55,7 +55,8 @@ defmodule Lemieux.Session.Boot do
   end
 
   @doc "Claims the transcript and builds session state before starting background work."
-  @spec boot(opts :: keyword()) :: {:ok, State.t(), {:continue, :connect_mcp}} | {:stop, term()}
+  @spec boot(opts :: keyword()) ::
+          {:ok, State.t(), {:continue, {:connect_mcp, :startup | :resume}}} | {:stop, term()}
   def boot(opts) do
     own_lifetime(Keyword.get(opts, :lifetime_owner))
     # OTP only calls terminate/2 for a supervisor shutdown when the child
@@ -79,7 +80,8 @@ defmodule Lemieux.Session.Boot do
            history(opts, Keyword.get(opts, :entries, []), opts[:expected_revision]),
          {:ok, entries} <- Dedup.expand_checked(entries),
          {:ok, state} <- build_state(opts, entries) do
-      {:ok, %{state | store_lock: lock}, {:continue, :connect_mcp}}
+      source = if entries == [] and opts[:entries] != :from_store, do: :startup, else: :resume
+      {:ok, %{state | store_lock: lock}, {:continue, {:connect_mcp, source}}}
     else
       {:error, reason} ->
         Store.unlock(opts[:store], opts[:id], lock)
@@ -353,10 +355,21 @@ defmodule Lemieux.Session.Boot do
   end
 
   @doc "Connects MCP servers and records the effective session configuration after boot."
-  @spec continue_with(continuation :: :connect_mcp | :record_config, state :: State.t()) ::
-          {:noreply, State.t()} | {:noreply, State.t(), {:continue, :record_config}}
-  def continue_with(:connect_mcp, %{mcp_servers: []} = state),
-    do: {:noreply, %{state | mcp_ready?: true}, {:continue, :record_config}}
+  @spec continue_with(
+          continuation ::
+            :connect_mcp
+            | :record_config
+            | {:connect_mcp, :startup | :resume}
+            | {:record_config, :startup | :resume},
+          state :: State.t()
+        ) ::
+          {:noreply, State.t()}
+          | {:noreply, State.t(), {:continue, {:record_config, :startup | :resume}}}
+  def continue_with(:connect_mcp, state),
+    do: continue_with({:connect_mcp, initial_source(state)}, state)
+
+  def continue_with({:connect_mcp, source}, %{mcp_servers: []} = state),
+    do: {:noreply, %{state | mcp_ready?: true}, {:continue, {:record_config, source}}}
 
   # Started here and settled in `handle_info/2`, not waited for. Connecting in
   # this callback made the session deaf for as long as its slowest server took:
@@ -367,26 +380,31 @@ defmodule Lemieux.Session.Boot do
   # and a first prompt waits a bounded time for the rest (`:mcp_grace_ms`),
   # because the model is told what it may call in the request itself. A server
   # that is unavailable still contributes no tools and stops nothing.
-  def continue_with(:connect_mcp, state),
+  def continue_with({:connect_mcp, source}, state),
     do:
       {:noreply, MCPServers.start_mcp_connections(state, state.mcp_servers),
-       {:continue, :record_config}}
+       {:continue, {:record_config, source}}}
+
+  def continue_with(:record_config, state),
+    do: continue_with({:record_config, initial_source(state)}, state)
 
   # No window notice here: one sent at start reaches nobody who would show it.
   # `Lemieux.Session.Window` sends it before the first request instead.
-  def continue_with(:record_config, state) do
+  def continue_with({:record_config, source}, state) do
     state =
       state
       |> Setup.answer_lost_calls()
       |> Setup.record_config()
       |> Questions.restore()
+      |> Delegation.open(source)
 
-    source = if state.next_seq == 1, do: :startup, else: :resume
-    state = Delegation.open(state, source)
     hooks = state.hooks
     context = Prompts.hook_context(state)
 
     {:noreply,
      Prompts.observe_async(state, fn -> Hooks.session_start(hooks, source, context) end)}
   end
+
+  defp initial_source(%{reversed_entries: []}), do: :startup
+  defp initial_source(_state), do: :resume
 end

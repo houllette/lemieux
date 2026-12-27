@@ -186,6 +186,57 @@ defmodule Lemieux.ContextTest do
       assert %Context{tokens: 50, compacted?: false} =
                Context.with_usage(compacted, usage(input_tokens: 45, output_tokens: 5))
     end
+
+    test "newest-first single-pass projection matches oldest-first across compactions and subagents" do
+      delegated =
+        Entry.new(
+          :subagent_result,
+          %{
+            "child_id" => "child-1",
+            "usage" => %{
+              "input_tokens" => 50,
+              "output_tokens" => 10,
+              "cached_tokens" => 5,
+              "cache_creation_tokens" => 2,
+              "cost_usd" => 0.01
+            }
+          }
+        )
+
+      entries = [
+        entry(:user),
+        entry(
+          :assistant,
+          usage(
+            input_tokens: 1_000,
+            cached_tokens: 200,
+            cache_creation_tokens: 50,
+            output_tokens: 100,
+            input_includes_cached: false
+          )
+        ),
+        delegated,
+        entry(:compaction, usage(input_tokens: 300, output_tokens: 40)),
+        entry(:user),
+        entry(
+          :assistant,
+          usage(
+            input_tokens: 2_500,
+            cached_tokens: 1_000,
+            output_tokens: 150,
+            input_includes_cached: true
+          )
+        )
+      ]
+
+      opts = [window: 200_000, planning_window: 100_000, compact_at: 0.8]
+
+      assert Context.position({:newest_first, Enum.reverse(entries)}, opts) ==
+               Context.position(entries, opts)
+
+      assert Context.position({:newest_first, Enum.reverse(Enum.take(entries, 4))}, opts) ==
+               Context.position(Enum.take(entries, 4), opts)
+    end
   end
 
   describe "the fraction of the window" do

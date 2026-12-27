@@ -416,6 +416,89 @@ defmodule Lemieux.Memory.Episodes.ContractTest do
         assert {:ok, ^previous} = Episodes.put(reader, @attrs, [old])
         assert [] = search(reader)
       end
+
+      test "batch verification checks pins atomically against one generation via Local.verify/3",
+           c do
+        assert function_exported?(Local, :verify, 3)
+
+        assert {:ok, rev_a} = Episodes.put(c.writer, %{id: "a"}, [decision("alpha", 0)])
+        assert {:ok, _} = Episodes.put(c.writer, %{id: "b"}, [decision("beta", 1)])
+        assert {:ok, rev_gone} = Episodes.put(c.writer, %{id: "gone"}, [decision("gamma", 2)])
+        assert {:ok, rev_old} = Episodes.put(c.writer, %{id: "rep"}, [decision("old", 3)])
+        assert {:ok, _} = Episodes.put(c.writer, %{id: "denied"}, [decision("secret", 4)])
+        assert {:ok, _} = Episodes.put(c.writer, %{id: "tampered"}, [decision("delta", 5)])
+
+        {:ok, [pin_a]} = Episodes.search(c.reader, %{id: "a"})
+        {:ok, [pin_b]} = Episodes.search(c.reader, %{id: "b"})
+        {:ok, [pin_gone]} = Episodes.search(c.reader, %{id: "gone"})
+        {:ok, [pin_old]} = Episodes.search(c.reader, %{id: "rep"})
+        {:ok, [pin_denied]} = Episodes.search(c.reader, %{id: "denied"})
+        {:ok, [pin_tampered]} = Episodes.search(c.reader, %{id: "tampered"})
+
+        assert :ok = Episodes.forget(c.writer, rev_gone)
+
+        assert {:ok, _} =
+                 Episodes.put(c.writer, %{id: "rep", supersedes: [rev_old]}, [
+                   decision("new", 6)
+                 ])
+
+        reader = reopen(c)
+        {:ok, [pin_new]} = Episodes.search(reader, %{id: "rep"})
+
+        tampered = Map.put(pin_tampered, "revision", String.duplicate("0", 64))
+
+        missing = %{
+          "key" => String.duplicate("a", 64),
+          "revision" => String.duplicate("b", 64)
+        }
+
+        restricted = %{
+          reader
+          | authorize: fn
+              :read, ^pin_denied -> :deny
+              _, _ -> :allow
+            end
+        }
+
+        claims = [
+          pin_a,
+          pin_gone,
+          pin_old,
+          pin_denied,
+          tampered,
+          missing,
+          pin_new,
+          pin_b
+        ]
+
+        assert Episodes.verified(restricted, claims) == [pin_a, pin_new, pin_b]
+
+        # A concurrent write during per-pin authorization invalidates the entire batch.
+        racing = %{
+          reader
+          | authorize: fn
+              :read, ^pin_b ->
+                assert :ok = Episodes.forget(reader, rev_a)
+                :allow
+
+              _, _ ->
+                :allow
+            end
+        }
+
+        assert Episodes.verified(racing, [pin_a, pin_b]) == []
+
+        {Local, server} = reader.backend
+
+        wrong_scope = %{
+          scope: "other",
+          binding: Episodes.binding_digest(reader),
+          permit: fn _ -> true end
+        }
+
+        assert {:error, :unauthorized} =
+                 Local.verify(server, wrong_scope, [{pin_b["key"], pin_b["revision"]}])
+      end
     end
   end
 

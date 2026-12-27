@@ -62,14 +62,24 @@ defmodule Lemieux.A2A.Server do
   defmodule State do
     @moduledoc false
     @derive {Inspect, only: [:admitted]}
-    defstruct [:opts, :session_opts, tasks: %{}, replies: %{}, admitted: 0]
+    defstruct [
+      :opts,
+      :session_opts,
+      tasks: %{},
+      replies: %{},
+      admitted: 0,
+      dirty: false,
+      source_cache: nil
+    ]
 
     @type t :: %__MODULE__{
             opts: keyword(),
             session_opts: keyword(),
             tasks: map(),
             replies: map(),
-            admitted: non_neg_integer()
+            admitted: non_neg_integer(),
+            dirty: boolean(),
+            source_cache: {Path.t(), map(), integer()} | nil
           }
   end
 
@@ -83,10 +93,10 @@ defmodule Lemieux.A2A.Server do
     Policy,
     ProtoJSON,
     Push,
-    Request,
-    Skill
+    Request
   }
 
+  alias Lemieux.A2A.Server.{Config, Recovery}
   alias Lemieux.A2A.Task, as: A2ATask
   alias Lemieux.Background.Completion
   alias Lemieux.Checkpoint.Git
@@ -95,6 +105,7 @@ defmodule Lemieux.A2A.Server do
 
   @push_ops ~w(create_task_push_notification_config get_task_push_notification_config
                 list_task_push_notification_configs delete_task_push_notification_config)a
+  @source_cache_ttl_ms 5_000
 
   @doc """
   Starts a server with the options the module documentation lists.
@@ -215,13 +226,13 @@ defmodule Lemieux.A2A.Server do
 
   @impl GenServer
   def init(opts) do
-    with :ok <- validate_options(opts),
-         :ok <- validate_capabilities(opts),
+    with :ok <- Config.validate_options(opts),
+         :ok <- Config.validate_capabilities(opts),
          session_opts = Policy.session_options(opts),
-         :ok <- validate_session_options(session_opts),
+         :ok <- Config.validate_session_options(session_opts),
          {:ok, data} <- Journal.load(opts[:task_directory]),
-         {:ok, tasks, admitted} <- recover(data, opts),
-         {:ok, replies} <- recover_replies(Map.get(data, "replies", [])) do
+         {:ok, tasks, admitted} <- Recovery.recover(data, opts),
+         {:ok, replies} <- Recovery.recover_replies(Map.get(data, "replies", [])) do
       state = %State{
         opts: opts,
         tasks: tasks,
@@ -239,7 +250,7 @@ defmodule Lemieux.A2A.Server do
 
   @impl GenServer
   def handle_call({:card, _params, _opts}, _from, state),
-    do: {:reply, {:ok, describe(state)}, state}
+    do: {:reply, {:ok, Config.describe(state.opts, state.session_opts)}, state}
 
   def handle_call({:authorization, id, decision, opts}, _from, state) do
     principal = opts[:principal]
@@ -313,7 +324,7 @@ defmodule Lemieux.A2A.Server do
         failure(state, "UnsupportedOperation", "no extended card offered")
 
       resolve ->
-        case extended(resolve, principal(opts), describe(state)) do
+        case extended(resolve, principal(opts), Config.describe(state.opts, state.session_opts)) do
           {:ok, %Card{} = card} ->
             {:reply, {:ok, card}, state}
 
@@ -546,7 +557,8 @@ defmodule Lemieux.A2A.Server do
         failure(state, "UnsupportedOperation", "task subscriber limit reached")
 
       true ->
-        tracked = tracked |> watch_add(watcher) |> Push.attach(opts[:notification], :snapshot)
+        tracked =
+          tracked |> maybe_watch_add(watcher) |> Push.attach(opts[:notification], :snapshot)
 
         {:reply, {:ok, history(tracked.task, config)},
          put_in(state.tasks[tracked.task.id], tracked)}
@@ -610,7 +622,7 @@ defmodule Lemieux.A2A.Server do
 
     {:ok, task} = A2ATask.transition(task, :rejected, reason)
     accepted = %{message["messageId"] => ProtoJSON.fingerprint(message)}
-    tracked = retained(task, principal(opts), accepted, expiry(state))
+    tracked = Recovery.retained(task, principal(opts), accepted, expiry(state))
     tracked = Push.attach(tracked, opts[:notification], :snapshot)
     state = put_in(state.tasks[task.id], tracked) |> persist()
     emit(task)
@@ -637,6 +649,7 @@ defmodule Lemieux.A2A.Server do
     case Lemieux.start_session(state.session_opts) do
       {:ok, session} ->
         id = Session.id(session)
+        {source_info, state} = cached_source(state)
 
         task = %A2ATask{
           id: id,
@@ -651,7 +664,7 @@ defmodule Lemieux.A2A.Server do
               "requests_started" => 0,
               "usage_complete" => false,
               "requests_reserved" => reservation,
-              "source" => source(state.session_opts[:cwd])
+              "source" => source_info
             }
           }
         }
@@ -684,7 +697,7 @@ defmodule Lemieux.A2A.Server do
         }
 
         tracked = challenge(tracked, opts[:challenge], opts[:prompt])
-        tracked = tracked |> watch_add(opts[:stream]) |> Push.attach(opts[:notification])
+        tracked = tracked |> maybe_watch_add(opts[:stream]) |> Push.attach(opts[:notification])
 
         state =
           %{
@@ -695,7 +708,8 @@ defmodule Lemieux.A2A.Server do
           |> persist()
 
         if tracked.awaiting do
-          prompted(state, tracked, config, :ok)
+          Push.notify(tracked.push, tracked.task)
+          waiting_reply(state, tracked, config)
         else
           prompted(state, tracked, config, session_call(session, :prompt, [opts[:prompt]]))
         end
@@ -766,7 +780,7 @@ defmodule Lemieux.A2A.Server do
       tracked =
         put_in(tracked.accepted[message["messageId"]], ProtoJSON.fingerprint(message))
 
-      tracked = tracked |> watch_add(opts[:stream]) |> Push.attach(opts[:notification])
+      tracked = tracked |> maybe_watch_add(opts[:stream]) |> Push.attach(opts[:notification])
       discussion_reply(state, tracked, decision, config)
     else
       _ -> failure(state, "InvalidParams", "invalid authorization follow-up")
@@ -947,7 +961,7 @@ defmodule Lemieux.A2A.Server do
             reports + 1 == task.metadata["lemieux"]["requests_started"]
           )
 
-        {:noreply, put_in(state.tasks[id], %{tracked | task: task}) |> persist()}
+        {:noreply, %{put_in(state.tasks[id], %{tracked | task: task}) | dirty: true}}
 
       _ ->
         {:noreply, state}
@@ -1003,14 +1017,17 @@ defmodule Lemieux.A2A.Server do
 
   def handle_info(:prune, state) do
     Process.send_after(self(), :prune, 1_000)
-    {:noreply, prune(state)}
+    state = prune(state)
+    {:noreply, if(state.dirty, do: persist(state), else: state)}
   end
 
   def handle_info(_message, state), do: {:noreply, state}
 
   @impl GenServer
-  def terminate(_reason, state),
-    do: Enum.each(state.tasks, fn {_id, tracked} -> cleanup(tracked) end)
+  def terminate(_reason, state) do
+    if state.dirty, do: persist(state)
+    Enum.each(state.tasks, fn {_id, tracked} -> cleanup(tracked) end)
+  end
 
   defp finish(state, id, ending, message) do
     case state.tasks[id] do
@@ -1089,6 +1106,10 @@ defmodule Lemieux.A2A.Server do
   defp respond(%{from: {from, config, active}}, task),
     do: GenServer.reply(from, {:ok, history(task, config), active})
 
+  defp maybe_watch_add(tracked, watcher) do
+    if A2ATask.active?(tracked.task), do: watch_add(tracked, watcher), else: tracked
+  end
+
   defp watch_add(tracked, watcher) when is_pid(watcher) do
     if A2ATask.terminal?(tracked.task) or
          Enum.any?(tracked.watchers, fn {_ref, pid} -> pid == watcher end),
@@ -1137,8 +1158,7 @@ defmodule Lemieux.A2A.Server do
   defp limit(state, key, default), do: Keyword.get(state.opts, key, default)
   defp now, do: DateTime.utc_now() |> DateTime.to_iso8601()
 
-  defp expiry(state),
-    do: System.system_time(:millisecond) + limit(state, :retention_ms, 3_600_000)
+  defp expiry(state), do: Recovery.expiry(state.opts)
 
   defp prune(state) do
     tasks =
@@ -1157,188 +1177,27 @@ defmodule Lemieux.A2A.Server do
   end
 
   defp persist(state) do
-    data = %{
-      "admitted" => state.admitted,
-      "replies" => Map.values(state.replies),
-      "tenant" => state.opts[:tenant],
-      "tasks" =>
-        Enum.map(state.tasks, fn {_id, tracked} ->
-          %{
-            "task" => A2ATask.to_json(tracked.task),
-            "owner" => tracked.owner,
-            "accepted" => tracked.accepted,
-            "expires" => tracked.expires
-          }
-        end)
-    }
+    data = Recovery.serialize(state.tasks, state.replies, state.admitted, state.opts[:tenant])
 
     case Journal.save(state.opts[:task_directory], data) do
-      :ok -> state
+      :ok -> %{state | dirty: false}
       {:error, reason} -> raise "A2A journal unavailable: #{inspect(reason)}"
     end
   end
 
-  defp recover(%{"tasks" => records, "admitted" => admitted} = data, opts)
-       when is_list(records) and is_integer(admitted) and admitted >= 0 do
-    if (records == [] and admitted == 0 and data["replies"] in [nil, []]) or
-         data["tenant"] == opts[:tenant],
-       do: Enum.reduce_while(records, {:ok, %{}, admitted}, &recover_record(&1, &2, opts)),
-       else: {:error, :task_journal_tenant_mismatch}
-  end
+  defp cached_source(state) do
+    cwd = state.session_opts[:cwd] || File.cwd!()
+    now_ms = System.monotonic_time(:millisecond)
 
-  defp recover(_data, _opts), do: {:error, :invalid_task_journal}
+    case state.source_cache do
+      {^cwd, info, fetched_at} when now_ms - fetched_at < @source_cache_ttl_ms ->
+        {info, state}
 
-  defp recover_record(record, {:ok, tasks, admitted}, opts) do
-    with %{"task" => json, "owner" => owner, "expires" => expires}
-         when is_binary(owner) and is_integer(expires) <- record,
-         {:ok, task} <- A2ATask.from_json(json),
-         accepted =
-           Map.get_lazy(record, "accepted", fn ->
-             Map.new(task.history, &{&1["messageId"], ProtoJSON.fingerprint(&1)})
-           end),
-         true <- is_map(accepted) and Enum.all?(accepted, &valid_binding?/1) do
-      expires = if A2ATask.terminal?(task), do: expires, else: expiry(%{opts: opts})
-      task = recover_task(task)
-
-      tracked = retained(task, owner, accepted, expires)
-      {:cont, {:ok, Map.put(tasks, task.id, tracked), admitted}}
-    else
-      _ -> {:halt, {:error, :invalid_task_journal}}
+      _stale_or_missing ->
+        info = source(cwd)
+        {info, %{state | source_cache: {cwd, info, now_ms}}}
     end
   end
-
-  defp retained(task, owner, accepted, expires) do
-    %{
-      task: task,
-      owner: owner,
-      accepted: accepted,
-      expires: expires,
-      session: nil,
-      output: "",
-      render: nil,
-      from: nil,
-      awaiting: nil,
-      question: nil,
-      monitor: nil,
-      guard: nil,
-      timer: nil,
-      watchers: %{},
-      push: %{}
-    }
-  end
-
-  defp recover_replies(replies) when is_list(replies) do
-    Enum.reduce_while(replies, {:ok, %{}}, fn receipt, {:ok, acc} ->
-      with %{
-             "owner" => owner,
-             "id" => id,
-             "expires" => expires,
-             "message" => msg,
-             "digest" => digest
-           }
-           when is_binary(owner) and is_integer(expires) <- receipt,
-           true <- valid_binding?({id, digest}),
-           :ok <- Message.validate(msg) do
-        {:cont, {:ok, Map.put(acc, {owner, id}, receipt)}}
-      else
-        _ -> {:halt, {:error, :invalid_task_journal}}
-      end
-    end)
-  end
-
-  defp recover_replies(_), do: {:error, :invalid_task_journal}
-
-  defp valid_binding?({id, digest}),
-    do: is_binary(id) and id != "" and is_binary(digest) and byte_size(digest) == 64
-
-  defp recover_task(task) do
-    if A2ATask.terminal?(task),
-      do: task,
-      else: elem(A2ATask.transition(task, :failed, "Execution lost across server restart"), 1)
-  end
-
-  defp validate_capabilities(opts) do
-    checks = [
-      tenant: &(is_binary(&1) and &1 != ""),
-      interfaces: &valid_interfaces?(&1, opts[:tenant]),
-      extensions: &Card.extensions?/1,
-      streaming: &is_boolean/1,
-      extended_card: &is_function(&1, 2),
-      push_target: &is_function(&1, 2),
-      authorization_message: &is_function(&1, 2),
-      prepare_message: &is_function(&1, 2),
-      input_modes: &(&1 != [] and Message.strings?(&1)),
-      output_modes: &(&1 != [] and Message.strings?(&1))
-    ]
-
-    case Enum.find(checks, fn {key, check} ->
-           Keyword.has_key?(opts, key) and not check.(opts[key])
-         end) do
-      nil -> :ok
-      {key, _} -> {:error, {:invalid_a2a_option, key}}
-    end
-  end
-
-  # A server accepts one tenant. Do not advertise another one or let
-  # supplemental interface fields override the selected binding or URL.
-  defp valid_interfaces?(entries, tenant) do
-    is_list(entries) and entries != [] and Enum.all?(entries, &valid_interface?(&1, tenant))
-  end
-
-  defp valid_interface?({binding, address}, tenant),
-    do: valid_interface?({binding, address, %{}}, tenant)
-
-  defp valid_interface?({binding, address, fields}, tenant) when is_map(fields) do
-    address?(binding, address) and
-      Map.drop(fields, ["tenant", "protocolVersion"]) == %{} and
-      Message.optional?(fields, "tenant", &(is_binary(&1) and &1 == tenant)) and
-      Message.optional?(fields, "protocolVersion", &Card.compatible?/1)
-  end
-
-  defp valid_interface?(_, _), do: false
-
-  defp address?(:distribution, node) when is_atom(node), do: node not in [nil, false, true]
-
-  defp address?(binding, address),
-    do:
-      (is_atom(binding) or is_binary(binding)) and binding not in [nil, false, true, ""] and
-        is_binary(address) and address != ""
-
-  defp validate_options(opts) do
-    limits =
-      ~w(max_concurrency max_tasks retention_ms task_timeout_ms max_input_bytes max_output_bytes max_total_requests)a
-
-    if Enum.all?(limits, fn key ->
-         not Keyword.has_key?(opts, key) or (is_integer(opts[key]) and opts[key] > 0)
-       end) and
-         (not Keyword.has_key?(opts, :max_requests) or
-            (is_integer(opts[:max_requests]) and opts[:max_requests] > 0)),
-       do: :ok,
-       else: {:error, :invalid_a2a_limits}
-  end
-
-  # Every task session starts from these same options, and
-  # `Lemieux.start_session/1` raises in its caller when one is missing or
-  # malformed. Here that caller is this server's `handle_call`, so a server
-  # mounted without a model crashed on every remote ask, and a peer asking
-  # often enough exhausted the host supervisor's restart intensity. Checked
-  # once at mount instead, the way `Lemieux.Supervisor.start_link/1` checks
-  # its own options, where a host expects a configuration mistake to stop the
-  # child. Values are never put in the reason: providers and stores carry
-  # credentials in their state.
-  defp validate_session_options(session_opts) do
-    case Enum.reject([:provider, :store, :model], &session_option?(&1, session_opts[&1])) do
-      [] -> :ok
-      [key | _rest] -> {:error, {:invalid_session_options, key}}
-    end
-  end
-
-  defp session_option?(:model, model), do: not is_nil(model)
-
-  defp session_option?(_pair, {module, _state}) when is_atom(module) and not is_nil(module),
-    do: true
-
-  defp session_option?(_pair, _value), do: false
 
   # Both questions go through `Lemieux.Checkpoint.Git`, which asks the
   # repository with nothing it configures run: a task's session can write
@@ -1347,8 +1206,6 @@ defmodule Lemieux.A2A.Server do
   # is the object name alone (`Lemieux.Checkpoint.Git.revision/1`), never
   # the warnings a ref the session wrote makes git print before it.
   defp source(cwd) do
-    cwd = cwd || File.cwd!()
-
     case Git.revision(cwd) do
       {:ok, revision} ->
         %{"kind" => "working_tree", "revision" => revision, "dirty" => dirty(cwd)}
@@ -1386,51 +1243,4 @@ defmodule Lemieux.A2A.Server do
         task_id: task.id,
         state: task.state
       })
-
-  defp interfaces(opts) do
-    entries = Keyword.get(opts, :interfaces, [{:distribution, node()}])
-
-    case opts[:tenant] do
-      nil ->
-        entries
-
-      tenant ->
-        Enum.map(entries, fn
-          {binding, url} -> {binding, url, %{"tenant" => tenant}}
-          {binding, url, fields} -> {binding, url, Map.put(fields, "tenant", tenant)}
-        end)
-    end
-  end
-
-  defp describe(state) do
-    Card.for_session(
-      %{
-        id: to_string(node()),
-        model: state.opts[:model],
-        cwd: Keyword.get_lazy(state.opts, :cwd, &File.cwd!/0)
-      },
-      name: state.opts[:name],
-      description: state.opts[:description],
-      skills:
-        Keyword.get_lazy(state.opts, :skills, fn ->
-          Skill.from_tools(%{
-            cwd: Keyword.get_lazy(state.opts, :cwd, &File.cwd!/0),
-            tools: state.session_opts[:tools]
-          })
-        end),
-      interfaces: interfaces(state.opts),
-      capabilities: %{
-        streaming: Keyword.get(state.opts, :streaming, true),
-        push_notifications: not is_nil(state.opts[:push_target]),
-        extended_agent_card: not is_nil(state.opts[:extended_card]),
-        extensions: Keyword.get(state.opts, :extensions, [])
-      },
-      input_modes: Keyword.get(state.opts, :input_modes, ["text/plain", "application/json"]),
-      output_modes: Keyword.get(state.opts, :output_modes, ["text/plain"]),
-      details: Keyword.get(state.opts, :card_details, %{}),
-      version: Keyword.get(state.opts, :card_version, "1.0"),
-      security_schemes: Keyword.get(state.opts, :security_schemes, %{}),
-      security_requirements: Keyword.get(state.opts, :security_requirements, [])
-    )
-  end
 end

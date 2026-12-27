@@ -131,7 +131,7 @@ defmodule Lemieux.ProviderLimiterTest do
       assert Task.await(task) == :ok
     end
 
-    assert %{active: 0, queued: 0} = ProviderLimiter.snapshot(limiter).buckets.provider
+    assert ProviderLimiter.snapshot(limiter).buckets == %{}
     assert :sys.get_state(limiter).monitors == %{}
   end
 
@@ -338,6 +338,55 @@ defmodule Lemieux.ProviderLimiterTest do
     assert_receive {:granted, lease}
     ProviderLimiter.release(lease)
     Task.await(waiter)
+  end
+
+  test "evicts idle buckets after release, token refill, and penalty expiry" do
+    clock = Manual.new()
+    unlimited = start_supervised!({ProviderLimiter, max_concurrency: 1, clock: clock}, id: :unlim)
+
+    {:ok, lease} = ProviderLimiter.checkout(unlimited, {:tenant, 1}, "root", 10)
+    assert Map.has_key?(ProviderLimiter.snapshot(unlimited).buckets, {:tenant, 1})
+    ProviderLimiter.release(lease)
+    assert ProviderLimiter.snapshot(unlimited).buckets == %{}
+
+    # Duplicate release on an already evicted bucket must not recreate it.
+    ProviderLimiter.release(lease)
+    assert ProviderLimiter.snapshot(unlimited).buckets == %{}
+
+    limited =
+      start_supervised!(
+        {ProviderLimiter,
+         max_concurrency: 1, tokens_per_interval: 100, interval_ms: 1_000, clock: clock},
+        id: :limited
+      )
+
+    {:ok, spent} = ProviderLimiter.checkout(limited, {:tenant, 2}, "root", 80)
+    ProviderLimiter.release(spent)
+
+    assert %{active: 0, available_tokens: tokens} =
+             ProviderLimiter.snapshot(limited).buckets[{:tenant, 2}]
+
+    assert tokens == 20
+
+    Manual.advance(clock, 799, settle: limited)
+    assert Map.has_key?(ProviderLimiter.snapshot(limited).buckets, {:tenant, 2})
+
+    Manual.advance(clock, 1, settle: limited)
+    assert ProviderLimiter.snapshot(limited).buckets == %{}
+
+    # A shorter overlapping penalty does not shorten or duplicate the cooldown.
+    ProviderLimiter.penalize(unlimited, {:tenant, 3}, 500)
+    blocked_until = ProviderLimiter.snapshot(unlimited).buckets[{:tenant, 3}].blocked_until
+    ProviderLimiter.penalize(unlimited, {:tenant, 3}, 200)
+
+    assert ProviderLimiter.snapshot(unlimited).buckets[{:tenant, 3}].blocked_until ==
+             blocked_until
+
+    Manual.advance(clock, 499, settle: unlimited)
+    assert Map.has_key?(ProviderLimiter.snapshot(unlimited).buckets, {:tenant, 3})
+
+    Manual.advance(clock, 1, settle: unlimited)
+    assert ProviderLimiter.snapshot(unlimited).buckets == %{}
   end
 
   defp checkout_async(parent, limiter, root, label) do

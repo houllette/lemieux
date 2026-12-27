@@ -300,13 +300,18 @@ defmodule Lemieux.Tools.Read do
       if record? and state.complete? and not state.binary?,
         do: state.hash |> :crypto.hash_final() |> hex()
 
-    if digest, do: FileState.record(context, path, digest)
+    if is_binary(digest) and whole_file_shown?(state), do: FileState.record(context, path, digest)
 
     text = render(state, path)
 
     if record? and state.window != [] and not state.binary?,
       do: observed(context, state, text, digest),
       else: text
+  end
+
+  defp whole_file_shown?(state) do
+    state.offset == 1 and is_nil(state.cut_at) and state.line <= state.last and
+      state.partial_lines == []
   end
 
   # A scout can cite only the window it received. The file fingerprint and

@@ -106,6 +106,7 @@ defmodule Lemieux.MCP.Transport.HTTP do
   @sentinel_suffix "?="
 
   @attempts 3
+  @max_body_bytes 16_777_216
 
   @impl Lemieux.MCP.Transport
   def configure(%{"url" => url} = config, opts) do
@@ -133,7 +134,8 @@ defmodule Lemieux.MCP.Transport.HTTP do
     {:ok,
      %{
        url: Map.fetch!(config, :url),
-       headers: Map.get(config, :headers, %{}),
+       headers: config |> Map.get(:headers, %{}) |> downcase_headers(),
+       max_body_bytes: Map.get(config, :max_body_bytes, @max_body_bytes),
        session_id: nil,
        schemas: %{},
        # How this host authorizes, or nil. Never part of the server's JSON
@@ -142,6 +144,7 @@ defmodule Lemieux.MCP.Transport.HTTP do
        auth: Map.get(config, :auth),
        interactive_auth: Map.get(config, :interactive_auth, true),
        token: nil,
+       token_epoch: 0,
        # What was worked out about this server's authorization, kept so a
        # second refusal does not repeat the discovery.
        binding: nil,
@@ -156,12 +159,25 @@ defmodule Lemieux.MCP.Transport.HTTP do
   # What a call can learn is a token, the binding it was obtained under, a
   # legacy session id, and notifications. Schemas are the client's to set, from
   # a listing, and a call running on an older copy must not undo that.
+  # Concurrent calls carry a copy of the state at launch, so an older snapshot
+  # must never clobber a token refreshed by a peer call.
   @impl Lemieux.MCP.Transport
   def merge(current, returned) do
+    current_epoch = Map.get(current, :token_epoch, 0)
+    returned_epoch = Map.get(returned, :token_epoch, 0)
+
+    {token, binding, token_epoch} =
+      if returned_epoch > current_epoch do
+        {returned.token, returned.binding, returned_epoch}
+      else
+        {current.token, current.binding, current_epoch}
+      end
+
     %{
       current
-      | token: returned.token,
-        binding: returned.binding,
+      | token: token,
+        binding: binding,
+        token_epoch: token_epoch,
         session_id: returned.session_id || current.session_id,
         inbox: current.inbox ++ returned.inbox
     }
@@ -229,6 +245,9 @@ defmodule Lemieux.MCP.Transport.HTTP do
   defp post(state, message, timeout), do: post(state, message, timeout, @attempts)
 
   defp post(state, message, timeout, attempts) do
+    max_bytes = Map.get(state, :max_body_bytes, @max_body_bytes)
+    deadline = if is_integer(timeout), do: System.monotonic_time(:millisecond) + timeout
+
     request =
       Req.new(
         url: state.url,
@@ -239,21 +258,61 @@ defmodule Lemieux.MCP.Transport.HTTP do
         retry: false,
         # A 400 is data here, not a failure: it is how a modern server reports
         # a version it will not speak, and how a legacy one reports confusion.
-        decode_body: false
+        decode_body: false,
+        into: collect_body(max_bytes, deadline)
       )
 
     case Req.request(request) do
+      {:ok, %{body: {:error, _reason}} = response} ->
+        handle_response(state, response, max_bytes)
+
       {:ok, %{status: status} = response} when status in [401, 403] ->
         refused(state, message, timeout, attempts, response)
 
       {:ok, response} ->
-        {reply, notifications} = decode(response)
-        state = %{remember_session(state, response) | inbox: state.inbox ++ notifications}
-        {:ok, reply, state}
+        handle_response(state, response, max_bytes)
 
       {:error, reason} ->
         {:error, describe(reason), state}
     end
+  end
+
+  defp collect_body(max_bytes, deadline) do
+    fn {:data, chunk}, {req, resp} ->
+      acc = if is_map(resp.body), do: resp.body, else: %{chunks: [], bytes: 0}
+      bytes = acc.bytes + byte_size(chunk)
+
+      cond do
+        bytes > max_bytes ->
+          {:halt, {req, %{resp | body: {:error, :response_too_large}}}}
+
+        deadline_exceeded?(deadline) ->
+          {:halt, {req, %{resp | body: {:error, :timeout}}}}
+
+        true ->
+          {:cont, {req, %{resp | body: %{chunks: [chunk | acc.chunks], bytes: bytes}}}}
+      end
+    end
+  end
+
+  defp deadline_exceeded?(nil), do: false
+  defp deadline_exceeded?(deadline), do: System.monotonic_time(:millisecond) >= deadline
+
+  defp handle_response(state, %{body: {:error, :response_too_large}}, max_bytes),
+    do: {:error, "#{state.url} response exceeded #{max_bytes} bytes", state}
+
+  defp handle_response(state, %{body: {:error, :timeout}}, _max_bytes),
+    do: {:error, "request to #{state.url} exceeded total timeout", state}
+
+  defp handle_response(state, %{body: %{chunks: chunks}} = response, max_bytes) do
+    body = chunks |> Enum.reverse() |> IO.iodata_to_binary()
+    handle_response(state, %{response | body: body}, max_bytes)
+  end
+
+  defp handle_response(state, response, _max_bytes) do
+    {reply, notifications} = decode(response)
+    state = %{remember_session(state, response) | inbox: state.inbox ++ notifications}
+    {:ok, reply, state}
   end
 
   defp refused(%{auth: nil} = state, _message, _timeout, _attempts, response),
@@ -278,7 +337,17 @@ defmodule Lemieux.MCP.Transport.HTTP do
 
     case Auth.acquire(state.auth, state.url, challenge, opts) do
       {:ok, token, binding} ->
-        post(%{state | token: token, binding: binding}, message, timeout, attempts - 1)
+        epoch =
+          if token != state.token or binding != state.binding,
+            do: Map.get(state, :token_epoch, 0) + 1,
+            else: Map.get(state, :token_epoch, 0)
+
+        post(
+          %{state | token: token, binding: binding, token_epoch: epoch},
+          message,
+          timeout,
+          attempts - 1
+        )
 
       {:error, {:needs_auth, info}} ->
         {:error, {:needs_auth, Map.put(info, :url, state.url)}, state}
@@ -320,6 +389,7 @@ defmodule Lemieux.MCP.Transport.HTTP do
     params = Map.get(message, "params") || %{}
 
     state.headers
+    |> downcase_headers()
     |> Map.merge(%{
       "accept" => "application/json, text/event-stream",
       "mcp-method" => method
@@ -331,6 +401,10 @@ defmodule Lemieux.MCP.Transport.HTTP do
     |> put_session(state)
     |> Enum.reject(fn {_key, value} -> is_nil(value) end)
     |> Map.new()
+  end
+
+  defp downcase_headers(headers) do
+    Map.new(headers, fn {key, value} -> {key |> to_string() |> String.downcase(), value} end)
   end
 
   # Overwrites any static `authorization` the configuration carried: a token
@@ -419,9 +493,7 @@ defmodule Lemieux.MCP.Transport.HTTP do
   defp from_event_stream(body) do
     frames =
       body
-      |> String.split("\n")
-      |> Enum.filter(&String.starts_with?(&1, "data:"))
-      |> Enum.map(&(&1 |> String.replace_prefix("data:", "") |> String.trim()))
+      |> sse_events()
       |> Enum.flat_map(&decode_frame/1)
 
     reply =
@@ -438,6 +510,31 @@ defmodule Lemieux.MCP.Transport.HTTP do
 
     {reply, notifications}
   end
+
+  defp sse_events(body) do
+    {events, pending} =
+      body
+      |> String.split(~r/\r\n|\n|\r/)
+      |> Enum.reduce({[], []}, &accumulate_sse_line/2)
+
+    events |> flush_sse_event(pending) |> Enum.reverse()
+  end
+
+  defp accumulate_sse_line("", {events, pending}),
+    do: {flush_sse_event(events, pending), []}
+
+  defp accumulate_sse_line("data:" <> rest, {events, pending}),
+    do: {events, [strip_optional_space(rest) | pending]}
+
+  defp accumulate_sse_line(_line, acc), do: acc
+
+  defp strip_optional_space(" " <> rest), do: rest
+  defp strip_optional_space(rest), do: rest
+
+  defp flush_sse_event(events, []), do: events
+
+  defp flush_sse_event(events, pending),
+    do: [pending |> Enum.reverse() |> Enum.join("\n") | events]
 
   defp decode_frame(data) do
     case JSON.decode(data) do

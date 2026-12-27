@@ -225,4 +225,166 @@ defmodule Lemieux.MCP.HTTPTest do
       assert Process.alive?(client)
     end
   end
+
+  describe "transport hardening" do
+    test "merge preserves newer token and binding when a stale concurrent call finishes later" do
+      {:ok, initial} = HTTP.connect(%{url: "http://127.0.0.1:1/mcp"})
+
+      refreshed = %{
+        initial
+        | token: "fresh-token",
+          binding: %{resource: "https://mcp.example"},
+          token_epoch: 2,
+          inbox: [%{"method" => "notifications/tools/list_changed"}]
+      }
+
+      stale = %{
+        initial
+        | token: "old-token",
+          binding: %{resource: "https://old.example"},
+          token_epoch: 1,
+          session_id: "sess-1",
+          inbox: [%{"method" => "notifications/prompts/list_changed"}]
+      }
+
+      merged = initial |> HTTP.merge(refreshed) |> HTTP.merge(stale)
+
+      assert merged.token == "fresh-token"
+      assert merged.binding == %{resource: "https://mcp.example"}
+      assert merged.token_epoch == 2
+      assert merged.session_id == "sess-1"
+      assert length(merged.inbox) == 2
+    end
+
+    test "lowercases static headers so OAuth tokens replace uppercase Authorization" do
+      owner = self()
+      body = JSON.encode!(%{"jsonrpc" => "2.0", "id" => 1, "result" => %{"ok" => true}})
+      {url, cleanup} = raw_http_server(owner, "application/json", body)
+      on_exit(cleanup)
+
+      {:ok, state} =
+        HTTP.connect(%{
+          url: url,
+          headers: %{"Authorization" => "Bearer static-old", "X-Custom" => "yes"}
+        })
+
+      state = %{state | token: "oauth-fresh", token_epoch: 1}
+      request = %{"jsonrpc" => "2.0", "id" => 1, "method" => "tools/list", "params" => %{}}
+
+      assert {:ok, %{"result" => %{"ok" => true}}, _state} = HTTP.call(state, request, 5_000)
+      assert_receive {:raw_headers, lines}
+
+      auth_lines =
+        Enum.filter(lines, &String.starts_with?(String.downcase(&1), "authorization:"))
+
+      assert [auth_line] = auth_lines
+      assert String.downcase(auth_line) == "authorization: bearer oauth-fresh"
+      refute Enum.any?(lines, &(&1 =~ "static-old"))
+    end
+
+    test "assembles multi-line SSE JSON data frames and flushes trailing events at EOF" do
+      owner = self()
+
+      sse_body =
+        [
+          ": keepalive",
+          "event: message",
+          ~s(data: {"jsonrpc":"2.0",),
+          ~s(data: "id":1,),
+          ~s(data: "result":{"multi":"line"}}),
+          "",
+          ~s(data: {"jsonrpc":"2.0",),
+          ~s(data: "method":"notifications/tools/list_changed"})
+        ]
+        |> Enum.join("\r\n")
+
+      {url, cleanup} = raw_http_server(owner, "text/event-stream", sse_body)
+      on_exit(cleanup)
+
+      {:ok, state} = HTTP.connect(%{url: url})
+      request = %{"jsonrpc" => "2.0", "id" => 1, "method" => "tools/list", "params" => %{}}
+
+      assert {:ok, %{"result" => %{"multi" => "line"}}, updated} =
+               HTTP.call(state, request, 5_000)
+
+      assert [%{"method" => "notifications/tools/list_changed"}] = updated.inbox
+    end
+
+    test "rejects oversized HTTP response bodies instead of buffering unbounded data" do
+      owner = self()
+      huge = String.duplicate("a", 4_096)
+      {url, cleanup} = raw_http_server(owner, "application/json", huge)
+      on_exit(cleanup)
+
+      {:ok, state} = HTTP.connect(%{url: url, max_body_bytes: 1_024})
+      request = %{"jsonrpc" => "2.0", "id" => 1, "method" => "tools/list", "params" => %{}}
+
+      assert {:error, reason, _state} = HTTP.call(state, request, 5_000)
+      assert reason =~ "exceeded 1024 bytes"
+    end
+  end
+
+  defp raw_http_server(owner, content_type, response_body) do
+    {:ok, listener} =
+      :gen_tcp.listen(0, [:binary, active: false, packet: :raw, ip: {127, 0, 0, 1}])
+
+    {:ok, port} = :inet.port(listener)
+
+    pid =
+      spawn(fn ->
+        with {:ok, socket} <- :gen_tcp.accept(listener, 5_000) do
+          {head, rest} = read_http_head(socket, "")
+          [_request_line | header_lines] = String.split(head, "\r\n", trim: true)
+          drain_http_body(socket, rest, content_length(header_lines))
+          send(owner, {:raw_headers, header_lines})
+
+          :gen_tcp.send(socket, [
+            "HTTP/1.1 200 OK\r\ncontent-type: #{content_type}\r\n",
+            "content-length: #{byte_size(response_body)}\r\nconnection: close\r\n\r\n",
+            response_body
+          ])
+
+          :gen_tcp.close(socket)
+        end
+      end)
+
+    {"http://127.0.0.1:#{port}/mcp",
+     fn ->
+       Process.exit(pid, :kill)
+       :gen_tcp.close(listener)
+     end}
+  end
+
+  defp read_http_head(socket, acc) do
+    case String.split(acc, "\r\n\r\n", parts: 2) do
+      [head, rest] ->
+        {head, rest}
+
+      [_incomplete] ->
+        {:ok, bytes} = :gen_tcp.recv(socket, 0, 5_000)
+        read_http_head(socket, acc <> bytes)
+    end
+  end
+
+  defp content_length(header_lines) do
+    Enum.find_value(header_lines, 0, &parse_content_length/1)
+  end
+
+  defp parse_content_length(line) do
+    case String.split(line, ":", parts: 2) do
+      [key, value] ->
+        if String.downcase(String.trim(key)) == "content-length",
+          do: value |> String.trim() |> String.to_integer()
+
+      _other ->
+        nil
+    end
+  end
+
+  defp drain_http_body(_socket, rest, length) when byte_size(rest) >= length, do: :ok
+
+  defp drain_http_body(socket, rest, length) do
+    {:ok, bytes} = :gen_tcp.recv(socket, length - byte_size(rest), 5_000)
+    drain_http_body(socket, rest <> bytes, length)
+  end
 end

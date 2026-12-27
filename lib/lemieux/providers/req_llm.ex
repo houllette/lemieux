@@ -140,26 +140,21 @@ defmodule Lemieux.Providers.ReqLLM do
   alias Lemieux.ModelSpec
   alias Lemieux.Provider.Error, as: ProviderError
   alias Lemieux.Provider.Interrupted
-  alias Lemieux.Provider.Priority
   alias Lemieux.Provider.Route
   alias Lemieux.Providers.ModelList
   alias Lemieux.Providers.OllamaWindow
+  alias Lemieux.Providers.ReqLLM.Capabilities
   alias Lemieux.Providers.ReqLLM.Connection
   alias Lemieux.Providers.ReqLLM.History
+  alias Lemieux.Providers.ReqLLM.Preflight
+  alias Lemieux.Providers.ReqLLM.Pricing
+  alias Lemieux.Providers.ReqLLM.PromptCache
   alias Lemieux.Providers.ReqLLM.State
   alias Lemieux.Providers.ReqLLM.Streaming
   alias Lemieux.Providers.ReqLLM.Wire
-
-  alias Lemieux.Providers.ReqLLM.PriceBands
-  alias Lemieux.Providers.ReqLLM.Pricing
-  alias Lemieux.Providers.ReqLLM.PromptCache
   alias Lemieux.Request
-  alias Lemieux.Tool
   alias ReqLLM.Context
   alias ReqLLM.Provider.Options, as: ProviderOptions
-  alias ReqLLM.Providers.OpenAI
-
-  @anthropic_forbidden_top_level_schema_keywords ~w(oneOf allOf anyOf)
 
   @doc """
   Builds the provider.
@@ -326,47 +321,15 @@ defmodule Lemieux.Providers.ReqLLM do
     discovered ++ fallbacks
   end
 
-  # General-purpose models whose Responses API accepts explicit Standard.
-  # The picker uses the catalog's Responses capability and accepts the
-  # connection's configured API base URL.
-  @standard_access_models ~w(gpt-6-sol gpt-6-luna gpt-6.2-astra gpt-6.2-sol gpt-6.1-sol gpt-6.1-terra gpt-6-astra)
-
   @impl Lemieux.Provider
   def model_metadata(%State{route: route}) when not is_nil(route),
     do: Route.model_metadata(route)
 
   def model_metadata(provider_state) do
-    state = Connection.normalize_state(provider_state)
-
-    for id <- @standard_access_models,
-        spec = "openai:" <> id,
-        advertise_standard_access?(spec, state),
-        into: %{},
-        do: {spec, %{standard_access?: true}}
+    provider_state
+    |> Connection.normalize_state()
+    |> Capabilities.model_metadata()
   end
-
-  defp advertise_standard_access?(spec, state) do
-    with {:ok, model} <- standard_access_model(spec, state.options),
-         {:ok, options} <- Connection.options_for_model(state, model),
-         :ok <- Connection.check_key(model, options) do
-      true
-    else
-      _other -> false
-    end
-  end
-
-  defp standard_access_model("openai:" <> id = spec, options)
-       when id in @standard_access_models do
-    with nil <- get_in(options, [:transport_routes, "openai"]),
-         {:ok, %{id: ^id} = resolved} <- Connection.model(spec, options),
-         {:ok, :openai_responses, _, _} <- ReqLLM.RequestPlan.openai_surface(resolved) do
-      {:ok, resolved}
-    else
-      _other -> :unsupported
-    end
-  end
-
-  defp standard_access_model(_spec, _options), do: :unsupported
 
   @impl Lemieux.Provider
   def validate_model(%State{route: route}, spec, tools) when not is_nil(route),
@@ -377,48 +340,19 @@ defmodule Lemieux.Providers.ReqLLM do
 
     with {:ok, model} <- Connection.model(spec, state.options),
          {:ok, options} <- Connection.validated_connection(state, model, spec) do
-      check_tools(model, Request.new(spec, tools: tools), options)
+      Preflight.check_tools(model, Request.new(spec, tools: tools), options)
     end
   end
 
   @impl Lemieux.Provider
   def reasoning_efforts(%State{route: route}, spec) when not is_nil(route),
-    do: route |> Route.reasoning_efforts(spec) |> with_default_effort()
+    do: route |> Route.reasoning_efforts(spec) |> Capabilities.with_default_effort()
 
   def reasoning_efforts(state, spec) do
-    options = Connection.normalize_state(state).options
-
-    case Connection.model(spec) do
-      {:ok, model} -> reasoning_choices(model, options)
-      {:error, _reason} -> []
-    end
-  rescue
-    # Capability discovery must not make a model unusable when the catalog is
-    # unavailable or an older database has an unexpected shape.
-    _error -> []
+    state
+    |> Connection.normalize_state()
+    |> Capabilities.reasoning_efforts(spec)
   end
-
-  defp reasoning_choices(model, options) do
-    efforts = List.delete(effort_values(model), "persistent")
-    modes = if persistent_supported?(model, options), do: ["persistent"], else: []
-    with_default_effort(efforts ++ modes)
-  end
-
-  # Codex inherits OpenAI's catalog entries, but its adapter has a different
-  # option schema. The published ReqLLM may also predate the catalog feature.
-  defp persistent_supported?(%{provider: :openai, extra: extra} = model, options) do
-    with nil <- get_in(options, [:transport_routes, "openai"]),
-         %{"supported" => true, "apis" => apis} <-
-           get_in(extra, ["experimental", "modes", "persistent"]),
-         true <- is_list(apis) and "responses" in apis,
-         {:ok, :openai_responses, _, _} <- ReqLLM.RequestPlan.openai_surface(model) do
-      :persistent_reasoning in OpenAI.supported_provider_options()
-    else
-      _ -> false
-    end
-  end
-
-  defp persistent_supported?(_model, _options), do: false
 
   @impl Lemieux.Provider
   def run(provider_state, %Request{} = request, emit) do
@@ -434,8 +368,8 @@ defmodule Lemieux.Providers.ReqLLM do
 
   defp run_request(%State{route: route, options: options} = state, %Request{} = request, emit)
        when not is_nil(route) do
-    with :ok <- routed_access(request),
-         :ok <- routed_fast_mode(route, request),
+    with :ok <- Capabilities.routed_access(request),
+         :ok <- Capabilities.routed_fast_mode(route, request),
          {:ok, {target, options}} <-
            Route.target(route, request, Keyword.merge(options, request.params)) do
       Streaming.routed(request, target, options, emit, state)
@@ -447,15 +381,9 @@ defmodule Lemieux.Providers.ReqLLM do
          {:ok, options} <- Connection.options_for_model(state, model),
          :ok <- Connection.check_key(model, options),
          :ok <- Connection.check_route_key(model, options),
-         :ok <- check_tools(model, request, options) do
+         :ok <- Preflight.check_tools(model, request, options) do
       Streaming.stream(request, model, options, emit, state)
     end
-  end
-
-  defp routed_access(request) do
-    if request.params[:standard_access] == true,
-      do: {:error, {:standard_access_unsupported, request.model}},
-      else: :ok
   end
 
   # Catalog modes carry the actual wire value. Do not infer support from a
@@ -463,139 +391,18 @@ defmodule Lemieux.Providers.ReqLLM do
   @impl Lemieux.Provider
   def fast_modes(state, spec) do
     case Connection.normalize_state(state) do
-      %State{route: nil} = direct ->
-        options = Connection.endpoint_options(direct, ModelSpec.provider(spec))
-
-        if fast_transport?(options, spec),
-          do: Enum.filter(["fast", "ultrafast"], &(not is_nil(fast_tier(spec, &1)))),
-          else: []
-
-      %State{route: route} ->
-        Route.fast_modes(route, spec)
+      %State{route: nil} = direct -> Capabilities.fast_modes(direct, spec)
+      %State{route: route} -> Route.fast_modes(route, spec)
     end
   end
 
   @impl Lemieux.Provider
   def priority_tiers(state, spec) do
     case Connection.normalize_state(state) do
-      %State{route: nil} = direct ->
-        options = Connection.endpoint_options(direct, ModelSpec.provider(spec))
-
-        for {mode, _wire} <- direct_priorities(spec, options),
-            do: {mode, priority_description(ModelSpec.provider(spec), mode)}
-
-      %State{route: route} ->
-        Route.priority_tiers(route, spec)
+      %State{route: nil} = direct -> Capabilities.priority_tiers(direct, spec)
+      %State{route: route} -> Route.priority_tiers(route, spec)
     end
   end
-
-  # Require an affirmative wire mapping for an optional tier. Billing data
-  # may list a Flex rate for models whose API rejects Flex requests.
-  defp direct_priorities(spec, options) do
-    with true <- fast_transport?(options, spec),
-         {:ok, %{provider: provider, extra: extra}} <- Connection.model(spec),
-         true <- provider in [:openai, :openai_codex, :amazon_bedrock, :groq] do
-      standard = if provider == :groq, do: "on_demand", else: "default"
-
-      for mode <- ~w(flex fast ultrafast),
-          tier =
-            get_in(extra || %{}, [
-              "experimental",
-              "modes",
-              mode,
-              "provider",
-              "body",
-              "service_tier"
-            ]),
-          tier in priority_wires(mode, provider),
-          into: %{"standard" => standard},
-          do: {mode, tier}
-    else
-      _unknown -> %{"standard" => nil}
-    end
-  end
-
-  defp priority_wires("flex", provider) when provider in [:openai, :amazon_bedrock, :groq],
-    do: ["flex"]
-
-  defp priority_wires("fast", :groq), do: ["performance"]
-  defp priority_wires("fast", _provider), do: ["fast", "priority"]
-  defp priority_wires("ultrafast", _provider), do: ["ultrafast"]
-  defp priority_wires(_mode, _provider), do: []
-
-  defp priority_description("openai", "flex"),
-    do: "OpenAI Flex · slower processing and variable availability"
-
-  defp priority_description("amazon_bedrock", "flex"),
-    do: "Bedrock Flex · for latency-tolerant workloads"
-
-  defp priority_description("groq", "flex"),
-    do: "Groq Flex · dynamic capacity with immediate rejection when busy"
-
-  defp priority_description(_provider, "standard"), do: "Use the connection's standard service"
-  defp priority_description(_provider, _mode), do: "Request this connection's service tier"
-
-  defp routed_fast_mode(route, request) do
-    mode = Keyword.get(request.params, :fast_mode, "off")
-    supported = Route.fast_modes(route, request.model)
-    priorities = Enum.map(Route.priority_tiers(route, request.model), &elem(&1, 0))
-
-    case Keyword.get(request.params, :priority) do
-      nil when mode == "off" ->
-        :ok
-
-      nil ->
-        if mode in supported,
-          do: :ok,
-          else: {:error, {:fast_mode_unsupported, request.model, mode, supported}}
-
-      priority ->
-        if priority in priorities,
-          do: :ok,
-          else: {:error, {:priority_unsupported, request.model, priority, priorities}}
-    end
-  end
-
-  defp fast_tier(spec, mode) do
-    with {:ok, %{provider: provider, extra: extra}} <- Connection.model(spec),
-         true <- provider in [:openai, :openai_codex] do
-      case get_in(extra || %{}, [
-             "experimental",
-             "modes",
-             mode,
-             "provider",
-             "body",
-             "service_tier"
-           ]) do
-        tier when is_binary(tier) and tier != "" -> tier
-        _unsupported -> nil
-      end
-    else
-      _unsupported -> nil
-    end
-  end
-
-  defp fast_transport?(options, spec),
-    do:
-      is_nil(Keyword.get(options, :base_url)) and
-        not Map.has_key?(Keyword.get(options, :transport_routes, %{}), ModelSpec.provider(spec))
-
-  defp fast_options(options, spec) do
-    case Keyword.pop(options, :fast_mode) do
-      {nil, options} ->
-        options
-
-      {"off", options} ->
-        Keyword.delete(options, :service_tier)
-
-      {mode, options} ->
-        tier = if fast_transport?(options, spec), do: fast_tier(spec, mode)
-        put_fast_tier(options, tier)
-    end
-  end
-
-  defp put_fast_tier(options, nil), do: Keyword.delete(options, :service_tier)
-  defp put_fast_tier(options, tier), do: Keyword.put(options, :service_tier, tier)
 
   @doc false
   @spec request_target(spec :: String.t(), options :: keyword() | {module(), State.t()}) ::
@@ -608,9 +415,7 @@ defmodule Lemieux.Providers.ReqLLM do
     routes = Keyword.get(options, :transport_routes, %{})
 
     with {:ok, {provider, model_id}} <- ModelSpec.split(spec),
-         {:ok, options} <- reasoning_mode(spec, options),
-         {:ok, options} <- standard_access_options(spec, options),
-         {:ok, options} <- priority_options(options, spec) do
+         {:ok, options} <- Capabilities.apply_request_policy(spec, options) do
       request_target(
         spec,
         model_id,
@@ -620,79 +425,6 @@ defmodule Lemieux.Providers.ReqLLM do
     else
       :error -> {:error, {:invalid_model_spec, spec}}
       {:error, _reason} = error -> error
-    end
-  end
-
-  # "persistent" shares the session's mutually exclusive effort picker and
-  # durable selection. ReqLLM needs a mode instead of a fixed effort. Let it
-  # supply the clock and deadline, with the transcript owning continuation.
-  defp reasoning_mode(spec, options) do
-    case Keyword.fetch(options, :reasoning_effort) do
-      {:ok, effort} when effort in ["persistent", :persistent] ->
-        with {:ok, model} <- Connection.model(spec), do: persistent_options(model, spec, options)
-
-      _ ->
-        {:ok, options}
-    end
-  end
-
-  defp persistent_options(model, spec, options) do
-    choices = reasoning_choices(model, options)
-
-    if "persistent" in choices do
-      nested = Keyword.get(options, :provider_options, [])
-      params = Keyword.merge(nested, persistent_reasoning: true, store: false)
-
-      {:ok,
-       options |> Keyword.delete(:reasoning_effort) |> Keyword.put(:provider_options, params)}
-    else
-      {:error, {:reasoning_effort_unsupported, spec, "persistent", choices}}
-    end
-  end
-
-  defp standard_access_options(spec, options) do
-    case Keyword.pop(options, :standard_access) do
-      {true, options} ->
-        if match?({:ok, _model}, standard_access_model(spec, options)) do
-          nested = Keyword.get(options, :provider_options, [])
-          params = Keyword.put(nested, :access_programs, %{"cyber" => "standard"})
-
-          {:ok,
-           options |> Keyword.delete(:access_programs) |> Keyword.put(:provider_options, params)}
-        else
-          {:error, {:standard_access_unsupported, spec}}
-        end
-
-      {_unset, options} ->
-        {:ok, options}
-    end
-  end
-
-  defp priority_options(options, spec) do
-    case Keyword.fetch(options, :priority) do
-      :error ->
-        {:ok, fast_options(options, spec)}
-
-      {:ok, priority} ->
-        tiers = direct_priorities(spec, options)
-
-        case Map.fetch(tiers, priority) do
-          {:ok, wire} ->
-            {:ok, options |> Priority.clear() |> clear_nested_tier() |> put_fast_tier(wire)}
-
-          :error ->
-            {:error, {:priority_unsupported, spec, priority, Map.keys(tiers)}}
-        end
-    end
-  end
-
-  defp clear_nested_tier(options) do
-    case Keyword.fetch(options, :provider_options) do
-      {:ok, nested} when is_list(nested) ->
-        Keyword.put(options, :provider_options, Keyword.delete(nested, :service_tier))
-
-      _other ->
-        options
     end
   end
 
@@ -743,28 +475,8 @@ defmodule Lemieux.Providers.ReqLLM do
   end
 
   @impl Lemieux.Provider
-  def compaction_price_tiers(provider_state, %Request{model: spec, params: params}) do
-    with %State{route: nil} = state <- Connection.normalize_state(provider_state),
-         provider when provider in ["openai", "google"] <- ModelSpec.provider(spec),
-         options = Connection.endpoint_options(state, provider),
-         true <- standard_prices?(options, spec) and standard_prices?(params, spec),
-         {:ok, model} <- Connection.model(spec, options),
-         ^spec <- ModelSpec.join(Atom.to_string(model.provider), model.id) do
-      PriceBands.from_model(model)
-    else
-      _custom_or_unknown -> []
-    end
-  end
-
-  defp standard_prices?(options, spec) do
-    fast_transport?(options, spec) and
-      Priority.requested(options) in [nil, "standard"] and
-      options[:service_tier] in [nil, "default", "standard"] and
-      options[:provider_options] in [nil, []] and
-      options[:regional_processing] in [nil, false] and
-      is_nil(options[:pricing_context]) and is_nil(options[:cached_content]) and
-      is_nil(options[:req_http_options])
-  end
+  def compaction_price_tiers(provider_state, %Request{} = request),
+    do: Capabilities.compaction_price_tiers(provider_state, request)
 
   @impl Lemieux.Provider
   def estimate_cost(%State{route: route}, %Request{} = request) when not is_nil(route),
@@ -781,7 +493,7 @@ defmodule Lemieux.Providers.ReqLLM do
           options
           |> PromptCache.options(model.provider)
           |> Keyword.merge(PromptCache.options(request.params, model.provider))
-          |> fast_options(request.model)
+          |> Capabilities.fast_options(request.model)
 
         mode = PromptCache.mode!(Keyword.get(options, :prompt_caching, state.prompt_caching))
         policy = PromptCache.policy(request, model, options, mode, nil, request.model)
@@ -852,71 +564,7 @@ defmodule Lemieux.Providers.ReqLLM do
           :ok
           | {:error, {:tools_unsupported, String.t(), String.t()}}
           | {:error, {:tool_schema_unsupported, String.t(), String.t(), String.t(), String.t()}}
-  def check_tools(model, %Request{} = request), do: check_tools(model, request, [])
-
-  defp check_tools(_model, %Request{tools: []}, _options), do: :ok
-
-  defp check_tools(model, %Request{tools: tools}, options) do
-    with :ok <- check_tool_capability(model, tools) do
-      check_tool_schemas(wire_provider(model, options), tools)
-    end
-  end
-
-  defp check_tool_capability(model, tools) do
-    if Connection.described?(model) == false or ReqLLM.ModelHelpers.tools_enabled?(model) do
-      :ok
-    else
-      {:error,
-       {:tools_unsupported, model.model,
-        "#{model.model} does not support tool calling, and this session has " <>
-          "#{length(tools)} tools to offer it. Choose a model that does, or run the session " <>
-          "with no tools."}}
-    end
-  end
-
-  defp check_tool_schemas("anthropic", tools) do
-    Enum.reduce_while(tools, :ok, fn tool, :ok ->
-      case forbidden_top_level_schema_keyword(Tool.schema(tool)) do
-        nil ->
-          {:cont, :ok}
-
-        keyword ->
-          name = Tool.name(tool)
-
-          message =
-            "Anthropic cannot accept tool #{inspect(name)} because its input schema uses " <>
-              "top-level #{keyword}. Advertise a top-level object schema and enforce " <>
-              "alternative argument shapes when the tool executes."
-
-          {:halt, {:error, {:tool_schema_unsupported, "anthropic", name, keyword, message}}}
-      end
-    end)
-  end
-
-  defp check_tool_schemas(_provider, _tools), do: :ok
-
-  defp forbidden_top_level_schema_keyword(schema) do
-    Enum.find(@anthropic_forbidden_top_level_schema_keywords, &Map.has_key?(schema, &1))
-  end
-
-  defp wire_provider(%{provider: provider}, options) when is_atom(provider) do
-    provider = Atom.to_string(provider)
-    routes = Keyword.get(options, :transport_routes, %{})
-    route = if is_map(routes), do: Map.get(routes, provider)
-    routed_provider(route, provider)
-  end
-
-  defp wire_provider(_model, _options), do: nil
-
-  defp routed_provider(route, default) when is_list(route) do
-    case Keyword.get(route, :provider) do
-      provider when is_binary(provider) -> provider
-      provider when is_atom(provider) -> Atom.to_string(provider)
-      _invalid -> default
-    end
-  end
-
-  defp routed_provider(_route, default), do: default
+  def check_tools(model, %Request{} = request), do: Preflight.check_tools(model, request, [])
 
   # `req_llm` ships a model database, so the window is a lookup rather than a table
   # lemieux would have to keep current — which is the business the
@@ -1065,37 +713,6 @@ defmodule Lemieux.Providers.ReqLLM do
   @spec input_modalities(state :: term(), model :: String.t()) :: [atom()] | :unknown
   def input_modalities(%State{route: route}, _spec) when not is_nil(route), do: :unknown
   def input_modalities(_state, spec) when is_binary(spec), do: History.catalog_modalities(spec)
-
-  defp effort_values(%{capabilities: capabilities} = model) when is_map(capabilities) do
-    case get_in(capabilities, [:reasoning, :effort, :values]) do
-      values when is_list(values) and values != [] -> clean_efforts(values)
-      _missing -> extra_effort_values(model)
-    end
-  end
-
-  defp effort_values(model), do: extra_effort_values(model)
-
-  # Some catalog sources have not promoted their effort list into the canonical
-  # capability map — OpenAI GPT-5 in llm_db 2026.7.5 says reasoning is enabled
-  # there while `reasoning_options` carries the actual choices. Reading the generic
-  # metadata keeps the rule capability-shaped rather than provider-name-shaped.
-  defp extra_effort_values(%{extra: extra}) when is_map(extra) do
-    options = Map.get(extra, "reasoning_options") || Map.get(extra, :reasoning_options) || []
-
-    Enum.find_value(options, [], fn
-      %{"type" => "effort", "values" => values} when is_list(values) -> clean_efforts(values)
-      %{type: "effort", values: values} when is_list(values) -> clean_efforts(values)
-      _other -> nil
-    end)
-  end
-
-  defp extra_effort_values(_model), do: []
-
-  defp clean_efforts(values),
-    do: values |> Enum.filter(&(is_binary(&1) and &1 != "")) |> Enum.uniq()
-
-  defp with_default_effort([]), do: []
-  defp with_default_effort(values), do: Enum.uniq(["default" | values])
 
   @doc false
   @spec resolve_model(String.t(), keyword()) :: {:ok, LLMDB.Model.t()} | {:error, term()}

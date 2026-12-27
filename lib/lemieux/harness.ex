@@ -119,10 +119,12 @@ defmodule Lemieux.Harness do
           mcp_transports: %{optional(String.t()) => module()} | nil,
           mcp_auth: term(),
           mcp_stdio_launcher: (... -> term()) | nil,
+          mcp_grace_ms: non_neg_integer() | :infinity | nil,
           provider_retry: keyword() | false | nil,
           max_turns: pos_integer() | nil,
           max_cost_usd: number() | nil,
           max_requests: pos_integer() | nil,
+          deadline_ms: pos_integer() | nil,
           job_limits: keyword() | nil,
           tool_timeout_ms: pos_integer() | nil,
           tool_output_bytes: pos_integer() | nil,
@@ -134,6 +136,7 @@ defmodule Lemieux.Harness do
           input_capture_bytes: non_neg_integer() | nil,
           input_capture_ttl_ms: pos_integer() | nil,
           context_window: pos_integer() | nil,
+          context_window_fallback: pos_integer() | nil,
           auto_compaction: boolean() | nil,
           compact_at: number() | nil | :default,
           compaction_window_cap: pos_integer() | nil | :default,
@@ -141,6 +144,9 @@ defmodule Lemieux.Harness do
           keep: number() | nil,
           keep_recent_tokens: pos_integer() | nil,
           keep_attachments: non_neg_integer() | :all | nil,
+          keep_media: non_neg_integer() | :all | nil,
+          stub_tool_results: keyword() | false | nil,
+          input_modalities: [atom()] | nil,
           summary_sections: boolean() | nil,
           summary_model: String.t() | nil,
           summary_params: keyword() | nil,
@@ -151,6 +157,7 @@ defmodule Lemieux.Harness do
           params: keyword() | nil,
           reasoning_effort: String.t() | nil | :default,
           output_schema: term(),
+          evidence: :full | :digests | :off | nil,
           harness_context: map() | nil,
           correlation_ids: term(),
           tool_token_counter: (... -> term()) | nil,
@@ -176,16 +183,18 @@ defmodule Lemieux.Harness do
   # without a session option of the same name would be passed to a session
   # that ignores it; keep the two in step.
   @session_fields ~w(system tools host_tools disabled_tools tool_profile hooks compaction messages
-                     guard environment contributions mcp_servers mcp_transports mcp_auth mcp_stdio_launcher
-                     provider_retry max_turns max_cost_usd max_requests job_limits tool_timeout_ms
-                     tool_output_bytes approval_timeout approval_mode approval_ttl_ms approval_context ingress input_capture_bytes input_capture_ttl_ms context_window auto_compaction compact_at
-                     compaction_window_cap input_token_counter keep
-                     keep_recent_tokens
-                     keep_attachments summary_sections summary_model summary_params
-                     summary_max_bytes compaction_price_tiers
-                     compaction_expected_output_tokens compaction_minimum_savings_usd
-                     params reasoning_effort output_schema
-                     harness_context correlation_ids tool_token_counter provider_limit_key)a
+                     guard environment contributions mcp_servers mcp_transports mcp_auth
+                     mcp_stdio_launcher mcp_grace_ms provider_retry max_turns max_cost_usd
+                     max_requests deadline_ms job_limits tool_timeout_ms tool_output_bytes
+                     approval_timeout approval_mode approval_ttl_ms approval_context ingress
+                     input_capture_bytes input_capture_ttl_ms context_window
+                     context_window_fallback auto_compaction compact_at compaction_window_cap
+                     input_token_counter keep keep_recent_tokens keep_attachments keep_media
+                     stub_tool_results input_modalities summary_sections summary_model
+                     summary_params summary_max_bytes compaction_price_tiers
+                     compaction_expected_output_tokens compaction_minimum_savings_usd params
+                     reasoning_effort output_schema evidence harness_context correlation_ids
+                     tool_token_counter provider_limit_key)a
 
   @host_fields ~w(theme themes keys layout status_line followups processing startup_animation skills notices
                   workspace commands renderers)a

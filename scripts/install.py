@@ -34,6 +34,7 @@ import tarfile
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 # The public half of the Ed25519 key the maintainer signs releases with, kept
@@ -247,12 +248,39 @@ def stable_version(value):
     return isinstance(value, str) and re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", value) is not None
 
 
+class _HTTPSRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuses redirects to non-HTTPS URLs, matching install.sh's --proto-redir '=https'.
+
+    Loopback HTTP -> loopback HTTP redirects remain allowed only when the
+    request itself started on loopback HTTP (for offline tests).
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        source = urllib.parse.urlsplit(req.full_url)
+        target = urllib.parse.urlsplit(newurl)
+        source_scheme = source.scheme.lower()
+        target_scheme = target.scheme.lower()
+        loopback = ("127.0.0.1", "localhost", "::1")
+        if target_scheme == "https" and target.hostname:
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+        if (source_scheme == "http" and target_scheme == "http"
+                and (source.hostname or "").lower() in loopback
+                and (target.hostname or "").lower() in loopback):
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+        if fp is not None:
+            fp.close()
+        raise urllib.error.URLError(f"refused non-HTTPS redirect to {newurl}")
+
+
+_OPENER = urllib.request.build_opener(_HTTPSRedirectHandler)
+
+
 def download(url, destination, limit=LIMIT, missing=None):
     name = url.rsplit("/", 1)[-1]
     request = urllib.request.Request(url, headers={"User-Agent": "lmx-installer"})
     started = time.monotonic()
     try:
-        with urllib.request.urlopen(request, timeout=IDLE) as source, destination.open("xb") as output:
+        with _OPENER.open(request, timeout=IDLE) as source, destination.open("xb") as output:
             total = 0
             while True:
                 data = source.read(64 * 1024)
@@ -341,8 +369,11 @@ def reclaim(path, recovery):
                 try:
                     os.kill(int(pid), 0)
                 except ProcessLookupError:
-                    if path.stat().st_ino == recovery.stat().st_ino:
-                        path.unlink()
+                    try:
+                        if path.stat().st_ino == recovery.stat().st_ino:
+                            path.unlink()
+                    except FileNotFoundError:
+                        pass
                 except PermissionError:
                     pass
         finally:

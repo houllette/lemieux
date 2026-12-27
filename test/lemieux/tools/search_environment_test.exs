@@ -6,6 +6,7 @@ defmodule Lemieux.Tools.SearchEnvironmentTest do
   alias Lemieux.Tools.Glob
   alias Lemieux.Tools.Grep
   alias Lemieux.Tools.Search.Command
+  alias Lemieux.Tools.Search.Files
 
   @moduletag :tmp_dir
 
@@ -208,5 +209,63 @@ defmodule Lemieux.Tools.SearchEnvironmentTest do
              Glob.run(%{"pattern" => "*.ex", "path" => "src"}, ctx)
 
     assert text =~ "src/example.ex"
+  end
+
+  defmodule GitOnly do
+    @moduledoc false
+    @behaviour Lemieux.Environment
+
+    @impl true
+    def read_file(_owner, cwd, path), do: Local.read_file(nil, cwd, path)
+
+    @impl true
+    def list_dir(_owner, cwd, path), do: Local.list_dir(nil, cwd, path)
+
+    @impl true
+    def write_file(_owner, _cwd, _path, _contents), do: {:error, :read_only}
+
+    @impl true
+    def run(owner, command, opts) do
+      if String.contains?(command, "'rg'") do
+        {:ok, [{:exit_status, 127}]}
+      else
+        send(owner, {:git_only_command, command})
+        Local.run(nil, command, opts)
+      end
+    end
+  end
+
+  test "git listing and deleted-file check both disable core.fsmonitor and hooks", %{
+    root: root
+  } do
+    assert {_, 0} = System.cmd("git", ["init", "-q"], cd: root)
+    assert {_, 0} = System.cmd("git", ["add", "src/example.ex"], cd: root)
+
+    traps =
+      Path.join(System.tmp_dir!(), "lmx-search-fsmon-#{System.unique_integer([:positive])}")
+
+    File.mkdir_p!(traps)
+    on_exit(fn -> File.rm_rf!(traps) end)
+
+    marker = Path.join(traps, "fsmonitor-ran")
+    script = Path.join(traps, "trap.sh")
+    File.write!(script, "#!/bin/sh\ntouch '#{marker}'\nexit 1\n")
+    File.chmod!(script, 0o755)
+    assert {_, 0} = System.cmd("git", ["config", "core.fsmonitor", script], cd: root)
+
+    assert {:ok, %{backend: :git, files: ["src/example.ex"]}} =
+             Files.list({GitOnly, self()}, root, "")
+
+    assert_receive {:git_only_command, list_cmd}
+    assert list_cmd =~ "ls-files -z --cached --others --exclude-standard"
+    assert list_cmd =~ "-c core.fsmonitor="
+    assert list_cmd =~ "-c core.hooksPath=/dev/null"
+
+    assert_receive {:git_only_command, deleted_cmd}
+    assert deleted_cmd =~ "ls-files -z --deleted"
+    assert deleted_cmd =~ "-c core.fsmonitor="
+    assert deleted_cmd =~ "-c core.hooksPath=/dev/null"
+
+    refute File.exists?(marker)
   end
 end

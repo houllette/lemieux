@@ -73,9 +73,11 @@ defmodule Lemieux.Checkpoint.Git.Repository do
   ]
 
   # How git runs on Unix: standard error to the file `$1` names, standard
-  # output alone to the pipe this VM reads (see `git/4`).
-  @separated ~S(errors=$1; shift; exec "$@" 2>"$errors")
+  # input closed from `/dev/null`, and standard output alone to the pipe this
+  # VM reads (see `git/5`).
+  @separated ~S(errors=$1; shift; exec "$@" </dev/null 2>"$errors")
   @discarded "/dev/null"
+  @git_timeout_ms 30_000
 
   # Variables that would point git at another repository or name a program
   # for it to run. Cleared for both kinds of run: the snapshot belongs to the
@@ -95,16 +97,18 @@ defmodule Lemieux.Checkpoint.Git.Repository do
 
   # Settings copied from the repository into a private directory, by name.
   # Each decides how a file's bytes or name are read — line endings, letter
-  # case, Unicode normalisation, the executable bit, symbolic links, what is
-  # ignored — so that a snapshot sees the work tree as the person's own git
-  # does, and the copied index's cached entries stay true. None names a
-  # program: a filter driver, `core.fsmonitor`, a hook path, a remote's URL
-  # (whose fetch a partial clone runs on a missing object) are exactly the
-  # settings not copied.
+  # case, Unicode normalisation, the executable bit, symbolic links — so that
+  # a snapshot sees the work tree as the person's own git does, and the copied
+  # index's cached entries stay true. None names a program or an arbitrary
+  # host path: `core.excludesfile` and `core.attributesfile` come only from
+  # the person's own global or system configuration (never from a writable
+  # repository `.git/config`), and filter drivers, `core.fsmonitor`, hooks and
+  # remote URLs are never copied.
   @work_tree_settings ~w(core.autocrlf core.eol core.ignorecase core.precomposeunicode
-                         core.filemode core.symlinks core.excludesfile core.attributesfile
-                         core.checkstat core.trustctime core.sharedrepository core.longpaths
-                         core.protecthfs core.protectntfs)
+                         core.filemode core.symlinks core.checkstat core.trustctime
+                         core.sharedrepository core.longpaths core.protecthfs core.protectntfs)
+
+  @host_only_settings ~w(core.excludesfile core.attributesfile)
 
   @doc """
   Finds the repository whose work tree holds `cwd`.
@@ -156,23 +160,85 @@ defmodule Lemieux.Checkpoint.Git.Repository do
   defp object_format(_sha1_or_an_older_git), do: :sha
 
   # The work tree git reports must be where the repository's `.git` is: a
-  # directory, or a gitfile (a linked worktree's, a submodule's) naming the
-  # git directory git found. A repository whose `core.worktree` names another
-  # directory fails this — `core.worktree = /home/someone` in a `.git/config`
-  # a sandboxed command wrote would otherwise have the next snapshot add the
-  # home directory's small untracked files, credentials among them, to the
-  # repository's object store, where that command can read them back.
-  defp own_work_tree?(%__MODULE__{root: root, git_dir: git_dir}) do
+  # directory inside `root`, a symlink staying inside `root`, or a gitfile
+  # naming a verified linked worktree or submodule. A `core.worktree` naming
+  # another directory, a `.git` symlink pointing outside `root`, a forged
+  # `gitdir:` pointing at an unverified external repository, or a tampered
+  # `.git/commondir` changing `common_dir != git_dir` outside a verified
+  # linked worktree all fail this check.
+  defp own_work_tree?(%__MODULE__{root: root, git_dir: git_dir, common_dir: common_dir}) do
     dot_git = Path.join(root, ".git")
+    real_root = Sandbox.real(root)
+    real_git_dir = Sandbox.real(git_dir)
+    real_common_dir = Sandbox.real(common_dir)
 
-    target =
-      case File.lstat(dot_git) do
-        {:ok, %File.Stat{type: :regular}} -> gitfile_target(dot_git, root)
-        {:ok, %File.Stat{type: type}} when type in [:directory, :symlink] -> dot_git
-        _missing -> nil
-      end
+    case File.lstat(dot_git) do
+      {:ok, %File.Stat{type: :directory}} ->
+        Sandbox.real(dot_git) == real_git_dir and real_common_dir == real_git_dir
 
-    is_binary(target) and Sandbox.real(target) == Sandbox.real(git_dir)
+      {:ok, %File.Stat{type: :symlink}} ->
+        real_dot_git = Sandbox.real(dot_git)
+
+        Sandbox.within?(real_dot_git, real_root) and real_dot_git == real_git_dir and
+          real_common_dir == real_git_dir
+
+      {:ok, %File.Stat{type: :regular}} ->
+        verified_gitfile?(dot_git, root, real_root, real_git_dir, real_common_dir)
+
+      _missing_or_other ->
+        false
+    end
+  end
+
+  defp verified_gitfile?(dot_git, root, real_root, real_git_dir, real_common_dir) do
+    case gitfile_target(dot_git, root) do
+      target when is_binary(target) ->
+        if Sandbox.real(target) == real_git_dir do
+          verified_gitdir?(dot_git, real_root, real_git_dir, real_common_dir)
+        else
+          false
+        end
+
+      nil ->
+        false
+    end
+  end
+
+  defp verified_gitdir?(dot_git, _real_root, real_git_dir, real_common_dir)
+       when real_common_dir != real_git_dir do
+    Path.dirname(real_git_dir) == Path.join(real_common_dir, "worktrees") and
+      verified_backlink?(real_git_dir, dot_git)
+  end
+
+  defp verified_gitdir?(dot_git, real_root, real_git_dir, _real_common_dir) do
+    Sandbox.within?(real_git_dir, real_root) or
+      verified_backlink?(real_git_dir, dot_git) or
+      verified_submodule_worktree?(real_git_dir, real_root)
+  end
+
+  defp verified_backlink?(git_dir, dot_git) do
+    backlink = Path.join(git_dir, "gitdir")
+
+    with {:ok, %File.Stat{type: :regular}} <- File.lstat(backlink),
+         {:ok, contents} <- File.read(backlink),
+         target when target != "" <- String.trim_trailing(contents) do
+      Sandbox.real(Path.expand(target, git_dir)) == Sandbox.real(dot_git)
+    else
+      _invalid -> false
+    end
+  end
+
+  defp verified_submodule_worktree?(git_dir, real_root) do
+    config = Path.join(git_dir, "config")
+    args = @hardening ++ ["config", "--file", config, "--no-includes", "--get", "core.worktree"]
+
+    with {:ok, %File.Stat{type: :regular}} <- File.lstat(config),
+         {:ok, output} <- git(git_dir, args, real_env(true), @discarded),
+         worktree when worktree != "" <- String.trim_trailing(output) do
+      Sandbox.real(Path.expand(worktree, git_dir)) == real_root
+    else
+      _invalid -> false
+    end
   end
 
   defp gitfile_target(path, root) do
@@ -227,7 +293,8 @@ defmodule Lemieux.Checkpoint.Git.Repository do
   """
   @spec settings(repository :: t(), which :: :work_tree | :status) :: [{String.t(), String.t()}]
   def settings(%__MODULE__{} = repository, which) do
-    arguments = @hardening ++ ["config", "-z", "--get-regexp", "^(core|branch|remote)\\."]
+    arguments =
+      @hardening ++ ["config", "--show-scope", "-z", "--get-regexp", "^(core|branch|remote)\\."]
 
     # A key `-c` cannot pass on as itself is dropped: `-c` splits at the
     # first `=`, and a subsection may hold one. `remote.a=b.fetch`, read
@@ -235,32 +302,52 @@ defmodule Lemieux.Checkpoint.Git.Repository do
     # as `remote.a`, set to `b.fetch=…` — a setting nobody made. `git
     # status` reads only refspecs there, so nothing came of it; this keeps
     # what a repository can set in a private directory to the names listed
-    # here.
-    pairs =
+    # here. `core.excludesfile` and `core.attributesfile` are accepted only
+    # from system or global scope, never from a writable repository config.
+    scoped =
       case git(repository.root, arguments, real_env(false), @discarded) do
-        {:ok, output} -> output |> pairs() |> Enum.reject(&String.contains?(elem(&1, 0), "="))
+        {:ok, output} ->
+          output
+          |> scoped_pairs()
+          |> Enum.reject(&String.contains?(elem(&1, 1), "="))
+
         # Status 1: none of them is set.
-        {:error, _none_or_unreadable} -> []
+        {:error, _none_or_unreadable} ->
+          []
       end
 
-    work_tree = Enum.filter(pairs, fn {key, _value} -> key in @work_tree_settings end)
+    work_tree =
+      for {scope, key, value} <- scoped,
+          key in @work_tree_settings or
+            (key in @host_only_settings and scope in ~w(system global)),
+          do: {key, value}
 
     case which do
-      :work_tree -> work_tree
-      :status -> work_tree ++ upstream(pairs, branch(repository))
+      :work_tree ->
+        work_tree
+
+      :status ->
+        pairs = Enum.map(scoped, fn {_scope, key, value} -> {key, value} end)
+        work_tree ++ upstream(pairs, branch(repository))
     end
   end
 
-  # `--get-regexp -z` prints each as `key\nvalue\0`; a key set with no value
-  # (`[core] ignorecase`) is true.
-  defp pairs(output) do
+  # `--show-scope -z --get-regexp` prints `scope\0key\nvalue\0`; a key set
+  # with no value (`[core] ignorecase`) has no `\n` and is true.
+  defp scoped_pairs(output) do
     output
-    |> String.split(<<0>>, trim: true)
-    |> Enum.map(fn entry ->
-      case String.split(entry, "\n", parts: 2) do
-        [key, value] -> {key, value}
-        [key] -> {key, "true"}
-      end
+    |> String.split(<<0>>)
+    |> Enum.drop(-1)
+    |> Enum.chunk_every(2)
+    |> Enum.flat_map(fn
+      [scope, entry] ->
+        case String.split(entry, "\n", parts: 2) do
+          [key, value] -> [{scope, key, value}]
+          [key] -> [{scope, key, "true"}]
+        end
+
+      _incomplete ->
+        []
     end)
   end
 
@@ -281,8 +368,12 @@ defmodule Lemieux.Checkpoint.Git.Repository do
   @doc "The branch `HEAD` names, read from the HEAD file itself; `nil` when detached."
   @spec branch(repository :: t()) :: String.t() | nil
   def branch(%__MODULE__{git_dir: git_dir}) do
-    case File.read(Path.join(git_dir, "HEAD")) do
-      {:ok, "ref: refs/heads/" <> name} -> String.trim(name)
+    path = Path.join(git_dir, "HEAD")
+
+    with {:ok, %File.Stat{type: :regular}} <- File.lstat(path),
+         {:ok, "ref: refs/heads/" <> name} <- File.read(path) do
+      String.trim(name)
+    else
       _detached_or_unreadable -> nil
     end
   end
@@ -354,7 +445,8 @@ defmodule Lemieux.Checkpoint.Git.Repository do
 
     with :ok <- File.write(Path.join(dir, "config"), config(repository), [:exclusive]),
          :ok <- File.write(Path.join(dir, "global"), "", [:exclusive]),
-         :ok <- File.write(Path.join(dir, "HEAD"), head(repository, refs?), [:exclusive]),
+         {:ok, head_contents} <- head(repository, refs?),
+         :ok <- File.write(Path.join(dir, "HEAD"), head_contents, [:exclusive]),
          :ok <- refs(dir, repository, refs?),
          :ok <- shallow(dir, repository, refs?),
          :ok <- info(dir, repository) do
@@ -393,9 +485,24 @@ defmodule Lemieux.Checkpoint.Git.Repository do
   # `HEAD` must name something for git to take the directory for a
   # repository. With refs, it is the repository's own `HEAD`, as text, so
   # `status` and `show-ref --head` resolve it through the refs linked below.
+  # Only a regular file is accepted: a planted symlink or FIFO at `.git/HEAD`
+  # is refused rather than followed on the host.
   defp head(repository, true) do
+    path = Path.join(repository.git_dir, "HEAD")
+
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :regular}} -> {:ok, read_head_file(path)}
+      {:error, :enoent} -> {:ok, "ref: refs/heads/lemieux\n"}
+      {:ok, %File.Stat{}} -> {:error, :unsafe_head}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp head(_repository, false), do: {:ok, "ref: refs/heads/lemieux\n"}
+
+  defp read_head_file(path) do
     head =
-      case File.read(Path.join(repository.git_dir, "HEAD")) do
+      case File.read(path) do
         {:ok, "ref: refs/" <> _rest = text} -> first_line(text)
         {:ok, text} -> if object_name?(first_line(text)), do: first_line(text)
         _unreadable -> nil
@@ -403,8 +510,6 @@ defmodule Lemieux.Checkpoint.Git.Repository do
 
     (head || "ref: refs/heads/lemieux") <> "\n"
   end
-
-  defp head(_repository, false), do: "ref: refs/heads/lemieux\n"
 
   defp first_line(text), do: text |> String.split("\n", parts: 2) |> hd() |> String.trim()
 
@@ -464,23 +569,31 @@ defmodule Lemieux.Checkpoint.Git.Repository do
 
   # A repository with no index yet (nothing ever added) starts from an empty
   # one, as git itself would. A split index also needs its shared part, read
-  # through a link as refs are.
+  # through a link as refs are. A planted symlink or FIFO at `.git/index` is
+  # refused rather than followed on the host.
   defp index(dir, repository, :copy) do
     real = Path.join(repository.git_dir, "index")
 
-    case File.stat(real, time: :posix) do
+    case File.lstat(real, time: :posix) do
       {:ok, %File.Stat{type: :regular, mtime: mtime}} ->
         with :ok <- copy_new(real, dir, "index"),
              :ok <- File.touch(Path.join(dir, "index"), mtime),
              do: shared_index(dir, repository)
 
-      _no_index ->
+      {:error, :enoent} ->
         :ok
+
+      {:ok, %File.Stat{}} ->
+        {:error, :unsafe_index}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
   defp shared_index(dir, repository) do
     for shared <- Path.wildcard(Path.join(repository.git_dir, "sharedindex.*")),
+        match?({:ok, %File.Stat{type: :regular}}, File.lstat(shared)),
         do: File.ln_s(shared, Path.join(dir, Path.basename(shared)))
 
     :ok
@@ -488,9 +601,9 @@ defmodule Lemieux.Checkpoint.Git.Repository do
 
   # Into a file that must not exist yet: `:exclusive` refuses a name that is
   # already there, a symbolic link included, rather than following it. A
-  # source that is not there is nothing to copy.
+  # source that is not a regular file is nothing to copy.
   defp copy_new(source, dir, name) do
-    if File.regular?(source) do
+    if match?({:ok, %File.Stat{type: :regular}}, File.lstat(source)) do
       with {:ok, device} <- File.open(Path.join(dir, name), [:write, :exclusive, :binary]) do
         try do
           case File.copy(source, device) do
@@ -538,8 +651,16 @@ defmodule Lemieux.Checkpoint.Git.Repository do
           {:ok, String.t()} | {:error, term()}
   def run(private, arguments, opts \\ []) do
     literal = if Keyword.get(opts, :literal, true), do: "1"
+    timeout_ms = Keyword.get(opts, :timeout_ms, @git_timeout_ms)
     env = [{"GIT_LITERAL_PATHSPECS", literal} | private.env] ++ Keyword.get(opts, :env, [])
-    git(private.root, private.settings ++ arguments, env, Path.join(private.dir, "stderr"))
+
+    git(
+      private.root,
+      private.settings ++ arguments,
+      env,
+      Path.join(private.dir, "stderr"),
+      timeout_ms
+    )
   end
 
   # What git writes to standard error never joins the answer that is read.
@@ -560,23 +681,113 @@ defmodule Lemieux.Checkpoint.Git.Repository do
   # (`Lemieux.Environment.Sandbox`), so there standard error still joins the
   # answer; what parses one that decides anything checks its form
   # (`Lemieux.Checkpoint.Git`).
-  defp git(directory, arguments, env, errors) do
+  #
+  # Every host-side git invocation runs behind a bounded monotonic deadline so
+  # a planted FIFO or stalling repository path cannot hang the host VM.
+  defp git(directory, arguments, env, errors, timeout_ms \\ @git_timeout_ms) do
     case System.find_executable("git") do
       nil ->
         {:error, :git_not_found}
 
       git ->
-        case spawn_git(git, ["--no-pager", "-C", directory | arguments], env, errors) do
-          {output, 0} -> {:ok, output}
-          {output, status} -> {:error, {:git, status, String.trim(output <> errors(errors))}}
+        case spawn_git(git, ["--no-pager", "-C", directory | arguments], env, errors, timeout_ms) do
+          {:ok, output, 0} ->
+            {:ok, output}
+
+          {:ok, output, status} ->
+            {:error, {:git, status, String.trim(output <> errors(errors))}}
+
+          {:error, :timeout} ->
+            {:error, {:git, :timeout, "git timed out after #{timeout_ms}ms"}}
         end
     end
   end
 
-  defp spawn_git(git, arguments, env, errors) do
+  defp spawn_git(git, arguments, env, errors, timeout_ms) do
+    {executable, port_opts} = port_spec(git, arguments, env, errors)
+    port = Port.open({:spawn_executable, executable}, port_opts)
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    collect_port(port, deadline, [])
+  end
+
+  defp port_spec(git, arguments, env, errors) do
+    port_env =
+      Enum.map(env, fn
+        {key, nil} -> {String.to_charlist(key), false}
+        {key, value} -> {String.to_charlist(key), String.to_charlist(value)}
+      end)
+
     case shell() do
-      nil -> System.cmd(git, arguments, env: env, stderr_to_stdout: true)
-      shell -> System.cmd(shell, ["-c", @separated, "lmx-git", errors, git | arguments], env: env)
+      nil ->
+        {git, [:binary, :exit_status, :hide, :stderr_to_stdout, args: arguments, env: port_env]}
+
+      shell ->
+        {shell,
+         [
+           :binary,
+           :exit_status,
+           :hide,
+           args: ["-c", @separated, "lmx-git", errors, git | arguments],
+           env: port_env
+         ]}
+    end
+  end
+
+  defp collect_port(port, deadline, chunks) do
+    remaining = max(deadline - System.monotonic_time(:millisecond), 0)
+
+    receive do
+      {^port, {:data, chunk}} ->
+        collect_port(port, deadline, [chunk | chunks])
+
+      {^port, {:exit_status, status}} ->
+        {:ok, chunks |> Enum.reverse() |> IO.iodata_to_binary(), status}
+    after
+      remaining ->
+        terminate_port(port)
+        {:error, :timeout}
+    end
+  end
+
+  defp terminate_port(port) do
+    os_pid =
+      case Port.info(port, :os_pid) do
+        {:os_pid, pid} when is_integer(pid) -> pid
+        _closed -> nil
+      end
+
+    close_port(port)
+    kill_os_pid(os_pid)
+    flush_port(port)
+  end
+
+  defp close_port(port) do
+    Port.close(port)
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
+  defp kill_os_pid(nil), do: :ok
+
+  defp kill_os_pid(os_pid) do
+    if match?({:unix, _name}, :os.type()) do
+      case System.find_executable("kill") do
+        nil -> :ok
+        kill -> System.cmd(kill, ["-KILL", Integer.to_string(os_pid)], stderr_to_stdout: true)
+      end
+    end
+
+    :ok
+  rescue
+    _error -> :ok
+  end
+
+  defp flush_port(port) do
+    receive do
+      {^port, _message} -> flush_port(port)
+    after
+      0 -> :ok
     end
   end
 

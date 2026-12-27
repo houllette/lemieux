@@ -481,6 +481,88 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
 
       assert reason == "too large"
     end
+
+    test "cancelling during preflight compaction resets preflight_attempted? for the next prompt",
+         context do
+      owner = self()
+
+      held_summary = fn _request ->
+        send(owner, {:summary_started, self()})
+        receive do: (:release -> [{:text_delta, "never"}, {:done, :stop}])
+      end
+
+      script =
+        four_roomy_turns() ++
+          [
+            held_summary,
+            [{:text_delta, "Summary after cancel"}, {:done, :stop}],
+            answer("after recovery", 1_000)
+          ]
+
+      {session, provider} =
+        start_compacting(context, script, context_window: 10_000, compact_at: 0.8)
+
+      for n <- 1..4, do: say(session, "prompt #{n}")
+
+      id = Session.id(session)
+      :ok = Session.prompt(session, "prompt 5")
+      assert_receive {:summary_started, _worker}
+
+      :ok = Session.cancel(session)
+      assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+      refute :sys.get_state(session).compaction.preflight_attempted?
+
+      say(session, "prompt 6")
+      assert Enum.any?(Scripted.requests(provider), &(&1.system =~ "Summary after cancel"))
+    end
+
+    test "context-overflow recovery closes the failed turn telemetry span before compacting",
+         context do
+      owner = self()
+      handler = {__MODULE__, make_ref()}
+
+      :ok =
+        :telemetry.attach_many(
+          handler,
+          [
+            [:lemieux, :turn, :start],
+            [:lemieux, :turn, :stop],
+            [:lemieux, :compaction, :start]
+          ],
+          fn event, _measurements, metadata, _config ->
+            send(owner, {:telemetry, event, metadata})
+          end,
+          nil
+        )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      script =
+        [answer("one", 100), answer("two", 100), answer("three", 100)] ++
+          [
+            Scripted.context_limit(),
+            Scripted.complete("summary"),
+            Scripted.complete("recovered")
+          ]
+
+      {session, _provider} = start_compacting(context, script, compact_at: nil)
+
+      for n <- 1..3 do
+        say(session, "prompt #{n}")
+        assert_receive {:telemetry, [:lemieux, :turn, :start], _}
+        assert_receive {:telemetry, [:lemieux, :turn, :stop], _}
+      end
+
+      id = Session.id(session)
+      :ok = Session.prompt(session, "prompt 4")
+      assert_receive {:lemieux, ^id, {:finished, :stop}}
+
+      assert_receive {:telemetry, [:lemieux, :turn, :start], %{session_id: ^id}}
+      assert_receive {:telemetry, [:lemieux, :turn, :stop], %{session_id: ^id, outcome: :error}}
+      assert_receive {:telemetry, [:lemieux, :compaction, :start], %{session_id: ^id}}
+      assert_receive {:telemetry, [:lemieux, :turn, :start], %{session_id: ^id}}
+      assert_receive {:telemetry, [:lemieux, :turn, :stop], %{session_id: ^id, outcome: :ok}}
+    end
   end
 
   describe "asking for it explicitly" do

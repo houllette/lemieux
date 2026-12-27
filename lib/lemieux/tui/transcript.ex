@@ -159,14 +159,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def splice(
           %{scroll: 0, selection: nil, terminal: %{link_press: nil}} = state,
           newer,
-          _removed,
+          removed,
           replacement,
           older
         ) do
       %{
         state
         | lines: newer ++ replacement ++ older,
-          terminal: %{state.terminal | row_cache: nil}
+          terminal: %{state.terminal | row_cache: drop_cached(state.terminal.row_cache, removed)}
       }
     end
 
@@ -187,11 +187,16 @@ if Code.ensure_loaded?(ExRatatui.App) do
           selection: splice_selection(state.selection, below, removed_count, delta),
           terminal: %{
             state.terminal
-            | row_cache: nil,
+            | row_cache: drop_cached(state.terminal.row_cache, removed),
               link_press: splice_link(state.terminal.link_press, below, removed_count, delta)
           }
       }
     end
+
+    defp drop_cached(nil, _removed), do: nil
+
+    defp drop_cached(%{rows: cached} = row_cache, removed),
+      do: %{row_cache | rows: Map.drop(cached, removed)}
 
     defp count_rows(state, lines), do: Enum.reduce(lines, 0, &(rows(state, &1) + &2))
     defp splice_selection(nil, _below, _removed, _delta), do: nil

@@ -112,9 +112,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          # The pull-request fetch below needs the token while the repository
-          # is private. It is read-only, nothing here runs repository code,
-          # and a pull request's run, which skips that fetch, keeps none.
+          # The pull-request fetch below uses the default read-only token on
+          # pushes and manual runs. Nothing here runs repository code, and a
+          # pull request's run, which skips that fetch, keeps no credentials.
           persist-credentials: ${{ github.event_name != 'pull_request' }}
       # Pull-request heads stay public, closed pull requests included, even
       # after their branch is deleted or rewritten; a checkout fetches none of

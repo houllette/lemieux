@@ -84,7 +84,7 @@ defmodule Lemieux.Eval.Sandbox do
     end
   end
 
-  defp start(context) do
+  defp start(context, opts \\ []) do
     name = via(context)
 
     # The node is a process this machine starts beside the session's
@@ -92,10 +92,18 @@ defmodule Lemieux.Eval.Sandbox do
     # and `System.get_env("OPENAI_API_KEY")` is one line of Elixir. It gets the
     # environment's credential policy, the same one `bash` runs under.
     credentials = context |> Map.get(:environment) |> credentials()
+    boot? = Keyword.get(opts, :boot, true)
+
+    child_opts = [
+      name: name,
+      session_id: context.session_id,
+      credentials: credentials,
+      boot: boot?
+    ]
 
     case DynamicSupervisor.start_child(
            Sup.sandbox_supervisor(context.supervisor),
-           {__MODULE__, name: name, session_id: context.session_id, credentials: credentials}
+           {__MODULE__, child_opts}
          ) do
       {:ok, pid} -> {:ok, pid}
       {:error, {:already_started, pid}} -> {:ok, pid}
@@ -118,8 +126,8 @@ defmodule Lemieux.Eval.Sandbox do
   @spec attach(context :: map(), target :: String.t()) :: {:ok, node()} | {:error, binary()}
   def attach(context, target) do
     with :ok <- reachable(),
-         {:ok, sandbox} <- start(context),
-         {:ok, node} <- Attach.attach(target) do
+         {:ok, node} <- Attach.attach(target),
+         {:ok, sandbox} <- start(context, boot: false) do
       GenServer.call(sandbox, {:attached, node})
     end
   end
@@ -129,9 +137,9 @@ defmodule Lemieux.Eval.Sandbox do
   """
   @spec detach(context :: map()) :: :ok | {:error, binary()}
   def detach(context) do
-    with :ok <- reachable(),
-         {:ok, sandbox} <- start(context) do
-      GenServer.call(sandbox, :detached)
+    case lookup(context) do
+      {:ok, sandbox} -> GenServer.call(sandbox, :detached)
+      :error -> :ok
     end
   end
 
@@ -141,9 +149,16 @@ defmodule Lemieux.Eval.Sandbox do
   """
   @spec target(context :: map()) :: node() | nil
   def target(context) do
+    case lookup(context) do
+      {:ok, sandbox} -> GenServer.call(sandbox, :target)
+      :error -> nil
+    end
+  end
+
+  defp lookup(context) do
     case Registry.lookup(Sup.registry(context.supervisor), {:elixir_sandbox, context.session_id}) do
-      [{sandbox, _value}] -> GenServer.call(sandbox, :target)
-      [] -> nil
+      [{sandbox, _value}] -> {:ok, sandbox}
+      [] -> :error
     end
   end
 
@@ -179,7 +194,9 @@ defmodule Lemieux.Eval.Sandbox do
       attached: nil
     }
 
-    {:ok, state, {:continue, :boot}}
+    if Keyword.get(opts, :boot, true),
+      do: {:ok, state, {:continue, :boot}},
+      else: {:ok, state}
   end
 
   @impl GenServer
@@ -278,19 +295,46 @@ defmodule Lemieux.Eval.Sandbox do
 
   def handle_call(:target, _from, state), do: {:reply, state.attached, state}
 
+  def handle_call({:eval, code, cwd}, _from, %{attached: nil} = state) do
+    case ensure_peer(state) do
+      {:ok, state} ->
+        {:reply, call(state, code, eval_opts(state, cwd)), state}
+
+      {:error, reason} ->
+        {:reply, {:error, "could not start an evaluation node: #{inspect(reason)}"}, state}
+    end
+  end
+
   def handle_call({:eval, code, cwd}, _from, state) do
-    opts = [
+    # The call is given headroom over the evaluation's own timeout, so that a
+    # runner which stopped its work on time still gets to say so. Losing the
+    # race here would report a node problem where there was an ordinary
+    # timeout, which sends the reader looking in the wrong place.
+    {:reply, call(state, code, eval_opts(state, cwd)), state}
+  end
+
+  defp eval_opts(state, cwd) do
+    [
       timeout: state.timeout,
       max_heap_words: state.max_heap_words,
       max_output: state.max_output,
       cwd: cwd
     ]
+  end
 
-    # The call is given headroom over the evaluation's own timeout, so that a
-    # runner which stopped its work on time still gets to say so. Losing the
-    # race here would report a node problem where there was an ordinary
-    # timeout, which sends the reader looking in the wrong place.
-    {:reply, call(state, code, opts), state}
+  defp ensure_peer(%{peer: peer} = state) when is_pid(peer) do
+    if Process.alive?(peer),
+      do: {:ok, state},
+      else: reboot_peer(%{state | peer: nil, node: nil})
+  end
+
+  defp ensure_peer(state), do: reboot_peer(state)
+
+  defp reboot_peer(state) do
+    case boot(state.credentials) do
+      {:ok, peer, node} -> {:ok, %{state | peer: peer, node: node}}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   defp call(state, code, opts) do
@@ -328,6 +372,15 @@ defmodule Lemieux.Eval.Sandbox do
   @impl GenServer
   def handle_info({:nodedown, node}, %{attached: node} = state) do
     {:noreply, %{state | attached: nil}}
+  end
+
+  def handle_info({:EXIT, peer, _reason}, %{peer: peer, attached: nil} = state)
+      when is_pid(peer) do
+    {:stop, :normal, %{state | peer: nil, node: nil}}
+  end
+
+  def handle_info({:EXIT, peer, _reason}, %{peer: peer} = state) when is_pid(peer) do
+    {:noreply, %{state | peer: nil, node: nil}}
   end
 
   def handle_info(_message, state), do: {:noreply, state}

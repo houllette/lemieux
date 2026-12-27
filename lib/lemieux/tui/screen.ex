@@ -53,7 +53,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp widgets(state, frame, completion_widgets) do
       frame = drawable(frame)
       {panes, problem} = arranged(state, frame)
-      transcript_area = task_transcript_area(state, panes)
+      {transcript_area, task_geometry} = task_transcript_area(state, panes)
 
       base =
         [{transcript(state, transcript_area, problem), transcript_area}] ++
@@ -63,6 +63,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
           plan_widgets(state, panes)
 
       case state.overlay do
+        nil when not is_nil(task_geometry) ->
+          base ++ TaskPanel.View.render_with_geometry(state, task_geometry)
+
         nil when not is_nil(state.modal) ->
           base ++ Modal.render(state, panes)
 
@@ -86,16 +89,21 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
-    defp task_transcript_area(%{modal: %{kind: :tasks}} = state, panes) do
-      area = TaskPanel.area(state, panes)
-
-      %{
-        panes.transcript
-        | height: max(min(panes.transcript.height, area.y - panes.transcript.y), 0)
-      }
+    defp task_transcript_area(%{overlay: nil, modal: %{kind: :tasks, form: nil}} = state, panes) do
+      geometry = TaskPanel.View.geometry(state, panes)
+      {clip_transcript(panes.transcript, geometry.area), geometry}
     end
 
-    defp task_transcript_area(_state, panes), do: panes.transcript
+    defp task_transcript_area(%{modal: %{kind: :tasks}} = state, panes) do
+      area = TaskPanel.area(state, panes)
+      {clip_transcript(panes.transcript, area), nil}
+    end
+
+    defp task_transcript_area(_state, panes), do: {panes.transcript, nil}
+
+    defp clip_transcript(transcript, area) do
+      %{transcript | height: max(min(transcript.height, area.y - transcript.y), 0)}
+    end
 
     defp boot_widgets(%TUI{resume: %{startup_status: :loading}} = state, panes),
       do: Boot.render(state, panes.transcript)
@@ -151,6 +159,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
           underline_color: adapt(style.underline_color, how)
       }
     end
+
+    defp adapt(%Line{spans: spans, style: style} = line, how),
+      do:
+        line
+        |> Map.delete(:copy)
+        |> Map.merge(%{spans: adapt(spans, how), style: adapt(style, how)})
 
     defp adapt({:rgb, _red, _green, _blue} = colour, %{depth: depth}),
       do: Colour.for_depth(colour, depth)

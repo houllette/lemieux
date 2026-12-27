@@ -226,6 +226,34 @@ and use `lmx -c` or `lmx --resume SESSION` to continue a transcript.
   [package pins](extension-packages.md) in a separate 1.5.0 config file.
   Version 1.4.0 cannot read them.
 
+<a id="upgrading-from-150-to-160"></a>
+
+## Upgrading from 1.5.0 to 1.6.0
+
+Restart on every platform to reload ReqLLM, the December LLMDB catalog,
+Erlang/OTP 29.2 and Elixir 1.20.5 (with OpenSSL 3.5.10 on Linux), and start
+fresh session and terminal servers with the revised hibernation, queued-turn
+and picker state. No hot update or live downgrade is declared.
+
+Save unsent drafts first. On macOS and Linux, stage the update with
+`lmx update` or `/update`. On [Windows](#windows-experimental), install the
+new archive manually. Restart and resume with `lmx -c` or
+`lmx --resume SESSION`. Existing transcripts, personal config version 1,
+extension API 1 and supported 1.x contracts remain compatible.
+
+- Idle sessions and memory stores shrink their heaps after a minute without
+  messages. Embedders can set `hibernate_after: :infinity` to opt out
+  ([running many sessions](embedding.md#running-many-sessions)).
+- [Full auto](configuration.md#permissions) can read, search and edit sibling
+  projects under the starting directory's parent unless an explicit sandbox
+  sets a tighter boundary. Use `auto` for workspace-only file tools.
+- If an extension registers a route named `baseten`, rename it before
+  updating or migrate to the built-in
+  [Baseten provider](configuration.md#baseten-and-openai-compatible-chat).
+- [A2A 1.0.1](a2a.md) requires `A2A-Version: 1.0` on requests (missing or
+  empty versions select unsupported 0.3), and embedded binary gRPC uses the
+  optional `protobuf` dependency.
+
 ## Install a release
 
 On macOS and Linux:

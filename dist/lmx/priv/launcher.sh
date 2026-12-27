@@ -11,6 +11,7 @@ set -eu
 # value with a newline in it; the pattern admits only a variable's name,
 # and only one that is set is recorded.
 if [ "${PATH+set}" = set ]; then export LMX_PARENT_PATH="$PATH"; fi
+lmx_set=''
 for lmx_name in BINDIR ROOTDIR EMU PROGNAME ERL_CRASH_DUMP ELIXIR_ERL_OPTIONS $(env | sed -n 's/^\(RELEASE_[A-Za-z0-9_]*\)=.*/\1/p'); do
   eval "lmx_set=\${$lmx_name+set}"
   if [ "$lmx_set" = set ]; then eval "export LMX_PARENT__$lmx_name=\"\$$lmx_name\""; fi
@@ -20,8 +21,10 @@ done
 # acquired only inside Lmx.Boot leaves the entire VM startup window unprotected.
 lmx_lease=''
 lmx_lock_owned=''
+lmx_recovery_owned=''
 lmx_child=''
 lmx_tty=''
+# shellcheck disable=SC2329
 lmx_cleanup() {
   [ -z "${LMX_ARGV_FILE:-}" ] || rm -f "$LMX_ARGV_FILE"
   [ -z "${LMX_RESTART_FILE:-}" ] || rm -f "$LMX_RESTART_FILE"
@@ -31,6 +34,7 @@ lmx_cleanup() {
     lmx_pid=$(cat "$lmx_lease" 2>/dev/null || true)
     if [ "$lmx_pid" = "$$" ] || ! kill -0 "$lmx_pid" 2>/dev/null; then rm -f "$lmx_lease"; fi
   fi
+  [ -z "$lmx_recovery_owned" ] || rm -f "$lmx_recovery_owned"
   [ -z "$lmx_lock_owned" ] || rm -f "$lmx_lock_owned"
 }
 trap lmx_cleanup EXIT
@@ -51,6 +55,7 @@ lmx_restore_terminal() {
 # ignored (below), so Ctrl-C, a closed terminal and `kill` all reach it as the
 # SIGTERM forwarded here, which cancels the running turn before it stops
 # (Lmx.Boot); the launcher then exits with the status of its own signal.
+# shellcheck disable=SC2329
 lmx_signal() {
   if [ -n "$lmx_child" ]; then kill -TERM "$lmx_child" 2>/dev/null || true; wait "$lmx_child" 2>/dev/null || true; fi
   lmx_restore_terminal
@@ -59,6 +64,48 @@ lmx_signal() {
 trap 'lmx_signal 129' HUP
 trap 'lmx_signal 130' INT
 trap 'lmx_signal 143' TERM
+lmx_inode() {
+  lmx_ls=$(ls -id -- "$1" 2>/dev/null) || return 1
+  lmx_ls=${lmx_ls#"${lmx_ls%%[! 	]*}"}
+  lmx_ino=${lmx_ls%%[ 	]*}
+  case $lmx_ino in '' | *[!0-9]*) return 1 ;; esac
+  printf '%s' "$lmx_ino"
+}
+lmx_owned_by_me() {
+  lmx_meta=$(ls -Ldn -- "$1" 2>/dev/null) || return 1
+  lmx_uid=$(id -u 2>/dev/null) || return 1
+  IFS=' 	' read -r _ _ lmx_owner _ <<-EOF
+$lmx_meta
+EOF
+  [ -n "$lmx_owner" ] && [ "$lmx_owner" = "$lmx_uid" ]
+}
+# Shares the updater's and install.py's atomic recovery guard: only a lock
+# recording a dead positive PID whose inode has not changed is removed.
+lmx_reclaim_lock() {
+  lmx_recovery=$lmx_lock.recovery
+  lmx_reclaimed=1
+  if ln "$lmx_lock" "$lmx_recovery" 2>/dev/null; then
+    lmx_recovery_owned=$lmx_recovery
+    lmx_pid=$(cat "$lmx_recovery" 2>/dev/null || true)
+    case $lmx_pid in
+      '' | *[!0-9]* | 0*) ;;
+      *)
+        if ! kill -0 "$lmx_pid" 2>/dev/null; then
+          lmx_lock_ino=$(lmx_inode "$lmx_lock" || true)
+          lmx_rec_ino=$(lmx_inode "$lmx_recovery" || true)
+          if [ -n "$lmx_lock_ino" ] && [ "$lmx_lock_ino" = "$lmx_rec_ino" ]; then
+            if rm -f "$lmx_lock" 2>/dev/null; then
+              lmx_reclaimed=0
+            fi
+          fi
+        fi
+        ;;
+    esac
+    rm -f "$lmx_recovery"
+    lmx_recovery_owned=''
+  fi
+  return "$lmx_reclaimed"
+}
 # Every VM start, including a restart, owns the same lock/lease handshake.
 lmx_register() {
   lmx_lock=$LMX_INSTALL_HOME/.update-lock
@@ -82,6 +129,9 @@ lmx_register() {
     if [ "$lmx_attempt" -ge 150 ]; then
       echo 'lmx: installation is busy; retry when the update completes. See docs/support.md for interrupted-install recovery.' >&2
       exit 1
+    fi
+    if lmx_reclaim_lock; then
+      continue
     fi
     sleep 1
   done
@@ -107,7 +157,7 @@ if [ -n "${LMX_INSTALL_HOME:-}" ]; then
   # 150 seconds, mistaking "permission denied" for a busy lock, and then
   # blame an update.
   if [ ! -w "$LMX_INSTALL_HOME" ]; then
-    if [ -O "$LMX_INSTALL_HOME" ]; then
+    if lmx_owned_by_me "$LMX_INSTALL_HOME"; then
       echo "lmx: $LMX_INSTALL_HOME is not writable; lmx records each launch there" >&2
     else
       echo 'lmx: this installation belongs to another user; reinstall it as yourself with install.sh' >&2

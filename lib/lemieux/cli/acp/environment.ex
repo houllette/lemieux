@@ -54,18 +54,20 @@ defmodule Lemieux.CLI.ACP.Environment do
   end
 
   @impl Environment
-  def stream_file(state, cwd, path) do
+  def stream_file(%{read?: true} = state, cwd, path) do
     with {:ok, full} <- Local.confined(cwd, path) do
-      if state.read? and editor_text?(full) do
-        editor_stream(state, cwd, path)
-      else
-        Environment.stream_file(state.inner, cwd, path)
-      end
+      stream_editor_or_inner(state, cwd, path, full)
     end
   end
 
-  defp editor_stream(state, cwd, path) do
-    with {:ok, content} <- read_file(state, cwd, path), do: {:ok, [content]}
+  def stream_file(state, cwd, path), do: Environment.stream_file(state.inner, cwd, path)
+
+  defp stream_editor_or_inner(state, cwd, path, full) do
+    if editor_text?(full) do
+      with {:ok, content} <- editor_read(state, full), do: {:ok, [content]}
+    else
+      Environment.stream_file(state.inner, cwd, path)
+    end
   end
 
   @impl Environment
@@ -81,13 +83,17 @@ defmodule Lemieux.CLI.ACP.Environment do
     end
   end
 
-  defp write(%{write?: true} = state, _cwd, full, text) do
-    existed? = File.exists?(full)
+  defp write(%{write?: true} = state, cwd, full, text) do
+    if String.valid?(text) do
+      existed? = File.exists?(full)
 
-    case state.request.("fs/write_text_file", %{"path" => full, "content" => text}) do
-      {:ok, result} when is_map(result) -> {:ok, if(existed?, do: :overwritten, else: :created)}
-      {:error, reason} -> {:error, reason}
-      _invalid -> {:error, :eio}
+      case state.request.("fs/write_text_file", %{"path" => full, "content" => text}) do
+        {:ok, result} when is_map(result) -> {:ok, if(existed?, do: :overwritten, else: :created)}
+        {:error, reason} -> {:error, reason}
+        _invalid -> {:error, :eio}
+      end
+    else
+      Environment.write_file(state.inner, cwd, full, text)
     end
   end
 
@@ -95,18 +101,34 @@ defmodule Lemieux.CLI.ACP.Environment do
 
   defp previous(state, cwd, path) do
     case read_file(state, cwd, path) do
-      {:error, :enoent} -> {:ok, nil}
-      result -> result
+      {:ok, content} -> {:ok, content}
+      {:error, _reason} -> {:ok, nil}
     end
   end
 
   defp editor_text?(full) do
-    with true <- Path.extname(full) not in @binary_extensions,
-         {:ok, %{type: :regular, size: size}} when size <= @max_text_bytes <- File.stat(full),
-         {:ok, content} <- File.read(full) do
-      String.valid?(content) and not String.contains?(content, <<0>>)
-    else
-      _not_text -> false
+    if String.downcase(Path.extname(full)) in @binary_extensions,
+      do: false,
+      else: text_file_or_missing?(full)
+  end
+
+  defp text_file_or_missing?(full) do
+    case File.stat(full) do
+      {:error, :enoent} ->
+        true
+
+      {:ok, %{type: :regular, size: size}} when size <= @max_text_bytes ->
+        valid_text_file?(full)
+
+      _not_text ->
+        false
+    end
+  end
+
+  defp valid_text_file?(full) do
+    case File.read(full) do
+      {:ok, content} -> String.valid?(content) and not String.contains?(content, <<0>>)
+      {:error, _reason} -> false
     end
   end
 

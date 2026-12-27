@@ -14,10 +14,15 @@ defmodule Lemieux.Eval.AttachTest do
 
   use ExUnit.Case, async: false
 
+  alias Lemieux.Environment.Local
+  alias Lemieux.Eval
   alias Lemieux.Eval.Attach
   alias Lemieux.Eval.Runner
   alias Lemieux.Eval.Sandbox
-  alias Lemieux.Tools.Eval
+  alias Lemieux.Providers.Scripted
+  alias Lemieux.Session
+  alias Lemieux.Store.JSONL
+  alias Lemieux.Tools.Eval, as: EvalTool
 
   @moduletag :distributed
   @moduletag :tmp_dir
@@ -68,10 +73,10 @@ defmodule Lemieux.Eval.AttachTest do
       supervisor: runtime
     }
 
-    %{context: context, target: target, peer: peer}
+    %{context: context, target: target, peer: peer, runtime: runtime, tmp_dir: tmp_dir}
   end
 
-  defp eval(context, code), do: Eval.run(%{"code" => code}, context)
+  defp eval(context, code), do: EvalTool.run(%{"code" => code}, context)
 
   describe "the target owes us nothing" do
     test "it has never heard of lemieux before we attach", %{target: target} do
@@ -179,6 +184,40 @@ defmodule Lemieux.Eval.AttachTest do
 
       assert {:ok, output} = eval(context, "1 + 1")
       assert output =~ "2"
+    end
+
+    test "attaching and detaching a scrubbing session keeps credentials scrubbed on the local peer",
+         %{target: target, runtime: runtime, tmp_dir: tmp_dir} do
+      token = "LEMIEUX_ATTACH_SCRUB_#{System.unique_integer([:positive])}_TOKEN"
+      System.put_env(token, "secret-token")
+      on_exit(fn -> System.delete_env(token) end)
+
+      {:ok, session} =
+        Lemieux.start_session(
+          supervisor: runtime,
+          provider: Scripted.new([]),
+          store: JSONL.new(Path.join(tmp_dir, "attach-scrub")),
+          model: "test:model",
+          tools: [EvalTool],
+          environment: Local.new(credentials: {:scrub, []}),
+          cwd: tmp_dir
+        )
+
+      assert {:ok, ^target} = Eval.attach(session, Atom.to_string(target))
+      assert :ok = Eval.detach(session)
+
+      # Omitting :environment proves the sandbox started by Eval.attach/2
+      # captured the session's scrubbed credential policy.
+      tool_ctx = %{
+        cwd: tmp_dir,
+        session_id: Session.id(session),
+        call_id: "c1",
+        session: session,
+        supervisor: runtime
+      }
+
+      assert {:ok, output} = eval(tool_ctx, ~s{System.get_env("#{token}") in [nil, ""]})
+      assert output =~ "true"
     end
   end
 

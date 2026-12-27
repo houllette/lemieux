@@ -10,12 +10,13 @@ defmodule Lemieux.OpenTelemetry do
   embedding host cannot accidentally emit both its own and Lemieux's copy.
 
   The bridge configures no SDK, sampler, processor, exporter, endpoint or
-  credential and starts no process. A standalone host may install the Erlang
-  OpenTelemetry packages and attach with `req_llm: true`. An embedding host
-  that already records its own agent spans attaches with `agent_spans:
-  :subagents`, `require_parent: true` and `req_llm: false`; root Lemieux work
-  then borrows the host's active agent span while delegated Lemieux sessions
-  remain visible beneath it.
+  credential, starts nothing on application load, and starts no cleanup or
+  exporter process. A standalone host may install the Erlang OpenTelemetry
+  packages and attach with `req_llm: true`. An embedding host that already
+  records its own agent spans attaches with `agent_spans: :subagents`,
+  `require_parent: true` and `req_llm: false`; root Lemieux work then borrows
+  the host's active agent span while delegated Lemieux sessions remain
+  visible beneath it.
 
   OpenTelemetry context does not cross BEAM process boundaries implicitly.
   `Lemieux.Session` captures the caller context at a prompt and uses
@@ -25,7 +26,7 @@ defmodule Lemieux.OpenTelemetry do
 
   require Logger
 
-  @config_table :lemieux_open_telemetry_configs
+  @configs_key {__MODULE__, :configs}
   @span_table :lemieux_open_telemetry_spans
   @default_handler_id "lemieux-open-telemetry"
   @default_adapter :"Elixir.Lemieux.OpenTelemetry.OTelAdapter"
@@ -82,7 +83,7 @@ defmodule Lemieux.OpenTelemetry do
     config = config(handler_id, opts)
 
     if adapter(config).available?() do
-      ensure_tables()
+      ensure_span_table()
 
       case :telemetry.attach_many(handler_id, @events, &__MODULE__.handle_event/4, config) do
         :ok -> finish_attach(config)
@@ -136,11 +137,43 @@ defmodule Lemieux.OpenTelemetry do
   def bind_prompt_parent(_session_id, []), do: :ok
 
   def bind_prompt_parent(session_id, contexts) when is_binary(session_id) and is_list(contexts) do
-    ensure_tables()
+    ensure_span_table()
 
     Enum.each(contexts, fn {handler_id, context} ->
-      put_record(handler_id, :parent, session_id, borrowed(context))
+      put_record(handler_id, :parent, session_id, borrowed(context, session_id))
     end)
+
+    :ok
+  end
+
+  @doc false
+  @spec bind_document_parent(
+          session_id :: String.t(),
+          request_id :: String.t(),
+          contexts :: [{term(), term()}]
+        ) :: :ok
+  def bind_document_parent(_session_id, _request_id, []), do: :ok
+
+  def bind_document_parent(session_id, request_id, contexts)
+      when is_binary(session_id) and is_binary(request_id) and is_list(contexts) do
+    ensure_span_table()
+
+    Enum.each(contexts, fn {handler_id, context} ->
+      put_record(handler_id, :document, {session_id, request_id}, borrowed(context, session_id))
+    end)
+
+    :ok
+  end
+
+  @doc false
+  @spec drop_document(session_id :: String.t(), request_id :: String.t()) :: :ok
+  def drop_document(session_id, request_id)
+      when is_binary(session_id) and is_binary(request_id) do
+    if table_exists?(@span_table) do
+      Enum.each(configs(), fn {handler_id, _config} ->
+        :ets.delete(@span_table, record_key(handler_id, :document, {session_id, request_id}))
+      end)
+    end
 
     :ok
   end
@@ -386,7 +419,7 @@ defmodule Lemieux.OpenTelemetry do
   defp finish_attach(config) do
     case attach_req_llm(config) do
       :ok ->
-        :ets.insert(@config_table, {Keyword.fetch!(config, :handler_id), config})
+        put_config(Keyword.fetch!(config, :handler_id), config)
         :ok
 
       {:error, _reason} = error ->
@@ -495,13 +528,13 @@ defmodule Lemieux.OpenTelemetry do
   end
 
   defp add_to_operation(config, metadata, name, attributes) do
-    add_to_record(
-      config,
-      operation_scope(metadata[:kind]),
-      {metadata[:session_id], metadata[:request_id]},
-      name,
-      attributes
-    )
+    case operation_record(config, metadata) do
+      %{ignored?: false, reference: reference} ->
+        adapter(config).add_event(reference, name, compact(attributes), config)
+
+      _missing_or_ignored ->
+        :ok
+    end
   end
 
   defp add_to_record(config, scope, key, name, attributes) do
@@ -515,15 +548,26 @@ defmodule Lemieux.OpenTelemetry do
   end
 
   defp operation_reference(config, metadata) do
-    config
-    |> lookup_record(operation_scope(metadata[:kind]), {
-      metadata[:session_id],
-      metadata[:request_id]
-    })
-    |> record_reference()
+    config |> operation_record(metadata) |> record_reference()
+  end
+
+  defp operation_record(config, metadata) do
+    session_id = metadata[:session_id]
+    request_id = metadata[:request_id]
+
+    case operation_scope(metadata[:kind]) do
+      :document ->
+        lookup_record(config, :document, {session_id, request_id}) ||
+          lookup_record(config, :prompt, session_id) ||
+          lookup_record(config, :parent, session_id)
+
+      scope ->
+        lookup_record(config, scope, {session_id, request_id})
+    end
   end
 
   defp operation_scope(:compaction), do: :compaction
+  defp operation_scope(:document), do: :document
   defp operation_scope(_turn), do: :turn
 
   defp prompt_reference(config, session_id) do
@@ -649,7 +693,7 @@ defmodule Lemieux.OpenTelemetry do
   defp owned(reference, session_id),
     do: %{reference: reference, owned?: true, ignored?: false, session_id: session_id}
 
-  defp borrowed(reference, session_id \\ nil),
+  defp borrowed(reference, session_id),
     do: %{reference: reference, owned?: false, ignored?: false, session_id: session_id}
 
   defp ignored, do: %{reference: nil, owned?: false, ignored?: true, session_id: nil}
@@ -659,7 +703,7 @@ defmodule Lemieux.OpenTelemetry do
   end
 
   defp put_record(handler_id, scope, key, record) do
-    ensure_tables()
+    ensure_span_table()
 
     :ets.insert(
       @span_table,
@@ -695,22 +739,21 @@ defmodule Lemieux.OpenTelemetry do
     end
   end
 
-  defp record_key(handler_id, scope, key), do: {handler_id, scope, key}
+  defp record_key(handler_id, scope, {session_id, sub_id}),
+    do: {handler_id, session_id, scope, sub_id}
 
-  defp record_session({_handler_id, :parent, session_id}), do: session_id
-  defp record_session({_handler_id, :prompt, session_id}), do: session_id
-  defp record_session({_handler_id, _scope, {session_id, _id}}), do: session_id
-  defp record_session(_key), do: nil
+  defp record_key(handler_id, scope, session_id),
+    do: {handler_id, session_id, scope, nil}
 
   defp close_handler_spans(handler_id, nil) do
     if table_exists?(@span_table),
-      do: :ets.match_delete(@span_table, {{handler_id, :_, :_}, :_, :_})
+      do: :ets.match_delete(@span_table, {{handler_id, :_, :_, :_}, :_, :_})
   end
 
   defp close_handler_spans(handler_id, config) do
     if table_exists?(@span_table) do
       @span_table
-      |> :ets.match_object({{handler_id, :_, :_}, :_, :_})
+      |> :ets.match_object({{handler_id, :_, :_, :_}, :_, :_})
       |> Enum.each(fn {key, record, _inserted_at} ->
         close_record(record, config)
         :ets.delete(@span_table, key)
@@ -766,7 +809,7 @@ defmodule Lemieux.OpenTelemetry do
     config = fetch_config(handler_id)
 
     @span_table
-    |> :ets.match_object({{handler_id, :_, :_}, :_, :_})
+    |> :ets.match_object({{handler_id, :_, :_, :_}, :_, :_})
     |> Enum.reduce(0, &prune_record(&1, &2, cutoff, config))
   end
 
@@ -782,15 +825,18 @@ defmodule Lemieux.OpenTelemetry do
 
   defp drop_session_records({handler_id, config}, session_id) do
     @span_table
-    |> :ets.match_object({{handler_id, :_, :_}, :_, :_})
-    |> Enum.each(&drop_session_record(&1, session_id, config))
-  end
-
-  defp drop_session_record({key, record, _inserted_at}, session_id, config) do
-    if record_session(key) == session_id do
+    |> :ets.match_object({{handler_id, session_id, :_, :_}, :_, :_})
+    |> Enum.each(fn {key, record, _inserted_at} ->
       close_record(record, config)
       :ets.delete(@span_table, key)
-    end
+    end)
+  end
+
+  defp activate_record_context({handler_id, config}, session_id, :document, id) do
+    (lookup_record(handler_id, :document, {session_id, id}) ||
+       lookup_record(handler_id, :prompt, session_id) ||
+       lookup_record(handler_id, :parent, session_id))
+    |> activate_record(config)
   end
 
   defp activate_record_context({handler_id, config}, session_id, scope, id) do
@@ -848,43 +894,90 @@ defmodule Lemieux.OpenTelemetry do
   end
 
   defp configs do
-    if table_exists?(@config_table), do: :ets.tab2list(@config_table), else: []
+    @configs_key |> :persistent_term.get(%{}) |> Map.to_list()
   end
 
   defp fetch_config(handler_id) do
-    if table_exists?(@config_table) do
-      case :ets.lookup(@config_table, handler_id) do
-        [{^handler_id, config}] -> config
-        [] -> nil
-      end
-    end
+    @configs_key |> :persistent_term.get(%{}) |> Map.get(handler_id)
+  end
+
+  defp put_config(handler_id, config) do
+    update_configs(&Map.put(&1, handler_id, config))
   end
 
   defp delete_config(handler_id) do
-    if table_exists?(@config_table), do: :ets.delete(@config_table, handler_id)
-    :ok
+    update_configs(&Map.delete(&1, handler_id))
   end
 
-  defp ensure_tables do
-    ensure_table(@config_table)
-    ensure_table(@span_table)
-    :ok
+  defp update_configs(fun) do
+    :global.trans(
+      {{__MODULE__, :configs}, self()},
+      fn ->
+        updated = fun.(:persistent_term.get(@configs_key, %{}))
+        :persistent_term.put(@configs_key, updated)
+        :ok
+      end,
+      [node()]
+    )
   end
 
-  defp ensure_table(table) do
-    if :ets.whereis(table) == :undefined do
-      :ets.new(table, [
-        :named_table,
-        :public,
-        :set,
-        {:read_concurrency, true},
-        {:write_concurrency, true}
-      ])
+  # `@span_table` is owned by a dedicated dormant process created lazily on
+  # first opt-in attach/bind, never on application load. An ETS table owned by
+  # the caller of `attach/2` or by whichever Session wrote first would vanish
+  # when that short-lived Task or Session exited, wiping every other live
+  # session's active spans.
+  defp ensure_span_table do
+    if :ets.whereis(@span_table) == :undefined do
+      :global.trans({{__MODULE__, :span_table}, self()}, &maybe_start_span_table_owner/0, [node()])
     end
 
     :ok
+  end
+
+  defp maybe_start_span_table_owner do
+    if :ets.whereis(@span_table) == :undefined, do: start_span_table_owner()
+  end
+
+  defp start_span_table_owner do
+    caller = self()
+    ref = make_ref()
+
+    pid =
+      spawn(fn ->
+        table = create_span_table()
+        send(caller, {ref, table})
+        if table != :already_exists, do: span_table_owner_loop()
+      end)
+
+    monitor = Process.monitor(pid)
+
+    receive do
+      {^ref, _result} ->
+        Process.demonitor(monitor, [:flush])
+        :ok
+
+      {:DOWN, ^monitor, :process, ^pid, _reason} ->
+        :ok
+    end
+  end
+
+  defp create_span_table do
+    :ets.new(@span_table, [
+      :named_table,
+      :public,
+      :set,
+      {:read_concurrency, true},
+      {:write_concurrency, true}
+    ])
   rescue
-    ArgumentError -> :ok
+    ArgumentError -> :already_exists
+  end
+
+  defp span_table_owner_loop do
+    receive do
+      :stop -> :ok
+      _other -> span_table_owner_loop()
+    end
   end
 
   defp table_exists?(table), do: :ets.whereis(table) != :undefined

@@ -140,6 +140,15 @@ defmodule Lemieux.Environment.SandboxTest do
     test "quotes in paths cannot break out of the profile's strings" do
       profile = Seatbelt.profile(sandbox(:seatbelt), ~s(/work/a"b))
       assert profile =~ ~s|(subpath "/work/a\\"b")|
+      assert profile =~ ~s|(path-regex #"^/work/a\\"b/")|
+    end
+
+    test "path-regex escapes only POSIX ERE metacharacters and double quotes" do
+      path = ~S</work/a.b[0]+(c){1}*?^$|\d/my-dir #1/q"r>
+      profile = Seatbelt.profile(sandbox(:seatbelt), path)
+
+      assert profile =~
+               ~S<(path-regex #"^/work/a\.b\[0\]\+\(c\)\{1\}\*\?\^\$\|\\d/my-dir #1/q\"r/")>
     end
   end
 
@@ -199,6 +208,37 @@ defmodule Lemieux.Environment.SandboxTest do
 
       assert Environment.credentials({Sandbox, scrubbing}) == {:scrub, []}
       assert Environment.credentials({Sandbox, sandbox(:seatbelt)}) == :inherit
+    end
+
+    test "deep symlink chains and cycles fail closed instead of bypassing hidden paths", %{
+      tmp_dir: tmp_dir
+    } do
+      secret = Path.join(tmp_dir, "secret.txt")
+      secret_dir = Path.join(tmp_dir, "secret_dir")
+      File.write!(secret, "top-secret")
+      File.mkdir_p!(secret_dir)
+
+      File.ln_s!("secret.txt", Path.join(tmp_dir, "link_1"))
+      File.ln_s!("secret_dir", Path.join(tmp_dir, "dir_link_1"))
+
+      for step <- 2..35 do
+        File.ln_s!("link_#{step - 1}", Path.join(tmp_dir, "link_#{step}"))
+        File.ln_s!("dir_link_#{step - 1}", Path.join(tmp_dir, "dir_link_#{step}"))
+      end
+
+      File.ln_s!("loop_b", Path.join(tmp_dir, "loop_a"))
+      File.ln_s!("loop_a", Path.join(tmp_dir, "loop_b"))
+
+      environment =
+        {Sandbox, sandbox(:seatbelt, hidden: [Sandbox.real(secret), Sandbox.real(secret_dir)])}
+
+      assert Environment.read_file(environment, tmp_dir, "link_35") == {:error, :eacces}
+      assert Environment.stream_file(environment, tmp_dir, "link_35") == {:error, :eacces}
+      assert Environment.write_file(environment, tmp_dir, "link_35", "nope") == {:error, :eacces}
+      assert Environment.delete_file(environment, tmp_dir, "link_35") == {:error, :eacces}
+      assert Environment.list_dir(environment, tmp_dir, "dir_link_35") == {:error, :eacces}
+      assert Environment.read_file(environment, tmp_dir, "loop_a") == {:error, :eacces}
+      assert File.read!(secret) == "top-secret"
     end
   end
 

@@ -1001,8 +1001,13 @@ defmodule Lemieux.Session do
   Returns which of the requested transcript entries were summarized since the
   last clear or fork, newest first. A host checking a bounded set of sources
   can distinguish compaction from a request filter without copying the transcript.
+  Pass `:all` to return every summarized entry id since the last clear or fork
+  in a single call.
   """
-  @spec summarized_entry_ids(session :: session(), ids :: [String.t()]) :: [String.t()]
+  @spec summarized_entry_ids(session :: session(), ids :: [String.t()] | :all) :: [String.t()]
+  def summarized_entry_ids(session, :all),
+    do: GenServer.call(session, {:summarized_entry_ids, :all})
+
   def summarized_entry_ids(session, ids) when is_list(ids) and length(ids) <= 32,
     do: GenServer.call(session, {:summarized_entry_ids, ids})
 
@@ -1087,6 +1092,9 @@ defmodule Lemieux.Session do
 
     if is_integer(timeout) and timeout > 0 and is_atom(Keyword.get(opts, :kind, :document)) do
       with :ok <- Document.validate(namespace, %{}) do
+        opts =
+          Keyword.put(opts, :open_telemetry_parent_contexts, OpenTelemetry.capture_contexts())
+
         GenServer.call(
           session,
           {:generate_document, namespace, revision, request, build, opts},
