@@ -364,15 +364,47 @@ defmodule Lemieux.Extensions.Browser.NativeTest do
     opts = Keyword.put(c.opts, :origins, [origin])
     {:ok, harness} = Harness.assemble(Harness.new(tools: []), [{Browser, opts}])
     c = %{c | tools: harness.tools, origin: origin, opts: opts}
+
+    # Exercise both forms of speculative connection even on engines that never
+    # preconnect. Neither a closed nor an idle socket is the navigation.
+    {:ok, unused} = :gen_tcp.connect({127, 0, 0, 1}, port, active: false)
+    :ok = :gen_tcp.close(unused)
+    {:ok, idle} = :gen_tcp.connect({127, 0, 0, 1}, port, active: false)
+
     task = Task.async(fn -> call(c, "open", %{"url" => origin <> "/slow"}) end)
-    assert {:ok, socket} = :gen_tcp.accept(listener, opts[:timeout_ms])
-    :gen_tcp.close(listener)
-
-    assert {:ok, {:http_request, :GET, {:abs_path, "/slow"}, _}} =
-             :gen_tcp.recv(socket, 0, opts[:timeout_ms])
-
+    socket = navigation_socket(listener, opts[:timeout_ms])
+    :ok = :gen_tcp.close(listener)
+    :ok = :gen_tcp.close(idle)
     :ok = :inet.setopts(socket, packet: :raw, active: true)
     {c, task, socket}
+  end
+
+  # A speculative connection can stay idle past the entire test. Read in
+  # parallel and transfer only the socket that actually requested the page.
+  # Halting the stream stops the other acceptors and closes their sockets.
+  defp navigation_socket(listener, timeout) do
+    owner = self()
+
+    Stream.repeatedly(fn -> listener end)
+    |> Task.async_stream(&request_socket(&1, owner),
+      ordered: false,
+      max_concurrency: 4,
+      timeout: timeout
+    )
+    |> Enum.find_value(fn {:ok, socket} -> socket end)
+  end
+
+  defp request_socket(listener, owner) do
+    {:ok, socket} = :gen_tcp.accept(listener)
+
+    case :gen_tcp.recv(socket, 0) do
+      {:ok, {:http_request, :GET, {:abs_path, "/slow"}, _}} ->
+        :ok = :gen_tcp.controlling_process(socket, owner)
+        socket
+
+      {:error, :closed} ->
+        nil
+    end
   end
 
   defp stalled(c, interrupt) do
