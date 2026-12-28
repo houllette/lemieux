@@ -8,9 +8,10 @@ defmodule Lemieux.RepositoryContextTest do
   alias Lemieux.Tool
 
   @moduletag :tmp_dir
+  @source "def hello, do: World.call()\n"
 
   setup %{tmp_dir: root} do
-    File.write!(Path.join(root, "a.ex"), "def hello, do: World.call()\n")
+    File.write!(Path.join(root, "a.ex"), @source)
     %{context: %{cwd: root, environment: Lemieux.Environment.local()}, root: root}
   end
 
@@ -53,11 +54,9 @@ defmodule Lemieux.RepositoryContextTest do
   end
 
   test "verified definitions carry current source, revision and bounded evidence", %{context: ctx} do
-    text = "def hello, do: World.call()\n"
-
     assert {:ok, result} =
              RepositoryContext.run(
-               tool([item(text)]),
+               tool([item(@source)]),
                %{"operation" => "definitions", "query" => "hello"},
                ctx
              )
@@ -66,8 +65,8 @@ defmodule Lemieux.RepositoryContextTest do
     assert result.model_text =~ "fixture-revision"
     assert result.model_text =~ "def hello"
     assert [%{"freshness" => "verified", "sha256" => digest}] = result.structured_content["items"]
-    assert digest == item(text).digest
-    assert result.metadata["source_bytes"] == byte_size(text)
+    assert digest == item(@source).digest
+    assert result.metadata["source_bytes"] == byte_size(@source)
   end
 
   test "stale context is withheld and a current literal search answers instead", %{context: ctx} do
@@ -118,12 +117,10 @@ defmodule Lemieux.RepositoryContextTest do
   end
 
   test "output and candidate budgets are visible", %{context: ctx} do
-    text = "def hello, do: World.call()\n"
-
     records =
       Enum.map(
         1..50,
-        &item(text, %{symbol: String.duplicate("hello", 20) <> Integer.to_string(&1)})
+        &item(@source, %{symbol: String.duplicate("hello", 20) <> Integer.to_string(&1)})
       )
 
     assert {:ok, result} =
@@ -159,12 +156,10 @@ defmodule Lemieux.RepositoryContextTest do
   end
 
   test "maps prioritize referenced definitions and report result caps", %{context: ctx} do
-    text = "def hello, do: World.call()\n"
-
     records = [
-      item(text, %{symbol: "A"}),
-      item(text, %{symbol: "Z"}),
-      item(text, %{kind: "reference", symbol: "Z"})
+      item(@source, %{symbol: "A"}),
+      item(@source, %{symbol: "Z"}),
+      item(@source, %{kind: "reference", symbol: "Z"})
     ]
 
     assert {:ok, result} =
@@ -198,11 +193,9 @@ defmodule Lemieux.RepositoryContextTest do
   end
 
   test "a verified but nonmatching index still allows literal-search fallback", %{context: ctx} do
-    text = "def hello, do: World.call()\n"
-
     assert {:ok, result} =
              RepositoryContext.run(
-               tool([item(text)]),
+               tool([item(@source)]),
                %{"operation" => "definitions", "query" => "World"},
                ctx
              )
@@ -212,10 +205,8 @@ defmodule Lemieux.RepositoryContextTest do
   end
 
   test "selected diagnostics from a host adapter retain evidence and severity", %{context: ctx} do
-    text = "def hello, do: World.call()\n"
-
     diagnostic =
-      item(text, %{
+      item(@source, %{
         kind: "diagnostic",
         symbol: "hello",
         severity: "warning",
@@ -266,12 +257,10 @@ defmodule Lemieux.RepositoryContextTest do
   end
 
   test "snapshot operations select definitions before the candidate allowance", %{context: ctx} do
-    text = "def hello, do: World.call()\n"
-
     records = [
-      item(text, %{kind: "reference"}),
-      item(text, %{kind: "dependency"}),
-      item(text)
+      item(@source, %{kind: "reference"}),
+      item(@source, %{kind: "dependency"}),
+      item(@source)
     ]
 
     assert {:ok, result} =
@@ -316,15 +305,15 @@ defmodule Lemieux.RepositoryContextTest do
   test "references in another repository do not promote an unrelated same-named definition", %{
     context: ctx
   } do
-    text = "def hello, do: World.call()\n"
-    definitions = [item(text, %{symbol: "A"}), item(text, %{symbol: "Z"})]
+    definitions = [item(@source, %{symbol: "A"}), item(@source, %{symbol: "Z"})]
 
     repos = [
       %{id: "app", backend: {Index, Index.new(definitions, revision: "app")}},
       %{
         id: "other",
         backend:
-          {Index, Index.new([item(text, %{kind: "reference", symbol: "Z"})], revision: "other")}
+          {Index,
+           Index.new([item(@source, %{kind: "reference", symbol: "Z"})], revision: "other")}
       }
     ]
 

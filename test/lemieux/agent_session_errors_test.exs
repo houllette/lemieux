@@ -57,9 +57,9 @@ defmodule Lemieux.AgentSessionErrorsTest do
   end
 
   test "turn budgets and custom guard reasons retain typed local diagnostics", ctx do
-    for {options, stop_reason} <- [
-          {[max_turns: 1], "max_turns"},
-          {[guard: HostGuard], "host_limit"}
+    for {options, stop_reason, expected} <- [
+          {[max_turns: 1], "max_turns", "stopped after 1 turn"},
+          {[guard: HostGuard], "host_limit", "HTTP 503: host says enough"}
         ] do
       provider =
         Scripted.new([
@@ -69,6 +69,7 @@ defmodule Lemieux.AgentSessionErrorsTest do
       assert {:ok, observation} = run(:agent, ctx, provider, options)
       assert observation["provider_error"] == nil
       assert %{"stop_reason" => ^stop_reason, "reason" => reason} = observation["harness_error"]
+      assert reason =~ expected
       assert_local_error(observation, reason)
       assert observation["finish_reason"] == ":" <> stop_reason
     end

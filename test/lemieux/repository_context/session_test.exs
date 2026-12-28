@@ -43,9 +43,9 @@ defmodule Lemieux.RepositoryContext.SessionTest do
     id = SessionFixtures.begin_turn(session, "Find hello")
 
     assert_receive {:lemieux, ^id, {:finished, :stop}}
-    [first, second] = Scripted.requests(provider)
+    assert [first, second] = Scripted.requests(provider)
     assert Enum.any?(first.tools, &(Lemieux.Tool.name(&1) == "repository_context"))
-    result = Enum.find(second.entries, &(&1.type == :tool_result))
+    assert [result] = Enum.filter(second.entries, &(&1.type == :tool_result))
     assert result.payload["output"] =~ "app:example.ex:2"
 
     assert result.payload["structured_content"]["items"] |> hd() |> Map.fetch!("freshness") ==
@@ -53,10 +53,6 @@ defmodule Lemieux.RepositoryContext.SessionTest do
 
     assert Enum.any?(Session.snapshot(session).entries, &(&1.type == :request))
 
-    assert :ok =
-             DynamicSupervisor.terminate_child(
-               Lemieux.Supervisor.session_supervisor(context.runtime),
-               session
-             )
+    assert ^id = SessionFixtures.stop(context, session)
   end
 end
