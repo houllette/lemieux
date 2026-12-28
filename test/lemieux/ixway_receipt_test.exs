@@ -7,7 +7,7 @@ defmodule Lemieux.IxwayReceiptTest do
   alias Lemieux.Provider
   alias Lemieux.Request
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -396,20 +396,19 @@ defmodule Lemieux.IxwayReceiptTest do
       ])
 
     on_exit(cleanup)
-    supervisor = :"ixway_receipt_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+    %{runtime: supervisor, store: store} = SessionFixtures.runtime(dir)
 
     assert {:ok, session} =
              Lemieux.start_session(
                supervisor: supervisor,
                provider: provider,
                model: "ixway:team/coding",
-               store: JSONL.new(dir),
+               store: store,
                tools: [],
                subscriber: self()
              )
 
-    id = LemieuxTest.SessionFixtures.begin_turn(session, "hello")
+    id = SessionFixtures.begin_turn(session, "hello")
 
     assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
 
@@ -440,21 +439,20 @@ defmodule Lemieux.IxwayReceiptTest do
         )
       )
 
-    supervisor = :"ixway_budget_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+    %{runtime: supervisor, store: store} = SessionFixtures.runtime(dir)
 
     assert {:ok, session} =
              Lemieux.start_session(
                supervisor: supervisor,
                provider: provider,
                model: "ixway:team/coding",
-               store: JSONL.new(dir),
+               store: store,
                max_cost_usd: 1.0,
                tools: [],
                subscriber: self()
              )
 
-    id = LemieuxTest.SessionFixtures.begin_turn(session, "hello")
+    id = SessionFixtures.begin_turn(session, "hello")
 
     assert_receive {:lemieux, ^id, {:finished, {:budget, _}}}
     refute_receive {:lemieux, ^id, {:route_observation, _}}, 100

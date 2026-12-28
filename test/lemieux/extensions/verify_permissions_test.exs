@@ -12,16 +12,14 @@ defmodule Lemieux.Extensions.VerifyPermissionsTest do
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
 
   setup %{tmp_dir: tmp_dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    context = LemieuxTest.SessionFixtures.runtime(tmp_dir)
     cwd = LemieuxTest.Paths.directory!(tmp_dir, "work")
 
-    %{runtime: runtime, cwd: cwd, store: JSONL.new(tmp_dir), marker: Path.join(cwd, "CHECK_RAN")}
+    Map.merge(context, %{cwd: cwd, marker: Path.join(cwd, "CHECK_RAN")})
   end
 
   defp start(ctx, extensions) do

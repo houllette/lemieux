@@ -15,16 +15,11 @@ defmodule Lemieux.Conversation.ModelCommandProviderTest do
   alias Lemieux.Conversation.Dispatch
   alias Lemieux.Ixway
   alias Lemieux.Providers.ReqLLM, as: Provider
-  alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
   @placeholder "anthropic:claude-sonnet-5"
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_model_command_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   defp start(context, provider, model) do
     {:ok, session} =

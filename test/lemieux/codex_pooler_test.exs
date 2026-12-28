@@ -101,10 +101,8 @@ defmodule Lemieux.CodexPoolerTest do
     assert {:error, _} = Provider.validate_model(provider, "openai:pool-model", [])
     assert Provider.estimate_cost(provider, Request.new(@model)) == nil
 
-    runtime = :"pool_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    %{runtime: runtime, store: store} = LemieuxTest.SessionFixtures.runtime(dir)
     File.write!(Path.join(dir, "fixture"), "test value")
-    store = Store.JSONL.new(dir)
 
     assert {:ok, session} =
              Lemieux.start_session(

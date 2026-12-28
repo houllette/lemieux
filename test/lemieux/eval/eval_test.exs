@@ -22,14 +22,13 @@ defmodule Lemieux.EvalTest do
   @moduletag :tmp_dir
 
   setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_eval_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    %{runtime: runtime, store: store} = LemieuxTest.SessionFixtures.runtime(tmp_dir)
 
     {:ok, session} =
       Lemieux.start_session(
         supervisor: runtime,
         provider: Scripted.new([]),
-        store: JSONL.new(tmp_dir),
+        store: store,
         model: "test:model",
         tools: [Tools.Eval],
         cwd: tmp_dir

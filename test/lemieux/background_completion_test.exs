@@ -58,13 +58,12 @@ defmodule Lemieux.BackgroundCompletionTest do
   end
 
   setup %{tmp_dir: dir} do
-    runtime = :"completion_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    %{runtime: runtime, store: store} = LemieuxTest.SessionFixtures.runtime(dir)
 
     {:ok, parent} =
       Lemieux.start_session(
         supervisor: runtime,
-        store: JSONL.new(dir),
+        store: store,
         provider: Scripted.new([]),
         model: "test:parent",
         cwd: dir,

@@ -7,7 +7,6 @@ defmodule Lemieux.JobsTest do
   alias Lemieux.Jobs.Recovery
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
   alias Lemieux.Subagent.Definition
   @moduletag :tmp_dir
 
@@ -87,10 +86,10 @@ defmodule Lemieux.JobsTest do
   end
 
   setup %{tmp_dir: dir} do
-    runtime = :"jobs_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    %{runtime: runtime, store: store} =
+      LemieuxTest.SessionFixtures.runtime(Path.join(dir, "sessions"))
+
     journal = Files.new(Path.join(dir, "jobs"))
-    store = JSONL.new(Path.join(dir, "sessions"))
     %{runtime: runtime, journal: journal, store: store, dir: dir}
   end
 

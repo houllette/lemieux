@@ -2,7 +2,7 @@ defmodule Lemieux.Conversation.Command.AgentMemoryTest do
   use ExUnit.Case, async: true
 
   import ExUnit.CaptureIO
-  alias Lemieux.{CLI, Conversation, Entry, Harness, Store}
+  alias Lemieux.{CLI, Conversation, Entry, Harness}
   alias Lemieux.CLI.AgentMemory, as: Workspace
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Options
@@ -75,8 +75,7 @@ defmodule Lemieux.Conversation.Command.AgentMemoryTest do
   test "the slash command respects the live session ceiling and sends no provider request", %{
     tmp_dir: dir
   } do
-    runtime = :"agent_memory_operator_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    %{runtime: runtime, store: store} = LemieuxTest.SessionFixtures.runtime(dir)
     provider = Scripted.new([])
 
     {:ok, harness} =
@@ -87,7 +86,7 @@ defmodule Lemieux.Conversation.Command.AgentMemoryTest do
         supervisor: runtime,
         model: "test:scripted",
         provider: provider,
-        store: Store.JSONL.new(dir),
+        store: store,
         harness: harness
       )
 

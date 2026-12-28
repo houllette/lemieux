@@ -8,7 +8,6 @@ defmodule Lemieux.CLI.AgentMemoryTest do
   alias Lemieux.Extensions.AgentMemory.Storage
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
@@ -17,8 +16,9 @@ defmodule Lemieux.CLI.AgentMemoryTest do
     work = Paths.git_root!(dir, "repo")
     config = Paths.private_file!(dir, "personal.json", JSON.encode!(%{"version" => 1}))
     state = Path.join(dir, "state")
-    supervisor = :"lmx_agent_memory_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+
+    %{runtime: supervisor, store: store} =
+      LemieuxTest.SessionFixtures.runtime(Path.join(dir, "sessions"))
 
     %{
       state: state,
@@ -29,7 +29,7 @@ defmodule Lemieux.CLI.AgentMemoryTest do
         cwd: work,
         state_dir: state,
         supervisor: supervisor,
-        store: JSONL.new(Path.join(dir, "sessions")),
+        store: store,
         stdin_terminal?: true
       ]
     }

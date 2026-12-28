@@ -12,7 +12,6 @@ defmodule Lemieux.ExtensionAttributionTest do
   alias Lemieux.Request
   alias Lemieux.RequestSnapshot
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tool.Exposure
   alias Lemieux.Tool.Result
   @moduletag :tmp_dir
@@ -43,9 +42,7 @@ defmodule Lemieux.ExtensionAttributionTest do
   end
 
   setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(dir), dir: dir}
+    Map.put(LemieuxTest.SessionFixtures.runtime(dir), :dir, dir)
   end
 
   test "catalog accounting measures each actual tool and binds its assembly owner" do

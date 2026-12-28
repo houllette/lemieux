@@ -2,10 +2,8 @@ defmodule LemieuxTest.WriterFixtures do
   @moduledoc false
 
   import ExUnit.Assertions
-  import ExUnit.Callbacks, only: [start_supervised!: 1]
 
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
   alias Lemieux.Writers
   alias Lemieux.Writers.Plan
   alias Lemieux.Writers.Worktree
@@ -13,9 +11,9 @@ defmodule LemieuxTest.WriterFixtures do
   @spec workspace(context :: map()) :: map()
   def workspace(%{tmp_dir: dir} = ctx) do
     root = LemieuxTest.GitFixture.checkout(ctx, "repo")
-    runtime = :"writers_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    store = JSONL.new(Path.join(dir, "sessions"))
+
+    %{runtime: runtime, store: store} =
+      LemieuxTest.SessionFixtures.runtime(Path.join(dir, "sessions"))
 
     {:ok, parent} =
       Lemieux.start_session(

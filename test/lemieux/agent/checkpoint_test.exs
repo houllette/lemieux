@@ -8,13 +8,12 @@ defmodule Lemieux.Agent.CheckpointTest do
 
   @moduletag :tmp_dir
   setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    %{runtime: runtime, store: store} = LemieuxTest.SessionFixtures.runtime(dir)
 
     {:ok, session} =
       Lemieux.start_session(
         supervisor: runtime,
-        store: JSONL.new(dir),
+        store: store,
         provider: Scripted.new([]),
         model: "test:journal",
         tools: []

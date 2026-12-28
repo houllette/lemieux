@@ -4,11 +4,11 @@ defmodule Lemieux.Session.JobBudgetTest do
   alias Lemieux.JobBudget
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Subagent
   alias Lemieux.Subagent.Definition
   alias Lemieux.Subagent.Request
   alias Lemieux.Subagent.Task
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -27,9 +27,7 @@ defmodule Lemieux.Session.JobBudgetTest do
   end
 
   setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(dir), cwd: dir}
+    Map.put(SessionFixtures.runtime(dir), :cwd, dir)
   end
 
   defp start(ctx, provider, opts) do
@@ -85,7 +83,7 @@ defmodule Lemieux.Session.JobBudgetTest do
         job_limits: [max_requests: 2, max_cost_usd: 1]
       )
 
-    id = LemieuxTest.SessionFixtures.begin_turn(session, "begin")
+    id = SessionFixtures.begin_turn(session, "begin")
 
     assert_receive {:tool_waiting, worker}
     monitor = Process.monitor(worker)

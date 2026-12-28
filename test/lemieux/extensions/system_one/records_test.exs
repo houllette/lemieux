@@ -4,7 +4,6 @@ defmodule Lemieux.Extensions.SystemOne.RecordsTest do
   alias Lemieux.{Extensions, Harness, Session}
   alias Lemieux.Extensions.SystemOne.Records
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tools.Read
 
   @moduletag :tmp_dir
@@ -18,11 +17,7 @@ defmodule Lemieux.Extensions.SystemOne.RecordsTest do
   @orders "Köln requested 70 units.\nRiga requested 48 units."
   @update "Riga changed to 70 units.\nKöln changed to 48 units."
 
-  setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Records#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{dir: dir, supervisor: runtime}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   defp start(data, steps, opts \\ []) do
     provider = Scripted.new(steps)
@@ -31,12 +26,12 @@ defmodule Lemieux.Extensions.SystemOne.RecordsTest do
 
     {:ok, session} =
       Lemieux.start_session(
-        supervisor: data.supervisor,
+        supervisor: data.runtime,
         model: "test:fixed",
         provider: provider,
         harness: harness,
-        cwd: data.dir,
-        store: JSONL.new(data.dir)
+        cwd: data.tmp_dir,
+        store: data.store
       )
 
     {session, provider}
@@ -197,12 +192,12 @@ defmodule Lemieux.Extensions.SystemOne.RecordsTest do
   test "real completed reads use verified fields or fall back to the unchanged generator input",
        data do
     File.write!(
-      Path.join(data.dir, "orders.txt"),
+      Path.join(data.tmp_dir, "orders.txt"),
       @orders <> "\n" <> String.duplicate("pending information\n", 130)
     )
 
     File.write!(
-      Path.join(data.dir, "update.txt"),
+      Path.join(data.tmp_dir, "update.txt"),
       @update <> "\n" <> String.duplicate("other orders\n", 100)
     )
 

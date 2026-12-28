@@ -4,7 +4,6 @@ defmodule Lemieux.WebSearchSessionTest do
   alias Lemieux.Entry
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tools.WebSearch
   alias Lemieux.WebSearch.Result
 
@@ -23,12 +22,7 @@ defmodule Lemieux.WebSearchSessionTest do
     end
   end
 
-  setup %{tmp_dir: tmp_dir} do
-    supervisor = :"lemieux_web_search_session_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
-
-    %{supervisor: supervisor, store: JSONL.new(tmp_dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   test "refuses a paid search before it can cross the session cost cap", context do
     search = search_tool(self())
@@ -116,7 +110,7 @@ defmodule Lemieux.WebSearchSessionTest do
 
   defp start_session(context, provider, search, max_cost_usd) do
     Lemieux.start_session(
-      supervisor: context.supervisor,
+      supervisor: context.runtime,
       provider: provider,
       store: context.store,
       model: "test:model",

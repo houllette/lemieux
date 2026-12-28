@@ -2,7 +2,6 @@ defmodule Lemieux.Writers.ToolTest do
   use ExUnit.Case, async: true
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Writers
   alias Lemieux.Writers.Tool
   alias Lemieux.Writers.Worktree
@@ -14,9 +13,10 @@ defmodule Lemieux.Writers.ToolTest do
 
   setup %{tmp_dir: dir} = ctx do
     root = LemieuxTest.GitFixture.checkout(ctx, "repo")
-    runtime = :"writer_tool_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    store = JSONL.new(Path.join(dir, "sessions"))
+
+    %{runtime: runtime, store: store} =
+      LemieuxTest.SessionFixtures.runtime(Path.join(dir, "sessions"))
+
     policy = start_supervised!({Agent, fn -> :allow end})
     observer = self()
 

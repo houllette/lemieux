@@ -5,7 +5,6 @@ defmodule Lemieux.TUI.PickerTest do
 
   alias Lemieux.Clock.Manual
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tools.Read
   alias Lemieux.TUI
   alias LemieuxTest.Sync
@@ -60,14 +59,13 @@ defmodule Lemieux.TUI.PickerTest do
   @moduletag :tmp_dir
 
   setup %{tmp_dir: tmp_dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    %{runtime: runtime, store: store} = LemieuxTest.SessionFixtures.runtime(tmp_dir)
     clock = start_supervised!(Manual)
 
     {:ok, session} =
       Lemieux.start_session(
         supervisor: runtime,
-        store: JSONL.new(tmp_dir),
+        store: store,
         provider: {Catalog, self()},
         model: "local:one",
         tools: [],

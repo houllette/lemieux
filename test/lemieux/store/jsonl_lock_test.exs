@@ -126,9 +126,7 @@ defmodule Lemieux.Store.JSONLLockTest do
   end
 
   test "a session releases its claim when it stops", %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_lock_release_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    store = JSONL.new(tmp_dir)
+    %{runtime: runtime, store: store} = LemieuxTest.SessionFixtures.runtime(tmp_dir)
 
     {:ok, session} =
       Lemieux.start_session(

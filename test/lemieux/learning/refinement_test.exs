@@ -22,7 +22,6 @@ defmodule Lemieux.Learning.RefinementTest do
   alias Lemieux.Learning.Discovery.Surface
   alias Lemieux.Learning.Proposer
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
   defmodule Confined do
@@ -98,9 +97,9 @@ defmodule Lemieux.Learning.RefinementTest do
     source = LemieuxTest.Paths.directory!(dir, "source")
 
     File.write!(Path.join(source, "input.txt"), "original")
-    runtime = :"refinement_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    store = JSONL.new(Path.join(dir, "sessions"))
+
+    %{runtime: runtime, store: store} =
+      LemieuxTest.SessionFixtures.runtime(Path.join(dir, "sessions"))
 
     {:ok, journal} =
       Lemieux.start_session(

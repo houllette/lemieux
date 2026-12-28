@@ -7,7 +7,6 @@ defmodule Lemieux.Learning.ControllerTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Request
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
 
   defmodule TerminalBeforeReturn do
     @behaviour Lemieux.Provider
@@ -817,9 +816,7 @@ defmodule Lemieux.Learning.ControllerTest do
 
   @tag :tmp_dir
   test "settle checkpoints a session-owned job budget after settlement", %{tmp_dir: dir} do
-    runtime = :"controller_budget_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    store = JSONL.new(dir)
+    %{runtime: runtime, store: store} = LemieuxTest.SessionFixtures.runtime(dir)
     limits = [max_requests: 5, max_cost_usd: 1.0]
 
     {:ok, session} =

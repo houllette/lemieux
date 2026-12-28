@@ -7,15 +7,14 @@ defmodule Lemieux.CLI.ACPTest do
   alias Lemieux.CLI.Runtime
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
 
   defp connect(dir, script, version \\ 1, flags \\ [], questions? \\ true, capabilities \\ %{}) do
-    runtime = :"acp_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    %{runtime: runtime, store: store} =
+      LemieuxTest.SessionFixtures.runtime(Path.join(dir, "sessions"))
+
     provider = Scripted.new(script)
-    store = JSONL.new(Path.join(dir, "sessions"))
 
     assert {:ok, options} =
              Options.parse(["--config", "none", "--no-sandbox", "--no-delegate"] ++ flags,

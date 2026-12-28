@@ -9,7 +9,6 @@ defmodule Lemieux.CLI.ConfiguredProvidersTest do
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.TUI.Choices
   alias LemieuxTest.HTTPFixture
 
@@ -22,9 +21,8 @@ defmodule Lemieux.CLI.ConfiguredProvidersTest do
             }) <> "\n\ndata: [DONE]\n\n"
 
   setup %{tmp_dir: dir} do
-    supervisor = :"configured_providers_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
-    %{host: [cwd: dir, store: JSONL.new(dir), supervisor: supervisor, tools: []]}
+    %{runtime: supervisor, store: store} = LemieuxTest.SessionFixtures.runtime(dir)
+    %{host: [cwd: dir, store: store, supervisor: supervisor, tools: []]}
   end
 
   for name <- ["vllm", "baseten"] do

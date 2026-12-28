@@ -14,7 +14,6 @@ defmodule Lemieux.ExtensionBuilderTest do
   alias Lemieux.Learning.Extension.Export
   alias Lemieux.Providers.ReqLLM, as: ReqLLMProvider
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tool.Descriptor
 
   defmodule EffortProvider do
@@ -33,9 +32,10 @@ defmodule Lemieux.ExtensionBuilderTest do
   @moduletag :tmp_dir
 
   setup %{tmp_dir: root} do
-    supervisor = :"builder_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
-    %{runtime: [supervisor: supervisor, store: JSONL.new(Path.join(root, "sessions")), cwd: root]}
+    %{runtime: supervisor, store: store} =
+      LemieuxTest.SessionFixtures.runtime(Path.join(root, "sessions"))
+
+    %{runtime: [supervisor: supervisor, store: store, cwd: root]}
   end
 
   test "TUI, headless and Agent use the same tuning and runtime provider", context do

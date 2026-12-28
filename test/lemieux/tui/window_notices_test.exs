@@ -13,7 +13,6 @@ defmodule Lemieux.TUI.WindowNoticesTest do
 
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
 
   defp drop_events(id) do
     receive do
@@ -37,14 +36,13 @@ defmodule Lemieux.TUI.WindowNoticesTest do
   # before. Dropping them here is that screen.
   @tag :tmp_dir
   test "a real session's unknown window reaches the screen with the first prompt", context do
-    runtime = :"lemieux_window_notices_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    %{runtime: runtime, store: store} = LemieuxTest.SessionFixtures.runtime(context.tmp_dir)
 
     {:ok, session} =
       Lemieux.start_session(
         supervisor: runtime,
         provider: Scripted.new([[{:text_delta, "ok"}, {:done, :stop}]]),
-        store: JSONL.new(context.tmp_dir),
+        store: store,
         model: "test:model",
         subscriber: self(),
         tools: [],

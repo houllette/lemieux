@@ -8,10 +8,10 @@ defmodule LemieuxTest.SessionFixtures do
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
 
-  @spec runtime(context :: map()) :: map()
-  def runtime(%{tmp_dir: tmp_dir}) do
-    %{runtime: new_runtime(), store: JSONL.new(tmp_dir)}
-  end
+  @spec runtime(context_or_dir :: %{tmp_dir: Path.t()} | Path.t()) ::
+          %{runtime: atom(), store: Lemieux.Store.t()}
+  def runtime(%{tmp_dir: dir}), do: runtime(dir)
+  def runtime(dir) when is_binary(dir), do: %{runtime: new_runtime(), store: JSONL.new(dir)}
 
   @spec start_session(context :: map(), script :: list(), opts :: keyword()) ::
           {pid(), Lemieux.Provider.t()}

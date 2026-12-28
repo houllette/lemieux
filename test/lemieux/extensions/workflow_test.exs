@@ -11,14 +11,14 @@ defmodule Lemieux.Extensions.WorkflowTest do
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tools.Write
 
   @moduletag :tmp_dir
 
   defp start(dir, script) do
-    runtime = :"workflow_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    %{runtime: runtime, store: store} =
+      LemieuxTest.SessionFixtures.runtime(Path.join(dir, "sessions"))
+
     provider = Scripted.new(script)
     {:ok, continuation} = Continuation.init([])
 
@@ -27,8 +27,6 @@ defmodule Lemieux.Extensions.WorkflowTest do
       |> Planning.apply([])
       |> Continuation.apply(continuation)
       |> Workflow.apply([])
-
-    store = JSONL.new(Path.join(dir, "sessions"))
 
     opts = [
       supervisor: runtime,

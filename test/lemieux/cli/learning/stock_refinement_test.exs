@@ -9,8 +9,8 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
   alias Lemieux.JobBudget
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tool
+  alias LemieuxTest.SessionFixtures
   @moduletag :tmp_dir
   @moduletag skip: System.get_env("LEMIEUX_TEST_CONTAINERS") != "1"
   @moduletag timeout: :timer.minutes(3)
@@ -22,13 +22,12 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
     File.write!(Path.join(cwd, "Makefile"), "test:\n\t@test \"$$(cat value)\" = fixed\n")
 
     options = options(:run, Path.join(dir, "personal"))
-    supervisor = :"stock_refinement_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+    %{runtime: supervisor, store: store} = SessionFixtures.runtime(Path.join(dir, "sessions"))
 
     host = [
       cwd: cwd,
       supervisor: supervisor,
-      store: JSONL.new(Path.join(dir, "sessions")),
+      store: store,
       params: [max_tokens: 8192],
       max_requests: 16,
       max_turns: 16
@@ -208,7 +207,7 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
         Keyword.merge(ctx.host, provider: provider, job_limits: [max_requests: 192])
       )
 
-    id = LemieuxTest.SessionFixtures.begin_turn(session, "Investigate the failing test")
+    id = SessionFixtures.begin_turn(session, "Investigate the failing test")
 
     assert_receive {:lemieux, ^id,
                     {:entry,

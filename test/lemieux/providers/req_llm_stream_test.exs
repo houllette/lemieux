@@ -8,8 +8,8 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
   alias Lemieux.Provider.Error, as: ProviderError
   alias Lemieux.Provider.Interrupted
   alias Lemieux.Providers.ReqLLM, as: Adapter
-  alias Lemieux.Store.JSONL
   alias LemieuxTest.HTTPFixture
+  alias LemieuxTest.SessionFixtures
 
   defmodule FixtureTool do
     @moduledoc false
@@ -42,14 +42,13 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
   describe "Anthropic prompt caching" do
     @tag :tmp_dir
     test "a pending plan stays visible after the reusable history marker", %{tmp_dir: dir} do
-      runtime = Module.concat(__MODULE__, CacheRuntime)
-      start_supervised!({Lemieux.Supervisor, name: runtime})
+      %{runtime: runtime, store: store} = SessionFixtures.runtime(dir)
       provider = anthropic(self(), 200, sse(complete_answer("Next.")))
 
       {:ok, session} =
         Lemieux.start_session(
           supervisor: runtime,
-          store: JSONL.new(dir),
+          store: store,
           provider: provider,
           model: "anthropic:claude-haiku-4-5",
           subscriber: self(),
@@ -527,9 +526,7 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
 
       provider = anthropic(owner, 200, sse(events))
 
-      runtime = Module.concat(__MODULE__, OverloadRuntime)
-      start_supervised!({Lemieux.Supervisor, name: runtime})
-      store = JSONL.new(dir)
+      %{runtime: runtime, store: store} = SessionFixtures.runtime(dir)
 
       assert {:ok, session} =
                Lemieux.start_session(

@@ -27,6 +27,7 @@ defmodule Lemieux.MCP.AuthTest do
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
   alias Lemieux.Tool.Result
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -417,7 +418,7 @@ defmodule Lemieux.MCP.AuthTest do
 
   describe "while nobody is at a browser yet" do
     setup context do
-      runtime = LemieuxTest.SessionFixtures.new_runtime()
+      runtime = SessionFixtures.new_runtime()
       Map.put(context, :runtime, runtime)
     end
 
@@ -833,11 +834,9 @@ defmodule Lemieux.MCP.AuthTest do
 
   describe "a token" do
     test "never reaches the model, in a request or a transcript or an error", context do
-      runtime = :"lemieux_auth_#{System.unique_integer([:positive])}"
-      start_supervised!({Lemieux.Supervisor, name: runtime})
+      %{runtime: runtime, store: store} = SessionFixtures.runtime(context.tmp_dir)
 
       serve("oauth", context.port)
-      store = JSONL.new(context.tmp_dir)
 
       provider =
         Scripted.new([

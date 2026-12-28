@@ -5,7 +5,6 @@ defmodule Lemieux.Extensions.VerifyEnvironmentTest do
   alias Lemieux.Extensions.Verify.Discovery
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
   alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
@@ -120,14 +119,16 @@ defmodule Lemieux.Extensions.VerifyEnvironmentTest do
 
     File.write!(Path.join(cwd, "mix.exs"), "host project")
     environment = {Remote, {self(), %{"Makefile" => "test:\n\ttrue\n"}}}
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+
+    %{runtime: runtime, store: store} =
+      LemieuxTest.SessionFixtures.runtime(Path.join(root, "sessions"))
+
     {:ok, harness} = Harness.assemble(Harness.new(), [{Verify, []}])
 
     {:ok, session} =
       Lemieux.start_session(
         supervisor: runtime,
-        store: JSONL.new(Path.join(root, "sessions")),
+        store: store,
         provider:
           Scripted.new([
             Scripted.tool_call("write", "write", %{"path" => "new.txt", "content" => "remote"}),

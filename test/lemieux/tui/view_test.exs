@@ -10,7 +10,6 @@ defmodule Lemieux.TUI.ViewTest do
   alias Lemieux.Context
   alias Lemieux.Entry
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
   alias Lemieux.TUI
   alias Lemieux.TUI.Blocks
   alias Lemieux.TUI.Processing
@@ -853,14 +852,13 @@ defmodule Lemieux.TUI.ViewTest do
 
     @tag :tmp_dir
     test "a prompt after a block still gets its blank line, live and resumed", %{tmp_dir: tmp} do
-      runtime = :"lemieux_tui_blocks_#{System.unique_integer([:positive])}"
-      start_supervised!({Lemieux.Supervisor, name: runtime})
+      %{runtime: runtime, store: store} = LemieuxTest.SessionFixtures.runtime(tmp)
 
       {:ok, session} =
         Lemieux.start_session(
           supervisor: runtime,
           provider: Scripted.new([[{:text_delta, "hi"}, {:done, :stop}]]),
-          store: JSONL.new(tmp),
+          store: store,
           model: "test:model",
           subscriber: self()
         )

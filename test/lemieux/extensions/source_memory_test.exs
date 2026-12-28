@@ -1,7 +1,7 @@
 defmodule Lemieux.Extensions.SourceMemoryTest do
   use ExUnit.Case, async: true
 
-  alias Lemieux.{Contract, Entry, Harness, Request, Session, Store}
+  alias Lemieux.{Contract, Entry, Harness, Request, Session}
   alias Lemieux.Extensions.SourceMemory
   alias Lemieux.Extensions.SourceMemory.Index
   alias Lemieux.Providers.Scripted
@@ -13,9 +13,9 @@ defmodule Lemieux.Extensions.SourceMemoryTest do
 
   setup %{tmp_dir: dir} do
     index = start_supervised!({Index, []})
-    runtime = :"source_memory_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    store = Store.JSONL.new(Path.join(dir, "sessions"))
+
+    %{runtime: runtime, store: store} =
+      LemieuxTest.SessionFixtures.runtime(Path.join(dir, "sessions"))
 
     c = %{
       index: index,

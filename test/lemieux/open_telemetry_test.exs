@@ -5,7 +5,6 @@ defmodule Lemieux.OpenTelemetryTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Request
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Subagent
   alias Lemieux.Subagent.Definition
   alias Lemieux.Subagent.Task, as: SubagentTask
@@ -110,13 +109,12 @@ defmodule Lemieux.OpenTelemetryTest do
   end
 
   setup %{tmp_dir: tmp_dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    context = LemieuxTest.SessionFixtures.runtime(tmp_dir)
 
     handler = {__MODULE__, System.unique_integer([:positive])}
     on_exit(fn -> OpenTelemetry.detach(handler) end)
 
-    %{handler: handler, runtime: runtime, store: JSONL.new(tmp_dir)}
+    Map.put(context, :handler, handler)
   end
 
   test "standalone spans preserve the harness topology without content", context do

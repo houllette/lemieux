@@ -6,6 +6,7 @@ defmodule Lemieux.Providers.ReqLLMResponseTest do
   alias Lemieux.Providers.ReqLLM, as: Adapter
   alias Lemieux.TUI
   alias LemieuxTest.HTTPFixture
+  alias LemieuxTest.SessionFixtures
 
   import Lemieux.TUI.TestSupport, only: [press: 2, suggestions: 1, type: 2]
 
@@ -55,9 +56,7 @@ defmodule Lemieux.Providers.ReqLLMResponseTest do
     test "HTTP #{status} retains typed errors and response metadata in a session", context do
       owner = self()
       provider = provider(@status, ~s({"error":{"message":"fixture failure"}}), owner)
-      runtime = :"response_test_#{System.unique_integer([:positive])}"
-      start_supervised!({Lemieux.Supervisor, name: runtime})
-      store = Store.JSONL.new(context.tmp_dir)
+      %{runtime: runtime, store: store} = SessionFixtures.runtime(context.tmp_dir)
 
       {:ok, session} =
         Lemieux.start_session(
@@ -70,7 +69,7 @@ defmodule Lemieux.Providers.ReqLLMResponseTest do
           max_requests: 1
         )
 
-      id = LemieuxTest.SessionFixtures.begin_turn(session, "extract")
+      id = SessionFixtures.begin_turn(session, "extract")
 
       assert_receive {:lemieux, ^id, {:response_metadata, metadata}}
       assert metadata.status == @status
@@ -103,9 +102,7 @@ defmodule Lemieux.Providers.ReqLLMResponseTest do
     model = "openai:gpt-6-sol"
     body = responses_body(%{"cyber" => "standard"})
     provider = provider(200, body, self(), fixture_surface: :responses)
-    runtime = :"standard_access_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    store = Store.JSONL.new(context.tmp_dir)
+    %{runtime: runtime, store: store} = SessionFixtures.runtime(context.tmp_dir)
     opts = [supervisor: runtime, provider: provider, store: store, subscriber: self()]
 
     # Even a preparation hook that replaces generation parameters preserves
@@ -133,7 +130,7 @@ defmodule Lemieux.Providers.ReqLLMResponseTest do
              Session.set_standard_model(session, "openai:gpt-4o")
 
     assert Session.snapshot(session).params[:standard_access]
-    id = LemieuxTest.SessionFixtures.begin_turn(session, "hello")
+    id = SessionFixtures.begin_turn(session, "hello")
 
     assert_receive {:path, "/responses"}
 

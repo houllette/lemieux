@@ -44,9 +44,7 @@ defmodule Lemieux.Harness.AdoptionTest do
   end
 
   test "incomplete strategies fail before recording a session", %{tmp_dir: tmp_dir} do
-    supervisor = :"adoption_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
-    store = JSONL.new(tmp_dir)
+    %{runtime: supervisor, store: store} = LemieuxTest.SessionFixtures.runtime(tmp_dir)
     provider = Scripted.new([])
 
     for field <- [:guard, :compaction] do

@@ -7,7 +7,6 @@ defmodule Lemieux.WatchesTest do
   alias Lemieux.Jobs.Journal.Files
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
 
@@ -29,13 +28,14 @@ defmodule Lemieux.WatchesTest do
   end
 
   setup %{tmp_dir: dir} do
-    runtime = :"watch_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    %{runtime: runtime, store: store} =
+      LemieuxTest.SessionFixtures.runtime(Path.join(dir, "sessions"))
+
     provider = Scripted.new([Scripted.complete("follow-up")])
 
     opts = [
       supervisor: runtime,
-      store: JSONL.new(Path.join(dir, "sessions")),
+      store: store,
       provider: provider,
       model: "test:model",
       subscriber: self()

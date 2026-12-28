@@ -3,7 +3,6 @@ defmodule Lemieux.CLI.ACP.ConfigOptionsTest do
 
   alias Lemieux.CLI.ACP.ConfigOptions
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
 
@@ -17,9 +16,8 @@ defmodule Lemieux.CLI.ACP.ConfigOptionsTest do
   test "standard model and reasoning changes persist and stay within offered values", %{
     tmp_dir: dir
   } do
-    runtime = :"acp_catalog_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    store = JSONL.new(Path.join(dir, "sessions"))
+    %{runtime: runtime, store: store} =
+      LemieuxTest.SessionFixtures.runtime(Path.join(dir, "sessions"))
 
     opts = [
       supervisor: runtime,

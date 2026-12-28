@@ -9,19 +9,18 @@ defmodule Lemieux.RequestSnapshotTest do
   alias Lemieux.Request
   alias Lemieux.RequestSnapshot
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tool.Descriptor
+  alias LemieuxTest.SessionFixtures
 
   @tag :tmp_dir
   test "forecast, snapshot and admission measure the whole dispatch just once", %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Measure#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    %{runtime: runtime, store: store} = SessionFixtures.runtime(dir)
     provider = Scripted.new([Scripted.complete("done")])
 
     {:ok, session} =
       Lemieux.start_session(
         supervisor: runtime,
-        store: JSONL.new(dir),
+        store: store,
         provider: provider,
         model: "test:model",
         tools: [],
@@ -65,8 +64,7 @@ defmodule Lemieux.RequestSnapshotTest do
   test "the harness, request and attribution share one descriptor per tool per dispatch", %{
     tmp_dir: dir
   } do
-    runtime = Module.concat(__MODULE__, "Tools#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    %{runtime: runtime, store: store} = SessionFixtures.runtime(dir)
     provider = Scripted.new([Scripted.complete("first"), Scripted.complete("second")])
     tools = Lemieux.Tools.default()
 
@@ -76,7 +74,7 @@ defmodule Lemieux.RequestSnapshotTest do
         provider: provider,
         tools: tools,
         model: "test:model",
-        store: JSONL.new(dir)
+        store: store
       )
 
     # Ensure startup work has finished before observing the two dispatches.
