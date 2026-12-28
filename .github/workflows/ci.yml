@@ -60,10 +60,12 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     steps:
-      - uses: actions/checkout@v7
+      - &checkout
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      - &setup-with-python
+        uses: ./.github/actions/setup
         with:
           python: "true"
       - uses: ./.github/actions/test-shard
@@ -81,12 +83,8 @@ jobs:
     env:
       LEMIEUX_COLD_PORTABLE_CONSUMER: "1"
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-        with:
-          python: "true"
+      - *checkout
+      - *setup-with-python
       - uses: ./.github/actions/test-shard
         with:
           mode: coverage
@@ -100,12 +98,8 @@ jobs:
     timeout-minutes: 15
     needs: [coverage-shards, coverage-serial]
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-        with:
-          python: "true"
+      - *checkout
+      - *setup-with-python
       - uses: actions/download-artifact@v8
         with:
           pattern: coverage-shard-*
@@ -241,9 +235,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
       - uses: ./.github/actions/setup
         with:
           cache-mode: save
@@ -265,12 +257,8 @@ jobs:
       matrix:
         shard: [1, 2]
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-        with:
-          python: "true"
+      - *checkout
+      - *setup-with-python
       - uses: ./.github/actions/test-shard
         with:
           mode: ordinary
@@ -284,12 +272,8 @@ jobs:
     timeout-minutes: 30
     if: ${{ github.event_name == 'schedule' || inputs.serial_comparison == true || contains(github.event.pull_request.title, '[serial CI]') }}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-        with:
-          python: "true"
+      - *checkout
+      - *setup-with-python
       - uses: ./.github/actions/test-shard
         with:
           mode: ordinary
@@ -302,12 +286,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-        with:
-          python: "true"
+      - *checkout
+      - *setup-with-python
       - name: Run multi-node suite
         run: mix test.distributed
 
@@ -316,12 +296,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-        with:
-          python: "true"
+      - *checkout
+      - *setup-with-python
       - name: Install bubblewrap and allow unprivileged user namespaces
         run: |
           sudo apt-get update
@@ -360,9 +336,7 @@ jobs:
           test "${{ needs.distributed.result }}" = success
           test "${{ needs.sandbox.result }}" = success
           test "${{ needs.plumbline.result }}" = success
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
       - uses: actions/download-artifact@v8
         with:
           pattern: ordinary-*
@@ -403,12 +377,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-        with:
-          python: "true"
+      - *checkout
+      - *setup-with-python
       - name: Prepare the isolated replay image
         run: |
           docker pull python:3.13-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5
@@ -442,9 +412,7 @@ jobs:
       matrix:
         shard: [1, 2]
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
       - uses: ./.github/actions/setup
         with:
           cache-key: floor
@@ -468,9 +436,7 @@ jobs:
     steps:
       - name: Require both floor shards
         run: test "${{ needs.floor-shards.result }}" = success
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
       - uses: actions/download-artifact@v8
         with:
           pattern: floor-*
@@ -486,9 +452,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
       - uses: ./.github/actions/setup
 
       - name: Audit for retired packages
@@ -531,9 +495,7 @@ jobs:
             otp: "27.0"
             elixir: "1.19.0"
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
       - uses: ./.github/actions/setup
         with:
           project: test/package_consumer
@@ -550,9 +512,8 @@ jobs:
   # Every example project (the hello tutorial runs in public-readiness.yml)
   # and the System One compaction extension the lmx binary bundles, checked by the
   # script `mix precommit.full` runs, so CI and the local gate cannot drift
-  # apart. Each resolves Lemieux from Hex by default; the script points it at
-  # this checkout, because an example that only passed against the published
-  # release says nothing about this commit.
+  # apart. The script points every example at this checkout, including
+  # those that would otherwise resolve Lemieux from Hex.
   examples:
     name: Example ${{ matrix.example }}
     runs-on: ubuntu-24.04
@@ -572,9 +533,7 @@ jobs:
           - {example: systemone_compaction}
           - {example: verifier, path: examples/extensions/verifier}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
       - uses: ./.github/actions/setup
         with:
           project: ${{ matrix.path || '.' }}
@@ -605,9 +564,7 @@ jobs:
       run:
         working-directory: dist/lmx
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
       - uses: ./.github/actions/setup
         with:
           project: dist/lmx
@@ -631,9 +588,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
       - uses: ./.github/actions/setup
         with:
           cache-mode: "off"
@@ -648,9 +603,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
       - name: Check for private names and launch-state wording
         run: scripts/check_public_text.sh
 
@@ -661,19 +614,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
       - uses: docker://rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 # 1.7.12
         with:
           args: -color
 
-      # actionlint checks the shell inside `run:` blocks; this checks the
-      # scripts those blocks call, with the ShellCheck the actionlint image
-      # above bundles (0.11.0) rather than the runner image's, which is
-      # older, reports differently and changes when the image does. Same
-      # digest as above: bump both together. Locally:
-      #   docker run --rm --entrypoint shellcheck -v "$PWD:/repo:ro" -w /repo IMAGE scripts/*.sh dist/lmx/priv/launcher.sh
+      # Use the image's ShellCheck for standalone scripts too. Update both
+      # image references together so inline and standalone checks agree.
       - name: Lint shell scripts
         run: >-
           docker run --rm --entrypoint shellcheck -v "$PWD:/repo:ro" -w /repo
@@ -717,9 +664,7 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
       - env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci_source_receipt.py
