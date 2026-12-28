@@ -17,13 +17,7 @@ defmodule Lemieux.Benchmark.Runtime.Command do
   @impl Lemieux.Benchmark.Runtime
   def run(%Task{} = task, opts) do
     with {:ok, argv} <- command(opts) do
-      replacements = %{
-        "{prompt}" => task.prompt,
-        "{cwd}" => task.cwd,
-        "{task_id}" => task.id
-      }
-
-      argv = interpolate(argv, replacements)
+      argv = Command.interpolate(argv, task, "{prompt}", task.prompt)
 
       with {:ok, result} <-
              Command.run(argv,
@@ -56,14 +50,6 @@ defmodule Lemieux.Benchmark.Runtime.Command do
       _missing ->
         {:error, :command_required}
     end
-  end
-
-  defp interpolate(argv, replacements) do
-    Enum.map(argv, fn argument ->
-      Enum.reduce(replacements, argument, fn {placeholder, value}, expanded ->
-        String.replace(expanded, placeholder, value)
-      end)
-    end)
   end
 
   defp status(%{"timed_out" => true}), do: "timed_out"

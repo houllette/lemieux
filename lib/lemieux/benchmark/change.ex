@@ -41,7 +41,6 @@ defmodule Lemieux.Benchmark.Change do
   end
 
   defp minor_bump?(from, to) do
-    to.major == from.major and to.minor == from.minor + 1 and to.patch == 0 and
-      Version.compare(to, from) == :gt
+    to.major == from.major and to.minor == from.minor + 1 and to.patch == 0
   end
 end

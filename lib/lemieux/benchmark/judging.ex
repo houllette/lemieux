@@ -9,6 +9,8 @@ if Code.ensure_loaded?(Tribunal.Assertions) do
     task success and safety never pass through an LLM.
     """
 
+    alias Lemieux.Benchmark.Artifact
+    alias Lemieux.Benchmark.Gate
     alias Lemieux.Providers.ReqLLM
     alias Lemieux.Usage
 
@@ -64,7 +66,7 @@ if Code.ensure_loaded?(Tribunal.Assertions) do
             "model" => model,
             "threshold" => threshold,
             "cache" => opts[:cache],
-            "usage" => aggregate_usage(usages)
+            "usage" => Usage.sum(usages)
           })
 
         {:ok, report}
@@ -269,9 +271,7 @@ if Code.ensure_loaded?(Tribunal.Assertions) do
     defp write_cache(nil, _cache), do: :ok
 
     defp write_cache(path, cache) do
-      with :ok <- File.mkdir_p(Path.dirname(Path.expand(path))) do
-        File.write(path, [JSON.encode!(%{"schema_version" => 1, "entries" => cache}), ?\n])
-      end
+      Artifact.write(IO.chardata_to_string(path), %{"schema_version" => 1, "entries" => cache})
     end
 
     defp put_quality_summary(report, threshold) do
@@ -279,14 +279,8 @@ if Code.ensure_loaded?(Tribunal.Assertions) do
         report["results"]
         |> Enum.group_by(& &1["runtime"])
         |> Map.new(fn {runtime, results} ->
-          metrics =
-            results
-            |> Enum.map(&get_in(&1, ["metrics", "output_quality"]))
-            |> Enum.filter(&(&1 && &1["applicable"]))
-
-          passed = Enum.count(metrics, & &1["passed"])
-          rate = if metrics == [], do: nil, else: passed / length(metrics)
-          {runtime, %{"applicable" => length(metrics), "passed" => passed, "rate" => rate}}
+          summary = Gate.summarize_metric(results, "output_quality")
+          {runtime, Map.delete(summary, "failed")}
         end)
 
       report =
@@ -296,19 +290,7 @@ if Code.ensure_loaded?(Tribunal.Assertions) do
 
       failures =
         Enum.flat_map(summaries, fn {runtime, summary} ->
-          if summary["applicable"] > 0 and summary["rate"] < threshold do
-            [
-              %{
-                "runtime" => runtime,
-                "metric" => "output_quality",
-                "hard" => false,
-                "rate" => summary["rate"],
-                "minimum" => threshold
-              }
-            ]
-          else
-            []
-          end
+          Gate.minimum_failures(runtime, "output_quality", summary, threshold)
         end)
 
       if failures == [] do
@@ -388,9 +370,6 @@ if Code.ensure_loaded?(Tribunal.Assertions) do
         0 -> nil
       end
     end
-
-    defp aggregate_usage([]), do: Usage.empty()
-    defp aggregate_usage(usages), do: Usage.sum(usages)
 
     defp json(map) when is_map(map),
       do: Map.new(map, fn {key, value} -> {to_string(key), json(value)} end)

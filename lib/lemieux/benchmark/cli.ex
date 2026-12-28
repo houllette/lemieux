@@ -61,10 +61,11 @@ defmodule Lemieux.Benchmark.CLI do
          :ok <- validate_live_safety(opts, manifest),
          {:ok, baseline} <- baseline(opts, manifest),
          {:ok, change} <- change(opts),
-         {:ok, runtimes, default_baseline, mode} <- runtimes(opts, manifest),
+         {:ok, runtimes, default_baseline, mode, reservation} <-
+           runtimes(opts, manifest, opts[:fixture_set]),
          baseline = baseline || default_baseline,
          :ok <- validate_baseline_runtime(baseline, runtimes),
-         {:ok, report} <- run_benchmark(manifest, runtimes, opts),
+         {:ok, report} <- run_benchmark(manifest, runtimes, opts, reservation),
          {:ok, report} <- Gate.evaluate(report, baseline: baseline, policy: policy(opts)),
          {:ok, report} <- maybe_judge(report, opts),
          {:ok, report} <- finalize(report, opts, mode, change) do
@@ -173,13 +174,9 @@ defmodule Lemieux.Benchmark.CLI do
   # the same thing either way: nobody answered, carry on.
   @unanswered_ms :timer.seconds(1)
 
-  defp runtimes(opts, manifest) do
-    runtimes(opts, manifest, opts[:fixture_set])
-  end
-
   defp runtimes(_opts, _manifest, fixture_set_path) when is_binary(fixture_set_path) do
     with {:ok, fixture_set} <- FixtureSet.read(fixture_set_path) do
-      {:ok, fixture_set.runtimes, fixture_set.baseline, "fixture"}
+      {:ok, fixture_set.runtimes, fixture_set.baseline, "fixture", nil}
     end
   end
 
@@ -202,7 +199,7 @@ defmodule Lemieux.Benchmark.CLI do
       end)
 
     default_baseline = if length(models) > 1, do: List.first(models), else: nil
-    {:ok, runtimes, default_baseline, "live"}
+    {:ok, runtimes, default_baseline, "live", per_case_cap}
   end
 
   # A manifest declares the catalog its cases are written against, and nothing read
@@ -271,16 +268,7 @@ defmodule Lemieux.Benchmark.CLI do
     end
   end
 
-  defp run_benchmark(manifest, runtimes, opts) do
-    reservation =
-      case {opts[:cost_cap], Keyword.get_values(opts, :model)} do
-        {cap, models} when is_number(cap) and models != [] ->
-          cap / max(length(manifest.tasks) * length(models), 1)
-
-        _fixture_or_unbounded ->
-          nil
-      end
-
+  defp run_benchmark(manifest, runtimes, opts, reservation) do
     Benchmark.run(manifest, runtimes,
       repetitions: 1,
       max_concurrency: Keyword.get(opts, :concurrency, 1),

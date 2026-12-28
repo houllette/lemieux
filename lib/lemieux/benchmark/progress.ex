@@ -31,12 +31,7 @@ defmodule Lemieux.Benchmark.Progress do
 
   @doc "Returns a non-blocking observer suitable for `Benchmark.run/3`."
   @spec callback(GenServer.server()) :: (map() -> :ok)
-  def callback(reporter) do
-    fn event ->
-      GenServer.cast(reporter, {:progress, event})
-      :ok
-    end
-  end
+  def callback(reporter), do: &GenServer.cast(reporter, {:progress, &1})
 
   @doc "Stops heartbeat reporting, persists final status, and prints a summary."
   @spec finish(GenServer.server(), atom()) :: :ok
@@ -227,7 +222,6 @@ defmodule Lemieux.Benchmark.Progress do
     File.mkdir_p!(Path.dirname(state.artifact))
     File.write!(temporary, JSON.encode!(public_snapshot(state)))
     File.rename!(temporary, state.artifact)
-    :ok
   rescue
     _error -> :ok
   end

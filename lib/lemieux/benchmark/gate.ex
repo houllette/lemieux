@@ -378,7 +378,9 @@ defmodule Lemieux.Benchmark.Gate do
     |> Map.put("unattested", unattested)
   end
 
-  defp summarize_metric(runs, name) do
+  @doc "Counts applicable results and returns a nil rate when none apply."
+  @spec summarize_metric(runs :: [map()], name :: String.t()) :: map()
+  def summarize_metric(runs, name) do
     metrics = runs |> Enum.map(&get_in(&1, ["metrics", name])) |> Enum.filter(& &1["applicable"])
     passed = Enum.count(metrics, & &1["passed"])
 
@@ -428,8 +430,7 @@ defmodule Lemieux.Benchmark.Gate do
   end
 
   defp baseline(runtime_metrics, nil, _report) when map_size(runtime_metrics) == 1 do
-    [{name, metrics}] = Map.to_list(runtime_metrics)
-    {:ok, nil, metrics |> Map.put("_single_runtime", name)}
+    {:ok, nil, hd(Map.values(runtime_metrics))}
   end
 
   defp baseline(_runtime_metrics, nil, _report), do: {:error, :baseline_required}
@@ -483,8 +484,17 @@ defmodule Lemieux.Benchmark.Gate do
   end
 
   defp minimum(runtime, metrics, metric, threshold) when is_number(threshold) do
-    summary = metrics[metric]
+    minimum_failures(runtime, metric, metrics[metric], threshold)
+  end
 
+  @doc "Reports a soft failure when an applicable metric falls below its minimum."
+  @spec minimum_failures(
+          runtime :: String.t(),
+          metric :: String.t(),
+          summary :: map(),
+          threshold :: number()
+        ) :: [map()]
+  def minimum_failures(runtime, metric, summary, threshold) do
     if summary["applicable"] > 0 and summary["rate"] < threshold do
       [
         %{
