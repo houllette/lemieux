@@ -1758,10 +1758,9 @@ beyond the session's own instructions and tools (`overhead`, estimated). When
 those alone are over the compaction threshold, threshold compaction is not
 tried, because no summary could get under it.
 `{:compaction_ineffective, %{input_tokens:, threshold:, window:, retry_in:}}`
-means the request built right after an automatic compaction was still over
-the threshold: the summary made no room. The threshold then waits `retry_in`
-requests (32) before trying again; `compact/2` still works, and a new window
-or model resets it.
+means the rebuilt request still met or exceeded the threshold after automatic
+compaction. Threshold checks pause for `retry_in` requests (32). `compact/2`
+still works. A new served window or model resets the wait.
 
 With no `:keep` or `:keep_recent_tokens`, the retained tail is 30% of that
 window and never more than half of the conversation, which is what lets one

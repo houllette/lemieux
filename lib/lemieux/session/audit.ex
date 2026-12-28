@@ -246,15 +246,11 @@ defmodule Lemieux.Session.Audit do
   @doc "Closes the run evidence and clears transient input at the end of the turn."
   @spec finalize_run(state :: State.t(), stop_reason :: term()) :: State.t()
   def finalize_run(%{evidence: %{current_run: nil}} = state, _stop_reason),
-    do: Input.clear(%{state | aside: nil})
+    do: clear_run(state)
 
   # At `:off` a run leaves no manifest; it only ends.
   def finalize_run(%{evidence: %{level: :off}} = state, _stop_reason),
-    do:
-      state
-      |> Core.put_evidence(:current_run, nil)
-      |> Map.put(:aside, nil)
-      |> Input.clear()
+    do: clear_run(state)
 
   def finalize_run(state, stop_reason) do
     state = ensure_harness_snapshot(state)
@@ -295,9 +291,7 @@ defmodule Lemieux.Session.Audit do
       {:ok, evidence} ->
         state
         |> Core.put_evidence(:last_run_evidence, evidence)
-        |> Core.put_evidence(:current_run, nil)
-        |> Map.put(:aside, nil)
-        |> Input.clear()
+        |> clear_run()
         |> Core.append({:run_evidence, RunEvidence.to_map(evidence), nil})
         |> Core.emit({:run_evidence, evidence})
 
@@ -313,9 +307,7 @@ defmodule Lemieux.Session.Audit do
         )
 
         state
-        |> Core.put_evidence(:current_run, nil)
-        |> Map.put(:aside, nil)
-        |> Input.clear()
+        |> clear_run()
         |> Core.append(
           {:run_evidence,
            %{
@@ -328,6 +320,13 @@ defmodule Lemieux.Session.Audit do
         )
         |> Core.emit({:run_evidence_failed, %{run_id: run.id, reason: reason}})
     end
+  end
+
+  defp clear_run(state) do
+    state
+    |> Core.put_evidence(:current_run, nil)
+    |> Map.put(:aside, nil)
+    |> Input.clear()
   end
 
   @doc "Ensures the current run has a harness snapshot when evidence is enabled."

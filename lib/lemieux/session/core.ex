@@ -86,14 +86,11 @@ defmodule Lemieux.Session.Core do
   @spec back_off_compaction(state :: State.t()) :: State.t()
   def back_off_compaction(state), do: back_off_compaction(state, state.compaction.failures + 1)
 
-  # A summary that left the next request still over the threshold freed
-  # nothing, and the next one would free nothing either: what stays is the
-  # session's own instructions, its tools and a summary, none of which a cut
-  # can shrink. The doubling a failed summary gets would summarise again
-  # three, eight and seventeen requests later — minutes each on a local
-  # model — so this goes straight to the longest wait. A successful summary,
-  # a clear, a model change or a new served window forgets it; a window
-  # stated by a refusal does not (`Catalog.learn_window/2`).
+  # A rebuilt request at or above the threshold skips the shorter waits.
+  # Repeated summaries can cost minutes each on a local model, especially
+  # when instructions and tools alone nearly fill the window.
+  # A successful summary, a clear, a model change or a new served window
+  # resets the wait. A refusal does not (`Catalog.learn_window/2`).
   @doc "Defers another automatic summary after one that freed too little space."
   @spec back_off_ineffective_compaction(state :: State.t()) :: State.t()
   def back_off_ineffective_compaction(state),
@@ -156,16 +153,10 @@ defmodule Lemieux.Session.Core do
     }
   end
 
-  @doc "Appends a transcript entry with the default persistence options."
-  @spec append(state :: State.t(), entry :: {atom(), map(), map() | nil}) :: State.t()
-  def append(state, {type, payload, usage}) do
-    append(state, {type, payload, usage}, [])
-  end
-
   @doc "Persists one ordered entry and updates the session's in-memory history."
   @spec append(state :: State.t(), entry :: {atom(), map(), map() | nil}, opts :: keyword()) ::
           State.t()
-  def append(state, {type, payload, usage}, opts) do
+  def append(state, {type, payload, usage}, opts \\ []) do
     parent = List.first(state.reversed_entries)
 
     entry =

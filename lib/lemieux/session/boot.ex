@@ -132,18 +132,10 @@ defmodule Lemieux.Session.Boot do
     tool_profile = Setup.resolve_tool_profile(opts, recorded)
     subscribers = Subscribers.new(Keyword.get(opts, :subscriber))
 
-    tools =
-      with :ok <- Tool.validate_all(local_tools),
-           tools = Catalog.enabled_tools(local_tools, disabled_tools, tool_profile),
-           :ok <- Tool.validate_all(tools) do
-        {:ok, tools}
-      end
-
-    evidence_artifacts =
-      Setup.validate_evidence_artifacts(Keyword.get(opts, :evidence_artifacts, []))
-
-    with {:ok, tools} <- tools,
-         {:ok, evidence_artifacts} <- evidence_artifacts,
+    with :ok <- Tool.validate_all(local_tools),
+         tools = Catalog.enabled_tools(local_tools, disabled_tools, tool_profile),
+         {:ok, evidence_artifacts} <-
+           Setup.validate_evidence_artifacts(Keyword.get(opts, :evidence_artifacts, [])),
          state = %State{
            id: Keyword.fetch!(opts, :id),
            supervisor: supervisor,
@@ -223,8 +215,7 @@ defmodule Lemieux.Session.Boot do
            deadline_ms: Setup.optional_positive_option(opts, :deadline_ms),
            deadline_at: Setup.deadline_at(Keyword.get(opts, :clock), opts[:deadline_ms]),
            spent_usd: Accounting.measured_spend(entries),
-           # The model's own window, or nil when nobody knows it: a status line
-           # reports this, and `effective_window/1` puts the fallback beside it.
+           # Report an unknown window as nil. Only Window.planning/1 applies the fallback.
            context_window:
              Keyword.get_lazy(opts, :context_window, fn ->
                case Provider.planning_window(Keyword.fetch!(opts, :provider), model) do

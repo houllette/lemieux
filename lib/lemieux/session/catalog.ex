@@ -400,8 +400,6 @@ defmodule Lemieux.Session.Catalog do
   @doc "Normalizes effort names and treats the default as an absent setting."
   @spec normalize_effort(effort :: atom() | String.t()) :: String.t() | nil
   def normalize_effort(nil), do: nil
-  def normalize_effort(:default), do: nil
-  def normalize_effort("default"), do: nil
 
   def normalize_effort(effort) when is_atom(effort),
     do: effort |> Atom.to_string() |> normalize_effort()

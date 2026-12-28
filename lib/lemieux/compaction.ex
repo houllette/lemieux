@@ -103,6 +103,7 @@ defmodule Lemieux.Compaction do
   @behaviour __MODULE__
 
   alias Lemieux.Entry
+  alias Lemieux.Reference
   alias Lemieux.Request
 
   # Below this there is nothing worth the round trip: summarising four entries
@@ -114,8 +115,6 @@ defmodule Lemieux.Compaction do
   # leaves half the window for work before the next one.
   @window_share 0.3
 
-  # The four sections, in the order the summariser is asked for them and the
-  # heading each one is asked for under.
   @sections [
     {:open_work, "Open work"},
     {:dependencies, "Dependencies"},
@@ -310,7 +309,6 @@ defmodule Lemieux.Compaction do
 
     case index do
       nil -> :nothing_to_do
-      0 -> :nothing_to_do
       index -> {:ok, %{elder: Enum.take(entries, index), tail: Enum.drop(entries, index)}}
     end
   end
@@ -318,10 +316,6 @@ defmodule Lemieux.Compaction do
   @impl true
   def plan(_state, entries, opts), do: plan(entries, opts)
 
-  # An explicit target wins; an explicit fraction asks for the count rule; with
-  # neither, a window makes a token target. Half the conversation is the ceiling
-  # because a target larger than what is there keeps everything, and a
-  # compaction that summarised nothing would be paid for on every turn.
   defp plan_mode(opts) do
     case {Keyword.get(opts, :keep_recent_tokens), Keyword.get(opts, :keep),
           Keyword.get(opts, :window)} do
@@ -338,6 +332,8 @@ defmodule Lemieux.Compaction do
 
   defp keep_target(target, _window, _total) when is_integer(target) and target > 0, do: target
 
+  # Without the half-size cap a large window could spend a summary request
+  # cutting only a zero-weight session record before the first user message.
   defp keep_target(nil, window, total) when is_integer(window) and window > 0 do
     max(min(round(window * @window_share), div(total, 2)), 1)
   end
@@ -378,38 +374,22 @@ defmodule Lemieux.Compaction do
   end
 
   defp token_boundary(entries, weights, total, target) do
-    {candidate, _remaining} =
+    {_remaining, boundary} =
       entries
       |> Enum.zip(weights)
       |> Enum.with_index()
-      |> Enum.reduce({nil, total}, fn {{entry, weight}, index}, {candidate, remaining} ->
-        candidate =
-          if candidate == nil and index > 0 and remaining <= target and entry.type == :user,
-            do: index,
-            else: candidate
+      |> Enum.reduce_while({total, nil}, fn {{entry, weight}, index}, {remaining, fallback} ->
+        eligible? = index > 0 and remaining <= target
+        rest = remaining - weight
 
-        {candidate, remaining - weight}
+        cond do
+          eligible? and entry.type == :user -> {:halt, {rest, index}}
+          eligible? and entry.type == :assistant -> {:cont, {rest, fallback || index}}
+          true -> {:cont, {rest, fallback}}
+        end
       end)
 
-    candidate || assistant_boundary(entries, weights, total, target)
-  end
-
-  defp assistant_boundary(entries, weights, total, target) do
-    entries
-    |> Enum.zip(weights)
-    |> Enum.with_index()
-    |> Enum.reduce_while({:remaining, total}, fn {{entry, weight}, index},
-                                                 {:remaining, remaining} ->
-      if index > 0 and remaining <= target and entry.type == :assistant do
-        {:halt, {:boundary, index}}
-      else
-        {:cont, {:remaining, remaining - weight}}
-      end
-    end)
-    |> case do
-      {:boundary, index} -> index
-      _none -> nil
-    end
+    boundary
   end
 
   # Only what a provider sends has weight: a request snapshot holds the whole
@@ -419,23 +399,11 @@ defmodule Lemieux.Compaction do
   defp entry_tokens(entry) do
     entry
     |> Request.message_payload()
-    |> weighed()
+    |> Reference.estimable(@attachment_weight_bytes)
     |> JSON.encode!()
     |> byte_size()
     |> then(&max(div(&1 + 3, 4), 1))
   end
-
-  # A prompt's `@` attachments and a tool result's images share the key and the
-  # shape (`Lemieux.Tool.Attachment`), so one rule weighs both.
-  defp weighed(%{"attachments" => [_ | _] = attachments} = payload),
-    do: Map.put(payload, "attachments", Enum.map(attachments, &weighed_attachment/1))
-
-  defp weighed(payload), do: payload
-
-  defp weighed_attachment(%{"data" => data} = attachment) when is_binary(data),
-    do: Map.put(attachment, "data", String.duplicate("*", @attachment_weight_bytes))
-
-  defp weighed_attachment(attachment), do: attachment
 
   defp shed_media(entries, :all), do: entries
 
@@ -673,9 +641,6 @@ defmodule Lemieux.Compaction do
     end
   end
 
-  # Identity when there is nothing to shed, rather than a rebuilt list that
-  # merely equals the old one: callers compare these lists, and one of them
-  # compares them for equality.
   defp shed(entries, :all), do: entries
 
   defp shed(entries, keep) when is_integer(keep) and keep >= 0 do
@@ -719,11 +684,8 @@ defmodule Lemieux.Compaction do
   defp after_cut(entries, compaction) do
     to = Map.get(compaction.payload, "to")
 
-    # Everything after the compaction entry itself is always sent; the question is
-    # only whether anything *before* it survives. A cut point not on this transcript
-    # keeps nothing before the compaction rather than everything: too large a request
-    # is a clear error, while a conversation with a hole in the middle is one the
-    # model answers confidently and wrong.
+    # Only a known cut before the compaction can retain earlier entries.
+    # Otherwise the transcript resumes with the first entry after it.
     index = Enum.find_index(entries, &(&1.id == compaction.id))
     tail = Enum.drop(entries, index + 1)
 

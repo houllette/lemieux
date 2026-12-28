@@ -501,15 +501,8 @@ defmodule Lemieux.Session.Accounting do
   @doc "Settles a provider request and clears the pending charge."
   @spec account_usage(state :: State.t(), usage :: map()) :: State.t()
   def account_usage(state, usage) do
-    state = settle_request(state, usage)
-
-    spent =
-      case {state.spent_usd, Usage.cost_usd(usage)} do
-        {spent, cost} when is_number(spent) and is_number(cost) -> spent + cost
-        _unknown -> nil
-      end
-
-    %{state | spent_usd: spent, request_cost_pending?: false}
+    state = account_external_usage(state, usage)
+    %{state | request_cost_pending?: false}
   end
 
   @doc "Settles the tool reservation against its outcome and reported cost."
@@ -523,8 +516,11 @@ defmodule Lemieux.Session.Accounting do
         {lease, estimate} ->
           settle_reserved_tool(state, lease, estimate, actual, result)
 
+        nil when is_map_key(result, :cost) ->
+          {apply_direct_tool_cost(state, actual), result}
+
         nil ->
-          {account_unreserved_tool_cost(state, result), result}
+          {state, result}
       end
 
     state =
@@ -560,13 +556,6 @@ defmodule Lemieux.Session.Accounting do
   end
 
   defp apply_direct_tool_cost(state, _unknown), do: %{state | spent_usd: nil}
-
-  defp account_unreserved_tool_cost(state, %{cost: %{"usd" => cost}})
-       when is_number(cost) and cost >= 0,
-       do: apply_direct_tool_cost(state, cost)
-
-  defp account_unreserved_tool_cost(state, %{cost: _unknown}), do: %{state | spent_usd: nil}
-  defp account_unreserved_tool_cost(state, _result), do: state
 
   @doc "Accounts for a summary request or records its missing usage after a crash."
   @spec account_compaction(state :: State.t(), result :: {term(), term()}) :: State.t()

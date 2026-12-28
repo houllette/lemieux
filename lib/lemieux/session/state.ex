@@ -17,8 +17,8 @@ defmodule Lemieux.Session.State.Compaction do
   # options, or nil. `failures` and `retry_at` are the backoff that replaced a
   # flag which turned threshold compaction off for good after one failure:
   # `retry_at` is the request count before which the threshold is not tried.
-  # `verify_room?` is set by an automatic compaction and settled by the
-  # request built after it, which says whether the summary made any room.
+  # `verify_room?` checks the next request after automatic compaction
+  # against the threshold, even if the summary reduced its size.
   # Only one compaction can retry an overflow per prompt. A tail that still
   # exceeds the window must not start an unbounded series of paid requests.
   defstruct strategy: nil,
@@ -145,15 +145,11 @@ defmodule Lemieux.Session.State do
   # or misspelling a field visible to the compiler instead of silently growing
   # an anonymous map.
   #
-  # Three concerns that travel together live under their own structs rather than
-  # flat among sixty fields. Each is a separable opinion — how the elder
-  # conversation is summarised, how a wave of tool calls is run and remembered,
-  # what evidence a run leaves — and grouping them is what lets a later lift of
-  # one behind a seam touch one field instead of eight scattered ones. Nothing
-  # about ownership changes: the session process still writes all of it. They
-  # are defined above rather than nested so this body can use them as struct
-  # literals, which a module cannot do with one it is still defining.
-  # A few groups below are flat rather than structs, and say so here:
+  # Group compaction, tool waves and evidence so each policy can evolve
+  # behind one field. The three modules must already exist to use their
+  # struct literals here.
+  #
+  # Some related fields stay flat:
   #
   #   * `clock` is where the session's timers and deadlines come from —
   #     `Lemieux.Clock`; nil is the real one.

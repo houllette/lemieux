@@ -108,15 +108,22 @@ defmodule Lemieux.Session.Recovery do
   # retry: there is nothing left to close.
   def close(%{provider_retry: %{}} = state, _result), do: state
 
-  def close(state, {:error, reason}) do
+  def close(state, {:error, reason}), do: provider_failure(state, reason, :closed)
+  def close(state, result), do: fold(state, {:error, close_reason(result)})
+
+  @doc "Accounts for a failed provider attempt and decides how to recover."
+  @spec provider_failure(state :: State.t(), reason :: term(), phase :: :stream | :closed) ::
+          State.t()
+  def provider_failure(state, reason, phase) do
     state = state |> Catalog.learn_window(reason) |> Accounting.account_missing_usage()
 
     cond do
       recoverable_context_error?(state, reason) ->
-        begin_context_recovery(
-          Core.put_compaction(state, :context_recovery_attempted?, true),
-          reason
-        )
+        state = Core.put_compaction(state, :context_recovery_attempted?, true)
+        # A stream error can precede task exit. Wait for close/2 before starting compaction.
+        if phase == :stream,
+          do: Core.put_compaction(state, :context_recovery_reason, reason),
+          else: begin_context_recovery(state, reason)
 
       retryable_now?(state, reason) ->
         begin_provider_retry(state, reason)
@@ -125,8 +132,6 @@ defmodule Lemieux.Session.Recovery do
         fold(state, {:error, stop_error(state, reason)})
     end
   end
-
-  def close(state, result), do: fold(state, {:error, close_reason(result)})
 
   defp close_reason(:ok), do: :incomplete_stream
   defp close_reason(other), do: {:unexpected_provider_return, other}
@@ -310,10 +315,9 @@ defmodule Lemieux.Session.Recovery do
 
   defp checkpoint_partial(state), do: state
 
-  # What the provider asked for, when it said; otherwise a backoff that
-  # doubles — 2, 4, 8, 16, 32 seconds — so six attempts ride out a couple of
-  # minutes of an overloaded provider, long enough for it to come back, while
-  # a blip costs a few seconds.
+  # Honor a provider delay hint up to the cap. Otherwise the six default retries
+  # wait 2, 4, 8, 16, 32 and 60 seconds, enough for a brief outage to clear
+  # without making a transient blip expensive.
   defp retry_delay(policy, reason, attempt) do
     (ProviderError.retry_after_ms(reason) ||
        policy.base_delay_ms * Integer.pow(2, attempt - 1))

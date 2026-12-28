@@ -17,15 +17,7 @@ defmodule Lemieux.Session.Instrumentation do
   def finish_prompt_telemetry(%{prompt_started_at: nil} = state, _stop_reason), do: state
 
   def finish_prompt_telemetry(state, stop_reason) do
-    Telemetry.stop(
-      [:session, :prompt],
-      state.prompt_started_at,
-      telemetry_metadata(state, %{
-        stop_reason: telemetry_stop_reason(stop_reason),
-        outcome: prompt_outcome(stop_reason)
-      })
-    )
-
+    report_stop(state, [:session, :prompt], state.prompt_started_at, stop_reason)
     %{state | prompt_started_at: nil}
   end
 
@@ -34,16 +26,19 @@ defmodule Lemieux.Session.Instrumentation do
   def finish_turn_telemetry(%{turn_started_at: nil} = state, _stop_reason), do: state
 
   def finish_turn_telemetry(state, stop_reason) do
+    report_stop(state, [:turn], state.turn_started_at, stop_reason)
+    %{state | turn_started_at: nil}
+  end
+
+  defp report_stop(state, event, started_at, stop_reason) do
     Telemetry.stop(
-      [:turn],
-      state.turn_started_at,
+      event,
+      started_at,
       telemetry_metadata(state, %{
         stop_reason: telemetry_stop_reason(stop_reason),
         outcome: prompt_outcome(stop_reason)
       })
     )
-
-    %{state | turn_started_at: nil}
   end
 
   defp prompt_outcome(:error), do: :error

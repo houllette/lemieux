@@ -766,20 +766,22 @@ defmodule Lemieux.Reference do
   refuses to send a request it could comfortably afford, and the failure looks
   like a stuck agent rather than like a bad estimate.
 
-  So attachment bytes are swapped for a stand-in of the length those bytes
-  will actually cost. It is a flat figure because the real one is a function
-  of the image's pixel dimensions, and finding those means decoding it.
+  The default stand-in assumes one token per byte. Estimators that count
+  several bytes per token can scale `bytes` accordingly. A fixed weight
+  avoids decoding each image to find its pixel dimensions.
   """
-  @spec estimable(payload :: map()) :: map()
-  def estimable(%{"attachments" => [_ | _] = attachments} = payload),
-    do: Map.put(payload, "attachments", Enum.map(attachments, &lightened/1))
+  @spec estimable(payload :: map(), bytes :: non_neg_integer()) :: map()
+  def estimable(payload, bytes \\ @image_tokens)
 
-  def estimable(payload), do: payload
+  def estimable(%{"attachments" => [_ | _] = attachments} = payload, bytes),
+    do: Map.put(payload, "attachments", Enum.map(attachments, &lightened(&1, bytes)))
 
-  defp lightened(%{"data" => data} = attachment) when is_binary(data),
-    do: Map.put(attachment, "data", String.duplicate("*", @image_tokens))
+  def estimable(payload, _bytes), do: payload
 
-  defp lightened(attachment), do: attachment
+  defp lightened(%{"data" => data} = attachment, bytes) when is_binary(data),
+    do: Map.put(attachment, "data", String.duplicate("*", bytes))
+
+  defp lightened(attachment, _bytes), do: attachment
 
   defp unreadable(:enoent), do: "no such file"
   defp unreadable(:eisdir), do: "is a directory"

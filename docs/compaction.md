@@ -88,10 +88,9 @@ The session reports the window through three events:
   over the compaction threshold, threshold compaction is not tried: no
   summary could get under it.
 - `{:compaction_ineffective, %{input_tokens:, threshold:, window:, retry_in:}}`:
-  the request built right after an automatic compaction was still over the
-  threshold, so the summary made no room. The threshold is not tried again
-  for `retry_in` requests (32). Explicit compaction still works, and a new
-  window or model starts over.
+  the rebuilt request still met or exceeded the threshold after automatic
+  compaction. Threshold checks pause for `retry_in` requests (32). Explicit
+  compaction still works. A new served window or model resets the wait.
 
 `lmx` reports all three: the terminal UI as notices, `lmx run` as lines on
 standard error (`--output-format stream-json` as `notice` events). A local

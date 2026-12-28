@@ -275,14 +275,12 @@ defmodule Lemieux.CompactionTest do
     end
 
     test "a compaction naming a cut point that is not there sends everything after it" do
-      # Defensive rather than expected: a transcript edited by hand, or written
-      # by a host with its own idea of ids. Sending too much is a request that
-      # may be too large; sending too little is a conversation with a hole in
-      # it, and the model cannot tell.
+      # A hand-edited transcript or a host with its own IDs can name an unknown cut.
       entries = turns(2)
       compaction = entry(:compaction, %{"summary" => "s", "to" => "no-such-entry"})
+      later = entry(:user, %{"text" => "continue"})
 
-      assert Compaction.applied(entries ++ [compaction]) == []
+      assert Compaction.applied(entries ++ [compaction, later]) == [later]
     end
   end
 

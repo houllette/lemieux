@@ -3,10 +3,10 @@ defmodule Lemieux.Session.CycleReview do
 
   alias Lemieux.JobBudget
   alias Lemieux.Progress
-  alias Lemieux.Session.Compacting
   alias Lemieux.Session.Core
   alias Lemieux.Session.Document
   alias Lemieux.Session.DocumentRequest
+  alias Lemieux.Session.Requests
   alias Lemieux.Session.ToolWave
   alias Lemieux.Tool
 
@@ -21,7 +21,7 @@ defmodule Lemieux.Session.CycleReview do
   @spec check(state :: map(), message :: String.t()) :: map()
   def check(%{wave: %{review_until: until}} = state, message) when is_integer(until) do
     if state.turns_taken < until,
-      do: Compacting.continue(state),
+      do: Requests.start_turn(state),
       else: stop(state, message, "limit", "The repeated calls continued after review.")
   end
 
@@ -128,7 +128,7 @@ defmodule Lemieux.Session.CycleReview do
          {:ok, %{value: %{"decision" => "continue", "until_turn" => until}}},
          _message
        ) do
-    state |> Core.put_wave(:review_until, until) |> Compacting.continue()
+    state |> Core.put_wave(:review_until, until) |> Requests.start_turn()
   end
 
   defp resume(state, {:ok, %{value: record}}, message),

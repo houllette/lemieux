@@ -4,6 +4,26 @@ defmodule Lemieux.Session.Diagnostics do
   alias Lemieux.Session.Core
   alias Lemieux.Session.State
 
+  @doc "Records an internal worker crash in the transcript."
+  @spec record_crash(
+          state :: State.t(),
+          component :: String.t(),
+          message :: String.t(),
+          reason :: term()
+        ) :: State.t()
+  def record_crash(state, component, message, reason) do
+    if Diagnostic.internal_crash?(reason) do
+      diagnostic = Diagnostic.new(component, message, reason)
+
+      Core.append(
+        state,
+        {:error, %{"reason" => diagnostic["message"], "diagnostic" => diagnostic}, nil}
+      )
+    else
+      state
+    end
+  end
+
   @doc "Classifies a persisted diagnostic for the current run."
   @spec observe(state :: State.t(), entry :: Lemieux.Entry.t()) :: State.t()
   def observe(state, entry) do
