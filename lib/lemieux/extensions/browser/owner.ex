@@ -131,8 +131,9 @@ defmodule Lemieux.Extensions.Browser.Owner do
   def handle_call({op, _, _}, _, %{steps: 0} = state) when op != "browser_close",
     do: {:reply, {:error, "browser step budget exhausted"}, stop_worker(state)}
 
-  def handle_call({op, _, _}, _, %{task: task} = state)
-      when op in ["browser_open", "web_fetch_render"] and not is_nil(task),
+  def handle_call({op, _, _}, _, %{task: task, config: config} = state)
+      when not is_nil(task) and
+             (op == "web_fetch_render" or (op == "browser_open" and config.origins != :public)),
       do: {:reply, {:error, "close the existing browser before opening another"}, state}
 
   def handle_call({op, _, _}, _, %{task: nil} = state)

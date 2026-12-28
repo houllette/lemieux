@@ -29,8 +29,9 @@ defmodule Lemieux.ConfigurationTest do
   @moduletag :tmp_dir
 
   # lmx's catalog for a new session: the library's four, the search tools
-  # beside `read`, and the plan tool (`Lemieux.CLI.Runtime`).
-  @lmx_tools ~w(read grep glob write edit bash todo)
+  # beside `read`, the plan tool and configured public browser tools.
+  @lmx_tools ~w(read grep glob write edit bash todo browser_open browser_snapshot browser_act
+                browser_wait browser_screenshot browser_verify browser_close)
   @lmx_catalog [
     Lemieux.Tools.Read,
     Lemieux.Tools.Grep,
@@ -231,7 +232,14 @@ defmodule Lemieux.ConfigurationTest do
 
     test "--no-delegate leaves lmx's catalog without the scout", context do
       tools = configured(context, ["--no-delegate"])
-      assert Enum.map(tools, &without_tracking/1) == @lmx_catalog
+      {modules, browser} = Enum.split(tools, length(@lmx_catalog))
+      assert Enum.map(modules, &without_tracking/1) == @lmx_catalog
+      assert Enum.map(tools, &Lemieux.Tool.name/1) == @lmx_tools
+
+      for action <- browser do
+        assert %Lemieux.Extensions.Browser.Actions{config: %{origins: :public, engine: :blood}} =
+                 action
+      end
 
       assert %Lemieux.Tool.Override{tool: Tools.Bash, digest: "lemieux-native-background-v2"} =
                Enum.find(tools, &(Lemieux.Tool.name(&1) == "bash"))

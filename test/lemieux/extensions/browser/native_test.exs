@@ -72,6 +72,7 @@ defmodule Lemieux.Extensions.Browser.NativeTest do
           <!doctype html><meta charset="UTF-8"><title>Orders</title>
           <style>@media(min-width: 500px) { a { display:none } }</style>
           <a href="/guide">Read guide</a><button disabled>Unavailable</button>
+          <a href="https://example.org/">Outside</a>
           """)
 
         _, "/guide", _, _ ->
@@ -293,6 +294,18 @@ defmodule Lemieux.Extensions.Browser.NativeTest do
 
     ok(c, "act", control(c, "click", "Dismiss"))
     ok(c, "verify", %{"text" => "Ticket reserved", "control" => "Purchase"})
+    ok(c, "close")
+  end
+
+  test "a visible link exposes a reusable absolute URL only inside the current scope", c do
+    opts = Keyword.put(c.opts, :viewport, {375, 800})
+    {:ok, harness} = Harness.assemble(Harness.new(tools: []), [{Browser, opts}])
+    c = %{c | tools: harness.tools}
+    result = ok(c, "open", %{"url" => c.origin <> "/narrow"})
+    actions = result.structured_content["actions"]
+    assert Enum.find(actions, &(&1["label"] == "Read guide"))["href"] == c.origin <> "/guide"
+    assert outside = Enum.find(actions, &(&1["label"] == "Outside"))
+    refute Map.has_key?(outside, "href")
     ok(c, "close")
   end
 

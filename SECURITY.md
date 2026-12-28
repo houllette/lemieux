@@ -121,18 +121,21 @@ Your settings are in `~/.lmx/config.json` (see
 
 ### Runs without asking
 
-The default `lmx` permission policy is `auto`: workspace file edits run
-automatically and commands run automatically only within an available OS
-sandbox. Without one, commands require approval. MCP, web, browser and eval capabilities
-ask either way; unattended calls that would ask are denied. The startup banner
-reports the actual mode and sandbox. `full_auto` or `off` is an explicit choice
-to bypass approvals; an explicit sandbox request still must succeed.
+The default `lmx` permission policy is `auto`. Workspace file edits run
+automatically. Commands require approval outside an OS sandbox. A fresh
+public browser can navigate, scroll, render and capture evidence without
+asking. Browser clicks, form input, loopback apps, custom drivers, MCP, web
+search, HTTP fetch and eval still ask. Unattended calls that would ask are
+denied by default. The startup banner reports the actual mode and sandbox.
+`full_auto` or `off` explicitly bypasses approvals. An explicit sandbox
+request still must succeed.
 
 A session starts with these tools: `read`, `write`, `edit` (`apply_patch` in
 its place for GPT-5-family models), `bash`, `grep`, `glob`, `todo`, `skill`
 (loads the Agent Skills `lmx` found) and `delegate` (a read-only repository
-scout), plus `ask_user` in the terminal UI. Web search and page fetch join
-them when a Brave key is set, `elixir` with `--elixir`, and MCP tools from the
+scout), plus the [browser tools](docs/browser.md) and `ask_user` in the
+terminal UI. Web search and page fetch join them when a Brave key is set,
+`elixir` with `--elixir`, and MCP tools from the
 servers you configured or trusted.
 
 **`bash` runs as your operating-system user.** An available OS sandbox is
@@ -220,17 +223,23 @@ and `--config none` without `LMX_HOME` does not run it.
 - **Brave Search** receives the agent's search queries when a Brave key is set
   (`BRAVE_SEARCH_API_KEY`). Page fetch then reaches the pages the model asks
   for, and refuses loopback, private and link-local addresses.
-- **[Browser verification](docs/browser.md)** runs scripts in a fresh local
-  browser when authorized. The app can send requests to permitted origins
-  even with input off. The CLI browser runs alongside the automatic command
-  sandbox. Use trusted test apps and separate network isolation where needed.
-  Page data and tool arguments can reach the model. Verification saves
-  screenshots locally. `browser_screenshot` additionally requests an image
-  attachment. Avoid credentials, production data and irreversible actions.
+- **[Public browsing](docs/browser.md)** can send URLs, including query
+  strings, to public sites without a prompt. Pages can run scripts, load
+  third-party resources, redirect and open sockets even with input off. The
+  CLI browser uses a fresh profile alongside the automatic command sandbox.
+  Restrict it with exact `--browser-origin` entries or disable it with
+  `--browser none`. Local apps require explicit origins. Use separate
+  network isolation where needed. Page data and tool arguments can reach
+  the model. Verification saves screenshots locally. `browser_screenshot`
+  additionally requests an image attachment. Keep credentials, private
+  repository data and personal information out of page URLs and inputs.
 - **MCP servers** you configured, installed with a plugin, or trusted from a
   repository's `.mcp.json` receive the calls the model makes to them.
-- **GitHub** receives the installed binary's update checks (see
-  [Updates](#updates)).
+- **GitHub** receives the installed binary's [update checks](#updates).
+  On supported platforms the CLI also downloads the pinned Blood release
+  and notices if missing on first authorized browser use. It verifies
+  SHA-256 digests before installation and checks the executable on every
+  launch. `--no-browser-install` prevents this automatic download.
 - **A local Ollama daemon** (`http://localhost:11434`, or the base URL you
   set for an `ollama:` model) is asked which models it serves each time the
   terminal UI starts, whatever provider you use, to fill `/model` and
@@ -400,8 +409,8 @@ and `--config none` without `LMX_HOME` does not run it.
 ### Opt-ins
 
 - **Permissions** (`--permission-mode MODE` or `"permissions": {"mode":
-  ...}`): `ask`, `accept_edits`, `auto` (inside a sandbox, commands and file
-  edits run unasked; without one it is `accept_edits`), `full_auto` or
+  ...}`) support `ask`, `accept_edits`, `auto` (workspace edits, public
+  browsing and sandboxed commands run automatically), `full_auto` or
   `read_only`, with Claude Code-style `allow`, `deny` and `ask` rules; deny
   always wins. The post-edit check is asked about like any `bash` call. In
   `lmx run` nobody can answer, so a call that would ask is refused. See
@@ -515,7 +524,7 @@ details.
 | `STATE/permissions/DIGEST.json` | "Always allow" answers, per repository |
 | `STATE/capture/PROJECT_DIGEST/` | Bounded workspace inputs and failure/recovery drafts, private source content; defaults retain at most 128 records for 30 days. `"capture": false` disables future capture. `lmx learning forget` removes this workspace's retained captures and prevents earlier prompts from being recaptured by late delivery |
 | `STATE/learning/PROJECT_DIGEST/` | Scoped unconfirmed lessons, exposure/undo receipts and optional refinement archives. `lmx learning off` stops reuse but keeps content; `forget` prunes recalled lesson text and active applications while preserving tombstones, exposure and accounting history. Transcripts and experimental refinement archives can still contain source; inspect before separately archiving or deleting them |
-| `~/.lmx/browsers/` | Pinned executable and notices from an explicit `lmx browser install blood` |
+| `~/.lmx/browsers/` | Pinned executable and notices installed on first authorized use or by `lmx browser install blood` |
 | `~/.lmx/browser-evidence/` | Private verification screenshots and JSON traces, retained until removed |
 | `~/.lmx/mcp-credentials.json` | MCP OAuth tokens (mode 0600), unless `--credentials` or `LMX_CREDENTIALS` names another file. The first time `lmx` uses it, it moves in the tokens from the library's default file, `~/.lemieux/credentials.json` |
 | `STATE/logs/lmx.log` | Log lines, errors only unless `LMX_LOG_LEVEL` says otherwise (directory 0700; rotated at 1 MB, three old files kept). Setting `LMX_LOG_LEVEL` also copies them to standard error, never over the terminal UI's screen. At `warning` and below, failed requests can log provider response headers, cookies included |

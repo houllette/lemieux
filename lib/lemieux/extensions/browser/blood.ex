@@ -17,7 +17,7 @@ defmodule Lemieux.Extensions.Browser.Blood do
           {:ok, map(), String.t()} | {:error, term()}
   def start(binary, config, context, _addresses) do
     {width, height} = config.viewport
-    origins = Enum.flat_map(config.origins, &["--allow-origin", &1])
+    origins = origin_flags(config.origins)
     private = if Policy.local?(config.origins), do: ["--allow-private-networks"], else: []
 
     args =
@@ -45,6 +45,11 @@ defmodule Lemieux.Extensions.Browser.Blood do
       _ -> {:error, :blood_unavailable}
     end
   end
+
+  # Omitting --allow-origin accepts public redirects, CDNs and sockets.
+  # Blood's private-network and local-file restrictions remain enabled.
+  defp origin_flags(:public), do: []
+  defp origin_flags(origins), do: Enum.flat_map(origins, &["--allow-origin", &1])
 
   @doc "Navigates through the engine's origin policy with the configured operation timeout."
   @spec navigate(handle :: map(), url :: String.t()) :: :ok | {:error, term()}

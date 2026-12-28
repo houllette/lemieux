@@ -9,10 +9,12 @@ API.
 
 ## Unreleased
 
-- Add [browser verification](docs/browser.md) with Blood by default and
-  optional Chromium. Run bounded checks without a model, save screenshots
-  and traces, or authorize browser tools and post-edit checks. Existing
-  sessions require no migration. Browser access and downloads are opt-in.
+- Equip standard `lmx` sessions with [public browsing and app verification](docs/browser.md).
+  Blood installs on first authorized use. Chromium is optional. Use
+  `--browser-origin` to restrict sites, `--no-browser-install` to prevent
+  downloads or `--browser none` to disable browsing. Run bounded checks
+  without a model and save screenshots and traces. Existing sessions
+  require no migration.
 - Keep line breaks in questionnaire answers while showing a single-line
   review preview. Clear pending Tasks confirmations on disconnect and
   ignore late replies from that session.

@@ -21,7 +21,7 @@ defmodule Lemieux.Extensions.Browser.Observation do
          "url" => url,
          "title" => clean(title, 300),
          "text" => clean(text, 6000),
-         "actions" => Enum.map(actions, &control/1),
+         "actions" => Enum.map(actions, &control(&1, state.config.origins)),
          "actions_truncated" => incomplete,
          "truncated" => incomplete or page["truncated"] == true or String.length(text) > 6000
        }}
@@ -42,14 +42,21 @@ defmodule Lemieux.Extensions.Browser.Observation do
 
   defp valid_action?(_other, _nonce), do: false
 
-  defp control(action) do
+  defp control(action, origins) do
     action
     |> Map.take(~w(ref operation label))
+    |> link(action, origins)
     |> Map.update!("label", &clean(&1, 500))
     |> Map.merge(
       Map.filter(Map.take(action, ~w(checked expanded)), fn {_, value} -> is_boolean(value) end)
     )
   end
+
+  defp link(control, %{"operation" => "click", "href" => href}, origins) do
+    if Policy.allow(origins, href) == :ok, do: Map.put(control, "href", href), else: control
+  end
+
+  defp link(control, _, _origins), do: control
 
   defp clean(value, cap), do: value |> Tool.sanitize_web() |> String.slice(0, cap)
 

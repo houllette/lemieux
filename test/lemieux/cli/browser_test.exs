@@ -7,6 +7,7 @@ defmodule Lemieux.CLI.BrowserTest do
   alias Lemieux.CLI.Browser.Settings
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
+  alias Lemieux.Extensions.Browser.Local
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store.JSONL
   alias Lemieux.Tool
@@ -22,13 +23,61 @@ defmodule Lemieux.CLI.BrowserTest do
     ["--config", path]
   end
 
-  test "no browser by default, explicit grants compose with coding tools and status", %{
+  test "public Blood is ready for a standard session without flags or a download at startup", c do
+    host = [provider: Scripted.new([]), cwd: c.tmp_dir, state_dir: c.tmp_dir]
+    assert {:ok, plain} = Options.parse(~w(--config none --no-delegate))
+    assert {:ok, prepared} = Runtime.prepare(plain, host)
+    assert {:ok, action} = Tool.fetch(prepared.harness.tools, "browser_act")
+    assert action.config.origins == :public
+    assert action.config.input and action.config.render
+    assert action.config.engine == :blood
+    assert prepared.harness.max_requests == nil
+
+    if Install.target() do
+      assert is_function(action.config.provision, 0)
+      assert {:ok, asset} = Install.asset(c.tmp_dir)
+      assert action.config.executable == asset.executable
+      assert action.config.sha256 == asset.sha256
+      refute File.exists?(Path.join(c.tmp_dir, "browsers"))
+    end
+
+    assert {:ok, tools} = Runtime.standard_tools(plain, host)
+    assert {:ok, _} = Tool.fetch(tools, "browser_open")
+
+    for args <- [
+          ~w(--no-browser-input --no-browser-render --no-browser-install),
+          ~w(--browser chromium --no-browser-input --no-browser-render)
+        ] do
+      assert {:ok, parsed} = Options.parse(~w(--config none) ++ args)
+      assert {:ok, limited} = Runtime.prepare(parsed, host)
+      assert {:ok, open} = Tool.fetch(limited.harness.tools, "browser_open")
+      assert open.config.origins == :public
+      refute open.config.render
+      refute open.config.provision
+      assert :error = Tool.fetch(limited.harness.tools, "browser_act")
+    end
+  end
+
+  test "disabled or reduced catalogs never acquire a default browser", c do
+    host = [provider: Scripted.new([]), cwd: c.tmp_dir]
+    assert {:ok, plain} = Options.parse(~w(--config none))
+    assert {:ok, tools} = Runtime.standard_tools(plain, Keyword.put(host, :tools, []))
+    assert :error = Tool.fetch(tools, "browser_open")
+
+    for flags <- [
+          ~w(--config none --browser none),
+          config(c.tmp_dir, %{"disabled_extensions" => ["browser"]})
+        ] do
+      assert {:ok, options} = Options.parse(flags)
+      assert {:ok, tools} = Runtime.standard_tools(options, host)
+      assert :error = Tool.fetch(tools, "browser_open")
+    end
+  end
+
+  test "explicit grants compose with coding tools and status", %{
     tmp_dir: dir
   } do
     host = [provider: Scripted.new([]), cwd: dir]
-    {:ok, plain} = Options.parse(~w(--config none))
-    assert {:ok, tools} = Runtime.standard_tools(plain, host)
-    assert :error = Tool.fetch(tools, "browser_open")
     flags = ~w(--config none) ++ @flags ++ ~w(--browser-input --browser-executable /missing/blood)
     assert {:ok, parsed} = Options.parse(flags, command: :run)
     assert {:ok, tools} = Runtime.standard_tools(parsed, host)
@@ -41,6 +90,131 @@ defmodule Lemieux.CLI.BrowserTest do
     assert output =~ "blood executable missing"
     assert {:ok, selected} = Options.parse(flags ++ ["--browser", "chromium"])
     assert Settings.options(selected)[:engine] == :chromium
+  end
+
+  test "a disabled session stays disabled when resumed with restrictive flags", c do
+    host = [
+      provider: Scripted.new([]),
+      supervisor: SessionFixtures.new_runtime(),
+      store: JSONL.new(c.tmp_dir),
+      cwd: c.tmp_dir
+    ]
+
+    flags = ~w(--config none --no-delegate)
+    assert {:ok, disabled} = Options.parse(flags ++ ~w(--browser none))
+    assert {:ok, session} = Runtime.start_session(disabled, host)
+    id = SessionFixtures.stop_and_return_id(session)
+    resume = flags ++ ["--resume", id]
+
+    for extra <- [[], ~w(--no-browser-install), ~w(--no-browser-input)] do
+      assert {:ok, options} = Options.parse(resume ++ extra)
+      assert {:ok, prepared} = Runtime.prepare(options, host)
+      assert :error = Tool.fetch(prepared.harness.tools, "browser_open")
+    end
+
+    assert {:ok, enabled} = Options.parse(resume ++ ~w(--browser blood))
+    assert {:ok, again} = Runtime.prepare(enabled, host)
+    assert {:ok, _} = Tool.fetch(again.harness.tools, "browser_open")
+  end
+
+  test "a public status query and a denied public check never install Blood", c do
+    flags = config(c.tmp_dir, %{"permissions" => %{"deny" => ["browser_open"]}})
+    assert {:ok, options} = Options.parse(flags)
+    state = options.host.state_dir
+
+    if Install.target() && state == c.tmp_dir do
+      report =
+        capture_io(fn -> assert :ok = CLI.run(["browser", "status", "--json"] ++ flags) end)
+
+      assert %{
+               "enabled" => true,
+               "auto_install" => true,
+               "integrity" => "missing",
+               "origins" => "public"
+             } = JSON.decode!(report)
+
+      host = [provider: Scripted.new([]), cwd: c.tmp_dir]
+      output = capture_io(fn -> assert :ok = CLI.run(["status" | flags], host) end)
+      assert output =~ "installs on first use"
+      assert output =~ "public web"
+
+      path = Path.join(c.tmp_dir, "plan.json")
+
+      File.write!(
+        path,
+        JSON.encode!(%{
+          "schema_version" => 1,
+          "url" => "https://example.org/",
+          "steps" => [%{"action" => "verify", "text" => "Home"}]
+        })
+      )
+
+      result =
+        capture_io(fn ->
+          assert {:error, 1} =
+                   CLI.run(["browser", "verify", path] ++ flags,
+                     supervisor: SessionFixtures.new_runtime()
+                   )
+        end)
+
+      assert JSON.decode!(result)["status"] == "denied"
+      refute File.exists?(Path.join(c.tmp_dir, "browsers"))
+    end
+  end
+
+  test "disabling the browser preserves the selected engine in offline status", c do
+    flags = config(c.tmp_dir, %{"browser" => %{"engine" => "chromium"}})
+
+    status =
+      capture_io(fn ->
+        assert :ok = CLI.run(~w(browser status --json --browser none) ++ flags)
+      end)
+
+    assert %{
+             "enabled" => false,
+             "engine" => "chromium",
+             "input" => false,
+             "render" => false,
+             "auto_install" => false
+           } = JSON.decode!(status)
+  end
+
+  test "a CLI without managed storage never takes an unpinned Blood from PATH", c do
+    assert {:ok, plain} = Options.parse(~w(--config none))
+    host = [provider: Scripted.new([]), cwd: c.tmp_dir, state_dir: nil]
+    assert {:ok, tools} = Runtime.standard_tools(plain, host)
+    assert {:ok, open} = Tool.fetch(tools, "browser_open")
+    assert open.config.executable == :unavailable
+    refute open.config.provision
+
+    assert {:error, :missing_executable} =
+             Local.resolve(:blood, open.config.executable, nil)
+  end
+
+  test "a default session keeps public browsing on resume and obeys a new opt-out", c do
+    host = [
+      provider: Scripted.new([]),
+      supervisor: SessionFixtures.new_runtime(),
+      store: JSONL.new(c.tmp_dir),
+      cwd: c.tmp_dir
+    ]
+
+    # No recording wrapper should be necessary for catalog continuity.
+    flags =
+      config(c.tmp_dir, %{"disabled_extensions" => ~w(checkpoints watches capture agent_memory)}) ++
+        ~w(--no-delegate --agent-memory off)
+
+    assert {:ok, options} = Options.parse(flags)
+    assert {:ok, session} = Runtime.start_session(options, host)
+    id = SessionFixtures.stop_and_return_id(session)
+    resume = flags ++ ["--resume", id]
+    assert {:ok, options} = Options.parse(resume)
+    assert {:ok, resumed} = Runtime.prepare(options, host)
+    assert {:ok, open} = Tool.fetch(resumed.harness.tools, "browser_open")
+    assert open.config.origins == :public
+    assert {:ok, options} = Options.parse(resume ++ ~w(--browser none))
+    assert {:ok, off} = Runtime.prepare(options, host)
+    assert :error = Tool.fetch(off.harness.tools, "browser_open")
   end
 
   test "a resumed session rebuilds authority from current grants and cannot inherit input", c do
@@ -73,6 +247,49 @@ defmodule Lemieux.CLI.BrowserTest do
     assert {:ok, _} = Tool.fetch(read.harness.tools, "browser_open")
     assert :error = Tool.fetch(read.harness.tools, "browser_act")
     assert read.harness.max_requests == 10
+  end
+
+  test "unattended public opens get to the local engine only when permitted", c do
+    supervisor = SessionFixtures.new_runtime()
+
+    for {args, denied?} <- [
+          {~w(--config none), false},
+          {~w(--config none --browser-origin https://example.org), false},
+          {~w(--config none --permission-mode ask), true},
+          {~w(--config none --permission-mode read_only), true},
+          {config(c.tmp_dir, %{"capture" => false, "permissions" => %{"ask" => ["browser_open"]}}),
+           true}
+        ] do
+      script = [
+        Scripted.tool_call("open", "browser_open", %{"url" => "https://example.org/"}),
+        Scripted.complete("done")
+      ]
+
+      host = [
+        supervisor: supervisor,
+        store: JSONL.new(c.tmp_dir),
+        provider: Scripted.new(script),
+        cwd: c.tmp_dir
+      ]
+
+      assert {:ok, options} =
+               Options.parse(
+                 args ++ ~w(--no-delegate --browser-executable /missing/blood),
+                 command: :run
+               )
+
+      assert {:ok, session} = Runtime.start_session(options, host)
+      assert :stop = SessionFixtures.prompt_and_wait(session, "Inspect")
+      result = SessionFixtures.tool_result(host[:provider])
+
+      if denied? do
+        assert result["outcome"] == "denied"
+      else
+        assert result["output"] =~ "browser executable unavailable"
+      end
+
+      GenServer.stop(session)
+    end
   end
 
   test "ordinary agent sessions get no unattended allow from a direct origin flag", c do
@@ -149,6 +366,27 @@ defmodule Lemieux.CLI.BrowserTest do
     assert message =~ "browser"
   end
 
+  test "personal settings can narrow the public default without naming origins", c do
+    settings = %{"input" => false, "render" => false, "auto_install" => false, "max_steps" => 9}
+    assert {:ok, options} = Options.parse(config(c.tmp_dir, %{"browser" => settings}))
+    assert Settings.enabled?(options)
+    opts = Settings.options(options)
+    assert opts[:origins] == :public
+    assert opts[:max_steps] == 9
+    refute opts[:input]
+    refute opts[:render]
+    refute opts[:provision]
+
+    for invalid <- [
+          %{"origins" => []},
+          %{"origins" => nil},
+          %{"origins" => "*"},
+          %{"auto_install" => "yes"}
+        ] do
+      assert {:error, _} = Options.parse(config(c.tmp_dir, %{"browser" => invalid}))
+    end
+  end
+
   test "an explicit environment cannot inherit the CLI's implicit local launch grant", c do
     assert {:ok, options} = Options.parse(~w(--config none) ++ @flags)
     host = [provider: Scripted.new([]), cwd: c.tmp_dir, environment: Lemieux.Environment.local()]
@@ -175,7 +413,7 @@ defmodule Lemieux.CLI.BrowserTest do
 
   test "malformed settings fail without launching a browser" do
     for extra <- [
-          ~w(--browser chromium),
+          ~w(--browser none --browser-input),
           ~w(--browser safari),
           ~w(--browser-origin file:///tmp),
           ~w(--browser-origin https://*.example.org),
@@ -187,10 +425,28 @@ defmodule Lemieux.CLI.BrowserTest do
   end
 
   test "status, help and invalid invocation stay offline" do
-    assert capture_io(fn -> CLI.run(~w(browser --help)) end) =~ "lmx browser install blood"
+    help = capture_io(fn -> CLI.run(~w(browser --help)) end)
+    assert help =~ "lmx browser install blood"
+    assert help =~ "public web by default"
+    assert help =~ "--no-browser-install"
     command = ~w(browser status --json --config none --browser-executable /missing/test)
     output = capture_io(fn -> assert :ok = CLI.run(command) end)
-    assert %{"engine" => "blood", "enabled" => false, "executable" => nil} = JSON.decode!(output)
+
+    assert %{
+             "engine" => "blood",
+             "enabled" => true,
+             "origins" => "public",
+             "input" => true,
+             "render" => true,
+             "auto_install" => false,
+             "executable" => nil
+           } = JSON.decode!(output)
+
+    assert capture_io(fn -> CLI.run(~w(browser status --config none)) end) =~ "public web"
+
+    assert capture_io(fn -> CLI.run(~w(browser status --config none --browser none)) end) =~
+             "(off)"
+
     assert capture_io(fn -> CLI.run(~w(browser status --config none)) end) =~ "Blood pin"
 
     for args <- [~w(browser unknown), ~w(browser verify /missing/app), ~w(browser --bad)] do

@@ -302,9 +302,12 @@ jobs:
         run: |
           export LMX_HOME="$RUNNER_TEMP/lmx-browser"
           mix compile --warnings-as-errors
-          mix lmx browser install blood --config none
+          mix lmx browser status --json --config none |
+            jq -e '.enabled and .auto_install and .origins == "public" and .integrity == "missing"'
           mix lmx browser doctor --config none
-          blood=$(mix lmx browser status --json --config none | jq -er '.executable')
+          mix lmx browser install blood --config none
+          blood=$(mix lmx browser status --json --config none |
+            jq -er 'select(.integrity == "verified") | .executable')
           chrome=$(command -v google-chrome)
           mix lmx browser doctor --config none --browser chromium --browser-executable "$chrome"
           for engine in blood chromium; do

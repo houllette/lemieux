@@ -131,6 +131,8 @@ if (command === 'snapshot') {
     const ref = args + '-' + action.id;
     const op = operations[action.operation];
     const item = {ref, operation:op, label:action.label};
+    if (op === 'click' && typeof action.href === 'string' && action.href.length <= 2048 &&
+        /^https?:\/\//i.test(action.href)) item.href = action.href;
     if (typeof action.checked === 'boolean') item.checked = action.checked;
     if (action.expanded != null) item.expanded = action.expanded === 'true';
     bytes += encoder.encode(JSON.stringify(item)).length;

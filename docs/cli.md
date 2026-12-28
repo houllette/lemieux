@@ -933,10 +933,11 @@ flags are in `lmx help mcp` and the builder flags in `lmx help learning`.
 | `--extension-dir PATH` | Load the extension in `PATH`; repeatable. The only way a directory inside a checkout is loaded |
 | `--no-user-extensions` | Leave out configured and command-line extensions of your own |
 | `--context-window N` | How many tokens the model's window holds, for planning compaction; needed only for a model nothing knows about. For Ollama, the server's own window (`OLLAMA_CONTEXT_LENGTH`) decides what the model sees, and a smaller served window wins |
-| `--browser blood\|chromium\|none` | Select the [browser engine](browser.md) or disable the extension |
-| `--browser-origin URL` | Grant an exact HTTP(S) or matching WS(S) origin. Repeat for each allowed origin |
-| `--browser-input` / `--no-browser-input` | Allow or withhold click, fill, select and scroll |
-| `--browser-render` / `--no-browser-render` | Request separate rendering approval when public `web_fetch` finds a JavaScript shell |
+| `--browser blood\|chromium\|none` | Use [Blood](browser.md) by default, choose Chromium or disable browsing |
+| `--browser-install` / `--no-browser-install` | Automatically install the pinned Blood release on first authorized use (default on) |
+| `--browser-origin URL` | Restrict the public web default to an exact allowlist. Repeat for each HTTP(S) or matching WS(S) origin |
+| `--browser-input` / `--no-browser-input` | Offer click, fill, select and scroll to the agent. Defaults on without an allowlist. Approval rules still apply |
+| `--browser-render` / `--no-browser-render` | Allow separately authorized rendering of a public `web_fetch` shell. Defaults on without an allowlist |
 | `--browser-executable PATH` | Use a trusted absolute path for the selected engine |
 | `--web-search brave\|none` | Choose the web-search backend, or turn search off. With neither flag, setting nor variable, search is on whenever a Brave key is set |
 | `--web-fetch` / `--no-web-fetch` | Turn page reading on or off; on by default whenever web search is on. Loopback, private and link-local addresses are refused |

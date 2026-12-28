@@ -8,6 +8,7 @@ defmodule Lemieux.Extensions.PermissionsTest do
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
+  alias Lemieux.Tool.Descriptor
   alias LemieuxTest.SessionFixtures
 
   doctest Lemieux.Extensions.Permissions.Shell
@@ -59,6 +60,54 @@ defmodule Lemieux.Extensions.PermissionsTest do
        inner: Lemieux.Environment.Local,
        shell: "/bin/bash"
      }}
+  end
+
+  test "auto permits only bundled public browsing and scrolling, with live mode and rule precedence",
+       %{tmp_dir: dir} do
+    alias Lemieux.Extensions.Browser
+
+    tools = fn opts ->
+      {:ok, config} = Browser.init([input: true] ++ opts)
+      Browser.Actions.tools(config)
+    end
+
+    descriptor = fn tool ->
+      tool |> Lemieux.Tool.descriptor() |> Descriptor.to_map()
+    end
+
+    auto = state(mode: :auto)
+
+    for tool <- tools.([]) do
+      name = Lemieux.Tool.name(tool)
+      call = %{id: "test", name: name, arguments: %{"operation" => "scroll"}}
+      ctx = context(dir, descriptor.(tool))
+      assert :allow = Permissions.check(auto, call, ctx)
+      assert {:pending, _} = Permissions.check(state(mode: :auto, ask: [name]), call, ctx)
+      assert {:deny, _} = Permissions.check(state(mode: :auto, deny: [name]), call, ctx)
+
+      assert {:pending, _} =
+               Permissions.check(auto, call, put_in(ctx.tool_descriptor["origin"]["type"], "mcp"))
+
+      assert :ok = Permissions.set_mode(auto.handle, :read_only)
+      assert {:deny, _} = Permissions.check(auto, call, ctx)
+      assert :ok = Permissions.set_mode(auto.handle, :ask)
+      assert {:pending, _} = Permissions.check(auto, call, ctx)
+      assert :ok = Permissions.set_mode(auto.handle, :auto)
+    end
+
+    {:ok, act} = Lemieux.Tool.fetch(tools.([]), "browser_act")
+
+    for op <- ["click", "fill", "select", nil] do
+      call = %{id: "test", name: "browser_act", arguments: %{"operation" => op}}
+      assert {:pending, _} = Permissions.check(auto, call, context(dir, descriptor.(act)))
+    end
+
+    open = %{id: "test", name: "browser_open", arguments: %{"url" => "https://example.org"}}
+
+    for opts <- [[origins: ["http://127.0.0.1:8080"]], [driver: {__MODULE__, :host}]] do
+      {:ok, tool} = Lemieux.Tool.fetch(tools.(opts), "browser_open")
+      assert {:pending, _} = Permissions.check(auto, open, context(dir, descriptor.(tool)))
+    end
   end
 
   describe "shell splitting" do

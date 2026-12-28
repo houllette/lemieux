@@ -127,6 +127,9 @@ defmodule Lemieux.CLI.Browser.Install do
              :ok <- File.rename(dir, root) do
           {:ok, asset.executable}
         else
+          # Another first launch may have published the same version while we
+          # were downloading. Accept it only after verifying both files.
+          {:error, reason} when reason in [:eexist, :enotempty] -> existing(asset)
           _ -> {:error, "could not publish a private Blood installation"}
         end
       after

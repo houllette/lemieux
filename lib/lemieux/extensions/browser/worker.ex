@@ -42,26 +42,26 @@ defmodule Lemieux.Extensions.Browser.Worker do
     _kind, _error -> failed(op, state)
   end
 
+  # A public tab can follow another URL under the same budget and policy.
+  # Never start a second engine or keep references across a navigation.
+  defp execute("browser_open" = op, %{"url" => url}, timeout, %{handle: handle} = state)
+       when not is_nil(handle),
+       do: navigate(%{state | page: nil}, op, url, timeout)
+
   defp execute(op, %{"url" => url}, timeout, state)
        when op in ["browser_open", "web_fetch_render"] do
     case state.driver.start(state.options, state.config, state.context) do
       {:ok, handle, build} when is_binary(build) ->
         state = %{state | handle: handle, build: String.slice(build, 0, 120)}
 
-        case state.driver.navigate(handle, url) do
-          :ok when op == "web_fetch_render" ->
-            {Browser.Fetch.document(state, timeout), state, true}
-
-          :ok ->
-            inspect_page(state, "browser_open")
-
-          _ ->
-            {{:error, "browser navigation failed, check the URL and allowed origins"}, state,
-             true}
-        end
+        navigate(state, op, url, timeout)
 
       {:error, :unexpected_build} ->
         {{:error, "browser executable does not match the pinned digest"}, state, true}
+
+      {:error, :install_failed} ->
+        {{:error, "browser install failed, run lmx browser install blood for details"}, state,
+         true}
 
       {:error, :missing_executable} ->
         {{:error, "browser executable unavailable, check lmx browser status"}, state, true}
@@ -99,6 +99,19 @@ defmodule Lemieux.Extensions.Browser.Worker do
   end
 
   defp execute("browser_close", _, _, state), do: {{:ok, "Browser closed."}, state, true}
+
+  defp navigate(state, op, url, timeout) do
+    case state.driver.navigate(state.handle, url) do
+      :ok when op == "web_fetch_render" ->
+        {Browser.Fetch.document(state, timeout), state, true}
+
+      :ok ->
+        inspect_page(state, "browser_open")
+
+      _ ->
+        {{:error, "browser navigation failed, check the URL and allowed origins"}, state, true}
+    end
+  end
 
   defp inspect_page(state, op) do
     case Observation.read(state) do

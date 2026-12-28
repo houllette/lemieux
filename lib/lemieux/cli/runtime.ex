@@ -22,13 +22,14 @@ defmodule Lemieux.CLI.Runtime do
 
     * `lmx run` — `Lemieux.Extensions.Hooks` for `--hooks` and for the
       config file's `"hooks"`, `Lemieux.Extensions.Permissions` when a
-      permission mode is configured (off by default),
+      permission mode is configured (`auto` by default),
       `Lemieux.Extensions.MCP` for `--mcp-config`, the config file's
       `"mcp_servers"` and the repository's own file — the last only once a
       person has trusted it (`Lemieux.MCP.Trust`) or `--project-mcp` says so —
       with automatic schema discovery after host policy,
       `Lemieux.Extensions.Web` for configured Brave research or explicit web
-      flags, `Lemieux.Extensions.Elixir` for `--elixir`, the coding recipe's
+      flags, `Lemieux.Extensions.Browser` for public browsing or an exact
+      allowlist, `Lemieux.Extensions.Elixir` for `--elixir`, the coding recipe's
       `environment_context`, `planning` (the `todo` tool), `continuation`
       (unfinished plans and cut-off answers are sent back), `verify` and
       `budget` (what is left of `--max-requests`),
@@ -731,7 +732,7 @@ defmodule Lemieux.CLI.Runtime do
 
   @doc """
   The permission handle this invocation's sessions share, or `nil` when
-  permissions are off — which is the default.
+  permissions are explicitly off. The default mode is `auto`.
 
   A mode comes from `--permission-mode` or the config file's
   `"permissions": {"mode": ...}`; `"off"` is the same as none. Created once

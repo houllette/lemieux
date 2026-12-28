@@ -400,8 +400,9 @@ defmodule Lemieux.CLI.Help do
       ask            ask before edits, commands and anything else that writes
       accept_edits   file edits in the working directory run unasked
       auto           with --sandbox (lmx help sandbox), edits and commands run
-                     unasked; without it, like accept_edits. MCP, web and eval
-                     tools ask either way
+                     unasked. Without it, commands ask. Public browsing runs
+                     automatically. Browser clicks, form input, MCP, search,
+                     HTTP fetch and eval still ask
       full_auto      nothing asks; deny rules still apply
       read_only      tools that change things are refused
 
@@ -449,7 +450,7 @@ defmodule Lemieux.CLI.Help do
 
   defp text("browser") do
     """
-    Verify a web application with a fresh, headless browser
+    Browse the public web by default or check an application without a model
 
       lmx browser status [--json]
       lmx browser install blood
@@ -457,19 +458,24 @@ defmodule Lemieux.CLI.Help do
       lmx browser verify FILE --browser-origin http://127.0.0.1:4000
       lmx --browser blood --browser-origin https://app.example.org
 
-    Blood is the default engine. Only install downloads a browser. Doctor
-    exercises a disposable local page. Verify runs a version 1 JSON plan
-    with no model calls and writes a PNG and a JSON trace. A minimal file is
+    Standard sessions can browse public HTTP and HTTPS pages with Blood.
+    First authorized use installs the pinned build if needed. Use
+    --no-browser-install to prevent downloads or --browser none to disable
+    the tools. Status stays offline. Doctor checks a disposable local page.
+    Verify runs a version 1 JSON plan and writes a PNG and a JSON trace.
+    A minimal file is
 
       {"schema_version":1,"url":"http://127.0.0.1:4000/",
        "steps":[{"action":"verify","text":"Welcome"}]}
 
-    Repeat --browser-origin for each allowed origin, including WebSockets.
-    Allow --browser-input only for safe test actions. Secrets, file uploads
-    and personal profiles are unsupported. With --web-fetch, --browser-render
-    can request a separate rendering approval for a public JavaScript shell.
-    Use --browser-executable with an absolute path to a trusted local build.
-    Agent sessions use normal tool approvals. Disable with --browser none.
+    To restrict access, repeat --browser-origin for each exact origin,
+    including WebSockets. Local apps require exact origins. With a list, add
+    --browser-input for test actions or --browser-render for public fetches.
+    In auto mode public navigation and scrolling run without a prompt.
+    Clicks and form input still ask. Use --no-browser-input to remove them.
+    Page scripts can run even with input off. Secrets, file uploads and
+    personal profiles are unsupported. Use --browser-executable with an
+    absolute path to a trusted build. See lmx help permissions.
 
     #{docs_url("browser.html")}
     """
@@ -818,10 +824,11 @@ defmodule Lemieux.CLI.Help do
                            config). When none of those says, it is on whenever
                            a Brave key is set: $BRAVE_SEARCH_API_KEY or
                            config.json's web_search_providers.brave.api_key.
-          --browser ENGINE Enable blood (default), chromium or none
-          --browser-origin URL  Exact app or WebSocket origin (repeatable)
-          --browser-input  Allow form and click actions (lmx help browser)
-          --browser-render Offer rendering for public web_fetch shells
+          --browser ENGINE Select blood (default), chromium or none
+          --browser-origin URL  Restrict to exact origins (repeatable)
+          --[no-]browser-install  Install pinned Blood on first use
+          --[no-]browser-input    Offer click, fill, select and scroll
+          --[no-]browser-render   Render public web_fetch shells
           --browser-executable PATH  Use a trusted local browser build
           --web-fetch      Add the web_fetch tool: read one public http(s)
                            page as bounded text. On by default whenever web

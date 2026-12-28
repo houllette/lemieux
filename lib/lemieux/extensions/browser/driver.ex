@@ -4,14 +4,16 @@ defmodule Lemieux.Extensions.Browser.Driver do
 
   All callbacks for one browser run in the same short-lived worker. Keep
   resources linked to or monitoring that process. Cancellation may kill it
-  during any callback, including start and close. The host enforces the
-  origin list on all traffic (including redirects, subresources and sockets),
-  applies its environment and supplies any authorized identity out of band.
+  during any callback, including start and close. Enforce `config.origins`
+  on all traffic, including redirects, subresources and sockets. Its value
+  is `:public` for public destinations or a list of exact origins. The host
+  supplies the environment and any authorized identity out of band.
 
   Return the actual engine build at startup. A snapshot contains string keys
   url, title, text and actions. Each action has a unique ref prefixed with
   the supplied nonce and a dash, an operation (click, fill, select or
-  scroll) and a label. Mark any incomplete list with actions_truncated: true
+  scroll) and a label. A link can also include its absolute HTTP(S) `href`.
+  Mark any incomplete list with actions_truncated: true
   so plans cannot infer uniqueness from a partial result.
   Save identity and form guards privately. Recheck them
   immediately before input. Return :stale only when no input was sent. Other

@@ -3,6 +3,7 @@ defmodule Lemieux.Extensions.Browser.Chromium do
 
   alias Lemieux.Extensions.Browser
   alias Lemieux.Extensions.Browser.Local
+  alias Lemieux.Extensions.Browser.PublicRoute
 
   # Chrome speaks NUL-framed DevTools JSON on descriptors 3 and 4. The
   # coordinator owns both via :nouse_stdio, with no debugger port to discover
@@ -11,6 +12,12 @@ defmodule Lemieux.Extensions.Browser.Chromium do
   @spec start(binary :: Path.t(), config :: Browser.t(), context :: map(), addresses :: map()) ::
           {:ok, map(), String.t()} | {:error, term()}
   def start(binary, config, context, addresses) do
+    with {:ok, routes} <- routing(config.origins, addresses, context.supervisor) do
+      launch(binary, config, context, routes)
+    end
+  end
+
+  defp launch(binary, config, context, routes) do
     dir = context.profile_dir
 
     args =
@@ -24,7 +31,7 @@ defmodule Lemieux.Extensions.Browser.Chromium do
       Local.launch(
         binary,
         args ++
-          ["--user-data-dir=" <> dir | routing(config.origins, addresses)] ++ ["about:blank"],
+          ["--user-data-dir=" <> dir | routes] ++ ["about:blank"],
         context,
         :nouse_stdio
       )
@@ -47,10 +54,21 @@ defmodule Lemieux.Extensions.Browser.Chromium do
     end
   end
 
+  defp routing(:public, _addresses, supervisor) do
+    with {:ok, port} <- PublicRoute.listen(supervisor) do
+      {:ok,
+       [
+         "--proxy-server=socks5://127.0.0.1:#{port}",
+         "--proxy-bypass-list=<-loopback>",
+         "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"
+       ]}
+    end
+  end
+
   # An unreachable proxy is the default route, including for implicit
   # localhost exceptions. Only exact scheme/host/port triples go direct,
   # and DNS names are mapped to the address checked at launch.
-  defp routing(origins, addresses) do
+  defp routing(origins, addresses, _supervisor) do
     direct =
       Enum.map_join(origins, ";", fn origin ->
         uri = URI.parse(origin)
@@ -61,11 +79,12 @@ defmodule Lemieux.Extensions.Browser.Chromium do
     pins = for {host, ip} <- addresses, host != ip, do: "MAP #{host} #{ip}"
     rules = Enum.join(pins ++ ["MAP lmx-blocked.invalid ~NOTFOUND"], ", ")
 
-    [
-      "--proxy-server=http://lmx-blocked.invalid:9",
-      "--proxy-bypass-list=<-loopback>;" <> direct,
-      "--host-resolver-rules=" <> rules
-    ]
+    {:ok,
+     [
+       "--proxy-server=http://lmx-blocked.invalid:9",
+       "--proxy-bypass-list=<-loopback>;" <> direct,
+       "--host-resolver-rules=" <> rules
+     ]}
   end
 
   @doc "Navigates the tab and waits for the initial document to become readable."

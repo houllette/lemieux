@@ -10,15 +10,34 @@ defmodule Lemieux.Extensions.Browser.Local do
   def start(_state, config, context) do
     engine = if config.engine == :blood, do: Blood, else: Chromium
 
-    with {:ok, binary} <- resolve(config.engine, config.executable, config.sha256),
-         {:ok, addresses} <- Policy.resolve(config.origins),
+    with {:ok, addresses} <- Policy.resolve(config.origins),
+         {:ok, binary} <- ready(config),
          {:ok, handle, version} <- engine.start(binary, config, context, addresses) do
       {:ok, {engine, handle}, version}
     end
   end
 
+  # Only the authorized worker may install. Status and tool discovery only
+  # resolve, and an existing executable with a digest mismatch is never replaced.
+  defp ready(%{engine: engine, executable: path, sha256: digest, provision: provision}) do
+    case resolve(engine, path, digest) do
+      {:error, :missing_executable} when is_function(provision, 0) ->
+        case provision.() do
+          {:ok, ^path} -> resolve(engine, path, digest)
+          _ -> {:error, :install_failed}
+        end
+
+      result ->
+        result
+    end
+  end
+
   @doc "Finds the requested engine and checks a supplied executable digest without launching it."
-  @spec resolve(engine :: atom(), path :: Path.t() | nil, digest :: String.t() | nil) ::
+  @spec resolve(
+          engine :: atom(),
+          path :: Path.t() | :unavailable | nil,
+          digest :: String.t() | nil
+        ) ::
           {:ok, Path.t()} | {:error, atom()}
   def resolve(engine, path, digest) do
     with {:ok, binary} <- executable(engine, path),
@@ -37,6 +56,8 @@ defmodule Lemieux.Extensions.Browser.Local do
       _ -> {:error, :unexpected_build}
     end
   end
+
+  defp executable(_engine, :unavailable), do: {:error, :missing_executable}
 
   defp executable(engine, nil) do
     engine

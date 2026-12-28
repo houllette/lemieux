@@ -4,15 +4,24 @@ defmodule Lemieux.CLI.Browser.Settings do
   alias Lemieux.CLI.Browser.Install
   alias Lemieux.CLI.Config
   alias Lemieux.Extensions.Browser
+  alias Lemieux.Tool
 
-  @keys ~w(engine origins input render viewport max_steps timeout_ms lifetime_ms)
-  @flags [:browser, :browser_origin, :browser_input, :browser_executable, :browser_render]
+  @keys ~w(engine origins input render auto_install viewport max_steps timeout_ms lifetime_ms)
+  @flags [
+    :browser,
+    :browser_origin,
+    :browser_input,
+    :browser_executable,
+    :browser_render,
+    :browser_install
+  ]
   @engines %{"blood" => :blood, "chromium" => :chromium}
 
   @doc "Checks that personal browser settings use known keys and a valid set of grants."
   @spec valid?(settings :: term()) :: boolean()
   def valid?(settings) when is_map(settings) do
     Map.keys(Map.drop(settings, @keys)) == [] and
+      is_boolean(Map.get(settings, "auto_install", true)) and
       match?({:ok, _}, Browser.init(parse(settings, [])))
   end
 
@@ -29,74 +38,84 @@ defmodule Lemieux.CLI.Browser.Settings do
       do: :ok,
       else:
         {:error,
-         "Invalid verify.browser plan. Configure browser origins and choose one verification method."}
+         "Invalid verify.browser plan. Check the browser scope and choose one verification method."}
   end
 
   def validate_check(_settings), do: :ok
 
-  @doc "Checks the effective flags and permits setup commands to run before an app is configured."
-  @spec validate(flags :: keyword(), config :: Config.t(), command :: atom() | nil) ::
-          :ok | {:error, String.t()}
-  def validate(flags, config, command) do
-    cond do
-      flags[:browser] == "none" and length(Keyword.take(flags, @flags)) == 1 ->
-        :ok
-
-      not requested?(flags, config) ->
-        :ok
-
-      true ->
-        validate_requested(parse(Config.get(config, "browser", %{}), flags), command)
+  @doc "Validates browser overrides before a command can start a browser."
+  @spec validate(flags :: keyword(), config :: Config.t()) :: :ok | {:error, String.t()}
+  def validate(flags, config) do
+    case Keyword.take(flags, @flags) do
+      [] -> :ok
+      [browser: "none"] -> :ok
+      _ -> validate_requested(parse(Config.get(config, "browser", %{}), flags))
     end
   end
 
-  defp validate_requested(opts, command) do
+  defp validate_requested(opts) do
     cond do
       opts[:engine] == nil ->
-        {:error, "--browser expects blood, chromium or none"}
+        {:error, "--browser expects blood, chromium or none (none takes no browser options)"}
 
       opts[:executable] && Path.type(opts[:executable]) != :absolute ->
         {:error, "--browser-executable requires an absolute path"}
 
-      opts[:origins] == [] and command == :browser ->
-        :ok
-
-      opts[:origins] == [] ->
-        {:error, "set --browser-origin to an exact application origin"}
-
       true ->
-        validate_browser(opts)
+        with {:ok, _} <- Browser.init(opts), do: :ok
     end
   end
 
-  defp validate_browser(opts) do
-    with {:ok, _} <- Browser.init(opts), do: :ok
-  end
-
-  @doc "Reports whether browser access was requested and has not been disabled."
+  @doc "Reports whether the standard lmx browser is enabled."
   @spec enabled?(options :: map()) :: boolean()
   def enabled?(options) do
-    requested?(options.given, options.config) and options.given[:browser] != "none" and
+    options.given[:browser] != "none" and
       "browser" not in Config.get(options.config, "disabled_extensions", [])
   end
 
-  defp requested?(flags, config),
-    do: Keyword.take(flags, @flags) != [] or not is_nil(Config.get(config, "browser"))
-
-  @doc "Builds the optional coding extension, leaving restricted tool catalogs intact."
-  @spec spec(options :: map(), restricted? :: boolean(), host :: keyword()) ::
+  @doc "Equips standard sessions without widening a host catalog, a profile or a restricted resume."
+  @spec spec(options :: map(), restricted? :: boolean(), host :: keyword(), context :: map()) ::
           {module(), keyword()} | nil
-  def spec(options, false, host) do
-    if enabled?(options), do: {Browser, options(options, host)}
+  def spec(options, false, host, context) do
+    if enabled?(options) and eligible?(options, host, context),
+      do: {Browser, options(options, host)}
   end
 
-  def spec(_options, true, _host), do: nil
+  def spec(_options, true, _host, _context), do: nil
+
+  defp eligible?(options, host, context) do
+    # Negative switches and a preference like "auto_install": false are
+    # restrictions. Neither should make a previously absent tool appear.
+    selected = Keyword.take(options.given, [:browser, :browser_origin, :browser_executable]) != []
+    settings = Config.get(options.config, "browser", %{})
+
+    active =
+      context.new? or get_in(context.recorded, ["harness_assembly", "public_browser"]) == true
+
+    selected or
+      (not Keyword.has_key?(host, :tools) and (active or Map.has_key?(settings, "origins")))
+  end
+
+  @doc "Reports if the assembled catalog offers public navigation."
+  @spec public_catalog?(tools :: [Tool.t()]) :: boolean()
+  def public_catalog?(tools) do
+    match?(
+      {:ok, %Browser.Actions{config: %{origins: :public, driver: nil}}},
+      Tool.fetch(tools, "browser_open")
+    )
+  end
 
   @doc "Combines current grants, the host environment and the managed executable path."
   @spec options(options :: map(), host :: keyword()) :: keyword()
   def options(options, host \\ []) do
     dir = options.host.state_dir
-    opts = parse(Config.get(options.config, "browser", %{}), options.given)
+    settings = Config.get(options.config, "browser", %{})
+    flags = if options.given[:browser] == "none", do: [], else: options.given
+    opts = parse(settings, flags)
+
+    install =
+      Keyword.get(options.given, :browser_install, Map.get(settings, "auto_install", true))
+
     # Like web_fetch and MCP, the local browser is a separately authorized
     # host process alongside the default command sandbox. An explicit sandbox
     # or custom environment is never silently changed into a local launch.
@@ -107,7 +126,7 @@ defmodule Lemieux.CLI.Browser.Settings do
     opts
     |> Keyword.put(:local_process, implicit)
     |> Keyword.put(:artifacts_dir, if(dir, do: Path.join(dir, "browser-evidence")))
-    |> executable(options.given[:browser_executable], dir)
+    |> executable(options.given[:browser_executable], dir, install)
   end
 
   defp parse(settings, flags) do
@@ -117,12 +136,13 @@ defmodule Lemieux.CLI.Browser.Settings do
     # Changing the origin list starts a new grant. Input and rendering for a
     # personal app must not follow a command-line override to another site.
     grants = if origins == [], do: settings, else: %{}
+    scope = if origins == [], do: Map.get(settings, "origins", :public), else: origins
 
     base = [
       engine: Map.get(@engines, engine),
-      origins: if(origins == [], do: Map.get(settings, "origins", []), else: origins),
-      input: Keyword.get(flags, :browser_input, Map.get(grants, "input", false)),
-      render: Keyword.get(flags, :browser_render, Map.get(grants, "render", false)),
+      origins: scope,
+      input: Keyword.get(flags, :browser_input, Map.get(grants, "input", scope == :public)),
+      render: Keyword.get(flags, :browser_render, Map.get(grants, "render", scope == :public)),
       executable: flags[:browser_executable],
       viewport: viewport(Map.get(settings, "viewport", [1280, 900]))
     ]
@@ -139,13 +159,27 @@ defmodule Lemieux.CLI.Browser.Settings do
   defp viewport([w, h]), do: {w, h}
   defp viewport(_other), do: nil
 
-  defp executable(opts, nil, dir) do
-    with :blood <- opts[:engine], {:ok, asset} <- Install.asset(dir) do
-      Keyword.merge(opts, executable: asset.executable, sha256: asset.sha256)
-    else
-      _ -> opts
+  defp executable(opts, nil, dir, install) do
+    case {opts[:engine], Install.asset(dir)} do
+      {:blood, {:ok, asset}} ->
+        Keyword.merge(opts,
+          executable: asset.executable,
+          sha256: asset.sha256,
+          provision: installer(install, dir)
+        )
+
+      # A default engine cannot implicitly trust a binary found on PATH in
+      # a stateless invocation or on an unsupported platform.
+      {:blood, _} ->
+        Keyword.put(opts, :executable, :unavailable)
+
+      _ ->
+        opts
     end
   end
 
-  defp executable(opts, _, _), do: opts
+  defp executable(opts, _, _, _), do: opts
+
+  defp installer(true, dir), do: fn -> Install.install(dir) end
+  defp installer(false, _dir), do: nil
 end

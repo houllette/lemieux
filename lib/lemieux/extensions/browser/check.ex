@@ -24,7 +24,14 @@ defmodule Lemieux.Extensions.Browser.Check do
         |> Map.put_new(:session_id, "browser-check")
         |> Map.put_new(:tool_output_bytes, 65_536)
 
-      config = Map.put(config, :check, %{owner: self(), digest: Contract.digest(plan)})
+      # A standalone check can run inside an existing session. Its teardown
+      # must never dispose the session's interactive browser or its budget.
+      config =
+        Map.merge(config, %{
+          id: make_ref(),
+          check: %{owner: self(), digest: Contract.digest(plan)}
+        })
+
       check = %{context: ctx, tools: Actions.tools(config)}
       run(check, config, plan)
     else

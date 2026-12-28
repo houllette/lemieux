@@ -2,10 +2,12 @@ defmodule Lemieux.Extensions.Browser.FetchTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.Extensions.Browser
+  alias Lemieux.Extensions.Permissions
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Tool
+  alias Lemieux.Tool.Descriptor
   alias Lemieux.Tools
   alias Lemieux.Tools.ResearchCheck
   alias Lemieux.Tools.WebFetch
@@ -70,6 +72,48 @@ defmodule Lemieux.Extensions.Browser.FetchTest do
     assert :error = Tool.fetch(catalog(c), "web_fetch_render")
     refute Tool.parallel_safe?(hd(catalog(c)))
     assert hd(catalog(%{c | options: Keyword.put(c.options, :render, false)})) == c.http
+  end
+
+  test "public rendering uses one step budget across sites and separate disposable profiles", c do
+    options = [driver: {BrowserDriver, self()}, render: true, max_steps: 2]
+    tools = catalog(%{c | options: options})
+
+    call = fn host ->
+      url = String.replace(c.origin, "public.test", host) <> "/shell"
+
+      Tools.run(
+        tools,
+        [],
+        %{id: "fetch", name: "web_fetch", arguments: %{"url" => url}},
+        c.context
+      )
+    end
+
+    assert call.("public.test").structured_content["source"] == "browser"
+    assert_received {:started, _, dir}
+    assert call.("another.test").structured_content["source"] == "browser"
+    assert_received {:started, _, other}
+    refute dir == other
+    assert call.("third.test").structured_content["rendering"]["outcome"] == "error"
+    refute_received {:started, _, _}
+  end
+
+  test "automatic page rendering leaves HTTP access and explicit approval rules intact", c do
+    local = hd(catalog(%{c | options: [render: true]}))
+    render = %{local | url: c.origin <> "/shell"}
+
+    check = fn tool, opts ->
+      {:ok, policy} = Permissions.init([mode: :auto] ++ opts)
+      descriptor = tool |> Tool.descriptor() |> Descriptor.to_map()
+      call = %{id: "fetch", name: Tool.name(tool), arguments: %{"url" => render.url}}
+      Permissions.check(policy, call, Map.put(c.context, :tool_descriptor, descriptor))
+    end
+
+    assert {:pending, _} = check.(local, [])
+    assert :allow = check.(render, [])
+    assert {:deny, _} = check.(render, deny: ["web_fetch_render"])
+    assert {:pending, _} = check.(render, ask: ["web_fetch_render"])
+    assert {:pending, _} = check.(%{hd(catalog(c)) | url: render.url}, [])
   end
 
   test "local rendering shares the zero external cost limit, custom drivers declare unknown", c do

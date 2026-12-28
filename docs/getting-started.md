@@ -290,8 +290,10 @@ it work better:
 
 Out of the box `lmx` uses the `auto` permission policy and an available OS
 sandbox. Workspace edits run automatically; commands need approval without
-a sandbox. External capabilities such as MCP, web and eval still ask. The
-startup banner reports the actual policy and sandbox.
+a sandbox. The [browser](browser.md) can navigate public pages, scroll
+and capture evidence automatically. Browser clicks, form input, local
+apps, search, HTTP fetch, MCP and eval still ask. The startup banner reports
+the actual policy and sandbox.
 
 - `read`, `write` and `edit` refuse paths outside the session's working
   directory (through `..`, absolute paths or symbolic links). Confinement is

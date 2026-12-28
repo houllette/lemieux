@@ -102,9 +102,10 @@ What you would expect from a coding agent is here too:
 - **It checks its own work.** After a turn that edits files, `lmx` runs your
   project's check (`make test`, `mix test`, `npm test`, `cargo test`,
   `pytest` and others) and gives the model up to two more tries if it fails.
-- **[Browser verification](docs/browser.md).** Check a running app without a
-  model and save screenshots and traces. Run `lmx browser install blood` and
-  `lmx browser doctor` to try it. Agent access requires an explicit origin.
+- **[Browse and verify](docs/browser.md).** Ask the agent to open a public
+  page or follow a link. `lmx` installs Blood on first authorized use.
+  Restrict it with `--browser-origin` or disable it with `--browser none`.
+  Run `lmx browser doctor` to try a local check without a model.
 - **`/undo` and `/redo`**, covering what commands changed in a git
   repository as well as file edits
   ([what they cover](docs/everyday.md#taking-changes-back)).
@@ -225,10 +226,11 @@ leaves; `lmx -c` picks up where you left off. Settings live in
 
 ## Safety
 
-`lmx` starts in **auto**: workspace file edits run automatically, and commands
-run automatically only inside an available OS sandbox. Without one, commands
-ask for approval. MCP, web, browser and Elixir-evaluation tools ask either way;
-unattended calls that would ask are denied. The startup banner reports the
+`lmx` starts in **auto**. Workspace edits and public browser navigation,
+scrolling and observation run automatically. Commands run automatically
+only inside an available OS sandbox. Browser clicks, form input, local apps,
+search, HTTP fetch, MCP and Elixir evaluation require approval. Unattended
+calls that would ask are denied by default. The startup banner reports the
 actual mode and sandbox. `--permission-mode full_auto` explicitly bypasses
 approval prompts and the implicit sandbox; deny rules still apply.
 `/permissions full-auto` makes the same change during a session, from the

@@ -246,6 +246,7 @@ defmodule Lemieux.CLI.Options do
     browser: :string,
     browser_origin: [:string, :keep],
     browser_input: :boolean,
+    browser_install: :boolean,
     browser_executable: :string,
     browser_render: :boolean
   ]
@@ -350,7 +351,7 @@ defmodule Lemieux.CLI.Options do
     with {parsed, rest, []} <- OptionParser.parse(argv, strict: switches, aliases: @aliases),
          :ok <- check_caching(parsed[:prompt_caching]),
          {:ok, config} <- Config.from_cli(parsed, @default_model),
-         :ok <- BrowserSettings.validate(parsed, config, command),
+         :ok <- BrowserSettings.validate(parsed, config),
          {:ok, limits} <- Limits.parse(parsed, config),
          {:ok, clients} <- oauth_clients(parsed),
          {:ok, inference} <- Config.inference(config, parsed, @default_model),

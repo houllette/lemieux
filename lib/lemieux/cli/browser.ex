@@ -4,7 +4,6 @@ defmodule Lemieux.CLI.Browser do
   alias Lemieux.CLI.Browser.Doctor
   alias Lemieux.CLI.Browser.Install
   alias Lemieux.CLI.Browser.Settings
-  alias Lemieux.CLI.Config
   alias Lemieux.CLI.Errors
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
@@ -13,6 +12,7 @@ defmodule Lemieux.CLI.Browser do
   alias Lemieux.CLI.Sanitize
   alias Lemieux.Extensions.Browser
   alias Lemieux.Extensions.Browser.Local
+  alias Lemieux.Extensions.Browser.Policy
 
   @doc "Runs the browser subcommand without starting a model session."
   @spec run(argv :: [String.t()], opts :: keyword()) :: :ok | {:error, pos_integer()}
@@ -25,23 +25,20 @@ defmodule Lemieux.CLI.Browser do
 
   defp dispatch(["status"], options, _) do
     settings = Settings.options(options)
-    engine = settings[:engine] || :blood
+    engine = settings[:engine]
 
-    {path, integrity} =
-      case Local.resolve(engine, settings[:executable], settings[:sha256]) do
-        {:ok, path} -> {path, if(settings[:sha256], do: "verified", else: "unpinned")}
-        {:error, :unexpected_build} -> {nil, "mismatch"}
-        _ -> {nil, "missing"}
-      end
+    {path, integrity} = executable(engine, settings)
+    enabled = Settings.enabled?(options)
 
     report = %{
       "engine" => Atom.to_string(engine),
-      "enabled" => Settings.enabled?(options) and settings[:origins] != [],
+      "enabled" => enabled,
+      "auto_install" => enabled and not is_nil(settings[:provision]),
       "executable" => path,
       "integrity" => integrity,
-      "origins" => settings[:origins],
-      "input" => settings[:input],
-      "render" => settings[:render],
+      "origins" => Policy.describe(settings[:origins]),
+      "input" => enabled and settings[:input],
+      "render" => enabled and settings[:render],
       "blood_pin" => Install.version(),
       "platform" => Install.target()
     }
@@ -80,29 +77,42 @@ defmodule Lemieux.CLI.Browser do
   defp dispatch(_, _, _),
     do: error("use lmx browser status, install blood, doctor or verify FILE", 2)
 
+  defp executable(engine, settings) do
+    case Local.resolve(engine, settings[:executable], settings[:sha256]) do
+      {:ok, path} -> {path, if(settings[:sha256], do: "verified", else: "unpinned")}
+      {:error, :unexpected_build} -> {nil, "mismatch"}
+      _ -> {nil, "missing"}
+    end
+  end
+
   defp enabled(options) do
-    if options.given[:browser] == "none" or
-         "browser" in Config.get(options.config, "disabled_extensions", []),
-       do: {:error, "browser extension is disabled"},
-       else: :ok
+    if Settings.enabled?(options),
+      do: :ok,
+      else: {:error, "browser extension is disabled"}
   end
 
   defp status(report) do
     hint =
-      if report["engine"] == "blood",
-        do: "lmx browser install blood",
-        else: "set --browser-executable PATH"
+      cond do
+        report["integrity"] == "mismatch" ->
+          "digest mismatch, check the managed installation"
+
+        report["auto_install"] ->
+          "installs on first authorized use"
+
+        report["engine"] == "blood" ->
+          "lmx browser install blood or set --browser-executable PATH"
+
+        true ->
+          "set --browser-executable PATH"
+      end
 
     lines = [
       "Browser #{report["engine"]} (#{if report["enabled"], do: "enabled", else: "off"})",
       "Executable  " <> (report["executable"] || hint),
       "Integrity   " <> report["integrity"],
       "Blood pin   #{report["blood_pin"]} (#{report["platform"] || "unsupported platform"})",
-      "Origins     " <>
-        if(report["origins"] == [],
-          do: "none, set --browser-origin",
-          else: Enum.join(report["origins"], ", ")
-        ),
+      "Origins     " <> Policy.label(report["origins"]),
       "Input       #{report["input"]}",
       "Web render  #{report["render"]}",
       "Run lmx browser doctor to check the actual build against a local page."

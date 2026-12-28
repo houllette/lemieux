@@ -3,6 +3,7 @@ defmodule Lemieux.CLI.WebFetchTest do
 
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
+  alias Lemieux.Extensions.Browser.Actions, as: BrowserActions
   alias Lemieux.Extensions.Elixir, as: ElixirProfile
   alias Lemieux.Harness
   alias Lemieux.Session
@@ -57,9 +58,12 @@ defmodule Lemieux.CLI.WebFetchTest do
     assert {:ok, standard} = Runtime.standard_tools(options, interactive?: true)
 
     assert Enum.map(standard, &Tool.name/1) ==
-             ~w(read grep glob write edit bash ask_user web_search web_fetch research_check todo)
+             ~w(read grep glob write edit bash ask_user web_search web_fetch research_check todo) ++
+               BrowserActions.names()
 
-    assert %WebFetch{unsafe_allow_loopback_for_tests: false} =
+    assert %Lemieux.Extensions.Browser.Fetch{
+             http: %WebFetch{unsafe_allow_loopback_for_tests: false}
+           } =
              Enum.find(standard, &(Tool.name(&1) == "web_fetch"))
 
     focused = ElixirProfile.apply(Harness.new(tools: standard), [])
@@ -69,11 +73,15 @@ defmodule Lemieux.CLI.WebFetchTest do
     assert {:ok, tools} = Runtime.standard_tools(only_fetch, [])
 
     assert Enum.map(tools, &Tool.name/1) ==
-             ~w(read grep glob write edit bash web_search web_fetch research_check todo)
+             ~w(read grep glob write edit bash web_search web_fetch research_check todo) ++
+               BrowserActions.names()
 
     assert {:ok, no_fetch} = Options.parse(["--no-web-fetch"])
     assert {:ok, tools} = Runtime.standard_tools(no_fetch, [])
-    assert Enum.map(tools, &Tool.name/1) == ~w(read grep glob write edit bash web_search todo)
+
+    assert Enum.map(tools, &Tool.name/1) ==
+             ~w(read grep glob write edit bash web_search todo) ++
+               BrowserActions.names()
   end
 
   test "resume rebinds fetch only when the current host selects it again", %{tmp_dir: tmp_dir} do

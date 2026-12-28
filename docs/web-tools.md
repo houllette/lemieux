@@ -1,6 +1,8 @@
 # Web search and page fetch
 
-Two tools let an agent use the web. `web_search` returns bounded result
+The [built-in browser](browser.md) can open public pages and follow links in
+a standard `lmx` session without a search key. Two additional tools support
+web research. `web_search` returns bounded result
 metadata and snippets from a search service. `web_fetch` retrieves the
 readable text of one public page. Both are
 [configured tools](tool-contracts.md#module-tools-configured-tools-and-wrappers),
@@ -456,8 +458,10 @@ message that names the reason and the URL.
 
 ### Optional browser-assisted fetching
 
-With [browser verification](browser.md) enabled, `lmx` can render a public
-JavaScript shell. Enable both tools and allow the exact public origin.
+When `web_fetch` is enabled in a standard `lmx` session, the
+[browser](browser.md) can render a public JavaScript shell by default.
+Use `--no-browser-render` to keep fetch HTTP only. For a restricted app,
+specify the permitted origin and opt into rendering.
 
 ```sh
 lmx --web-fetch --browser-origin https://docs.example.org --browser-render
@@ -467,10 +471,12 @@ The normal HTTP fetch runs first. Only a successful, untruncated response
 with a rendering hint on a permitted final origin can trigger
 `web_fetch_render`. It crosses the effective host hooks as a separate call.
 Errors, denials, unsupported content and exhausted HTTP caps never escalate.
-The default is HTTP only. To keep it that way even with a browser configured,
-omit the rendering grant or use `--no-browser-render`.
+Permission for a public browser does not authorize the initial HTTP fetch.
 
-Rendering uses a fresh profile limited to the final origin. It waits for two
+Rendering uses a fresh profile. In public mode it can load resources from
+other public sites. With an allowlist the render is limited to the final
+HTTP origin. A public session shares one rendering step budget across
+sites. Rendering waits for two
 matching, readable document projections under a deadline and includes text
 below the viewport. It does no typing, clicking or model work. A denial,
 timeout or failed render preserves the labelled static extraction. A successful

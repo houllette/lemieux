@@ -61,13 +61,14 @@ defmodule Lemieux.Extensions.Browser.Fetch do
   end
 
   def run(%{url: url} = tool, %{"url" => url} = args, context) when map_size(args) == 1 do
-    # One fresh profile for the final HTTP origin. Never widen this to
-    # the app's socket or secondary origins, even if they were configured.
-    with [origin] <- Enum.filter(tool.config.origins, &(Policy.allow([&1], url) == :ok)),
+    # A render always gets a fresh profile. Reuse one public budget across
+    # sites so cycling through hostnames cannot create unbounded owners.
+    with :ok <- Policy.allow(tool.config.origins, url),
+         scope = render_scope(tool.config.origins, url),
          config = %{
            tool.config
-           | id: {:render, tool.config.id, origin},
-             origins: [origin],
+           | id: {:render, tool.config.id, scope},
+             origins: scope,
              input: false
          },
          {:ok, doc} <- Owner.call(config, "web_fetch_render", args, context) do
@@ -78,6 +79,10 @@ defmodule Lemieux.Extensions.Browser.Fetch do
   end
 
   def run(_, _, _), do: {:error, "refused a rewritten rendering request"}
+
+  # A configured application never grants rendering its other origins.
+  defp render_scope(:public, _url), do: :public
+  defp render_scope(origins, url), do: Enum.filter(origins, &(Policy.allow([&1], url) == :ok))
 
   defp maybe_render(
          tool,

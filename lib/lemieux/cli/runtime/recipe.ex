@@ -53,7 +53,6 @@ defmodule Lemieux.CLI.Runtime.Recipe do
     :profile,
     :interactive,
     :web,
-    :browser,
     :elixir
   ]
   # The base is the parsed options and the host's own harness fields. On a
@@ -257,7 +256,7 @@ defmodule Lemieux.CLI.Runtime.Recipe do
   # (absent with --config none unless LMX_HOME is set).
   defp recipe(options, opts, context, web, elixir, profile?) do
     personal? = not profile? and not is_nil(options.host.state_dir)
-    browser = BrowserSettings.spec(options, profile? or elixir_profile?(elixir), opts)
+    browser = BrowserSettings.spec(options, profile? or elixir_profile?(elixir), opts, context)
 
     Lemieux.Extensions.coding(context.model, context.provider,
       hooks: hooks(options, opts, context),
@@ -304,6 +303,11 @@ defmodule Lemieux.CLI.Runtime.Recipe do
     do: not profile? and context.new? and not elixir_profile?(elixir)
 
   defp with_lmx_equipment(recipe, options, context, catalog?, memory) do
+    # Recorded module tools include todo. Append the configured browser
+    # after them both on first assembly and on resume so ACP clients see
+    # the same tool order after closing and reloading a session.
+    {browser, recipe} = Keyword.pop(recipe, :browser)
+
     recipe
     |> insert_after([:hooks], config_hooks: config_hooks(options, context))
     |> insert_after([:config_hooks, :hooks], permissions: permissions_spec(options, context))
@@ -311,6 +315,7 @@ defmodule Lemieux.CLI.Runtime.Recipe do
       search: if(catalog?, do: Search),
       apply_patch: if(catalog?, do: {ApplyPatch, model: context.model}),
       planning: if(catalog?, do: Lemieux.Extensions.Planning),
+      browser: browser,
       # Composition begins here so a resume reconstructs memory from the
       # current grant and the workspace may still narrow its catalog.
       agent_memory: memory

@@ -1,28 +1,33 @@
 # Browser verification
 
-Use `lmx browser verify` to check a running app without a model. Use the
-same checks after edits, or let an agent inspect a page and try individual
-actions with your permission. The supported extension is
-`Lemieux.Extensions.Browser`. It ships with Lemieux, defaults to
-[Blood Browser](https://github.com/context-dot-dev/blood-browser) and stays
-off until you configure it. Adding the library, starting `lmx` or reading
-status never installs or launches a browser.
+Standard `lmx` sessions can browse the public web with
+[Blood Browser](https://github.com/context-dot-dev/blood-browser). Ask the
+agent to open a public URL or follow a link. No origin list, Brave key or
+MCP configuration is required. To check a running application without a
+model, use `lmx browser verify`.
 
 ## First run
 
 ```sh
 lmx browser status
-lmx browser install blood
 lmx browser doctor
 ```
 
-Only `install blood` downloads anything. The installer checks the compressed
-asset, executable and notices against SHA-256 digests in `lmx`. It places
+Status stays offline. The first authorized browser operation installs Blood
+if needed, then opens a disposable profile. Startup, help and tool discovery
+never download or launch it. Use `lmx browser install blood` to install in
+advance. Choose `--no-browser-install` or set `"auto_install": false` under
+`"browser"` to require an existing installation. Use `--browser none` to
+turn off the tools entirely.
+
+The installer checks the compressed asset, executable and notices against
+SHA-256 digests in `lmx`. It places
 the [pinned release](https://github.com/context-dot-dev/blood-browser/releases/tag/v0.1.12)
 in `$LMX_HOME/browsers/blood/0.1.12/` under a platform directory. The
 default home is `~/.lmx`. The local driver rechecks the executable on launch.
-A different existing installation is left alone. On a machine without a
-state directory, set `LMX_HOME` explicitly or specify a trusted executable.
+A different existing installation is left alone. With `--config none`, set
+`LMX_HOME` or specify a trusted executable. Without a state directory the
+CLI cannot install Blood or discover a managed build.
 
 | Platform | Built-in install |
 | --- | --- |
@@ -110,27 +115,39 @@ you have reconciled it with application state.
 configuration or input. Valid runs produce JSON on stdout. With the default
 `auto` policy, naming the allowed origins on the command line authorizes
 this direct check's browser calls. Explicit ask and deny rules still apply.
-A plan alone grants nothing. When the origins come only from personal
-settings, the normal unattended policy applies. Calls that would ask are
-denied by default.
+Without an origin flag the normal unattended policy applies. A public page
+can be opened and checked directly. A local app requires an origin grant.
+Calls that would ask for approval are denied by default.
 
 ## Give an agent browser access
 
 ```sh
-lmx --browser-origin http://127.0.0.1:4000 --max-requests 12
+lmx
+lmx --browser-origin https://docs.example.org
+lmx --browser-origin http://127.0.0.1:4000 --browser-input --max-requests 12
 ```
 
-This starts a regular agent session. Model requests can incur charges. The
-browser tools make no independent classifier, helper or search requests.
-They use the session's [request and cost limits](cli.md#session-limits).
-When the harness has no request limit, the extension supplies a default
-of 64 direct requests for the session. For jobs, `--max-total-requests` and
-`--max-total-cost-usd` also cover children and auxiliary calls.
-To enable app input, add `--browser-input`.
+The first command uses the public web. The second limits the browser to one
+site. The third equips a local test app with input and an inference limit.
+
+In the default `auto` mode the built-in public browser can open URLs, follow
+links, scroll, observe the result and capture evidence without prompting.
+The tools expose click, fill and select, which still require approval.
+`--no-browser-input` removes `browser_act`, including scrolling. Loopback
+apps and host drivers need their own permissions. Use `--permission-mode ask`
+to review page loads too. Explicit ask and deny rules apply. In `lmx run`
+calls needing a person are refused unless your policy authorizes them.
+
+Model requests can incur charges. Browser tools make no model requests of
+their own. Public browsing leaves the session's
+[request and cost limits](cli.md#session-limits) unchanged. A session
+configured with an origin list defaults to 64 direct requests if no ceiling
+was set. For jobs, `--max-total-requests` and `--max-total-cost-usd` also
+cover children and auxiliary calls.
 
 | Tool | Effect |
 | --- | --- |
-| `browser_open` | Launch a fresh browser on the requested allowed URL and return the first snapshot. |
+| `browser_open` | Open a URL and return a snapshot. In public mode, follow a visible `href` by opening it in the same tab. With an origin list, close before opening another URL. |
 | `browser_snapshot` | Read the title, URL, viewport text and current actions. Every observation replaces old references. |
 | `browser_act` | With input granted, supply one observed `ref`, `label` and `operation`. Only `fill` accepts `text`. |
 | `browser_wait` | Wait locally for the same conditions as a plan and return a snapshot. |
@@ -144,16 +161,28 @@ catalog and `/status` to check setup. An input receipt records dispatch.
 A lost external call can have an unknown outcome. Closing, cancelling a
 turn (including while awaiting approval) or losing the session tears down
 the worker. Resume restores history only. Open a fresh browser after
-resume. A browser never attaches to your everyday profile.
+resume. A browser never attaches to your everyday profile. A session started
+with an allowlist needs its current grant again on resume. Removing the
+list does not silently give that session access to other sites.
 
-For persistent access put `browser` in your personal `~/.lmx/config.json`.
-The following settings show the default engine and limits.
+## Restrict origins and capabilities
+
+Omit `origins` for public HTTP and HTTPS pages, redirects, third-party
+resources and WebSockets. The default CLI settings enable input tools and
+the [rendering fallback](web-tools.md#optional-browser-assisted-fetching)
+for an authorized `web_fetch`. A list switches to exact origins and turns
+both options off unless you enable them. Set `--browser-input` for a test
+app or `--browser-render` for permitted public pages.
+
+To keep an allowlist, add `browser` to your personal `~/.lmx/config.json`.
+This example limits access to one local app and shows the default limits.
 
 ```json
 {
   "browser": {
     "origins": ["http://127.0.0.1:4000"],
     "engine": "blood",
+    "auto_install": true,
     "input": false,
     "render": false,
     "viewport": [1280, 900],
@@ -164,14 +193,16 @@ The following settings show the default engine and limits.
 }
 ```
 
-Up to 16 exact HTTP(S) origins are allowed. Add WS(S) only alongside the
+Use 1–16 exact HTTP(S) or WS(S) origins. An empty or malformed list fails
+validation. Add WS(S) only alongside the
 matching HTTP(S) origin. Use `localhost` or `127.0.0.1` for local apps.
 Keep loopback and public origins in separate configurations. Wildcards,
 userinfo, other private networks and file URLs are rejected. Repeating
 `--browser-origin` replaces the entire list and clears inherited input
 and render grants. `--browser none` or `"disabled_extensions": ["browser"]`
 disables the extension. Explicit agent and restricted profiles keep their
-own catalogs.
+own catalogs. This policy governs browser traffic only. Search services,
+plain HTTP fetch, shell commands and MCP have their own controls.
 
 `max_steps` is 1–200 and covers calls across opens. A plan consumes a
 step for opening, two per input (snapshot and action), and one per wait or
@@ -238,11 +269,15 @@ page data and transcripts can contain sensitive information. A tool's text
 and explicitly attached images can reach your provider. Never supply secrets,
 personal data or real payment details. Treat page content as untrusted.
 
-Opening a URL runs app scripts and permits requests to the granted origins
-even with input off. Blood uses its [MCP origin policy](https://github.com/context-dot-dev/blood-browser/blob/v0.1.12/docs/MCP.md).
-Chromium uses explicit direct routes, pinned host mappings and an unavailable
-default proxy. These controls do not replace operating-system egress
-isolation. Use a host-controlled environment for untrusted applications.
+Opening a page can run scripts and send requests even with input off.
+The public policy blocks loopback and private destinations. Blood uses its
+[MCP network policy](https://github.com/context-dot-dev/blood-browser/blob/v0.1.12/docs/MCP.md).
+In public mode Chromium sends connections through a temporary loopback
+SOCKS5 listener owned by the browser worker. It checks resolved addresses,
+connects directly to a public address and leaves TLS to Chromium. With an
+allowlist Chromium instead uses exact direct routes, pinned host mappings
+and an unavailable default proxy. Use operating-system egress isolation
+where a network boundary is required.
 The normal CLI browser runs as a separate host process alongside the
 automatic command sandbox. An explicitly sandboxed or remote environment
 requires a host driver. Browser input uses DOM methods, with no arbitrary
@@ -281,8 +316,10 @@ context = %{
 {:ok, report} = Browser.verify(plan, opts, context)
 ```
 
-For agent access apply `{Browser, opts}` through `Lemieux.Harness.assemble/2`
-or pass `browser: {Browser, opts}` to `Lemieux.Extensions.coding/3`. Apply
+Library hosts choose whether to equip browser tools. Apply `{Browser, opts}`
+through `Lemieux.Harness.assemble/2` or pass `browser: {Browser, opts}` to
+`Lemieux.Extensions.coding/3`. Omit `:origins` for the public web. The
+library leaves `:input` and `:render` off until the host enables them. Apply
 `Lemieux.Extensions.Web` first for [HTTP-first rendering](web-tools.md#optional-browser-assisted-fetching).
 A named post-edit check uses `{Lemieux.Extensions.Verify, browser: {"home", plan, opts}}`.
 Use `Browser.goal_check(plan, opts)` as an entry in `Lemieux.Extensions.Goal`'s

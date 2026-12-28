@@ -11,8 +11,12 @@ defmodule Lemieux.Extensions.Browser.Policy do
   @denied "URL is outside the configured browser origins"
   @host ~r/\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\z/
 
-  @doc "Normalizes exact origins and checks network separation and matching WebSocket grants."
-  @spec origins(values :: term()) :: {:ok, [String.t()]} | {:error, String.t()}
+  @type scope :: :public | [String.t()]
+
+  @doc "Distinguishes public browsing from a nonempty list of exact application origins."
+  @spec origins(values :: term()) :: {:ok, scope()} | {:error, String.t()}
+  def origins(:public), do: {:ok, :public}
+
   def origins(values) when is_list(values) and length(values) in 1..16 do
     parsed = Enum.map(values, &parse/1)
 
@@ -31,22 +35,40 @@ defmodule Lemieux.Extensions.Browser.Policy do
   def origins(_values), do: {:error, @invalid}
 
   @doc "Checks that an HTTP or HTTPS URL belongs to an allowed origin."
-  @spec allow(origins :: [String.t()], url :: term()) :: :ok | {:error, String.t()}
+  @spec allow(origins :: scope(), url :: term()) :: :ok | {:error, String.t()}
   def allow(origins, url) do
     with %URI{scheme: scheme} = uri when scheme in ["http", "https"] <- parse(url),
-         true <- canonical(uri) in origins do
+         true <- permitted?(origins, uri) do
       :ok
     else
       _ -> {:error, @denied}
     end
   end
 
+  # Syntax checks bound the tool argument and the final page URL. Only the
+  # engine can enforce a network decision on every redirect and subresource.
+  defp permitted?(:public, uri), do: uri.host not in @loopback
+  defp permitted?(origins, uri), do: canonical(uri) in origins
+
+  @doc "Returns the public scope name or the exact origins for receipts and status."
+  @spec describe(origins :: scope()) :: String.t() | [String.t()]
+  def describe(:public), do: "public"
+  def describe(origins), do: origins
+
+  @doc "Formats the network scope for the operator and tool descriptions."
+  @spec label(origins :: scope() | String.t()) :: String.t()
+  def label(scope) when scope in [:public, "public"], do: "public web (HTTP and HTTPS)"
+  def label(origins), do: Enum.join(origins, ", ")
+
   @doc "Reports whether the validated origins are exclusively loopback."
-  @spec local?(origins :: [String.t()]) :: boolean()
+  @spec local?(origins :: scope()) :: boolean()
+  def local?(:public), do: false
   def local?([first | _]), do: URI.parse(first).host in @loopback
 
   @doc "Checks all resolved addresses for each host and selects one address for route pinning."
-  @spec resolve(origins :: [String.t()]) :: {:ok, map()} | {:error, String.t()}
+  @spec resolve(origins :: scope()) :: {:ok, map()} | {:error, String.t()}
+  def resolve(:public), do: {:ok, %{}}
+
   def resolve(origins) do
     origins
     |> Enum.map(&URI.parse(&1).host)
@@ -80,15 +102,23 @@ defmodule Lemieux.Extensions.Browser.Policy do
 
   defp parse(_value), do: nil
 
-  defp valid_host?(host) when host in @loopback, do: true
+  defp valid_host?(host), do: host in @loopback or public_host?(host)
 
-  defp valid_host?(host) do
+  @doc "Checks the public host spelling before resolving it and verifying every address."
+  @spec public_host?(host :: String.t()) :: boolean()
+  def public_host?(host) do
+    String.valid?(host) and host not in @loopback and public_name?(host)
+  end
+
+  defp public_name?(host) do
     case :inet.parse_strict_address(String.to_charlist(host)) do
       {:ok, ip} ->
         tuple_size(ip) == 4 and Address.classify(ip) == :public
 
       _ ->
-        byte_size(host) <= 253 and Regex.match?(@host, host) and
+        byte_size(host) <= 253 and
+          not String.ends_with?(host, [".localhost", ".local", ".internal", ".home.arpa"]) and
+          Regex.match?(@host, host) and
           Regex.match?(~r/\.[a-z][a-z0-9-]*\z/, host)
     end
   end

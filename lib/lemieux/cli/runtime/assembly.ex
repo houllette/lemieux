@@ -1,6 +1,7 @@
 defmodule Lemieux.CLI.Runtime.Assembly do
   @moduledoc false
 
+  alias Lemieux.CLI.Browser.Settings, as: BrowserSettings
   alias Lemieux.CLI.Extensions
   alias Lemieux.CLI.Startup
   alias Lemieux.Harness
@@ -146,7 +147,12 @@ defmodule Lemieux.CLI.Runtime.Assembly do
       end)
 
   defp record(harness, original, base, extensions, required) do
-    if required == [] and unchanged?(harness, original, base) do
+    # Session entries retain module tools only. Even a catalog with no
+    # other transformations needs to distinguish public browsing from a
+    # disabled or allowlisted session. Never restore an origin or executable.
+    public? = BrowserSettings.public_catalog?(harness.tools || [])
+
+    if not public? and required == [] and unchanged?(harness, original, base) do
       harness
     else
       recipe = %{
@@ -158,6 +164,7 @@ defmodule Lemieux.CLI.Runtime.Assembly do
         "required" => Enum.uniq(required)
       }
 
+      recipe = if public?, do: Map.put(recipe, "public_browser", true), else: recipe
       loaded = get_in(original.harness_context, ["extensions", "loaded"]) || []
       builds = packages(loaded, required)
       recipe = if builds == %{}, do: recipe, else: Map.put(recipe, "packages", builds)

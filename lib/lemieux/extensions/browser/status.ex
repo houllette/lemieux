@@ -5,6 +5,7 @@ defmodule Lemieux.Extensions.Browser.Status do
   alias Lemieux.Environment
   alias Lemieux.Environment.Sandbox
   alias Lemieux.Extensions.Browser.Local
+  alias Lemieux.Extensions.Browser.Policy
 
   @impl true
   def status(config, %{environment: env}) do
@@ -22,9 +23,13 @@ defmodule Lemieux.Extensions.Browser.Status do
   end
 
   defp local(config, {:ok, _path}) do
-    mode = if config.input, do: "input on", else: "input off"
     engine = if config.sha256, do: "#{config.engine} (verified)", else: to_string(config.engine)
-    %{state: :ready, message: "#{engine} · #{mode} · #{Enum.join(config.origins, ", ")}"}
+    ready(config, engine)
+  end
+
+  defp local(%{provision: fun} = config, {:error, :missing_executable})
+       when is_function(fun, 0) do
+    ready(config, "#{config.engine} (installs on first use)")
   end
 
   defp local(_config, {:error, :unexpected_build}),
@@ -35,5 +40,10 @@ defmodule Lemieux.Extensions.Browser.Status do
       state: :unavailable,
       message: "#{config.engine} executable missing. Check lmx browser status."
     }
+  end
+
+  defp ready(config, engine) do
+    mode = if config.input, do: "input on", else: "input off"
+    %{state: :ready, message: "#{engine} · #{mode} · #{Policy.label(config.origins)}"}
   end
 end

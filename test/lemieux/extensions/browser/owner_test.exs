@@ -49,6 +49,24 @@ defmodule Lemieux.Extensions.Browser.OwnerTest do
     Tools.run(c.tools, hooks, %{id: "call", name: "browser_" <> name, arguments: args}, c.context)
   end
 
+  test "public opens reuse a browser across sites, replacing controls and sharing the step limit",
+       c do
+    opts = c.options |> Keyword.delete(:origins) |> Keyword.put(:max_steps, 4)
+    c = %{c | tools: tools(opts)}
+    first = run(c, "open", %{"url" => "https://example.org/"})
+    assert_receive {:started, worker, profile}
+    [stale] = first.structured_content["actions"]
+    second = run(c, "open", %{"url" => "https://another.test/help"})
+    assert second.structured_content["url"] == "https://another.test/help"
+    refute_received {:started, _, _}
+    assert run(c, "act", stale).error?
+    assert run(c, "open", @open).error?
+    assert run(c, "snapshot").structured_content["url"] == "https://another.test/help"
+    assert run(c, "open", %{"url" => "https://example.org/"}).output =~ "budget"
+    refute File.exists?(profile)
+    refute Process.alive?(worker)
+  end
+
   test "validates rewritten arguments after policy and keeps live handles scoped to one session",
        c do
     assert run(c, "open", %{"url" => "http://localhost:4444"}).error?

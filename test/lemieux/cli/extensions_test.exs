@@ -126,6 +126,7 @@ defmodule Lemieux.CLI.ExtensionsTest do
       "Lemieux.Extensions.Search",
       "Lemieux.Extensions.ApplyPatch",
       "Lemieux.Extensions.Planning",
+      "Lemieux.Extensions.Browser",
       "Lemieux.Extensions.Continuation",
       "Lemieux.Extensions.Budget",
       "Lemieux.Extensions.Delegation"
@@ -141,6 +142,7 @@ defmodule Lemieux.CLI.ExtensionsTest do
       "Lemieux.Extensions.Search",
       "Lemieux.Extensions.ApplyPatch",
       "Lemieux.Extensions.Planning",
+      "Lemieux.Extensions.Browser",
       "Lemieux.Extensions.EnvironmentContext",
       "Lemieux.Extensions.Continuation",
       "Lemieux.Extensions.Verify",

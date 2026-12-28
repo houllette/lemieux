@@ -52,9 +52,49 @@ defmodule Lemieux.Extensions.BrowserTest do
     assert Enum.count(Browser.apply(harness, state).tools, &(Tool.name(&1) == "browser_act")) == 1
   end
 
-  test "requires explicit origins and finite budgets, rejects profiles and mistyped options" do
+  test "omitting origins selects the public web and leaves the host's request ceiling alone" do
+    assert {:ok, state} = Browser.init([])
+    assert state.origins == :public
+    assert %{"engine" => "blood", "origins" => "public"} = Browser.describe(state)
+    assert {:ok, %{}} = Policy.resolve(state.origins)
+    refute Policy.local?(state.origins)
+
+    harness = Browser.apply(Harness.new(tools: []), state)
+    assert harness.max_requests == nil
+    assert {:ok, open} = Tool.fetch(harness.tools, "browser_open")
+    assert Tool.description(open) =~ "public web"
+
+    for url <- [
+          "https://example.org/docs",
+          "http://example.com:8080/?q=a%20b",
+          "https://1.1.1.1/"
+        ] do
+      assert :ok = Policy.allow(:public, url)
+    end
+
+    for url <- [
+          @local,
+          "http://localhost/",
+          "http://localhost.localhost/",
+          "http://service.local/",
+          "http://10.0.0.1/",
+          "http://169.254.169.254/",
+          "http://[::1]/",
+          "file:///tmp",
+          "https://user@example.org/",
+          "ws://example.org",
+          "data:text/html,hi",
+          "http://example.org:0"
+        ] do
+      assert {:error, _} = Policy.allow(:public, url)
+    end
+  end
+
+  test "rejects malformed or empty lists, invalid budgets, profiles and mistyped options" do
     for opts <- [
-          [],
+          [origins: nil],
+          [origins: "public"],
+          [provision: :invalid],
           [origins: []],
           [origins: ["*"]],
           [origins: [@local], input: "true"],

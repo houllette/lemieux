@@ -36,7 +36,7 @@ quality and external service behavior require separate qualification.
 | Ixway gateway routing and hosted learning | Optional integration; not needed to use Lemieux (see [Ixway](ixway.md)) |
 | Harness learning, tuning, confirmation, benchmarking, feedback and checkpointed agent composition | Experimental |
 | Reusable agent directories, `Lemieux.Agent.Definition`, `Lemieux.Agent.Channel`, `lmx run --agent` and `lmx explain --agent` | Experimental during 1.x. The ordinary session and transcript contracts apply to each run. |
-| [Browser verification](browser.md) | Supported optional extension and CLI commands. Requires a local engine or host driver. |
+| [Browser verification](browser.md) | Supported extension and CLI commands. Standard `lmx` sessions use Blood on demand. Embedders provide an engine or host driver. |
 | The browser-automation example (`computer_use`) | Experimental, with its own prerequisites |
 
 Every documented module in the experimental namespaces (`Lemieux.Learning`,

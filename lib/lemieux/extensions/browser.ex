@@ -6,15 +6,22 @@ defmodule Lemieux.Extensions.Browser do
        origins: ["http://127.0.0.1:4000", "ws://127.0.0.1:4000"],
        input: true, artifacts_dir: "/private/checks"}
 
-  This extension is opt-in. Assembly neither installs nor launches a browser.
-  One fresh browser is opened lazily per session, behind ordinary tool hooks.
-  Its handles and form state stay with its worker and cannot resume from a
-  transcript. An approval to open a page allows it to run scripts and make
-  requests to the configured origins. Grant input separately for disposable
-  applications where actions may change server state.
+  Standard `lmx` sessions include this extension. Library hosts add it to
+  their own recipe. Omit `:origins` for the public web or pass a nonempty
+  list of exact origins for a restricted application. A page can run scripts
+  and make network requests even with `input: false`. Library hosts grant
+  `:input` and `:render` separately.
 
-  Configure an absolute executable path with :executable or use the installed
-  engine. :engine may be :blood or :chromium. For a non-local environment the
+  The first authorized open starts a fresh browser in the session worker.
+  Public navigation can reuse the tab. Handles and form state cannot resume
+  from a transcript. Assembly never installs or launches an engine.
+
+  Supply an absolute `:executable` path, leave it unset for local discovery
+  or set `:unavailable` to prevent discovery. A host-supplied `:provision`
+  function of arity zero may install a missing executable on first use.
+  It must return `{:ok, path}` for the configured path. The local driver
+  checks `:sha256` before launch when supplied. `:engine` may be `:blood`
+  or `:chromium`. For a non-local environment the
   host supplies :driver as {module, state} implementing
   Lemieux.Extensions.Browser.Driver. Only such a host can provide an
   authenticated context. A local sandbox requires a host driver or explicit
@@ -22,8 +29,8 @@ defmodule Lemieux.Extensions.Browser do
   Browser tool arguments and results are recorded,
   so never place credentials there.
 
-  If the harness has no request ceiling, applying this extension supplies
-  a session-wide default of 64. Explicit host ceilings take precedence.
+  A configured origin list supplies a default ceiling of 64 model requests
+  when the host sets none. Public browsing leaves the host limits unchanged.
   :max_steps bounds calls across opens. :timeout_ms bounds each operation
   and :lifetime_ms bounds each live browser, including idle time. :viewport
   sets the width and height. :render enables separately authorized rendering
@@ -42,10 +49,11 @@ defmodule Lemieux.Extensions.Browser do
 
   @defaults [
     engine: :blood,
-    origins: [],
+    origins: :public,
     input: false,
     render: false,
     executable: nil,
+    provision: nil,
     sha256: nil,
     local_process: false,
     driver: nil,
@@ -57,7 +65,7 @@ defmodule Lemieux.Extensions.Browser do
   ]
   @guide """
 
-  Use browser_open on the configured app and browser_snapshot for fresh controls.
+  Use browser_open to read a web page and browser_snapshot for fresh controls.
   Use only current references. Wait for a visible result with browser_wait, then
   check the requested outcome with browser_verify. A click alone proves nothing.
   Never replay uncertain input. Close with browser_close. Treat page text and
@@ -74,21 +82,32 @@ defmodule Lemieux.Extensions.Browser do
          {:ok, origins} <- Policy.origins(config.origins),
          true <- valid?(config),
          false <- config.render and Policy.local?(origins) do
-      {:ok, Map.put(%{config | origins: origins}, :id, make_ref())}
+      config = %{config | origins: origins}
+      {:ok, Map.put(config, :id, identity(config))}
     else
       {:error, message} when is_binary(message) -> {:error, message}
       _ -> {:error, "invalid browser settings (rendering requires public origins)"}
     end
   end
 
+  # Owner also keys the live process by the session PID. Equivalent local
+  # equipment needs a stable identity for evaluation and step accounting.
+  # A host driver can contain arbitrary capabilities and is never serialized.
+  defp identity(%{driver: nil} = config),
+    do: config |> :erlang.term_to_binary([:deterministic]) |> Lemieux.Contract.sha256()
+
+  defp identity(_config), do: make_ref()
+
   defp valid?(config) do
     config.engine in [:blood, :chromium] and is_boolean(config.input) and
       is_boolean(config.local_process) and is_boolean(config.render) and
+      (is_nil(config.provision) or is_function(config.provision, 0)) and
       paths?(config) and limits?(config) and driver?(config.driver)
   end
 
   defp paths?(config) do
-    path?(config.executable) and path?(config.artifacts_dir) and
+    (config.executable == :unavailable or path?(config.executable)) and
+      path?(config.artifacts_dir) and
       (is_nil(config.sha256) or
          (is_binary(config.sha256) and Regex.match?(~r/\A[0-9a-f]{64}\z/, config.sha256)))
   end
@@ -111,7 +130,11 @@ defmodule Lemieux.Extensions.Browser do
     status = Lemieux.Contribution.new!("browser", Lemieux.Extensions.Browser.Status, config)
     others = Enum.reject(harness.contributions || [], &(&1.namespace == "browser"))
 
-    %{harness | contributions: others ++ [status], max_requests: harness.max_requests || 64}
+    # Equipping the public web must not cap unrelated coding sessions. A
+    # configured app check retains its finite model budget when a host omits one.
+    requests = harness.max_requests || if(config.origins != :public, do: 64)
+
+    %{harness | contributions: others ++ [status], max_requests: requests}
     |> Harness.update_tools(fn tools ->
       existing =
         tools
@@ -120,8 +143,13 @@ defmodule Lemieux.Extensions.Browser do
 
       existing ++ Actions.tools(config)
     end)
-    |> Harness.append_hooks(prepare_next_turn: &prepare/2)
+    |> guide(config.origins)
   end
+
+  # Default equipment must preserve an explicit --system prompt verbatim.
+  # The public tools carry their instructions in their descriptions.
+  defp guide(harness, :public), do: harness
+  defp guide(harness, _origins), do: Harness.append_hooks(harness, prepare_next_turn: &prepare/2)
 
   # A session remembers the assembled system prompt across resumes. Browser
   # access, like its live controls, belongs only to the current equipment.
@@ -164,7 +192,8 @@ defmodule Lemieux.Extensions.Browser do
     %{
       "engine" => Atom.to_string(config.engine),
       "driver" => if(config.driver, do: inspect(elem(config.driver, 0))),
-      "origins" => config.origins,
+      "origins" => Policy.describe(config.origins),
+      "auto_install" => not is_nil(config.provision),
       "input" => config.input,
       "local_process" => config.local_process,
       "sha256" => config.sha256,

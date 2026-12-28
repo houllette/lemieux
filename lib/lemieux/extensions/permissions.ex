@@ -16,9 +16,11 @@ defmodule Lemieux.Extensions.Permissions do
       commands and everything else still ask.
     * `:auto` — when the session's environment is a sandbox
       (`Lemieux.Environment.Sandbox`), commands and file edits run unasked,
-      because the sandbox is what bounds them; without one it behaves like
-      `:accept_edits`. Tools that run *beside* the sandbox — MCP tools, web
-      fetches, the Elixir evaluator — still ask.
+      because the sandbox bounds them. The bundled fresh public browser
+      can navigate, scroll, observe, render and capture evidence. Clicks,
+      form input, loopback apps, custom browser drivers, MCP tools, HTTP
+      fetches and the Elixir evaluator still ask. Without a sandbox, commands
+      still ask too.
     * `:full_auto` — nothing asks. Deny rules still apply.
     * `:read_only` — tools that change things are refused, unless an allow
       rule names them.
@@ -422,10 +424,44 @@ defmodule Lemieux.Extensions.Permissions do
       facts.reading -> :allow
       Rule.covers?(facts.allow, call, context) -> :allow
       sandboxed_auto?(context, facts) -> :allow
+      public_browsing?(call, facts) -> :allow
       facts.mode in [:auto, :accept_edits] and accepted_edit?(facts.descriptor, call) -> :allow
       true -> nil
     end
   end
+
+  # A page load can run scripts. This is an auto-mode decision, never a
+  # read-only classification or a persistent allow by tool name. Check the
+  # live mode on every call, after the user's deny, ask and approval policy.
+  defp public_browsing?(call, %{
+         mode: :auto,
+         descriptor: %{
+           "origin" => %{"type" => "configured_instance", "module" => module},
+           "effects" => %{
+             "class" => "external",
+             "resource_types" => ["public_web", "browser"],
+             "external_cost" => %{"maximum_usd" => 0}
+           }
+         }
+       }),
+       do: browser_operation?(module, call)
+
+  defp public_browsing?(_call, _facts), do: false
+
+  defp browser_operation?("Elixir.Lemieux.Extensions.Browser.Actions", %{
+         name: "browser_act",
+         arguments: %{"operation" => "scroll"}
+       }),
+       do: true
+
+  defp browser_operation?("Elixir.Lemieux.Extensions.Browser.Actions", %{name: name}),
+    do:
+      name in ~w(browser_open browser_snapshot browser_wait browser_verify browser_screenshot browser_close)
+
+  defp browser_operation?("Elixir.Lemieux.Extensions.Browser.Fetch", %{name: "web_fetch_render"}),
+    do: true
+
+  defp browser_operation?(_, _), do: false
 
   defp sandboxed_auto?(context, %{mode: :auto, descriptor: descriptor}),
     do: confined?(descriptor) and Sandbox.sandboxed?(Map.get(context, :environment))

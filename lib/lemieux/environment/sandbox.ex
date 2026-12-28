@@ -58,8 +58,9 @@ defmodule Lemieux.Environment.Sandbox do
   what runs beside the environment rather than through it: the Elixir
   evaluation node, MCP stdio servers, command hooks and the web tools run in
   or from this VM, outside the sandbox. `Lemieux.Extensions.Permissions`
-  knows the difference — its `:auto` mode lets only commands and file edits
-  run unasked in a sandbox, never those.
+  accounts for the sandbox when authorizing commands. Its `:auto` permission
+  for public browsing is separate. The CLI's browser requires a host driver
+  in an explicitly sandboxed environment.
 
   Missing tools are an error at construction, not a quiet fallback to an
   unsandboxed shell: a session somebody asked to sandbox and that ran

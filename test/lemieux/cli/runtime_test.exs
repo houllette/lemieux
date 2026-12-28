@@ -4,6 +4,7 @@ defmodule Lemieux.CLI.RuntimeTest do
   alias Lemieux.CLI.Errors
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
+  alias Lemieux.Extensions.Browser.Actions, as: BrowserActions
   alias Lemieux.Extensions.Workspace.Discovery
   alias Lemieux.MCP.Trust
   alias Lemieux.ModelCatalog
@@ -146,6 +147,7 @@ defmodule Lemieux.CLI.RuntimeTest do
              "Lemieux.Extensions.Search",
              "Lemieux.Extensions.ApplyPatch",
              "Lemieux.Extensions.Planning",
+             "Lemieux.Extensions.Browser",
              "Lemieux.Extensions.Continuation",
              "Lemieux.Extensions.Budget",
              "Lemieux.Extensions.Delegation",
@@ -369,7 +371,9 @@ defmodule Lemieux.CLI.RuntimeTest do
                  Keyword.delete(opts, :disabled_tools)
                )
 
-      assert Session.snapshot(resumed).tools == ~w(read grep glob write edit bash todo ping)
+      assert Session.snapshot(resumed).tools ==
+               ~w(read grep glob write edit bash todo) ++
+                 BrowserActions.names() ++ ~w(ping)
 
       assert %Lemieux.Tool.Override{tool: %Lemieux.Tool.Override{tool: Tools.Bash}} =
                Enum.find(Session.tools(resumed), &(Lemieux.Tool.name(&1) == "bash"))
@@ -381,7 +385,9 @@ defmodule Lemieux.CLI.RuntimeTest do
              |> Scripted.requests()
              |> List.last()
              |> Map.fetch!(:tools)
-             |> Enum.map(&Lemieux.Tool.name/1) == ~w(read grep glob edit bash todo ping)
+             |> Enum.map(&Lemieux.Tool.name/1) ==
+               ~w(read grep glob edit bash todo) ++
+                 BrowserActions.names() ++ ~w(ping)
 
       GenServer.stop(resumed)
     end
@@ -414,7 +420,10 @@ defmodule Lemieux.CLI.RuntimeTest do
     {:ok, session} = Runtime.start_session(options, Keyword.put(opts, :extensions, [Equip]))
     id = SessionFixtures.stop_and_return_id(session)
     {:ok, resumed} = Runtime.start_session(Runtime.resume_options(options, id), opts)
-    assert Session.snapshot(resumed).tools == ~w(read grep glob write edit bash todo)
+
+    assert Session.snapshot(resumed).tools ==
+             ~w(read grep glob write edit bash todo) ++ BrowserActions.names()
+
     GenServer.stop(resumed)
 
     {:ok, wrapped} = Runtime.start_session(options, Keyword.put(opts, :extensions, [Decorate]))
@@ -434,7 +443,8 @@ defmodule Lemieux.CLI.RuntimeTest do
     assert {:ok, tools} = Runtime.standard_tools(options, interactive?: true, extensions: [Equip])
 
     assert Enum.map(tools, &Lemieux.Tool.name/1) ==
-             ~w(read grep glob write edit bash ask_user todo ping)
+             ~w(read grep glob write edit bash ask_user todo) ++
+               BrowserActions.names() ++ ~w(ping)
   end
 
   test "the standard catalog retains diagram preview across the Elixir toggle" do

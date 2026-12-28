@@ -466,8 +466,9 @@ and one that reads `tool_response.filePath` reads nothing.
 ## Permission modes
 
 Library hosts opt in to `Lemieux.Extensions.Permissions`.
-**`lmx` defaults to `auto`.** It allows workspace edits and asks before running commands
-outside a sandbox. Use `--permission-mode ask` to require approval for edits,
+**`lmx` defaults to `auto`.** It allows workspace edits and public browser
+navigation, scrolling and observation. It asks before running commands
+outside a sandbox. Use `--permission-mode ask` to review page loads and edits,
 or set `"permissions": {"mode": "ask"}` in `~/.lmx/config.json`. Shift-Tab
 cycles through the modes in the terminal UI. See [permissions](configuration.md#permissions)
 for the full list and the rules for each mode.
