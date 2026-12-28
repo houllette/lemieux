@@ -146,7 +146,7 @@ defmodule Lemieux.Feedback do
   @doc "Returns the classified verifiability value."
   @spec verifiability_class(feedback :: t()) :: verifiability_class()
   def verifiability_class(%__MODULE__{verifiability: %{"class" => class}}) do
-    Map.fetch!(@verifiability, class)
+    String.to_existing_atom(class)
   end
 
   @doc "Encodes one feedback revision as versioned JSON."

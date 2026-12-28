@@ -27,7 +27,7 @@ defmodule Lemieux.Checkpoint.Git.Repository do
   #     work tree, a copy of the index and the repository's own object store
   #     handed to it. Everything that touches content or objects runs there.
 
-  alias Lemieux.Environment.Sandbox
+  alias Lemieux.Environment.{Local, Sandbox}
 
   @enforce_keys [:root, :prefix, :git_dir, :common_dir, :object_format]
   defstruct [:root, :prefix, :git_dir, :common_dir, :object_format]
@@ -748,7 +748,7 @@ defmodule Lemieux.Checkpoint.Git.Repository do
         _closed -> nil
       end
 
-    Lemieux.Environment.Local.close_port(port)
+    Local.close_port(port)
     kill_os_pid(os_pid)
     flush_port(port)
   end

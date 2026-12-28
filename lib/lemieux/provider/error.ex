@@ -176,13 +176,12 @@ defmodule Lemieux.Provider.Error do
     if html?(text) do
       title = title(text)
 
-      body =
+      excerpt =
         text
         |> String.replace(~r/<(style|script)\b.*?<\/\1>/si, " ")
         |> tagless()
+        |> String.replace(title || "", "", global: false)
         |> String.trim()
-
-      excerpt = body |> String.replace(title || "", "", global: false) |> String.trim()
 
       "the provider answered with an HTML page" <>
         if(title, do: " titled #{inspect(title)}", else: "") <>
