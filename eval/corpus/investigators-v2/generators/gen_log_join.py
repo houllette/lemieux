@@ -22,7 +22,6 @@ ROUTES = [
 
 class World:
     def __init__(self, rng: random.Random):
-        self.rng = rng
         self.hosts = {}  # host_id -> (hostname, region, role)
         self.services = {}  # name -> list of host ids
         self.principals = []  # (pid, username, status, shard)
@@ -30,15 +29,13 @@ class World:
         self.releases = {}  # rel -> build
         self.tenants = {}  # tid -> name
         self.objects = {}  # bucket -> [(obj, path)]
-        used = set()
         for region in REGIONS:
             short = region.split("-")[0] + region.split("-")[1][0]
             for role in ROLES:
                 for n in range(1, 4):
                     hid = "h-" + hex_id(rng, 4)
-                    while hid in used:
+                    while hid in self.hosts:
                         hid = "h-" + hex_id(rng, 4)
-                    used.add(hid)
                     self.hosts[hid] = ("%s-%s-%02d.example.test" % (role, short, n), region, role)
         for name in ["orders", "billing", "search", "exporter", "ledger", "gateway", "catalog"]:
             self.services[name] = rng.sample(list(self.hosts), 5)
@@ -64,14 +61,13 @@ class World:
             for _ in range(240):
                 self.objects[bucket].append(("obj-" + hex_id(rng, 8), "%s/%s/%s-%s.ndjson" % (word(rng), DAYS[0][:7], word(rng), hex_id(rng, 4))))
 
+    def rename_principal(self, index, username):
+        pid, _, status, shard = self.principals[index]
+        self.principals[index] = (pid, username, status, shard)
+        return pid, shard
+
     def hostname(self, hid):
         return self.hosts[hid][0]
-
-    def principal_shard(self, pid):
-        for p, _, _, shard in self.principals:
-            if p == pid:
-                return shard
-        raise KeyError(pid)
 
 
 def readme(extra: str) -> str:
@@ -148,6 +144,14 @@ def edge_line(rng, day, h, m, s, rid=None, sid=None, route=None, host=None, stat
         ts(day, h, m, s), level, rid, sid, route, host, status, rng.randint(4, 900), extra)
 
 
+def write_log(case, path, rows, planted=None):
+    # Keep generated events before planted ones when their timestamps tie.
+    if planted:
+        rows.extend(planted)
+    rows.sort(key=lambda row: row[:-1])
+    case.add(path, "\n".join(row[-1] for row in rows) + "\n")
+
+
 def write_edge_logs(case, world, rng, planted):
     """planted: {(day, hour): [(minute, second, line)]}"""
     api_hosts = [h for h, v in world.hosts.items() if v[2] in ("api", "edge")]
@@ -157,10 +161,7 @@ def write_edge_logs(case, world, rng, planted):
             for _ in range(rng.randint(38, 50)):
                 m, s = rng.randint(0, 59), rng.randint(0, 59)
                 lines.append((m, s, edge_line(rng, day, hour, m, s, host=rng.choice(api_hosts))))
-            for m, s, line in planted.get((day, hour), []):
-                lines.append((m, s, line))
-            lines.sort(key=lambda t: (t[0], t[1]))
-            case.add("logs/edge/%s/edge-%02d.log" % (day, hour), "\n".join(l for _, _, l in lines) + "\n")
+            write_log(case, "logs/edge/%s/edge-%02d.log" % (day, hour), lines, planted.get((day, hour)))
 
 
 def write_auth_logs(case, world, rng, planted):
@@ -172,23 +173,17 @@ def write_auth_logs(case, world, rng, planted):
             ev = rng.choice(["login"] * 6 + ["logout"] * 4 + ["login_failed"])
             lines.append((h, m, s, "%s event=%s session=s-%s principal=%s ip=10.%d.%d.%d" % (
                 ts(day, h, m, s), ev, hex_id(rng, 10), pid, rng.randint(1, 30), rng.randint(0, 255), rng.randint(1, 254))))
-        for h, m, s, line in planted.get(day, []):
-            lines.append((h, m, s, line))
-        lines.sort(key=lambda t: t[:3])
-        case.add("logs/auth/%s.log" % day, "\n".join(l for *_, l in lines) + "\n")
+        write_log(case, "logs/auth/%s.log" % day, lines, planted.get(day))
 
 
-def write_app_logs(case, world, rng, hosts, planted):
+def write_app_logs(case, rng, hosts):
     for hid in hosts:
         for day in DAYS:
             lines = []
             for _ in range(50):
                 h, m, s = rng.randint(6, 17), rng.randint(0, 59), rng.randint(0, 59)
                 lines.append((h, m, s, "%s INFO trace=r-%s %s took=%dms" % (ts(day, h, m, s), hex_id(rng, 8), words(rng, 3), rng.randint(1, 300))))
-            for h, m, s, line in planted.get((hid, day), []):
-                lines.append((h, m, s, line))
-            lines.sort(key=lambda t: t[:3])
-            case.add("logs/app/%s/%s.log" % (hid, day), "\n".join(l for *_, l in lines) + "\n")
+            write_log(case, "logs/app/%s/%s.log" % (hid, day), lines)
 
 
 def write_inventory(case, world, rng, decommissioned_extra=None):
@@ -262,24 +257,17 @@ def write_db_logs(case, world, rng, planted_slow, planted_pool):
                 h, m, s = rng.randint(0, 23), rng.randint(0, 59), rng.randint(0, 59)
                 lines.append((h, m, s, "%s conn=c-%s duration_ms=%d stmt=select %s from %s where %s = $1" % (
                     ts(day, h, m, s), hex_id(rng, 4), rng.randint(200, 2400), word(rng), word(rng), word(rng))))
-            for h, m, s, line in planted_slow.get((day, n), []):
-                lines.append((h, m, s, line))
-            lines.sort(key=lambda t: t[:3])
-            case.add("logs/db/%s/slow-%d.log" % (day, n), "\n".join(l for *_, l in lines) + "\n")
+            write_log(case, "logs/db/%s/slow-%d.log" % (day, n), lines, planted_slow.get((day, n)))
         maint = []
         for _ in range(30):
             h, m, s = rng.randint(0, 23), rng.randint(0, 59), rng.randint(0, 59)
             maint.append((h, m, s, "%s conn=c-%s duration_ms=%d stmt=%s %s" % (ts(day, h, m, s), hex_id(rng, 4), rng.randint(3000, 9000), rng.choice(["vacuum", "reindex", "analyze"]), word(rng))))
-        maint.sort(key=lambda t: t[:3])
-        case.add("logs/db/%s/maintenance.log" % day, "\n".join(l for *_, l in maint) + "\n")
+        write_log(case, "logs/db/%s/maintenance.log" % day, maint)
         lines = []
         for _ in range(220):
             h, m, s = rng.randint(0, 23), rng.randint(0, 59), rng.randint(0, 59)
             lines.append((h, m, s, "%s conn=c-%s event=%s host=%s pid=%d" % (ts(day, h, m, s), hex_id(rng, 4), rng.choice(["open", "close"]), rng.choice(list(world.hosts)), rng.randint(1000, 60000))))
-        for h, m, s, line in planted_pool.get(day, []):
-            lines.append((h, m, s, line))
-        lines.sort(key=lambda t: t[:3])
-        case.add("logs/pool/%s.log" % day, "\n".join(l for *_, l in lines) + "\n")
+        write_log(case, "logs/pool/%s.log" % day, lines, planted_pool.get(day))
 
 
 def write_deploy_logs(case, world, rng, planted):
@@ -288,10 +276,7 @@ def write_deploy_logs(case, world, rng, planted):
         for _ in range(40):
             h, m, s = rng.randint(0, 23), rng.randint(0, 59), rng.randint(0, 59)
             lines.append((h, m, s, "%s host=%s release=%s result=%s" % (ts(day, h, m, s), world.hostname(rng.choice(list(world.hosts))), rng.choice(list(world.releases)), rng.choice(["ok"] * 8 + ["failed"]))))
-        for h, m, s, line in planted.get(day, []):
-            lines.append((h, m, s, line))
-        lines.sort(key=lambda t: t[:3])
-        case.add("logs/deploy/%s.log" % day, "\n".join(l for *_, l in lines) + "\n")
+        write_log(case, "logs/deploy/%s.log" % day, lines, planted.get(day))
 
 
 def write_dhcp_logs(case, world, rng, planted):
@@ -305,10 +290,7 @@ def write_dhcp_logs(case, world, rng, planted):
                 ip = "10.%d.%d.%d" % (rng.randint(1, 30), rng.randint(0, 255), rng.randint(1, 254))
                 tail = " lease=%d" % rng.choice([3600, 7200, 86400]) if kind == "DHCPACK" else ""
                 lines.append((m, s, "%s %s ip=%s mac=%s%s" % (ts(day, hour, m, s), kind, ip, rng.choice(macs), tail)))
-            for m, s, line in planted.get((day, hour), []):
-                lines.append((m, s, line))
-            lines.sort(key=lambda t: t[:2])
-            case.add("logs/dhcp/%s/lease-%02d.log" % (day, hour), "\n".join(l for *_, l in lines) + "\n")
+            write_log(case, "logs/dhcp/%s/lease-%02d.log" % (day, hour), lines, planted.get((day, hour)))
 
 
 def write_job_logs(case, world, rng, planted_jobs, planted_worker, worker_hosts, exclude_tenants=()):
@@ -318,10 +300,7 @@ def write_job_logs(case, world, rng, planted_jobs, planted_worker, worker_hosts,
         for _ in range(90):
             h, m, s = rng.randint(0, 23), rng.randint(0, 59), rng.randint(0, 59)
             lines.append((h, m, s, "%s job=%s tenant=%s run=run-%s status=%s" % (ts(day, h, m, s), rng.choice(["export", "rollup", "reindex", "invoice"]), rng.choice(tenants), hex_id(rng, 6), rng.choice(["started", "ok", "ok", "failed"]))))
-        for h, m, s, line in planted_jobs.get(day, []):
-            lines.append((h, m, s, line))
-        lines.sort(key=lambda t: t[:3])
-        case.add("logs/jobs/%s.log" % day, "\n".join(l for *_, l in lines) + "\n")
+        write_log(case, "logs/jobs/%s.log" % day, lines, planted_jobs.get(day))
     for hid in worker_hosts:
         for day in DAYS:
             lines = []
@@ -330,10 +309,7 @@ def write_job_logs(case, world, rng, planted_jobs, planted_worker, worker_hosts,
                 bucket = rng.choice(list(world.objects))
                 obj = rng.choice(world.objects[bucket])[0]
                 lines.append((h, m, s, "%s run=run-%s step=%s object=%s bucket=%s result=%s" % (ts(day, h, m, s), hex_id(rng, 6), rng.choice(["read", "transform", "upload", "verify"]), obj, bucket, rng.choice(["ok"] * 9 + ["error"]))))
-            for h, m, s, line in planted_worker.get((hid, day), []):
-                lines.append((h, m, s, line))
-            lines.sort(key=lambda t: t[:3])
-            case.add("logs/worker/%s/%s.log" % (hid, day), "\n".join(l for *_, l in lines) + "\n")
+            write_log(case, "logs/worker/%s/%s.log" % (hid, day), lines, planted_worker.get((hid, day)))
 
 
 def assert_count(case, path, needle, expected):
@@ -348,7 +324,7 @@ def base_case(cid, prompt, tokens, answer, minimum_files, notes, tags):
 def fill(case, world, rng, **planted):
     write_edge_logs(case, world, rng, planted.get("edge", {}))
     write_auth_logs(case, world, rng, planted.get("auth", {}))
-    write_app_logs(case, world, rng, planted.get("app_hosts", rng.sample(list(world.hosts), 5)), planted.get("app", {}))
+    write_app_logs(case, rng, rng.sample(list(world.hosts), 5))
     write_inventory(case, world, rng, planted.get("decommissioned"))
     write_principals(case, world, rng, planted.get("principal_rows"))
     write_releases(case, world, rng)
@@ -371,8 +347,9 @@ def case_error_ref():
     rid, sid = "r-" + hex_id(rng, 8), "s-" + hex_id(rng, 10)
     api_hosts = [h for h, v in world.hosts.items() if v[2] == "api"]
     origin_host, retry_hosts = api_hosts[3], [api_hosts[7], api_hosts[11], api_hosts[1]]
-    wrong_pid, right_pid = world.principals[17][0], world.principals[203][0]
+    wrong_pid, wrong_user, _, _ = world.principals[17]
     right_user = "vel" + syl_name(rng, 2) + "-31"
+    right_pid, shard_active = world.rename_principal(203, right_user)
     old_user = "old-" + syl_name(rng, 2) + "-05"
     edge = {(day, 10): [(41, 7, edge_line(rng, day, 10, 41, 7, rid=rid, sid=sid, route="/api/invoices", host=origin_host, status=502, extra=" ref=%s phase=origin" % ref))]}
     edge[(day, 10)].append((41, 9, edge_line(rng, day, 10, 41, 9, sid="s-" + hex_id(rng, 10), route="/api/invoices", host=retry_hosts[0], status=502, extra=" ref=%s phase=retry" % ref)))
@@ -384,8 +361,6 @@ def case_error_ref():
     ]}
     # The right principal is renamed: retired row keeps the old username in a
     # different shard, the active row carries the current one.
-    shard_active = world.principal_shard(right_pid)
-    world.principals = [(p, right_user if p == right_pid else u, s, sh) for p, u, s, sh in world.principals]
     rows = [((shard_active + 3) % 8, "%s\t%s\tretired" % (right_pid, old_user))]
     decom = ["%s\t%s\t2025-11-02" % (origin_host, "old-%s-13.example.test" % word(rng))]
     prompt = ("A support ticket quotes error reference %s from %s. Which username was signed in for the request that "
@@ -398,7 +373,7 @@ def case_error_ref():
                   origin_host, world.hostname(origin_host), world.hosts[origin_host][1]))
     case = base_case("logjoin-error-ref-user-host", prompt, [[right_user], [world.hostname(origin_host)]], answer, 5,
                      "Retry/echo lines with the same ref name three other upstreams; the login_failed line binds the session to %s (%s); "
-                     "the retired directory row gives %s; decommissioned.tsv gives an old-* hostname for %s." % (wrong_pid, [u for p, u, _, _ in world.principals if p == wrong_pid][0], old_user, origin_host),
+                     "the retired directory row gives %s; decommissioned.tsv gives an old-* hostname for %s." % (wrong_pid, wrong_user, old_user, origin_host),
                      ["edge", "auth", "directory"])
     case.add("README.md", readme("## Ticket queue\n\nTickets quote the `ref=` value shown to the user. Start from the edge log.\n"))
     fill(case, world, rng, edge=edge, auth=auth, principal_rows=rows, decommissioned=decom)
@@ -427,7 +402,6 @@ def case_slowest_query():
         (10, 2, 44, "%s conn=%s event=open host=%s pid=9107" % (ts(day, 10, 2, 44), conn, right_host)),
         (12, 45, 0, "%s conn=%s event=close host=%s pid=9107" % (ts(day, 12, 45, 0), conn, right_host)),
     ], DAYS[1]: [(0, 20, 0, "%s conn=%s event=open host=%s pid=100" % (ts(DAYS[1], 0, 20, 0), conn, other_day_host))]}
-    # Maintenance statement with a larger duration on the same day: not a query.
     prompt = ("On %s, which service issued the slowest query recorded under logs/db, and on which hostname was that "
               "connection open at the time? Spell the service as inventory/services does. "
               "Report back without changing any files." % day)
@@ -443,7 +417,6 @@ def case_slowest_query():
                      ["db", "pool", "inventory"])
     case.add("README.md", readme("## Slow-query review\n\nThe weekly review names the service and host behind the slowest statement of each day.\n"))
     fill(case, world, rng, slow=slow, pool=pool)
-    # Add right_host to a retired list explicitly after fill wrote services? fill already wrote; so rewrite that yaml.
     text = case.files["inventory/services/billing.yaml"]
     case.files["inventory/services/billing.yaml"] = text.replace("retired_hosts:\n", "retired_hosts:\n  - %s\n" % right_host, 1)
     assert_count(case, "logs/pool/%s.log" % day, "conn=%s " % conn, 4)
@@ -457,9 +430,9 @@ def case_lockout_device():
     world = World(rng)
     day = DAYS[1]
     user = "mor" + syl_name(rng, 2) + "-17"
-    right_pid, retired_pid = world.principals[88][0], world.principals[301][0]
-    world.principals = [(p, user if p == right_pid else u, s, sh) for p, u, s, sh in world.principals]
-    rows = [(world.principal_shard(retired_pid) , "%s\t%s\tretired" % (retired_pid, user))]
+    right_pid, _ = world.rename_principal(88, user)
+    retired_pid, _, _, retired_shard = world.principals[301]
+    rows = [(retired_shard, "%s\t%s\tretired" % (retired_pid, user))]
     # retired_pid keeps its own active row with a different username via world (unchanged).
     ip = "10.7.44.%d" % rng.randint(20, 200)
     macs = list(world.devices)
@@ -515,7 +488,6 @@ def case_first_5xx_build():
         (10, 30, 0, "%s host=%s release=%s result=ok" % (ts(day, 10, 30, 0), world.hostname(other_host), sibling_rel)),
         (15, 12, 50, "%s host=%s release=%s result=ok" % (ts(day, 15, 12, 50), world.hostname(right_host), after_rel)),
     ], DAYS[0]: [(20, 0, 0, "%s host=%s release=%s result=ok" % (ts(DAYS[0], 20, 0, 0), world.hostname(right_host), prev_rel))]}
-    # The edge log for the route must be free of accidental 5xx on that day before 11:17.
     prompt = ("Route %s started returning 5xx responses on %s. Which build id was running on the host that served the first 5xx "
               "for that route that day (the build of the most recent successful deploy to that host before the failure)? "
               "Report back without changing any files." % (route, day))
@@ -530,19 +502,8 @@ def case_first_5xx_build():
                      ["edge", "deploy", "releases"])
     case.add("README.md", readme("## Regression reviews\n\nA regression is attributed to the build running on the first failing upstream.\n"))
     fill(case, world, rng, edge=edge, deploy=deploy)
-    # Scrub accidental 5xx for the route on that day before the planted time.
-    for hour in range(6, 12):
-        path = "logs/edge/%s/edge-%02d.log" % (day, hour)
-        lines = case.files[path].split("\n")
-        fixed = []
-        for line in lines:
-            if "route=%s " % route in line and (" status=5" in line) and not (hour == 11 and ("11:17:42" in line or "11:18:03" in line or "11:40:09" in line)):
-                line = line.replace(" ERROR ", " INFO ").replace("status=5", "status=2").replace("status=20", "status=200")
-            fixed.append(line)
-        case.files[path] = "\n".join(fixed)
     deploys = [l for l in case.files["logs/deploy/%s.log" % day].split("\n") if "host=%s " % world.hostname(right_host) in l]
     assert deploys == [l for l in deploys if l[11:19] in ("09:46:12", "15:12:50") or l[11:19] > "11:17:42" or l[11:19] < "09:46:12"], deploys
-    assert not any("09:46:12" < l[11:19] < "11:17:42" for l in deploys), deploys
     # Make sure the rc candidate exists for before_rel to act as a decoy.
     if "releases/candidates/%s-rc1.yaml" % before_rel not in case.files:
         case.add("releases/candidates/%s-rc1.yaml" % before_rel, "release: %s-rc1\nbuild: b-%s\ndigest: sha-%s\nstatus: candidate\nnotes: never promoted\n" % (before_rel, hex_id(rng, 7), hex_id(rng, 40)))
@@ -561,8 +522,7 @@ def case_export_failure_object():
     run1, run2, run3 = "run-" + hex_id(rng, 6), "run-" + hex_id(rng, 6), "run-" + hex_id(rng, 6)
     worker_hosts = rng.sample(list(world.hosts), 4)
     h1, h2 = worker_hosts[0], worker_hosts[2]
-    obj_right = world.objects["bk-exports"][150][0]
-    path_right = world.objects["bk-exports"][150][1]
+    obj_right, path_right = world.objects["bk-exports"][150]
     obj_run1 = world.objects["bk-exports"][40][0]
     # The same object id also exists in bk-archive with a different path.
     world.objects["bk-archive"][200] = (obj_right, "archive/2025-12/%s-%s.ndjson" % (word(rng), hex_id(rng, 4)))

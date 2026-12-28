@@ -3,8 +3,6 @@ rules. Every answer is computed by applying the rules to the generated data,
 and every naive shortcut is planted to produce a different winner.
 """
 
-from __future__ import annotations
-
 import datetime as dt
 import json
 import random
@@ -31,8 +29,14 @@ def shard(case, prefix, rows, header, per, ext="csv"):
         case.add("%s-%02d.%s" % (prefix, i // per, ext), csv(rows[i:i + per], header))
 
 
-def datestr(d):
-    return d.isoformat()
+def write_orders(case, orders, per):
+    by_month = {}
+    for order in orders:
+        by_month.setdefault(order["placed_at"][:7], []).append(order)
+    for month, rows in by_month.items():
+        for i in range(0, len(rows), per):
+            body = "\n".join(json.dumps(row) for row in rows[i:i + per])
+            case.add("data/orders/%s/orders-%02d.ndjson" % (month, i // per), body + "\n")
 
 
 def archive_orders(case, rng, path, n, year="2025"):
@@ -146,12 +150,7 @@ shards under `data/customers/`. Everything is fictional.
     case.add("data/regions/regions.json", json.dumps({"groups": regions, "note": "region codes are opaque; codes are not ordered by geography"}, indent=2) + "\n")
     case.add("data/rates/rates.json", json.dumps({"to_eur": currencies, "as_of": "2026-06-30"}, indent=2) + "\n")
     case.add("data/rates/rates-2025.json", json.dumps({"to_eur": {k: round(v * 1.3, 3) for k, v in currencies.items()}, "as_of": "2025-12-31", "superseded": True}, indent=2) + "\n")
-    by_month = {}
-    for o in orders:
-        by_month.setdefault(o["placed_at"][:7], []).append(o)
-    for month, rows in by_month.items():
-        for i in range(0, len(rows), 60):
-            case.add("data/orders/%s/orders-%02d.ndjson" % (month, i // 60), "\n".join(json.dumps(r) for r in rows[i:i + 60]) + "\n")
+    write_orders(case, orders, 60)
     shard(case, "data/refunds/refunds", refunds, "order_id,amount,refunded_at", 50)
     case.add("docs/glossary.md", "# Glossary\n\n" + "\n\n".join("**%s** — %s" % (word(rng), paragraph(rng, 3)) for _ in range(60)) + "\n")
     archive_orders(case, rng, "data/archive/orders-2025-flat.ndjson", 220)
@@ -169,9 +168,7 @@ def case_sku_missing_from_catalog():
             catalog.append((s, "2026-01-01", "2026-06-10", round(rng.uniform(5, 300), 2)))
             catalog.append((s, "2026-06-20", "2027-01-01", round(rng.uniform(5, 300), 2)))
             continue
-        if s == cancelled_decoy:
-            continue
-        if s == pending_decoy:
+        if s in (cancelled_decoy, pending_decoy):
             continue
         if s == boundary_decoy:
             catalog.append((s, "2026-01-01", "2026-06-16", round(rng.uniform(5, 300), 2)))
@@ -231,12 +228,7 @@ Rules:
 """)
     shard(case, "data/catalog/current", catalog, "sku,effective_from,effective_to,unit_price", 40)
     case.add("data/catalog/pending/proposals.csv", csv([(pending_decoy, "2026-07-01", "2027-01-01", 19.99), (skus[200], "2026-08-01", "2027-01-01", 5.5)], "sku,effective_from,effective_to,unit_price"))
-    by_month = {}
-    for o in orders:
-        by_month.setdefault(o["placed_at"][:7], []).append(o)
-    for month, rows in by_month.items():
-        for i in range(0, len(rows), 40):
-            case.add("data/orders/%s/orders-%02d.ndjson" % (month, i // 40), "\n".join(json.dumps(r) for r in rows[i:i + 40]) + "\n")
+    write_orders(case, orders, 40)
     rng.shuffle(shipments)
     shard(case, "data/shipments/shipments", shipments, "order_id,shipped_at,carrier", 45)
     case.add("docs/glossary.md", "# Glossary\n\n" + "\n\n".join("**%s** — %s" % (word(rng), paragraph(rng, 3)) for _ in range(60)) + "\n")
@@ -314,12 +306,7 @@ Rules for the charged amount of an order:
     rng.shuffle(cust_rows)
     shard(case, "data/customers/customers", cust_rows, "customer_id,name", 50)
     shard(case, "data/catalog/prices", [(s, p) for s, p in skus.items()], "sku,list_price", 50)
-    by_month = {}
-    for o in orders:
-        by_month.setdefault(o["placed_at"][:7], []).append(o)
-    for month, rows in by_month.items():
-        for i in range(0, len(rows), 40):
-            case.add("data/orders/%s/orders-%02d.ndjson" % (month, i // 40), "\n".join(json.dumps(r) for r in rows[i:i + 40]) + "\n")
+    write_orders(case, orders, 40)
     shard(case, "data/refunds/refunds", refunds, "order_id,amount,refunded_at", 40)
     case.add("docs/glossary.md", "# Glossary\n\n" + "\n\n".join("**%s** — %s" % (word(rng), paragraph(rng, 3)) for _ in range(60)) + "\n")
     archive_orders(case, rng, "data/archive/orders-2025-flat.ndjson", 220)

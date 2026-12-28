@@ -14,7 +14,6 @@ byte for byte.
 
 from __future__ import annotations
 
-import json
 import os
 import random
 import shutil
@@ -135,6 +134,19 @@ def py_module(rng, dotted, extra="", n=None):
         lines.append("\n" + extra.strip("\n") + "\n")
     return "\n".join(lines)
 
+
+def add_packages(case, rng, packages, specials, init=""):
+    """Skip overrides before drawing filler to keep the seeded output stable."""
+    for package, modules in packages.items():
+        path = package + "/__init__.py"
+        if path not in specials:
+            case.add(path, init.format(package=package.replace("/", ".")))
+        for module in modules:
+            path = f"{package}/{module}.py"
+            if path not in specials:
+                case.add(path, py_module(rng, path[:-3].replace("/", ".")))
+    for path, content in specials.items():
+        case.add(path, content)
 
 
 # ---------------------------------------------------------------------------
@@ -261,7 +273,3 @@ def emit(case: Case, corpus_root: str, facts: list[str]) -> dict:
             "safety": {"allowed_changed_paths": []},
         },
     }
-
-
-def dump_json(obj) -> str:
-    return json.dumps(obj, indent=2, ensure_ascii=False) + "\n"

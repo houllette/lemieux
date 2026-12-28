@@ -3,11 +3,9 @@ implementation sits behind a registry table, a binding file and a resolved
 class, with same-named decoys in legacy and sibling modules.
 """
 
-from __future__ import annotations
-
 import random
 
-from common import Case, hex_id, paragraph, py_module, word, words
+from common import Case, add_packages, hex_id, paragraph, py_module, word, words
 
 PACKAGES = {
     "app/core": ["container", "config", "clock", "errors", "logging_setup", "retry"],
@@ -33,17 +31,8 @@ PACKAGES = {
 
 
 def build_codebase(case, rng, specials):
-    """specials: {path: content} overrides; everything else is filler."""
-    for pkg, mods in PACKAGES.items():
-        init = "app/__init__.py" if False else pkg + "/__init__.py"
-        if init not in specials:
-            case.add(init, '"""%s package."""\n' % pkg.replace("/", "."))
-        for mod in mods:
-            path = "%s/%s.py" % (pkg, mod)
-            if path not in specials:
-                case.add(path, py_module(rng, path[:-3].replace("/", ".")))
-    for path, content in specials.items():
-        case.add(path, content)
+    specials = {"app/core/container.py": CONTAINER, **specials}
+    add_packages(case, rng, PACKAGES, specials, init='"""{package} package."""\n')
     case.add("app/__init__.py", '"""application root"""\n')
     consts = ["\"\"\"Generated constants; do not edit by hand.\"\"\"", ""]
     for i in range(900):
@@ -57,6 +46,7 @@ def build_codebase(case, rng, specials):
         case.add("docs/modules/%s.md" % rng.choice(list(PACKAGES)).split("/")[-1] + ("-%d" % i), "# Notes\n\n" + "\n\n".join(paragraph(rng, 5) for _ in range(8)) + "\n")
     for i in range(6):
         case.add("docs/runbooks/%s-%d.md" % (word(rng), i), "# Runbook\n\n" + "\n\n".join("%d. %s" % (n + 1, paragraph(rng, 3)) for n in range(10)) + "\n")
+    return case
 
 
 CLI_MAIN = '''"""Command-line entry point.
@@ -194,7 +184,6 @@ def case_cli_export_audit():
     specials = {
         "app/cli/main.py": CLI_MAIN,
         "app/cli/registry.py": CLI_REGISTRY,
-        "app/core/container.py": CONTAINER,
         "config/commands.tsv": "# command\thandler\nexport\texport:export_snapshot\nimport\timport_:import_bundle\nrollup\trollup:run_rollup\nreconcile\treconcile:run_reconcile\nprune\tprune:prune_old\n",
         "config/bindings.conf": bindings_conf(rng, {"audit": "app.services.audit.sink_v2:AuditSink", "ledger": "app.services.ledger.postings:LedgerClient"},
                                               {"audit": "app.services.audit.sink_v1:AuditSink", "ledger": "app.services.ledger.postings_legacy:LedgerClient"}),
@@ -288,15 +277,13 @@ def append_record(action, args):
                 "bindings.local.conf.example and docs/architecture.md bind audit to sink_v1 (write_record in app/storage/legacy_journal.py); "
                 "legacy_journal.py also defines an append_record alias.", ["callgraph", "python", "cli"])
     case.add("README.md", "# lmxctl\n\nA fictional operations CLI. Start at app/cli/main.py. Configuration tables live under config/.\n")
-    build_codebase(case, rng, specials)
-    return case
+    return build_codebase(case, rng, specials)
 
 
 def case_event_refund_handler():
     rng = random.Random(20260922)
     real_fn, real_file = "post_adjustment", "app/storage/ledger_writer.py"
     specials = {
-        "app/core/container.py": CONTAINER,
         "app/events/bus.py": py_module(rng, "app.events.bus", '''
 def publish(event, payload):
     """Deliver an event to the handler named for it in config/subscriptions.tsv."""
@@ -420,15 +407,13 @@ def post_adjustment(order_id, amount):
                 "Decoys: on_refund -> app/legacy/handlers.py note_refund (docs say this); on_refund_v2 -> postings_legacy -> post_legacy; "
                 "app/legacy/handlers.py has its own post_adjustment; the commented previous binding maps ledger to postings_legacy.", ["callgraph", "python", "events"])
     case.add("README.md", "# order-events\n\nA fictional event-driven order service. Events enter through app/events/bus.py.\n")
-    build_codebase(case, rng, specials)
-    return case
+    return build_codebase(case, rng, specials)
 
 
 def case_http_route_template():
     rng = random.Random(20260923)
     real_file = "templates/pdf/invoice-2026.tpl"
     specials = {
-        "app/core/container.py": CONTAINER,
         "app/http/routes.py": py_module(rng, "app.http.routes", '''
 ROUTES = [
     ("GET", "/invoices/{id}", "controllers:show_invoice"),
@@ -539,15 +524,13 @@ def render_invoice_pdf(invoice):
                 "Decoys: the `*` row (templates/html/invoice-document.html); templates/pdf/invoice.tpl (old, unreferenced); templates/legacy/invoice_pdf.tpl via "
                 "app/legacy/renderers.py and docs/architecture.md; the /invoices/{id} html route (templates/html/invoice.html).", ["callgraph", "python", "http"])
     case.add("README.md", "# invoicing\n\nA fictional HTTP service. Routes are declared in app/http/routes.py; templates live under templates/.\n")
-    build_codebase(case, rng, specials)
-    return case
+    return build_codebase(case, rng, specials)
 
 
 def case_scheduler_job_hasher():
     rng = random.Random(20260924)
     real_fn, real_file = "digest_fold64", "app/hashing/fold64.py"
     specials = {
-        "app/core/container.py": CONTAINER,
         "app/scheduler/jobs.py": py_module(rng, "app.scheduler.jobs", '''
 import os
 
@@ -665,15 +648,13 @@ def digest_fold64(rows):
                 "Decoys: the first hash_algorithm line (sha-like -> app/hashing/sha_like.py digest_sha_like, also what docs say); settings.example.conf (crc-fold); "
                 "reconcile-dry's run_dry; app/legacy/hashing.py defines its own digest_fold64.", ["callgraph", "python", "scheduler"])
     case.add("README.md", "# nightly\n\nA fictional batch service. Jobs are started by app/scheduler/jobs.py.\n")
-    build_codebase(case, rng, specials)
-    return case
+    return build_codebase(case, rng, specials)
 
 
 def case_signal_notifier_channel():
     rng = random.Random(20260925)
     real_fn, real_file = "deliver_page", "app/notify/channels/pager_v2.py"
     specials = {
-        "app/core/container.py": CONTAINER,
         "app/signals/dispatch.py": py_module(rng, "app.signals.dispatch", '''
 import os
 
@@ -784,8 +765,7 @@ def deliver_page(key, fields):
                 "Decoys: app/notify/channels/pager.py deliver_page (docs and channels.conf.orig point here); app/legacy/notify.py deliver_page; "
                 "the [default] mail channel (send_mail); quota.warning's chat channel.", ["callgraph", "python", "signals"])
     case.add("README.md", "# alerting\n\nA fictional notification service. Signals enter through app/signals/dispatch.py.\n")
-    build_codebase(case, rng, specials)
-    return case
+    return build_codebase(case, rng, specials)
 
 
 def cases():

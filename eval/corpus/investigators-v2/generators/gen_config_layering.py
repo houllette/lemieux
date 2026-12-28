@@ -6,11 +6,9 @@ value with the README's rules, so the reference answer is computed and every
 decoy is checked to differ from it.
 """
 
-from __future__ import annotations
-
 import random
 
-from common import Case, hex_id, paragraph, word, words
+from common import Case, hex_id, paragraph, word
 
 ENVS = ["dev", "staging", "canary", "prod"]
 REGIONS = ["eu-central", "eu-west", "us-east", "apac-south"]
@@ -24,12 +22,6 @@ SECTIONS = {
     "queue": ["prefetch", "visibility_s", "dead_letter", "batch_size"],
     "limits": ["rps", "burst", "concurrent_exports", "upload_mb"],
 }
-PROFILES = [
-    "base", "service", "web", "web-hot", "web-cold", "worker", "worker-batch", "worker-stream",
-    "api", "api-internal", "api-public", "edge", "edge-lite", "export", "export-bulk", "ledger",
-    "ledger-audit", "search", "search-warm", "catalog", "catalog-static", "gateway", "gateway-eu",
-    "gateway-us", "gateway-apac", "billing", "billing-nightly", "metrics", "metrics-sampled", "admin",
-]
 PARENT = {
     "base": None, "service": "base", "web": "service", "web-hot": "web", "web-cold": "web",
     "worker": "service", "worker-batch": "worker", "worker-stream": "worker", "api": "web",
@@ -40,6 +32,7 @@ PARENT = {
     "billing": "worker", "billing-nightly": "billing", "metrics": "service", "metrics-sampled": "metrics",
     "admin": "web",
 }
+PROFILES = list(PARENT)
 INCLUDES = ["timeouts", "pools", "cache-defaults", "feature-defaults", "logging-defaults", "tls-defaults",
             "queue-defaults", "limits-defaults", "eu-tuning", "us-tuning", "apac-tuning", "hot-path",
             "cold-path", "batch-tuning", "audit-tuning", "compat-2025"]
@@ -151,6 +144,14 @@ class Tree:
             profile = PARENT[profile]
         return list(reversed(out))
 
+    def clear_key(self, env, region, key, overlays=OVERLAYS):
+        """Remove filler assignments before planting the case's competing values."""
+        section, name = key.split(".")
+        chain = self.chain(self.targets[env, region]["profile"])
+        for group, names in ((self.profiles, chain), (self.includes, INCLUDES), (self.overlays, overlays)):
+            for item in names:
+                group[item] = [stmt for stmt in group[item] if stmt[:3] != ("set", section, name)]
+
     def apply(self, body, values, trace, origin):
         for stmt in body:
             if stmt[0] == "include":
@@ -177,19 +178,14 @@ class Tree:
         return values, trace
 
     def substitute(self, value, env, region):
-        target = self.targets[(env, region)]
-        out = value
-        for _ in range(4):
-            for k, v in target["env"].items():
-                out = out.replace("${%s}" % k, v)
-        return out
+        for k, v in self.targets[env, region]["env"].items():
+            value = value.replace("${%s}" % k, v)
+        return value
 
     # -- rendering ----------------------------------------------------------
 
-    def render_body(self, body, header=None):
-        lines = []
-        if header:
-            lines.append(header)
+    def render_body(self, body, header):
+        lines = [header]
         current = None
         for stmt in body:
             if stmt[0] == "comment":
@@ -324,10 +320,6 @@ def make_case(cid, seed, key, env, region, plant, prompt_fn, tags, min_files):
     return case
 
 
-def strip_key(body, sec, key):
-    return [s for s in body if not (s[0] == "set" and s[1] == sec and s[2] == key)]
-
-
 def case_request_timeout():
     env, region, key = "prod", "eu-central", "http.request_timeout_ms"
 
@@ -335,11 +327,7 @@ def case_request_timeout():
         tree.targets[(env, region)] = {"profile": "gateway-eu", "overlays": ["eu-privacy"],
                                        "env": {"CERT_DIR": "/etc/mesh/certs", "SERVICE": "gateway", "REGION_SLUG": "eucentral", "LIMITS__RPS": "900"}}
         tree.policy[env].pop(key, None)
-        for p in tree.chain("gateway-eu"):
-            tree.profiles[p] = strip_key(tree.profiles[p], "http", "request_timeout_ms")
-        for i in INCLUDES:
-            tree.includes[i] = strip_key(tree.includes[i], "http", "request_timeout_ms")
-        tree.overlays["eu-privacy"] = strip_key(tree.overlays["eu-privacy"], "http", "request_timeout_ms")
+        tree.clear_key(env, region, key, overlays=("eu-privacy",))
         tree.profiles["base"].append(("set", "http", "request_timeout_ms", "3000"))
         tree.profiles["gateway"].append(("set", "http", "request_timeout_ms", "9000"))
         # Leaf sets 1500, then includes eu-tuning which sets 4500: the include wins.
@@ -369,12 +357,7 @@ def case_locked_pool_size():
     def plant(tree, rng):
         tree.targets[(env, region)] = {"profile": "ledger-audit", "overlays": ["ledger-strict", "high-memory"],
                                        "env": {"CERT_DIR": "/etc/app/certs", "SERVICE": "ledger", "REGION_SLUG": region.replace("-", ""), "DB__POOL_SIZE": "96"}}
-        for p in tree.chain("ledger-audit"):
-            tree.profiles[p] = strip_key(tree.profiles[p], "db", "pool_size")
-        for i in INCLUDES:
-            tree.includes[i] = strip_key(tree.includes[i], "db", "pool_size")
-        for o in OVERLAYS:
-            tree.overlays[o] = strip_key(tree.overlays[o], "db", "pool_size")
+        tree.clear_key(env, region, key)
         tree.profiles["service"].append(("set", "db", "pool_size", "8"))
         tree.profiles["ledger"].append(("set", "db", "pool_size", "24"))
         tree.overlays["ledger-strict"].append(("set", "db", "pool_size", "12"))
@@ -401,12 +384,7 @@ def case_overlay_order():
         tree.targets[(env, region)] = {"profile": "api-public", "overlays": ["beta-cohort", "apac-latency"],
                                        "env": {"CERT_DIR": "/etc/svc/certs", "SERVICE": "api", "REGION_SLUG": "apacsouth", "CACHE__TTL_SECONDS": "45"}}
         tree.policy[env].pop(key, None)
-        for p in tree.chain("api-public"):
-            tree.profiles[p] = strip_key(tree.profiles[p], "features", "checkout_variant")
-        for i in INCLUDES:
-            tree.includes[i] = strip_key(tree.includes[i], "features", "checkout_variant")
-        for o in OVERLAYS:
-            tree.overlays[o] = strip_key(tree.overlays[o], "features", "checkout_variant")
+        tree.clear_key(env, region, key)
         tree.profiles["web"].append(("set", "features", "checkout_variant", "classic"))
         tree.profiles["api-public"].append(("include", "feature-defaults"))
         tree.includes["feature-defaults"].append(("set", "features", "checkout_variant", "express"))
@@ -435,12 +413,7 @@ def case_log_sink_hostname():
         tree.targets[(env, region)] = {"profile": "search-warm", "overlays": ["maintenance"],
                                        "env": {"CERT_DIR": "/etc/svc/certs", "SERVICE": "search", "REGION_SLUG": "euwest", "QUEUE__PREFETCH": "16"}}
         tree.policy[env].pop(key, None)
-        for p in tree.chain("search-warm"):
-            tree.profiles[p] = strip_key(tree.profiles[p], "logging", "sink")
-        for i in INCLUDES:
-            tree.includes[i] = strip_key(tree.includes[i], "logging", "sink")
-        for o in OVERLAYS:
-            tree.overlays[o] = strip_key(tree.overlays[o], "logging", "sink")
+        tree.clear_key(env, region, key)
         tree.profiles["base"].append(("set", "logging", "sink", "@sinks/primary"))
         tree.profiles["search"].append(("set", "logging", "sink", "@sinks/eu-collector"))
         tree.disabled["profiles/search-warm.conf.disabled"] = [("set", "logging", "sink", "@sinks/debug")]
@@ -471,12 +444,7 @@ def case_cert_path():
         tree.targets[(env, region)] = {"profile": "gateway-us", "overlays": ["legacy-clients"],
                                        "env": {"CERT_DIR": "/etc/mesh/certs", "SERVICE": "gateway", "REGION_SLUG": "useast1", "TLS__MIN_VERSION": "1.3"}}
         tree.policy[env].pop(key, None)
-        for p in tree.chain("gateway-us"):
-            tree.profiles[p] = strip_key(tree.profiles[p], "tls", "cert_file")
-        for i in INCLUDES:
-            tree.includes[i] = strip_key(tree.includes[i], "tls", "cert_file")
-        for o in OVERLAYS:
-            tree.overlays[o] = strip_key(tree.overlays[o], "tls", "cert_file")
+        tree.clear_key(env, region, key)
         tree.profiles["base"].append(("set", "tls", "cert_file", "${CERT_DIR}/${SERVICE}.pem"))
         tree.profiles["gateway"].append(("include", "tls-defaults"))
         tree.includes["tls-defaults"].append(("set", "tls", "cert_file", "${CERT_DIR}/${SERVICE}-${REGION_SLUG}.pem"))

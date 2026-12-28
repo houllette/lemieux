@@ -39,23 +39,10 @@ source, bare function names and unquoted values. Order and extra whitespace
 between words do not matter. A missing field, wrong source, duplicate value
 or additional contradictory statement fails the report.
 
-- `repos/<id>/check.sh` checks the sorted report checksum and every original
-  file's `cksum`. A checksum screens for mistakes. The independent evidence
-  scorer also compares the full assignments, so checksum equality alone
-  cannot establish a correct answer.
-- `facts.json` holds the exact assignments and one decisive line per fact.
-  Omit the trailing `:L<number>` when submitting the report. Keep this file
-  outside the copied workspace.
-- `answers/<id>.txt` preserves the original worked explanation. The prose
-  is useful for auditing the values and no longer serves as graded input.
-- `Lemieux.Benchmark.Investigators.Facts` checks the numbered parent output
-  or a current, matching child citation against the trusted source. A single
-  observed line is a necessary point of evidence. It cannot prove an entire
-  calculation. The paired verdict also checks for workspace changes.
-
-The earlier reports used substring matching. Even a response denying
-the correct answer could pass. Historical scores and reports using the
-`source-facts-v1` format must be analyzed separately.
+Both suites use the [same grading rules](../investigators-v2/README.md#grading).
+Omit the trailing `:L<number>` from `facts.json` when submitting a report.
+Analyze historical substring-based scores separately from `source-facts-v1`
+scores. The older grader could accept a denial of the correct answer.
 
 ## Adding a case
 

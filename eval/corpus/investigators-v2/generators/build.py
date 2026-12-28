@@ -7,8 +7,6 @@ manifest.json. Every generator is seeded, so the output is byte-identical
 across runs; README.md is hand-written and left alone.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import shutil
@@ -35,13 +33,11 @@ def main():
         path = os.path.join(root, sub)
         if os.path.isdir(path):
             shutil.rmtree(path)
-        os.makedirs(path)
-    tasks, clusters = [], []
+    tasks, clusters = [], set()
     for module in GENERATORS:
         for case in module.cases():
             tasks.append(common.emit(case, root, rubrics[case.id]))
-            if case.cluster not in clusters:
-                clusters.append(case.cluster)
+            clusters.add(case.cluster)
             print("%-42s %4d files %7d bytes" % (case.id, len(case.files), case.total_bytes()))
     manifest = {
         "version": 1,
@@ -57,7 +53,7 @@ def main():
         "tasks": tasks,
     }
     with open(os.path.join(root, "manifest.json"), "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(common.dump_json(manifest))
+        fh.write(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
     total = sum(t["metadata"]["fixture_bytes"] for t in tasks)
     print("%d cases, %d bytes" % (len(tasks), total))
 
