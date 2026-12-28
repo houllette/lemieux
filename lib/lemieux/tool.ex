@@ -792,6 +792,7 @@ defmodule Lemieux.Tool do
 
   @doc "Returns descriptor v1 for a legacy or already-described tool."
   @spec descriptor(tool :: t()) :: Descriptor.t()
+  def descriptor(%Descriptor{} = descriptor), do: descriptor
   def descriptor(tool), do: Descriptor.new(tool)
 
   @doc "Returns optional descriptor metadata declared by a tool implementation."
