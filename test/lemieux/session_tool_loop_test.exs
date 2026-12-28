@@ -242,37 +242,19 @@ defmodule Lemieux.SessionToolLoopTest do
              ]
     end
 
-    test "every call in a wave is answered before the next request", context do
-      {session, provider} =
-        start_session(
-          context,
-          [
-            [
-              {:tool_call, call("t1", "one")},
-              {:tool_call, call("t2", "two")},
-              {:tool_call, call("t3", "three")},
-              {:done, :tool_calls}
-            ],
-            [{:done, :stop}]
-          ],
-          tools: [Echo]
-        )
+    test "every call in a serial wave is answered before the next request", context do
+      wave = Scripted.tool_calls([call("t1", "one"), call("t2", "two"), call("t3", "three")])
+      {session, provider} = start_session(context, [wave, [{:done, :stop}]], tools: [Echo])
 
       :ok = Session.prompt(session, "go")
       assert_receive {:lemieux, _, {:finished, :stop}}
 
       assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      results = Enum.filter(entries, &(&1.type == :tool_result))
 
-      # In call order, not completion order: a transcript that reorders them
-      # stops matching the assistant turn that asked for them.
-      assert Enum.map(results, & &1.payload["call_id"]) == ["t1", "t2", "t3"]
+      results =
+        for %Entry{type: :tool_result, payload: p} <- entries, do: {p["call_id"], p["output"]}
 
-      assert Enum.map(results, & &1.payload["output"]) == [
-               "echo: one",
-               "echo: two",
-               "echo: three"
-             ]
+      assert results == [{"t1", "echo: one"}, {"t2", "echo: two"}, {"t3", "echo: three"}]
     end
 
     test "a tool that returns an error is a result the model reads", context do
@@ -284,24 +266,21 @@ defmodule Lemieux.SessionToolLoopTest do
     end
 
     test "a structured result is audited without changing the provider-facing text", context do
+      owner = self()
+
+      observe = fn _call, hook_context ->
+        send(owner, {:descriptor, hook_context.tool_descriptor["identity"]["canonical_name"]})
+        :allow
+      end
+
+      script = [Scripted.tool_call("t1", "rich", %{}), [{:done, :stop}]]
+
       {session, provider} =
-        start_session(
-          context,
-          [
-            [{:tool_call, %{id: "t1", name: "rich", arguments: %{}}}, {:done, :tool_calls}],
-            [{:done, :stop}]
-          ],
-          tools: [Rich],
-          hooks: [
-            before_tool_call: fn _call, hook_context ->
-              assert hook_context.tool_descriptor["identity"]["canonical_name"] == "host/rich"
-              :allow
-            end
-          ]
-        )
+        start_session(context, script, tools: [Rich], hooks: [before_tool_call: observe])
 
       :ok = Session.prompt(session, "go")
       assert_receive {:lemieux, _, {:finished, :stop}}
+      assert_received {:descriptor, "host/rich"}
 
       payload = tool_result(provider)
       assert payload["output"] == "two records"
@@ -324,25 +303,26 @@ defmodule Lemieux.SessionToolLoopTest do
       assert payload["output"] =~ "20ms deadline"
     end
 
-    test "resource-keyed calls overlap across resources but serialize within one", context do
+    test "resource calls overlap across keys, serialize within a key and keep the session busy",
+         context do
       resource = fn name, key ->
         Descriptor.new(%ResourceTool{name: name, owner: self()},
           identity: %{"namespace" => "test"},
           runtime: %{
-            "timeout_ms" => 1_000,
+            "timeout_ms" => :timer.minutes(1),
             "concurrency" => %{"class" => "resource", "resource_key" => key}
           }
         )
       end
 
-      calls = [
-        {:tool_call, %{id: "t1", name: "alpha_one", arguments: %{}}},
-        {:tool_call, %{id: "t2", name: "beta", arguments: %{}}},
-        {:tool_call, %{id: "t3", name: "alpha_two", arguments: %{}}},
-        {:done, :tool_calls}
-      ]
+      calls =
+        Scripted.tool_calls([
+          %{id: "t1", name: "alpha_one", arguments: %{}},
+          %{id: "t2", name: "beta", arguments: %{}},
+          %{id: "t3", name: "alpha_two", arguments: %{}}
+        ])
 
-      {session, _provider} =
+      {session, provider} =
         start_session(context, [calls, [{:done, :stop}]],
           tools: [
             resource.("alpha_one", "alpha"),
@@ -351,17 +331,28 @@ defmodule Lemieux.SessionToolLoopTest do
           ]
         )
 
-      :ok = Session.prompt(session, "go")
+      id = LemieuxTest.SessionFixtures.begin_turn(session, "go")
       assert_receive {:resource_started, "alpha_one", alpha_one}
       assert_receive {:resource_started, "beta", beta}
-      refute_receive {:resource_started, "alpha_two", _pid}, 30
+      assert map_size(:sys.get_state(session).wave.tool_tasks) == 2
+      assert Session.snapshot(session).status == :busy
 
       send(alpha_one, :release)
       send(beta, :release)
       assert_receive {:resource_started, "alpha_two", alpha_two}
+      assert Session.snapshot(session).status == :busy
       send(alpha_two, :release)
 
-      assert_receive {:lemieux, _, {:finished, :stop}}
+      assert_receive {:lemieux, ^id, {:finished, :stop}}
+      assert Session.snapshot(session).status == :idle
+      refute_received {:lemieux, ^id, {:finished, _}}
+
+      assert [_, %{entries: entries}] = Scripted.requests(provider)
+
+      results =
+        for %Entry{type: :tool_result, payload: p} <- entries, do: {p["call_id"], p["outcome"]}
+
+      assert Enum.sort(results) == [{"t1", "success"}, {"t2", "success"}, {"t3", "success"}]
     end
 
     @tag :capture_log
@@ -386,13 +377,6 @@ defmodule Lemieux.SessionToolLoopTest do
       payload = tool_result(provider)
       assert payload["output"] =~ "tool \"nope\" is not available in the current tool profile"
       assert payload["output"] =~ "Available tools: echo"
-    end
-
-    test "the session stays busy across the whole loop, then finishes once", context do
-      {session, _provider} = run_call(context, call("t1", "hi"), Echo)
-      refute_received {:lemieux, _, {:finished, _}}
-
-      assert Session.snapshot(session).status == :idle
     end
 
     test "a runaway loop stops at max_turns rather than at the credit limit", context do
@@ -427,13 +411,9 @@ defmodule Lemieux.SessionToolLoopTest do
          context do
       gate = %ResourceTool{name: "gate", owner: self()}
 
-      wave = [
-        {:tool_call, call("t1", "boom")},
-        {:tool_call, %{id: "t2", name: "gate", arguments: %{}}},
-        {:done, :tool_calls}
-      ]
+      wave = Scripted.tool_calls([call("t1", "boom"), %{id: "t2", name: "gate", arguments: %{}}])
 
-      {session, _provider} =
+      {session, provider} =
         start_session(context, [wave], tools: [Echo, gate], max_turns: 1)
 
       id = LemieuxTest.SessionFixtures.begin_turn(session, "go")
@@ -448,20 +428,15 @@ defmodule Lemieux.SessionToolLoopTest do
 
       assert Session.info(session).queued_follow_ups == []
       assert {:ok, entries} = Store.read(context.store, id)
+      assert [%Entry{payload: %{"text" => "go"}}] = Enum.filter(entries, &(&1.type == :user))
+      assert [_] = Scripted.requests(provider)
 
-      assert Enum.any?(entries, fn
-               %Entry{
-                 type: :extension_state,
-                 payload: %{
-                   "namespace" => "lemieux.errors",
-                   "value" => %{"status" => "turn_summary", "count" => 1}
-                 }
-               } ->
-                 true
+      diagnostics =
+        for %Entry{type: :extension_state, payload: p} <- entries,
+            p["namespace"] == "lemieux.errors",
+            do: p["value"]
 
-               _entry ->
-                 false
-             end)
+      assert Enum.any?(diagnostics, &match?(%{"status" => "turn_summary", "count" => 1}, &1))
     end
 
     test "a larger explicit allowance lets a progressing assignment finish its edits",
