@@ -234,9 +234,8 @@ defmodule Lemieux.Checkpoint.Git do
   (`Lemieux.Conversation.Doctor.undo_coverage/2`).
 
   `{:ok, %{root: root, prefix: prefix}}`, `:skipped` outside a work tree
-  git can read here, or `{:error, refusal}`. Runs `git` once, twice in a
-  subdirectory of a repository, and neither run reads anything the
-  repository configures as a program.
+  git can read here, or `{:error, refusal}`. The checks run `git` without
+  invoking programs configured by the repository.
   """
   @spec locate(cwd :: Path.t()) ::
           {:ok, %{root: Path.t(), prefix: String.t()}} | :skipped | {:error, refusal()}

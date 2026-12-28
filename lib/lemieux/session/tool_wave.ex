@@ -167,7 +167,7 @@ defmodule Lemieux.Session.ToolWave do
   defp append_batch(batches, []), do: batches
   defp append_batch(batches, reversed), do: batches ++ [Enum.reverse(reversed)]
 
-  # An unknown name is safe to answer alongside readers: `Tools.run/4` turns
+  # An unknown name is safe to answer alongside readers: `Tools.run/5` turns
   # it into an unavailable result without executing anything.
   defp concurrency(state, call) do
     case Tool.fetch(state.tools, call.name) do

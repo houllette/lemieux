@@ -128,10 +128,9 @@ defmodule Lemieux.Conversation.Doctor do
   without a filesystem probe: git snapshots do not use the session's
   environment, even though file-tool checkpoints do.
 
-  Runs `git` — one process, two in a subdirectory of a repository — so it
-  blocks: the terminal UI asks once per sitting, `lmx run` at its first
-  command, and `/doctor` off the draw loop. It blocks for at most
-  `:timeout_ms` (default #{@git_timeout_ms}), and is `:unknown` past it.
+  The Git checks can block for up to `:timeout_ms` (default #{@git_timeout_ms}).
+  Past that limit the result is `:unknown`. The terminal UI asks once per
+  sitting, `lmx run` at its first command, and `/doctor` off the draw loop.
   """
   @spec undo_coverage(cwd :: Path.t(), opts :: keyword()) :: undo_coverage()
   def undo_coverage(cwd, opts \\ []) when is_binary(cwd) do

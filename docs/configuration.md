@@ -1897,8 +1897,9 @@ its models carry, selected with `--model NAME:ID`, `--router NAME` or
 apply to them as to any provider. [Adding a model route](extensions.md#adding-a-model-route)
 has the contract and the rules.
 
-A script extension only has to satisfy its declared `lemieux` requirement,
-because it compiles in the running VM. A compiled bundle from a current
+A script compiles in the running VM. It must satisfy its `lemieux` requirement
+and match the extension API if it declares `extension_api`.
+A compiled bundle from a current
 `mix lmx.extension.build` records an extension API version and loads when
 the extension API and the OTP major version are the same as `lmx`'s, and
 the Elixir it was built with has the same major version as the one `lmx`

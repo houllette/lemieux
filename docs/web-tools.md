@@ -211,7 +211,7 @@ writing a local file. A search sends potentially sensitive query text to an
 external system and may spend quota. Marking it read-only would automatically
 equip read-only A2A tasks with that authority.
 
-Every search goes through `Lemieux.Tools.run/4`. Existing `before_tool_call`
+Every search goes through `Lemieux.Tools.run/5`. Existing `before_tool_call`
 hooks can then allow, deny, rewrite or asynchronously park a query. Hosts can
 enforce domain restrictions, redact sensitive terms, require approval, or
 deny network tools in a sandboxed workflow without a second policy path.
@@ -372,7 +372,7 @@ configured tool is executable host state rather than transcript data.
 The tool declares `parallel_safe?: true` and `read_only?: false`: it
 touches no file, but it sends a URL of the model's choosing to a server of
 the model's choosing, which is not the authority a read-only A2A task
-should get for free. Every call goes through `Lemieux.Tools.run/4`, so
+should get for free. Every call goes through `Lemieux.Tools.run/5`, so
 hooks can deny, rewrite or park a fetch exactly as they can a search.
 
 ### Network and content boundaries

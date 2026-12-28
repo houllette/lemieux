@@ -418,7 +418,7 @@ TypeSafe or Ixway. Each kind of entry takes:
 | `api_key` | A key, if the service wants one; the file must then be readable only by you | the TypeSafe key; `JEV_API_KEY` wins | refused: the key is `IXWAY_API_KEY` or `ixway.api_key` |
 | `api_key_env` | The name of an environment variable holding the key instead. When the variable is set it wins over `api_key`, and an empty value switches the saved key off; when it is unset and there is no `api_key`, the provider is incomplete rather than unauthenticated | — | — |
 | `api_key_header` | The header the key travels in, for a service that does not take a bearer token (`X-API-Key`, say); without it the key is sent as `Authorization: Bearer` | — | — |
-| `headers` | Extra request headers, as an object of names to one-line values. `Authorization` is refused, and a key does not belong here: `api_key` and `api_key_env` are the fields `lmx` keeps private (the file must be yours alone, and an empty value is a named placeholder), and `api_key_header` puts the key in whatever header the service wants | — | — |
+| `headers` | Extra request headers with one-line values. `Authorization` is refused. Keep keys out of this object. Use `api_key` for a saved key or `api_key_env` for the variable name, and `api_key_header` to choose the header. | — | — |
 | `input_per_million`, `output_per_million` | The tariff in USD per million tokens, both or neither | overrides the published rates | the gateway's tariff |
 | `type` | `endpoint`, the only kind so far | — | — |
 

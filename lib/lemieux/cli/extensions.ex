@@ -57,9 +57,9 @@ defmodule Lemieux.CLI.Extensions do
   — and options kept only in the manifest were wiped by every
   `mix lmx.extension.build`.
 
-  A script extension compiles in the running VM, so its manifest names only
-  the Lemieux it was written for, as a version (`"1.0.0"`, meaning that
-  release line) or a requirement (`"~> 1.0"`):
+  A script extension compiles in the running VM. Its manifest names the
+  Lemieux version (`"1.0.0"`, meaning that release line) or requirement
+  (`"~> 1.0"`) and can also specify an `"extension_api"`.
 
       {
         "schema_version": 1,
@@ -98,9 +98,9 @@ defmodule Lemieux.CLI.Extensions do
 
   What "cannot run on" means depends on the form:
 
-    * a **script** needs the running Lemieux to satisfy the version or
-      requirement its manifest names — nothing else, because it is compiled
-      here, by this Elixir, against this OTP;
+    * a **script** needs the running Lemieux to satisfy its version or
+      requirement. If the manifest declares `"extension_api"` it must also
+      match `Lemieux.Extension.api_version/0`.
     * a **compiled bundle** with an `"extension_api"` needs the same
       `Lemieux.Extension.api_version/0`, the same OTP major (a beam from
       another OTP may not load at all, and the failure is a crash in the code
@@ -629,9 +629,8 @@ defmodule Lemieux.CLI.Extensions do
 
   defp one_loader?(_manifest), do: false
 
-  # A script is compiled here, so only the Lemieux it was written for is
-  # its manifest's business; a compiled bundle carries beams, and the
-  # runtime they were compiled on is part of whether they load.
+  # Scripts compile on this VM. Only precompiled bundles need build-time
+  # Elixir and OTP versions in the manifest.
   defp valid_versions?(%{"script" => _script, "versions" => %{"lemieux" => lemieux}}),
     do: is_binary(lemieux)
 

@@ -573,9 +573,9 @@ the route under `diagnostics.route` and its credential as `route_managed`.
 To stop using a route, stop selecting its extension: a transcript that
 recorded one of its models then refuses to resume, before a session starts,
 with a sentence naming the extension flags that bring the route back.
-Upgrading is the same as for any extension —
-a script needs only its declared Lemieux requirement, a bundle a compatible
-build — and `Lemieux.Extension.api_version/0` moves if this contract does.
+A script must satisfy its Lemieux requirement and any declared `extension_api`.
+A bundle needs a compatible build. `Lemieux.Extension.api_version/0` changes
+when this contract changes.
 
 [`examples/extensions/relay`](https://github.com/houllette/lemieux/blob/main/examples/extensions/relay/README.md)
 is a complete one-file route: an OpenAI-compatible server under the name

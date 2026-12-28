@@ -790,9 +790,8 @@ defmodule Lemieux.CLI.Config.Validation do
   defp valid_env_name?(value),
     do: is_binary(value) and Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, value)
 
-  # Any header a vendor's API wants, except the one that carries the key:
-  # `api_key` and `api_key_env` are what the file-permission check and the
-  # inspect protocol keep private, and a header value is neither.
+  # Extra headers are ordinary config. Only `api_key` stores the key itself.
+  # `api_key_env` names the environment variable to read at runtime.
   defp valid_system_one_headers?(headers) when is_map(headers) do
     Enum.all?(headers, fn
       {name, value} when is_binary(value) ->
