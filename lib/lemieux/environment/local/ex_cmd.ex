@@ -126,9 +126,11 @@ defmodule Lemieux.Environment.Local.ExCmd do
   @spec run(command :: String.t() | [String.t(), ...], opts :: keyword()) ::
           {:ok, Enumerable.t()} | {:error, term()}
   def run(command, opts) when is_binary(command) do
-    case shell() do
-      nil -> {:error, {:command_start_failed, no_shell()}}
-      shell -> run([shell, "-c", command], opts)
+    # A hard-coded /bin/sh fallback on Windows blamed the command for a
+    # missing shell. Report the installation problem at lookup instead.
+    case Local.find_bash() do
+      :error -> {:error, {:command_start_failed, no_shell()}}
+      {:ok, shell} -> run([shell, "-c", command], opts)
     end
   end
 
@@ -161,18 +163,6 @@ defmodule Lemieux.Environment.Local.ExCmd do
   """
   @spec process_groups?() :: boolean()
   def process_groups?, do: session_launcher() != [] and signaller() != nil
-
-  # The shell every command runs under (`Lemieux.Environment.Local.find_bash/0`).
-  # There is no hard-coded `/bin/sh` fallback: on Windows without Git Bash that
-  # path does not exist either, and the failure it produced — ExCmd unable to
-  # spawn a file that is not there — sent people looking at the command rather
-  # than at their installation.
-  defp shell do
-    case Local.find_bash() do
-      {:ok, path} -> path
-      :error -> nil
-    end
-  end
 
   defp no_shell, do: no_shell_message(:os.type(), System.get_env("PATH", ""))
 
@@ -266,11 +256,10 @@ defmodule Lemieux.Environment.Local.ExCmd do
     end
   end
 
-  # Says `ready` once its signals are ignored, then reads the group to guard
-  # and one more line, whatever happens to the owner. `done` means the
-  # command ended by itself; end-of-file without it means the owner never got
-  # to say so. End-of-file before a group means there was never a command to
-  # guard. The watchdog stays alive to read that pipe through HUP, INT or TERM.
+  # After signalling ready, the watchdog reads the group and a final line.
+  # EOF before the group means there is nothing to guard. Afterwards it
+  # signals the group on EOF unless the owner sent done. The watchdog
+  # keeps reading through HUP, INT or TERM.
   @watchdog "trap '' HUP INT TERM; echo ready; IFS= read -r group || exit 0; " <>
               "IFS= read -r line; " <>
               "[ \"$line\" = done ] || kill -s KILL -- \"-$group\" 2>/dev/null"
@@ -311,8 +300,8 @@ defmodule Lemieux.Environment.Local.ExCmd do
     ArgumentError -> nil
   end
 
-  # The command ended by itself: the watchdog stands down instead of taking
-  # what it left in the background.
+  # Stand down after teardown or normal exit. A command that finished
+  # normally may have deliberately left background work running.
   defp release(nil), do: :ok
 
   defp release(watchdog) do
@@ -388,9 +377,6 @@ defmodule Lemieux.Environment.Local.ExCmd do
   defp group_pid(_prefix, _process, {:ok, os_pid}) when is_integer(os_pid), do: os_pid
   defp group_pid(_prefix, _process, os_pid) when is_integer(os_pid), do: os_pid
 
-  # `{argv, env}` for ExCmd: the session prefix, the environment prefix, then
-  # the command. Unsets go to `env -u`; everything ExCmd's own `:env` can carry
-  # goes there.
   defp launch(:port_session, argv, env), do: launch([], argv, env)
 
   defp launch(session, argv, env) do
@@ -603,8 +589,6 @@ defmodule Lemieux.Environment.Local.ExCmd do
   defp kill_process_group(group) do
     case kill_command(group) do
       nil ->
-        # Said rather than skipped, which is what this used to do without a
-        # word where there was no `kill` executable.
         Logger.error("could not kill process group #{group}: no `kill` executable and no sh")
         :not_killed
 
@@ -638,8 +622,6 @@ defmodule Lemieux.Environment.Local.ExCmd do
       :not_killed
   end
 
-  # The `kill` executable where there is one, else the builtin of a POSIX
-  # shell, which every machine that ran the command has. See the moduledoc.
   defp kill_command(group) do
     target = "-" <> Integer.to_string(group)
 
@@ -681,9 +663,6 @@ defmodule Lemieux.Environment.Local.ExCmd do
     end
   end
 
-  # `/proc` answers this without forking, which matters because the answer is
-  # wanted while a command is starting. `ps` is the fallback for platforms
-  # without it.
   defp process_group(os_pid) do
     case File.read("/proc/#{os_pid}/stat") do
       {:ok, stat} -> proc_process_group(stat)
@@ -818,16 +797,8 @@ defmodule Lemieux.Environment.Local.ExCmd do
   # with room to spare.
   @stop_grace_ms 1_000
 
-  # The kill at the end of this is a last resort against an owner that has stopped
-  # answering, and has to stay one: the owner is the only process that knows which
-  # group the command leads, so killing it is also what strands the command's
-  # children. A deadline that expired during startup once sent the stop into a
-  # mailbox the owner could not read for 493ms, spent the whole grace waiting for a
-  # startup, and killed the owner six milliseconds into its shutdown — after it had
-  # resolved the process group and before it could signal it.
-  #
-  # So the clock restarts on anything the owner says. An owner making progress is
-  # never killed for being slow; one that has genuinely stopped answering still is.
+  # Startup once left a stop unread for 493 ms. Restart the grace on each
+  # sign of progress so startup cannot consume the owner's shutdown budget.
   @doc false
   @spec stop(owner :: pid(), monitor_ref :: reference(), grace_ms :: pos_integer()) ::
           :stopped | :killed

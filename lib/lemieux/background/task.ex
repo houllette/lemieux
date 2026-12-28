@@ -445,7 +445,6 @@ defmodule Lemieux.Background.Task do
   end
 
   defp push_tail(queue, bytes, <<>>, _limit), do: {queue, bytes}
-  defp push_tail(_queue, _bytes, _chunk, 0), do: {:queue.new(), 0}
 
   defp push_tail(_queue, _bytes, chunk, limit) when byte_size(chunk) >= limit do
     kept = :binary.copy(binary_part(chunk, byte_size(chunk) - limit, limit))

@@ -55,13 +55,12 @@ defmodule Lemieux.Eval.Runner do
   @doc """
   Evaluates `code`, and says what happened.
 
-  Options, all required by the caller rather than defaulted here, because the
-  caller is the one that knows what a session is willing to spend:
+  The caller supplies all three limits. The working directory is optional.
 
     * `:timeout` — milliseconds before the evaluation is killed.
     * `:max_heap_words` — the evaluating process's heap cap, in words.
     * `:max_output` — bytes of captured output and of inspected result.
-    * `:cwd` — the directory to evaluate in.
+    * `:cwd` — omitted on an attached node to preserve its working directory.
   """
   @spec eval(code :: binary(), opts :: keyword()) :: outcome()
   def eval(code, opts) when is_binary(code) and is_list(opts) do
@@ -176,12 +175,8 @@ defmodule Lemieux.Eval.Runner do
     record_chars(:latin1, chars, state)
   end
 
-  defp handle_io_request({:put_chars, module, function, args}, state) do
-    case apply_io(module, function, args) do
-      {:ok, chars} -> record_chars(:latin1, chars, state)
-      :error -> {{:error, :put_chars}, state}
-    end
-  end
+  defp handle_io_request({:put_chars, module, function, args}, state),
+    do: handle_io_request({:put_chars, :latin1, module, function, args}, state)
 
   defp handle_io_request({:requests, requests}, state) when is_list(requests) do
     handle_io_requests(requests, state)
@@ -296,12 +291,9 @@ defmodule Lemieux.Eval.Runner do
   defp cut(text, limit) when byte_size(text) <= limit, do: text
 
   defp cut(text, limit) do
-    kept = binary_part(text, 0, limit)
-    cut = byte_size(text) - limit
-
     # Sanitised because a byte-offset cut can land inside a codepoint, and
     # this has to survive being put in a JSON transcript at the other end.
-    valid(kept) <> "\n\n… [#{cut} more bytes, not shown] …"
+    format_captured(binary_part(text, 0, limit), byte_size(text), limit)
   end
 
   defp valid(text) do

@@ -67,7 +67,6 @@ defmodule Lemieux.Environment.Sandbox.Seatbelt do
       hidden(sandbox.hidden)
     ]
     |> List.flatten()
-    |> Enum.reject(&(&1 == []))
     |> Enum.join("\n")
   end
 

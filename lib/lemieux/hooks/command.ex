@@ -32,9 +32,9 @@ defmodule Lemieux.Hooks.Command do
   close its stdin early, and a hook that reads its input to the end — `jq`,
   `json.load(sys.stdin)` — would otherwise wait for an end that never comes.
 
-  On Windows hooks prefer Git Bash, then another Bash on `PATH`. WSL's
-  launcher would use a Linux distribution with different paths and environment,
-  so it is skipped. If no usable Bash is found the hook returns a warning.
+  On Windows hooks prefer Git Bash, then `bash` or `sh` on `PATH`.
+  WSL's launcher would use a Linux distribution with different paths and
+  environment, so it is skipped. Without a usable shell the hook returns a warning.
 
   ## Dialect
 

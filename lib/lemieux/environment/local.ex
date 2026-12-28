@@ -269,10 +269,8 @@ defmodule Lemieux.Environment.Local do
     end
   end
 
-  # Confined exactly as `write_file/4` is, so a path `write` would refuse is
-  # one this refuses to delete, and never the working directory itself or a
-  # directory under it: this removes files, the way `rm -f` without `-r`
-  # does, and an absent file is already what the caller asked for.
+  # Delete files only, including links. Refuse directories and treat an
+  # absent file as already deleted.
   @impl Lemieux.Environment
   def delete_file(state, cwd, path) when is_binary(path) do
     # The directory is confined, the last name is not resolved: deleting a

@@ -59,12 +59,8 @@ defmodule Lemieux.Environment.Credentials do
   """
   @type policy :: :inherit | {:scrub, allow :: [String.t()]}
 
-  # Substrings, matched against the upcased name. KEY catches API_KEY,
-  # ACCESS_KEY_ID and PRIVATE_KEY; TOKEN catches GH_TOKEN and
-  # *_SESSION_TOKEN; SECRET catches CLIENT_SECRET and AWS_SECRET_ACCESS_KEY;
-  # PASSWORD and PASSWD catch DB_PASSWORD, PGPASSWORD and MYSQL_PASSWD, the
-  # names database clients read a password from. Neither is a substring of
-  # the other, so both are listed.
+  # Neither PASSWORD nor PASSWD contains the other. Database clients use
+  # both forms, for example PGPASSWORD and MYSQL_PASSWD.
   @markers ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD"]
 
   @doc """
