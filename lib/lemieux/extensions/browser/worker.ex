@@ -6,6 +6,7 @@ defmodule Lemieux.Extensions.Browser.Worker do
   alias Lemieux.Extensions.Browser.Local
   alias Lemieux.Extensions.Browser.Observation
 
+  @doc "Handles one live browser's operations in order until the coordinator closes or cancels it."
   @spec run(owner :: pid(), config :: Browser.t(), context :: map()) :: :ok
   def run(owner, config, context) do
     {driver, options} = config.driver || {Local, nil}

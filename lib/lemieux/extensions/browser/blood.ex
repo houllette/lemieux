@@ -12,6 +12,7 @@ defmodule Lemieux.Extensions.Browser.Blood do
   # Blood's stdio endpoint enforces --allow-origin in the engine, including
   # redirects, frames, popups, scripts and sockets. Its CDP endpoint does not
   # offer the same policy. Only the worker sees the three internal MCP tools.
+  @doc "Starts Blood over stdio and checks its identity and exact MCP tool set before use."
   @spec start(binary :: Path.t(), config :: Browser.t(), context :: map(), addresses :: map()) ::
           {:ok, map(), String.t()} | {:error, term()}
   def start(binary, config, context, _addresses) do
@@ -45,6 +46,7 @@ defmodule Lemieux.Extensions.Browser.Blood do
     end
   end
 
+  @doc "Navigates through the engine's origin policy with the configured operation timeout."
   @spec navigate(handle :: map(), url :: String.t()) :: :ok | {:error, term()}
   def navigate(handle, url) do
     case call(handle, "goto", %{"url" => url}) do
@@ -53,6 +55,7 @@ defmodule Lemieux.Extensions.Browser.Blood do
     end
   end
 
+  @doc "Decodes the JSON object returned by a bundled browser script inside Blood's untrusted data envelope."
   @spec evaluate(handle :: map(), source :: String.t()) :: {:ok, map()} | {:error, term()}
   def evaluate(handle, source) do
     with {:ok, %{model_text: @prefix <> json}} <-
@@ -64,6 +67,7 @@ defmodule Lemieux.Extensions.Browser.Blood do
     end
   end
 
+  @doc "Decodes a single PNG attachment from the Blood screenshot tool."
   @spec screenshot(handle :: map()) :: {:ok, binary()} | {:error, term()}
   def screenshot(handle) do
     with {:ok, %{attachments: [%{"media_type" => "image/png", "data" => data}]}} <-
@@ -78,6 +82,7 @@ defmodule Lemieux.Extensions.Browser.Blood do
   defp call(handle, name, args),
     do: Client.call_tool(handle.client, name, Map.put(args, "timeoutMs", handle.timeout))
 
+  @doc "Disconnects the private MCP client for this browser."
   @spec close(handle :: map()) :: :ok
   def close(handle), do: MCP.disconnect([handle.client], handle.supervisor)
 end

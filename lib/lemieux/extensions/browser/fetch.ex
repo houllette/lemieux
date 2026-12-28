@@ -10,8 +10,10 @@ defmodule Lemieux.Extensions.Browser.Fetch do
   alias Lemieux.Tools.WebFetch
   alias Lemieux.WebFetch.HTML
 
+  @type t :: %__MODULE__{http: WebFetch.t(), config: map(), url: String.t() | nil}
   defstruct [:http, :config, :url]
 
+  @doc "Adds a separately approved rendering fallback to HTTP fetch when the host enables it."
   @spec wrap(tool :: Lemieux.Tool.t(), config :: map()) :: Lemieux.Tool.t()
   def wrap(%__MODULE__{http: http}, config), do: wrap(http, config)
 
@@ -133,6 +135,7 @@ defmodule Lemieux.Extensions.Browser.Fetch do
     {:ok, %{original | model_text: text, structured_content: data}}
   end
 
+  @doc "Waits for two matching, ready document projections within the rendering budget."
   @spec document(state :: map(), timeout :: pos_integer()) :: {:ok, map()} | {:error, String.t()}
   def document(state, timeout) do
     deadline = System.monotonic_time(:millisecond) + min(3000, div(timeout * 3, 4))

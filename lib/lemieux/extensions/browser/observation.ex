@@ -4,6 +4,7 @@ defmodule Lemieux.Extensions.Browser.Observation do
   alias Lemieux.Tool
   alias Lemieux.Tool.Result
 
+  @doc "Checks the observed origin and fresh reference set before exposing bounded, sanitized page data."
   @spec read(state :: map()) :: {:ok, map()} | {:error, String.t()}
   def read(state) do
     nonce = Base.url_encode64(:crypto.strong_rand_bytes(12))
@@ -52,6 +53,7 @@ defmodule Lemieux.Extensions.Browser.Observation do
 
   defp clean(value, cap), do: value |> Tool.sanitize_web() |> String.slice(0, cap)
 
+  @doc "Returns the snapshot as structured data and marks its text as untrusted."
   @spec result(page :: map()) :: {:ok, Result.t()}
   def result(page) do
     {:ok,
@@ -61,6 +63,7 @@ defmodule Lemieux.Extensions.Browser.Observation do
      )}
   end
 
+  @doc "Pairs each expected condition with its observed value and match result."
   @spec checks(page :: map(), conditions :: map()) :: [map()]
   def checks(page, conditions) do
     Enum.map(conditions, fn {key, expected} ->
@@ -85,6 +88,7 @@ defmodule Lemieux.Extensions.Browser.Observation do
     end
   end
 
+  @doc "Polls fresh observations until every condition matches or the monotonic deadline expires."
   @spec wait(state :: map(), conditions :: map(), deadline :: integer()) ::
           {:ok, map()} | {:timeout, map()} | {:error, String.t()}
   def wait(state, conditions, deadline) do

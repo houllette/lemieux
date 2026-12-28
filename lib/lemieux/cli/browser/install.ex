@@ -20,9 +20,11 @@ defmodule Lemieux.CLI.Browser.Install do
        "c9cc5b4592619fdae0e86c491b42a54c2c709225437895a748654344f5b60020"}
   }
 
+  @doc "Returns the Blood release pinned by this CLI."
   @spec version() :: String.t()
   def version, do: @version
 
+  @doc "Returns the native asset name for this OS and architecture, or nil on unsupported platforms."
   @spec target() :: String.t() | nil
   def target do
     case {:os.type(), to_string(:erlang.system_info(:system_architecture))} do
@@ -33,6 +35,7 @@ defmodule Lemieux.CLI.Browser.Install do
     end
   end
 
+  @doc "Locates the expected executable and its pinned digests without touching the filesystem."
   @spec asset(home :: Path.t() | nil, platform :: String.t() | nil) ::
           {:ok, map()} | {:error, String.t()}
   def asset(home, platform \\ target())
@@ -53,6 +56,7 @@ defmodule Lemieux.CLI.Browser.Install do
 
   def asset(_, _), do: {:error, "no supported Blood MCP build for this platform, use Chromium"}
 
+  @doc "Installs the pinned executable and notices after checking CPU support and all file digests."
   @spec install(home :: Path.t() | nil, get :: function()) ::
           {:ok, Path.t()} | {:error, String.t()}
   def install(home, get \\ &download/1) do

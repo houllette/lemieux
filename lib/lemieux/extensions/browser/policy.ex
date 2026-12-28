@@ -11,6 +11,7 @@ defmodule Lemieux.Extensions.Browser.Policy do
   @denied "URL is outside the configured browser origins"
   @host ~r/\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\z/
 
+  @doc "Normalizes exact origins and checks network separation and matching WebSocket grants."
   @spec origins(values :: term()) :: {:ok, [String.t()]} | {:error, String.t()}
   def origins(values) when is_list(values) and length(values) in 1..16 do
     parsed = Enum.map(values, &parse/1)
@@ -29,6 +30,7 @@ defmodule Lemieux.Extensions.Browser.Policy do
 
   def origins(_values), do: {:error, @invalid}
 
+  @doc "Checks that an HTTP or HTTPS URL belongs to an allowed origin."
   @spec allow(origins :: [String.t()], url :: term()) :: :ok | {:error, String.t()}
   def allow(origins, url) do
     with %URI{scheme: scheme} = uri when scheme in ["http", "https"] <- parse(url),
@@ -39,9 +41,11 @@ defmodule Lemieux.Extensions.Browser.Policy do
     end
   end
 
+  @doc "Reports whether the validated origins are exclusively loopback."
   @spec local?(origins :: [String.t()]) :: boolean()
   def local?([first | _]), do: URI.parse(first).host in @loopback
 
+  @doc "Checks all resolved addresses for each host and selects one address for route pinning."
   @spec resolve(origins :: [String.t()]) :: {:ok, map()} | {:error, String.t()}
   def resolve(origins) do
     origins

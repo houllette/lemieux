@@ -10,6 +10,7 @@ defmodule Lemieux.Extensions.Browser.Evidence do
 
   @png <<137, 80, 78, 71, 13, 10, 26, 10>>
 
+  @doc "Creates an owner-only directory with an unpredictable name under the supplied root."
   @spec directory(root :: Path.t(), prefix :: String.t()) ::
           {:ok, Path.t()} | {:error, String.t()}
   def directory(root, prefix) do
@@ -24,6 +25,7 @@ defmodule Lemieux.Extensions.Browser.Evidence do
     end
   end
 
+  @doc "Adds one operation and its elapsed time to the in-memory trace."
   @spec record(state :: map(), op :: String.t(), status :: String.t(), details :: map()) :: map()
   def record(state, op, status, details \\ %{}) do
     entry =
@@ -36,6 +38,7 @@ defmodule Lemieux.Extensions.Browser.Evidence do
     %{state | steps: [entry | state.steps]}
   end
 
+  @doc "Saves the screenshot and trace for an observation, optionally attaching the image to the result."
   @spec verify(state :: map(), checks :: [map()], attach? :: boolean()) ::
           Lemieux.Tool.run_return()
   def verify(state, checks, attach?) do
@@ -48,6 +51,7 @@ defmodule Lemieux.Extensions.Browser.Evidence do
 
   # The owner can lose the worker altogether. There is then no reliable
   # observation or handle to ask for a screenshot, even on a local driver.
+  @doc "Reports that input might have taken effect when the worker cannot return a receipt."
   @spec lost(reason :: String.t()) :: {:error, Result.t()}
   def lost(reason) do
     message = reason <> ". Input outcome uncertain. Do not replay."
@@ -56,6 +60,7 @@ defmodule Lemieux.Extensions.Browser.Evidence do
      Result.new(message, structured_content: %{"status" => "uncertain", "failures" => [message]})}
   end
 
+  @doc "Saves a trace for a failed operation without asking the interrupted page for another image."
   @spec interrupted(state :: map(), status :: String.t(), reason :: String.t()) ::
           {:error, Result.t()}
   def interrupted(state, status, reason) do
@@ -91,6 +96,7 @@ defmodule Lemieux.Extensions.Browser.Evidence do
   # A Goal accepts at most sixteen references. Session documents are also
   # bounded. Store oversize plans losslessly, passing a single digest for
   # the entire report and a short summary to both consumers.
+  @doc "Adds plan metadata and stores a full report separately when it exceeds the transcript limits."
   @spec finish(
           config :: map(),
           context :: map(),

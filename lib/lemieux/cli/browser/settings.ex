@@ -9,6 +9,7 @@ defmodule Lemieux.CLI.Browser.Settings do
   @flags [:browser, :browser_origin, :browser_input, :browser_executable, :browser_render]
   @engines %{"blood" => :blood, "chromium" => :chromium}
 
+  @doc "Checks that personal browser settings use known keys and a valid set of grants."
   @spec valid?(settings :: term()) :: boolean()
   def valid?(settings) when is_map(settings) do
     Map.keys(Map.drop(settings, @keys)) == [] and
@@ -17,6 +18,7 @@ defmodule Lemieux.CLI.Browser.Settings do
 
   def valid?(_settings), do: false
 
+  @doc "Validates a named browser check against its personal settings before any CLI overrides."
   @spec validate_check(settings :: map()) :: :ok | {:error, String.t()}
   def validate_check(
         %{"verify" => %{"browser" => %{"name" => name, "plan" => plan}} = verify} = settings
@@ -32,6 +34,7 @@ defmodule Lemieux.CLI.Browser.Settings do
 
   def validate_check(_settings), do: :ok
 
+  @doc "Checks the effective flags and permits setup commands to run before an app is configured."
   @spec validate(flags :: keyword(), config :: Config.t(), command :: atom() | nil) ::
           :ok | {:error, String.t()}
   def validate(flags, config, command) do
@@ -70,6 +73,7 @@ defmodule Lemieux.CLI.Browser.Settings do
     with {:ok, _} <- Browser.init(opts), do: :ok
   end
 
+  @doc "Reports whether browser access was requested and has not been disabled."
   @spec enabled?(options :: map()) :: boolean()
   def enabled?(options) do
     requested?(options.given, options.config) and options.given[:browser] != "none" and
@@ -79,6 +83,7 @@ defmodule Lemieux.CLI.Browser.Settings do
   defp requested?(flags, config),
     do: Keyword.take(flags, @flags) != [] or not is_nil(Config.get(config, "browser"))
 
+  @doc "Builds the optional coding extension, leaving restricted tool catalogs intact."
   @spec spec(options :: map(), restricted? :: boolean(), host :: keyword()) ::
           {module(), keyword()} | nil
   def spec(options, false, host) do
@@ -87,6 +92,7 @@ defmodule Lemieux.CLI.Browser.Settings do
 
   def spec(_options, true, _host), do: nil
 
+  @doc "Combines current grants, the host environment and the managed executable path."
   @spec options(options :: map(), host :: keyword()) :: keyword()
   def options(options, host \\ []) do
     dir = options.host.state_dir

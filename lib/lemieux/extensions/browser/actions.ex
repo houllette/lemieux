@@ -8,6 +8,7 @@ defmodule Lemieux.Extensions.Browser.Actions do
   alias Lemieux.Tool.Attachment
   alias Lemieux.Tool.Receipt
 
+  @type t :: %__MODULE__{operation: String.t(), config: Browser.t()}
   defstruct [:operation, :config]
 
   @names ~w(browser_open browser_snapshot browser_act browser_wait browser_screenshot browser_verify browser_close)
@@ -21,10 +22,12 @@ defmodule Lemieux.Extensions.Browser.Actions do
     "text" => %{"type" => "string", "maxLength" => 2000}
   }
 
+  @doc "Lists the browser tools eligible for a direct check's permission grant."
   @spec names() :: [String.t()]
   def names, do: @names
 
-  @spec tools(config :: Browser.t()) :: [struct()]
+  @doc "Builds the tool catalog, exposing input only when authorized by the host."
+  @spec tools(config :: Browser.t()) :: [t()]
   def tools(config) do
     for op <- @names, op != "browser_act" or config.input do
       %__MODULE__{operation: op, config: config}
@@ -128,6 +131,7 @@ defmodule Lemieux.Extensions.Browser.Actions do
 
   defp receipt(_, _, _, _), do: :ok
 
+  @doc "Checks the final tool arguments against the current grants after any policy rewrites."
   @spec validate(config :: Browser.t(), operation :: String.t(), args :: map()) ::
           :ok | {:error, String.t()}
   def validate(config, op, args) when is_map(args) do

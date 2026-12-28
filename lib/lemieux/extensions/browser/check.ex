@@ -11,6 +11,7 @@ defmodule Lemieux.Extensions.Browser.Check do
   @inputs ~w(click select fill scroll)
   @invalid "expected a version 1 plan ending in an explicit verify step"
 
+  @doc "Validates the entire plan, runs each step through tool policy and releases the browser on exit."
   @spec verify(plan :: map(), opts :: keyword(), context :: map()) ::
           {:ok, map()} | {:error, map()}
   def verify(plan, opts, %{supervisor: _, environment: _, cwd: _} = context) do

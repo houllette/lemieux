@@ -50,8 +50,9 @@ defmodule LemieuxTest.BrowserDriver do
   def screenshot({_, :wrong_viewport, _}), do: {:ok, image({1, 1})}
   def screenshot({_, _, agent}), do: {:ok, image(Agent.get(agent, & &1.viewport))}
 
-  # A real monochrome PNG, including row filters and the declared viewport.
-  defp image({width, height}) do
+  @doc "Builds a monochrome PNG with row filters and the declared viewport."
+  @spec image(viewport :: {pos_integer(), pos_integer()}) :: binary()
+  def image({width, height}) do
     rows = :binary.copy(<<0>>, (div(width + 7, 8) + 1) * height)
 
     <<137, 80, 78, 71, 13, 10, 26, 10>> <>

@@ -7,6 +7,7 @@ defmodule Lemieux.Extensions.Browser.Chromium do
   # Chrome speaks NUL-framed DevTools JSON on descriptors 3 and 4. The
   # coordinator owns both via :nouse_stdio, with no debugger port to discover
   # and no separate driver process or version negotiation.
+  @doc "Opens a private DevTools pipe and configures the routes, download policy and viewport."
   @spec start(binary :: Path.t(), config :: Browser.t(), context :: map(), addresses :: map()) ::
           {:ok, map(), String.t()} | {:error, term()}
   def start(binary, config, context, addresses) do
@@ -67,6 +68,7 @@ defmodule Lemieux.Extensions.Browser.Chromium do
     ]
   end
 
+  @doc "Navigates the tab and waits for the initial document to become readable."
   @spec navigate(handle :: map(), url :: String.t()) :: :ok | {:error, term()}
   def navigate(handle, url) do
     case command(handle, "Page.navigate", %{url: url}) do
@@ -95,6 +97,7 @@ defmodule Lemieux.Extensions.Browser.Chromium do
     ready(handle, deadline)
   end
 
+  @doc "Runs a bundled browser script and accepts only a by-value object result."
   @spec evaluate(handle :: map(), source :: String.t()) :: {:ok, map()} | {:error, term()}
   def evaluate(handle, source) do
     case command(handle, "Runtime.evaluate", %{expression: source, returnByValue: true}) do
@@ -103,6 +106,7 @@ defmodule Lemieux.Extensions.Browser.Chromium do
     end
   end
 
+  @doc "Captures the current tab's viewport and decodes the PNG bytes."
   @spec screenshot(handle :: map()) :: {:ok, binary()} | {:error, term()}
   def screenshot(handle) do
     with {:ok, %{"data" => data}} <- command(handle, "Page.captureScreenshot", %{format: "png"}),
@@ -113,6 +117,7 @@ defmodule Lemieux.Extensions.Browser.Chromium do
     end
   end
 
+  @doc "Requests a graceful shutdown before the owner reaps any remaining process."
   @spec close(handle :: map()) :: :ok
   def close(%{port: port} = handle) do
     command(Map.delete(handle, :session), "Browser.close")

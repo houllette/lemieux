@@ -14,6 +14,7 @@ defmodule Lemieux.Extensions.Browser.Owner do
   # The coordinator never waits on browser I/O. It outlives browser_close to
   # enforce one step budget across opens. The linked worker owns every live
   # handle and dies on cancellation, timeout or loss of the session.
+  @doc "Routes a browser operation to the session coordinator that owns its budget and worker."
   @spec call(config :: Browser.t(), op :: String.t(), args :: map(), context :: map()) ::
           Tool.run_return()
   def call(config, op, args, %{session: owner, supervisor: sup, environment: _} = context)
@@ -44,6 +45,7 @@ defmodule Lemieux.Extensions.Browser.Owner do
 
   defp watch_turn(_, _, _), do: :ok
 
+  @doc "Releases a standalone plan's coordinator even if its close call was refused."
   @spec dispose(config :: Browser.t(), context :: map()) :: :ok
   def dispose(%{check: %{owner: owner}} = config, %{supervisor: sup}) do
     registry = Sup.background_registry(sup)
@@ -84,6 +86,7 @@ defmodule Lemieux.Extensions.Browser.Owner do
     end
   end
 
+  @doc "Starts the coordinator registered for this session and browser configuration."
   @spec start_link(init :: tuple()) :: GenServer.on_start()
   def start_link({name, owner, config}),
     do: GenServer.start_link(__MODULE__, {owner, config}, name: {:via, Registry, name})

@@ -14,6 +14,7 @@ defmodule Lemieux.CLI.Browser do
   alias Lemieux.Extensions.Browser
   alias Lemieux.Extensions.Browser.Local
 
+  @doc "Runs the browser subcommand without starting a model session."
   @spec run(argv :: [String.t()], opts :: keyword()) :: :ok | {:error, pos_integer()}
   def run(argv, opts) do
     case Options.parse(argv, command: :browser) do

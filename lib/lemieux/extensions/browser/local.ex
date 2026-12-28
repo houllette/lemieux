@@ -17,6 +17,7 @@ defmodule Lemieux.Extensions.Browser.Local do
     end
   end
 
+  @doc "Finds the requested engine and checks a supplied executable digest without launching it."
   @spec resolve(engine :: atom(), path :: Path.t() | nil, digest :: String.t() | nil) ::
           {:ok, Path.t()} | {:error, atom()}
   def resolve(engine, path, digest) do
@@ -66,6 +67,7 @@ defmodule Lemieux.Extensions.Browser.Local do
 
   # Both transports use pipes. The shell only redirects diagnostic file
   # descriptors, never parses a path or a browser argument as source.
+  @doc "Asks the session owner to start the engine with a disposable home and isolated environment."
   @spec launch(binary :: Path.t(), args :: [String.t()], context :: map(), mode :: atom()) ::
           port()
   def launch(binary, args, context, mode) do

@@ -6,6 +6,7 @@ defmodule Lemieux.Extensions.Browser.Verification do
 
   @type t :: {String.t(), map(), keyword()}
 
+  @doc "Checks that a named plan is runnable and does not compete with a configured verify command."
   @spec valid?(spec :: term(), command :: term()) :: boolean()
   def valid?(nil, _), do: true
 
@@ -21,6 +22,7 @@ defmodule Lemieux.Extensions.Browser.Verification do
 
   def valid?(_, _), do: false
 
+  @doc "Runs a supervised check with a total deadline and translates its report into a Verify result."
   @spec run(spec :: t(), timeout :: pos_integer(), context :: map()) :: map()
   def run({_name, plan, opts}, timeout, context) do
     task =

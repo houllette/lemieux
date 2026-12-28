@@ -9,6 +9,7 @@ defmodule Lemieux.CLI.Browser.Doctor do
   <button onclick="this.textContent='Browser check complete'">Run check</button>
   """
 
+  @doc "Exercises navigation, a click and a visible assertion against a temporary loopback page."
   @spec run(settings :: keyword(), context :: map()) :: {:ok, map()} | {:error, term()}
   def run(settings, context) do
     case :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}, packet: :http_bin]) do
