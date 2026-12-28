@@ -7,10 +7,8 @@ defmodule LemieuxTest.MemoryQualification.Timing do
   alias Lemieux.Extensions.AgentMemory.Storage
   alias Lemieux.Extensions.AgentMemory.Storage.Project
   alias Lemieux.Extensions.Continuity.Delivery
-  alias Lemieux.Providers.Scripted
   alias LemieuxTest.MemoryQualification, as: Trial
   alias LemieuxTest.{ProjectSearchFixtures, RecallEvaluation}
-  alias LemieuxTest.RecallFixtures, as: Fixture
 
   @queries [
     {"proposal", "printing color"},
@@ -132,43 +130,22 @@ defmodule LemieuxTest.MemoryQualification.Timing do
   defp order(pair, _), do: pair
 
   defp turn(c, {path, question}) do
-    {session, {Scripted, agent} = p} = Fixture.start(c, [Scripted.complete("ok")])
+    {wall, receipt, row} = RecallEvaluation.verified_turn(c, question)
+    :ok = verify(row, c.expected[path])
 
-    try do
-      {wall, {blocks, receipt}} = :timer.tc(fn -> Fixture.ask(session, p, question) end)
-      [request] = Scripted.requests(p)
-      true = receipt["request_id"] == request.context.request_id
-      :ok = RecallEvaluation.verify_explanation(session, receipt)
-      payloads = for e <- request.entries, e.payload["source"] == "source_memory", do: e.payload
-      :ok = verify(payloads, blocks, receipt, c.expected[path])
-
-      [
-        receipt["latency_us"],
-        wall,
-        receipt["added_bytes"],
-        receipt["outcome"],
-        receipt["support"],
-        receipt["semantic"]
-      ]
-    after
-      GenServer.stop(session)
-      Agent.stop(agent)
-    end
+    [
+      receipt["latency_us"],
+      wall,
+      receipt["added_bytes"],
+      receipt["outcome"],
+      receipt["support"],
+      receipt["semantic"]
+    ]
   end
 
-  defp verify([], [], %{"delivered" => false, "sources" => [], "added_bytes" => 0}, _), do: :ok
+  defp verify(nil, _expected), do: :ok
 
-  defp verify(
-         [payload],
-         [text],
-         %{"delivered" => true, "sources" => [source], "added_bytes" => bytes},
-         expected
-       )
-       when is_map(expected) do
-    ^bytes = byte_size(JSON.encode!(%{"type" => "user", "payload" => payload})) + 1
-    [_, data] = String.split(text, "\n", parts: 2)
-    [row] = JSON.decode!(data)
-    ^source = Map.take(row, Map.keys(source))
+  defp verify(row, expected) when is_map(expected) do
     reference = Map.take(expected, @identity)
     ^reference = Map.take(row, Map.keys(reference))
     :ok

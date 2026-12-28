@@ -49,8 +49,7 @@ defmodule Lemieux.Memory.ReviewTest do
 
   test "both cited revisions and current authority must survive review", c do
     m = c.memory
-    proposal = duplicate(m)
-    keep = proposal.keep
+    %{keep: keep} = proposal = duplicate(m)
 
     {:ok, denied} =
       Memory.new(
@@ -85,22 +84,22 @@ defmodule Lemieux.Memory.ReviewTest do
     assert {:ok, [_]} = Memory.recall(m, ["old"])
   end
 
-  test "interrupted approvals can retry and cannot withdraw a concurrent replacement", c do
+  test "after the caller exits, a committed approval can retry without withdrawing a replacement",
+       c do
     m = c.memory
-    proposal = duplicate(m)
-    keep = proposal.keep
+    %{keep: keep} = proposal = duplicate(m)
     parent = self()
+    supervisor = start_supervised!(Task.Supervisor)
 
-    commit = fn ->
-      send(parent, {:committed, Review.approve(m, proposal)})
-      Process.sleep(:timer.minutes(1))
-    end
+    task =
+      Task.Supervisor.async_nolink(supervisor, fn ->
+        send(parent, {:committed, Review.approve(m, proposal)})
+        Process.exit(self(), :kill)
+      end)
 
-    pid = start_supervised!({Task, commit})
-    monitor = Process.monitor(pid)
     assert_receive {:committed, :ok}
-    Process.exit(pid, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
+    assert {:exit, :killed} = Task.yield(task)
+
     {:ok, reopened} = Memory.new(c.opts)
     assert :ok = Review.approve(reopened, proposal)
     assert {:ok, [^keep]} = Memory.list(m)
@@ -111,9 +110,7 @@ defmodule Lemieux.Memory.ReviewTest do
 
   test "a correction and approval cannot both commit", c do
     m = c.memory
-    proposal = duplicate(m)
-    old = proposal.retire
-    keep = proposal.keep
+    %{retire: old, keep: keep} = proposal = duplicate(m)
     approve = fn -> Review.approve(m, proposal) end
     source = {"writer", user("amber", 0)}
     attrs = %{key: "old", excerpt: "amber", previous_entry_id: old["entry_id"]}
@@ -135,8 +132,7 @@ defmodule Lemieux.Memory.ReviewTest do
 
   test "retrying a busy approval cannot withdraw a later correction", c do
     m = c.memory
-    proposal = duplicate(m)
-    old = proposal.retire
+    %{retire: old} = proposal = duplicate(m)
     approve = fn -> Review.approve(m, proposal) end
     {:project, path} = m.target
 

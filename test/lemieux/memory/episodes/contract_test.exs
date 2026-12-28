@@ -419,8 +419,6 @@ defmodule Lemieux.Memory.Episodes.ContractTest do
 
       test "batch verification checks pins atomically against one generation via Local.verify/3",
            c do
-        assert function_exported?(Local, :verify, 3)
-
         assert {:ok, rev_a} = Episodes.put(c.writer, %{id: "a"}, [decision("alpha", 0)])
         assert {:ok, _} = Episodes.put(c.writer, %{id: "b"}, [decision("beta", 1)])
         assert {:ok, rev_gone} = Episodes.put(c.writer, %{id: "gone"}, [decision("gamma", 2)])

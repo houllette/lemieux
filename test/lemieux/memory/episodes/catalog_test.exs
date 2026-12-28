@@ -83,24 +83,18 @@ defmodule Lemieux.Memory.Episodes.CatalogTest do
       )
 
     assert {:ok, catalog} = Catalog.change(%Catalog{}, {:put, r1}, limit)
-    assert {:ok, catalog} = Catalog.change(catalog, {:put, r_other}, limit)
-    assert_matches_rebuild(catalog, limit)
+    catalog = change_and_check(catalog, {:put, r_other}, limit)
 
     h1 = hint(r1["revision"], "falcon beacon")
-    assert {:ok, catalog} = Catalog.change(catalog, {:summary, h1}, limit)
-    assert_matches_rebuild(catalog, limit)
+    catalog = change_and_check(catalog, {:summary, h1}, limit)
     assert search_ids(catalog, %{text: "falcon beacon"}) == ["alpha", "alpha"]
 
     h2 = hint(r1["revision"], "aurora compass", h1["revision"])
-    assert {:ok, catalog} = Catalog.change(catalog, {:summary, h2}, limit)
-    assert_matches_rebuild(catalog, limit)
+    catalog = change_and_check(catalog, {:summary, h2}, limit)
     assert search_ids(catalog, %{text: "falcon beacon"}) == []
     assert search_ids(catalog, %{text: "aurora compass"}) == ["alpha", "alpha"]
 
-    assert {:ok, catalog} =
-             Catalog.change(catalog, {:clear_summary, r1["revision"], h2["revision"]}, limit)
-
-    assert_matches_rebuild(catalog, limit)
+    catalog = change_and_check(catalog, {:clear_summary, r1["revision"], h2["revision"]}, limit)
     assert search_ids(catalog, %{text: "aurora compass"}) == []
     assert search_ids(catalog, %{text: "copper"}) == ["alpha"]
 
@@ -114,8 +108,7 @@ defmodule Lemieux.Memory.Episodes.CatalogTest do
         [decision("obsidian replacement", 3, @day3)]
       )
 
-    assert {:ok, catalog} = Catalog.change(catalog, {:put, r2}, limit)
-    assert_matches_rebuild(catalog, limit)
+    catalog = change_and_check(catalog, {:put, r2}, limit)
     refute Map.has_key?(catalog.summaries, r1["revision"])
     assert search_ids(catalog, %{text: "nebula signal"}) == []
     assert search_ids(catalog, %{text: "copper"}) == []
@@ -131,8 +124,7 @@ defmodule Lemieux.Memory.Episodes.CatalogTest do
         [decision("topaz note", 4, @day3)]
       )
 
-    assert {:ok, catalog} = Catalog.change(catalog, {:put, r_cross}, limit)
-    assert_matches_rebuild(catalog, limit)
+    catalog = change_and_check(catalog, {:put, r_cross}, limit)
     assert search_ids(catalog, %{text: "obsidian"}) == ["alpha"]
 
     # Forget an episode with an active summary and verify shared words survive on r_other.
@@ -140,8 +132,7 @@ defmodule Lemieux.Memory.Episodes.CatalogTest do
     assert {:ok, catalog} = Catalog.change(catalog, {:put, r3}, limit)
     h4 = hint(r3["revision"], "zephyr alias")
     assert {:ok, catalog} = Catalog.change(catalog, {:summary, h4}, limit)
-    assert {:ok, catalog} = Catalog.change(catalog, {:forget, r3["revision"]}, limit)
-    assert_matches_rebuild(catalog, limit)
+    catalog = change_and_check(catalog, {:forget, r3["revision"]}, limit)
     assert search_ids(catalog, %{text: "zephyr alias"}) == []
     assert search_ids(catalog, %{text: "temporary"}) == []
     assert search_ids(catalog, %{text: "quartz"}) == ["other"]
@@ -159,13 +150,14 @@ defmodule Lemieux.Memory.Episodes.CatalogTest do
       )
 
     assert {:ok, catalog} = Catalog.change(catalog, {:put, ooo_new}, limit)
-    assert {:ok, catalog} = Catalog.change(catalog, {:put, ooo_old}, limit)
-    assert_matches_rebuild(catalog, limit)
+    catalog = change_and_check(catalog, {:put, ooo_old}, limit)
     assert search_ids(catalog, %{text: "stale predecessor"}) == []
     assert search_ids(catalog, %{text: "fresh successor"}) == ["ooo"]
   end
 
-  defp assert_matches_rebuild(catalog, limit) do
+  defp change_and_check(catalog, change, limit) do
+    assert {:ok, catalog} = Catalog.change(catalog, change, limit)
+
     assert {:ok, rebuilt} =
              Catalog.restore(
                catalog.records,
@@ -182,6 +174,7 @@ defmodule Lemieux.Memory.Episodes.CatalogTest do
     assert catalog.heads == rebuilt.heads
     assert catalog.retired == rebuilt.retired
     assert catalog.owners == rebuilt.owners
+    catalog
   end
 
   defp search_ids(catalog, filters) do

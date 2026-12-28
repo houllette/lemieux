@@ -2,6 +2,21 @@ defmodule LemieuxTest.Sync do
   @moduledoc false
   import ExUnit.Assertions
 
+  @doc "A claim guardian must outlive a killed worker and release its lock before exiting."
+  @spec assert_lock_released_on_kill(pid :: pid(), monitor :: reference(), lock_path :: Path.t()) ::
+          false
+  def assert_lock_released_on_kill(pid, monitor, lock_path) do
+    assert File.exists?(lock_path)
+    holder = lock_path |> File.read!() |> JSON.decode!()
+    guard = holder["process"] |> String.to_charlist() |> :erlang.list_to_pid()
+    assert guard != pid
+    guard_monitor = Process.monitor(guard)
+
+    kill_and_wait(pid, monitor)
+    assert_receive {:DOWN, ^guard_monitor, :process, ^guard, :normal}
+    refute File.exists?(lock_path)
+  end
+
   @spec kill_and_wait(pid :: pid()) :: tuple()
   def kill_and_wait(pid), do: kill_and_wait(pid, Process.monitor(pid))
 
