@@ -87,15 +87,6 @@ defmodule Lemieux.Extensions.Browser.NativeTest do
           </script>
           """)
 
-        _, "/slow", _, _ ->
-          send(pid, {:loading, self()})
-
-          receive do
-            :finish -> html("done")
-          after
-            60_000 -> html("late")
-          end
-
         _, "/redirect", _, _ ->
           {302, %{"location" => other <> "/redirected"}, nil}
 
@@ -348,9 +339,31 @@ defmodule Lemieux.Extensions.Browser.NativeTest do
     end)
   end
 
+  # A cold Chromium launch can take longer than a mailbox assertion. Accept
+  # the actual request under the browser's own deadline and deliberately hold
+  # the response. Both interruption paths must close the connection themselves.
+  defp start_navigation(c) do
+    {:ok, listener} =
+      :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false, packet: :http_bin])
+
+    {:ok, port} = :inet.port(listener)
+    origin = "http://127.0.0.1:#{port}"
+    opts = Keyword.put(c.opts, :origins, [origin])
+    {:ok, harness} = Harness.assemble(Harness.new(tools: []), [{Browser, opts}])
+    c = %{c | tools: harness.tools, origin: origin, opts: opts}
+    task = Task.async(fn -> call(c, "open", %{"url" => origin <> "/slow"}) end)
+    assert {:ok, socket} = :gen_tcp.accept(listener, opts[:timeout_ms])
+    :gen_tcp.close(listener)
+
+    assert {:ok, {:http_request, :GET, {:abs_path, "/slow"}, _}} =
+             :gen_tcp.recv(socket, 0, opts[:timeout_ms])
+
+    :ok = :inet.setopts(socket, packet: :raw, active: true)
+    {c, task, socket}
+  end
+
   defp stalled(c, interrupt) do
-    task = Task.async(fn -> call(c, "open", %{"url" => c.origin <> "/slow"}) end)
-    assert_receive {:loading, responder}
+    {c, task, socket} = start_navigation(c)
     registry = Lemieux.Supervisor.background_registry(__MODULE__)
     key = {Browser.Owner, self(), hd(c.tools).config.id}
     [{owner, _}] = Registry.lookup(registry, key)
@@ -361,7 +374,7 @@ defmodule Lemieux.Extensions.Browser.NativeTest do
     assert File.dir?(profile)
     interrupt.(task, worker.pid)
     assert_receive {:DOWN, ^monitor, :port, ^port, _}
-    send(responder, :finish)
+    assert_receive {:tcp_closed, ^socket}
     assert call(c, "snapshot", %{}).error?
     assert :ok = Shell.wait_for_exit(Integer.to_string(child))
     refute File.exists?(profile)

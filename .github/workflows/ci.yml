@@ -306,6 +306,7 @@ jobs:
           mix lmx browser doctor --config none
           blood=$(mix lmx browser status --json --config none | jq -er '.executable')
           chrome=$(command -v google-chrome)
+          mix lmx browser doctor --config none --browser chromium --browser-executable "$chrome"
           for engine in blood chromium; do
             if [ "$engine" = blood ]; then binary=$blood; else binary=$chrome; fi
             LEMIEUX_TEST_ENGINE="$engine" LEMIEUX_TEST_BROWSER="$binary" \
