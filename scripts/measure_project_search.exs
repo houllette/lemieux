@@ -2,13 +2,13 @@
 # Uses synthetic decisions, a fresh private directory and no chat provider.
 defmodule MeasureProjectSearch do
   @moduledoc false
-  alias Lemieux.CLI.{Config, ProjectMemory}
-  alias Lemieux.CLI.ProjectMemory.{Encoder, Index, Search, Vectors}
-  alias Lemieux.{Contract, Embeddings, ID, Memory}
+  alias Lemieux.CLI.ProjectMemory
+  alias Lemieux.CLI.ProjectMemory.{Index, Search, Vectors}
   alias Lemieux.Extensions.AgentMemory.Storage
-  alias Lemieux.Extensions.Workspace.Containment
+  alias Lemieux.Memory
   alias Lemieux.Memory.Episodes
   alias Lemieux.Memory.Episodes.{Query, Semantic}
+  alias LemieuxTest.MemoryBenchmark
   alias LemieuxTest.ProjectSearchFixtures, as: Fixture
 
   @question "printing color"
@@ -20,51 +20,13 @@ defmodule MeasureProjectSearch do
 
     samples = Keyword.get(opts, :samples, 20)
     true = samples in 1..100
-    tmp = Path.join(Containment.real_path(System.tmp_dir!()), "lmx-search-" <> ID.generate())
-    File.mkdir!(tmp)
 
-    try do
-      File.chmod!(tmp, 0o700)
+    MemoryBenchmark.with_directory("search", fn tmp ->
       c = Fixture.setup_index(%{tmp_dir: tmp})
       :ok = Fixture.seed(c, 512, 128)
-      {encoder, counters} = encoder(c, opts)
+      {encoder, counters} = MemoryBenchmark.encoder(c, opts, :search)
       run(c, encoder, counters, samples)
-    after
-      File.rm_rf!(tmp)
-    end
-  end
-
-  defp encoder(c, opts) do
-    port = Keyword.get(opts, :port, 11_434)
-    model = opts[:local] || "fixture:local"
-    :ok = Config.update(c.config.path, &put_in(&1, ["memory_search", "model"], model))
-    {:ok, config} = Config.load(c.config.path)
-    counters = :counters.new(4, [])
-
-    factory = fn name ->
-      {base, digest} =
-        if opts[:local] do
-          {Embeddings.local(name, port), fn -> Encoder.local_digest(name, port) end}
-        else
-          {Embeddings.new("scripted", fn _, texts -> {:ok, Enum.map(texts, &Fixture.vector/1)} end),
-           fn -> {:ok, Contract.sha256("fixture")} end}
-        end
-
-      metered =
-        Embeddings.new(base.id, fn role, texts ->
-          :counters.add(counters, if(role == :query, do: 1, else: 2), 1)
-          if role == :document, do: :counters.add(counters, 3, length(texts))
-          base.encode.(role, texts)
-        end)
-
-      {metered,
-       fn ->
-         :counters.add(counters, 4, 1)
-         digest.()
-       end}
-    end
-
-    {Encoder.resolve(config, [], c.policy, memory_encoder: factory), counters}
+    end)
   end
 
   defp run(c, encoder, counters, samples) do
@@ -83,19 +45,7 @@ defmodule MeasureProjectSearch do
     build("restart", encoder, counters)
 
     for method <- [:words, :request, :index] do
-      sample(method, encoder, @question)
-      reset(counters)
-      {times, bytes} = peak(fn -> for _ <- 1..samples, do: sample(method, encoder, @question) end)
-
-      report(%{
-        method: method,
-        select_ms: percentiles(times, :select),
-        verify_ms: percentiles(times, :verify),
-        total_ms: percentiles(times, :total),
-        peak_delta_bytes: bytes,
-        calls: counts(counters),
-        oldest_top3: Enum.count(times, &("@item-1" in Enum.take(&1.matches, 3)))
-      })
+      measure(method, encoder, counters, samples)
     end
 
     for text <- ["quartz", @question, "sheet dimensions", "Which sheet dimensions should we use?"] do
@@ -113,6 +63,22 @@ defmodule MeasureProjectSearch do
     {:ok, rows, nil} = Search.project(encoder, @question, :interactive)
     false = Enum.any?(rows, &(&1["key"] == "@item-1"))
     report(%{withdrawn: true})
+  end
+
+  defp measure(method, encoder, counters, samples) do
+    sample(method, encoder, @question)
+    reset(counters)
+    {times, bytes} = peak(fn -> for _ <- 1..samples, do: sample(method, encoder, @question) end)
+
+    report(%{
+      method: method,
+      select_ms: percentiles(times, :select),
+      verify_ms: percentiles(times, :verify),
+      total_ms: percentiles(times, :total),
+      peak_delta_bytes: bytes,
+      calls: counts(counters),
+      oldest_top3: Enum.count(times, &("@item-1" in Enum.take(&1.matches, 3)))
+    })
   end
 
   defp build(name, encoder, counters) do

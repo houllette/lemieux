@@ -5,8 +5,8 @@ defmodule QualifyMemory do
   @moduledoc false
 
   alias Lemieux.CLI.ProjectMemory.Encoder
-  alias Lemieux.{Contract, Embeddings, ID}
-  alias Lemieux.Extensions.Workspace.Containment
+  alias Lemieux.{Contract, Embeddings}
+  alias LemieuxTest.MemoryBenchmark
   alias LemieuxTest.MemoryQualification, as: Qualification
   alias LemieuxTest.MemoryQualification.{Candidate, Timing}
   alias LemieuxTest.RankingFixtures, as: Corpus
@@ -99,13 +99,7 @@ defmodule QualifyMemory do
   end
 
   defp workspace(arm, factory, work) do
-    tmp =
-      Path.join(Containment.real_path(System.tmp_dir!()), "lmx-qualification-" <> ID.generate())
-
-    File.mkdir!(tmp)
-
-    try do
-      File.chmod!(tmp, 0o700)
+    MemoryBenchmark.with_directory("qualification", fn tmp ->
       {opts, calls} = Qualification.instrument(arm, factory)
 
       opts =
@@ -114,9 +108,7 @@ defmodule QualifyMemory do
           else: opts
 
       work.(Fixture.workspace(tmp, QualificationRuntime, opts), calls)
-    after
-      File.rm_rf!(tmp)
-    end
+    end)
   end
 
   defp accuracy(split, arm, factory) do

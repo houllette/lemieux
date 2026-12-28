@@ -4,9 +4,9 @@ defmodule MeasureMemoryRecall do
   @moduledoc false
 
   alias Lemieux.CLI.ProjectMemory.{Encoder, Index, Search}
-  alias Lemieux.{Embeddings, ID}
-  alias Lemieux.Extensions.Workspace.Containment
+  alias Lemieux.Embeddings
   alias Lemieux.Providers.Scripted
+  alias LemieuxTest.MemoryBenchmark
   alias LemieuxTest.ProjectSearchFixtures
   alias LemieuxTest.RankingFixtures, as: Corpus
   alias LemieuxTest.RecallEvaluation, as: Evaluation
@@ -41,15 +41,9 @@ defmodule MeasureMemoryRecall do
   end
 
   defp workspace(opts, run) do
-    tmp = Path.join(Containment.real_path(System.tmp_dir!()), "lmx-recall-" <> ID.generate())
-    File.mkdir!(tmp)
-
-    try do
-      File.chmod!(tmp, 0o700)
+    MemoryBenchmark.with_directory("recall", fn tmp ->
       run.(Fixture.workspace(tmp, RecallRuntime, opts))
-    after
-      File.rm_rf!(tmp)
-    end
+    end)
   end
 
   defp run(c, project) do
