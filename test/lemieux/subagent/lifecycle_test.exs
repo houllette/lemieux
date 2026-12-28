@@ -19,11 +19,12 @@ defmodule Lemieux.Subagent.LifecycleTest do
   use ExUnit.Case, async: true
 
   # A read-only store over a fixed map of transcripts, for replaying prefixes
-  # without touching the disk. See `assert_replayable_prefixes/3`.
+  # without touching the disk. See `assert_replayable_prefixes/4`.
   defmodule PrefixStore do
     @moduledoc false
     @behaviour Lemieux.Store
 
+    @spec new(sessions :: map()) :: Lemieux.Store.t()
     def new(sessions) when is_map(sessions), do: {__MODULE__, sessions}
 
     @impl Lemieux.Store
@@ -45,12 +46,12 @@ defmodule Lemieux.Subagent.LifecycleTest do
   alias Lemieux.Store
   alias Lemieux.Subagent
   alias Lemieux.Subagent.Admission
-  alias Lemieux.Subagent.Definition
   alias Lemieux.Subagent.Replay
   alias Lemieux.Subagent.Request
   alias Lemieux.Subagent.Task
   alias Lemieux.Supervisor, as: Sup
   alias Lemieux.Tools.Read
+  alias LemieuxTest.SubagentFixtures
   alias LemieuxTest.Sync
 
   @moduletag :tmp_dir
@@ -130,8 +131,8 @@ defmodule Lemieux.Subagent.LifecycleTest do
         {worker, Process.monitor(worker)}
       end
 
-    assert [account] =
-             Admission.snapshot(Sup.subagent_admission(context.runtime)).roots |> Map.values()
+    admission = Sup.subagent_admission(context.runtime)
+    assert [account] = Map.values(Admission.snapshot(admission).roots)
 
     assert account.children == 2
     assert account.reserved_micros > 0
@@ -145,14 +146,17 @@ defmodule Lemieux.Subagent.LifecycleTest do
     Sync.kill_and_wait(parent)
     assert {:ok, result} = Elixir.Task.await(waiter, :infinity)
     assert_receive {:DOWN, ^group_monitor, :process, ^group, _}
-    assert_one_terminal_result(result, children, "parent died")
+    assert_one_terminal_result(result, children, requests, "parent died")
     assert Enum.map(result.results, & &1.status) == [:cancelled, :cancelled]
 
     for {worker, monitor} <- workers do
       assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}
     end
 
-    assert_reservations_released(context.runtime, "parent died")
+    # Parent death removes the account. The independent reservation indexes
+    # must also be empty before another parent can reuse these requests.
+    Sync.state(admission, &(map_size(&1.root_accounts) == 0))
+    assert %{active: 0, queued: 0, duplicates: 0} = Admission.snapshot(admission)
     assert_replayable_prefixes(context, parent_id, "parent died")
   end
 
@@ -204,7 +208,7 @@ defmodule Lemieux.Subagent.LifecycleTest do
     assert_receive {:DOWN, ^down, :process, ^worker, _}
     assert {:ok, result} = Subagent.await(ref, 5000)
     label = "#{outcome} #{target} #{order}"
-    assert_one_terminal_result(result, children, label)
+    assert_one_terminal_result(result, children, requests, label)
     assert preserved in result.results
     assert {:ok, ^result} = Replay.group_result(context.store, id, ref.id)
     assert_replayable_prefixes(context, id, label)
@@ -244,18 +248,23 @@ defmodule Lemieux.Subagent.LifecycleTest do
     {:ok, result} = Subagent.await(group_ref, 10_000)
     label = "#{inspect(behaviours)} + #{action}"
 
-    assert_one_terminal_result(result, children, label)
+    assert_one_terminal_result(result, children, requests, label)
     assert_no_lost_success(result, behaviours, action, label)
     assert_inclusive_usage(result, label)
-    assert_no_escalation(context.store, result, label)
+    assert_no_escalation(context.store, result, providers, label)
     assert_reservations_released(context.runtime, label)
-    assert_replayable_prefixes(context, Lemieux.Session.id(parent), label)
+    assert_replayable_prefixes(context, Lemieux.Session.id(parent), label, children)
   end
 
   # One result per child, in input order, and every one of them terminal. A
   # group that answered with a missing or duplicated child would be a group a
   # parent cannot reason about at all.
-  defp assert_one_terminal_result(result, children, label) do
+  defp assert_one_terminal_result(result, children, requests, label) do
+    # The group's reference list and aggregate share the same internal order.
+    # Only the submitted requests independently establish order and count.
+    assert Enum.map(result.results, & &1.definition_id) == Enum.map(requests, & &1.definition.id),
+           "#{label}: results differ from the submitted requests"
+
     ids = Enum.map(result.results, & &1.child_id)
 
     assert ids == Enum.map(children, & &1.id), "#{label}: results are not the children, in order"
@@ -275,7 +284,10 @@ defmodule Lemieux.Subagent.LifecycleTest do
     |> Enum.each(fn
       {behaviour, child} when behaviour in [:answers, :prose] ->
         assert child.status == :ok, "#{label}: #{behaviour} child reported #{child.status}"
-        refute child.answer == "", "#{label}: #{behaviour} child lost its answer"
+        expected = if behaviour == :answers, do: "the answer", else: "just words"
+
+        assert child.answer == expected,
+               "#{label}: #{behaviour} returned #{inspect(child.answer)}"
 
       {_behaviour, _child} ->
         :ok
@@ -297,25 +309,27 @@ defmodule Lemieux.Subagent.LifecycleTest do
 
   # No child ever holds more authority than its definition declared, whatever
   # happened to it: read-only tools, no delegate, depth one.
-  defp assert_no_escalation(store, result, label) do
-    Enum.each(result.results, fn child ->
-      case Store.read(store, child.transcript_id) do
-        {:ok, entries} -> assert_child_authority(entries, child, label)
-        {:error, _reason} -> :ok
+  defp assert_no_escalation(store, result, providers, label) do
+    for child <- result.results do
+      requests = Scripted.requests(Map.fetch!(providers, child.definition_id))
+
+      for request <- requests do
+        assert request.tools == [Read], "#{label}: unexpected tools for #{child.child_id}"
       end
-    end)
-  end
 
-  defp assert_child_authority(entries, child, label) do
-    session = Enum.find(entries, &(&1.type == :session))
-    tools = if session, do: session.payload["tools"] || [], else: []
+      case Store.read(store, child.transcript_id) do
+        {:ok, entries} ->
+          assert %{payload: %{"tools" => tools}} = Enum.find(entries, &(&1.type == :session))
+          assert tools == [to_string(Read)], "#{label}: #{child.child_id} had #{inspect(tools)}"
 
-    # The definition declared exactly one read-only tool; a child that started
-    # at all has that and nothing else.
-    assert tools in [[], [to_string(Read)]], "#{label}: #{child.child_id} had #{inspect(tools)}"
+          refute Enum.any?(entries, &(&1.type == :subagent_spawn)),
+                 "#{label}: a child spawned its own children"
 
-    refute Enum.any?(entries, &(&1.type == :subagent_spawn)),
-           "#{label}: a child spawned its own children"
+        {:error, :not_found} ->
+          assert requests == [] and child.status in [:cancelled, :timeout],
+                 "#{label}: missing transcript for #{child.child_id}"
+      end
+    end
   end
 
   # Every reservation taken is released, whatever terminal state its child
@@ -339,26 +353,48 @@ defmodule Lemieux.Subagent.LifecycleTest do
   # append per prefix length through the node's single file server, and under
   # the parallel suite on CI that alone ran this test past its 60-second
   # timeout (2026-09-29).
-  defp assert_replayable_prefixes(context, parent_id, label) do
+  defp assert_replayable_prefixes(context, parent_id, label, children \\ nil) do
     {:ok, entries} = Store.read(context.store, parent_id)
+    # A parent that dies may never record a result. For the generated runs
+    # it survives, so check each receipt before replay can merge duplicates.
+    if children do
+      ids = Enum.map(children, & &1.id)
+      assert child_ids(entries, :subagent_spawn) == ids, "#{label}: missing or reordered spawns"
+
+      assert Enum.sort(child_ids(entries, :subagent_result)) == Enum.sort(ids),
+             "#{label}: missing or duplicate child receipts"
+    end
+
     durable = Enum.map(entries, &(&1 |> Lemieux.Entry.encode!() |> Lemieux.Entry.decode!()))
 
-    Enum.reduce(1..length(durable)//1, %{}, fn length, seen ->
-      prefix_store = PrefixStore.new(%{parent_id => Enum.take(durable, length)})
-
+    for length <- 1..length(durable)//1 do
+      prefix = Enum.take(durable, length)
+      prefix_store = PrefixStore.new(%{parent_id => prefix})
       assert {:ok, tree} = Replay.tree(prefix_store, parent_id), "#{label}: prefix #{length}"
 
-      tree.groups
-      |> Enum.flat_map(& &1.children)
-      |> Enum.reduce(seen, &assert_monotone(&1, &2, label, length))
-    end)
+      # Every prefix retains every spawn and every earlier terminal receipt.
+      # The prefix store contains only the parent, so a missing receipt means
+      # incomplete even if the real child session has since finished.
+      children = Enum.flat_map(tree.groups, & &1.children)
+
+      assert Enum.map(children, & &1.id) == child_ids(prefix, :subagent_spawn),
+             "#{label}: child list at prefix #{length}"
+
+      statuses =
+        for entry <- prefix,
+            entry.type == :subagent_result,
+            into: %{},
+            do: {entry.payload["child_id"], entry.payload["status"]}
+
+      for child <- children do
+        assert Atom.to_string(child.status) == Map.get(statuses, child.id, "incomplete"),
+               "#{label}: #{child.id} replayed as #{child.status} at prefix #{length}"
+      end
+    end
   end
 
-  defp assert_monotone(child, seen, label, prefix) do
-    assert Map.get(seen, child.id) not in @terminal or child.status in @terminal,
-           "#{label}: #{child.id} went back to #{child.status} at prefix #{prefix}"
-
-    Map.put(seen, child.id, child.status)
+  defp child_ids(entries, type) do
+    for entry <- entries, entry.type == type, do: entry.payload["child_id"]
   end
 
   defp perform(:none, _group_ref, _children, _parent), do: :ok
@@ -385,7 +421,7 @@ defmodule Lemieux.Subagent.LifecycleTest do
     do: Lemieux.Session.cancel(parent, :cancelled)
 
   defp start_parent(context) do
-    provider = Scripted.new([[{:text_delta, "parent"}, {:done, :stop}]], estimated_cost_usd: 0.01)
+    provider = Scripted.new([Scripted.complete("parent")], estimated_cost_usd: 0.01)
 
     {:ok, parent} =
       Lemieux.start_session(
@@ -401,14 +437,9 @@ defmodule Lemieux.Subagent.LifecycleTest do
   end
 
   defp definition(id, behaviour) do
-    Definition.new(
-      id: id,
+    SubagentFixtures.definition(id,
       description: "Investigates #{behaviour}",
-      system_prompt: "Return concise sourced findings.",
-      model: "test:child",
-      tools: [Read],
-      timeout: child_timeout(behaviour),
-      max_cost_usd: 0.1
+      timeout: child_timeout(behaviour)
     )
   end
 
@@ -426,15 +457,9 @@ defmodule Lemieux.Subagent.LifecycleTest do
   defp usage, do: %{"input_tokens" => 7, "output_tokens" => 2, "cost_usd" => 0.01}
 
   defp provider(:answers) do
-    body = %{
-      "answer" => "the answer",
-      "findings" => [],
-      "artifacts" => [],
-      "uncertainties" => [],
-      "coverage" => %{"searched" => ["lib"], "skipped" => []}
-    }
+    body = SubagentFixtures.answer_body("the answer")
 
-    Scripted.new([Scripted.complete(JSON.encode!(body), usage: usage())],
+    Scripted.new([Scripted.complete(body, usage: usage())],
       estimated_cost_usd: 0.01
     )
   end

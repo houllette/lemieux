@@ -11,6 +11,8 @@ defmodule Lemieux.Subagent.ProgressTest do
 
   use ExUnit.Case, async: true
 
+  import LemieuxTest.SubagentFixtures, only: [answer_body: 1]
+
   alias Lemieux.Clock.Manual
   alias Lemieux.Entry
   alias Lemieux.Providers.Scripted
@@ -288,7 +290,11 @@ defmodule Lemieux.Subagent.ProgressTest do
       Enum.map(paths, turn) ++
         gated ++
         Enum.map(rest, turn) ++
-        [Scripted.complete(body("done"), usage: %{"input_tokens" => 10, "cost_usd" => 0.01})]
+        [
+          Scripted.complete(answer_body("done"),
+            usage: %{"input_tokens" => 10, "cost_usd" => 0.01}
+          )
+        ]
 
     Scripted.new(script, estimated_cost_usd: 0.01)
   end
@@ -397,14 +403,4 @@ defmodule Lemieux.Subagent.ProgressTest do
   end
 
   defp task(objective), do: Task.new(objective: objective, snapshot: %{"git" => "abc"})
-
-  defp body(answer) do
-    JSON.encode!(%{
-      "answer" => answer,
-      "findings" => [],
-      "artifacts" => [],
-      "uncertainties" => [],
-      "coverage" => %{"searched" => ["lib"], "skipped" => []}
-    })
-  end
 end

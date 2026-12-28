@@ -52,29 +52,9 @@ defmodule Lemieux.WriterRecoveryTest do
     end)
   end
 
-  test "a post-application check exit rolls back and identifies the transaction", ctx do
-    checks = fn cwd ->
-      if cwd == ctx.root,
-        do: exit(:intentional_check_failure),
-        else: {:ok, %{"status" => "passed", "check" => "candidate"}}
-    end
-
-    {group, result} = ready(ctx, checks: checks)
-
-    assert {:error, {:integration_interrupted, key, {:exit, :intentional_check_failure}}} =
-             Writers.integrate(group, digests(result), :owner)
-
-    {_module, state} = ctx.workspace
-    assert {:ok, %{value: %{"status" => "rolled_back"}}} = Journal.read(state.journal, key)
-    refute File.exists?(Path.join(ctx.root, "one.txt"))
-    assert File.read!(Path.join(ctx.root, "unrelated.txt")) == "keep my work\n"
-    assert Session.info(ctx.parent).status == :idle
-    assert {:ok, %{integration: %{"transaction_id" => ^key}}} = Writers.snapshot(group)
-    assert :ok = Writers.close(group, :owner)
-  end
-
-  test "raised and thrown post-application checks roll back", ctx do
+  test "post-application errors, exits and throws roll back and identify the transaction", ctx do
     for {kind, reason, crash} <- [
+          {:exit, :intentional_check_failure, fn -> exit(:intentional_check_failure) end},
           {:error, %RuntimeError{message: "check crashed"}, fn -> raise "check crashed" end},
           {:throw, :check_thrown, fn -> throw(:check_thrown) end}
         ] do
@@ -92,6 +72,9 @@ defmodule Lemieux.WriterRecoveryTest do
       {_module, state} = ctx.workspace
       assert {:ok, %{value: %{"status" => "rolled_back"}}} = Journal.read(state.journal, key)
       refute File.exists?(Path.join(ctx.root, "one.txt"))
+      assert File.read!(Path.join(ctx.root, "unrelated.txt")) == "keep my work\n"
+      assert Session.info(ctx.parent).status == :idle
+      assert {:ok, %{integration: %{"transaction_id" => ^key}}} = Writers.snapshot(group)
       assert :ok = Writers.close(group, :owner)
     end
   end

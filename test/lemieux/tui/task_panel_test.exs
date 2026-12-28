@@ -1,6 +1,7 @@
 defmodule Lemieux.TUI.TaskPanelTest do
   use ExUnit.Case, async: true
   import Lemieux.TUI.TestSupport
+  import Lemieux.TUI.TestSupport.TaskResults, only: [loaded: 1, updated: 1]
   alias ExRatatui.Event.{Mouse, Resize}
   alias ExRatatui.Frame
   alias Lemieux.CLI.Tasks
@@ -226,22 +227,6 @@ defmodule Lemieux.TUI.TaskPanelTest do
 
     assert area.height >= length(TUI.Window.wrap(prompt, area.width))
     assert area.y + area.height <= 12
-  end
-
-  defp loaded(state) do
-    session = state.session
-    token = TaskPanel.cache(state).token
-    assert_receive {:tasks_result, ^session, ^token, :snapshot, {:ok, _view}} = reply
-    assert {:noreply, state} = TUI.handle_info(reply, state)
-    state
-  end
-
-  defp updated(state) do
-    session = state.session
-    token = state.modal.operation
-    assert_receive {:tasks_result, ^session, ^token, :action, :ok} = reply
-    assert {:noreply, state} = TUI.handle_info(reply, state)
-    loaded(state)
   end
 
   test "Shift+Up and the composer badge open native tasks without altering the draft", ctx do

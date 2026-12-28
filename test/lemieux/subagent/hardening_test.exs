@@ -1,6 +1,8 @@
 defmodule Lemieux.Subagent.HardeningTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.SubagentFixtures, only: [answer_body: 1, definition: 2]
+
   alias Lemieux.Clock.Manual
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store
@@ -17,6 +19,7 @@ defmodule Lemieux.Subagent.HardeningTest do
   alias Lemieux.Subagent.Task
   alias Lemieux.Supervisor, as: Sup
   alias Lemieux.Tools
+  alias LemieuxTest.Sync
 
   @moduletag :tmp_dir
 
@@ -38,34 +41,54 @@ defmodule Lemieux.Subagent.HardeningTest do
       assert Enum.any?(second.uncertainties, &(&1 =~ "the operator stopped it"))
     end
 
-    test "cancels every child at once rather than one behind another", context do
-      {group, _children} = fan_out(context, [:slow_stop, :slow_stop, :slow_stop])
+    test "cancels siblings while the first session cannot answer", context do
+      {group, children} = fan_out(context, [:hangs, :hangs, :hangs], clock: Manual.new())
 
-      assert :ok = Subagent.cancel(group, :enough)
+      [{held, first, first_ref} | siblings] =
+        for child <- children do
+          {:ok, session} = Lemieux.session(context.runtime, child.id)
+          Sync.state(session, &match?(%{task: %{pid: _}}, &1))
+          worker = :sys.get_state(session).task.pid
+          {session, worker, Sync.monitor(worker)}
+        end
+
+      # Event order alone cannot distinguish parallel cancellation from a
+      # coordinator that waits for every Session.cancel before processing
+      # its own mailbox. Both siblings must stop while the first call blocks.
+      :ok = :sys.suspend(held)
+
+      canceller =
+        try do
+          task = Elixir.Task.async(fn -> Subagent.cancel(group, :enough) end)
+
+          for {_session, worker, ref} <- siblings do
+            assert_receive {:DOWN, ^ref, :process, ^worker, _}
+          end
+
+          assert Process.alive?(first)
+          task
+        after
+          :ok = :sys.resume(held)
+        end
+
+      assert :ok = Elixir.Task.await(canceller)
+      assert_receive {:DOWN, ^first_ref, :process, ^first, _}
       assert {:ok, result} = Subagent.await(group, 5_000)
       assert Enum.map(result.results, & &1.status) == [:cancelled, :cancelled, :cancelled]
 
-      # Asserted on the order of the events rather than on a stopwatch: under a
-      # loaded suite a wall-clock bound measures the machine. Every child was
-      # asked to stop before any of them had stopped, which is what concurrent
-      # means here; cancelled one behind another, the first `child_finished`
-      # would sit between two `child_cancelling`s.
-      assert [:cancelling, :cancelling, :cancelling | rest] = lifecycle_order()
-      assert :finished in rest
-    end
+      expected_ids = children |> Enum.map(& &1.id) |> Enum.sort()
 
-    defp lifecycle_order(collected \\ []) do
-      receive do
-        {:lemieux, _id, {:subagent, _path, {:child_cancelling, _payload}}} ->
-          lifecycle_order([:cancelling | collected])
+      for expected <- [:child_cancelling, :child_finished] do
+        ids =
+          for _ <- children do
+            assert_receive {:lemieux, _, {:subagent, _, {event, payload}}}
+                           when event in [:child_cancelling, :child_finished]
 
-        {:lemieux, _id, {:subagent, _path, {:child_finished, _payload}}} ->
-          lifecycle_order([:finished | collected])
+            assert event == expected
+            payload["child_id"]
+          end
 
-        {:lemieux, _id, _event} ->
-          lifecycle_order(collected)
-      after
-        0 -> Enum.reverse(collected)
+        assert Enum.sort(ids) == expected_ids
       end
     end
 
@@ -203,8 +226,8 @@ defmodule Lemieux.Subagent.HardeningTest do
          context do
       # Two children whose reservations exceed the tree budget.
       requests = [
-        Request.new(definition("first", max_cost_usd: 0.4), task("one")),
-        Request.new(definition("second", max_cost_usd: 0.4), task("two"))
+        Request.new(definition("first", timeout: 5_000, max_cost_usd: 0.4), task("one")),
+        Request.new(definition("second", timeout: 5_000, max_cost_usd: 0.4), task("two"))
       ]
 
       assert {:error, %{reason: :tree_budget} = refusal} =
@@ -307,6 +330,10 @@ defmodule Lemieux.Subagent.HardeningTest do
 
       {group, [first | _rest]} = fan_out(context, [:hangs], authorize: authorize)
 
+      assert {:error, :unauthorized} =
+               Subagent.steer(%{first | control_token: make_ref()}, "look here")
+
+      refute_received {:authorize, :steer, _}
       assert {:error, {:denied, :read_only_operator}} = Subagent.steer(first, "look here")
       assert {:ok, _snapshot} = Subagent.inspect(first)
 
@@ -361,7 +388,10 @@ defmodule Lemieux.Subagent.HardeningTest do
       behaviours
       |> Enum.with_index()
       |> Enum.map(fn {behaviour, index} ->
-        Request.new(definition("child-#{index}"), task("investigate #{behaviour}"))
+        Request.new(
+          definition("child-#{index}", timeout: 5_000),
+          task("investigate #{behaviour}")
+        )
       end)
 
     providers =
@@ -379,59 +409,28 @@ defmodule Lemieux.Subagent.HardeningTest do
     {group, children}
   end
 
-  defp definition(id, overrides \\ []) do
-    Definition.new(
-      Keyword.merge(
-        [
-          id: id,
-          description: "Investigates #{id}",
-          system_prompt: "Return concise sourced findings.",
-          model: "test:child",
-          tools: [Tools.Read],
-          timeout: 5_000,
-          max_cost_usd: 0.1
-        ],
-        overrides
-      )
-    )
-  end
-
   defp task(objective), do: Task.new(objective: objective, snapshot: %{"git" => "abc"})
-
-  defp body(answer) do
-    JSON.encode!(%{
-      "answer" => answer,
-      "findings" => [],
-      "artifacts" => [],
-      "uncertainties" => [],
-      "coverage" => %{"searched" => ["lib"], "skipped" => []}
-    })
-  end
 
   defp provider(:answers) do
     Scripted.new(
-      [Scripted.complete(body("the answer"), usage: %{"input_tokens" => 7, "cost_usd" => 0.02})],
+      [
+        Scripted.complete(answer_body("the answer"),
+          usage: %{"input_tokens" => 7, "cost_usd" => 0.02}
+        )
+      ],
       estimated_cost_usd: 0.01
     )
   end
 
   # Reports tokens and no price, which is what a quota provider does.
   defp provider(:unpriced) do
-    Scripted.new([Scripted.complete(body("the answer"), usage: %{"input_tokens" => 7})],
+    Scripted.new([Scripted.complete(answer_body("the answer"), usage: %{"input_tokens" => 7})],
       estimated_cost_usd: 0.01
     )
   end
 
   defp provider(:hangs) do
-    Scripted.new([Scripted.delayed(30_000, Scripted.complete("too late"))],
-      estimated_cost_usd: 0.01
-    )
-  end
-
-  # Long enough that cancelling three of these serially is visibly slower than
-  # cancelling them together, short enough not to dominate the suite.
-  defp provider(:slow_stop) do
-    Scripted.new([Scripted.delayed(150, Scripted.complete(body("eventually")))],
+    Scripted.new([Scripted.delayed(60_000, Scripted.complete("too late"))],
       estimated_cost_usd: 0.01
     )
   end
@@ -473,14 +472,14 @@ defmodule Lemieux.Subagent.HardeningTest do
       }
     end
 
-    test "is a failed call, and says what happened before the detail" do
+    test "is a failed call with the group and child reasons in one document" do
       assert {:error, message} = Delegate.outcome(group([:failed, :failed, :timeout]))
 
-      assert message =~ "no findings: all 3 investigations ended without an answer"
-      assert message =~ "stopped after 8 turns"
+      assert %{"group_id" => "g1", "error" => error, "results" => [first, _, _]} =
+               JSON.decode!(message)
 
-      # The detail still follows: the reasons are what the parent should relay.
-      assert message =~ "\"group_id\""
+      assert error =~ "no findings: all 3 investigations ended without an answer"
+      assert first["uncertainties"] == ["stopped after 8 turns"]
     end
 
     test "one child that answered keeps the whole call successful" do

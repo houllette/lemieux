@@ -30,9 +30,9 @@ defmodule Lemieux.JobsTest do
       }
 
     @impl true
-    def run(tool, _args, _context) do
+    def run(tool, args, _context) do
       if tool.class != "read", do: File.write!(tool.path, "effect\n", [:append])
-      send(tool.owner, {:entered, self()})
+      send(tool.owner, {:entered, self(), args})
 
       if tool.hold? do
         receive do
@@ -104,8 +104,7 @@ defmodule Lemieux.JobsTest do
            model: "test:model",
            tools: [],
            provider_retry: false,
-           compact_at: nil,
-           store: context.store
+           compact_at: nil
          ],
          session_options
        )}
@@ -125,6 +124,37 @@ defmodule Lemieux.JobsTest do
       ]
       |> Keyword.merge(extra)
     )
+  end
+
+  # Subscribers see only future events. Hold the first provider response
+  # until the observer is registered, even when dispatch beats attachment.
+  defp submit_observed(context, response, options \\ []) do
+    owner = self()
+
+    provider =
+      Scripted.new([
+        fn _ ->
+          send(owner, {:awaiting_observer, self()})
+
+          receive do
+            :attached -> response
+          after
+            60_000 -> raise "observer was not attached"
+          end
+        end
+      ])
+
+    {:ok, manager} = host(context, provider, session_options: options)
+    {:ok, %{"id" => id} = job} = Jobs.submit(manager, intent(context), :owner)
+    assert_receive {:awaiting_observer, worker}
+    {:ok, _} = Jobs.attach(manager, id, self(), :owner)
+    send(worker, :attached)
+    {manager, job, provider}
+  end
+
+  defp attach_and_recover(manager, id) do
+    {:ok, _} = Jobs.attach(manager, id, self(), :owner)
+    assert :ok = Jobs.recover(manager, id, :owner)
   end
 
   defp interrupt(context, manager, job) do
@@ -157,6 +187,24 @@ defmodule Lemieux.JobsTest do
   defp short_pages(context, ids) do
     for id <- ids, do: historical_job(context, id)
     %{context | journal: {ShortPages, context.journal}}
+  end
+
+  defp interrupted_job(context, fields) do
+    id = Lemieux.ID.generate()
+    session = Lemieux.ID.generate()
+
+    job = %{
+      "version" => 1,
+      "status" => "interrupted",
+      "id" => id,
+      "attempt" => 1,
+      "session_id" => session,
+      "sessions" => [session],
+      "intent" => intent(context, [{"timeout_ms", 60_000}])
+    }
+
+    {:ok, _} = Journal.write(context.journal, "job-" <> id, 0, Map.merge(job, fields))
+    id
   end
 
   defp historical_job(context, id) do
@@ -272,21 +320,8 @@ defmodule Lemieux.JobsTest do
   end
 
   test "recovery cannot raise an earlier worker cap or refund a consumed request", context do
-    id = Lemieux.ID.generate()
-    session_id = Lemieux.ID.generate()
-
-    job = %{
-      "version" => 1,
-      "status" => "interrupted",
-      "id" => id,
-      "attempt" => 1,
-      "session_id" => session_id,
-      "sessions" => [session_id],
-      "intent" => intent(context, [{"timeout_ms", 60_000}]),
-      "limits" => %{"effective" => %{"max_requests" => 1, "max_cost_usd" => 1}}
-    }
-
-    {:ok, _} = Journal.write(context.journal, "job-" <> id, 0, job)
+    limits = %{"max_requests" => 1, "max_cost_usd" => 1}
+    id = interrupted_job(context, %{"limits" => %{"effective" => limits}})
 
     {:ok, _} =
       Journal.write(context.journal, "budget-" <> id, 0, %{"requests" => 1, "spent_usd" => 0.1})
@@ -296,21 +331,19 @@ defmodule Lemieux.JobsTest do
     {:ok, manager} =
       host(context, provider, session_options: [job_limits: [max_requests: 5, max_cost_usd: 0.8]])
 
-    {:ok, _} = Jobs.attach(manager, id, self(), :owner)
-    assert :ok = Jobs.recover(manager, id, :owner)
+    attach_and_recover(manager, id)
     assert_receive {:lemieux_job, ^id, {:status, %{"status" => "limited"}}}
     {:ok, limited} = Jobs.get(manager, id, :owner)
     assert limited["budget"]["requests"] == 1
     assert limited["budget"]["spent_usd"] == 0.1
     assert limited["limits"]["effective"] == %{"max_requests" => 1, "max_cost_usd" => 0.8}
-    assert limited["limits"]["previous"] == job["limits"]["effective"]
+    assert limited["limits"]["previous"] == limits
     assert Scripted.requests(provider) == []
     GenServer.stop(manager)
   end
 
   test "pending approvals survive host loss and require the new attempt's authority", context do
     args = %{"path" => "approved.txt", "content" => "once"}
-    original = Scripted.new([Scripted.tool_call("write-1", "write", args)])
 
     options = [
       tools: [Lemieux.Tools.Write],
@@ -318,11 +351,8 @@ defmodule Lemieux.JobsTest do
       approval_timeout: :infinity
     ]
 
-    {:ok, manager} = host(context, original, session_options: options)
-    {:ok, job} = Jobs.submit(manager, intent(context), :owner)
-    id = job["id"]
-    session_id = job["session_id"]
-    {:ok, _job} = Jobs.attach(manager, id, self(), :owner)
+    {manager, %{"id" => id, "session_id" => session_id} = job, original} =
+      submit_observed(context, Scripted.tool_call("write-1", "write", args), options)
 
     assert_receive {:lemieux_job, ^id,
                     {:session, ^session_id, {:tool_approval, %{id: "write-1"}}}}
@@ -335,8 +365,7 @@ defmodule Lemieux.JobsTest do
     {:ok, restored} = Jobs.get(rebuilt, id, :owner)
     assert restored["status"] == "interrupted"
     assert [%{"call_id" => "write-1"}] = restored["pending"]
-    {:ok, _job} = Jobs.attach(rebuilt, id, self(), :owner)
-    assert :ok = Jobs.recover(rebuilt, id, :owner)
+    attach_and_recover(rebuilt, id)
 
     assert_receive {:lemieux_job, ^id,
                     {:session, ^session_id, {:tool_approval, %{id: "write-1"}}}}
@@ -374,14 +403,14 @@ defmodule Lemieux.JobsTest do
 
     {:ok, manager} = host(context, provider, session_options: [tools: [tool]])
 
-    {:ok, job} =
+    {:ok, %{"id" => id} = job} =
       Jobs.submit(
         manager,
         intent(context, [{"limits", %{"max_requests" => 3, "max_cost_usd" => 1}}]),
         :owner
       )
 
-    assert_receive {:entered, _task}
+    assert_receive {:entered, _task, _args}
     interrupt(context, manager, job)
     # A live owner loss can reach the ordinary unknown-result path before
     # the manager drains the session. Reconciliation must correct that view
@@ -406,7 +435,6 @@ defmodule Lemieux.JobsTest do
     assert :ok = Store.append(context.store, job["session_id"], [unknown])
     fresh = Scripted.new([Scripted.complete("checked", usage: usage)], estimated_cost_usd: 0.1)
     {:ok, rebuilt} = host(context, fresh, session_options: [tools: [tool]])
-    id = job["id"]
     assert {:error, {:unresolved_effects, [key]}} = Jobs.recover(rebuilt, id, :owner)
     assert Scripted.requests(fresh) == []
     assert File.read!(tool.path) == "effect\n"
@@ -459,11 +487,10 @@ defmodule Lemieux.JobsTest do
                :owner
              )
 
-    {:ok, _job} = Jobs.attach(rebuilt, id, self(), :owner)
-    assert :ok = Jobs.recover(rebuilt, id, :owner)
+    attach_and_recover(rebuilt, id)
     assert_receive {:lemieux_job, ^id, {:status, %{"status" => "completed"}}}
     assert File.read!(tool.path) == "effect\n"
-    refute_receive {:entered, _task}, 50
+    refute_receive {:entered, _task, _args}, 50
     {:ok, completed} = Jobs.get(rebuilt, id, :owner)
     assert completed["budget"]["requests"] == 2
     assert_in_delta completed["budget"]["spent_usd"], 0.4, 0.000001
@@ -484,15 +511,22 @@ defmodule Lemieux.JobsTest do
     tool = %HeldTool{owner: self(), class: "read"}
     provider = Scripted.new([Scripted.tool_call("read-1", "held", %{})])
     {:ok, manager} = host(context, provider, session_options: [tools: [tool]])
-    {:ok, job} = Jobs.submit(manager, intent(context), :owner)
-    assert_receive {:entered, _task}
+    {:ok, %{"id" => id} = job} = Jobs.submit(manager, intent(context), :owner)
+    assert_receive {:entered, _task, _args}
     interrupt(context, manager, job)
     fresh = Scripted.new([Scripted.complete("safe")])
-    {:ok, rebuilt} = host(context, fresh, session_options: [tools: [tool]])
-    id = job["id"]
-    {:ok, _job} = Jobs.attach(rebuilt, id, self(), :owner)
-    assert :ok = Jobs.recover(rebuilt, id, :owner)
-    assert_receive {:entered, task}
+    owner = self()
+
+    current_policy = fn call, _context ->
+      send(owner, {:checked, call.id})
+      :allow
+    end
+
+    options = [tools: [tool], hooks: [before_tool_call: current_policy]]
+    {:ok, rebuilt} = host(context, fresh, session_options: options)
+    attach_and_recover(rebuilt, id)
+    assert_receive {:checked, "read-1"}
+    assert_receive {:entered, task, %{}}
     send(task, :finish)
     assert_receive {:lemieux_job, ^id, {:status, %{"status" => "completed"}}}
     assert length(Scripted.requests(fresh)) == 1
@@ -501,13 +535,11 @@ defmodule Lemieux.JobsTest do
 
   test "recovered questions require current authority and return to running", context do
     args = %{"question" => "Which file?", "options" => [%{"label" => "A"}, %{"label" => "B"}]}
-    provider = Scripted.new([Scripted.tool_call("question-1", "ask_user", args)])
     options = [tools: [Lemieux.Tools.AskUser], approval_timeout: :infinity]
-    {:ok, manager} = host(context, provider, session_options: options)
-    {:ok, job} = Jobs.submit(manager, intent(context), :owner)
-    id = job["id"]
-    session = job["session_id"]
-    {:ok, _job} = Jobs.attach(manager, id, self(), :owner)
+
+    {manager, %{"id" => id, "session_id" => session} = job, _provider} =
+      submit_observed(context, Scripted.tool_call("question-1", "ask_user", args), options)
+
     assert_receive {:lemieux_job, ^id, {:session, ^session, {:question, _question}}}
     {:ok, old} = Jobs.get(manager, id, :owner)
     assert old["status"] == "waiting_approval"
@@ -523,8 +555,7 @@ defmodule Lemieux.JobsTest do
       ])
 
     {:ok, rebuilt} = host(context, fresh, session_options: options)
-    {:ok, _job} = Jobs.attach(rebuilt, id, self(), :owner)
-    assert :ok = Jobs.recover(rebuilt, id, :owner)
+    attach_and_recover(rebuilt, id)
     assert_receive {:lemieux_job, ^id, {:session, ^session, {:question, _question}}}
     {:ok, current} = Jobs.get(rebuilt, id, :owner)
 
@@ -542,11 +573,16 @@ defmodule Lemieux.JobsTest do
     GenServer.stop(rebuilt)
   end
 
+  defp schedule(context, manager) do
+    later = DateTime.utc_now() |> DateTime.add(3600) |> DateTime.to_iso8601()
+    assert {:ok, job} = Jobs.submit(manager, intent(context, [{"run_at", later}]), :owner)
+    {job, later}
+  end
+
   test "queued jobs retain their schedule and fresh host authorization after restart", context do
     provider = Scripted.new([])
     {:ok, manager} = host(context, provider)
-    later = DateTime.utc_now() |> DateTime.add(3600) |> DateTime.to_iso8601()
-    {:ok, %{"id" => id}} = Jobs.submit(manager, intent(context, [{"run_at", later}]), :owner)
+    {%{"id" => id}, later} = schedule(context, manager)
     GenServer.stop(manager)
 
     {:ok, restored} = host(context, provider, max_pending: 1, max_subscribers: 1)
@@ -570,19 +606,53 @@ defmodule Lemieux.JobsTest do
     assert {:error, :invalid_cursor} =
              Jobs.effects(restored, id, String.duplicate("a", 201), :owner)
 
-    assert {:ok, %{"status" => "queued"}} = Jobs.get(restored, id, :owner)
+    assert {:ok, %{"status" => "queued", "intent" => %{"run_at" => ^later}}} =
+             Jobs.get(restored, id, :owner)
+
     assert :ok = Jobs.cancel(restored, id, :owner)
     assert :ok = Jobs.cancel(restored, id, :owner)
     assert {:error, :stale_or_stopped_job} = Jobs.start({restored, id, "old"}, %{})
     assert {:error, :stale_receipt} = Jobs.finish({restored, id, "old"}, "late", %{})
     assert {:ok, []} = Jobs.effects(restored, id, nil, :owner)
     assert {:ok, %{"status" => "cancelled"}} = Jobs.get(restored, id, :owner)
+    refute_received {:lemieux_job, ^id, {:status, %{"status" => "cancelled"}}}
     assert Scripted.requests(provider) == []
     GenServer.stop(restored)
   end
 
-  test "bad host factory results block only that job and release the worker slot", context do
+  test "a due job restored from the queue needs fresh host permission", context do
     provider = Scripted.new([])
+    {:ok, manager} = host(context, provider)
+    {%{"id" => id}, _later} = schedule(context, manager)
+    GenServer.stop(manager)
+
+    past = DateTime.utc_now() |> DateTime.add(-1) |> DateTime.to_iso8601()
+
+    {:ok, _} =
+      Journal.update(context.journal, "job-" <> id, &put_in(&1, ["intent", "run_at"], past))
+
+    owner = self()
+
+    authorize = fn
+      :run, job, authority ->
+        send(owner, {:dispatch, job["id"], authority})
+        {:error, :fresh_authority_required}
+
+      :read, _, :owner ->
+        :ok
+    end
+
+    {:ok, rebuilt} = host(context, provider, authorize: authorize)
+    assert_receive {:dispatch, ^id, nil}
+
+    assert {:ok, %{"status" => "blocked", "failure" => ":fresh_authority_required"}} =
+             Jobs.get(rebuilt, id, :owner)
+
+    assert Scripted.requests(provider) == []
+    GenServer.stop(rebuilt)
+  end
+
+  test "bad host factory results block only that job and release the worker slot", context do
     owner = self()
 
     factory = fn job ->
@@ -595,7 +665,7 @@ defmodule Lemieux.JobsTest do
       end
     end
 
-    {:ok, manager} = host(context, provider, factory: factory, max_active: 1)
+    {:ok, manager} = host(context, nil, factory: factory, max_active: 1)
 
     for {result, reason} <- [
           {{:error, :host_busy}, ":host_busy"},
@@ -613,15 +683,13 @@ defmodule Lemieux.JobsTest do
       assert {:ok, []} = Jobs.effects(manager, id, nil, :owner)
     end
 
-    assert Scripted.requests(provider) == []
     GenServer.stop(manager)
   end
 
   test "queue bounds, scheduling and admission persist without dispatch", context do
     provider = Scripted.new([])
     {:ok, manager} = host(context, provider, max_pending: 1)
-    later = DateTime.utc_now() |> DateTime.add(3600) |> DateTime.to_iso8601()
-    {:ok, job} = Jobs.submit(manager, intent(context, [{"run_at", later}]), :owner)
+    {job, _later} = schedule(context, manager)
     assert {:error, :queue_full} = Jobs.submit(manager, intent(context), :owner)
 
     assert {:error, :invalid_job_intent} =
@@ -641,10 +709,9 @@ defmodule Lemieux.JobsTest do
     tool = %HeldTool{owner: self(), path: Path.join(context.dir, "effects"), hold?: false}
     provider = Scripted.new([Scripted.tool_call("effect-1", "held", %{})])
     {:ok, manager} = host(paused, provider, session_options: [tools: [tool]])
-    {:ok, job} = Jobs.submit(manager, intent(context), :owner)
-    id = job["id"]
+    {:ok, %{"id" => id}} = Jobs.submit(manager, intent(context), :owner)
     {:ok, _job} = Jobs.attach(manager, id, self(), :owner)
-    assert_receive {:entered, _task}
+    assert_receive {:entered, _task, _args}
     assert_receive {:before_append, session}
     {:ok, effects} = Jobs.effects(manager, id, nil, :owner)
 
@@ -658,11 +725,10 @@ defmodule Lemieux.JobsTest do
     GenServer.stop(manager)
     fresh = Scripted.new([Scripted.complete("recovered")])
     {:ok, rebuilt} = host(context, fresh, session_options: [tools: [tool]])
-    {:ok, _job} = Jobs.attach(rebuilt, id, self(), :owner)
-    assert :ok = Jobs.recover(rebuilt, id, :owner)
+    attach_and_recover(rebuilt, id)
     assert_receive {:lemieux_job, ^id, {:status, %{"status" => "completed"}}}
     assert File.read!(tool.path) == "effect\n"
-    refute_receive {:entered, _task}, 50
+    refute_receive {:entered, _task, _args}, 50
     [request] = Scripted.requests(fresh)
 
     assert Enum.any?(
@@ -682,16 +748,14 @@ defmodule Lemieux.JobsTest do
 
     provider = Scripted.new([])
     {:ok, manager} = host(context, provider, max_pending: 1, authorize: authorize)
-    {:ok, job} = Jobs.submit(manager, intent(context), :owner)
-    id = job["id"]
+    {:ok, %{"id" => id}} = Jobs.submit(manager, intent(context), :owner)
     {:ok, attached} = Jobs.attach(manager, id, self(), :owner)
 
     if attached["status"] != "blocked" do
       assert_receive {:lemieux_job, ^id, {:status, %{"status" => "blocked"}}}
     end
 
-    later = DateTime.utc_now() |> DateTime.add(3600) |> DateTime.to_iso8601()
-    assert {:ok, _queued} = Jobs.submit(manager, intent(context, [{"run_at", later}]), :owner)
+    schedule(context, manager)
     assert {:error, :queue_full} = Jobs.recover(manager, id, :owner)
     assert Scripted.requests(provider) == []
     GenServer.stop(manager)
@@ -709,14 +773,13 @@ defmodule Lemieux.JobsTest do
       end
     end
 
-    provider = Scripted.new([])
-    {:ok, manager} = host(context, provider, factory: factory)
+    {:ok, manager} = host(context, nil, factory: factory)
     {:ok, job} = Jobs.submit(manager, intent(context), :owner)
     assert_receive :preparing
     assert {:ok, %{"status" => "starting"}} = Jobs.get(manager, job["id"], :owner)
     assert :ok = Jobs.cancel(manager, job["id"], :owner)
     assert {:ok, %{"status" => "cancelled"}} = Jobs.get(manager, job["id"], :owner)
-    assert Scripted.requests(provider) == []
+    assert {:ok, []} = Jobs.effects(manager, job["id"], nil, :owner)
     GenServer.stop(manager)
   end
 
@@ -744,13 +807,12 @@ defmodule Lemieux.JobsTest do
     GenServer.stop(rebuilt)
   end
 
-  test "the absolute job deadline stops work and survives recovery", context do
+  test "the absolute job deadline stops work and refuses a terminal recovery", context do
     provider = held(:inference)
 
     {:ok, manager} = host(context, provider)
-    {:ok, job} = Jobs.submit(manager, intent(context), :owner)
+    {:ok, %{"id" => id}} = Jobs.submit(manager, intent(context), :owner)
     assert_receive :inference
-    id = job["id"]
     {:ok, _job} = Jobs.attach(manager, id, self(), :owner)
     past = DateTime.utc_now() |> DateTime.add(-1) |> DateTime.to_iso8601()
 
@@ -761,6 +823,20 @@ defmodule Lemieux.JobsTest do
     assert_receive {:lemieux_job, ^id, {:status, %{"status" => "limited"}}}
     assert {:error, :not_interrupted} = Jobs.recover(manager, id, :owner)
     assert length(Scripted.requests(provider)) == 1
+    GenServer.stop(manager)
+  end
+
+  test "recovery cannot reset an interrupted job's expired deadline", context do
+    past = DateTime.utc_now() |> DateTime.add(-1) |> DateTime.to_iso8601()
+    id = interrupted_job(context, %{"deadline_at" => past})
+    provider = Scripted.new([Scripted.complete("must not run")])
+    {:ok, manager} = host(context, provider)
+    attach_and_recover(manager, id)
+
+    assert_receive {:lemieux_job, ^id,
+                    {:status, %{"status" => "limited", "deadline_at" => ^past}}}
+
+    assert Scripted.requests(provider) == []
     GenServer.stop(manager)
   end
 
@@ -782,6 +858,7 @@ defmodule Lemieux.JobsTest do
     assert {:ok, attached} = Jobs.attach(manager, job["id"], self(), :owner)
     assert attached["status"] == "running"
     assert :ok = Jobs.detach(manager, job["id"], self())
+    assert {:ok, %{"status" => "running"}} = Jobs.get(manager, job["id"], :owner)
     assert {:error, :unauthorized} = Jobs.cancel(manager, job["id"], :stranger)
     assert :ok = Jobs.cancel(manager, job["id"], :owner)
     assert {:ok, cancelled} = Jobs.get(manager, job["id"], :owner)
@@ -805,8 +882,7 @@ defmodule Lemieux.JobsTest do
       )
 
     {:ok, manager} = host(paused, provider)
-    {:ok, job} = Jobs.submit(manager, intent(context), :owner)
-    id = job["id"]
+    {:ok, %{"id" => id}} = Jobs.submit(manager, intent(context), :owner)
     {:ok, _job} = Jobs.attach(manager, id, self(), :owner)
     assert_receive {:before_append, session}
     Process.exit(session, :kill)
@@ -814,8 +890,7 @@ defmodule Lemieux.JobsTest do
     GenServer.stop(manager)
     fresh = Scripted.new([])
     {:ok, rebuilt} = host(context, fresh)
-    {:ok, _job} = Jobs.attach(rebuilt, id, self(), :owner)
-    assert :ok = Jobs.recover(rebuilt, id, :owner)
+    attach_and_recover(rebuilt, id)
 
     assert_receive {:lemieux_job, ^id,
                     {:status,
@@ -837,9 +912,8 @@ defmodule Lemieux.JobsTest do
       end
     end
 
-    provider = Scripted.new([])
-    {:ok, manager} = host(context, provider, factory: factory)
-    {:ok, job} = Jobs.submit(manager, intent(context), :owner)
+    {:ok, manager} = host(context, nil, factory: factory)
+    {:ok, %{"id" => id} = job} = Jobs.submit(manager, intent(context), :owner)
     assert_receive {:preparing, preparation}
     monitor = Process.monitor(preparation)
     Process.unlink(manager)
@@ -858,7 +932,6 @@ defmodule Lemieux.JobsTest do
 
     fresh = Scripted.new([Scripted.complete("started from intent")])
     {:ok, rebuilt} = host(%{context | store: {PausedStore, storage}}, fresh)
-    id = job["id"]
     {:ok, restored} = Jobs.attach(rebuilt, id, self(), :owner)
     session = job["session_id"]
     assert restored["status"] == "interrupted"
@@ -1023,17 +1096,15 @@ defmodule Lemieux.JobsTest do
       ])
 
     {:ok, manager} = host(context, provider, session_options: [tools: [tool]])
-    {:ok, job} = Jobs.submit(manager, intent(context), :owner)
-    assert_receive {:entered, first}
+    {:ok, %{"id" => id} = job} = Jobs.submit(manager, intent(context), :owner)
+    assert_receive {:entered, first, %{"wave" => 1}}
     send(first, :finish)
-    assert_receive {:entered, _second}
+    assert_receive {:entered, _second, %{"wave" => 2}}
     interrupt(context, manager, job)
     fresh = Scripted.new([Scripted.complete("done")])
     {:ok, rebuilt} = host(context, fresh, session_options: [tools: [tool]])
-    id = job["id"]
-    {:ok, _job} = Jobs.attach(rebuilt, id, self(), :owner)
-    assert :ok = Jobs.recover(rebuilt, id, :owner)
-    assert_receive {:entered, current}
+    attach_and_recover(rebuilt, id)
+    assert_receive {:entered, current, %{"wave" => 2}}
     send(current, :finish)
     assert_receive {:lemieux_job, ^id, {:status, %{"status" => "completed"}}}
     GenServer.stop(rebuilt)
@@ -1058,7 +1129,7 @@ defmodule Lemieux.JobsTest do
       )
 
     {:ok, manager} = host(context, root_provider)
-    {:ok, job} = Jobs.submit(manager, intent(context), :owner)
+    {:ok, %{"id" => id} = job} = Jobs.submit(manager, intent(context), :owner)
     assert_receive {:root_running, caller}
     {:ok, root} = Lemieux.session(context.runtime, job["session_id"])
     budget = Lemieux.Session.delegation_context(root).job_budget
@@ -1069,14 +1140,29 @@ defmodule Lemieux.JobsTest do
       )
 
     request = %Lemieux.Request{model: "test:judge", entries: [], tools: []}
-    Lemieux.JobBudget.run(budget, judge, request, fn _event -> :ok end)
-    {:ok, before_stop} = Jobs.get(manager, job["id"], :owner)
+    assert :ok = Lemieux.JobBudget.run(budget, judge, request, fn _event -> :ok end)
+    {:ok, before_stop} = Jobs.get(manager, id, :owner)
     assert before_stop["budget"]["requests"] == 2
-    id = job["id"]
+    assert before_stop["budget"]["spent_usd"] == 0.2
+    assert {:ok, effects} = Jobs.effects(manager, id, nil, :owner)
+
+    assert Enum.any?(
+             effects,
+             &match?(
+               %{
+                 value: %{
+                   "status" => "completed",
+                   "effect" => %{"kind" => "provider", "purpose" => "auxiliary"}
+                 }
+               },
+               &1
+             )
+           )
+
     {:ok, _} = Jobs.attach(manager, id, self(), :owner)
     send(caller, :finish)
     assert_receive {:lemieux_job, ^id, {:status, %{"status" => "completed"}}}
-    {:ok, stored} = Journal.read(context.journal, "job-" <> job["id"])
+    {:ok, stored} = Journal.read(context.journal, "job-" <> id)
     assert :ok = Recovery.repair(context.journal, stored.value, context.store)
     {:ok, entries} = Lemieux.Store.read(context.store, job["session_id"])
 
@@ -1093,7 +1179,7 @@ defmodule Lemieux.JobsTest do
     provider = held(:running)
 
     {:ok, manager} = host(context, provider, max_subscribers: 1)
-    {:ok, job} = Jobs.submit(manager, intent(context), :owner)
+    {:ok, %{"id" => id} = job} = Jobs.submit(manager, intent(context), :owner)
     assert_receive :running
 
     observer =
@@ -1103,7 +1189,6 @@ defmodule Lemieux.JobsTest do
         end
       end)
 
-    id = job["id"]
     {:ok, _job} = Jobs.attach(manager, id, observer, :owner)
     assert {:error, :observer_limit} = Jobs.attach(manager, id, self(), :owner)
     Enum.each(1..300, &send(observer, {:queued, &1}))
@@ -1118,11 +1203,8 @@ defmodule Lemieux.JobsTest do
   end
 
   test "completed results survive a rebuilt host and never run again", context do
-    provider = Scripted.new([Scripted.complete("reviewable", usage: %{"cost_usd" => 0.1})])
-    {:ok, manager} = host(context, provider)
-    assert {:ok, job} = Jobs.submit(manager, intent(context), :owner)
-    assert {:ok, _job} = Jobs.attach(manager, job["id"], self(), :owner)
-    id = job["id"]
+    response = Scripted.complete("reviewable", usage: %{"cost_usd" => 0.1})
+    {manager, %{"id" => id} = job, provider} = submit_observed(context, response)
     assert_receive {:lemieux_job, ^id, {:status, %{"status" => "completed"}}}
     GenServer.stop(manager)
     {:ok, rebuilt} = host(context, provider)

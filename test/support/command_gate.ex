@@ -13,7 +13,7 @@ defmodule LemieuxTest.CommandGate do
     ExUnit.Callbacks.on_exit(fn -> :gen_tcp.close(listener) end)
 
     args = [System.find_executable("python3"), @fixture, to_string(port), first, last]
-    command = "exec " <> Enum.map_join(args, " ", &quote_argument/1)
+    command = "exec " <> Enum.map_join(args, " ", &LemieuxTest.Shell.quoted/1)
     %{listener: listener, command: command}
   end
 
@@ -43,6 +43,4 @@ defmodule LemieuxTest.CommandGate do
     assert {:error, :closed} = :gen_tcp.recv(socket, 0, 5_000)
     :ok
   end
-
-  defp quote_argument(value), do: "'" <> String.replace(value, "'", "'\\''") <> "'"
 end

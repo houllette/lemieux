@@ -8,7 +8,6 @@ defmodule Lemieux.Subagent.OrchestrationTest do
   alias Lemieux.Session
   alias Lemieux.Store
   alias Lemieux.Subagent.{Admission, Delegate}
-  alias Lemieux.Supervisor, as: Sup
   alias Lemieux.Tool
   alias Lemieux.Tools.Read
   alias Lemieux.Tools.Read.OneFile
@@ -25,13 +24,7 @@ defmodule Lemieux.Subagent.OrchestrationTest do
   end
 
   @moduletag :tmp_dir
-  setup ctx do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Sup, name: runtime})
-    store = Store.JSONL.new(Path.join(ctx.tmp_dir, "sessions"))
-    opts = [supervisor: runtime, store: store, cwd: ctx.tmp_dir, subscriber: self()]
-    %{runtime: runtime, store: store, opts: opts, admission: Sup.subagent_admission(runtime)}
-  end
+  setup {LemieuxTest.SubagentFixtures, :workspace}
 
   defp cli(ctx, flags, provider) do
     {:ok, options} = Options.parse(flags ++ ["--bare", "--model", "test:parent"])

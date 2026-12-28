@@ -66,20 +66,23 @@ defmodule Lemieux.Writers.ToolTest do
                max_batches: 1
              )
 
-    {:ok, parent} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        store: store,
-        cwd: root,
-        provider: Scripted.new([Scripted.complete("parent")]),
-        model: "test:model",
-        tools: [tool],
+    parent_opts = [
+      supervisor: runtime,
+      store: store,
+      cwd: root,
+      model: "test:model",
+      tools: [tool]
+    ]
+
+    parent =
+      start_parent(parent_opts, Scripted.new([Scripted.complete("parent")]),
         job_limits: [max_requests: 20]
       )
 
     %{
       root: root,
       parent: parent,
+      parent_opts: parent_opts,
       tool: tool,
       options: options,
       policy: policy,
@@ -92,6 +95,11 @@ defmodule Lemieux.Writers.ToolTest do
         deadline_ms: 60_000
       }
     }
+  end
+
+  defp start_parent(opts, provider, extra \\ []) do
+    {:ok, parent} = Lemieux.start_session([provider: provider] ++ opts ++ extra)
+    parent
   end
 
   test "bounded briefs retain interfaces, patches and complete findings before guarded integration",
@@ -161,21 +169,31 @@ defmodule Lemieux.Writers.ToolTest do
     refute_receive {:factory, _}, 20
   end
 
+  defp ready_writer(ctx, args \\ start_args()) do
+    call(ctx, args)
+    assert {:ok, ref} = Writers.current(ctx.parent)
+    assert {:ok, %{status: :ready, writers: [%{artifact: artifact}]}} = Writers.await(ref)
+    assert artifact.verification["status"] == "passed"
+    {ref, artifact}
+  end
+
+  defp review_both(ctx, ref, digest) do
+    for kind <- ["patch", "report"] do
+      page =
+        call(ctx, %{
+          "action" => "review",
+          "batch_id" => ref.id,
+          "digest" => digest,
+          "kind" => kind
+        })
+
+      assert page["next_offset"] == nil
+    end
+  end
+
   test "current host revocation blocks integration after review", ctx do
-    call(ctx, start_args())
-    {:ok, ref} = Writers.current(ctx.parent)
-    {:ok, ready} = Writers.await(ref)
-    digest = hd(ready.writers).artifact.digest
-
-    for kind <- ["patch", "report"],
-        do:
-          call(ctx, %{
-            "action" => "review",
-            "batch_id" => ref.id,
-            "digest" => digest,
-            "kind" => kind
-          })
-
+    {ref, %{digest: digest}} = ready_writer(ctx)
+    review_both(ctx, ref, digest)
     Agent.update(ctx.policy, fn _ -> :deny end)
 
     assert {:error, ":revoked"} =
@@ -187,9 +205,7 @@ defmodule Lemieux.Writers.ToolTest do
   end
 
   test "unknown batch and artifact ids cannot observe or integrate another batch", ctx do
-    call(ctx, start_args())
-    {:ok, ref} = Writers.current(ctx.parent)
-    {:ok, _} = Writers.await(ref)
+    {ref, _artifact} = ready_writer(ctx)
     assert {:error, ":unknown_batch"} = run(ctx, %{"action" => "status", "batch_id" => "other"})
 
     assert {:error, ":invalid_review"} =
@@ -203,13 +219,31 @@ defmodule Lemieux.Writers.ToolTest do
     assert :ok = Writers.close(ref, :owner)
   end
 
-  test "host concurrency is a ceiling and serial does not feed earlier patches to later writers",
-       ctx do
+  test "a parallel request respects the host's concurrency ceiling", ctx do
+    assert_serial_dispatch(ctx, "parallel", 1)
+  end
+
+  test "serial writers run one at a time in independent workspaces", ctx do
+    assert_serial_dispatch(ctx, "serial", 2)
+  end
+
+  defp assert_serial_dispatch(ctx, strategy, max_active) do
     observer = self()
 
     factory = fn plan, w ->
-      if plan.id == "two",
-        do: send(observer, {:second_sees_first, File.exists?(Path.join(w.cwd, "one.txt"))})
+      case plan.id do
+        "one" ->
+          send(observer, {:first_waiting, self()})
+
+          receive do
+            :release -> :ok
+          after
+            60_000 -> raise "first writer not released"
+          end
+
+        "two" ->
+          send(observer, {:second_sees_first, File.exists?(Path.join(w.cwd, "one.txt"))})
+      end
 
       ctx.options[:factory].(plan, w)
     end
@@ -218,42 +252,46 @@ defmodule Lemieux.Writers.ToolTest do
       Tool.new(
         paths: ctx.tool.paths,
         tools: ctx.tool.tools,
-        options: Keyword.merge(ctx.options, factory: factory, max_active: 1)
+        options: Keyword.merge(ctx.options, factory: factory, max_active: max_active)
       )
 
     ctx = %{ctx | tool: tool}
 
     args =
-      Map.merge(start_args(), %{"strategy" => "parallel", "tasks" => [task("one"), task("two")]})
+      Map.merge(start_args(), %{"strategy" => strategy, "tasks" => [task("one"), task("two")]})
 
     call(ctx, args)
+    assert_receive {:first_waiting, worker}
     {:ok, ref} = Writers.current(ctx.parent)
+    assert %{tasks: tasks, pending_plans: [%{id: "two"}]} = :sys.get_state(ref.pid)
+    assert [{"one", _}] = Map.values(tasks)
+    send(worker, :release)
     assert {:ok, %{status: :ready}} = Writers.await(ref)
     assert_receive {:second_sees_first, false}
     assert :ok = Writers.close(ref, :owner)
   end
 
   test "parent without inclusive allowance is refused", ctx do
-    {:ok, parent} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        store: ctx.store,
-        cwd: ctx.root,
-        provider: Scripted.new([]),
-        model: "test:model",
-        tools: [ctx.tool]
-      )
-
+    parent = start_parent(ctx.parent_opts, Scripted.new([]))
     context = %{ctx.context | session: parent, session_id: Session.info(parent).id}
     assert {:error, ":shared_allowance_required"} = Tool.run(ctx.tool, start_args(), context)
     refute_receive {:factory, _}, 20
   end
 
   test "small output budgets cannot mark unseen review bytes complete", ctx do
-    call(ctx, start_args())
-    {:ok, ref} = Writers.current(ctx.parent)
-    {:ok, ready} = Writers.await(ref)
-    digest = hd(ready.writers).artifact.digest
+    {ref, %{digest: digest} = artifact} = ready_writer(ctx)
+
+    # Credit the report so only a missing patch can prevent integration.
+    report =
+      call(ctx, %{
+        "action" => "review",
+        "batch_id" => ref.id,
+        "digest" => digest,
+        "kind" => "report"
+      })
+
+    assert report["next_offset"] == nil
+    assert report["text"] == File.read!(artifact.report_path)
     context = %{ctx.context | tool_output_bytes: 1024}
 
     assert {:error, ":invalid_review"} =
@@ -334,14 +372,8 @@ defmodule Lemieux.Writers.ToolTest do
 
     provider = Scripted.new(List.duplicate(turn, 8))
 
-    {:ok, parent} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        store: ctx.store,
-        cwd: ctx.root,
-        provider: provider,
-        model: "test:model",
-        tools: [ctx.tool],
+    parent =
+      start_parent(ctx.parent_opts, provider,
         job_limits: [max_requests: 20],
         hooks: [
           before_tool_call: fn call, _ ->
@@ -368,14 +400,8 @@ defmodule Lemieux.Writers.ToolTest do
         Scripted.complete("Work directly instead")
       ])
 
-    {:ok, parent} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        store: ctx.store,
-        cwd: ctx.root,
-        provider: provider,
-        model: "test:model",
-        tools: [ctx.tool],
+    parent =
+      start_parent(ctx.parent_opts, provider,
         job_limits: [max_requests: 20],
         hooks: [before_tool_call: fn _call, _ -> {:deny, "writers are unavailable"} end]
       )
@@ -393,73 +419,49 @@ defmodule Lemieux.Writers.ToolTest do
   end
 
   test "inclusive request exhaustion retains failed work and prevents integration", ctx do
-    {:ok, parent} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        store: ctx.store,
-        cwd: ctx.root,
-        provider: Scripted.new([]),
-        model: "test:model",
-        tools: [ctx.tool],
-        job_limits: [max_requests: 1]
-      )
+    parent = start_parent(ctx.parent_opts, Scripted.new([]), job_limits: [max_requests: 1])
+    context = %{ctx.context | session: parent, session_id: Session.info(parent).id}
 
-    ctx = %{
-      ctx
-      | parent: parent,
-        context: %{ctx.context | session: parent, session_id: Session.info(parent).id}
-    }
-
-    call(ctx, start_args())
+    call(%{ctx | context: context}, start_args())
     {:ok, ref} = Writers.current(parent)
-    assert {:ok, %{status: :failed} = ready} = Writers.await(ref)
-    assert ready.budget.requests == 1
-    assert hd(ready.writers).error != nil
+
+    assert {:ok, %{status: :failed, budget: %{requests: 1}, writers: [writer]}} =
+             Writers.await(ref)
+
+    assert writer.error != nil
+    assert writer.artifact.verification["status"] == "unverified"
+    assert File.read!(writer.artifact.patch_path) =~ "+one\n"
+    assert {:error, :not_ready} = Writers.integrate(ref, [writer.artifact.digest], :owner)
     refute File.exists?(Path.join(ctx.root, "one.txt"))
     assert :ok = Writers.close(ref, :owner)
   end
 
   test "review pages reject skipped bytes and remain bounded through completion", ctx do
-    call(ctx, start_args())
-    {:ok, ref} = Writers.current(ctx.parent)
-    {:ok, ready} = Writers.await(ref)
-    digest = hd(ready.writers).artifact.digest
+    {ref, artifact} = ready_writer(ctx)
+    digest = artifact.digest
     args = %{"action" => "review", "batch_id" => ref.id, "digest" => digest, "kind" => "patch"}
     assert {:error, ":review_pages_must_be_contiguous"} = run(ctx, Map.put(args, "offset", 1))
-    small = %{ctx | context: %{ctx.context | tool_output_bytes: 2200}}
-    first = call(small, args)
-    assert first["next_offset"] > 0
-    assert byte_size(JSON.encode!(first)) < 2200
-    all = pages(small, args, 0, "")
-    assert all == File.read!(hd(ready.writers).artifact.patch_path)
+    assert pages(ctx, args) == File.read!(artifact.patch_path)
     assert :ok = Writers.close(ref, :owner)
   end
 
   test "resume retains choices without restoring configured writer authority", ctx do
-    call(ctx, start_args())
-    {:ok, ref} = Writers.current(ctx.parent)
-    {:ok, _ready} = Writers.await(ref)
+    {ref, _artifact} = ready_writer(ctx)
     assert :ok = Writers.close(ref, :owner)
-    id = Session.id(ctx.parent)
-
-    :ok =
-      DynamicSupervisor.terminate_child(
-        Lemieux.Supervisor.session_supervisor(ctx.runtime),
-        ctx.parent
-      )
+    id = LemieuxTest.SessionFixtures.stop(ctx, ctx.parent)
 
     assert {:ok, resumed} =
              Lemieux.resume_session(
                supervisor: ctx.runtime,
                store: ctx.store,
                provider: Scripted.new([]),
-               resume: id,
-               tools: []
+               resume: id
              )
 
     assert {:ok, %{value: %{"attempts" => [_choice]}}} =
              Session.document(resumed, "lemieux.writer_dispatch")
 
+    assert Session.tools(resumed) == []
     assert {:error, :not_running} = Writers.current(resumed)
     Agent.update(ctx.policy, fn _ -> :deny end)
 
@@ -499,13 +501,28 @@ defmodule Lemieux.Writers.ToolTest do
     call(ctx, %{"action" => "close", "batch_id" => started["batch_id"]})
   end
 
+  defp pages(ctx, args) do
+    small = %{ctx | context: %{ctx.context | tool_output_bytes: 2200}}
+    pages(small, args, 0, "")
+  end
+
   defp pages(ctx, args, offset, accumulated) do
     page = call(ctx, Map.put(args, "offset", offset))
+    assert byte_size(JSON.encode!(page)) < ctx.context.tool_output_bytes
+    assert page["offset"] == offset
     accumulated = accumulated <> page["text"]
 
-    if page["next_offset"],
-      do: pages(ctx, args, page["next_offset"], accumulated),
-      else: accumulated
+    case page["next_offset"] do
+      nil ->
+        assert offset > 0, "expected a paginated review"
+        assert byte_size(accumulated) == page["bytes"]
+        accumulated
+
+      next ->
+        assert is_integer(next) and next > offset
+        assert next == byte_size(accumulated)
+        pages(ctx, args, next, accumulated)
+    end
   end
 
   test "paginated review preserves UTF-8 characters at byte boundaries", ctx do
@@ -540,21 +557,17 @@ defmodule Lemieux.Writers.ToolTest do
       )
 
     ctx = %{ctx | tool: tool}
-    call(ctx, start_args())
-    {:ok, ref} = Writers.current(ctx.parent)
-    {:ok, ready} = Writers.await(ref)
-    digest = hd(ready.writers).artifact.digest
-    small = %{ctx | context: %{ctx.context | tool_output_bytes: 2200}}
+    {ref, artifact} = ready_writer(ctx)
 
-    reviewed =
-      pages(
-        small,
-        %{"action" => "review", "batch_id" => ref.id, "digest" => digest, "kind" => "patch"},
-        0,
-        ""
-      )
+    args = %{
+      "action" => "review",
+      "batch_id" => ref.id,
+      "digest" => artifact.digest,
+      "kind" => "patch"
+    }
 
-    assert reviewed == File.read!(hd(ready.writers).artifact.patch_path)
+    reviewed = pages(ctx, args)
+    assert reviewed == File.read!(artifact.patch_path)
     assert reviewed =~ content
     assert :ok = Writers.close(ref, :owner)
   end
@@ -602,19 +615,8 @@ defmodule Lemieux.Writers.ToolTest do
     index = File.read!(Path.join(ctx.root, ".git/index"))
 
     for id <- ["one", "two"] do
-      call(ctx, Map.put(start_args(), "tasks", [task(id)]))
-      {:ok, ref} = Writers.current(ctx.parent)
-      {:ok, ready} = Writers.await(ref)
-      digest = hd(ready.writers).artifact.digest
-
-      for kind <- ["patch", "report"],
-          do:
-            call(ctx, %{
-              "action" => "review",
-              "batch_id" => ref.id,
-              "digest" => digest,
-              "kind" => kind
-            })
+      {ref, %{digest: digest}} = ready_writer(ctx, Map.put(start_args(), "tasks", [task(id)]))
+      review_both(ctx, ref, digest)
 
       assert call(ctx, %{"action" => "integrate", "batch_id" => ref.id, "digests" => [digest]})[
                "status"

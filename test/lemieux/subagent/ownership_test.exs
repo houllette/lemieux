@@ -47,28 +47,9 @@ defmodule Lemieux.Subagent.OwnershipTest do
   setup ctx do
     runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
     start_supervised!({Sup, name: runtime, subagents: [max_active_runtime: 2]})
-    store = Store.JSONL.new(ctx.tmp_dir)
-
-    opts = [
-      supervisor: runtime,
-      provider: Scripted.new([]),
-      store: store,
-      tools: [],
-      model: "test:parent",
-      cwd: ctx.tmp_dir,
-      subscriber: self()
-    ]
-
-    {:ok, parent} = Lemieux.start_session(opts)
-
-    %{
-      runtime: runtime,
-      parent: parent,
-      id: Session.id(parent),
-      store: store,
-      opts: opts,
-      admission: Sup.subagent_admission(runtime)
-    }
+    context = LemieuxTest.SubagentFixtures.parent_context(runtime, ctx.tmp_dir)
+    {:ok, parent} = Lemieux.start_session(context.opts)
+    Map.merge(context, %{parent: parent, id: Session.id(parent)})
   end
 
   defp req(id) do
@@ -142,8 +123,7 @@ defmodule Lemieux.Subagent.OwnershipTest do
       assert_receive {:lemieux, ^parent_id, {:subagent, _, {:group_finished, _}}}
       refute_receive {:lemieux, ^parent_id, {:subagent, _, {:group_finished, _}}}, 20
       refute_receive {:lemieux, ^parent_id, {:subagent, _, {:child_finished, _}}}, 20
-      assert facts(here)[:subagent_result] == 1
-      assert facts(here)[:subagent_group_result] == 1
+      assert %{subagent_result: 1, subagent_group_result: 1} = facts(here)
 
       assert %{spent_requests: 1, unmeasured_children: 0} =
                Admission.snapshot(ctx.admission).roots[parent_id]
@@ -168,8 +148,7 @@ defmodule Lemieux.Subagent.OwnershipTest do
     assert {success.status, success.answer, failure.status} == {:ok, "done", :failed}
     assert Enum.any?(failure.uncertainties, &String.contains?(&1, "session_crashed"))
     assert_receive {:DOWN, ^retired, :process, ^group, :normal}
-    assert facts(ctx)[:subagent_result] == 2
-    assert facts(ctx)[:subagent_group_result] == 1
+    assert %{subagent_result: 2, subagent_group_result: 1} = facts(ctx)
     assert {:ok, ^result} = Replay.group_result(ctx.store, ctx.id, ref.id)
     assert Session.info(ctx.parent).status == :idle
   end
@@ -223,8 +202,7 @@ defmodule Lemieux.Subagent.OwnershipTest do
     assert {:ok, ^lost} = Subagent.await(held)
     assert Session.info(ctx.parent).status == :idle
     assert {:ok, []} = Subagent.current(ctx.parent)
-    assert facts(ctx)[:subagent_group_result] == 1
-    assert facts(ctx)[:subagent_result] == 2
+    assert %{subagent_result: 2, subagent_group_result: 1} = facts(ctx)
     assert Admission.snapshot(ctx.admission).active == 0
   end
 
@@ -238,8 +216,7 @@ defmodule Lemieux.Subagent.OwnershipTest do
     assert Admission.snapshot(ctx.admission).queued == 1
     assert :ok = Subagent.cancel(queued)
     assert {:ok, %{status: :cancelled}} = Subagent.await(queued)
-    assert facts(other)[:subagent_result] == 1
-    assert facts(other)[:subagent_group_result] == 1
+    assert %{subagent_result: 1, subagent_group_result: 1} = facts(other)
     assert :ok = Subagent.cancel(active)
   end
 
@@ -400,8 +377,7 @@ defmodule Lemieux.Subagent.OwnershipTest do
       assert interrupted.stop_reason == "parent_lost"
       assert interrupted.evidence["status"] == "incomplete"
       assert {:error, :unauthorized} = Subagent.await(ref)
-      assert facts(ctx)[:subagent_result] == 2
-      assert facts(ctx)[:subagent_group_result] == 1
+      assert %{subagent_result: 2, subagent_group_result: 1} = facts(ctx)
       assert Session.subagent_budget(resumed).spent_requests == 4
       GenServer.stop(resumed)
     end

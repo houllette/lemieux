@@ -18,6 +18,30 @@ defmodule Lemieux.TUI.TestSupport do
   alias Lemieux.TUI
   alias Lemieux.TUI.Theme
 
+  defmodule TaskResults do
+    @moduledoc false
+
+    alias Lemieux.TUI.TaskPanel
+
+    @spec loaded(state :: TUI.t()) :: TUI.t()
+    def loaded(state) do
+      session = state.session
+      token = TaskPanel.cache(state).token
+      assert_receive {:tasks_result, ^session, ^token, :snapshot, {:ok, _}} = reply
+      assert {:noreply, state} = TUI.handle_info(reply, state)
+      state
+    end
+
+    @spec updated(state :: TUI.t()) :: TUI.t()
+    def updated(state) do
+      session = state.session
+      token = state.modal.operation
+      assert_receive {:tasks_result, ^session, ^token, :action, :ok} = reply
+      assert {:noreply, state} = TUI.handle_info(reply, state)
+      loaded(state)
+    end
+  end
+
   @doc "Reads all stored lmx rows in display order, including rows above the viewport."
   @spec lmx_text(state :: TUI.t()) :: String.t()
   def lmx_text(state) do

@@ -4,30 +4,20 @@ defmodule Lemieux.TasksUnifiedTest do
   alias Lemieux.ID.Shorthand
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Subagent
   alias Lemieux.Subagent.{Definition, Request, Task}
   alias Lemieux.TUI
   alias Lemieux.TUI.TaskPanel
+  alias LemieuxTest.SessionFixtures
   import Lemieux.TUI.TestSupport
+  import Lemieux.TUI.TestSupport.TaskResults, only: [loaded: 1, updated: 1]
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: dir} do
-    runtime = :"unified_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+  setup {SessionFixtures, :runtime}
 
-    {:ok, parent} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        store: JSONL.new(dir),
-        provider: Scripted.new([]),
-        model: "test:model",
-        subscriber: self(),
-        cwd: dir,
-        tools: []
-      )
-
-    %{runtime: runtime, parent: parent, dir: dir}
+  setup ctx do
+    {parent, _provider} = SessionFixtures.start_session(ctx, [], cwd: ctx.tmp_dir, tools: [])
+    %{parent: parent}
   end
 
   defp child(ctx, opts \\ []) do
@@ -116,29 +106,25 @@ defmodule Lemieux.TasksUnifiedTest do
     assert {:ok, %{rows: [row]}} = Tasks.snapshot(ctx.parent)
     assert :ok = Tasks.steer(ctx.parent, row.id, "Also inspect tests")
 
-    assert Enum.any?(Session.snapshot(ctx.parent).entries, fn e ->
-             e.type == :subagent_steer and e.payload["child_id"] == ref.id and
-               e.payload["instruction"] == "Also inspect tests"
-           end)
+    assert_steered(ctx.parent, ref)
 
     assert :ok = Tasks.action(ctx.parent, row.id, :cancel)
     assert {:ok, %{results: [%{status: :cancelled}]}} = Subagent.await(group, 5000)
     assert length(Scripted.requests(provider)) == 1
   end
 
+  defp assert_steered(parent, ref) do
+    assert Enum.any?(Session.snapshot(parent).entries, fn e ->
+             e.type == :subagent_steer and e.payload["child_id"] == ref.id and
+               e.payload["instruction"] == "Also inspect tests"
+           end)
+  end
+
   test "a parent cannot discover or control another parent's agent", ctx do
     {group, _ref, _worker, _provider} = child(ctx)
     {:ok, %{rows: [row]}} = Tasks.snapshot(ctx.parent)
 
-    {:ok, other} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        store: JSONL.new(ctx.dir),
-        provider: Scripted.new([]),
-        model: "test:model",
-        tools: [],
-        subscriber: self()
-      )
+    {other, _provider} = SessionFixtures.start_session(ctx, [], tools: [])
 
     assert {:ok, %{rows: []}} = Tasks.snapshot(other)
     assert {:error, :task_unavailable} = Tasks.action(other, row.id, :cancel)
@@ -147,7 +133,7 @@ defmodule Lemieux.TasksUnifiedTest do
   end
 
   test "the native tray steers and cancels an agent while retaining the main draft", ctx do
-    {group, _ref, _worker, provider} = child(ctx)
+    {group, ref, _worker, provider} = child(ctx)
 
     state =
       tui(session: ctx.parent, id: Session.id(ctx.parent))
@@ -168,6 +154,7 @@ defmodule Lemieux.TasksUnifiedTest do
       press(state, "t") |> type("Also inspect tests") |> press("enter", ["ctrl"]) |> updated()
 
     assert state.modal.form == nil
+    assert_steered(ctx.parent, ref)
     assert typed(state) == "keep the main draft"
     state = state |> press("c") |> press("y") |> updated()
     assert state.modal.view == :history
@@ -182,13 +169,7 @@ defmodule Lemieux.TasksUnifiedTest do
     {:ok, %{rows: [row]}} = Tasks.snapshot(ctx.parent)
     send(worker, :finish)
     assert {:ok, _} = Subagent.await(group, 5000)
-    id = Session.id(ctx.parent)
-
-    :ok =
-      DynamicSupervisor.terminate_child(
-        Lemieux.Supervisor.session_supervisor(ctx.runtime),
-        ctx.parent
-      )
+    id = SessionFixtures.stop(ctx, ctx.parent)
 
     # A panel may still hold the active row when its session goes away.
     # Acting on it must recheck ownership even before the host resumes.
@@ -197,7 +178,7 @@ defmodule Lemieux.TasksUnifiedTest do
     {:ok, resumed} =
       Lemieux.resume_session(
         supervisor: ctx.runtime,
-        store: JSONL.new(ctx.dir),
+        store: ctx.store,
         resume: id,
         provider: Scripted.new([]),
         model: "test:model",
@@ -214,46 +195,42 @@ defmodule Lemieux.TasksUnifiedTest do
     assert {:error, :not_running} = Tasks.action(resumed, row.id, :cancel)
   end
 
+  defp restricted_child(ctx) do
+    child(ctx,
+      authorize: fn
+        :inspect, _ -> {:error, :private_child}
+        _, _ -> :ok
+      end
+    )
+  end
+
   test "restricted child inspection cannot be replaced with an unrestricted transcript read",
        ctx do
-    {group, ref, _worker, _provider} =
-      child(ctx,
-        authorize: fn
-          :inspect, _ -> {:error, :private_child}
-          _, _ -> :ok
-        end
-      )
+    {group, ref, _worker, _provider} = restricted_child(ctx)
 
     assert {:error, {:denied, :private_child}} = Subagent.inspect(ref, include_entries: false)
 
-    assert {:ok, %{rows: [%{status: "restricted", active?: true}], detail: detail}} =
+    assert {:ok, %{rows: [%{status: "restricted", active?: true} = row], detail: detail}} =
              Tasks.snapshot(ctx.parent)
 
     assert detail.logs =~ "private_child"
-    refute detail.logs =~ "Found the result"
+    refute inspect({row, detail}) =~ "Investigate the repository layout"
     assert :ok = Subagent.cancel(group)
     assert {:ok, _} = Subagent.await(group, 5000)
   end
 
   test "restricted terminal answers and briefs stay out of task history and resume", ctx do
-    {group, _ref, worker, _provider} =
-      child(ctx,
-        authorize: fn
-          :inspect, _ -> {:error, :private_child}
-          _, _ -> :ok
-        end
-      )
+    {group, _ref, worker, _provider} = restricted_child(ctx)
 
     send(worker, :finish)
     assert {:ok, %{status: :ok}} = Subagent.await(group, 5000)
-    id = Session.id(ctx.parent)
     assert_restricted_history(ctx.parent)
-    GenServer.stop(ctx.parent)
+    id = SessionFixtures.stop(ctx, ctx.parent)
 
     {:ok, resumed} =
       Lemieux.resume_session(
         supervisor: ctx.runtime,
-        store: JSONL.new(ctx.dir),
+        store: ctx.store,
         resume: id,
         provider: Scripted.new([]),
         model: "test:model",
@@ -286,7 +263,14 @@ defmodule Lemieux.TasksUnifiedTest do
     for {width, height} <- [{1, 1}, {20, 8}, {42, 17}, {100, 40}] do
       resized = %{state | terminal: %{state.terminal | width: width, height: height}}
 
-      for {_widget, rect} <- TaskPanel.render(resized, TUI.Screen.panes(resized)) do
+      widgets = TaskPanel.render(resized, TUI.Screen.panes(resized))
+
+      if width >= 42 do
+        input = state.modal.form.input
+        assert Enum.any?(widgets, &match?({%ExRatatui.Widgets.Textarea{state: ^input}, _}, &1))
+      end
+
+      for {_widget, rect} <- widgets do
         assert rect.x >= 0 and rect.y >= 0
         assert rect.x + rect.width <= width
         assert rect.y + rect.height <= height
@@ -310,22 +294,6 @@ defmodule Lemieux.TasksUnifiedTest do
     assert length(Scripted.requests(provider)) == 1
     assert :ok = Subagent.cancel(group)
     assert {:ok, _} = Subagent.await(group, 5000)
-  end
-
-  defp loaded(state) do
-    session = state.session
-    token = TaskPanel.cache(state).token
-    assert_receive {:tasks_result, ^session, ^token, :snapshot, {:ok, _}} = reply
-    assert {:noreply, state} = TUI.handle_info(reply, state)
-    state
-  end
-
-  defp updated(state) do
-    session = state.session
-    token = state.modal.operation
-    assert_receive {:tasks_result, ^session, ^token, :action, :ok} = reply
-    assert {:noreply, state} = TUI.handle_info(reply, state)
-    loaded(state)
   end
 
   test "the task panel cannot bypass the delegate host's current control policy", ctx do

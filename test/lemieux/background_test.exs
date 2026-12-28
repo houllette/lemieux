@@ -141,17 +141,19 @@ defmodule Lemieux.BackgroundTest do
     task = task_pid(context, task_id)
 
     waiter = Task.async(fn -> Background.await(context.runtime, "session-1", task_id, 20) end)
-    LemieuxTest.Sync.state(task, fn state -> map_size(state.waiters) == 1 end)
 
-    # One millisecond short of the wait, it is still waiting; at the wait, it
-    # answers with the running command's snapshot rather than an error.
-    Manual.advance(clock, 19, settle: task)
+    LemieuxTest.Sync.state(task, fn state ->
+      map_size(state.waiters) == 1 and state.output_bytes == byte_size("ready")
+    end)
+
+    assert [] = Manual.advance(clock, 19, settle: task)
     assert Task.yield(waiter, 0) == nil
 
-    Manual.advance(clock, 1, settle: task)
+    assert [%{message: {:wait_timeout, _}}] = Manual.advance(clock, 1, settle: task)
     assert {:error, {:timeout, snapshot}} = Task.await(waiter)
 
     assert snapshot.status == :running
+    assert snapshot.output == "ready"
     :ok = CommandGate.release(socket)
 
     assert {:ok, finished} = Background.await(context.runtime, "session-1", task_id)
@@ -170,7 +172,8 @@ defmodule Lemieux.BackgroundTest do
     socket = CommandGate.ready(gate)
     task = task_pid(context, task_id)
 
-    Manual.advance(clock, 599_999, settle: task)
+    Manual.await_timer(clock, &(&1.destination == task and &1.message == :command_timeout))
+    assert [] = Manual.advance(clock, 599_999, settle: task)
     assert {:ok, %{status: :running}} = Background.poll(context.runtime, "session-1", task_id)
 
     Manual.advance(clock, 1, settle: task)
@@ -359,14 +362,13 @@ defmodule Lemieux.BackgroundTest do
     assert {:error, :not_found} = Background.subscribe(context.runtime, "other", id, self())
     CommandGate.release(socket)
 
-    assert_receive {:lemieux_background,
-                    %{event_id: event_id, task: %{status: :exited, output: "beforeafter"}}},
-                   5_000
+    assert_receive {:lemieux_background, %{event_id: event_id, task: task}}
+    assert %{id: ^id, status: :exited, output: "beforeafter"} = task
 
     assert {:ok, _} = Background.await(context.runtime, "subscriber", id)
     refute_received {:lemieux_background, _}
     assert :ok = Background.subscribe(context.runtime, "subscriber", id, self())
-    assert_receive {:lemieux_background, %{event_id: ^event_id, task: %{id: ^id}}}
+    assert_receive {:lemieux_background, %{event_id: ^event_id, task: ^task}}
   end
 
   test "unsubscribing and a dead subscriber do not change command completion", context do

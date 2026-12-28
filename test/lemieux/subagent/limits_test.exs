@@ -5,7 +5,6 @@ defmodule Lemieux.Subagent.LimitsTest do
   alias Lemieux.ProviderLimiter
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store
   alias Lemieux.Subagent
   alias Lemieux.Subagent.Admission
   alias Lemieux.Subagent.Definition
@@ -17,25 +16,9 @@ defmodule Lemieux.Subagent.LimitsTest do
   setup ctx do
     runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
     start_supervised!({Sup, name: runtime, provider_limiter: [max_concurrency: 1]})
-    store = Store.JSONL.new(ctx.tmp_dir)
 
-    opts = [
-      supervisor: runtime,
-      provider: Scripted.new([]),
-      store: store,
-      tools: [],
-      model: "test:parent",
-      cwd: ctx.tmp_dir,
-      subscriber: self()
-    ]
-
-    %{
-      runtime: runtime,
-      store: store,
-      opts: opts,
-      clock: Manual.new(),
-      admission: Sup.subagent_admission(runtime)
-    }
+    context = LemieuxTest.SubagentFixtures.parent_context(runtime, ctx.tmp_dir)
+    Map.put(context, :clock, Manual.new())
   end
 
   defp req(opts) do
@@ -157,7 +140,7 @@ defmodule Lemieux.Subagent.LimitsTest do
            end)
   end
 
-  test "an active judge is stopped and its charge remains unknown at the child deadline", ctx do
+  defp judging(ctx) do
     run =
       eval_scout(ctx,
         provider_limiter: nil,
@@ -166,6 +149,11 @@ defmodule Lemieux.Subagent.LimitsTest do
       )
 
     assert_receive {:judging, judge}
+    {run, judge}
+  end
+
+  test "an active judge is stopped and its charge remains unknown at the child deadline", ctx do
+    {run, judge} = judging(ctx)
     dead = Process.monitor(judge)
     Manual.advance(ctx.clock, 50, settle: run.group)
     assert_receive {:DOWN, ^dead, :process, ^judge, _}
@@ -176,14 +164,7 @@ defmodule Lemieux.Subagent.LimitsTest do
 
   test "a worker completing first collects the judge without marking its unfinished call free",
        ctx do
-    run =
-      eval_scout(ctx,
-        provider_limiter: nil,
-        child: [max_requests: 2],
-        job_limits: [max_requests: 2]
-      )
-
-    assert_receive {:judging, judge}
+    {run, judge} = judging(ctx)
     dead = Process.monitor(judge)
     send(run.worker, :finish)
     assert {:ok, %{status: :ok, usage: %{"cost_usd" => nil}}} = Subagent.await(run.ref, 5000)
@@ -193,14 +174,7 @@ defmodule Lemieux.Subagent.LimitsTest do
   end
 
   test "a finished judge consumes one request and its reported usage exactly once", ctx do
-    run =
-      eval_scout(ctx,
-        provider_limiter: nil,
-        child: [max_requests: 2],
-        job_limits: [max_requests: 2]
-      )
-
-    assert_receive {:judging, judge}
+    {run, judge} = judging(ctx)
     send(judge, :finish)
     assert_receive {:lemieux, _, {:subagent, _, {:child_assessed, %{"by" => "model"}}}}
     assert_receive {:lemieux, _, {:subagent, _, {:usage, %{"input_tokens" => 100}}}}

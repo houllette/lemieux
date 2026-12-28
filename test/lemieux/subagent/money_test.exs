@@ -19,15 +19,11 @@ defmodule Lemieux.Subagent.MoneyTest do
     assert Money.to_usd(:unknown) == nil
   end
 
-  test "integers add exactly where floats do not" do
+  test "repeated micro-dollar charges add up exactly" do
     hundred = List.duplicate(Money.to_micros(0.1), 100)
 
     assert Money.sum(hundred) == 10_000_000
     assert Money.to_usd(Money.sum(hundred)) == 10.0
-
-    # The same sum in floats does not land on ten, which is the whole reason
-    # admission counts in integers.
-    refute Enum.sum(List.duplicate(0.1, 100)) == 10.0
   end
 
   test "an unmeasured child consumes its whole reservation" do

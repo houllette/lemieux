@@ -8,18 +8,11 @@ defmodule Lemieux.Subagent.HandoffTest do
   alias Lemieux.Subagent.Delegate
   alias Lemieux.Subagent.Replay
   alias Lemieux.Subagent.Request
-  alias Lemieux.Supervisor, as: Sup
   alias Lemieux.Tool.FileState
 
   @moduletag :tmp_dir
 
-  setup ctx do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Sup, name: runtime})
-    store = Store.JSONL.new(Path.join(ctx.tmp_dir, "sessions"))
-    opts = [supervisor: runtime, store: store, cwd: ctx.tmp_dir, subscriber: self()]
-    %{runtime: runtime, store: store, opts: opts, admission: Sup.subagent_admission(runtime)}
-  end
+  setup {LemieuxTest.SubagentFixtures, :workspace}
 
   defp parent(ctx) do
     {:ok, parent} =
@@ -222,6 +215,14 @@ defmodule Lemieux.Subagent.HandoffTest do
 
     assert ids == [a.child_id, b.child_id]
     assert [%{"path" => "value.txt", "first" => 2, "last" => 2}] = review["compare"]
-    assert Enum.all?(review["sources"], &(&1["status"] == "unverified"))
+
+    expected =
+      for child <- [a, b] do
+        assert [%{"entry_id" => id}] = child.evidence["reads"]
+        assert is_binary(id)
+        %{"entry_id" => id, "status" => "unverified"}
+      end
+
+    assert review["sources"] == expected
   end
 end

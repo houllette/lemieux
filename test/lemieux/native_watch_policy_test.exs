@@ -114,36 +114,11 @@ defmodule Lemieux.NativeWatchPolicyTest do
   end
 
   test "automatic completion preserves the existing turn allowance", %{tmp_dir: dir} do
-    runtime = SessionFixtures.new_runtime()
     {:ok, options} = Options.parse(["--config", "none", "--bare", "--no-delegate"])
-
-    provider =
-      Scripted.new([
-        Scripted.tool_call("observe", "watch", %{
-          "action" => "register",
-          "source" => "build",
-          "target" => %{"run_id" => "42"}
-        }),
-        Scripted.complete("Waiting.")
-      ])
-
-    {:ok, store} = Memory.new()
-
-    {:ok, session} =
-      Runtime.start_session(options,
-        supervisor: runtime,
-        provider: provider,
-        max_turns: 2,
-        state_dir: dir,
-        cwd: dir,
-        store: store,
-        watch_sources: %{"build" => {Source, self()}}
-      )
-
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, "Watch the build.")
+    {session, provider, store} = watch_build(dir, options, [], max_turns: 2)
+    id = SessionFixtures.begin_turn(session, "Watch the build.")
     assert_receive {:observing, reader}
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
+    SessionFixtures.assert_finished(id, :stop, provider, requests: 2)
     send(reader, :finish)
     SessionFixtures.assert_finished(id, :max_turns, provider, requests: 2)
 
@@ -154,8 +129,6 @@ defmodule Lemieux.NativeWatchPolicyTest do
        %{
          tmp_dir: dir
        } do
-    runtime = :"native_watch_policy_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
     config = Path.join(dir, "config.json")
 
     File.write!(
@@ -169,32 +142,13 @@ defmodule Lemieux.NativeWatchPolicyTest do
     {:ok, options} =
       Options.parse(["--config", config, "--bare", "--no-delegate", "--no-sandbox"])
 
-    provider =
-      Scripted.new([
-        Scripted.tool_call("observe", "watch", %{
-          "action" => "register",
-          "source" => "build",
-          "target" => %{"run_id" => "42"}
-        }),
-        Scripted.complete("Waiting."),
-        Scripted.tool_call("outside", "bash", %{"command" => "touch forbidden"}),
-        Scripted.complete("The build finished; the command remains denied.")
-      ])
+    follow_up = [
+      Scripted.tool_call("outside", "bash", %{"command" => "touch forbidden"}),
+      Scripted.complete("The build finished; the command remains denied.")
+    ]
 
-    {:ok, store} = Memory.new()
-
-    {:ok, session} =
-      Runtime.start_session(options,
-        supervisor: runtime,
-        provider: provider,
-        state_dir: dir,
-        cwd: dir,
-        store: store,
-        watch_sources: %{"build" => {Source, self()}}
-      )
-
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, "Watch this build and continue when it completes.")
+    {session, provider, store} = watch_build(dir, options, follow_up, [])
+    id = SessionFixtures.begin_turn(session, "Watch this build and continue when it completes.")
     assert_receive {:observing, reader}
     SessionFixtures.assert_finished(id, :stop, provider, requests: 2)
     assert {:ok, %{rows: [%{follow_up?: true}]}} = Tasks.snapshot(session)
@@ -208,6 +162,30 @@ defmodule Lemieux.NativeWatchPolicyTest do
            end)
 
     stop_session(session, store)
+  end
+
+  defp watch_build(dir, options, follow_up, extra) do
+    register =
+      Scripted.tool_call("observe", "watch", %{
+        "action" => "register",
+        "source" => "build",
+        "target" => %{"run_id" => "42"}
+      })
+
+    provider = Scripted.new([register, Scripted.complete("Waiting.") | follow_up])
+    {:ok, store} = Memory.new()
+
+    opts = [
+      supervisor: SessionFixtures.new_runtime(),
+      provider: provider,
+      state_dir: dir,
+      cwd: dir,
+      store: store,
+      watch_sources: %{"build" => {Source, self()}}
+    ]
+
+    {:ok, session} = Runtime.start_session(options, opts ++ extra)
+    {session, provider, store}
   end
 
   # The test owns the store. ExUnit stops supervised sessions after the

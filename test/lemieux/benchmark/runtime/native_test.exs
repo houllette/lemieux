@@ -9,6 +9,7 @@ defmodule Lemieux.Benchmark.Runtime.NativeTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Subagent.Definition
   alias Lemieux.Subagent.Delegate
+  alias LemieuxTest.SubagentFixtures
 
   @moduletag :tmp_dir
 
@@ -142,52 +143,26 @@ defmodule Lemieux.Benchmark.Runtime.NativeTest do
   end
 
   test "reports direct and delegated usage plus an inclusive total", context do
-    child =
-      Scripted.new(
-        [
-          [
-            {:text_delta,
-             JSON.encode!(%{
-               "answer" => "child evidence",
-               "findings" => [],
-               "artifacts" => [],
-               "uncertainties" => [],
-               "coverage" => %{"searched" => ["lib"], "skipped" => []}
-             })},
-            {:usage, %{"input_tokens" => 8, "output_tokens" => 3, "cost_usd" => 0.01}},
-            {:done, :stop}
-          ]
-        ],
-        estimated_cost_usd: 0.01
-      )
+    report = SubagentFixtures.answer_body("child evidence")
+    usage = %{"input_tokens" => 8, "output_tokens" => 3, "cost_usd" => 0.01}
+    child = Scripted.new([Scripted.complete(report, usage: usage)], estimated_cost_usd: 0.01)
+    tasks = [%{"definition_id" => "scout", "objective" => "inspect code"}]
 
     parent =
       Scripted.new([
-        [
-          {:tool_call,
-           %{
-             id: "delegate-1",
-             name: "delegate",
-             arguments: %{
-               "tasks" => [%{"definition_id" => "scout", "objective" => "inspect code"}]
-             }
-           }},
-          {:usage, %{"input_tokens" => 5, "output_tokens" => 1, "cost_usd" => 0.02}},
-          {:done, :tool_calls}
-        ],
-        [
-          {:text_delta, "done"},
-          {:usage,
-           %{
-             "input_tokens" => 7,
-             "input_includes_cached" => true,
-             "cache_read_tokens" => 3,
-             "cache_write_tokens" => 1,
-             "output_tokens" => 2,
-             "cost_usd" => 0.03
-           }},
-          {:done, :stop}
-        ]
+        Scripted.tool_call("delegate-1", "delegate", %{"tasks" => tasks},
+          usage: %{"input_tokens" => 5, "output_tokens" => 1, "cost_usd" => 0.02}
+        ),
+        Scripted.complete("done",
+          usage: %{
+            "input_tokens" => 7,
+            "input_includes_cached" => true,
+            "cache_read_tokens" => 3,
+            "cache_write_tokens" => 1,
+            "output_tokens" => 2,
+            "cost_usd" => 0.03
+          }
+        )
       ])
 
     definition =

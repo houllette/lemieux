@@ -15,14 +15,14 @@ defmodule Lemieux.Subagent.AccountingTest do
 
   use ExUnit.Case, async: true
 
+  import LemieuxTest.SubagentFixtures, only: [answer_body: 1, definition: 2, last_context: 1]
+
   alias Lemieux.Clock.Manual
   alias Lemieux.Context
   alias Lemieux.Providers.Scripted
   alias Lemieux.Subagent
-  alias Lemieux.Subagent.Definition
   alias Lemieux.Subagent.Request
   alias Lemieux.Subagent.Task
-  alias Lemieux.Tools.Read
 
   @moduletag :tmp_dir
 
@@ -71,38 +71,25 @@ defmodule Lemieux.Subagent.AccountingTest do
     # a person cancels in: something is taking too long and something else
     # has already been paid for.
     assert {:ok, [first, _second]} = Subagent.children(group)
-    assert {:ok, _answer} = Subagent.await(first, 10_000)
+    assert {:ok, %{status: :ok}} = Subagent.await(first, 10_000)
+    assert_receive :second_turn
 
     assert :ok = Subagent.cancel(group, "the operator changed their mind")
+    assert {:ok, %{results: [_, %{status: :cancelled}]}} = Subagent.await(group, 10_000)
 
     position = settled()
 
-    assert Context.delegated_tokens(position) >= 900
+    # The cancelled child spent 100 + 20 before waiting on its follow-up.
+    assert Context.delegated_tokens(position) == 1_020
     assert Context.cumulative(position) == Context.delegated_tokens(position)
   end
 
-  # The last position *published* is the one a status line is showing, so this
-  # deliberately does not fall back to a snapshot: reading the transcript
-  # would pass whether or not anything ever told the front end, which is the
-  # bug these tests are about. Drained rather than matched once, because a
-  # group of two publishes several.
-  #
-  # Two timeouts, not one. Waiting generously for the first and briefly for
-  # the rest is what keeps this from measuring the machine: a loaded suite
-  # can take longer than a short drain window to publish anything at all, and
-  # a single short window would then read as "nothing was ever published".
+  # A snapshot would hide missed publications. The group receipt follows the
+  # child positions from the same sender, so the last one is already queued.
   defp settled do
-    assert_receive {:lemieux, _id, {:context, first}}, 5_000
-
-    drain(first)
-  end
-
-  defp drain(seen) do
-    receive do
-      {:lemieux, _id, {:context, position}} -> drain(position)
-    after
-      250 -> seen
-    end
+    assert_receive {:lemieux, id, {:subagent, _, {:group_finished, _}}}
+    assert position = last_context(id)
+    position
   end
 
   defp start_parent(context) do
@@ -110,16 +97,7 @@ defmodule Lemieux.Subagent.AccountingTest do
   end
 
   defp request(id) do
-    definition =
-      Definition.new(
-        id: id,
-        description: "Investigates the repository",
-        system_prompt: "Return concise sourced findings.",
-        model: "test:child",
-        tools: [Read],
-        timeout: 5_000,
-        max_cost_usd: 0.1
-      )
+    definition = definition(id, description: "Investigates the repository", timeout: 5_000)
 
     Request.new(
       definition,
@@ -128,19 +106,11 @@ defmodule Lemieux.Subagent.AccountingTest do
   end
 
   defp answering do
-    body = %{
-      "answer" => "the answer",
-      "findings" => [],
-      "artifacts" => [],
-      "uncertainties" => [],
-      "coverage" => %{"searched" => ["lib"], "skipped" => []}
-    }
-
     # `estimated_cost_usd` or admission refuses the child before it runs: a
     # cost it cannot estimate is one it cannot hold against the cap.
     Scripted.new(
       [
-        Scripted.complete(JSON.encode!(body),
+        Scripted.complete(answer_body("the answer"),
           usage: %{"input_tokens" => 700, "output_tokens" => 200, "cost_usd" => 0.01}
         )
       ],
@@ -149,7 +119,17 @@ defmodule Lemieux.Subagent.AccountingTest do
   end
 
   defp slow do
-    Scripted.new([Scripted.delayed(10_000, Scripted.complete("too late"))],
+    owner = self()
+    usage = %{"input_tokens" => 100, "output_tokens" => 20, "cost_usd" => 0.01}
+
+    Scripted.new(
+      [
+        Scripted.tool_call("read", "read", %{"path" => "missing.txt"}, usage: usage),
+        fn _ ->
+          send(owner, :second_turn)
+          Scripted.delayed(60_000, Scripted.complete("too late"))
+        end
+      ],
       estimated_cost_usd: 0.01
     )
   end

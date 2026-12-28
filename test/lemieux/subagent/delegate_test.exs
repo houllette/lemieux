@@ -3,10 +3,10 @@ defmodule Lemieux.Subagent.DelegateTest do
 
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Subagent.Definition
   alias Lemieux.Subagent.Delegate
   alias Lemieux.Tool
+  alias LemieuxTest.SessionFixtures
 
   # This description and this schema are the *only* thing a model is ever told
   # about delegating: the default system prompt says nothing, and a workspace's
@@ -81,86 +81,52 @@ defmodule Lemieux.Subagent.DelegateTest do
 
   @tag :tmp_dir
   test "a configured parent model delegates through one foreground tool", context do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    %{runtime: runtime, store: store} = SessionFixtures.runtime(context)
 
-    child =
-      Scripted.new(
-        [
-          [
-            {:text_delta,
-             JSON.encode!(%{
-               "answer" => "Session owns cancellation.",
-               "findings" => [],
-               "artifacts" => [],
-               "uncertainties" => [],
-               "coverage" => %{"searched" => ["lib/lemieux/session.ex"], "skipped" => []}
-             })},
-            {:usage, %{"input_tokens" => 8, "output_tokens" => 3, "cost_usd" => 0.01}},
-            {:done, :stop}
-          ]
-        ],
-        estimated_cost_usd: 0.01
-      )
+    report =
+      JSON.encode!(%{
+        "answer" => "Session owns cancellation.",
+        "findings" => [],
+        "artifacts" => [],
+        "uncertainties" => [],
+        "coverage" => %{"searched" => ["lib/lemieux/session.ex"], "skipped" => []}
+      })
+
+    usage = %{"input_tokens" => 8, "output_tokens" => 3, "cost_usd" => 0.01}
+    child = Scripted.new([Scripted.complete(report, usage: usage)], estimated_cost_usd: 0.01)
+
+    task = %{
+      "definition_id" => "scout",
+      "objective" => "Find who owns cancellation",
+      "expected_evidence" => ["file and line"]
+    }
 
     parent =
       Scripted.new([
-        [
-          {:tool_call,
-           %{
-             id: "delegate-1",
-             name: "delegate",
-             arguments: %{
-               "tasks" => [
-                 %{
-                   "definition_id" => "scout",
-                   "objective" => "Find who owns cancellation",
-                   "expected_evidence" => ["file and line"]
-                 }
-               ]
-             }
-           }},
-          {:done, :tool_calls}
-        ],
+        Scripted.tool_call("delegate-1", "delegate", %{"tasks" => [task]}),
         fn request ->
           result = request.entries |> List.last() |> Map.fetch!(:payload) |> Map.fetch!("output")
 
           if String.contains?(result, "Session owns cancellation.") do
-            [{:text_delta, "I verified the cancellation owner."}, {:done, :stop}]
+            Scripted.complete("I verified the cancellation owner.")
           else
-            [{:error, :missing_child_result}]
+            Scripted.error(:missing_child_result)
           end
         end
       ])
-
-    definition =
-      Definition.new(
-        id: "scout",
-        description: "Reads one subsystem",
-        system_prompt: "Return file and line evidence.",
-        model: "test:child",
-        tools: [Lemieux.Tools.Read],
-        max_cost_usd: 0.1
-      )
 
     {:ok, session} =
       Lemieux.start_session(
         supervisor: runtime,
         provider: parent,
-        store: JSONL.new(context.tmp_dir),
+        store: store,
         model: "test:parent",
-        tools: [
-          Delegate.new([definition],
-            snapshot: %{"git_commit" => "abc123"},
-            max_cost_usd: 0.5,
-            providers: %{"scout" => child}
-          )
-        ],
+        tools: [delegate_tool(providers: %{"scout" => child})],
         subscriber: self()
       )
 
     assert :ok = Session.prompt(session, "Investigate before answering")
-    assert_receive {:lemieux, _id, {:finished, :stop}}, 5_000
+    SessionFixtures.await_stop(session)
 
     [first_request, second_request] = Scripted.requests(parent)
     assert [delegate_tool] = first_request.tools
@@ -219,18 +185,23 @@ defmodule Lemieux.Subagent.DelegateTest do
   # one has no delegation, however it was started.
   @tag :tmp_dir
   test "a session not handed the tool cannot delegate", context do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    %{runtime: runtime, store: store} = SessionFixtures.runtime(context)
+
+    provider = Scripted.new([Scripted.complete("done")])
 
     {:ok, session} =
       Lemieux.start_session(
         supervisor: runtime,
-        provider: Scripted.new([]),
-        store: JSONL.new(context.tmp_dir),
-        model: "test:parent",
-        tools: []
+        provider: provider,
+        store: store,
+        model: "test:parent"
       )
 
     refute Enum.any?(Session.tools(session), &(Tool.name(&1) == "delegate"))
+    assert {:ok, %{stop_reason: :stop}} = Session.await(session, "Inspect the available tools")
+    assert [request] = Scripted.requests(provider)
+    names = Enum.map(request.tools, &Tool.name/1)
+    assert "read" in names
+    refute "delegate" in names
   end
 end

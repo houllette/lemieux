@@ -3,26 +3,15 @@ defmodule Lemieux.TestingTest do
 
   alias Lemieux.Entry
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
   alias Lemieux.Testing
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
+  setup {SessionFixtures, :runtime}
 
-  test "captures observable session behavior without consuming an existing subscriber", %{
-    tmp_dir: dir
-  } do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: Scripted.new([Scripted.complete("hello", fragments: ["hel", "lo"])]),
-        store: JSONL.new(dir),
-        model: "test:model",
-        tools: [],
-        subscriber: self()
-      )
+  test "captures observable session behavior without consuming an existing subscriber", context do
+    script = [Scripted.complete("hello", fragments: ["hel", "lo"])]
+    {session, _provider} = SessionFixtures.start_session(context, script, tools: [])
 
     assert {:ok, result} = Testing.prompt(session, "say hello")
     assert Enum.any?(result.events, &match?({:text_delta, %{text: "hel"}}, &1))

@@ -14,6 +14,7 @@ defmodule Lemieux.WritersTest do
   alias Lemieux.Writers.Custody
   alias Lemieux.Writers.Plan
   alias Lemieux.Writers.Worktree
+  alias LemieuxTest.Analysis
   alias LemieuxTest.Paths
   alias LemieuxTest.Sync
 
@@ -24,48 +25,6 @@ defmodule Lemieux.WritersTest do
   end
 
   setup {LemieuxTest.WriterFixtures, :workspace}
-
-  defmodule BackgroundRead do
-    @behaviour Lemieux.Tool.Configured
-    alias Lemieux.Background
-    alias Lemieux.Tool.Result
-    defstruct [:observer]
-    @impl true
-    def name(_), do: "analyze"
-    @impl true
-    def description(_), do: "Read-only gated analysis"
-    @impl true
-    def schema(_), do: %{"type" => "object", "properties" => %{}}
-    @impl true
-    def read_only?(_), do: true
-    @impl true
-    def run(tool, _, context) do
-      {:ok, id} =
-        Background.start(
-          supervisor: context.supervisor,
-          session_id: context.session_id,
-          root_session_id: context.root_session_id,
-          owner: context.session,
-          command: "analyze fixture",
-          cwd: context.cwd,
-          environment: context.environment,
-          runner: fn _, _ ->
-            send(tool.observer, {:background_read, self()})
-
-            receive do
-              :finish -> {:ok, "ANALYSIS_READY", 0}
-            after
-              60_000 -> {:error, :fixture_held_too_long}
-            end
-          end
-        )
-
-      {:ok,
-       Result.new("Started",
-         structured_content: %{"task_id" => id, "status" => "running"}
-       )}
-    end
-  end
 
   test "writers keep their lease open until background analysis and the final patch finish",
        ctx do
@@ -92,12 +51,12 @@ defmodule Lemieux.WritersTest do
        [
          provider: provider,
          model: "test:model",
-         tools: [%BackgroundRead{observer: observer}, Lemieux.Tools.Write]
+         tools: [%Analysis{owner: observer}, Lemieux.Tools.Write]
        ]}
     end
 
     {:ok, group} = Writers.start(ctx.parent, [plan], options(factory, ctx))
-    assert_receive {:background_read, worker}
+    assert_receive {:analysis, worker, writer_id}
     # Read the live coordinator and its native command before releasing the gate.
     assert {:ok, %{writers: [%{status: :running}]}} = Writers.snapshot(group)
 
@@ -105,6 +64,7 @@ defmodule Lemieux.WritersTest do
              Tasks.snapshot(ctx.parent)
 
     assert row.parent_id == agent.id
+    assert row.owner_id == writer_id
     assert row.managed? and row.running?
     send(worker, :finish)
 
@@ -244,6 +204,18 @@ defmodule Lemieux.WritersTest do
     assert :ok = Writers.close(group, :owner)
   end
 
+  defp noop_provider do
+    Scripted.new([
+      Scripted.tool_call("write", "write", %{"path" => "one.txt", "content" => "one\n"}),
+      Scripted.tool_call("noop", "edit", %{
+        "path" => "one.txt",
+        "old" => "one\n",
+        "new" => "one\n"
+      }),
+      Scripted.complete(report("one"))
+    ])
+  end
+
   test "a rejected no-op edit does not discard independently verified effects", ctx do
     File.write!(Path.join(ctx.root, "unrelated.txt"), "keep my work\n")
 
@@ -251,16 +223,7 @@ defmodule Lemieux.WritersTest do
       Plan.new(id: "one", task: "Create one.txt", paths: ["one.txt"], tools: ["edit", "write"])
 
     factory = fn _, _ ->
-      provider =
-        Scripted.new([
-          Scripted.tool_call("write", "write", %{"path" => "one.txt", "content" => "one\n"}),
-          Scripted.tool_call("noop", "edit", %{
-            "path" => "one.txt",
-            "old" => "one\n",
-            "new" => "one\n"
-          }),
-          Scripted.complete(report("one"))
-        ])
+      provider = noop_provider()
 
       {:ok,
        [provider: provider, model: "test:model", tools: [Lemieux.Tools.Edit, Lemieux.Tools.Write]]}
@@ -278,16 +241,7 @@ defmodule Lemieux.WritersTest do
       Plan.new(id: "one", task: "Create one.txt", paths: ["one.txt"], tools: ["edit", "write"])
 
     factory = fn _, _ ->
-      provider =
-        Scripted.new([
-          Scripted.tool_call("write", "write", %{"path" => "one.txt", "content" => "one\n"}),
-          Scripted.tool_call("noop", "edit", %{
-            "path" => "one.txt",
-            "old" => "one\n",
-            "new" => "one\n"
-          }),
-          Scripted.complete(report("one"))
-        ])
+      provider = noop_provider()
 
       {:ok,
        [
@@ -310,29 +264,15 @@ defmodule Lemieux.WritersTest do
   end
 
   test "a refused unread overwrite can be corrected before independent verification", ctx do
-    plan =
-      Plan.new(
-        id: "one",
-        task: "Update original",
-        paths: ["original.txt"],
-        tools: ["read", "write"]
-      )
-
     factory = fn _, workspace ->
       provider =
         Scripted.new([
-          Scripted.tool_call("unread", "write", %{
-            "path" => "original.txt",
-            "content" => "changed\n"
-          }),
+          write_original("unread"),
           fn _request ->
             assert File.read!(Path.join(workspace.cwd, "original.txt")) == "original\n"
             Scripted.tool_call("read", "read", %{"path" => "original.txt"})
           end,
-          Scripted.tool_call("write", "write", %{
-            "path" => "original.txt",
-            "content" => "changed\n"
-          }),
+          write_original("write"),
           Scripted.complete(report("updated"))
         ])
 
@@ -340,33 +280,10 @@ defmodule Lemieux.WritersTest do
        [provider: provider, model: "test:model", tools: [Lemieux.Tools.Read, Lemieux.Tools.Write]]}
     end
 
-    verify = fn workspace, _plan, _result ->
-      assert File.read!(Path.join(workspace.cwd, "original.txt")) == "changed\n"
-      {:ok, %{"status" => "passed", "check" => "updated original"}}
-    end
-
-    checks = fn cwd ->
-      assert File.read!(Path.join(cwd, "original.txt")) == "changed\n"
-      {:ok, %{"status" => "passed", "check" => "updated original"}}
-    end
-
-    opts = options(factory, ctx) |> Keyword.merge(verify: verify, checks: checks)
-    assert {:ok, group} = Writers.start(ctx.parent, [plan], opts)
-    assert {:ok, %{status: :ready} = result} = Writers.await(group)
-    assert {:ok, _} = Writers.integrate(group, digests(result), :owner)
-    assert File.read!(Path.join(ctx.root, "original.txt")) == "changed\n"
-    assert :ok = Writers.close(group, :owner)
+    assert_updated(ctx, factory)
   end
 
   test "a refused stale overwrite can be corrected by reading the new file state", ctx do
-    plan =
-      Plan.new(
-        id: "one",
-        task: "Update original",
-        paths: ["original.txt"],
-        tools: ["read", "write"]
-      )
-
     factory = fn _, workspace ->
       provider =
         Scripted.new([
@@ -374,19 +291,13 @@ defmodule Lemieux.WritersTest do
           fn _request ->
             File.write!(Path.join(workspace.cwd, "original.txt"), "formatted\n")
 
-            Scripted.tool_call("stale", "write", %{
-              "path" => "original.txt",
-              "content" => "changed\n"
-            })
+            write_original("stale")
           end,
           fn _request ->
             assert File.read!(Path.join(workspace.cwd, "original.txt")) == "formatted\n"
             Scripted.tool_call("read-new", "read", %{"path" => "original.txt"})
           end,
-          Scripted.tool_call("write", "write", %{
-            "path" => "original.txt",
-            "content" => "changed\n"
-          }),
+          write_original("write"),
           Scripted.complete(report("updated"))
         ])
 
@@ -394,36 +305,80 @@ defmodule Lemieux.WritersTest do
        [provider: provider, model: "test:model", tools: [Lemieux.Tools.Read, Lemieux.Tools.Write]]}
     end
 
-    evidence = %{"status" => "passed", "check" => "updated original"}
+    assert_updated(ctx, factory)
+  end
+
+  defp write_original(id) do
+    Scripted.tool_call(id, "write", %{"path" => "original.txt", "content" => "changed\n"})
+  end
+
+  defp check_original(cwd) do
+    assert File.read!(Path.join(cwd, "original.txt")) == "changed\n"
+    {:ok, %{"status" => "passed", "check" => "updated original"}}
+  end
+
+  defp start_update(ctx, factory) do
+    plan =
+      Plan.new(
+        id: "one",
+        task: "Update original",
+        paths: ["original.txt"],
+        tools: ["read", "write"]
+      )
 
     opts =
-      options(factory, ctx)
-      |> Keyword.merge(
-        verify: fn workspace, _, _ ->
-          assert File.read!(Path.join(workspace.cwd, "original.txt")) == "changed\n"
-          {:ok, evidence}
-        end,
-        checks: fn cwd ->
-          assert File.read!(Path.join(cwd, "original.txt")) == "changed\n"
-          {:ok, evidence}
-        end
+      Keyword.merge(options(factory, ctx),
+        verify: fn workspace, _, _ -> check_original(workspace.cwd) end,
+        checks: &check_original/1
       )
 
     assert {:ok, group} = Writers.start(ctx.parent, [plan], opts)
+    group
+  end
+
+  defp assert_updated(ctx, factory) do
+    group = start_update(ctx, factory)
     assert {:ok, %{status: :ready} = result} = Writers.await(group)
     assert {:ok, _} = Writers.integrate(group, digests(result), :owner)
+    assert File.read!(Path.join(ctx.root, "original.txt")) == "changed\n"
+    assert :ok = Writers.close(group, :owner)
+  end
+
+  # The verifier never runs after a failed mutation. Check the retry inside
+  # the final request, while the writer still owns the workspace.
+  defp after_retry(owner, path, call_id, answer) do
+    fn request ->
+      result =
+        Enum.find(
+          request.entries,
+          &(&1.type == :tool_result and &1.payload["call_id"] == call_id)
+        )
+
+      send(owner, {:retried, result, File.read(path)})
+      Scripted.complete(report(answer))
+    end
+  end
+
+  defp assert_failed_after_retry(group, expected) do
+    assert {:ok, %{status: :failed, writers: [writer]}} = Writers.await(group)
+    assert writer.error == :failed_effect
+
+    assert_receive {:retried, %{payload: %{"error" => false, "outcome" => "success"}},
+                    {:ok, ^expected}}
+
     assert :ok = Writers.close(group, :owner)
   end
 
   test "a host-denied write cannot be redeemed by a later successful write", ctx do
+    owner = self()
     plan = Plan.new(id: "one", task: "Create one", paths: ["one.txt"], tools: ["write"])
 
-    factory = fn _, _ ->
+    factory = fn _, workspace ->
       provider =
         Scripted.new([
           Scripted.tool_call("denied", "write", %{"path" => "one.txt", "content" => "one\n"}),
           Scripted.tool_call("allowed", "write", %{"path" => "one.txt", "content" => "one\n"}),
-          Scripted.complete(report("one"))
+          after_retry(owner, Path.join(workspace.cwd, "one.txt"), "allowed", "one")
         ])
 
       {:ok,
@@ -440,19 +395,11 @@ defmodule Lemieux.WritersTest do
     end
 
     assert {:ok, group} = Writers.start(ctx.parent, [plan], options(factory, ctx))
-    assert {:ok, %{status: :failed, writers: [writer]}} = Writers.await(group)
-    assert writer.error == :failed_effect
-    assert :ok = Writers.close(group, :owner)
+    assert_failed_after_retry(group, "one\n")
   end
 
   test "an actual filesystem write failure remains fatal after a later successful write", ctx do
-    plan =
-      Plan.new(
-        id: "one",
-        task: "Update original",
-        paths: ["original.txt"],
-        tools: ["read", "write"]
-      )
+    owner = self()
 
     factory = fn _, workspace ->
       path = Path.join(workspace.cwd, "original.txt")
@@ -463,38 +410,23 @@ defmodule Lemieux.WritersTest do
           fn _request ->
             File.chmod!(path, 0o400)
 
-            Scripted.tool_call("unwritable", "write", %{
-              "path" => "original.txt",
-              "content" => "changed\n"
-            })
+            write_original("unwritable")
           end,
           fn _request ->
             assert File.read!(path) == "original\n"
             File.chmod!(path, 0o600)
 
-            Scripted.tool_call("write", "write", %{
-              "path" => "original.txt",
-              "content" => "changed\n"
-            })
+            write_original("write")
           end,
-          Scripted.complete(report("updated"))
+          after_retry(owner, path, "write", "updated")
         ])
 
       {:ok,
        [provider: provider, model: "test:model", tools: [Lemieux.Tools.Read, Lemieux.Tools.Write]]}
     end
 
-    opts =
-      options(factory, ctx)
-      |> Keyword.put(:verify, fn workspace, _, _ ->
-        assert File.read!(Path.join(workspace.cwd, "original.txt")) == "changed\n"
-        {:ok, %{"status" => "passed", "check" => "updated original"}}
-      end)
-
-    assert {:ok, group} = Writers.start(ctx.parent, [plan], opts)
-    assert {:ok, %{status: :failed, writers: [writer]}} = Writers.await(group)
-    assert writer.error == :failed_effect
-    assert :ok = Writers.close(group, :owner)
+    group = start_update(ctx, factory)
+    assert_failed_after_retry(group, "changed\n")
   end
 
   test "repository aliases resolve consistently and cannot disguise an inside lease directory",
@@ -610,10 +542,8 @@ defmodule Lemieux.WritersTest do
 
     refute File.exists?(Path.join(ctx.root, "one.txt"))
 
-    assert {_output, 0} =
-             System.cmd("git", ["diff", "--cached", "--exit-code", "--", "original.txt"],
-               cd: ctx.root
-             )
+    assert git(ctx.root, ["diff", "--cached", "--exit-code", "--", "original.txt"]) == ""
+    assert git(ctx.root, ["show", ":one.txt"]) == "late staged work\n"
 
     assert :ok = Writers.close(group, :owner)
   end
@@ -698,9 +628,8 @@ defmodule Lemieux.WritersTest do
       "ignore build and credentials"
     ])
 
-    {module, state} = ctx.workspace
+    {Worktree, state} = ctx.workspace
     ctx = %{ctx | workspace: Worktree.new(root: ctx.root, directory: state.directory)}
-    assert module == Worktree
     File.write!(Path.join(ctx.root, ".env"), "host private configuration\n")
     Paths.write(ctx.root, "_build/cache", "host cache")
 
@@ -768,22 +697,27 @@ defmodule Lemieux.WritersTest do
     assert :ok = module.release(state, workspace)
   end
 
-  test "cancellation during preparation kills the factory and releases only its owned worktree",
-       ctx do
+  defp held_factory do
     observer = self()
-    permission = start_supervised!({Agent, fn -> :allow end})
-    plan = Plan.new(id: "one", task: "work", paths: ["one.txt"], tools: ["write"])
 
-    factory = fn _plan, workspace ->
+    fn _plan, workspace ->
       send(observer, {:factory_waiting, self(), workspace.cwd})
 
       receive do
         :finish -> {:error, :should_not_finish}
+      after
+        60_000 -> raise "factory fixture not released"
       end
     end
+  end
+
+  test "cancellation during preparation kills the factory and releases only its owned worktree",
+       ctx do
+    permission = start_supervised!({Agent, fn -> :allow end})
+    plan = Plan.new(id: "one", task: "work", paths: ["one.txt"], tools: ["write"])
 
     opts =
-      Keyword.put(options(factory, ctx), :authorize, fn action, _context, principal ->
+      Keyword.put(options(held_factory(), ctx), :authorize, fn action, _context, principal ->
         cond do
           principal != :owner -> {:error, :unauthorized}
           action == :cancel and Agent.get(permission, & &1) == :deny -> {:error, :revoked}
@@ -814,26 +748,28 @@ defmodule Lemieux.WritersTest do
     assert :ok = Writers.close(group, :owner)
   end
 
-  test "coordinator loss cleans a held writer and removes the parent's busy registration", ctx do
+  defp held_writer(turns) do
     observer = self()
-    plan = Plan.new(id: "one", task: "work", paths: ["one.txt"], tools: ["write"])
 
-    factory = fn _plan, workspace ->
-      provider =
-        Scripted.new([
-          fn _request ->
-            send(observer, {:provider_waiting, self(), workspace.cwd})
+    fn _plan, workspace ->
+      hold = fn _request ->
+        send(observer, {:provider_waiting, self(), workspace.cwd})
 
-            receive do
-              :finish -> Scripted.complete(report("one"))
-            end
-          end
-        ])
+        receive do
+          :finish -> Scripted.complete(report("one"))
+        after
+          60_000 -> raise "writer fixture not released"
+        end
+      end
 
+      provider = Scripted.new(turns ++ [hold])
       {:ok, [provider: provider, model: "test:model", tools: [Lemieux.Tools.Write]]}
     end
+  end
 
-    {:ok, group} = Writers.start(ctx.parent, [plan], options(factory, ctx))
+  test "coordinator loss cleans a held writer and removes the parent's busy registration", ctx do
+    plan = Plan.new(id: "one", task: "work", paths: ["one.txt"], tools: ["write"])
+    {:ok, group} = Writers.start(ctx.parent, [plan], options(held_writer([]), ctx))
     assert_receive {:provider_waiting, provider_worker, cwd}
     monitor = Process.monitor(provider_worker)
     custody = :sys.get_state(group.pid).custody
@@ -849,18 +785,9 @@ defmodule Lemieux.WritersTest do
 
   test "the composed deadline cancels held preparation without spending", ctx do
     clock = start_supervised!(Manual)
-    observer = self()
     plan = Plan.new(id: "one", task: "work", paths: ["one.txt"], tools: ["write"])
 
-    factory = fn _plan, workspace ->
-      send(observer, {:factory_waiting, self(), workspace.cwd})
-
-      receive do
-        :finish -> {:error, :should_not_finish}
-      end
-    end
-
-    opts = options(factory, ctx) |> Keyword.merge(clock: clock, timeout_ms: 60_000)
+    opts = options(held_factory(), ctx) |> Keyword.merge(clock: clock, timeout_ms: 60_000)
     {:ok, group} = Writers.start(ctx.parent, [plan], opts)
     assert_receive {:factory_waiting, _worker, cwd}
     Manual.advance(clock, 60_000, settle: group.pid)
@@ -874,7 +801,7 @@ defmodule Lemieux.WritersTest do
       %{"path" => "original.txt", "finding" => "critical detail " <> String.duplicate("x", 4000)}
     ]
 
-    {group, result} =
+    {group, %{writers: [writer]}} =
       ready(ctx,
         report:
           JSON.encode!(%{
@@ -884,14 +811,19 @@ defmodule Lemieux.WritersTest do
           })
       )
 
-    artifact = hd(result.writers).artifact
+    artifact = writer.artifact
     assert {:ok, saved} = JSON.decode(File.read!(artifact.report_path))
     assert saved["report"]["critical_findings"] == findings
     assert saved["report"]["uncertainties"] == ["needs review"]
-    assert saved["transcript_id"] == hd(result.writers).transcript_id
-    assert saved["entry_ids"] != []
+    assert saved["transcript_id"] == writer.transcript_id
+
+    assert {:ok, [%{type: :session} | [_ | _] = entries]} =
+             Lemieux.Store.read(ctx.store, writer.transcript_id)
+
+    assert saved["entry_ids"] == Enum.map(entries, & &1.id)
     assert :ok = Writers.close(group, :owner)
     assert File.exists?(artifact.patch_path)
+    assert JSON.decode!(File.read!(artifact.report_path)) == saved
   end
 
   test "a complete JSON fence preserves the report, raw answer and reviewed patch", ctx do
@@ -977,7 +909,8 @@ defmodule Lemieux.WritersTest do
     {module, state} = ctx.workspace
     assert {:ok, live} = module.prepare(state, "live", plan)
     assert {:ok, receipts} = Worktree.reap(ctx.workspace)
-    assert Enum.any?(receipts, &(&1["id"] == live.id and &1["result"] != ":ok"))
+    assert [%{"id" => live_id, "result" => "{:locked," <> _}] = receipts
+    assert live.id == live_id
     assert File.exists?(live.cwd)
     assert :ok = module.release(state, live)
     owner = Task.async(fn -> module.prepare(state, "orphan", plan) end)
@@ -988,6 +921,28 @@ defmodule Lemieux.WritersTest do
     assert {:ok, receipts} = Worktree.reap(ctx.workspace)
     assert %{"id" => orphan.id, "result" => ":ok"} in receipts
     refute File.exists?(orphan.cwd)
+
+    assert {:ok, %{value: %{"status" => "released"}}} =
+             Journal.read(state.journal, orphan.lease.key)
+
+    captured =
+      Task.async(fn ->
+        {:ok, workspace} = module.prepare(state, "captured", plan)
+        File.write!(Path.join(workspace.cwd, "one.txt"), "one\n")
+        result = %{session_id: "fixture", entries: [], report: JSON.decode!(report("one"))}
+        evidence = %{"status" => "passed", "check" => "fixture"}
+        {:ok, artifact} = module.export(state, workspace, plan, result, evidence)
+        {workspace, artifact}
+      end)
+
+    monitor = Process.monitor(captured.pid)
+    {workspace, artifact} = Task.await(captured, :infinity)
+    assert_receive {:DOWN, ^monitor, :process, _, :normal}
+    assert {:ok, [%{"id" => reaped, "result" => ":ok"}]} = Worktree.reap(ctx.workspace)
+    assert reaped == workspace.id
+    refute File.exists?(workspace.cwd)
+    assert :ok = Artifact.verify(artifact)
+    assert {:ok, []} = Worktree.reap(ctx.workspace)
     assert File.read!(Path.join(ctx.root, "original.txt")) == "original\n"
   end
 
@@ -1049,19 +1004,10 @@ defmodule Lemieux.WritersTest do
   end
 
   test "timed-out observers withdraw without cancelling held work", ctx do
-    observer = self()
     plan = Plan.new(id: "one", task: "one", paths: ["one.txt"], tools: ["write"])
 
-    factory = fn _, _ ->
-      send(observer, :held_factory)
-
-      receive do
-        :finish -> {:error, :unused}
-      end
-    end
-
-    {:ok, group} = Writers.start(ctx.parent, [plan], options(factory, ctx))
-    assert_receive :held_factory
+    {:ok, group} = Writers.start(ctx.parent, [plan], options(held_factory(), ctx))
+    assert_receive {:factory_waiting, _, _}
     assert {:error, :timeout} = Writers.await(group, 0)
     assert {:ok, %{status: :running}} = Writers.snapshot(group)
     assert :sys.get_state(group.pid).waiters == %{}
@@ -1069,15 +1015,14 @@ defmodule Lemieux.WritersTest do
     assert :ok = Writers.close(group, :owner)
   end
 
-  test "generic work registrations refuse replacement and clear dead owners", ctx do
-    owner =
-      spawn(fn ->
-        receive do
-          :stop -> :ok
-        end
-      end)
+  defp work_owner do
+    {owner, ref} = spawn_monitor(fn -> receive do: (:stop -> :ok) end)
+    on_exit(fn -> send(owner, :stop) end)
+    {owner, ref}
+  end
 
-    monitor = Process.monitor(owner)
+  test "generic work registrations refuse replacement and clear dead owners", ctx do
+    {owner, monitor} = work_owner()
     assert :ok = Session.register_work_owner(ctx.parent, "work", owner)
     assert {:error, :already_registered} = Session.register_work_owner(ctx.parent, "work", self())
     assert Session.info(ctx.parent).status == :busy
@@ -1091,31 +1036,16 @@ defmodule Lemieux.WritersTest do
   test "failed verification retains the full patch and critical findings without allowing integration",
        ctx do
     verify = fn _, _, _ -> {:error, :project_tests_failed} end
-    File.write!(Path.join(ctx.root, "unrelated.txt"), "keep my work\n")
-    plan = Plan.new(id: "one", task: "one", paths: ["one.txt"], tools: ["write"])
 
-    factory = fn _, _ ->
-      {:ok,
-       [
-         provider:
-           Scripted.new([
-             Scripted.tool_call("write", "write", %{"path" => "one.txt", "content" => "one\n"}),
-             Scripted.complete(
-               JSON.encode!(%{
-                 "summary" => "one",
-                 "critical_findings" => ["important finding"],
-                 "uncertainties" => []
-               })
-             )
-           ]),
-         model: "test:model",
-         tools: [Lemieux.Tools.Write]
-       ]}
-    end
+    report =
+      JSON.encode!(%{
+        "summary" => "one",
+        "critical_findings" => ["important finding"],
+        "uncertainties" => []
+      })
 
-    opts = options(factory, ctx) |> Keyword.put(:verify, verify)
-    {:ok, group} = Writers.start(ctx.parent, [plan], opts)
-    assert {:ok, %{status: :failed, writers: [writer]}} = Writers.await(group)
+    {group, result} = writer_result(ctx, report: report, verify: verify)
+    assert %{status: :failed, writers: [writer]} = result
     assert writer.error == {:verification_failed, :project_tests_failed}
     assert writer.artifact.verification["status"] == "failed"
     saved = writer.artifact.report_path |> File.read!() |> JSON.decode!()
@@ -1147,27 +1077,10 @@ defmodule Lemieux.WritersTest do
   end
 
   test "cancellation after a file effect preserves an unverified patch before cleanup", ctx do
-    observer = self()
     plan = Plan.new(id: "one", task: "one", paths: ["one.txt"], tools: ["write"])
-
-    factory = fn _, _ ->
-      provider =
-        Scripted.new([
-          Scripted.tool_call("write", "write", %{"path" => "one.txt", "content" => "one\n"}),
-          fn _ ->
-            send(observer, :after_effect)
-
-            receive do
-              :finish -> Scripted.complete(report("one"))
-            end
-          end
-        ])
-
-      {:ok, [provider: provider, model: "test:model", tools: [Lemieux.Tools.Write]]}
-    end
-
-    {:ok, group} = Writers.start(ctx.parent, [plan], options(factory, ctx))
-    assert_receive :after_effect
+    write = Scripted.tool_call("write", "write", %{"path" => "one.txt", "content" => "one\n"})
+    {:ok, group} = Writers.start(ctx.parent, [plan], options(held_writer([write]), ctx))
+    assert_receive {:provider_waiting, _, _}
     assert :ok = Writers.cancel(group, :owner)
     assert {:ok, %{status: :cancelled, writers: [writer]}} = Writers.await(group)
     assert writer.artifact.verification["status"] == "unverified"
@@ -1178,19 +1091,8 @@ defmodule Lemieux.WritersTest do
   end
 
   test "a cancelled owner's late release cannot erase a newer registration", ctx do
-    old =
-      spawn(fn ->
-        receive do
-          :stop -> :ok
-        end
-      end)
-
-    new =
-      spawn(fn ->
-        receive do
-          :stop -> :ok
-        end
-      end)
+    {old, old_ref} = work_owner()
+    {new, new_ref} = work_owner()
 
     assert :ok = Session.register_work_owner(ctx.parent, "reused", old)
     assert :ok = Session.cancel(ctx.parent)
@@ -1200,32 +1102,17 @@ defmodule Lemieux.WritersTest do
     assert :ok = Session.unregister_work_owner(ctx.parent, "reused", new)
     send(old, :stop)
     send(new, :stop)
+    assert_receive {:DOWN, ^old_ref, :process, ^old, :normal}
+    assert_receive {:DOWN, ^new_ref, :process, ^new, :normal}
     assert Session.info(ctx.parent).status == :idle
   end
 
   test "a dead integration guardian does not hang stop_guard or hold the integration lock", ctx do
-    staged_monitors = start_supervised!({Agent, fn -> MapSet.new() end})
+    {group, integration, worker, guardian} = held_integration(ctx)
+    Sync.kill_and_wait(guardian)
+    send(worker, :finish)
 
-    checks = fn cwd ->
-      {:monitored_by, monitors} = Process.info(self(), :monitored_by)
-
-      if cwd == ctx.root do
-        before = Agent.get(staged_monitors, & &1)
-
-        for pid <- monitors, not MapSet.member?(before, pid) do
-          ref = Process.monitor(pid)
-          Process.exit(pid, :kill)
-          assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
-        end
-      else
-        Agent.update(staged_monitors, fn _ -> MapSet.new(monitors) end)
-      end
-
-      {:ok, %{"status" => "passed", "check" => "guardian exit"}}
-    end
-
-    {group, result} = ready(ctx, checks: checks)
-    assert {:ok, %{status: :integrated}} = Writers.integrate(group, digests(result), :owner)
+    assert {:ok, %{status: :integrated}} = Task.await(integration, :infinity)
     assert File.read!(Path.join(ctx.root, "one.txt")) == "one\n"
 
     # Integration lock was released so a follow-up check does not see a stuck lock.
@@ -1236,15 +1123,38 @@ defmodule Lemieux.WritersTest do
   end
 
   test "cancelling an in-flight integration waits for guardian rollback before returning", ctx do
+    {group, integration, _worker, guardian} = held_integration(ctx)
+
+    # Hold rollback until cancel has stopped the worker and started waiting for the guardian.
+    :erlang.suspend_process(guardian)
+
+    cancel =
+      try do
+        cancel = Task.async(fn -> Writers.cancel(group, :owner) end)
+        wait_for_monitor(group.pid, guardian)
+        assert File.read!(Path.join(ctx.root, "one.txt")) == "one\n"
+        assert Task.yield(cancel, 0) == nil
+        cancel
+      after
+        :erlang.resume_process(guardian)
+      end
+
+    assert :ok = Task.await(cancel)
+    refute File.exists?(Path.join(ctx.root, "one.txt"))
+    assert File.read!(Path.join(ctx.root, "original.txt")) == "original\n"
+    assert {:error, :cancelled} = Task.await(integration)
+    assert :ok = Writers.close(group, :owner)
+  end
+
+  defp held_integration(ctx) do
     owner = self()
 
     checks = fn cwd ->
       if cwd == ctx.root do
-        assert File.read!(Path.join(ctx.root, "one.txt")) == "one\n"
-        send(owner, :applied_to_root)
+        send(owner, {:applied_to_root, self()})
 
         receive do
-          :never -> :ok
+          :finish -> {:ok, %{"status" => "passed", "check" => "guardian exit"}}
         after
           60_000 -> {:error, :fixture_expired}
         end
@@ -1255,30 +1165,23 @@ defmodule Lemieux.WritersTest do
 
     {group, result} = ready(ctx, checks: checks)
     integration = Task.async(fn -> Writers.integrate(group, digests(result), :owner) end)
-    assert_receive :applied_to_root
+    assert_receive {:applied_to_root, worker}
+    assert File.read!(Path.join(ctx.root, "one.txt")) == "one\n"
 
-    assert :ok = Writers.cancel(group, :owner)
-    assert {:error, :cancelled} = Task.await(integration)
-    refute File.exists?(Path.join(ctx.root, "one.txt"))
-    assert File.read!(Path.join(ctx.root, "original.txt")) == "original\n"
-    assert :ok = Writers.close(group, :owner)
+    # The worker reports the candidate first, then the transaction. The coordinator
+    # prepends each guard, but a spawned guard may not be monitoring the worker yet.
+    Sync.state(group.pid, &(length(&1.integration_guards) == 2))
+    [transaction, _candidate] = :sys.get_state(group.pid).integration_guards
+    wait_for_monitor(transaction, worker)
+    {group, integration, worker, transaction}
   end
 
   @tag capture_log: true
   test "concurrent parent and budget exit during cleanup still replies to waiters", ctx do
-    observer = self()
     plan = Plan.new(id: "one", task: "work", paths: ["one.txt"], tools: ["write"])
 
-    factory = fn _plan, _workspace ->
-      send(observer, :factory_waiting)
-
-      receive do
-        :finish -> {:error, :unused}
-      end
-    end
-
-    {:ok, group} = Writers.start(ctx.parent, [plan], options(factory, ctx))
-    assert_receive :factory_waiting
+    {:ok, group} = Writers.start(ctx.parent, [plan], options(held_factory(), ctx))
+    assert_receive {:factory_waiting, _, _}
     waiter = Task.async(fn -> Writers.await(group) end)
     Sync.state(group.pid, &(map_size(&1.waiters) == 1))
 
@@ -1302,21 +1205,27 @@ defmodule Lemieux.WritersTest do
     assert :ok = Writers.close(group, :owner)
   end
 
-  defp wait_for_call(pid, attempts \\ 500)
+  defp wait_for_call(pid) do
+    wait_for(pid, :messages, &match?({:"$gen_call", _from, _req}, &1))
+  end
 
-  defp wait_for_call(pid, attempts) when attempts > 0 do
-    {:messages, messages} = Process.info(pid, :messages)
+  defp wait_for_monitor(pid, target) do
+    wait_for(pid, :monitors, &(&1 == {:process, target}))
+  end
 
-    if Enum.any?(messages, &match?({:"$gen_call", _from, _req}, &1)) do
-      :ok
-    else
+  defp wait_for(pid, key, predicate, attempts \\ 500)
+
+  defp wait_for(pid, key, predicate, attempts) when attempts > 0 do
+    {^key, items} = Process.info(pid, key)
+
+    unless Enum.any?(items, predicate) do
       Process.sleep(10)
-      wait_for_call(pid, attempts - 1)
+      wait_for(pid, key, predicate, attempts - 1)
     end
   end
 
-  defp wait_for_call(pid, 0) do
-    flunk("timed out waiting for GenServer call to #{inspect(pid)}")
+  defp wait_for(pid, key, _predicate, 0) do
+    flunk("timed out waiting for #{key} of #{inspect(pid)}")
   end
 
   test "Custody.captured/2 calls custody with an infinite timeout" do
@@ -1334,28 +1243,19 @@ defmodule Lemieux.WritersTest do
     assert :ok = Custody.captured(server, "writer-1")
     assert_receive :received_captured
 
-    beam =
-      :lemieux
-      |> Application.app_dir("ebin")
-      |> Path.join("Elixir.Lemieux.Writers.Custody.beam")
-      |> String.to_charlist()
+    {:ok, {Custody, [abstract_code: {:raw_abstract_v1, forms}]}} =
+      :beam_lib.chunks(:code.which(Custody), [:abstract_code])
 
-    {:ok, {_mod, [abstract_code: {:raw_abstract_v1, forms}]}} =
-      :beam_lib.chunks(beam, [:abstract_code])
-
-    {:function, _anno, :captured, 2, clauses} =
+    {:function, _, :captured, 2, clauses} =
       Enum.find(forms, &match?({:function, _, :captured, 2, _}, &1))
 
-    assert contains_atom?(clauses, :infinity)
+    assert [{:clause, _, [{:var, _, pid}, {:var, _, id}], [], [call]}] = clauses
+
+    assert {:call, _, {:remote, _, {:atom, _, GenServer}, {:atom, _, :call}},
+            [
+              {:var, _, ^pid},
+              {:tuple, _, [{:atom, _, :captured}, {:var, _, ^id}]},
+              {:atom, _, :infinity}
+            ]} = call
   end
-
-  defp contains_atom?({:atom, _anno, atom}, atom), do: true
-
-  defp contains_atom?(tuple, atom) when is_tuple(tuple),
-    do: tuple |> Tuple.to_list() |> contains_atom?(atom)
-
-  defp contains_atom?(list, atom) when is_list(list),
-    do: Enum.any?(list, &contains_atom?(&1, atom))
-
-  defp contains_atom?(_other, _atom), do: false
 end
