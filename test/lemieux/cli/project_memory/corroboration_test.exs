@@ -7,7 +7,6 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
   import LemieuxTest.ContinuityFixtures, only: [answers: 1, say: 2]
 
   alias Lemieux.CLI.ProjectMemory
-  alias LemieuxTest.SessionFixtures
   alias Lemieux.CLI.ProjectMemory.{Corroboration, Encoder, Index, Status}
   alias Lemieux.{Contract, Embeddings, Session}
   alias Lemieux.Conversation.Command.AgentMemory, as: Command
@@ -18,6 +17,7 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
   alias LemieuxTest.ProjectSearchFixtures, as: Source
   alias LemieuxTest.RankingFixtures, as: Corpus
   alias LemieuxTest.RecallEvaluation
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
   @model "nomic-embed-text:v1.5"

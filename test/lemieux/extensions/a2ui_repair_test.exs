@@ -7,8 +7,8 @@ defmodule Lemieux.Extensions.A2UIRepairTest do
   alias Lemieux.Session
   alias Lemieux.Session.Aside
   alias Lemieux.Transcript
-  alias LemieuxTest.SessionFixtures
   alias Lemieux.TUI.{Blocks, Clipboard, RichText, Theme}
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
   setup {LemieuxTest.SessionFixtures, :runtime}
