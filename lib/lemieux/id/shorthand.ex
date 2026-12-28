@@ -417,8 +417,7 @@ defmodule Lemieux.ID.Shorthand do
   """
   @spec shorthand?(text :: term()) :: boolean()
   def shorthand?(text) when is_binary(text) do
-    roster_name?(text) or legacy_two_shape?(text) or
-      legacy_three_shape?(text)
+    roster_name?(text) or legacy_namers(text) != []
   end
 
   def shorthand?(_text), do: false
@@ -472,29 +471,27 @@ defmodule Lemieux.ID.Shorthand do
   end
 
   # Outside the withheld list, every id version 3 named `reference` is named
-  # it by version 4 too, so `of/1` alone covers both. A withheld name only
-  # ever came from version 3.
+  # it by version 4 too, so `of/1` alone covers both roster versions.
   defp namers(reference) do
-    [
-      {roster_name?(reference) and not withheld?(reference), &of/1},
-      {withheld?(reference), &version_three/1},
-      {legacy_two_shape?(reference), &legacy_two/1},
-      {legacy_three_shape?(reference), &legacy_three/1}
-    ]
-    |> Enum.filter(fn {applies?, _namer} -> applies? end)
-    |> Enum.map(fn {_applies?, namer} -> namer end)
-  end
+    legacy = legacy_namers(reference)
 
-  defp legacy_two_shape?(reference) do
-    case String.split(reference, @separator) do
-      [first, last] -> first in @first_names and last in @surnames
-      _other -> false
+    cond do
+      withheld?(reference) -> [(&version_three/1) | legacy]
+      roster_name?(reference) -> [(&of/1) | legacy]
+      true -> legacy
     end
   end
 
-  defp legacy_three_shape?(reference) do
-    parts = String.split(reference, @separator)
-    length(parts) == @legacy_words and Enum.all?(parts, &(&1 in @surnames))
+  defp legacy_namers(reference) do
+    case String.split(reference, @separator) do
+      [first, last] ->
+        if first in @first_names and last in @surnames, do: [&legacy_two/1], else: []
+
+      parts ->
+        if length(parts) == @legacy_words and Enum.all?(parts, &(&1 in @surnames)),
+          do: [&legacy_three/1],
+          else: []
+    end
   end
 
   defp matched([id]), do: {:ok, id}
@@ -527,18 +524,11 @@ defmodule Lemieux.ID.Shorthand do
   # name. Each digit is taken against the names not yet used, then shifted
   # back into the full list by counting the ones that were.
   defp legacy_indexes(value) do
-    {digits, _remaining} =
-      Enum.map_reduce(0..(@legacy_words - 1), value, fn position, remaining ->
+    {indexes, _state} =
+      Enum.map_reduce(0..(@legacy_words - 1), {value, []}, fn position, {remaining, taken} ->
         size = @surname_count - position
-
-        {rem(remaining, size), div(remaining, size)}
-      end)
-
-    {indexes, _taken} =
-      Enum.map_reduce(digits, [], fn digit, taken ->
-        index = expand(digit, Enum.sort(taken))
-
-        {index, [index | taken]}
+        index = expand(rem(remaining, size), Enum.sort(taken))
+        {index, {div(remaining, size), [index | taken]}}
       end)
 
     indexes

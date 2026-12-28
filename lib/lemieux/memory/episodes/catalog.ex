@@ -236,9 +236,6 @@ defmodule Lemieux.Memory.Episodes.Catalog do
 
   defp unindex_episode(catalog, revision) do
     case catalog.records[revision] do
-      nil ->
-        %{catalog | summaries: Map.delete(catalog.summaries, revision)}
-
       %{"forgotten" => true} ->
         %{catalog | summaries: Map.delete(catalog.summaries, revision)}
 
@@ -266,9 +263,6 @@ defmodule Lemieux.Memory.Episodes.Catalog do
       catalog
     end
   end
-
-  defp drop_source_postings(%{postings: nil} = catalog, _key, _episode, _source, _hint),
-    do: catalog
 
   defp drop_source_postings(catalog, key, episode, source, hint) do
     fields = Map.keys(Query.index(%{}, key, episode, source))

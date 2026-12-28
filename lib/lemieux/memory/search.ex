@@ -18,14 +18,13 @@ defmodule Lemieux.Memory.Search do
     end
   end
 
-  # A user-initiated search can still answer from fresh local evidence
-  # when an optional encoder times out. Never replay an old shortlist.
   @doc "Retries an explicit search locally if the optional embedder is unavailable."
   @spec explicit(memory :: Memory.t(), query :: String.t(), options :: keyword()) ::
           {:ok, [map()]} | {:error, term()}
   def explicit(memory, query, options) do
     case run(memory, query, options) do
       {:error, reason} = error when reason in [:timeout, :unavailable] ->
+        # Retry from current rows because the shortlist can change during encoding.
         if options[:embedder],
           do: run(memory, query, Keyword.delete(options, :embedder)),
           else: error

@@ -28,7 +28,6 @@ defmodule Lemieux.ID do
   dependency that has no idea it is being used this way.
   """
 
-  # Crockford base32: the digits, then the alphabet minus I, L, O and U.
   @alphabet "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
   @doc """
