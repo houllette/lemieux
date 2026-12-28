@@ -81,7 +81,7 @@ defmodule Lemieux.Extensions.Workspace.Memory do
   defp contained(path) do
     path = Path.expand(path)
 
-    case repository(Path.dirname(path)) do
+    case Containment.repository_root(Path.dirname(path)) do
       nil ->
         {:ok, path}
 
@@ -94,14 +94,6 @@ defmodule Lemieux.Extensions.Workspace.Memory do
             {:error,
              "#{path} is a symlink to a file outside the repository, and lmx does not write " <>
                "through it"}
-    end
-  end
-
-  defp repository(directory) do
-    cond do
-      File.exists?(Path.join(directory, ".git")) -> directory
-      Path.dirname(directory) == directory -> nil
-      true -> repository(Path.dirname(directory))
     end
   end
 

@@ -117,31 +117,10 @@ defmodule Lemieux.Extensions.Workspace.Skill do
 
     with :ok <- confined(path, Keyword.get(opts, :plugin_root)),
          {:ok, contents} <- read_file(path),
-         {:ok, frontmatter, body} <- document(contents, path),
-         {:ok, attributes} <- yaml(frontmatter, path),
+         {:ok, attributes, body} <- Frontmatter.document(contents, path),
          {:ok, name} <- name(attributes, path, Path.basename(Path.dirname(path))),
-         {:ok, description} <- description(attributes, path),
-         {:ok, model_invocable?} <- model_invocable(attributes, path),
-         {:ok, user_invocable?} <- user_invocable(attributes, path) do
-      real = Containment.real_path(path)
-
-      {:ok,
-       %__MODULE__{
-         name: name,
-         description: description,
-         path: path,
-         real_path: real,
-         root: Path.dirname(real),
-         source: Keyword.get(opts, :source, :workspace),
-         namespace: Keyword.get(opts, :namespace),
-         plugin_root: Keyword.get(opts, :plugin_root),
-         argument_hint: string(attributes, "argument-hint"),
-         model_invocable?: model_invocable?,
-         user_invocable?: user_invocable?,
-         within: Keyword.get(opts, :within),
-         asset_reader: Keyword.get(opts, :asset_reader),
-         diagnostics: compatibility_diagnostics(attributes, body, path)
-       }}
+         {:ok, description} <- description(attributes, path) do
+      entry({:skill, name, description}, path, opts, attributes, body)
     end
   end
 
@@ -153,10 +132,15 @@ defmodule Lemieux.Extensions.Workspace.Skill do
 
     with :ok <- confined(path, Keyword.get(opts, :plugin_root)),
          {:ok, contents} <- read_file(path),
-         {:ok, attributes, body} <- optional_document(contents, path),
+         {:ok, attributes, body} <- Frontmatter.document(contents, path, :optional),
          {:ok, name} <- name(attributes, path, fallback),
-         {:ok, description} <- command_description(attributes, body, path),
-         {:ok, model_invocable?} <- model_invocable(attributes, path),
+         {:ok, description} <- command_description(attributes, body, path) do
+      entry({:command, name, description}, path, opts, attributes, body)
+    end
+  end
+
+  defp entry({kind, name, description}, path, opts, attributes, body) do
+    with {:ok, model_invocable?} <- model_invocable(attributes, path),
          {:ok, user_invocable?} <- user_invocable(attributes, path) do
       real = Containment.real_path(path)
 
@@ -167,7 +151,7 @@ defmodule Lemieux.Extensions.Workspace.Skill do
          path: path,
          real_path: real,
          root: Path.dirname(real),
-         kind: :command,
+         kind: kind,
          source: Keyword.get(opts, :source, :workspace),
          namespace: Keyword.get(opts, :namespace),
          plugin_root: Keyword.get(opts, :plugin_root),
@@ -258,7 +242,7 @@ defmodule Lemieux.Extensions.Workspace.Skill do
     with {:ok, reader} <- reader(skill, opts),
          {:ok, skill, source} <- runtime_skill(skill, reader),
          {:ok, contents} <- read_asset(reader, source),
-         {:ok, _attributes, body} <- optional_document(contents, skill.path) do
+         {:ok, _attributes, body} <- Frontmatter.document(contents, skill.path, :optional) do
       rendered =
         body
         |> String.trim()
@@ -648,37 +632,6 @@ defmodule Lemieux.Extensions.Workspace.Skill do
     end
   end
 
-  defp document(contents, path) do
-    case Regex.run(
-           ~r/\A---\r?\n(.*?)\r?\n---(?:\r?\n|\z)(.*)\z/s,
-           contents,
-           capture: :all_but_first
-         ) do
-      [frontmatter, body] -> {:ok, frontmatter, body}
-      nil -> {:error, "#{path} needs YAML frontmatter between --- lines"}
-    end
-  end
-
-  defp optional_document(contents, path) do
-    case document(contents, path) do
-      {:ok, frontmatter, body} ->
-        with {:ok, attributes} <- yaml(frontmatter, path), do: {:ok, attributes, body}
-
-      {:error, _reason} ->
-        {:ok, %{}, contents}
-    end
-  end
-
-  # Skills written for Claude Code are often not strict YAML; see
-  # `Lemieux.Extensions.Workspace.Frontmatter`.
-  defp yaml(frontmatter, path) do
-    case Frontmatter.parse(frontmatter) do
-      {:ok, attributes} -> {:ok, attributes}
-      {:error, :not_an_object} -> {:error, "#{path} frontmatter must be a YAML object"}
-      {:error, {:invalid, detail}} -> {:error, "could not read #{path} frontmatter (#{detail})"}
-    end
-  end
-
   defp name(attributes, path, fallback) do
     validate_name(Map.get(attributes, "name", fallback), path)
   end
@@ -725,7 +678,6 @@ defmodule Lemieux.Extensions.Workspace.Skill do
     |> String.trim()
     |> String.split(~r/\r?\n\s*\r?\n/, parts: 2)
     |> List.first()
-    |> to_string()
     |> String.replace(~r/^#+\s*/, "")
     |> String.trim()
   end

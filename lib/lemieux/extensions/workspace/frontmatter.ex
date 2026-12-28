@@ -23,6 +23,27 @@ defmodule Lemieux.Extensions.Workspace.Frontmatter do
   @key ~r/\A([A-Za-z_][A-Za-z0-9_-]*):(?:[ \t]+(.*)|[ \t]*)\z/
   @item ~r/\A[ \t]*-[ \t]+(.*)\z/
 
+  @doc false
+  @spec document(contents :: binary(), path :: Path.t(), mode :: :required | :optional) ::
+          {:ok, map(), binary()} | {:error, String.t()}
+  def document(contents, path, mode \\ :required) do
+    case Regex.run(~r/\A---\r?\n(.*?)\r?\n---(?:\r?\n|\z)(.*)\z/s, contents,
+           capture: :all_but_first
+         ) do
+      [frontmatter, body] -> attributes(frontmatter, body, path)
+      nil when mode == :optional -> {:ok, %{}, contents}
+      nil -> {:error, "#{path} needs YAML frontmatter between --- lines"}
+    end
+  end
+
+  defp attributes(frontmatter, body, path) do
+    case parse(frontmatter) do
+      {:ok, attributes} -> {:ok, attributes, body}
+      {:error, :not_an_object} -> {:error, "#{path} frontmatter must be a YAML object"}
+      {:error, {:invalid, detail}} -> {:error, "could not read #{path} frontmatter (#{detail})"}
+    end
+  end
+
   @typedoc "Why a block could not be read."
   @type error :: :not_an_object | {:invalid, detail :: String.t()}
 
@@ -71,7 +92,6 @@ defmodule Lemieux.Extensions.Workspace.Frontmatter do
   defp text([_key, value]), do: String.trim(value)
   defp text([_key]), do: ""
 
-  # A list starts under a key whose line had no value.
   defp item([{key, ""} | pairs], item), do: [{key, [String.trim(item)]} | pairs]
 
   defp item([{key, items} | pairs], item) when is_list(items),
