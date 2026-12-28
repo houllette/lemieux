@@ -8,6 +8,21 @@ defmodule Lemieux.Conversation.Messages do
   alias Lemieux.Provider.Error, as: ProviderError
   alias Lemieux.Tool.Profile
 
+  @doc "Shows the first line of a path, command or other string argument in a tool call."
+  @spec tool_argument(arguments :: term(), limit :: pos_integer()) :: String.t()
+  def tool_argument(arguments, limit \\ 90)
+
+  def tool_argument(arguments, limit) when is_map(arguments) do
+    arguments
+    |> Map.values()
+    |> Enum.find("", &is_binary/1)
+    |> String.split("\n", parts: 2)
+    |> List.first()
+    |> String.slice(0, limit)
+  end
+
+  def tool_argument(_arguments, _limit), do: ""
+
   @doc "Explains a session or provider failure in a form suitable for display."
   @spec describe(reason :: term()) :: String.t()
   def describe({:missing_api_key, provider, hint}),

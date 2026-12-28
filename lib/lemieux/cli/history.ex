@@ -27,6 +27,7 @@ defmodule Lemieux.CLI.History do
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
   alias Lemieux.CLI.Sanitize
+  alias Lemieux.Conversation.Messages
   alias Lemieux.Entry
   alias Lemieux.ID.Shorthand
   alias Lemieux.Store
@@ -165,7 +166,9 @@ defmodule Lemieux.CLI.History do
 
     payload
     |> Map.get("tool_calls", [])
-    |> Enum.each(&say(log, "  ·", "#{&1["name"]} #{arguments(&1)}"))
+    |> Enum.each(fn call ->
+      say(log, "  ·", "#{call["name"]} #{Messages.tool_argument(call["arguments"])}")
+    end)
   end
 
   defp render(%Entry{type: :tool_result, payload: payload}, log),
@@ -311,17 +314,6 @@ defmodule Lemieux.CLI.History do
   end
 
   defp tool_names(nil, _payload), do: "unknown"
-
-  defp arguments(call) do
-    call
-    |> Map.get("arguments", %{})
-    |> Map.values()
-    |> Enum.find(&is_binary/1)
-    |> case do
-      nil -> ""
-      value -> value |> String.split("\n", parts: 2) |> List.first() |> String.slice(0, 90)
-    end
-  end
 
   # A transcript is read to be understood, not to be replayed verbatim: a
   # tool that returned a megabyte of build output would bury everything said

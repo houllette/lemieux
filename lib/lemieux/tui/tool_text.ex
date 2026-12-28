@@ -817,14 +817,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     worth reading.
     """
     @spec summarise(arguments :: term()) :: String.t()
-    def summarise(arguments) when is_map(arguments) do
-      arguments
-      |> Map.values()
-      |> Enum.find("", &is_binary/1)
-      |> one_line()
-    end
-
-    def summarise(_arguments), do: ""
+    def summarise(arguments), do: Lemieux.Conversation.Messages.tool_argument(arguments, 180)
 
     @doc """
     One argument as text: the string itself, anything else inspected briefly,

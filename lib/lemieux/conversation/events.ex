@@ -49,7 +49,7 @@ defmodule Lemieux.Conversation.Events do
       do: {Accounting.record_delegated(conversation, usage), []}
 
   def event(conversation, {:tool_call, call}),
-    do: {conversation, [{:say, "  · #{call.name} #{summarise(call.arguments)}"}]}
+    do: {conversation, [{:say, "  · #{call.name} #{Messages.tool_argument(call.arguments)}"}]}
 
   def event(conversation, {:entry, %{type: :extension_state} = entry}) do
     case Receipt.notice(entry) do
@@ -801,7 +801,7 @@ defmodule Lemieux.Conversation.Events do
   # waiting, the count, because a bare `y` answers the oldest and the
   # commands are how to name another.
   defp approval_card(%{name: name, arguments: arguments}, waiting) do
-    target = String.trim("#{name} #{summarise(arguments)}")
+    target = String.trim("#{name} #{Messages.tool_argument(arguments)}")
     card = "? approve #{target}? · y runs it · n [reason] refuses it"
 
     if waiting > 1,
@@ -954,18 +954,6 @@ defmodule Lemieux.Conversation.Events do
 
   def capture(conversation, {:done, submission}),
     do: {%{conversation | feedback: nil}, [{:feedback, submission}]}
-
-  defp summarise(arguments) when is_map(arguments) and map_size(arguments) > 0 do
-    arguments
-    |> Map.values()
-    |> Enum.find(&is_binary/1)
-    |> case do
-      nil -> ""
-      value -> value |> String.split("\n", parts: 2) |> List.first() |> String.slice(0, 90)
-    end
-  end
-
-  defp summarise(_arguments), do: ""
 
   defp preview(output) when is_binary(output) do
     case String.split(output, "\n", parts: 2) do

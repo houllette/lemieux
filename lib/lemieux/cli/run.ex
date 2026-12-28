@@ -617,7 +617,9 @@ defmodule Lemieux.CLI.Run do
   `Lemieux.Session`'s.
   """
   @spec activity(event :: term()) :: String.t() | nil
-  def activity({:tool_call, call}), do: "#{call.name} #{summarise(call.arguments)}"
+  def activity({:tool_call, call}),
+    do: "#{call.name} #{Conversation.Messages.tool_argument(call.arguments)}"
+
   def activity({:provider_retry, %{} = retry}), do: retrying(retry)
 
   def activity({:waiting_for_mcp, %{servers: servers}}),
@@ -684,21 +686,6 @@ defmodule Lemieux.CLI.Run do
     do: "compacted the conversation: about #{before} → #{remaining} tokens"
 
   defp compacted(_compacted), do: "compacted the conversation"
-
-  # One line, whatever the model passed. The first string argument is almost
-  # always the interesting one — a path, a command — and the rest is noise on
-  # a terminal.
-  defp summarise(arguments) when is_map(arguments) and map_size(arguments) > 0 do
-    arguments
-    |> Map.values()
-    |> Enum.find(&is_binary/1)
-    |> case do
-      nil -> ""
-      value -> value |> String.split("\n", parts: 2) |> List.first() |> String.slice(0, 90)
-    end
-  end
-
-  defp summarise(_arguments), do: ""
 
   # The stream-json vocabulary: a small, documented projection of the
   # session's events, never the internal terms themselves, which change.

@@ -132,6 +132,21 @@ defmodule Lemieux.CLI.HistoryTest do
   end
 
   describe "log" do
+    test "a call without an argument map still leaves the rest of the log readable", context do
+      calls = [%{"name" => "status", "arguments" => nil}]
+
+      :ok =
+        Store.append(context.store, "incomplete", [
+          Entry.new(:assistant, %{"tool_calls" => calls}),
+          Entry.new(:user, %{"text" => "next turn"})
+        ])
+
+      output = lmx(["log", "incomplete"], context)
+      assert_received {:result, :ok}
+      assert output =~ "status"
+      assert output =~ "next turn"
+    end
+
     test "renders a stored transcript", context do
       output = lmx(["log", "stored"], context)
 

@@ -13,6 +13,7 @@ defmodule Lemieux.Conversation.Export do
   without a session, a file or a front end.
   """
 
+  alias Lemieux.Conversation.Messages
   alias Lemieux.ID.Shorthand
   alias Lemieux.Transcript
 
@@ -86,34 +87,13 @@ defmodule Lemieux.Conversation.Export do
   defp section(_entry), do: []
 
   defp call(%{"name" => name} = call) do
-    case arguments(Map.get(call, "arguments")) do
+    case Messages.tool_argument(call["arguments"], @max_argument_chars) do
       "" -> "- **#{name}**"
-      arguments -> "- **#{name}** `#{arguments}`"
+      arguments -> "- **#{name}** `#{String.replace(arguments, "`", "'")}`"
     end
   end
 
   defp call(_call), do: "- a tool call"
-
-  # The argument a person would recognise the call by: a command, a path, a
-  # pattern. The whole map would be a wall of JSON for an `edit`.
-  defp arguments(%{} = arguments) do
-    arguments
-    |> Map.values()
-    |> Enum.find(&is_binary/1)
-    |> case do
-      nil ->
-        ""
-
-      value ->
-        value
-        |> String.split("\n", parts: 2)
-        |> List.first()
-        |> String.slice(0, @max_argument_chars)
-        |> String.replace("`", "'")
-    end
-  end
-
-  defp arguments(_arguments), do: ""
 
   defp result(payload) do
     name = payload["name"] || "tool"

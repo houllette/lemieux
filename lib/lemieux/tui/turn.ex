@@ -235,12 +235,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec compact_number(non_neg_integer()) :: String.t()
-    def compact_number(amount) when amount < 1_000, do: Integer.to_string(amount)
-
-    def compact_number(amount) when amount < 1_000_000,
-      do: :erlang.float_to_binary(amount / 1_000, decimals: 1) <> "k"
-
-    def compact_number(amount),
-      do: :erlang.float_to_binary(amount / 1_000_000, decimals: 1) <> "m"
+    defdelegate compact_number(amount), to: Lemieux.Conversation.Accounting, as: :tokens
   end
 end
