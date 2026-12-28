@@ -12,6 +12,8 @@ defmodule Lemieux.CLI.Plugins do
   they are, and it says where.
   """
 
+  import Lemieux.CLI.Errors, only: [fail: 1]
+
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Options
   alias Lemieux.Extensions.Workspace.Plugin
@@ -60,9 +62,6 @@ defmodule Lemieux.CLI.Plugins do
     do:
       String.match?(source, ~r{^(https?://|ssh://|git@|file://)}) or
         String.ends_with?(source, ".git")
-
-  defp clone(_url, %Options{host: %{state_dir: nil}}, _opts),
-    do: {:error, "cloning a plugin needs a state directory; --config none has none"}
 
   defp clone(url, %Options{host: %{state_dir: dir}}, opts) do
     name = url |> String.trim_trailing("/") |> Path.basename(".git")
@@ -142,10 +141,5 @@ defmodule Lemieux.CLI.Plugins do
       nil -> {:error, "saving a plugin needs a config file; --config none has none"}
       path -> {:ok, path}
     end
-  end
-
-  defp fail(message) do
-    IO.puts(:stderr, "lmx: #{message}")
-    {:error, 1}
   end
 end

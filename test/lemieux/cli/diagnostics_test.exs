@@ -43,6 +43,20 @@ defmodule Lemieux.CLI.DiagnosticsTest do
     refute output =~ "gateway.example"
   end
 
+  test "explain leaves Vertex OAuth to request time", %{tmp_dir: dir} do
+    output =
+      capture_io(fn ->
+        args =
+          ~w(explain --config none --model google_vertex:gemini-2.5-flash --no-project-mcp --no-delegate)
+
+        assert :ok = CLI.run(args, cwd: dir, provider: Provider.new())
+      end)
+
+    diagnostics = JSON.decode!(output)["diagnostics"]
+    assert diagnostics["credentials"] == %{"status" => "not_required"}
+    assert diagnostics["provider_access"]["access"]["credential_status"] == "not_required"
+  end
+
   test "project MCP is explained without launching its command", %{tmp_dir: dir} do
     File.mkdir_p!(Path.join(dir, ".git"))
     path = Path.join(dir, ".mcp.json")

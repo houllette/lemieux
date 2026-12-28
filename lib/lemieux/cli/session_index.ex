@@ -47,6 +47,7 @@ defmodule Lemieux.CLI.SessionIndex do
 
   alias Lemieux.CLI.Errors
   alias Lemieux.CLI.Options
+  alias Lemieux.CLI.PrivateFile
   alias Lemieux.CLI.SessionSummary
   alias Lemieux.Entry
   alias Lemieux.ID.Shorthand
@@ -190,8 +191,6 @@ defmodule Lemieux.CLI.SessionIndex do
     |> Enum.reduce_while({:ok, [], current, changed?}, &visit(walk, &1, &2))
   end
 
-  # One transcript, newest first, until the limit is reached: served from the
-  # index when unchanged, read and re-indexed when not.
   defp visit(%{limit: limit}, _stamped, {:ok, found, _index, _changed?} = acc)
        when is_integer(limit) and length(found) >= limit,
        do: {:halt, acc}
@@ -403,17 +402,8 @@ defmodule Lemieux.CLI.SessionIndex do
   # person cannot write, leaves the index as it was and the picker correct.
   defp write_index(dir, sessions) do
     path = Path.join(dir, @index_file)
-    temporary = path <> "." <> Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false)
     document = JSON.encode!(%{"version" => @index_version, "sessions" => sessions})
-
-    try do
-      with :ok <- File.write(temporary, document, [:exclusive]),
-           :ok <- File.chmod(temporary, 0o600) do
-        File.rename(temporary, path)
-      end
-    after
-      File.rm(temporary)
-    end
+    PrivateFile.replace(path, document)
   end
 
   # --- Reading one transcript ---------------------------------------------------

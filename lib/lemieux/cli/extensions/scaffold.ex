@@ -69,8 +69,7 @@ defmodule Lemieux.CLI.Extensions.Scaffold do
   def module_name(name) when is_binary(name) do
     camel = name |> String.replace("-", "_") |> Macro.camelize()
 
-    # A module name starts with a capital letter; a name may start with a
-    # digit or an underscore, which camel-casing leaves where it was.
+    # Camelization can leave a leading digit or an empty name.
     if Regex.match?(~r/^[A-Z]/, camel), do: camel <> "Extension", else: "Ext" <> camel
   end
 

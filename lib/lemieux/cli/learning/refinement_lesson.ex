@@ -1,8 +1,9 @@
 defmodule Lemieux.CLI.Learning.RefinementLesson do
   @moduledoc false
+
+  alias Lemieux.CLI.Learning.LessonBundle
   alias Lemieux.Contract
   alias Lemieux.Evidence.ArtifactReference
-  alias Lemieux.Learning.Experience.Bundle
   alias Lemieux.Learning.Experience.Lesson
   alias Lemieux.Learning.Promotion
   alias Lemieux.Learning.Refinement
@@ -39,37 +40,13 @@ defmodule Lemieux.CLI.Learning.RefinementLesson do
       )
 
     with {:ok, bundle} <-
-           Bundle.new(%{
-             "id" => "refinement-" <> receipt["sha256"],
-             "scope" => context.scope,
-             "plan" => %{
-               "id" => "refinement-retention/v1",
-               "sha256" => Contract.sha256("refinement-retention/v1"),
-               "scope" => context.scope
-             },
-             "seeds" => [],
-             "candidates" => [],
-             "evaluations" => [],
-             "exposures" => [],
-             "raw" => [
-               %{
-                 "id" => "contrast",
-                 "scope" => context.scope,
-                 "case_id" => task_id,
-                 "reference" => ArtifactReference.to_map(reference)
-               }
-             ],
-             "derived" => [
-               %{"id" => "finding", "scope" => context.scope, "source_references" => ["contrast"]}
-             ],
-             "artifacts" => [
-               %{
-                 "id" => "executable-profile-and-probes",
-                 "scope" => context.scope,
-                 "path" => "refinement.json",
-                 "reference" => ArtifactReference.to_map(reference)
-               }
-             ]
+           LessonBundle.new(reference, task_id, %{
+             id: "refinement-" <> receipt["sha256"],
+             plan: "refinement-retention/v1",
+             raw: "contrast",
+             finding: "finding",
+             artifact: "executable-profile-and-probes",
+             path: "refinement.json"
            }) do
       {applicability, mechanism} = description(receipt, opts[:applicability])
 

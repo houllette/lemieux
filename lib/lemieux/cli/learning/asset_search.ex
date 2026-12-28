@@ -222,13 +222,7 @@ defmodule Lemieux.CLI.Learning.AssetSearch do
   defp evaluate_all(reviewed, proposal, reviews, opts) do
     with {:ok, control} <- probes([], opts),
          {:ok, candidates} <- candidates(reviewed, opts) do
-      supported =
-        Enum.filter(
-          candidates,
-          &Support.supported?(control, &1.evaluations, true, opts[:support_policy])
-        )
-
-      selected = Enum.map(supported, & &1.item)
+      selected = supported_items(candidates, control, opts)
       select_composition(selected, control, candidates, proposal, reviews, opts)
     end
   end
@@ -237,21 +231,15 @@ defmodule Lemieux.CLI.Learning.AssetSearch do
     with {:ok, candidates} <- candidates(reviewed, opts),
          viable = Enum.filter(candidates, &(not Map.has_key?(&1, :rejection))),
          {:ok, control} <- selective_control(viable, opts) do
-      supported =
-        Enum.filter(
-          viable,
-          &Support.supported?(control, &1.evaluations, true, opts[:support_policy])
-        )
-
-      select_composition(
-        Enum.map(supported, & &1.item),
-        control,
-        candidates,
-        proposal,
-        reviews,
-        opts
-      )
+      selected = supported_items(viable, control, opts)
+      select_composition(selected, control, candidates, proposal, reviews, opts)
     end
+  end
+
+  defp supported_items(candidates, control, opts) do
+    for candidate <- candidates,
+        Support.supported?(control, candidate.evaluations, true, opts[:support_policy]),
+        do: candidate.item
   end
 
   defp selective_control([], _opts), do: {:ok, []}
@@ -400,9 +388,8 @@ defmodule Lemieux.CLI.Learning.AssetSearch do
   end
 
   defp review(attrs, record, context, opts) do
-    Enum.reduce_while(attrs, {:ok, [], []}, fn attrs, {:ok, accepted, receipts} ->
-      kind = if is_map(attrs), do: attrs["kind"]
-
+    Enum.reduce_while(attrs, {:ok, [], []}, fn %{"kind" => kind} = attrs,
+                                               {:ok, accepted, receipts} ->
       case review_candidate(attrs, receipts, record, context, opts) do
         {:ok, item, receipt} ->
           {:cont,
@@ -416,16 +403,13 @@ defmodule Lemieux.CLI.Learning.AssetSearch do
   end
 
   defp review_candidate(attrs, receipts, record, context, opts) do
-    kind = if is_map(attrs), do: attrs["kind"]
-
-    if Enum.any?(receipts, &(&1["submitted_kind"] == kind)),
+    if Enum.any?(receipts, &(&1["submitted_kind"] == attrs["kind"])),
       do: {:ok, nil, rejected(attrs, "duplicate_asset_kind")},
       else: review_one(attrs, record, context, opts)
   end
 
   defp review_one(attrs, record, context, opts) do
-    with true <- search_surface?(attrs),
-         {:ok, version} <- Asset.new(attrs, context),
+    with {:ok, version} <- Asset.new(attrs, context),
          {:ok, _skill} <- Asset.materialize(version, Path.join(opts[:cwd], version.id), context) do
       review_model(version, attrs, record, opts)
     else

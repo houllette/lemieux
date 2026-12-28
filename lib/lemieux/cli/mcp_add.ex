@@ -27,7 +27,7 @@ defmodule Lemieux.CLI.MCPAdd do
          :ok <- duplicate(scope, path, server["name"], parsed[:replace]),
          {saved, secrets} = MCPForm.withheld(server),
          :ok <- save(scope, path, saved) do
-      IO.puts("Saved MCP server #{server["name"]} (#{scope}) to #{shown(path)}.")
+      IO.puts("Saved MCP server #{server["name"]} (#{scope}) to #{Sanitize.visible(path)}.")
 
       if secrets != [],
         do:
@@ -45,7 +45,7 @@ defmodule Lemieux.CLI.MCPAdd do
       finish_setup(server, parsed, options, cwd, opts, secrets)
     else
       {:error, message} ->
-        IO.puts(:stderr, "lmx: #{shown(message)}")
+        IO.puts(:stderr, "lmx: #{Sanitize.visible(message)}")
         {:error, 1}
     end
   end
@@ -117,7 +117,7 @@ defmodule Lemieux.CLI.MCPAdd do
 
     IO.puts(
       :stderr,
-      "lmx: Configuration saved; #{server["name"]} connection failed: #{shown(message)}. Retry with /mcp, select #{server["name"]}, press r."
+      "lmx: Configuration saved; #{server["name"]} connection failed: #{Sanitize.visible(message)}. Retry with /mcp, select #{server["name"]}, press r."
     )
 
     {:error, 1}
@@ -217,5 +217,4 @@ defmodule Lemieux.CLI.MCPAdd do
 
   defp save("local", path, server), do: MCPConfig.put_server(path, server)
   defp save("global", path, server), do: Config.put_mcp_server(path, server)
-  defp shown(text), do: Sanitize.visible(text)
 end

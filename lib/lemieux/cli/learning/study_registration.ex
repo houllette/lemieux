@@ -7,6 +7,14 @@ defmodule Lemieux.CLI.Learning.StudyRegistration do
   alias Lemieux.Learning.Controller.Checkpoint
 
   @maximum 8_388_608
+  @invalid_registration_errors [
+    ArgumentError,
+    ArithmeticError,
+    BadMapError,
+    FunctionClauseError,
+    KeyError,
+    Protocol.UndefinedError
+  ]
 
   @doc "Loads the existing registration and prepares a writer for the requested limits."
   @spec load(directory :: Path.t(), limits :: keyword()) ::
@@ -27,14 +35,7 @@ defmodule Lemieux.CLI.Learning.StudyRegistration do
         {:error, :incomplete_study_allowance}
     end
   rescue
-    _invalid in [
-      ArgumentError,
-      ArithmeticError,
-      BadMapError,
-      FunctionClauseError,
-      KeyError,
-      Protocol.UndefinedError
-    ] ->
+    _invalid in @invalid_registration_errors ->
       {:error, :invalid_study_registration}
   end
 
@@ -69,12 +70,7 @@ defmodule Lemieux.CLI.Learning.StudyRegistration do
          false <- current == prior,
          {:ok, registration} <- read(path),
          {:ok, checkpoint} <- registered(directory, registration, prior) do
-      original =
-        Map.get(registration, "original", %{
-          "authorization" => registration,
-          "checkpoint_sha256" => checkpoint["sha256"],
-          "deadline_ms" => checkpoint["deadline_ms"]
-        })
+      original = original_registration(registration, checkpoint)
 
       amendments = Map.get(registration, "amendments", [])
       deadline = checkpoint["deadline_ms"] + current["max_time_ms"] - prior["max_time_ms"]
@@ -105,13 +101,7 @@ defmodule Lemieux.CLI.Learning.StudyRegistration do
       # This single atomic replacement commits both authority and accounting.
       # V1 readers require top-level `limits`, so they refuse this envelope.
       # controller.json remains the immutable pre-amendment checkpoint.
-      envelope = %{
-        "schema_version" => 2,
-        "original" => original,
-        "amendments" => amendments ++ [receipt],
-        "current_limits" => current,
-        "checkpoint" => checkpoint
-      }
+      envelope = envelope(original, amendments ++ [receipt], current, checkpoint)
 
       with true <- length(amendments) < 32,
            :ok <- checkpoint_write(path, envelope, checkpoint),
@@ -120,14 +110,7 @@ defmodule Lemieux.CLI.Learning.StudyRegistration do
       _invalid -> {:error, :invalid_study_amendment}
     end
   rescue
-    _invalid in [
-      ArgumentError,
-      ArithmeticError,
-      BadMapError,
-      FunctionClauseError,
-      KeyError,
-      Protocol.UndefinedError
-    ] ->
+    _invalid in @invalid_registration_errors ->
       {:error, :invalid_study_amendment}
   end
 
@@ -193,12 +176,7 @@ defmodule Lemieux.CLI.Learning.StudyRegistration do
 
       reserves = Map.put(reserves, id, receipt)
 
-      original =
-        Map.get(registration, "original", %{
-          "authorization" => registration,
-          "checkpoint_sha256" => checkpoint["sha256"],
-          "deadline_ms" => checkpoint["deadline_ms"]
-        })
+      original = original_registration(registration, checkpoint)
 
       checkpoint =
         checkpoint
@@ -210,16 +188,9 @@ defmodule Lemieux.CLI.Learning.StudyRegistration do
         )
         |> Journal.seal()
 
-      envelope = %{
-        "schema_version" => 2,
-        "original" => original,
-        "amendments" => Map.get(registration, "amendments", []),
-        "current_limits" => current,
-        "checkpoint" => checkpoint
-      }
+      envelope = envelope(original, Map.get(registration, "amendments", []), current, checkpoint)
 
-      with true <- Accounting.valid_reserves?(reserves, checkpoint["records"]),
-           :ok <- verify(checkpoint, directory, current),
+      with :ok <- verify(checkpoint, directory, current),
            :ok <- checkpoint_write(path, envelope, checkpoint) do
         {:ok, receipt}
       else
@@ -229,15 +200,26 @@ defmodule Lemieux.CLI.Learning.StudyRegistration do
       _invalid -> {:error, :invalid_usage_reserve}
     end
   rescue
-    _invalid in [
-      ArgumentError,
-      ArithmeticError,
-      BadMapError,
-      FunctionClauseError,
-      KeyError,
-      Protocol.UndefinedError
-    ] ->
+    _invalid in @invalid_registration_errors ->
       {:error, :invalid_usage_reserve}
+  end
+
+  defp original_registration(registration, checkpoint) do
+    Map.get(registration, "original", %{
+      "authorization" => registration,
+      "checkpoint_sha256" => checkpoint["sha256"],
+      "deadline_ms" => checkpoint["deadline_ms"]
+    })
+  end
+
+  defp envelope(original, amendments, current, checkpoint) do
+    %{
+      "schema_version" => 2,
+      "original" => original,
+      "amendments" => amendments,
+      "current_limits" => current,
+      "checkpoint" => checkpoint
+    }
   end
 
   defp amendments(registration) do

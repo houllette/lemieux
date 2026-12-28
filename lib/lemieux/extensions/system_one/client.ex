@@ -207,7 +207,9 @@ defmodule Lemieux.Extensions.SystemOne.Client do
   # Allow a prefix before /v1/systemone for per-account endpoints.
   # Credentials, a query or a fragment in the URL are refused: they would be
   # sent on the wire or silently dropped.
-  defp valid_base_url?(url) do
+  @doc false
+  @spec valid_base_url?(url :: term()) :: boolean()
+  def valid_base_url?(url) when is_binary(url) do
     case URI.new(String.trim(url)) do
       {:ok, %URI{scheme: scheme, host: host, userinfo: nil, query: nil, fragment: nil}}
       when scheme in ["http", "https"] and is_binary(host) and host != "" ->
@@ -217,6 +219,8 @@ defmodule Lemieux.Extensions.SystemOne.Client do
         false
     end
   end
+
+  def valid_base_url?(_url), do: false
 
   @doc false
   @spec validate_provider!(provider :: term()) :: :ok

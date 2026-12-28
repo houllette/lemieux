@@ -20,6 +20,8 @@ defmodule Lemieux.CLI.History do
   JSON, whose text is exact.
   """
 
+  import Lemieux.CLI.Errors, only: [fail: 1]
+
   alias Lemieux.CLI
   alias Lemieux.CLI.Errors
   alias Lemieux.CLI.Options
@@ -83,8 +85,9 @@ defmodule Lemieux.CLI.History do
   # the id, or the shorthand the picker showed them. Resolving here rather
   # than in `session_id/3` keeps the store, which the resolution needs, out of
   # argument parsing.
+  # Use the same store as lmx run so lmx log finds its transcript by default.
   defp read(options, reference, opts) do
-    store = store(options, opts)
+    store = Runtime.store(options, opts)
 
     with {:ok, id} <- Shorthand.resolve(store, reference),
          {:ok, entries} <- Store.read(store, id) do
@@ -95,9 +98,9 @@ defmodule Lemieux.CLI.History do
   end
 
   defp do_fork(options, reference, opts) do
-    store = store(options, opts)
+    store = Runtime.store(options, opts)
 
-    with {:ok, selector} <- fork_selector(options),
+    with {:ok, selector} <- fork_point(options.at),
          {:ok, id} <- Shorthand.resolve(store, reference),
          {:ok, forked} <- Transcript.fork(store, id, selector, unsafe: options.unsafe) do
       {:ok, forked}
@@ -116,10 +119,6 @@ defmodule Lemieux.CLI.History do
       {:error, message} -> fail(message)
     end
   end
-
-  # The same store the agent commands build, so `lmx log` reads what `lmx run`
-  # just wrote without being told where.
-  defp store(options, opts), do: Runtime.store(options, opts)
 
   defp session_id([], command, opts),
     do: fail("#{command} needs a session id: #{CLI.program(opts)} #{command} SESSION")
@@ -144,8 +143,6 @@ defmodule Lemieux.CLI.History do
     end
   end
 
-  defp fork_selector(%{at: at}), do: fork_point(at)
-
   defp fork_point(%{seq: seq}) when is_integer(seq) and seq >= 0, do: {:ok, {:seq, seq}}
   defp fork_point(%{seq: seq}) when is_integer(seq), do: fail("--at-seq must be non-negative")
   defp fork_point(%{turn: turn}) when is_integer(turn) and turn > 0, do: {:ok, {:turn, turn}}
@@ -163,7 +160,6 @@ defmodule Lemieux.CLI.History do
     |> Map.get("content", [])
     |> Enum.each(fn
       %{"type" => "text", "text" => text} -> say(log, "agent", text)
-      %{"type" => "thinking"} -> :ok
       _other -> :ok
     end)
 
@@ -356,10 +352,4 @@ defmodule Lemieux.CLI.History do
     do: Errors.describe(reason)
 
   defp describe(reason, id, _opts), do: "could not read session #{id}: #{inspect(reason)}"
-
-  defp fail(message) do
-    IO.puts(:stderr, "lmx: #{message}")
-
-    {:error, 1}
-  end
 end

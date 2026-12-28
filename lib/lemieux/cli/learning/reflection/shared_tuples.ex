@@ -13,6 +13,8 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedTuples do
   original digest and canonical re-encoding reject amplification, altered or
   injected dictionaries and ambiguous escapes. References convey data only.
   """
+  alias Lemieux.CLI.Learning.Reflection.BoundedJSON
+  alias Lemieux.CLI.Learning.Reflection.CitationIndex
   alias Lemieux.CLI.Learning.Reflection.SharedValues
   alias Lemieux.Contract
 
@@ -104,7 +106,11 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedTuples do
   @doc "Indexes actual tuple containers and shared text bodies without expanding their references."
   @spec citation_index(record :: map()) :: [map()]
   def citation_index(record) do
-    entries = walk(Map.take(record, ~w(record value_table observation_table)), "", record)
+    entries =
+      CitationIndex.entries(
+        Map.take(record, ~w(record value_table observation_table)),
+        &shape(&1, record)
+      )
 
     texts =
       Enum.flat_map(~w(text_table line_table), fn name ->
@@ -117,23 +123,6 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedTuples do
 
     Enum.uniq_by(entries ++ texts, & &1["pointer"])
   end
-
-  defp walk(value, prefix, record) when is_map(value) or is_list(value) do
-    entry = indexed(shape(value, record), prefix)
-
-    children =
-      if is_map(value),
-        do: Map.to_list(value),
-        else: Enum.with_index(value) |> Enum.map(fn {child, n} -> {to_string(n), child} end)
-
-    entry ++
-      Enum.flat_map(children, fn {key, child} ->
-        escaped = key |> String.replace("~", "~0") |> String.replace("/", "~1")
-        walk(child, prefix <> "/" <> escaped, record)
-      end)
-  end
-
-  defp walk(_value, _prefix, _record), do: []
 
   defp shape([-2, n], record) when is_integer(n) and n >= 0,
     do: row_shape(Enum.at(record["value_table"], n), record)
@@ -151,14 +140,6 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedTuples do
   end
 
   defp row_shape(value, _record), do: value
-
-  defp indexed(%{"type" => type, "id" => id} = value, prefix)
-       when is_binary(type) and is_binary(id),
-       do: [
-         %{"pointer" => prefix, "type" => type, "entry_id" => id, "original_seq" => value["seq"]}
-       ]
-
-  defp indexed(_value, _prefix), do: []
 
   defp table(nil), do: []
 
@@ -289,19 +270,19 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedTuples do
   defp decode([-7, n], _lines) when n in 0..100_000, do: sized(%{"$observation" => "o#{n}"})
 
   defp decode([-3, n | items], lines) when n in 0..100_000 do
-    with {:ok, values, _size} <- decode_list(items, lines),
+    with {:ok, values, _size} <- literal(items, lines),
          do: sized(%{"$row" => ["s#{n}" | values]})
   end
 
   defp decode([-4 | pieces], lines) do
-    with {:ok, values, _size} <- decode_list(pieces, lines), do: sized(%{"$join" => values})
+    with {:ok, values, _size} <- literal(pieces, lines), do: sized(%{"$join" => values})
   end
 
   defp decode([-5, pairs], lines) when is_list(pairs) do
-    with {:ok, values, _size} <- decode_list(pairs, lines), do: sized(%{"$object" => values})
+    with {:ok, values, _size} <- literal(pairs, lines), do: sized(%{"$object" => values})
   end
 
-  defp decode([-6, items], lines) when is_list(items), do: decode_list(items, lines)
+  defp decode([-6, items], lines) when is_list(items), do: literal(items, lines)
 
   defp decode([-8, pieces], lines) when is_list(pieces) do
     case Enum.reduce_while(pieces, {:ok, [], 2}, &join_piece(&1, &2, lines)) do
@@ -311,45 +292,10 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedTuples do
   end
 
   defp decode([tag | _], _lines) when tag in -9..-1, do: {:error, :invalid_shared_tuples}
-  defp decode(value, lines) when is_list(value), do: decode_list(value, lines)
+  defp decode(value, lines), do: literal(value, lines)
 
-  defp decode(value, lines) when is_map(value) do
-    Enum.reduce_while(value, {:ok, %{}, 2 + max(0, map_size(value) - 1)}, fn {key, item},
-                                                                             {:ok, result, size} ->
-      with true <- is_binary(key),
-           {:ok, decoded, bytes} <- decode(item, lines),
-           total = size + byte_size(JSON.encode!(key)) + 1 + bytes,
-           true <- total <= @intermediate_limit do
-        {:cont, {:ok, Map.put(result, key, decoded), total}}
-      else
-        _invalid -> {:halt, {:error, :invalid_shared_tuples}}
-      end
-    end)
-  end
-
-  defp decode(value, _lines)
-       when is_binary(value) or is_number(value) or is_boolean(value) or is_nil(value),
-       do: sized(value)
-
-  defp decode(_value, _lines), do: {:error, :invalid_shared_tuples}
-
-  defp decode_list(items, lines) do
-    initial = {:ok, [], 2 + max(0, length(items) - 1)}
-
-    case Enum.reduce_while(items, initial, &decode_item(&1, &2, lines)) do
-      {:ok, values, size} -> {:ok, Enum.reverse(values), size}
-      error -> error
-    end
-  end
-
-  defp decode_item(item, {:ok, values, size}, lines) do
-    with {:ok, decoded, bytes} <- decode(item, lines),
-         true <- size + bytes <= @intermediate_limit do
-      {:cont, {:ok, [decoded | values], size + bytes}}
-    else
-      _invalid -> {:halt, {:error, :invalid_shared_tuples}}
-    end
-  end
+  defp literal(value, lines),
+    do: BoundedJSON.decode(value, @intermediate_limit, &decode(&1, lines))
 
   defp join_piece(piece, {:ok, pieces, size}, lines) do
     with {:ok, text} <- line_text(piece, lines),
@@ -372,10 +318,7 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedTuples do
 
   defp line_text(_invalid, _lines), do: {:error, :invalid_shared_tuples}
 
-  defp sized(value) do
-    size = byte_size(JSON.encode!(value))
-    if size <= @intermediate_limit, do: {:ok, value, size}, else: {:error, :invalid_shared_tuples}
-  end
+  defp sized(value), do: BoundedJSON.sized(value, @intermediate_limit)
 
   defp restore_base(restored, %{"base_encoding" => "plain_json"}), do: {:ok, restored["record"]}
 

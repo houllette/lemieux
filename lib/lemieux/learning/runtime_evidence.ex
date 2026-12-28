@@ -40,7 +40,9 @@ defmodule Lemieux.Learning.RuntimeEvidence do
   # Workspace paths intentionally differ between fresh leases. The immutable
   # code/configuration invariants above must not differ; each request still
   # binds its own full workspace qualification below.
-  defp authority(freeze) do
+  @doc "Projects the authority that must stay fixed across an evaluation."
+  @spec authority(freeze :: map()) :: map()
+  def authority(freeze) do
     freeze
     |> Map.drop(~w(sha256 system catalog generation))
     |> Map.update!("session_configuration", &Map.drop(&1, ~w(params reasoning_effort)))

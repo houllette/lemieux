@@ -1,10 +1,10 @@
 defmodule Lemieux.CLI.Learning.CapturedLesson do
   @moduledoc false
-  alias Lemieux.Contract
+
+  alias Lemieux.CLI.Learning.LessonBundle
   alias Lemieux.Evidence.ArtifactReference
   alias Lemieux.Extensions.Capture
   alias Lemieux.Extensions.Capture.Storage
-  alias Lemieux.Learning.Experience.Bundle
   alias Lemieux.Learning.Experience.Lesson
   alias Lemieux.Learning.Promotion
 
@@ -48,37 +48,13 @@ defmodule Lemieux.CLI.Learning.CapturedLesson do
     finding = "finding-" <> record["sha256"]
 
     with {:ok, bundle} <-
-           Bundle.new(%{
-             "id" => "capture-experience-" <> record["sha256"],
-             "scope" => context.scope,
-             "plan" => %{
-               "id" => "ordinary-capture/v1",
-               "sha256" => Contract.sha256("ordinary-capture/v1"),
-               "scope" => context.scope
-             },
-             "seeds" => [],
-             "candidates" => [],
-             "evaluations" => [],
-             "exposures" => [],
-             "raw" => [
-               %{
-                 "id" => raw,
-                 "scope" => context.scope,
-                 "case_id" => task_id,
-                 "reference" => ArtifactReference.to_map(reference)
-               }
-             ],
-             "derived" => [
-               %{"id" => finding, "scope" => context.scope, "source_references" => [raw]}
-             ],
-             "artifacts" => [
-               %{
-                 "id" => "capture-file-" <> record["sha256"],
-                 "scope" => context.scope,
-                 "path" => "capture.json",
-                 "reference" => ArtifactReference.to_map(reference)
-               }
-             ]
+           LessonBundle.new(reference, task_id, %{
+             id: "capture-experience-" <> record["sha256"],
+             plan: "ordinary-capture/v1",
+             raw: raw,
+             finding: finding,
+             artifact: "capture-file-" <> record["sha256"],
+             path: "capture.json"
            }) do
       Lesson.new(bundle, %{reference.sha256 => bytes}, %{
         "key" => record["id"],

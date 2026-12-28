@@ -899,8 +899,6 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
             | consumer:
                 Map.merge(experience.consumer, %{
                   "id" => "exposure-" <> Lemieux.ID.generate(),
-                  "consumer_role" => "proposer",
-                  "model" => editor_model(config),
                   "at" => DateTime.to_iso8601(DateTime.utc_now())
                 })
           },
@@ -954,7 +952,6 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
     artifacts = Map.put(context.artifacts, sha, bytes)
 
     context
-    |> Map.put(:artifacts, artifacts)
     |> Map.put(:candidates, [seed])
     |> Map.put(:evaluations, [evaluation])
     |> Map.put(:digest, Digest.build(plan, [evaluation], artifacts, DevelopmentPolicy.read(plan)))
@@ -1098,7 +1095,6 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
   defp retain_workspace(%{capture_workspace: true} = config, fixture, cwd, grade) do
     evidence = WorkspaceEvidence.capture(fixture.task.cwd, cwd)
     path = Path.join([config.root, "workspaces", Contract.sha256(cwd) <> ".json"])
-    :ok = File.mkdir_p(Path.dirname(path))
     :ok = Installation.write(path, evidence)
 
     Map.merge(grade, %{
@@ -1170,23 +1166,21 @@ defmodule Lemieux.CLI.Learning.QualificationHost do
     profile = result.refinement || %{}
     assets = result[:asset_search] || %{}
 
-    profile_records =
-      (profile["control"] || []) ++
-        (profile["composition"] || []) ++
-        Enum.flat_map(profile["candidates"] || [], & &1["evaluations"])
-
-    Enum.count(profile_records, &(&1["stop_reason"] == "max_turns")) +
+    Enum.count(probe_records(profile), &(&1["stop_reason"] == "max_turns")) +
       Enum.count(
         asset_probe_records(assets),
         &(get_in(&1, ["observation", "finish_reason"]) == ":max_turns")
       )
   end
 
+  defp probe_records(receipt) do
+    (receipt["control"] || []) ++
+      (receipt["composition"] || []) ++
+      Enum.flat_map(receipt["candidates"] || [], & &1["evaluations"])
+  end
+
   defp asset_probe_records(assets) do
-    records =
-      (assets["control"] || []) ++
-        (assets["composition"] || []) ++
-        Enum.flat_map(assets["candidates"] || [], & &1["evaluations"])
+    records = probe_records(assets)
 
     if get_in(assets, ["plan", "protocol", "id"]) == "reviewed_assets/v5",
       do: Enum.uniq_by(records, & &1["observation_sha256"]),

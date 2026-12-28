@@ -11,10 +11,8 @@ defmodule Lemieux.CLI.Explain do
   under a second, and no model request). It used to skip that step to send
   nothing at all, and so reported a fallback model with a missing key on
   exactly the machines where `lmx run` went on to answer with a local
-  model. The terminal UI chooses the same way, except behind `--base-url`
-  or an Ixway route: there `lmx run` keeps the configured model for the
-  gateway, while the terminal UI may still pick one, so this reports
-  `lmx run`'s.
+  model. Both commands and the terminal UI keep the configured model
+  behind `--base-url` or an Ixway route.
 
   A catalog that offers two tools under one name is an error here, not a
   line in the report: a session refuses to start with it (`Lemieux.Tool.
@@ -67,7 +65,6 @@ defmodule Lemieux.CLI.Explain do
   defp explain(options, opts, []) do
     with {:ok, opts} <- Runtime.with_routes(options, opts),
          {:ok, options, opts} <- ExtensionExperience.prepare(options, opts),
-         options = Runtime.project_mcp(options, opts),
          options = Run.resolve_model(options, opts),
          # The workspace `lmx run` would compose over, saved plugins included,
          # so the report describes the session a run would start.
@@ -123,8 +120,6 @@ defmodule Lemieux.CLI.Explain do
         |> then(&fail("the tool catalog #{&1}, so a session would refuse to start", opts))
     end
   end
-
-  defp catalog(_report, _opts), do: :ok
 
   defp duplicate(name, tools) do
     named = Enum.filter(tools, &(&1["name"] == name))

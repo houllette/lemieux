@@ -63,8 +63,7 @@ defmodule Lemieux.CLI.ACP.Sessions do
   @doc "Best-effort session cancellation that ignores already-exited processes."
   @spec cancel_safe(pid :: pid()) :: :ok
   def cancel_safe(pid) when is_pid(pid) do
-    _ = Session.cancel(pid)
-    :ok
+    Session.cancel(pid)
   catch
     :exit, _reason -> :ok
   end
@@ -132,13 +131,9 @@ defmodule Lemieux.CLI.ACP.Sessions do
           on_dead :: (map(), String.t() -> map())
         ) :: {:ok, map()} | {:dead, map()}
   def replay(state, id, emit_update, on_dead) do
-    case call(state, id, &Session.snapshot/1, on_dead) do
-      {:ok, snapshot, state} ->
-        Enum.each(snapshot.entries, &replay_entry(state, id, &1, emit_update))
-        {:ok, state}
-
-      {:dead, state} ->
-        {:dead, state}
+    with {:ok, snapshot, state} <- call(state, id, &Session.snapshot/1, on_dead) do
+      Enum.each(snapshot.entries, &replay_entry(state, id, &1, emit_update))
+      {:ok, state}
     end
   end
 
@@ -166,22 +161,16 @@ defmodule Lemieux.CLI.ACP.Sessions do
           on_dead :: (map(), String.t() -> map())
         ) :: {:ok, map()} | {:dead, map()}
   def resume_updates(state, id, emit_update, on_dead) do
-    case call(state, id, &Session.snapshot/1, on_dead) do
-      {:ok, snapshot, state} ->
-        entry = List.last(snapshot.entries)
-        emit_update.(state, id, %{"sessionUpdate" => "state_update", "state" => "idle"})
+    with {:ok, snapshot, state} <- call(state, id, &Session.snapshot/1, on_dead) do
+      entry = List.last(snapshot.entries)
+      emit_update.(state, id, %{"sessionUpdate" => "state_update", "state" => "idle"})
 
-        if entry do
-          emit_update.(state, id, %{
-            "sessionUpdate" => "session_info_update",
-            "updatedAt" => DateTime.to_iso8601(entry.at)
-          })
-        end
+      emit_update.(state, id, %{
+        "sessionUpdate" => "session_info_update",
+        "updatedAt" => DateTime.to_iso8601(entry.at)
+      })
 
-        {:ok, state}
-
-      {:dead, state} ->
-        {:dead, state}
+      {:ok, state}
     end
   end
 
@@ -342,8 +331,7 @@ defmodule Lemieux.CLI.ACP.Sessions do
   defp resume_workspace("session/new", _id, _cwd, _state), do: :ok
 
   defp resume_workspace(_method, id, cwd, state) when is_binary(id) do
-    with false <- Map.has_key?(state.sessions, id),
-         {:ok, entries} <- Store.read(Runtime.store(state.options, state.host), id),
+    with {:ok, entries} <- Store.read(Runtime.store(state.options, state.host), id),
          entry when not is_nil(entry) <- Enum.find(entries, &(&1.type == :session)),
          true <- entry.payload["cwd"] == cwd do
       :ok

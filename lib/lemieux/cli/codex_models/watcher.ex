@@ -139,10 +139,7 @@ defmodule Lemieux.CLI.CodexModels.Watcher do
   defp refresh(state) do
     case CodexModels.connection(state.options, state.opts) do
       {:ok, connection} ->
-        state =
-          if state.scope != connection.scope, do: reset(state, connection.scope), else: state
-
-        maybe_fetch(state, connection)
+        state |> reset(connection.scope) |> maybe_fetch(connection)
 
       :unconfigured ->
         state |> reset(nil) |> publish(nil)

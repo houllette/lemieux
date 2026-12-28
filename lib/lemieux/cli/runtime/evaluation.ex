@@ -354,22 +354,13 @@ defmodule Lemieux.CLI.Runtime.Evaluation do
     do: is_binary(text) and byte_size(text) in 1..16_384 and String.trim(text) != ""
 
   defp stable_authority(control, effective) do
-    changes = Harness.diff(authority_projection(control), authority_projection(effective))
+    changes =
+      Harness.diff(RuntimeEvidence.authority(control), RuntimeEvidence.authority(effective))
 
     if changes == %{},
       do: :ok,
       else: {:error, {:assembly_changed_during_preparation, Map.keys(changes)}}
   end
-
-  defp authority_projection(freeze) do
-    freeze
-    |> Map.drop(~w(sha256 system catalog generation))
-    |> Map.update!("session_configuration", &Map.drop(&1, ~w(params reasoning_effort)))
-    |> Map.update!("catalog_policy", &catalog_policy/1)
-  end
-
-  defp catalog_policy(policy), do: Map.update!(policy, "tools", &tool_visibility/1)
-  defp tool_visibility(tools), do: Enum.map(tools, &Map.take(&1, ~w(name enabled)))
 
   defp generation(generation) when is_map(generation) do
     if Enum.all?(generation, &valid_generation?/1),

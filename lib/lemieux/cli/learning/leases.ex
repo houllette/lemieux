@@ -63,7 +63,9 @@ defmodule Lemieux.CLI.Learning.Leases do
   defp digest(snapshot),
     do: snapshot |> :erlang.term_to_binary([:deterministic]) |> Contract.sha256()
 
-  defp remove(path) do
+  @doc "Removes a disposable lease directory, reporting any cleanup error."
+  @spec remove(path :: Path.t()) :: :ok | {:error, File.posix()}
+  def remove(path) do
     case File.rm_rf(path) do
       {:ok, _} -> :ok
       {:error, reason, _} -> {:error, reason}

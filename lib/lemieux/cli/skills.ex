@@ -200,8 +200,6 @@ defmodule Lemieux.CLI.Skills do
   defp source({kind, _where}) when is_atom(kind), do: Atom.to_string(kind)
   defp source(_other), do: "other"
 
-  # A repository's file relative to the repository, anything under the home
-  # directory with `~`, and the rest as it is.
   defp shown_path(%Skill{source: {:repository, _root}}, path, context),
     do: relative(path, context.root)
 

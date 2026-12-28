@@ -75,7 +75,6 @@ defmodule Lemieux.CLI.Jobs.Server do
          path: path,
          listener: listener,
          clients: %{},
-         manager: manager,
          manager_monitor: Process.monitor(manager),
          acceptor: acceptor
        }}

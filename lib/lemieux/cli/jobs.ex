@@ -211,7 +211,7 @@ defmodule Lemieux.CLI.Jobs do
            options = Run.resolve_model(options, current),
            {:ok, current} <- Runtime.with_routes(options, current),
            {:ok, current} <- Runtime.with_workspace(options, current),
-           {:ok, prepared} <- Runtime.prepare(Runtime.project_mcp(options, current), current) do
+           {:ok, prepared} <- Runtime.prepare(options, current) do
         options = Keyword.put_new(prepared.options, :expected_revision, {0, nil})
         {:ok, [{:harness, prepared.harness} | options]}
       end

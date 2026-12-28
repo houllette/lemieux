@@ -52,6 +52,8 @@ defmodule Lemieux.CLI.Logs do
   local user could read the transcripts inside (found in review, 2026-10).
   """
 
+  alias Lemieux.CLI.PrivateFile
+
   @file_handler :lmx_file
   @stderr_handler :lmx_stderr
   @max_bytes 1_048_576
@@ -136,10 +138,8 @@ defmodule Lemieux.CLI.Logs do
   @doc """
   Writes out what the log file's handler still holds.
 
-  The handler buffers, and `System.halt/1` — how every `lmx` command ends —
-  does not wait for it, so without this the lines just before an exit, the
-  ones most worth having, would be the ones lost. Answers `:ok` whether or
-  not a file is installed.
+  A caller that exits with `System.halt/1` loses any buffered lines.
+  Returns `:ok` even if no log file is installed.
   """
   @spec flush() :: :ok
   def flush do
@@ -198,7 +198,7 @@ defmodule Lemieux.CLI.Logs do
       path
       |> missing([])
       |> Enum.reduce_while(:ok, fn directory, :ok ->
-        case create_private(directory) do
+        case PrivateFile.mkdir(directory) do
           :ok -> {:cont, :ok}
           error -> {:halt, error}
         end
@@ -216,16 +216,6 @@ defmodule Lemieux.CLI.Logs do
     if parent == path or File.exists?(path),
       do: acc,
       else: missing(parent, [path | acc])
-  end
-
-  # Another lmx starting at the same moment may have made it first, and made
-  # it private too.
-  defp create_private(directory) do
-    case File.mkdir(directory) do
-      :ok -> File.chmod(directory, 0o700)
-      {:error, :eexist} -> :ok
-      error -> error
-    end
   end
 
   defp non_empty(value) when value in [nil, ""], do: nil

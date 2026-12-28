@@ -9,6 +9,8 @@ defmodule Lemieux.CLI.Feedback do
   it about.
   """
 
+  import Lemieux.CLI.Errors, only: [fail: 1]
+
   alias Lemieux.CLI.BugReport
   alias Lemieux.CLI.Learning.Container
   alias Lemieux.CLI.Options
@@ -91,7 +93,7 @@ defmodule Lemieux.CLI.Feedback do
   # first, which is what makes a mined or unclassified record eligible; the draft
   # stays a draft until `lmx corpus promote` moves it, after review.
   defp draft_case(argv, opts) do
-    with {:ok, parsed, [id]} <- parse_draft(argv),
+    with {:ok, parsed, [id]} <- parse(argv, @draft_switches),
          {:ok, source} <- required(parsed, :source),
          {:ok, output} <- required(parsed, :output),
          {:ok, prompt} <- required(parsed, :prompt),
@@ -142,13 +144,6 @@ defmodule Lemieux.CLI.Feedback do
 
       _incomplete ->
         {:error, :incomplete_selection}
-    end
-  end
-
-  defp parse_draft(argv) do
-    case OptionParser.parse(argv, strict: @draft_switches) do
-      {parsed, rest, []} -> {:ok, parsed, rest}
-      {_parsed, _rest, [{flag, _value} | _]} -> {:error, {:invalid_option, flag}}
     end
   end
 
@@ -207,9 +202,7 @@ defmodule Lemieux.CLI.Feedback do
   def capture(submission, opts \\ []) when is_map(submission) and is_list(opts) do
     store = Keyword.get_lazy(opts, :feedback_store, fn -> feedback_store([], opts) end)
 
-    # Both revisions are appended, in order. The ledger is append-only and refuses a
-    # first line that is not revision one, and that rule is worth keeping: the first
-    # line is what the person actually said, and the second is what was made of it.
+    # The append-only ledger requires raw feedback before any interpretation.
     with {:ok, captured} <- record(submission, opts),
          :ok <- FeedbackStore.append(store, captured),
          {:ok, feedback} <- asked(captured, submission, opts),
@@ -262,8 +255,8 @@ defmodule Lemieux.CLI.Feedback do
          {:ok, scope} <- scope(parsed[:scope]),
          {:ok, raw_text} <- raw_text(parsed[:text]),
          transcript_store = transcript_store(parsed, opts),
-         {:ok, session_id} <- resolve(transcript_store, reference),
-         {:ok, entries} <- read(transcript_store, session_id),
+         {:ok, session_id} <- Shorthand.resolve(transcript_store, reference),
+         {:ok, entries} <- Store.read(transcript_store, session_id),
          {:ok, entry} <- select_entry(entries, parsed[:entry]),
          submission = %{
            text: raw_text,
@@ -300,8 +293,8 @@ defmodule Lemieux.CLI.Feedback do
   defp mine_session(parsed, rest, opts) do
     with {:ok, reference} <- session_reference(rest),
          transcript_store = transcript_store(parsed, opts),
-         {:ok, session_id} <- resolve(transcript_store, reference),
-         {:ok, entries} <- read(transcript_store, session_id),
+         {:ok, session_id} <- Shorthand.resolve(transcript_store, reference),
+         {:ok, entries} <- Store.read(transcript_store, session_id),
          {:ok, entry} <- select_entry(entries, nil),
          {:ok, provider, model} <- connection(parsed, opts),
          {:ok, opportunities, observation} <-
@@ -316,11 +309,7 @@ defmodule Lemieux.CLI.Feedback do
          {:ok, ids} <-
            Opportunities.record(
              opportunities,
-             %{
-               "tenant_id" => Keyword.get(opts, :tenant_id, "local"),
-               "project_id" => Keyword.get(opts, :project_id, File.cwd!()),
-               "session_id" => session_id
-             },
+             provenance(session_id, opts),
              feedback_store(parsed, opts),
              model: model,
              fallback_entry_id: entry.id,
@@ -339,19 +328,9 @@ defmodule Lemieux.CLI.Feedback do
     end
   end
 
-  # `--max-tokens` and `--reasoning-effort` reach the reflection session directly.
-  # The reflection is one tool-less request whose whole job is to emit a JSON
-  # array, and a reasoning model spends its output budget thinking first — so the
-  # module default is generous, and these raise it further for a long transcript.
-  # Absent options are not passed, so that default stands.
-  defp mine_tuning(parsed) do
-    Enum.reduce([:max_tokens, :reasoning_effort, :timeout_ms], [], fn key, acc ->
-      case Keyword.fetch(parsed, key) do
-        {:ok, value} -> [{key, value} | acc]
-        :error -> acc
-      end
-    end)
-  end
+  # Omit absent switches so Opportunities.mine/2 keeps its defaults.
+  defp mine_tuning(parsed),
+    do: Keyword.take(parsed, [:max_tokens, :reasoning_effort, :timeout_ms])
 
   # The mining connection is the ordinary CLI provider so routing, keys and
   # `--model` behave as they do everywhere else; tests inject `:provider`.
@@ -369,8 +348,8 @@ defmodule Lemieux.CLI.Feedback do
     end
   end
 
-  defp parse(argv) do
-    case OptionParser.parse(argv, strict: @switches) do
+  defp parse(argv, switches \\ @switches) do
+    case OptionParser.parse(argv, strict: switches) do
       {parsed, rest, []} -> {:ok, parsed, rest}
       {_parsed, _rest, [{flag, _value} | _]} -> {:error, {:invalid_option, flag}}
     end
@@ -399,10 +378,6 @@ defmodule Lemieux.CLI.Feedback do
   end
 
   defp raw_text(_value), do: {:error, :feedback_required}
-
-  defp resolve(store, reference), do: Shorthand.resolve(store, reference)
-
-  defp read(store, session_id), do: Store.read(store, session_id)
 
   defp select_entry([], _requested), do: {:error, :empty_session}
   defp select_entry(entries, nil), do: {:ok, List.last(entries)}
@@ -455,17 +430,11 @@ defmodule Lemieux.CLI.Feedback do
         {:error, :not_found} -> nil
       end
 
-    provenance = %{
-      "tenant_id" => Keyword.get(opts, :tenant_id, "local"),
-      "project_id" => Keyword.get(opts, :project_id, File.cwd!()),
-      "session_id" => session_id
-    }
-
     fallback = entries |> List.last() |> then(&(&1 && &1.id))
 
     answer
     |> Opportunities.parse()
-    |> Opportunities.record(provenance, feedback_store([], opts),
+    |> Opportunities.record(provenance(session_id, opts), feedback_store([], opts),
       model: Map.get(snapshot, :model, "unknown"),
       fallback_entry_id: fallback,
       source_entries: entries,
@@ -484,6 +453,14 @@ defmodule Lemieux.CLI.Feedback do
   """
   @spec store(opts :: keyword()) :: FeedbackStore.t()
   def store(opts \\ []) when is_list(opts), do: feedback_store([], opts)
+
+  defp provenance(session_id, opts) do
+    %{
+      "tenant_id" => Keyword.get(opts, :tenant_id, "local"),
+      "project_id" => Keyword.get(opts, :project_id, File.cwd!()),
+      "session_id" => session_id
+    }
+  end
 
   defp feedback_store(parsed, opts) do
     Keyword.get_lazy(opts, :feedback_store, fn ->
@@ -519,9 +496,4 @@ defmodule Lemieux.CLI.Feedback do
   defp describe({:missing_option, key}), do: "draft-case needs --#{key}"
   defp describe({:invalid_class, class}), do: "unknown verifiability class #{inspect(class)}"
   defp describe(reason), do: "could not capture feedback: #{inspect(reason)}"
-
-  defp fail(message) do
-    IO.puts(:stderr, "lmx: #{message}")
-    {:error, 1}
-  end
 end

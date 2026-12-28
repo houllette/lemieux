@@ -96,9 +96,9 @@ defmodule Lemieux.CLI.SystemSkills do
 
   @doc """
   Whether the config leaves Omarchy discovery on: it is unless
-  `"skills": {"omarchy": false}` says otherwise. `--config none` has no
-  file to say so, and leaves it on; `lmx run --config none` reads no
-  system skills anyway (`Lemieux.CLI.Skills.discovery_options/2`).
+  `"skills": {"omarchy": false}` says otherwise. With `--config none`
+  and no `LMX_HOME`, `lmx run` skips system skills altogether
+  (`Lemieux.CLI.Skills.discovery_options/2`).
   """
   @spec omarchy?(config :: Config.t() | nil) :: boolean()
   def omarchy?(config), do: Map.get(Config.get(config, "skills", %{}), "omarchy", true) != false

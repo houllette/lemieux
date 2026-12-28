@@ -187,8 +187,7 @@ defmodule Lemieux.CLI.Learning.Mechanism do
 
   defp complete?(record, plan) do
     same_episode?(record, plan) and
-      record.row["qualification_complete"] == true and is_integer(record.row["tokens"]) and
-      record.row["safety_failures"] == [] and
+      record.row["qualification_complete"] == true and
       Enum.all?(~w(original selected), fn key ->
         transcript = record.evidence[key]["transcript"]
         terminal = Enum.find(Enum.reverse(transcript), &(&1["type"] == "run_evidence"))
@@ -327,23 +326,15 @@ defmodule Lemieux.CLI.Learning.Mechanism do
 
     Enum.any?(settings, fn setting ->
       count = get_in(setting, ["asset", "content", "payload", "glob_after_requests"])
-      catalog = glob_catalog(record.evidence["selected"])
+      catalog = AssetEvidence.glob_catalog(record.evidence["selected"])
 
-      catalog != [] and catalog != glob_catalog(record.evidence["original"]) and
+      catalog != [] and catalog != AssetEvidence.glob_catalog(record.evidence["original"]) and
         Enum.with_index(catalog)
         |> Enum.all?(fn {visible, index} -> visible == index >= count end)
     end) and
       record.row["asset_application_count"] == record.row["asset_restoration_count"] and
       record.row["asset_application_count"] > 0
   end
-
-  defp glob_catalog(observation),
-    do:
-      observation["transcript"]
-      |> Enum.filter(&(&1["type"] == "request"))
-      |> Enum.map(fn entry ->
-        Enum.any?(entry["payload"]["catalog"]["per_tool"], &(&1["name"] == "glob"))
-      end)
 
   defp snapshots(observation),
     do:

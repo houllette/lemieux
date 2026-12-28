@@ -31,12 +31,12 @@ defmodule Lemieux.CLI.State do
   error — forgetting the last model is a nuisance, refusing to start over it
   would be a bug.
 
-  A `nil` directory remembers nothing. That is what `--config none` means
-  (`Lemieux.CLI.Options.state_dir/1`): a run that reads no personal settings
-  also leaves no personal trace, which is what keeps the test suite, CI jobs
-  and other hermetic runs from depending on, or changing, the machine's home
-  directory.
+  A `nil` directory disables this file. With `--config none`, leave
+  `LMX_HOME` unset too so tests and CI neither read nor write personal
+  state here (see `Lemieux.CLI.Options.state_dir/1`).
   """
+
+  alias Lemieux.CLI.PrivateFile
 
   @file_name "state.json"
   # Enough to cover the local models one machine switches between; the list
@@ -63,15 +63,7 @@ defmodule Lemieux.CLI.State do
   @spec recent_models(state_dir :: Path.t() | nil) :: [String.t()]
   def recent_models(nil), do: []
 
-  def recent_models(state_dir) when is_binary(state_dir) do
-    case read(state_dir) do
-      %{"recent_models" => models} when is_list(models) ->
-        Enum.filter(models, &(is_binary(&1) and &1 != ""))
-
-      _nothing ->
-        []
-    end
-  end
+  def recent_models(state_dir) when is_binary(state_dir), do: recent(read(state_dir))
 
   @doc """
   Records that a session started on `model`: always on the recent list, and
@@ -104,7 +96,7 @@ defmodule Lemieux.CLI.State do
   end
 
   defp recent(%{"recent_models" => models}) when is_list(models),
-    do: Enum.filter(models, &is_binary/1)
+    do: Enum.filter(models, &(is_binary(&1) and &1 != ""))
 
   defp recent(_state), do: []
 
@@ -150,17 +142,7 @@ defmodule Lemieux.CLI.State do
   end
 
   defp write(state_dir, state) do
-    target = path(state_dir)
-    temporary = target <> "." <> Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false)
-
-    try do
-      with :ok <- File.mkdir_p(state_dir),
-           :ok <- File.write(temporary, JSON.encode!(state) <> "\n", [:exclusive]),
-           :ok <- File.chmod(temporary, 0o600) do
-        File.rename(temporary, target)
-      end
-    after
-      File.rm(temporary)
-    end
+    with :ok <- File.mkdir_p(state_dir),
+         do: PrivateFile.replace(path(state_dir), JSON.encode!(state) <> "\n")
   end
 end

@@ -26,16 +26,16 @@ defmodule Lemieux.CLI.Watches do
          manager: &resolve/1,
          sources: sources,
          auto_background: true,
-         equip_tool: enabled?(options, opts, settings, profile?),
+         equip_tool: enabled?(options, opts, profile?),
          allow_follow_up: follow_up?(settings)
        ]}
     end
   end
 
-  defp enabled?(options, opts, settings, profile?) do
+  defp enabled?(options, opts, profile?) do
     personal? = is_binary(options.host.state_dir)
     catalog? = not Keyword.has_key?(opts, :tools) or Keyword.has_key?(opts, :watch_sources)
-    personal? and catalog? and settings != false and not profile?
+    personal? and catalog? and not profile?
   end
 
   @doc "Keeps host-only journal and source settings outside the harness."
@@ -73,15 +73,13 @@ defmodule Lemieux.CLI.Watches do
     name = {:via, Registry, {Sup.background_registry(runtime), {:watches, id}}}
 
     sources =
-      Keyword.get(
-        host,
-        :watch_sources,
+      Keyword.get_lazy(host, :watch_sources, fn ->
         Map.merge(command_sources(opts, host), %{
           "github" =>
             {Lemieux.CLI.Watches.GitHub, %{cwd: Keyword.get_lazy(opts, :cwd, &File.cwd!/0)}},
           "background" => {Watches.Background, %{session_id: id, supervisor: runtime}}
         })
-      )
+      end)
 
     authorize = fn watch ->
       watch["continuation_origin"] == "user" or host[:allow_follow_up] == true

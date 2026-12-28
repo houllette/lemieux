@@ -191,17 +191,19 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
       source = Enum.at(catalog.records[revision]["sources"], row.offset)
       hint = catalog.summaries[revision]
 
+      entry = %{
+        pin: row.pin,
+        time: row.time,
+        text: source["excerpt"],
+        words: row.words,
+        alias: nil
+      }
+
       if row.hint && hint["generator"] == "operator-alias-v1" &&
            Enum.all?(row.hint.sources, access.permit) do
-        %{
-          pin: row.pin,
-          time: row.time,
-          text: source["excerpt"],
-          words: Enum.uniq(row.words ++ row.hint.words),
-          alias: hint["text"]
-        }
+        %{entry | words: Enum.uniq(row.words ++ row.hint.words), alias: hint["text"]}
       else
-        %{pin: row.pin, time: row.time, text: source["excerpt"], words: row.words, alias: nil}
+        entry
       end
     end
   end

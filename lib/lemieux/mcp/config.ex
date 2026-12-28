@@ -329,7 +329,9 @@ defmodule Lemieux.MCP.Config do
 
   defp server({name, _config}), do: %{"name" => name, "transport" => "unknown"}
 
-  defp written(server) do
+  @doc false
+  @spec written(server :: map()) :: map()
+  def written(server) do
     server = Map.drop(server, ["name", "source"])
 
     case Map.pop(server, "transport") do

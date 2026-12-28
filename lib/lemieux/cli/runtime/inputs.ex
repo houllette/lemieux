@@ -65,10 +65,8 @@ defmodule Lemieux.CLI.Runtime.Inputs do
         ) :: keyword()
   def defaults(opts, options, recorded, resume) do
     opts
-    # Tuning rather than configuration. It exists for models `req_llm`'s
-    # database has never heard of — anything served locally — where nothing
-    # else can say how big the window is, and without it those sessions never
-    # compact on a threshold.
+    # Supply the known window of a local or unlisted model so compaction
+    # can use its actual size instead of the planning fallback.
     |> Keyword.put_new(:context_window, options.context_window)
     |> Keyword.put_new(:auto_compaction, Config.get(options.config, "auto_compaction", true))
     # The session enables all automatic compaction by default. A saved false

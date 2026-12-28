@@ -449,13 +449,8 @@ defmodule Lemieux.CLI.Options do
         key |> Atom.to_string() |> String.replace("_", "-")
       end)
 
-    case Enum.max_by(known, &String.jaro_distance(name, &1), fn -> nil end) do
-      nil ->
-        ""
-
-      match ->
-        if String.jaro_distance(name, match) >= 0.82, do: " (did you mean --#{match}?)", else: ""
-    end
+    match = Enum.max_by(known, &String.jaro_distance(name, &1))
+    if String.jaro_distance(name, match) >= 0.82, do: " (did you mean --#{match}?)", else: ""
   end
 
   defp suggestion(_flag, _switches), do: ""
@@ -608,18 +603,9 @@ defmodule Lemieux.CLI.Options do
     do:
       "unsupported web-search backend #{inspect(backend)}; supported backend: brave (use none to disable)"
 
-  # A configured search key now equips the paired, guarded page reader for the
-  # default CLI research workflow. Explicit flag, environment and file choices
-  # still win independently, so an operator can keep search without fetch.
-  #
-  # On by default, and a trade rather than a free win. Capturing the mouse takes
-  # the terminal's own text selection with it, so drag-to-select stops working;
-  # what it buys is a wheel that scrolls the transcript, where uncaptured terminals
-  # translate the wheel into arrow keys and the input box reads those as history.
-  # A wheel that does the wrong thing is the worse default, and there are three
-  # ways back: `--no-mouse`, `"mouse": false`, and Shift-drag. `Lemieux.TUI` itself
-  # still defaults to `false` — this is `lmx` making a product choice, and a library
-  # has no business taking an embedder's mouse unasked.
+  # Capture the mouse by default so wheel motion scrolls the transcript.
+  # Some terminals otherwise send arrow keys and scroll through input history.
+  # For native selection, Shift-drag or disable capture with --no-mouse or "mouse": false.
   defp mouse(parsed, config) do
     cond do
       is_boolean(parsed[:mouse]) -> parsed[:mouse]
@@ -628,15 +614,9 @@ defmodule Lemieux.CLI.Options do
     end
   end
 
-  # Three values, because there are three things to say and two of them used to
-  # share `nil`: a path names the file to read; `nil` means nothing was said, so the
-  # repository's own `.mcp.json` is used if it has one; `false` means say nothing to
-  # the session at all, which `--no-project-mcp` and a resume both mean.
-  #
-  # On by default, because the alternative was a warning on every start telling you
-  # to pass a flag naming a file the harness had already found. Opening an
-  # unfamiliar repository does start its servers, which for a stdio server means
-  # running its command, so the two ways off are deliberately cheap.
+  # A path selects an explicit file. False disables project discovery.
+  # With nil, the runtime may discover .mcp.json for a new session and
+  # holds untrusted servers back until approved.
   defp mcp_config(parsed, config) do
     cond do
       parsed[:mcp_config] -> parsed[:mcp_config]
@@ -690,6 +670,7 @@ defmodule Lemieux.CLI.Options do
     end
   end
 
+  # Search enables the page reader by default unless fetch is explicitly configured.
   defp ambient_web_fetch(nil, config, web_search) do
     case Config.get(config, "web_fetch") do
       nil -> {:ok, web_search != nil}
@@ -765,10 +746,7 @@ defmodule Lemieux.CLI.Options do
   def inference_default(fallback) do
     case parse([]) do
       {:ok, options} ->
-        if options.ixway || options.host.route || env("LMX_MODEL") ||
-             Config.direct_model(options.config),
-           do: options.model,
-           else: fallback
+        if options.host.model_source == :fallback, do: fallback, else: options.model
 
       {:error, reason} ->
         raise ArgumentError, reason

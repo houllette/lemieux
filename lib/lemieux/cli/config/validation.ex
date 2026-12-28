@@ -6,6 +6,7 @@ defmodule Lemieux.CLI.Config.Validation do
   alias Lemieux.CLI.SystemOneInference
   alias Lemieux.CodexPooler
   alias Lemieux.Extensions.A2A, as: A2AExtension
+  alias Lemieux.Extensions.SystemOne.Client, as: SystemOneClient
   alias Lemieux.Ixway
   alias Lemieux.ModelSpec
   alias Lemieux.TUI.Keys
@@ -73,7 +74,7 @@ defmodule Lemieux.CLI.Config.Validation do
   def validate(settings) do
     with :ok <- validate_fields(settings),
          :ok <- A2AExtension.validate(Map.get(settings, "a2a_peers", %{})),
-         :ok <- validate_providers(Map.get(settings, "providers", %{})),
+         :ok <- validate_providers(settings, "providers", &validate_provider/2),
          :ok <- validate_extensions(Map.get(settings, "extensions", [])),
          :ok <- validate_disabled_extensions(Map.get(settings, "disabled_extensions", [])),
          :ok <- validate_themes(settings),
@@ -87,16 +88,16 @@ defmodule Lemieux.CLI.Config.Validation do
          :ok <- validate_section(settings, "continuation", @continuation_fields),
          :ok <- validate_mcp_servers(Map.get(settings, "mcp_servers", %{})),
          :ok <- validate_extension_options(Map.get(settings, "extension_options", %{})),
-         :ok <- validate_web_search_providers(Map.get(settings, "web_search_providers", %{})),
+         :ok <-
+           validate_providers(settings, "web_search_providers", &validate_web_search_provider/2),
          :ok <- validate_ixway(Map.get(settings, "ixway", %{})),
          :ok <-
-           validate_systemone_providers(Map.get(settings, "systemone_providers", %{})) do
+           validate_providers(settings, "systemone_providers", &validate_systemone_provider/2) do
       validate_systemone(settings)
     end
   end
 
-  # `"sandbox"`, `"verify"` and `"continuation"` also take a bare boolean;
-  # only their object form has keys to check.
+  # Sections that accept a bare boolean need a second pass only in object form.
   defp validate_section(settings, section, allowed) do
     case Map.get(settings, section) do
       fields when is_map(fields) -> validate_section_fields(fields, section, allowed)
@@ -259,8 +260,7 @@ defmodule Lemieux.CLI.Config.Validation do
     end
   end
 
-  # The one renamed shipped extension gets its new name in the refusal, so the
-  # person is not left to find it in a list of fifteen.
+  # Point directly to the replacement for a renamed extension.
   defp validate_disabled_extensions(names) do
     cond do
       "jev_compaction" in names ->
@@ -293,12 +293,8 @@ defmodule Lemieux.CLI.Config.Validation do
     end
   end
 
-  # Read once here, for the same reason `"themes"` is: a binding the screen
-  # cannot use would otherwise be found when it opens, over a covered standard
-  # error. Every problem — a key that does not parse, an action that does not
-  # exist, two spellings of one key that disagree, `interrupt` left with no
-  # key — comes back in one sentence. The map itself is what goes on the
-  # harness; `Lemieux.TUI` reads it again when the screen opens.
+  # Validate bindings while stderr is still visible. The harness retains the
+  # original map, which the TUI reads again when the screen opens.
   defp validate_key_map(%{"keys" => keys}) do
     case Keys.from_map(keys) do
       {:ok, _keys} ->
@@ -343,8 +339,6 @@ defmodule Lemieux.CLI.Config.Validation do
     end)
   end
 
-  defp valid_field?("a2a_peers", value), do: is_map(value)
-
   defp valid_field?("version", value), do: value == 1
 
   defp valid_field?(key, value) when key in ~w(max_turns max_requests max_total_requests),
@@ -355,63 +349,34 @@ defmodule Lemieux.CLI.Config.Validation do
   defp valid_field?("max_total_cost_usd", value), do: is_number(value) and value >= 0
   defp valid_field?("model", value), do: valid_model?(value)
   defp valid_field?("context_window", value), do: is_integer(value) and value > 0
-  defp valid_field?("auto_compaction", value), do: is_boolean(value)
 
   defp valid_field?("compaction_window_cap", value),
     do: is_nil(value) or (is_integer(value) and value > 0)
 
   defp valid_field?("keep_recent_tokens", value), do: is_integer(value) and value > 0
-  defp valid_field?("summary_sections", value), do: is_boolean(value)
   defp valid_field?("summary_model", value), do: valid_model?(value)
   defp valid_field?("compaction_price_tiers", value), do: valid_price_tiers?(value)
-  defp valid_field?("systemone_compaction", value), do: is_map(value)
-  defp valid_field?("systemone_inference", value), do: is_map(value)
 
   defp valid_field?("systemone_provider", value),
     do: value != "auto" and valid_backend_name?(value)
 
-  defp valid_field?("systemone_providers", value), do: is_map(value)
   defp valid_field?("base_url", value), do: valid_base_url?(value)
   defp valid_field?("web_search", value), do: value in ["brave", "none"]
-  # What each section holds is checked after the field pass, naming the
-  # section and key: see `validate_web_search_providers/1`.
-  defp valid_field?("web_search_providers", value), do: is_map(value)
-  defp valid_field?("web_fetch", value), do: is_boolean(value)
-  defp valid_field?("mouse", value), do: is_boolean(value)
-  defp valid_field?("project_mcp", value), do: is_boolean(value)
-  defp valid_field?("delegate", value), do: is_boolean(value)
   defp valid_field?("memory_search", value), do: Encoder.valid?(value)
   defp valid_field?("agent_memory", value), do: value in ~w(off session project)
-  defp valid_field?("learning", value), do: is_boolean(value)
   # Whether the name is a palette is decided after the field pass, once
   # `"themes"` has been read: see `validate_themes/1`.
   defp valid_field?("theme", value), do: is_binary(value) and value != ""
-  defp valid_field?("themes", value), do: is_map(value)
-  # What the map says is checked after the field pass: see `validate_key_map/1`.
-  defp valid_field?("keys", value), do: is_map(value)
   defp valid_field?("extensions", value), do: is_list(value)
   defp valid_field?("disabled_extensions", value), do: is_list(value)
-  defp valid_field?("scrub_credentials", value), do: is_boolean(value)
-  defp valid_field?("notifications", value), do: is_boolean(value)
-  defp valid_field?("rex_tab_name", value), do: is_boolean(value)
-  defp valid_field?("program_status_title", value), do: is_boolean(value)
-  # What the object holds is checked after the field pass: `validate_skills/1`.
-  defp valid_field?("skills", value), do: is_map(value)
 
   defp valid_field?("credential_allowlist", value),
     do: is_list(value) and Enum.all?(value, &valid_env_pattern?/1)
 
-  # What the object holds is read by `Lemieux.Hooks.Config.load/2` when the
-  # session is prepared, where every problem is named.
-  defp valid_field?("hooks", value), do: is_map(value)
-  defp valid_field?("permissions", value), do: is_map(value)
-
   defp valid_field?(key, value) when key in ~w(sandbox verify continuation capture watches),
     do: is_boolean(value) or is_map(value)
 
-  defp valid_field?("mcp_servers", value), do: is_map(value)
   defp valid_field?("mcp_discovery", value), do: value in ~w(auto on off)
-  defp valid_field?("extension_options", value), do: is_map(value)
 
   defp valid_field?(key, value) when key in ~w(scout_model scout_light_model),
     do: valid_model?(value)
@@ -432,8 +397,18 @@ defmodule Lemieux.CLI.Config.Validation do
   defp valid_field?(key, value) when key in ["system", "sessions_dir"],
     do: is_binary(value) and value != ""
 
-  defp valid_field?(key, value) when key in ["providers", "ixway"],
-    do: is_map(value)
+  # Section checks run after this shape check. Hooks are validated when the
+  # session is prepared by Lemieux.Hooks.Config.load/2.
+  defp valid_field?(key, value)
+       when key in ~w(a2a_peers providers ixway systemone_compaction systemone_inference
+                      systemone_providers web_search_providers themes keys skills hooks
+                      permissions mcp_servers extension_options),
+       do: is_map(value)
+
+  defp valid_field?(key, value)
+       when key in ~w(auto_compaction summary_sections web_fetch mouse project_mcp delegate
+                      learning scrub_credentials notifications rex_tab_name program_status_title),
+       do: is_boolean(value)
 
   defp valid_price_tiers?(prices) when is_map(prices) do
     Enum.all?(prices, fn {model, bands} ->
@@ -466,27 +441,13 @@ defmodule Lemieux.CLI.Config.Validation do
 
   defp valid_rate?(value), do: is_number(value) and value >= 0
 
-  # The four sections that hold credentials are checked key by key, so the
-  # sentence names the field and what it takes (the module documentation's
-  # "Unknown fields are named"). Each `*_field/2` returns `:ok` or the
-  # expectation for one key; `each_field/3` turns the first miss into the
-  # sentence. The keys themselves were checked by `known_fields/3` first, so
-  # no clause needs a fallback.
+  # After known_fields/3 checks the keys, each_field/3 turns the first
+  # failed expectation into a diagnostic naming the section and field.
   @key_expectation "A key is one line of text."
   @endpoint_expectation "It must be an http(s) origin without /v1, credentials, query or fragment."
   @effort_expectation "It must be a lowercase name such as low, medium or high."
 
-  defp validate_web_search_providers(providers) do
-    Enum.reduce_while(providers, :ok, fn {name, settings}, :ok ->
-      case validate_web_search_provider(name, settings) do
-        :ok -> {:cont, :ok}
-        {:error, _reason} = error -> {:halt, error}
-      end
-    end)
-  end
-
-  # The name is not echoed: what sits in a key's place in a mistyped file
-  # may be the key.
+  # An invalid name may itself be a misplaced credential. Never echo it.
   defp validate_web_search_provider(name, settings) do
     with :ok <-
            expect(
@@ -502,9 +463,9 @@ defmodule Lemieux.CLI.Config.Validation do
     end
   end
 
-  defp validate_providers(providers) do
-    Enum.reduce_while(providers, :ok, fn {provider, settings}, :ok ->
-      case validate_provider(provider, settings) do
+  defp validate_providers(settings, key, check) do
+    Enum.reduce_while(Map.get(settings, key, %{}), :ok, fn {name, provider}, :ok ->
+      case check.(name, provider) do
         :ok -> {:cont, :ok}
         {:error, _reason} = error -> {:halt, error}
       end
@@ -538,8 +499,7 @@ defmodule Lemieux.CLI.Config.Validation do
 
   @doc "Checks whether a name belongs in the ordinary providers table."
   @spec valid_provider_name?(name :: term()) :: boolean()
-  def valid_provider_name?(name),
-    do: is_binary(name) and name != "ixway" and Regex.match?(~r/\A[a-z][a-z0-9_]*\z/, name)
+  def valid_provider_name?(name), do: name != "ixway" and valid_backend_name?(name)
 
   defp provider_field(_provider, "api_key", key), do: expect(key_text?(key), @key_expectation)
 
@@ -555,7 +515,7 @@ defmodule Lemieux.CLI.Config.Validation do
   defp provider_field(_provider, "usage_api_key_env", name),
     do:
       expect(
-        is_binary(name) and Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, name),
+        valid_env_name?(name),
         "It must name an environment variable holding an authorized reporting key."
       )
 
@@ -712,15 +672,6 @@ defmodule Lemieux.CLI.Config.Validation do
 
   defp systemone_selection(_name, _entries, _field), do: :ok
 
-  defp validate_systemone_providers(providers) do
-    Enum.reduce_while(providers, :ok, fn {name, settings}, :ok ->
-      case validate_systemone_provider(name, settings) do
-        :ok -> {:cont, :ok}
-        {:error, _reason} = error -> {:halt, error}
-      end
-    end)
-  end
-
   # As for search providers, the name is not echoed before it has passed the
   # name check: what sits in a key's place in a mistyped file may be the key.
   defp validate_systemone_provider(name, settings) do
@@ -779,10 +730,8 @@ defmodule Lemieux.CLI.Config.Validation do
     end
   end
 
-  # One rate alone prices nothing: the extension treats a half-declared
-  # tariff as unknown, which under a dollar cap skips every evaluation
-  # without a word. TypeSafe's published output rate is zero, so "set the
-  # input rate" is the likely habit; here it is named instead.
+  # An unpriced endpoint cannot run under a dollar cap. Require both rates
+  # together, even when one is zero.
   defp paired_rates(settings, path) do
     if Map.has_key?(settings, "input_per_million") == Map.has_key?(settings, "output_per_million"),
       do: :ok,
@@ -802,7 +751,7 @@ defmodule Lemieux.CLI.Config.Validation do
   defp systemone_provider_field("base_url", value),
     do:
       expect(
-        valid_system_one_url?(value),
+        SystemOneClient.valid_base_url?(value),
         "It must be an http(s) URL without credentials, query or fragment: the root before /v1/systemone."
       )
 
@@ -859,19 +808,6 @@ defmodule Lemieux.CLI.Config.Validation do
 
   defp valid_header_name?(name),
     do: is_binary(name) and Regex.match?(~r/\A[A-Za-z0-9!#$%&'*+.^_`|~-]+\z/, name)
-
-  defp valid_system_one_url?(url) when is_binary(url) do
-    case URI.new(String.trim(url)) do
-      {:ok, %URI{scheme: scheme, host: host, userinfo: nil, query: nil, fragment: nil}}
-      when scheme in ["http", "https"] and is_binary(host) and host != "" ->
-        true
-
-      _ ->
-        false
-    end
-  end
-
-  defp valid_system_one_url?(_url), do: false
 
   defp each_field(settings, path, check) do
     Enum.reduce_while(settings, :ok, fn {key, value}, :ok ->

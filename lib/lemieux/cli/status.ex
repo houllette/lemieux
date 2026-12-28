@@ -23,18 +23,13 @@ defmodule Lemieux.CLI.Status do
          {:ok, opts} <- Runtime.with_routes(options, opts),
          {:ok, options, opts} <- ExtensionExperience.prepare(options, opts),
          {:ok, prepared} <- Runtime.prepare(options, opts),
+         context = %{
+           cwd: Keyword.get_lazy(prepared.options, :cwd, &File.cwd!/0),
+           environment: prepared.harness.environment,
+           session_id: nil
+         },
          {:ok, runtime} <-
-           Contributions.start(self(), prepared.harness.contributions || [], %{
-             cwd: Keyword.get(prepared.options, :cwd, File.cwd!()),
-             environment: prepared.harness.environment,
-             session_id: nil
-           }) do
-      context = %{
-        cwd: Keyword.get(prepared.options, :cwd, File.cwd!()),
-        environment: prepared.harness.environment,
-        session_id: nil
-      }
-
+           Contributions.start(self(), prepared.harness.contributions || [], context) do
       try do
         report =
           case options.argv do

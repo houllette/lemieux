@@ -228,10 +228,9 @@ defmodule Lemieux.CLI.Ollama do
   def served(%Options{} = options, opts \\ []) do
     get = Keyword.get(opts, :get, &Req.get/2)
 
-    case get.(local_url(options, "/api/tags"), probe_options()) do
+    case get.(local_url(options, "/api/tags"), request_options(@probe_timeout)) do
       {:ok, %Req.Response{status: 200, body: %{"models" => models}}} when is_list(models) ->
-        {:ok,
-         models |> Enum.map(&served_tag/1) |> Enum.reject(&is_nil/1) |> Enum.uniq_by(& &1.model)}
+        {:ok, Enum.uniq_by(served_tags(models, "ollama"), & &1.model)}
 
       _unavailable ->
         :unreachable
@@ -242,13 +241,17 @@ defmodule Lemieux.CLI.Ollama do
     _kind, _reason -> :unreachable
   end
 
-  defp served_tag(%{} = tag) do
+  defp served_tags(models, provider) do
+    models |> Enum.map(&served_tag(&1, provider)) |> Enum.reject(&is_nil/1)
+  end
+
+  defp served_tag(%{} = tag, provider) do
     case tag["name"] || tag["model"] do
       name when is_binary(name) and name != "" ->
         details = if is_map(tag["details"]), do: tag["details"], else: %{}
 
         %{
-          model: qualify(name, "ollama"),
+          model: qualify(name, provider),
           capabilities: strings(tag["capabilities"]),
           context_length: positive(details["context_length"]),
           modified_at: if(is_binary(tag["modified_at"]), do: tag["modified_at"]),
@@ -260,7 +263,7 @@ defmodule Lemieux.CLI.Ollama do
     end
   end
 
-  defp served_tag(_other), do: nil
+  defp served_tag(_other, _provider), do: nil
 
   defp families(details) do
     [details["family"] | List.wrap(details["families"])]
@@ -354,7 +357,7 @@ defmodule Lemieux.CLI.Ollama do
   # will not describe and so is not offered; no answer at all (`:silent`) is
   # the daemon, and asking about the next tag would only wait as long again.
   defp show(post, url, name) do
-    case post.(url, Keyword.put(probe_options(), :json, %{"model" => name})) do
+    case post.(url, Keyword.put(request_options(@probe_timeout), :json, %{"model" => name})) do
       {:ok, %Req.Response{status: 200, body: %{} = body}} -> {:ok, body}
       {:ok, %Req.Response{}} -> :refused
       _unanswered -> :silent
@@ -414,23 +417,10 @@ defmodule Lemieux.CLI.Ollama do
   defp positive(value) when is_integer(value) and value > 0, do: value
   defp positive(_other), do: nil
 
-  defp probe_options do
-    [
-      retry: false,
-      receive_timeout: @probe_timeout,
-      connect_options: [timeout: @connect_timeout]
-    ]
-  end
-
   defp fetch_models(get, url, request_options, provider) do
     case get.(url, request_options) do
       {:ok, %Req.Response{status: 200, body: %{"models" => models}}} when is_list(models) ->
-        models
-        |> Enum.filter(&chats?/1)
-        |> Enum.map(&tag(&1, provider))
-        |> Enum.reject(&is_nil/1)
-        |> Enum.uniq()
-        |> Enum.sort()
+        chat_models({:ok, served_tags(models, provider)})
 
       _unavailable ->
         []
@@ -467,10 +457,10 @@ defmodule Lemieux.CLI.Ollama do
     end
   end
 
-  defp request_options do
+  defp request_options(timeout \\ @receive_timeout) do
     [
       retry: false,
-      receive_timeout: @receive_timeout,
+      receive_timeout: timeout,
       connect_options: [timeout: @connect_timeout]
     ]
   end
@@ -516,28 +506,8 @@ defmodule Lemieux.CLI.Ollama do
     end
   end
 
-  # `models/2`'s local list from tags `served/2` has already read: the same
-  # names `fetch_models/4` would make of the same answer.
-  defp chat_models({:ok, tags}),
-    do: tags |> Enum.filter(&can_chat?/1) |> Enum.map(& &1.model) |> Enum.uniq() |> Enum.sort()
-
+  defp chat_models({:ok, tags}), do: for(tag <- tags, can_chat?(tag), do: tag.model)
   defp chat_models(:unreachable), do: []
-
-  # A listing entry, judged before it is reduced to a name.
-  defp chats?(entry) do
-    case served_tag(entry) do
-      nil -> false
-      served -> can_chat?(served)
-    end
-  end
-
-  defp tag(%{"name" => name}, provider) when is_binary(name) and name != "",
-    do: qualify(name, provider)
-
-  defp tag(%{"model" => name}, provider) when is_binary(name) and name != "",
-    do: qualify(name, provider)
-
-  defp tag(_unknown, _provider), do: nil
 
   defp qualify(name, provider) do
     prefix = provider <> ":"

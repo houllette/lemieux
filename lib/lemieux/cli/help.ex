@@ -71,15 +71,10 @@ defmodule Lemieux.CLI.Help do
 
   def command("plugin"), do: topic("plugins")
   def command("extension"), do: topic("extensions")
-  def command("mcp"), do: topic("mcp")
 
-  def command("agent-memory"), do: topic("agent-memory")
+  def command(name) when name in ~w(mcp agent-memory skills desktop acp jobs update),
+    do: topic(name)
 
-  def command("skills"), do: topic("skills")
-  def command("desktop"), do: topic("desktop")
-  def command("acp"), do: topic("acp")
-  def command("jobs"), do: topic("jobs")
-  def command("update"), do: topic("update")
   def command(command) when command in ~w(log fork request), do: topic("sessions")
   def command(command) when command in ~w(feedback corpus harness), do: topic("learning")
   def command(_command), do: :none
@@ -209,8 +204,6 @@ defmodule Lemieux.CLI.Help do
   # The sandbox's own default list, under `~`, rather than a copy of it:
   # this topic said "(~/.ssh, ~/.aws, ~/.lmx, …) hidden" while the list
   # grew, and "…" read as "every credential directory", which it never was.
-  # A path added to `Lemieux.Environment.Sandbox`'s list is named here the
-  # moment it is hidden.
   defp hidden_paths do
     "~"
     |> Sandbox.default_hidden()

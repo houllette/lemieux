@@ -144,10 +144,9 @@ defmodule Lemieux.CLI.Learning.Container do
 
   def workspace_path(_state, _cwd, path), do: path
 
-  # Each command gets a fresh unprivileged container with only its workspace
-  # mounted. No host home, socket, token, grader, other arm or network is visible.
-  # The guardian owns the container before it starts and removes its entire
-  # process tree if the stream consumer is killed, even before enumeration.
+  # Enumeration creates an unprivileged container. Agent commands mount only
+  # their workspace, while the grader also mounts read-only tests. A guardian
+  # takes ownership before startup and removes the container on consumer death.
   @impl true
   def run(state, command, opts) do
     events = Stream.resource(fn -> start(state, command, opts) end, &next/1, &finish/1)

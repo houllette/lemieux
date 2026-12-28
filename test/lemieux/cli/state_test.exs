@@ -63,6 +63,15 @@ defmodule Lemieux.CLI.StateTest do
     assert State.recent_models(nil) == []
   end
 
+  test "blank entries do not displace recent models when history is saved", %{tmp_dir: dir} do
+    models = Enum.map(1..9, &"ollama:m#{&1}")
+    File.write!(State.path(dir), JSON.encode!(%{"recent_models" => ["", nil | models]}))
+
+    assert State.recent_models(dir) == models
+    assert :ok = State.remember_model(dir, "ollama:new", chosen?: false)
+    assert State.recent_models(dir) == ["ollama:new" | models]
+  end
+
   test "the recent list is bounded", %{tmp_dir: dir} do
     for n <- 1..15, do: :ok = State.remember_model(dir, "ollama:m#{n}", chosen?: false)
 

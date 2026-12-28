@@ -166,13 +166,10 @@ defmodule Lemieux.CLI.Runtime do
   alias Lemieux.Store.JSONL
   alias Lemieux.Tools
 
-  # Where composition begins: the workspace layer and everything after it run
-  # over the catalog the equipment produced, which is what a resume's
-  # assembly record keeps (`Lemieux.CLI.Runtime.Assembly`). `:checkpoints`
-  # is here as well as `:workspace` so that a session with no workspace
-  # (`lmx run`) still records the catalog before the wrappers: a wrapped tool
-  # is not a name a transcript can restore, and wrapping on every resume is
-  # how the wrappers come back.
+  # Record the equipped catalog before the first composition step. This
+  # includes checkpoints even without a workspace (lmx run --bare).
+  # A transcript can restore tool names, so it must record them before
+  # wrapping and reapply the wrappers once per resume.
   @composition [:agent_memory, :workspace, :loaded, :checkpoints, :watches, :host]
 
   # Long enough for a command hook at its default 60s timeout plus whatever
@@ -227,11 +224,8 @@ defmodule Lemieux.CLI.Runtime do
       credentials: credential_policy(options, opts)
     }
 
-    # What `/elixir` off returns to is everything that equips the catalog
-    # except the two the toggle itself owns: the Elixir profile, and delegation,
-    # which the screen carries across the toggle by hand. A person's loaded
-    # extension and a host's own belong in it as much as web search does; a
-    # catalog that forgot them would lose their tools on the first toggle.
+    # Include both loaded and host extensions so their tools survive the
+    # first /elixir toggle.
     with {:ok, loaded} <- RuntimeProvider.loaded(options, opts),
          {:ok, extensions} <-
            Recipe.extensions(%{options | elixir: false, delegate: false}, opts, context, loaded),
@@ -561,10 +555,7 @@ defmodule Lemieux.CLI.Runtime do
   end
 
   defp discover(options, opts) do
-    personal? = Keyword.get(opts, :personal?, is_binary(options.host.state_dir))
-
-    with {:ok, discovered} <-
-           discover_workspace(options, Keyword.put(opts, :personal?, personal?)) do
+    with {:ok, discovered} <- discover_workspace(options, opts) do
       {:ok, Keyword.put(opts, :workspace, discovered)}
     end
   end
@@ -611,9 +602,8 @@ defmodule Lemieux.CLI.Runtime do
       end)
 
     case result do
-      {:ok, harness} -> {:ok, harness}
       {:error, {_module, reason}} when is_binary(reason) -> {:error, reason}
-      {:error, reason} -> {:error, reason}
+      other -> other
     end
   end
 
@@ -632,10 +622,9 @@ defmodule Lemieux.CLI.Runtime do
     |> maybe_put(:model, Inputs.session_model(options, model, recorded, resume))
   end
 
-  # Catalogs, prompts and host tools are inputs to composition. All other
-  # explicit session settings are the host's final say, just as they are at
-  # Lemieux.start_session/1. In particular a dependency cannot accidentally
-  # erase approval hooks, replace a sandbox or relax a request ceiling.
+  # Outside the exceptions in host_constraints/1, host settings are final.
+  # An extension cannot erase approval hooks, replace a sandbox or relax
+  # a request ceiling.
   @doc "Reapplies fresh host session constraints after composition or a bounded text edit."
   @spec constrain(harness :: Harness.t(), opts :: keyword()) :: Harness.t()
   def constrain(%Harness{} = harness, opts), do: struct!(harness, host_constraints(opts))
@@ -782,6 +771,17 @@ defmodule Lemieux.CLI.Runtime do
   def discover_workspace(%Options{} = options, opts) do
     personal? = Keyword.get(opts, :personal?, is_binary(options.host.state_dir))
 
+    directories =
+      opts
+      |> Keyword.take([
+        :personal_dir,
+        :claude_personal_dir,
+        :codex_personal_dir,
+        :agents_personal_dir,
+        :home
+      ])
+      |> Enum.uniq_by(&elem(&1, 0))
+
     ([
        cwd: Keyword.get_lazy(opts, :cwd, &File.cwd!/0),
        supplied: trusted(options),
@@ -793,19 +793,8 @@ defmodule Lemieux.CLI.Runtime do
        marketplace_fetch: Keyword.get(opts, :marketplace_fetch, []),
        personal?: personal?
      ] ++ Skills.discovery_options(options, Keyword.put(opts, :personal?, personal?)))
-    |> maybe_workspace_option(:personal_dir, opts)
-    |> maybe_workspace_option(:claude_personal_dir, opts)
-    |> maybe_workspace_option(:codex_personal_dir, opts)
-    |> maybe_workspace_option(:agents_personal_dir, opts)
-    |> maybe_workspace_option(:home, opts)
+    |> Keyword.merge(directories)
     |> Workspace.init()
-  end
-
-  defp maybe_workspace_option(workspace_opts, key, opts) do
-    case Keyword.fetch(opts, key) do
-      {:ok, value} -> Keyword.put(workspace_opts, key, value)
-      :error -> workspace_opts
-    end
   end
 
   @doc """
@@ -884,9 +873,7 @@ defmodule Lemieux.CLI.Runtime do
   defdelegate auth(options, redirect_opts \\ []), to: RuntimeEnvironment
 
   @doc false
-  # Public so the one-time move from the old default is tested without a
-  # session: the store a token file gets, moving the old default into lmx's
-  # own only when the file is lmx's own.
+  # Public so migration can be tested without a session.
   @spec credential_store(path :: Path.t()) :: AuthStore.t()
   defdelegate credential_store(path), to: RuntimeEnvironment
 

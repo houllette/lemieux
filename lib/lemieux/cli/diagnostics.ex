@@ -4,6 +4,7 @@ defmodule Lemieux.CLI.Diagnostics do
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Extensions
   alias Lemieux.CLI.Logs
+  alias Lemieux.CLI.Models
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.ProviderAccess
   alias Lemieux.CLI.ProviderMux
@@ -20,18 +21,21 @@ defmodule Lemieux.CLI.Diagnostics do
   @doc "Summarizes the prepared session and its host settings for diagnostics."
   @spec report(options :: Lemieux.CLI.Options.t(), prepared :: map()) :: map()
   def report(options, prepared) do
+    credentials = credentials(options, prepared)
+    route = route(options, prepared)
+
     %{
       "versions" => Extensions.versions(),
       "model" => prepared.model,
       "prompt_caching" => Options.prompt_caching(options),
       "model_source" => Atom.to_string(options.host.model_source),
-      "route" => route(options, prepared),
-      "credentials" => credentials(options, prepared),
+      "route" => route,
+      "credentials" => credentials,
       "provider_access" =>
         ProviderAccess.report(
           prepared.model,
-          credentials(options, prepared),
-          route(options, prepared),
+          credentials,
+          route,
           effective_limits(prepared.harness)
         ),
       "compatibility" => Compatibility.report(prepared.harness.workspace),
@@ -220,8 +224,7 @@ defmodule Lemieux.CLI.Diagnostics do
     }
   end
 
-  # The file the servers came from — the named one, or the repository's own —
-  # and whether the repository's are still waiting for somebody to trust them.
+  # The server list may include personal entries in addition to the named or project file.
   defp mcp(options, prepared) do
     cwd = Keyword.get_lazy(prepared.options, :cwd, &File.cwd!/0)
 
@@ -344,45 +347,21 @@ defmodule Lemieux.CLI.Diagnostics do
   defp connection({ProviderMux, _state} = provider, model), do: ProviderMux.child(provider, model)
   defp connection(provider, _model), do: provider
 
-  defp provider_credentials(_options, "mtplx"), do: %{"status" => "not_required"}
+  defp provider_credentials(options, provider) do
+    case Models.api_key_status(provider, options.config, []) do
+      :unknown ->
+        %{"status" => "unknown_provider"}
 
-  defp provider_credentials(options, "baseten"),
-    do: bearer_credentials(options, "baseten", :baseten)
+      :not_required ->
+        %{"status" => "not_required"}
 
-  defp provider_credentials(options, name) do
-    # Transport aliases use the same credential identity as the provider path.
-    credential_name = if name == "ollama_cloud", do: "ollama", else: name
-
-    case Enum.find(ReqLLM.Providers.list(), &(Atom.to_string(&1) == credential_name)) do
-      nil -> %{"status" => "unknown_provider"}
-      provider -> known_provider_credentials(options, name, provider)
+      {status, env, source} ->
+        %{
+          "status" => if(status == :present, do: "present_not_verified", else: "missing"),
+          "environment_variable" => env,
+          "source" => source
+        }
     end
-  end
-
-  defp known_provider_credentials(options, name, provider) do
-    {:ok, module} = ReqLLM.provider(provider)
-
-    if function_exported?(module, :default_env_key, 0) or name == "ollama_cloud" do
-      bearer_credentials(options, name, provider)
-    else
-      %{"status" => "not_required"}
-    end
-  end
-
-  defp bearer_credentials(options, name, provider) do
-    env = ReqLLM.Keys.env_var_name(provider)
-    configured = Application.get_env(:req_llm, ReqLLM.Keys.config_key(provider))
-    saved = Config.api_keys(options.config)[name]
-    env_key = System.get_env(env)
-
-    {key, source} =
-      cond do
-        is_nil(configured) and name == "vllm" and is_binary(saved) -> {saved, "personal_config"}
-        is_nil(configured || env_key) -> {saved, "personal_config"}
-        true -> {configured || env_key, "environment_or_application"}
-      end
-
-    %{"status" => presence(key), "environment_variable" => env, "source" => source}
   end
 
   defp presence(value) when is_binary(value) and value != "", do: "present_not_verified"

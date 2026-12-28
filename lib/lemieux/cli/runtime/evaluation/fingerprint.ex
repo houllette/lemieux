@@ -48,8 +48,8 @@ defmodule Lemieux.CLI.Runtime.Evaluation.Fingerprint do
         "retry_policy" => retry(harness.provider_retry),
         "verification" => Config.get(options.config, "verify", true),
         "environment" => %{
-          "module" => environment_name(harness.environment),
-          "state_sha256" => opaque(harness.environment)
+          "module" => Map.fetch!(explanation["strategies"], "environment"),
+          "state_sha256" => Map.fetch!(configuration, "environment")
         },
         "cwd" => host[:cwd] || File.cwd!(),
         "history" => history,
@@ -99,10 +99,6 @@ defmodule Lemieux.CLI.Runtime.Evaluation.Fingerprint do
        %{"session_id" => id, "entries" => length(entries), "sha256" => Contract.sha256(bytes)}}
     end
   end
-
-  defp environment_name({module, _private}), do: inspect(module)
-  defp environment_name(nil), do: "session_default"
-  defp environment_name(module) when is_atom(module), do: inspect(module)
 
   # A one-way comparison identity, never an encoding that is saved or decoded.
   # Captured closure state matters: module/name alone misses policy changes.

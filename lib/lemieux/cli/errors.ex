@@ -32,6 +32,21 @@ defmodule Lemieux.CLI.Errors do
 
   @statuses %{ok: 0, other: 1, usage: 2, auth: 3, limit: 4, cancelled: 5, provider: 6}
 
+  @doc false
+  @spec fail(message :: String.t()) :: {:error, 1}
+  def fail(message), do: report(message, @statuses.other)
+
+  # The router consumes -C/--cwd before a command can see it. Scripts rely
+  # on status 2 for usage errors even when the command never started.
+  @doc false
+  @spec usage_fail(message :: String.t()) :: {:error, 2}
+  def usage_fail(message), do: report(message, @statuses.usage)
+
+  defp report(message, status) do
+    IO.puts(:stderr, "lmx: #{message}")
+    {:error, status}
+  end
+
   @doc "The exit status for `category`; see the module documentation."
   @spec exit_status(category :: category()) :: non_neg_integer()
   def exit_status(category), do: Map.fetch!(@statuses, category)
@@ -218,11 +233,7 @@ defmodule Lemieux.CLI.Errors do
   def unknown_model(spec, hint, _program),
     do: "#{spec} is not a model lmx can reach: #{ProviderError.message(hint)}"
 
-  defp example_model do
-    Enum.find_value(Models.recommended(), "anthropic:claude-sonnet-5", fn row ->
-      row.provider == "anthropic" && row.model
-    end)
-  end
+  defp example_model, do: hd(Models.recommended()).model
 
   # The transport's reason for a connection that never opened, however deep
   # `req_llm` and Finch wrapped it (`%Finch.TransportError{reason:

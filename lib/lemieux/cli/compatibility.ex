@@ -7,6 +7,7 @@ defmodule Lemieux.CLI.Compatibility do
   an applied feature. Instruction ordering is visible because loading two
   clients' files without saying which came later is a migration trap.
   """
+  alias Lemieux.Conversation.Command
   alias Lemieux.Conversation.Command.Builtin
   alias Lemieux.Extensions.Workspace.Discovery
 
@@ -70,10 +71,7 @@ defmodule Lemieux.CLI.Compatibility do
     }
 
   defp builtin_collision(name) do
-    Enum.find_value(Builtin.all(), fn command ->
-      spec = command.spec()
-      if name in [spec.name | Map.get(spec, :aliases, [])], do: spec.name
-    end)
+    if command = Command.find(Builtin.all(), name), do: command.spec().name
   end
 
   defp unsupported(root) do

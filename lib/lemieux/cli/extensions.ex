@@ -525,22 +525,22 @@ defmodule Lemieux.CLI.Extensions do
   @doc false
   @spec inspect_manifest(directory :: Path.t()) :: {:ok, map()} | {:error, String.t()}
   def inspect_manifest(directory) do
+    with {:ok, manifest, _bytes} <- checked_manifest(directory), do: {:ok, manifest}
+  end
+
+  defp checked_manifest(directory) do
     with :ok <- directory?(directory),
          {:ok, bytes} <- read_manifest(directory),
          {:ok, manifest} <- decode(bytes, directory),
          :ok <- validate(manifest, directory),
          :ok <- compatible(manifest, directory),
-         do: {:ok, manifest}
+         do: {:ok, manifest, bytes}
   end
 
   defp do_load(directory) do
     directory = Path.expand(directory)
 
-    with :ok <- directory?(directory),
-         {:ok, bytes} <- read_manifest(directory),
-         {:ok, manifest} <- decode(bytes, directory),
-         :ok <- validate(manifest, directory),
-         :ok <- compatible(manifest, directory),
+    with {:ok, manifest, bytes} <- checked_manifest(directory),
          {:ok, code} <- load_code(manifest, directory),
          {:ok, module, contracts} <- extension_module(manifest, directory, code) do
       options = Map.get(manifest, "options", %{})
@@ -775,14 +775,13 @@ defmodule Lemieux.CLI.Extensions do
   defp describe(versions),
     do: "lemieux #{versions["lemieux"]}, Elixir #{versions["elixir"]} and OTP #{versions["otp"]}"
 
-  # The ebin form: every directory on the path, and every beam's md5 read
-  # from the file — not from a loaded module, because a dependency's modules
-  # are loaded lazily and may never be. A module the beams do not define is
-  # refused before anything goes on the path.
+  # Installation checks the entry module before adding paths and returns
+  # the identities read from every beam in the bundle.
   defp load_code(%{"ebin" => ebins, "module" => name}, directory) do
     with {:ok, paths} <- inside_all(directory, ebins, :directory),
-         {:ok, beams} <- __MODULE__.Code.install(paths, name),
-         {:ok, module_digest} <- own_digest(beams, name, directory) do
+         {:ok, beams} <- __MODULE__.Code.install(paths, name) do
+      {^name, module_digest} = List.keyfind(beams, name, 0)
+
       {:ok,
        %{
          "ebin" => ebins,
@@ -899,13 +898,6 @@ defmodule Lemieux.CLI.Extensions do
     end
   end
 
-  defp own_digest(beams, name, directory) do
-    case List.keyfind(beams, name, 0) do
-      {^name, digest} -> {:ok, digest}
-      nil -> {:error, "#{name} is not defined by the code in #{directory}"}
-    end
-  end
-
   # One digest over the sorted `Module:md5` pairs, so a dependency that
   # changed still changes the record although no dependency is named in it.
   defp beams_sha256(beams) do
@@ -955,7 +947,6 @@ defmodule Lemieux.CLI.Extensions do
     end
   end
 
-  # Which of the two contracts the module speaks; neither is nothing to load.
   defp exports_contract(module) do
     contracts = %{
       apply?: function_exported?(module, :apply, 2),

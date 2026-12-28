@@ -74,42 +74,31 @@ defmodule Lemieux.CLI.Learning.Loop do
         }
       )
 
+    retain = fn reason, context ->
+      bounded_operation(state, context, 5000, fn -> retain(reason, context, state) end)
+      :ok
+    end
+
     harness
     |> Harness.append_hooks(
       prepare_next_turn: fn request, context ->
         # Several private fsyncs form the exposure/undo transaction. A 500 ms
         # deadline interrupted it under Linux CI load; bound the whole local
         # operation at five seconds and abstain without changing the request.
-        case Worker.run(
-               fn -> operation(state, context, fn -> prepare(request, context, state) end) end,
-               5000
-             ) do
+        case bounded_operation(state, context, 5000, fn -> prepare(request, context, state) end) do
           {:ok, {:ok, updated}} -> {:ok, updated}
           _unavailable -> {:ok, request}
         end
       end,
       stop: fn reason, context ->
-        Worker.run(
-          fn -> operation(state, context, fn -> retain(reason, context, state) end) end,
-          5000
-        )
+        retain.(reason, context)
 
-        case Worker.run(
-               fn -> operation(state, context, fn -> refine(context, state) end) end,
-               480_000
-             ) do
+        case bounded_operation(state, context, 480_000, fn -> refine(context, state) end) do
           {:ok, {:deny, feedback}} -> {:deny, feedback}
           _abstained -> :allow
         end
       end,
-      session_end: fn reason, context ->
-        Worker.run(
-          fn -> operation(state, context, fn -> retain(reason, context, state) end) end,
-          5000
-        )
-
-        :ok
-      end
+      session_end: retain
     )
     |> Map.update!(:contributions, &((&1 || []) ++ [source]))
   end
@@ -286,6 +275,9 @@ defmodule Lemieux.CLI.Learning.Loop do
   def command(_state, _name, _args, _context),
     do: %{state: :error, message: "Use learning inspect, undo, off or forget without arguments"}
 
+  defp bounded_operation(state, context, timeout, work),
+    do: Worker.run(fn -> operation(state, context, work) end, timeout)
+
   defp operation(state, context, work) do
     if permitted?(state, context),
       do: Journal.operation(root(state.home, context.cwd), work),
@@ -320,27 +312,8 @@ defmodule Lemieux.CLI.Learning.Loop do
              Enum.filter(ids, &(&1 in registered and &1 not in control["blocked"]))
            end)
            |> Journal.seal(),
-         {:ok, selected} <-
-           Retrieval.retrieve(
-             store(root, context.cwd),
-             library,
-             %{"task" => String.slice(prompt.payload["text"], 0, 2048)},
-             binding,
-             %{
-               "id" => "lmx-" <> Lemieux.ID.generate(),
-               "consumer_role" => "task",
-               "consumer_id" => context.session_id,
-               "model" => request.model,
-               "at" => DateTime.to_iso8601(DateTime.utc_now())
-             },
-             fn _scope, exposure -> audit(root, Exposure.to_map(exposure)) end,
-             prefer_supported: true,
-             max_results: 2,
-             max_note_bytes: 512
-           ),
-         :ok <- audit(root, selected.receipt),
-         {:ok, notes} <- Observation.project(store(root, context.cwd), selected.notes),
-         selected = %{selected | notes: notes},
+         task = String.slice(prompt.payload["text"], 0, 2048),
+         {:ok, selected} <- retrieve(root, context, library, binding, "task", task),
          receipt = receipt(selected, request, context, prompt),
          :ok <- record(root, receipt),
          :ok <-
@@ -351,7 +324,7 @@ defmodule Lemieux.CLI.Learning.Loop do
              "base_system_sha256" => receipt["base_system_sha256"],
              "lesson_ids" => receipt["lesson_ids"]
            }) do
-      updated = %{request | system: (request.system || "") <> Delivery.text(notes)}
+      updated = %{request | system: (request.system || "") <> Delivery.text(selected.notes)}
 
       config =
         refinement_config(root, context, state, %{
@@ -453,20 +426,19 @@ defmodule Lemieux.CLI.Learning.Loop do
   defp retain_record(record, root, context, meta) do
     authority = authority(root, context, meta)
 
-    with {:ok, sources} <- source_lessons(store(root, context.cwd), meta["lesson_ids"] || []) do
-      with {:ok, ids} <-
-             CapturedLesson.retain(
-               [record],
-               context.cwd,
-               record["session_id"] <> ":" <> record["prompt_id"],
-               store(root, context.cwd),
-               authority,
-               actor: "lmx",
-               source_lessons: sources,
-               applicability: applicability(record["command"])
-             ) do
-        Journal.update(root, &register(&1, ids, meta))
-      end
+    with {:ok, sources} <- source_lessons(store(root, context.cwd), meta["lesson_ids"] || []),
+         {:ok, ids} <-
+           CapturedLesson.retain(
+             [record],
+             context.cwd,
+             record["session_id"] <> ":" <> record["prompt_id"],
+             store(root, context.cwd),
+             authority,
+             actor: "lmx",
+             source_lessons: sources,
+             applicability: applicability(record["command"])
+           ) do
+      Journal.update(root, &register(&1, ids, meta))
     end
   end
 
@@ -619,25 +591,44 @@ defmodule Lemieux.CLI.Learning.Loop do
     with {:ok, library} <- Retrieval.freeze(library_store, Storage.scope(context.cwd)),
          library = library |> Map.put("lesson_ids", meta["lesson_ids"] || []) |> Journal.seal(),
          {:ok, selected} <-
+           retrieve(
+             root,
+             context,
+             library,
+             meta["binding"],
+             "proposer",
+             "coding test verification failure recovery"
+           ),
+         do: {:ok, selected.notes}
+  end
+
+  defp retrieve(root, context, library, binding, role, task) do
+    library_store = store(root, context.cwd)
+
+    consumer = %{
+      "id" => "lmx-" <> Lemieux.ID.generate(),
+      "consumer_role" => role,
+      "consumer_id" => context.session_id,
+      "model" => binding["model"],
+      "at" => DateTime.to_iso8601(DateTime.utc_now())
+    }
+
+    with {:ok, selected} <-
            Retrieval.retrieve(
              library_store,
              library,
-             %{"task" => "coding test verification failure recovery"},
-             meta["binding"],
-             %{
-               "id" => "lmx-" <> Lemieux.ID.generate(),
-               "consumer_role" => "proposer",
-               "consumer_id" => context.session_id,
-               "model" => meta["binding"]["model"],
-               "at" => DateTime.to_iso8601(DateTime.utc_now())
-             },
+             %{"task" => task},
+             binding,
+             consumer,
              fn _scope, exposure -> audit(root, Exposure.to_map(exposure)) end,
              prefer_supported: true,
              max_results: 2,
              max_note_bytes: 512
            ),
          :ok <- audit(root, selected.receipt),
-         do: Observation.project(library_store, selected.notes)
+         {:ok, notes} <- Observation.project(library_store, selected.notes) do
+      {:ok, %{selected | notes: notes}}
+    end
   end
 
   defp source_allowed?(control, meta),

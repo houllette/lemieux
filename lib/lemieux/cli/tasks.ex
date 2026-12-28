@@ -161,8 +161,7 @@ defmodule Lemieux.CLI.Tasks do
         owner_label: owner_label,
         managed?: owner != info.id,
         kind: kind,
-        type_label: if(kind == :command, do: "Command", else: "External run"),
-        parent_id: nil
+        type_label: if(kind == :command, do: "Command", else: "External run")
       })
 
     if row.managed?,
@@ -229,7 +228,9 @@ defmodule Lemieux.CLI.Tasks do
   defp row(watch, nil), do: watch_row(watch)
 
   defp row(watch, task) do
-    Map.merge(watch_row(watch), %{
+    row = watch_row(watch)
+
+    Map.merge(row, %{
       id: "task:" <> task.id,
       task_id: task.id,
       label: task.command,
@@ -238,7 +239,7 @@ defmodule Lemieux.CLI.Tasks do
       description: task.description,
       target: %{"task_id" => task.id},
       status: task_status(task),
-      summary: if(task.status == :cancelled, do: nil, else: watch_row(watch).summary),
+      summary: if(task.status == :cancelled, do: nil, else: row.summary),
       running?: task.status == :running,
       bytes: task.output_bytes
     })
@@ -246,22 +247,15 @@ defmodule Lemieux.CLI.Tasks do
 
   defp watch_row(nil),
     do: %{
-      id: nil,
-      task_id: nil,
       watch_id: nil,
-      label: "",
       source: "background",
-      status: "",
-      running?: false,
       watching?: false,
       observation: nil,
       follow_up?: false,
       delivered?: false,
-      target: %{},
       deadline: nil,
       summary: nil,
-      url: nil,
-      bytes: 0
+      url: nil
     }
 
   defp watch_row(watch) do
@@ -286,14 +280,12 @@ defmodule Lemieux.CLI.Tasks do
       bytes: result["logs_bytes"] || 0
     }
 
-    if watch["source"] == "background",
-      do:
-        Map.merge(row, %{
-          name: Record.task_name(watch),
-          description: Record.card(watch)["summary"],
-          label: Record.task_name(watch)
-        }),
-      else: row
+    if watch["source"] == "background" do
+      card = Record.card(watch)
+      Map.merge(row, %{name: card["name"], description: card["summary"], label: card["name"]})
+    else
+      row
+    end
   end
 
   defp outcome(value, fallback) when value in [nil, ""], do: fallback
@@ -365,7 +357,6 @@ defmodule Lemieux.CLI.Tasks do
          do: Background.cancel(info.supervisor, info.id, id)
   end
 
-  defp perform(:cancel, _row, _info, _manager), do: {:error, :external_job_cannot_be_cancelled}
   defp perform(:stop, row, _info, manager), do: stop_watch(manager, row.watch_id)
 
   defp perform(:watch, %{source: "background", running?: false}, _info, manager)
