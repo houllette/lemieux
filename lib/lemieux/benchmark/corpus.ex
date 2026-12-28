@@ -83,7 +83,8 @@ defmodule Lemieux.Benchmark.Corpus do
 
     with {:ok, source_case_ids} <- source_closure(derivations, derivation_ids),
          [] <- Enum.reject(source_case_ids, &Map.has_key?(corpus.membership, &1)),
-         {:ok, exposure} <- derived_exposure(derivation_ids, source_case_ids, metadata),
+         {:ok, exposure} <-
+           build_exposure(atomize_known_metadata(metadata), [], derivation_ids, source_case_ids),
          :ok <- exposure_id_available(corpus, exposure) do
       {:ok, record(corpus, exposure)}
     else
@@ -98,12 +99,7 @@ defmodule Lemieux.Benchmark.Corpus do
   def source_closure(derivations, roots) when is_map(derivations) and is_list(roots) do
     roots
     |> Enum.sort()
-    |> Enum.reduce_while({:ok, MapSet.new(), MapSet.new()}, fn id, {:ok, cases, visited} ->
-      case visit_derivation(derivations, id, cases, visited) do
-        {:ok, next_cases, next_visited} -> {:cont, {:ok, next_cases, next_visited}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
+    |> Enum.reduce_while({:ok, MapSet.new(), MapSet.new()}, &visit_source(derivations, &1, &2))
     |> case do
       {:ok, cases, _visited} -> {:ok, cases |> MapSet.to_list() |> Enum.sort()}
       error -> error
@@ -135,19 +131,10 @@ defmodule Lemieux.Benchmark.Corpus do
   defp direct_exposure(case_ids, metadata) do
     metadata = atomize_known_metadata(metadata)
 
-    Exposure.new(%{
-      id: Map.get(metadata, :exposure_id, "exposure_" <> Lemieux.ID.generate()),
-      consumer_role: Map.get(metadata, :consumer_role, "development_evaluator"),
-      consumer_id: Map.get(metadata, :consumer_id, Map.get(metadata, :experiment_id)),
-      lineage_id: Map.get(metadata, :lineage_id),
-      model: Map.get(metadata, :model),
-      context_digest: Map.get(metadata, :context_digest),
-      experiment_id: Map.get(metadata, :experiment_id),
-      direct_case_ids: case_ids,
-      derived_artifact_ids: [],
-      source_case_ids: case_ids,
-      at: exposure_time(metadata)
-    })
+    metadata
+    |> Map.put_new(:consumer_role, "development_evaluator")
+    |> Map.put_new(:consumer_id, Map.get(metadata, :experiment_id))
+    |> build_exposure(case_ids, [], case_ids)
   end
 
   defp exposure_metadata(metadata) do
@@ -165,9 +152,7 @@ defmodule Lemieux.Benchmark.Corpus do
     end
   end
 
-  defp derived_exposure(derivation_ids, source_case_ids, metadata) do
-    metadata = atomize_known_metadata(metadata)
-
+  defp build_exposure(metadata, case_ids, derivation_ids, source_case_ids) do
     Exposure.new(%{
       id: Map.get(metadata, :exposure_id, "exposure_" <> Lemieux.ID.generate()),
       consumer_role: Map.get(metadata, :consumer_role),
@@ -176,7 +161,7 @@ defmodule Lemieux.Benchmark.Corpus do
       model: Map.get(metadata, :model),
       context_digest: Map.get(metadata, :context_digest),
       experiment_id: Map.get(metadata, :experiment_id),
-      direct_case_ids: [],
+      direct_case_ids: case_ids,
       derived_artifact_ids: derivation_ids,
       source_case_ids: source_case_ids,
       at: exposure_time(metadata)
@@ -197,11 +182,7 @@ defmodule Lemieux.Benchmark.Corpus do
   end
 
   defp exposure_id_available(corpus, exposure) do
-    existing =
-      corpus.exposure_history
-      |> Map.values()
-      |> List.flatten()
-      |> Enum.find(&(&1.id == exposure.id))
+    existing = find_exposure(corpus, exposure.id)
 
     cond do
       is_nil(existing) -> :ok
@@ -227,7 +208,7 @@ defmodule Lemieux.Benchmark.Corpus do
       |> Enum.sort()
       |> Enum.reduce_while(
         {:ok, MapSet.union(cases, MapSet.new(direct)), MapSet.put(visited, id)},
-        &visit_nested(derivations, &1, &2)
+        &visit_source(derivations, &1, &2)
       )
     end
   end
@@ -247,7 +228,7 @@ defmodule Lemieux.Benchmark.Corpus do
       else: {:error, {:invalid_derivation_sources, id}}
   end
 
-  defp visit_nested(derivations, id, {:ok, cases, visited}) do
+  defp visit_source(derivations, id, {:ok, cases, visited}) do
     case visit_derivation(derivations, id, cases, visited) do
       {:ok, next_cases, next_visited} -> {:cont, {:ok, next_cases, next_visited}}
       {:error, reason} -> {:halt, {:error, reason}}
@@ -271,21 +252,21 @@ defmodule Lemieux.Benchmark.Corpus do
   end
 
   defp reuse_exposure_time(corpus, metadata) do
-    id = Map.get(metadata, :exposure_id, Map.get(metadata, "exposure_id"))
-
-    existing =
-      corpus.exposure_history
-      |> Map.values()
-      |> List.flatten()
-      |> Enum.find(&(&1.id == id))
+    existing = find_exposure(corpus, value(metadata, :exposure_id, nil))
 
     if existing,
       do: Map.put(metadata, :at, existing.at),
       else: metadata
   end
 
+  defp find_exposure(corpus, id) do
+    corpus.exposure_history
+    |> Map.values()
+    |> Enum.find_value(fn history -> Enum.find(history, &(&1.id == id)) end)
+  end
+
   defp has_value?(metadata, key) do
-    Map.get(metadata, key, Map.get(metadata, Atom.to_string(key))) not in [nil, ""]
+    value(metadata, key, nil) not in [nil, ""]
   end
 
   defp exposure_time(metadata) do

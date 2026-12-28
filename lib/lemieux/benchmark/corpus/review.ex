@@ -44,8 +44,8 @@ defmodule Lemieux.Benchmark.Corpus.Review do
 
     with {:ok, failure_status} <- failure_exit_status(task, opts),
          :ok <- allowed_paths(allowed),
-         :ok <- secrets(task.cwd, opts),
-         :ok <- secrets(reference, opts),
+         :ok <- SecretFiles.check(task.cwd, opts),
+         :ok <- SecretFiles.check(reference, opts),
          {:ok, original} <- snapshot(task.cwd),
          {:ok, repaired} <- snapshot(reference),
          changed = WorkspaceSnapshot.changed(original, repaired),
@@ -83,7 +83,7 @@ defmodule Lemieux.Benchmark.Corpus.Review do
   defp regression(nil, _repaired, _changed, _opts), do: {:ok, nil}
 
   defp regression(dir, repaired, changed, opts) do
-    with :ok <- secrets(dir, opts),
+    with :ok <- SecretFiles.check(dir, opts),
          {:ok, broken} <- snapshot(dir),
          paths = WorkspaceSnapshot.changed(repaired, broken),
          :ok <- approved_changes(paths, changed) do
@@ -270,14 +270,6 @@ defmodule Lemieux.Benchmark.Corpus.Review do
     case changed -- allowed do
       [] -> :ok
       unapproved -> {:error, {:reference_changed_unapproved_paths, unapproved}}
-    end
-  end
-
-  defp secrets(path, opts) do
-    case {Keyword.get(opts, :allow_secret_files, false), SecretFiles.find(path)} do
-      {true, _paths} -> :ok
-      {false, []} -> :ok
-      {false, paths} -> {:error, {:secret_files, paths}}
     end
   end
 

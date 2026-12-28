@@ -64,7 +64,7 @@ defmodule Lemieux.Benchmark.Corpus.Promote do
          :ok <- unique(manifest_map, draft["id"]),
          fixture = Path.join(draft_dir, "fixture"),
          :ok <- directory(fixture),
-         :ok <- no_secret_files(fixture, Keyword.get(opts, :allow_secret_files, false)),
+         :ok <- SecretFiles.check(fixture, opts),
          task_map = task_map(draft, cluster, opts),
          # `"fixture"` against `draft_dir`, not the already-joined path against
          # the same base: `Lemieux.Benchmark.Task.from_map/2` expands the cwd
@@ -192,8 +192,6 @@ defmodule Lemieux.Benchmark.Corpus.Promote do
     |> Map.put("metadata", metadata)
   end
 
-  # Run the grader on a scratch copy of the untouched fixture: a case that is
-  # expected to fail and passes is not a case.
   defp discriminates(%Task{} = task, expect) when expect in [:fail, :pass] do
     scratch = Path.join(System.tmp_dir!(), "lemieux-promote-" <> Lemieux.ID.generate())
 
@@ -279,15 +277,6 @@ defmodule Lemieux.Benchmark.Corpus.Promote do
     do: if(File.exists?(path), do: {:error, {:destination_exists, path}}, else: :ok)
 
   defp directory(path), do: if(File.dir?(path), do: :ok, else: {:error, {:fixture_missing, path}})
-
-  defp no_secret_files(_fixture, true), do: :ok
-
-  defp no_secret_files(fixture, false) do
-    case SecretFiles.find(fixture) do
-      [] -> :ok
-      paths -> {:error, {:secret_files, paths}}
-    end
-  end
 
   defp relative(destination, manifest_path),
     do: Path.relative_to(Path.expand(destination), Path.dirname(Path.expand(manifest_path)))
