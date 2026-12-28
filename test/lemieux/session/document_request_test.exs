@@ -72,7 +72,7 @@ defmodule Lemieux.Session.DocumentRequestTest do
     refute Enum.any?(entries, &(&1.type in [:user, :assistant]))
   end
 
-  test "cancellation kills the request and keeps unknown spend after resume", %{tmp_dir: dir} do
+  defp held_request(dir) do
     parent = self()
 
     {session, _provider, context} =
@@ -87,6 +87,11 @@ defmodule Lemieux.Session.DocumentRequestTest do
       Task.async(fn -> Session.generate_document(session, "label", 0, request(), &build/1) end)
 
     assert_receive {:started, provider_pid}
+    {session, context, task, provider_pid}
+  end
+
+  test "cancellation kills the request and keeps unknown spend after resume", %{tmp_dir: dir} do
+    {session, context, task, provider_pid} = held_request(dir)
     monitor = Process.monitor(provider_pid)
     assert {:error, :busy} = Session.prompt(session, "next")
     assert :ok = Session.cancel(session)
@@ -100,22 +105,11 @@ defmodule Lemieux.Session.DocumentRequestTest do
   end
 
   test "timeout releases the session and cannot publish a late answer", %{tmp_dir: dir} do
-    parent = self()
-
-    {session, _provider, _context} =
-      start(dir, [
-        fn _request ->
-          send(parent, :started)
-          Scripted.delayed(60_000, Scripted.complete("late"))
-        end
-      ])
-
-    task =
-      Task.async(fn -> Session.generate_document(session, "label", 0, request(), &build/1) end)
-
-    assert_receive :started
+    {session, _context, task, provider_pid} = held_request(dir)
+    monitor = Process.monitor(provider_pid)
     %{document_request: %{ref: ref}} = :sys.get_state(session)
     send(session, {:document_timeout, ref})
+    assert_receive {:DOWN, ^monitor, :process, ^provider_pid, _reason}
     assert {:ok, %{value: %{"failed" => true}}} = Task.await(task)
     assert Session.info(session).status == :idle
     send(session, {:document_event, ref, {:text_delta, "late"}})

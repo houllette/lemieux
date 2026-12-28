@@ -14,19 +14,17 @@ defmodule Lemieux.ResumeTest do
 
   import LemieuxTest.SessionFixtures, only: [start_session: 3]
 
-  defp resume(context, id, script, opts \\ []) do
+  defp resume(context, id, script) do
     provider = Scripted.new(script)
 
     result =
       Lemieux.resume_session(
-        [
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          resume: id
-        ] ++ opts
+        supervisor: context.runtime,
+        provider: provider,
+        store: context.store,
+        model: "test:model",
+        subscriber: self(),
+        resume: id
       )
 
     {result, provider}
@@ -164,15 +162,7 @@ defmodule Lemieux.ResumeTest do
                :user
              ]
 
-      # And the original still ends where it ended.
-      assert Enum.map(original, & &1.type) == [
-               :session,
-               :user,
-               :harness_snapshot,
-               :request,
-               :assistant,
-               :run_evidence
-             ]
+      assert {:ok, ^original} = Store.read(context.store, id)
     end
   end
 

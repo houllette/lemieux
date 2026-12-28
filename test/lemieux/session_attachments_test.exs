@@ -9,6 +9,7 @@ defmodule Lemieux.SessionAttachmentsTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Tool.Attachment
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -48,7 +49,7 @@ defmodule Lemieux.SessionAttachmentsTest do
   setup {LemieuxTest.SessionFixtures, :runtime}
 
   defp start_session(context, script, opts) do
-    LemieuxTest.SessionFixtures.start_session(
+    SessionFixtures.start_session(
       context,
       script,
       Keyword.put_new(opts, :tools, [Camera])
@@ -56,9 +57,16 @@ defmodule Lemieux.SessionAttachmentsTest do
   end
 
   defp run(session, text) do
-    id = LemieuxTest.SessionFixtures.begin_turn(session, text)
+    :ok = Session.prompt(session, text)
+    SessionFixtures.await_stop(session)
+  end
 
-    assert_receive {:lemieux, ^id, {:finished, _reason}}, 5_000
+  defp photograph(context, opts) do
+    script = [Scripted.tool_call("c1", "camera", %{}), Scripted.complete("ok")]
+    {session, provider} = start_session(context, script, opts)
+    run(session, "what do you see?")
+    assert [result] = tool_results(session)
+    {result, provider}
   end
 
   defp tool_results(session),
@@ -70,16 +78,7 @@ defmodule Lemieux.SessionAttachmentsTest do
 
   test "a model that views images gets the picture, recorded once and sent with the result",
        context do
-    {session, provider} =
-      start_session(
-        context,
-        [Scripted.tool_call("c1", "camera", %{}), Scripted.complete("a cat")],
-        input_modalities: [:text, :image]
-      )
-
-    run(session, "what do you see?")
-
-    assert [result] = tool_results(session)
+    {result, provider} = photograph(context, input_modalities: [:text, :image])
     assert result.payload["output"] =~ "modalities=[:text, :image]"
 
     assert [%{"kind" => "image", "path" => "picture.png"} = attachment] =
@@ -88,27 +87,14 @@ defmodule Lemieux.SessionAttachmentsTest do
     assert Base.decode64!(attachment["data"]) == @png
 
     # The request after the call carries the attachment the provider encodes.
-    assert [_first, second] = Scripted.requests(provider)
-
-    assert Enum.any?(
-             second.entries,
-             &(&1.type == :tool_result and match?([_], &1.payload["attachments"]))
-           )
+    assert %{"call_id" => "c1", "attachments" => [^attachment]} =
+             SessionFixtures.tool_result(provider)
   end
 
   # An image in the transcript is sent on every later request; to a model
   # that cannot take one, that is every later request refused.
   test "a model that cannot view images is told what came back instead", context do
-    {session, _provider} =
-      start_session(
-        context,
-        [Scripted.tool_call("c1", "camera", %{}), Scripted.complete("ok")],
-        input_modalities: [:text]
-      )
-
-    run(session, "what do you see?")
-
-    assert [result] = tool_results(session)
+    {result, _provider} = photograph(context, input_modalities: [:text])
     refute Map.has_key?(result.payload, "attachments")
 
     assert result.payload["output"] =~
@@ -119,16 +105,7 @@ defmodule Lemieux.SessionAttachmentsTest do
 
   test "a provider that cannot say what its model reads leaves tools answering in words",
        context do
-    {session, _provider} =
-      start_session(
-        context,
-        [Scripted.tool_call("c1", "camera", %{}), Scripted.complete("ok")],
-        []
-      )
-
-    run(session, "what do you see?")
-
-    assert [result] = tool_results(session)
+    {result, _provider} = photograph(context, [])
     assert result.payload["output"] =~ "modalities=:unknown"
     refute Map.has_key?(result.payload, "attachments")
     assert result.payload["output"] =~ "does not know whether its model can read them"
@@ -165,26 +142,20 @@ defmodule Lemieux.SessionAttachmentsTest do
   test "keep_media and input_modalities are checked when the session starts", context do
     Process.flag(:trap_exit, true)
 
-    assert {:error, _reason} =
-             Lemieux.start_session(
-               supervisor: context.runtime,
-               provider: Scripted.new([]),
-               store: context.store,
-               model: "test:model",
-               keep_media: -1
-             )
+    assert SessionFixtures.start_error(context, keep_media: -1) =~
+             ":keep_media must be a non-negative integer"
 
-    assert {:error, _reason} =
-             Lemieux.start_session(
-               supervisor: context.runtime,
-               provider: Scripted.new([]),
-               store: context.store,
-               model: "test:model",
-               input_modalities: "image"
-             )
+    assert SessionFixtures.start_error(context, input_modalities: "image") =~
+             ":input_modalities must be a list of atoms"
   end
 
-  test "an attachment's shape is the one a prompt's @ attachment has" do
-    assert Attachment.valid?(Attachment.new(:image, "image/png", @png))
+  test "prompt and tool images carry the same encoded media", %{tmp_dir: dir} do
+    LemieuxTest.Paths.file!(dir, "picture.png", @png)
+    refs = Lemieux.Reference.parse("@picture.png")
+    assert [prompt] = Lemieux.Reference.resolve(refs, Lemieux.Environment.local(), dir)
+    tool = Attachment.new(:image, "image/png", @png, path: "picture.png")
+    assert Attachment.valid?(tool)
+    assert %{"kind" => "image", "path" => "picture.png", "media_type" => "image/png"} = prompt
+    assert Map.delete(prompt, "ref") == Map.delete(tool, "size")
   end
 end

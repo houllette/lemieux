@@ -26,6 +26,7 @@ defmodule Lemieux.ReferenceSessionTest do
   alias Lemieux.ReferenceSessionTest.BlockingEnvironment
   alias Lemieux.Request
   alias Lemieux.Session
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
@@ -41,9 +42,10 @@ defmodule Lemieux.ReferenceSessionTest do
     LemieuxTest.SessionFixtures.start_session(context, script, [cwd: context.cwd] ++ opts)
   end
 
-  defp user_entry(session) do
-    session |> Session.snapshot() |> Map.fetch!(:entries) |> Enum.find(&(&1.type == :user))
-  end
+  defp user_entries(session),
+    do: Enum.filter(Session.snapshot(session).entries, &(&1.type == :user))
+
+  defp user_entry(session), do: List.first(user_entries(session))
 
   describe "expanding @references on a prompt" do
     test "attaches what the reference names to the user entry", context do
@@ -107,10 +109,7 @@ defmodule Lemieux.ReferenceSessionTest do
       assert_receive {:lemieux, _, {:finished, :stop}}
 
       assert [_first, %Entry{payload: %{"attachments" => [attachment]}}] =
-               session
-               |> Session.snapshot()
-               |> Map.fetch!(:entries)
-               |> Enum.filter(&(&1.type == :user))
+               user_entries(session)
 
       assert attachment["path"] == "a.ex"
     end
@@ -137,7 +136,7 @@ defmodule Lemieux.ReferenceSessionTest do
   end
 
   describe "what a request keeps carrying" do
-    test "stops re-sending a file once newer prompts have attached their own", context do
+    test "elides older files from the request while keeping both in the transcript", context do
       File.write!(Path.join(context.cwd, "a.ex"), "the first file")
       File.write!(Path.join(context.cwd, "b.ex"), "the second file")
 
@@ -163,26 +162,11 @@ defmodule Lemieux.ReferenceSessionTest do
 
       assert newer["kind"] == "file"
       assert newer["text"] =~ "the second file"
-    end
 
-    test "the transcript on disk still holds what was really attached", context do
-      File.write!(Path.join(context.cwd, "a.ex"), "the first file")
-      File.write!(Path.join(context.cwd, "b.ex"), "the second file")
-
-      session = start_session(context, [[{:done, :stop}], [{:done, :stop}]], keep_attachments: 1)
-
-      :ok = Session.prompt(session, "explain @a.ex")
-      assert_receive {:lemieux, _, {:finished, :stop}}
-      :ok = Session.follow_up(session, "now @b.ex")
-      assert_receive {:lemieux, _, {:finished, :stop}}
-
-      assert [first, _second] =
-               session
-               |> Session.snapshot()
-               |> Map.fetch!(:entries)
-               |> Enum.filter(&(&1.type == :user))
-
+      assert {:ok, stored} = Lemieux.Store.read(context.store, Session.id(session))
+      assert [first, second] = Enum.filter(stored, &(&1.type == :user))
       assert hd(first.payload["attachments"])["text"] =~ "the first file"
+      assert hd(second.payload["attachments"])["text"] =~ "the second file"
     end
   end
 
@@ -228,14 +212,11 @@ defmodule Lemieux.ReferenceSessionTest do
       assert Session.refresh(session) == {:ok, 0}
 
       assert [_only] =
-               session
-               |> Session.snapshot()
-               |> Map.fetch!(:entries)
-               |> Enum.filter(&(&1.type == :user))
+               user_entries(session)
     end
 
     test "re-attaches a file that moved on, as a new prompt", context do
-      path = LemieuxTest.Paths.file!(context.cwd, "a.ex", "the old contents")
+      path = Paths.file!(context.cwd, "a.ex", "the old contents")
       session = start_session(context, [[{:done, :stop}], [{:done, :stop}]])
 
       :ok = Session.prompt(session, "explain @a.ex")
@@ -247,10 +228,7 @@ defmodule Lemieux.ReferenceSessionTest do
       assert_receive {:lemieux, _, {:finished, :stop}}
 
       assert [first, second] =
-               session
-               |> Session.snapshot()
-               |> Map.fetch!(:entries)
-               |> Enum.filter(&(&1.type == :user))
+               user_entries(session)
 
       # The turn that was answered keeps what was really in front of the
       # model. Entries are immutable, and that is the point of them.
@@ -262,7 +240,7 @@ defmodule Lemieux.ReferenceSessionTest do
     end
 
     test "reports a file that has since been deleted", context do
-      path = LemieuxTest.Paths.file!(context.cwd, "a.ex", "hello")
+      path = Paths.file!(context.cwd, "a.ex", "hello")
       session = start_session(context, [[{:done, :stop}], [{:done, :stop}]])
 
       :ok = Session.prompt(session, "explain @a.ex")
@@ -274,10 +252,7 @@ defmodule Lemieux.ReferenceSessionTest do
       assert_receive {:lemieux, _, {:finished, :stop}}
 
       assert %Entry{payload: %{"attachments" => [attachment]}} =
-               session
-               |> Session.snapshot()
-               |> Map.fetch!(:entries)
-               |> Enum.filter(&(&1.type == :user))
+               user_entries(session)
                |> List.last()
 
       assert attachment["kind"] == "error"
