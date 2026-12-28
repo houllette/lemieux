@@ -109,9 +109,6 @@ defmodule Lemieux.Subagent.Result do
     %{
       "type" => "object",
       "additionalProperties" => false,
-      # Only the answer is required. Asking a `read`-only child for artifact
-      # digests it has no tool to compute produced rejected envelopes, not
-      # better evidence.
       "required" => ~w(answer),
       "properties" => %{
         "answer" => %{"type" => "string", "maxLength" => @max_answer_bytes},
@@ -330,10 +327,8 @@ defmodule Lemieux.Subagent.Result do
     end
   end
 
-  # A child that ran out of turns or died has nothing to report; a child that
-  # answered has something, whatever shape it arrived in. Only the first is
-  # terminal here — `final_text/1` failing means there is no assistant message
-  # at all, which is the one success path with genuinely nothing in it.
+  # A successful session needs nonempty assistant text. If the schema
+  # rejects that text, the parent can still use it as unvalidated prose.
   defp success(base, schema, entries) do
     case final_text(entries) do
       {:ok, text} -> decoded(base, schema.decode(text), text)
@@ -351,10 +346,7 @@ defmodule Lemieux.Subagent.Result do
     struct!(__MODULE__, base |> Map.merge(body) |> Map.put(:format, :structured))
   end
 
-  # The defect the investigator evaluation exposed: this used to be `:failed`, and
-  # two dozen children that had read the right files reported nothing to their
-  # parent because of it. The answer is kept, labelled as unvalidated, with the
-  # schema's own complaint beside it.
+  # See the investigator evaluation in the module docs.
   defp decoded(base, {:error, reason}, text) do
     {answer, clipped} = clip(text)
 
@@ -366,14 +358,7 @@ defmodule Lemieux.Subagent.Result do
 
     struct!(
       __MODULE__,
-      Map.merge(base, %{
-        format: :prose,
-        answer: answer,
-        findings: [],
-        artifacts: [],
-        uncertainties: uncertainties,
-        coverage: %{"searched" => [], "skipped" => []}
-      })
+      Map.merge(base, %{format: :prose, answer: answer, uncertainties: uncertainties})
     )
   end
 
@@ -399,10 +384,7 @@ defmodule Lemieux.Subagent.Result do
         status: status,
         format: :prose,
         answer: answer,
-        findings: [],
-        artifacts: [],
-        uncertainties: [reason | cut],
-        coverage: %{"searched" => [], "skipped" => []}
+        uncertainties: [reason | cut]
       })
     )
   end
@@ -434,25 +416,12 @@ defmodule Lemieux.Subagent.Result do
   defp assistant_text(nil), do: {:error, "no assistant message was recorded"}
 
   defp assistant_text(%Entry{payload: payload}) do
-    text =
-      payload
-      |> Map.get("content", [])
-      |> Enum.filter(&(Map.get(&1, "type") == "text"))
-      |> Enum.map_join(&Map.get(&1, "text", ""))
+    text = payload |> Map.get("content", []) |> Entry.content_text()
 
     if text == "", do: {:error, "the last assistant message was empty"}, else: {:ok, text}
   end
 
-  defp findings(values) when is_list(values) do
-    Enum.reduce_while(values, {:ok, []}, fn finding, {:ok, acc} ->
-      case finding(finding) do
-        {:ok, valid} -> {:cont, {:ok, [valid | acc]}}
-        {:error, _reason} = error -> {:halt, error}
-      end
-    end)
-    |> reverse_ok()
-  end
-
+  defp findings(values) when is_list(values), do: Lemieux.Result.traverse(values, &finding/1)
   defp findings(nil), do: {:ok, []}
   defp findings(_values), do: {:error, {:invalid, :findings}}
 
@@ -466,54 +435,38 @@ defmodule Lemieux.Subagent.Result do
 
   defp finding(_finding), do: {:error, {:invalid, :finding}}
 
-  defp evidence(values) when is_list(values) do
-    Enum.reduce_while(values, {:ok, []}, &evidence_item/2)
-    |> reverse_ok()
-  end
+  defp evidence(values) when is_list(values),
+    do: Lemieux.Result.traverse(values, &evidence_item/1)
 
   defp evidence(_values), do: {:error, {:invalid, :evidence}}
 
-  defp evidence_item(%{"ref" => ref, "locator" => locator} = item, {:ok, acc}) do
+  defp evidence_item(%{"ref" => ref, "locator" => locator} = item) do
     with {:ok, ref} <- nonempty(ref, :evidence_ref),
          {:ok, locator} <- nonempty(locator, :evidence_locator),
          :ok <- optional_digest(item["digest"]) do
-      {:cont, {:ok, [with_digest(%{"ref" => ref, "locator" => locator}, item["digest"]) | acc]}}
-    else
-      {:error, _reason} = error -> {:halt, error}
+      {:ok, with_digest(%{"ref" => ref, "locator" => locator}, item["digest"])}
     end
   end
 
-  defp evidence_item(_item, _acc), do: {:halt, {:error, {:invalid, :evidence}}}
+  defp evidence_item(_item), do: {:error, {:invalid, :evidence}}
 
-  # The digest is optional because a `read`-only child has no tool that
-  # computes one. Demanding it rejected nine finished investigations in the
-  # 2026-09-17 run; recording its absence says the same thing and keeps them.
-  defp artifacts(values) when is_list(values) do
-    values
-    |> Enum.reduce_while({:ok, []}, &artifact/2)
-    |> reverse_ok()
-  end
-
+  defp artifacts(values) when is_list(values), do: Lemieux.Result.traverse(values, &artifact/1)
   defp artifacts(nil), do: {:ok, []}
   defp artifacts(_values), do: {:error, {:invalid, :artifacts}}
 
-  defp artifact(%{"kind" => kind, "ref" => ref} = artifact, {:ok, acc}) do
+  defp artifact(%{"kind" => kind, "ref" => ref} = artifact) do
     with {:ok, kind} <- nonempty(kind, :artifact_kind),
          {:ok, ref} <- nonempty(ref, :artifact_ref),
          :ok <- optional_digest(artifact["digest"]) do
-      {:cont, {:ok, [with_digest(%{"kind" => kind, "ref" => ref}, artifact["digest"]) | acc]}}
-    else
-      {:error, _reason} = error -> {:halt, error}
+      {:ok, with_digest(%{"kind" => kind, "ref" => ref}, artifact["digest"])}
     end
   end
 
-  defp artifact(_artifact, _acc), do: {:halt, {:error, {:invalid, :artifacts}}}
+  defp artifact(_artifact), do: {:error, {:invalid, :artifacts}}
 
   defp with_digest(valid, nil), do: valid
   defp with_digest(valid, digest), do: Map.put(valid, "digest", digest)
 
-  # A child that reported no coverage reported no coverage; the empty shape is
-  # the honest reading, not a reason to lose the answer beside it.
   defp coverage(%{} = partial) do
     with {:ok, searched} <- strings(partial["searched"], :coverage_searched),
          {:ok, skipped} <- strings(partial["skipped"], :coverage_skipped) do
@@ -538,9 +491,6 @@ defmodule Lemieux.Subagent.Result do
   defp optional_digest(nil), do: :ok
   defp optional_digest(value) when is_binary(value) and byte_size(value) > 0, do: :ok
   defp optional_digest(_value), do: {:error, {:invalid, :evidence_digest}}
-
-  defp reverse_ok({:ok, values}), do: {:ok, Enum.reverse(values)}
-  defp reverse_ok(error), do: error
 
   defp terminal_reason(:failed), do: "the child failed before returning a valid result"
   defp terminal_reason(:timeout), do: "the child exceeded its deadline"

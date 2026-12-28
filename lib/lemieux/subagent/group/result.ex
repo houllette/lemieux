@@ -56,7 +56,7 @@ defmodule Lemieux.Subagent.Group.Result do
       when is_list(results) and is_map(usage) do
     with {:ok, status} <- persisted_status(status),
          :ok <- validate_review(Map.get(map, "review", %{})),
-         {:ok, results} <- persisted_results(results) do
+         {:ok, results} <- Lemieux.Result.traverse(results, &Result.from_map/1) do
       {:ok,
        %__MODULE__{
          group_id: group_id,
@@ -203,19 +203,6 @@ defmodule Lemieux.Subagent.Group.Result do
     requests = Enum.map(results, & &1.usage["requests"])
     count = if Enum.all?(requests, &is_integer/1), do: Enum.sum(requests)
     results |> Enum.map(& &1.usage) |> Usage.sum() |> Map.put("requests", count)
-  end
-
-  defp persisted_results(results) do
-    Enum.reduce_while(results, {:ok, []}, fn result, {:ok, acc} ->
-      case Result.from_map(result) do
-        {:ok, result} -> {:cont, {:ok, [result | acc]}}
-        {:error, _reason} = error -> {:halt, error}
-      end
-    end)
-    |> then(fn
-      {:ok, values} -> {:ok, Enum.reverse(values)}
-      error -> error
-    end)
   end
 
   defp persisted_status("ok"), do: {:ok, :ok}

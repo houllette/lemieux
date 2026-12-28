@@ -18,17 +18,9 @@ defmodule Lemieux.Subagent.Definition do
   # Defaults, not ceilings. These were the same number, which made the default the
   # maximum: a host could not ask for a longer-running child at all.
   #
-  # None of the three is what stops a runaway — spend is bounded in dollars or
-  # requests, and a loop is caught by the session's three-identical-rounds stop and
-  # by `Lemieux.Progress` at every check. So `timeout` is a hard ceiling set high
-  # enough that a working child never meets it, `progress_interval` is how often a
-  # running child is asked whether it is going anywhere, and turns are the dial a
-  # host turns down for a cheaper child.
-  #
-  # Two minutes was the hard deadline, and on 2026-09-18 it killed three scouts in
-  # one session mid-answer after thirty distinct reads apiece. It is now the first
-  # check instead: a child that finishes inside it is never assessed, and one still
-  # reading distinct files at the mark is asked, not killed.
+  # A host can lower the turn limit or hard timeout. With progress checks
+  # enabled, the old two-minute deadline is now the default check interval.
+  # See Lemieux.Progress for the interrupted investigations that prompted this.
   @default_max_turns 400
   @default_timeout :timer.hours(1)
   @default_progress_interval :timer.minutes(2)
@@ -79,9 +71,9 @@ defmodule Lemieux.Subagent.Definition do
     validate_text!(:description, definition.description)
     validate_text!(:system_prompt, definition.system_prompt)
     validate_text!(:model, definition.model)
-    validate_turns!(definition.max_turns)
-    validate_timeout!(definition.timeout)
-    validate_interval!(definition.progress_interval)
+    validate_positive!(:max_turns, definition.max_turns)
+    validate_positive!(:timeout, definition.timeout)
+    validate_positive!(:progress_interval, definition.progress_interval)
     validate_budget!(definition)
     validate_metadata!(definition.metadata)
     validate_result_schema!(definition.result_schema)
@@ -95,9 +87,7 @@ defmodule Lemieux.Subagent.Definition do
     definition
     |> validate!()
     |> canonical()
-    |> JSON.encode!()
-    |> then(&:crypto.hash(:sha256, &1))
-    |> Base.encode16(case: :lower)
+    |> Lemieux.Contract.digest()
   end
 
   defp canonical(definition) do
@@ -145,14 +135,8 @@ defmodule Lemieux.Subagent.Definition do
   # would have clamped anyway — `Lemieux.Subagent.Group` takes the minimum of the
   # definition's timeout and what is left of the group's budget — so all it achieved
   # was turning a host's generous number into a raise instead of a clamp.
-  defp validate_turns!(turns) when is_integer(turns) and turns > 0, do: :ok
-  defp validate_turns!(turns), do: invalid!(:max_turns, turns)
-
-  defp validate_timeout!(timeout) when is_integer(timeout) and timeout > 0, do: :ok
-  defp validate_timeout!(timeout), do: invalid!(:timeout, timeout)
-
-  defp validate_interval!(ms) when is_integer(ms) and ms > 0, do: :ok
-  defp validate_interval!(ms), do: invalid!(:progress_interval, ms)
+  defp validate_positive!(_field, value) when is_integer(value) and value > 0, do: :ok
+  defp validate_positive!(field, value), do: invalid!(field, value)
 
   # A child is bounded in dollars or in requests, and must be bounded in one of
   # them. Dollars were the only currency, which made a child impossible to run on a

@@ -70,9 +70,6 @@ defmodule Lemieux.Subagent.ProgressTest do
       assert_in_delta result.usage["cost_usd"], 0.011, 0.0001
     end
 
-    # A crash is the failure that would have mattered most: the check task
-    # dies, no verdict is ever sent, and without the monitor the child would
-    # run with no clock armed at all until the group's own deadline.
     @tag :capture_log
     test "a check that crashes falls open and the next interval is still armed", ctx do
       child = reading(~w(a b c), gate: self(), then: [])

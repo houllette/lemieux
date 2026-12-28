@@ -71,7 +71,6 @@ defmodule Lemieux.Subagent.Group do
   alias Lemieux.Subagent.Access
   alias Lemieux.Subagent.Admission
   alias Lemieux.Subagent.Budget
-  alias Lemieux.Subagent.Definition
   alias Lemieux.Subagent.Evidence
   alias Lemieux.Subagent.Group.Cancellation
   alias Lemieux.Subagent.Group.ChildSession
@@ -219,18 +218,16 @@ defmodule Lemieux.Subagent.Group do
     # `Lemieux.Clock.Manual`. Telemetry durations stay on native monotonic
     # time: they measure what happened, they do not decide anything.
     clock = Keyword.get(opts, :clock)
-    deadline = Timing.deadline(opts, requests, clock)
+    deadline = Timing.deadline(opts, clock)
     group_timer = Clock.send_after(clock, self(), :group_timeout, deadline.budget_ms)
 
     children =
       [requests, child_ids, bounds]
       |> Enum.zip()
-      |> Enum.with_index()
-      |> Map.new(fn {{request, child_id, max_requests}, index} ->
+      |> Map.new(fn {request, child_id, max_requests} ->
         {child_id,
          %{
            id: child_id,
-           index: index,
            max_requests: max_requests,
            request: request,
            status: :queued,
@@ -244,10 +241,7 @@ defmodule Lemieux.Subagent.Group do
            # and a whole-group cancellation have different reasons and both
            # belong in the envelope the parent reads.
            cancel_reason: nil,
-           # The terminal status a cancellation asked for. A session always
-           # reports `:cancelled` however it was stopped, so without this a
-           # child killed by its own deadline arrived at the parent looking
-           # like one somebody cancelled on purpose.
+           # The requested terminal status is distinct from the caller's reason.
            cancel_status: nil,
            queued_at: System.monotonic_time(),
            # The child's own clocks. `checked_seq` is the last transcript entry
@@ -320,17 +314,14 @@ defmodule Lemieux.Subagent.Group do
         %{
           id: child_id,
           duplicate_key: SubagentRequest.duplicate_key(child.request),
-          # A request-bounded child reserves no dollars, because dollars are
-          # not the currency on the route it runs on. It reserves requests
-          # instead, against the tree's own request ceiling.
+          # Request and dollar limits can both apply. A child on an unpriced
+          # route without a cost limit reserves only requests.
           reserved_cost_usd: child.request.definition.max_cost_usd || 0.0,
           reserved_requests: child.max_requests
         }
       end)
 
-    # Reserve first. Spawn intents written before admission described children
-    # that a refusal then prevented from existing, and a replay of that prefix
-    # reconstructed a fan-out nobody had admitted.
+    # Record spawn intents only after admission succeeds.
     case Admission.reserve_group(
            Sup.subagent_admission(supervisor),
            {state.root_id, parent},
@@ -342,7 +333,7 @@ defmodule Lemieux.Subagent.Group do
          ) do
       :ok ->
         :ok = Session.remember_subagent(parent, token, Access.new(state))
-        state = persist_spawn_intents(state)
+        state = persist_spawn_intents(state, admission_children)
 
         bind_child_parent_contexts(
           child_ids,
@@ -368,9 +359,6 @@ defmodule Lemieux.Subagent.Group do
     end
   end
 
-  # The parent asked and was told no, which is a fact about the run. An empty
-  # group result is the honest shape for it: no children, therefore no usage,
-  # and the reason recorded where a replay will find it.
   defp record_refusal(state, reason) do
     payload =
       state.id
@@ -507,9 +495,7 @@ defmodule Lemieux.Subagent.Group do
     end
   end
 
-  # The child's clock. Past the hard deadline it is a timeout, as it always
-  # was; before it, it is a check, and the child keeps running while the
-  # check decides.
+  # A running background command counts as activity and skips the judge.
   def handle_info({:child_clock, child_id}, state) do
     case state.children[child_id] do
       # A child already being cancelled has had its verdict; a check now
@@ -709,7 +695,6 @@ defmodule Lemieux.Subagent.Group do
   defp cancel_callbacks do
     %{
       complete_child: &complete_child/4,
-      maybe_finish: &maybe_finish/1,
       publish: &publish/3
     }
   end
@@ -801,9 +786,7 @@ defmodule Lemieux.Subagent.Group do
     })
   end
 
-  # Runs in the check's own task. A child that will not answer a snapshot is
-  # not judged on the strength of that silence: its own clocks will speak,
-  # and a verdict built on nothing would be a guess dressed as a finding.
+  # Keep the cursor on a failed snapshot so the next check sees any unread entries.
   defp check(session, evidence_opts, judge) do
     entries = Session.snapshot(session, @check_snapshot_ms).entries
 
@@ -1016,11 +999,7 @@ defmodule Lemieux.Subagent.Group do
     Enum.each(child_ids, &OpenTelemetry.bind_prompt_parent(&1, contexts))
   end
 
-  # Cancelling an entirely queued batch can settle its last child from
-  # inside begin_cancel. The outer call still owes the canceller a reply.
   defp evidence_options(state), do: Map.put(state.evidence, :remaining, Timing.remaining(state))
-
-  defp maybe_finish(%{result: %GroupResult{}} = state), do: Cancellation.settle(state)
 
   defp maybe_finish(state) do
     if Enum.all?(state.children, fn {_id, child} -> child.status in @terminal end) do
@@ -1098,12 +1077,12 @@ defmodule Lemieux.Subagent.Group do
     }
   end
 
-  defp persist_spawn_intents(state) do
-    Enum.reduce(state.order, state, fn child_id, state ->
+  defp persist_spawn_intents(state, admission_children) do
+    Enum.reduce(admission_children, state, fn %{id: child_id, duplicate_key: key}, state ->
       child = state.children[child_id]
       request = child.request
       definition = request.definition
-      {_definition_digest, _task_digest, snapshot_digest} = SubagentRequest.duplicate_key(request)
+      {definition_digest, task_digest, snapshot_digest} = key
 
       payload = %{
         "child_id" => child_id,
@@ -1114,10 +1093,10 @@ defmodule Lemieux.Subagent.Group do
         "settlement_version" => 1,
         "host_authorization" => not is_nil(state.authorize),
         "definition_id" => definition.id,
-        "definition_digest" => Definition.digest(definition),
+        "definition_digest" => definition_digest,
         "model" => definition.model,
         "route" => Map.get(definition.metadata, "route", %{}),
-        "brief_digest" => SubagentTask.digest(request.task),
+        "brief_digest" => task_digest,
         "task" => SubagentTask.to_map(request.task),
         "snapshot_digest" => snapshot_digest,
         "authority" => %{

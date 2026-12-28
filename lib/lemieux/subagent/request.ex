@@ -20,10 +20,7 @@ defmodule Lemieux.Subagent.Request do
     {
       Definition.digest(request.definition),
       Task.digest(request.task),
-      request.task.snapshot |> JSON.encode!() |> hash()
+      Lemieux.Contract.digest(request.task.snapshot)
     }
   end
-
-  defp hash(value),
-    do: value |> then(&:crypto.hash(:sha256, &1)) |> Base.encode16(case: :lower)
 end
