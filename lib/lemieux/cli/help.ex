@@ -30,7 +30,7 @@ defmodule Lemieux.CLI.Help do
   alias Lemieux.CLI.Options
   alias Lemieux.Environment.Sandbox
 
-  @topics ~w(acp jobs config models permissions sandbox mcp plugins skills extensions sessions environment
+  @topics ~w(acp jobs config models permissions sandbox browser mcp plugins skills extensions sessions environment
              options learning desktop update agent-memory)
 
   @links [
@@ -72,7 +72,7 @@ defmodule Lemieux.CLI.Help do
   def command("plugin"), do: topic("plugins")
   def command("extension"), do: topic("extensions")
 
-  def command(name) when name in ~w(mcp agent-memory skills desktop acp jobs update),
+  def command(name) when name in ~w(mcp agent-memory skills desktop acp jobs update browser),
     do: topic(name)
 
   def command(command) when command in ~w(log fork request), do: topic("sessions")
@@ -87,7 +87,7 @@ defmodule Lemieux.CLI.Help do
     """
     Topics: lmx help config | models | permissions | sandbox | mcp | plugins |
             skills | extensions | sessions | environment | options (more flags) |
-            learning (feedback, corpus and harness) | desktop | agent-memory
+            learning (feedback, corpus, harness) | desktop | browser | agent-memory
 
     #{Enum.map_join(@links, "\n", fn {label, url} -> String.pad_trailing(label <> ":", 11) <> url end)}\
     """
@@ -115,6 +115,7 @@ defmodule Lemieux.CLI.Help do
       lmx status [options]          Inspect local extension readiness
       lmx learning [COMMAND]        Inspect, undo or opt out of scoped experience
       lmx explain [options]         Show what a session would start with (JSON)
+      lmx browser status|doctor     Check browser setup (lmx help browser)
       lmx mcp add|list|trust|import     Manage MCP servers (lmx help mcp)
       lmx plugin install|list|remove Manage Claude Code-compatible plugins
       lmx extension catalog         Explore defaults, packages and examples
@@ -139,8 +140,7 @@ defmodule Lemieux.CLI.Help do
           --output-format F         lmx run only: text | json | stream-json
           --config PATH|none        Settings file (default ~/.lmx/config.json)
           --router MODE             Routing: direct, ixway or a route (LMX_ROUTER)
-          --ixway URL               Ixway gateway origin (LMX_IXWAY_URL and
-                                    IXWAY_API_KEY). Models: ixway:ID
+          --ixway URL               Ixway (LMX_IXWAY_URL and IXWAY_API_KEY)
           --base-url URL            Provider API gateway (or set $LMX_BASE_URL)
       -h, --help                    Show this message
       -v, --version                 Show the version
@@ -439,9 +439,39 @@ defmodule Lemieux.CLI.Help do
     Keys: backend (auto|seatbelt|bubblewrap), network, localhost, writable,
     hidden. A sandbox that was asked for and cannot start stops lmx rather
     than running without it. The eval node, MCP servers, hooks and web
-    tools run outside it. Denials may appear as Operation not permitted
+    tools run outside it. A browser runs separately beside the implicit
+    command sandbox. Selecting a sandbox explicitly disables that local
+    browser launch. Denials may appear as Operation not permitted
     (EPERM) or permission denied. This list protects known credential and
     harness locations; it does not cover every secret on the machine.
+    """
+  end
+
+  defp text("browser") do
+    """
+    Verify a web application with a fresh, headless browser
+
+      lmx browser status [--json]
+      lmx browser install blood
+      lmx browser doctor [--browser blood|chromium]
+      lmx browser verify FILE --browser-origin http://127.0.0.1:4000
+      lmx --browser blood --browser-origin https://app.example.org
+
+    Blood is the default engine. Only install downloads a browser. Doctor
+    exercises a disposable local page. Verify runs a version 1 JSON plan
+    with no model calls and writes a PNG and a JSON trace. A minimal file is
+
+      {"schema_version":1,"url":"http://127.0.0.1:4000/",
+       "steps":[{"action":"verify","text":"Welcome"}]}
+
+    Repeat --browser-origin for each allowed origin, including WebSockets.
+    Allow --browser-input only for safe test actions. Secrets, file uploads
+    and personal profiles are unsupported. With --web-fetch, --browser-render
+    can request a separate rendering approval for a public JavaScript shell.
+    Use --browser-executable with an absolute path to a trusted local build.
+    Agent sessions use normal tool approvals. Disable with --browser none.
+
+    #{docs_url("browser.html")}
     """
   end
 
@@ -788,6 +818,11 @@ defmodule Lemieux.CLI.Help do
                            config). When none of those says, it is on whenever
                            a Brave key is set: $BRAVE_SEARCH_API_KEY or
                            config.json's web_search_providers.brave.api_key.
+          --browser ENGINE Enable blood (default), chromium or none
+          --browser-origin URL  Exact app or WebSocket origin (repeatable)
+          --browser-input  Allow form and click actions (lmx help browser)
+          --browser-render Offer rendering for public web_fetch shells
+          --browser-executable PATH  Use a trusted local browser build
           --web-fetch      Add the web_fetch tool: read one public http(s)
                            page as bounded text. On by default whenever web
                            search is on, off otherwise; --no-web-fetch or

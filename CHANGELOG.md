@@ -9,6 +9,10 @@ API.
 
 ## Unreleased
 
+- Add [browser verification](docs/browser.md) with Blood by default and
+  optional Chromium. Run bounded checks without a model, save screenshots
+  and traces, or authorize browser tools and post-edit checks. Existing
+  sessions require no migration. Browser access and downloads are opt-in.
 - Keep line breaks in questionnaire answers while showing a single-line
   review preview. Clear pending Tasks confirmations on disconnect and
   ignore late replies from that session.

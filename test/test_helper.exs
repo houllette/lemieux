@@ -286,7 +286,7 @@ max_cases =
 
 ExUnit.start(
   formatters: [ExUnit.CLIFormatter, Temper.Formatter],
-  exclude: [:live, :eval_live, :distributed],
+  exclude: [:live, :eval_live, :distributed, :browser],
   assert_receive_timeout: 5_000,
   max_cases: max_cases,
   capture_log: true

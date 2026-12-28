@@ -176,6 +176,11 @@ command, or `/verify off` to pause it for a session. A library host opts in with
 `verify: true` (or its options) in `Lemieux.Extensions.coding/3`, or applies
 `{Lemieux.Extensions.Verify, opts}`.
 
+For an application check, choose a [named browser plan](browser.md#verify-after-edits)
+instead of a shell command. Browser checks use the same post-edit lifecycle
+and store observed assertions and evidence references in the verification
+document. A shell result cannot stand in for them.
+
 The check runs at an ordinary stop when per-call checkpoints observe workspace
 changes since the person's prompt or the last check — another stop hook's
 message is not a prompt, so edits before it still count — unless the model itself

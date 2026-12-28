@@ -188,6 +188,13 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
         "apply_patch" => __MODULE__.ApplyPatch,
         "ask_user" => __MODULE__.AskUser,
         "bash" => __MODULE__.Bash,
+        "browser_act" => __MODULE__.Browser,
+        "browser_close" => __MODULE__.Browser,
+        "browser_open" => __MODULE__.Browser,
+        "browser_screenshot" => __MODULE__.Browser,
+        "browser_snapshot" => __MODULE__.Browser,
+        "browser_verify" => __MODULE__.Browser,
+        "browser_wait" => __MODULE__.Browser,
         "delegate" => __MODULE__.Subagents,
         "edit" => __MODULE__.Edit,
         "elixir" => __MODULE__.Elixir,
@@ -195,6 +202,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
         "subagents" => __MODULE__.Subagents,
         "todo" => __MODULE__.Todo,
         "watch" => __MODULE__.Watch,
+        "web_fetch_render" => __MODULE__.Browser,
         "web_search" => __MODULE__.WebSearch,
         "write" => __MODULE__.Write
       }

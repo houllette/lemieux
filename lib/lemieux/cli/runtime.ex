@@ -234,6 +234,7 @@ defmodule Lemieux.CLI.Runtime do
              :profile,
              :interactive,
              :web,
+             :browser,
              :mcp_discovery,
              :search,
              :apply_patch,

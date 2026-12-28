@@ -102,6 +102,9 @@ What you would expect from a coding agent is here too:
 - **It checks its own work.** After a turn that edits files, `lmx` runs your
   project's check (`make test`, `mix test`, `npm test`, `cargo test`,
   `pytest` and others) and gives the model up to two more tries if it fails.
+- **[Browser verification](docs/browser.md).** Check a running app without a
+  model and save screenshots and traces. Run `lmx browser install blood` and
+  `lmx browser doctor` to try it. Agent access requires an explicit origin.
 - **`/undo` and `/redo`**, covering what commands changed in a git
   repository as well as file edits
   ([what they cover](docs/everyday.md#taking-changes-back)).
@@ -224,7 +227,7 @@ leaves; `lmx -c` picks up where you left off. Settings live in
 
 `lmx` starts in **auto**: workspace file edits run automatically, and commands
 run automatically only inside an available OS sandbox. Without one, commands
-ask for approval. MCP, web and Elixir-evaluation tools ask either way;
+ask for approval. MCP, web, browser and Elixir-evaluation tools ask either way;
 unattended calls that would ask are denied. The startup banner reports the
 actual mode and sandbox. `--permission-mode full_auto` explicitly bypasses
 approval prompts and the implicit sandbox; deny rules still apply.
@@ -245,7 +248,7 @@ check runs through the same command policy. `"verify": false` in
   project, temporary directories and tool caches, reach no network beyond
   loopback, and cannot see credential locations such as `~/.ssh`, `~/.aws`
   and `~/.lmx` (`lmx help sandbox` lists them all). The sandbox does not
-  cover MCP servers, hooks, web tools or the Elixir evaluator, and a
+  cover MCP servers, hooks, browsers, web tools or the Elixir evaluator, and a
   sandboxed command can still change the repository's `.git/config` and
   hooks, which the `git` you run afterwards will use.
 - **Guarded by default:** file tools stay inside the working directory,

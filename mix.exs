@@ -404,6 +404,7 @@ defmodule Lemieux.MixProject do
         "docs/providers.md",
         "docs/ixway.md",
         "docs/mcp.md",
+        "docs/browser.md",
         "docs/web-tools.md",
         "docs/a2a.md"
       ],
@@ -496,6 +497,7 @@ defmodule Lemieux.MixProject do
         # `lmx desktop install` copies the icon from here.
         "priv/desktop",
         "priv/a2ui",
+        "priv/browser",
         # Publish current guides; campaign artifacts stay outside the package.
         "docs/**/*.md",
         "VERSION",

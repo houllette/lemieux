@@ -94,7 +94,7 @@ defmodule LemieuxComputerUse.Wallaby do
   @doc "Returns a bounded rendered document projection for the fetch extension."
   @spec document(session :: term(), opts :: keyword()) :: {:ok, map()} | {:error, String.t()}
   def document(session, opts) do
-    source = File.read!(Application.app_dir(:lemieux_computer_use, "priv/fetch.js"))
+    source = File.read!(Application.app_dir(:lemieux, "priv/browser/fetch.js"))
 
     case boundary(fn ->
            session.driver.execute_script(session, source, [Keyword.fetch!(opts, :max_bytes)])
@@ -130,7 +130,7 @@ defmodule LemieuxComputerUse.Wallaby do
   defp input(element, %{"operation" => "SELECT"}, _), do: Wallaby.Element.click(element)
 
   defp script(session, command, args) do
-    path = Application.app_dir(:lemieux_computer_use, "priv/browser.js")
+    path = Application.app_dir(:lemieux, "priv/browser/browser.js")
 
     case boundary(fn ->
            session.driver.execute_script(session, File.read!(path), [command, args])

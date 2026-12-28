@@ -10,6 +10,7 @@ defmodule Lemieux.CLI.Extensions.Catalog do
     IO.puts("""
     Included with lmx · works without an extension install
       Coding tools, planning, verification, checkpoints and local agent memory
+      Browser verification · lmx browser status · lmx browser install blood
       System One Compaction · runs when a provider is configured
       https://hex.pm/packages/lemieux_systemone_compaction
 

@@ -1,0 +1,113 @@
+defmodule Lemieux.Extensions.BrowserTest do
+  use ExUnit.Case, async: true
+
+  alias Lemieux.Extensions.Browser
+  alias Lemieux.Extensions.Browser.Policy
+  alias Lemieux.Harness
+  alias Lemieux.Tool
+
+  @local "http://127.0.0.1:4000"
+
+  test "opt-in equips a bounded, input-free Blood browser without launching anything" do
+    assert {:ok, harness} =
+             Harness.assemble(Harness.new(tools: [], system: "Test"), [
+               {Browser, origins: [@local]}
+             ])
+
+    assert Enum.map(harness.tools, &Tool.name/1) ==
+             ~w(browser_open browser_snapshot browser_wait browser_screenshot browser_verify browser_close)
+
+    assert :ok = Tool.validate_all(harness.tools)
+    request = Lemieux.Request.new("test", system: harness.system, tools: harness.tools)
+    refute request.system =~ "browser_verify"
+    assert {:ok, prepared} = Lemieux.Hooks.prepare_next_turn(harness.hooks, request, %{})
+    assert prepared.system =~ "browser_verify"
+    assert {:ok, ^prepared} = Lemieux.Hooks.prepare_next_turn(harness.hooks, prepared, %{})
+    restricted = %{request | tools: []}
+    assert {:ok, ^restricted} = Lemieux.Hooks.prepare_next_turn(harness.hooks, restricted, %{})
+
+    for tool <- harness.tools do
+      descriptor = Tool.descriptor(tool)
+      assert descriptor.effects["class"] == "external"
+      refute descriptor.effects["retryable"]
+      refute descriptor.effects["idempotent"]
+      refute Tool.parallel_safe?(tool)
+      assert descriptor.runtime["timeout_ms"] > 0
+    end
+
+    assert {:ok, state} = Browser.init(origins: [@local])
+
+    assert %{"engine" => "blood", "input" => false, "origins" => [@local]} =
+             Browser.describe(state)
+  end
+
+  test "input needs a host grant, and neither executable nor driver state goes into provenance" do
+    opts = [origins: [@local], input: true, driver: {__MODULE__, "secret"}]
+    assert {:ok, state} = Browser.init(opts)
+    refute inspect(Browser.describe(state)) =~ "secret"
+    harness = Browser.apply(Harness.new(system: nil, tools: []), state)
+    assert harness.system == nil
+    assert {:ok, action} = Tool.fetch(harness.tools, "browser_act")
+    refute Map.has_key?(Tool.schema(action)["properties"], "script")
+    assert Enum.count(Browser.apply(harness, state).tools, &(Tool.name(&1) == "browser_act")) == 1
+  end
+
+  test "requires explicit origins and finite budgets, rejects profiles and mistyped options" do
+    for opts <- [
+          [],
+          [origins: []],
+          [origins: ["*"]],
+          [origins: [@local], input: "true"],
+          [origins: [@local], profile: "/home/private"],
+          [origins: [@local], max_steps: 0],
+          [origins: [@local], timeout_ms: :infinity],
+          [origins: [@local], lifetime_ms: -1],
+          [origins: [@local], executable: "relative"],
+          [origins: [@local], engine: :firefox],
+          [origins: [@local], driver: :invalid],
+          [origins: [@local], viewport: {100_000, 100_000}]
+        ] do
+      assert {:error, _} = Browser.init(opts)
+    end
+  end
+
+  test "grants exact canonical web origins with separate socket scope" do
+    assert {:ok, [@local, "ws://127.0.0.1:4000"]} =
+             Policy.origins([@local, "ws://127.0.0.1:4000"])
+
+    assert {:ok, ["https://example.org"]} = Policy.origins(["https://Example.org:443/"])
+    assert :ok = Policy.allow([@local], @local <> "/docs?lang=en#install")
+
+    for url <- [
+          "file:///tmp/file",
+          "https://example.org/path",
+          "https://*.example.org",
+          "https://example.org?test",
+          "https://a@foo.test",
+          "http://127.1",
+          "http://127.0.0.1:0",
+          "http://169.254.169.254",
+          "http://10.0.1.2",
+          "http://192.168.1.22",
+          "http://foo.test\\@example.org",
+          "http://localhost:4,42"
+        ] do
+      assert {:error, _} = Policy.origins([url])
+    end
+
+    for url <- [
+          "http://127.0.0.1:40001",
+          "http://user@127.0.0.1:4000",
+          "ws://127.0.0.1:4000",
+          "https://127.0.0.1:4000",
+          @local <> "/\n",
+          @local <> "\\evil",
+          nil
+        ] do
+      assert {:error, _} = Policy.allow([@local], url)
+    end
+
+    assert {:error, _} = Policy.origins([@local, "https://example.org"])
+    assert {:error, _} = Policy.origins(["ws://127.0.0.1:4000"])
+  end
+end

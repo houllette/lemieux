@@ -1,9 +1,9 @@
-The observation/action-space design and portions of priv/browser.js are
+The observation/action-space design and portions of ../../../priv/browser/browser.js are
 adapted from jev-ultrafast at 1231850a:
 https://github.com/browser-use/jev-ultrafast
 Revision: 1231850a0bf1a0c0341fe408ef1668dbbfdfac46
 The Elixir runtime is this extension's own; the bounded DOM reader in
-priv/browser.js adapts portions of the upstream snapshot code.
+../../../priv/browser/browser.js adapts portions of the upstream snapshot code.
 Upstream license notice retained for the adapted code and design:
 
 MIT License

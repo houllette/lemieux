@@ -28,8 +28,11 @@ These broader feature issues remain open after the 1.1 implementation work:
 | Work | Remaining scope |
 | --- | --- |
 | [Repository context #44](https://github.com/houllette/lemieux/issues/44) | The bounded read-only extension and syntax index ship; additional adapters, integrations and matched benefit evaluations remain. |
-| [Browser verification #45](https://github.com/houllette/lemieux/issues/45) | A supported browser workflow beyond the experimental example. |
 | [Tool programs #46](https://github.com/houllette/lemieux/issues/46) | A bounded execution capability and its policy/effect qualification. |
+
+[Browser verification](browser.md) now covers [#45](https://github.com/houllette/lemieux/issues/45).
+Use separately authorized trials on your target applications and browsers
+to measure task reliability.
 
 Windows remains experimental. Platform signing, Linux arm64 binaries and the
 research acceptance items below retain their own completion criteria.

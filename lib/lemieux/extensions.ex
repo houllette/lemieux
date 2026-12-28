@@ -11,7 +11,7 @@ defmodule Lemieux.Extensions do
   the session defaults. This recipe adds the bounded repository scout unless
   `delegate: false`. `interactive: true` equips `ask_user`; it is off unless
   the host can answer. Network tools and workspace discovery are never
-  implicit: supply extension specifications under `:web` and `:workspace`.
+  implicit: supply extension specifications under `:web`, `:browser` and `:workspace`.
   `:hooks`, `:mcp`, `:profile` and `:elixir` likewise accept specifications.
   `:cwd`, `:subagent_options`, `:scout_model` and `:scout_light_model` configure
   scout assignments. Set `:scout_exposure` to zero for immediate access.
@@ -78,6 +78,7 @@ defmodule Lemieux.Extensions do
         :systemone_inference,
         :profile,
         :web,
+        :browser,
         :elixir,
         :workspace,
         :environment_context,
@@ -111,6 +112,7 @@ defmodule Lemieux.Extensions do
       profile: opts[:profile],
       interactive: if(opts[:interactive], do: Interactive),
       web: opts[:web],
+      browser: opts[:browser],
       elixir: opts[:elixir],
       workspace: opts[:workspace],
       environment_context:

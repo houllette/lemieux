@@ -123,7 +123,7 @@ Your settings are in `~/.lmx/config.json` (see
 
 The default `lmx` permission policy is `auto`: workspace file edits run
 automatically and commands run automatically only within an available OS
-sandbox. Without one, commands require approval. MCP, web and eval capabilities
+sandbox. Without one, commands require approval. MCP, web, browser and eval capabilities
 ask either way; unattended calls that would ask are denied. The startup banner
 reports the actual mode and sandbox. `full_auto` or `off` is an explicit choice
 to bypass approvals; an explicit sandbox request still must succeed.
@@ -138,7 +138,7 @@ servers you configured or trusted.
 **`bash` runs as your operating-system user.** An available OS sandbox is
 used by the default CLI policy; `--no-sandbox` disables it and commands then
 require approval. Unrestricted operation can do whatever you can. The
-[sandbox](#opt-ins) covers commands and file tools, while hooks, MCP, web tools
+[sandbox](#opt-ins) covers commands and file tools, while hooks, MCP, browsers, web tools
 and the eval node run outside it.
 
 After a turn that edited files, `lmx` also runs the project's own check: the
@@ -220,6 +220,13 @@ and `--config none` without `LMX_HOME` does not run it.
 - **Brave Search** receives the agent's search queries when a Brave key is set
   (`BRAVE_SEARCH_API_KEY`). Page fetch then reaches the pages the model asks
   for, and refuses loopback, private and link-local addresses.
+- **[Browser verification](docs/browser.md)** runs scripts in a fresh local
+  browser when authorized. The app can send requests to permitted origins
+  even with input off. The CLI browser runs alongside the automatic command
+  sandbox. Use trusted test apps and separate network isolation where needed.
+  Page data and tool arguments can reach the model. Verification saves
+  screenshots locally. `browser_screenshot` additionally requests an image
+  attachment. Avoid credentials, production data and irreversible actions.
 - **MCP servers** you configured, installed with a plugin, or trusted from a
   repository's `.mcp.json` receive the calls the model makes to them.
 - **GitHub** receives the installed binary's update checks (see
@@ -508,6 +515,8 @@ details.
 | `STATE/permissions/DIGEST.json` | "Always allow" answers, per repository |
 | `STATE/capture/PROJECT_DIGEST/` | Bounded workspace inputs and failure/recovery drafts, private source content; defaults retain at most 128 records for 30 days. `"capture": false` disables future capture. `lmx learning forget` removes this workspace's retained captures and prevents earlier prompts from being recaptured by late delivery |
 | `STATE/learning/PROJECT_DIGEST/` | Scoped unconfirmed lessons, exposure/undo receipts and optional refinement archives. `lmx learning off` stops reuse but keeps content; `forget` prunes recalled lesson text and active applications while preserving tombstones, exposure and accounting history. Transcripts and experimental refinement archives can still contain source; inspect before separately archiving or deleting them |
+| `~/.lmx/browsers/` | Pinned executable and notices from an explicit `lmx browser install blood` |
+| `~/.lmx/browser-evidence/` | Private verification screenshots and JSON traces, retained until removed |
 | `~/.lmx/mcp-credentials.json` | MCP OAuth tokens (mode 0600), unless `--credentials` or `LMX_CREDENTIALS` names another file. The first time `lmx` uses it, it moves in the tokens from the library's default file, `~/.lemieux/credentials.json` |
 | `STATE/logs/lmx.log` | Log lines, errors only unless `LMX_LOG_LEVEL` says otherwise (directory 0700; rotated at 1 MB, three old files kept). Setting `LMX_LOG_LEVEL` also copies them to standard error, never over the terminal UI's screen. At `warning` and below, failed requests can log provider response headers, cookies included |
 | `~/.lmx/crash/erl_crash.dump` | A crash dump, unless `ERL_CRASH_DUMP` names another file (directory 0700; `$LMX_HOME/crash` when that is set, whatever `--config` or `LMX_CONFIG` say). The installed `lmx` and every command run from a source checkout (`mix lmx`, `mix lmx.tui`) point dumps here before the command does anything else, `--config none` included |

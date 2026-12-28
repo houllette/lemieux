@@ -291,6 +291,27 @@ jobs:
       - name: Run multi-node suite
         run: mix test.distributed
 
+  browser:
+    name: Browser verification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *setup-with-python
+      - name: Exercise both real engines against disposable loopback apps
+        run: |
+          export LMX_HOME="$RUNNER_TEMP/lmx-browser"
+          mix compile --warnings-as-errors
+          mix lmx browser install blood --config none
+          mix lmx browser doctor --config none
+          blood=$(mix lmx browser status --json --config none | jq -er '.executable')
+          chrome=$(command -v google-chrome)
+          for engine in blood chromium; do
+            if [ "$engine" = blood ]; then binary=$blood; else binary=$chrome; fi
+            LEMIEUX_TEST_ENGINE="$engine" LEMIEUX_TEST_BROWSER="$binary" \
+              mix test --warnings-as-errors --include browser test/lemieux/extensions/browser/native_test.exs
+          done
+
   sandbox:
     name: Linux bubblewrap tests
     runs-on: ubuntu-24.04
@@ -319,7 +340,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     if: ${{ !cancelled() }}
-    needs: [static, ordinary, ordinary-serial, distributed, sandbox, plumbline]
+    needs: [static, ordinary, ordinary-serial, distributed, sandbox, browser, plumbline]
     steps:
       - name: Require every test and lint lane
         env:
@@ -335,6 +356,7 @@ jobs:
           test "${{ needs.ordinary.result }}" = success
           test "${{ needs.distributed.result }}" = success
           test "${{ needs.sandbox.result }}" = success
+          test "${{ needs.browser.result }}" = success
           test "${{ needs.plumbline.result }}" = success
       - *checkout
       - uses: actions/download-artifact@v8
