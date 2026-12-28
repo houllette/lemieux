@@ -93,7 +93,6 @@ defmodule Lemieux.Request do
     |> input(&Reference.estimable/1)
     |> JSON.encode_to_iodata!()
     |> IO.iodata_length()
-    |> max(1)
   end
 
   # Only the dispatch stack holds this measurement. Keeping it off the
@@ -148,14 +147,17 @@ defmodule Lemieux.Request do
           entry.type in @sent_types,
           do: %{"type" => entry.type, "payload" => transform.(message_payload(entry))}
         ),
-      "tools" =>
-        Enum.map(request.tools, fn tool ->
-          %{
-            "name" => Lemieux.Tool.name(tool),
-            "description" => Lemieux.Tool.description(tool),
-            "schema" => Lemieux.Tool.schema(tool)
-          }
-        end)
+      "tools" => Enum.map(request.tools, &model_descriptor/1)
+    }
+  end
+
+  @doc false
+  @spec model_descriptor(tool :: Lemieux.Tool.t()) :: map()
+  def model_descriptor(tool) do
+    %{
+      "name" => Lemieux.Tool.name(tool),
+      "description" => Lemieux.Tool.description(tool),
+      "schema" => Lemieux.Tool.schema(tool)
     }
   end
 

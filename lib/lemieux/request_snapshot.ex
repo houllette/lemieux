@@ -24,7 +24,7 @@ defmodule Lemieux.RequestSnapshot do
   @doc "Builds the JSON-shaped payload persisted as a `:request` entry."
   @spec build(Request.t(), keyword()) :: map()
   def build(%Request{} = request, opts \\ []) do
-    tools = Enum.map(request.tools, &model_descriptor/1)
+    tools = Enum.map(request.tools, &Request.model_descriptor/1)
     catalog = catalog(request, tools, opts)
 
     payload = %{
@@ -179,14 +179,6 @@ defmodule Lemieux.RequestSnapshot do
 
   def verify(_payload), do: {:error, :missing_digest}
 
-  defp model_descriptor(tool) do
-    %{
-      "name" => Tool.name(tool),
-      "description" => Tool.description(tool),
-      "schema" => Tool.schema(tool)
-    }
-  end
-
   defp catalog(request, model_tools, opts) do
     serialized = JSON.encode!(model_tools)
     descriptors = Descriptor.resolve(request.tools, opts[:tool_projection])
@@ -245,16 +237,7 @@ defmodule Lemieux.RequestSnapshot do
   end
 
   defp merge_catalog(catalog, request_tools) do
-    (catalog ++ request_tools)
-    |> Enum.reduce({MapSet.new(), []}, fn tool, {seen, reversed} ->
-      name = Tool.name(tool)
-
-      if MapSet.member?(seen, name),
-        do: {seen, reversed},
-        else: {MapSet.put(seen, name), [tool | reversed]}
-    end)
-    |> elem(1)
-    |> Enum.reverse()
+    Enum.uniq_by(catalog ++ request_tools, &Tool.name/1)
   end
 
   defp token_measurement(counter, model, serialized) when is_function(counter, 2) do

@@ -304,22 +304,8 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
   defp short_writes?(_), do: false
 
   defp whole_usage?(usage) do
-    reported? =
-      case Map.get(usage, "usage_reported") do
-        nil ->
-          true
-
-        true ->
-          true
-
-        %{} = reported ->
-          Map.get(reported, "input") != false and Map.get(reported, "output") != false
-
-        _unreported ->
-          false
-      end
-
-    reported? and is_number(usage["input_tokens"]) and is_number(usage["output_tokens"]) and
+    Usage.reported?(usage) and is_number(usage["input_tokens"]) and
+      is_number(usage["output_tokens"]) and
       Map.get(usage, "billing_usage_complete") != false
   end
 

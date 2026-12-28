@@ -316,9 +316,10 @@ defmodule Lemieux.Turn do
 
   defp assistant(%__MODULE__{message: payload, usage: usage} = turn) when is_map(payload) do
     payload =
-      case {Map.get(payload, "content", []), content(turn)} do
-        {[], streamed} when streamed != [] -> Map.put(payload, "content", streamed)
-        {_assembled, _streamed} -> payload
+      if Map.get(payload, "content", []) == [] and (turn.text != [] or turn.thinking != []) do
+        Map.put(payload, "content", content(turn))
+      else
+        payload
       end
 
     [{:append, {:assistant, with_calls(payload, turn), usage}}]
@@ -340,23 +341,19 @@ defmodule Lemieux.Turn do
   defp compose(current, delta) do
     current
     |> same_call_or_next(Map.get(delta, :index), Map.get(delta, :name))
-    |> named(Map.get(delta, :name), Map.get(delta, :index))
     |> grown(Map.get(delta, :fragment))
   end
 
   # A different index, or a fresh name with no index at all, is the next
   # call; the same index (or none) with only a fragment is this one.
-  defp same_call_or_next(%{index: seen} = current, index, _name)
+  defp same_call_or_next(%{index: seen} = current, index, name)
        when is_integer(index) and index == seen,
-       do: current
+       do: %{current | name: if(is_nil(name), do: current.name, else: name)}
 
   defp same_call_or_next(%{} = current, nil, nil), do: current
 
   defp same_call_or_next(_current, index, name),
     do: %{index: index, name: name, bytes: 0, head: ""}
-
-  defp named(call, nil, _index), do: call
-  defp named(call, name, index), do: %{call | name: name, index: index || call.index}
 
   defp grown(call, nil), do: call
 
