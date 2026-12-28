@@ -125,7 +125,7 @@ defmodule Lemieux.Extensions.Permissions.Rule do
         {:command, :prefix, text |> String.trim_trailing(":*") |> String.trim()}
 
       String.contains?(text, "*") ->
-        {:command, :pattern, glob(text)}
+        {:command, :pattern, Lemieux.Wildcard.compile(text)}
 
       true ->
         {:command, :exact, text}
@@ -136,12 +136,6 @@ defmodule Lemieux.Extensions.Permissions.Rule do
 
   defp domain(other),
     do: {:error, "fetch rules name a domain, like domain:example.com; got #{inspect(other)}"}
-
-  # `*` matches anything in a command, including spaces.
-  defp glob(text) do
-    source = text |> String.split("*") |> Enum.map_join(".*", &Regex.escape/1)
-    Regex.compile!("\\A" <> source <> "\\z")
-  end
 
   @doc """
   Whether `rules`, taken together, approve every part of `call`.

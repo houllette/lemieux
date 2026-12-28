@@ -92,13 +92,7 @@ defmodule Lemieux.Extensions.ApplyPatch do
   def matches?(_model, _patterns), do: false
 
   defp wildcard?(pattern, name) do
-    source =
-      pattern
-      |> String.downcase()
-      |> String.split("*")
-      |> Enum.map_join(".*", &Regex.escape/1)
-
-    Regex.match?(Regex.compile!("\\A" <> source <> "\\z"), name)
+    Regex.match?(Lemieux.Wildcard.compile(String.downcase(pattern)), name)
   end
 
   defp swap(tools, mode) do

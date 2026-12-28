@@ -135,16 +135,7 @@ defmodule Lemieux.Environment.Credentials do
 
   defp matches?(name, pattern) do
     if String.contains?(pattern, "*"),
-      do: Regex.match?(glob(pattern), name),
+      do: Regex.match?(Lemieux.Wildcard.compile(pattern), name),
       else: false
-  end
-
-  defp glob(pattern) do
-    source =
-      pattern
-      |> String.split("*")
-      |> Enum.map_join(".*", &Regex.escape/1)
-
-    Regex.compile!("\\A" <> source <> "\\z")
   end
 end
