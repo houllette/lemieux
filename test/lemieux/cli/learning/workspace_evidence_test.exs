@@ -1,13 +1,14 @@
 defmodule Lemieux.CLI.Learning.WorkspaceEvidenceTest do
   use ExUnit.Case, async: true
   alias Lemieux.CLI.Learning.WorkspaceEvidence
+  alias LemieuxTest.Paths
   @moduletag :tmp_dir
 
   test "retains actual changed bytes and deletions rather than inferring shell effects", %{
     tmp_dir: root
   } do
     workspace = Path.join(root, "workspace")
-    source = LemieuxTest.Paths.directory!(root, "source")
+    source = Paths.directory!(root, "source")
     File.write!(Path.join(source, "old.txt"), "old")
     {:ok, _} = File.cp_r(source, workspace)
     File.rm!(Path.join(workspace, "old.txt"))
@@ -22,10 +23,8 @@ defmodule Lemieux.CLI.Learning.WorkspaceEvidenceTest do
   test "oversized changes and unavailable snapshots explicitly refuse complete qualification", %{
     tmp_dir: root
   } do
-    source = Path.join(root, "source")
-    workspace = Path.join(root, "workspace")
-    File.mkdir_p!(source)
-    File.mkdir_p!(workspace)
+    source = Paths.directory!(root, "source")
+    workspace = Paths.directory!(root, "workspace")
     File.write!(Path.join(workspace, "large.bin"), :binary.copy("x", 1_048_577))
     evidence = WorkspaceEvidence.capture(source, workspace)
     refute evidence["complete"]

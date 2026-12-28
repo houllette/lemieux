@@ -17,9 +17,12 @@ defmodule Lemieux.Extensions.WorkspaceTest do
     repo = Paths.git_root!(tmp_dir, "repo")
     File.write!(Path.join(repo, "AGENTS.md"), "always run the focused test")
 
-    skill = Path.join(repo, ".agents/skills/review/SKILL.md")
-    File.mkdir_p!(Path.dirname(skill))
-    File.write!(skill, "---\nname: review\ndescription: Review changes when asked.\n---\nBODY")
+    LemieuxTest.SkillFixtures.write_skill(
+      Path.join(repo, ".agents/skills"),
+      "review",
+      "Review changes when asked.",
+      "BODY"
+    )
 
     personal = Paths.directory!(tmp_dir, "personal")
 
@@ -59,13 +62,13 @@ defmodule Lemieux.Extensions.WorkspaceTest do
     assert rendered =~ "Lemieux.Extension"
     assert rendered =~ "mix lmx.extension.build"
 
-    override = Path.join(ctx.repo, ".agents/skills/create-extension/SKILL.md")
-    File.mkdir_p!(Path.dirname(override))
-
-    File.write!(
-      override,
-      "---\nname: create-extension\ndescription: Project-specific builder.\n---\nPROJECT RULE"
-    )
+    override =
+      LemieuxTest.SkillFixtures.write_skill(
+        Path.join(ctx.repo, ".agents/skills"),
+        "create-extension",
+        "Project-specific builder.",
+        "PROJECT RULE"
+      )
 
     assert {:ok, overridden} = Workspace.init(opts)
     selected = Enum.find(overridden.skills, &(&1.name == "create-extension"))

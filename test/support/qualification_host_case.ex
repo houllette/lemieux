@@ -56,8 +56,7 @@ defmodule LemieuxTest.QualificationHostCase do
     [fixture | _] = Fixtures.materialize(Path.join(dir, "source"), 1)
     supervisor = :"qualification_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: supervisor})
-    root = Path.join(dir, "run")
-    File.mkdir_p!(root)
+    root = LemieuxTest.Paths.directory!(dir, "run")
 
     config = %{
       root: root,

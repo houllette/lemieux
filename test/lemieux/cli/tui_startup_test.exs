@@ -8,6 +8,7 @@ defmodule Lemieux.CLI.TUIStartupTest do
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
   alias Lemieux.TUI
+  alias LemieuxTest.Sync
   import Lemieux.TUI.TestSupport, only: [screen: 1]
 
   @moduletag :tmp_dir
@@ -77,7 +78,7 @@ defmodule Lemieux.CLI.TUIStartupTest do
       )
 
     assert_receive {:reading_history, reader}
-    assert :ok = LemieuxTest.Sync.state(app, &(&1.user_state.resume.startup_status == :ready))
+    assert :ok = Sync.state(app, &(&1.user_state.resume.startup_status == :ready))
     ready = :sys.get_state(app).user_state
     assert ready.resume.sessions == []
 
@@ -85,7 +86,7 @@ defmodule Lemieux.CLI.TUIStartupTest do
              Enum.find(ready.terminal.boot.steps, &(&1.id == :catalog))
 
     assert :ok =
-             LemieuxTest.Sync.state(
+             Sync.state(
                app,
                fn state ->
                  match?([%{id: "HISTORY"}], state.user_state.resume.sessions)
@@ -151,7 +152,7 @@ defmodule Lemieux.CLI.TUIStartupTest do
     # task is released first, the app can enter hydration and leave the
     # system message that installs the observer waiting behind it.
     :ok =
-      LemieuxTest.Sync.state(app, &(&1.user_state.resume.startup_status == :ready), fn ->
+      Sync.state(app, &(&1.user_state.resume.startup_status == :ready), fn ->
         send(task, :continue)
       end)
 
@@ -167,8 +168,7 @@ defmodule Lemieux.CLI.TUIStartupTest do
 
   test "--base-url without --model preserves the configured model instead of switching to remembered or Ollama",
        %{tmp_dir: dir} do
-    config_dir = Path.join(dir, "lmx")
-    File.mkdir_p!(config_dir)
+    config_dir = LemieuxTest.Paths.directory!(dir, "lmx")
     config = Path.join(config_dir, "config.json")
     File.write!(config, JSON.encode!(%{"version" => 1}))
     File.chmod!(config, 0o600)
@@ -222,7 +222,7 @@ defmodule Lemieux.CLI.TUIStartupTest do
     assert_receive {:initializing, task}
 
     assert :ok =
-             LemieuxTest.Sync.state(app, fn state ->
+             Sync.state(app, fn state ->
                Enum.any?(
                  state.user_state.terminal.boot.steps,
                  &(&1.id == id and &1.status == "busy")

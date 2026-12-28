@@ -432,8 +432,7 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     ctx: ctx,
     tmp_dir: tmp_dir
   } do
-    victim = Path.join(tmp_dir, "victim")
-    File.mkdir_p!(victim)
+    victim = Paths.directory!(tmp_dir, "victim")
     git(victim, ["init", "-q"])
 
     File.write!(Path.join(work, ".git/commondir"), Path.join(victim, ".git") <> "\n")
@@ -445,16 +444,13 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
   end
 
   test "an external .git symlink or forged gitdir file is refused", %{tmp_dir: tmp_dir} do
-    victim = Path.join(tmp_dir, "victim")
-    File.mkdir_p!(victim)
+    victim = Paths.directory!(tmp_dir, "victim")
     git(victim, ["init", "-q"])
 
-    forged_file = Path.join(tmp_dir, "forged-file")
-    File.mkdir_p!(forged_file)
+    forged_file = Paths.directory!(tmp_dir, "forged-file")
     File.write!(Path.join(forged_file, ".git"), "gitdir: #{Path.join(victim, ".git")}\n")
 
-    forged_link = Path.join(tmp_dir, "forged-link")
-    File.mkdir_p!(forged_link)
+    forged_link = Paths.directory!(tmp_dir, "forged-link")
     File.ln_s!(Path.join(victim, ".git"), Path.join(forged_link, ".git"))
 
     assert {:error, :foreign_work_tree} = Git.Repository.locate(forged_file)

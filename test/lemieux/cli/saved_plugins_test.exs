@@ -19,10 +19,11 @@ defmodule Lemieux.CLI.SavedPluginsTest do
   setup %{tmp_dir: tmp_dir} do
     plugin = Path.join(tmp_dir, "plugins/review-kit")
 
-    write(
-      plugin,
-      "skills/review/SKILL.md",
-      "---\nname: review\ndescription: Review a change when asked.\n---\nLook closely."
+    LemieuxTest.SkillFixtures.write_skill(
+      Path.join(plugin, "skills"),
+      "review",
+      "Review a change when asked.",
+      "Look closely."
     )
 
     project = LemieuxTest.Paths.git_root!(tmp_dir, "project")

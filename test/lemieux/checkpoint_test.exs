@@ -728,10 +728,8 @@ defmodule Lemieux.CheckpointTest do
     tmp_dir: tmp_dir
   } do
     workspace = Path.join(tmp_dir, "workspace")
-    app = Path.join(workspace, "app")
-    sibling = Path.join(workspace, "sibling")
-    File.mkdir_p!(app)
-    File.mkdir_p!(sibling)
+    app = LemieuxTest.Paths.directory!(workspace, "app")
+    sibling = LemieuxTest.Paths.directory!(workspace, "sibling")
     write(sibling, "shared.txt", "v0\n")
 
     allowed = Local.new(parent_access: {app, fn -> true end})

@@ -8,15 +8,22 @@ defmodule LemieuxTest.SkillFixtures do
           extra :: String.t()
         ) :: Path.t()
   def skill(root, name, description, extra \\ "") do
-    directory = Path.join(root, name)
+    root |> write_skill(name, description, "Body", extra) |> Path.dirname()
+  end
 
+  @spec write_skill(
+          root :: Path.t(),
+          name :: String.t(),
+          description :: String.t(),
+          body :: String.t(),
+          extra :: String.t()
+        ) :: Path.t()
+  def write_skill(root, name, description, body, extra \\ "") do
     LemieuxTest.Paths.write(
-      directory,
+      Path.join(root, name),
       "SKILL.md",
-      "---\nname: #{name}\ndescription: #{description}\n#{extra}---\nBody"
+      "---\nname: #{name}\ndescription: #{description}\n#{extra}---\n#{body}"
     )
-
-    directory
   end
 
   @spec link(target :: Path.t(), path :: Path.t()) :: :ok

@@ -11,14 +11,13 @@ defmodule Lemieux.CLI.MCPImportTest do
 
   alias Lemieux.CLI
   alias Lemieux.MCP.Config, as: MCPConfig
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
-    home = Path.join(dir, "home")
-    project = Path.join(dir, "project-a")
-    File.mkdir_p!(home)
-    File.mkdir_p!(project)
+    home = Paths.directory!(dir, "home")
+    project = Paths.directory!(dir, "project-a")
 
     File.write!(
       Path.join(home, ".claude.json"),
@@ -37,7 +36,7 @@ defmodule Lemieux.CLI.MCPImportTest do
       })
     )
 
-    config = LemieuxTest.Paths.write_config(dir, %{"version" => 1})
+    config = Paths.write_config(dir, %{"version" => 1})
 
     %{home: home, project: project, config: config}
   end

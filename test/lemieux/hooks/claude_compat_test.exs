@@ -224,9 +224,7 @@ defmodule Lemieux.Hooks.ClaudeCompatTest do
     end
 
     test "a plugin's stdio servers get its root and data directory too", %{tmp_dir: tmp_dir} do
-      plugin = Path.join(tmp_dir, "plugins/servers")
-
-      File.mkdir_p!(plugin)
+      plugin = Paths.directory!(tmp_dir, "plugins/servers")
 
       File.write!(
         Path.join(plugin, ".mcp.json"),

@@ -723,12 +723,11 @@ defmodule Lemieux.CLI.RuntimeTest do
     File.mkdir_p!(Path.join(tmp_dir, ".git"))
     File.write!(Path.join(tmp_dir, "AGENTS.md"), "always run the focused test")
 
-    skill = Path.join(tmp_dir, ".agents/skills/review/SKILL.md")
-    File.mkdir_p!(Path.dirname(skill))
-
-    File.write!(
-      skill,
-      "---\nname: review\ndescription: Review changes when asked.\n---\nLATE SKILL BODY"
+    LemieuxTest.SkillFixtures.write_skill(
+      Path.join(tmp_dir, ".agents/skills"),
+      "review",
+      "Review changes when asked.",
+      "LATE SKILL BODY"
     )
 
     assert {:ok, options} = Options.parse(["--system", "custom base"])

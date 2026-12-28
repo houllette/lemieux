@@ -18,12 +18,12 @@ defmodule Lemieux.CLI.CompatibilityTest do
     File.mkdir_p!(rules)
     File.write!(Path.join(rules, "scoped.md"), "---\npaths: src/**\n---\nrule-content-canary")
     File.write!(Path.join(dir, "opencode.json"), "vendor-config-canary")
-    skill = Path.join([dir, ".agents", "skills", "review", "SKILL.md"])
-    File.mkdir_p!(Path.dirname(skill))
 
-    File.write!(
-      skill,
-      "---\nname: review\ndescription: Project review.\n---\nprivate-skill-body-canary"
+    LemieuxTest.SkillFixtures.write_skill(
+      Path.join(dir, ".agents/skills"),
+      "review",
+      "Project review.",
+      "private-skill-body-canary"
     )
 
     provider = Scripted.new([])

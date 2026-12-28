@@ -25,8 +25,7 @@ defmodule Lemieux.TUI.PolicyStartupTest do
     File.mkdir_p!(outside)
     on_exit(fn -> File.rm_rf!(outside) end)
 
-    repo = Path.join(tmp_dir, "repo")
-    File.mkdir_p!(repo)
+    repo = LemieuxTest.Paths.directory!(tmp_dir, "repo")
     {_output, 0} = System.cmd("git", ["init", "-q"], cd: repo, stderr_to_stdout: true)
 
     %{outside: outside, repo: repo, checkpoints: Path.join(tmp_dir, "checkpoints")}

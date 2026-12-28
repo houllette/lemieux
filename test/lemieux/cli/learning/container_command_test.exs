@@ -7,12 +7,13 @@ defmodule Lemieux.CLI.Learning.ContainerCommandTest do
   alias Lemieux.CLI.Learning.Repositories
   alias Lemieux.Contract
   alias Lemieux.Environment
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
   @image "sha256:" <> String.duplicate("1", 64)
 
   setup %{tmp_dir: dir} do
-    bin = LemieuxTest.Paths.directory!(dir, "recorded client")
+    bin = Paths.directory!(dir, "recorded client")
 
     client = Path.join(bin, "docker")
 
@@ -145,10 +146,8 @@ defmodule Lemieux.CLI.Learning.ContainerCommandTest do
   end
 
   defp manifest(dir) do
-    source = Path.join(dir, "source")
-    private = Path.join(dir, "private")
-    File.mkdir_p!(source)
-    File.mkdir_p!(private)
+    source = Paths.directory!(dir, "source")
+    private = Paths.directory!(dir, "private")
     File.write!(Path.join(source, "public.py"), "public")
     File.write!(Path.join(private, "check.py"), "private")
     {:ok, public_id} = Leases.source_digest(source)

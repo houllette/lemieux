@@ -752,13 +752,13 @@ defmodule Lemieux.TUI.InputTest do
       provider: provider,
       tmp: tmp
     } do
-      path = Path.join(tmp, "skills/inspect-file/SKILL.md")
-      File.mkdir_p!(Path.dirname(path))
-
-      File.write!(
-        path,
-        "---\nname: inspect-file\ndescription: Review one file.\n---\nReview $ARGUMENTS carefully."
-      )
+      path =
+        LemieuxTest.SkillFixtures.write_skill(
+          Path.join(tmp, "skills"),
+          "inspect-file",
+          "Review one file.",
+          "Review $ARGUMENTS carefully."
+        )
 
       assert {:ok, skill} = Skill.read(path)
       state = tui(session: session, skills: [skill]) |> type("/inspect-file lib/example.ex")
@@ -781,9 +781,14 @@ defmodule Lemieux.TUI.InputTest do
     end
 
     test "built-in slash commands win a colliding skill name", %{session: session, tmp: tmp} do
-      path = Path.join(tmp, "skills/help/SKILL.md")
-      File.mkdir_p!(Path.dirname(path))
-      File.write!(path, "---\nname: help\ndescription: Replace help.\n---\nCOLLIDING SKILL")
+      path =
+        LemieuxTest.SkillFixtures.write_skill(
+          Path.join(tmp, "skills"),
+          "help",
+          "Replace help.",
+          "COLLIDING SKILL"
+        )
+
       assert {:ok, skill} = Skill.read(path)
 
       state = tui(session: session, skills: [skill]) |> type("/help")

@@ -10,6 +10,7 @@ defmodule Lemieux.Extensions.Workspace.RulesTest do
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
   alias Lemieux.Tools.Write
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
@@ -180,10 +181,8 @@ defmodule Lemieux.Extensions.Workspace.RulesTest do
 
   test "subdirectory globstar rules do not match files in sibling directories", %{tmp_dir: dir} do
     File.mkdir_p!(Path.join(dir, ".git"))
-    sub = Path.join(dir, "sub")
-    sibling = Path.join(dir, "sibling")
-    File.mkdir_p!(sub)
-    File.mkdir_p!(sibling)
+    sub = Paths.directory!(dir, "sub")
+    sibling = Paths.directory!(dir, "sibling")
     rule(sub, "sub.md", "---\npaths:\n  - '**/*.ts'\n---\nSUB-RULE-CANARY")
     assert {:ok, workspace} = Discovery.discover(sub, personal?: false, bundled_skills?: false)
 
@@ -196,8 +195,8 @@ defmodule Lemieux.Extensions.Workspace.RulesTest do
 
     {session, _opts} = session(dir, workspace, provider)
     assert {:ok, _result} = Lemieux.Testing.prompt(session, "work")
-    assert File.read!(Path.join(dir, "sibling/app.ts")) == "sibling"
-    refute File.exists?(Path.join(dir, "sub/app.ts"))
+    assert File.read!(Path.join(sibling, "app.ts")) == "sibling"
+    refute File.exists?(Path.join(sub, "app.ts"))
 
     assert [first, second, third] = Scripted.requests(provider)
     refute first.system =~ "SUB-RULE-CANARY"

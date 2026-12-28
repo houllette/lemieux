@@ -627,13 +627,13 @@ defmodule Lemieux.SessionConfigTest do
   describe "managing individual tools" do
     test "host tools are re-supplied on resume and never recorded as conversation configuration",
          context do
-      skill_path = Path.join(context.tmp_dir, "review/SKILL.md")
-      File.mkdir_p!(Path.dirname(skill_path))
-
-      File.write!(
-        skill_path,
-        "---\nname: review\ndescription: Review changes.\n---\nReview carefully."
-      )
+      skill_path =
+        LemieuxTest.SkillFixtures.write_skill(
+          context.tmp_dir,
+          "review",
+          "Review changes.",
+          "Review carefully."
+        )
 
       assert {:ok, skill} = Skill.read(skill_path)
       host_tool = SkillTool.new([skill])
