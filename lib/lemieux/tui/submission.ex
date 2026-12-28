@@ -236,7 +236,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
-    defp panel_effect?(action) when action in [:tools_status, :mcp_prompts], do: true
+    defp panel_effect?(action) when action in [:tools_status, :mcp_prompts, :browser_settings],
+      do: true
+
     defp panel_effect?({action, _names}) when action in [:enable_tools, :disable_tools], do: true
     defp panel_effect?(_effect), do: false
 

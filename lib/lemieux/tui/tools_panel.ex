@@ -164,7 +164,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec paste(event :: ExRatatui.Event.Paste.t(), state :: TUI.t()) :: {:noreply, TUI.t()}
-    def paste(event, state), do: {:noreply, filter(state, state.modal.query <> event.text)}
+    def paste(%ExRatatui.Event.Paste{content: content}, state),
+      do: {:noreply, filter(state, state.modal.query <> content)}
 
     defp filter(state, query),
       do:
@@ -344,13 +345,28 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp empty(%{modal: %{token: token}}) when not is_nil(token), do: "Loading tools…"
     defp empty(%{modal: %{query: ""}}), do: "No tools available."
     defp empty(_state), do: "No matching tools."
+    defp boundary(%{modal: %{query: "browser" <> _}} = state, nil), do: browser_hint(state, "")
     defp boundary(_state, nil), do: ""
 
     defp boundary(state, row) do
       case decision(state, [row.name], not row.enabled?) do
-        :allow -> "Changes affect future requests; session permissions still apply."
+        :allow -> tool_hint(state, row.name)
         {:deny, reason} -> reason
       end
+    end
+
+    @boundary "Changes affect future requests; session permissions still apply."
+    defp tool_hint(state, "browser_" <> _), do: browser_hint(state, @boundary)
+    defp tool_hint(_state, _name), do: @boundary
+
+    defp browser_hint(state, fallback) do
+      if state.tool_choices.browser &&
+           Conversation.command_decision(Choices.command_policy(state), :browser_settings) ==
+             :allow &&
+           Conversation.Command.find(state.conversation.commands, "browser") ==
+             Conversation.Command.Browser,
+         do: "Use /browser to change the engine, access and limits.",
+         else: fallback
     end
 
     defp button_label(_state, nil), do: ""

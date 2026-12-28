@@ -6,6 +6,43 @@ agent to open a public URL or follow a link. No origin list, Brave key or
 MCP configuration is required. To check a running application without a
 model, use `lmx browser verify`.
 
+## Configure the browser in the terminal
+
+Type `/browser` and press Enter in an idle, standard `lmx` session.
+The panel is available even if you started with `--browser none` or disabled
+the extension in your config. Opening it checks local availability without
+installing a browser, starting a process or contacting a model.
+
+1. Select **Browser** and press Enter to turn it on or off. Move with the
+   arrow keys or Tab. Enter, Space or a click changes the selected row.
+2. Choose **Engine** to switch between Blood and local Chromium. **Auto-install**
+   controls whether the managed Blood build can download on first authorized
+   use. A trusted `--browser-executable` path stays with its original engine
+   for this launch and is never written to the config.
+3. Leave **Access** on **Public web** for ordinary browsing. For a local
+   app, press Enter on **Access**, paste
+   `http://127.0.0.1:4000 ws://127.0.0.1:4000` and press Enter. Separate
+   up to 16 exact origins with spaces or commas. A new list turns **Input**
+   and **Render fetch** off. Enable input if the agent should interact with
+   the app. Rendering needs public origins and an enabled `web_fetch`.
+   Choose **Remove list** to return to the public web.
+4. Expand **Limits** to set a viewport such as `375x812`, a step limit,
+   a timeout or a browser lifetime. Use Ctrl-U to clear a field. An empty
+   limit restores its default. Esc cancels an edit or discards the draft.
+
+Press **a** to apply to the current session, or **s** to apply and save
+the defaults in the active config file. Saving updates the browser settings
+and its entry in `disabled_extensions`. New sessions opened with `/new`
+use those defaults. With `--config none` only session changes are available.
+A session-only origin list never grants access on a later resume.
+
+Changing the active browser closes its tab and discards its temporary
+profile. The next model request sees the new tools. The session retains
+its request ceiling, permission rules and individual [`/tools` switches](cli.md).
+If a browser tool is still inactive, check `/tools`. In Elixir mode use
+`/elixir` to return to the standard tools first. A host that supplies its
+own tool catalog controls whether browsing is available.
+
 ## First run
 
 ```sh

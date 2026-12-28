@@ -79,7 +79,7 @@ preflight](compaction.md) for the options and an Ixway timing-signal example.
 | `delegate` | `true` | `false` withholds the repository scout |
 | `web_search` | on when a Brave key is set | `"brave"`, or `"none"` to turn search off ([Web search](#web-search)) |
 | `web_search_providers` | none | Search keys by provider: `{"brave": {"api_key": "…"}}` |
-| `browser` | Blood, public web | [Browser tools](browser.md#restrict-origins-and-capabilities), optional exact `origins`, `auto_install`, input, rendering and limits |
+| `browser` | Blood, public web | [Browser tools](browser.md#restrict-origins-and-capabilities), optional exact `origins`, `auto_install`, input, rendering and limits. Use [`/browser`](browser.md#configure-the-browser-in-the-terminal) to edit these in the terminal |
 | `web_fetch` | on when web search is on | `false` turns page reading off |
 | `input_modalities` | the model catalog's | `["text", "image", "pdf"]`, for a local vision model the catalog does not know |
 

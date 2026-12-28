@@ -116,7 +116,7 @@ defmodule Lemieux.Session do
     * `{:route_observation, observation}` — an optional, later route-owned
       notice. It is informational, never a usage or spending event.
     * `{:finished, stop_reason}` — the work is over and the session is idle.
-    * `{:tools_changed, previous, current}` — `set_tools/2` replaced the
+    * `{:tools_changed, previous, current}` — the host replaced the
       local catalog; both are lists of tool names.
     * `{:tool_access_changed, :enabled | :disabled, names, current}` —
       `enable_tools/2` or `disable_tools/2` changed what the model may call;
@@ -556,6 +556,16 @@ defmodule Lemieux.Session do
   @spec set_request_hooks(session :: session(), hooks :: [function()]) ::
           :ok | {:error, :busy | :invalid_hooks}
   def set_request_hooks(session, hooks), do: GenServer.call(session, {:set_request_hooks, hooks})
+
+  @doc """
+  Replaces only the request hooks owned by one module while the session is idle.
+  Independent host settings can change concurrently. Reading and writing the
+  complete list in separate calls could undo another extension's change.
+  """
+  @spec replace_request_hooks(session :: session(), module :: module(), hooks :: [function()]) ::
+          :ok | {:error, :busy | :invalid_hooks}
+  def replace_request_hooks(session, module, hooks) when is_atom(module) and is_list(hooks),
+    do: GenServer.call(session, {:replace_request_hooks, module, hooks})
 
   @doc "Lists compatible models belonging to one provider."
   @spec available_models(session :: session(), provider :: String.t()) :: [String.t()]

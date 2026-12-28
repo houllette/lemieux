@@ -139,6 +139,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Appearance
     alias Lemieux.TUI.Background
     alias Lemieux.TUI.Boot
+    alias Lemieux.TUI.BrowserPanel
     alias Lemieux.TUI.CatalogState
     alias Lemieux.TUI.Choices
     alias Lemieux.TUI.Chrome
@@ -449,6 +450,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
             skills: [Skill.t()],
             tool_choices: %{
               standard: [Lemieux.Tool.t()],
+              browser: map() | nil,
               statuses: [Session.tool_status()],
               command_policy: Conversation.command_policy(),
               elixir: :allow | {:deny, Lemieux.Tool.Profile.denial()},
@@ -554,6 +556,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               skills: [],
               tool_choices: %{
                 standard: [],
+                browser: nil,
                 statuses: [],
                 command_policy: nil,
                 elixir: :allow,
@@ -830,6 +833,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp route_event(%ExRatatui.Event.Mouse{} = event, %{modal: %{kind: :tools}} = state),
       do: ToolsPanel.mouse(event, state)
 
+    defp route_event(%ExRatatui.Event.Mouse{} = event, %{modal: %{kind: :browser}} = state),
+      do: BrowserPanel.mouse(event, state)
+
     defp route_event(
            %ExRatatui.Event.Mouse{} = event,
            %{tools: %{mcp_flow: %{mode: mode}}} = state
@@ -979,6 +985,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp route_info({:prompt_picker_result, session, token, result}, state),
       do: {:noreply, PromptPicker.loaded(state, session, token, result)}
+
+    defp route_info({:browser_panel_result, session, token, result}, state),
+      do: {:noreply, BrowserPanel.answer(state, session, token, result)}
 
     defp route_info({:tools_panel_result, session, token, result}, state),
       do: {:noreply, ToolsPanel.answer(state, session, token, result)}

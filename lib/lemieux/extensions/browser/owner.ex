@@ -48,12 +48,31 @@ defmodule Lemieux.Extensions.Browser.Owner do
   @doc "Releases a standalone plan's coordinator even if its close call was refused."
   @spec dispose(config :: Browser.t(), context :: map()) :: :ok
   def dispose(%{check: %{owner: owner}} = config, %{supervisor: sup}) do
+    release(sup, owner, config.id)
+  end
+
+  @doc "Discards a retired grant, its live tab and the per-scope render coordinators."
+  @spec retire(supervisor :: atom(), owner :: pid(), config :: Browser.t()) :: :ok
+  def retire(sup, owner, config) do
+    release(sup, owner, config.id)
+
+    if config.render do
+      scopes = if config.origins == :public, do: [:public], else: Enum.map(config.origins, &[&1])
+      Enum.each(scopes, &release(sup, owner, {:render, config.id, &1}))
+    end
+
+    :ok
+  end
+
+  defp release(sup, owner, id) do
     registry = Sup.background_registry(sup)
 
-    case Registry.lookup(registry, {__MODULE__, owner, config.id}) do
+    case Registry.lookup(registry, {__MODULE__, owner, id}) do
       [{pid, _}] -> GenServer.stop(pid)
       [] -> :ok
     end
+  catch
+    :exit, {:noproc, _} -> :ok
   end
 
   defp environment(%{driver: nil} = config, env) do

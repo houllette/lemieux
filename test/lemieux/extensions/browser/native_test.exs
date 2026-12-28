@@ -1,14 +1,22 @@
 defmodule Lemieux.Extensions.Browser.NativeTest do
   use ExUnit.Case, async: true
 
+  import Lemieux.TUI.TestSupport, only: [command: 2, press: 2]
+
+  alias Lemieux.CLI.Options
+  alias Lemieux.CLI.Runtime
+  alias Lemieux.CLI.TUI, as: Host
   alias Lemieux.Extensions.Browser
   alias Lemieux.Extensions.Verify
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
+  alias Lemieux.Session
   alias Lemieux.Session.Document
   alias Lemieux.Store
   alias Lemieux.Store.JSONL
+  alias Lemieux.Tool
   alias Lemieux.Tools
+  alias Lemieux.TUI
   alias LemieuxTest.CLI
   alias LemieuxTest.HTTPAgent
   alias LemieuxTest.Shell
@@ -192,6 +200,78 @@ defmodule Lemieux.Extensions.Browser.NativeTest do
            inspect(page)
 
     Map.take(action, ["operation", "ref", "label"])
+  end
+
+  test "enabling from /browser opens a real page and disabling retires the process and profile",
+       c do
+    path = Path.join(c.tmp_dir, "config.json")
+
+    File.write!(
+      path,
+      JSON.encode!(%{"version" => 1, "disabled_extensions" => ["browser"], "capture" => false})
+    )
+
+    args =
+      ~w(--no-delegate --model test:model --config) ++
+        [
+          path,
+          "--browser",
+          to_string(c.opts[:engine]),
+          "--browser-executable",
+          c.opts[:executable],
+          "--browser-origin",
+          c.origin
+        ]
+
+    {:ok, options} = Options.parse(args)
+    tasks = Lemieux.Supervisor.task_supervisor(__MODULE__)
+    provider = Scripted.new([])
+
+    opts = [
+      provider: provider,
+      cwd: c.tmp_dir,
+      store: JSONL.new(Path.join(c.tmp_dir, "sessions")),
+      supervisor: __MODULE__,
+      state_dir: c.tmp_dir,
+      interactive?: true
+    ]
+
+    assert {:ok, session, ready} = Host.prepare_start(options, opts, self(), tasks)
+    state = TUI.new(ready ++ [session: session, id: Session.id(session), test_mode: {80, 24}])
+    assert :error = Tool.fetch(Session.tools(session), "browser_open")
+
+    enabled = switch_browser(state)
+    assert {:ok, open} = Tool.fetch(Session.tools(session), "browser_open")
+    assert open.config.engine == c.opts[:engine]
+    assert open.config.origins == [c.origin]
+    assert open.config.executable == c.opts[:executable]
+    page = %{c | tools: Session.tools(session), context: %{c.context | session: session}}
+    assert ok(page, "open", %{"url" => c.origin <> "/"}).output =~ "Destination"
+
+    registry = Lemieux.Supervisor.background_registry(__MODULE__)
+    [{owner, _}] = Registry.lookup(registry, {Browser.Owner, session, open.config.id})
+    %{port: port, profile: profile} = :sys.get_state(owner)
+    {:os_pid, child} = Port.info(port, :os_pid)
+    monitor = :erlang.monitor(:port, port)
+    assert File.dir?(profile)
+    switch_browser(enabled)
+    assert :error = Tool.fetch(Session.tools(session), "browser_open")
+    assert_receive {:DOWN, ^monitor, :port, ^port, _}
+    assert :ok = Shell.wait_for_exit(Integer.to_string(child))
+    refute File.exists?(profile)
+    assert Scripted.requests(provider) == []
+    Runtime.stop_session(session)
+  end
+
+  defp switch_browser(state) do
+    state |> command("/browser") |> answered() |> press(" ") |> press("a") |> answered()
+  end
+
+  defp answered(state) do
+    %{session: session, token: token} = state.modal
+    assert_receive {:browser_panel_result, ^session, ^token, _} = reply
+    assert {:noreply, next} = TUI.handle_info(reply, state)
+    next
   end
 
   test "observed references, async form state, PNG and positive and negative checks", c do

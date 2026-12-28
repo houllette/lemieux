@@ -427,6 +427,7 @@ defmodule Lemieux.CLI.BrowserTest do
   test "status, help and invalid invocation stay offline" do
     help = capture_io(fn -> CLI.run(~w(browser --help)) end)
     assert help =~ "lmx browser install blood"
+    assert help =~ "/browser to turn browsing on or off"
     assert help =~ "public web by default"
     assert help =~ "--no-browser-install"
     command = ~w(browser status --json --config none --browser-executable /missing/test)

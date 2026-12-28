@@ -4,7 +4,6 @@ defmodule Lemieux.Session.Calls do
   alias Lemieux.Clock
   alias Lemieux.Input
   alias Lemieux.MCP
-  alias Lemieux.MCP.RemoteTool
   alias Lemieux.ModelSpec
   alias Lemieux.OpenTelemetry
   alias Lemieux.Provider
@@ -31,6 +30,7 @@ defmodule Lemieux.Session.Calls do
   alias Lemieux.Session.Setup
   alias Lemieux.Session.State
   alias Lemieux.Session.Subscribers
+  alias Lemieux.Session.ToolSet
   alias Lemieux.Session.ToolWave
   alias Lemieux.Subagent.Budget
   alias Lemieux.Tool
@@ -136,6 +136,15 @@ defmodule Lemieux.Session.Calls do
   def call(:request_hooks, _from, state),
     do: {:reply, Keyword.get_values(state.hooks, :prepare_next_turn), state}
 
+  def call({:replace_request_hooks, module, hooks}, from, state) do
+    others =
+      state.hooks
+      |> Keyword.get_values(:prepare_next_turn)
+      |> Enum.reject(&(:erlang.fun_info(&1, :module) == {:module, module}))
+
+    call({:set_request_hooks, others ++ hooks}, from, state)
+  end
+
   def call({:set_request_hooks, hooks}, _from, state) do
     cond do
       Core.busy?(state) ->
@@ -215,53 +224,12 @@ defmodule Lemieux.Session.Calls do
     end
   end
 
-  def call({:set_tools, configured_tools}, _from, state) do
-    if Core.busy?(state) do
-      {:reply, {:error, :busy}, state}
-    else
-      local_tools = configured_tools ++ state.host_tools
-      remote_tools = Enum.filter(Catalog.tool_catalog(state), &match?(%RemoteTool{}, &1))
+  def call({:set_tools, tools}, _from, state), do: ToolSet.replace(state, tools)
 
-      reset_names =
-        state.local_tools
-        |> Kernel.++(local_tools)
-        |> MapSet.new(&Tool.name/1)
+  def call(:tool_equipment, _from, state), do: {:reply, ToolSet.snapshot(state), state}
 
-      disabled_tools = MapSet.difference(state.disabled_tools, reset_names)
-
-      with :ok <- Tool.validate_all(local_tools),
-           disallowed = Catalog.tool_denials(state.tool_profile, local_tools),
-           [] <- disallowed,
-           tools =
-             Catalog.enabled_tools(
-               local_tools ++ remote_tools,
-               disabled_tools,
-               state.tool_profile
-             ),
-           :ok <- Tool.validate_all(tools),
-           :ok <- Provider.validate_model(state.provider, state.model, tools) do
-        previous = Catalog.local_tool_names(state)
-        names = Enum.map(local_tools, &Tool.name/1)
-        configured_names = Enum.map(configured_tools, &Tool.name/1)
-
-        state =
-          state
-          |> Map.put(:configured_tools, configured_tools)
-          |> Core.forget_assembly()
-          |> Map.put(:local_tools, local_tools)
-          |> Map.put(:disabled_tools, disabled_tools)
-          |> Map.put(:tools, tools)
-          |> Setup.record_config()
-          |> Core.append(Setup.tool_profile_notice(state, tools))
-          |> Core.emit({:tools_changed, previous, configured_names})
-
-        {:reply, {:ok, names}, state}
-      else
-        names when is_list(names) -> {:reply, {:error, {:tools_disallowed, names}}, state}
-        {:error, _reason} = error -> {:reply, error, state}
-      end
-    end
-  end
+  def call({:refresh_tools, previous, change}, _from, state),
+    do: ToolSet.refresh(state, previous, change)
 
   def call(:tool_status, _from, state), do: {:reply, Catalog.tool_statuses(state), state}
 

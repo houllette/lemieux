@@ -8,6 +8,8 @@ defmodule Lemieux.Extensions.Browser.Status do
   alias Lemieux.Extensions.Browser.Policy
 
   @impl true
+  def status(:disabled, _context), do: %{state: :unavailable, message: "Browser disabled"}
+
   def status(config, %{environment: env}) do
     cond do
       config.driver ->
@@ -44,6 +46,8 @@ defmodule Lemieux.Extensions.Browser.Status do
 
   defp ready(config, engine) do
     mode = if config.input, do: "input on", else: "input off"
-    %{state: :ready, message: "#{engine} · #{mode} · #{Policy.label(config.origins)}"}
+    label = Policy.label(config.origins)
+    scope = if byte_size(label) <= 160, do: label, else: "#{length(config.origins)} exact origins"
+    %{state: :ready, message: "#{engine} · #{mode} · #{scope}"}
   end
 end

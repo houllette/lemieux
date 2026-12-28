@@ -5,6 +5,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @moduledoc "Builds a `Lemieux.TUI` state from host options and the session's harness."
 
     alias Lemieux.Conversation
+    alias Lemieux.Conversation.Command
     alias Lemieux.ModelSpec
     alias Lemieux.Provider.Priority
     alias Lemieux.Session
@@ -57,7 +58,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         conversation:
           Conversation.new(
             model: Keyword.get(opts, :model),
-            commands: Keyword.get(opts, :commands) || []
+            commands: commands(opts)
           ),
         appearance: %{
           name: nil,
@@ -155,6 +156,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         },
         tool_choices: %{
           standard: Keyword.get(opts, :standard_tools, Tools.default()),
+          browser: opts[:browser_controls],
           statuses: Keyword.get(opts, :tool_statuses, []),
           command_policy: Keyword.get(opts, :command_policy),
           elixir: Keyword.get(opts, :elixir_decision, :allow),
@@ -198,6 +200,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
       }
       # Initial and late discoveries go through the same catalog update.
       |> discovered_models(Keyword.get(opts, :discovered_models) || [])
+    end
+
+    defp commands(opts) do
+      supplied = opts[:commands] || []
+
+      if opts[:browser_controls] && is_nil(Command.find(supplied, "browser")),
+        do: supplied ++ [Command.Browser],
+        else: supplied
     end
 
     # The screen's opinions that a `Lemieux.Harness` carries, read from it

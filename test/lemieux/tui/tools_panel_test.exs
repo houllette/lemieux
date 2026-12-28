@@ -55,7 +55,7 @@ defmodule Lemieux.TUI.ToolsPanelTest do
 
   test "paste filters tools, refreshing holds the selection and control-C closes the tray", ctx do
     state = ctx.state |> command("/tools") |> loaded()
-    assert {:noreply, filtered} = ToolsPanel.paste(%{text: "read"}, state)
+    assert {:noreply, filtered} = TUI.handle_event(%ExRatatui.Event.Paste{content: "read"}, state)
     assert filtered.modal.selected == "read"
     refreshing = press(filtered, "r", ["ctrl"])
     assert is_reference(refreshing.modal.token)

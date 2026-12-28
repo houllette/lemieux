@@ -459,6 +459,9 @@ defmodule Lemieux.CLI.Help do
       lmx --browser blood --browser-origin https://app.example.org
 
     Standard sessions can browse public HTTP and HTTPS pages with Blood.
+    In the terminal, type /browser to turn browsing on or off, switch
+    engines, set origins or change limits. Press a to apply to this session
+    or s to apply and save defaults when a config file is available.
     First authorized use installs the pinned build if needed. Use
     --no-browser-install to prevent downloads or --browser none to disable
     the tools. Status stays offline. Doctor checks a disposable local page.

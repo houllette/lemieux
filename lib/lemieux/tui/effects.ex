@@ -13,6 +13,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI
     alias Lemieux.TUI.Appearance
     alias Lemieux.TUI.Art
+    alias Lemieux.TUI.BrowserPanel
     alias Lemieux.TUI.Choices
     alias Lemieux.TUI.Clipboard
     alias Lemieux.TUI.Composer
@@ -100,8 +101,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
-    defp apply_command_decision(state, :tools_status, {:deny, message}),
-      do: {:cont, {:noreply, Flash.show(state, message)}}
+    defp apply_command_decision(state, action, {:deny, message})
+         when action in [:tools_status, :browser_settings],
+         do: {:cont, {:noreply, Flash.show(state, message)}}
 
     defp apply_command_decision(state, {action, _names}, {:deny, message})
          when action in [:enable_tools, :disable_tools],
@@ -140,6 +142,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp perform(state, :context_status), do: Transcript.append_rows(state, context_rows(state))
     defp perform(state, :diff), do: DiffPanel.open(state)
     defp perform(state, :tools_status), do: ToolsPanel.open(state)
+    defp perform(state, :browser_settings), do: BrowserPanel.open(state)
 
     defp perform(state, {action, names}) when action in [:enable_tools, :disable_tools],
       do: ToolsPanel.change(state, names, action == :enable_tools)

@@ -73,6 +73,57 @@ defmodule Lemieux.CLI.Browser.Settings do
       "browser" not in Config.get(options.config, "disabled_extensions", [])
   end
 
+  @doc "Projects effective preferences for the editor without executable paths or installer functions."
+  @spec preferences(options :: map()) :: map()
+  def preferences(options) do
+    settings = Config.get(options.config, "browser", %{})
+    flags = options.given
+    values = parse(settings, if(flags[:browser] == "none", do: [], else: flags))
+
+    settings
+    |> Map.merge(%{
+      "engine" => to_string(values[:engine]),
+      "input" => values[:input],
+      "render" => values[:render],
+      "auto_install" =>
+        Keyword.get(flags, :browser_install, Map.get(settings, "auto_install", true))
+    })
+    |> then(fn settings ->
+      case values[:origins] do
+        :public -> Map.delete(settings, "origins")
+        origins -> Map.put(settings, "origins", origins)
+      end
+    end)
+  end
+
+  @doc "Replaces browser flags with an explicit user choice. A trusted path belongs to one engine."
+  @spec select(options :: map(), enabled :: boolean(), settings :: map()) :: map()
+  def select(options, enabled, settings) do
+    given = Keyword.drop(options.given, @flags)
+    path = options.given[:browser_executable]
+
+    given =
+      if path && preferences(options)["engine"] == settings["engine"],
+        do: Keyword.put(given, :browser_executable, path),
+        else: given
+
+    config = options.config
+    updated = put_preferences(config.settings, enabled, settings)
+    %{options | given: given, config: %{config | settings: updated}}
+  end
+
+  @doc "Changes only browser preferences and the browser entry in disabled_extensions."
+  @spec put_preferences(config :: map(), enabled :: boolean(), settings :: map()) :: map()
+  def put_preferences(config, enabled, settings) do
+    others = Enum.reject(Map.get(config, "disabled_extensions", []), &(&1 == "browser"))
+    config = Map.put(config, "browser", settings)
+
+    case if(enabled, do: others, else: others ++ ["browser"]) do
+      [] -> Map.delete(config, "disabled_extensions")
+      disabled -> Map.put(config, "disabled_extensions", disabled)
+    end
+  end
+
   @doc "Equips standard sessions without widening a host catalog, a profile or a restricted resume."
   @spec spec(options :: map(), restricted? :: boolean(), host :: keyword(), context :: map()) ::
           {module(), keyword()} | nil

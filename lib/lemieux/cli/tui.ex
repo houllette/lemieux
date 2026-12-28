@@ -22,6 +22,7 @@ defmodule Lemieux.CLI.TUI do
 
   alias Lemieux.CLI
   alias Lemieux.CLI.AccountUsage
+  alias Lemieux.CLI.Browser.Controls, as: BrowserControls
   alias Lemieux.CLI.CodexModels.Watcher
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.ConfigReload
@@ -690,6 +691,7 @@ defmodule Lemieux.CLI.TUI do
             list_resume_sessions: fn -> SessionIndex.recent(store, limit: :infinity) end,
             resume_session: resume_session(options, opts, prepared),
             new_session: new_session(options, opts, prepared),
+            browser_controls: browser_controls(options, opts, prepared, standard_tools),
             standard_tools: standard_tools,
             first_run: first_run,
             permissions: prepared.permissions,
@@ -743,6 +745,15 @@ defmodule Lemieux.CLI.TUI do
       result = resumed |> Runtime.start_session(resume_opts) |> started()
       watch_config(result, subscriber, resumed, resume_opts)
     end
+  end
+
+  defp browser_controls(options, opts, prepared, standard_tools) do
+    BrowserControls.new(options, opts, standard_tools, fn selected ->
+      %{
+        new: new_session(selected, opts, prepared),
+        start: resume_session(selected, opts, prepared)
+      }
+    end)
   end
 
   defp new_session(options, opts, prepared) do

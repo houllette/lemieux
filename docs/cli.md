@@ -493,6 +493,7 @@ links to the docs, issues and questions at the end.
 | `/verify [on \| off]` | Show or switch the check that runs after a turn that edited files |
 | `/subagents [on \| off]` | Offer or withhold the [repository scout](#delegated-repository-investigation) for this session |
 | `/tools` | Open the tools tray: filter local and MCP tools, inspect their descriptions, and toggle them while idle |
+| `/browser` | [Configure browsing](browser.md#configure-the-browser-in-the-terminal), including the engine, origin list, input, rendering and limits |
 | `/mcp` | Open the MCP server panel; `/mcp list`, `add PATH`, `remove NAME` and `reconnect [NAME]` are the text forms |
 | `/prompts` | Browse [MCP prompts](mcp.md#prompts-and-resources) and insert `/mcp__SERVER__PROMPT` for editing |
 | `/name [TEXT]` | Show or change the session's label on screen, until you quit |
@@ -577,6 +578,11 @@ makes model requests. Disable automatic gists with
 scrub, path confinement and any sandbox apply as they do to the agent's own
 `bash`. Its output is bounded, shown, and carried once into your next
 message, marked as something you ran.
+
+**`/browser`** opens the [browser settings](browser.md#configure-the-browser-in-the-terminal)
+in a standard session, even with the browser disabled. Press Enter on
+**Browser** to toggle it. Use **a** to apply to the current session or
+**s** to apply and save as the default. Saving requires a config file.
 
 **`/tools`** opens a tray above the composer, keeping the transcript visible.
 Type to filter by tool or MCP server name, use Up/Down to select, and press

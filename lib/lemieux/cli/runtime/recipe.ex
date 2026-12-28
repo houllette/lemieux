@@ -346,7 +346,10 @@ defmodule Lemieux.CLI.Runtime.Recipe do
   # `/undo` takes back what it changed along with the turn's edits
   # (`Lemieux.Extensions.Verify`, "Inside the undo net"); withholding
   # `checkpoints` withholds that too.
-  defp verify(options, checkpoints, browser) do
+  @doc "Resolves verification options for startup or an interactive browser change."
+  @spec verify(options :: Options.t(), checkpoints :: Path.t() | nil, browser :: tuple() | nil) ::
+          keyword() | nil
+  def verify(options, checkpoints, browser) do
     case Config.get(options.config, "verify", true) do
       false ->
         nil
