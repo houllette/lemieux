@@ -590,16 +590,7 @@ defmodule Lemieux.CLI.Runtime.EvaluationTest do
     tmp_dir: dir
   } do
     {:ok, options} =
-      Options.parse([
-        "--config",
-        "none",
-        "--bare",
-        "--no-delegate",
-        "--permission-mode",
-        "off",
-        "--model",
-        "test:model"
-      ])
+      Options.parse(LemieuxTest.QualificationFixtures.bare_evaluation_argv())
 
     profile = LemieuxTest.DiscoveryConfig.quota("portable", 100, 4)
 

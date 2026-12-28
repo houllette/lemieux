@@ -6,8 +6,9 @@ defmodule Lemieux.Learning.RefinementTest do
     assert {:error, :isolation_required} = Refinement.preflight(nil, %{})
   end
 
-  test "refinement receipts reject modified decisions" do
-    assert {:error, _} = Refinement.verify(%{"schema_version" => 1, "decision" => "selected"})
+  test "a receipt without a kind is invalid" do
+    assert {:error, :invalid_refinement_receipt} =
+             Refinement.verify(%{"schema_version" => 1, "decision" => "selected"})
   end
 
   alias Lemieux.Agent.Checkpoint
@@ -24,6 +25,13 @@ defmodule Lemieux.Learning.RefinementTest do
   alias Lemieux.Providers.Scripted
 
   @moduletag :tmp_dir
+  @artifact_policy %{
+    "id" => "experimental_mean/v2",
+    "verified_ties" => true,
+    "minimum_gain" => 0.1,
+    "minimum_repetitions" => 2
+  }
+
   defmodule Confined do
     @behaviour Lemieux.Environment
     alias Lemieux.Environment.Local
@@ -142,16 +150,7 @@ defmodule Lemieux.Learning.RefinementTest do
       )
 
     {:ok, options} =
-      Options.parse([
-        "--config",
-        "none",
-        "--bare",
-        "--no-delegate",
-        "--permission-mode",
-        "off",
-        "--model",
-        "test:model"
-      ])
+      Options.parse(LemieuxTest.QualificationFixtures.bare_evaluation_argv())
 
     # The workflow probes sequentially. Prepare its reference in the
     # exact per-test path the CLI will qualify, then discard the checkout.
@@ -285,8 +284,7 @@ defmodule Lemieux.Learning.RefinementTest do
       isolation: isolation,
       budget: budget,
       controller: controller,
-      source: source,
-      runtime: runtime
+      source: source
     }
   end
 
@@ -299,7 +297,7 @@ defmodule Lemieux.Learning.RefinementTest do
             else: put_in(profile(), ["options", "system"], "Portable base " <> suffix)
 
         bytes = Contract.encode!(profile)
-        rationale = "Observed mechanism: missing verification"
+        rationale = "Observed mechanism #{index}: missing verification"
 
         {:ok, candidate} =
           Candidate.new(ctx.plan, %{
@@ -377,8 +375,12 @@ defmodule Lemieux.Learning.RefinementTest do
                record["stop_reason"] == "max_turns"
            end)
 
+    assert length(receipt["composition"]) == 2
     assert Enum.all?(receipt["composition"], &(&1["verified_success"] == true))
-    assert is_integer(Controller.snapshot(ctx.controller)["accounting"]["tokens"])
+
+    # Four tokens per turn. Each repetition takes four control turns, two candidate
+    # turns and two composition turns.
+    assert Controller.snapshot(ctx.controller)["accounting"]["tokens"] == 64
     assert :ok = Refinement.verify(receipt)
 
     assert_receive {:bounded_observation, observation, identity, assessment}
@@ -426,22 +428,15 @@ defmodule Lemieux.Learning.RefinementTest do
     assert {:error, {:requires_recovery, "unaccounted-bound"}} =
              Refinement.run(ctx.handle, "unaccounted-bound", ctx.plan, opts)
 
-    assert Controller.snapshot(ctx.controller)["accounting"]["tokens"] == nil
+    assert %{"accounting" => %{"tokens" => nil}} = Controller.snapshot(ctx.controller)
   end
 
   test "registered artifact research preserves verified file outcomes at a known turn limit",
        ctx do
-    policy = %{
-      "id" => "experimental_mean/v2",
-      "verified_ties" => true,
-      "minimum_gain" => 0.1,
-      "minimum_repetitions" => 2
-    }
-
     opts =
       options(ctx, ["GOOD"])
       |> Keyword.put(:verifier, true)
-      |> Keyword.put(:support_policy, policy)
+      |> Keyword.put(:support_policy, @artifact_policy)
       |> Keyword.put(:terminal_rule, :artifact_outcome)
       |> Keyword.put(:provider, bounded_provider(&String.contains?(&1, "GOOD")))
 
@@ -449,6 +444,8 @@ defmodule Lemieux.Learning.RefinementTest do
     assert receipt["decision"] == "proposed"
     assert receipt["terminal_rule"] == "artifact_outcome"
     assert receipt["qualification"] == "experimental_task_local"
+
+    assert length(receipt["composition"]) == 2
 
     assert Enum.all?(
              receipt["composition"],
@@ -479,12 +476,7 @@ defmodule Lemieux.Learning.RefinementTest do
       options(ctx, ["GOOD"])
       |> Keyword.put(:verifier, true)
       |> Keyword.put(:terminal_rule, :artifact_outcome)
-      |> Keyword.put(:support_policy, %{
-        "id" => "experimental_mean/v2",
-        "verified_ties" => true,
-        "minimum_gain" => 0.1,
-        "minimum_repetitions" => 2
-      })
+      |> Keyword.put(:support_policy, @artifact_policy)
       |> Keyword.put(:assess, assess)
       |> Keyword.put(:on_incomplete, fn cause ->
         send(owner, {:incomplete_refinement, cause})
@@ -541,12 +533,7 @@ defmodule Lemieux.Learning.RefinementTest do
       options(ctx, ["GOOD"])
       |> Keyword.put(:verifier, true)
       |> Keyword.put(:terminal_rule, :artifact_outcome)
-      |> Keyword.put(:support_policy, %{
-        "id" => "experimental_mean/v2",
-        "verified_ties" => true,
-        "minimum_gain" => 0.1,
-        "minimum_repetitions" => 2
-      })
+      |> Keyword.put(:support_policy, @artifact_policy)
       |> Keyword.put(:provider, bounded_provider(fn _ -> true end, nil))
 
     assert {:error, {:requires_recovery, "artifact-unknown"}} =
@@ -561,18 +548,35 @@ defmodule Lemieux.Learning.RefinementTest do
     assert receipt["decision"] == "proposed"
     assert receipt["qualification"] == "behavioral_unconfirmed"
     assert receipt["original"] == %{"answer" => "original output"}
+    assert receipt["candidate_ids"] == ["candidate-0"]
+
+    assert [
+             %{"id" => "candidate-0", "evaluations" => good},
+             %{"id" => "candidate-1", "evaluations" => bad}
+           ] = Enum.sort_by(receipt["candidates"], & &1["id"])
+
+    assert length(good) == 2
+    assert length(bad) == 2
+    assert Enum.all?(good, &(&1["score"] == 1.0 and &1["regression"] == false))
+    assert Enum.all?(bad, &(&1["score"] == 0.25 and &1["regression"] == true))
+
     assert length(receipt["composition"]) == 2
 
-    assert Enum.any?(receipt["candidates"], fn c ->
-             Enum.any?(c["evaluations"], & &1["regression"])
-           end)
+    for row <- receipt["composition"] do
+      assert %{"score" => 1.0, "regression" => false, "verified_success" => nil} = row
+    end
 
-    assert Enum.all?(receipt["composition"], &is_nil(&1["verified_success"]))
+    assert length(receipt["control"]) == 2
+
+    ids =
+      Enum.map(receipt["control"] ++ good ++ bad ++ receipt["composition"], & &1["session_id"])
+
+    assert Enum.all?(ids, &is_binary/1)
+    assert length(Enum.uniq(ids)) == 8
     assert :ok = Refinement.verify(receipt)
     refute File.exists?(Path.join(ctx.source, "result.txt"))
     assert JobBudget.snapshot(ctx.budget).requests == 40
-    tokens = Controller.snapshot(ctx.controller)["accounting"]["tokens"]
-    assert is_integer(tokens) and tokens > 0
+    assert Controller.snapshot(ctx.controller)["accounting"]["tokens"] == 64
   end
 
   test "a verifier qualifies only task-local checks and a tie keeps the original", ctx do
@@ -601,7 +605,14 @@ defmodule Lemieux.Learning.RefinementTest do
 
     assert baseline["decision"] == "baseline"
     assert length(baseline["candidates"]) == 1
-    assert baseline["selected_sha256"] == baseline["original_profile_sha256"]
+    assert baseline["selected_profile"] == ctx.opts[:baseline]
+    digest = Contract.digest(ctx.opts[:baseline])
+    assert baseline["selected_sha256"] == digest
+    assert baseline["original_profile_sha256"] == digest
+  end
+
+  defp exclusions(receipt) do
+    receipt["excluded"] |> Enum.map(&{&1["candidate"], &1["reason"]}) |> Enum.sort()
   end
 
   test "conflicting supported edits are both excluded", ctx do
@@ -609,8 +620,12 @@ defmodule Lemieux.Learning.RefinementTest do
              Refinement.run(ctx.handle, "conflict", ctx.plan, options(ctx, ["GOOD A", "GOOD B"]))
 
     assert receipt["decision"] == "baseline"
-    assert length(receipt["excluded"]) == 2
-    assert Enum.all?(receipt["excluded"], &(&1["reason"] == "conflicting_edit"))
+
+    assert exclusions(receipt) == [
+             {"candidate-0", "conflicting_edit"},
+             {"candidate-1", "conflicting_edit"}
+           ]
+
     assert receipt["composition"] == []
   end
 
@@ -687,28 +702,45 @@ defmodule Lemieux.Learning.RefinementTest do
   test "unsupported edits and tampered rationale never enter candidate probes", ctx do
     forbidden = put_in(profile(), ["tools"], ["bash"])
     {candidates, artifacts} = proposals(ctx, [forbidden, "GOOD"])
-    artifacts = Map.put(artifacts, hd(candidates).rationale.sha256, "tampered rationale")
+    [unsupported, good] = candidates
+    refute unsupported.rationale.sha256 == good.rationale.sha256
+    artifacts = Map.put(artifacts, good.rationale.sha256, "tampered rationale")
     opts = Keyword.put(ctx.opts, :propose, fn _, _ -> {:ok, candidates, artifacts} end)
     assert {:ok, receipt} = Refinement.run(ctx.handle, "unsupported", ctx.plan, opts)
     assert receipt["decision"] == "baseline"
     assert receipt["candidates"] == []
-    assert length(receipt["excluded"]) == 2
+
+    assert exclusions(receipt) == [
+             {"candidate-0", "unsupported_candidate"},
+             {"candidate-1", "unsupported_candidate"}
+           ]
   end
 
   test "exposure must commit before proposer access and never retries in-doubt work", ctx do
+    owner = self()
+
     opts =
       options(ctx, ["GOOD"])
-      |> Keyword.put(:expose, fn _ -> {:error, :storage_failed} end)
-      |> Keyword.put(:propose, fn _, _ -> flunk("proposer saw uncommitted input") end)
+      |> Keyword.put(:expose, fn _ ->
+        send(owner, :exposure_attempt)
+        {:error, :storage_failed}
+      end)
+      |> Keyword.put(:propose, fn _, _ ->
+        send(owner, :unexpected_proposal)
+        flunk("proposer saw uncommitted input")
+      end)
 
     assert {:error, {:requires_recovery, "exposure"}} =
              Refinement.run(ctx.handle, "exposure", ctx.plan, opts)
 
+    assert_received :exposure_attempt
     before = Controller.snapshot(ctx.controller)["accounting"]
 
     assert {:error, {:requires_recovery, "exposure"}} =
              Refinement.run(ctx.handle, "exposure", ctx.plan, opts)
 
+    refute_received :exposure_attempt
+    refute_received :unexpected_proposal
     assert Controller.snapshot(ctx.controller)["accounting"] == before
   end
 
@@ -763,10 +795,9 @@ defmodule Lemieux.Learning.RefinementTest do
 
     provider = fn ->
       Scripted.new([
-        fn _ ->
-          send(owner, {:request_running, self()})
-          Process.sleep(60_000)
-          Scripted.complete("late")
+        fn request ->
+          send(owner, {:request_running, self(), request.context.route_result_sink})
+          Scripted.delayed(:timer.minutes(1), Scripted.complete("late"))
         end
       ])
     end
@@ -782,10 +813,10 @@ defmodule Lemieux.Learning.RefinementTest do
     pid = spawn(fn -> Refinement.run(ctx.handle, "cancelled", ctx.plan, opts) end)
     assert_receive {:leased, path}
 
-    request =
+    {request, session} =
       try do
-        assert_receive {:request_running, request}
-        request
+        assert_receive {:request_running, request, session}
+        {request, session}
       rescue
         error in ExUnit.AssertionError ->
           details = {
@@ -806,19 +837,21 @@ defmodule Lemieux.Learning.RefinementTest do
       end
 
     request_monitor = Process.monitor(request)
+    session_monitor = Process.monitor(session)
     caller_monitor = Process.monitor(pid)
     Process.exit(pid, :kill)
     assert_receive {:DOWN, ^caller_monitor, :process, ^pid, :killed}
     assert_receive {:released, ^path}
     assert_receive {:DOWN, ^request_monitor, :process, ^request, _}
+    assert_receive {:DOWN, ^session_monitor, :process, ^session, _}
     refute File.exists?(path)
 
     assert {:error, {:requires_recovery, "cancelled"}} =
              Refinement.run(ctx.handle, "cancelled", ctx.plan, opts)
 
-    assert Controller.snapshot(ctx.controller)["accounting"]["tokens"] == nil
+    assert %{"accounting" => %{"tokens" => nil}} = Controller.snapshot(ctx.controller)
     assert JobBudget.snapshot(ctx.budget).requests == 40
-    refute_received {:request_running, _}
+    refute_received {:request_running, _, _}
   end
 
   test "a pre-dispatch acquisition timeout retains its cause and still requires recovery", ctx do

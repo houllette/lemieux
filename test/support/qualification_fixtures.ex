@@ -96,4 +96,18 @@ defmodule LemieuxTest.QualificationFixtures do
       Map.merge(base_attrs(), %{"tasks" => stream_tasks(count), "analysis" => stream_analysis()})
     )
   end
+
+  @spec bare_evaluation_argv() :: [String.t()]
+  def bare_evaluation_argv do
+    [
+      "--config",
+      "none",
+      "--bare",
+      "--no-delegate",
+      "--permission-mode",
+      "off",
+      "--model",
+      "test:model"
+    ]
+  end
 end
