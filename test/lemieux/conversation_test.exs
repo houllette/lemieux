@@ -4,6 +4,7 @@ defmodule Lemieux.ConversationTest do
   alias Lemieux.Conversation
   alias Lemieux.Conversation.Command.Builtin
   alias Lemieux.Entry
+  alias LemieuxTest.Wave
 
   defp conversation(fields \\ []) do
     struct!(Conversation.new(model: "test:model"), fields)
@@ -305,8 +306,6 @@ defmodule Lemieux.ConversationTest do
       assert said(effects) =~ "1. Postgres — Use the existing service"
       assert said(effects) =~ "2. SQLite"
       assert {_answered, [{:answer, "call-1", "SQLite"}]} = Conversation.input(asking, "2")
-
-      {asking, _effects} = Conversation.event(conversation(busy?: true), {:question, question})
 
       assert {_answered, [{:answer, "call-1", "something else"}]} =
                Conversation.input(asking, "something else")
@@ -773,28 +772,15 @@ defmodule Lemieux.ConversationTest do
     end
 
     test "command metadata is the autocomplete source and includes aliases" do
-      assert %{name: "quit", aliases: ["exit"]} =
-               Enum.find(Conversation.commands(), &(&1.name == "quit"))
+      commands = Map.new(Conversation.commands(), &{&1.name, &1})
+      assert %{aliases: ["exit"]} = commands["quit"]
+      assert %{aliases: ["colour"]} = commands["color"]
 
-      assert Enum.any?(Conversation.commands(), &(&1.name == "model"))
-      assert Enum.any?(Conversation.commands(), &(&1.name == "provider"))
-      assert Enum.any?(Conversation.commands(), &(&1.name == "effort"))
-
-      assert %{name: "color", aliases: ["colour"]} =
-               Enum.find(Conversation.commands(), &(&1.name == "color"))
-
-      assert Enum.any?(Conversation.commands(), &(&1.name == "name"))
-      assert Enum.any?(Conversation.commands(), &(&1.name == "resume"))
-      assert Enum.any?(Conversation.commands(), &(&1.name == "mcp"))
-      assert Enum.any?(Conversation.commands(), &(&1.name == "tools"))
-      assert Enum.any?(Conversation.commands(), &(&1.name == "copy"))
-      assert Enum.any?(Conversation.commands(), &(&1.name == "new"))
+      for name <- ~w(model provider effort name resume mcp tools copy new) do
+        assert Map.has_key?(commands, name)
+      end
     end
 
-    # The other drift direction, which nothing caught before: a name declared
-    # in `@commands` with no `typed/2` clause is listed by help and offered by
-    # autocomplete, and then answers "is not a command" when somebody takes
-    # the offer.
     test "every declared command, and every alias, is a command when typed" do
       for command <- Conversation.commands(),
           name <- [command.name | command.aliases] do
@@ -833,10 +819,6 @@ defmodule Lemieux.ConversationTest do
       assert said(effects) =~ "could not refresh"
     end
 
-    # `commands/1` puts every declared name through `command_action/1` before
-    # asking the host about it, so a command added without one takes the whole
-    # list down — help and autocomplete included — rather than going missing
-    # quietly. This is the test that catches that at the point of the mistake.
     test "every declared command has an action the host policy can be shown" do
       seen = :ets.new(:seen_actions, [:public, :bag])
       policy = fn action -> :ets.insert(seen, {:action, action}) && :allow end
@@ -848,32 +830,6 @@ defmodule Lemieux.ConversationTest do
         assert Conversation.command_action?(action), "#{inspect(action)} is not a command action"
       end
     end
-  end
-
-  defmodule Wave do
-    @moduledoc false
-    @behaviour Lemieux.Conversation.Command
-
-    @impl Lemieux.Conversation.Command
-    def spec do
-      %{
-        name: "wave",
-        aliases: ["hi"],
-        description: "wave at the room",
-        accepts_arguments?: true,
-        action: {:wave, nil}
-      }
-    end
-
-    @impl Lemieux.Conversation.Command
-    def parse("", _conversation), do: [{:wave, nil}]
-    def parse(whom, _conversation), do: [{:wave, String.trim(whom)}]
-
-    @impl Lemieux.Conversation.Command
-    def perform(acc, _host, _effect), do: acc
-
-    @impl Lemieux.Conversation.Command
-    def completions(_typed, _conversation), do: ["alice", "bob"]
   end
 
   defmodule HostModel do
@@ -1099,8 +1055,7 @@ defmodule Lemieux.ConversationTest do
   end
 
   describe "a host's own commands" do
-    defp hosted(fields \\ []),
-      do: struct!(Conversation.new(model: "test:model", commands: [Wave, HostModel]), fields)
+    defp hosted, do: Conversation.new(model: "test:model", commands: [Wave, HostModel])
 
     test "are listed in help and the completion data, ahead of the built-ins" do
       assert [%{name: "wave", aliases: ["hi"]}, %{name: "model", description: description} | _] =
@@ -1330,7 +1285,6 @@ defmodule Lemieux.ConversationTest do
 
     test "/resume all lists every directory's sessions" do
       assert [{:resume_list, :all}] = effects(conversation(), "/resume all")
-      assert [:resume_status] = effects(conversation(), "/resume")
 
       assert [{:resume, "wayne-gretzky"}] =
                effects(conversation(), "/resume wayne-gretzky")

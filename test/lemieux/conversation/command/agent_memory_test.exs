@@ -2,12 +2,13 @@ defmodule Lemieux.Conversation.Command.AgentMemoryTest do
   use ExUnit.Case, async: true
 
   import ExUnit.CaptureIO
+  import LemieuxTest.ProjectMemoryFixtures, only: [slash: 2]
+
   alias Lemieux.{CLI, Conversation, Entry, Harness}
   alias Lemieux.CLI.AgentMemory, as: Workspace
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Options
   alias Lemieux.Conversation.Command.AgentMemory, as: Command
-  alias Lemieux.Conversation.Dispatch
   alias Lemieux.Extensions.AgentMemory
   alias Lemieux.Extensions.AgentMemory.Storage
   alias Lemieux.Providers.Scripted
@@ -92,35 +93,15 @@ defmodule Lemieux.Conversation.Command.AgentMemoryTest do
 
     on_exit(fn -> if Process.alive?(session), do: GenServer.stop(session) end)
 
-    host =
-      Dispatch.new(
-        session: session,
-        commands: [Command],
-        say: fn _, text -> text end,
-        run: fn _, work ->
-          {:said, text} = work.()
-          text
-        end,
-        write: fn acc, _ -> acc end,
-        fold: fn acc, _ -> acc end,
-        react: fn acc, _ -> acc end
-      )
-
     conversation = Conversation.new(commands: [Command])
 
-    [effect] = Command.parse("list session", conversation)
-    assert Dispatch.perform(nil, host, effect) == "No saved session memories."
-    [effect] = Command.parse("list project", conversation)
-    assert Dispatch.perform(nil, host, effect) =~ "does not have access"
+    assert slash(session, "list session") == "No saved session memories."
+    assert slash(session, "list project") =~ "does not have access"
     assert [{:say, _usage}] = Command.parse("forget project export.format", conversation)
-    [effect] = Command.parse("set session export.format use  JSON Lines", conversation)
-    assert Dispatch.perform(nil, host, effect) =~ "export.format"
-    [effect] = Command.parse("search session JSON Lines", conversation)
-    assert Dispatch.perform(nil, host, effect) =~ "export.format"
-    [effect] = Command.parse("show session export.format", conversation)
-    assert Dispatch.perform(nil, host, effect) =~ "use  JSON Lines"
-    [effect] = Command.parse("status session", conversation)
-    assert Dispatch.perform(nil, host, effect) =~ "active"
+    assert slash(session, "set session export.format use  JSON Lines") =~ "export.format"
+    assert slash(session, "search session JSON Lines") =~ "export.format"
+    assert slash(session, "show session export.format") =~ "use  JSON Lines"
+    assert slash(session, "status session") =~ "active"
     assert Scripted.requests(provider) == []
   end
 

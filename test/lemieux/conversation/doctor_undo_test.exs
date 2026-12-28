@@ -161,12 +161,6 @@ defmodule Lemieux.Conversation.DoctorUndoTest do
   end
 
   describe "gather/1" do
-    setup do
-      runtime = :"lemieux_doctor_undo_#{System.unique_integer([:positive])}"
-      start_supervised!({Lemieux.Supervisor, name: runtime})
-      %{runtime: runtime}
-    end
-
     test "asks about the session's directory, where checkpoints are on", context do
       assert %{undo: {:file_tools, "not a git repository"}} =
                Doctor.gather(host(nil, checkpoints: context.checkpoints, cwd: context.outside))
@@ -192,21 +186,22 @@ defmodule Lemieux.Conversation.DoctorUndoTest do
     # it records commands at all: without `git: true` it never does, in a
     # repository or not.
     test "a host that records only the file tools is reported as such", context do
-      without_git = session(context, git: false)
+      runtime = LemieuxTest.SessionFixtures.new_runtime()
+      without_git = session(context, runtime, git: false)
 
       assert %{undo: {:file_tools, "this host does not record commands"}} =
                Doctor.gather(
                  host(without_git, checkpoints: context.checkpoints, cwd: context.repo)
                )
 
-      with_git = session(context, git: true)
+      with_git = session(context, runtime, git: true)
 
       assert %{undo: :commands} =
                Doctor.gather(host(with_git, checkpoints: context.checkpoints, cwd: context.repo))
     end
   end
 
-  defp session(context, git: git) do
+  defp session(context, runtime, git: git) do
     {:ok, harness} =
       Harness.assemble(Harness.new(tools: [Tools.Write, Tools.Bash]), [
         {Checkpoints, dir: context.checkpoints, git: git}
@@ -214,7 +209,7 @@ defmodule Lemieux.Conversation.DoctorUndoTest do
 
     {:ok, session} =
       Lemieux.start_session(
-        supervisor: context.runtime,
+        supervisor: runtime,
         provider: Scripted.new([]),
         store: JSONL.new(Path.join(context.tmp_dir, "sessions-#{git}")),
         model: "test:model",

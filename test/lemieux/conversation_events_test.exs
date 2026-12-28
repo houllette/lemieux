@@ -239,8 +239,8 @@ defmodule Lemieux.ConversationEventsTest do
                Conversation.event(conversation(busy?: true), {:finished, :stop})
 
       refute done.busy?
-      assert :ready in effects
-      assert :idle in effects
+      assert Enum.count(effects, &(&1 == :ready)) == 1
+      assert Enum.count(effects, &(&1 == :idle)) == 1
     end
 
     test "a cancelled turn says so" do
@@ -548,7 +548,6 @@ defmodule Lemieux.ConversationEventsTest do
     end
   end
 
-  # A host's own command, and one that takes a built-in's name.
   describe "provider failures, worded by what a person can do" do
     defp failure_line(conversation \\ conversation(), reason),
       do: conversation |> Conversation.event({:error, reason}) |> elem(1) |> said()
