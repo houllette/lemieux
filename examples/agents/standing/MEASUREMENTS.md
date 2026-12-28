@@ -83,8 +83,10 @@ would also reward turning memory off.
 
 [The audit](episode_audit.exs) checks the actual provider input, durable
 request digest, system prompt, delivery receipt, cited source and observed
-byte and token deltas. It fails on forbidden text, unverified pins, extra
-copies, excessive input or an unexpected request count. A later hook strips
+byte and token deltas. A decision citation must point to a user entry
+recorded as a decision. A matching quote and digest from a tool outcome
+cannot satisfy that check. It also fails on forbidden text, unverified
+pins, extra copies, excessive input or an unexpected request count. A later hook strips
 selected evidence in one control. Others revoke access between selection
 and expansion, reduce the allowance to one byte and revoke during backoff.
 The first summarizer must see the checklist source. After withdrawal the next
