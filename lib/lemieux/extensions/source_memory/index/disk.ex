@@ -117,7 +117,7 @@ defmodule Lemieux.Extensions.SourceMemory.Index.Disk do
   end
 
   defp load(path, limit) do
-    with :ok <- remove_pending(path),
+    with :ok <- remove(Path.join(path, ".source-memory.pending")),
          {:ok, files} <- File.ls(path) do
       rows = Enum.filter(files, &String.ends_with?(&1, ".json"))
 
@@ -128,8 +128,10 @@ defmodule Lemieux.Extensions.SourceMemory.Index.Disk do
     end
   end
 
-  defp remove_pending(path) do
-    case File.rm(Path.join(path, ".source-memory.pending")) do
+  @doc "Removes a file if present and propagates failures other than a missing file."
+  @spec remove(path :: Path.t()) :: :ok | {:error, File.posix()}
+  def remove(path) do
+    case File.rm(path) do
       {:error, :enoent} -> :ok
       result -> result
     end

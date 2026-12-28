@@ -7,7 +7,6 @@ defmodule Lemieux.Memory.Promotion.Journal do
   alias Lemieux.Store.JSONL.Claim
 
   @lock "promotion"
-  @lock_attempts 20
   @max_bytes 2_097_152
 
   # Existence is explicit. A missing file on reopen might be the only
@@ -47,9 +46,9 @@ defmodule Lemieux.Memory.Promotion.Journal do
     with :ok <- safe(path),
          {:ok, %{type: :directory, mode: mode}} <- File.lstat(path),
          true <- Bitwise.band(mode, 0o077) == 0,
-         {:ok, claim} <- acquire(path, @lock_attempts) do
+         {:ok, claim} <- Claim.retry_locked(fn -> Claim.acquire(path, @lock) end) do
       try do
-        with :ok <- clear(staging(policy)), do: operation.()
+        with :ok <- Disk.remove(staging(policy)), do: operation.()
       after
         Claim.release(claim)
       end
@@ -57,26 +56,6 @@ defmodule Lemieux.Memory.Promotion.Journal do
       {:ok, _} -> {:error, :unsafe_memory_directory}
       false -> {:error, :unsafe_memory_directory}
       error -> error
-    end
-  end
-
-  defp acquire(_path, 0), do: {:error, :busy}
-
-  defp acquire(path, attempts) do
-    case Claim.acquire(path, @lock) do
-      {:error, {:locked, _owner}} ->
-        Process.sleep(5)
-        acquire(path, attempts - 1)
-
-      result ->
-        result
-    end
-  end
-
-  defp clear(path) do
-    case File.rm(path) do
-      {:error, :enoent} -> :ok
-      other -> other
     end
   end
 

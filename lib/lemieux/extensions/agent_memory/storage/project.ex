@@ -181,29 +181,12 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
   @doc false
   @spec locked(directory :: Path.t(), fun :: (-> term())) :: term()
   def locked(dir, fun) do
-    case claim(dir, 20) do
-      {:ok, token} ->
-        try do
-          fun.()
-        after
-          Claim.release(token)
-        end
-
-      error ->
-        error
-    end
-  end
-
-  defp claim(_dir, 0), do: {:error, :busy}
-
-  defp claim(dir, attempts) do
-    case Claim.acquire(dir, @lock) do
-      {:error, {:locked, _owner}} ->
-        Process.sleep(5)
-        claim(dir, attempts - 1)
-
-      result ->
-        result
+    with {:ok, token} <- Claim.retry_locked(fn -> Claim.acquire(dir, @lock) end) do
+      try do
+        fun.()
+      after
+        Claim.release(token)
+      end
     end
   end
 
@@ -261,7 +244,7 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
     # predecessor's leftover before writing, including on a forget operation.
     pending = Path.join(dir, ".memory-pending")
 
-    with :ok <- clear_pending(pending),
+    with :ok <- Index.Disk.remove(pending),
          {:ok, io} <- File.open(pending, [:write, :binary, :exclusive]) do
       try do
         with :ok <- File.chmod(pending, 0o600),
@@ -273,13 +256,6 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
         File.close(io)
         File.rm(pending)
       end
-    end
-  end
-
-  defp clear_pending(path) do
-    case File.rm(path) do
-      {:error, :enoent} -> :ok
-      result -> result
     end
   end
 end

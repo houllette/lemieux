@@ -68,21 +68,14 @@ defmodule Lemieux.CLI.ProjectMemory.Vectors do
     file = path(dir)
     pending = file <> ".pending"
 
-    with :ok <- remove(pending), do: Disk.replace(pending, file, bytes, @max_bytes)
+    with :ok <- Disk.remove(pending), do: Disk.replace(pending, file, bytes, @max_bytes)
   end
 
   @doc "Removes the stored vector index."
   @spec clear(directory :: Path.t()) :: :ok | {:error, term()}
   def clear(dir) do
     file = path(dir)
-    with :ok <- remove(file), do: remove(file <> ".pending")
-  end
-
-  defp remove(file) do
-    case File.rm(file) do
-      {:error, :enoent} -> :ok
-      result -> result
-    end
+    with :ok <- Disk.remove(file), do: Disk.remove(file <> ".pending")
   end
 
   @doc "Packs a numeric vector into its compact binary representation."

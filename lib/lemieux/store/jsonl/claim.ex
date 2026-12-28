@@ -16,6 +16,23 @@ defmodule Lemieux.Store.JSONL.Claim do
     end
   end
 
+  @doc "Briefly retries a contended claim or journal open. Other errors return immediately."
+  @spec retry_locked(operation :: (-> result)) :: result | {:error, :busy} when result: term()
+  def retry_locked(operation), do: retry_locked(operation, 20)
+
+  defp retry_locked(_operation, 0), do: {:error, :busy}
+
+  defp retry_locked(operation, attempts) do
+    case operation.() do
+      {:error, {:locked, _owner}} ->
+        Process.sleep(5)
+        retry_locked(operation, attempts - 1)
+
+      result ->
+        result
+    end
+  end
+
   @doc "Releases the acquired transcript claim."
   @spec release(claim :: map()) :: :ok
   def release(%{guard: guard}), do: GenServer.stop(guard)

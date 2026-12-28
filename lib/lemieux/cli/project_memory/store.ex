@@ -5,6 +5,7 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
   alias Lemieux.CLI.ProjectMemory
   alias Lemieux.Extensions.AgentMemory.Storage.Project
   alias Lemieux.Memory.Episodes.{Catalog, Evidence, Journal, Query}
+  alias Lemieux.Store.JSONL.Claim
 
   # A second terminal must be able to withdraw evidence while lmx is open.
   # Take the normal journal lock for one snapshot or commit. Run user policy
@@ -21,28 +22,17 @@ defmodule Lemieux.CLI.ProjectMemory.Store do
           term()
   def locked(directory, operation, mode \\ :existing) do
     path = Path.join(directory, "history")
+    scope = Path.basename(directory)
 
     with :ok <- Project.directory(directory, false),
          :ok <- Project.directory(path, mode == :create),
-         {:ok, journal, catalog} <- open(path, Path.basename(directory), mode, 20) do
+         {:ok, journal, catalog} <-
+           Claim.retry_locked(fn -> Journal.open(path, scope, @limit, mode) end) do
       try do
         operation.(journal, catalog)
       after
         Journal.close(journal)
       end
-    end
-  end
-
-  defp open(_, _, _, 0), do: {:error, :busy}
-
-  defp open(path, scope, mode, attempts) do
-    case Journal.open(path, scope, @limit, mode) do
-      {:error, {:locked, _}} ->
-        Process.sleep(5)
-        open(path, scope, mode, attempts - 1)
-
-      result ->
-        result
     end
   end
 
