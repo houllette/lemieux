@@ -362,9 +362,9 @@ defmodule Lmx.Release do
       "elixir" => System.version(),
       "dependencies" => dependencies,
       "dependency_id" =>
-        digest_files(
-          Enum.reject(code, fn {name, _} -> String.starts_with?(name, ["lemieux/", "lmx/"]) end)
-        ),
+        code
+        |> Enum.reject(fn {name, _} -> String.starts_with?(name, ["lemieux/", "lmx/"]) end)
+        |> digest_files(&dependency_bytes/1),
       "config_id" =>
         digest_files(
           Enum.filter(config, fn {name, _} -> name in ["build.config", "sys.config"] end)
@@ -374,10 +374,22 @@ defmodule Lmx.Release do
     }
   end
 
-  defp digest_files(files) do
+  # OTP reads .app files as terms. LLMDB's provider map can print in a
+  # different order on each build, falsely blocking a synthetic hot upgrade.
+  # Keep the full build identity byte-exact and preserve every term value.
+  defp dependency_bytes(path) do
+    if Path.extname(path) == ".app" do
+      {:ok, [{:application, _, _} = app]} = :file.consult(path)
+      :erlang.term_to_binary(app, [:deterministic])
+    else
+      File.read!(path)
+    end
+  end
+
+  defp digest_files(files, read \\ &File.read!/1) do
     files
     |> Enum.sort()
-    |> Enum.map(fn {name, path} -> [name, <<0>>, File.read!(path)] end)
+    |> Enum.map(fn {name, path} -> [name, <<0>>, read.(path)] end)
     |> then(&:crypto.hash(:sha256, &1))
     |> Base.encode16(case: :lower)
   end
