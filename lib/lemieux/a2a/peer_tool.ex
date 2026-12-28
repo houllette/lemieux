@@ -10,7 +10,7 @@ defmodule Lemieux.A2A.PeerTool do
   @behaviour Lemieux.Tool
   @behaviour Lemieux.Tool.Configured
   alias Lemieux.A2A
-  alias Lemieux.A2A.{Card, Message, Task}
+  alias Lemieux.A2A.{Card, Task}
   alias Lemieux.Tool.Result
 
   @derive {Inspect, only: [:max_calls, :timeout]}
@@ -176,9 +176,8 @@ defmodule Lemieux.A2A.PeerTool do
           do: [%{"data" => %{"answers" => args["answers"]}}],
           else: [%{"text" => args["message"]}]
 
-      message = Message.new(%{"parts" => parts})
-      message = if args["task_id"], do: Map.put(message, "taskId", args["task_id"]), else: message
-      A2A.ask(url, message, opts)
+      message = if args["task_id"], do: %{"taskId" => args["task_id"]}, else: %{}
+      A2A.ask(url, Map.put(message, "parts", parts), opts)
     else
       {:error, "ask needs a message or answers; task and cancel need task_id"}
     end

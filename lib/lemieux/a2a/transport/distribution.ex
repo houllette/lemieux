@@ -30,21 +30,16 @@ defmodule Lemieux.A2A.Transport.Distribution do
   end
 
   @impl Lemieux.A2A.Transport
-  def get_task(node, task_id), do: get_task(node, task_id, [])
-  @impl Lemieux.A2A.Transport
-  def get_task(node, task_id, opts),
+  def get_task(node, task_id, opts \\ []),
     do: remote(node, :get_task, [task_id, opts], Keyword.get(opts, :timeout, 30_000))
 
   @impl Lemieux.A2A.Transport
-  def cancel_task(node, task_id), do: cancel_task(node, task_id, [])
-  @impl Lemieux.A2A.Transport
-  def cancel_task(node, task_id, opts),
+  def cancel_task(node, task_id, opts \\ []),
     do: remote(node, :cancel_task, [task_id, opts], Keyword.get(opts, :timeout, 30_000))
 
   @impl Lemieux.A2A.Transport
-  def card(node), do: card(node, [])
-  @impl Lemieux.A2A.Transport
-  def card(node, opts), do: remote(node, :card, [opts], Keyword.get(opts, :timeout, 30_000))
+  def card(node, opts \\ []), do: remote(node, :card, [opts], Keyword.get(opts, :timeout, 30_000))
+
   @impl Lemieux.A2A.Transport
   def list_tasks(node, params, opts),
     do: remote(node, :list_tasks, [params, opts], Keyword.get(opts, :timeout, 30_000))

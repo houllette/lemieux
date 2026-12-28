@@ -180,9 +180,7 @@ defmodule Lemieux.A2A.Handler do
         &Map.put(&1, "returnImmediately", true)
       )
 
-    result = perform(:send_message, params, Keyword.put(opts, :stream, self()))
-    maybe_end_interrupted_stream(result)
-    result
+    perform(:send_streaming_message, params, Keyword.put(opts, :stream, self()))
   end
 
   defp streaming(:subscribe_to_task, params, opts) do
@@ -192,18 +190,6 @@ defmodule Lemieux.A2A.Handler do
     # status would close a fresh subscription to an interrupted task.
     perform(:subscribe_to_task, params, Keyword.merge(opts, stream: self(), snapshot: true))
   end
-
-  defp maybe_end_interrupted_stream({:ok, %{"task" => %{"id" => id} = json}, _metadata}) do
-    case Task.from_json(json) do
-      {:ok, task} ->
-        if Task.interrupted?(task), do: send(self(), {:a2a, id, :end_stream})
-
-      _invalid ->
-        :ok
-    end
-  end
-
-  defp maybe_end_interrupted_stream(_result), do: :ok
 
   @doc """
   Enumerates a raw StreamResponse and its subsequent updates on the process
@@ -284,8 +270,14 @@ defmodule Lemieux.A2A.Handler do
   end
 
   defp perform(operation, params, opts) do
+    streaming_send? = operation == :send_streaming_message
+    operation = if streaming_send?, do: :send_message, else: operation
+
     with {:ok, result, active} <- Server.request_with_extensions(operation, params, opts),
          {:ok, payload} <- payload(operation, result, opts) do
+      if streaming_send? and match?(%Task{}, result) and Task.interrupted?(result),
+        do: send(self(), {:a2a, result.id, :end_stream})
+
       {:ok, payload, metadata(active)}
     end
   end

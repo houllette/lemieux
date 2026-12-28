@@ -180,7 +180,6 @@ defmodule Lemieux.A2A.Policy do
     do: allowed?(path, compile_allow(pattern))
 
   defp matches?(_path, :all), do: true
-  defp matches?(_path, "**"), do: true
   defp matches?(path, %Regex{} = regex), do: Regex.match?(regex, path)
   defp matches?(path, pattern) when is_binary(pattern), do: matches?(path, compile_deny(pattern))
 

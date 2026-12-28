@@ -81,20 +81,15 @@ defmodule Lemieux.A2A.Task do
   @interrupted [:input_required, :auth_required]
   @terminal [:completed, :failed, :canceled, :rejected]
 
-  @wire %{
-    submitted: "TASK_STATE_SUBMITTED",
-    working: "TASK_STATE_WORKING",
-    input_required: "TASK_STATE_INPUT_REQUIRED",
-    auth_required: "TASK_STATE_AUTH_REQUIRED",
-    completed: "TASK_STATE_COMPLETED",
-    failed: "TASK_STATE_FAILED",
-    canceled: "TASK_STATE_CANCELED",
-    rejected: "TASK_STATE_REJECTED"
-  }
+  @states @active ++ @interrupted ++ @terminal
+  @wire Map.new(@states, fn state ->
+          {state, "TASK_STATE_" <> String.upcase(Atom.to_string(state))}
+        end)
+  @names Map.new(@states, &{Atom.to_string(&1), &1})
 
   @doc "Every state the protocol defines."
   @spec states() :: [state()]
-  def states, do: @active ++ @interrupted ++ @terminal
+  def states, do: @states
 
   @doc """
   Whether the task is over and will accept nothing further.
@@ -169,8 +164,6 @@ defmodule Lemieux.A2A.Task do
   @spec from_finish(reason :: term()) :: state()
   def from_finish(:stop), do: :completed
   def from_finish(:cancelled), do: :canceled
-  def from_finish(:max_turns), do: :failed
-  def from_finish(:no_progress), do: :failed
   def from_finish(_other), do: :failed
 
   # Only translate Lemieux's own metering fields. Metadata from applications
@@ -207,19 +200,11 @@ defmodule Lemieux.A2A.Task do
   def to_json(%__MODULE__{} = task) do
     status = %{"state" => to_wire(task.state)}
 
-    status =
-      if task.status_message || task.message,
-        do:
-          Map.put(
-            status,
-            "message",
-            task.status_message || Message.agent(task.message)
-          ),
-        else: status
+    message = task.status_message || (task.message && Message.agent(task.message))
 
     status =
-      if status["message"] do
-        message = status["message"] |> Map.put("taskId", task.id)
+      if message do
+        message = Map.put(message, "taskId", task.id)
 
         message =
           if task.context_id, do: Map.put(message, "contextId", task.context_id), else: message
@@ -344,10 +329,7 @@ defmodule Lemieux.A2A.Task do
   def from_wire(name) when is_binary(name) do
     normalised = name |> String.replace_prefix("TASK_STATE_", "") |> String.replace("-", "_")
 
-    case Enum.find(states(), &(Atom.to_string(&1) == String.downcase(normalised))) do
-      nil -> :error
-      state -> {:ok, state}
-    end
+    Map.fetch(@names, String.downcase(normalised))
   end
 
   def from_wire(_name), do: :error
