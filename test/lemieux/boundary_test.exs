@@ -84,17 +84,16 @@ defmodule Lemieux.BoundaryTest do
   test "core depends only on core, and nothing below a host depends on a host" do
     edges = module_edges()
 
-    violations =
+    actual =
       for {from, to} <- edges,
           from != to,
           source = layer(from),
           source in [:core, :learning, :extras],
           target = layer(to),
           forbidden?(source, target),
-          uniq: true,
+          into: MapSet.new(),
           do: {from, to}
 
-    actual = MapSet.new(violations)
     expected = MapSet.new(@debt)
 
     new_edges = MapSet.difference(actual, expected) |> Enum.sort()

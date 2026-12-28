@@ -1,7 +1,4 @@
-# The suite runs on a contributor's machine, under whatever that machine has
-# configured. Each step below removes one way a result could depend on it, and
-# says which failure put it here. CI has none of these settings, which is why
-# every one of them was found on somebody's laptop rather than in a red build.
+# Isolate tests from settings inherited from the checkout, developer machine or CI runner.
 
 # `req_llm` loads the checkout's `.env` as it starts, before this file runs,
 # setting each variable that was not already set. Two steps below need to know
@@ -93,12 +90,7 @@ end
 # Configuration tests select their own temporary files explicitly.
 System.put_env("LMX_CONFIG", "none")
 
-# For the same reason, one directory out: `lmx` starts a repository's own
-# `.mcp.json` by default, and this suite runs inside whatever checkout it is in.
-# A command test would otherwise reach for whatever server that checkout
-# declares — a connection attempt at best, a spawned process for a stdio
-# server — and the suite's behaviour would depend on the working tree it was
-# run from. Tests that want the default exercise it explicitly.
+# Tests that exercise project MCP configuration opt in with their own fixtures.
 System.put_env("LMX_PROJECT_MCP", "0")
 
 # The same holds for every other `LMX_*` override, which the guides tell people
@@ -109,9 +101,8 @@ System.put_env("LMX_PROJECT_MCP", "0")
 # override set it themselves. A run that selects live tests keeps
 # `LMX_OLLAMA_MODEL`, which only the live provider suite reads, to pick the
 # local model it talks to. `LMX_REQUIRE_SANDBOX` is not an `lmx` setting but
-# the suite's own: CI's Linux sandbox step sets it so that
-# test/lemieux/environment/sandbox_test.exs fails, rather than skips, when no
-# sandbox can start, and only that file reads it.
+# a test setting. The Linux sandbox job requires sandbox support in both
+# the environment and read-only Bash suites.
 for {name, _value} <- System.get_env(),
     String.starts_with?(name, "LMX_"),
     name not in ["LMX_CONFIG", "LMX_PROJECT_MCP", "LMX_REQUIRE_SANDBOX"],

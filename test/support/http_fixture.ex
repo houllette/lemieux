@@ -1,5 +1,6 @@
 defmodule LemieuxTest.HTTPFixture do
   @moduledoc false
+  import ExUnit.Assertions, only: [assert_receive: 1]
 
   @doc "Runs a loopback server for the lifetime of this test."
   @spec url(handler :: function(), opts :: keyword()) :: String.t()
@@ -35,6 +36,20 @@ defmodule LemieuxTest.HTTPFixture do
   def openai_sse(chunks, tail \\ "[DONE]") do
     body = Enum.map_join(chunks, "", &("data: " <> JSON.encode!(&1) <> "\n\n"))
     if tail, do: body <> "data: " <> tail <> "\n\n", else: body
+  end
+
+  @doc "Returns the bound port and waits for the server to stop on listener close."
+  @spec loopback_port(handler :: function()) :: :inet.port_number()
+  def loopback_port(handler) do
+    {base, socket, pid} = server(handler)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      ref = Process.monitor(pid)
+      :gen_tcp.close(socket)
+      assert_receive {:DOWN, ^ref, :process, ^pid, _}
+    end)
+
+    URI.parse(base).port
   end
 
   @spec server(handler :: function(), opts :: keyword()) :: {String.t(), port(), pid()}

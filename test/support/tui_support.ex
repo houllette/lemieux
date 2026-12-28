@@ -18,6 +18,13 @@ defmodule Lemieux.TUI.TestSupport do
   alias Lemieux.TUI
   alias Lemieux.TUI.Theme
 
+  @doc "Reads all stored lmx rows in display order, including rows above the viewport."
+  @spec lmx_text(state :: TUI.t()) :: String.t()
+  def lmx_text(state) do
+    lines = for {:lmx, text} when is_binary(text) <- Enum.reverse(state.lines), do: text
+    Enum.join(lines, "\n")
+  end
+
   @spec command(state :: TUI.t(), line :: String.t()) :: TUI.t()
   def command(state, line), do: state |> type(line) |> press("enter")
 

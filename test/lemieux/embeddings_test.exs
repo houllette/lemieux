@@ -8,7 +8,7 @@ defmodule Lemieux.EmbeddingsTest do
     parent = self()
 
     port =
-      server(fn path, headers, body, _socket ->
+      HTTPFixture.loopback_port(fn path, headers, body, _socket ->
         send(parent, {path, headers["authorization"], JSON.decode!(body)})
         rows = [%{"index" => 1, "embedding" => [0, 1]}, %{"index" => 0, "embedding" => [1, 0]}]
         %{status: 200, headers: [], body: JSON.encode!(%{"data" => rows})}
@@ -30,13 +30,13 @@ defmodule Lemieux.EmbeddingsTest do
     parent = self()
 
     other =
-      server(fn _, _, _, _ ->
+      HTTPFixture.loopback_port(fn _, _, _, _ ->
         send(parent, :redirected)
         %{status: 200, headers: [], body: "{}"}
       end)
 
     port =
-      server(fn _, headers, _, _ ->
+      HTTPFixture.loopback_port(fn _, headers, _, _ ->
         send(parent, {:seen, headers["authorization"]})
 
         %{
@@ -58,7 +58,7 @@ defmodule Lemieux.EmbeddingsTest do
 
     for intent <- [:query, :document] do
       port =
-        server(fn _, _, body, _ ->
+        HTTPFixture.loopback_port(fn _, _, body, _ ->
           send(parent, {:input, JSON.decode!(body)["input"]})
 
           %{
@@ -79,7 +79,7 @@ defmodule Lemieux.EmbeddingsTest do
   test "a batch must identify every input once before binding a vector to its revision" do
     for indices <- [[0, 0], [0, 2], [1, nil], ["0", "1"]] do
       port =
-        server(fn _, _, _, _ ->
+        HTTPFixture.loopback_port(fn _, _, _, _ ->
           rows = Enum.map(indices, &%{"index" => &1, "embedding" => [1]})
           %{status: 200, headers: [], body: JSON.encode!(%{"data" => rows})}
         end)
@@ -97,17 +97,5 @@ defmodule Lemieux.EmbeddingsTest do
     assert_raise ArgumentError, fn -> Embeddings.new(" ", fn _, _ -> :unused end) end
     encoder = Embeddings.new("v1", fn _, _ -> {:ok, [List.duplicate(1, 4097)]} end)
     assert {:error, :unavailable} = Embeddings.embed(encoder, :query, ["key"])
-  end
-
-  defp server(handler) do
-    {base, socket, pid} = HTTPFixture.server(handler)
-
-    on_exit(fn ->
-      ref = Process.monitor(pid)
-      :gen_tcp.close(socket)
-      assert_receive {:DOWN, ^ref, :process, ^pid, _}
-    end)
-
-    URI.parse(base).port
   end
 end

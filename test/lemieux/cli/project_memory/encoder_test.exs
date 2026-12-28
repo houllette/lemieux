@@ -132,7 +132,7 @@ defmodule Lemieux.CLI.ProjectMemory.EncoderTest do
     tag = %{"name" => "demo:latest", "digest" => digest}
 
     port =
-      server(fn path, headers, _, _ ->
+      HTTPFixture.loopback_port(fn path, headers, _, _ ->
         send(parent, {:request, path, headers["authorization"]})
         %{status: 200, headers: [], body: JSON.encode!(%{"models" => [tag]})}
       end)
@@ -149,7 +149,7 @@ defmodule Lemieux.CLI.ProjectMemory.EncoderTest do
           ["invalid"]
         ] do
       port =
-        server(fn _, _, _, _ ->
+        HTTPFixture.loopback_port(fn _, _, _, _ ->
           %{status: 200, headers: [], body: JSON.encode!(%{"models" => data})}
         end)
 
@@ -157,29 +157,17 @@ defmodule Lemieux.CLI.ProjectMemory.EncoderTest do
     end
 
     other =
-      server(fn _, _, _, _ ->
+      HTTPFixture.loopback_port(fn _, _, _, _ ->
         send(parent, :redirected)
         %{status: 200, headers: [], body: "{}"}
       end)
 
     port =
-      server(fn _, _, _, _ ->
+      HTTPFixture.loopback_port(fn _, _, _, _ ->
         %{status: 307, headers: [{"location", "http://127.0.0.1:#{other}/"}], body: "{}"}
       end)
 
     assert {:error, :unavailable} = Encoder.local_digest("demo", port)
     refute_receive :redirected, 50
-  end
-
-  defp server(handler) do
-    {base, socket, pid} = HTTPFixture.server(handler)
-
-    on_exit(fn ->
-      ref = Process.monitor(pid)
-      :gen_tcp.close(socket)
-      assert_receive {:DOWN, ^ref, :process, ^pid, _}
-    end)
-
-    URI.parse(base).port
   end
 end

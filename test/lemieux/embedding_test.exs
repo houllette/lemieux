@@ -131,22 +131,20 @@ defmodule Lemieux.EmbeddingTest do
   end
 
   describe "policy, attached the way the guide says" do
+    defp deploy_script,
+      do: [[{:tool_call, call("deploy")}, {:done, :tool_calls}], [{:done, :stop}]]
+
     test "a hook denies a call and the model reads why", context do
       {session, provider} =
         start(
           context,
-          [
-            [{:tool_call, call("deploy")}, {:done, :tool_calls}],
-            [{:done, :stop}]
-          ],
+          deploy_script(),
           hooks: [before_tool_call: fn _call, _context -> {:deny, "not on a Friday"} end]
         )
 
       :ok = Session.prompt(session, "ship it")
-      assert_receive {:lemieux, _id, {:finished, _reason}}
-
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %Entry{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      SessionFixtures.await_stop(session)
+      payload = SessionFixtures.tool_result(provider)
 
       assert payload["output"] =~ "not on a Friday"
       assert payload["error"]
@@ -156,10 +154,7 @@ defmodule Lemieux.EmbeddingTest do
       {session, _provider} =
         start(
           context,
-          [
-            [{:tool_call, call("deploy")}, {:done, :tool_calls}],
-            [{:done, :stop}]
-          ],
+          deploy_script(),
           hooks: [before_tool_call: fn _call, _context -> :pending end]
         )
 
@@ -176,10 +171,7 @@ defmodule Lemieux.EmbeddingTest do
       {session, _provider} =
         start(
           context,
-          [
-            [{:tool_call, call("deploy")}, {:done, :tool_calls}],
-            [{:done, :stop}]
-          ],
+          deploy_script(),
           hooks: [
             before_tool_call: fn _call, _context -> {:rewrite, %{"target" => "staging"}} end
           ]

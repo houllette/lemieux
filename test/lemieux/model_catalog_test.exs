@@ -2,20 +2,9 @@ defmodule Lemieux.ModelCatalogTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.ModelCatalog
-  alias Lemieux.ModelSpec
 
-  test "every fallback remains absent from ReqLLM's bundled catalog" do
-    fallbacks = ModelCatalog.fallbacks()
-    assert fallbacks == []
-    assert fallbacks == Enum.uniq(fallbacks), "catalog fallbacks must be unique"
-
-    Enum.each(fallbacks, fn spec ->
-      provider = spec |> ModelSpec.provider() |> String.to_existing_atom()
-      discovered = ReqLLM.available_models(api_key: "catalog-canary", scope: provider)
-
-      refute spec in discovered,
-             "#{spec} is now supplied by llm_db; remove its catalog fallback"
-    end)
+  test "the bundled catalog needs no fallback models" do
+    assert ModelCatalog.fallbacks() == []
   end
 
   test "ReqLLM's dedicated Z.AI encoder preserves tool-result association" do

@@ -12,9 +12,7 @@ defmodule Lemieux.ExperimentalLabelsTest do
 
   @label "**Experimental.** Not part of the stable public API."
 
-  # Namespaces whose interfaces are experimental before 1.0 (docs/support.md:
-  # learning, tuning and confirmation workflows, and the benchmarks, feedback
-  # and evidence contracts they run on).
+  # The experimental namespaces listed in docs/support.md.
   @namespaces ~w(
     Lemieux.Learning Lemieux.Benchmark Lemieux.Experiment Lemieux.Asset Lemieux.Feedback
     Lemieux.Reflection Lemieux.Evidence Lemieux.Agent Lemieux.Contract
