@@ -256,14 +256,18 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
     GenServer.stop(session)
   end
 
-  test "absolute path permission rules cannot lose their meaning in a copied workspace", ctx do
+  test "denying reads of a required input stops replay at capture", ctx do
+    assert_replay_refused(ctx, "Read", "replay_inputs_unavailable_or_unbound")
+  end
+
+  test "absolute edit rules stop replay even when all inputs can be captured", ctx do
+    assert_replay_refused(ctx, "Edit", "replay_command_or_rules_not_authorized")
+  end
+
+  defp assert_replay_refused(ctx, tool, reason) do
+    rule = "#{tool}(#{Path.join(ctx.cwd, "value")})"
     options = ctx.options
-
-    options =
-      put_in(options.config.settings["permissions"], %{
-        "deny" => ["Read(" <> Path.join(ctx.cwd, "value") <> ")"]
-      })
-
+    options = put_in(options.config.settings["permissions"], %{"deny" => [rule]})
     options = put_in(options.host.permission_mode, "full_auto")
 
     {session, provider} = failed_verification(ctx, options)
@@ -274,7 +278,7 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
     assert length(Scripted.requests(provider)) == 2
     assert File.read!(Path.join(ctx.cwd, "value")) == "broken"
     assert {:ok, info} = Loop.inspect(options.host.state_dir, ctx.cwd)
-    assert info["last"]["reason"] == "replay_command_or_rules_not_authorized"
+    assert info["last"]["reason"] == reason
     GenServer.stop(session)
   end
 
