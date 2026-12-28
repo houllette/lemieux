@@ -197,17 +197,24 @@ defmodule Lemieux.ScopedApprovalTest do
   end
 
   test "loaded implementation changes invalidate approval before execution", ctx do
+    module = dynamic_echo()
+    assert_fresh_approval(ctx, module, start(ctx, tools: [module]))
+  end
+
+  defp dynamic_echo do
     module = Module.concat(__MODULE__, "Dynamic#{System.unique_integer([:positive])}")
     compile_echo(module, "old implementation")
+    on_exit(fn -> unload(module) end)
+    module
+  end
 
-    on_exit(fn ->
-      :code.purge(module)
-      :code.delete(module)
-    end)
-
-    {session, provider, request} = start(ctx, tools: [module])
+  defp unload(module) do
     :code.purge(module)
     :code.delete(module)
+  end
+
+  defp assert_fresh_approval(ctx, module, {session, provider, request}) do
+    unload(module)
     compile_echo(module, "new implementation")
     assert :ok = Session.resolve_approval(session, request, :allow_once, attestation: ctx.token)
     result = finish(session, provider)
@@ -282,15 +289,9 @@ defmodule Lemieux.ScopedApprovalTest do
   end
 
   test "nested calls bind the inner executor rather than inheriting an outer approval", ctx do
-    module = Module.concat(__MODULE__, "Nested#{System.unique_integer([:positive])}")
-    compile_echo(module, "old child")
+    module = dynamic_echo()
 
-    on_exit(fn ->
-      :code.purge(module)
-      :code.delete(module)
-    end)
-
-    {session, provider, request} =
+    pending =
       start(ctx,
         tools: [%Wrapper{child: module}],
         pending_call_id: "inner",
@@ -303,13 +304,6 @@ defmodule Lemieux.ScopedApprovalTest do
         ]
       )
 
-    :code.purge(module)
-    :code.delete(module)
-    compile_echo(module, "new child")
-    assert :ok = Session.resolve_approval(session, request, :allow_once, attestation: ctx.token)
-    result = finish(session, provider)
-    assert result["error"]
-    assert result["output"] =~ "fresh approval"
-    refute result["output"] =~ "new child"
+    assert_fresh_approval(ctx, module, pending)
   end
 end

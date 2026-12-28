@@ -19,6 +19,17 @@ defmodule Lemieux.TurnTest do
 
   defp effects(events), do: events |> fold() |> elem(1)
 
+  defp assistant_entry(effects) do
+    assert [{:assistant, payload, usage}] =
+             for(
+               {:append, {type, _, _} = entry} <- effects,
+               type in [:assistant, :usage],
+               do: entry
+             )
+
+    {payload, usage}
+  end
+
   test "a wave with ambiguous call IDs ends before either call can execute" do
     for second <- ["first", "second"] do
       calls =
@@ -28,8 +39,7 @@ defmodule Lemieux.TurnTest do
       assert {:finished, :error} in result
       refute Enum.any?(result, &match?({:run_tools, _}, &1))
 
-      assert [{:append, {:assistant, payload, nil}}] =
-               Enum.filter(result, &match?({:append, {:assistant, _, _}}, &1))
+      assert {payload, nil} = assistant_entry(result)
 
       assert payload["partial"]
       refute Map.has_key?(payload, "tool_calls")
@@ -49,8 +59,7 @@ defmodule Lemieux.TurnTest do
     test "the deltas are assembled into one assistant entry when the turn finishes" do
       effects = effects([{:text_delta, "he"}, {:text_delta, "llo"}, {:done, :stop}])
 
-      assert {:append, {:assistant, payload, nil}} =
-               Enum.find(effects, &match?({:append, {:assistant, _, _}}, &1))
+      assert {payload, nil} = assistant_entry(effects)
 
       assert payload == %{"content" => [%{"type" => "text", "text" => "hello"}]}
     end
@@ -71,8 +80,7 @@ defmodule Lemieux.TurnTest do
 
       assert {:emit, {:thinking_delta, %{id: "assistant-1", text: "hmm"}}} in effects
 
-      assert {:append, {:assistant, payload, nil}} =
-               Enum.find(effects, &match?({:append, {:assistant, _, _}}, &1))
+      assert {payload, nil} = assistant_entry(effects)
 
       assert payload == %{
                "content" => [
@@ -89,8 +97,7 @@ defmodule Lemieux.TurnTest do
 
       effects = effects([{:text_delta, "hi"}, {:usage, usage}, {:done, :stop}])
 
-      assert {:append, {:assistant, _payload, ^usage}} =
-               Enum.find(effects, &match?({:append, {:assistant, _, _}}, &1))
+      assert {_payload, ^usage} = assistant_entry(effects)
     end
 
     test "is emitted too, so a host can show a running total without reading the store" do
@@ -124,8 +131,7 @@ defmodule Lemieux.TurnTest do
           {:done, :stop}
         ])
 
-      assert {:append, {:assistant, ^signed, nil}} =
-               Enum.find(effects, &match?({:append, {:assistant, _, _}}, &1))
+      assert {^signed, nil} = assistant_entry(effects)
     end
 
     test "an empty assembled message does not discard streamed text" do
@@ -136,8 +142,7 @@ defmodule Lemieux.TurnTest do
           {:done, :stop}
         ])
 
-      assert {:append, {:assistant, payload, nil}} =
-               Enum.find(effects, &match?({:append, {:assistant, _, _}}, &1))
+      assert {payload, nil} = assistant_entry(effects)
 
       assert payload["content"] == [%{"type" => "text", "text" => ~s({"answer":"lemieux"})}]
     end
@@ -174,7 +179,7 @@ defmodule Lemieux.TurnTest do
 
       assert [
                {:emit, {:error, ^stall}},
-               {:append, {:error, %{"category" => "timeout"}, nil}},
+               {:append, {:error, %{"category" => "timeout"} = stall_payload, nil}},
                {:finished, :error}
              ] = effects([{:error, stall}])
 
@@ -194,9 +199,6 @@ defmodule Lemieux.TurnTest do
                "reason" => "nope",
                "http_status" => 403
              }
-
-      assert [_emit, {:append, {:error, stall_payload, nil}}, _finished] =
-               effects([{:error, stall}])
 
       refute Map.has_key?(stall_payload, "http_status")
       refute Map.has_key?(stall_payload, "code")
@@ -233,8 +235,7 @@ defmodule Lemieux.TurnTest do
           {:done, :tool_calls}
         ])
 
-      assert {:append, {:assistant, payload, nil}} =
-               Enum.find(effects, &match?({:append, {:assistant, _, _}}, &1))
+      assert {payload, nil} = assistant_entry(effects)
 
       assert payload == %{
                "content" => [%{"type" => "text", "text" => "let me look"}],
@@ -304,8 +305,7 @@ defmodule Lemieux.TurnTest do
       effects =
         effects([{:text_delta, "running it"}, {:tool_call, call("1", "bash")}, {:error, :closed}])
 
-      assert {:append, {:assistant, payload, nil}} =
-               Enum.find(effects, &match?({:append, {:assistant, _, _}}, &1))
+      assert {payload, nil} = assistant_entry(effects)
 
       assert payload["content"] == [%{"type" => "text", "text" => "running it"}]
       refute Map.has_key?(payload, "tool_calls")
