@@ -235,11 +235,7 @@ defmodule Lemieux.Reflection.HostEvidenceTest do
   # routing) or an HTTP client here would make the core depend on a gateway to
   # reflect at all, which is the thing the seam exists to avoid.
   test "the projection calls no gateway client" do
-    # The beam on disk, not `:code.which/1`: under `mix test --cover` that
-    # answers `:cover_compiled`, and the nightly coverage job failed here.
-    path = :lemieux |> Application.app_dir("ebin/#{HostEvidence}.beam") |> String.to_charlist()
-    {:ok, {HostEvidence, [imports: imports]}} = :beam_lib.chunks(path, [:imports])
-    called = imports |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
+    called = LemieuxTest.Beam.called_modules(HostEvidence)
 
     assert Req not in called
     assert Finch not in called

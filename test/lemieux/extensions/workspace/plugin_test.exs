@@ -172,14 +172,7 @@ defmodule Lemieux.Extensions.Workspace.PluginTest do
 
     assert command == Path.join(plugin, "bin/docs")
 
-    beam =
-      Path.join(
-        Application.app_dir(:lemieux, "ebin"),
-        "Elixir.Lemieux.Extensions.Workspace.Plugin.beam"
-      )
-
-    {:ok, {Plugin, [imports: imports]}} =
-      :beam_lib.chunks(String.to_charlist(beam), [:imports])
+    imports = LemieuxTest.Beam.chunk!(Plugin, :imports)
 
     for function <- [:tmp_dir, :tmp_dir!], do: refute({System, function, 0} in imports)
 

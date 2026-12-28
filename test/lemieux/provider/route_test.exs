@@ -124,12 +124,7 @@ defmodule Lemieux.Provider.RouteTest do
   # on every edit. The import table lists every remote call the compiled
   # adapter makes; the gateway must not be in it.
   test "the adapter makes no call into the gateway it once named" do
-    # The beam on disk, not `:code.which/1`: under `mix test --cover` that
-    # answers `:cover_compiled`, and the nightly coverage job failed here.
-    beam = :lemieux |> Application.app_dir("ebin/#{Adapter}.beam") |> String.to_charlist()
-    {:ok, {Adapter, [imports: imports]}} = :beam_lib.chunks(beam, [:imports])
-
-    called = imports |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
+    called = LemieuxTest.Beam.called_modules(Adapter)
 
     refute Lemieux.Ixway in called
     assert Route in called

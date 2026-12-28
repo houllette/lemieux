@@ -1243,8 +1243,7 @@ defmodule Lemieux.WritersTest do
     assert :ok = Custody.captured(server, "writer-1")
     assert_receive :received_captured
 
-    {:ok, {Custody, [abstract_code: {:raw_abstract_v1, forms}]}} =
-      :beam_lib.chunks(:code.which(Custody), [:abstract_code])
+    {:raw_abstract_v1, forms} = LemieuxTest.Beam.chunk!(Custody, :abstract_code)
 
     {:function, _, :captured, 2, clauses} =
       Enum.find(forms, &match?({:function, _, :captured, 2, _}, &1))
