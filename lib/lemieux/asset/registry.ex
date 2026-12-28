@@ -33,24 +33,7 @@ defmodule Lemieux.Asset.Registry do
   @spec activate(registry :: t(), proposal :: term()) ::
           {:ok, t(), activation()} | {:error, term()}
   def activate(%__MODULE__{} = registry, %Proposal{status: :approved, version: version}) do
-    key = Version.identity(version)
-
-    activation = %{
-      id: "activation_" <> ID.generate(),
-      action: :activate,
-      key: key,
-      version_id: version.id,
-      parent_id: version.parent_id,
-      rollback_target_id: version.rollback_target_id,
-      at: DateTime.utc_now()
-    }
-
-    {:ok,
-     %{
-       registry
-       | active: Map.put(registry.active, key, version),
-         history: registry.history ++ [activation]
-     }, activation}
+    record(registry, version, :activate, version.parent_id)
   end
 
   def activate(%__MODULE__{}, %Proposal{}), do: {:error, :approval_required}
@@ -67,25 +50,31 @@ defmodule Lemieux.Asset.Registry do
     if not is_nil(current) and current.id == activation.version_id and
          Enum.find(Enum.reverse(registry.history), &(&1.key == activation.key)) == activation and
          activation.rollback_target_id == target.id and activation.key == Version.identity(target) do
-      record = %{
-        id: "activation_" <> ID.generate(),
-        action: :rollback,
-        key: activation.key,
-        version_id: target.id,
-        parent_id: activation.version_id,
-        rollback_target_id: target.rollback_target_id,
-        at: DateTime.utc_now()
-      }
-
-      {:ok,
-       %{
-         registry
-         | active: Map.put(registry.active, activation.key, target),
-           history: registry.history ++ [record]
-       }, record}
+      record(registry, target, :rollback, activation.version_id)
     else
       {:error, :invalid_rollback_target}
     end
+  end
+
+  defp record(registry, version, action, parent_id) do
+    key = Version.identity(version)
+
+    activation = %{
+      id: "activation_" <> ID.generate(),
+      action: action,
+      key: key,
+      version_id: version.id,
+      parent_id: parent_id,
+      rollback_target_id: version.rollback_target_id,
+      at: DateTime.utc_now()
+    }
+
+    {:ok,
+     %{
+       registry
+       | active: Map.put(registry.active, key, version),
+         history: registry.history ++ [activation]
+     }, activation}
   end
 
   @doc "Returns the active version for a stable asset key."

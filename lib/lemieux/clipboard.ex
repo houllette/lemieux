@@ -17,6 +17,7 @@ defmodule Lemieux.Clipboard do
   """
 
   alias Lemieux.Environment.Local
+  alias Lemieux.Terminal
 
   @type transport :: :local | {:session, term(), (iodata() -> :ok)} | term()
 
@@ -39,15 +40,12 @@ defmodule Lemieux.Clipboard do
          :ok <- native.(tool, text) do
       :ok
     else
-      _no_native_copy -> emit(fn bytes -> IO.binwrite(:stdio, bytes) end, text)
+      _no_native_copy -> Terminal.emit(:local, fn -> sequence(text) end)
     end
   end
 
-  def copy(text, {:session, _session, writer}, _opts)
-      when is_binary(text) and is_function(writer, 1),
-      do: emit(writer, text)
-
-  def copy(text, _transport, _opts) when is_binary(text), do: {:error, :unsupported_transport}
+  def copy(text, transport, _opts) when is_binary(text),
+    do: Terminal.emit(transport, fn -> sequence(text) end)
 
   @doc """
   The clipboard tool this machine would copy with, as `{executable, args}`,
@@ -114,9 +112,6 @@ defmodule Lemieux.Clipboard do
   # runs in the terminal UI's own process, so the raise took the screen with
   # it. No shell, or one that will not start, is now a native copy that did
   # not happen: `copy/3` falls back to OSC 52, as for any other failure here.
-  #
-  # `temporary` is where that directory is made, the system's temporary
-  # directory unless a test names its own.
   @spec native_copy(
           tool :: {Path.t(), [String.t()]},
           text :: String.t(),
@@ -171,16 +166,4 @@ defmodule Lemieux.Clipboard do
   @doc false
   @spec sequence(text :: String.t()) :: String.t()
   def sequence(text) when is_binary(text), do: "\e]52;c;" <> Base.encode64(text) <> "\a"
-
-  defp emit(writer, text) do
-    case writer.(sequence(text)) do
-      :ok -> :ok
-      {:error, _reason} = error -> error
-      other -> {:error, {:unexpected_writer_result, other}}
-    end
-  rescue
-    error -> {:error, Exception.message(error)}
-  catch
-    kind, reason -> {:error, {kind, reason}}
-  end
 end

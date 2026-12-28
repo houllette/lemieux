@@ -33,13 +33,7 @@ defmodule Lemieux.Terminal do
   own title back on the next prompt.
   """
   @spec title(text :: String.t(), transport()) :: :ok | {:error, term()}
-  def title(text, :local) when is_binary(text),
-    do: emit(fn bytes -> IO.binwrite(:stdio, bytes) end, text)
-
-  def title(text, {:session, _session, writer}) when is_binary(text) and is_function(writer, 1),
-    do: emit(writer, text)
-
-  def title(text, _transport) when is_binary(text), do: {:error, :unsupported_transport}
+  def title(text, transport) when is_binary(text), do: emit(transport, fn -> sequence(text) end)
 
   @doc false
   @spec sequence(text :: String.t()) :: String.t()
@@ -56,13 +50,8 @@ defmodule Lemieux.Terminal do
   turn waits on a decision; `Lemieux.TUI` decides when, and whether at all.
   """
   @spec notify(text :: String.t(), transport()) :: :ok | {:error, term()}
-  def notify(text, :local) when is_binary(text),
-    do: write(fn bytes -> IO.binwrite(:stdio, bytes) end, notification(text))
-
-  def notify(text, {:session, _session, writer}) when is_binary(text) and is_function(writer, 1),
-    do: write(writer, notification(text))
-
-  def notify(text, _transport) when is_binary(text), do: {:error, :unsupported_transport}
+  def notify(text, transport) when is_binary(text),
+    do: emit(transport, fn -> notification(text) end)
 
   @doc false
   @spec notification(text :: String.t()) :: String.t()
@@ -92,15 +81,8 @@ defmodule Lemieux.Terminal do
           opts :: [title: String.t()]
         ) ::
           :ok | {:error, term()}
-  def program_status(status, transport, opts \\ [])
-
-  def program_status(status, :local, opts),
-    do: write(fn bytes -> IO.binwrite(:stdio, bytes) end, status_sequence(status, opts))
-
-  def program_status(status, {:session, _session, writer}, opts) when is_function(writer, 1),
-    do: write(writer, status_sequence(status, opts))
-
-  def program_status(_status, _transport, _opts), do: {:error, :unsupported_transport}
+  def program_status(status, transport, opts \\ []),
+    do: emit(transport, fn -> status_sequence(status, opts) end)
 
   defp status_sequence(status, opts) do
     title = if status == :clear, do: "", else: status_title(opts[:title])
@@ -143,7 +125,14 @@ defmodule Lemieux.Terminal do
     |> String.replace(~r/[\x{00}-\x{1f}\x{7f}-\x{9f}]/u, "")
   end
 
-  defp emit(writer, text), do: write(writer, sequence(text))
+  @doc false
+  @spec emit(transport :: transport(), sequence :: (-> iodata())) :: :ok | {:error, term()}
+  def emit(:local, sequence), do: write(&IO.binwrite(:stdio, &1), sequence.())
+
+  def emit({:session, _session, writer}, sequence) when is_function(writer, 1),
+    do: write(writer, sequence.())
+
+  def emit(_transport, _sequence), do: {:error, :unsupported_transport}
 
   defp write(writer, bytes) do
     case writer.(bytes) do

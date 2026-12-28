@@ -45,6 +45,7 @@ defmodule Lemieux.Clock do
   """
 
   alias Lemieux.Clock.Manual
+  alias Lemieux.Clock.System, as: SystemClock
 
   @typedoc """
   The real clock (`nil` or `Lemieux.Clock.System`) or a `Lemieux.Clock.Manual`
@@ -62,8 +63,7 @@ defmodule Lemieux.Clock do
   value itself is not wall-clock time and may be negative.
   """
   @spec now_ms(clock :: t()) :: integer()
-  def now_ms(nil), do: System.monotonic_time(:millisecond)
-  def now_ms(Lemieux.Clock.System), do: System.monotonic_time(:millisecond)
+  def now_ms(clock) when clock in [nil, SystemClock], do: SystemClock.now_ms()
   def now_ms(clock) when is_pid(clock), do: Manual.now_ms(clock)
 
   @doc """
@@ -79,11 +79,8 @@ defmodule Lemieux.Clock do
           message :: term(),
           ms :: non_neg_integer()
         ) :: reference()
-  def send_after(nil, destination, message, ms),
-    do: Process.send_after(destination, message, ms)
-
-  def send_after(Lemieux.Clock.System, destination, message, ms),
-    do: Process.send_after(destination, message, ms)
+  def send_after(clock, destination, message, ms) when clock in [nil, SystemClock],
+    do: SystemClock.send_after(destination, message, ms)
 
   def send_after(clock, destination, message, ms) when is_pid(clock),
     do: Manual.send_after(clock, destination, message, ms)
@@ -97,14 +94,9 @@ defmodule Lemieux.Clock do
   receive a stale timer message matches it against the reference it keeps.
   """
   @spec cancel(clock :: t(), timer :: reference()) :: :ok
-  def cancel(nil, timer) when is_reference(timer), do: real_cancel(timer)
-  def cancel(Lemieux.Clock.System, timer) when is_reference(timer), do: real_cancel(timer)
+  def cancel(clock, timer) when clock in [nil, SystemClock] and is_reference(timer),
+    do: SystemClock.cancel(timer)
 
   def cancel(clock, timer) when is_pid(clock) and is_reference(timer),
     do: Manual.cancel(clock, timer)
-
-  defp real_cancel(timer) do
-    Process.cancel_timer(timer)
-    :ok
-  end
 end
