@@ -68,8 +68,6 @@ defmodule Standing.EpisodeWork do
     else
       _ -> :stale
     end
-  rescue
-    _ -> :stale
   catch
     _, _ -> :stale
   end
@@ -79,8 +77,6 @@ defmodule Standing.EpisodeWork do
       {:ok, %Episodes{}} = ok -> ok
       _ -> :stale
     end
-  rescue
-    _ -> :stale
   catch
     _, _ -> :stale
   end

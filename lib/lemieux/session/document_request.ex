@@ -215,8 +215,6 @@ defmodule Lemieux.Session.DocumentRequest do
       :ok -> {:ok, value}
       {:error, _reason} = error -> error
     end
-  rescue
-    _exception -> {:error, :invalid_document}
   catch
     _kind, _reason -> {:error, :invalid_document}
   end

@@ -291,8 +291,6 @@ defmodule Standing.EpisodeQueue do
       _ ->
         %{tokens: nil, cost_micros: nil}
     end
-  rescue
-    _ -> %{tokens: nil, cost_micros: nil}
   catch
     _, _ -> %{tokens: nil, cost_micros: nil}
   end

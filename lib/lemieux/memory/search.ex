@@ -14,7 +14,7 @@ defmodule Lemieux.Memory.Search do
           {:ok, [map()]} | {:error, term()}
   def run(memory, query, opts) do
     with {:ok, opts} <- options(query, opts) do
-      bounded_lookup(memory, query, opts)
+      Worker.bounded(fn -> lookup(memory, query, opts) end, opts[:timeout_ms])
     end
   end
 
@@ -31,15 +31,6 @@ defmodule Lemieux.Memory.Search do
 
       other ->
         other
-    end
-  end
-
-  defp bounded_lookup(memory, query, opts) do
-    case Worker.run(fn -> lookup(memory, query, opts) end, opts[:timeout_ms]) do
-      {:ok, {:error, :source_failed}} -> {:error, :unavailable}
-      {:ok, outcome} -> outcome
-      {:error, :timeout} -> {:error, :timeout}
-      _ -> {:error, :unavailable}
     end
   end
 

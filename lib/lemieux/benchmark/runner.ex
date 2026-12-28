@@ -232,8 +232,6 @@ defmodule Lemieux.Benchmark.Runner do
   # it; the result stands and no retry is spent.
   defp decided?(retry, result) do
     retry |> Keyword.fetch!(:when) |> then(& &1.(result)) == true
-  rescue
-    _error -> false
   catch
     _kind, _reason -> false
   end
@@ -412,8 +410,6 @@ defmodule Lemieux.Benchmark.Runner do
       callback when is_function(callback, 1) ->
         try do
           callback.(event)
-        rescue
-          _error -> :ok
         catch
           _kind, _reason -> :ok
         end

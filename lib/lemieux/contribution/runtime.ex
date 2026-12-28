@@ -207,8 +207,6 @@ defmodule Lemieux.Contribution.Runtime do
           result =
             try do
               work.()
-            rescue
-              _error -> {:error, :callback_failed}
             catch
               _kind, _reason -> {:error, :callback_failed}
             end

@@ -249,8 +249,6 @@ defmodule Lemieux.RequestSnapshot do
       _unknown ->
         {nil, nil}
     end
-  rescue
-    _error -> {nil, nil}
   catch
     _kind, _reason -> {nil, nil}
   end

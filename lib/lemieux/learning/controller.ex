@@ -788,8 +788,6 @@ defmodule Lemieux.Learning.Controller do
 
   defp persist_boundary(callback, snapshot) do
     callback.(snapshot)
-  rescue
-    _error -> {:error, :persistence_unavailable}
   catch
     _kind, _reason -> {:error, :persistence_unavailable}
   end

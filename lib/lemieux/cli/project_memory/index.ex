@@ -71,14 +71,7 @@ defmodule Lemieux.CLI.ProjectMemory.Index do
 
   @doc "Runs an index operation under a wall-clock timeout."
   @spec bounded(work :: (-> term()), timeout_ms :: pos_integer()) :: term()
-  def bounded(work, timeout_ms) do
-    case Worker.run(work, timeout_ms) do
-      {:ok, {:error, :source_failed}} -> {:error, :unavailable}
-      {:ok, result} -> result
-      {:error, :timeout} -> {:error, :timeout}
-      _ -> {:error, :unavailable}
-    end
-  end
+  defdelegate bounded(work, timeout_ms), to: Worker
 
   @doc "Loads the index for a snapshot and builds it when requested."
   @spec load(snapshot :: map(), build? :: boolean()) :: {:ok, map()} | {:error, term()}

@@ -235,8 +235,6 @@ defmodule Lemieux.CLI.Ollama do
       _unavailable ->
         :unreachable
     end
-  rescue
-    _boundary_error -> :unreachable
   catch
     _kind, _reason -> :unreachable
   end
@@ -362,8 +360,6 @@ defmodule Lemieux.CLI.Ollama do
       {:ok, %Req.Response{}} -> :refused
       _unanswered -> :silent
     end
-  rescue
-    _boundary_error -> :silent
   catch
     _kind, _reason -> :silent
   end
@@ -425,8 +421,6 @@ defmodule Lemieux.CLI.Ollama do
       _unavailable ->
         []
     end
-  rescue
-    _boundary_error -> []
   catch
     _kind, _reason -> []
   end

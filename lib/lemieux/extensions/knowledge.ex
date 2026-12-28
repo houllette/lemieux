@@ -94,12 +94,7 @@ defmodule Lemieux.Extensions.Knowledge do
   """
   @spec call(tool :: struct(), args :: map(), context :: map()) :: {:ok, map()} | {:error, atom()}
   def call(%Tool{} = tool, args, ctx) do
-    case Worker.run(fn -> Reader.perform(tool, args, ctx) end, tool.config.timeout_ms) do
-      {:ok, {:error, :source_failed}} -> {:error, :unavailable}
-      {:ok, outcome} -> outcome
-      {:error, :timeout} -> {:error, :timeout}
-      _ -> {:error, :unavailable}
-    end
+    Worker.bounded(fn -> Reader.perform(tool, args, ctx) end, tool.config.timeout_ms)
   end
 
   defp prepare(request, ctx, config) do
