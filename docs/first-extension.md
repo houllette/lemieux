@@ -143,11 +143,11 @@ An extension small enough for one file needs no Mix project and no rebuild
 after an upgrade. `lmx extension new NAME` writes a directory with an
 `extension.json` and one `.exs` file, which the running `lmx` compiles when it
 loads it. Its manifest names only the Lemieux it was written for, as a version
-(`"1.6.0"`, meaning that release line) or a requirement:
+(`"1.7.0"`, meaning that release line) or a requirement:
 
 ```json
 {"schema_version": 1, "name": "planning", "module": "LemieuxPlanningExample",
- "script": "planning.exs", "versions": {"lemieux": "~> 1.6"}}
+ "script": "planning.exs", "versions": {"lemieux": "~> 1.7"}}
 ```
 
 [`examples/extensions/planning`](https://github.com/houllette/lemieux/blob/main/examples/extensions/planning/README.md)
