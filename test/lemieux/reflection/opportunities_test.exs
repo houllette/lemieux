@@ -40,17 +40,12 @@ defmodule Lemieux.Reflection.OpportunitiesTest do
     tmp_dir: tmp_dir
   } do
     entries = transcript()
-    owner = self()
 
     provider =
       Scripted.new([
-        fn request ->
-          send(owner, {:request, request})
-
-          Scripted.complete(
-            ~s([{"title": "T", "claim": "C", "type": "bug", "verifiability": "mechanical", "evidence_entry_ids": ["e2"], "proposed_case": null, "confidence": 0.5}])
-          )
-        end
+        Scripted.complete(
+          ~s([{"title": "T", "claim": "C", "type": "bug", "verifiability": "mechanical", "evidence_entry_ids": ["e2"], "proposed_case": null, "confidence": 0.5}])
+        )
       ])
 
     assert {:ok, [opportunity], observation} =
@@ -63,7 +58,7 @@ defmodule Lemieux.Reflection.OpportunitiesTest do
 
     assert opportunity["title"] == "T"
     assert observation["status"] == "completed"
-    assert_received {:request, request}
+    assert [request] = Scripted.requests(provider)
     assert request.tools == []
     assert request.system =~ "OUTPUT CONTRACT"
     assert request.system =~ "UNTRUSTED historical evidence"
@@ -78,19 +73,8 @@ defmodule Lemieux.Reflection.OpportunitiesTest do
     # silently found nothing on ten real sessions. The budget has to leave room
     # for the JSON array after the thinking. An explicit `:max_tokens` still
     # wins, so a caller can go higher or lower.
-    owner = self()
 
-    provider =
-      Scripted.new([
-        fn request ->
-          send(owner, {:params, request.params})
-          Scripted.complete("[]")
-        end,
-        fn request ->
-          send(owner, {:params, request.params})
-          Scripted.complete("[]")
-        end
-      ])
+    provider = Scripted.new([Scripted.complete("[]"), Scripted.complete("[]")])
 
     assert {:ok, [], _} =
              Opportunities.mine(transcript(),
@@ -100,8 +84,9 @@ defmodule Lemieux.Reflection.OpportunitiesTest do
                cwd: tmp_dir
              )
 
-    assert_received {:params, params}
-    assert Keyword.fetch!(params, :max_tokens) >= 16_000
+    assert [first] = Scripted.requests(provider)
+    budget = Keyword.fetch!(first.params, :max_tokens)
+    assert is_integer(budget) and budget >= 16_000
 
     assert {:ok, [], _} =
              Opportunities.mine(transcript(),
@@ -112,8 +97,8 @@ defmodule Lemieux.Reflection.OpportunitiesTest do
                max_tokens: 2048
              )
 
-    assert_received {:params, params}
-    assert Keyword.fetch!(params, :max_tokens) == 2048
+    assert [^first, explicit] = Scripted.requests(provider)
+    assert Keyword.fetch!(explicit.params, :max_tokens) == 2048
   end
 
   test "an interrupted reflection cannot report a clean empty review or retain a partial list", %{
@@ -143,25 +128,16 @@ defmodule Lemieux.Reflection.OpportunitiesTest do
   end
 
   test "the CLI reports a missed reflection deadline without writing feedback", %{tmp_dir: dir} do
-    sessions = Path.join(dir, "sessions")
-    feedback = Path.join(dir, "feedback")
-    id = "01MINE00000000000000000003"
-    :ok = Lemieux.Store.append(Lemieux.Store.JSONL.new(sessions), id, transcript())
-
-    provider =
-      Scripted.new([
-        fn _request ->
-          Process.sleep(60_000)
-          Scripted.complete("[]")
-        end
-      ])
-
-    args = ["--mine", id, "--sessions-dir", sessions, "--feedback-dir", feedback, "--timeout-ms"]
+    %{args: args, feedback: feedback} = mining_session(dir)
+    provider = Scripted.new([Scripted.delayed(60_000, Scripted.complete("[]"))])
 
     for {limit, message} <- [{"0", "positive timer"}, {"50", "reflection incomplete (timeout)"}] do
       assert ExUnit.CaptureIO.capture_io(:stderr, fn ->
                assert {:error, 1} =
-                        FeedbackCLI.run(args ++ [limit], provider: provider, model: "test:model")
+                        FeedbackCLI.run(args ++ ["--timeout-ms", limit],
+                          provider: provider,
+                          model: "test:model"
+                        )
              end) =~ message
     end
 
@@ -268,31 +244,16 @@ defmodule Lemieux.Reflection.OpportunitiesTest do
   test "the CLI refuses invalid mining before creating feedback and preserves the source", %{
     tmp_dir: dir
   } do
-    sessions = Path.join(dir, "sessions")
-    store = Lemieux.Store.JSONL.new(sessions)
-    session_id = "01MINE00000000000000000002"
-    :ok = Lemieux.Store.append(store, session_id, transcript())
-    before = File.read!(Path.join(sessions, session_id <> ".jsonl"))
+    %{args: args, feedback: feedback, source: source} = mining_session(dir)
+    before = File.read!(source)
     provider = Scripted.new([Scripted.complete(opportunity_answer(["invented"]))])
-    feedback = Path.join(dir, "feedback")
 
     stderr =
       ExUnit.CaptureIO.capture_io(:stderr, fn ->
         stdout =
           ExUnit.CaptureIO.capture_io(fn ->
             assert {:error, 1} =
-                     FeedbackCLI.run(
-                       [
-                         "--mine",
-                         session_id,
-                         "--sessions-dir",
-                         sessions,
-                         "--feedback-dir",
-                         feedback
-                       ],
-                       provider: provider,
-                       model: "test:model"
-                     )
+                     FeedbackCLI.run(args, provider: provider, model: "test:model")
           end)
 
         assert stdout == ""
@@ -300,7 +261,7 @@ defmodule Lemieux.Reflection.OpportunitiesTest do
 
     assert stderr =~ "outside its source evidence"
     refute File.exists?(feedback)
-    assert File.read!(Path.join(sessions, session_id <> ".jsonl")) == before
+    assert File.read!(source) == before
   end
 
   # Found live: a GLM reflection answered with well-formed objects that had no
@@ -412,35 +373,12 @@ defmodule Lemieux.Reflection.OpportunitiesTest do
   end
 
   test "the CLI mines a stored session into the feedback ledger", %{tmp_dir: tmp_dir} do
-    sessions = Path.join(tmp_dir, "sessions")
-    store = Lemieux.Store.JSONL.new(sessions)
-    session_id = "01MINE00000000000000000000"
-    :ok = Lemieux.Store.append(store, session_id, transcript())
-
-    provider =
-      Scripted.new([
-        Scripted.complete(
-          ~s([{"title": "T", "claim": "C", "type": "bug", "verifiability": "mechanical", "evidence_entry_ids": ["e2"], "proposed_case": null, "confidence": 0.5}])
-        )
-      ])
-
-    feedback_dir = Path.join(tmp_dir, "feedback")
+    %{args: args, feedback: feedback_dir} = mining_session(tmp_dir)
+    provider = Scripted.new([Scripted.complete(opportunity_answer(["e2"]))])
 
     output =
       ExUnit.CaptureIO.capture_io(fn ->
-        assert :ok =
-                 FeedbackCLI.run(
-                   [
-                     "--mine",
-                     session_id,
-                     "--sessions-dir",
-                     sessions,
-                     "--feedback-dir",
-                     feedback_dir
-                   ],
-                   provider: provider,
-                   model: "test:model"
-                 )
+        assert :ok = FeedbackCLI.run(args, provider: provider, model: "test:model")
       end)
 
     assert output =~ "mined 1 opportunities"
@@ -451,43 +389,30 @@ defmodule Lemieux.Reflection.OpportunitiesTest do
   test "the CLI passes --max-tokens and --reasoning-effort to the reflection", %{
     tmp_dir: tmp_dir
   } do
-    sessions = Path.join(tmp_dir, "sessions")
-    store = Lemieux.Store.JSONL.new(sessions)
-    session_id = "01MINE00000000000000000001"
-    :ok = Lemieux.Store.append(store, session_id, transcript())
-    owner = self()
-
-    provider =
-      Scripted.new([
-        fn request ->
-          send(owner, {:request, request})
-          Scripted.complete("[]")
-        end
-      ])
+    %{args: args} = mining_session(tmp_dir)
+    provider = Scripted.new([Scripted.complete("[]")])
+    generation = ["--max-tokens", "9000", "--reasoning-effort", "high"]
 
     ExUnit.CaptureIO.capture_io(fn ->
-      assert :ok =
-               FeedbackCLI.run(
-                 [
-                   "--mine",
-                   session_id,
-                   "--sessions-dir",
-                   sessions,
-                   "--feedback-dir",
-                   Path.join(tmp_dir, "feedback"),
-                   "--max-tokens",
-                   "9000",
-                   "--reasoning-effort",
-                   "high"
-                 ],
-                 provider: provider,
-                 model: "test:model"
-               )
+      assert :ok = FeedbackCLI.run(args ++ generation, provider: provider, model: "test:model")
     end)
 
-    assert_received {:request, request}
+    assert [request] = Scripted.requests(provider)
     assert Keyword.fetch!(request.params, :max_tokens) == 9000
     assert Keyword.get(request.params, :reasoning_effort) == "high"
+  end
+
+  defp mining_session(dir) do
+    sessions = Path.join(dir, "sessions")
+    feedback = Path.join(dir, "feedback")
+    id = "01MINE00000000000000000003"
+    :ok = Lemieux.Store.append(Lemieux.Store.JSONL.new(sessions), id, transcript())
+
+    %{
+      args: ["--mine", id, "--sessions-dir", sessions, "--feedback-dir", feedback],
+      feedback: feedback,
+      source: Path.join(sessions, id <> ".jsonl")
+    }
   end
 
   defp opportunity_answer(ids) do

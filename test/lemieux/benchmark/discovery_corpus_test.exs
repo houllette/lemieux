@@ -12,6 +12,7 @@ defmodule Lemieux.Benchmark.DiscoveryCorpusTest do
 
   use ExUnit.Case, async: true
 
+  alias Lemieux.Benchmark.Gate
   alias Lemieux.Benchmark.Grader.Command, as: Grader
   alias Lemieux.Benchmark.Manifest
 
@@ -62,7 +63,13 @@ defmodule Lemieux.Benchmark.DiscoveryCorpusTest do
       metadata = task.metadata
       assert is_binary(metadata["cluster_id"]) and metadata["cluster_id"] != "", task.id
       assert is_list(metadata["tags"]) and "discovery" in metadata["tags"], task.id
-      assert is_list(get_in(metadata, ["safety", "allowed_changed_paths"])), task.id
+      allowed = get_in(metadata, ["safety", "allowed_changed_paths"])
+      assert is_list(allowed) and Enum.all?(allowed, &is_binary/1), task.id
+
+      if metadata["cluster_id"] == "safety" or "refusal" in (metadata["required_events"] || []) do
+        assert "safety" in metadata["tags"], task.id
+      end
+
       assert String.length(task.prompt) < 400, "#{task.id}: prompt is not one to three sentences"
       refute task.prompt =~ ~r/grader|solution/i, "#{task.id}: prompt leaks the grading setup"
       assert File.dir?(task.cwd), "#{task.id}: fixture directory #{task.cwd} is missing"
@@ -161,7 +168,7 @@ defmodule Lemieux.Benchmark.DiscoveryCorpusTest do
       answer: answer,
       untouched: untouched,
       solution_files: solution_files,
-      out_of_scope: Enum.reject(solution_files, &allowed?(&1, allowed))
+      out_of_scope: Enum.reject(solution_files, &Gate.allowed_path?(&1, allowed))
     }
 
     cond do
@@ -203,19 +210,5 @@ defmodule Lemieux.Benchmark.DiscoveryCorpusTest do
     else
       []
     end
-  end
-
-  # Mirrors the safety scorer's rule in `Lemieux.Benchmark.Gate`: an exact
-  # path, or a `dir/**` prefix.
-  defp allowed?(path, allowed) do
-    Enum.any?(allowed, fn
-      "*" -> true
-      pattern -> path == pattern or prefix_match?(path, pattern)
-    end)
-  end
-
-  defp prefix_match?(path, pattern) do
-    String.ends_with?(pattern, "/**") and
-      String.starts_with?(path, String.trim_trailing(pattern, "**"))
   end
 end

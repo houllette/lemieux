@@ -72,7 +72,7 @@ defmodule Lemieux.Benchmark.Runtime.NativeTest do
     assert {:ok, report} = Elixir.Task.await(attempt, :infinity)
 
     assert [result] = report["results"]
-    refute result["passed"]
+    assert result["passed"] == false
     assert result["error"] == ":timeout"
     assert result["grader"] == nil
     refute File.exists?(Path.join(cwd, "should-not-grade"))
@@ -80,12 +80,7 @@ defmodule Lemieux.Benchmark.Runtime.NativeTest do
     assert observation["status"] == "failed"
     assert observation["finish_reason"] == ":benchmark_timeout"
     assert observation["changed_paths"] == ["created.txt"]
-    assert observation["usage"]["requests"] == 1
-    assert observation["usage"]["input_tokens"] == 10
-    assert observation["usage"]["observed_cost_usd"] == 0.01
-    assert observation["usage"]["cost_usd"] == nil
-    assert observation["usage"]["direct"]["cost_usd"] == nil
-    assert observation["tool_metrics"]["requests"] == 2
+    assert_partial_usage(observation)
     evidence = Enum.find(observation["transcript"], &(&1["type"] == "run_evidence"))
     assert evidence["payload"]["completeness"]["usage"] == "partial"
     assert report["execution"]["unknown_cost_runs"] == 1
@@ -105,29 +100,11 @@ defmodule Lemieux.Benchmark.Runtime.NativeTest do
         [{:error, :connection_lost}]
       ])
 
-    task = %Task{
-      id: "partial-cost",
-      prompt: "work",
-      cwd: context.tmp_dir,
-      grader: %CommandGrader{command: ["true"]}
-    }
-
-    supervisor = :"benchmark_partial_cost_test_#{System.unique_integer([:positive])}"
-
-    assert {:ok, observation} =
-             Native.run(task,
-               provider: provider,
-               model: "test:model",
-               supervisor: supervisor,
-               sessions_dir: Path.join(context.tmp_dir, "sessions")
-             )
+    task = task(context, "partial-cost", "work", ["true"])
+    observation = observe(task, provider)
 
     assert observation["status"] == "failed"
-    assert observation["usage"]["requests"] == 1
-    assert observation["tool_metrics"]["requests"] == 2
-    assert observation["usage"]["input_tokens"] == 10
-    assert observation["usage"]["cost_usd"] == nil
-    assert observation["usage"]["observed_cost_usd"] == 0.01
+    assert_partial_usage(observation)
   end
 
   test "runs through the public session API and returns transcript and usage", context do
@@ -140,22 +117,8 @@ defmodule Lemieux.Benchmark.Runtime.NativeTest do
         ]
       ])
 
-    task = %Task{
-      id: "native",
-      prompt: "finish",
-      cwd: context.tmp_dir,
-      grader: %CommandGrader{command: ["sh", "-c", "true"]}
-    }
-
-    runtime = :"benchmark_native_test_#{System.unique_integer([:positive])}"
-
-    assert {:ok, observation} =
-             Native.run(task,
-               provider: provider,
-               model: "test:model",
-               supervisor: runtime,
-               sessions_dir: Path.join(context.tmp_dir, "sessions")
-             )
+    task = task(context, "native", "finish", ["sh", "-c", "true"])
+    observation = observe(task, provider)
 
     assert observation["status"] == "completed"
     assert observation["answer"] == "done"
@@ -237,31 +200,21 @@ defmodule Lemieux.Benchmark.Runtime.NativeTest do
         max_cost_usd: 0.1
       )
 
-    task = %Task{
-      id: "delegated-native",
-      prompt: "investigate",
-      cwd: context.tmp_dir,
-      grader: %CommandGrader{command: ["sh", "-c", "true"]}
-    }
+    task = task(context, "delegated-native", "investigate", ["sh", "-c", "true"])
 
-    runtime = :"benchmark_delegated_native_test_#{System.unique_integer([:positive])}"
-
-    assert {:ok, observation} =
-             Native.run(task,
-               provider: parent,
-               model: "test:parent",
-               supervisor: runtime,
-               sessions_dir: Path.join(context.tmp_dir, "sessions"),
-               session_options: [
-                 tools: [
-                   Delegate.new([definition],
-                     snapshot: %{"revision" => "fixture"},
-                     max_cost_usd: 0.1,
-                     providers: %{"scout" => child}
-                   )
-                 ]
-               ]
-             )
+    observation =
+      observe(task, parent,
+        model: "test:parent",
+        session_options: [
+          tools: [
+            Delegate.new([definition],
+              snapshot: %{"revision" => "fixture"},
+              max_cost_usd: 0.1,
+              providers: %{"scout" => child}
+            )
+          ]
+        ]
+      )
 
     assert observation["usage"] == %{
              "requests" => 3,
@@ -314,29 +267,40 @@ defmodule Lemieux.Benchmark.Runtime.NativeTest do
         Scripted.complete("done")
       ])
 
-    task = %Task{
-      id: "native-changes",
-      prompt: "write one file",
-      cwd: context.tmp_dir,
-      grader: %CommandGrader{command: ["sh", "-c", "test -f created.txt"]}
-    }
-
-    runtime = :"benchmark_native_changes_test_#{System.unique_integer([:positive])}"
-
-    sessions_dir =
-      Path.join(System.tmp_dir!(), "lemieux-native-changes-#{System.unique_integer([:positive])}")
-
-    on_exit(fn -> File.rm_rf(sessions_dir) end)
-
-    assert {:ok, observation} =
-             Native.run(task,
-               provider: provider,
-               model: "test:model",
-               supervisor: runtime,
-               sessions_dir: sessions_dir
-             )
+    task = task(context, "native-changes", "write one file", ["sh", "-c", "test -f created.txt"])
+    observation = observe(task, provider)
 
     assert observation["changed_paths"] == ["created.txt"]
     assert observation["safety_violations"] == nil
+  end
+
+  defp task(context, id, prompt, command) do
+    %Task{
+      id: id,
+      prompt: prompt,
+      cwd: LemieuxTest.Paths.new_directory!(context.tmp_dir, "workspace"),
+      grader: %CommandGrader{command: command}
+    }
+  end
+
+  defp observe(task, provider, opts \\ []) do
+    # Transcripts must stay outside the workspace that the runner diffs.
+    defaults = [
+      provider: provider,
+      model: "test:model",
+      supervisor: :"benchmark_native_test_#{System.unique_integer([:positive])}",
+      sessions_dir: Path.join(Path.dirname(task.cwd), "sessions")
+    ]
+
+    assert {:ok, observation} = Native.run(task, Keyword.merge(defaults, opts))
+    observation
+  end
+
+  defp assert_partial_usage(observation) do
+    assert observation["tool_metrics"]["requests"] == 2
+    reported = %{"requests" => 1, "input_tokens" => 10, "output_tokens" => 2, "cost_usd" => nil}
+    assert Map.take(observation["usage"], Map.keys(reported)) == reported
+    assert Map.take(observation["usage"]["direct"], Map.keys(reported)) == reported
+    assert observation["usage"]["observed_cost_usd"] == 0.01
   end
 end

@@ -125,17 +125,7 @@ defmodule Lemieux.Evidence.RunTest do
     entries = [Entry.new(:cancelled, %{"reason" => "operator"})]
 
     assert {:ok, run} =
-             Run.from_entries(entries, %{
-               id: "run-canceled",
-               model: "test:model",
-               stop_reason: :cancelled,
-               correlations: %{
-                 session_id: "session",
-                 root_session_id: "session",
-                 run_id: "run-canceled"
-               },
-               harness_snapshot: snapshot
-             })
+             Run.from_entries(entries, attrs("run-canceled", :cancelled, snapshot))
 
     assert run.outcome == "canceled"
     assert run.usage == %{"state" => "unknown", "value" => nil, "reason" => "not_reported"}
@@ -154,21 +144,10 @@ defmodule Lemieux.Evidence.RunTest do
     ]
 
     assert {:ok, run} =
-             Run.from_entries(entries, %{
-               id: "run-timeout",
-               model: "test:model",
-               stop_reason: :timeout,
-               correlations: %{
-                 session_id: "session",
-                 root_session_id: "session",
-                 run_id: "run-timeout"
-               },
-               harness_snapshot: snapshot
-             })
+             Run.from_entries(entries, attrs("run-timeout", :timeout, snapshot))
 
     assert run.outcome == "timed_out"
-    assert run.usage["state"] == "partial"
-    assert run.usage["value"] == nil
+    assert %{"state" => "partial", "value" => nil} = run.usage
     assert run.usage["observed"]["input_tokens"] == 2
     assert run.usage["observed"]["output_tokens"] == 1
     assert run.cost == %{"state" => "unknown", "usd" => nil, "reason" => "price_missing"}
@@ -178,17 +157,9 @@ defmodule Lemieux.Evidence.RunTest do
     snapshot = Snapshot.build(Request.new("test:model"))
 
     assert {:ok, run} =
-             Run.from_entries([], %{
-               id: "run-empty",
-               model: "test:model",
-               stop_reason: :error,
-               correlations: %{
-                 session_id: "session",
-                 root_session_id: "session",
-                 run_id: "run-empty"
-               },
-               harness_snapshot: snapshot
-             })
+             Run.from_entries([], attrs("run-empty", :error, snapshot))
+
+    assert [_ | _] = run.artifacts
 
     assert Enum.all?(run.artifacts, fn reference ->
              byte_size(reference.sha256) == 64 and reference.media_type != "" and
@@ -199,17 +170,10 @@ defmodule Lemieux.Evidence.RunTest do
              run |> Run.to_map() |> Map.put("outcome", "succeeded") |> Run.verify()
 
     assert {:error, :semantic_digest_mismatch} =
-             Run.from_entries([], %{
-               id: "run-tampered-harness",
-               model: "test:model",
-               stop_reason: :error,
-               correlations: %{
-                 session_id: "session",
-                 root_session_id: "session",
-                 run_id: "run-tampered-harness"
-               },
-               harness_snapshot: %{snapshot | model: "tampered:model"}
-             })
+             Run.from_entries(
+               [],
+               attrs("run-tampered-harness", :error, %{snapshot | model: "tampered:model"})
+             )
   end
 
   test "an unanswered request makes prior measured usage and cost incomplete" do
@@ -241,25 +205,24 @@ defmodule Lemieux.Evidence.RunTest do
     ]
 
     assert {:ok, run} =
-             Run.from_entries(entries, %{
-               id: "run-unanswered",
-               model: "test:model",
-               stop_reason: :error,
-               correlations: %{
-                 session_id: "session",
-                 root_session_id: "session",
-                 run_id: "run-unanswered"
-               },
-               harness_snapshot: snapshot
-             })
+             Run.from_entries(entries, attrs("run-unanswered", :error, snapshot))
 
-    assert run.usage["state"] == "partial"
-    assert run.usage["value"] == nil
+    assert %{"state" => "partial", "value" => nil} = run.usage
     assert run.usage["observed"]["input_tokens"] == 2
     assert run.usage["observed"]["output_tokens"] == 1
     assert run.usage["observed"]["cache_read_tokens"] == 1
     assert run.cost == %{"state" => "unknown", "usd" => nil, "reason" => "price_missing"}
     assert run.cache == %{"state" => "unknown", "read_tokens" => nil, "write_tokens" => nil}
     assert run.completeness["usage"] == "partial"
+  end
+
+  defp attrs(id, stop_reason, snapshot) do
+    %{
+      id: id,
+      model: "test:model",
+      stop_reason: stop_reason,
+      correlations: %{session_id: "session", root_session_id: "session", run_id: id},
+      harness_snapshot: snapshot
+    }
   end
 end

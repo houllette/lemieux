@@ -58,17 +58,7 @@ defmodule Lemieux.BenchmarkTest do
     @impl Lemieux.Benchmark.Runtime
     def run(_task, opts) do
       Agent.update(Keyword.fetch!(opts, :counter), &(&1 + 1))
-      {:ok, %{"answer" => "done", "usage" => %{"cost_usd" => 0.1}}}
-    end
-  end
-
-  defmodule UnknownCostRuntime do
-    @behaviour Lemieux.Benchmark.Runtime
-
-    @impl Lemieux.Benchmark.Runtime
-    def run(_task, opts) do
-      Agent.update(Keyword.fetch!(opts, :counter), &(&1 + 1))
-      {:ok, %{"answer" => "done", "usage" => %{}}}
+      {:ok, %{"answer" => "done", "usage" => Keyword.fetch!(opts, :usage)}}
     end
   end
 
@@ -107,15 +97,8 @@ defmodule Lemieux.BenchmarkTest do
 
   test "retries an attempt the caller calls apparatus failure and keeps the discarded try",
        context do
-    fixture = LemieuxTest.Paths.directory!(context.tmp_dir, "fixture")
+    task = repair_task(context, "flaky")
     {:ok, counter} = Agent.start_link(fn -> 0 end)
-
-    task = %Task{
-      id: "flaky",
-      prompt: "repair it",
-      cwd: fixture,
-      grader: %CommandGrader{command: ["sh", "-c", "test -f solved.txt"]}
-    }
 
     stalled? = &(get_in(&1, ["observation", "provider_error", "category"]) == "timeout")
 
@@ -147,16 +130,8 @@ defmodule Lemieux.BenchmarkTest do
 
   test "stops retrying at the caller's limit and rejects a retry option it cannot honour",
        context do
-    fixture = Path.join(context.tmp_dir, "fixture")
-    File.mkdir_p!(fixture)
+    task = repair_task(context, "always-stalls")
     {:ok, counter} = Agent.start_link(fn -> 0 end)
-
-    task = %Task{
-      id: "always-stalls",
-      prompt: "repair it",
-      cwd: fixture,
-      grader: %CommandGrader{command: ["sh", "-c", "test -f solved.txt"]}
-    }
 
     manifest = %Manifest{tasks: [task]}
     runtimes = [Runtime.new("under-test", FlakyRuntime, counter: counter, fail: 99)]
@@ -184,16 +159,8 @@ defmodule Lemieux.BenchmarkTest do
   end
 
   test "runs paired attempts in fresh workspaces and writes a JSON artifact", context do
-    fixture = Path.join(context.tmp_dir, "fixture")
-    File.mkdir_p!(fixture)
-    File.write!(Path.join(fixture, "baseline.txt"), "unchanged")
-
-    task = %Task{
-      id: "repair",
-      prompt: "repair it",
-      cwd: fixture,
-      grader: %CommandGrader{command: ["sh", "-c", "test -f solved.txt"]}
-    }
+    task = repair_task(context, "repair")
+    File.write!(Path.join(task.cwd, "baseline.txt"), "unchanged")
 
     runtimes = [
       Runtime.new("native", FakeRuntime, solve: true, cost_usd: 0.25),
@@ -221,16 +188,11 @@ defmodule Lemieux.BenchmarkTest do
     assert persisted["schema_version"] == 1
     assert persisted["summary"] == report["summary"]
 
-    refute File.exists?(Path.join(fixture, "solved.txt"))
+    refute File.exists?(Path.join(task.cwd, "solved.txt"))
   end
 
   test "reports attempt progress without coupling observers to execution", context do
-    task = %Task{
-      id: "visible",
-      prompt: "run",
-      cwd: context.tmp_dir,
-      grader: %CommandGrader{command: ["sh", "-c", "true"]}
-    }
+    task = passing_task(context, "visible", "run")
 
     runtime = Runtime.new("observed", FakeRuntime, solve: false, cost_usd: 0.0)
 
@@ -260,9 +222,10 @@ defmodule Lemieux.BenchmarkTest do
                       wall_time_ms: elapsed
                     }}
 
+    assert is_integer(elapsed) and is_integer(result["wall_time_ms"])
     assert elapsed >= result["wall_time_ms"]
 
-    assert {:ok, _report} =
+    assert {:ok, %{"results" => [%{"passed" => true}]}} =
              Benchmark.run(%Manifest{tasks: [task]}, [runtime],
                workspace: :in_place,
                progress: fn _event -> raise "observer failed" end
@@ -270,12 +233,7 @@ defmodule Lemieux.BenchmarkTest do
   end
 
   test "rejects an invalid progress observer", context do
-    task = %Task{
-      id: "visible",
-      prompt: "run",
-      cwd: context.tmp_dir,
-      grader: %CommandGrader{command: ["sh", "-c", "true"]}
-    }
+    task = passing_task(context, "visible", "run")
 
     runtime = Runtime.new("observed", FakeRuntime, solve: false, cost_usd: 0.0)
 
@@ -284,19 +242,17 @@ defmodule Lemieux.BenchmarkTest do
   end
 
   test "captures a runtime crash as a failed observation and continues", context do
-    task = %Task{
-      id: "crash",
-      prompt: "try",
-      cwd: context.tmp_dir,
-      grader: %CommandGrader{command: ["sh", "-c", "true"]}
-    }
+    task = passing_task(context, "crash", "try")
 
-    runtime = Runtime.new("crashing", CrashingRuntime)
+    runtimes = [
+      Runtime.new("crashing", CrashingRuntime),
+      Runtime.new("healthy", FakeRuntime, solve: false, cost_usd: 0.0)
+    ]
 
-    assert {:ok, %{"results" => [result]}} =
-             Benchmark.run(%Manifest{tasks: [task]}, [runtime])
+    assert {:ok, %{"results" => [result, %{"runtime" => "healthy", "passed" => true}]}} =
+             Benchmark.run(%Manifest{tasks: [task]}, runtimes, max_concurrency: 1)
 
-    refute result["passed"]
+    assert result["passed"] == false
     assert result["grader"] == nil
     assert result["error"] =~ "boom"
   end
@@ -305,15 +261,7 @@ defmodule Lemieux.BenchmarkTest do
     {:ok, tracker} = Agent.start_link(fn -> %{active: 0, peak: 0} end)
     runtime = Runtime.new("parallel", ConcurrentRuntime, tracker: tracker, owner: self())
 
-    tasks =
-      Enum.map(1..4, fn index ->
-        %Task{
-          id: "parallel-#{index}",
-          prompt: "run",
-          cwd: context.tmp_dir,
-          grader: %CommandGrader{command: ["sh", "-c", "true"]}
-        }
-      end)
+    tasks = numbered_tasks(context, "parallel", 4, ["sh", "-c", "true"])
 
     run =
       Elixir.Task.async(fn ->
@@ -341,15 +289,7 @@ defmodule Lemieux.BenchmarkTest do
 
   test "rejects an over-budget estimate and stops scheduling after actual cost crosses the cap",
        context do
-    tasks =
-      Enum.map(1..3, fn index ->
-        %Task{
-          id: "budget-#{index}",
-          prompt: "run",
-          cwd: context.tmp_dir,
-          grader: %CommandGrader{command: ["sh", "-c", "true"]}
-        }
-      end)
+    tasks = numbered_tasks(context, "budget", 3, ["sh", "-c", "true"])
 
     runtime = Runtime.new("costly", FakeRuntime, solve: false, cost_usd: 0.6)
 
@@ -375,17 +315,11 @@ defmodule Lemieux.BenchmarkTest do
   test "does not start a concurrent batch whose worst-case reservation exceeds the cap",
        context do
     {:ok, counter} = Agent.start_link(fn -> 0 end)
-    runtime = Runtime.new("counting", CountingRuntime, counter: counter)
 
-    tasks =
-      Enum.map(1..3, fn index ->
-        %Task{
-          id: "reserved-#{index}",
-          prompt: "run",
-          cwd: context.tmp_dir,
-          grader: %CommandGrader{command: ["true"]}
-        }
-      end)
+    runtime =
+      Runtime.new("counting", CountingRuntime, counter: counter, usage: %{"cost_usd" => 0.1})
+
+    tasks = numbered_tasks(context, "reserved", 3, ["true"])
 
     assert {:ok, report} =
              Benchmark.run(%Manifest{tasks: tasks}, [runtime],
@@ -405,17 +339,9 @@ defmodule Lemieux.BenchmarkTest do
 
   test "unknown measured cost consumes its reservation instead of becoming free", context do
     {:ok, counter} = Agent.start_link(fn -> 0 end)
-    runtime = Runtime.new("unknown-cost", UnknownCostRuntime, counter: counter)
+    runtime = Runtime.new("unknown-cost", CountingRuntime, counter: counter, usage: %{})
 
-    tasks =
-      Enum.map(1..2, fn index ->
-        %Task{
-          id: "unknown-cost-#{index}",
-          prompt: "run",
-          cwd: context.tmp_dir,
-          grader: %CommandGrader{command: ["true"]}
-        }
-      end)
+    tasks = numbered_tasks(context, "unknown-cost", 2, ["true"])
 
     assert {:ok, report} =
              Benchmark.run(%Manifest{tasks: tasks}, [runtime],
@@ -454,12 +380,7 @@ defmodule Lemieux.BenchmarkTest do
   test "uncapped runs refill a free worker before the slowest active attempt finishes", context do
     owner = self()
 
-    task = %Task{
-      id: "refill",
-      prompt: "try",
-      cwd: context.tmp_dir,
-      grader: %CommandGrader{command: ["sh", "-c", "true"]}
-    }
+    task = passing_task(context, "refill", "try")
 
     runtimes =
       Enum.map(~w(slow fast1 fast2), fn name ->
@@ -488,5 +409,22 @@ defmodule Lemieux.BenchmarkTest do
     assert report["execution"]["scheduled"] == 3
     assert_in_delta report["execution"]["actual_cost_usd"], 0.3, 0.0001
     refute report["execution"]["aborted"]
+  end
+
+  defp repair_task(context, id) do
+    %Task{
+      id: id,
+      prompt: "repair it",
+      cwd: LemieuxTest.Paths.directory!(context.tmp_dir, "fixture"),
+      grader: %CommandGrader{command: ["sh", "-c", "test -f solved.txt"]}
+    }
+  end
+
+  defp passing_task(context, id, prompt, command \\ ["sh", "-c", "true"]) do
+    %Task{id: id, prompt: prompt, cwd: context.tmp_dir, grader: %CommandGrader{command: command}}
+  end
+
+  defp numbered_tasks(context, prefix, count, command) do
+    for index <- 1..count, do: passing_task(context, "#{prefix}-#{index}", "run", command)
   end
 end

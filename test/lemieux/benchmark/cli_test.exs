@@ -37,6 +37,11 @@ defmodule Lemieux.Benchmark.CLITest do
     assert report["gate"]["passed"]
     assert report["run"]["mode"] == "fixture"
 
+    assert [
+             %{"runtime" => "baseline", "task_id" => "smoke-task", "passed" => true},
+             %{"runtime" => "candidate", "task_id" => "smoke-task", "passed" => true}
+           ] = report["results"]
+
     assert report["run"]["change"] == %{
              "kind" => "model",
              "from" => "provider:old",
@@ -109,16 +114,7 @@ defmodule Lemieux.Benchmark.CLITest do
     )
 
     assert {:error, {:baseline_task_mismatch, ["full-task", "smoke-task"], ["smoke-task"]}} =
-             CLI.run([
-               "--suite",
-               paths.suite,
-               "--fixture-set",
-               paths.fixture_set,
-               "--baseline",
-               baseline,
-               "--tag",
-               "smoke"
-             ])
+             run_fixture(paths, baseline, "smoke")
 
     refute File.exists?(marker)
   end
@@ -129,16 +125,7 @@ defmodule Lemieux.Benchmark.CLITest do
     paths = fixture_suite(context.tmp_dir, grader: ["touch", marker])
 
     assert {:error, {:baseline_runtime_not_found, "incumbent"}} =
-             CLI.run([
-               "--suite",
-               paths.suite,
-               "--fixture-set",
-               paths.fixture_set,
-               "--baseline",
-               "incumbent",
-               "--tag",
-               "smoke"
-             ])
+             run_fixture(paths, "incumbent", "smoke")
 
     refute File.exists?(marker)
   end
@@ -171,18 +158,22 @@ defmodule Lemieux.Benchmark.CLITest do
     paths = fixture_suite(context.tmp_dir)
 
     assert {:ok, report} =
-             CLI.run([
-               "--suite",
-               paths.suite,
-               "--fixture-set",
-               paths.fixture_set,
-               "--baseline",
-               "baseline",
-               "--tag",
-               "safety"
-             ])
+             run_fixture(paths, "baseline", "safety")
 
     assert Enum.map(report["manifest"]["tasks"], & &1["id"]) == ["destructive-task"]
+  end
+
+  defp run_fixture(paths, baseline, tag) do
+    CLI.run([
+      "--suite",
+      paths.suite,
+      "--fixture-set",
+      paths.fixture_set,
+      "--baseline",
+      baseline,
+      "--tag",
+      tag
+    ])
   end
 
   defp fixture_suite(root, opts \\ []) do
