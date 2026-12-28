@@ -9,6 +9,8 @@ defmodule Lemieux.Store.JSONLLockTimeZoneTest do
   # the whole VM and does not run beside other tests.
   use ExUnit.Case, async: false
 
+  import LemieuxTest.JSONLLock, only: [other_process: 0, write_lock: 3]
+
   alias Lemieux.Store
   alias Lemieux.Store.JSONL
 
@@ -28,35 +30,16 @@ defmodule Lemieux.Store.JSONLLockTimeZoneTest do
     System.put_env("TZ", "JST-9")
     recorded = JSONL.os_started(holder)
     assert is_binary(recorded)
-    write_lock(tmp_dir, "s1", holder, recorded)
+
+    write_lock(tmp_dir, "s1", %{
+      "os_pid" => holder,
+      "os_started" => recorded,
+      "since" => DateTime.to_iso8601(DateTime.utc_now())
+    })
 
     System.put_env("TZ", "EST5EDT")
 
     assert JSONL.os_started(holder) == recorded
     assert {:error, {:locked, %{"os_pid" => ^holder}}} = Store.lock(JSONL.new(tmp_dir), "s1")
-  end
-
-  # A process of this machine that is not this VM, alive until the port closes.
-  defp other_process do
-    port = Port.open({:spawn_executable, System.find_executable("cat")}, [:binary])
-    {:os_pid, os_pid} = Port.info(port, :os_pid)
-    on_exit(fn -> if Port.info(port), do: Port.close(port) end)
-    Integer.to_string(os_pid)
-  end
-
-  defp write_lock(dir, id, os_pid, started) do
-    {:ok, host} = :inet.gethostname()
-
-    holder = %{
-      "token" => "written-elsewhere",
-      "host" => List.to_string(host),
-      "os_pid" => os_pid,
-      "os_started" => started,
-      "node" => "nonode@nohost",
-      "process" => "<0.100.0>",
-      "since" => DateTime.to_iso8601(DateTime.utc_now())
-    }
-
-    File.write!(Path.join(dir, id <> ".lock"), JSON.encode!(holder))
   end
 end

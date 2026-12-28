@@ -1,6 +1,8 @@
 defmodule Lemieux.Feedback.CaseDraftTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.FeedbackFixtures, only: [provenance: 0]
+
   alias Lemieux.Benchmark.Corpus.Promote
   alias Lemieux.Benchmark.Grader.Command
   alias Lemieux.Benchmark.Manifest
@@ -223,15 +225,5 @@ defmodule Lemieux.Feedback.CaseDraftTest do
       )
 
     feedback
-  end
-
-  defp provenance do
-    %{
-      "host" => "standalone",
-      "tenant_id" => "local",
-      "project_id" => "project",
-      "session_id" => "session",
-      "entry_id" => "entry"
-    }
   end
 end

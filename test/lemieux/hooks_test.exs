@@ -152,84 +152,67 @@ defmodule Lemieux.HooksTest do
   end
 
   describe "command hooks" do
+    defp read_hooks(context, hooks) do
+      contents = JSON.encode!(%{"version" => 1, "hooks" => hooks})
+      path = LemieuxTest.Paths.file!(context.tmp_dir, "hooks.json", contents)
+      Config.read(path)
+    end
+
     test "a preToolUse command receives JSON and may deny the call", context do
-      path = Path.join(context.tmp_dir, "hooks.json")
+      assert {:ok, hooks} =
+               read_hooks(context, %{
+                 "preToolUse" => [
+                   %{
+                     "matcher" => "touch",
+                     "hooks" => [
+                       %{
+                         "type" => "command",
+                         "command" =>
+                           "input=$(cat); " <>
+                             ~s(echo "$input" | grep -q '"tool_name":"touch"' || exit 1; ) <>
+                             "echo 'blocked by the repository hook' >&2; exit 2"
+                       }
+                     ]
+                   }
+                 ]
+               })
 
-      File.write!(
-        path,
-        JSON.encode!(%{
-          "version" => 1,
-          "hooks" => %{
-            "preToolUse" => [
-              %{
-                "matcher" => "touch",
-                "hooks" => [
-                  %{
-                    "type" => "command",
-                    "command" =>
-                      "input=$(cat); " <>
-                        ~s(echo "$input" | grep -q '"tool_name":"touch"' || exit 1; ) <>
-                        "echo 'blocked by the repository hook' >&2; exit 2"
-                  }
-                ]
-              }
-            ]
-          }
-        })
-      )
-
-      assert {:ok, hooks} = Config.read(path)
       assert %Entry{payload: payload} = run(context, hooks)
       assert payload["error"] == true
       assert payload["output"] =~ "blocked by the repository hook"
     end
 
     test "a preToolUse command may rewrite tool input", context do
-      path = Path.join(context.tmp_dir, "hooks.json")
+      assert {:ok, hooks} =
+               read_hooks(context, %{
+                 "preToolUse" => [
+                   %{
+                     "hooks" => [
+                       %{
+                         "type" => "command",
+                         "command" => "printf '%s' '{\"updated_input\":{\"path\":\"safe.txt\"}}'"
+                       }
+                     ]
+                   }
+                 ]
+               })
 
-      File.write!(
-        path,
-        JSON.encode!(%{
-          "version" => 1,
-          "hooks" => %{
-            "preToolUse" => [
-              %{
-                "hooks" => [
-                  %{
-                    "type" => "command",
-                    "command" => "printf '%s' '{\"updated_input\":{\"path\":\"safe.txt\"}}'"
-                  }
-                ]
-              }
-            ]
-          }
-        })
-      )
-
-      assert {:ok, hooks} = Config.read(path)
       assert %Entry{payload: %{"output" => "touched safe.txt"}} = run(context, hooks)
     end
 
     test "a postToolUse command observes the result", context do
       observed = Path.join(context.tmp_dir, "observed.json")
-      config = Path.join(context.tmp_dir, "hooks.json")
 
-      File.write!(
-        config,
-        JSON.encode!(%{
-          "version" => 1,
-          "hooks" => %{
-            "postToolUse" => [
-              %{
-                "command" => "cat > #{LemieuxTest.Shell.quoted(observed)}",
-                "timeout" => 10_000
-              }
-            ]
-          }
-        })
-      )
+      assert {:ok, hooks} =
+               read_hooks(context, %{
+                 "postToolUse" => [
+                   %{
+                     "command" => "cat > #{LemieuxTest.Shell.quoted(observed)}",
+                     "timeout" => 10_000
+                   }
+                 ]
+               })
 
-      assert {:ok, hooks} = Config.read(config)
       run(context, hooks)
 
       assert %{
@@ -240,48 +223,35 @@ defmodule Lemieux.HooksTest do
     end
 
     test "an invalid matcher rejects the config instead of silently disabling a gate", context do
-      path = Path.join(context.tmp_dir, "hooks.json")
+      assert {:error, reason} =
+               read_hooks(context, %{
+                 "preToolUse" => [%{"matcher" => "[", "command" => "exit 2"}]
+               })
 
-      File.write!(
-        path,
-        JSON.encode!(%{
-          "version" => 1,
-          "hooks" => %{
-            "preToolUse" => [%{"matcher" => "[", "command" => "exit 2"}]
-          }
-        })
-      )
-
-      assert {:error, reason} = Config.read(path)
       assert reason =~ "valid regular expression"
     end
 
     test "attention command hooks are accepted as observation hooks", context do
-      path = Path.join(context.tmp_dir, "hooks.json")
-
-      File.write!(
-        path,
-        JSON.encode!(%{
-          "version" => 1,
-          "hooks" => %{
-            "attention" => [%{"matcher" => "waiting|working", "command" => "exit 0"}]
-          }
-        })
-      )
-
-      assert {:ok, [attention: %Lemieux.Hooks.Command{}]} = Config.read(path)
+      assert {:ok, [attention: %Lemieux.Hooks.Command{}]} =
+               read_hooks(context, %{
+                 "attention" => [%{"matcher" => "waiting|working", "command" => "exit 0"}]
+               })
     end
   end
 
   describe "agent lifecycle hooks" do
-    test "sessionStart runs once with the source and session context", context do
+    defp observe_start do
       parent = self()
 
-      hooks = [
+      [
         session_start: fn payload, hook_context ->
           send(parent, {:started, payload, hook_context})
         end
       ]
+    end
+
+    test "sessionStart runs once with the source and session context", context do
+      hooks = observe_start()
 
       run(context, hooks)
 
@@ -290,13 +260,7 @@ defmodule Lemieux.HooksTest do
     end
 
     test "resuming a session with no prompts still reports :resume to sessionStart", context do
-      parent = self()
-
-      hooks = [
-        session_start: fn payload, hook_context ->
-          send(parent, {:started, payload, hook_context})
-        end
-      ]
+      hooks = observe_start()
 
       {session, _provider} =
         start_session(context, [],

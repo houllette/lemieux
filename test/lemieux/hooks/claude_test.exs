@@ -34,9 +34,6 @@ defmodule Lemieux.Hooks.ClaudeTest do
 
   defp command(script, attrs \\ []), do: struct!(%Command{command: script}, attrs)
 
-  # Test names become directory names, and some of them have apostrophes in.
-  defp sh_quote(path), do: "'" <> String.replace(path, "'", "'\\''") <> "'"
-
   describe "matchers" do
     test "the renamed subagents tool retains Claude Task hook and permission matching" do
       assert Claude.tool_aliases("subagents") == ["Task"]
@@ -303,7 +300,10 @@ defmodule Lemieux.Hooks.ClaudeTest do
     test "a Claude-dialect script is shown Claude's event, tool and field names",
          %{tmp_dir: tmp_dir} do
       seen = Path.join(tmp_dir, "seen.json")
-      hook = command("cat > " <> sh_quote(seen), dialect: :claude, matcher: "Edit")
+
+      hook =
+        command("cat > " <> LemieuxTest.Shell.quoted(seen), dialect: :claude, matcher: "Edit")
+
       call = %{id: "c1", name: "edit", arguments: %{"path" => "a.ex", "old" => "x", "new" => "y"}}
 
       assert {:ok, _args} =
@@ -323,7 +323,7 @@ defmodule Lemieux.Hooks.ClaudeTest do
 
     test "a Lemieux-dialect script still sees Lemieux's names", %{tmp_dir: tmp_dir} do
       seen = Path.join(tmp_dir, "seen.json")
-      hook = command("cat > " <> sh_quote(seen), matcher: "Edit")
+      hook = command("cat > " <> LemieuxTest.Shell.quoted(seen), matcher: "Edit")
       call = %{id: "c1", name: "edit", arguments: %{"path" => "a.ex"}}
 
       assert {:ok, _args} =
@@ -374,7 +374,7 @@ defmodule Lemieux.Hooks.ClaudeTest do
 
     test "a Claude-dialect post-tool script receives tool_response", %{tmp_dir: tmp_dir} do
       seen = Path.join(tmp_dir, "seen.json")
-      hook = command("cat > " <> sh_quote(seen), dialect: :claude)
+      hook = command("cat > " <> LemieuxTest.Shell.quoted(seen), dialect: :claude)
       call = %{id: "c1", name: "bash", arguments: %{"command" => "ls"}}
 
       Hooks.after_tool_call([after_tool_call: hook], call, {:error, "boom"}, context(tmp_dir))

@@ -18,6 +18,7 @@ defmodule Lemieux.Hooks.ClaudeCompatTest do
   alias Lemieux.Request
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
+  alias LemieuxTest.Paths
   alias LemieuxTest.Shell
 
   @moduletag :tmp_dir
@@ -163,7 +164,7 @@ defmodule Lemieux.Hooks.ClaudeCompatTest do
       )
 
       data_root = Path.join(tmp_dir, "plugin-data")
-      project = LemieuxTest.Paths.directory!(tmp_dir, "project")
+      project = Paths.directory!(tmp_dir, "project")
 
       assert {:ok, loaded} = Plugin.read(plugin, data_root: data_root, id: "env-plugin@team")
       assert [{:stop, command}] = loaded.hooks
@@ -191,7 +192,7 @@ defmodule Lemieux.Hooks.ClaudeCompatTest do
         JSON.encode!(%{"hooks" => %{"Stop" => [%{"hooks" => [%{"command" => "true"}]}]}})
       )
 
-      repo = LemieuxTest.Paths.git_root!(tmp_dir, "repo")
+      repo = Paths.git_root!(tmp_dir, "repo")
       personal_dir = Path.join(tmp_dir, "personal")
 
       data_of = fn opts ->
@@ -462,7 +463,7 @@ defmodule Lemieux.Hooks.ClaudeCompatTest do
       first_prompt = Task.async(fn -> Session.prompt(session, "cancelled first") end)
 
       holder =
-        wait_for_value(
+        wait_until(
           fn ->
             case Registry.lookup(
                    Lemieux.Supervisor.background_registry(ctx.runtime),
@@ -511,13 +512,13 @@ defmodule Lemieux.Hooks.ClaudeCompatTest do
       assert user_texts(provider) == ["does not stall"]
     end
 
-    defp wait_for_value(_fun, 0), do: nil
+    defp wait_until(_fun, 0), do: nil
 
-    defp wait_for_value(fun, attempts) do
+    defp wait_until(fun, attempts) do
       case fun.() do
-        nil ->
+        value when value in [nil, false] ->
           Process.sleep(20)
-          wait_for_value(fun, attempts - 1)
+          wait_until(fun, attempts - 1)
 
         value ->
           value
@@ -573,17 +574,6 @@ defmodule Lemieux.Hooks.ClaudeCompatTest do
 
       assert :ok = Shell.wait_for_exit(child)
       assert wait_until(fn -> not File.exists?(hook_dir) end, 50)
-    end
-
-    defp wait_until(_fun, 0), do: false
-
-    defp wait_until(fun, attempts) do
-      if fun.() do
-        true
-      else
-        Process.sleep(20)
-        wait_until(fun, attempts - 1)
-      end
     end
 
     test "is signalled without a kill executable, through the shell's builtin" do

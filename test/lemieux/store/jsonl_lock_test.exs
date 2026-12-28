@@ -4,6 +4,8 @@ defmodule Lemieux.Store.JSONLLockTest do
   # given to somebody else is recognised as stale.
   use ExUnit.Case, async: true
 
+  import LemieuxTest.JSONLLock, only: [other_process: 0, write_lock: 3]
+
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store
   alias Lemieux.Store.JSONL
@@ -12,36 +14,6 @@ defmodule Lemieux.Store.JSONLLockTest do
 
   if match?({:win32, _}, :os.type()) do
     @moduletag skip: "process start times are read from /proc or ps"
-  end
-
-  defp hostname do
-    {:ok, name} = :inet.gethostname()
-    List.to_string(name)
-  end
-
-  # A process of this machine that is not this VM, alive until the port closes.
-  defp other_process do
-    port = Port.open({:spawn_executable, System.find_executable("cat")}, [:binary])
-    {:os_pid, os_pid} = Port.info(port, :os_pid)
-    on_exit(fn -> if Port.info(port), do: Port.close(port) end)
-    Integer.to_string(os_pid)
-  end
-
-  defp write_lock(dir, id, fields) do
-    holder =
-      Map.merge(
-        %{
-          "token" => "written-elsewhere",
-          "host" => hostname(),
-          "node" => "nonode@nohost",
-          "process" => "<0.100.0>",
-          "since" => "2026-10-01T08:00:00Z"
-        },
-        fields
-      )
-
-    File.mkdir_p!(dir)
-    File.write!(Path.join(dir, id <> ".lock"), JSON.encode!(holder))
   end
 
   test "a claim records when its process started, beside its pid", %{tmp_dir: tmp_dir} do

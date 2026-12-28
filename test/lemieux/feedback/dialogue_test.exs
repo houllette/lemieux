@@ -2,7 +2,6 @@ defmodule Lemieux.Feedback.DialogueTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.Entry
-  alias Lemieux.Feedback
   alias Lemieux.Feedback.Dialogue
 
   defp entries do
@@ -96,18 +95,6 @@ defmodule Lemieux.Feedback.DialogueTest do
                answers(ctx.dialogue, ["it broke", "", "", "", "", "and another thing"])
 
       assert submission.questions_asked == 3
-
-      {:ok, feedback} =
-        Feedback.new("it broke", %{
-          "host" => "test",
-          "tenant_id" => "t",
-          "project_id" => "p",
-          "session_id" => "s",
-          "entry_id" => "e"
-        })
-
-      assert {:error, :too_many_questions} =
-               Feedback.revise(feedback, %{"questions_asked" => 4})
     end
 
     test "a number, a word and a blank all answer; anything else re-asks", ctx do
