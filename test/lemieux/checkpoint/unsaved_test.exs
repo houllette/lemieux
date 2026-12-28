@@ -21,15 +21,7 @@ defmodule Lemieux.Checkpoint.UnsavedTest do
     })
   end
 
-  setup %{tmp_dir: tmp_dir} = ctx do
-    work = LemieuxTest.GitFixture.checkout(ctx, "work")
-
-    %{
-      store: Path.join(tmp_dir, "checkpoints"),
-      work: work,
-      ctx: %{cwd: work, session_id: "s1", call_id: "c1"}
-    }
-  end
+  setup {LemieuxTest.CheckpointFixtures, :checkout}
 
   defp read(work, name), do: File.read(Path.join(work, name))
 

@@ -14,6 +14,12 @@ defmodule Lemieux.Checkpoint.GitTest do
     %{work: work}
   end
 
+  defp commit_tree(work) do
+    git(work, ["add", "-A"])
+    git(work, ["commit", "-qm", "init"])
+    work |> git(["rev-parse", "HEAD^{tree}"]) |> String.trim()
+  end
+
   # Git can use whole-second mtimes without ctime. Pin the cached stat
   # and the in-place rewrite to the same second, even across a long pause.
   @file_time DateTime.to_unix(~U[2020-01-01 00:00:00Z])
@@ -23,9 +29,7 @@ defmodule Lemieux.Checkpoint.GitTest do
     git(work, ["config", "core.checkStat", "minimal"])
     path = LemieuxTest.Paths.file!(work, "config.exs", "port: 4000\n")
     File.touch!(path, @file_time)
-    git(work, ["add", "-A"])
-    git(work, ["commit", "-qm", "init"])
-    tree = work |> git(["rev-parse", "HEAD^{tree}"]) |> String.trim()
+    tree = commit_tree(work)
 
     File.write!(path, "port: 4001\n")
     File.touch!(path, @file_time)
@@ -54,12 +58,9 @@ defmodule Lemieux.Checkpoint.GitTest do
 
   test "restore refuses a path the tree does not have, and writes one it has", %{work: work} do
     write(work, "a.txt", "a\n")
-    git(work, ["add", "-A"])
-    git(work, ["commit", "-qm", "init"])
-    tree = work |> git(["rev-parse", "HEAD^{tree}"]) |> String.trim()
+    tree = commit_tree(work)
     write(work, "a.txt", "changed\n")
 
-    # A path the tree does not have cannot come out as the tree has it.
     assert {:ok, %{"missing.txt" => reason}} = Git.restore(work, tree, ["missing.txt"])
     assert reason =~ "git restore failed"
     assert Git.restore(work, tree, ["a.txt"]) == {:ok, %{}}
@@ -69,9 +70,7 @@ defmodule Lemieux.Checkpoint.GitTest do
   test "a path is a name, never a pattern", %{work: work} do
     write(work, "a[1].txt", "bracketed\n")
     write(work, "a1.txt", "plain\n")
-    git(work, ["add", "-A"])
-    git(work, ["commit", "-qm", "init"])
-    tree = work |> git(["rev-parse", "HEAD^{tree}"]) |> String.trim()
+    tree = commit_tree(work)
     write(work, "a[1].txt", "changed\n")
     write(work, "a1.txt", "the person's edit\n")
 
@@ -84,9 +83,7 @@ defmodule Lemieux.Checkpoint.GitTest do
     write(work, "check-ignore", "named after a git command\n")
     write(work, "a[1].txt", "bracketed\n")
     write(work, "a1.txt", "plain\n")
-    git(work, ["add", "-A"])
-    git(work, ["commit", "-qm", "init"])
-    tree = work |> git(["rev-parse", "HEAD^{tree}"]) |> String.trim()
+    tree = commit_tree(work)
     write(work, "check-ignore", "changed\n")
     write(work, "a[1].txt", "changed\n")
     write(work, "a1.txt", "the person's edit\n")
@@ -100,9 +97,7 @@ defmodule Lemieux.Checkpoint.GitTest do
   test "a batch that fails is reported for its paths alone", %{work: work} do
     names = for n <- 1..100, do: "f#{String.pad_leading("#{n}", 3, "0")}.txt"
     Enum.each(names, &write(work, &1, "v0\n"))
-    git(work, ["add", "-A"])
-    git(work, ["commit", "-qm", "init"])
-    tree = work |> git(["rev-parse", "HEAD^{tree}"]) |> String.trim()
+    tree = commit_tree(work)
     Enum.each(names, &write(work, &1, "changed\n"))
 
     assert {:ok, unwritten} = Git.restore(work, tree, names ++ ["missing.txt"])
@@ -132,9 +127,7 @@ defmodule Lemieux.Checkpoint.GitTest do
   test "a symbolic link is hashed as git stores it, not through its target", %{work: work} do
     write(work, "target.txt", "target\n")
     File.ln_s!("target.txt", Path.join(work, "link"))
-    git(work, ["add", "-A"])
-    git(work, ["commit", "-qm", "init"])
-    tree = work |> git(["rev-parse", "HEAD^{tree}"]) |> String.trim()
+    tree = commit_tree(work)
 
     assert {:ok, stored} = Git.blobs(work, tree, ["link", "target.txt"])
     assert {:ok, now} = Git.worktree_blobs(work, ["link", "target.txt", "absent"])
@@ -210,9 +203,7 @@ defmodule Lemieux.Checkpoint.GitTest do
 
   test "the directories a tree contains", %{work: work} do
     write(work, "lib/deep/a.ex", "a\n")
-    git(work, ["add", "-A"])
-    git(work, ["commit", "-qm", "init"])
-    tree = work |> git(["rev-parse", "HEAD^{tree}"]) |> String.trim()
+    tree = commit_tree(work)
 
     assert {:ok, directories} = Git.directories(work, tree)
     assert MapSet.equal?(directories, MapSet.new(["lib", "lib/deep"]))

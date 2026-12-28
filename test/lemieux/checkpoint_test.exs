@@ -1,6 +1,7 @@
 defmodule Lemieux.CheckpointTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.CheckpointFixtures, only: [command_edit: 4]
   import LemieuxTest.GitFixture, only: [git: 2]
   import LemieuxTest.Paths, only: [write: 3]
 
@@ -214,8 +215,6 @@ defmodule Lemieux.CheckpointTest do
       {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
       assert :ok = Checkpoint.snapshot(store, ctx, :before)
 
-      # What a `bash` command might do: change a tracked file, create one,
-      # delete one, and write inside an ignored directory.
       write(work, "tracked.txt", "by a command\n")
       write(work, "made.txt", "made\n")
       File.rm!(Path.join(work, "staged.txt"))
@@ -241,10 +240,7 @@ defmodule Lemieux.CheckpointTest do
       work: work,
       ctx: ctx
     } do
-      {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
-      :ok = Checkpoint.snapshot(store, ctx, :before)
-      write(work, "tracked.txt", "by a command\n")
-      :ok = Checkpoint.snapshot(store, ctx, :after)
+      command_edit(store, ctx, "tracked.txt", "by a command\n")
       write(work, "tracked.txt", "by the person\n")
 
       assert {:ok, %{conflicts: [%{path: "tracked.txt"}], restored: []}} =
@@ -258,10 +254,7 @@ defmodule Lemieux.CheckpointTest do
       work: work,
       ctx: ctx
     } do
-      {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
-      :ok = Checkpoint.snapshot(store, ctx, :before)
-      write(work, "tracked.txt", "by a command\n")
-      :ok = Checkpoint.snapshot(store, ctx, :after)
+      command_edit(store, ctx, "tracked.txt", "by a command\n")
       agent_writes(store, ctx, "tracked.txt", "then by edit\n", "c2")
 
       assert {:ok, %{restored: ["tracked.txt"], deleted: [], conflicts: []}} =
@@ -463,6 +456,8 @@ defmodule Lemieux.CheckpointTest do
       assert reasons["huge.dat"] =~
                "deleted while a command ran; an untracked file over 1,000 bytes"
 
+      refute File.exists?(Path.join(work, "huge.dat"))
+
       assert contents(work, ".env") == "TOKEN=2\nEXTRA=1\n"
     end
 
@@ -563,10 +558,7 @@ defmodule Lemieux.CheckpointTest do
       work: work,
       ctx: ctx
     } do
-      {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
-      :ok = Checkpoint.snapshot(store, ctx, :before)
-      write(work, "tracked.txt", "by a command\n")
-      :ok = Checkpoint.snapshot(store, ctx, :after)
+      command_edit(store, ctx, "tracked.txt", "by a command\n")
       assert {:ok, _report} = Checkpoint.undo(store, "s1")
       write(work, "tracked.txt", "the person's newer edit\n")
 
@@ -597,22 +589,6 @@ defmodule Lemieux.CheckpointTest do
                  "1,000 bytes, which undo does not save"
 
       assert contents(work, "data.csv") == "small now\n"
-    end
-
-    test "large untracked files are left out of the snapshot", %{
-      store: store,
-      work: work,
-      ctx: ctx
-    } do
-      write(work, "huge.dat", String.duplicate("z", 2_000))
-      {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
-      :ok = Checkpoint.snapshot(store, ctx, :before, max_untracked_bytes: 1_000)
-      File.rm!(Path.join(work, "huge.dat"))
-      :ok = Checkpoint.snapshot(store, ctx, :after, max_untracked_bytes: 1_000)
-
-      assert {:ok, report} = Checkpoint.undo(store, "s1")
-      refute "huge.dat" in report.restored
-      refute File.exists?(Path.join(work, "huge.dat"))
     end
   end
 
