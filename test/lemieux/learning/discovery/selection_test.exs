@@ -176,17 +176,7 @@ defmodule Lemieux.Learning.Discovery.SelectionTest do
     test "never selects vetoed or interface-failed candidates" do
       plan = plan()
 
-      vetoed =
-        candidate(plan, "vetoed", "vetoed",
-          parents: [seed_parent(plan)],
-          extensions: %{"critic" => %{"verdict" => "veto"}}
-        )
-
-      broken =
-        candidate(plan, "broken", "broken", parents: [seed_parent(plan)], interface: "failed")
-
-      ok = candidate(plan, "ok", "ok", parents: [seed_parent(plan)])
-      candidates = [vetoed, broken, ok]
+      [vetoed, broken, ok] = candidates = eligibility_candidates(plan)
 
       evaluations =
         Enum.map(@dev_cases, &pass(plan, vetoed, &1)) ++
@@ -332,7 +322,9 @@ defmodule Lemieux.Learning.Discovery.SelectionTest do
                Selection.next_action(plan, [a, b], three, policy, rng)
 
       assert id in ["a", "b"]
-      assert ids != []
+      assert [_ | _] = ids
+      done = for row <- three, row.candidate_id == id, do: row.case_id
+      assert ids -- (@dev_cases -- done) == []
 
       # An unevaluated sibling counts toward V: with four evaluations and a
       # third admissible candidate, 4^0.5 = 2 < 3, so the next step evaluates.
@@ -376,17 +368,7 @@ defmodule Lemieux.Learning.Discovery.SelectionTest do
     test "never evaluates vetoed or interface-failed candidates" do
       plan = plan(%{"budget" => budget(3)})
 
-      vetoed =
-        candidate(plan, "vetoed", "vetoed",
-          parents: [seed_parent(plan)],
-          extensions: %{"critic" => %{"verdict" => "veto"}}
-        )
-
-      broken =
-        candidate(plan, "broken", "broken", parents: [seed_parent(plan)], interface: "failed")
-
-      ok = candidate(plan, "ok", "ok", parents: [seed_parent(plan)])
-      candidates = [vetoed, broken, ok]
+      [vetoed, broken, ok] = candidates = eligibility_candidates(plan)
       evaluations = [pass(plan, ok, "dev-1")]
       policy = Policy.read(plan)
 
@@ -479,7 +461,7 @@ defmodule Lemieux.Learning.Discovery.SelectionTest do
       assert discrimination["dev-1"] == discrimination["dev-2"]
 
       tally =
-        Enum.reduce(0..199, %{}, fn seed, tally ->
+        Enum.reduce(0..199, Map.new(@dev_cases, &{&1, 0}), fn seed, tally ->
           assert {{:evaluate, "fresh", [case_id]}, _rng} =
                    Selection.next_action(
                      plan,
@@ -489,7 +471,7 @@ defmodule Lemieux.Learning.Discovery.SelectionTest do
                      :rand.seed_s(:exsss, seed)
                    )
 
-          Map.update(tally, case_id, 1, &(&1 + 1))
+          Map.update!(tally, case_id, &(&1 + 1))
         end)
 
       assert tally["dev-1"] > tally["dev-2"]
@@ -525,6 +507,20 @@ defmodule Lemieux.Learning.Discovery.SelectionTest do
     end
   end
 
+  defp eligibility_candidates(plan) do
+    vetoed =
+      candidate(plan, "vetoed", "vetoed",
+        parents: [seed_parent(plan)],
+        extensions: %{"critic" => %{"verdict" => "veto"}}
+      )
+
+    broken =
+      candidate(plan, "broken", "broken", parents: [seed_parent(plan)], interface: "failed")
+
+    ok = candidate(plan, "ok", "ok", parents: [seed_parent(plan)])
+    [vetoed, broken, ok]
+  end
+
   defp tally_parents(plan, candidates, evaluations, policy) do
     zeros = Map.new(candidates, &{&1.id, 0})
 
@@ -548,28 +544,15 @@ defmodule Lemieux.Learning.Discovery.SelectionTest do
   end
 
   defp pass(plan, candidate, case_id, opts \\ []),
-    do:
-      evaluation(
-        plan,
-        candidate,
-        eval_id(candidate, case_id, opts),
-        1.0,
-        1.0,
-        Keyword.put(opts, :case_id, case_id)
-      )
+    do: scored(plan, candidate, case_id, 1.0, opts)
 
   defp fail(plan, candidate, case_id, opts \\ []),
-    do:
-      evaluation(
-        plan,
-        candidate,
-        eval_id(candidate, case_id, opts),
-        0.0,
-        1.0,
-        Keyword.put(opts, :case_id, case_id)
-      )
+    do: scored(plan, candidate, case_id, 0.0, opts)
 
-  defp eval_id(candidate, case_id, opts), do: Keyword.get(opts, :id, "#{candidate.id}-#{case_id}")
+  defp scored(plan, candidate, case_id, quality, opts) do
+    id = Keyword.get(opts, :id, "#{candidate.id}-#{case_id}")
+    evaluation(plan, candidate, id, quality, 1.0, Keyword.put(opts, :case_id, case_id))
+  end
 
   defp plan(overrides \\ %{}) do
     attrs = Map.put(plan_attrs(), "development_case_ids", @dev_cases)

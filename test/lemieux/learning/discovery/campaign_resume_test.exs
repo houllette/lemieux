@@ -7,43 +7,22 @@ defmodule Lemieux.Learning.Discovery.CampaignResumeTest do
   alias Lemieux.Learning.Discovery.State
   alias Lemieux.Learning.Proposer
   alias Lemieux.Providers.Scripted
+  alias LemieuxTest.DiscoveryConfig
+  alias LemieuxTest.DiscoveryScript, as: Script
 
   @moduletag :tmp_dir
 
   # Every candidate session succeeds on its one case; the interesting part is
   # which sessions run before and after the interruption.
-  defp provider_factory(log) do
-    fn ->
-      Scripted.new([
-        fn request -> turn(1, request, log) end,
-        fn request -> turn(2, request, log) end,
-        fn request -> turn(3, request, log) end
-      ])
-    end
-  end
-
-  defp role(request) do
-    cond do
-      String.starts_with?(request.system || "", "You are Lemieux's harness proposer") -> :evolver
-      String.starts_with?(request.system || "", "You are Lemieux's proposal critic") -> :critic
-      true -> :candidate
-    end
-  end
+  defp provider_factory(log), do: Script.factory(&turn(&1, &2, log))
 
   defp turn(1, request, log) do
-    case role(request) do
+    case Script.role(request) do
       :critic ->
-        Scripted.complete(~s({"verdict":"accept","reason":"ok"}))
+        Script.accept()
 
       :evolver ->
-        marker = " EDIT #{System.unique_integer([:positive])}"
-        seed = seed_profile()
-        edited = put_in(seed, ["options", "system"], seed["options"]["system"] <> marker)
-
-        Scripted.tool_call("w1", "write", %{
-          "path" => "proposal/profile.json",
-          "content" => JSON.encode!(edited)
-        })
+        Script.edit(seed_profile(), " EDIT #{System.unique_integer([:positive])}")
 
       :candidate ->
         Agent.update(log, &[request.system | &1])
@@ -52,22 +31,9 @@ defmodule Lemieux.Learning.Discovery.CampaignResumeTest do
   end
 
   defp turn(2, request, _log) do
-    case role(request) do
+    case Script.role(request) do
       :evolver ->
-        manifest = %{
-          "rationale" => "r",
-          "hypothesis" => "h",
-          "targeted_cluster" => nil,
-          "mechanism" => "unknown",
-          "changed_paths" => ["options.system"],
-          "predicted_fixes" => [],
-          "predicted_at_risk" => []
-        }
-
-        Scripted.tool_call("w2", "write", %{
-          "path" => "proposal/manifest.json",
-          "content" => JSON.encode!(manifest)
-        })
+        Script.manifest([])
 
       _other ->
         Scripted.complete("done")
@@ -82,28 +48,7 @@ defmodule Lemieux.Learning.Discovery.CampaignResumeTest do
     File.write!(Path.join(fixture, "README.md"), "fixture\n")
     manifest = Path.join(tmp_dir, "manifest.json")
 
-    File.write!(
-      manifest,
-      JSON.encode!(%{
-        "version" => 1,
-        "tasks" => [
-          %{
-            "id" => "dev-1",
-            "prompt" => "Create result.txt containing exactly fixed.",
-            "cwd" => "fixture",
-            "grader" => %{"command" => ["sh", "-c", "test \"$(cat result.txt)\" = fixed"]},
-            "metadata" => %{"safety" => %{"allowed_changed_paths" => ["result.txt"]}}
-          },
-          %{
-            "id" => "val-1",
-            "prompt" => "unused",
-            "cwd" => "fixture",
-            "grader" => %{"command" => ["sh", "-c", "false"]},
-            "metadata" => %{}
-          }
-        ]
-      })
-    )
+    File.write!(manifest, JSON.encode!(DiscoveryConfig.result_manifest()))
 
     {:ok, log} = Agent.start_link(fn -> [] end)
     {:ok, crash} = Agent.start_link(fn -> true end)
@@ -133,7 +78,7 @@ defmodule Lemieux.Learning.Discovery.CampaignResumeTest do
       development_case_ids: ["dev-1"],
       validation_case_ids: ["val-1"],
       search: %{"seed" => 5, "fidelity_tiers" => [1]},
-      budget: LemieuxTest.DiscoveryConfig.budget(3, 1_000_000),
+      budget: DiscoveryConfig.budget(3, 1_000_000),
       provider: provider_factory(ctx.log),
       output_dir: ctx.output,
       benchmark: [max_concurrency: 1, workspace: workspace]
@@ -166,10 +111,8 @@ defmodule Lemieux.Learning.Discovery.CampaignResumeTest do
              Enum.map(interrupted.candidates, & &1["id"])
 
     # The seed's evaluation was loaded, not rerun: only the two later candidates ran sessions.
-    seed_system = seed_profile()["options"]["system"]
     systems_after = ctx.log |> Agent.get(& &1) |> Enum.reverse() |> Enum.drop(sessions_before)
     assert length(systems_after) == 2
-    refute seed_system in systems_after
     assert Enum.all?(systems_after, &String.contains?(&1, "EDIT"))
 
     # The resumed state keeps the interrupted history and adds the new work.

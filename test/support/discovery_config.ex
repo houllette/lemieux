@@ -54,4 +54,38 @@ defmodule LemieuxTest.DiscoveryConfig do
       requests
     )
   end
+
+  @spec result_task(
+          id :: String.t(),
+          kind :: String.t() | nil,
+          metadata :: map()
+        ) :: map()
+  def result_task(id, kind, metadata \\ %{}) do
+    suffix = if kind, do: " (#{kind})", else: ""
+
+    %{
+      "id" => id,
+      "prompt" => "Create result.txt containing exactly fixed#{suffix}.",
+      "cwd" => "fixture",
+      "grader" => %{"command" => ["sh", "-c", "test \"$(cat result.txt)\" = fixed"]},
+      "metadata" => Map.put(metadata, "safety", %{"allowed_changed_paths" => ["result.txt"]})
+    }
+  end
+
+  @spec result_manifest() :: map()
+  def result_manifest do
+    %{
+      "version" => 1,
+      "tasks" => [
+        result_task("dev-1", nil),
+        %{
+          "id" => "val-1",
+          "prompt" => "unused",
+          "cwd" => "fixture",
+          "grader" => %{"command" => ["sh", "-c", "false"]},
+          "metadata" => %{}
+        }
+      ]
+    }
+  end
 end

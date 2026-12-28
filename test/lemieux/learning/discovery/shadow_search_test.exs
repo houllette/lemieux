@@ -5,9 +5,9 @@ defmodule Lemieux.Learning.Discovery.ShadowSearchTest do
   alias Lemieux.Evidence.ArtifactReference
   alias Lemieux.Learning.Discovery.Candidate
   alias Lemieux.Learning.Discovery.Cycle
-  alias Lemieux.Learning.Discovery.Evaluation
   alias Lemieux.Learning.Discovery.Plan
   alias Lemieux.Learning.Discovery.Shadow
+  alias LemieuxTest.DiscoveryProfileFixtures, as: Profiles
 
   @immutable %{"id" => "external", "sha256" => String.duplicate("d", 64)}
   @seed_bytes ~s({"options":{"system":"seed"}})
@@ -50,18 +50,18 @@ defmodule Lemieux.Learning.Discovery.ShadowSearchTest do
        }}
     end
 
-    assert {:ok, result} =
-             Shadow.run(plan, proposer, evaluator,
-               mode: :shadow,
-               sandbox: @immutable,
-               exposed_corpus: @immutable,
-               search: true,
-               artifacts: %{Contract.sha256(@seed_bytes) => @seed_bytes}
-             )
+    assert {:ok, result} = run_search(plan, proposer, evaluator)
 
-    assert [%{mutation_kind: "seed"}] = result.candidates
+    assert [%{mutation_kind: "seed", id: id}] = result.candidates
+
+    assert [%{candidate_id: ^id, case_id: first}, %{candidate_id: ^id, case_id: second}] =
+             result.evaluations
+
+    assert first != second and first in plan.development_case_ids and
+             second in plan.development_case_ids
+
     assert Enum.any?(result.state.events, &(&1["type"] == "no_supported_improvement"))
-    assert result.state.budget["tokens"] >= 7
+    assert result.state.budget["tokens"] == 2 * 10 + 7
     assert result.state.plan_sha256 == plan.sha256
   end
 
@@ -121,15 +121,25 @@ defmodule Lemieux.Learning.Discovery.ShadowSearchTest do
     proposer = fn plan, _state, context ->
       record(log, {:propose, context.ordinal, context.operator, context.parent})
       assert is_map(context.digest) and is_map(context.calibration)
-      assert Map.has_key?(context, :evidence)
 
-      {content, kind} =
-        if context.operator == "seed",
-          do: {@seed_bytes, "seed"},
-          else: {~s({"options":{"system":"edit #{context.ordinal}"}}), context.operator}
+      case context.parent do
+        {:candidate, id} ->
+          assert context.evidence["candidate_id"] == id
+          assert context.evidence["operator"] == context.operator
 
-      context.retain.(Contract.sha256(content), content)
-      parent = parent_ref(context.parent, context.candidates)
+        {:seed, _} ->
+          assert context.evidence == %{}
+      end
+
+      if context.ordinal == 2 do
+        {:candidate, id} = context.parent
+        assert context.digest["counts"]["evaluations"] == 2
+
+        assert [%{"candidate_id" => ^id}, %{"candidate_id" => ^id}] =
+                 Map.values(context.digest["signatures"])
+      end
+
+      {content, kind, parent} = retain_proposal(context)
       prediction = if kind == "seed", do: %{}, else: %{"fixes" => ["dev-2"], "at_risk" => []}
 
       {:ok, candidate(plan, context.ordinal, content, kind, parent, prediction),
@@ -150,33 +160,21 @@ defmodule Lemieux.Learning.Discovery.ShadowSearchTest do
        }}
     end
 
-    assert {:ok, result} =
-             Shadow.run(plan, proposer, evaluator,
-               mode: :shadow,
-               sandbox: @immutable,
-               exposed_corpus: @immutable,
-               search: true,
-               artifacts: %{Contract.sha256(@seed_bytes) => @seed_bytes}
-             )
+    assert {:ok, result} = run_search(plan, proposer, evaluator)
 
     events = entries(log)
     assert [{:propose, 1, "seed", {:seed, %{"id" => "seed-1"}}} | _] = events
-    assert Enum.count(events, &match?({:propose, _, _, _}, &1)) == 4
+    proposals = for {:propose, n, kind, parent} <- events, n > 1, do: {kind, parent}
+    assert length(proposals) == 3
 
-    assert Enum.all?(
-             Enum.filter(events, &(match?({:propose, _, _, _}, &1) and elem(&1, 1) > 1)),
-             fn
-               {:propose, _n, kind, {:candidate, _id}} ->
-                 kind in ["clonal", "reaction_norm", "cross_lineage"]
-
-               _other ->
-                 false
-             end
-           )
+    for {kind, parent} <- proposals do
+      assert {:candidate, _id} = parent
+      assert kind in ["clonal", "reaction_norm", "cross_lineage"]
+    end
 
     assert result.state.status == :completed
     assert length(result.candidates) == 4
-    assert Enum.map(result.candidates, & &1.mutation_kind) |> hd() == "seed"
+    assert hd(result.candidates).mutation_kind == "seed"
 
     # Every candidate was evaluated on every development case by the end.
     for candidate <- result.candidates do
@@ -196,11 +194,34 @@ defmodule Lemieux.Learning.Discovery.ShadowSearchTest do
 
     assert result.calibration["status"] == "calibrated"
     assert result.digest["counts"]["evaluations"] == 12
-    assert is_map(result.selection["posteriors"])
+
+    posteriors =
+      for candidate <- result.candidates do
+        summary = result.selection["posteriors"][candidate.id]
+        {summary["successes"], summary["failures"]}
+      end
+
+    assert posteriors == [{1, 2}, {2, 1}, {1, 2}, {3, 0}]
     assert result.acceptance["seed"]["proposed"] == 1
 
     types = Enum.map(result.state.events, & &1["type"])
-    assert "action_selected" in types and "search_summary" in types and "completed" in types
+
+    actions =
+      for %{"type" => "action_selected", "facts" => facts} <- result.state.events do
+        case facts["action"] do
+          "expand" -> {:propose, facts["ordinal"], facts["operator"], facts["parent"]["id"]}
+          "evaluate" -> {:evaluate, facts["candidate_id"], facts["case_ids"]}
+        end
+      end
+
+    assert actions ==
+             Enum.map(events, fn
+               {:propose, n, kind, {:seed, seed}} -> {:propose, n, kind, seed["id"]}
+               {:propose, n, kind, {:candidate, id}} -> {:propose, n, kind, id}
+               evaluation -> evaluation
+             end)
+
+    assert "search_summary" in types and "completed" in types
     assert Enum.count(types, &(&1 == "candidate_recorded")) == 4
   end
 
@@ -230,13 +251,7 @@ defmodule Lemieux.Learning.Discovery.ShadowSearchTest do
     }
 
     proposer = fn plan, _state, context ->
-      {content, kind} =
-        if context.operator == "seed",
-          do: {@seed_bytes, "seed"},
-          else: {~s({"options":{"system":"edit #{context.ordinal}"}}), context.operator}
-
-      context.retain.(Contract.sha256(content), content)
-      parent = parent_ref(context.parent, context.candidates)
+      {content, kind, parent} = retain_proposal(context)
 
       {:ok, candidate(plan, context.ordinal, content, kind, parent, %{}),
        %{"tokens" => 10, "cost_usd" => 0.01, "time_ms" => 1}}
@@ -261,14 +276,7 @@ defmodule Lemieux.Learning.Discovery.ShadowSearchTest do
       {:ok, evaluations}
     end
 
-    assert {:ok, result} =
-             Shadow.run(plan, proposer, evaluator,
-               mode: :shadow,
-               sandbox: @immutable,
-               exposed_corpus: @immutable,
-               search: true,
-               artifacts: %{Contract.sha256(@seed_bytes) => @seed_bytes}
-             )
+    assert {:ok, result} = run_search(plan, proposer, evaluator)
 
     [seed, edit] = result.candidates
 
@@ -304,13 +312,7 @@ defmodule Lemieux.Learning.Discovery.ShadowSearchTest do
     log = start_log()
 
     proposer = fn plan, _state, context ->
-      content =
-        if context.operator == "seed",
-          do: @seed_bytes,
-          else: ~s({"options":{"system":"edit #{context.ordinal}"}})
-
-      context.retain.(Contract.sha256(content), content)
-      parent = parent_ref(context.parent, context.candidates)
+      {content, _kind, parent} = retain_proposal(context)
 
       candidate =
         case context.ordinal do
@@ -334,24 +336,26 @@ defmodule Lemieux.Learning.Discovery.ShadowSearchTest do
       {:ok, Enum.map(context.case_ids, &evaluation(plan, candidate, &1, 1.0))}
     end
 
-    assert {:ok, result} =
-             Shadow.run(plan, proposer, evaluator,
-               mode: :shadow,
-               sandbox: @immutable,
-               exposed_corpus: @immutable,
-               search: true,
-               artifacts: %{Contract.sha256(@seed_bytes) => @seed_bytes}
-             )
+    assert {:ok, result} = run_search(plan, proposer, evaluator)
 
     evaluated = log |> entries() |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
-    assert evaluated == [hd(result.candidates).id]
-    types = Enum.map(result.state.events, & &1["type"])
-    assert "candidate_vetoed" in types and "candidate_interface_failed" in types
+    assert [seed, vetoed, invalid] = result.candidates
+    assert evaluated == [seed.id]
+    assert vetoed.extensions["critic"]["verdict"] == "veto"
+    assert invalid.interface_validation["status"] == "failed"
 
-    assert Enum.map(result.frontier.excluded, & &1["reason"]) |> Enum.sort() == [
-             "interface_invalid",
-             "no_evaluations"
+    rejected =
+      for %{"type" => type, "facts" => facts} <- result.state.events,
+          type in ["candidate_vetoed", "candidate_interface_failed"],
+          do: {type, facts["candidate_id"]}
+
+    assert rejected == [
+             {"candidate_vetoed", vetoed.id},
+             {"candidate_interface_failed", invalid.id}
            ]
+
+    assert Map.new(result.frontier.excluded, &{&1["candidate_id"], &1["reason"]}) ==
+             %{vetoed.id => "no_evaluations", invalid.id => "interface_invalid"}
   end
 
   test "repeatedly incomplete evaluations fail the search instead of looping" do
@@ -374,13 +378,7 @@ defmodule Lemieux.Learning.Discovery.ShadowSearchTest do
     end
 
     assert {:error, {:evaluation_incomplete_repeatedly, nil}, state} =
-             Shadow.run(plan, proposer, evaluator,
-               mode: :shadow,
-               sandbox: @immutable,
-               exposed_corpus: @immutable,
-               search: true,
-               artifacts: %{Contract.sha256(@seed_bytes) => @seed_bytes}
-             )
+             run_search(plan, proposer, evaluator)
 
     assert state.status == :failed
     assert Enum.count(state.events, &(&1["type"] == "evaluation_incomplete")) >= 3
@@ -419,7 +417,7 @@ defmodule Lemieux.Learning.Discovery.ShadowSearchTest do
         assert {:error, ^expected, state} =
                  Shadow.run(plan, fn _, _, _ -> reply end, unused, opts)
 
-        assert state.status == :failed
+        assert_failure(state, expected)
       end
 
       for {reply, expected} <- [
@@ -429,7 +427,7 @@ defmodule Lemieux.Learning.Discovery.ShadowSearchTest do
         assert {:error, ^expected, state} =
                  Shadow.run(plan, propose, fn _, _, _ -> reply end, opts)
 
-        assert state.status == :failed
+        assert_failure(state, expected)
       end
     end
   end
@@ -462,7 +460,32 @@ defmodule Lemieux.Learning.Discovery.ShadowSearchTest do
     assert is_nil(result.calibration)
   end
 
-  # ---------------------------------------------------------------------------
+  defp assert_failure(state, {category, _reason}) do
+    assert state.status == :failed
+    assert %{"type" => "failed", "facts" => %{"category" => recorded}} = List.last(state.events)
+    assert recorded == Atom.to_string(category)
+  end
+
+  defp run_search(plan, proposer, evaluator) do
+    Shadow.run(plan, proposer, evaluator,
+      mode: :shadow,
+      sandbox: @immutable,
+      exposed_corpus: @immutable,
+      search: true,
+      artifacts: %{Contract.sha256(@seed_bytes) => @seed_bytes}
+    )
+  end
+
+  defp retain_proposal(context) do
+    {content, kind} =
+      if context.operator == "seed",
+        do: {@seed_bytes, "seed"},
+        else: {~s({"options":{"system":"edit #{context.ordinal}"}}), context.operator}
+
+    context.retain.(Contract.sha256(content), content)
+    parent = parent_ref(context.parent, context.candidates)
+    {content, kind, parent}
+  end
 
   defp start_log do
     {:ok, pid} = Agent.start_link(fn -> [] end)
@@ -569,28 +592,15 @@ defmodule Lemieux.Learning.Discovery.ShadowSearchTest do
   defp evaluation(plan, candidate, case_id, success, attempt \\ nil) do
     suffix = if attempt, do: "_#{attempt}", else: ""
 
-    {:ok, evaluation} =
-      Evaluation.new(plan, candidate, %{
-        "id" => "eval_#{candidate.id}_#{case_id}" <> suffix,
-        "scope" => plan.scope,
-        "case_id" => case_id,
-        "split" => "development",
-        "objectives" => %{"task_success" => success},
-        "safety" => %{"passed" => true, "failures" => []},
-        "completeness" => %{
-          "usage" => "complete",
-          "cost" => "complete",
-          "sandbox" => "not_applicable"
-        },
-        "usage" => %{"total_tokens" => 10},
-        "cost" => %{"usd" => 0.01},
-        "latency" => %{"milliseconds" => 5},
-        "artifacts" => [],
-        "within_budget" => true,
-        "terminal" => true,
-        "observations" => %{"finish_reason" => ":end_turn", "attempt" => attempt || 1}
-      })
-
-    evaluation
+    Profiles.task_evaluation(plan, candidate, case_id, %{"task_success" => success}, %{
+      "id" => "eval_#{candidate.id}_#{case_id}" <> suffix,
+      "completeness" => %{
+        "usage" => "complete",
+        "cost" => "complete",
+        "sandbox" => "not_applicable"
+      },
+      "cost" => %{"usd" => 0.01},
+      "observations" => %{"finish_reason" => ":end_turn", "attempt" => attempt || 1}
+    })
   end
 end

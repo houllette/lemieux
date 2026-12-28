@@ -93,14 +93,8 @@ defmodule Lemieux.Learning.Discovery.CalibrationTest do
 
   describe "score/4" do
     test "a perfect prediction scores full precision and recall with zero Brier error" do
-      plan = plan()
-      parent = candidate(plan, "parent", "parent bytes", parents: [seed_parent(plan)])
-
-      child =
-        candidate(plan, "child", "child bytes",
-          parents: [parent(parent)],
-          extensions: %{"prediction" => %{"fixes" => ["dev-1", "dev-2"], "at_risk" => ["dev-3"]}}
-        )
+      {plan, parent, child} =
+        predicted_pair(%{"fixes" => ["dev-1", "dev-2"], "at_risk" => ["dev-3"]})
 
       evaluations = [
         failed(plan, parent, "dev-1"),
@@ -123,14 +117,7 @@ defmodule Lemieux.Learning.Discovery.CalibrationTest do
     end
 
     test "naming an unaffected case as a fix halves precision without touching recall" do
-      plan = plan()
-      parent = candidate(plan, "parent", "parent bytes", parents: [seed_parent(plan)])
-
-      child =
-        candidate(plan, "child", "child bytes",
-          parents: [parent(parent)],
-          extensions: %{"prediction" => %{"fixes" => ["dev-1", "dev-2"]}}
-        )
+      {plan, parent, child} = predicted_pair(%{"fixes" => ["dev-1", "dev-2"]})
 
       evaluations = [
         failed(plan, parent, "dev-1"),
@@ -197,14 +184,8 @@ defmodule Lemieux.Learning.Discovery.CalibrationTest do
     end
 
     test "a confident wrong prediction costs the full Brier error and cases outside the comparison are ignored" do
-      plan = plan()
-      parent = candidate(plan, "parent", "parent bytes", parents: [seed_parent(plan)])
-
-      child =
-        candidate(plan, "child", "child bytes",
-          parents: [parent(parent)],
-          extensions: %{"prediction" => %{"fixes" => ["dev-1", "dev-9"], "at_risk" => ["val-1"]}}
-        )
+      {plan, parent, child} =
+        predicted_pair(%{"fixes" => ["dev-1", "dev-9"], "at_risk" => ["val-1"]})
 
       evaluations = [
         failed(plan, parent, "dev-1"),
@@ -307,4 +288,17 @@ defmodule Lemieux.Learning.Discovery.CalibrationTest do
 
   defp parent(candidate),
     do: %{"id" => candidate.id, "content_sha256" => Candidate.content_sha256(candidate)}
+
+  defp predicted_pair(prediction) do
+    plan = plan()
+    parent = candidate(plan, "parent", "parent bytes", parents: [seed_parent(plan)])
+
+    child =
+      candidate(plan, "child", "child bytes",
+        parents: [parent(parent)],
+        extensions: %{"prediction" => prediction}
+      )
+
+    {plan, parent, child}
+  end
 end

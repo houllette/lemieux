@@ -7,12 +7,14 @@ defmodule Lemieux.Learning.Discovery.CampaignTest do
   alias Lemieux.Learning.Controller
   alias Lemieux.Learning.Discovery.Campaign
   alias Lemieux.Learning.Discovery.Candidate
-  alias Lemieux.Learning.Discovery.Evaluation
   alias Lemieux.Learning.Discovery.Frontier
   alias Lemieux.Learning.Discovery.Plan
   alias Lemieux.Learning.Discovery.State
   alias Lemieux.Learning.Proposer
   alias Lemieux.Providers.Scripted
+  alias LemieuxTest.DiscoveryConfig
+  alias LemieuxTest.DiscoveryProfileFixtures, as: Profiles
+  alias LemieuxTest.DiscoveryScript, as: Script
 
   @moduletag :tmp_dir
 
@@ -20,49 +22,22 @@ defmodule Lemieux.Learning.Discovery.CampaignTest do
   # role the request's system prompt reveals and, for candidate sessions, on
   # the case named in the task prompt. The seed profile fails the second
   # case; a profile carrying the proposer's edit passes both.
-  defp provider_factory do
-    fn ->
-      Scripted.new([
-        fn request -> turn(1, request) end,
-        fn request -> turn(2, request) end,
-        fn request -> turn(3, request) end
-      ])
-    end
-  end
-
-  defp role(request) do
-    cond do
-      String.starts_with?(request.system || "", "You are Lemieux's harness proposer") -> :evolver
-      String.starts_with?(request.system || "", "You are Lemieux's proposal critic") -> :critic
-      true -> :candidate
-    end
-  end
+  defp provider_factory, do: Script.factory(&turn/2)
 
   defp turn(1, request) do
-    case role(request) do
+    case Script.role(request) do
       :critic ->
-        Scripted.complete(~s({"verdict":"accept","reason":"supported"}), usage: usage())
+        Script.accept("supported", usage: usage())
 
       :evolver ->
-        # Each proposal appends a unique marker so no two candidates share a
-        # document; the seed is known to the test, so no workspace read is needed.
+        # Distinct markers keep proposals from sharing a document.
         marker = " IMPROVED: verify the second file (#{System.unique_integer([:positive])})"
-        seed = seed_profile()
-        edited = put_in(seed, ["options", "system"], seed["options"]["system"] <> marker)
-
-        Scripted.tool_call(
-          "w1",
-          "write",
-          %{"path" => "proposal/profile.json", "content" => JSON.encode!(edited)},
-          usage: usage()
-        )
+        Script.edit(seed_profile(), marker, usage: usage())
 
       :candidate ->
         improved? = String.contains?(request.system || "", "IMPROVED")
 
-        # Only the user turns name the task; the session entry would also
-        # carry the system prompt, which must not steer this branch.
-        prompt = request.entries |> Enum.filter(&(&1.type == :user)) |> inspect()
+        prompt = Script.prompt(request)
 
         {path, content} =
           cond do
@@ -76,22 +51,12 @@ defmodule Lemieux.Learning.Discovery.CampaignTest do
   end
 
   defp turn(2, request) do
-    case role(request) do
+    case Script.role(request) do
       :evolver ->
-        manifest = %{
-          "rationale" => "The seed never verifies the second file.",
-          "hypothesis" => "Naming the verification step fixes dev-2.",
-          "targeted_cluster" => nil,
-          "mechanism" => "no_verification_after_change",
-          "changed_paths" => ["options.system"],
-          "predicted_fixes" => ["dev-2"],
-          "predicted_at_risk" => []
-        }
-
-        Scripted.tool_call(
-          "w2",
-          "write",
-          %{"path" => "proposal/manifest.json", "content" => JSON.encode!(manifest)},
+        Script.manifest(["dev-2"],
+          rationale: "The seed never verifies the second file.",
+          hypothesis: "Naming the verification step fixes dev-2.",
+          mechanism: "no_verification_after_change",
           usage: usage()
         )
 
@@ -111,46 +76,24 @@ defmodule Lemieux.Learning.Discovery.CampaignTest do
 
     manifest_path = Path.join(tmp_dir, "manifest.json")
 
-    File.write!(
-      manifest_path,
-      JSON.encode!(%{
-        "version" => 1,
-        "tasks" => [
-          task(
-            "dev-1",
-            "Create result.txt containing exactly fixed.",
-            "test \"$(cat result.txt)\" = fixed",
-            ["result.txt"]
-          ),
-          task(
-            "dev-2",
-            "Create other.txt containing exactly ok.",
-            "test \"$(cat other.txt)\" = ok",
-            ["other.txt"]
-          ),
-          task(
-            "val-1",
-            "Create result.txt containing exactly fixed.",
-            "test \"$(cat result.txt)\" = fixed",
-            ["result.txt"]
-          )
-        ]
-      })
-    )
+    result = {"result.txt", "fixed", "test \"$(cat result.txt)\" = fixed"}
+    other = {"other.txt", "ok", "test \"$(cat other.txt)\" = ok"}
+    tasks = [task("dev-1", result), task("dev-2", other), task("val-1", result)]
+    File.write!(manifest_path, JSON.encode!(%{"version" => 1, "tasks" => tasks}))
 
     %{manifest: manifest_path, output: Path.join(tmp_dir, "campaign")}
   end
 
-  defp task(id, prompt, check, allowed) do
+  defp task(id, {filename, word, check}) do
     %{
       "id" => id,
-      "prompt" => prompt,
+      "prompt" => "Create #{filename} containing exactly #{word}.",
       "cwd" => "fixture",
       "grader" => %{"command" => ["sh", "-c", check]},
       "metadata" => %{
         "cluster_id" => id,
         "tags" => ["discovery"],
-        "safety" => %{"allowed_changed_paths" => allowed}
+        "safety" => %{"allowed_changed_paths" => [filename]}
       }
     }
   end
@@ -166,7 +109,7 @@ defmodule Lemieux.Learning.Discovery.CampaignTest do
         development_case_ids: ["dev-1", "dev-2"],
         validation_case_ids: ["val-1"],
         search: %{"seed" => 3, "fidelity_tiers" => [2]},
-        budget: LemieuxTest.DiscoveryConfig.budget(3, 1_000_000),
+        budget: DiscoveryConfig.budget(3, 1_000_000),
         provider: provider_factory(),
         output_dir: ctx.output,
         benchmark: [max_concurrency: 1]
@@ -259,6 +202,14 @@ defmodule Lemieux.Learning.Discovery.CampaignTest do
       assert File.exists?(Path.join([dir, "artifacts", Candidate.content_sha256(candidate)]))
     end
 
+    assert [_ | _] = result.evaluations
+
+    for evaluation <- result.evaluations do
+      assert [%{kind: "transcript"} = reference] = evaluation.artifacts
+      bytes = File.read!(Path.join([dir, "artifacts", reference.sha256]))
+      assert :ok = ArtifactReference.verify_bytes(reference, bytes)
+    end
+
     report = File.read!(Path.join(dir, "report.md"))
     assert report =~ "# Discovery campaign campaign-test"
     assert report =~ "frontier"
@@ -267,7 +218,15 @@ defmodule Lemieux.Learning.Discovery.CampaignTest do
   test "the report counts development cases solved on every attempt, not evaluations", ctx do
     config = config(ctx, search: %{"always_case_ids" => ["dev-2"], "always_attempts" => 2})
     assert {:ok, plan, _seed_bytes} = Campaign.plan(config, String.duplicate("a", 64))
-    candidate = candidate(plan, "cand_001")
+    id = "cand_001"
+
+    candidate =
+      Profiles.seed_candidate(plan,
+        id: id,
+        content_id: id <> "-content",
+        rationale_id: id <> "-rationale",
+        parents: [LemieuxTest.DiscoveryExampleFixtures.seed_parent(plan)]
+      )
 
     # dev-1 is solved; dev-2 passed once and failed once, so it is not.
     evaluations = [
@@ -300,7 +259,7 @@ defmodule Lemieux.Learning.Discovery.CampaignTest do
 
   test "a live provider is refused without allow_live and an occupied directory is refused",
        ctx do
-    live = config(ctx, provider: {__MODULE__.NotScripted, %{}})
+    live = config(ctx, provider: {Script.NotScripted, %{}})
     assert {:error, :live_campaign_requires_allow_live} = Campaign.run(live)
 
     File.mkdir_p!(ctx.output)
@@ -348,76 +307,13 @@ defmodule Lemieux.Learning.Discovery.CampaignTest do
     assert Campaign.grader_references(manifest) == ["check.exs", "check.sh"]
   end
 
-  defmodule NotScripted do
-    @moduledoc false
-    @behaviour Lemieux.Provider
-    @impl true
-    def run(_state, _request, _emit), do: {:error, :unreachable}
-  end
-
-  defp candidate(plan, id) do
-    scope = plan.scope
-    seed = hd(plan.seeds)
-
-    content =
-      ArtifactReference.from_bytes("candidate_content", "{}",
-        id: id <> "-content",
-        media_type: "application/json",
-        content_schema: "profile/v1",
-        scope: scope
-      )
-
-    rationale =
-      ArtifactReference.from_bytes("proposer_trace", "why",
-        id: id <> "-rationale",
-        media_type: "text/plain",
-        content_schema: "rationale/v1",
-        scope: scope
-      )
-
-    {:ok, candidate} =
-      Candidate.new(plan, %{
-        "id" => id,
-        "scope" => scope,
-        "parents" => [%{"id" => seed["id"], "content_sha256" => seed["content_sha256"]}],
-        "content" => ArtifactReference.to_map(content),
-        "proposer" => plan.proposer,
-        "rationale" => ArtifactReference.to_map(rationale),
-        "interface_validation" => %{
-          "status" => "passed",
-          "validator_sha256" => plan.interface_validator["sha256"]
-        },
-        "exposures" => [],
-        "mutation_kind" => "seed"
-      })
-
-    candidate
-  end
-
   defp evaluation(plan, candidate, case_id, attempt, success) do
-    {:ok, evaluation} =
-      Evaluation.new(plan, candidate, %{
-        "id" => "eval_#{candidate.id}_#{case_id}_#{attempt}",
-        "scope" => plan.scope,
-        "case_id" => case_id,
-        "split" => "development",
-        "objectives" => %{"task_success" => success, "requests" => 2.0},
-        "safety" => %{"passed" => true, "failures" => []},
-        "completeness" => %{
-          "usage" => "complete",
-          "cost" => "not_applicable",
-          "sandbox" => "not_applicable"
-        },
-        "usage" => %{"total_tokens" => 10},
-        "cost" => %{"usd" => nil},
-        "latency" => %{"milliseconds" => 5},
-        "artifacts" => [],
-        "within_budget" => true,
-        "terminal" => true,
-        "observations" => %{"finish_reason" => ":end_turn", "attempt" => attempt}
-      })
+    objectives = %{"task_success" => success, "requests" => 2.0}
 
-    evaluation
+    Profiles.task_evaluation(plan, candidate, case_id, objectives, %{
+      "id" => "eval_#{candidate.id}_#{case_id}_#{attempt}",
+      "observations" => %{"finish_reason" => ":end_turn", "attempt" => attempt}
+    })
   end
 
   defp seed_profile, do: LemieuxTest.CodingProfile.quota(6, 512)

@@ -13,85 +13,44 @@ defmodule Lemieux.Learning.Discovery.ConfirmTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store.JSONL
   alias LemieuxTest.DiscoveryConfig
+  alias LemieuxTest.DiscoveryScript, as: Script
   alias Mix.Tasks.Lemieux.Discovery, as: DiscoveryTask
 
   @moduletag :tmp_dir
 
-  # Candidate sessions: the seed profile fails every "b-" case; a profile
-  # carrying the IMPROVED marker passes everything. The model in the request
-  # is recorded so the transfer swap can be asserted.
-  defp provider_factory(log) do
-    fn ->
-      Scripted.new([
-        fn request -> turn(1, request, log) end,
-        fn request -> turn(2, request, log) end,
-        fn request -> turn(3, request, log) end
-      ])
-    end
+  # The seed fails prompts naming a hard case. IMPROVED passes them.
+  # Record every request to check the model swap and refused runs.
+  defp provider_factory(log, prefix \\ []) do
+    Script.factory(fn n, request ->
+      Agent.update(log, &[request.model | &1])
+      prefix ++ turn(n, request)
+    end)
   end
 
-  defp role(request) do
-    cond do
-      String.starts_with?(request.system || "", "You are Lemieux's harness proposer") -> :evolver
-      String.starts_with?(request.system || "", "You are Lemieux's proposal critic") -> :critic
-      true -> :candidate
-    end
-  end
-
-  defp turn(1, request, log) do
-    case role(request) do
+  defp turn(1, request) do
+    case Script.role(request) do
       :critic ->
-        Scripted.complete(~s({"verdict":"accept","reason":"ok"}))
+        Script.accept()
 
       :evolver ->
-        seed = seed_profile()
-
-        edited =
-          put_in(
-            seed,
-            ["options", "system"],
-            seed["options"]["system"] <> " IMPROVED #{System.unique_integer([:positive])}"
-          )
-
-        Scripted.tool_call("w1", "write", %{
-          "path" => "proposal/profile.json",
-          "content" => JSON.encode!(edited)
-        })
+        Script.edit(seed_profile())
 
       :candidate ->
-        Agent.update(log, &[request.model | &1])
-        improved? = String.contains?(request.system || "", "IMPROVED")
-        prompt = request.entries |> Enum.filter(&(&1.type == :user)) |> inspect()
-        hard? = String.contains?(prompt, "hard case")
-        content = if hard? and not improved?, do: "wrong", else: "fixed"
-        Scripted.tool_call("c1", "write", %{"path" => "result.txt", "content" => content})
+        Script.solve(request, "hard case")
     end
   end
 
-  defp turn(2, request, _log) do
-    case role(request) do
+  defp turn(2, request) do
+    case Script.role(request) do
       :evolver ->
-        manifest = %{
-          "rationale" => "r",
-          "hypothesis" => "The edit fixes the hard cases.",
-          "targeted_cluster" => nil,
-          "mechanism" => "unknown",
-          "changed_paths" => ["options.system"],
-          "predicted_fixes" => ["dev-2"],
-          "predicted_at_risk" => []
-        }
-
-        Scripted.tool_call("w2", "write", %{
-          "path" => "proposal/manifest.json",
-          "content" => JSON.encode!(manifest)
-        })
+        Script.manifest(["dev-2"], hypothesis: "The edit fixes the hard cases.")
 
       _other ->
         Scripted.complete("done")
     end
   end
 
-  defp turn(3, _request, _log), do: Scripted.complete("Proposed.")
+  defp turn(3, _request), do: Scripted.complete("Proposed.")
 
   setup %{tmp_dir: tmp_dir} do
     fixture = LemieuxTest.Paths.directory!(tmp_dir, "fixture")
@@ -110,17 +69,7 @@ defmodule Lemieux.Learning.Discovery.ConfirmTest do
         {"hold-c1", "hard case", "hold-c"}
       ]
       |> Enum.map(fn {id, kind, cluster} ->
-        %{
-          "id" => id,
-          "prompt" => "Create result.txt containing exactly fixed (#{kind}).",
-          "cwd" => "fixture",
-          "grader" => %{"command" => ["sh", "-c", "test \"$(cat result.txt)\" = fixed"]},
-          "metadata" => %{
-            "cluster_id" => cluster,
-            "tags" => ["discovery"],
-            "safety" => %{"allowed_changed_paths" => ["result.txt"]}
-          }
-        }
+        DiscoveryConfig.result_task(id, kind, %{"cluster_id" => cluster, "tags" => ["discovery"]})
       end)
 
     manifest = Path.join(tmp_dir, "manifest.json")
@@ -194,15 +143,7 @@ defmodule Lemieux.Learning.Discovery.ConfirmTest do
   test "confirmation shares a reserved allocation and preserves both preregistered arms", ctx do
     Agent.update(ctx.log, fn _ -> [] end)
 
-    provider = fn ->
-      Scripted.new(
-        for n <- 1..3 do
-          fn request ->
-            [{:usage, %{"input_tokens" => 2, "output_tokens" => 2}} | turn(n, request, ctx.log)]
-          end
-        end
-      )
-    end
+    provider = provider_factory(ctx.log, [{:usage, %{"input_tokens" => 2, "output_tokens" => 2}}])
 
     config = controlled(ctx, provider, fn _ -> 10 end)
     allocation = %{requests: 20, tokens: 1000, time_ms: 10_000, cost_usd: nil}
@@ -324,7 +265,8 @@ defmodule Lemieux.Learning.Discovery.ConfirmTest do
     assert result["verdict"] == "inconclusive"
     assert result["reason"] == "e_process_continue"
     assert result["quality"]["holdout"]["e_process"]["pairs"] == 3
-    assert result["quality"]["holdout"]["e_process"]["improvement"] > 1.0
+    improvement = result["quality"]["holdout"]["e_process"]["improvement"]
+    assert is_number(improvement) and improvement > 1.0
   end
 
   test "holdout cases must be unseen, clustered, and at least two clusters", ctx do
@@ -351,62 +293,15 @@ defmodule Lemieux.Learning.Discovery.ConfirmTest do
 
     assert {:error, :live_campaign_requires_allow_live} =
              Confirm.run(
-               Keyword.put(ctx.config, :provider, {__MODULE__.NotScripted, %{}}),
+               Keyword.put(ctx.config, :provider, {Script.NotScripted, %{}}),
                ctx.improved.id
              )
-  end
-
-  defmodule NotScripted do
-    @moduledoc false
-    @behaviour Lemieux.Provider
-    @impl true
-    def run(_state, _request, _emit), do: {:error, :unreachable}
   end
 
   defp seed_profile, do: LemieuxTest.CodingProfile.quota(6, 512)
 
   test "effective CLI discovery and confirmation retain the same host and explicit lane", ctx do
-    {:ok, options} =
-      Options.parse([
-        "--config",
-        "none",
-        "--no-delegate",
-        "--permission-mode",
-        "off",
-        "--model",
-        "test:model"
-      ])
-
-    supervisor = :"cli_confirmation_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
-
-    host = [
-      cwd: ctx.tmp_dir,
-      supervisor: supervisor,
-      provider: Scripted.new([]),
-      store: JSONL.new(Path.join(ctx.tmp_dir, "cli-sessions")),
-      max_requests: 3
-    ]
-
-    {:ok, prepared} = CLI.prepare(options, host, surface: ["system_suffix"])
-
-    factory =
-      CLI.factory(options, host, parent_profile: seed_profile(), surface: ["system_suffix"])
-
-    config =
-      Keyword.merge(ctx.config,
-        output_dir: Path.join(ctx.tmp_dir, "cli-campaign"),
-        runtime_factory: factory,
-        runtime_identity: CLI.identity(prepared)
-      )
-
-    assert {:ok, campaign} = Campaign.run(config)
-    [seed, improved] = campaign.candidates
-
-    assert Enum.all?(
-             campaign.evaluations,
-             &(&1.observations["runtime_qualification"]["lane"] == "effective_lmx")
-           )
+    {config, seed, improved} = cli_campaign(ctx)
 
     assert {:ok, result} =
              Confirm.run(config, improved.id,
@@ -423,6 +318,12 @@ defmodule Lemieux.Learning.Discovery.ConfirmTest do
 
     controls = Enum.filter(result["runtime_qualifications"], &(&1["arm"] == "control"))
     variants = Enum.filter(result["runtime_qualifications"], &(&1["arm"] == "variant"))
+
+    for rows <- [controls, variants] do
+      assert Enum.sort(Enum.map(rows, & &1["case_id"])) ==
+               ~w(hold-a1 hold-a2 hold-b1 hold-b2 hold-c1)
+    end
+
     assert Enum.all?(controls, &(&1["qualification"]["intentional_changes"] == %{}))
 
     assert Enum.all?(
@@ -445,47 +346,7 @@ defmodule Lemieux.Learning.Discovery.ConfirmTest do
   end
 
   test "effective confirmation rejects absent runtime evidence", ctx do
-    {:ok, options} =
-      Options.parse([
-        "--config",
-        "none",
-        "--no-delegate",
-        "--permission-mode",
-        "off",
-        "--model",
-        "test:model"
-      ])
-
-    supervisor = :"cli_confirmation_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
-
-    host = [
-      cwd: ctx.tmp_dir,
-      supervisor: supervisor,
-      provider: Scripted.new([]),
-      store: JSONL.new(Path.join(ctx.tmp_dir, "cli-sessions")),
-      max_requests: 3
-    ]
-
-    {:ok, prepared} = CLI.prepare(options, host, surface: ["system_suffix"])
-
-    factory =
-      CLI.factory(options, host, parent_profile: seed_profile(), surface: ["system_suffix"])
-
-    config =
-      Keyword.merge(ctx.config,
-        output_dir: Path.join(ctx.tmp_dir, "cli-campaign"),
-        runtime_factory: factory,
-        runtime_identity: CLI.identity(prepared)
-      )
-
-    assert {:ok, campaign} = Campaign.run(config)
-    [_seed, improved] = campaign.candidates
-
-    assert Enum.all?(
-             campaign.evaluations,
-             &(&1.observations["runtime_qualification"]["lane"] == "effective_lmx")
-           )
+    {config, _seed, improved} = cli_campaign(ctx)
 
     confirm_config = Keyword.delete(config, :seed_profile)
 
@@ -542,5 +403,51 @@ defmodule Lemieux.Learning.Discovery.ConfirmTest do
 
       assert {:error, :invalid_runtime_evidence} = Confirm.evaluate(frozen, corrupt)
     end
+  end
+
+  defp cli_campaign(ctx) do
+    {:ok, options} =
+      Options.parse([
+        "--config",
+        "none",
+        "--no-delegate",
+        "--permission-mode",
+        "off",
+        "--model",
+        "test:model"
+      ])
+
+    host = [
+      cwd: ctx.tmp_dir,
+      supervisor: LemieuxTest.SessionFixtures.new_runtime(),
+      provider: Scripted.new([]),
+      store: JSONL.new(Path.join(ctx.tmp_dir, "cli-sessions")),
+      max_requests: 3
+    ]
+
+    {:ok, prepared} = CLI.prepare(options, host, surface: ["system_suffix"])
+
+    factory =
+      CLI.factory(options, host, parent_profile: seed_profile(), surface: ["system_suffix"])
+
+    config =
+      Keyword.merge(ctx.config,
+        output_dir: Path.join(ctx.tmp_dir, "cli-campaign"),
+        runtime_factory: factory,
+        runtime_identity: CLI.identity(prepared)
+      )
+
+    assert {:ok, campaign} = Campaign.run(config)
+    [seed, improved] = campaign.candidates
+
+    assert MapSet.new(campaign.evaluations, & &1.candidate_id) ==
+             MapSet.new([seed.id, improved.id])
+
+    assert Enum.all?(
+             campaign.evaluations,
+             &(&1.observations["runtime_qualification"]["lane"] == "effective_lmx")
+           )
+
+    {config, seed, improved}
   end
 end

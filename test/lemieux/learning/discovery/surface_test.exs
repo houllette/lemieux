@@ -2,8 +2,8 @@ defmodule Lemieux.Learning.Discovery.SurfaceTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.Contract
-  alias Lemieux.Learning.Discovery.Plan
   alias Lemieux.Learning.Discovery.Surface
+  alias LemieuxTest.DiscoveryProfileFixtures, as: Profiles
 
   test "the validator identity is stable and digest-bearing" do
     assert %{"id" => "lemieux.profile-surface/v1", "sha256" => sha} = Surface.validator()
@@ -96,35 +96,17 @@ defmodule Lemieux.Learning.Discovery.SurfaceTest do
 
     assert sha == Surface.validator()["sha256"]
 
-    assert %{"status" => "failed", "detail" => %{"error" => error}} =
+    assert %{"status" => "failed", "validator_sha256" => ^sha, "detail" => %{"error" => error}} =
              Surface.interface_validation({:error, {:outside_surface, ["model"]}})
 
     assert error == ["outside_surface", ["model"]]
   end
 
   defp plan(surface, constraints) do
-    {:ok, plan} =
-      Plan.new(%{
-        "id" => "plan-surface",
-        "scope" => %{"id" => "tenant-a/project-a"},
-        "target_interface" => %{"id" => "profile/v1"},
-        "mutation_surface" => surface,
-        "seeds" => [%{"id" => "seed-1", "content_sha256" => String.duplicate("a", 64)}],
-        "proposer" => %{"id" => "proposer", "sha256" => String.duplicate("b", 64)},
-        "base_model" => %{"id" => "test:model", "sha256" => String.duplicate("c", 64)},
-        "development_case_ids" => ["dev-1"],
-        "validation_case_ids" => ["val-1"],
-        "objectives" => [%{"name" => "task_success", "direction" => "maximize"}],
-        "hard_constraints" => constraints,
-        "interface_validator" => Surface.validator(),
-        "budget" => %{
-          "maximum_candidates" => 5,
-          "maximum_tokens" => 1000,
-          "maximum_cost_usd" => 1.0,
-          "maximum_time_ms" => 1000
-        }
-      })
-
-    plan
+    Profiles.plan("plan-surface", %{
+      "mutation_surface" => surface,
+      "hard_constraints" => constraints,
+      "interface_validator" => Surface.validator()
+    })
   end
 end

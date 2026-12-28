@@ -19,6 +19,7 @@ defmodule Lemieux.Learning.ProposerTest do
   alias Lemieux.Learning.Proposer.Workspace
   alias Lemieux.Providers.Scripted
   alias Lemieux.Tools.Read
+  alias LemieuxTest.DiscoveryProfileFixtures, as: Profiles
   alias LemieuxTest.LessonFixtures, as: F
 
   @moduletag :tmp_dir
@@ -1284,28 +1285,8 @@ defmodule Lemieux.Learning.ProposerTest do
         scope: plan.scope
       )
 
-    {:ok, evaluation} =
-      Evaluation.new(plan, candidate, %{
-        "id" => "eval_#{candidate.id}_#{case_id}",
-        "scope" => plan.scope,
-        "case_id" => case_id,
-        "split" => "development",
-        "objectives" => %{"task_success" => success},
-        "safety" => %{"passed" => true, "failures" => []},
-        "completeness" => %{
-          "usage" => "complete",
-          "cost" => "not_applicable",
-          "sandbox" => "not_applicable"
-        },
-        "usage" => %{"total_tokens" => 10},
-        "cost" => %{"usd" => nil},
-        "latency" => %{"milliseconds" => 5},
-        "artifacts" => [ArtifactReference.to_map(reference)],
-        "within_budget" => true,
-        "terminal" => true,
-        "observations" => %{"finish_reason" => ":end_turn"}
-      })
-
-    evaluation
+    Profiles.task_evaluation(plan, candidate, case_id, %{"task_success" => success}, %{
+      "artifacts" => [ArtifactReference.to_map(reference)]
+    })
   end
 end

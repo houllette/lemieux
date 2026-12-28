@@ -7,77 +7,27 @@ defmodule Lemieux.Learning.Discovery.MetaResumeTest do
   alias Lemieux.Learning.Discovery.State
   alias Lemieux.Learning.Proposer
   alias Lemieux.Providers.Scripted
+  alias LemieuxTest.DiscoveryConfig
+  alias LemieuxTest.DiscoveryScript, as: Script
 
   @moduletag :tmp_dir
 
-  # The same three-turn script the meta tests use: one script serves the outer
-  # proposer, the inner proposers, the critic and every coding candidate.
-  defp provider_factory(log) do
-    fn ->
-      Scripted.new([
-        fn request -> turn(1, request, log) end,
-        fn request -> turn(2, request, log) end,
-        fn request -> turn(3, request, log) end
-      ])
-    end
-  end
-
-  defp role(request) do
-    user = request.entries |> Enum.filter(&(&1.type == :user)) |> inspect()
-
-    cond do
-      String.starts_with?(request.system || "", "You are Lemieux's proposal critic") ->
-        :critic
-
-      String.starts_with?(request.system || "", "You are Lemieux's harness proposer") and
-          String.contains?(user, "Meta level") ->
-        :outer_evolver
-
-      String.starts_with?(request.system || "", "You are Lemieux's harness proposer") ->
-        :inner_evolver
-
-      true ->
-        :candidate
-    end
-  end
+  # The outer budget buys only the seed. Only inner proposals should run.
+  defp provider_factory(log), do: Script.factory(&turn(&1, &2, log))
 
   defp turn(1, request, log) do
-    role = role(request)
+    role = Script.meta_role(request)
     Agent.update(log, &[role | &1])
 
     case role do
       :critic ->
-        Scripted.complete(~s({"verdict":"accept","reason":"ok"}))
+        Script.accept()
 
       :outer_evolver ->
-        inner = Proposer.profile("test:model", quota: true)
-
-        edited =
-          put_in(
-            inner,
-            ["options", "system"],
-            inner["options"]["system"] <> "\nMETA #{System.unique_integer([:positive])}"
-          )
-
-        Scripted.tool_call("w1", "write", %{
-          "path" => "proposal/profile.json",
-          "content" => JSON.encode!(edited)
-        })
+        flunk("unexpected outer proposal in a seed-only campaign")
 
       :inner_evolver ->
-        seed = coding_seed()
-
-        edited =
-          put_in(
-            seed,
-            ["options", "system"],
-            seed["options"]["system"] <> " IMPROVED #{System.unique_integer([:positive])}"
-          )
-
-        Scripted.tool_call("w1", "write", %{
-          "path" => "proposal/profile.json",
-          "content" => JSON.encode!(edited)
-        })
+        Script.edit(coding_seed())
 
       :candidate ->
         Scripted.tool_call("c1", "write", %{"path" => "result.txt", "content" => "fixed"},
@@ -87,22 +37,9 @@ defmodule Lemieux.Learning.Discovery.MetaResumeTest do
   end
 
   defp turn(2, request, _log) do
-    case role(request) do
-      role when role in [:outer_evolver, :inner_evolver] ->
-        manifest = %{
-          "rationale" => "r",
-          "hypothesis" => "h",
-          "targeted_cluster" => nil,
-          "mechanism" => "unknown",
-          "changed_paths" => ["options.system"],
-          "predicted_fixes" => ["dev-1"],
-          "predicted_at_risk" => []
-        }
-
-        Scripted.tool_call("w2", "write", %{
-          "path" => "proposal/manifest.json",
-          "content" => JSON.encode!(manifest)
-        })
+    case Script.meta_role(request) do
+      :inner_evolver ->
+        Script.manifest(["dev-1"])
 
       _other ->
         Scripted.complete("done", usage: usage())
@@ -121,16 +58,7 @@ defmodule Lemieux.Learning.Discovery.MetaResumeTest do
 
     tasks =
       Enum.map(["dev-1", "val-1"], fn id ->
-        %{
-          "id" => id,
-          "prompt" => "Create result.txt containing exactly fixed.",
-          "cwd" => "fixture",
-          "grader" => %{"command" => ["sh", "-c", "test \"$(cat result.txt)\" = fixed"]},
-          "metadata" => %{
-            "cluster_id" => id,
-            "safety" => %{"allowed_changed_paths" => ["result.txt"]}
-          }
-        }
+        DiscoveryConfig.result_task(id, nil, %{"cluster_id" => id})
       end)
 
     File.write!(manifest, JSON.encode!(%{"version" => 1, "tasks" => tasks}))
@@ -164,7 +92,7 @@ defmodule Lemieux.Learning.Discovery.MetaResumeTest do
       # Two candidates, so every inner campaign runs exactly one inner
       # proposer session. Counting those is what distinguishes a reused
       # archive from a rerun one.
-      budget: LemieuxTest.DiscoveryConfig.budget(2, 1_000_000),
+      budget: DiscoveryConfig.budget(2, 1_000_000),
       benchmark: [max_concurrency: 1, workspace: workspace]
     ]
 
@@ -177,7 +105,7 @@ defmodule Lemieux.Learning.Discovery.MetaResumeTest do
       inner: [alpha: inner_template, beta: inner_template, gamma: inner_template],
       validation_inner: [:gamma],
       search: %{"seed" => 5, "fidelity_tiers" => [2]},
-      budget: LemieuxTest.DiscoveryConfig.budget(1, 10_000_000)
+      budget: DiscoveryConfig.budget(1, 10_000_000)
     ]
   end
 
@@ -222,6 +150,7 @@ defmodule Lemieux.Learning.Discovery.MetaResumeTest do
     # exactly one inner proposer session, so two inner campaigns ran in total
     # across both attempts — three would mean `alpha` was bought twice.
     roles = ctx.log |> Agent.get(& &1) |> Enum.frequencies()
+    refute Map.has_key?(roles, :outer_evolver)
     assert roles[:inner_evolver] == 2
     assert Agent.get(ctx.log, &length/1) > before.sessions
 

@@ -6,93 +6,46 @@ defmodule Lemieux.Learning.Discovery.CycleTest do
   alias Lemieux.Learning.Proposer
   alias Lemieux.Providers.Scripted
   alias LemieuxTest.DiscoveryConfig
+  alias LemieuxTest.DiscoveryProfileFixtures, as: Profiles
+  alias LemieuxTest.DiscoveryScript, as: Script
 
   @moduletag :tmp_dir
 
   # Candidate sessions: the seed fails the "hard" cases; a profile with the
   # IMPROVED marker passes them. Every session records the model it ran on.
   defp provider_factory(log) do
-    fn ->
-      Scripted.new([
-        fn request -> turn(1, request, log) end,
-        fn request -> turn(2, request, log) end,
-        fn _request -> Scripted.complete("Proposed.", usage: usage()) end
-      ])
-    end
+    Script.factory(fn n, request ->
+      Agent.update(log, &[{Script.role(request), request.model, request.system} | &1])
+      turn(n, request)
+    end)
   end
 
-  defp role(request) do
-    cond do
-      String.starts_with?(request.system || "", "You are Lemieux's harness proposer") -> :evolver
-      String.starts_with?(request.system || "", "You are Lemieux's proposal critic") -> :critic
-      true -> :candidate
-    end
-  end
-
-  defp turn(1, request, log) do
-    case role(request) do
+  defp turn(1, request) do
+    case Script.role(request) do
       :critic ->
-        Scripted.complete(~s({"verdict":"accept","reason":"ok"}), usage: usage())
+        Script.accept("ok", usage: usage())
 
       :evolver ->
-        base = seed_profile()
-
-        edited =
-          put_in(
-            base,
-            ["options", "system"],
-            base["options"]["system"] <> " IMPROVED #{System.unique_integer([:positive])}"
-          )
-
-        Scripted.tool_call(
-          "w1",
-          "write",
-          %{"path" => "proposal/profile.json", "content" => JSON.encode!(edited)},
+        Script.edit(seed_profile(), " IMPROVED #{System.unique_integer([:positive])}",
           usage: usage()
         )
 
       :candidate ->
-        Agent.update(log, &[{request.model, request.system} | &1])
-        improved? = String.contains?(request.system || "", "IMPROVED")
-
-        hard? =
-          request.entries
-          |> Enum.filter(&(&1.type == :user))
-          |> inspect()
-          |> String.contains?("hard")
-
-        content = if hard? and not improved?, do: "wrong", else: "fixed"
-
-        Scripted.tool_call("c1", "write", %{"path" => "result.txt", "content" => content},
-          usage: usage()
-        )
+        Script.solve(request, "hard", usage: usage())
     end
   end
 
-  defp turn(2, request, _log) do
-    case role(request) do
+  defp turn(2, request) do
+    case Script.role(request) do
       :evolver ->
-        manifest = %{
-          "rationale" => "r",
-          "hypothesis" => "Fixes the hard cases.",
-          "targeted_cluster" => nil,
-          "mechanism" => "unknown",
-          "changed_paths" => ["options.system"],
-          "predicted_fixes" => ["dev-2"],
-          "predicted_at_risk" => []
-        }
-
-        Scripted.tool_call(
-          "w2",
-          "write",
-          %{"path" => "proposal/manifest.json", "content" => JSON.encode!(manifest)},
-          usage: usage()
-        )
+        Script.manifest(["dev-2"], hypothesis: "Fixes the hard cases.", usage: usage())
 
       _other ->
         Scripted.complete("done", usage: usage())
     end
   end
+
+  defp turn(3, _request), do: Scripted.complete("Proposed.", usage: usage())
 
   defp usage, do: %{"input_tokens" => 10, "output_tokens" => 3}
 
@@ -109,16 +62,7 @@ defmodule Lemieux.Learning.Discovery.CycleTest do
         {"h-c", "hard", "hc"}
       ]
       |> Enum.map(fn {id, kind, cluster} ->
-        %{
-          "id" => id,
-          "prompt" => "Create result.txt containing exactly fixed (#{kind}).",
-          "cwd" => "fixture",
-          "grader" => %{"command" => ["sh", "-c", "test \"$(cat result.txt)\" = fixed"]},
-          "metadata" => %{
-            "cluster_id" => cluster,
-            "safety" => %{"allowed_changed_paths" => ["result.txt"]}
-          }
-        }
+        DiscoveryConfig.result_task(id, kind, %{"cluster_id" => cluster})
       end)
 
     manifest = Path.join(tmp_dir, "manifest.json")
@@ -205,7 +149,6 @@ defmodule Lemieux.Learning.Discovery.CycleTest do
 
     assert entry["campaign"]["status"] == "completed"
     assert entry["campaign"]["candidates"] == 2
-    assert is_binary(entry["selected"])
     assert [%{"model" => "test:target", "verdict" => "pass"}] = entry["confirmations"]
     assert entry["recommendation"] == "export"
     assert entry["next"] =~ "lmx harness export"
@@ -215,7 +158,8 @@ defmodule Lemieux.Learning.Discovery.CycleTest do
 
     # The search seed carried the active overlay's suffix and tool text; the
     # scripted proposal replaces the prompt, which the surface permits.
-    systems = ctx.log |> Agent.get(& &1) |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
+    requests = Agent.get(ctx.log, & &1)
+    systems = for {:candidate, _model, system} <- requests, do: system
     assert Enum.any?(systems, &String.contains?(&1, "Base.\n\nActive learned line."))
 
     seed_bytes =
@@ -234,8 +178,8 @@ defmodule Lemieux.Learning.Discovery.CycleTest do
            }
 
     # Confirmation ran on the target model, in its own suffixed directory.
-    models = ctx.log |> Agent.get(& &1) |> Enum.map(&elem(&1, 0)) |> Enum.uniq() |> Enum.sort()
-    assert models == ["test:model", "test:target"]
+    models = for {:candidate, model, _system} <- requests, uniq: true, do: model
+    assert Enum.sort(models) == ["test:model", "test:target"]
 
     assert File.exists?(
              Path.join([
@@ -285,7 +229,7 @@ defmodule Lemieux.Learning.Discovery.CycleTest do
     assert status["last"]["cycle_id"] == entry["cycle_id"]
     assert status["last"]["recommendation"] == "export"
     assert status["spend"] == entry["spend"]
-    refute status["admitted"]
+    assert status["admitted"] == false
     assert status["refusal"]["exceeded"] == ["tokens"]
 
     # A wider allowance admits the next cycle again.
@@ -320,22 +264,7 @@ defmodule Lemieux.Learning.Discovery.CycleTest do
     assert Cycle.recommend(nil, [], nil, 0.25) == "hold"
     assert Cycle.recommend(nil, [], 0.4, 0.25) == "retarget-proposer"
 
-    selected = %Lemieux.Learning.Discovery.Candidate{
-      id: "c",
-      sha256: "",
-      created_at: DateTime.utc_now(),
-      plan_id: "p",
-      plan_sha256: "",
-      scope: %{},
-      parents: [],
-      content: nil,
-      proposer: %{},
-      rationale: nil,
-      interface_validation: %{},
-      exposures: [],
-      mutation_kind: "clonal",
-      extensions: %{}
-    }
+    selected = Profiles.candidate_stub("c", "clonal", %{})
 
     assert Cycle.recommend(selected, [%{"verdict" => "pass"}, %{"verdict" => "pass"}], 0.1, 0.25) ==
              "export"
