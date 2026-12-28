@@ -298,7 +298,7 @@ defmodule Lemieux.CodexPoolerTest do
           }
         ]
 
-    body = Enum.map_join(events, "", &("data: " <> JSON.encode!(&1) <> "\n\n"))
+    body = HTTPFixture.openai_sse(events, nil)
     %{status: 200, headers: [{"content-type", "text/event-stream"}], body: body}
   end
 end

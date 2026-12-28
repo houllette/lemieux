@@ -15,10 +15,6 @@ defmodule Lemieux.CLI.ConfiguredProvidersTest do
   @moduletag :tmp_dir
   @upstream_model "moonshotai/Kimi-K3.1-Pro"
   @start_model "anthropic:claude-sonnet-5"
-  @answer "data: " <>
-            JSON.encode!(%{
-              choices: [%{index: 0, delta: %{content: "fixture answer"}, finish_reason: "stop"}]
-            }) <> "\n\ndata: [DONE]\n\n"
 
   setup %{tmp_dir: dir} do
     %{runtime: supervisor, store: store} = LemieuxTest.SessionFixtures.runtime(dir)
@@ -137,18 +133,12 @@ defmodule Lemieux.CLI.ConfiguredProvidersTest do
   defp endpoint do
     parent = self()
 
-    {url, listener, server} =
-      HTTPFixture.server(fn path, headers, body, _socket ->
+    HTTPFixture.chat_completion(
+      fn path, headers, body ->
         send(parent, {:request, path, headers["authorization"], body})
-        %{status: 200, headers: [{"content-type", "text/event-stream"}], body: @answer}
-      end)
-
-    on_exit(fn ->
-      Process.exit(server, :kill)
-      :gen_tcp.close(listener)
-    end)
-
-    url
+      end,
+      "fixture answer"
+    )
   end
 
   defp assert_request do

@@ -95,11 +95,11 @@ defmodule Lemieux.Providers.ReqLLMTest do
             {"openai_codex:gpt-5.6", "fast", "priority"},
             {"openai:gpt-6-astra", "ultrafast", "ultrafast"}
           ] do
-        assert {:ok, {target, options}} =
+        assert {:ok, {^spec, options}} =
                  ReqLLMProvider.request_target(spec, fast_mode: mode, api_key: "fake")
 
         refute Keyword.has_key?(options, :fast_mode)
-        assert {:ok, model} = ReqLLM.model(target)
+        assert {:ok, model} = ReqLLM.model(spec)
         assert {:ok, provider} = ReqLLM.provider(model.provider)
         context = Context.new([Context.user("hello")])
 
@@ -332,49 +332,40 @@ defmodule Lemieux.Providers.ReqLLMTest do
       assert processed[:reasoning_effort] == :high
     end
 
-    test "a model that cannot use tools is refused before the request is made" do
+    test "a model with tool support accepts a request offering tools" do
       request =
         Request.new("openai:gpt-4o-mini",
           entries: [Entry.new(:user, %{"text" => "hi"})],
           tools: [Lemieux.Tools.Read]
         )
 
-      # Asserted against a model that *can* use tools, so this test is about
-      # the check and not about which models the database happens to describe.
       assert {:ok, model} = ReqLLM.model("openai:gpt-4o-mini")
       assert ReqLLM.ModelHelpers.tools_enabled?(model)
-
-      assert {:ok, _} = ReqLLM.model("openai:gpt-4o-mini")
       assert :ok == ReqLLMProvider.check_tools(model, request)
     end
 
-    test "and the message names the model and what to do about it" do
+    # Described, and described as having no tools — which is the only case
+    # that may be refused. See "a model the database knows nothing about".
+    @toolless %LLMDB.Model{
+      id: "toolless",
+      provider: :none,
+      model: "toolless",
+      capabilities: %{chat: true, tools: %{enabled: false}}
+    }
+
+    test "refusing tools names the model and explains how to continue" do
       request = Request.new("m", tools: [Lemieux.Tools.Read])
 
-      # Described, and described as having no tools — which is the only case
-      # that may be refused. See "a model the database knows nothing about".
-      model = %LLMDB.Model{
-        id: "toolless",
-        provider: :none,
-        model: "toolless",
-        capabilities: %{chat: true, tools: %{enabled: false}}
-      }
-
       assert {:error, {:tools_unsupported, "toolless", message}} =
-               ReqLLMProvider.check_tools(model, request)
+               ReqLLMProvider.check_tools(@toolless, request)
 
-      assert message =~ "tools"
+      assert message =~ "toolless does not support tool calling"
+      assert message =~ "Choose a model"
+      assert message =~ "with no tools"
     end
 
     test "a model with no tools asked of it is fine either way" do
-      model = %LLMDB.Model{
-        id: "toolless",
-        provider: :none,
-        model: "toolless",
-        capabilities: %{chat: true, tools: %{enabled: false}}
-      }
-
-      assert :ok == ReqLLMProvider.check_tools(model, Request.new("m"))
+      assert :ok == ReqLLMProvider.check_tools(@toolless, Request.new("m"))
     end
 
     test "chat-only sessions can select a catalog model that cannot take tools" do
@@ -404,51 +395,6 @@ defmodule Lemieux.Providers.ReqLLMTest do
     end
   end
 
-  describe "a provider that needs no key" do
-    # Ollama runs on the machine and has nothing to authenticate to. Refusing
-    # its requests for want of an API key is how a local model becomes
-    # unreachable through a check that exists to be helpful.
-    test "is not refused for want of one" do
-      parent = self()
-
-      {url, listener, server} =
-        LemieuxTest.HTTPFixture.server(fn _headers, body, _socket ->
-          send(parent, {:keyless_request, JSON.decode!(body)})
-
-          %{
-            status: 200,
-            headers: [{"content-type", "text/event-stream"}],
-            body:
-              "data: " <>
-                JSON.encode!(%{
-                  choices: [%{index: 0, delta: %{content: "hello"}, finish_reason: "stop"}]
-                }) <>
-                "\n\ndata: [DONE]\n\n"
-          }
-        end)
-
-      on_exit(fn ->
-        Process.exit(server, :kill)
-        :gen_tcp.close(listener)
-      end)
-
-      # No window lookup: this stub answers one request, and asking it what
-      # window it serves is `Lemieux.Providers.ReqLLMLocalTest`'s business.
-      provider =
-        ReqLLMProvider.new(base_url: url, api_key: "", max_retries: 0, ollama_window: false)
-
-      request =
-        Request.new("ollama:gemma4:12b", entries: [Entry.new(:user, %{"text" => "hi"})])
-
-      # A real response proves the keyless request crossed the adapter. The
-      # developer's Ollama server (or connection retries when absent) must not
-      # determine either the outcome or duration of this unit test.
-      assert :ok = Provider.run(provider, request, &send(parent, {:keyless_event, &1}))
-      assert_receive {:keyless_request, %{"model" => "gemma4:12b"}}
-      assert_receive {:keyless_event, {:text_delta, "hello"}}
-    end
-  end
-
   describe "a model the database knows nothing about" do
     # Every locally-served model is one of these: `limits` and `capabilities`
     # come back nil, because nobody published a datasheet for the quantisation
@@ -462,21 +408,6 @@ defmodule Lemieux.Providers.ReqLLMTest do
       request = Request.new("ollama:local", tools: [Lemieux.Tools.Read])
 
       assert :ok == ReqLLMProvider.check_tools(model, request)
-    end
-
-    test "keeps the thinking in a transcript replayed to it" do
-      entry =
-        Entry.new(:assistant, %{
-          "content" => [
-            %{"type" => "thinking", "text" => "let me see"},
-            %{"type" => "text", "text" => "hello"}
-          ]
-        })
-
-      request = Request.new("ollama:qwen3.8:27b-mxfp8", entries: [entry])
-
-      assert [%Message{content: [%ContentPart{type: :thinking} | _rest]}] =
-               Context.to_list(ReqLLMProvider.context(request))
     end
   end
 
@@ -1044,7 +975,7 @@ defmodule Lemieux.Providers.ReqLLMTest do
       # $5 session after two or three turns that cost cents.
       model = "anthropic:claude-sonnet-4-5"
       {:ok, %{limits: %{output: limit}}} = ReqLLM.model(model)
-      assert limit > 8_192
+      assert is_integer(limit) and limit > 8_192
 
       question = [Entry.new(:user, %{"text" => "hello"})]
       provider = ReqLLMProvider.new()
@@ -1076,15 +1007,18 @@ defmodule Lemieux.Providers.ReqLLMTest do
           usage: %{"input_tokens" => 100, "output_tokens" => 20_000}
         )
 
-      fresh = Provider.estimate_cost(provider, Request.new(model, entries: [question]))
+      entries = [question, long_answer, question]
+      request = Request.new(model, entries: entries)
+      {:ok, %{limits: %{output: limit}}} = ReqLLM.model(model)
+      assert is_integer(limit) and limit > 8_192
+      estimate = Provider.estimate_cost(provider, request)
+      floor = Provider.estimate_cost(provider, %{request | params: [max_tokens: 8_192]})
 
-      after_long =
-        Provider.estimate_cost(
-          provider,
-          Request.new(model, entries: [question, long_answer, question])
-        )
+      expected =
+        Provider.estimate_cost(provider, %{request | params: [max_tokens: min(40_000, limit)]})
 
-      assert after_long > fresh
+      assert is_number(estimate) and is_number(floor) and estimate > floor
+      assert estimate == expected
     end
 
     test "reads input from the last measured request rather than from bytes" do
@@ -1246,7 +1180,7 @@ defmodule Lemieux.Providers.ReqLLMTest do
 
       assert :ok = Provider.run(provider, request, &send(parent, {:event, &1}))
 
-      events = drain([])
+      events = LemieuxTest.ProviderEvents.drain()
 
       assert Enum.any?(events, &match?({:text_delta, _}, &1))
 
@@ -1260,14 +1194,6 @@ defmodule Lemieux.Providers.ReqLLMTest do
       assert is_integer(usage["output_tokens"]) and usage["output_tokens"] > 0
 
       assert List.last(events) == {:done, :stop}
-    end
-  end
-
-  defp drain(acc) do
-    receive do
-      {:event, event} -> drain([event | acc])
-    after
-      0 -> Enum.reverse(acc)
     end
   end
 

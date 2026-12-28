@@ -33,8 +33,8 @@ defmodule Lemieux.Providers.ReqLLMJSONTest do
     owner = self()
     ref = make_ref()
 
-    {url, listener, server} =
-      HTTPFixture.server(fn _, _, _ ->
+    url =
+      HTTPFixture.url(fn _, _, _ ->
         chunks = [
           %{
             choices: [
@@ -52,19 +52,12 @@ defmodule Lemieux.Providers.ReqLLMJSONTest do
           }
         ]
 
-        body = Enum.map_join(chunks, "", &("data: " <> JSON.encode!(&1) <> "\n\n"))
-
         %{
           status: 200,
           headers: [{"content-type", "text/event-stream"}],
-          body: body <> "data: [DONE]\n\n"
+          body: HTTPFixture.openai_sse(chunks)
         }
       end)
-
-    on_exit(fn ->
-      Process.exit(server, :kill)
-      :gen_tcp.close(listener)
-    end)
 
     options = [api_keys: %{"zai_coding_plan" => "fixture-key"}, base_url: url, max_retries: 0]
 
@@ -72,7 +65,14 @@ defmodule Lemieux.Providers.ReqLLMJSONTest do
       if route == :compatible,
         do:
           Keyword.put(options, :transport_routes, %{
-            "zai_coding_plan" => [provider: "mistral", base_url: url]
+            "zai_coding_plan" => [
+              provider: "mistral",
+              base_url: url,
+              on_finch_request: fn request ->
+                send(owner, {:compatible, ref})
+                request
+              end
+            ]
           }),
         else: options
 
@@ -83,15 +83,12 @@ defmodule Lemieux.Providers.ReqLLMJSONTest do
         entries: [Entry.new(:user, %{"text" => "Return JSON"}, seq: 1)]
       )
 
-    Adapter.run(provider, request, &send(owner, {ref, &1}))
-    drain(ref, [])
-  end
-
-  defp drain(ref, events) do
-    receive do
-      {^ref, event} -> drain(ref, [event | events])
-    after
-      0 -> Enum.reverse(events)
-    end
+    expected = if route == :compatible, do: "mistral:glm-4.7", else: request.model
+    assert {:ok, model} = ReqLLM.model(request.model)
+    assert {:ok, scoped} = Adapter.Connection.options_for_model(provider, model)
+    assert {:ok, {^expected, _}} = Adapter.request_target(request.model, scoped)
+    assert :ok = Adapter.run(provider, request, &send(owner, {ref, &1}))
+    if route == :compatible, do: assert_received({:compatible, ^ref})
+    LemieuxTest.ProviderEvents.drain(ref)
   end
 end

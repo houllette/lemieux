@@ -34,9 +34,7 @@ defmodule Lemieux.Provider.RouteTest do
     end
   end
 
-  defp gateway(overrides \\ %{}) do
-    {Gateway, Map.merge(%{models: ["gw:a"], window: 4_096, owner: self()}, overrides)}
-  end
+  defp gateway, do: {Gateway, %{models: ["gw:a"], window: 4_096, owner: self()}}
 
   test "an adapter built on a route asks the route, not req_llm's catalog" do
     provider = Adapter.new(route: gateway())

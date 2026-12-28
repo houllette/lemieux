@@ -19,7 +19,6 @@ defmodule LemieuxTest.StaticRoute do
             endpoint: nil,
             api_key: "static-key",
             window: nil,
-            efforts: [],
             owner: nil,
             ready: :ok,
             readied: 0
@@ -62,10 +61,7 @@ defmodule LemieuxTest.StaticRoute do
   def context_window(%__MODULE__{window: window}, _spec), do: window
 
   @impl true
-  def reasoning_efforts(%__MODULE__{efforts: efforts}, _spec), do: efforts
-
-  @impl true
-  def estimate_cost(_state, _request), do: nil
+  def reasoning_efforts(%__MODULE__{}, _spec), do: []
 
   @impl true
   def target(%__MODULE__{endpoint: nil}, _request, _options), do: {:error, :no_endpoint}

@@ -23,8 +23,9 @@ defmodule Lemieux.Providers.ReqLLMContextTest do
     end
 
     test "preserves why malformed JSON was invalid" do
-      assert {:error, reason} = ReqLLMProvider.decode_arguments(~s({"path":))
-      refute is_nil(reason)
+      input = ~s({"path":)
+      assert {:error, reason} = JSON.decode(input)
+      assert {:error, ^reason} = ReqLLMProvider.decode_arguments(input)
     end
 
     test "rejects valid JSON that is not an object" do
@@ -34,7 +35,7 @@ defmodule Lemieux.Providers.ReqLLMContextTest do
   end
 
   describe "context/1" do
-    test "a user entry becomes a user message" do
+    test "without a system prompt the user message stands alone" do
       context = ReqLLMProvider.context(request([Entry.new(:user, %{"text" => "hello"})]))
 
       assert [%Message{role: :user, content: [%ContentPart{type: :text, text: "hello"}]}] =
@@ -144,32 +145,28 @@ defmodule Lemieux.Providers.ReqLLMContextTest do
       assert [%Message{role: :system}, %Message{role: :user}] = Context.to_list(context)
     end
 
-    test "no system prompt means no system message, rather than an empty one" do
-      context = ReqLLMProvider.context(request([Entry.new(:user, %{"text" => "hi"})]))
+    # Missing capability data on a local model is no reason to discard reasoning.
+    # A thinking model on OpenAI's wire keeps both parts too. Claude is covered below.
+    for model <- ["openai:gpt-5", "ollama:qwen3.8:27b-mxfp8"] do
+      test "#{model} replays unsigned thinking and the assistant's text in order" do
+        entry =
+          Entry.new(:assistant, %{
+            "content" => [
+              %{"type" => "thinking", "text" => "let me see"},
+              %{"type" => "text", "text" => "hello"}
+            ]
+          })
 
-      assert [%Message{role: :user}] = Context.to_list(context)
-    end
+        request = Request.new(unquote(model), entries: [entry])
 
-    test "an assistant entry's content parts come back as content parts" do
-      entry =
-        Entry.new(:assistant, %{
-          "content" => [
-            %{"type" => "thinking", "text" => "let me see"},
-            %{"type" => "text", "text" => "hello"}
-          ]
-        })
+        assert [%Message{role: :assistant, content: content}] =
+                 Context.to_list(ReqLLMProvider.context(request))
 
-      # A thinking model on OpenAI's wire takes thinking back as reasoning
-      # content; Claude is the exception, below.
-      request = Request.new("openai:gpt-5", entries: [entry])
-
-      assert [%Message{role: :assistant, content: content}] =
-               Context.to_list(ReqLLMProvider.context(request))
-
-      assert [
-               %ContentPart{type: :thinking, text: "let me see"},
-               %ContentPart{type: :text, text: "hello"}
-             ] = content
+        assert [
+                 %ContentPart{type: :thinking, text: "let me see"},
+                 %ContentPart{type: :text, text: "hello"}
+               ] = content
+      end
     end
 
     test "reasoning details survive the transcript" do
@@ -367,8 +364,13 @@ defmodule Lemieux.Providers.ReqLLMContextTest do
       # conversation the model answers confidently and wrong.
       request = Request.new("nonsense:model", entries: [entry])
 
-      assert [%Message{content: [%ContentPart{type: :thinking} | _rest]}] =
+      assert [%Message{content: parts, reasoning_details: [%{signature: "sig-abc"}]}] =
                Context.to_list(ReqLLMProvider.context(request))
+
+      assert [
+               %ContentPart{type: :thinking, text: "let me see"},
+               %ContentPart{type: :text, text: "hello"}
+             ] = parts
     end
   end
 
@@ -421,7 +423,9 @@ defmodule Lemieux.Providers.ReqLLMContextTest do
             %{"type" => "text", "text" => "hello"}
           ],
           "tool_calls" => [%{"id" => "call-1", "name" => "read", "arguments" => %{}}],
-          "reasoning_details" => [%{"text" => "glm thought", "provider" => "zai"}]
+          "reasoning_details" => [
+            %{"text" => "glm thought", "provider" => "zai", "signature" => "foreign-sig"}
+          ]
         })
 
       request = Request.new("anthropic:claude-haiku-4-5", entries: [entry, question])
@@ -553,12 +557,12 @@ defmodule Lemieux.Providers.ReqLLMContextTest do
       })
     end
 
-    defp shot(id, name \\ "browser") do
+    defp shot(id, name \\ "browser", data \\ @png) do
       Entry.new(:tool_result, %{
         "call_id" => id,
         "name" => name,
         "output" => "[image: image/png]",
-        "attachments" => [Attachment.new(:image, "image/png", @png, path: id)]
+        "attachments" => [Attachment.new(:image, "image/png", data, path: id)]
       })
     end
 
@@ -586,7 +590,7 @@ defmodule Lemieux.Providers.ReqLLMContextTest do
           ]
         }),
         shot("t1"),
-        shot("t2"),
+        shot("t2", "browser", @png <> "second"),
         Entry.new(:user, %{"text" => "which one is right?"})
       ]
 
@@ -602,7 +606,7 @@ defmodule Lemieux.Providers.ReqLLMContextTest do
                %ContentPart{type: :text, text: "[attached by the browser call above (t1)]"},
                %ContentPart{type: :image, data: @png},
                %ContentPart{type: :text, text: "[attached by the browser call above (t2)]"},
-               %ContentPart{type: :image, data: @png}
+               %ContentPart{type: :image, data: @png <> "second"}
              ] = follow_up
     end
 

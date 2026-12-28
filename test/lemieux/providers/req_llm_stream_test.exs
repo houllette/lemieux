@@ -3,6 +3,8 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
   # request carries, and what a stream that ends badly becomes. No network.
   use ExUnit.Case, async: true
 
+  import LemieuxTest.HTTPFixture, only: [openai_sse: 1, openai_sse: 2]
+
   alias Lemieux.{Entry, Provider, Request}
   alias Lemieux.Extensions.Planning
   alias Lemieux.Provider.Error, as: ProviderError
@@ -72,9 +74,14 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
     end
 
     test "large parallel waves keep the prior checkpoint without splitting tool results" do
-      for {n, text, prior?} <- [{9, "working", false}, {10, nil, true}, {10, "working", true}] do
+      for {n, texts, prior?} <- [
+            {9, ["working"], false},
+            {9, ["first", "second"], true},
+            {10, [], true},
+            {10, ["working"], true}
+          ] do
         calls = for id <- 1..n, do: %{"id" => "call-#{id}", "name" => "read", "arguments" => %{}}
-        parts = if text, do: [%{"type" => "text", "text" => text}], else: []
+        parts = for text <- texts, do: %{"type" => "text", "text" => text}
         answer = Entry.new(:assistant, %{"content" => parts, "tool_calls" => calls})
 
         results =
@@ -128,11 +135,7 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
       request = claude_request(model: "azure:claude-sonnet-4-5", entries: entries)
       owner = self()
 
-      provider =
-        anthropic(owner, 200, sse(complete_answer("ok")),
-          api_key_provider: :azure,
-          deployment: "fixture"
-        )
+      provider = azure_claude(owner)
 
       assert :ok = Provider.run(provider, request, &send(owner, &1))
       assert_receive {:wire, body}
@@ -171,11 +174,7 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
     test "Azure supports static controls and an explicit history marker" do
       owner = self()
 
-      provider =
-        anthropic(owner, 200, sse(complete_answer("ok")),
-          api_key_provider: :azure,
-          deployment: "fixture"
-        )
+      provider = azure_claude(owner)
 
       request = claude_request(model: "azure:claude-sonnet-4-5")
       assert :ok = Provider.run(provider, request, &send(owner, &1))
@@ -192,9 +191,8 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
       assert_receive {:usage, usage}
       assert usage["pricing"]["status"] == "priced"
 
-      assert_in_delta usage["total_cost"],
-                      (usage["input_tokens"] + usage["output_tokens"] * 5) / 1_000_000,
-                      1.0e-10
+      assert %{"input_tokens" => 12, "output_tokens" => 4} = usage
+      assert_in_delta usage["total_cost"], (12 + 4 * 5) / 1_000_000, 1.0e-10
     end
 
     test "a stream derives confirmed endpoint pricing facts with an empty explicit context" do
@@ -208,11 +206,8 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
       assert :ok = Provider.run(provider, request, &send(owner, &1))
       assert_receive {:usage, usage}
       assert usage["pricing"]["status"] == "priced"
-      assert is_number(usage["total_cost"])
-
-      assert_in_delta usage["total_cost"],
-                      (usage["input_tokens"] + usage["output_tokens"] * 5) / 1_000_000,
-                      1.0e-10
+      assert %{"input_tokens" => 12, "output_tokens" => 4} = usage
+      assert_in_delta usage["total_cost"], (12 + 4 * 5) / 1_000_000, 1.0e-10
 
       assert Lemieux.Usage.cost_usd(usage) == usage["total_cost"]
     end
@@ -284,16 +279,7 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
       model = "anthropic:claude-sonnet-5"
       {:ok, %{cost: rates}} = ReqLLM.model(model)
 
-      start =
-        put_in(message_start()["message"]["usage"], %{
-          "input_tokens" => 12,
-          "cache_read_input_tokens" => 500,
-          "cache_creation_input_tokens" => 100,
-          "output_tokens" => 1
-        })
-
-      [_start | rest] = complete_answer("Cached.")
-      provider = anthropic(owner, 200, sse([start | rest]))
+      provider = cached_answer(owner)
 
       assert :ok = Provider.run(provider, claude_request(model: model), &send(owner, &1))
       assert_receive {:usage, usage}
@@ -337,16 +323,7 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
     test "cache reads and writes reach the usage contract" do
       owner = self()
 
-      start =
-        put_in(message_start()["message"]["usage"], %{
-          "input_tokens" => 12,
-          "cache_read_input_tokens" => 500,
-          "cache_creation_input_tokens" => 100,
-          "output_tokens" => 1
-        })
-
-      [_start | rest] = complete_answer("Cached.")
-      provider = anthropic(owner, 200, sse([start | rest]))
+      provider = cached_answer(owner)
 
       assert :ok = Provider.run(provider, claude_request(), &send(owner, &1))
       assert_receive {:usage, usage}
@@ -426,6 +403,10 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
       assert :ok = Provider.run(codex(owner, body.(9_000)), next, &send(owner, &1))
       assert_receive {:wire, second}
       assert_receive {:usage, warm}
+      assert first["prompt_cache_key"] =~ ~r/^lemieux-[0-9a-f]{32}$/
+      assert first["instructions"] == "Stable instructions."
+      assert [%{"name" => "fixture_tool"}] = first["tools"]
+      assert [%{"role" => "user"}] = first["input"]
       assert first["prompt_cache_key"] == second["prompt_cache_key"]
       assert Enum.any?(second["input"], &(&1["role"] == "assistant"))
       assert first["instructions"] == second["instructions"]
@@ -447,10 +428,11 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
       assert key =~ ~r/^lemieux-[0-9a-f]{32}$/
       refute key =~ "01SESSIONA"
 
-      assert :ok = Provider.run(openai(owner, 200, answer()), first, &send(owner, &1))
+      same_session = session_request("01SESSIONA")
+      assert :ok = Provider.run(openai(owner, 200, answer()), same_session, &send(owner, &1))
       assert_receive {:wire, %{"prompt_cache_key" => ^key}}
 
-      other = session_request("01SESSIONB")
+      other = put_in(first.context.agent_id, "01SESSIONB")
       assert :ok = Provider.run(openai(owner, 200, answer()), other, &send(owner, &1))
       assert_receive {:wire, %{"prompt_cache_key" => other_key}}
       refute other_key == key
@@ -729,6 +711,26 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
     )
   end
 
+  defp azure_claude(owner) do
+    anthropic(owner, 200, sse(complete_answer("ok")),
+      api_key_provider: :azure,
+      deployment: "fixture"
+    )
+  end
+
+  defp cached_answer(owner) do
+    start =
+      put_in(message_start()["message"]["usage"], %{
+        "input_tokens" => 12,
+        "cache_read_input_tokens" => 500,
+        "cache_creation_input_tokens" => 100,
+        "output_tokens" => 1
+      })
+
+    [_start | rest] = complete_answer("Cached.")
+    anthropic(owner, 200, sse([start | rest]))
+  end
+
   defp anthropic(owner, status, body, overrides \\ []) do
     url = serve(owner, status, body)
 
@@ -767,30 +769,17 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
   end
 
   defp serve(owner, status, body) do
-    {url, listener, server} =
-      HTTPFixture.server(fn _path, _headers, request_body, socket ->
-        send(owner, {:wire, JSON.decode!(request_body)})
+    HTTPFixture.url(fn _path, _headers, request_body, socket ->
+      send(owner, {:wire, JSON.decode!(request_body)})
 
-        content_type = if status == 200, do: "text/event-stream", else: "application/json"
+      content_type = if status == 200, do: "text/event-stream", else: "application/json"
 
-        :ok =
-          :gen_tcp.send(socket, [
-            "HTTP/1.1 #{status} OK\r\n",
-            "content-type: #{content_type}\r\n",
-            "content-length: #{byte_size(body)}\r\n",
-            "connection: close\r\n\r\n",
-            body
-          ])
-
-        :sent
-      end)
-
-    on_exit(fn ->
-      Process.exit(server, :kill)
-      :gen_tcp.close(listener)
+      HTTPFixture.send_response!(socket, %{
+        status: status,
+        headers: [{"content-type", content_type}],
+        body: body
+      })
     end)
-
-    url
   end
 
   defp sse(events) do
@@ -846,11 +835,4 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
   end
 
   defp text_choice(text, finish), do: %{index: 0, delta: %{content: text}, finish_reason: finish}
-
-  # `tail` is what ends the stream: `[DONE]` by default, a raw event (an error)
-  # instead, or nothing at all.
-  defp openai_sse(chunks, tail \\ "[DONE]") do
-    body = Enum.map_join(chunks, "", &("data: " <> JSON.encode!(&1) <> "\n\n"))
-    if tail, do: body <> "data: " <> tail <> "\n\n", else: body
-  end
 end

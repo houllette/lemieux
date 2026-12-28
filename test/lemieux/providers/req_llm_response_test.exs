@@ -357,28 +357,25 @@ defmodule Lemieux.Providers.ReqLLMResponseTest do
     {response_id, overrides} = Keyword.pop(overrides, :fixture_response_id, "gateway-1")
     {surface, overrides} = Keyword.pop(overrides, :fixture_surface, :chat)
 
-    {url, listener, server} =
-      HTTPFixture.server(fn path, headers, request_body, socket ->
+    url =
+      HTTPFixture.url(fn path, headers, request_body, socket ->
         send(owner, {:path, path})
         send(owner, {:wire, headers, JSON.decode!(request_body)})
 
-        :ok =
-          :gen_tcp.send(socket, [
-            "HTTP/1.1 #{status} OK\r\n",
-            "content-type: #{if status == 200, do: "text/event-stream", else: "application/json"}\r\n",
-            "content-length: #{byte_size(body)}\r\n",
-            "x-ixway-request-id: #{response_id}\r\nx-ixway-resolved-model: served-model\r\nset-cookie: private-cookie\r\n",
-            "retry-after: 17\r\nconnection: close\r\n\r\n",
-            body
-          ])
+        content_type = if status == 200, do: "text/event-stream", else: "application/json"
 
-        :sent
+        HTTPFixture.send_response!(socket, %{
+          status: status,
+          headers: [
+            {"content-type", content_type},
+            {"x-ixway-request-id", response_id},
+            {"x-ixway-resolved-model", "served-model"},
+            {"set-cookie", "private-cookie"},
+            {"retry-after", "17"}
+          ],
+          body: body
+        })
       end)
-
-    on_exit(fn ->
-      Process.exit(server, :kill)
-      :gen_tcp.close(listener)
-    end)
 
     options = [
       api_key: "fixture-key",
@@ -419,7 +416,7 @@ defmodule Lemieux.Providers.ReqLLMResponseTest do
       }
     ]
 
-    Enum.map_join(events, "", &("data: " <> JSON.encode!(&1) <> "\n\n"))
+    HTTPFixture.openai_sse(events, nil)
   end
 
   defp success_body(text \\ ~s({"label":"test"})) do
@@ -432,8 +429,7 @@ defmodule Lemieux.Providers.ReqLLMResponseTest do
       }
     ]
 
-    Enum.map_join(chunks, "", &("data: " <> JSON.encode!(&1) <> "\n\n")) <>
-      "data: [DONE]\n\n"
+    HTTPFixture.openai_sse(chunks)
   end
 
   defp cut_off_tool_body do
@@ -450,7 +446,7 @@ defmodule Lemieux.Providers.ReqLLMResponseTest do
       }
     ]
 
-    Enum.map_join(chunks, "", &("data: " <> JSON.encode!(&1) <> "\n\n")) <> "data: [DONE]\n\n"
+    HTTPFixture.openai_sse(chunks)
   end
 
   defp structured_tool_body(arguments) do
@@ -480,6 +476,6 @@ defmodule Lemieux.Providers.ReqLLMResponseTest do
       }
     ]
 
-    Enum.map_join(chunks, "", &("data: " <> JSON.encode!(&1) <> "\n\n")) <> "data: [DONE]\n\n"
+    HTTPFixture.openai_sse(chunks)
   end
 end

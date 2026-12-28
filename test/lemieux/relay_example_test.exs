@@ -91,19 +91,14 @@ defmodule Lemieux.RelayExampleTest do
        %{tmp_dir: dir} do
     parent = self()
 
-    {endpoint, listener, server} =
-      HTTPFixture.server(
+    endpoint =
+      HTTPFixture.url(
         fn path, headers, body, _socket ->
           send(parent, {:relayed, path, headers["authorization"], JSON.decode!(body)["model"]})
           %{status: 200, headers: [{"content-type", "text/event-stream"}], body: @sse}
         end,
         requests: 2
       )
-
-    on_exit(fn ->
-      Process.exit(server, :kill)
-      :gen_tcp.close(listener)
-    end)
 
     config = config(dir, endpoint)
 

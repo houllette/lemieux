@@ -13,6 +13,7 @@ defmodule Lemieux.IxwayTest do
   alias Lemieux.Providers.ReqLLM, as: Adapter
   alias Lemieux.Request
   alias Lemieux.Store.JSONL
+  alias LemieuxTest.HTTPFixture
 
   test "gateway credentials and endpoints are private runtime state" do
     connection = Ixway.new(endpoint: "https://gateway.example/", api_key: "private-key")
@@ -96,8 +97,8 @@ defmodule Lemieux.IxwayTest do
     end
 
     test "a streamed HTTP 503 from a deployed gateway retains the actual quota reset" do
-      {endpoint, listener, server} =
-        LemieuxTest.HTTPFixture.server(fn _headers, _body, _socket ->
+      endpoint =
+        HTTPFixture.url(fn _headers, _body, _socket ->
           %{
             status: 503,
             headers: [{"content-type", "application/json"}, {"retry-after", "3600"}],
@@ -107,11 +108,6 @@ defmodule Lemieux.IxwayTest do
               })
           }
         end)
-
-      on_exit(fn ->
-        Process.exit(server, :kill)
-        :gen_tcp.close(listener)
-      end)
 
       provider = Ixway.provider(%{connection() | endpoint: endpoint}, max_retries: 0)
       request = Request.new("ixway:team/coding")
@@ -144,16 +140,7 @@ defmodule Lemieux.IxwayTest do
   end
 
   test "fast modes come from the route catalogue and reach the gateway wire" do
-    parent = self()
-
-    config =
-      stream_fixture(parent, [
-        %{
-          "choices" => [
-            %{"index" => 0, "delta" => %{"content" => "ok"}, "finish_reason" => "stop"}
-          ]
-        }
-      ])
+    config = completion("ok")
 
     config = %{
       config
@@ -373,13 +360,7 @@ defmodule Lemieux.IxwayTest do
       discovery_server(fn request ->
         send(parent, {:discovery, request.path, request.headers})
 
-        case request.path do
-          "/.well-known/ixway" ->
-            {200, %{"product" => "ixway", "ingress_dialects" => %{"openai_chat" => %{}}}}
-
-          "/v1/models" ->
-            {200, %{"data" => connection().models, "ixway_client" => connection().client_policy}}
-        end
+        discovery_reply(request)
       end)
 
     assert {:ok, discovered} =
@@ -421,13 +402,7 @@ defmodule Lemieux.IxwayTest do
       discovery_server(fn request ->
         send(parent, {:prefetch_request, request.path})
 
-        case request.path do
-          "/.well-known/ixway" ->
-            {200, %{"product" => "ixway", "ingress_dialects" => %{"openai_chat" => %{}}}}
-
-          "/v1/models" ->
-            {200, %{"data" => connection().models, "ixway_client" => connection().client_policy}}
-        end
+        discovery_reply(request)
       end)
 
     provider =
@@ -475,8 +450,8 @@ defmodule Lemieux.IxwayTest do
   test "streaming uses the gateway key, tool constraints, correlation and disclosed route" do
     parent = self()
 
-    {endpoint, listener, server} =
-      LemieuxTest.HTTPFixture.server(fn headers, body, socket ->
+    endpoint =
+      HTTPFixture.url(fn headers, body, socket ->
         send(parent, {:inference, headers, JSON.decode!(body)})
 
         events = [
@@ -493,25 +468,19 @@ defmodule Lemieux.IxwayTest do
           }
         ]
 
-        body =
-          Enum.map_join(events, "", &("data: " <> JSON.encode!(&1) <> "\n\n")) <>
-            "data: [DONE]\n\n"
+        body = HTTPFixture.openai_sse(events)
 
-        :ok =
-          :gen_tcp.send(socket, [
-            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nx-ixway-resolved-model: resolved-model\r\nx-ixway-decision-id: decision-1\r\nx-ixway-key: never-record\r\ncontent-length: ",
-            Integer.to_string(byte_size(body)),
-            "\r\nconnection: close\r\n\r\n",
-            body
-          ])
-
-        :sent
+        HTTPFixture.send_response!(socket, %{
+          status: 200,
+          headers: [
+            {"content-type", "text/event-stream"},
+            {"x-ixway-resolved-model", "resolved-model"},
+            {"x-ixway-decision-id", "decision-1"},
+            {"x-ixway-key", "never-record"}
+          ],
+          body: body
+        })
       end)
-
-    on_exit(fn ->
-      Process.exit(server, :kill)
-      :gen_tcp.close(listener)
-    end)
 
     config = %{
       connection()
@@ -658,14 +627,7 @@ defmodule Lemieux.IxwayTest do
     end
 
     test "another OpenAI-compatible route without the callback receives no automatic key" do
-      config =
-        stream_fixture(self(), [
-          %{
-            "choices" => [
-              %{"index" => 0, "delta" => %{"content" => "hello"}, "finish_reason" => "stop"}
-            ]
-          }
-        ])
+      config = completion("hello")
 
       route =
         {LemieuxTest.StaticRoute,
@@ -688,14 +650,7 @@ defmodule Lemieux.IxwayTest do
   end
 
   defp cache_body(request, options \\ []) do
-    config =
-      stream_fixture(self(), [
-        %{
-          "choices" => [
-            %{"index" => 0, "delta" => %{"content" => "hello"}, "finish_reason" => "stop"}
-          ]
-        }
-      ])
+    config = completion("hello")
 
     assert :ok =
              Provider.run(Ixway.provider(config, [max_retries: 0] ++ options), request, fn _ ->
@@ -710,16 +665,7 @@ defmodule Lemieux.IxwayTest do
   test "startup resolves the default and resume retains the model with a fresh connection", %{
     tmp_dir: tmp_dir
   } do
-    endpoint =
-      discovery_server(fn request ->
-        case request.path do
-          "/.well-known/ixway" ->
-            {200, %{"product" => "ixway", "ingress_dialects" => %{"openai_chat" => %{}}}}
-
-          "/v1/models" ->
-            {200, %{"data" => connection().models, "ixway_client" => connection().client_policy}}
-        end
-      end)
+    endpoint = discovery_server(&discovery_reply/1)
 
     provider = Ixway.provider(endpoint: endpoint, api_key: "private-key")
     {:ok, options} = Options.parse(["--model", "ixway:@default"])
@@ -905,82 +851,53 @@ defmodule Lemieux.IxwayTest do
              Ixway.provider(connection())
   end
 
-  defp stream_fixture(parent, events) do
-    {endpoint, listener, server} =
-      LemieuxTest.HTTPFixture.server(fn _headers, body, _socket ->
-        send(parent, {:wire, JSON.decode!(body)})
+  defp completion(text) do
+    parent = self()
 
-        body =
-          Enum.map_join(events, "", &("data: " <> JSON.encode!(&1) <> "\n\n")) <>
-            "data: [DONE]\n\n"
-
-        %{status: 200, headers: [{"content-type", "text/event-stream"}], body: body}
-      end)
-
-    on_exit(fn ->
-      Process.exit(server, :kill)
-      :gen_tcp.close(listener)
-    end)
+    endpoint =
+      HTTPFixture.chat_completion(
+        fn _path, _headers, body ->
+          send(parent, {:wire, JSON.decode!(body)})
+        end,
+        text
+      )
 
     %{connection() | endpoint: endpoint}
   end
 
+  defp stream_fixture(parent, events) do
+    endpoint =
+      HTTPFixture.url(fn _headers, body, _socket ->
+        send(parent, {:wire, JSON.decode!(body)})
+
+        body = HTTPFixture.openai_sse(events)
+
+        %{status: 200, headers: [{"content-type", "text/event-stream"}], body: body}
+      end)
+
+    %{connection() | endpoint: endpoint}
+  end
+
+  defp discovery_reply(%{path: "/.well-known/ixway"}) do
+    {200, %{"product" => "ixway", "ingress_dialects" => %{"openai_chat" => %{}}}}
+  end
+
+  defp discovery_reply(%{path: "/v1/models"}) do
+    {200, %{"data" => connection().models, "ixway_client" => connection().client_policy}}
+  end
+
   defp discovery_server(handler) do
-    {:ok, listener} =
-      :gen_tcp.listen(0, [:binary, active: false, packet: :raw, ip: {127, 0, 0, 1}])
-
-    {:ok, port} = :inet.port(listener)
-    server = spawn(fn -> accept_discovery(listener, handler) end)
-
-    on_exit(fn ->
-      Process.exit(server, :kill)
-      :gen_tcp.close(listener)
-    end)
-
-    "http://127.0.0.1:#{port}"
-  end
-
-  defp accept_discovery(listener, handler) do
-    case :gen_tcp.accept(listener, 10_000) do
-      {:ok, socket} ->
-        head = read_head(socket, "")
-        [line | headers] = String.split(head, "\r\n", trim: true)
-        [_method, path, _version] = String.split(line, " ")
-
-        headers =
-          Map.new(headers, fn header ->
-            [key, value] = String.split(header, ":", parts: 2)
-            {String.downcase(key), String.trim(value)}
-          end)
-
+    HTTPFixture.url(
+      fn path, headers, _body, _socket ->
         {status, data} = handler.(%{path: path, headers: headers})
-        body = JSON.encode!(data)
 
-        :gen_tcp.send(socket, [
-          "HTTP/1.1 ",
-          Integer.to_string(status),
-          " OK\r\ncontent-type: application/json\r\nlocation: https://must-not-contact.example\r\ncontent-length: ",
-          Integer.to_string(byte_size(body)),
-          "\r\nconnection: close\r\n\r\n",
-          body
-        ])
-
-        :gen_tcp.close(socket)
-        accept_discovery(listener, handler)
-
-      {:error, _} ->
-        :ok
-    end
-  end
-
-  defp read_head(socket, bytes) do
-    case String.split(bytes, "\r\n\r\n", parts: 2) do
-      [head, _rest] ->
-        head
-
-      [_] ->
-        {:ok, more} = :gen_tcp.recv(socket, 0, 5_000)
-        read_head(socket, bytes <> more)
-    end
+        %{
+          status: status,
+          headers: [{"location", "https://must-not-contact.example"}],
+          body: JSON.encode!(data)
+        }
+      end,
+      requests: 5
+    )
   end
 end

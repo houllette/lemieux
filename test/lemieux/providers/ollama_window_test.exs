@@ -16,31 +16,23 @@ defmodule Lemieux.Providers.OllamaWindowTest do
   defp daemon(routes, requests \\ 1) do
     parent = self()
 
-    {url, listener, server} =
-      HTTPFixture.server(
-        fn path, _headers, body, _socket ->
-          send(parent, {:asked, path, body})
+    HTTPFixture.url(
+      fn path, _headers, body, _socket ->
+        send(parent, {:asked, path, body})
 
-          case Map.fetch(routes, path) do
-            {:ok, {status, {:raw, raw}}} ->
-              %{status: status, headers: [], body: raw}
+        case Map.fetch(routes, path) do
+          {:ok, {status, {:raw, raw}}} ->
+            %{status: status, headers: [], body: raw}
 
-            {:ok, {status, payload}} ->
-              %{status: status, headers: [], body: JSON.encode!(payload)}
+          {:ok, {status, payload}} ->
+            %{status: status, headers: [], body: JSON.encode!(payload)}
 
-            :error ->
-              %{status: 404, headers: [], body: ~s({"error":"not found"})}
-          end
-        end,
-        requests: requests
-      )
-
-    on_exit(fn ->
-      Process.exit(server, :kill)
-      :gen_tcp.close(listener)
-    end)
-
-    url
+          :error ->
+            %{status: 404, headers: [], body: ~s({"error":"not found"})}
+        end
+      end,
+      requests: requests
+    )
   end
 
   defp ps(models), do: {200, %{"models" => models}}
@@ -130,7 +122,7 @@ defmodule Lemieux.Providers.OllamaWindowTest do
 
   describe "window/2" do
     test "prefers what is loaded" do
-      url = daemon(%{"/api/ps" => ps([loaded("gemma4:12b", 32_768)])})
+      url = daemon(%{"/api/ps" => ps([loaded("gemma4:12b", 32_768)])}, 2)
 
       assert OllamaWindow.window(url, "gemma4:12b") == 32_768
       refute_received {:asked, "/api/show", _body}
