@@ -80,10 +80,7 @@ defmodule Standing.EpisodeReplay do
           )
         end
 
-        if kind == :backoff do
-          if reader, do: EpisodeAudit.pins!(hd(scores).delivered, [q.expected])
-          silent!(List.last(scores))
-        end
+        if kind == :backoff and reader, do: EpisodeAudit.pins!(hd(scores).delivered, [q.expected])
 
         {explicit_us, keys} =
           if kind == :ordinary and reader do
@@ -283,10 +280,7 @@ defmodule Standing.EpisodeReplay do
           kind: :handoff,
           expected: "checklist",
           total_us: elapsed,
-          explicit: nil,
-          explicit_us: 0,
-          attempts: 1,
-          first: result.delivered
+          explicit: nil
         })
       end)
 

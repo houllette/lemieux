@@ -93,7 +93,9 @@ byte for byte); the candidate is `Builder.profile/1` piped through
 
 Set `LMX_MODEL=zai_coding_plan:glm-5.3`, `LMX_ROUTER=direct`,
 `LEMIEUX_EXTENSION_BASE`, `BUILDER_CONFIRMATION_DIR` and
-`BUILDER_AUTHORING_ITERATIONS`, then freeze before anything runs:
+`BUILDER_AUTHORING_ITERATIONS`. In the new confirmation directory, record
+the actual authoring start time as an ISO 8601 timestamp with a UTC offset
+in `authoring-started.txt`. Freeze the plan before opening the workbench.
 
     mix run bench/confirmation_freeze.exs
     mix lemieux.extension.workbench bench/confirmation.exs
@@ -103,6 +105,13 @@ every bench and input digest, the sample, budget, runtime, grader digest,
 predeclared decision rule and authoring cost). The workbench configuration
 refuses to open unless that plan matches the files it loads, and refuses an
 Ixway-routed provider because only the direct Z.AI connection is authorized.
+
+The freeze now includes the shared `bench/campaign.exs` helper. If your
+plan predates that change or any frozen inputs have changed, keep the old
+directory and its evidence intact. Point `BUILDER_CONFIRMATION_DIR` at a
+fresh directory, record the authoring start time there and run the freeze
+command above to seal a new snapshot.
+
 The grader compiles the native-tool cases offline against the checkout's
 `_build/dev` ebin directories, so compile the base checkout first. Once
 dispatched, these eight cases are exposed development material; they cannot

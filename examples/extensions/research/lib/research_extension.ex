@@ -62,7 +62,7 @@ defmodule ResearchExtension do
       "claims" => json_data(Map.get(result, :claims)),
       "fetched" => Enum.map(result.fetched, &fetched/1),
       "skipped" => Enum.map(result.skipped, &skipped/1),
-      "discovery" => discovery(result.discovery)
+      "discovery" => json_data(result.discovery)
     })
   end
 
@@ -76,7 +76,7 @@ defmodule ResearchExtension do
       "claims" => json_data(Map.get(partial, :claims)),
       "fetched" => Enum.map(partial.fetched, &fetched/1),
       "skipped" => Enum.map(partial.skipped, &skipped/1),
-      "discovery" => discovery(partial.discovery)
+      "discovery" => json_data(partial.discovery)
     })
   end
 
@@ -87,9 +87,6 @@ defmodule ResearchExtension do
 
   # Pipeline evidence uses atoms for Elixir callers; Agent observations are
   # recursively JSON data, so the same nested evidence needs string keys.
-  defp discovery(nil), do: nil
-  defp discovery(value), do: value |> JSON.encode!() |> JSON.decode!()
-
   defp json_data(nil), do: nil
   defp json_data(value), do: value |> JSON.encode!() |> JSON.decode!()
 end

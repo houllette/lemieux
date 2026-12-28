@@ -167,6 +167,19 @@ defmodule Lemieux.Memory.EpisodeReportTest do
     end
   end
 
+  test "a tool outcome cannot earn credit as a user decision" do
+    %{events: events} = EpisodeCorpus.build(:validation, 12)
+    repair = Enum.find(events, &(&1.key == "repair"))
+    assert %{kind: :outcome, entry: %{type: :tool_result}} = repair
+
+    # Keep the excerpt, source identifiers and digest exact, even if the event was mislabelled.
+    for source <- [repair, %{repair | kind: :decision}] do
+      assert_raise RuntimeError, ~r/fabricated source citation/, fn ->
+        EpisodeAudit.verify!([decision(repair)], [source])
+      end
+    end
+  end
+
   defp decision(event) do
     %{
       "kind" => "decision",

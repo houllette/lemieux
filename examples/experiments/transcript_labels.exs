@@ -11,19 +11,16 @@
 #     LMX_LABELS_DIGEST_ONLY=1 mix run examples/experiments/transcript_labels.exs
 #     mix run examples/experiments/transcript_labels.exs --allow-live
 #
-# docs/subagents.md ("Evaluation gate") asks, before the A/B, for
-# 100 anonymized task transcripts labelled with blinded agreement on whether
-# they contain at least two independent read-only investigation branches;
-# the original assumption was that at least 25% do. This script is that
-# labelling.
+# The original study targeted 100 anonymized task transcripts to test whether
+# at least 25% contained two independent read-only investigation branches.
 #
 # Three stages, all deterministic apart from the model calls:
 #
 #   1. Selection. Real interactive `lmx` sessions from ~/.lmx/sessions are
 #      preferred: a session qualifies when it has at least one user message,
-#      at least three tool calls, and is not a delegated child (a child is
-#      named by a `subagent_spawn` or `subagent_result` entry in a sibling
-#      transcript, or names itself in its own result envelope). When fewer
+#      at least three tool calls and no delegation marker. A child's origin
+#      is recorded before its first prompt. Result envelopes and the parent's
+#      spawn record identify older delegated sessions too. When fewer
 #      than 100 qualify, the rest come from the benchmark session
 #      directories under tmp/experiments and tmp/discovery, most recent
 #      first by the timestamp of their first entry.
@@ -106,11 +103,7 @@ File.mkdir_p!(output_dir)
 
 read_transcript = fn path ->
   store = JSONL.new(Path.dirname(path))
-
-  case Store.read(store, Path.basename(path, ".jsonl")) do
-    {:ok, entries} -> {:ok, entries}
-    {:error, reason} -> {:error, reason}
-  end
+  Store.read(store, Path.basename(path, ".jsonl"))
 end
 
 tool_calls_of = fn entries ->
@@ -120,10 +113,8 @@ tool_calls_of = fn entries ->
   end)
 end
 
-# Every child id a directory's transcripts name, in either direction: the
-# parent's spawn and result envelopes, and the child's own copy of its
-# envelope. A child that died before taking its envelope is still named by
-# the parent's spawn, which is what `Transcript.delegated?/2` alone misses.
+# A legacy child may have no origin marker or result if interrupted. Check
+# the parent's spawn and result entries as well.
 children_named = fn transcripts ->
   transcripts
   |> Enum.flat_map(fn {_path, entries} ->
@@ -185,7 +176,6 @@ benchmark_paths =
   |> Enum.map(&Path.expand/1)
   |> Enum.reject(&String.starts_with?(&1, output_dir <> "/"))
   |> Enum.uniq()
-  |> Enum.sort()
 
 {benchmark_transcripts, benchmark_unreadable} = load_dir.(benchmark_paths)
 
@@ -221,12 +211,9 @@ IO.puts(
 # Anonymization
 # ---------------------------------------------------------------------------
 
-# Order matters: URLs and emails are redacted before paths so the path rule
-# never sees the inside of a URL, and key-shaped tokens go last so a token
-# that also looked like a path segment has already been replaced. The last
-# pattern is deliberately broad — any 32+ character opaque token — because
-# a labeller gains nothing from a digest, ULID or hash, and a missed key is
-# the failure that matters.
+# Redact URLs, emails and key-shaped tokens before scanning for paths.
+# The last rule also removes opaque tokens of 32 or more characters.
+# A digest, ULID or hash tells a labeller little and could conceal a key.
 redactions = [
   {~r{https?://[^\s"'`<>)\]]+}, "<redacted>"},
   {~r/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/, "<redacted>"},
@@ -256,24 +243,21 @@ path_pattern = ~r{(?<![\w./~-])/[\w.@%+~-]+(?:/[\w.@%+~-]*)*}
 anonymize = fn text, paths ->
   text = redact.(text)
 
-  {rewritten, paths} =
-    Regex.scan(path_pattern, text)
-    |> List.flatten()
-    |> Enum.reduce({text, paths}, fn path, {acc, paths} ->
-      {label, paths} =
-        case Map.fetch(paths, path) do
-          {:ok, label} ->
-            {label, paths}
+  Regex.scan(path_pattern, text)
+  |> List.flatten()
+  |> Enum.reduce({text, paths}, fn path, {acc, paths} ->
+    {label, paths} =
+      case Map.fetch(paths, path) do
+        {:ok, label} ->
+          {label, paths}
 
-          :error ->
-            label = "<path-#{map_size(paths) + 1}>"
-            {label, Map.put(paths, path, label)}
-        end
+        :error ->
+          label = "<path-#{map_size(paths) + 1}>"
+          {label, Map.put(paths, path, label)}
+      end
 
-      {String.replace(acc, path, label), paths}
-    end)
-
-  {rewritten, paths}
+    {String.replace(acc, path, label), paths}
+  end)
 end
 
 one_line = fn text ->
@@ -666,11 +650,6 @@ stats = fn rows ->
   a_true = Enum.count(a_parsed, &(verdict.(&1["labels"][model_a]) == true))
   b_true = Enum.count(b_parsed, &(verdict.(&1["labels"][model_b]) == true))
 
-  agree =
-    Enum.count(both, fn row ->
-      verdict.(row["labels"][model_a]) == verdict.(row["labels"][model_b])
-    end)
-
   both_true =
     Enum.count(both, fn row ->
       verdict.(row["labels"][model_a]) == true and verdict.(row["labels"][model_b]) == true
@@ -681,6 +660,7 @@ stats = fn rows ->
       verdict.(row["labels"][model_a]) == false and verdict.(row["labels"][model_b]) == false
     end)
 
+  agree = both_true + both_false
   m = length(both)
 
   kappa =
@@ -778,20 +758,18 @@ report = """
 # Transcript labelling: independent read-only investigation branches
 
 Generated by `examples/experiments/transcript_labels.exs` on #{Date.utc_today()}.
-Fulfils the pre-A/B labelling step in `docs/subagents.md`
-("Evaluation gate"): label 100 anonymized task transcripts with blinded
-agreement on independent investigations, against the original assumption
-that at least 25% contain two independent read-only branches.
+The original target was 100 anonymized transcripts. The hypothesis was that
+at least 25% contain two independent read-only investigation branches.
 
 ## Selection
 
 A transcript qualifies when it has at least one user message, at least three
-tool calls, and is not a delegated child (named by a `subagent_spawn` or
-`subagent_result` entry in a sibling transcript, or naming itself in its own
-result envelope). Real interactive `lmx` sessions from `~/.lmx/sessions` are
-taken first; the remainder is filled from the benchmark session directories
-under `tmp/experiments` and `tmp/discovery`, most recent first by the
-timestamp of each transcript's first entry.
+tool calls and no indication that it is a delegated child. A child records
+its origin before the first prompt. We also check result envelopes and parent
+spawn records for older children. We take interactive sessions from `~/.lmx/sessions`
+first, then fill the remaining slots from benchmark sessions under `tmp/experiments`
+and `tmp/discovery`, most recent first by the timestamp of each transcript's
+first entry.
 
 | source | selected | qualifying | readable | unreadable | distinct prompt sets |
 | --- | --- | --- | --- | --- | --- |

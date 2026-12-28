@@ -14,7 +14,7 @@ if rest != [] or invalid != [] or options[:execute] != true,
 
 :ok = Mix.Tasks.Lmx.Browser.load_env(options[:env_file])
 
-for file <- ["system_one.ex", "discovery.ex", "pipeline.ex"],
+for file <- ["system_one.ex", "retrieval.ex", "discovery.ex", "pipeline.ex"],
     do: Code.require_file("../research/lib/research_extension/" <> file)
 
 alias Lemieux.CLI.{Config, Options, Runtime}

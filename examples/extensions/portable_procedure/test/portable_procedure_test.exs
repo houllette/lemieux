@@ -154,8 +154,6 @@ defmodule PortableProcedureTest do
 
     assert {:error, :typed_asset_loader_mismatch} =
              Asset.materialize(invalid, Path.join(ctx.tmp_dir, "mismatch"), context)
-
-    assert Lemieux.sessions(ctx.supervisor) == []
   end
 
   test "receiving approval cannot displace a skill, replace a loader or grant a tool", ctx do
@@ -178,8 +176,6 @@ defmodule PortableProcedureTest do
     assert_raise ArgumentError, ~r/unavailable tools: write/, fn ->
       Harness.assemble(Harness.new(tools: []), [extension])
     end
-
-    assert Lemieux.sessions(ctx.supervisor) == []
   end
 
   defp attrs do

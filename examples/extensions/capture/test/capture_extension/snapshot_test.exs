@@ -69,13 +69,13 @@ defmodule CaptureExtension.SnapshotTest do
   end
 
   test "stops copying once the total budget is spent, keeping what fit", context do
-    File.write!(Path.join(context.source, "zz-last.txt"), String.duplicate("q", 50))
+    File.write!(Path.join(context.source, "zz-last.txt"), String.duplicate("q", 14))
 
     assert {:ok, summary} =
              Snapshot.copy(context.source, context.destination, max_total_bytes: 20)
 
     # Walk order is sorted: README.md (6) fits, lib/nested/a.ex (1) fits,
-    # zz-last.txt (50) does not.
+    # zz-last.txt (14) does not.
     assert File.exists?(Path.join(context.destination, "README.md"))
     refute File.exists?(Path.join(context.destination, "zz-last.txt"))
     assert [%{"path" => "zz-last.txt", "reason" => "over_budget"}] = summary["skipped"]
@@ -100,7 +100,6 @@ defmodule CaptureExtension.SnapshotTest do
     drafts = Path.join(context.source, ".lmx/drafts")
     File.mkdir_p!(Path.join(drafts, "case_old/fixture"))
     File.write!(Path.join(drafts, "case_old/fixture/x"), "x")
-    File.mkdir_p!(Path.join(context.source, ".lmx"))
     File.write!(Path.join(context.source, ".lmx/harness.json"), "{}")
 
     assert {:ok, summary} = Snapshot.copy(context.source, context.destination, exclude: [drafts])

@@ -41,10 +41,10 @@ defmodule CaptureExtension.Signals do
   @doc "Detects signals over `entries`, verification failure first, then corrections in order."
   @spec detect(entries :: [Entry.t()], config :: Config.t()) :: [t()]
   def detect(entries, %Config{} = config) when is_list(entries) do
-    state = %{calls: %{}, verifications: [], assistant?: false, corrections: []}
+    state = %{calls: %{}, last_verification: nil, assistant?: false, corrections: []}
     final = Enum.reduce(entries, state, &observe(&1, &2, config))
 
-    verification(final.verifications) ++ Enum.reverse(final.corrections)
+    verification(final.last_verification) ++ Enum.reverse(final.corrections)
   end
 
   defp observe(%Entry{type: :assistant, id: id, payload: payload}, state, config) do
@@ -81,7 +81,7 @@ defmodule CaptureExtension.Signals do
         anchor_entry_id: id
       }
 
-      %{state | verifications: [result | state.verifications]}
+      %{state | last_verification: result}
     else
       _not_a_verification_exit -> state
     end
@@ -90,7 +90,7 @@ defmodule CaptureExtension.Signals do
   defp observe(%Entry{type: :user, id: id, payload: %{"text" => text}}, state, config)
        when is_binary(text) do
     with true <- state.assistant?,
-         {:ok, pattern} <- correction_pattern(text, config) do
+         {:ok, pattern} <- match(config.correction_regexes, text) do
       correction = %{
         kind: :correction,
         pattern: pattern,
@@ -126,30 +126,15 @@ defmodule CaptureExtension.Signals do
 
   defp verification_call(_call, _config), do: :skip
 
-  defp correction_pattern(text, config), do: match(config.correction_regexes, text)
-
   defp match(regexes, text) do
     Enum.find_value(regexes, :error, fn {pattern, regex} ->
       if Regex.match?(regex, text), do: {:ok, pattern}
     end)
   end
 
-  # `verifications` is newest first; only its head can be the last matching
-  # result, and only a non-zero exit there is a signal.
-  defp verification([%{exit_status: status} = last | _earlier]) when status != 0 do
-    [
-      %{
-        kind: :verification_failure,
-        pattern: last.pattern,
-        entry_ids: last.entry_ids,
-        anchor_entry_id: last.anchor_entry_id,
-        command: last.command,
-        exit_status: status,
-        call_id: last.call_id,
-        text: nil
-      }
-    ]
+  defp verification(%{exit_status: status} = last) when status != 0 do
+    [Map.merge(last, %{kind: :verification_failure, text: nil})]
   end
 
-  defp verification(_verifications), do: []
+  defp verification(_other), do: []
 end

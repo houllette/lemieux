@@ -16,8 +16,15 @@ defmodule Standing.EpisodeReport do
     {opts, []} =
       OptionParser.parse!(args, strict: [output: :string, compact: :boolean, compare: :boolean])
 
+    command("episode-report-", opts, &run/2)
+  end
+
+  @doc "Build and emit one offline report using a private, temporary workspace."
+  @spec command(prefix :: String.t(), opts :: keyword(), build :: (Path.t(), keyword() -> map())) ::
+          :ok
+  def command(prefix, opts, build) do
     dir = Lemieux.Extensions.Workspace.Containment.real_path(System.tmp_dir!())
-    root = Path.join(dir, "episode-report-" <> Lemieux.ID.generate())
+    root = Path.join(dir, prefix <> Lemieux.ID.generate())
     File.mkdir!(root)
     File.chmod!(root, 0o700)
     # The command owns this VM. A scripted timeout exercises backoff
@@ -26,7 +33,7 @@ defmodule Standing.EpisodeReport do
     Logger.configure(level: :error)
 
     try do
-      report = run(root, opts)
+      report = build.(root, opts)
       json = if opts[:compact], do: compact(report), else: JSON.encode!(report) <> "\n"
       if path = opts[:output], do: File.write!(path, json), else: IO.write(json)
     after

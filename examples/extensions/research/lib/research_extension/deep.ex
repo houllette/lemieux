@@ -18,8 +18,9 @@ defmodule ResearchExtension.Deep do
   """
 
   alias Lemieux.Agent.Session
-  alias Lemieux.Tools
   alias Lemieux.Tools.WebSearch
+  alias ResearchExtension.Pipeline
+  alias ResearchExtension.Retrieval
 
   @max_facts 6
   @max_searches 3
@@ -80,9 +81,9 @@ defmodule ResearchExtension.Deep do
          {:ok, state} <- search_and_fetch(state, plan.initial_query, min(config.top_k, 4), config),
          {:ok, state} <- compose(question, state, config),
          {:ok, state} <- fill_gaps(question, state, config) do
-      case gaps(state) do
+      case missing_facts(state) do
         [] -> {:ok, complete(state)}
-        missing -> {:error, {:incomplete_evidence, missing}, partial(state)}
+        missing -> {:error, {:incomplete_evidence, Enum.map(missing, & &1.id)}, partial(state)}
       end
     else
       {:error, reason, state} -> {:error, reason, partial(state)}
@@ -162,37 +163,27 @@ defmodule ResearchExtension.Deep do
   defp valid_query?(_), do: false
 
   defp search_and_fetch(state, query, slots, config) do
-    cond do
-      MapSet.member?(state.search_queries, query) ->
-        {:ok, state}
+    if state.search_count >= @max_searches or state.fetch_count >= @max_fetches do
+      {:ok, state}
+    else
+      count = min(max(slots, 1), 6)
+      tool = WebSearch.new(backend: config.search, max_results: 6)
+      id = "research-search-#{state.search_count + 1}"
+      arguments = %{"query" => query, "max_results" => count}
 
-      state.search_count >= @max_searches or state.fetch_count >= @max_fetches ->
-        {:ok, state}
+      state = %{
+        state
+        | search_count: state.search_count + 1,
+          search_queries: MapSet.put(state.search_queries, query)
+      }
 
-      true ->
-        count = min(max(slots, 1), 6)
-        tool = WebSearch.new(backend: config.search, max_results: 6)
-        id = "research-search-#{state.search_count + 1}"
+      case Retrieval.call(tool, id, arguments, config) do
+        %{error?: false, structured_content: %{"results" => rows}} ->
+          {:ok, fetch_rows(state, rows, slots, config)}
 
-        call = %{
-          id: id,
-          name: "web_search",
-          arguments: %{"query" => query, "max_results" => count}
-        }
-
-        state = %{
-          state
-          | search_count: state.search_count + 1,
-            search_queries: MapSet.put(state.search_queries, query)
-        }
-
-        case Tools.run([tool], config.hooks, call, context(config, id)) do
-          %{error?: false, structured_content: %{"results" => rows}} ->
-            {:ok, fetch_rows(state, rows, slots, config)}
-
-          %{output: message} ->
-            {:error, {:search, message}, state}
-        end
+        %{output: message} ->
+          {:error, {:search, message}, state}
+      end
     end
   end
 
@@ -216,19 +207,11 @@ defmodule ResearchExtension.Deep do
     else
       id = "research-fetch-#{state.fetch_count + 1}"
       tool = %{config.fetch | max_body_bytes: min(config.fetch.max_body_bytes, remaining)}
-      call = %{id: id, name: "web_fetch", arguments: %{"url" => url}}
       state = %{state | fetch_count: state.fetch_count + 1}
 
-      case Tools.run([tool], config.hooks, call, context(config, id)) do
-        %{error?: false, output: text, structured_content: %{"bytes" => bytes} = content} ->
-          page = %{
-            url: url,
-            final_url: content["url"],
-            bytes: bytes,
-            truncated?: content["truncated"] == true,
-            text: text
-          }
-
+      case Retrieval.call(tool, id, %{"url" => url}, config) do
+        %{error?: false, output: _, structured_content: %{"bytes" => bytes}} = receipt ->
+          page = Retrieval.page(url, receipt)
           %{state | fetched: state.fetched ++ [page], used: state.used + bytes}
 
         %{output: message} ->
@@ -330,17 +313,11 @@ defmodule ResearchExtension.Deep do
 
   defp normalize(text), do: text |> String.replace(~r/\s+/u, " ") |> String.trim()
 
-  defp gaps(state) do
-    state.plan.facts
-    |> Enum.reject(&is_map(state.checks[&1.id]))
-    |> Enum.map(& &1.id)
-  end
+  defp missing_facts(state), do: Enum.reject(state.plan.facts, &is_map(state.checks[&1.id]))
 
   defp fill_gaps(question, state, config) do
-    missing = MapSet.new(gaps(state))
-
-    state.plan.facts
-    |> Enum.filter(&MapSet.member?(missing, &1.id))
+    state
+    |> missing_facts()
     |> Enum.uniq_by(& &1.query)
     |> Enum.reject(&MapSet.member?(state.search_queries, &1.query))
     |> Enum.take(@max_searches - state.search_count)
@@ -397,15 +374,6 @@ defmodule ResearchExtension.Deep do
     }
   end
 
-  defp context(config, id) do
-    %{
-      cwd: config.cwd,
-      session_id: "research-pipeline",
-      call_id: id,
-      tool_output_bytes: config.fetch.max_text_chars * 4 + 8_192
-    }
-  end
-
   defp model_request(prompt, schema, config) do
     options =
       config.session
@@ -421,7 +389,7 @@ defmodule ResearchExtension.Deep do
   end
 
   defp model_value({:ok, %{"status" => "completed", "answer" => raw} = session}) do
-    case raw |> String.trim() |> strip_fence() |> JSON.decode() do
+    case raw |> String.trim() |> Pipeline.strip_fence() |> JSON.decode() do
       {:ok, value} when is_map(value) -> {:ok, value, session}
       _ -> {:error, :invalid_json}
     end
@@ -431,10 +399,4 @@ defmodule ResearchExtension.Deep do
   defp model_value({:error, reason, _observation}), do: {:error, reason}
   defp model_value({:error, reason}), do: {:error, reason}
   defp model_value(_), do: {:error, :invalid_model_response}
-
-  defp strip_fence("```" <> rest) do
-    rest |> String.replace(~r/\A[a-z]*\n/, "") |> String.replace(~r/\n?```\z/, "")
-  end
-
-  defp strip_fence(raw), do: raw
 end

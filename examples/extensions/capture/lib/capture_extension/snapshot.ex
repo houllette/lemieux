@@ -216,8 +216,7 @@ defmodule CaptureExtension.Snapshot do
     end
   end
 
-  # Permission bits only: a fixture that lost its executable bit would make a
-  # `sh tests/run.sh` verifier pass for the wrong reason, or fail for one.
+  # Keep the execute bits for verifiers invoked directly, such as ./tests/run.sh.
   defp chmod(path, target, mode) do
     case File.chmod(target, band(mode, 0o777)) do
       :ok -> :ok

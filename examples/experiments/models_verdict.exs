@@ -2,12 +2,9 @@
 #
 #     mix run examples/experiments/models_verdict.exs tmp/experiments/models/<run>/report.json
 #
-# `mix lemieux.extension.eval` prints pass counts per arm. The comparison a
-# model portfolio is for also needs spend, and spend is the half that is often
-# unknown: a quota subscription and every gateway route report no price, so
-# `Lemieux.Benchmark.Budget` counts those runs rather than treating an unknown
-# as zero. A table that silently printed $0.00 for an unpriced arm would make
-# the cheapest-looking model the one nobody can price.
+# Compare pass counts with spend. Lemieux.Benchmark.Runner records runs
+# without a price under execution.unknown_cost_runs. Counting those as zero
+# would make an unpriced quota plan or gateway route look cheapest.
 
 [path] = System.argv()
 report = path |> File.read!() |> JSON.decode!()

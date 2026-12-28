@@ -1,9 +1,7 @@
 # Diagnostic only: compare full 600-char/75-word queries against adapter-capped
 # leading/balanced queries. The runtime backend/tool caps are unchanged.
 Code.require_file("live_setup.exs", __DIR__)
-alias Lemieux.CLI.Config
-config = ResearchBench.LiveSetup.config()
-key = System.get_env("BRAVE_SEARCH_API_KEY") || Config.web_search_api_key(config, "brave")
+key = ResearchBench.LiveSetup.brave_key()
 corpus = "bench/v5-corpus.json" |> File.read!() |> JSON.decode!()
 
 rows =

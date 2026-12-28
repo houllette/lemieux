@@ -46,8 +46,13 @@ defmodule VerifierExtension.CheckTest do
 
     assert String.starts_with?(output, "line 0\n")
     assert String.ends_with?(output, "END\n")
-    assert output =~ ~r/\.\.\. \[\d+ bytes omitted\] \.\.\./
-    assert byte_size(output) < 2_200
+    source = Enum.map_join(0..2999, "", &"line #{&1}\n") <> "END\n"
+    omitted = byte_size(source) - 2_000
+
+    assert output ==
+             binary_part(source, 0, 1_000) <>
+               "\n... [#{omitted} bytes omitted] ...\n" <>
+               binary_part(source, byte_size(source) - 1_000, 1_000)
   end
 
   test "an environment output limit and a transport failure are named", %{tmp_dir: dir} do
@@ -68,17 +73,15 @@ defmodule VerifierExtension.CheckTest do
   test "invalid bytes are replaced so the record stays JSON-encodable", %{tmp_dir: dir} do
     env = {Replay, [{:data, <<"ok", 255, "\n">>}, {:exit_status, 0}]}
     assert %{"output" => output} = Check.run("x", dir, environment: env)
-    assert String.valid?(output)
-    assert JSON.encode!(output) =~ "ok"
+    assert JSON.decode!(JSON.encode!(output)) == "ok\uFFFD\n"
   end
 
   test "excerpts keep the tail, starting on a line boundary" do
     output = Enum.map_join(1..50, "", &"line #{&1}\n")
     excerpt = Check.excerpt(output, 60)
-    assert String.starts_with?(excerpt, "... [")
-    assert String.contains?(excerpt, "bytes omitted] ...\nline ")
-    assert String.ends_with?(excerpt, "line 50\n")
-    assert byte_size(excerpt) < 120
+    tail = Enum.map_join(44..50, "", &"line #{&1}\n")
+    omitted = byte_size(output) - byte_size(tail)
+    assert excerpt == "... [#{omitted} bytes omitted] ...\n" <> tail
     assert Check.excerpt("short\n", 60) == "short\n"
   end
 end

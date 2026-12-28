@@ -11,53 +11,22 @@
 
 Code.require_file("live_setup.exs", __DIR__)
 
-alias Lemieux.CLI.Config
 alias Lemieux.Extensions.Web.Brave
 alias Lemieux.Tools.WebFetch
-alias Lemieux.Tools.WebSearch
 alias ResearchBench.LiveSetup
 
 config = LiveSetup.config()
-brave_key = System.get_env("BRAVE_SEARCH_API_KEY") || Config.web_search_api_key(config, "brave")
+brave_key = LiveSetup.brave_key!(config, "bench/deep-live.exs needs a Brave key")
 
-unless is_binary(brave_key) and brave_key != "",
-  do: raise("bench/deep-live.exs needs a Brave key")
-
-%{model: model, effort: effort, provider: provider} =
+selection =
   LiveSetup.model(config, receive_timeout: :infinity, stream_idle_timeout: :timer.minutes(5))
 
 brave = Brave.new(api_key: brave_key)
 fetch = WebFetch.new(max_body_bytes: 524_288, max_text_chars: 20_000)
 
-base = fn ->
-  [
-    provider: provider,
-    model: model,
-    sessions_dir: Path.join(System.tmp_dir!(), "research-extension-deep-live-sessions"),
-    session_options: [max_turns: 1, max_requests: 1, reasoning_effort: effort]
-  ]
-end
+base = fn -> LiveSetup.session(selection, "research-extension-deep-live-sessions") end
 
 iterative = fn ->
-  counts = :atomics.new(2, [])
-
-  bounded = fn call, _context ->
-    case call.name do
-      "web_search" ->
-        if :atomics.add_get(counts, 1, 1) <= 3,
-          do: :allow,
-          else: {:deny, "Research search limit reached (3)"}
-
-      "web_fetch" ->
-        if :atomics.add_get(counts, 2, 1) <= 8,
-          do: :allow,
-          else: {:deny, "Research page limit reached (8)"}
-
-      _other ->
-        {:deny, "Only web_search and web_fetch are available in this benchmark"}
-    end
-  end
-
   system = """
   Answer the user's multi-part research question using current primary sources.
   Break it into focused web_search queries; use official domains where possible.
@@ -69,16 +38,13 @@ iterative = fn ->
   identify the unsupported part instead of guessing.
   """
 
-  base.()
-  |> Keyword.update!(:session_options, fn options ->
-    Keyword.merge(options,
-      max_turns: 6,
-      max_requests: 6,
-      system: system,
-      hooks: [before_tool_call: bounded],
-      tools: [WebSearch.new(backend: {Brave, brave}, max_results: 6), fetch]
-    )
-  end)
+  LiveSetup.iterative(
+    base.(),
+    brave,
+    fetch,
+    system,
+    "Only web_search and web_fetch are available in this benchmark"
+  )
 end
 
 [

@@ -1,12 +1,12 @@
 defmodule CaptureExtensionTest do
   use ExUnit.Case, async: true
 
+  import CaptureExtension.TranscriptFixtures
   import ExUnit.CaptureIO
 
   alias CaptureExtension.Config
   alias CaptureExtension.Draft
   alias Lemieux.Benchmark.Corpus.Promote
-  alias Lemieux.Entry
   alias Lemieux.Feedback.Store, as: FeedbackStore
   alias Lemieux.Feedback.Store.JSONL, as: FeedbackJSONL
   alias Lemieux.Providers.Scripted
@@ -48,10 +48,7 @@ defmodule CaptureExtensionTest do
   describe "a failing verification" do
     test "produces one mechanical draft whose verifier is the failing command", context do
       entries = [user("make value 2"), bash_call("c1", "mix test"), bash_result("c1", 1)]
-      :ok = Store.append(context.store, context.session_id, entries)
-
-      assert {:ok, %Draft{} = draft} =
-               CaptureExtension.capture(context.session_id, context.workspace, context.config)
+      assert {:ok, %Draft{} = draft} = capture(context, entries)
 
       assert draft.class == :mechanical
       assert draft.path == Path.join(context.drafts, draft.id)
@@ -87,11 +84,7 @@ defmodule CaptureExtensionTest do
     end
 
     test "records the snapshot beside the draft, including what it skipped", context do
-      entries = [user("go"), bash_call("c1", "mix test"), bash_result("c1", 1)]
-      :ok = Store.append(context.store, context.session_id, entries)
-
-      assert {:ok, draft} =
-               CaptureExtension.capture(context.session_id, context.workspace, context.config)
+      draft = capture_failure!(context)
 
       capture = read_json(Path.join(draft.path, "capture.json"))
       assert capture["class"] == "mechanical"
@@ -119,10 +112,7 @@ defmodule CaptureExtensionTest do
         bash_result("c2", 0)
       ]
 
-      :ok = Store.append(context.store, context.session_id, entries)
-
-      assert {:ok, nil} =
-               CaptureExtension.capture(context.session_id, context.workspace, context.config)
+      assert {:ok, nil} = capture(context, entries)
 
       refute File.exists?(context.drafts)
       assert {:ok, []} = FeedbackStore.list_feedback(context.config.feedback_store)
@@ -130,11 +120,7 @@ defmodule CaptureExtensionTest do
 
     test "bounds the fixture and records a file that was too large", context do
       File.write!(Path.join(context.workspace, "dump.bin"), String.duplicate("d", 2 * 1_048_576))
-      entries = [user("go"), bash_call("c1", "mix test"), bash_result("c1", 1)]
-      :ok = Store.append(context.store, context.session_id, entries)
-
-      assert {:ok, draft} =
-               CaptureExtension.capture(context.session_id, context.workspace, context.config)
+      draft = capture_failure!(context)
 
       refute File.exists?(Path.join([draft.path, "fixture", "dump.bin"]))
       assert File.exists?(Path.join([draft.path, "fixture", "README.md"]))
@@ -149,11 +135,7 @@ defmodule CaptureExtensionTest do
     test "does not copy the drafts directory into its own fixture", context do
       File.mkdir_p!(Path.join(context.drafts, "case_old/fixture"))
       File.write!(Path.join(context.drafts, "case_old/fixture/x"), "x")
-      entries = [user("go"), bash_call("c1", "mix test"), bash_result("c1", 1)]
-      :ok = Store.append(context.store, context.session_id, entries)
-
-      assert {:ok, draft} =
-               CaptureExtension.capture(context.session_id, context.workspace, context.config)
+      draft = capture_failure!(context)
 
       refute File.exists?(Path.join([draft.path, "fixture", ".lmx", "drafts"]))
 
@@ -167,11 +149,7 @@ defmodule CaptureExtensionTest do
       File.mkdir_p!(Path.join(context.workspace, "config"))
       File.write!(Path.join(context.workspace, "config/prod.secret.exs"), "import Config\n")
       File.write!(Path.join(context.workspace, "lib/server.pem"), "-----BEGIN-----\n")
-      entries = [user("go"), bash_call("c1", "mix test"), bash_result("c1", 1)]
-      :ok = Store.append(context.store, context.session_id, entries)
-
-      assert {:ok, draft} =
-               CaptureExtension.capture(context.session_id, context.workspace, context.config)
+      draft = capture_failure!(context)
 
       fixture = Path.join(draft.path, "fixture")
       assert File.read!(Path.join(fixture, ".env.example")) == "OPENAI_API_KEY=\n"
@@ -193,11 +171,7 @@ defmodule CaptureExtensionTest do
   describe "the drafts directory" do
     test "ignores everything in it, so a workspace copy is never staged by git add",
          context do
-      entries = [user("go"), bash_call("c1", "mix test"), bash_result("c1", 1)]
-      :ok = Store.append(context.store, context.session_id, entries)
-
-      assert {:ok, _draft} =
-               CaptureExtension.capture(context.session_id, context.workspace, context.config)
+      capture_failure!(context)
 
       assert File.read!(Path.join(context.drafts, ".gitignore")) == "*\n"
     end
@@ -205,11 +179,7 @@ defmodule CaptureExtensionTest do
     test "keeps a .gitignore the person already wrote", context do
       File.mkdir_p!(context.drafts)
       File.write!(Path.join(context.drafts, ".gitignore"), "case_*/fixture/\n")
-      entries = [user("go"), bash_call("c1", "mix test"), bash_result("c1", 1)]
-      :ok = Store.append(context.store, context.session_id, entries)
-
-      assert {:ok, _draft} =
-               CaptureExtension.capture(context.session_id, context.workspace, context.config)
+      capture_failure!(context)
 
       assert File.read!(Path.join(context.drafts, ".gitignore")) == "case_*/fixture/\n"
     end
@@ -218,10 +188,7 @@ defmodule CaptureExtensionTest do
   describe "a correction" do
     test "produces a needs-review draft that promote cannot take as it is", context do
       entries = [user("rename the flag"), assistant("renamed"), user("No, that's the wrong flag")]
-      :ok = Store.append(context.store, context.session_id, entries)
-
-      assert {:ok, %Draft{class: :needs_review} = draft} =
-               CaptureExtension.capture(context.session_id, context.workspace, context.config)
+      assert {:ok, %Draft{class: :needs_review} = draft} = capture(context, entries)
 
       record = read_json(Path.join(draft.path, "draft.json"))
       assert record["needs_review"] == true
@@ -265,10 +232,7 @@ defmodule CaptureExtensionTest do
         bash_result("c1", 2)
       ]
 
-      :ok = Store.append(context.store, context.session_id, entries)
-
-      assert {:ok, %Draft{class: :mechanical} = draft} =
-               CaptureExtension.capture(context.session_id, context.workspace, context.config)
+      assert {:ok, %Draft{class: :mechanical} = draft} = capture(context, entries)
 
       assert {:ok, feedback} =
                FeedbackStore.latest(context.config.feedback_store, draft.feedback_id)
@@ -280,10 +244,7 @@ defmodule CaptureExtensionTest do
 
   test "a clean session writes nothing at all", context do
     entries = [user("go"), bash_call("c1", "mix test"), bash_result("c1", 0), assistant("done")]
-    :ok = Store.append(context.store, context.session_id, entries)
-
-    assert {:ok, nil} =
-             CaptureExtension.capture(context.session_id, context.workspace, context.config)
+    assert {:ok, nil} = capture(context, entries)
 
     refute File.exists?(context.drafts)
     refute File.exists?(context.config.feedback_dir)
@@ -296,9 +257,7 @@ defmodule CaptureExtensionTest do
   test "creates a nested drafts directory on demand", context do
     {:ok, config} = Config.new(Keyword.merge(config_opts(context), drafts_dir: "var/lmx/drafts"))
     entries = [user("go"), bash_call("c1", "pytest"), bash_result("c1", 1)]
-    :ok = Store.append(context.store, context.session_id, entries)
-
-    assert {:ok, draft} = CaptureExtension.capture(context.session_id, context.workspace, config)
+    assert {:ok, draft} = capture(%{context | config: config}, entries)
     assert draft.path == Path.join([context.workspace, "var/lmx/drafts", draft.id])
     assert File.dir?(Path.join(draft.path, "fixture"))
   end
@@ -307,9 +266,7 @@ defmodule CaptureExtensionTest do
     drafts = Path.join(context.tmp_dir, "elsewhere")
     {:ok, config} = Config.new(Keyword.merge(config_opts(context), drafts_dir: drafts))
     entries = [user("go"), bash_call("c1", "cargo test"), bash_result("c1", 101)]
-    :ok = Store.append(context.store, context.session_id, entries)
-
-    assert {:ok, draft} = CaptureExtension.capture(context.session_id, context.workspace, config)
+    assert {:ok, draft} = capture(%{context | config: config}, entries)
     assert draft.path == Path.join(drafts, draft.id)
   end
 
@@ -411,29 +368,16 @@ defmodule CaptureExtensionTest do
 
   defp read_json(path), do: path |> File.read!() |> JSON.decode!()
 
-  # The drafts in the drafts directory, without the `.gitignore` beside them.
   defp drafts(context), do: context.drafts |> File.ls!() |> Enum.reject(&(&1 == ".gitignore"))
 
-  defp user(text), do: Entry.new(:user, %{"text" => text})
-
-  defp assistant(text),
-    do: Entry.new(:assistant, %{"content" => [%{"type" => "text", "text" => text}]})
-
-  defp bash_call(id, command) do
-    Entry.new(:assistant, %{
-      "content" => [],
-      "tool_calls" => [%{"id" => id, "name" => "bash", "arguments" => %{"command" => command}}]
-    })
+  defp capture_failure!(context) do
+    entries = [user("go"), bash_call("c1", "mix test"), bash_result("c1", 1)]
+    assert {:ok, %Draft{} = draft} = capture(context, entries)
+    draft
   end
 
-  defp bash_result(id, exit_status) do
-    Entry.new(:tool_result, %{
-      "call_id" => id,
-      "name" => "bash",
-      "arguments" => %{},
-      "output" => "[exit status #{exit_status}]",
-      "error" => false,
-      "structured_content" => %{"status" => "exited", "exit_status" => exit_status}
-    })
+  defp capture(context, entries) do
+    :ok = Store.append(context.store, context.session_id, entries)
+    CaptureExtension.capture(context.session_id, context.workspace, context.config)
   end
 end

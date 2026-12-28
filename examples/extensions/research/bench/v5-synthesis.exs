@@ -16,23 +16,13 @@ inputs = "tmp/research-v5-synthesis-inputs.json" |> File.read!() |> JSON.decode!
 corpus = "bench/v5-corpus.json" |> File.read!() |> JSON.decode!()
 tasks = Map.new(corpus["tasks"], &{&1["id"], &1})
 
-schema = %{
-  "type" => "object",
-  "properties" => %{
-    "answer" => %{"type" => "string"},
-    "citations" => %{"type" => "array", "items" => %{"type" => "string"}}
-  },
-  "required" => ["answer", "citations"],
-  "additionalProperties" => false
-}
-
 session_options = [
   max_turns: 1,
   max_requests: 1,
   reasoning_effort: effort,
   tools: [],
   system: "Answer strictly from the supplied sources. Return JSON only.",
-  output_schema: schema
+  output_schema: Pipeline.output_schema()
 ]
 
 records =

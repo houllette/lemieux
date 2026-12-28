@@ -10,30 +10,18 @@
 
 Code.require_file("live_setup.exs", __DIR__)
 
-alias Lemieux.CLI.Config
 alias Lemieux.Extensions.Web.Brave
 alias Lemieux.Tools.WebFetch
 alias ResearchBench.LiveSetup
 
 config = LiveSetup.config()
-brave_key = System.get_env("BRAVE_SEARCH_API_KEY") || Config.web_search_api_key(config, "brave")
+brave_key = LiveSetup.brave_key!(config, "bench/live.exs needs a Brave key")
 
-unless is_binary(brave_key) and brave_key != "", do: raise("bench/live.exs needs a Brave key")
-
-%{model: model, effort: effort, provider: provider} =
+selection =
   LiveSetup.model(config, receive_timeout: :infinity, stream_idle_timeout: :timer.minutes(5))
 
 brave = Brave.new(api_key: brave_key)
-sessions_dir = Path.join(System.tmp_dir!(), "research-extension-live-sessions")
-
-base = fn ->
-  [
-    provider: provider,
-    model: model,
-    sessions_dir: sessions_dir,
-    session_options: [max_turns: 1, max_requests: 1, reasoning_effort: effort]
-  ]
-end
+base = fn -> LiveSetup.session(selection, "research-extension-live-sessions") end
 
 [
   suite: "bench/live-manifest.json",

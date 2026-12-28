@@ -89,8 +89,8 @@ defmodule LemieuxPlanningExample.PlanOrder do
   @spec run(args :: map(), context :: Lemieux.Tool.context()) ::
           {:ok, String.t()} | {:error, String.t()}
   def run(%{"steps" => [_ | _] = steps}, _context) when length(steps) <= @max_steps do
-    with {:ok, graph} <- graph(steps, [], MapSet.new()),
-         :ok <- known(graph),
+    with {:ok, graph, ids} <- graph(steps, [], MapSet.new()),
+         :ok <- known(graph, ids),
          {:ok, order} <- order(graph, [], MapSet.new()) do
       {:ok, order |> Enum.with_index(1) |> Enum.map_join("\n", fn {id, n} -> "#{n}. #{id}" end)}
     end
@@ -108,7 +108,7 @@ defmodule LemieuxPlanningExample.PlanOrder do
   def parallel_safe?, do: true
 
   # `graph` is `[{id, after}]` in the order given.
-  defp graph([], graph, _seen), do: {:ok, Enum.reverse(graph)}
+  defp graph([], graph, seen), do: {:ok, Enum.reverse(graph), seen}
 
   defp graph([%{"id" => id} = step | rest], graph, seen) when is_binary(id) and id != "" do
     after_ids = Map.get(step, "after", [])
@@ -128,16 +128,10 @@ defmodule LemieuxPlanningExample.PlanOrder do
   defp graph([_step | _rest], _graph, _seen),
     do: {:error, "every step needs a non-empty string id"}
 
-  defp known(graph) do
-    ids = MapSet.new(graph, &elem(&1, 0))
-
+  defp known(graph, ids) do
     Enum.find_value(graph, :ok, fn {id, after_ids} ->
-      case Enum.reject(after_ids, &MapSet.member?(ids, &1)) do
-        [] ->
-          nil
-
-        [missing | _] ->
-          {:error, "step #{inspect(id)} is after #{inspect(missing)}, which is not a step"}
+      if missing = Enum.find(after_ids, &(not MapSet.member?(ids, &1))) do
+        {:error, "step #{inspect(id)} is after #{inspect(missing)}, which is not a step"}
       end
     end)
   end

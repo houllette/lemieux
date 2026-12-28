@@ -1,7 +1,10 @@
 defmodule ResearchExtension.DiscoveryTest do
   use ExUnit.Case, async: true
+  import ResearchExtension.ProviderFixtures
+
   alias Lemieux.Providers.Scripted
   alias Lemieux.Tools.WebFetch
+  alias Lemieux.WebSearch.Backends.Scripted, as: ScriptedSearch
   alias ResearchExtension.{FixtureServer, Pipeline, Search.Static}
   @moduletag :tmp_dir
 
@@ -69,14 +72,7 @@ defmodule ResearchExtension.DiscoveryTest do
     classify = fn request ->
       send(owner, {:choice, request})
 
-      url =
-        case length(request["state"]["sources"]) do
-          0 -> base <> "/index.html"
-          1 -> base <> "/guide.html"
-          _ -> "STOP"
-        end
-
-      choice(request, url)
+      linked_choice(request, base)
     end
 
     assert {:ok, result} =
@@ -108,25 +104,20 @@ defmodule ResearchExtension.DiscoveryTest do
            )
   end
 
-  test "an invented choice fails without fetching or synthesizing", %{opts: opts} do
-    classify = fn _ ->
-      {:ok,
-       %{
-         "answers" => %{
-           "next" => %{
-             "choice" => "https://made-up.example",
-             "confidence" => 1.0,
-             "probabilities" => %{}
-           }
-         }
-       }}
+  test "an invented choice or invalid distribution fails before fetching or synthesizing",
+       %{base: base, opts: opts} do
+    for {field, invalid} <- [{"choice", "https://made-up.example"}, {"probabilities", %{}}] do
+      classify = fn request ->
+        {:ok, answer} = choice(request, base <> "/index.html")
+        {:ok, put_in(answer, ["answers", "next", field], invalid)}
+      end
+
+      assert {:error, {:discovery, "invalid_choice"}, partial} =
+               Pipeline.run("Tidepool", opts ++ [discovery: [classify: classify]])
+
+      assert partial.fetched == []
+      assert Scripted.requests(opts[:session][:provider]) == []
     end
-
-    assert {:error, {:discovery, "invalid_choice"}, partial} =
-             Pipeline.run("Tidepool", opts ++ [discovery: [classify: classify]])
-
-    assert partial.fetched == []
-    assert Scripted.requests(opts[:session][:provider]) == []
   end
 
   test "the default hosted adapter selects linked sources and returns JSON agent evidence", %{
@@ -134,16 +125,7 @@ defmodule ResearchExtension.DiscoveryTest do
     opts: opts
   } do
     request = fn wire_opts ->
-      question = wire_opts[:json]
-
-      url =
-        case length(question["state"]["sources"]) do
-          0 -> base <> "/index.html"
-          1 -> base <> "/guide.html"
-          _ -> "STOP"
-        end
-
-      {:ok, answer} = choice(question, url)
+      {:ok, answer} = linked_choice(wire_opts[:json], base)
       {:ok, %Req.Response{status: 200, body: answer}}
     end
 
@@ -184,20 +166,9 @@ defmodule ResearchExtension.DiscoveryTest do
     refute_receive :classified
   end
 
-  test "attempts share the fetch byte budget", %{
-    base: base,
-    opts: opts
-  } do
-    owner = self()
-
-    classify = fn request ->
-      send(owner, {:request, request})
-
-      choice(
-        request,
-        if(request["state"]["sources"] == [], do: base <> "/index.html", else: "STOP")
-      )
-    end
+  test "attempts share the fetch byte budget", %{base: base, opts: opts} do
+    File.write!(Path.join(opts[:cwd], "index.html"), String.duplicate("x", 2_048))
+    classify = index_then_stop(base)
 
     assert {:error, {:unfetched_citation, _}, partial} =
              Pipeline.run(
@@ -205,23 +176,14 @@ defmodule ResearchExtension.DiscoveryTest do
                opts ++ [max_total_bytes: 1024, discovery: [classify: classify, max_depth: 0]]
              )
 
-    assert Enum.sum(Enum.map(partial.fetched, & &1.bytes)) <= 1024
+    assert [%{bytes: 1_024, truncated?: true}] = partial.fetched
     assert_receive {:request, _}
     refute_receive {:request, _}
     assert partial.discovery.stop_reason == "byte_budget"
   end
 
   test "depth zero does not offer linked pages", %{base: base, opts: opts} do
-    owner = self()
-
-    classify = fn request ->
-      send(owner, {:request, request})
-
-      choice(
-        request,
-        if(request["state"]["sources"] == [], do: base <> "/index.html", else: "STOP")
-      )
-    end
+    classify = index_then_stop(base)
 
     assert {:error, {:unfetched_citation, _}, partial} =
              Pipeline.run("Tidepool", opts ++ [discovery: [classify: classify, max_depth: 0]])
@@ -289,6 +251,9 @@ defmodule ResearchExtension.DiscoveryTest do
   end
 
   test "bad discovery configuration fails before search or synthesis", %{opts: opts} do
+    backend = ScriptedSearch.new([{:ok, [], %{}}])
+    opts = Keyword.put(opts, :search, {ScriptedSearch, backend})
+
     for bad <- [
           [classify: nil],
           [classify: fn _ -> :unused end, max_depth: 4],
@@ -297,7 +262,29 @@ defmodule ResearchExtension.DiscoveryTest do
       assert_raise ArgumentError, fn -> Pipeline.run("Tidepool", opts ++ [discovery: bad]) end
     end
 
+    assert ScriptedSearch.requests(backend) == []
     assert Scripted.requests(opts[:session][:provider]) == []
+  end
+
+  defp index_then_stop(base) do
+    owner = self()
+
+    fn request ->
+      send(owner, {:request, request})
+      url = if request["state"]["sources"] == [], do: base <> "/index.html", else: "STOP"
+      choice(request, url)
+    end
+  end
+
+  defp linked_choice(request, base) do
+    url =
+      case length(request["state"]["sources"]) do
+        0 -> base <> "/index.html"
+        1 -> base <> "/guide.html"
+        _ -> "STOP"
+      end
+
+    choice(request, url)
   end
 
   # The offered sources: every description but STOP's is a candidate's
@@ -335,15 +322,4 @@ defmodule ResearchExtension.DiscoveryTest do
        "usage" => %{"input_tokens" => 1}
      }}
   end
-
-  defp typesafe(key),
-    do: %{
-      name: "typesafe",
-      type: :typesafe,
-      base_url: "https://api.typesafe.ai",
-      api_key: key,
-      api_key_header: nil,
-      headers: %{},
-      model: nil
-    }
 end

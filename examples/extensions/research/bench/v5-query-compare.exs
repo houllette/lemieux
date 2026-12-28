@@ -1,12 +1,10 @@
 # Paired retrieval-only follow-up. Leading rows come from the frozen preflight.
 Code.require_file("live_setup.exs", __DIR__)
 
-alias Lemieux.CLI.Config
 alias Lemieux.Extensions.Web.Brave
 alias ResearchExtension.Pipeline
 
-config = ResearchBench.LiveSetup.config()
-key = System.get_env("BRAVE_SEARCH_API_KEY") || Config.web_search_api_key(config, "brave")
+key = ResearchBench.LiveSetup.brave_key()
 backend = Brave.new(api_key: key)
 corpus = "bench/v5-corpus.json" |> File.read!() |> JSON.decode!()
 leading = "tmp/research-v5-preflight.json" |> File.read!() |> JSON.decode!()

@@ -58,8 +58,6 @@ defmodule LemieuxComputerUse.Decision do
 
   @spec request(page :: map(), goal :: String.t(), history :: [map()], discovery :: [map()]) ::
           map()
-  def request(page, goal, history, discovery), do: request(page, goal, history, discovery, [])
-
   @spec request(
           page :: map(),
           goal :: String.t(),
@@ -67,7 +65,7 @@ defmodule LemieuxComputerUse.Decision do
           discovery :: [map()],
           feedback :: [map()]
         ) :: map()
-  def request(page, goal, history, discovery, feedback) do
+  def request(page, goal, history, discovery, feedback \\ []) do
     groups = Enum.group_by(page["actions"], & &1["operation"])
 
     operations =
@@ -246,6 +244,10 @@ defmodule LemieuxComputerUse.Decision do
       _ -> {:error, :invalid_choice}
     end
   end
+
+  @doc false
+  @spec valid_choice?(answer :: term(), criteria :: map()) :: boolean()
+  def valid_choice?(answer, criteria), do: match?({:ok, _, _}, choice(answer, criteria, 0))
 
   defp choice(
          %{"choice" => selected, "probabilities" => probabilities, "confidence" => confidence},

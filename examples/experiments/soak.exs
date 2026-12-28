@@ -157,8 +157,7 @@ empty = %{
       acc = collect.(collect, empty)
       elapsed = System.monotonic_time(:millisecond) - t0
 
-      # The assistant answer is a list of content blocks under "content", not a
-      # flat "text" field; a tool-calling turn has no text block at all.
+      # Tool calls can carry narration, so these blocks include more than the final answer.
       text =
         acc.answers
         |> Enum.map(fn entry -> answer_text.(entry.payload) end)
@@ -189,9 +188,8 @@ empty = %{
 
       halt? = reason in [:soak_timeout] or match?({:error, _}, reason) or reason == :budget
 
-      if halt?,
-        do: {:halt, {[row | rows], requests + length(acc.usage)}},
-        else: {:cont, {[row | rows], requests + length(acc.usage)}}
+      action = if halt?, do: :halt, else: :cont
+      {action, {[row | rows], requests + length(acc.usage)}}
     end
   end)
 

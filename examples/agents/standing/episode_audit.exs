@@ -70,8 +70,13 @@ defmodule Standing.EpisodeAudit do
     Evidence.valid?(row) and row == event[:evidence] and row["source_revision"] == digest(event)
   end
 
-  defp valid?(row, event),
-    do: row["kind"] == "decision" and row["key"] == event.key and row["revision"] == digest(event)
+  defp valid?(
+         %{"kind" => "decision"} = row,
+         %{kind: :decision, entry: %Entry{type: :user}} = event
+       ),
+       do: row["key"] == event.key and row["revision"] == digest(event)
+
+  defp valid?(_row, _event), do: false
 
   defp digest(event), do: Contract.sha256(Entry.encode!(event.entry))
 

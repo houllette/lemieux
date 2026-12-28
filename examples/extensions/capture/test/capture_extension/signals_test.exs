@@ -1,6 +1,8 @@
 defmodule CaptureExtension.SignalsTest do
   use ExUnit.Case, async: true
 
+  import CaptureExtension.TranscriptFixtures
+
   alias CaptureExtension.Config
   alias CaptureExtension.Signals
   alias Lemieux.Entry
@@ -175,28 +177,5 @@ defmodule CaptureExtension.SignalsTest do
     entries = [user("go"), bash_call("c1", "mix test"), bash_result("c1", 0), assistant("done")]
     assert Signals.detect(entries, config) == []
     assert Signals.detect([], config) == []
-  end
-
-  defp user(text), do: Entry.new(:user, %{"text" => text})
-
-  defp assistant(text),
-    do: Entry.new(:assistant, %{"content" => [%{"type" => "text", "text" => text}]})
-
-  defp bash_call(id, command) do
-    Entry.new(:assistant, %{
-      "content" => [],
-      "tool_calls" => [%{"id" => id, "name" => "bash", "arguments" => %{"command" => command}}]
-    })
-  end
-
-  defp bash_result(id, exit_status) do
-    Entry.new(:tool_result, %{
-      "call_id" => id,
-      "name" => "bash",
-      "arguments" => %{},
-      "output" => "[exit status #{exit_status}]",
-      "error" => false,
-      "structured_content" => %{"status" => "exited", "exit_status" => exit_status}
-    })
   end
 end

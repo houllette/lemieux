@@ -8,9 +8,6 @@ defmodule LearnedSkillWitness.MixProject do
   def application, do: [extra_applications: [:logger]]
 
   defp lemieux do
-    case System.get_env("LEMIEUX_EXTENSION_BASE") do
-      nil -> {:lemieux, path: "../../.."}
-      path -> {:lemieux, path: path}
-    end
+    {:lemieux, path: System.get_env("LEMIEUX_EXTENSION_BASE", "../../..")}
   end
 end

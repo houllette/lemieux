@@ -83,10 +83,14 @@ defmodule ResearchExtension.SystemOne.LocalServerTest do
              Discovery.fetch(question, rows, Keyword.put(options, :classify, observed), config)
 
     asked = collect()
-    assert asked != []
-    assert length(asked) == report.classifier_attempts
+    assert [{first, _}, {second, _}] = asked
+    assert report.classifier_attempts == 2
+    refute Map.has_key?(first["questions"]["next"]["criteria"], "STOP")
+    assert Map.has_key?(second["questions"]["next"]["criteria"], "STOP")
+    assert [%{"url" => source}] = second["state"]["sources"]
+    assert [%{"url" => ^source}, _] = report.decisions
 
-    for {request, result} <- asked do
+    for {{request, result}, decision} <- Enum.zip(asked, report.decisions) do
       criteria = request["questions"]["next"]["criteria"]
       assert map_size(criteria) in 2..26
       assert Enum.all?(Map.values(criteria), &is_binary/1)
@@ -103,15 +107,12 @@ defmodule ResearchExtension.SystemOne.LocalServerTest do
                 }
               }} = result
 
+      assert %{"model" => ^model, "choice" => ^choice} = decision
       assert Map.has_key?(criteria, choice)
       assert MapSet.new(Map.keys(probabilities)) == MapSet.new(Map.keys(criteria))
       assert abs(Enum.sum(Map.values(probabilities)) - 1) <= 0.02
       assert is_number(confidence) and confidence >= 0 and confidence <= 1
     end
-
-    # The second question, once a page is in hand, also offers STOP.
-    assert asked |> List.last() |> elem(0) |> get_in(["questions", "next", "criteria", "STOP"])
-    assert Enum.all?(report.decisions, &(&1["model"] == model))
 
     choices =
       Enum.map_join(report.decisions, "; ", fn decision ->

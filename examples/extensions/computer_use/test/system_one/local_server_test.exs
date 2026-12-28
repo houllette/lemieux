@@ -94,7 +94,7 @@ defmodule LemieuxComputerUse.SystemOne.LocalServerTest do
     assert {:ok, action, confidence} = Decision.decode(request, response, page)
     assert action["operation"] in Map.keys(request["questions"]["operation"]["criteria"])
 
-    if action["id"], do: assert(action in page["actions"])
+    unless action["operation"] in ~w(WAIT DONE BLOCKED), do: assert(action in page["actions"])
 
     assert is_number(confidence["operation_confidence"])
     target_confidence = confidence["target_confidence"]

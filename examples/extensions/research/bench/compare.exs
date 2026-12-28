@@ -153,17 +153,14 @@ model_alone = fn ->
 end
 
 grounded = fn ->
-  [
-    provider: ResearchBench.Extractive.provider(),
-    model: "test:model",
-    sessions_dir: sessions_dir,
-    session_options: [max_turns: 1],
-    search: {Static, index},
-    fetch: WebFetch.new(unsafe_allow_loopback_for_tests: true),
-    top_k: 4,
-    research_mode: :simple,
-    discovery: false
-  ]
+  model_alone.() ++
+    [
+      search: {Static, index},
+      fetch: WebFetch.new(unsafe_allow_loopback_for_tests: true),
+      top_k: 4,
+      research_mode: :simple,
+      discovery: false
+    ]
 end
 
 [

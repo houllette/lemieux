@@ -60,10 +60,9 @@ Application.put_env(:req_llm, :stream_pool_count, 8)
 :ok = Application.stop(:req_llm)
 {:ok, _started} = Application.ensure_all_started(:req_llm)
 
-# The transport inactivity timeout defaults to 30 s, which the first attempt
-# at this run showed a queued provider can exceed before a child's first
-# token; two minutes matches the child deadline. The pool timeout is kept
-# short on purpose so a pool problem surfaces as an error, not a hang.
+# On the first attempt a queued provider spent over 30 seconds silent
+# before the first token. Allow 120 seconds of transport inactivity while
+# keeping the pool timeout short so contention surfaces quickly.
 provider = Lemieux.Providers.ReqLLM.new(receive_timeout: 120_000, pool_timeout: 10_000)
 
 agents =
