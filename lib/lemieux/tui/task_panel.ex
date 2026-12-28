@@ -132,12 +132,23 @@ if Code.ensure_loaded?(ExRatatui.App) do
         else: {:noreply, next, render?: false}
     end
 
+    @disconnected "This session is disconnected."
+
     @doc false
     @spec disconnected(state :: TUI.t()) :: TUI.t()
     def disconnected(state) do
       data = cache(state)
       rows = Enum.map(data.rows, &unavailable/1)
       detail = if data.detail, do: unavailable(data.detail)
+
+      state =
+        case state.modal do
+          %{kind: :tasks} = modal ->
+            %{state | modal: %{modal | operation: nil, confirm: nil, notice: @disconnected}}
+
+          _other ->
+            state
+        end
 
       put_in(state.session_view[:tasks], %{
         data
@@ -147,7 +158,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           detail: detail,
           monitoring?: false,
           sources: [],
-          error: "This session is disconnected."
+          error: @disconnected
       })
     end
 

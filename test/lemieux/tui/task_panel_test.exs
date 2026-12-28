@@ -8,6 +8,7 @@ defmodule Lemieux.TUI.TaskPanelTest do
   alias Lemieux.Session
   alias Lemieux.Store.Memory
   alias Lemieux.TUI
+  alias Lemieux.TUI.Lifecycle
   alias Lemieux.TUI.TaskPanel
   alias Lemieux.TUI.Theme
   alias Lemieux.TUI.Transcript
@@ -825,6 +826,10 @@ defmodule Lemieux.TUI.TaskPanelTest do
     refute screen(state) =~ "Stop task"
     assert TaskPanel.cache(state).token == nil
     assert TaskPanel.cache(state).timer == nil
+
+    confirming = ctx.state |> press("f6") |> loaded() |> press("c")
+    assert confirming.modal.confirm.action == :cancel
+    assert TaskPanel.disconnected(confirming).modal.confirm == nil
   end
 
   test "run links accept web URLs and reject local schemes", ctx do
@@ -908,7 +913,20 @@ defmodule Lemieux.TUI.TaskPanelTest do
     assert length(Scripted.requests(ctx.provider)) == 2
   end
 
-  test "a refresh is coalesced and old action replies cannot revive a disconnected panel", ctx do
+  test "a reply to the pending action cannot update a disconnected panel", ctx do
+    pending = ctx.state |> press("f6") |> loaded() |> press("s")
+    session = ctx.session
+    token = pending.modal.operation
+    assert is_reference(token)
+    assert_receive {:tasks_result, ^session, ^token, :action, :ok}
+
+    lost = Lifecycle.session_down(pending, :lost)
+    assert {:noreply, ^lost} = TaskPanel.answer_reply(lost, session, token, :action, :ok)
+    assert lost.modal.operation == nil
+    assert screen(lost) =~ "disconnected"
+  end
+
+  test "a refresh is coalesced and reports disconnected or unsupported sessions", ctx do
     state = ctx.state |> press("f6") |> loaded()
     pending = TaskPanel.refresh(state)
     assert TaskPanel.refresh(pending) == pending
@@ -922,7 +940,7 @@ defmodule Lemieux.TUI.TaskPanelTest do
     lost = TaskPanel.refresh(put_in(failed.resume.down, :lost))
     assert TaskPanel.cache(lost).sources == []
     assert TaskPanel.cache(lost).timer == nil
-    assert TaskPanel.answer(lost, ctx.session, make_ref(), :action, :ok) == lost
+    assert TaskPanel.answer(lost, ctx.session, token, :snapshot, {:ok, %{}}) == lost
 
     unsupported =
       TaskPanel.answer(
