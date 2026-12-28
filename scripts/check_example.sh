@@ -89,7 +89,6 @@ for name in "$@"; do
     # path. On the way out the example's own lock is put back, or the new one
     # removed, so a local run never leaves a lock that must not be committed.
     lock_backup=$(mktemp "${TMPDIR:-/tmp}/lemieux-lock.XXXXXXXX")
-    had_lock=false
     if [ -f mix.lock ]; then
       cp mix.lock "$lock_backup"
       had_lock=true

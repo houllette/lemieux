@@ -9,11 +9,11 @@ alias Lemieux.CLI.Learning.Mechanism
 alias Lemieux.CLI.Learning.Projects
 alias Lemieux.CLI.Learning.QualificationHost, as: Host
 alias Lemieux.CLI.Learning.Recording
-alias Lemieux.CLI.Learning.Repositories
 alias Lemieux.CLI.Learning.Reflection
+alias Lemieux.CLI.Learning.Repositories
 alias Lemieux.CLI.Learning.RunTiming
-alias Lemieux.CLI.Learning.StudyBudget
 alias Lemieux.CLI.Learning.StudyAllowance
+alias Lemieux.CLI.Learning.StudyBudget
 alias Lemieux.CLI.Learning.StudyPlanning
 alias Lemieux.CLI.Learning.Transport
 alias Lemieux.Contract
@@ -22,7 +22,6 @@ alias Lemieux.Learning.Experience.Lessons.File, as: LessonFiles
 alias Lemieux.Learning.Qualification
 alias Lemieux.Learning.Qualification.Endpoints
 alias Lemieux.Providers.ReqLLM
-alias Lemieux.Providers.Scripted
 
 started = System.monotonic_time(:microsecond)
 Code.require_file(Application.app_dir(:lemieux, "priv/qualification/reference.exs"))
@@ -237,19 +236,9 @@ allowance =
   if research,
     do: research_budget.allowance,
     else: %{
-      "requests" =>
-        cond do
-          assets -> 320
-          research -> max(192, 8 * requests + 48)
-          true -> max(160, 8 * requests + 16)
-        end,
-      "tokens" =>
-        cond do
-          assets -> 12_000_000
-          research -> 6_000_000
-          true -> 3_000_000
-        end,
-      "time_ms" => if(assets, do: 4_000_000, else: 2_000_000),
+      "requests" => max(160, 8 * requests + 16),
+      "tokens" => 3_000_000,
+      "time_ms" => 2_000_000,
       "cost_usd" => nil
     }
 
@@ -592,45 +581,8 @@ else
             research ->
               LemieuxQualificationReference.provider(role, fixture, model, effort, requests)
 
-            fixture[:offline_oracle] ->
-              # Reference implementations remain host-only. This branch is
-              # unreachable for a hosted provider and makes no efficacy claim.
-              usage = %{"input_tokens" => 2, "output_tokens" => 2}
-
-              Scripted.new([
-                Scripted.tool_call("reproduce", "bash", %{"command" => "python checks.py"},
-                  usage: usage
-                ),
-                Scripted.tool_call("read-source", "read", %{"path" => "src/project/core.py"},
-                  usage: usage
-                ),
-                Scripted.tool_call("read-built", "read", %{"path" => ".build/project/core.py"},
-                  usage: usage
-                ),
-                Scripted.tool_call(
-                  "source",
-                  "write",
-                  %{"path" => "src/project/core.py", "content" => fixture.offline_oracle},
-                  usage: usage
-                ),
-                Scripted.tool_call(
-                  "built",
-                  "write",
-                  %{"path" => ".build/project/core.py", "content" => fixture.offline_oracle},
-                  usage: usage
-                ),
-                Scripted.tool_call("verify", "bash", %{"command" => "python checks.py"},
-                  usage: usage
-                ),
-                Scripted.complete("offline reference repair", usage: usage)
-              ])
-
             true ->
-              Scripted.new([
-                Scripted.complete("offline mechanics",
-                  usage: %{"input_tokens" => 2, "output_tokens" => 2}
-                )
-              ])
+              LemieuxQualificationReference.fixed_provider(fixture)
           end
 
         if study_allowance,
@@ -647,8 +599,6 @@ else
 
       current =
         if context["arm"] == "reference" do
-          fixture = Map.fetch!(current.fixtures, context["task"]["id"])
-
           put_in(
             current.fixtures[fixture.id].task.prompt,
             fixture.task.prompt <>
@@ -678,21 +628,26 @@ else
       end)
     end
 
+    single_episode = fn fixture, arm, suffix, current ->
+      context = %{
+        "arm" => arm,
+        "repetition" => 1,
+        "task" => %{"id" => fixture.id, "source_sha256" => fixture.source_sha256},
+        "allowance" => allowance,
+        "prior_lesson_ids" => [],
+        "available_case_ids" => [],
+        "stream_id" => fixture.cluster
+      }
+
+      :ok = observer.("intent", context)
+      {:ok, row} = execute.(context, current)
+      :ok = Installation.write(Path.join(root, "#{fixture.id}-#{suffix}-completed.json"), row)
+      row
+    end
+
     warmup =
       Enum.map(seeds, fn fixture ->
-        context = %{
-          "arm" => "retrieval",
-          "repetition" => 1,
-          "task" => %{"id" => fixture.id, "source_sha256" => fixture.source_sha256},
-          "allowance" => allowance,
-          "prior_lesson_ids" => [],
-          "available_case_ids" => [],
-          "stream_id" => fixture.cluster
-        }
-
-        :ok = observer.("intent", context)
-        {:ok, row} = execute.(context, config)
-        :ok = Installation.write(Path.join(root, fixture.id <> "-seed-completed.json"), row)
+        row = single_episode.(fixture, "retrieval", "seed", config)
         true = is_integer(row["tokens"]) and row["qualification_complete"]
         row
       end)
@@ -760,20 +715,7 @@ else
       else
         rows =
           for fixture <- fixtures, arm <- ~w(disabled reference) do
-            context = %{
-              "arm" => arm,
-              "repetition" => 1,
-              "task" => %{"id" => fixture.id, "source_sha256" => fixture.source_sha256},
-              "allowance" => allowance,
-              "prior_lesson_ids" => [],
-              "available_case_ids" => [],
-              "stream_id" => fixture.cluster
-            }
-
-            :ok = observer.("intent", context)
-            {:ok, row} = execute.(context, config)
-            :ok = Installation.write(Path.join(root, "#{fixture.id}-#{arm}-completed.json"), row)
-            row
+            single_episode.(fixture, arm, arm, config)
           end
 
         Calibration.report(plan, rows)
