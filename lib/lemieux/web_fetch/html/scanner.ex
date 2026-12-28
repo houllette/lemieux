@@ -134,12 +134,9 @@ defmodule Lemieux.WebFetch.HTML.Scanner do
       {_, []} ->
         state
 
-      {_, [_matching | parents]} when parents != [] ->
+      {_, [_matching | parents]} ->
         state = separator(state, name)
         %{state | stack: parents}
-
-      _ ->
-        state
     end
   end
 
