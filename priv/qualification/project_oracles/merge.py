@@ -1,5 +1,7 @@
 import copy
-def merge(value):
+
+
+def solve(value):
     def combine(base, overlay):
         result = copy.deepcopy(base)
         for key, item in overlay.items():
@@ -16,5 +18,3 @@ def merge(value):
             return None
         result = combine(result, layer)
     return result
-
-solve = merge

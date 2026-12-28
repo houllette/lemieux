@@ -1,5 +1,4 @@
-import copy
-def allocation(value):
+def solve(value):
     total, weights = value["total"], value["weights"]
     if not isinstance(total, int) or isinstance(total, bool) or total < 0 or any(not isinstance(w, int) or isinstance(w, bool) or w < 0 for w in weights):
         return None
@@ -11,5 +10,3 @@ def allocation(value):
     for i in order[:total - sum(result)]:
         result[i] += 1
     return result
-
-solve = allocation

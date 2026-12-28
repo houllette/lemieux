@@ -1,5 +1,4 @@
-import copy
-def cache(value):
+def solve(value):
     capacity, entries, output = value["capacity"], {}, []
     if not isinstance(capacity, int) or isinstance(capacity, bool) or capacity < 0:
         return None
@@ -25,5 +24,3 @@ def cache(value):
         else:
             return None
     return output
-
-solve = cache
