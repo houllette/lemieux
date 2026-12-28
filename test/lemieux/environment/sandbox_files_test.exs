@@ -101,15 +101,10 @@ defmodule Lemieux.Environment.SandboxFilesTest do
     assert contents =~ "sk-x"
   end
 
-  defmodule DeniedCommand do
-    def run(prefix, _command, _opts) do
-      {:ok, [{:data, prefix || "Operation not "}, {:data, "permitted"}, {:exit_status, 1}]}
-    end
-  end
-
   test "command denials carry a sandbox hint even across output chunks", ctx do
     {Sandbox, sandbox} = ctx.sandbox
-    sandbox = %{sandbox | inner: {DeniedCommand, "operation not "}}
+    events = [{:data, "operation not "}, {:data, "permitted"}, {:exit_status, 1}]
+    sandbox = %{sandbox | inner: {LemieuxTest.ScriptedEnvironment, events}}
     assert {:ok, events} = Sandbox.run(sandbox, "cat secrets", cwd: ctx.work)
     events = Enum.to_list(events)
     assert List.last(events) == {:exit_status, 1}

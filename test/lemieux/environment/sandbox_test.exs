@@ -266,18 +266,32 @@ defmodule Lemieux.Environment.SandboxTest do
     assert output.(unrelated) == unrelated
   end
 
+  defp native_workspace(%{tmp_dir: tmp_dir}) do
+    work = Paths.directory!(tmp_dir, "work")
+    secret = Paths.directory!(tmp_dir, "secret")
+    File.write!(Path.join(secret, "key"), "s3cret")
+
+    %{work: work, secret: secret, started: Sandbox.new(hidden: [secret])}
+  end
+
+  defp with_listener(check) do
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false])
+    {:ok, port} = :inet.port(listener)
+    connect = "exec 3<>/dev/tcp/127.0.0.1/#{port} && echo connected"
+
+    try do
+      check.(connect)
+    after
+      :gen_tcp.close(listener)
+    end
+  end
+
   describe "running under Seatbelt" do
     unless @run_seatbelt?, do: @describetag(skip: "requires macOS sandbox-exec")
 
-    setup %{tmp_dir: tmp_dir} do
-      work = Path.join(tmp_dir, "work")
-      File.mkdir_p!(work)
-      secret = Path.join(tmp_dir, "secret")
-      File.mkdir_p!(secret)
-      File.write!(Path.join(secret, "key"), "s3cret")
-
-      {:ok, environment} = Sandbox.new(hidden: [secret])
-      %{work: work, secret: secret, environment: environment}
+    setup context do
+      %{started: {:ok, environment}} = workspace = native_workspace(context)
+      Map.put(workspace, :environment, environment)
     end
 
     if @checkout_writable, do: @tag(skip: @checkout_writable)
@@ -302,33 +316,21 @@ defmodule Lemieux.Environment.SandboxTest do
     end
 
     test "loopback is reachable unless it is closed too", context do
-      {:ok, listener} = :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false])
-      {:ok, port} = :inet.port(listener)
-      connect = "exec 3<>/dev/tcp/127.0.0.1/#{port} && echo connected"
-
-      try do
+      with_listener(fn connect ->
         assert {"connected\n", 0} = run(context.environment, connect, context.work)
 
         {:ok, closed} = Sandbox.new(localhost: false)
         assert {output, status} = run(closed, connect, context.work)
         assert status != 0
         refute output =~ "connected"
-      after
-        :gen_tcp.close(listener)
-      end
+      end)
     end
   end
 
   describe "running under bubblewrap" do
     unless @run_bubblewrap?, do: @describetag(skip: "requires Linux bubblewrap")
 
-    setup %{tmp_dir: tmp_dir} do
-      work = Paths.directory!(tmp_dir, "work")
-      secret = Paths.directory!(tmp_dir, "secret")
-      File.write!(Path.join(secret, "key"), "s3cret")
-
-      %{work: work, secret: secret, started: Sandbox.new(hidden: [secret])}
-    end
+    setup :native_workspace
 
     if @checkout_writable, do: @tag(skip: @checkout_writable)
 
@@ -357,11 +359,7 @@ defmodule Lemieux.Environment.SandboxTest do
     # without leaving the host's network namespace (`Bubblewrap`'s moduledoc),
     # so a host service is out of reach whether loopback is allowed or not.
     test "the host's loopback is out of reach, with or without localhost", context do
-      {:ok, listener} = :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false])
-      {:ok, port} = :inet.port(listener)
-      connect = "exec 3<>/dev/tcp/127.0.0.1/#{port} && echo connected"
-
-      try do
+      with_listener(fn connect ->
         with_bubblewrap(context.started, fn environment ->
           assert {output, status} = run(environment, connect, context.work)
           assert status != 0
@@ -373,9 +371,7 @@ defmodule Lemieux.Environment.SandboxTest do
           assert status != 0
           refute output =~ "connected"
         end)
-      after
-        :gen_tcp.close(listener)
-      end
+      end)
     end
   end
 

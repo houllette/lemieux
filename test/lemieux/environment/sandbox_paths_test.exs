@@ -270,34 +270,14 @@ defmodule Lemieux.Environment.SandboxPathsTest do
       File.write!(Path.join(work, "notes.txt"), "visible\n")
       config = config_file(Path.join(root, "alt-lmx"))
       sessions = Path.join(root, "sessions")
-      # Named, so building the sandbox creates nothing in the real home.
-      credentials = Path.join([root, "tokens", "mcp.json"])
-
-      options =
-        options!([
-          "--sandbox",
-          "--config",
-          config,
-          "--sessions-dir",
-          sessions,
-          "--credentials",
-          credentials
-        ])
-
-      assert {:ok, prepared} =
-               Runtime.prepare(options,
-                 provider: Scripted.new([]),
-                 store: JSONL.new(sessions),
-                 cwd: work,
-                 state_dir: Path.dirname(config)
-               )
+      prepared = prepare_sandbox(root, work, config)
 
       assert real(Path.dirname(config)) in prepared.sandbox["hidden"]
       assert real(sessions) in prepared.sandbox["hidden"]
 
       environment = prepared.harness.environment
 
-      assert {output, status} = run(environment, "cat '#{config}'", work)
+      assert {output, status} = run(environment, "cat #{LemieuxTest.Shell.quoted(config)}", work)
       assert status != 0, output
       refute output =~ "sk-test-not-a-real-key"
 
@@ -312,24 +292,7 @@ defmodule Lemieux.Environment.SandboxPathsTest do
       config = config_file(work, "lmx.json")
       File.write!(Path.join(work, "notes.txt"), "visible\n")
 
-      options =
-        options!([
-          "--sandbox",
-          "--config",
-          config,
-          "--sessions-dir",
-          Path.join(root, "sessions"),
-          "--credentials",
-          Path.join([root, "tokens", "mcp.json"])
-        ])
-
-      assert {:ok, prepared} =
-               Runtime.prepare(options,
-                 provider: Scripted.new([]),
-                 store: JSONL.new(Path.join(root, "sessions")),
-                 cwd: work,
-                 state_dir: work
-               )
+      prepared = prepare_sandbox(root, work, config)
 
       assert real(config) in prepared.sandbox["hidden"]
       refute real(work) in prepared.sandbox["hidden"]
@@ -343,6 +306,32 @@ defmodule Lemieux.Environment.SandboxPathsTest do
       assert Environment.read_file(environment, work, "lmx.json") == {:error, :eacces}
       assert {:ok, "visible\n"} = Environment.read_file(environment, work, "notes.txt")
     end
+  end
+
+  # Keep all state in the fixture home, including the token store.
+  defp prepare_sandbox(root, work, config) do
+    sessions = Path.join(root, "sessions")
+
+    options =
+      options!([
+        "--sandbox",
+        "--config",
+        config,
+        "--sessions-dir",
+        sessions,
+        "--credentials",
+        Path.join([root, "tokens", "mcp.json"])
+      ])
+
+    assert {:ok, prepared} =
+             Runtime.prepare(options,
+               provider: Scripted.new([]),
+               store: JSONL.new(sessions),
+               cwd: work,
+               state_dir: Path.dirname(config)
+             )
+
+    prepared
   end
 
   defp options!(argv) do

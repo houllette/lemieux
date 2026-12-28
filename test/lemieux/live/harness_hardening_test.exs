@@ -92,12 +92,7 @@ defmodule Lemieux.Live.HarnessHardeningTest do
     %{runtime: runtime, store: JSONL.new(tmp_dir)}
   end
 
-  defp available?(%{key: key}) do
-    case System.get_env(key) do
-      value when is_binary(value) and value != "" -> true
-      _otherwise -> false
-    end
-  end
+  defp available?(%{key: key}), do: System.get_env(key) not in [nil, ""]
 
   for configuration <- @configurations do
     @configuration configuration

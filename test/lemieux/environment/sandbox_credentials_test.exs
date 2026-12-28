@@ -18,9 +18,17 @@ defmodule Lemieux.Environment.SandboxCredentialsTest do
 
   @moduletag :tmp_dir
 
-  @secrets ~w(.git-credentials .config/gcloud .azure .codex/auth.json .claude/.credentials.json)
+  # Publishing reads .pypirc, installing packages does not. Git reads
+  # configuration and ignore files beside its XDG credential store.
+  @hidden_files ~w(.git-credentials .codex/auth.json .claude/.credentials.json .pypirc .config/git/credentials)
+  @hidden_dirs ~w(.config/gcloud .azure)
+  @secrets @hidden_files ++ @hidden_dirs
 
   @files %{
+    ".pypirc" => "[pypi]\nusername = __token__\npassword = pypi-secret\n",
+    ".config/git/credentials" => "https://someone:token@example.com\n",
+    ".config/git/config" => "[user]\n\tname = Someone\n",
+    ".config/git/ignore" => ".DS_Store\n",
     ".git-credentials" => "https://someone:token@example.com\n",
     ".config/gcloud/application_default_credentials.json" => "{}",
     ".azure/msal_token_cache.json" => "{}",
@@ -59,25 +67,24 @@ defmodule Lemieux.Environment.SandboxCredentialsTest do
 
     for relative <- @secrets, do: assert(Path.join("/home/someone", relative) in hidden)
 
-    for relative <- ~w(.hex .hex/hex.config .npmrc .codex .claude),
+    for relative <-
+          ~w(.hex .hex/hex.config .npmrc .codex .claude .config .config/git .config/git/config .config/git/ignore),
         do: refute(Path.join("/home/someone", relative) in hidden)
   end
 
   test "the file tools refuse them, and read what sits beside them", ctx do
-    for relative <- [
-          ".git-credentials",
-          ".config/gcloud/application_default_credentials.json",
-          ".azure/msal_token_cache.json",
-          ".codex/auth.json",
-          ".claude/.credentials.json"
-        ] do
+    for relative <-
+          @hidden_files ++
+            ~w(.config/gcloud/application_default_credentials.json .azure/msal_token_cache.json) do
       assert Environment.read_file({Sandbox, ctx.sandbox}, ctx.home, relative) ==
                {:error, :eacces},
              relative
     end
 
-    for relative <- ~w(.codex/config.toml .claude/settings.json .hex/hex.config .npmrc) do
-      assert {:ok, _contents} = Environment.read_file({Sandbox, ctx.sandbox}, ctx.home, relative),
+    for relative <-
+          ~w(.codex/config.toml .claude/settings.json .hex/hex.config .npmrc .config/git/config .config/git/ignore) do
+      assert {:ok, Map.fetch!(@files, relative)} ==
+               Environment.read_file({Sandbox, ctx.sandbox}, ctx.home, relative),
              relative
     end
   end
@@ -86,10 +93,10 @@ defmodule Lemieux.Environment.SandboxCredentialsTest do
     real = &Sandbox.real(Path.join(ctx.home, &1))
     arguments = Bubblewrap.arguments(%{ctx.sandbox | backend: :bubblewrap}, ctx.home, "true")
 
-    for file <- ~w(.git-credentials .codex/auth.json .claude/.credentials.json),
+    for file <- @hidden_files,
         do: assert(contains?(arguments, ["--ro-bind", "/dev/null", real.(file)]), file)
 
-    for directory <- ~w(.config/gcloud .azure),
+    for directory <- @hidden_dirs,
         do: assert(contains?(arguments, ["--tmpfs", real.(directory)]), directory)
 
     profile = Seatbelt.profile(ctx.sandbox, ctx.home)
@@ -98,6 +105,7 @@ defmodule Lemieux.Environment.SandboxCredentialsTest do
         do: assert(profile =~ ~s|(subpath "#{real.(relative)}")|, relative)
 
     refute profile =~ ~s|(subpath "#{real.(".hex/hex.config")}")|
+    refute profile =~ ~s|(subpath "#{real.(".config/git")}")|
   end
 
   defp contains?(list, run) do
