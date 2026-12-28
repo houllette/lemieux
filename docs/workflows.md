@@ -169,9 +169,10 @@ session its own `timeout_ms` as `:deadline_ms`.
 
 `Lemieux.Extensions.Verify` runs the project's own check after a turn that edited
 files and, when it fails, gives the model a bounded number of chances to fix what
-the check reports. `lmx` applies it whenever it has a personal state directory
-(`"verify": false` turns it off, `"verify": {"command": …}` names the command,
-and `/verify off` pauses it for a session). A library host opts in with
+the check reports. `lmx` applies it in regular sessions with a personal state
+directory. Extension profiles and builder sessions skip this default.
+Use `"verify": false` to turn it off, `"verify": {"command": …}` to name the
+command, or `/verify off` to pause it for a session. A library host opts in with
 `verify: true` (or its options) in `Lemieux.Extensions.coding/3`, or applies
 `{Lemieux.Extensions.Verify, opts}`.
 

@@ -255,23 +255,16 @@ marked as something you ran.
 
 ## Checks after edits
 
-After a turn that edited files, `lmx` runs the project's own check and, if it
-fails, gives the model up to two more tries to fix it. The command is
-discovered, first match wins: `tests/run.sh`, a `Makefile` `test` or `check`
-target, `mix test`, the `package.json` test script, `cargo test`,
-`go test ./...`, `pytest -q`, then Gradle or Maven. The check is skipped when
-the model already ran exactly that command, and saw it pass, after its last
-edit. In a git repository, `/undo` takes back what the check changed together
-with the edits it checked.
+In a regular session with a personal state directory, `lmx` looks for a
+project check after edits. If the model already ran that exact command successfully after
+its last edit, `lmx` skips the rerun. By default, a failure can send the model
+back to fix the work twice per prompt.
 
-The check is a command the repository chose, so it goes through the same
-permission policy as the agent's commands. With permissions off it runs
-unasked; with `--permission-mode ask` or `accept_edits` it asks first, and a
-rule such as `"Bash(make test)"` in `allow` lets it through. A refused check
-is not a failure: the turn simply ends. `/verify` shows whether the check is
-on and how the last one went; `/verify off` pauses it for the session,
-`"verify": {"command": "make lint test"}` names the command, and
-`"verify": false` turns it off.
+Use `/verify` to see the result and `/verify off` to pause checks for this
+session. The normal command permissions apply. Declining the check lets
+the turn finish. See [configuration](configuration.md#checks-after-edits)
+to set a command, or [Verify after changes](workflows.md#verify-after-changes)
+for the search order and how `/undo` handles changes.
 
 ## MCP servers
 

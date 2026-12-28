@@ -864,29 +864,14 @@ closed and 143 for SIGTERM; see [Signals](#signals-and-closed-terminals).
 
 ## Which model lmx starts on
 
-When no `--model`, `LMX_MODEL`, config `"model"` or Ixway route names a
-model, `lmx` tries, in order:
+An explicit model, Ixway route or single provider default takes precedence.
+Otherwise `lmx` checks your last choice, configured provider keys, then
+[Ollama](providers.md#use-a-local-model) and MTPLX. If none works, the
+terminal UI opens the provider panel and `lmx run` exits 3.
 
-1. the model you last chose, if it can still be reached: its provider has a
-   key, or, for an `ollama:` model, the daemon serves it. "Chose" means a
-   terminal UI session started on it because you named it: with a flag,
-   `LMX_MODEL`, the config file or an Ixway route, or with `/model` or
-   `/provider` after a start that failed. A model you switch to in a running
-   session, or name for `lmx run`, is not remembered;
-2. the recommended model of the first provider whose key is set, in this
-   order: Anthropic, OpenAI, Google Gemini, xAI, OpenRouter, DeepSeek, Z.AI
-   Coding Plan (`lmx help models` lists each one's model and variable);
-3. a model the local Ollama daemon serves that can call tools, with a notice
-   that says so and that the daemon's context length needs raising (see [Use
-   a local model](providers.md#use-a-local-model));
-4. nothing usable: the terminal UI opens its provider panel with no provider
-   preselected, and `lmx run` exits 3 with a sentence that names your
-   choices.
-
-`--config none` without `LMX_HOME` skips steps 1 to 3 and starts on
-`anthropic:claude-sonnet-5` unless `--model` or `LMX_MODEL` names another.
-`lmx explain` reports the model and what chose it (`model_source`).
-[Configuration](configuration.md#which-model-lmx-starts-on) has the details.
+`--config none` without `LMX_HOME` skips automatic selection. `lmx explain`
+shows the model and what chose it (`model_source`).
+See [startup selection](configuration.md#which-model-lmx-starts-on) for details.
 
 ## Working directory and continuing
 

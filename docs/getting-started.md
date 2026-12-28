@@ -193,24 +193,16 @@ cd /path/to/your/project
 lmx
 ```
 
-When nothing names a model (no `--model`, `LMX_MODEL` or `"model"` in
-`~/.lmx/config.json`), `lmx` starts on the first of these that works:
-
-1. the model you last named with one of those when you started the terminal
-   UI, if it can still be reached (a model you switch to with `/model` or
-   `/provider` in a running session, or use with `lmx run`, is not
-   remembered);
-2. the recommended model of the first provider above whose key is set, in the
-   environment or saved in `~/.lmx/config.json`;
-3. a model your local Ollama serves that can call tools, with a notice saying
-   so;
-4. nothing yet: the terminal UI asks you to choose a provider.
+If you haven't chosen a model, Ixway route or provider default, `lmx` tries
+your last choice, a provider with a key, then the local Ollama and MTPLX
+servers. If none works, the terminal UI asks you to choose a provider and
+`lmx run` exits with status 3. With `--config none` and no `LMX_HOME`, choose
+the model explicitly. See [startup selection](configuration.md#which-model-lmx-starts-on).
 
 `--model PROVIDER:MODEL` or `LMX_MODEL` names any other model. In the
 terminal UI, `/provider` switches provider and `/model` picks a model within
 it. A key variable set to an empty value counts as no key, and also switches
 off a key saved in the config file.
-[Which model lmx starts on](cli.md#which-model-lmx-starts-on) has the details.
 
 With no key and no local model, the terminal UI opens **Choose a model
 provider**, with no provider picked for you. Pick one and paste its API key:
@@ -224,9 +216,6 @@ gets this answer:
 ```text
 no provider key was found · start again and paste one when asked, or set one such as ANTHROPIC_API_KEY or OPENAI_API_KEY first; or run a model on this machine with Ollama: /provider ollama
 ```
-
-`lmx run` cannot ask, so without a usable key it exits with status 3 and a
-sentence saying what to set.
 
 Keep keys in your environment or in `~/.lmx/config.json`. The installed `lmx`
 never reads a `.env` file from the directory it starts in, so a repository you
