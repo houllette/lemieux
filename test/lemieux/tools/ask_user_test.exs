@@ -2,7 +2,6 @@ defmodule Lemieux.Tools.AskUserTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Request
   alias Lemieux.Session
   alias Lemieux.Tools
   alias Lemieux.Tools.AskUser
@@ -142,8 +141,7 @@ defmodule Lemieux.Tools.AskUserTest do
       assert :ok = Session.answer(session, "q1", "postgres, please")
       assert_receive {:lemieux, ^id, {:finished, :stop}}
 
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      payload = SessionFixtures.tool_result(provider)
       assert payload["output"] == "postgres, please"
       refute payload["error"]
     end
@@ -181,8 +179,7 @@ defmodule Lemieux.Tools.AskUserTest do
       # it, write the denial and finish under a full suite's load.
       assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
 
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      payload = SessionFixtures.tool_result(provider)
       assert payload["output"] =~ "nobody answered"
       assert payload["error"]
     end
@@ -209,8 +206,7 @@ defmodule Lemieux.Tools.AskUserTest do
 
       assert_receive {:lemieux, ^id, {:finished, :stop}}
 
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      payload = SessionFixtures.tool_result(provider)
       assert payload["error"]
     end
 
@@ -240,10 +236,9 @@ defmodule Lemieux.Tools.AskUserTest do
 
       :ok = Session.answer(session, "q1", %{"answers" => [%{"number" => "2.5"}]})
       assert_receive {:lemieux, ^id, {:finished, :stop}}
-      [_, request] = Scripted.requests(provider)
-      result = Enum.find(request.entries, &(&1.type == :tool_result))
+      payload = SessionFixtures.tool_result(provider)
 
-      assert result.payload["structured_content"]["answers"] == [
+      assert payload["structured_content"]["answers"] == [
                %{
                  "question_id" => "answer",
                  "status" => "answered",

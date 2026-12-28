@@ -26,6 +26,7 @@ defmodule Lemieux.TUI.SessionsTest do
   alias Lemieux.TUITest.UpsideDown
   alias Lemieux.TUITest.ViKeys
   alias Lemieux.TUITest.Wave
+  alias LemieuxTest.SessionFixtures
 
   @frame %Frame{width: 80, height: 24}
 
@@ -1099,12 +1100,6 @@ defmodule Lemieux.TUI.SessionsTest do
       end
     end
 
-    defp tool_result(provider) do
-      assert [_first, %{entries: entries}] = Scripted.requests(provider)
-      %{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
-      payload
-    end
-
     test "is drawn as a card under the announcement, and y runs it", context do
       {waiting, provider} = pending(context)
 
@@ -1122,7 +1117,9 @@ defmodule Lemieux.TUI.SessionsTest do
       refute screen(answered) =~ "Approve echo hello?"
       assert screen(answered) =~ "• Ran echo"
       assert screen(answered) =~ "echo: hello"
-      assert %{"output" => "echo: hello", "error" => false} = tool_result(provider)
+
+      assert %{"output" => "echo: hello", "error" => false} =
+               SessionFixtures.tool_result(provider)
     end
 
     test "n with a reason refuses it, and the reason is what the model reads", context do
@@ -1133,7 +1130,7 @@ defmodule Lemieux.TUI.SessionsTest do
       assert refused.conversation.approvals == []
       refute screen(refused) =~ "Approve echo hello?"
       assert screen(refused) =~ "not on my watch"
-      assert %{"output" => output, "error" => true} = tool_result(provider)
+      assert %{"output" => output, "error" => true} = SessionFixtures.tool_result(provider)
       assert output =~ "not on my watch"
     end
 
@@ -1143,7 +1140,7 @@ defmodule Lemieux.TUI.SessionsTest do
       refused = command(waiting, "/deny t1 leave it") |> settle()
 
       assert refused.conversation.approvals == []
-      assert %{"output" => output, "error" => true} = tool_result(provider)
+      assert %{"output" => output, "error" => true} = SessionFixtures.tool_result(provider)
       assert output =~ "leave it"
     end
 
@@ -1158,7 +1155,7 @@ defmodule Lemieux.TUI.SessionsTest do
       refute screen(timed_out) =~ "Approve echo hello?"
       assert screen(timed_out) =~ "nobody approved"
       assert screen(timed_out) =~ " message "
-      assert %{"error" => true} = tool_result(provider)
+      assert %{"error" => true} = SessionFixtures.tool_result(provider)
     end
 
     test "a host renderer draws the card its own way", context do

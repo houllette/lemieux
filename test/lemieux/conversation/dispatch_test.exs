@@ -585,19 +585,16 @@ defmodule Lemieux.Conversation.DispatchTest do
       {session, provider, id}
     end
 
-    defp tool_result(provider) do
-      assert [_first, %{entries: entries}] = Scripted.requests(provider)
-      %{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
-      payload
-    end
-
     test "approving runs it, and the session's answer is folded back", context do
       {session, provider, id} = parked(context)
 
       acc = Dispatch.perform(acc(), host(session), {:approve, "t1"})
 
       assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
-      assert %{"output" => "echo: hello", "error" => false} = tool_result(provider)
+
+      assert %{"output" => "echo: hello", "error" => false} =
+               SessionFixtures.tool_result(provider)
+
       assert {:fold, {:approval_result, "t1", :ok}} in calls(acc)
       assert said(acc) == []
     end
@@ -608,7 +605,7 @@ defmodule Lemieux.Conversation.DispatchTest do
       Dispatch.perform(acc(), host(session), {:deny, "t1", "not on my watch"})
 
       assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
-      assert %{"output" => output, "error" => true} = tool_result(provider)
+      assert %{"output" => output, "error" => true} = SessionFixtures.tool_result(provider)
       assert output =~ "not on my watch"
     end
 
@@ -618,7 +615,7 @@ defmodule Lemieux.Conversation.DispatchTest do
       Dispatch.perform(acc(), host(session), {:deny, "t1", nil})
 
       assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
-      assert %{"output" => output, "error" => true} = tool_result(provider)
+      assert %{"output" => output, "error" => true} = SessionFixtures.tool_result(provider)
       assert output =~ Deny.default_reason()
     end
 

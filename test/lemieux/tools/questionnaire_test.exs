@@ -6,6 +6,7 @@ defmodule Lemieux.Tools.QuestionnaireTest do
   alias Lemieux.Session
   alias Lemieux.Tools.AskUser
   alias Lemieux.Tools.AskUser.Questionnaire
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -76,9 +77,7 @@ defmodule Lemieux.Tools.QuestionnaireTest do
              })
 
     assert_receive {:lemieux, ^id, {:finished, :stop}}
-    [_first, request] = Scripted.requests(provider)
-    result = Enum.find(request.entries, &(&1.type == :tool_result))
-    data = result.payload["structured_content"]
+    data = SessionFixtures.tool_result(provider)["structured_content"]
     assert data["status"] == "answered"
     [first, second] = data["answers"]
     assert first["question_id"] == "one"
@@ -149,16 +148,14 @@ defmodule Lemieux.Tools.QuestionnaireTest do
     :ok = Session.answer(session, "batch", %{"status" => "declined"})
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     refute_received {:lemieux, ^id, {:question, %{call_id: "batch:two"}}}
-    [_, request] = Scripted.requests(provider)
-    data = Enum.find(request.entries, &(&1.type == :tool_result)).payload["structured_content"]
+    data = SessionFixtures.tool_result(provider)["structured_content"]
     assert data["answers"] == [%{"question_id" => "one", "status" => "declined"}]
   end
 
   test "timeouts remain distinct from refusals", context do
     {_session, provider, id} = start(context, [question("one")], approval_timeout: 10)
     assert_receive {:lemieux, ^id, {:finished, :stop}}
-    [_, request] = Scripted.requests(provider)
-    data = Enum.find(request.entries, &(&1.type == :tool_result)).payload["structured_content"]
+    data = SessionFixtures.tool_result(provider)["structured_content"]
     assert data["answers"] == [%{"question_id" => "one", "status" => "timed_out"}]
   end
 
@@ -192,10 +189,9 @@ defmodule Lemieux.Tools.QuestionnaireTest do
 
     assert :ok = Session.answer(session, "batch", %{"answers" => [%{"selected" => ["option_2"]}]})
     assert_receive {:lemieux, ^id, {:finished, :stop}}
-    [_first, request] = Scripted.requests(provider)
-    result = Enum.find(request.entries, &(&1.type == :tool_result))
+    payload = SessionFixtures.tool_result(provider)
 
-    assert result.payload["structured_content"]["answers"] |> hd() |> Map.get("question_id") ==
+    assert payload["structured_content"]["answers"] |> hd() |> Map.get("question_id") ==
              "question_1"
   end
 
@@ -307,10 +303,9 @@ defmodule Lemieux.Tools.QuestionnaireTest do
              })
 
     assert_receive {:lemieux, ^id, {:finished, :stop}}
-    [_, request] = Scripted.requests(provider)
-    result = Enum.find(request.entries, &(&1.type == :tool_result))
+    payload = SessionFixtures.tool_result(provider)
 
-    assert result.payload["structured_content"]["answers"] == [
+    assert payload["structured_content"]["answers"] == [
              %{
                "question_id" => "priority",
                "status" => "answered",

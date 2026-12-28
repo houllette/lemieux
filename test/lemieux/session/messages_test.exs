@@ -15,7 +15,6 @@ defmodule Lemieux.Session.MessagesTest do
   alias Lemieux.Entry
   alias Lemieux.Messages
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Request
   alias Lemieux.Session
   alias Lemieux.Store
   alias LemieuxTest.SessionFixtures
@@ -110,8 +109,7 @@ defmodule Lemieux.Session.MessagesTest do
     Manual.advance(clock, 20, settle: session)
     assert_receive {:lemieux, ^id, {:finished, :stop}}
 
-    assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-    assert %Entry{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+    payload = SessionFixtures.tool_result(provider)
     assert payload["error"]
     assert payload["output"] =~ "curt: unapproved after 20ms"
     refute payload["output"] =~ "nobody approved"

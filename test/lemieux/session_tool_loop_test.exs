@@ -1,6 +1,6 @@
 defmodule Lemieux.SessionToolLoopTest do
   use ExUnit.Case, async: true
-  import LemieuxTest.SessionFixtures, only: [start_session: 3]
+  import LemieuxTest.SessionFixtures, only: [start_session: 3, tool_result: 1]
 
   alias Lemieux.Entry
   alias Lemieux.Providers.Scripted
@@ -350,8 +350,7 @@ defmodule Lemieux.SessionToolLoopTest do
       :ok = Session.prompt(session, "go")
       assert_receive {:lemieux, _, {:finished, :stop}}
 
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %Entry{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      payload = tool_result(provider)
       assert payload["output"] == "refused to say no"
       assert payload["error"] == true
     end
@@ -376,8 +375,7 @@ defmodule Lemieux.SessionToolLoopTest do
       :ok = Session.prompt(session, "go")
       assert_receive {:lemieux, _, {:finished, :stop}}
 
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %Entry{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      payload = tool_result(provider)
       assert payload["output"] == "two records"
       assert payload["structured_content"]["records"] == [%{"id" => 1}, %{"id" => 2}]
       assert payload["content"] == [%{"type" => "resource_link", "uri" => "record://1"}]
@@ -403,8 +401,7 @@ defmodule Lemieux.SessionToolLoopTest do
       :ok = Session.prompt(session, "go")
       assert_receive {:lemieux, _, {:finished, :stop}}
 
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %Entry{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      payload = tool_result(provider)
       assert payload["error"] == true
       assert payload["outcome"] == "timeout"
       assert payload["output"] =~ "20ms deadline"
@@ -464,8 +461,7 @@ defmodule Lemieux.SessionToolLoopTest do
 
       assert Process.alive?(session)
 
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %Entry{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      payload = tool_result(provider)
       assert payload["error"] == true
       assert payload["output"] =~ "the tool exploded"
     end
@@ -484,8 +480,7 @@ defmodule Lemieux.SessionToolLoopTest do
       :ok = Session.prompt(session, "go")
       assert_receive {:lemieux, _, {:finished, :stop}}
 
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %Entry{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      payload = tool_result(provider)
       assert payload["output"] =~ "tool \"nope\" is not available in the current tool profile"
       assert payload["output"] =~ "Available tools: echo"
     end

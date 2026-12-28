@@ -75,6 +75,14 @@ defmodule LemieuxTest.SessionFixtures do
     id
   end
 
+  @doc "Returns the first tool result sent back to the model on the second of two requests."
+  @spec tool_result(provider :: Lemieux.Provider.t()) :: map()
+  def tool_result(provider) do
+    assert [_first, %Lemieux.Request{entries: entries}] = Scripted.requests(provider)
+    assert %Lemieux.Entry{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+    payload
+  end
+
   @spec await_stop(session :: pid()) :: String.t()
   def await_stop(session) do
     id = Session.id(session)

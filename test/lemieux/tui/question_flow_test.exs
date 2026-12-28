@@ -851,10 +851,9 @@ defmodule Lemieux.TUI.QuestionFlowTest do
     _state = press(state, "enter")
     assert_receive {:lemieux, ^id, {:finished, :stop}}
 
-    [_first, second] = Scripted.requests(provider)
-    result = Enum.find(second.entries, &(&1.type == :tool_result))
+    payload = LemieuxTest.SessionFixtures.tool_result(provider)
 
-    assert result.payload["structured_content"]["answers"] == [
+    assert payload["structured_content"]["answers"] == [
              %{
                "question_id" => "database",
                "status" => "answered",
