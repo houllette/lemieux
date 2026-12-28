@@ -1,5 +1,6 @@
 defmodule LemieuxTest.ProjectSearchFixtures do
   @moduledoc false
+  import ExUnit.Assertions
   alias Lemieux.CLI.{Config, ProjectMemory}
   alias Lemieux.CLI.ProjectMemory.{Encoder, Store}
   alias Lemieux.{Contract, Embeddings, Entry}
@@ -74,6 +75,48 @@ defmodule LemieuxTest.ProjectSearchFixtures do
       {:ok, _} = Journal.commit(journal, initial, catalog)
       :ok
     end)
+  end
+
+  @spec seed_index(context :: map(), history :: pos_integer(), keys :: non_neg_integer()) ::
+          tuple()
+  def seed_index(c, history, keys) do
+    :ok = seed(c, history, keys)
+    ProjectMemory.Index.reconcile(c.encoder)
+  end
+
+  @spec replace_encoder(encoder :: Encoder.t(), fun :: function()) :: Encoder.t()
+  def replace_encoder(encoder, fun) do
+    %{encoder | embedder: Embeddings.new(encoder.embedder.id, fun)}
+  end
+
+  @spec suspend(c :: map(), intent :: atom(), action :: (Encoder.t() -> term())) ::
+          {Task.t(), pid()}
+  def suspend(c, intent, action) do
+    paused = pausing_encoder(c.encoder, intent)
+    job = Task.async(fn -> action.(paused) end)
+    assert_receive {:encoding, worker, _}
+    {job, worker}
+  end
+
+  @spec pausing_encoder(encoder :: Encoder.t(), intent :: atom()) :: Encoder.t()
+  def pausing_encoder(encoder, intent) do
+    owner = self()
+
+    replace_encoder(encoder, fn ^intent, texts ->
+      send(owner, {:encoding, self(), texts})
+
+      receive do
+        :resume -> {:ok, Enum.map(texts, &vector/1)}
+      after
+        :timer.minutes(1) -> {:error, :timeout}
+      end
+    end)
+  end
+
+  @spec resume_encoding(job :: Task.t(), worker :: pid()) :: term()
+  def resume_encoding(job, worker) do
+    send(worker, :resume)
+    Task.await(job)
   end
 
   defp add(n, catalog, grant) do

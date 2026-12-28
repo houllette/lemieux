@@ -8,7 +8,6 @@ defmodule Lemieux.CLI.HistoryLogErrorsTest do
 
   alias Lemieux.CLI
   alias Lemieux.Entry
-  alias Lemieux.Providers.Scripted
   alias Lemieux.Store
   alias Lemieux.Store.JSONL
 
@@ -18,13 +17,9 @@ defmodule Lemieux.CLI.HistoryLogErrorsTest do
     store = JSONL.new(dir)
     :ok = Store.append(store, "failed", [Entry.new(:session, %{"model" => "test:m"}) | entries])
 
-    opts = [
-      store: store,
-      provider: Scripted.new([]),
-      supervisor: :"lemieux_history_log_errors_#{System.unique_integer([:positive])}"
-    ]
-
-    capture_io(fn -> assert CLI.run(["log", "failed", "--sessions-dir", dir], opts) == :ok end)
+    capture_io(fn ->
+      assert CLI.run(["log", "failed", "--sessions-dir", dir], store: store) == :ok
+    end)
   end
 
   test "a missing key names the variable to set, and no .env file", context do

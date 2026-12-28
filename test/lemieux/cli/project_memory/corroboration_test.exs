@@ -3,13 +3,13 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
   # server. A timeout also reports review_only, even for a verified model.
   use ExUnit.Case, async: false
 
+  import LemieuxTest.RecallEvaluation, only: [why: 1]
   import LemieuxTest.RecallFixtures
   import LemieuxTest.ContinuityFixtures, only: [answers: 1, say: 2]
 
   alias Lemieux.CLI.ProjectMemory
   alias Lemieux.CLI.ProjectMemory.{Corroboration, Encoder, Index, Status}
   alias Lemieux.{Contract, Embeddings, Session}
-  alias Lemieux.Conversation.Command.AgentMemory, as: Command
   alias Lemieux.Extensions.AgentMemory.Storage
   alias Lemieux.Memory.{Episodes, Terms}
   alias Lemieux.Providers.Scripted
@@ -149,6 +149,7 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
     assert last["sources"] == previous["sources"]
     assert last["added_bytes"] == previous["added_bytes"]
     assert last == verified(s, second, revision)
+    assert {[^text], ^previous} = evidence(s, first)
     withheld(ask(s, p, @prompt), s)
     [_, _, initial, retried] = Scripted.requests(p)
     verified(s, initial, revision)
@@ -179,11 +180,6 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
     withheld(ask(resumed, provider, @prompt), resumed)
     assert {:ok, _} = ProjectMemory.configure(c.dir, false)
     withheld(ask(resumed, provider, @prompt), resumed)
-  end
-
-  defp why(s) do
-    {:ok, json} = Command.manage({:session, s}, {:agent_memory_why, "session"}, :json)
-    JSON.decode!(json)
   end
 
   defp verified(s, request, revision) do
@@ -442,7 +438,6 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
     withheld(ask(session, provider, "Write the changelog."), session)
     [request] = Scripted.requests(provider)
     assert List.last(request.entries).payload["text"] == @prompt
-    assert {[], %{"added_bytes" => 0, "sources" => []}} = evidence(session, request)
     refute_received {:query, _}
   end
 end

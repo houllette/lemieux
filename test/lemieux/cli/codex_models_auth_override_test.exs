@@ -6,16 +6,11 @@ defmodule Lemieux.CLI.CodexModelsAuthOverrideTest do
   @keys [:oauth_file, :auth_file]
 
   setup %{tmp_dir: dir} do
-    env = Map.new(@env, &{&1, System.get_env(&1)})
+    LemieuxTest.GlobalState.clear_env(@env)
     config = Map.new(@keys, &{&1, Application.fetch_env(:req_llm, &1)})
-    Enum.each(@env, &System.delete_env/1)
     Enum.each(@keys, &Application.delete_env(:req_llm, &1))
 
     on_exit(fn ->
-      Enum.each(env, fn {key, value} ->
-        if value, do: System.put_env(key, value), else: System.delete_env(key)
-      end)
-
       Enum.each(config, fn
         {key, {:ok, value}} -> Application.put_env(:req_llm, key, value)
         {key, :error} -> Application.delete_env(:req_llm, key)

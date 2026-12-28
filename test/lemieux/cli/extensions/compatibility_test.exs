@@ -4,6 +4,8 @@ defmodule Lemieux.CLI.Extensions.CompatibilityTest do
   # stay independent of each other and of the loader tests beside them.
   use ExUnit.Case, async: true
 
+  import LemieuxTest.ExtensionAssertions, only: [assert_load_error: 2]
+
   alias Lemieux.CLI.Extensions
   alias Lemieux.CLI.Extensions.Scaffold
 
@@ -76,8 +78,6 @@ defmodule Lemieux.CLI.Extensions.CompatibilityTest do
     module
   end
 
-  defp current_versions, do: Extensions.versions()
-
   defp script_versions do
     version = Version.parse!(Lemieux.version())
     %{"lemieux" => "~> #{version.major}.#{version.minor}"}
@@ -134,9 +134,7 @@ defmodule Lemieux.CLI.Extensions.CompatibilityTest do
       directory = Path.join(tmp_dir, "future")
       module = script_extension(directory, %{"lemieux" => "~> 9.0"})
 
-      assert {:error, message} = Extensions.load(directory)
-      assert message =~ "~> 9.0"
-      assert message =~ Lemieux.version()
+      assert_load_error(directory, ["~> 9.0", Lemieux.version()])
       refute Code.ensure_loaded?(module)
     end
 
@@ -144,17 +142,14 @@ defmodule Lemieux.CLI.Extensions.CompatibilityTest do
       directory = Path.join(tmp_dir, "unversioned")
       script_extension(directory, %{"elixir" => System.version()})
 
-      assert {:error, message} = Extensions.load(directory)
-      assert message =~ "~> 1.0"
+      assert_load_error(directory, ["~> 1.0"])
     end
 
     test "an unparseable Lemieux version is refused as such", %{tmp_dir: tmp_dir} do
       directory = Path.join(tmp_dir, "garbled")
       script_extension(directory, %{"lemieux" => "latest please"})
 
-      assert {:error, message} = Extensions.load(directory)
-      assert message =~ "latest please"
-      assert message =~ "neither a version"
+      assert_load_error(directory, ["latest please", "neither a version"])
     end
   end
 
@@ -164,7 +159,7 @@ defmodule Lemieux.CLI.Extensions.CompatibilityTest do
 
       module =
         ebin_extension(directory, %{
-          "versions" => Map.put(current_versions(), "lemieux", "0.0.1"),
+          "versions" => Map.put(Extensions.versions(), "lemieux", "0.0.1"),
           "extension_api" => Lemieux.Extension.api_version()
         })
 
@@ -177,7 +172,7 @@ defmodule Lemieux.CLI.Extensions.CompatibilityTest do
 
       module =
         ebin_extension(directory, %{
-          "versions" => Map.put(current_versions(), "elixir", "#{running.major}.0.0"),
+          "versions" => Map.put(Extensions.versions(), "elixir", "#{running.major}.0.0"),
           "extension_api" => Lemieux.Extension.api_version()
         })
 
@@ -190,27 +185,22 @@ defmodule Lemieux.CLI.Extensions.CompatibilityTest do
       directory = Path.join(tmp_dir, "newer-elixir")
 
       ebin_extension(directory, %{
-        "versions" => Map.put(current_versions(), "elixir", newer),
+        "versions" => Map.put(Extensions.versions(), "elixir", newer),
         "extension_api" => Lemieux.Extension.api_version()
       })
 
-      assert {:error, message} = Extensions.load(directory)
-      assert message =~ newer
-      assert message =~ System.version()
-      assert message =~ "mix lmx.extension.build"
+      assert_load_error(directory, [newer, System.version(), "mix lmx.extension.build"])
     end
 
     test "are refused on another OTP major", %{tmp_dir: tmp_dir} do
       directory = Path.join(tmp_dir, "otp")
 
       ebin_extension(directory, %{
-        "versions" => Map.put(current_versions(), "otp", "0"),
+        "versions" => Map.put(Extensions.versions(), "otp", "0"),
         "extension_api" => Lemieux.Extension.api_version()
       })
 
-      assert {:error, message} = Extensions.load(directory)
-      assert message =~ "OTP 0"
-      assert message =~ "OTP #{System.otp_release()}"
+      assert_load_error(directory, ["OTP 0", "OTP #{System.otp_release()}"])
     end
 
     test "are refused for another extension API", %{tmp_dir: tmp_dir} do
@@ -218,23 +208,23 @@ defmodule Lemieux.CLI.Extensions.CompatibilityTest do
       theirs = Lemieux.Extension.api_version() + 1
 
       ebin_extension(directory, %{
-        "versions" => current_versions(),
+        "versions" => Extensions.versions(),
         "extension_api" => theirs
       })
 
-      assert {:error, message} = Extensions.load(directory)
-      assert message =~ "extension API #{theirs}"
-      assert message =~ "extension API #{Lemieux.Extension.api_version()}"
+      assert_load_error(directory, [
+        "extension API #{theirs}",
+        "extension API #{Lemieux.Extension.api_version()}"
+      ])
     end
 
     test "an API version that is not a positive integer is a manifest error", %{
       tmp_dir: tmp_dir
     } do
       directory = Path.join(tmp_dir, "bad-api")
-      ebin_extension(directory, %{"versions" => current_versions(), "extension_api" => "1"})
+      ebin_extension(directory, %{"versions" => Extensions.versions(), "extension_api" => "1"})
 
-      assert {:error, message} = Extensions.load(directory)
-      assert message =~ "extension_api"
+      assert_load_error(directory, ["extension_api"])
     end
   end
 

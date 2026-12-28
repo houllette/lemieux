@@ -25,12 +25,7 @@ defmodule Lemieux.CLI.LogsTest do
     level = Logger.level()
 
     on_exit(fn ->
-      for handler <- [:lmx_file, :lmx_stderr], do: :logger.remove_handler(handler)
-
-      for %{id: id} = config <- handlers do
-        _ = :logger.remove_handler(id)
-        :ok = :logger.add_handler(id, config.module, config)
-      end
+      LemieuxTest.GlobalState.restore_handlers(handlers)
 
       Logger.configure(level: level)
     end)
@@ -137,10 +132,7 @@ defmodule Lemieux.CLI.LogsTest do
     # `--config` moves the state directory, so the log goes with it; the
     # environment's `LMX_HOME` would win over the flag, so it is put aside.
     setup do
-      home = System.get_env("LMX_HOME")
-      System.delete_env("LMX_HOME")
-      on_exit(fn -> if home, do: System.put_env("LMX_HOME", home) end)
-      :ok
+      LemieuxTest.GlobalState.clear_env(["LMX_HOME"])
     end
 
     test "--config none, which remembers nothing, keeps no log", %{tmp_dir: dir} do

@@ -7,11 +7,9 @@ defmodule Lemieux.CLI.SavedPluginsTest do
   """
   use ExUnit.Case, async: true
 
+  import LemieuxTest.CLI, only: [assert_error: 3]
   import LemieuxTest.Paths, only: [write: 3]
 
-  import ExUnit.CaptureIO
-
-  alias Lemieux.CLI
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store
   alias Lemieux.Store.JSONL
@@ -56,24 +54,7 @@ defmodule Lemieux.CLI.SavedPluginsTest do
   end
 
   defp lmx(argv, ctx, provider) do
-    opts =
-      [
-        provider: provider,
-        store: ctx.store,
-        supervisor: ctx.supervisor,
-        cwd: ctx.project,
-        stdin_terminal?: true
-      ] ++ ctx.personal
-
-    stdout =
-      capture_io(fn ->
-        capture_io(:stderr, fn -> send(self(), {:status, CLI.run(argv, opts)}) end)
-        |> then(&send(self(), {:stderr, &1}))
-      end)
-
-    assert_received {:status, status}
-    assert_received {:stderr, stderr}
-    %{status: status, stdout: stdout, stderr: stderr}
+    LemieuxTest.CLI.lmx(argv, ctx, [provider: provider, cwd: ctx.project] ++ ctx.personal)
   end
 
   test "explain starts from the workspace a run would, saved plugins included", ctx do
@@ -165,7 +146,6 @@ defmodule Lemieux.CLI.SavedPluginsTest do
         Scripted.new([])
       )
 
-    assert result.status == {:error, 2}
-    assert result.stderr =~ "full TUI workspace experience"
+    assert_error(result, 2, "full TUI workspace experience")
   end
 end

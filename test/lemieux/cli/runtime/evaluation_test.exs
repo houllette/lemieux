@@ -105,7 +105,12 @@ defmodule Lemieux.CLI.Runtime.EvaluationTest do
     encoded = Contract.encode!(evaluated.qualification)
     refute encoded =~ "private-credential-value"
     refute encoded =~ "#Function"
-    assert Enum.map(evaluated.qualification["control"]["catalog"], & &1["name"]) != []
+
+    assert "write" in Enum.map(
+             evaluated.qualification["control"]["catalog"],
+             & &1["identity"]["name"]
+           )
+
     assert Harness.explain(evaluated.harness)["scope"] == "prepared_local_catalog"
   end
 
@@ -207,7 +212,9 @@ defmodule Lemieux.CLI.Runtime.EvaluationTest do
       )
 
     assert candidate.qualification["control"] == control.qualification["control"]
-    refute candidate.qualification["effective"] == control.qualification["effective"]
+    expected = control.harness.system <> "\n\nCandidate rule"
+    assert candidate.harness.system == expected
+    assert candidate.qualification["effective"]["system"] == expected
 
     assert Enum.map(candidate.harness.tools, &Tool.descriptor/1) ==
              Enum.map(control.harness.tools, &Tool.descriptor/1)
@@ -261,8 +268,7 @@ defmodule Lemieux.CLI.Runtime.EvaluationTest do
     assert {:ok, observation} = BenchmarkRuntime.run(runtime, task(dir))
     assert observation["answer"] == "done"
     assert observation["provider_retries"]["count"] == 1
-    assert length(Scripted.requests(provider)) == 2
-    [request | _] = Scripted.requests(provider)
+    assert [request, _retry] = Scripted.requests(provider)
     assert request.system =~ "Candidate rule"
     entries = observation["transcript"]
     snapshot = Enum.find(entries, &(&1["type"] == "harness_snapshot"))["payload"]
@@ -278,7 +284,9 @@ defmodule Lemieux.CLI.Runtime.EvaluationTest do
       |> Enum.find(&(&1["type"] == "harness_snapshot"))
       |> Map.fetch!("payload")
 
-    assert evidence["harness_snapshot"]["semantic_sha256"] == last_snapshot["semantic_sha256"]
+    assert %{"semantic_sha256" => digest} = last_snapshot
+    assert is_binary(digest)
+    assert %{"harness_snapshot" => %{"semantic_sha256" => ^digest}} = evidence
     assert last_snapshot["workflow"]["evaluation"] == reference
   end
 
@@ -575,18 +583,7 @@ defmodule Lemieux.CLI.Runtime.EvaluationTest do
            )
   end
 
-  defmodule LeaseDenied do
-    @behaviour Lemieux.Environment
-    alias Lemieux.Environment.Local
-    @impl true
-    def read_file(_state, cwd, path), do: Local.read_file(nil, cwd, path)
-    @impl true
-    def write_file(_state, _cwd, _path, _content), do: {:error, :lease_denied}
-    @impl true
-    def run(_state, _command, _opts), do: {:error, :lease_denied}
-  end
-
-  test "isolation lease environment is not silently replaced by the ordinary host", %{
+  test "the host refuses conflicting isolation lease options before provider dispatch", %{
     tmp_dir: dir
   } do
     {:ok, options} =
@@ -597,39 +594,13 @@ defmodule Lemieux.CLI.Runtime.EvaluationTest do
     host = [
       cwd: dir,
       supervisor: supervisor(),
-      store: JSONL.new(Path.join(dir, "sessions")),
-      environment: Lemieux.Environment.Local
+      store: JSONL.new(Path.join(dir, "sessions"))
     ]
 
-    factory = Evaluation.factory(options, host, parent_profile: profile, surface: [])
-
-    provider =
-      Scripted.new([
-        Scripted.tool_call("write", "write", %{
-          "path" => "escaped-lease.txt",
-          "content" => "unexpected write"
-        }),
-        Scripted.complete("done")
-      ])
-
-    runtime_result =
-      factory.("probe", profile, provider,
-        sessions_dir: Path.join(dir, "sessions"),
-        session: [environment: {LeaseDenied, nil}]
-      )
-
-    case runtime_result do
-      {:error, _conflict} ->
-        :ok
-
-      {:ok, runtime} ->
-        assert {:ok, _observation} = BenchmarkRuntime.run(runtime, task(dir))
-
-        refute File.exists?(Path.join(dir, "escaped-lease.txt")),
-               "the ordinary host executor overrode the lease denial"
-    end
+    provider = Scripted.new([])
 
     conflicts = [
+      {:environment, Lemieux.Environment.Local, {RemoteEnvironment, self()}},
       {:hooks, [], [before_tool: fn _call, _context -> {:error, :denied} end]},
       {:max_requests, 4, 1},
       {:store, host[:store], JSONL.new(Path.join(dir, "isolated-sessions"))}

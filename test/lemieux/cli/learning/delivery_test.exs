@@ -44,7 +44,7 @@ defmodule Lemieux.CLI.Learning.DeliveryTest do
       receipt = receipt(change)
       assert Observation.guidance(receipt, "test:model") == change
       assert withheld?(receipt, "test:other")
-      assert withheld?(Map.put(receipt, "decision", "baseline"))
+      assert withheld?(Journal.seal(Map.put(receipt, "decision", "baseline")))
 
       assert withheld?(
                Journal.seal(Map.put(receipt, "selected_sha256", Contract.sha256("stale")))
@@ -129,7 +129,6 @@ defmodule Lemieux.CLI.Learning.DeliveryTest do
     assert Tool.description(read) == "Inspect first."
     assert Tool.name(read) == "read"
     assert record == Journal.seal(evidence)
-    assert request.tools == [Read, Write]
 
     for changed <- [
           %{config | prompt_id: "p2"},

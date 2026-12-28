@@ -3,6 +3,7 @@ defmodule Lemieux.CLI.TUIDiscoveryTest do
   use ExUnit.Case, async: true
 
   import Lemieux.TUI.TestSupport
+  import LemieuxTest.OllamaFixture, only: [daemon: 1, daemon: 2]
 
   alias Lemieux.CLI.Models
   alias Lemieux.CLI.Options
@@ -40,27 +41,6 @@ defmodule Lemieux.CLI.TUIDiscoveryTest do
   setup do
     {:ok, options} = Options.parse(["--config", "none"])
     %{options: options}
-  end
-
-  # `/api/show` describes each tag as `shown` says, by default as `/api/tags`
-  # listed it.
-  defp daemon(tags, opts \\ []) do
-    test = self()
-    shown = Keyword.get(opts, :shown, Map.new(tags, &{&1["name"], &1["capabilities"]}))
-
-    [
-      get: fn url, _request ->
-        send(test, {:get, url})
-        {:ok, %Req.Response{status: 200, body: %{"models" => tags}}}
-      end,
-      post: fn _url, request ->
-        name = request[:json]["model"]
-        send(test, {:show, name})
-        {:ok, %Req.Response{status: 200, body: %{"capabilities" => Map.get(shown, name)}}}
-      end,
-      recent: Keyword.get(opts, :recent, []),
-      api_key: nil
-    ]
   end
 
   describe "discovered_models/2" do
@@ -116,11 +96,13 @@ defmodule Lemieux.CLI.TUIDiscoveryTest do
     test "a daemon that does not answer offers nothing and is not asked to describe anything",
          %{options: options} do
       refused = fn _url, _request -> {:error, %Req.TransportError{reason: :econnrefused}} end
-      never = fn _url, _request -> flunk("nothing to describe") end
+      never = LemieuxTest.OllamaFixture.unexpected_request()
 
       assert TUI.discovered_models(options,
                ollama: [get: refused, post: never, recent: [], api_key: nil]
              ) == []
+
+      refute_received {:unexpected_ollama_request, _}
     end
   end
 

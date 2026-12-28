@@ -20,15 +20,7 @@ defmodule Lemieux.CLI.LimitsTest do
     names =
       ~w(LMX_MAX_TURNS LMX_MAX_REQUESTS LMX_MAX_COST_USD LMX_MAX_TOTAL_REQUESTS LMX_MAX_TOTAL_COST_USD)
 
-    saved = Map.new(names, &{&1, System.get_env(&1)})
-    Enum.each(names, &System.delete_env/1)
-
-    on_exit(fn ->
-      Enum.each(saved, fn
-        {name, nil} -> System.delete_env(name)
-        {name, value} -> System.put_env(name, value)
-      end)
-    end)
+    LemieuxTest.GlobalState.clear_env(names)
   end
 
   test "flags override environment and validated personal limits", %{tmp_dir: dir} do

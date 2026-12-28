@@ -1,6 +1,8 @@
 defmodule Lemieux.IxwayTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.IxwayFixture, only: [catalogue_entry: 0, connection: 0, connection: 1]
+
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.ProviderMux
   alias Lemieux.CLI.Runtime
@@ -980,22 +982,5 @@ defmodule Lemieux.IxwayTest do
         {:ok, more} = :gen_tcp.recv(socket, 0, 5_000)
         read_head(socket, bytes <> more)
     end
-  end
-
-  defp connection(entry_overrides \\ %{}) do
-    %{
-      Ixway.new(endpoint: "https://gateway.example", api_key: "gateway-key")
-      | models: [Map.merge(catalogue_entry(), entry_overrides)],
-        client_policy: %{"default_profile" => %{"id" => "team/coding", "status" => "available"}}
-    }
-  end
-
-  defp catalogue_entry do
-    %{
-      "id" => "team/coding",
-      "ixway_ingress_dialects" => ["openai_chat"],
-      "ixway_default_for" => ["openai_chat"],
-      "max_input_tokens" => 32_000
-    }
   end
 end

@@ -155,12 +155,14 @@ defmodule Lemieux.CLI.SourceUpdateTest do
     tasks = start_supervised!(Task.Supervisor)
     target = publish(ctx.seed)
 
+    owner = self()
+
     host =
       UpdateCheck.host(tasks,
         source_path: ctx.source,
         cwd: ctx.seed,
         check_updates: false,
-        get: fn _, _ -> flunk("explicit Git updates must not depend on Hex") end
+        get: fn _, _ -> send(owner, :hex_request) end
       )
 
     state = TUI.new(test_mode: {80, 24}, id: "source-update", model: "test:model", updates: host)
@@ -172,6 +174,7 @@ defmodule Lemieux.CLI.SourceUpdateTest do
     staged = finish_task(checking) |> finish_task()
     assert staged.status.update.phase == :apply
     updated = finish_task(staged)
+    refute_received :hex_request
     assert updated.status.update.phase == :restart
     assert updated.status.update.installed == target
     notice = newest_notice(updated)

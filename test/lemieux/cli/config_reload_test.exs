@@ -24,8 +24,7 @@ defmodule Lemieux.CLI.ConfigReloadTest do
           after
             60_000 -> [{:done, :stop}]
           end
-        end,
-        Scripted.complete("done")
+        end
       ])
 
     {:ok, session} =

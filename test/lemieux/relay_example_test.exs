@@ -29,14 +29,8 @@ defmodule Lemieux.RelayExampleTest do
   @moduletag :tmp_dir
 
   setup do
-    previous = System.get_env("RELAY_API_KEY")
+    LemieuxTest.GlobalState.preserve_env(["RELAY_API_KEY"])
     System.put_env("RELAY_API_KEY", @key)
-
-    on_exit(fn ->
-      if previous,
-        do: System.put_env("RELAY_API_KEY", previous),
-        else: System.delete_env("RELAY_API_KEY")
-    end)
 
     :ok
   end

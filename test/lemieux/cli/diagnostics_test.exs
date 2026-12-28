@@ -91,7 +91,7 @@ defmodule Lemieux.CLI.DiagnosticsTest do
     # `lmx run` does, and this machine's must not decide what the test sees.
     no_daemon = [
       get: fn _url, _opts -> {:error, %Req.TransportError{reason: :econnrefused}} end,
-      post: fn _url, _opts -> flunk("nothing answered /api/tags, so nothing is described") end
+      post: LemieuxTest.OllamaFixture.unexpected_request()
     ]
 
     output =
@@ -110,5 +110,6 @@ defmodule Lemieux.CLI.DiagnosticsTest do
     assert diagnostics["checkpoints"] == Path.join(dir, "checkpoints")
     assert diagnostics["subprocess_credentials"] == %{"scrubbed" => true, "allow" => ["GH_TOKEN"]}
     assert diagnostics["model_source"] in ~w(fallback credential last_used)
+    refute_received {:unexpected_ollama_request, _}
   end
 end

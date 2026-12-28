@@ -43,28 +43,20 @@ defmodule Lemieux.CLI.RuntimeOverlayTest do
       )
 
     assert {:ok, options} = Options.parse([])
-    supervisor = :"lemieux_cli_overlay_test_#{System.unique_integer([:positive])}"
-    owner = self()
-
-    provider =
-      Scripted.new([
-        fn request ->
-          send(owner, {:request, request})
-          Scripted.complete("ok")
-        end
-      ])
+    provider = Scripted.new([Scripted.complete("ok")])
 
     assert {:ok, session} =
              Runtime.start_session(options,
                provider: provider,
                store: JSONL.new(Path.join(tmp_dir, "sessions")),
-               supervisor: supervisor,
+               supervisor: LemieuxTest.SessionFixtures.new_runtime(),
                workspace: workspace,
                cwd: repo
              )
 
     :ok = Session.prompt(session, "hello")
-    assert_receive {:request, request}, 5_000
+    LemieuxTest.SessionFixtures.await_stop(session)
+    assert [request] = Scripted.requests(provider)
 
     write = Enum.find(request.tools, &(Lemieux.Tool.name(&1) == "write"))
     assert Lemieux.Tool.description(write) == "Write only inside the repository."
@@ -77,7 +69,5 @@ defmodule Lemieux.CLI.RuntimeOverlayTest do
 
     assert [%{"type" => "harness_overlay", "qualification" => "confirmed"}] =
              snapshot["resolved_assets"]
-
-    Supervisor.stop(supervisor)
   end
 end

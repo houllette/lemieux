@@ -19,11 +19,7 @@ defmodule Lemieux.Store.JSONLLockTimeZoneTest do
   end
 
   setup do
-    previous = System.get_env("TZ")
-
-    on_exit(fn ->
-      if previous, do: System.put_env("TZ", previous), else: System.delete_env("TZ")
-    end)
+    LemieuxTest.GlobalState.preserve_env(["TZ"])
   end
 
   test "a live holder keeps its lock whichever zone each lmx runs in", %{tmp_dir: tmp_dir} do

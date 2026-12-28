@@ -13,11 +13,7 @@ defmodule Lemieux.CLI.SandboxUnavailableTest do
   test "implicit fallback retains approvals while an explicit sandbox fails closed", %{
     tmp_dir: dir
   } do
-    original = System.get_env("PATH")
-
-    on_exit(fn ->
-      if original, do: System.put_env("PATH", original), else: System.delete_env("PATH")
-    end)
+    LemieuxTest.GlobalState.preserve_env(["PATH"])
 
     System.put_env("PATH", dir)
     opts = [cwd: dir, provider: Scripted.new([]), store: JSONL.new(dir)]

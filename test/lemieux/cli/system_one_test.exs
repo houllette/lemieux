@@ -9,15 +9,7 @@ defmodule Lemieux.CLI.SystemOneTest do
   alias Lemieux.CLI.{Config, SystemOne}
 
   setup do
-    previous = Map.new(~w(JEV_API_KEY IXWAY_API_KEY), &{&1, System.get_env(&1)})
-    Enum.each(Map.keys(previous), &System.delete_env/1)
-
-    on_exit(fn ->
-      Enum.each(previous, fn
-        {name, nil} -> System.delete_env(name)
-        {name, value} -> System.put_env(name, value)
-      end)
-    end)
+    LemieuxTest.GlobalState.clear_env(~w(JEV_API_KEY IXWAY_API_KEY))
   end
 
   @config %Config{

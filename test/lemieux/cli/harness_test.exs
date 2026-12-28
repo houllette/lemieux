@@ -55,23 +55,15 @@ defmodule Lemieux.CLI.HarnessTest do
 
   test "materializes a supplied bundle using local id-addressed artifacts", %{tmp_dir: tmp_dir} do
     bundle = HarnessLearningFixtures.contracts()["experience_bundle"]
-    artifact_dir = Path.join(tmp_dir, "artifacts")
-    destination = Path.join(tmp_dir, "discovery")
-    File.mkdir_p!(artifact_dir)
-    bundle_path = Paths.file!(tmp_dir, "bundle.json", JSON.encode!(bundle))
+    {bundle_path, artifact_dir, destination, argv} = materialize_args(tmp_dir)
+    File.write!(bundle_path, JSON.encode!(bundle))
     File.write!(Path.join(artifact_dir, "artifact-fixture"), "fixture bytes")
-    on_exit(fn -> make_tree_writable(destination) end)
+    on_exit(fn -> HarnessLearningFixtures.make_tree_writable(destination) end)
 
     output =
       capture_io(fn ->
         assert :ok =
-                 CLI.run([
-                   "harness",
-                   "materialize",
-                   bundle_path,
-                   artifact_dir,
-                   destination
-                 ])
+                 CLI.run(argv)
       end)
 
     assert output == destination <> "\n"
@@ -105,35 +97,25 @@ defmodule Lemieux.CLI.HarnessTest do
              |> put_in(["artifacts", Access.at(0), "reference"], escaped_reference)
              |> Bundle.new()
 
-    bundle_path = Path.join(tmp_dir, "bundle.json")
-    artifact_dir = Path.join(tmp_dir, "artifacts")
-    destination = Path.join(tmp_dir, "discovery")
-    File.mkdir_p!(artifact_dir)
+    {bundle_path, _artifact_dir, destination, argv} = materialize_args(tmp_dir)
     File.write!(bundle_path, Bundle.encode!(bundle))
     File.write!(Path.join(tmp_dir, "outside"), "fixture bytes")
 
     stderr =
       capture_io(:stderr, fn ->
         assert {:error, 1} =
-                 CLI.run([
-                   "harness",
-                   "materialize",
-                   bundle_path,
-                   artifact_dir,
-                   destination
-                 ])
+                 CLI.run(argv)
       end)
 
     assert stderr =~ "could not materialize bundle"
     refute File.exists?(destination)
   end
 
-  defp make_tree_writable(root) do
-    root
-    |> Path.join("**/*")
-    |> Path.wildcard(match_dot: true)
-    |> then(&[root | &1])
-    |> Enum.filter(&File.dir?/1)
-    |> Enum.each(&File.chmod(&1, 0o755))
+  defp materialize_args(tmp_dir) do
+    bundle_path = Path.join(tmp_dir, "bundle.json")
+    artifact_dir = Paths.directory!(tmp_dir, "artifacts")
+    destination = Path.join(tmp_dir, "discovery")
+    argv = ["harness", "materialize", bundle_path, artifact_dir, destination]
+    {bundle_path, artifact_dir, destination, argv}
   end
 end

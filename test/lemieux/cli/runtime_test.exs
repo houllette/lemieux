@@ -524,13 +524,7 @@ defmodule Lemieux.CLI.RuntimeTest do
                tools: []
              )
 
-    expected =
-      ReqLLMProvider.new(
-        ModelCatalog.provider_options() ++
-          [receive_timeout: :infinity, stream_idle_timeout: :timer.minutes(5)]
-      )
-
-    assert :sys.get_state(session).provider == expected
+    assert :sys.get_state(session).provider == expected_ollama_provider()
 
     Supervisor.stop(supervisor)
   end
@@ -634,13 +628,7 @@ defmodule Lemieux.CLI.RuntimeTest do
     assert {:ok, "ollama:qwen3.8:27b-mxfp8"} =
              Session.set_model(session, "ollama:qwen3.8:27b-mxfp8")
 
-    expected =
-      ReqLLMProvider.new(
-        ModelCatalog.provider_options() ++
-          [receive_timeout: :infinity, stream_idle_timeout: :timer.minutes(5)]
-      )
-
-    assert :sys.get_state(session).provider == expected
+    assert :sys.get_state(session).provider == expected_ollama_provider()
 
     Supervisor.stop(supervisor)
   end
@@ -670,15 +658,16 @@ defmodule Lemieux.CLI.RuntimeTest do
                supervisor: resume_supervisor
              )
 
-    expected =
-      ReqLLMProvider.new(
-        ModelCatalog.provider_options() ++
-          [receive_timeout: :infinity, stream_idle_timeout: :timer.minutes(5)]
-      )
-
-    assert :sys.get_state(resumed).provider == expected
+    assert :sys.get_state(resumed).provider == expected_ollama_provider()
 
     Supervisor.stop(resume_supervisor)
+  end
+
+  defp expected_ollama_provider do
+    ReqLLMProvider.new(
+      ModelCatalog.provider_options() ++
+        [receive_timeout: :infinity, stream_idle_timeout: :timer.minutes(5)]
+    )
   end
 
   # A resume that was given no tools takes them from its transcript, so the
@@ -925,38 +914,35 @@ defmodule Lemieux.CLI.RuntimeTest do
           ]
         ],
         estimated_cost_usd: fn request ->
-          if request.params[:max_tokens] == 8_192, do: 0.1, else: 2.0
+          # An unbounded reservation must exceed the $3 cap, even if dispatch is bounded.
+          if request.params[:max_tokens] == 8_192, do: 0.1, else: 4.0
         end
       )
 
-    # Priced, because the bound under test exists only to satisfy the cost gate
-    # and only a route that can price a request has one.
-    parent =
-      Scripted.new(
-        [
-          [
-            {:tool_call,
-             %{
-               id: "delegate-1",
-               name: "subagents",
-               arguments: %{
-                 "tasks" => [
-                   %{
-                     "definition_id" => "repository-scout",
-                     "objective" => "Find who owns cancellation"
-                   }
-                 ]
-               }
-             }},
-            {:done, :tool_calls}
-          ],
-          [{:done, :stop}]
-        ],
-        estimated_cost_usd: 0.001
-      )
+    {request, _spawn} = delegate(tmp_dir, child, estimated_cost_usd: 0.001)
+    assert request.params[:max_tokens] == 8_192
+  end
+
+  # The same delegation on a route that cannot price a request. The bound has
+  # no gate to satisfy there and starves a reasoning model: `max_tokens`
+  # becomes `max_completion_tokens`, reasoning spends it first, and the child
+  # truncates before it answers.
+  test "an unpriced route bounds the child in requests and leaves its output alone", %{
+    tmp_dir: tmp_dir
+  } do
+    child = Scripted.new([[{:done, :stop}]])
+    {request, spawn} = delegate(tmp_dir, child, [])
+    assert spawn["reserved_requests"] == 480
+    assert request.params[:max_tokens] == nil
+  end
+
+  defp delegate(tmp_dir, child, parent_opts) do
+    task = %{"definition_id" => "repository-scout", "objective" => "Find who owns cancellation"}
+    call = Scripted.tool_call("delegate-1", "subagents", %{"tasks" => [task]})
+    parent = Scripted.new([call, [{:done, :stop}]], parent_opts)
 
     assert {:ok, options} = Options.parse(["--delegate", "--model", "test:model"])
-    supervisor = :"lemieux_cli_delegate_budget_test_#{System.unique_integer([:positive])}"
+    supervisor = SessionFixtures.new_runtime()
 
     assert {:ok, session} =
              Runtime.start_session(options,
@@ -969,60 +955,15 @@ defmodule Lemieux.CLI.RuntimeTest do
 
     :ok = Session.prompt(session, "Investigate first")
     SessionFixtures.await_stop(session)
-
     assert [request] = Scripted.requests(child)
-    assert request.params[:max_tokens] == 8_192
 
-    Supervisor.stop(supervisor)
-  end
-
-  # The same delegation on a route that cannot price a request. The bound has
-  # no gate to satisfy there and starves a reasoning model: `max_tokens`
-  # becomes `max_completion_tokens`, reasoning spends it first, and the child
-  # truncates before it answers.
-  test "an unpriced route bounds the child in requests and leaves its output alone", %{
-    tmp_dir: tmp_dir
-  } do
-    child = Scripted.new([[{:done, :stop}]])
-
-    parent =
-      Scripted.new([
-        [
-          {:tool_call,
-           %{
-             id: "delegate-1",
-             name: "subagents",
-             arguments: %{
-               "tasks" => [
-                 %{"definition_id" => "repository-scout", "objective" => "Find the owner"}
-               ]
-             }
-           }},
-          {:done, :tool_calls}
-        ],
-        [{:done, :stop}]
-      ])
-
-    assert {:ok, options} = Options.parse(["--delegate", "--model", "test:model"])
-    supervisor = :"lemieux_cli_delegate_unpriced_test_#{System.unique_integer([:positive])}"
-
-    assert {:ok, session} =
-             Runtime.start_session(options,
-               provider: parent,
-               store: JSONL.new(tmp_dir),
-               subscriber: self(),
-               subagent_options: [providers: %{"repository-scout" => child}],
-               supervisor: supervisor
+    assert [spawn] =
+             for(
+               %{type: :subagent_spawn, payload: payload} <- Session.snapshot(session).entries,
+               do: payload
              )
 
-    :ok = Session.prompt(session, "Investigate first")
-    id = Session.id(session)
-    assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
-
-    assert [request] = Scripted.requests(child)
-    assert request.params[:max_tokens] == nil
-
-    Supervisor.stop(supervisor)
+    {request, spawn}
   end
 
   # Deliberately not inside `start_session/2`: that is the seam a host or a

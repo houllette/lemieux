@@ -15,17 +15,7 @@ defmodule Lemieux.CLI.SystemOneCompactionTest do
   @variables ~w(JEV_API_KEY IXWAY_API_KEY SCORER_TEST_KEY)
 
   setup do
-    previous = Map.new(@variables, &{&1, System.get_env(&1)})
-    Enum.each(@variables, &System.delete_env/1)
-
-    on_exit(fn ->
-      Enum.each(previous, fn
-        {name, nil} -> System.delete_env(name)
-        {name, value} -> System.put_env(name, value)
-      end)
-    end)
-
-    :ok
+    LemieuxTest.GlobalState.clear_env(@variables)
   end
 
   test "without the extension, an unconfigured or switched-off host adds nothing" do
@@ -42,7 +32,11 @@ defmodule Lemieux.CLI.SystemOneCompactionTest do
     assert {:error, message} = SystemOneCompaction.spec(config, nil)
     assert message =~ "the installed lmx bundles"
     assert message =~ "lemieux_systemone_compaction on Hex"
-    assert message =~ "cd dist/lmx"
+    # A fresh clone has no dependencies in the release host's separate Mix project.
+    assert message =~
+             "`cd dist/lmx && mise exec -- mix deps.get && mise exec -- mix lmx -C ../..`"
+
+    refute message =~ "mix lmx.tui"
     refute message =~ "examples/"
   end
 

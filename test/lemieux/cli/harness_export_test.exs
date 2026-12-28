@@ -15,27 +15,22 @@ defmodule Lemieux.CLI.HarnessExportTest do
   test "export refuses an unconfirmed candidate unless asked, then writes a labeled overlay",
        ctx do
     target = Path.join(ctx.tmp_dir, "out/harness.json")
+    args = ["export", ctx.archive, ctx.candidate.id, "--to", target]
 
     output =
       capture_io(:stderr, fn ->
         assert {:error, 1} =
-                 HarnessCLI.run(["export", ctx.archive, ctx.candidate.id, "--to", target])
+                 HarnessCLI.run(args)
       end)
 
     assert output =~ "unconfirmed"
     refute File.exists?(target)
+    unconfirmed = args ++ ["--unconfirmed"]
 
     output =
       capture_io(fn ->
         assert :ok =
-                 HarnessCLI.run([
-                   "export",
-                   ctx.archive,
-                   ctx.candidate.id,
-                   "--to",
-                   target,
-                   "--unconfirmed"
-                 ])
+                 HarnessCLI.run(unconfirmed)
       end)
 
     assert output =~ "exported unconfirmed overlay"
@@ -47,14 +42,7 @@ defmodule Lemieux.CLI.HarnessExportTest do
     output =
       capture_io(:stderr, fn ->
         assert {:error, 1} =
-                 HarnessCLI.run([
-                   "export",
-                   ctx.archive,
-                   ctx.candidate.id,
-                   "--to",
-                   target,
-                   "--unconfirmed"
-                 ])
+                 HarnessCLI.run(unconfirmed)
       end)
 
     assert output =~ "overlay_exists"

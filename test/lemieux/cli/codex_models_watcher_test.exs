@@ -37,16 +37,7 @@ defmodule Lemieux.CLI.CodexModelsWatcherTest do
   end
 
   defp save(path, account, seconds \\ 3600) do
-    token =
-      "header." <>
-        Base.url_encode64(JSON.encode!(%{"exp" => System.system_time(:second) + seconds}),
-          padding: false
-        ) <> ".signature"
-
-    File.write!(
-      path,
-      JSON.encode!(%{"tokens" => %{"access_token" => token, "account_id" => account}})
-    )
+    LemieuxTest.CodexFixture.save(path, account, System.system_time(:second) + seconds)
   end
 
   defp reply(worker, slug) do
@@ -82,7 +73,7 @@ defmodule Lemieux.CLI.CodexModelsWatcherTest do
     assert Manual.pending(ctx.clock) == []
   end
 
-  test "account changes discard the cache and cancel an old in-flight request", ctx do
+  defp refresh_in_progress(ctx) do
     {:ok, watcher} = Watcher.start(self(), ctx.options, ctx.opts)
     assert_receive {:model_catalog, "openai_codex", [], nil}
     assert_receive {:http, first, "account-a"}
@@ -90,6 +81,11 @@ defmodule Lemieux.CLI.CodexModelsWatcherTest do
     assert_receive {:model_catalog, "openai_codex", ["openai_codex:only-a"], nil}
     Manual.advance(ctx.clock, 300_000, settle: watcher)
     assert_receive {:http, old, "account-a"}
+    {watcher, old}
+  end
+
+  test "account changes discard the cache and cancel an old in-flight request", ctx do
+    {watcher, old} = refresh_in_progress(ctx)
     ref = Process.monitor(old)
     save(ctx.path, "account-b")
     assert :ok = Watcher.poll(watcher)
@@ -148,13 +144,7 @@ defmodule Lemieux.CLI.CodexModelsWatcherTest do
 
   test "a timeout after account change cannot republish the previous account's cached models",
        ctx do
-    {:ok, watcher} = Watcher.start(self(), ctx.options, ctx.opts)
-    assert_receive {:model_catalog, "openai_codex", [], nil}
-    assert_receive {:http, first, "account-a"}
-    reply(first, "only-a")
-    assert_receive {:model_catalog, "openai_codex", ["openai_codex:only-a"], nil}
-    Manual.advance(ctx.clock, 300_000, settle: watcher)
-    assert_receive {:http, _old, "account-a"}
+    {watcher, _old} = refresh_in_progress(ctx)
     save(ctx.path, "account-b")
     Manual.advance(ctx.clock, 6_000, settle: watcher)
     assert_receive {:model_catalog, "openai_codex", [], nil}

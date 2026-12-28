@@ -47,8 +47,6 @@ defmodule Lemieux.CLI.Extensions.BuildTest do
     for file <- Keyword.get(opts, :priv, []) do
       LemieuxTest.Paths.write(lib, Path.join([Atom.to_string(name), "priv", file]), "native")
     end
-
-    ebin
   end
 
   defp compiled(module, opts \\ []), do: Code.compile_string(source(module, opts))

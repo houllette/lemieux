@@ -11,6 +11,7 @@ defmodule Lemieux.CLI.DesktopTest do
   use ExUnit.Case, async: false
 
   import ExUnit.CaptureIO
+  import LemieuxTest.CLI, only: [assert_error: 3]
 
   alias Lemieux.CLI
   alias Lemieux.CLI.Desktop
@@ -56,19 +57,7 @@ defmodule Lemieux.CLI.DesktopTest do
     )
   end
 
-  defp desktop(argv, opts) do
-    stdout =
-      capture_io(fn ->
-        stderr =
-          capture_io(:stderr, fn -> send(self(), {:status, CLI.run(["desktop" | argv], opts)}) end)
-
-        send(self(), {:stderr, stderr})
-      end)
-
-    assert_received {:status, status}
-    assert_received {:stderr, stderr}
-    %{status: status, stdout: stdout, stderr: stderr}
-  end
+  defp desktop(argv, opts), do: LemieuxTest.CLI.lmx(["desktop" | argv], opts)
 
   defp keys(path) do
     path
@@ -197,8 +186,7 @@ defmodule Lemieux.CLI.DesktopTest do
     test "a --directory that does not exist is refused and nothing is written", ctx do
       result = desktop(["install", "--directory", Path.join(ctx.home, "gone")], machine(ctx))
 
-      assert result.status == {:error, 1}
-      assert result.stderr =~ "is not a directory"
+      assert_error(result, 1, "is not a directory")
       refute File.exists?(ctx.data)
     end
 
@@ -261,8 +249,7 @@ defmodule Lemieux.CLI.DesktopTest do
 
       result = desktop(["install"], machine(ctx))
 
-      assert result.status == {:error, 1}
-      assert result.stderr =~ "--force"
+      assert_error(result, 1, "--force")
       assert File.read!(ctx.entry) =~ "Exec=my-lemieux"
       refute File.exists?(ctx.icon)
 
@@ -413,8 +400,7 @@ defmodule Lemieux.CLI.DesktopTest do
     test "with no lmx anywhere, the error names --exec and nothing is written", ctx do
       result = desktop(["install"], machine(ctx, path: %{}))
 
-      assert result.status == {:error, 1}
-      assert result.stderr =~ "--exec PATH"
+      assert_error(result, 1, "--exec PATH")
       refute File.exists?(ctx.data)
     end
 
@@ -422,8 +408,7 @@ defmodule Lemieux.CLI.DesktopTest do
          ctx do
       result = desktop(["install"], machine(ctx, path: %{}, program: "mix lmx"))
 
-      assert result.status == {:error, 1}
-      assert result.stderr =~ "source checkout"
+      assert_error(result, 1, "source checkout")
       assert result.stderr =~ "--exec PATH"
       refute File.exists?(ctx.data)
     end
@@ -431,8 +416,7 @@ defmodule Lemieux.CLI.DesktopTest do
     test "an --exec that is not an executable file is refused", ctx do
       result = desktop(["install", "--exec", Path.join(ctx.home, "nope")], machine(ctx))
 
-      assert result.status == {:error, 1}
-      assert result.stderr =~ "is not an executable file"
+      assert_error(result, 1, "is not an executable file")
       refute File.exists?(ctx.data)
     end
   end
@@ -442,8 +426,7 @@ defmodule Lemieux.CLI.DesktopTest do
       for argv <- [["install"], ["uninstall"], ["status"]] do
         result = desktop(argv, machine(ctx, os_type: {:unix, :darwin}))
 
-        assert result.status == {:error, 2}
-        assert result.stderr =~ "Linux"
+        assert_error(result, 2, "Linux")
       end
 
       refute File.exists?(ctx.data)
@@ -452,8 +435,7 @@ defmodule Lemieux.CLI.DesktopTest do
     test "as root it installs only when --force says so", ctx do
       result = desktop(["install"], machine(ctx, euid: 0))
 
-      assert result.status == {:error, 1}
-      assert result.stderr =~ "root"
+      assert_error(result, 1, "root")
       refute File.exists?(ctx.data)
 
       assert desktop(["install", "--force"], machine(ctx, euid: 0)).status == :ok

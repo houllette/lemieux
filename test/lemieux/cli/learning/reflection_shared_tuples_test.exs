@@ -61,7 +61,10 @@ defmodule Lemieux.CLI.Learning.ReflectionSharedTuplesTest do
     original = %{"original" => %{"a" => text, "b" => text}}
     legacy = SharedText.compact(original)
     assert {:ok, ^original} = SharedTuples.expand(legacy)
-    assert SharedText.compact(original) == legacy
+    # Pin the complete v1 wire record independently of the current reader and writer.
+    assert Contract.digest(legacy) ==
+             "5d5fa8cb9847ed6b453a6eccf5cf13e716ba52bf838b1a3942eac12eb5262179"
+
     v2 = SharedValues.compact(record)
     assert v2["text_encoding"] == "lossless_shared_values/v2"
     assert {:ok, expanded} = SharedTuples.expand(v2)

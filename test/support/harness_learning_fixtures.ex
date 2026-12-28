@@ -11,6 +11,16 @@ defmodule Lemieux.TestSupport.HarnessLearningFixtures do
   alias Lemieux.Learning.Experience.Bundle
   alias Lemieux.Request
 
+  @spec make_tree_writable(root :: Path.t()) :: :ok
+  def make_tree_writable(root) do
+    root
+    |> Path.join("**/*")
+    |> Path.wildcard(match_dot: true)
+    |> then(&[root | &1])
+    |> Enum.filter(&File.dir?/1)
+    |> Enum.each(&File.chmod(&1, 0o755))
+  end
+
   @doc false
   @spec contracts() :: map()
   def contracts do

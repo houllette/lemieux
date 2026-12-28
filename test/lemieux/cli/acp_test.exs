@@ -56,30 +56,46 @@ defmodule Lemieux.CLI.ACPTest do
     id
   end
 
-  defp prompt(server, id),
-    do:
-      request(server, 3, "session/prompt", %{
-        "sessionId" => id,
-        "prompt" => [%{"type" => "text", "text" => "hello"}]
-      })
+  defp open_and_prompt(server, dir) do
+    id = open(server, dir)
+    prompt(server, id)
+    id
+  end
+
+  defp prompt(server, id, rpc_id \\ 3, text \\ "hello") do
+    request(server, rpc_id, "session/prompt", %{
+      "sessionId" => id,
+      "prompt" => [%{"type" => "text", "text" => text}]
+    })
+  end
+
+  defp allow(server, id) do
+    Server.receive_message(server, %{
+      "jsonrpc" => "2.0",
+      "id" => id,
+      "result" => %{"outcome" => %{"outcome" => "selected", "optionId" => "allow"}}
+    })
+  end
 
   test "v1 streams text, finishes once, and lists the durable session", %{tmp_dir: dir} do
     {server, provider, store} =
       connect(dir, [Scripted.complete("hello world", fragments: ["hello ", "world"])])
 
-    id = open(server, dir)
-    prompt(server, id)
+    id = open_and_prompt(server, dir)
 
-    assert_receive {:wire,
-                    %{
-                      "method" => "session/update",
-                      "params" => %{
-                        "update" => %{
-                          "sessionUpdate" => "agent_message_chunk",
-                          "content" => %{"text" => "hello "}
+    for text <- ["hello ", "world"] do
+      assert_receive {:wire,
+                      %{
+                        "method" => "session/update",
+                        "params" => %{
+                          "sessionId" => ^id,
+                          "update" => %{
+                            "sessionUpdate" => "agent_message_chunk",
+                            "content" => %{"text" => ^text}
+                          }
                         }
-                      }
-                    }}
+                      }}
+    end
 
     assert_receive {:wire, %{"id" => 3, "result" => %{"stopReason" => "end_turn"}}}
     assert length(Scripted.requests(provider)) == 1
@@ -101,12 +117,20 @@ defmodule Lemieux.CLI.ACPTest do
 
     request(server, 5, "session/close", %{"sessionId" => id})
     assert_receive {:wire, %{"id" => 5, "result" => %{}}}
+    refute_received {:wire, %{"id" => 3}}
+
+    refute_received {:wire,
+                     %{"params" => %{"update" => %{"content" => %{"text" => "hello world"}}}}}
+
     request(server, 6, "session/load", %{"sessionId" => id, "cwd" => dir, "mcpServers" => []})
 
     assert_receive {:wire,
                     %{
                       "method" => "session/update",
-                      "params" => %{"update" => %{"content" => %{"text" => "hello world"}}}
+                      "params" => %{
+                        "sessionId" => ^id,
+                        "update" => %{"content" => %{"text" => "hello world"}}
+                      }
                     }}
 
     assert_receive {:wire, %{"id" => 6, "result" => %{"sessionId" => ^id}}}
@@ -115,8 +139,7 @@ defmodule Lemieux.CLI.ACPTest do
 
   test "v2 accepts the persisted message id before completing work", %{tmp_dir: dir} do
     {server, _provider, store} = connect(dir, [[{:delay, 60_000}]], 2)
-    id = open(server, dir)
-    prompt(server, id)
+    id = open_and_prompt(server, dir)
     assert_receive {:wire, %{"id" => 3, "result" => %{"messageId" => message_id}}}
 
     assert_receive {:wire,
@@ -153,8 +176,7 @@ defmodule Lemieux.CLI.ACPTest do
         Scripted.complete("done")
       ])
 
-    id = open(server, dir)
-    prompt(server, id)
+    open_and_prompt(server, dir)
 
     assert_receive {:wire,
                     %{
@@ -165,20 +187,12 @@ defmodule Lemieux.CLI.ACPTest do
 
     refute File.exists?(Path.join(dir, "marker"))
 
-    Server.receive_message(server, %{
-      "jsonrpc" => "2.0",
-      "id" => "wrong",
-      "result" => %{"outcome" => %{"outcome" => "selected", "optionId" => "allow"}}
-    })
+    allow(server, "wrong")
 
     assert :sys.get_state(server).pending[permission_id]
     refute File.exists?(Path.join(dir, "marker"))
 
-    Server.receive_message(server, %{
-      "jsonrpc" => "2.0",
-      "id" => permission_id,
-      "result" => %{"outcome" => %{"outcome" => "selected", "optionId" => "allow"}}
-    })
+    allow(server, permission_id)
 
     assert_receive {:wire, %{"id" => 3, "result" => %{"stopReason" => "end_turn"}}}
     assert File.read!(Path.join(dir, "marker")) == "approved"
@@ -189,17 +203,13 @@ defmodule Lemieux.CLI.ACPTest do
     {server, _provider, _store} =
       connect(dir, [Scripted.tool_call("command", "bash", %{"command" => "touch marker"})])
 
-    id = open(server, dir)
-    prompt(server, id)
+    id = open_and_prompt(server, dir)
     assert_receive {:wire, %{"id" => permission_id, "method" => "session/request_permission"}}
     request(server, 4, "session/cancel", %{"sessionId" => id})
     assert_receive {:wire, %{"id" => 3, "result" => %{"stopReason" => "cancelled"}}}
+    assert :sys.get_state(server).pending == %{}
 
-    Server.receive_message(server, %{
-      "jsonrpc" => "2.0",
-      "id" => permission_id,
-      "result" => %{"outcome" => %{"outcome" => "selected", "optionId" => "allow"}}
-    })
+    allow(server, permission_id)
 
     assert :sys.get_state(server).pending == %{}
     refute File.exists?(Path.join(dir, "marker"))
@@ -207,8 +217,7 @@ defmodule Lemieux.CLI.ACPTest do
 
   test "connection closure cancels work and releases its transcript lock", %{tmp_dir: dir} do
     {server, _provider, store} = connect(dir, [[{:delay, 60_000}]])
-    id = open(server, dir)
-    prompt(server, id)
+    id = open_and_prompt(server, dir)
 
     assert_receive {:wire,
                     %{"params" => %{"update" => %{"sessionUpdate" => "user_message_chunk"}}}}
@@ -233,8 +242,7 @@ defmodule Lemieux.CLI.ACPTest do
         Scripted.complete("answered")
       ])
 
-    id = open(server, dir)
-    prompt(server, id)
+    open_and_prompt(server, dir)
 
     assert_receive {:wire,
                     %{
@@ -250,7 +258,10 @@ defmodule Lemieux.CLI.ACPTest do
     })
 
     assert_receive {:wire, %{"id" => 3, "result" => %{"stopReason" => "end_turn"}}}
-    assert length(Scripted.requests(provider)) == 2
+
+    assert %{"call_id" => "question", "output" => "B"} =
+             LemieuxTest.SessionFixtures.tool_result(provider)
+
     assert :sys.get_state(server).pending == %{}
   end
 
@@ -288,8 +299,7 @@ defmodule Lemieux.CLI.ACPTest do
           unquote(questions?)
         )
 
-      id = open(server, dir)
-      prompt(server, id)
+      id = open_and_prompt(server, dir)
 
       if unquote(questions?) do
         assert_receive {:wire, %{"id" => question_id, "method" => "_lemieux/question"}}
@@ -358,8 +368,7 @@ defmodule Lemieux.CLI.ACPTest do
 
   test "fork and configuration controls use native boundaries", %{tmp_dir: dir} do
     {server, provider, store} = connect(dir, [Scripted.complete("original")])
-    id = open(server, dir)
-    prompt(server, id)
+    id = open_and_prompt(server, dir)
     assert_receive {:wire, %{"id" => 3, "result" => %{"stopReason" => "end_turn"}}}
     request(server, 8, "_lemieux/fork", %{"sessionId" => id})
     assert_receive {:wire, %{"id" => 8, "result" => %{"sessionId" => forked}}}
@@ -385,8 +394,7 @@ defmodule Lemieux.CLI.ACPTest do
 
   test "provider failure is a protocol failure and never a successful turn", %{tmp_dir: dir} do
     {server, provider, store} = connect(dir, [[{:error, :fixture_failure}]])
-    id = open(server, dir)
-    prompt(server, id)
+    id = open_and_prompt(server, dir)
     assert_receive {:wire, %{"id" => 3, "error" => %{"code" => -32_603}}}
     assert {:ok, entries} = Store.read(store, id)
     assert Enum.any?(entries, &(&1.type == :error))
@@ -401,17 +409,13 @@ defmodule Lemieux.CLI.ACPTest do
         [{:error, :offline}]
       ])
 
-    id = open(server, dir)
-    prompt(server, id)
+    id = open_and_prompt(server, dir)
 
     assert_receive {:wire, %{"id" => 3, "error" => %{"code" => -32_603, "message" => message}}}
     assert message =~ "Provider rejected authentication"
     refute message =~ "private provider response"
 
-    request(server, 4, "session/prompt", %{
-      "sessionId" => id,
-      "prompt" => [%{"type" => "text", "text" => "try again"}]
-    })
+    prompt(server, id, 4, "try again")
 
     assert_receive {:wire, %{"id" => 4, "error" => %{"code" => -32_603, "message" => message}}}
     assert message =~ "inspect the local transcript or log"
@@ -478,8 +482,8 @@ defmodule Lemieux.CLI.ACPTest do
       connect(
         dir,
         [
-          Scripted.tool_call("read", "read", %{"path" => "file.txt"}),
-          Scripted.tool_call("write", "write", %{"path" => "file.txt", "content" => "changed"}),
+          Scripted.tool_call("r-17", "read", %{"path" => "file.txt"}),
+          Scripted.tool_call("w-18", "write", %{"path" => "file.txt", "content" => "changed"}),
           Scripted.complete("done")
         ],
         1,
@@ -488,14 +492,13 @@ defmodule Lemieux.CLI.ACPTest do
         %{"fs" => %{"readTextFile" => true, "writeTextFile" => true}}
       )
 
-    id = open(server, dir)
-    prompt(server, id)
+    id = open_and_prompt(server, dir)
 
     assert_receive {:wire,
                     %{
                       "params" => %{
                         "update" => %{
-                          "toolCallId" => "read",
+                          "toolCallId" => "r-17",
                           "kind" => "read",
                           "locations" => [%{"path" => ^path}]
                         }
@@ -530,7 +533,7 @@ defmodule Lemieux.CLI.ACPTest do
                     %{
                       "params" => %{
                         "update" => %{
-                          "toolCallId" => "write",
+                          "toolCallId" => "w-18",
                           "content" => [
                             %{"type" => "diff", "oldText" => "unsaved", "newText" => "changed"}
                           ]
@@ -545,7 +548,7 @@ defmodule Lemieux.CLI.ACPTest do
                     %{
                       "params" => %{
                         "update" => %{
-                          "toolCallId" => "write",
+                          "toolCallId" => "w-18",
                           "status" => "completed",
                           "content" => [
                             %{"type" => "diff", "oldText" => "unsaved", "newText" => "changed"},
@@ -568,8 +571,7 @@ defmodule Lemieux.CLI.ACPTest do
         "fs" => %{"readTextFile" => true}
       })
 
-    id = open(server, dir)
-    prompt(server, id)
+    id = open_and_prompt(server, dir)
     assert_receive {:wire, %{"id" => rpc_id, "method" => "fs/read_text_file"}}
     request(server, 4, "session/cancel", %{"sessionId" => id})
     assert_receive {:wire, %{"id" => 3, "result" => %{"stopReason" => "cancelled"}}}
@@ -607,8 +609,7 @@ defmodule Lemieux.CLI.ACPTest do
         %{"elicitation" => %{"form" => %{}}}
       )
 
-    id = open(server, dir)
-    prompt(server, id)
+    id = open_and_prompt(server, dir)
 
     assert_receive {:wire,
                     %{
@@ -643,8 +644,7 @@ defmodule Lemieux.CLI.ACPTest do
 
   test "load and resume reuse an idle session and close is idempotent", %{tmp_dir: dir} do
     {server, provider, _store} = connect(dir, [Scripted.complete("retained")])
-    id = open(server, dir)
-    prompt(server, id)
+    id = open_and_prompt(server, dir)
     assert_receive {:wire, %{"id" => 3, "result" => %{}}}
     pid = :sys.get_state(server).sessions[id].pid
 
@@ -659,10 +659,7 @@ defmodule Lemieux.CLI.ACPTest do
       assert_receive {:wire, %{"id" => ^rpc_id, "result" => %{}}}
     end
 
-    request(server, 8, "session/prompt", %{
-      "sessionId" => id,
-      "prompt" => [%{"type" => "text", "text" => "hello"}]
-    })
+    prompt(server, id, 8)
 
     assert_receive {:wire,
                     %{"id" => 8, "error" => %{"code" => -32_002, "data" => %{"sessionId" => ^id}}}}
@@ -685,17 +682,14 @@ defmodule Lemieux.CLI.ACPTest do
         2
       )
 
-    id = open(server, dir)
-    prompt(server, id)
+    id = open_and_prompt(server, dir)
     assert_receive {:wire, %{"id" => 3, "result" => %{"messageId" => _}}}
     assert_receive :acp_provider_started
 
-    request(server, 4, "session/prompt", %{
-      "sessionId" => id,
-      "prompt" => [%{"type" => "text", "text" => "queued"}]
-    })
+    prompt(server, id, 4, "queued")
 
     assert [{4, "queued"}] = :sys.get_state(server).sessions[id].queued
+    refute_received {:wire, %{"id" => 4}}
     request(server, 5, "session/cancel", %{"sessionId" => id})
     assert_receive {:wire, %{"id" => 4, "error" => %{"code" => -32_800}}}
     assert {:ok, entries} = Store.read(store, id)
@@ -736,17 +730,14 @@ defmodule Lemieux.CLI.ACPTest do
         2
       )
 
-    id = open(server, dir)
-    prompt(server, id)
+    id = open_and_prompt(server, dir)
     assert_receive {:held_acp_request, worker}
     assert_receive {:wire, %{"id" => 3, "result" => %{"messageId" => first_id}}}
 
-    request(server, 4, "session/prompt", %{
-      "sessionId" => id,
-      "prompt" => [%{"type" => "text", "text" => "next"}]
-    })
+    prompt(server, id, 4, "next")
 
     assert [{4, "next"}] = :sys.get_state(server).sessions[id].queued
+    refute_received {:wire, %{"id" => 4}}
     send(worker, :release)
     assert_receive {:wire, %{"params" => %{"update" => %{"state" => "idle"}}}}
     assert_receive {:wire, %{"id" => 4, "result" => %{"messageId" => second_id}}}
@@ -949,8 +940,7 @@ defmodule Lemieux.CLI.ACPTest do
         end
       ])
 
-    id = open(server, dir)
-    prompt(server, id)
+    id = open_and_prompt(server, dir)
     assert_receive :started
     request(server, 4, "_lemieux/steer", %{"sessionId" => id, "text" => "check first"})
     assert_receive {:wire, %{"id" => 4, "result" => %{}}}
@@ -971,52 +961,45 @@ defmodule Lemieux.CLI.ACPTest do
   test "read_frames handles large byte-by-byte frames, exact limit, oversize, and partial EOF" do
     large = String.duplicate("a", 128_000)
     payload = large <> "\n{\"ok\":true}\npartial-without-newline"
-    {:ok, agent} = Agent.start_link(fn -> payload end)
-
-    read_byte = fn ->
-      Agent.get_and_update(agent, fn
-        <<byte::binary-size(1), rest::binary>> -> {byte, rest}
-        "" -> {:eof, ""}
-      end)
-    end
 
     assert :ok =
-             ACP.read_frames(read_byte, fn line -> send(self(), {:frame, line}) end)
+             ACP.read_frames(byte_reader(payload), fn line -> send(self(), {:frame, line}) end)
 
     assert_receive {:frame, ^large}
     assert_receive {:frame, "{\"ok\":true}"}
     refute_receive {:frame, _partial}, 20
 
     # Exact max_line passes; max_line + 1 fails incrementally without waiting for newline.
-    {:ok, exact_agent} = Agent.start_link(fn -> "abcd\n" end)
-
     assert :ok =
              ACP.read_frames(
-               fn ->
-                 Agent.get_and_update(exact_agent, fn
-                   <<b::binary-size(1), rest::binary>> -> {b, rest}
-                   "" -> {:eof, ""}
-                 end)
-               end,
+               byte_reader("abcd\n"),
                fn line -> send(self(), {:exact, line}) end,
                4
              )
 
     assert_receive {:exact, "abcd"}
 
-    {:ok, over_agent} = Agent.start_link(fn -> "abcde" end)
+    read_byte = byte_reader("abcdef")
 
     assert {:error, :oversized} =
              ACP.read_frames(
-               fn ->
-                 Agent.get_and_update(over_agent, fn
-                   <<b::binary-size(1), rest::binary>> -> {b, rest}
-                   "" -> {:eof, ""}
-                 end)
-               end,
+               read_byte,
                fn _line -> flunk("oversized line must not be emitted") end,
                4
              )
+
+    assert read_byte.() == "f"
+  end
+
+  defp byte_reader(payload) do
+    agent = start_supervised!({Agent, fn -> payload end}, id: make_ref())
+
+    fn ->
+      Agent.get_and_update(agent, fn
+        <<byte::binary-size(1), rest::binary>> -> {byte, rest}
+        "" -> {:eof, ""}
+      end)
+    end
   end
 
   test "a dead session is isolated and never crashes ACP.Server or sibling sessions", %{
@@ -1034,19 +1017,13 @@ defmodule Lemieux.CLI.ACPTest do
     :sys.replace_state(server, fn s -> put_in(s.sessions[id1].pid, dead_pid) end)
     Runtime.stop_session(real_pid1)
 
-    request(server, 10, "session/prompt", %{
-      "sessionId" => id1,
-      "prompt" => [%{"type" => "text", "text" => "hello"}]
-    })
+    prompt(server, id1, 10)
 
     assert_receive {:wire, %{"id" => 10, "error" => %{"code" => -32_603}}}
     refute Map.has_key?(:sys.get_state(server).sessions, id1)
     assert Map.has_key?(:sys.get_state(server).sessions, id2)
 
-    request(server, 11, "session/prompt", %{
-      "sessionId" => id2,
-      "prompt" => [%{"type" => "text", "text" => "still alive"}]
-    })
+    prompt(server, id2, 11, "still alive")
 
     assert_receive {:wire, %{"id" => 11, "result" => %{"stopReason" => "end_turn"}}}
   end
@@ -1072,16 +1049,16 @@ defmodule Lemieux.CLI.ACPTest do
     prompt(server, id)
     assert_receive {:wire, %{"id" => 3, "result" => %{"stopReason" => "end_turn"}}}
 
-    source_servers = :sys.get_state(server).sessions[id].servers
-    assert [%{"name" => "echo"}] = source_servers
+    source = :sys.get_state(server).sessions[id]
+    assert [%{"name" => "echo"}] = source.servers
+    assert Enum.any?(source.config_options, &(&1["id"] == "model"))
 
     request(server, 20, "_lemieux/fork", %{"sessionId" => id})
     assert_receive {:wire, %{"id" => 20, "result" => %{"sessionId" => forked}}}
     forked_state = :sys.get_state(server).sessions[forked]
-    assert is_list(forked_state.config_options) and forked_state.config_options != []
-    assert forked_state.servers == source_servers
+    assert forked_state.config_options == source.config_options
+    assert forked_state.servers == source.servers
 
-    # Fill up to the 16-session connection cap, then verify fork is rejected.
     for n <- 3..16 do
       req_id = 100 + n
       request(server, req_id, "session/new", %{"cwd" => dir, "mcpServers" => []})

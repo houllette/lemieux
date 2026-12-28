@@ -1,6 +1,8 @@
 defmodule Lemieux.CLI.RunOutputTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.CLI, only: [assert_error: 3, lmx: 3, scripted: 1]
+
   import ExUnit.CaptureIO
 
   alias Lemieux.CLI
@@ -18,31 +20,6 @@ defmodule Lemieux.CLI.RunOutputTest do
       supervisor: :"lemieux_run_output_test_#{System.unique_integer([:positive])}"
     }
   end
-
-  defp lmx(argv, context, extra) do
-    opts =
-      Keyword.merge(
-        [
-          store: context.store,
-          supervisor: context.supervisor,
-          cwd: context.tmp_dir,
-          stdin_terminal?: true
-        ],
-        extra
-      )
-
-    stdout =
-      capture_io(fn ->
-        capture_io(:stderr, fn -> send(self(), {:status, CLI.run(argv, opts)}) end)
-        |> then(&send(self(), {:stderr, &1}))
-      end)
-
-    assert_received {:status, status}
-    assert_received {:stderr, stderr}
-    %{status: status, stdout: stdout, stderr: stderr}
-  end
-
-  defp scripted(script), do: [provider: Scripted.new(script)]
 
   # `capture_io(:stderr, …)` captures the VM's standard error, which async
   # tests in other modules write to at the same time — their `lmx run`
@@ -295,8 +272,7 @@ defmodule Lemieux.CLI.RunOutputTest do
     test "is a usage error before any session exists", context do
       result = lmx(["run", "--model", "gpt-4o", "hi"], context, env: %{})
 
-      assert result.status == {:error, 2}
-      assert result.stderr =~ "gpt-4o is not a model specification: write PROVIDER:MODEL"
+      assert_error(result, 2, "gpt-4o is not a model specification: write PROVIDER:MODEL")
       refute result.stderr =~ "invalid_format"
       # No session, so no transcript: the store, not the shared stderr, says so.
       assert Store.list_sessions(context.store) == {:ok, []}
@@ -305,8 +281,7 @@ defmodule Lemieux.CLI.RunOutputTest do
     test "an unknown provider is named", context do
       result = lmx(["run", "--model", "foo:bar", "hi"], context, env: %{})
 
-      assert result.status == {:error, 2}
-      assert result.stderr =~ "foo:bar names a provider lmx does not know (foo)"
+      assert_error(result, 2, "foo:bar names a provider lmx does not know (foo)")
       assert Store.list_sessions(context.store) == {:ok, []}
     end
 
@@ -334,15 +309,13 @@ defmodule Lemieux.CLI.RunOutputTest do
     test "a missing prompt spells the command the way this lmx was started", context do
       result = lmx(["run"], context, program: "mix lmx")
 
-      assert result.status == {:error, 2}
-      assert result.stderr =~ ~s(mix lmx run "what should I do?")
+      assert_error(result, 2, ~s(mix lmx run "what should I do?"))
     end
 
     test "resuming a session that does not exist names what was typed", context do
       result = lmx(["run", "--resume", "nothere", "hi"], context, scripted([]))
 
-      assert result.status == {:error, 2}
-      assert result.stderr =~ "no stored session has the id or name nothere"
+      assert_error(result, 2, "no stored session has the id or name nothere")
       refute result.stderr =~ ":not_found"
     end
   end

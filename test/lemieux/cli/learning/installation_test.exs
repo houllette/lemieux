@@ -4,6 +4,14 @@ defmodule Lemieux.CLI.Learning.InstallationTest do
   alias Lemieux.Contract
   @moduletag :tmp_dir
 
+  defp hold(owner) do
+    send(owner, {:held, self()})
+
+    receive do
+      :never -> :ok
+    end
+  end
+
   test "process death after intent or external install restores exact prior pointer before serving",
        %{tmp_dir: dir} do
     for failpoint <- [:after_intent, :after_install, :after_commit] do
@@ -15,23 +23,11 @@ defmodule Lemieux.CLI.Learning.InstallationTest do
       owner = self()
 
       install = fn reference ->
-        if reference == target and failpoint == :after_intent do
-          send(owner, {:held, self()})
-
-          receive do
-            :never -> :ok
-          end
-        end
+        if reference == target and failpoint == :after_intent, do: hold(owner)
 
         File.write!(pointer, JSON.encode!(reference))
 
-        if reference == target and failpoint == :after_install do
-          send(owner, {:held, self()})
-
-          receive do
-            :never -> :ok
-          end
-        end
+        if reference == target and failpoint == :after_install, do: hold(owner)
 
         :ok
       end
@@ -48,11 +44,7 @@ defmodule Lemieux.CLI.Learning.InstallationTest do
                      fn -> :ok end
                    )
 
-          send(owner, {:held, self()})
-
-          receive do
-            :never -> :ok
-          end
+          hold(owner)
         end)
 
       assert_receive {:held, ^worker}
@@ -91,15 +83,23 @@ defmodule Lemieux.CLI.Learning.InstallationTest do
                fn -> :ok end
              )
 
+    intent = File.read!(path)
+    assert %{"state" => "intent", "prior" => ^prior} = JSON.decode!(intent)
+
     assert {:error, :installation_recovery_blocked} =
              Installation.recover(path, fn _ -> flunk("no authority") end, fn ->
                {:error, :revoked}
              end)
 
-    assert File.exists?(path)
+    assert File.read!(path) == intent
 
     assert {:error, :installation_recovery_blocked} =
              Installation.recover(path, fn _ -> {:error, :unknown} end, fn -> :ok end)
+
+    assert File.read!(path) == intent
+
+    assert {:ok, ^prior} = Installation.recover(path, fn ^prior -> :ok end, fn -> :ok end)
+    assert JSON.decode!(File.read!(path))["state"] == "restored"
   end
 
   test "authority revoked between install and commit rolls back instead of committing", %{
@@ -121,8 +121,9 @@ defmodule Lemieux.CLI.Learning.InstallationTest do
                fn -> {:error, :revoked} end
              )
 
-    assert_receive {:installed, %{"id" => "new"}}
-    assert_receive {:installed, %{"id" => "old"}}
-    refute_receive {:installed, _}, 30
+    assert_received {:installed, first}
+    assert_received {:installed, second}
+    assert [first, second] == [%{"id" => "new"}, %{"id" => "old"}]
+    refute_received {:installed, _}
   end
 end

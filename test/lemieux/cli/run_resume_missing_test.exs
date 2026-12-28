@@ -22,12 +22,7 @@ defmodule Lemieux.CLI.RunResumeMissingTest do
       stdin_terminal?: true
     ]
 
-    stdout =
-      capture_io(fn ->
-        capture_io(:stderr, fn -> send(self(), {:status, CLI.run(argv, opts)}) end)
-      end)
-
-    assert_received {:status, status}
+    %{status: status, stdout: stdout} = LemieuxTest.CLI.lmx(argv, opts)
     {status, stdout}
   end
 

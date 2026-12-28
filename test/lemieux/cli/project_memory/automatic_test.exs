@@ -3,6 +3,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
   # to itself so it can reach the blocked encoder before the deadline.
   use ExUnit.Case, async: false
 
+  import LemieuxTest.RecallEvaluation, only: [why: 1]
   import LemieuxTest.RecallFixtures
   import LemieuxTest.ContinuityFixtures, only: [answers: 1]
 
@@ -25,11 +26,6 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     offline_workspace(tmp, runtime, default_timeouts: context[:default_timeouts])
   end
 
-  defp explanation(session) do
-    {:ok, text} = Command.manage({:session, session}, {:agent_memory_why, "session"}, :json)
-    JSON.decode!(text)
-  end
-
   defp episode(c, id, text, name \\ nil) do
     {:ok, rev} = Episodes.put(c.grant, %{id: id}, [Fixture.source(text)])
 
@@ -38,6 +34,18 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     end
 
     rev
+  end
+
+  defp indexed_ink(c) do
+    revision = episode(c, "ink", "Use quartz for press exports.")
+    assert {:ok, 1} = Index.reconcile(c.encoder)
+    revision
+  end
+
+  defp quoted({blocks, receipt}, content) do
+    assert [block] = blocks
+    assert block =~ content
+    receipt
   end
 
   defp silent({blocks, receipt}) do
@@ -92,15 +100,14 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
   end
 
   test "semantic proposals stay local and distinct from a miss or a delivered reference", c do
-    episode(c, "ink", "Use quartz for press exports.")
-    assert {:ok, 1} = Index.reconcile(c.encoder)
+    indexed_ink(c)
     {s, p} = start(c, answers(2))
 
     assert %{"outcome" => "review", "semantic" => "proposed"} =
              silent(ask(s, p, "Which printing color?"))
 
     assert_received {:query, ["Which printing color?"]}
-    assert %{"semantic" => "proposed", "delivered" => false, "added_bytes" => 0} = explanation(s)
+    assert %{"semantic" => "proposed", "delivered" => false, "added_bytes" => 0} = why(s)
     action = {:agent_memory_suggestion, "project", %{c.encoder | session: s}}
     assert {:ok, source} = Command.manage({:project, c.dir}, action, :json)
     assert %{"key" => "@ink", "excerpt" => "Use quartz for press exports."} = JSON.decode!(source)
@@ -113,20 +120,20 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
   test "a cold index preserves supported words and conflicts across both stores", c do
     {:ok, _} = Storage.set({:project, c.dir}, "press", "Use quartz for press exports.")
     {s, p} = start(c, answers(3))
-    assert {[block], %{"delivered" => true, "support" => "words"}} = ask(s, p, "Press exports?")
-    assert block =~ "quartz"
+
+    assert %{"delivered" => true, "support" => "words"} =
+             quoted(ask(s, p, "Press exports?"), "quartz")
+
     episode(c, "ink", "Use indigo for press exports.")
     assert %{"outcome" => "conflict"} = silent(ask(s, p, "Press exports?"))
-    assert %{"outcome" => "conflict", "delivered" => false, "sources" => []} = explanation(s)
-    assert {[exact], %{"support" => "exact"}} = ask(s, p, "press")
-    assert exact =~ "quartz"
+    assert %{"outcome" => "conflict", "delivered" => false, "sources" => []} = why(s)
+    assert %{"support" => "exact"} = quoted(ask(s, p, "press"), "quartz")
     refute_received {:query, _}
     refute_received {:document, _}
   end
 
   test "sensitive text, project changes, scope switches and unrelated follow-ups stay out", c do
-    episode(c, "ink", "Use quartz for press exports.")
-    assert {:ok, 1} = Index.reconcile(c.encoder)
+    indexed_ink(c)
 
     queries = [
       "Press exports password",
@@ -145,8 +152,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
   end
 
   test "a later tool restriction or prompt edit suppresses proposals and direct matches", c do
-    episode(c, "ink", "Use quartz for press exports.")
-    assert {:ok, 1} = Index.reconcile(c.encoder)
+    indexed_ink(c)
     {s, p} = start(c, answers(4))
     initial = Session.request_hooks(s)
 
@@ -197,7 +203,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
   test "a reviewed alternative cannot supply an unrelated missing word", c do
     episode(c, "ink", "Use quartz for press exports.", "printing color")
     {s, p} = start(c, answers(1))
-    silent(ask(s, p, "Press exports printing?"))
+    assert %{"outcome" => "unsupported"} = silent(ask(s, p, "Press exports printing?"))
   end
 
   test "a retry cannot substitute a different winner from the other store", c do
@@ -218,26 +224,25 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     assert silent(evidence(s, second))["outcome"] == "stale"
 
     assert %{"outcome" => "stale", "sources" => [], "added_bytes" => 0, "delivered" => false} =
-             explanation(s)
+             why(s)
   end
 
   test "a tool result cannot trigger another passive search", c do
-    episode(c, "ink", "Use quartz for press exports.")
-    assert {:ok, 1} = Index.reconcile(c.encoder)
+    indexed_ink(c)
 
     call =
       Scripted.tool_call("search", "agent_memory", %{"action" => "list", "lifetime" => "project"})
 
     {s, p} = start(c, [call | answers(1)])
-    silent(ask(s, p, "Which printing color?"))
-    assert [_, _] = Scripted.requests(p)
+    assert %{"outcome" => "unqualified"} = silent(ask(s, p, "Which printing color?"))
+    assert [first, _followup] = Scripted.requests(p)
+    assert %{"outcome" => "review", "semantic" => "proposed"} = silent(evidence(s, first))
     assert_received {:query, ["Which printing color?"]}
     refute_received {:query, _}
   end
 
   test "retries reuse one verified source and cannot turn a local proposal into a quote", c do
-    revision = episode(c, "ink", "Use quartz for press exports.")
-    assert {:ok, 1} = Index.reconcile(c.encoder)
+    revision = indexed_ink(c)
 
     add_alias = fn _ ->
       {:ok, _} =
@@ -265,7 +270,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
              ask(s, p, "Which printing color?")
 
     assert pin["episode_revision"] == revision
-    assert %{"outcome" => "reused", "sources" => [ref], "delivered" => true} = explanation(s)
+    assert %{"outcome" => "reused", "sources" => [ref], "delivered" => true} = why(s)
     assert ref["entry_id"] == pin["entry_id"]
     [proposed, refused, confirmed, _retry] = Scripted.requests(p)
     assert %{"semantic" => "proposed"} = silent(evidence(s, proposed))
@@ -284,8 +289,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     assert %{"outcome" => "visible"} = silent(ask(s, p, "Press exports?"))
     {:ok, child} = Transcript.fork(c.host[:store], Session.id(s))
     {:ok, _} = Session.clear(s)
-    assert {[key], _} = ask(s, p, "Press exports?")
-    assert key =~ "linen"
+    quoted(ask(s, p, "Press exports?"), "linen")
     GenServer.stop(s)
     {:ok, other} = Storage.recall({:project, c.dir}, "other")
     :ok = Storage.forget({:project, c.dir}, "other", other["entry_id"])
@@ -318,7 +322,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     assert block =~ original
 
     assert %{"delivered" => true, "sources" => [%{"entry_id" => original_id, "key" => "color"}]} =
-             explanation(resumed)
+             why(resumed)
 
     assert original_id == entry.id
     refute block =~ "linen"
@@ -332,8 +336,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
       Episodes.summarize(c.grant, version, %{text: "fallback parsing", generator: "generated-v1"})
 
     {s, p} = start(c, answers(4))
-    assert {[block], _} = ask(s, p, "How does parse/2 handle unknown columns?")
-    assert block =~ "parse/2"
+    quoted(ask(s, p, "How does parse/2 handle unknown columns?"), "parse/2")
 
     for text <- [
           "What happens to unknown columns in parse/3?",
@@ -355,8 +358,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
           {"What does job 25 test?", "installer"},
           {"What format do we export ledger entries in?", "JSON"}
         ] do
-      assert {[block], _} = ask(s, p, query)
-      assert block =~ content
+      quoted(ask(s, p, query), content)
     end
 
     for text <- [
@@ -404,18 +406,19 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
   end
 
   test "a completed proposal must arrive within the probe cap and half the remaining turn", c do
-    episode(c, "ink", "Use quartz for press exports.")
-    assert {:ok, 1} = Index.reconcile(c.encoder)
+    indexed_ink(c)
 
     # Every worker finishes normally. Only the handoff to the planner crosses
     # the deadline, by one microsecond on the second call of each pair.
     select = fn remaining, elapsed ->
+      origin = 2_000_000
       time = :atomics.new(1, [])
+      :atomics.put(time, 1, origin)
       base = c.encoder.embedder
 
       query =
         Embeddings.new(base.id, fn :query, texts ->
-          :atomics.put(time, 1, elapsed)
+          :atomics.put(time, 1, origin + elapsed)
           base.encode.(:query, texts)
         end)
 
@@ -426,7 +429,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
         list_keys: fn -> {:ok, [], fn -> :ok end} end,
         visible: MapSet.new(),
         probe?: true,
-        deadline: remaining,
+        deadline: origin + remaining,
         monotonic_us: fn -> :atomics.get(time, 1) end
       }
 
@@ -444,8 +447,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
 
   @tag :default_timeouts
   test "a slow measurement ends locally and cannot complete into the next request", c do
-    episode(c, "ink", "Use quartz for press exports.")
-    assert {:ok, 1} = Index.reconcile(c.encoder)
+    indexed_ink(c)
     {s, p} = start(blocked(c), answers(2))
 
     assert {[],
@@ -454,15 +456,12 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
 
     assert_received {:waiting, worker}
     refute Process.alive?(worker)
-    send(worker, :finish)
-    assert {[quote], %{"support" => "words"}} = ask(s, p, "press exports")
-    assert quote =~ "quartz"
+    assert %{"support" => "words"} = quoted(ask(s, p, "press exports"), "quartz")
     refute_received {:waiting, _}
   end
 
   test "cancelling an in-flight measurement leaves no receipt, dispatch or orphan", c do
-    episode(c, "ink", "Use quartz for press exports.")
-    assert {:ok, 1} = Index.reconcile(c.encoder)
+    indexed_ink(c)
     {s, p} = start(blocked(c), answers(1))
     id = SessionFixtures.begin_turn(s, "Which printing color?")
 
@@ -504,14 +503,13 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     for req <- attempts, do: assert(silent(evidence(s, req))["outcome"] == "unauthorized")
 
     assert %{"outcome" => "unauthorized", "delivered" => false, "added_bytes" => 0} =
-             explanation(s)
+             why(s)
 
     refute_received {:query, _}
   end
 
   test "permission is checked again before use and completion after revocation is discarded", c do
-    episode(c, "ink", "Use quartz for press exports.")
-    assert {:ok, 1} = Index.reconcile(c.encoder)
+    indexed_ink(c)
     {s, p} = start(blocked(c), answers(1))
     id = SessionFixtures.begin_turn(s, "Which printing color?")
 
@@ -521,20 +519,18 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     [request] = Scripted.requests(p)
     receipt = silent(evidence(s, request))
-    assert %{"delivered" => false, "sources" => [], "added_bytes" => 0} = explanation(s)
+    assert %{"delivered" => false, "sources" => [], "added_bytes" => 0} = why(s)
     refute receipt["proposal_sha256"]
     refute receipt["semantic"] == "proposed"
   end
 
   test "withdrawing or replacing the configured encoder leaves fresh trusted decisions usable",
        c do
-    episode(c, "ink", "Use quartz for press exports.")
-    assert {:ok, 1} = Index.reconcile(c.encoder)
+    indexed_ink(c)
     {s, p} = start(c, answers(3))
     File.write!(c.encoder.path, JSON.encode!(%{"memory_search" => %{"mode" => "off"}}))
     assert %{"semantic" => "disabled"} = silent(ask(s, p, "Which printing color?"))
-    assert {[block], _} = ask(s, p, "press exports")
-    assert block =~ "quartz"
+    quoted(ask(s, p, "press exports"), "quartz")
 
     File.write!(
       c.encoder.path,
@@ -542,13 +538,12 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     )
 
     silent(ask(s, p, "Which printing color?"))
-    assert %{"semantic" => "disabled", "delivered" => false} = explanation(s)
+    assert %{"semantic" => "disabled", "delivered" => false} = why(s)
     refute_received {:query, _}
   end
 
   test "only a single bounded authored range can reach the local encoder", c do
-    episode(c, "ink", "Use quartz for press exports.")
-    assert {:ok, 1} = Index.reconcile(c.encoder)
+    indexed_ink(c)
     {s, p} = start(c, answers(4))
     text = "printing color press exports"
 
@@ -567,14 +562,12 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
   end
 
   test "an incomplete generation never triggers a rebuild or overrides fresh records", c do
-    episode(c, "ink", "Use quartz for press exports.")
-    assert {:ok, 1} = Index.reconcile(c.encoder)
+    indexed_ink(c)
     assert_received {:document, _}
     {:ok, _} = Storage.set({:project, c.dir}, "size", "Use letter paper.")
     {s, p} = start(c, answers(3))
     assert %{"semantic" => "indexing"} = silent(ask(s, p, "Which printing color?"))
-    assert {[block], _} = ask(s, p, "Press exports?")
-    assert block =~ "quartz"
+    quoted(ask(s, p, "Press exports?"), "quartz")
     {:ok, _} = Storage.set({:project, c.dir}, "color", "Use indigo for press exports.")
     assert %{"outcome" => "conflict"} = silent(ask(s, p, "Press exports?"))
     refute_received {:query, _}
@@ -582,8 +575,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
   end
 
   test "an offline encoder records a safe reason without losing supported words", c do
-    episode(c, "ink", "Use quartz for press exports.")
-    assert {:ok, 1} = Index.reconcile(c.encoder)
+    indexed_ink(c)
 
     factory = fn _ ->
       offline = Embeddings.new(c.encoder.embedder.id, fn :query, _ -> {:error, :unavailable} end)
@@ -592,13 +584,11 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
 
     {s, p} = start(c, answers(2), memory_encoder: factory)
     assert %{"semantic" => "unavailable"} = silent(ask(s, p, "Which printing color?"))
-    assert {[block], _} = ask(s, p, "Press exports?")
-    assert block =~ "quartz"
+    quoted(ask(s, p, "Press exports?"), "quartz")
   end
 
   test "a correction during a local lookup invalidates its proposal", c do
-    old = episode(c, "ink", "Use quartz for press exports.")
-    assert {:ok, 1} = Index.reconcile(c.encoder)
+    old = indexed_ink(c)
     {s, p} = start(blocked(c), answers(2))
     id = SessionFixtures.begin_turn(s, "Which printing color?")
 
@@ -613,7 +603,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     [request] = Scripted.requests(p)
     receipt = silent(evidence(s, request))
-    assert %{"delivered" => false, "sources" => [], "added_bytes" => 0} = explanation(s)
+    assert %{"delivered" => false, "sources" => [], "added_bytes" => 0} = why(s)
     refute receipt["proposal_sha256"]
     assert {[block], _} = ask(s, p, "Press exports?")
     assert block =~ "indigo"
@@ -630,8 +620,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
       _, _ -> :allow
     end
 
-    episode(c, "ink", "Use quartz for press exports.")
-    assert {:ok, 1} = Index.reconcile(c.encoder)
+    indexed_ink(c)
 
     {s, p} =
       start(c, answers(2), extra_hooks: [prepare_next_turn: restrict, before_tool_call: permit])
@@ -648,8 +637,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     {s, p} = start(c, answers(3))
     silent(ask(s, p, "Where should we keep daily reports?"))
     silent(ask(s, p, "Where do we publish score cards?"))
-    assert {[quote], _} = ask(s, p, "Where should we keep printed proofs?")
-    assert quote =~ "London"
+    quoted(ask(s, p, "Where should we keep printed proofs?"), "London")
   end
 
   test "per-key refusals and workspace revocation during enumeration prevent disclosure", c do
@@ -684,8 +672,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
   end
 
   test "a visible or ambiguous session decision explains why project lookup was skipped", c do
-    episode(c, "ink", "Use quartz for press exports.")
-    assert {:ok, 1} = Index.reconcile(c.encoder)
+    indexed_ink(c)
     {s, p} = start(c, answers(4))
 
     for {key, text, expected} <- [
@@ -715,9 +702,9 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
       assert %{"outcome" => "unsupported"} = silent(ask(s, p, text))
     end
 
-    assert {[key], %{"support" => "exact"}} = ask(s, p, "bank.currency")
-    assert key =~ "CAD"
-    assert {[word], %{"support" => "words"}} = ask(s, p, "Which currency for a wire transfer?")
-    assert word =~ "CAD"
+    assert %{"support" => "exact"} = quoted(ask(s, p, "bank.currency"), "CAD")
+
+    assert %{"support" => "words"} =
+             quoted(ask(s, p, "Which currency for a wire transfer?"), "CAD")
   end
 end

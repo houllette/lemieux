@@ -5,9 +5,9 @@ defmodule Lemieux.CLI.ProjectMemory.RankingCorpusTest do
   use ExUnit.Case, async: false
 
   alias Lemieux.CLI.ProjectMemory.{Index, Search}
-  alias Lemieux.Embeddings
   alias LemieuxTest.ProjectSearchFixtures
   alias LemieuxTest.RankingFixtures, as: Corpus
+  alias LemieuxTest.RecallEvaluation
 
   @moduletag :tmp_dir
   @floors %{"billing" => {11, 14}, "release" => {15, 16}}
@@ -28,8 +28,7 @@ defmodule Lemieux.CLI.ProjectMemory.RankingCorpusTest do
       context = ProjectSearchFixtures.setup_search(c)
       truth = Corpus.seed(context, project, true)
 
-      embedder =
-        Embeddings.new("hashed", fn _, texts -> {:ok, Enum.map(texts, &Corpus.hashed/1)} end)
+      {embedder, _digest} = RecallEvaluation.hashed("hashed")
 
       encoder = %{context.encoder | embedder: embedder}
       assert {:ok, count} = Index.reconcile(encoder)

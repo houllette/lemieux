@@ -1,8 +1,6 @@
 defmodule Lemieux.CLI.BlankEnvironmentTest do
-  # `LMX_EXTENSIONS_DIR=` and the `LMX_MAX_*` limits read a blank value as
-  # unset, as every other variable `lmx` reads does
-  # (`Lemieux.CLI.Options.env/1`). The process environment is global, so
-  # these run alone.
+  # The extension path and limits treat blanks as unset (Options.env/1).
+  # The process environment is global, so these run alone.
   use ExUnit.Case, async: false
 
   alias Lemieux.CLI.Extensions
@@ -13,15 +11,7 @@ defmodule Lemieux.CLI.BlankEnvironmentTest do
   @names ~w(LMX_EXTENSIONS_DIR LMX_MAX_TURNS LMX_MAX_REQUESTS LMX_MAX_COST_USD)
 
   setup do
-    saved = Map.new(@names, &{&1, System.get_env(&1)})
-    Enum.each(@names, &System.delete_env/1)
-
-    on_exit(fn ->
-      Enum.each(saved, fn
-        {name, nil} -> System.delete_env(name)
-        {name, value} -> System.put_env(name, value)
-      end)
-    end)
+    LemieuxTest.GlobalState.clear_env(@names)
   end
 
   describe "LMX_EXTENSIONS_DIR" do

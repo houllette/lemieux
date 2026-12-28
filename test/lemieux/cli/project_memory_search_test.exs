@@ -2,6 +2,7 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
   # stderr is a named device shared by the VM. An unrelated CLI refusal
   # once landed inside the exact operator fallback warning under test.
   use ExUnit.Case, async: false
+  import LemieuxTest.RecallEvaluation, only: [why: 1]
   import ExUnit.CaptureIO
   import LemieuxTest.ContinuityFixtures, only: [say: 2, input: 1, injected: 1, requests_after: 3]
   import LemieuxTest.ProjectMemoryFixtures
@@ -431,13 +432,18 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
     assert Enum.sort(again) == Enum.sort(docs)
   end
 
-  test "changed model identity, unavailable metadata and damaged vectors have separate safe actions",
-       c do
+  defp indexed_paper(c) do
     c = configured(c)
     command(c, ["enable"])
     command(c, ["set", "paper", @decision])
     assert %{"reindexed" => 1} = command(c, ["reindex"])
     assert_received {:document, [_]}
+    c
+  end
+
+  test "changed model identity, unavailable metadata and damaged vectors have separate safe actions",
+       c do
+    c = indexed_paper(c)
     path = Vectors.path(c.dir)
     published = File.read!(path)
 
@@ -500,11 +506,7 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
 
   test "manual repair runs off the screen, can be cancelled and leaves the previous generation searchable",
        c do
-    c = configured(c)
-    command(c, ["enable"])
-    command(c, ["set", "paper", @decision])
-    assert %{"reindexed" => 1} = command(c, ["reindex"])
-    assert_received {:document, [_]}
+    c = indexed_paper(c)
     saved = File.read!(Vectors.path(c.dir))
     owner = self()
 
@@ -645,7 +647,7 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
     refute slash(reader, "why") =~ @decision
     shown = slash(reader, "suggestion")
     assert shown =~ key
-    assert shown =~ entry.id
+    assert shown =~ "entry #{entry.id}"
     assert shown =~ @decision
     assert shown =~ "alias project"
     refute command(c, ["show", key])["alias"]
@@ -696,20 +698,11 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
     assert {:ok, _} = Session.put_document(session, ns, doc.revision, value)
   end
 
-  defp why(session) do
-    {:ok, json} = Command.manage({:session, session}, {:agent_memory_why, "session"}, :json)
-    JSON.decode!(json)
-  end
-
   test "keyboard navigation on a narrow screen reaches status, why and cancel without running a prompt",
        c do
     alias Lemieux.TUI
     alias Lemieux.TUI.TestSupport, as: UI
-    c = configured(c)
-    command(c, ["enable"])
-    command(c, ["set", "paper", @decision])
-    assert %{"reindexed" => 1} = command(c, ["reindex"])
-    assert_received {:document, [_]}
+    c = indexed_paper(c)
     {s, p} = start(c, [])
     frame = %ExRatatui.Frame{width: 36, height: 16}
     screen = UI.tui(commands: [Command], session: s, test_mode: {36, 16})

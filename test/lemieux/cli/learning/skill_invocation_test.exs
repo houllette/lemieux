@@ -119,15 +119,7 @@ defmodule Lemieux.CLI.Learning.SkillInvocationTest do
 
     harness = SkillInvocation.configure(ctx.harness, ctx.assets, @task)
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        store: JSONL.new(Path.join(ctx.tmp_dir, "sessions")),
-        provider: provider,
-        model: "test:skill",
-        harness: harness,
-        subscriber: self()
-      )
+    session = start(ctx, provider, harness, [])
 
     id = Session.id(session)
 
@@ -143,16 +135,7 @@ defmodule Lemieux.CLI.Learning.SkillInvocationTest do
     provider = Scripted.new([Scripted.complete("declined")])
     harness = SkillInvocation.configure(ctx.harness, ctx.assets, @task)
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        store: JSONL.new(Path.join(ctx.tmp_dir, "sessions")),
-        provider: provider,
-        model: "test:skill",
-        harness: harness,
-        max_turns: 1,
-        subscriber: self()
-      )
+    session = start(ctx, provider, harness, max_turns: 1)
 
     id = SessionFixtures.begin_turn(session, @task)
 
@@ -289,18 +272,22 @@ defmodule Lemieux.CLI.Learning.SkillInvocationTest do
       }
     }
 
+  defp start(ctx, provider, harness, opts) do
+    defaults = [
+      supervisor: ctx.runtime,
+      store: JSONL.new(Path.join(ctx.tmp_dir, "sessions")),
+      provider: provider,
+      model: "test:skill",
+      harness: harness,
+      subscriber: self()
+    ]
+
+    {:ok, session} = Lemieux.start_session(defaults ++ opts)
+    session
+  end
+
   defp run(ctx, provider, harness, prompt) do
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        store: JSONL.new(Path.join(ctx.tmp_dir, "sessions")),
-        provider: provider,
-        model: "test:skill",
-        harness: harness,
-        cwd: ctx.tmp_dir,
-        max_requests: 6,
-        subscriber: self()
-      )
+    session = start(ctx, provider, harness, cwd: ctx.tmp_dir, max_requests: 6)
 
     id = SessionFixtures.begin_turn(session, prompt)
 

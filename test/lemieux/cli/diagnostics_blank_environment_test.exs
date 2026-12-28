@@ -20,14 +20,7 @@ defmodule Lemieux.CLI.DiagnosticsBlankEnvironmentTest do
   @names ~w(LMX_CONFIG LMX_MODEL LMX_MAX_TURNS LMX_MAX_REQUESTS LMX_MAX_COST_USD)
 
   setup do
-    saved = Map.new(@names, &{&1, System.get_env(&1)})
-
-    on_exit(fn ->
-      Enum.each(saved, fn
-        {name, nil} -> System.delete_env(name)
-        {name, value} -> System.put_env(name, value)
-      end)
-    end)
+    LemieuxTest.GlobalState.preserve_env(@names)
   end
 
   defp environment(dir) do

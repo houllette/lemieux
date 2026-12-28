@@ -7,6 +7,8 @@ defmodule Lemieux.Extensions.Workspace.SkillSourcesTest do
   """
   use ExUnit.Case, async: true
 
+  import LemieuxTest.SkillFixtures, only: [link: 2, skill: 3]
+
   alias Lemieux.Extensions.Workspace.Containment
   alias Lemieux.Extensions.Workspace.Discovery
   alias Lemieux.Extensions.Workspace.Skill
@@ -75,8 +77,8 @@ defmodule Lemieux.Extensions.Workspace.SkillSourcesTest do
   test "~/.lmx/skills overrides ~/.claude/skills, and ~/.lmx/commands ~/.claude/commands", ctx do
     skill(Path.join(ctx.home, ".claude/skills"), "review", "Claude's review.")
     skill(Path.join(ctx.home, ".lmx/skills"), "review", "lmx's review.")
-    write(Path.join(ctx.home, ".claude/commands"), "ship.md", "Claude's ship.")
-    write(Path.join(ctx.home, ".lmx/commands"), "ship.md", "lmx's ship.")
+    Paths.write(Path.join(ctx.home, ".claude/commands"), "ship.md", "Claude's ship.")
+    Paths.write(Path.join(ctx.home, ".lmx/commands"), "ship.md", "lmx's ship.")
 
     assert {:ok, workspace} = Discovery.discover(ctx.repo, ctx.personal)
 
@@ -117,7 +119,7 @@ defmodule Lemieux.Extensions.Workspace.SkillSourcesTest do
   describe "a linked skill's directory is where its files really are" do
     test "a linked skill directory", ctx do
       store = skill(ctx.system, "omarchy", "Customize the desktop.")
-      write(store, "hyprland.md", "Hyprland notes.")
+      Paths.write(store, "hyprland.md", "Hyprland notes.")
       link(store, Path.join(ctx.home, ".claude/skills/omarchy"))
 
       assert {:ok, workspace} = Discovery.discover(ctx.repo, ctx.personal)
@@ -131,18 +133,18 @@ defmodule Lemieux.Extensions.Workspace.SkillSourcesTest do
     test "a SKILL.md that is itself a link resolves its files beside the target", ctx do
       store = Path.join(ctx.home, "store/linked")
 
-      write(
+      Paths.write(
         store,
         "SKILL.md",
         "---\nname: linked\ndescription: Linked.\n---\nRead ${CLAUDE_SKILL_DIR}/reference.md."
       )
 
-      write(store, "reference.md", "The real reference.")
+      Paths.write(store, "reference.md", "The real reference.")
 
       linked_dir = Path.join(ctx.home, ".agents/skills/linked")
       File.mkdir_p!(linked_dir)
       link(Path.join(store, "SKILL.md"), Path.join(linked_dir, "SKILL.md"))
-      write(linked_dir, "reference.md", "A decoy beside the link.")
+      Paths.write(linked_dir, "reference.md", "A decoy beside the link.")
 
       assert {:ok, workspace} = Discovery.discover(ctx.repo, ctx.personal)
       linked = named(workspace, "linked")
@@ -197,7 +199,7 @@ defmodule Lemieux.Extensions.Workspace.SkillSourcesTest do
   test "a skill reached three ways reports its notes once", ctx do
     store = Path.join(ctx.system, "granted")
 
-    write(
+    Paths.write(
       store,
       "SKILL.md",
       "---\nname: granted\ndescription: Granted.\nallowed-tools: Bash\n---\nBody"
@@ -261,22 +263,6 @@ defmodule Lemieux.Extensions.Workspace.SkillSourcesTest do
   defp named(workspace, name), do: Enum.find(workspace.skills, &(&1.name == name))
 
   defp occurrences(text, pattern), do: length(:binary.matches(text, pattern))
-
-  defp skill(root, name, description) do
-    directory = Path.join(root, name)
-    write(directory, "SKILL.md", "---\nname: #{name}\ndescription: #{description}\n---\nBody")
-    directory
-  end
-
-  defp write(directory, name, contents) do
-    File.mkdir_p!(directory)
-    File.write!(Path.join(directory, name), contents)
-  end
-
-  defp link(target, path) do
-    File.mkdir_p!(Path.dirname(path))
-    File.ln_s!(target, path)
-  end
 
   defp run(tool, arguments, context) do
     SkillTool.run(

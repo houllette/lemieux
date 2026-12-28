@@ -14,13 +14,7 @@ defmodule Lemieux.CLI.TUISourceTest do
   defp no_screen, do: [tui_runner: &TUI.main/2]
 
   defp refused(argv, opts) do
-    stderr =
-      capture_io(:stderr, fn ->
-        send(self(), {:status, CLI.run(argv, Keyword.merge(no_screen(), opts))})
-      end)
-
-    assert_received {:status, status}
-    {status, stderr}
+    with_io(:stderr, fn -> CLI.run(argv, Keyword.merge(no_screen(), opts)) end)
   end
 
   describe "words the terminal UI does not take" do
@@ -76,24 +70,6 @@ defmodule Lemieux.CLI.TUISourceTest do
       assert line =~ "without the terminal UI: mix lmx run [options] PROMPT"
       refute line =~ "run explain"
       refute line =~ "run 'explain"
-    end
-  end
-
-  describe "start_screen/3" do
-    defmodule NoTerminal do
-      use GenServer
-
-      def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
-
-      @impl GenServer
-      def init(_opts), do: {:stop, {:terminal_init_failed, "Device not configured (os error 6)"}}
-    end
-
-    test "the way out names the command a source checkout has" do
-      assert {:error, message} = TUI.start_screen(NoTerminal, [], "mix lmx")
-
-      assert message =~ "`mix lmx run PROMPT`"
-      refute message =~ "`lmx run PROMPT`"
     end
   end
 

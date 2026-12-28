@@ -2,6 +2,27 @@ defmodule LemieuxTest.QualificationFixtures do
   @moduledoc false
   alias Lemieux.Contract
   alias Lemieux.Learning.Qualification, as: Q
+  alias Lemieux.Providers.Scripted
+
+  @spec write_profile(profile :: map(), usage :: map()) :: Scripted.turn()
+  def write_profile(profile, usage) do
+    Scripted.tool_call(
+      "profile",
+      "write",
+      %{"path" => "proposal/profile.json", "content" => Contract.encode!(profile)},
+      usage: usage
+    )
+  end
+
+  @spec write_manifest(manifest :: map(), usage :: map()) :: Scripted.turn()
+  def write_manifest(manifest, usage) do
+    Scripted.tool_call(
+      "manifest",
+      "write",
+      %{"path" => "proposal/manifest.json", "content" => JSON.encode!(manifest)},
+      usage: usage
+    )
+  end
 
   @spec plan() :: map()
   def plan do

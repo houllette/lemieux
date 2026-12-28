@@ -1,9 +1,6 @@
 defmodule Lemieux.CLI.StructuredResultTest do
   use ExUnit.Case, async: true
 
-  import ExUnit.CaptureIO
-
-  alias Lemieux.CLI
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store
   alias Lemieux.Store.JSONL
@@ -52,8 +49,8 @@ defmodule Lemieux.CLI.StructuredResultTest do
                  &1.payload["namespace"] == "lemieux.structured_result")
            )
 
-    assert length(Scripted.requests(provider)) == 2
-    assert Enum.any?(hd(Scripted.requests(provider)).tools, &(Lemieux.Tool.name(&1) == "read"))
+    assert [first, _followup] = Scripted.requests(provider)
+    assert Enum.any?(first.tools, &(Lemieux.Tool.name(&1) == "read"))
   end
 
   test "schema mismatch returns failure while retaining actual model text", %{tmp_dir: dir} do
@@ -118,33 +115,27 @@ defmodule Lemieux.CLI.StructuredResultTest do
     runtime = :"structured_#{System.unique_integer([:positive])}"
     start_supervised!(Supervisor.child_spec({Lemieux.Supervisor, name: runtime}, id: runtime))
 
-    output =
-      capture_io(fn ->
-        capture_io(:stderr, fn ->
-          status =
-            CLI.run(
-              [
-                "run",
-                "--config",
-                "none",
-                "--no-delegate",
-                "--output-format",
-                "json",
-                "--output-schema",
-                path
-              ] ++ flags ++ ["work"],
-              provider: provider,
-              store: store,
-              supervisor: runtime,
-              cwd: dir,
-              stdin_terminal?: true
-            )
+    argv =
+      [
+        "run",
+        "--config",
+        "none",
+        "--no-delegate",
+        "--output-format",
+        "json",
+        "--output-schema",
+        path
+      ] ++ flags ++ ["work"]
 
-          send(self(), {:status, status})
-        end)
-      end)
+    %{status: status, stdout: output} =
+      LemieuxTest.CLI.lmx(argv,
+        provider: provider,
+        store: store,
+        supervisor: runtime,
+        cwd: dir,
+        stdin_terminal?: true
+      )
 
-    assert_received {:status, status}
     %{json: JSON.decode!(output), status: status, store: store}
   end
 end

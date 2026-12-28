@@ -625,7 +625,10 @@ defmodule Lemieux.CLI.Extensions.InstallerTest do
                  )
       end)
 
-    assert [%{"sha256" => hash, "hex" => @name, "version" => "1.0.0", "source" => "archive"}] =
+    assert [
+             %{"sha256" => hash, "hex" => @name, "version" => "1.0.0", "source" => "archive"} =
+               receipt
+           ] =
              JSON.decode!(report)["packages"]
 
     assert hash == Contract.sha256(tar)
@@ -633,7 +636,6 @@ defmodule Lemieux.CLI.Extensions.InstallerTest do
     # The diagnostics intentionally name the sandbox's hidden directories,
     # including the cache root and lock. The package's internal build path
     # and personal options must never become part of the portable identity.
-    [receipt] = JSON.decode!(report)["packages"]
     assert Enum.sort(Map.keys(receipt)) == ~w(bundle hex sha256 source version)
     refute report =~ Cache.directory(ctx.root, hash)
   end

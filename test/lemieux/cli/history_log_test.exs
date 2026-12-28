@@ -1,11 +1,7 @@
 defmodule Lemieux.CLI.HistoryLogTest do
   use ExUnit.Case, async: true
 
-  import ExUnit.CaptureIO
-
-  alias Lemieux.CLI
   alias Lemieux.Entry
-  alias Lemieux.Providers.Scripted
   alias Lemieux.Store
   alias Lemieux.Store.JSONL
 
@@ -16,27 +12,7 @@ defmodule Lemieux.CLI.HistoryLogTest do
   end
 
   defp lmx(argv, context, opts \\ []) do
-    opts =
-      Keyword.merge(
-        [
-          store: context.store,
-          provider: Scripted.new([]),
-          supervisor: :"lemieux_history_log_test_#{System.unique_integer([:positive])}"
-        ],
-        opts
-      )
-
-    stdout =
-      capture_io(fn ->
-        stderr =
-          capture_io(:stderr, fn -> send(self(), {:result, CLI.run(argv, opts)}) end)
-
-        send(self(), {:stderr, stderr})
-      end)
-
-    assert_received {:result, result}
-    assert_received {:stderr, stderr}
-    %{result: result, stdout: stdout, stderr: stderr}
+    LemieuxTest.CLI.lmx(argv, Keyword.put_new(opts, :store, context.store))
   end
 
   test "inference log rows show counts, cost, time and views without arbitrary content",
@@ -201,7 +177,7 @@ defmodule Lemieux.CLI.HistoryLogTest do
     test "an unknown session is a sentence naming what was typed", context do
       result = lmx(["log", "nothere", "--sessions-dir", context.tmp_dir], context)
 
-      assert result.result == {:error, 1}
+      assert result.status == {:error, 1}
       assert result.stderr =~ "no stored session has the id or name nothere"
       assert result.stdout == ""
     end

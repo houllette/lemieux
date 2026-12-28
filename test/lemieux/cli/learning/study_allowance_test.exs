@@ -159,7 +159,7 @@ defmodule Lemieux.CLI.Learning.StudyAllowanceTest do
     dispatch_monitor = LemieuxTest.Sync.monitor(dispatch)
     LemieuxTest.Sync.kill_and_wait(worker, monitor)
     assert_receive {:DOWN, ^dispatch_monitor, :process, ^dispatch, :killed}
-    assert StudyAllowance.snapshot(first)["accounting"]["tokens"] == nil
+    assert %{"accounting" => %{"tokens" => nil}} = StudyAllowance.snapshot(first)
     assert :ok = StudyAllowance.close(first)
     assert {:ok, restored} = StudyAllowance.open(path, limits)
 
@@ -300,14 +300,14 @@ defmodule Lemieux.CLI.Learning.StudyAllowanceTest do
     assert :ok = dispatch(restored, :task, raw)
 
     assert StudyAllowance.snapshot(restored)["budget_tokens"] == 207
-    assert StudyAllowance.snapshot(restored)["accounting"]["tokens"] == nil
+    assert %{"accounting" => %{"tokens" => nil}} = StudyAllowance.snapshot(restored)
     assert :ok = StudyAllowance.close(restored)
     assert {:ok, again} = StudyAllowance.open(path, limits)
     assert StudyAllowance.snapshot(again)["budget_tokens"] == 207
 
     assert :ok = dispatch(again, :task, raw)
 
-    assert StudyAllowance.snapshot(again)["budget_tokens"] == nil
+    assert %{"budget_tokens" => nil} = StudyAllowance.snapshot(again)
 
     assert {:error, _} = dispatch(again, :task, raw)
 
@@ -498,7 +498,7 @@ defmodule Lemieux.CLI.Learning.StudyAllowanceTest do
     assert {:ok, restored} = StudyAllowance.open(path, after_limits)
     assert StudyAllowance.snapshot(restored)["records"] == prior["records"]
     assert StudyAllowance.snapshot(restored)["accounting"]["requests"] == 1
-    assert StudyAllowance.snapshot(restored)["accounting"]["tokens"] == nil
+    assert %{"accounting" => %{"tokens" => nil}} = StudyAllowance.snapshot(restored)
 
     assert {:error, _} = dispatch(restored, :task, raw)
 

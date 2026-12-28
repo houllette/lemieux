@@ -17,16 +17,12 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
   @variables ~w(LMX_CONFIG LMX_MODEL LMX_ROUTER LMX_IXWAY_URL LMX_BASE_URL IXWAY_API_KEY CODEX_POOLER_API_KEY OPENAI_API_KEY ANTHROPIC_API_KEY ZAI_API_KEY OLLAMA_API_KEY)
 
   setup do
-    original = Map.new(@variables, &{&1, System.get_env(&1)})
+    LemieuxTest.GlobalState.preserve_env(@variables)
     Enum.each(@variables -- ["LMX_CONFIG"], &System.delete_env/1)
     app_key = Application.get_env(:req_llm, :openai_api_key)
     Application.delete_env(:req_llm, :openai_api_key)
 
     on_exit(fn ->
-      Enum.each(original, fn {name, value} ->
-        if value, do: System.put_env(name, value), else: System.delete_env(name)
-      end)
-
       if app_key,
         do: Application.put_env(:req_llm, :openai_api_key, app_key),
         else: Application.delete_env(:req_llm, :openai_api_key)
@@ -131,22 +127,10 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
 
       parent = self()
 
-      {endpoint, listener, server} =
-        HTTPFixture.server(fn headers, _body, _socket ->
+      endpoint =
+        HTTPFixture.chat_completion(fn _path, headers, _body ->
           send(parent, {:authorization, headers["authorization"]})
-
-          %{
-            status: 200,
-            headers: [{"content-type", "text/event-stream"}],
-            body:
-              "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
-          }
         end)
-
-      on_exit(fn ->
-        Process.exit(server, :kill)
-        :gen_tcp.close(listener)
-      end)
 
       path =
         write_config(dir, %{
@@ -170,22 +154,10 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
     System.put_env("OPENAI_API_KEY", "ambient-openai-key")
     parent = self()
 
-    {url, listener, server} =
-      HTTPFixture.server(fn path, headers, _body, _socket ->
+    url =
+      HTTPFixture.chat_completion(fn path, headers, _body ->
         send(parent, {:authorization, path, headers["authorization"]})
-
-        %{
-          status: 200,
-          headers: [{"content-type", "text/event-stream"}],
-          body:
-            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
-        }
       end)
-
-    on_exit(fn ->
-      Process.exit(server, :kill)
-      :gen_tcp.close(listener)
-    end)
 
     path =
       write_config(dir, %{

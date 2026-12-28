@@ -63,6 +63,15 @@ defmodule Lemieux.TUI.TerminalStartTest do
     end
   end
 
+  describe "start_screen/3" do
+    test "the way out names the command a source checkout has" do
+      assert {:error, message} = TUI.start_screen(NoTerminal, [], "mix lmx")
+
+      assert message =~ "`mix lmx run PROMPT`"
+      refute message =~ "`lmx run PROMPT`"
+    end
+  end
+
   # Without a terminal, crossterm measures by running `tput` and waiting for
   # it, and in this VM that wait can block for good (see `size/2`). `lmx`
   # started from a pipe hung there on two launches in five instead of saying

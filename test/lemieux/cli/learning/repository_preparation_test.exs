@@ -188,14 +188,7 @@ defmodule Lemieux.CLI.Learning.RepositoryPreparationTest do
 
     runner = fn
       ["docker", "image", "inspect", _image, "--format", "{{json .}}"], _ ->
-        JSON.encode!(%{
-          "Config" => %{
-            "Env" => [
-              "PYTHONDONTWRITEBYTECODE=1",
-              "PYTEST_ADDOPTS=-p no:cacheprovider"
-            ]
-          }
-        })
+        qualified_image()
 
       ["docker", "run", "--rm", "--network", "none", "--read-only", "--entrypoint", "sh" | _],
       _ ->
@@ -262,14 +255,7 @@ defmodule Lemieux.CLI.Learning.RepositoryPreparationTest do
         "linux/amd64\n"
 
       ["docker", "image", "inspect" | _], _ ->
-        JSON.encode!(%{
-          "Config" => %{
-            "Env" => [
-              "PYTHONDONTWRITEBYTECODE=1",
-              "PYTEST_ADDOPTS=-p no:cacheprovider"
-            ]
-          }
-        })
+        qualified_image()
 
       [
         "docker",
@@ -370,11 +356,7 @@ defmodule Lemieux.CLI.Learning.RepositoryPreparationTest do
           "linux/arm64\n"
 
         ["docker", "image", "inspect" | _] ->
-          JSON.encode!(%{
-            "Config" => %{
-              "Env" => ["PYTHONDONTWRITEBYTECODE=1", "PYTEST_ADDOPTS=-p no:cacheprovider"]
-            }
-          })
+          qualified_image()
 
         ["docker", "run", "--rm", "--network", "none", "--read-only", "--entrypoint", "sh" | _] ->
           ""
@@ -485,6 +467,12 @@ defmodule Lemieux.CLI.Learning.RepositoryPreparationTest do
            ]
 
     refute_received {:preparation, _, _}
+  end
+
+  defp qualified_image do
+    JSON.encode!(%{
+      "Config" => %{"Env" => ["PYTHONDONTWRITEBYTECODE=1", "PYTEST_ADDOPTS=-p no:cacheprovider"]}
+    })
   end
 
   defp validation_fixture(root) do

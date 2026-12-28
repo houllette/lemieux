@@ -8,15 +8,7 @@ defmodule Lemieux.CLI.SecretPathsCodexHomeTest do
   @moduletag :tmp_dir
 
   setup do
-    original = System.get_env("CODEX_HOME")
-
-    on_exit(fn ->
-      if original,
-        do: System.put_env("CODEX_HOME", original),
-        else: System.delete_env("CODEX_HOME")
-    end)
-
-    :ok
+    LemieuxTest.GlobalState.preserve_env(["CODEX_HOME"])
   end
 
   test "blank CODEX_HOME is treated as unset instead of hiding cwd/auth.json", %{tmp_dir: tmp_dir} do

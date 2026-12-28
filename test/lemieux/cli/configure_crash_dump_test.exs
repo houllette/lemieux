@@ -28,12 +28,7 @@ defmodule Lemieux.CLI.ConfigureCrashDumpTest do
         else: System.delete_env("ERL_CRASH_DUMP")
 
       Logger.configure(level: level)
-      for handler <- [:lmx_file, :lmx_stderr], do: :logger.remove_handler(handler)
-
-      for %{id: id} = config <- handlers do
-        _ = :logger.remove_handler(id)
-        :ok = :logger.add_handler(id, config.module, config)
-      end
+      LemieuxTest.GlobalState.restore_handlers(handlers)
     end)
 
     System.delete_env("ERL_CRASH_DUMP")

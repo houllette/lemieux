@@ -8,7 +8,8 @@ defmodule Lemieux.CLI.UpdateCheckTest do
   # hex.pm on each launch of a development tree.
   test "a source host never asks Hex, and keeps explicit Git installation" do
     tasks = start_supervised!(Task.Supervisor)
-    get = fn _, _ -> flunk("a source checkout must not poll Hex") end
+    owner = self()
+    get = fn _, _ -> send(owner, :hex_request) end
 
     for opts <- [[check_updates: true, get: get], [get: get]] do
       host = UpdateCheck.host(tasks, opts)
@@ -16,7 +17,21 @@ defmodule Lemieux.CLI.UpdateCheckTest do
       refute host.auto?
       assert host.install?
       assert host.check.() == :current
+      refute_received :hex_request
     end
+  end
+
+  defp release(version) do
+    {:ok,
+     %Req.Response{
+       status: 200,
+       body: %{
+         "name" => "lemieux",
+         "repository" => "hexpm",
+         "meta" => %{"links" => %{"GitHub" => "https://github.com/houllette/lemieux"}},
+         "latest_stable_version" => version
+       }
+     }}
   end
 
   test "asks Hex for the latest stable Lemieux release with a bounded request" do
@@ -25,16 +40,7 @@ defmodule Lemieux.CLI.UpdateCheckTest do
     get = fn url, opts ->
       send(owner, {:request, url, opts})
 
-      {:ok,
-       %Req.Response{
-         status: 200,
-         body: %{
-           "name" => "lemieux",
-           "repository" => "hexpm",
-           "meta" => %{"links" => %{"GitHub" => "https://github.com/houllette/lemieux"}},
-           "latest_stable_version" => "0.2.0"
-         }
-       }}
+      release("0.2.0")
     end
 
     assert UpdateCheck.fetch(get: get) == {:ok, "0.2.0"}
@@ -42,7 +48,8 @@ defmodule Lemieux.CLI.UpdateCheckTest do
     assert {"user-agent", "lemieux/#{Lemieux.version()}"} in opts[:headers]
     assert {"accept", "application/json"} in opts[:headers]
     assert opts[:retry] == false
-    assert opts[:connect_options][:timeout] <= opts[:receive_timeout]
+    assert opts[:connect_options][:timeout] == 500
+    assert opts[:receive_timeout] == 1_500
   end
 
   test "only a newer stable version produces a startup notice" do
@@ -68,7 +75,7 @@ defmodule Lemieux.CLI.UpdateCheckTest do
                "name" => "lemieux",
                "repository" => "hexpm",
                "meta" => %{"links" => %{"GitHub" => "https://github.com/houllette/lemieux"}},
-               "latest_version" => "0.3.0-rc.1"
+               "latest_version" => "999.0.0"
              }
            }},
           {:ok,
@@ -90,16 +97,7 @@ defmodule Lemieux.CLI.UpdateCheckTest do
 
   test "the successful lookup becomes a notice for the installed version" do
     get = fn _, _ ->
-      {:ok,
-       %Req.Response{
-         status: 200,
-         body: %{
-           "name" => "lemieux",
-           "repository" => "hexpm",
-           "meta" => %{"links" => %{"GitHub" => "https://github.com/houllette/lemieux"}},
-           "latest_stable_version" => "999.0.0"
-         }
-       }}
+      release("999.0.0")
     end
 
     assert UpdateCheck.check(get: get) =~ "Lemieux v999.0.0 is available"
@@ -118,17 +116,7 @@ defmodule Lemieux.CLI.UpdateCheckTest do
       send(owner, {:request_started, self()})
 
       receive do
-        :finish_request ->
-          {:ok,
-           %Req.Response{
-             status: 200,
-             body: %{
-               "name" => "lemieux",
-               "repository" => "hexpm",
-               "meta" => %{"links" => %{"GitHub" => "https://github.com/houllette/lemieux"}},
-               "latest_stable_version" => "999.0.0"
-             }
-           }}
+        :finish_request -> release("999.0.0")
       end
     end
 

@@ -3,6 +3,8 @@ defmodule Lemieux.CLI.ExtensionsTest do
 
   import ExUnit.CaptureIO
 
+  import LemieuxTest.ExtensionAssertions, only: [assert_load_error: 2]
+
   alias Lemieux.CLI.Extensions
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
@@ -76,7 +78,6 @@ defmodule Lemieux.CLI.ExtensionsTest do
     for {module, binary} <- Code.compile_string(source) do
       File.write!(Path.join(ebin, "#{module}.beam"), binary)
       unload(module)
-      module
     end
   end
 
@@ -95,7 +96,6 @@ defmodule Lemieux.CLI.ExtensionsTest do
       |> Map.merge(attrs)
 
     File.write!(Path.join(directory, "extension.json"), JSON.encode!(manifest))
-    manifest
   end
 
   # A complete, loadable ebin extension under `directory`, returning its module.
@@ -118,6 +118,44 @@ defmodule Lemieux.CLI.ExtensionsTest do
       options,
       [provider: Scripted.new([]), store: JSONL.new(Path.join(tmp_dir, "sessions"))] ++ opts
     )
+  end
+
+  defp expected_modules(personal, host \\ []) do
+    [
+      "Lemieux.Extensions.Permissions",
+      "Lemieux.Extensions.Search",
+      "Lemieux.Extensions.ApplyPatch",
+      "Lemieux.Extensions.Planning",
+      "Lemieux.Extensions.Continuation",
+      "Lemieux.Extensions.Budget",
+      "Lemieux.Extensions.Delegation"
+    ] ++
+      personal ++
+      ["Lemieux.Extensions.Workflow", "Lemieux.Extensions.Watches"] ++
+      host ++ ["Lemieux.Extensions.SystemOne.Inference"]
+  end
+
+  defp expected_configured_modules(personal) do
+    [
+      "Lemieux.Extensions.Permissions",
+      "Lemieux.Extensions.Search",
+      "Lemieux.Extensions.ApplyPatch",
+      "Lemieux.Extensions.Planning",
+      "Lemieux.Extensions.EnvironmentContext",
+      "Lemieux.Extensions.Continuation",
+      "Lemieux.Extensions.Verify",
+      "Lemieux.Extensions.Budget",
+      "Lemieux.Extensions.Delegation",
+      "Lemieux.CLI.Learning.Loop"
+    ] ++
+      personal ++
+      [
+        "Lemieux.Extensions.Checkpoints",
+        "Lemieux.Extensions.Capture",
+        "Lemieux.Extensions.Workflow",
+        "Lemieux.Extensions.Watches",
+        "Lemieux.Extensions.SystemOne.Inference"
+      ]
   end
 
   test "loading reports each selected directory once and reports a failed load", %{tmp_dir: dir} do
@@ -154,20 +192,8 @@ defmodule Lemieux.CLI.ExtensionsTest do
       assert Module.concat(module, Ping) in harness.tools
 
       # After what lmx equips, before the host's own.
-      assert Enum.map(harness.applied, & &1["module"]) == [
-               "Lemieux.Extensions.Permissions",
-               "Lemieux.Extensions.Search",
-               "Lemieux.Extensions.ApplyPatch",
-               "Lemieux.Extensions.Planning",
-               "Lemieux.Extensions.Continuation",
-               "Lemieux.Extensions.Budget",
-               "Lemieux.Extensions.Delegation",
-               inspect(module),
-               "Lemieux.Extensions.Workflow",
-               "Lemieux.Extensions.Watches",
-               "Lemieux.CLI.ExtensionsTest.HostAudit",
-               "Lemieux.Extensions.SystemOne.Inference"
-             ]
+      assert Enum.map(harness.applied, & &1["module"]) ==
+               expected_modules([inspect(module)], ["Lemieux.CLI.ExtensionsTest.HostAudit"])
 
       # The manifest's options reached `init/1` as a string-keyed map.
       applied = Enum.find(harness.applied, &(&1["module"] == inspect(module)))
@@ -215,20 +241,8 @@ defmodule Lemieux.CLI.ExtensionsTest do
       assert {:ok, prepared} =
                prepare(["--extension-dir", second, "--extension-dir", first], tmp_dir)
 
-      assert Enum.map(prepared.harness.applied, & &1["module"]) == [
-               "Lemieux.Extensions.Permissions",
-               "Lemieux.Extensions.Search",
-               "Lemieux.Extensions.ApplyPatch",
-               "Lemieux.Extensions.Planning",
-               "Lemieux.Extensions.Continuation",
-               "Lemieux.Extensions.Budget",
-               "Lemieux.Extensions.Delegation",
-               inspect(second_module),
-               inspect(first_module),
-               "Lemieux.Extensions.Workflow",
-               "Lemieux.Extensions.Watches",
-               "Lemieux.Extensions.SystemOne.Inference"
-             ]
+      assert Enum.map(prepared.harness.applied, & &1["module"]) ==
+               expected_modules([inspect(second_module), inspect(first_module)])
 
       assert Enum.map(prepared.harness.harness_context["extensions"]["loaded"], & &1["name"]) ==
                ["second", "audit"]
@@ -489,25 +503,8 @@ defmodule Lemieux.CLI.ExtensionsTest do
 
       # A config file means a state directory beside it, so the defaults that
       # need one apply, and checkpoints wraps last, over the person's tools too.
-      assert Enum.map(prepared.harness.applied, & &1["module"]) == [
-               "Lemieux.Extensions.Permissions",
-               "Lemieux.Extensions.Search",
-               "Lemieux.Extensions.ApplyPatch",
-               "Lemieux.Extensions.Planning",
-               "Lemieux.Extensions.EnvironmentContext",
-               "Lemieux.Extensions.Continuation",
-               "Lemieux.Extensions.Verify",
-               "Lemieux.Extensions.Budget",
-               "Lemieux.Extensions.Delegation",
-               "Lemieux.CLI.Learning.Loop",
-               inspect(configured),
-               inspect(typed),
-               "Lemieux.Extensions.Checkpoints",
-               "Lemieux.Extensions.Capture",
-               "Lemieux.Extensions.Workflow",
-               "Lemieux.Extensions.Watches",
-               "Lemieux.Extensions.SystemOne.Inference"
-             ]
+      assert Enum.map(prepared.harness.applied, & &1["module"]) ==
+               expected_configured_modules([inspect(configured), inspect(typed)])
     end
 
     test "a name is loaded once however many times it is selected", %{tmp_dir: tmp_dir} do
@@ -530,24 +527,8 @@ defmodule Lemieux.CLI.ExtensionsTest do
                  extensions_dir: root
                )
 
-      assert Enum.map(prepared.harness.applied, & &1["module"]) == [
-               "Lemieux.Extensions.Permissions",
-               "Lemieux.Extensions.Search",
-               "Lemieux.Extensions.ApplyPatch",
-               "Lemieux.Extensions.Planning",
-               "Lemieux.Extensions.EnvironmentContext",
-               "Lemieux.Extensions.Continuation",
-               "Lemieux.Extensions.Verify",
-               "Lemieux.Extensions.Budget",
-               "Lemieux.Extensions.Delegation",
-               "Lemieux.CLI.Learning.Loop",
-               inspect(module),
-               "Lemieux.Extensions.Checkpoints",
-               "Lemieux.Extensions.Capture",
-               "Lemieux.Extensions.Workflow",
-               "Lemieux.Extensions.Watches",
-               "Lemieux.Extensions.SystemOne.Inference"
-             ]
+      assert Enum.map(prepared.harness.applied, & &1["module"]) ==
+               expected_configured_modules([inspect(module)])
     end
 
     test "a name with no directory is a clear error", %{tmp_dir: tmp_dir} do
@@ -591,21 +572,16 @@ defmodule Lemieux.CLI.ExtensionsTest do
     test "an empty script cannot claim an already loaded extension", %{tmp_dir: tmp_dir} do
       File.write!(Path.join(tmp_dir, "empty.exs"), ":ok")
       write_manifest(tmp_dir, %{"module" => inspect(HostAudit), "script" => "empty.exs"})
-      assert {:error, message} = Extensions.load(tmp_dir)
-      assert message =~ inspect(HostAudit)
+      assert_load_error(tmp_dir, [inspect(HostAudit)])
     end
 
     test "a directory without a manifest", %{tmp_dir: tmp_dir} do
-      assert {:error, message} = Extensions.load(tmp_dir)
-      assert message =~ "extension.json"
-      assert message =~ tmp_dir
+      assert_load_error(tmp_dir, ["extension.json", tmp_dir])
     end
 
     test "a directory that does not exist", %{tmp_dir: tmp_dir} do
       missing = Path.join(tmp_dir, "nowhere")
-      assert {:error, message} = Extensions.load(missing)
-      assert message =~ missing
-      assert message =~ "not a directory"
+      assert_load_error(missing, [missing, "not a directory"])
     end
 
     test "a version built against another lemieux, Elixir or OTP, naming both sides", %{
@@ -633,9 +609,7 @@ defmodule Lemieux.CLI.ExtensionsTest do
       directory = Path.join(tmp_dir, "audit")
       ebin_extension(directory, %{"versions" => Map.delete(Extensions.versions(), "otp")})
 
-      assert {:error, message} = Extensions.load(directory)
-      assert message =~ "versions"
-      assert message =~ "otp"
+      assert_load_error(directory, ["versions", "otp"])
     end
 
     test "a module that does not export apply/2", %{tmp_dir: tmp_dir} do
@@ -644,10 +618,7 @@ defmodule Lemieux.CLI.ExtensionsTest do
       write_beams(Path.join(directory, "lib/audit/ebin"), source(module, apply_arity: 1))
       write_manifest(directory, %{"module" => inspect(module), "ebin" => ["lib/audit/ebin"]})
 
-      assert {:error, message} = Extensions.load(directory)
-      assert message =~ inspect(module)
-      assert message =~ "apply/2"
-      assert message =~ "routes/1"
+      assert_load_error(directory, [inspect(module), "apply/2", "routes/1"])
     end
 
     test "a module the code it names does not define", %{tmp_dir: tmp_dir} do
@@ -656,9 +627,7 @@ defmodule Lemieux.CLI.ExtensionsTest do
       write_beams(Path.join(directory, "lib/audit/ebin"), source(unique_module("Actual")))
       write_manifest(directory, %{"module" => inspect(module), "ebin" => ["lib/audit/ebin"]})
 
-      assert {:error, message} = Extensions.load(directory)
-      assert message =~ inspect(module)
-      assert message =~ "not defined"
+      assert_load_error(directory, [inspect(module), "not defined"])
     end
 
     test "a path that escapes the directory", %{tmp_dir: tmp_dir} do
@@ -687,9 +656,7 @@ defmodule Lemieux.CLI.ExtensionsTest do
       File.ln_s!(Path.join(directory, "real"), Path.join(directory, "lib/audit"))
       write_manifest(directory, %{"module" => inspect(module), "ebin" => ["lib/audit/ebin"]})
 
-      assert {:error, message} = Extensions.load(directory)
-      assert message =~ "lib/audit/ebin"
-      assert message =~ "symlink"
+      assert_load_error(directory, ["lib/audit/ebin", "symlink"])
     end
 
     test "a manifest that names both ways to load, or neither", %{tmp_dir: tmp_dir} do
@@ -704,14 +671,10 @@ defmodule Lemieux.CLI.ExtensionsTest do
         "script" => "extension.exs"
       })
 
-      assert {:error, both} = Extensions.load(directory)
-      assert both =~ "ebin"
-      assert both =~ "script"
+      assert_load_error(directory, ["ebin", "script"])
 
       write_manifest(directory, %{"module" => inspect(module)})
-      assert {:error, neither} = Extensions.load(directory)
-      assert neither =~ "ebin"
-      assert neither =~ "script"
+      assert_load_error(directory, ["ebin", "script"])
     end
 
     test "a script that does not compile, in a sentence rather than a stack trace", %{
@@ -733,8 +696,7 @@ defmodule Lemieux.CLI.ExtensionsTest do
       directory = Path.join(tmp_dir, "audit")
       ebin_extension(directory, %{"options" => ["not", "an", "object"]})
 
-      assert {:error, message} = Extensions.load(directory)
-      assert message =~ "options"
+      assert_load_error(directory, ["options"])
     end
 
     test "trailing newlines in extension name or module are refused", %{tmp_dir: tmp_dir} do
@@ -742,13 +704,11 @@ defmodule Lemieux.CLI.ExtensionsTest do
 
       bad_name = Path.join(tmp_dir, "bad-name")
       ebin_extension(bad_name, %{"name" => "audit\n"})
-      assert {:error, name_error} = Extensions.load(bad_name)
-      assert name_error =~ "name"
+      assert_load_error(bad_name, ["name"])
 
       bad_module = Path.join(tmp_dir, "bad-module")
       ebin_extension(bad_module, %{"module" => "MyApp.Audit\n"})
-      assert {:error, module_error} = Extensions.load(bad_module)
-      assert module_error =~ "module"
+      assert_load_error(bad_module, ["module"])
     end
   end
 
@@ -794,9 +754,6 @@ defmodule Lemieux.CLI.ExtensionsTest do
       assert Module.concat(module, Ping) in harness.tools
     end
 
-    # The list of beams is gone from the record, so this is what has to hold
-    # instead: a dependency that changed still changes the record, and the
-    # extension's own digest still says which build of *it* this is.
     test "a conflicting dependency is refused before changing the code path",
          %{tmp_dir: tmp_dir} do
       module = unique_module("Carried")
@@ -812,8 +769,7 @@ defmodule Lemieux.CLI.ExtensionsTest do
 
       assert {:ok, %{provenance: first}} = Extensions.load(before)
       paths = :code.get_path()
-      assert {:error, message} = Extensions.load(after_change)
-      assert message =~ inspect(Module.concat(module, Ping))
+      assert_load_error(after_change, [inspect(Module.concat(module, Ping))])
       assert :code.get_path() == paths
       assert {:ok, %{provenance: ^first}} = Extensions.load(before)
     end
@@ -879,8 +835,7 @@ defmodule Lemieux.CLI.ExtensionsTest do
 
       [{first, owner}, {second, _}] = bundles
       assert {:ok, _} = Extensions.load(first)
-      assert {:error, message} = Extensions.load(second)
-      assert message =~ inspect(helper)
+      assert_load_error(second, [inspect(helper)])
       assert owner.apply(Lemieux.Harness.new(), []).max_turns == 1
     end
 

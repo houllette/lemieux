@@ -9,7 +9,6 @@ defmodule Lemieux.CLI.ProviderMuxTest do
   alias Lemieux.Providers.ReqLLM
   alias Lemieux.Request
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias LemieuxTest.HTTPFixture
 
   @moduletag :tmp_dir
@@ -30,24 +29,13 @@ defmodule Lemieux.CLI.ProviderMuxTest do
   end
 
   test "a session offers both configured routes and only their own models", %{tmp_dir: dir} do
-    runtime = :"lemieux_mux_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
     provider =
       ProviderMux.new(
         [{"ixway", ixway_provider()}],
         ReqLLM.new(api_keys: %{"openai" => "test-key", "anthropic" => "anthropic-key"})
       )
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        store: JSONL.new(dir),
-        provider: provider,
-        model: "ixway:team/coding",
-        tools: [],
-        subscriber: self()
-      )
+    session = start_session(dir, provider, "ixway:team/coding")
 
     assert "ixway" in Session.available_providers(session)
     assert "openai" in Session.available_providers(session)
@@ -70,10 +58,8 @@ defmodule Lemieux.CLI.ProviderMuxTest do
     assert "openai:gpt-4o-mini" in openai_models
     assert Enum.all?(openai_models, &String.starts_with?(&1, "openai:"))
 
-    assert Enum.all?(
-             Session.available_models(session, "anthropic"),
-             &String.starts_with?(&1, "anthropic:")
-           )
+    assert [_ | _] = anthropic = Session.available_models(session, "anthropic")
+    assert Enum.all?(anthropic, &String.starts_with?(&1, "anthropic:"))
 
     assert {:ok, selected} = Session.set_provider(session, "openai")
     assert String.starts_with?(selected, "openai:")
@@ -124,22 +110,10 @@ defmodule Lemieux.CLI.ProviderMuxTest do
   test "a selected direct model sends its own key to its own endpoint" do
     parent = self()
 
-    {endpoint, listener, server} =
-      HTTPFixture.server(fn headers, body, _socket ->
+    endpoint =
+      HTTPFixture.chat_completion(fn _path, headers, body ->
         send(parent, {:direct_request, headers["authorization"], JSON.decode!(body)["model"]})
-
-        %{
-          status: 200,
-          headers: [{"content-type", "text/event-stream"}],
-          body:
-            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
-        }
       end)
-
-    on_exit(fn ->
-      Process.exit(server, :kill)
-      :gen_tcp.close(listener)
-    end)
 
     direct = ReqLLM.new(api_keys: %{"openai" => "direct-key"}, base_url: endpoint <> "/v1")
     provider = ProviderMux.new([{"ixway", ixway_provider()}], direct)
@@ -246,24 +220,13 @@ defmodule Lemieux.CLI.ProviderMuxTest do
     # person switches to answers from the state it has: the contract
     # `Lemieux.Provider.Route.ready/1` documents, seen from a session.
     test "a route that is not the start model's answers /provider unreadied", %{tmp_dir: dir} do
-      runtime = :"lemieux_mux_route_#{System.unique_integer([:positive])}"
-      start_supervised!({Lemieux.Supervisor, name: runtime})
-
       mux =
         ProviderMux.new(
           [{"relay", relay(default: "relay:qwen")}],
           ReqLLM.new(api_keys: %{"openai" => "test-key"})
         )
 
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: runtime,
-          store: JSONL.new(dir),
-          provider: mux,
-          model: "openai:gpt-4o-mini",
-          tools: [],
-          subscriber: self()
-        )
+      session = start_session(dir, mux, "openai:gpt-4o-mini")
 
       assert "relay" in Session.available_providers(session)
       assert Session.available_models(session, "relay") == ["relay:qwen", "relay:glm"]
@@ -346,21 +309,21 @@ defmodule Lemieux.CLI.ProviderMuxTest do
     end
   end
 
-  defp ixway_provider do
-    connection =
-      Ixway.new(endpoint: "https://gateway.example", api_key: "gateway-key")
+  defp ixway_provider, do: Ixway.provider(LemieuxTest.IxwayFixture.connection())
 
-    Ixway.provider(%{
-      connection
-      | models: [
-          %{
-            "id" => "team/coding",
-            "ixway_ingress_dialects" => ["openai_chat"],
-            "ixway_default_for" => ["openai_chat"],
-            "max_input_tokens" => 32_000
-          }
-        ],
-        client_policy: %{"default_profile" => %{"id" => "team/coding", "status" => "available"}}
-    })
+  defp start_session(dir, provider, model) do
+    %{runtime: runtime, store: store} = LemieuxTest.SessionFixtures.runtime(dir)
+
+    {:ok, session} =
+      Lemieux.start_session(
+        supervisor: runtime,
+        store: store,
+        provider: provider,
+        model: model,
+        tools: [],
+        subscriber: self()
+      )
+
+    session
   end
 end

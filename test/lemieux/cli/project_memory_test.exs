@@ -1,6 +1,5 @@
 defmodule Lemieux.CLI.ProjectMemoryTest do
-  # stderr is a named device shared by the VM. An unrelated CLI refusal
-  # once landed inside the exact operator fallback warning under test.
+  # Run alone while capturing enrollment errors on the VM’s shared stderr.
   use ExUnit.Case, async: false
   import ExUnit.CaptureIO
 

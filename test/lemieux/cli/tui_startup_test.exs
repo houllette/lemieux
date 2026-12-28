@@ -55,9 +55,7 @@ defmodule Lemieux.CLI.TUIStartupTest do
 
   test "a stale picker can finish after the composer is ready", %{tmp_dir: dir} do
     {:ok, options} = Options.parse(["--config", "none", "--model", "test:model", "--no-delegate"])
-    runtime = :"lmx_history_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    tasks = Lemieux.Supervisor.task_supervisor(runtime)
+    {runtime, tasks} = start_runtime()
     store = JSONL.new(Path.join(dir, "sessions"))
 
     :ok =
@@ -103,9 +101,7 @@ defmodule Lemieux.CLI.TUIStartupTest do
     {:ok, options} = Options.parse(["--config", "none", "-c"], command: :tui)
     provider = Scripted.new([])
     File.mkdir!(Path.join(dir, "BAD.jsonl"))
-    runtime = :"lmx_continue_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    tasks = Lemieux.Supervisor.task_supervisor(runtime)
+    {runtime, tasks} = start_runtime()
     opts = [provider: provider, cwd: dir, store: JSONL.new(dir), supervisor: runtime]
     assert {:error, message} = Host.prepare_start(options, opts, self(), tasks)
     assert message =~ "could not read session history"
@@ -118,9 +114,7 @@ defmodule Lemieux.CLI.TUIStartupTest do
   } do
     File.mkdir_p!(Path.join(dir, ".git"))
     {:ok, options} = Options.parse(["--config", "none", "--model", "test:model", "--no-delegate"])
-    runtime = :"lmx_startup_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    tasks = Lemieux.Supervisor.task_supervisor(runtime)
+    {runtime, tasks} = start_runtime()
     owner = self()
     provider = Scripted.new([])
 
@@ -189,9 +183,7 @@ defmodule Lemieux.CLI.TUIStartupTest do
 
     options = put_in(options.host.state_dir, config_dir)
 
-    runtime = :"lmx_base_url_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    tasks = Lemieux.Supervisor.task_supervisor(runtime)
+    {runtime, tasks} = start_runtime()
 
     ollama = [
       get: fn _url ->
@@ -219,6 +211,11 @@ defmodule Lemieux.CLI.TUIStartupTest do
     end
 
     Runtime.stop_sessions(runtime)
+  end
+
+  defp start_runtime do
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
+    {runtime, Lemieux.Supervisor.task_supervisor(runtime)}
   end
 
   defp assert_initializing(app, id) do

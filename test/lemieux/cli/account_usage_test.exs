@@ -222,22 +222,13 @@ defmodule Lemieux.CLI.AccountUsageTest do
 
   test "Codex fixture receives only account RPCs and access token; original sign-in is unchanged",
        ctx do
-    token =
-      "test." <>
-        Base.url_encode64(JSON.encode!(%{"exp" => 1_900_000_000}), padding: false) <> ".sig"
-
-    source = Path.join(ctx.tmp_dir, "auth.json")
-
-    bytes =
-      JSON.encode!(%{
-        "tokens" => %{
-          "access_token" => token,
-          "account_id" => "fixture-account",
-          "refresh_token" => "MUST-NOT-BE-SENT"
-        }
-      })
-
-    File.write!(source, bytes)
+    {source, bytes, _} =
+      LemieuxTest.CodexFixture.save(
+        Path.join(ctx.tmp_dir, "auth.json"),
+        "fixture-account",
+        1_900_000_000,
+        "MUST-NOT-BE-SENT"
+      )
 
     assert {:ok, [short, weekly]} =
              Codex.fetch(
@@ -318,11 +309,13 @@ defmodule Lemieux.CLI.AccountUsageTest do
     assert {^pending, []} =
              Conversation.event(pending, {:account_usage_result, "stale", {:ok, old, "wrong"}})
 
+    refreshed = %{old | fetched_at: now + 1}
+
     {completed, _} =
-      Conversation.event(pending, {:account_usage_result, request_id, {:ok, old, text}})
+      Conversation.event(pending, {:account_usage_result, request_id, {:ok, refreshed, text}})
 
     assert completed.usage_request_id == nil
-    assert completed.account_usage == old
+    assert completed.account_usage == refreshed
     assert Conversation.help(conversation) =~ "refresh"
     assert Conversation.help(conversation) =~ "bug submit"
   end

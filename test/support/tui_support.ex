@@ -224,6 +224,18 @@ defmodule Lemieux.TUI.TestSupport do
   @spec app_label() :: String.t()
   def app_label, do: "lemieux (v#{Lemieux.version()})"
 
+  @doc "Opens the first frame in a buffer without claiming a terminal or starting a session."
+  @spec initial_screen(app :: keyword()) :: TUI.t()
+  def initial_screen(app) do
+    {:ok, screen} = TUI.start_link(app ++ [test_mode: {80, 24}, name: nil])
+
+    try do
+      :sys.get_state(screen).user_state
+    after
+      GenServer.stop(screen)
+    end
+  end
+
   @spec screen(state :: TUI.t()) :: String.t()
   def screen(state) do
     state

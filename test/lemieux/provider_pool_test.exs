@@ -129,12 +129,7 @@ defmodule Lemieux.ProviderPoolTest do
       # (`Lemieux.CLI.Logs`): no file here, and the suite's handlers back.
       on_exit(fn ->
         Logger.configure(level: level)
-        for handler <- [:lmx_file, :lmx_stderr], do: :logger.remove_handler(handler)
-
-        for %{id: id} = config <- handlers do
-          _ = :logger.remove_handler(id)
-          :ok = :logger.add_handler(id, config.module, config)
-        end
+        LemieuxTest.GlobalState.restore_handlers(handlers)
       end)
 
       assert :ok = Lemieux.CLI.configure(logs: [dir: nil, stderr?: false])

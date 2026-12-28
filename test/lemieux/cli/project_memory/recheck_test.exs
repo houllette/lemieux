@@ -183,6 +183,8 @@ defmodule Lemieux.CLI.ProjectMemory.RecheckTest do
     protocol = plan()
     controls = report.policies["aliases"]
     assert controls.answerable == 144
+    assert controls.answers.none.answerable["correct"] == 2
+    assert controls.answers.none.abstain["correct"] == 292
     assert report.sources.unsupported["words"].n == 320
 
     for arm <- protocol["encoders"] do

@@ -1,9 +1,6 @@
 defmodule Lemieux.CLI.HistoryTest do
   use ExUnit.Case, async: true
 
-  import ExUnit.CaptureIO
-
-  alias Lemieux.CLI
   alias Lemieux.Entry
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store
@@ -48,9 +45,19 @@ defmodule Lemieux.CLI.HistoryTest do
 
     argv = argv ++ ["--sessions-dir", context.tmp_dir]
 
-    capture_io(fn ->
-      capture_io(:stderr, fn -> send(self(), {:result, CLI.run(argv, opts)}) end)
-    end)
+    LemieuxTest.CLI.lmx(argv, opts)
+  end
+
+  defp configure(context, tools) do
+    :ok =
+      Store.append(context.store, "configured", [
+        Entry.new(:session, %{
+          "model" => "test:recorded",
+          "system" => "be terse",
+          "tools" => tools,
+          "cwd" => "/tmp"
+        })
+      ])
   end
 
   test "the log separates measured helper work from claims and omits private content", context do
@@ -88,8 +95,7 @@ defmodule Lemieux.CLI.HistoryTest do
         Entry.new(:cancelled, %{})
       ])
 
-    log = lmx(["log", "observed"], context)
-    assert_received {:result, :ok}
+    assert %{status: :ok, stdout: log} = lmx(["log", "observed"], context)
 
     for expected <- [
           "tools: none",
@@ -118,12 +124,7 @@ defmodule Lemieux.CLI.HistoryTest do
           {["fork", "stored", "--at-seq", "99"], "no sequence 99"},
           {["fork", "stored", "--at-turn", "99"], "no completed turn 99"}
         ] do
-      error =
-        capture_io(:stderr, fn ->
-          assert {:error, 1} =
-                   CLI.run(argv ++ ["--sessions-dir", context.tmp_dir], store: context.store)
-        end)
-
+      assert %{status: {:error, 1}, stderr: error} = lmx(argv, context)
       assert error =~ message
     end
 
@@ -141,16 +142,13 @@ defmodule Lemieux.CLI.HistoryTest do
           Entry.new(:user, %{"text" => "next turn"})
         ])
 
-      output = lmx(["log", "incomplete"], context)
-      assert_received {:result, :ok}
+      assert %{status: :ok, stdout: output} = lmx(["log", "incomplete"], context)
       assert output =~ "status"
       assert output =~ "next turn"
     end
 
     test "renders a stored transcript", context do
-      output = lmx(["log", "stored"], context)
-
-      assert_received {:result, :ok}
+      assert %{status: :ok, stdout: output} = lmx(["log", "stored"], context)
       assert output =~ "what is in the file?"
       assert output =~ "it says alpha"
     end
@@ -165,7 +163,7 @@ defmodule Lemieux.CLI.HistoryTest do
           })
         ])
 
-      output = lmx(["log", "hooked"], context)
+      assert %{status: :ok, stdout: output} = lmx(["log", "hooked"], context)
 
       assert output =~ "you: do the steps"
       assert output =~ "lmx: [lmx continue] You ended your turn"
@@ -173,14 +171,14 @@ defmodule Lemieux.CLI.HistoryTest do
     end
 
     test "shows the tools that ran, not just what was said", context do
-      output = lmx(["log", "stored"], context)
+      assert %{status: :ok, stdout: output} = lmx(["log", "stored"], context)
 
       assert output =~ "read"
       assert output =~ "alpha"
     end
 
     test "--jsonl preserves every durable entry for machine consumers", context do
-      output = lmx(["log", "stored", "--jsonl"], context)
+      assert %{status: :ok, stdout: output} = lmx(["log", "stored", "--jsonl"], context)
 
       decoded = output |> String.split("\n", trim: true) |> Enum.map(&Entry.decode!/1)
       assert decoded == context.entries
@@ -191,40 +189,26 @@ defmodule Lemieux.CLI.HistoryTest do
     test "makes no request to any provider", context do
       provider = Scripted.new([])
 
-      lmx(["log", "stored"], context, provider: provider)
-
-      assert_received {:result, :ok}
+      assert %{status: :ok} = lmx(["log", "stored"], context, provider: provider)
       assert Scripted.requests(provider) == []
     end
 
     test "shows what the session was configured with", context do
-      :ok =
-        Store.append(context.store, "configured", [
-          Entry.new(:session, %{
-            "model" => "test:recorded",
-            "system" => "be terse",
-            "tools" => ["Elixir.Lemieux.Tools.Read"],
-            "cwd" => "/tmp"
-          })
-        ])
+      configure(context, ["Elixir.Lemieux.Tools.Read"])
 
-      output = lmx(["log", "configured"], context)
+      assert %{status: :ok, stdout: output} = lmx(["log", "configured"], context)
 
       assert output =~ "test:recorded"
       assert output =~ "read"
     end
 
     test "an unknown session is an error on stderr", context do
-      stdout = lmx(["log", "nope"], context)
-
-      assert_received {:result, {:error, 1}}
-      assert stdout == ""
+      assert %{status: {:error, 1}, stdout: "", stderr: error} = lmx(["log", "nope"], context)
+      assert error =~ "no stored session has the id or name nope"
     end
 
     test "log needs a session id", context do
-      lmx(["log"], context)
-
-      assert_received {:result, {:error, 1}}
+      assert %{status: {:error, 1}} = lmx(["log"], context)
     end
   end
 
@@ -242,36 +226,28 @@ defmodule Lemieux.CLI.HistoryTest do
         })
 
       :ok = Store.append(context.store, "requests", [request])
-      output = lmx(["request", "requests", "req-1"], context)
-
-      assert_received {:result, :ok}
+      assert %{status: :ok, stdout: output} = lmx(["request", "requests", "req-1"], context)
       assert Entry.decode!(String.trim(output)) == request
     end
   end
 
   describe "fork" do
-    test "prints the id of the new transcript", context do
-      output = lmx(["fork", "stored"], context)
-
-      assert_received {:result, :ok}
+    # So `lmx fork ... | xargs lmx --resume` works, anything else belongs on stderr.
+    test "prints only the id of the new transcript on stdout", context do
+      assert %{status: :ok, stdout: output} = lmx(["fork", "stored"], context)
 
       id = String.trim(output)
       assert {:ok, entries} = Store.read(context.store, id)
+      assert output == id <> "\n"
       assert List.last(entries).type == :fork
-    end
-
-    # So `lmx fork ... | xargs lmx --resume` works: the id is the output, and
-    # anything else lemieux wants to say belongs on stderr.
-    test "the id is the only thing on stdout", context do
-      output = lmx(["fork", "stored"], context)
-
-      assert output |> String.trim() |> String.split("\n") |> length() == 1
     end
 
     test "--unsafe --at permits an explicitly chosen mid-turn entry", context do
       at = Enum.at(context.entries, 0).id
 
-      output = lmx(["fork", "stored", "--at", at, "--unsafe"], context)
+      assert %{status: :ok, stdout: output} =
+               lmx(["fork", "stored", "--at", at, "--unsafe"], context)
+
       id = String.trim(output)
 
       assert {:ok, entries} = Store.read(context.store, id)
@@ -281,14 +257,11 @@ defmodule Lemieux.CLI.HistoryTest do
     test "a mid-turn cut is rejected by default", context do
       at = Enum.at(context.entries, 0).id
 
-      stdout = lmx(["fork", "stored", "--at", at], context)
-
-      assert_received {:result, {:error, 1}}
-      assert stdout == ""
+      assert %{status: {:error, 1}, stdout: ""} = lmx(["fork", "stored", "--at", at], context)
     end
 
     test "--at-turn selects a safe completed assistant turn", context do
-      output = lmx(["fork", "stored", "--at-turn", "2"], context)
+      assert %{status: :ok, stdout: output} = lmx(["fork", "stored", "--at-turn", "2"], context)
       id = String.trim(output)
 
       assert {:ok, entries} = Store.read(context.store, id)
@@ -296,22 +269,15 @@ defmodule Lemieux.CLI.HistoryTest do
     end
 
     test "an unknown cut point is an error, not a whole-transcript fork", context do
-      stdout = lmx(["fork", "stored", "--at", "nope"], context)
-
-      assert_received {:result, {:error, 1}}
-      assert stdout == ""
+      assert %{status: {:error, 1}, stdout: ""} = lmx(["fork", "stored", "--at", "nope"], context)
     end
 
     test "forking an unknown session is an error", context do
-      lmx(["fork", "nope"], context)
-
-      assert_received {:result, {:error, 1}}
+      assert %{status: {:error, 1}} = lmx(["fork", "nope"], context)
     end
 
     test "fork needs a session id", context do
-      lmx(["fork"], context)
-
-      assert_received {:result, {:error, 1}}
+      assert %{status: {:error, 1}} = lmx(["fork"], context)
     end
   end
 
@@ -319,9 +285,8 @@ defmodule Lemieux.CLI.HistoryTest do
     test "continues a stored transcript rather than starting a new one", context do
       provider = Scripted.new([[{:text_delta, "still alpha"}, {:done, :stop}]])
 
-      lmx(["run", "--resume", "stored", "and now?"], context, provider: provider)
-
-      assert_received {:result, :ok}
+      assert %{status: :ok} =
+               lmx(["run", "--resume", "stored", "and now?"], context, provider: provider)
 
       assert [%{entries: entries}] = Scripted.requests(provider)
       assert length(entries) == 6
@@ -332,50 +297,34 @@ defmodule Lemieux.CLI.HistoryTest do
     # only when somebody actually asked for one, or every resume would quietly
     # switch the conversation's model.
     test "keeps the recorded model when --model is not given", context do
-      :ok =
-        Store.append(context.store, "configured", [
-          Entry.new(:session, %{
-            "model" => "test:recorded",
-            "system" => "be terse",
-            "tools" => [],
-            "cwd" => "/tmp"
-          })
-        ])
+      configure(context, [])
 
       provider = Scripted.new([[{:done, :stop}]])
       # `--bare`, because `lmx run` now composes the repository's workspace
       # over a resumed session's prompt, as the terminal UI does; what this
       # test pins is the model, and the recorded prompt and tools with it.
-      lmx(["run", "--bare", "--resume", "configured", "hi"], context, provider: provider)
+      assert %{status: :ok} =
+               lmx(["run", "--bare", "--resume", "configured", "hi"], context, provider: provider)
 
       assert [%{model: "test:recorded", system: "be terse", tools: []}] =
                Scripted.requests(provider)
     end
 
     test "an explicit --model still wins", context do
-      :ok =
-        Store.append(context.store, "configured", [
-          Entry.new(:session, %{
-            "model" => "test:recorded",
-            "system" => "be terse",
-            "tools" => [],
-            "cwd" => "/tmp"
-          })
-        ])
+      configure(context, [])
 
       provider = Scripted.new([[{:done, :stop}]])
 
-      lmx(["run", "--resume", "configured", "--model", "test:asked-for", "hi"], context,
-        provider: provider
-      )
+      assert %{status: :ok} =
+               lmx(["run", "--resume", "configured", "--model", "test:asked-for", "hi"], context,
+                 provider: provider
+               )
 
       assert [%{model: "test:asked-for"}] = Scripted.requests(provider)
     end
 
     test "resuming a session that does not exist is a usage error", context do
-      lmx(["run", "--resume", "nope", "hello"], context)
-
-      assert_received {:result, {:error, 2}}
+      assert %{status: {:error, 2}} = lmx(["run", "--resume", "nope", "hello"], context)
     end
   end
 end
