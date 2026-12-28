@@ -588,7 +588,7 @@ defmodule Lemieux.SessionRetryTest do
 
     {session, provider} =
       start_session(context, script,
-        tools: [Lemieux.SessionRetryTest.Echo],
+        tools: [Lemieux.Test.SessionTools.Echo],
         provider_limiter: limiter
       )
 
@@ -667,7 +667,9 @@ defmodule Lemieux.SessionRetryTest do
         Scripted.complete("carried on")
       ]
 
-      {session, provider} = start_session(context, script, tools: [Lemieux.SessionRetryTest.Echo])
+      {session, provider} =
+        start_session(context, script, tools: [Lemieux.Test.SessionTools.Echo])
+
       id = SessionFixtures.begin_turn(session, "go")
 
       assert_receive {:lemieux, ^id, {:finished, :error}}
@@ -713,20 +715,6 @@ defmodule Lemieux.SessionRetryTest do
       SessionFixtures.cancel_turn(session, id)
       assert {:error, :nothing_to_retry} = Session.retry(session)
     end
-  end
-
-  defmodule Echo do
-    @moduledoc false
-    @behaviour Lemieux.Tool
-
-    @impl Lemieux.Tool
-    def name, do: "echo"
-    @impl Lemieux.Tool
-    def description, do: "Echoes what it is given."
-    @impl Lemieux.Tool
-    def schema, do: %{"type" => "object", "properties" => %{"say" => %{"type" => "string"}}}
-    @impl Lemieux.Tool
-    def run(%{"say" => say}, _context), do: {:ok, "echo: #{say}"}
   end
 
   defmodule ReturnedError do

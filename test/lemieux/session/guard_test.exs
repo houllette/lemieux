@@ -69,19 +69,7 @@ defmodule Lemieux.Session.GuardTest do
     end
   end
 
-  defmodule Stuck do
-    @moduledoc false
-    @behaviour Lemieux.Tool
-
-    @impl Lemieux.Tool
-    def name, do: "stuck"
-    @impl Lemieux.Tool
-    def description, do: "Refuses, identically, forever."
-    @impl Lemieux.Tool
-    def schema, do: %{"type" => "object", "properties" => %{}}
-    @impl Lemieux.Tool
-    def run(_args, _context), do: {:error, "permission denied"}
-  end
+  alias Lemieux.Test.SessionTools.Stuck
 
   defmodule HeavyResult do
     @moduledoc false

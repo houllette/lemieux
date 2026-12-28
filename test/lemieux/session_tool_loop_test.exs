@@ -46,6 +46,13 @@ defmodule Lemieux.SessionToolLoopTest do
 
     defp remote(id, action), do: %{id: id, name: "remote", arguments: %{"do" => action}}
 
+    defp start_remote(context, action, tail \\ [[{:done, :stop}]]) do
+      script = [[{:tool_call, remote("t1", action)}, {:done, :tool_calls}] | tail]
+      {session, provider} = start_session(context, script, tools: [Remote])
+      :ok = Session.prompt(session, "go")
+      {session, provider}
+    end
+
     defp remote_result(context, session) do
       assert {:ok, entries} = Store.read(context.store, Session.id(session))
       assert %Entry{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
@@ -55,14 +62,7 @@ defmodule Lemieux.SessionToolLoopTest do
     @tag :capture_log
     test "a crash after an external effect is an unknown outcome, not a failure to repeat",
          context do
-      {session, provider} =
-        start_session(
-          context,
-          [[{:tool_call, remote("t1", "crash")}, {:done, :tool_calls}], [{:done, :stop}]],
-          tools: [Remote]
-        )
-
-      :ok = Session.prompt(session, "go")
+      {session, provider} = start_remote(context, "crash")
       assert_receive {:lemieux, _, {:finished, :stop}}
 
       payload = remote_result(context, session)
@@ -78,14 +78,7 @@ defmodule Lemieux.SessionToolLoopTest do
     end
 
     test "a receipt the tool recorded is announced and travels with its result", context do
-      {session, _provider} =
-        start_session(
-          context,
-          [[{:tool_call, remote("t1", "receipt")}, {:done, :tool_calls}], [{:done, :stop}]],
-          tools: [Remote]
-        )
-
-      :ok = Session.prompt(session, "go")
+      {session, _provider} = start_remote(context, "receipt")
 
       assert_receive {:lemieux, _,
                       {:tool_receipt,
@@ -101,17 +94,7 @@ defmodule Lemieux.SessionToolLoopTest do
 
     @tag :capture_log
     test "a receipt survives the crash that followed it", context do
-      {session, _provider} =
-        start_session(
-          context,
-          [
-            [{:tool_call, remote("t1", "receipt then crash")}, {:done, :tool_calls}],
-            [{:done, :stop}]
-          ],
-          tools: [Remote]
-        )
-
-      :ok = Session.prompt(session, "go")
+      {session, _provider} = start_remote(context, "receipt then crash")
       assert_receive {:lemieux, _, {:finished, :stop}}
 
       payload = remote_result(context, session)
@@ -122,14 +105,7 @@ defmodule Lemieux.SessionToolLoopTest do
     end
 
     test "cancelling an external tool leaves its outcome unknown", context do
-      {session, _provider} =
-        start_session(
-          context,
-          [[{:tool_call, remote("t1", "hang")}, {:done, :tool_calls}]],
-          tools: [Remote]
-        )
-
-      :ok = Session.prompt(session, "go")
+      {session, _provider} = start_remote(context, "hang", [])
       assert_receive {:lemieux, _, {:tool_call, %{id: "t1"}}}
       :ok = Session.cancel(session)
       assert_receive {:lemieux, _, {:finished, :cancelled}}
@@ -181,22 +157,7 @@ defmodule Lemieux.SessionToolLoopTest do
   end
 
   describe "the tool loop" do
-    defmodule Echo do
-      @moduledoc false
-      @behaviour Lemieux.Tool
-
-      @impl Lemieux.Tool
-      def name, do: "echo"
-      @impl Lemieux.Tool
-      def description, do: "Echoes what it is given."
-      @impl Lemieux.Tool
-      def schema, do: %{"type" => "object", "properties" => %{"say" => %{"type" => "string"}}}
-
-      @impl Lemieux.Tool
-      def run(%{"say" => "boom"}, _context), do: raise("the tool exploded")
-      def run(%{"say" => "no"}, _context), do: {:error, "refused to say no"}
-      def run(%{"say" => say}, _context), do: {:ok, "echo: #{say}"}
-    end
+    alias Lemieux.Test.SessionTools.Echo
 
     defmodule Rich do
       @moduledoc false
@@ -254,6 +215,14 @@ defmodule Lemieux.SessionToolLoopTest do
 
     defp call(id, say), do: %{id: id, name: "echo", arguments: %{"say" => say}}
 
+    defp run_call(context, call, tool) do
+      script = [[{:tool_call, call}, {:done, :tool_calls}], [{:done, :stop}]]
+      {session, provider} = start_session(context, script, tools: [tool])
+      id = LemieuxTest.SessionFixtures.begin_turn(session, "go")
+      assert_receive {:lemieux, ^id, {:finished, :stop}}
+      {session, provider}
+    end
+
     test "a tool_call is executed and the next request carries its result", context do
       {session, provider} =
         start_session(
@@ -262,13 +231,17 @@ defmodule Lemieux.SessionToolLoopTest do
             [{:tool_call, call("t1", "hello")}, {:done, :tool_calls}],
             [{:text_delta, "it said hello"}, {:done, :stop}]
           ],
-          tools: [Echo]
+          tools: [Echo],
+          system: "be terse"
         )
 
       :ok = Session.prompt(session, "use the tool")
       assert_receive {:lemieux, _, {:finished, :stop}}
 
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
+      assert [
+               %Request{tools: [Echo], system: "be terse"},
+               %Request{tools: [Echo], system: "be terse", entries: entries}
+             ] = Scripted.requests(provider)
 
       assert Enum.map(entries, & &1.type) == [
                :session,
@@ -288,15 +261,7 @@ defmodule Lemieux.SessionToolLoopTest do
     end
 
     test "the assistant entry records the calls it made", context do
-      {session, _provider} =
-        start_session(
-          context,
-          [[{:tool_call, call("t1", "hi")}, {:done, :tool_calls}], [{:done, :stop}]],
-          tools: [Echo]
-        )
-
-      :ok = Session.prompt(session, "go")
-      assert_receive {:lemieux, _, {:finished, :stop}}
+      {session, _provider} = run_call(context, call("t1", "hi"), Echo)
 
       assert {:ok, entries} = Store.read(context.store, Session.id(session))
       assert %Entry{} = assistant = Enum.find(entries, &(&1.type == :assistant))
@@ -340,15 +305,7 @@ defmodule Lemieux.SessionToolLoopTest do
     end
 
     test "a tool that returns an error is a result the model reads", context do
-      {session, provider} =
-        start_session(
-          context,
-          [[{:tool_call, call("t1", "no")}, {:done, :tool_calls}], [{:done, :stop}]],
-          tools: [Echo]
-        )
-
-      :ok = Session.prompt(session, "go")
-      assert_receive {:lemieux, _, {:finished, :stop}}
+      {_session, provider} = run_call(context, call("t1", "no"), Echo)
 
       payload = tool_result(provider)
       assert payload["output"] == "refused to say no"
@@ -388,18 +345,7 @@ defmodule Lemieux.SessionToolLoopTest do
     test "the execution envelope stops a tool at its declared deadline", context do
       slow = Descriptor.new(Slow, runtime: %{"timeout_ms" => 20})
 
-      {session, provider} =
-        start_session(
-          context,
-          [
-            [{:tool_call, %{id: "t1", name: "slow", arguments: %{}}}, {:done, :tool_calls}],
-            [{:done, :stop}]
-          ],
-          tools: [slow]
-        )
-
-      :ok = Session.prompt(session, "go")
-      assert_receive {:lemieux, _, {:finished, :stop}}
+      {_session, provider} = run_call(context, %{id: "t1", name: "slow", arguments: %{}}, slow)
 
       payload = tool_result(provider)
       assert payload["error"] == true
@@ -449,36 +395,22 @@ defmodule Lemieux.SessionToolLoopTest do
 
     @tag :capture_log
     test "a crashing tool becomes an error result and the session survives", context do
-      {session, provider} =
-        start_session(
-          context,
-          [[{:tool_call, call("t1", "boom")}, {:done, :tool_calls}], [{:done, :stop}]],
-          tools: [Echo]
-        )
-
-      :ok = Session.prompt(session, "go")
-      assert_receive {:lemieux, _, {:finished, :stop}}
+      {session, provider} = run_call(context, call("t1", "boom"), Echo)
 
       assert Process.alive?(session)
 
       payload = tool_result(provider)
       assert payload["error"] == true
       assert payload["output"] =~ "the tool exploded"
+
+      assert {:ok, entries} = Store.read(context.store, Session.id(session))
+      assert %Entry{payload: stored} = Enum.find(entries, &(&1.type == :tool_result))
+      assert stored["outcome"] == "crashed"
+      refute Map.has_key?(stored, "receipt")
     end
 
     test "an unknown tool name is an error naming what is available", context do
-      {session, provider} =
-        start_session(
-          context,
-          [
-            [{:tool_call, %{id: "t1", name: "nope", arguments: %{}}}, {:done, :tool_calls}],
-            [{:done, :stop}]
-          ],
-          tools: [Echo]
-        )
-
-      :ok = Session.prompt(session, "go")
-      assert_receive {:lemieux, _, {:finished, :stop}}
+      {_session, provider} = run_call(context, %{id: "t1", name: "nope", arguments: %{}}, Echo)
 
       payload = tool_result(provider)
       assert payload["output"] =~ "tool \"nope\" is not available in the current tool profile"
@@ -486,45 +418,10 @@ defmodule Lemieux.SessionToolLoopTest do
     end
 
     test "the session stays busy across the whole loop, then finishes once", context do
-      {session, _provider} =
-        start_session(
-          context,
-          [[{:tool_call, call("t1", "hi")}, {:done, :tool_calls}], [{:done, :stop}]],
-          tools: [Echo]
-        )
-
-      :ok = Session.prompt(session, "go")
-      assert_receive {:lemieux, _, {:finished, :stop}}
+      {session, _provider} = run_call(context, call("t1", "hi"), Echo)
       refute_received {:lemieux, _, {:finished, _}}
 
       assert Session.snapshot(session).status == :idle
-    end
-
-    test "tools are offered to the provider on every request", context do
-      {session, provider} = start_session(context, [[{:done, :stop}]], tools: [Echo])
-
-      :ok = Session.prompt(session, "go")
-      assert_receive {:lemieux, _, {:finished, :stop}}
-
-      assert [%Request{tools: [Echo]}] = Scripted.requests(provider)
-    end
-
-    @tag :capture_log
-    test "an ordinary tool's crash is still a crash, with nothing to reconcile", context do
-      {session, _provider} =
-        start_session(
-          context,
-          [[{:tool_call, call("t1", "boom")}, {:done, :tool_calls}], [{:done, :stop}]],
-          tools: [Echo]
-        )
-
-      :ok = Session.prompt(session, "go")
-      assert_receive {:lemieux, _, {:finished, :stop}}
-
-      assert {:ok, entries} = Store.read(context.store, Session.id(session))
-      assert %Entry{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
-      assert payload["outcome"] == "crashed"
-      refute Map.has_key?(payload, "receipt")
     end
 
     test "a runaway loop stops at max_turns rather than at the credit limit", context do
@@ -540,9 +437,7 @@ defmodule Lemieux.SessionToolLoopTest do
         start_session(context, List.duplicate(forever, 10), tools: [Echo], max_turns: 3)
 
       :ok = Session.prompt(session, "go")
-      # Three requests and transcript writes can exceed ExUnit's one-second
-      # mailbox default on a busy CI runner; the terminal reason is the gate.
-      assert_receive {:lemieux, _, {:finished, :max_turns}}, 5_000
+      assert_receive {:lemieux, _, {:finished, :max_turns}}
 
       assert length(Scripted.requests(provider)) == 3
       assert {:ok, entries} = Store.read(context.store, Session.id(session))

@@ -140,14 +140,6 @@ defmodule Lemieux.SessionTest do
       assert entry.payload == %{"text" => "say hi"}
     end
 
-    test "carries the system prompt on every request", context do
-      {session, provider} = start_session(context, [[{:done, :stop}]], system: "be terse")
-      :ok = Session.prompt(session, "hi")
-      assert_receive {:lemieux, _, {:finished, :stop}}
-
-      assert [%Request{system: "be terse"}] = Scripted.requests(provider)
-    end
-
     test "a prepare_next_turn hook can customize the request before dispatch", context do
       hook = fn request, hook_context ->
         assert hook_context.session_id
@@ -327,11 +319,7 @@ defmodule Lemieux.SessionTest do
   end
 
   describe "how a wave of tool calls is scheduled" do
-    # Both tools do the same thing — count how many copies of themselves were
-    # ever running at once — and differ only in what they say about being
-    # parallel-safe. That is the whole point: the two tests below would both
-    # pass if `run_tools/2` serialised everything, and the second one is what
-    # stops that being the fix.
+    # Readers must all enter before release. Writers must enter one at a time.
     defmodule Witness do
       @moduledoc false
 
@@ -495,21 +483,7 @@ defmodule Lemieux.SessionTest do
   end
 
   describe "a loop that is not getting anywhere" do
-    defmodule Stuck do
-      @moduledoc false
-
-      @behaviour Lemieux.Tool
-
-      @impl Lemieux.Tool
-      def name, do: "stuck"
-      @impl Lemieux.Tool
-      def description, do: "Refuses, identically, forever."
-      @impl Lemieux.Tool
-      def schema, do: %{"type" => "object", "properties" => %{}}
-
-      @impl Lemieux.Tool
-      def run(_args, _context), do: {:error, "permission denied"}
-    end
+    alias Lemieux.Test.SessionTools.Stuck
 
     defmodule Counting do
       @moduledoc false
@@ -611,22 +585,12 @@ defmodule Lemieux.SessionTest do
     end
 
     test "a new prompt forgets the calls the last one kept making", context do
-      script =
-        Enum.map(1..4, fn i ->
-          [
-            {:tool_call, %{id: "t", name: "pair", arguments: %{"n" => rem(i, 2)}}},
-            {:done, :tool_calls}
-          ]
-        end) ++
-          [[{:done, :stop}]] ++
-          Enum.map(1..4, fn i ->
-            [
-              {:tool_call, %{id: "t", name: "pair", arguments: %{"n" => rem(i, 2)}}},
-              {:done, :tool_calls}
-            ]
-          end) ++ [[{:done, :stop}]]
+      prompt =
+        Enum.map(1..4, &Scripted.tool_call("t", "pair", %{"n" => rem(&1, 2)})) ++
+          [[{:done, :stop}]]
 
-      {session, _provider} = start_session(context, script, tools: [Pair], max_turns: 20)
+      {session, _provider} =
+        start_session(context, prompt ++ prompt, tools: [Pair], max_turns: 20)
 
       :ok = Session.prompt(session, "go")
       assert_receive {:lemieux, _, {:finished, :stop}}
