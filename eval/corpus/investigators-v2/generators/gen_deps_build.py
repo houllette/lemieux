@@ -7,7 +7,7 @@ scanned as a dependency by anyone.
 import random
 import re
 
-from common import Case, hex_id, paragraph, py_module, word, words
+from common import Case, hex_id, paragraph, py_module, settings, word, words
 
 COMPONENTS = ["api", "worker", "cli", "ledger", "gateway", "exporter", "search", "admin"]
 PACKAGES = ["ratelimit", "cipherbox", "httpkit", "tinyjson", "hashfold", "ledgercore", "metricsd", "queuelet", "tracekit",
@@ -179,7 +179,14 @@ def case_lock_profile_pin():
                 "in locks/hardened/worker.lock: 3.2.1. locks/prod and locks/p2 pin 3.1.0, locks/dev 3.3.0-beta, the manifest constraint is ~3.1 and vendor/cipherbox holds 3.0.4.", 5,
                 "Decoys: locks/prod/worker.lock and locks/p2/worker.lock (3.1.0); locks/dev/worker.lock (3.3.0-beta); manifests/worker.deps ~3.1; vendor/cipherbox/3.0.4.",
                 ["deps", "locks", "profiles"])
-    return repo.write(case)
+    repo.write(case)
+    profile = "build/profiles/release.env"
+    lock_dir = settings(case.files[profile])["LOCK_DIR"]
+    path = f"{lock_dir}/worker.lock"
+    pin, = [row.split("\t")[1] for row in case.files[path].splitlines() if row.startswith("cipherbox\t")]
+    case.expect("lock_dir", lock_dir, profile)
+    case.expect("version", pin, path)
+    return case
 
 
 def case_image_tool_version():
@@ -218,6 +225,10 @@ set -eu
 """)
     repo.write(case, subject="components and images")
     case.files["images/api/Buildfile"] = re.sub(r"ARG FMTCHECK_VERSION=[^\n]*", "ARG FMTCHECK_VERSION=2.0.0", case.files["images/api/Buildfile"], count=1)
+    script = case.files["build/image.sh"].splitlines()
+    assert script.index("sh build/gen-versions.sh") < script.index("done < build/versions.env")
+    manifest = "manifests/toolchain.manifest"
+    case.expect("version", settings(case.files[manifest])["fmtcheck"], manifest)
     return case
 
 
@@ -284,7 +295,13 @@ SOURCES = legacy/*.py
     case.add("build/overrides.mk", "# local overrides applied last\nHASHFOLD_INC = forks/hashfold-lite/include\n")
     case.add("third_party/hashfold/include/hashfold.h", "/* unreferenced copy */\n#define HASHFOLD_VERSION \"1.9.0\"\n")
     case.add("third_party/hashfold/README", "Kept for the archived importer; no rule references this directory.\n")
-    return repo.write(case)
+    repo.write(case)
+    includes = re.findall(r"^include (\S+)$", case.files["build/rules.build"], re.MULTILINE)
+    definitions = [(value, path) for path in includes for name, value in settings(case.files[path]).items()
+                   if name == "HASHFOLD_INC"]
+    assert definitions, "HASHFOLD_INC was never defined"
+    case.expect("include_directory", *definitions[-1])
+    return case
 
 
 def cases():

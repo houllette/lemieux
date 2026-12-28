@@ -277,6 +277,7 @@ def append_record(action, args):
                 "bindings.local.conf.example and docs/architecture.md bind audit to sink_v1 (write_record in app/storage/legacy_journal.py); "
                 "legacy_journal.py also defines an append_record alias.", ["callgraph", "python", "cli"])
     case.add("README.md", "# lmxctl\n\nA fictional operations CLI. Start at app/cli/main.py. Configuration tables live under config/.\n")
+    case.expect("function", real_fn, real_file)
     return build_codebase(case, rng, specials)
 
 
@@ -407,6 +408,7 @@ def post_adjustment(order_id, amount):
                 "Decoys: on_refund -> app/legacy/handlers.py note_refund (docs say this); on_refund_v2 -> postings_legacy -> post_legacy; "
                 "app/legacy/handlers.py has its own post_adjustment; the commented previous binding maps ledger to postings_legacy.", ["callgraph", "python", "events"])
     case.add("README.md", "# order-events\n\nA fictional event-driven order service. Events enter through app/events/bus.py.\n")
+    case.expect("function", real_fn, real_file)
     return build_codebase(case, rng, specials)
 
 
@@ -524,6 +526,7 @@ def render_invoice_pdf(invoice):
                 "Decoys: the `*` row (templates/html/invoice-document.html); templates/pdf/invoice.tpl (old, unreferenced); templates/legacy/invoice_pdf.tpl via "
                 "app/legacy/renderers.py and docs/architecture.md; the /invoices/{id} html route (templates/html/invoice.html).", ["callgraph", "python", "http"])
     case.add("README.md", "# invoicing\n\nA fictional HTTP service. Routes are declared in app/http/routes.py; templates live under templates/.\n")
+    case.expect("template", real_file, "config/templates.tsv")
     return build_codebase(case, rng, specials)
 
 
@@ -648,6 +651,7 @@ def digest_fold64(rows):
                 "Decoys: the first hash_algorithm line (sha-like -> app/hashing/sha_like.py digest_sha_like, also what docs say); settings.example.conf (crc-fold); "
                 "reconcile-dry's run_dry; app/legacy/hashing.py defines its own digest_fold64.", ["callgraph", "python", "scheduler"])
     case.add("README.md", "# nightly\n\nA fictional batch service. Jobs are started by app/scheduler/jobs.py.\n")
+    case.expect("function", real_fn, real_file)
     return build_codebase(case, rng, specials)
 
 
@@ -765,6 +769,7 @@ def deliver_page(key, fields):
                 "Decoys: app/notify/channels/pager.py deliver_page (docs and channels.conf.orig point here); app/legacy/notify.py deliver_page; "
                 "the [default] mail channel (send_mail); quota.warning's chat channel.", ["callgraph", "python", "signals"])
     case.add("README.md", "# alerting\n\nA fictional notification service. Signals enter through app/signals/dispatch.py.\n")
+    case.expect("function", real_fn, real_file)
     return build_codebase(case, rng, specials)
 
 

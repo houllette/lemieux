@@ -3,9 +3,10 @@ specific places. The answer is what the code does, reached through a
 configuration table or profile the docs never mention.
 """
 
+import ast
 import random
 
-from common import Case, add_packages, paragraph, py_module, sentence, word
+from common import Case, add_packages, paragraph, py_module, sentence, settings, word
 
 SRC = {
     "src/api": ["accounts", "listing", "orders", "sessions", "webhooks_api", "health"],
@@ -402,6 +403,12 @@ def table_name():
                 "src/cli/tables/strict.py sets partial = 4. The docs' 2 is the default table, lenient gives 0, and cli.conf.example selects default.", 5,
                 "Decoys: docs/cli.md and docs/sync.md (2); src/cli/tables/default.py (2); src/cli/tables/lenient.py (0); config/cli.conf.example (default table).",
                 ["docs", "cli", "exit-status"])
+    table = settings(specials["config/cli.conf"])["exit_table"]
+    path = f"src/cli/tables/{table}.py"
+    codes = ast.literal_eval(specials[path].split("=", 1)[1].strip())
+    case.expect("exit_table", table, "config/cli.conf")
+    case.expect("status", codes["partial"], path)
+    case.expect("defect", "yes" if codes["partial"] != 2 else "no", path)
     return build_tree(case, rng, specials, "sync-cli", kind="tool")
 
 

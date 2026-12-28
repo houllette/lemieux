@@ -163,6 +163,11 @@ class Case:
     notes: str
     tags: list
     files: dict = field(default_factory=dict)
+    computed: dict[str, str | None] = field(default_factory=dict)
+
+    def expect(self, name: str, value: str | int, source: str | None = None) -> None:
+        """Check a computed assignment against the independent rubric at emission."""
+        self.computed[f"{name}={value}"] = source
 
     def add(self, path: str, content: str) -> None:
         if path in self.files:
@@ -173,6 +178,16 @@ class Case:
 
     def total_bytes(self) -> int:
         return sum(len(c.encode("utf-8")) for c in self.files.values())
+
+
+def settings(text: str) -> dict[str, str]:
+    """Read the simple name=value files used by the build and CLI cases."""
+    values = {}
+    for line in text.splitlines():
+        name, separator, value = line.partition("#")[0].partition("=")
+        if separator:
+            values[name.strip()] = value.strip()
+    return values
 
 
 def report_lines(facts: list[str]) -> list[str]:
@@ -239,6 +254,13 @@ def validate(case: Case) -> None:
 
 def emit(case: Case, corpus_root: str, facts: list[str]) -> dict:
     validate(case)
+    # An explanation and its vocabulary can agree even when both have drifted
+    # from the report the grader accepts. Never generate facts from the case.
+    graded = dict(line.rsplit(" @", 1) for line in report_lines(facts))
+    for assignment, source in case.computed.items():
+        if assignment not in graded or (source is not None and graded[assignment] != source):
+            origin = f" @{source}" if source else ""
+            raise ValueError(f"{case.id}: computed {assignment}{origin} disagrees with facts.json")
     prompt = report_prompt(case.prompt, facts)
     if len(prompt) >= 400:
         raise ValueError("%s: prompt is %d chars" % (case.id, len(prompt)))

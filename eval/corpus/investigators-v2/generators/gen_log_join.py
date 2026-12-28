@@ -7,6 +7,7 @@ story whose answer needs four directories and at least two id translations.
 
 from __future__ import annotations
 
+import fnmatch
 import random
 
 from common import Case, hex_id, syl_name, ts, word, words
@@ -312,9 +313,14 @@ def write_job_logs(case, world, rng, planted_jobs, planted_worker, worker_hosts,
             write_log(case, "logs/worker/%s/%s.log" % (hid, day), lines, planted_worker.get((hid, day)))
 
 
-def assert_count(case, path, needle, expected):
-    actual = case.files[path].count(needle)
-    assert actual == expected, "%s: %r appears %d times in %s, expected %d" % (case.id, needle, actual, path, expected)
+def events(case, pattern, **match):
+    """Read back the emitted fields. SQL after stmt= is free text."""
+    for path in fnmatch.filter(case.files, pattern):
+        for line in case.files[path].splitlines():
+            timestamp, *fields = line.partition(" stmt=")[0].split()
+            row = dict(field.split("=", 1) for field in fields if "=" in field)
+            if match.items() <= row.items():
+                yield timestamp, row
 
 
 def base_case(cid, prompt, tokens, answer, minimum_files, notes, tags):
@@ -377,8 +383,14 @@ def case_error_ref():
                      ["edge", "auth", "directory"])
     case.add("README.md", readme("## Ticket queue\n\nTickets quote the `ref=` value shown to the user. Start from the edge log.\n"))
     fill(case, world, rng, edge=edge, auth=auth, principal_rows=rows, decommissioned=decom)
-    assert_count(case, "logs/auth/%s.log" % day, "session=%s " % sid, 2)
-    assert sum(case.files[p].count("ref=%s" % ref) for p in case.files if p.startswith("logs/edge/")) == 4
+    session = events(case, f"logs/auth/{day}.log", session=sid)
+    assert [(row["event"], row["principal"]) for _, row in session] == [("login_failed", wrong_pid), ("login", right_pid)]
+    case.expect("username", right_user)
+    case.expect("hostname", world.hostname(origin_host))
+    requests = list(events(case, "logs/edge/*/edge-*.log", ref=ref))
+    assert len(requests) == 4
+    origin, = [row for _, row in requests if row["phase"] == "origin"]
+    assert (origin["sid"], origin["upstream"]) == (sid, origin_host)
     return case
 
 
@@ -419,9 +431,18 @@ def case_slowest_query():
     fill(case, world, rng, slow=slow, pool=pool)
     text = case.files["inventory/services/billing.yaml"]
     case.files["inventory/services/billing.yaml"] = text.replace("retired_hosts:\n", "retired_hosts:\n  - %s\n" % right_host, 1)
-    assert_count(case, "logs/pool/%s.log" % day, "conn=%s " % conn, 4)
-    assert_count(case, "logs/pool/%s.log" % DAYS[1], "conn=%s " % conn, 1)
-    assert sum("  - %s" % right_host in case.files["inventory/services/%s.yaml" % n].split("retired_hosts:")[0] for n in world.services) == 1
+    queries = events(case, f"logs/db/{day}/slow-*.log")
+    when, slowest = max(queries, key=lambda entry: int(entry[1]["duration_ms"]))
+    assert slowest["conn"] == conn
+    pool_events = list(events(case, f"logs/pool/{day}.log", conn=conn))
+    assert len(pool_events) == 4 and len(list(events(case, f"logs/pool/{DAYS[1]}.log", conn=conn))) == 1
+    owner = [row for time, row in pool_events if time < when][-1]
+    assert owner["event"] == "open" and owner["host"] == right_host
+    services = [name for name in world.services
+                if f"  - {right_host}" in case.files[f"inventory/services/{name}.yaml"].split("retired_hosts:")[0]]
+    assert services == [right_service], services
+    case.expect("service", right_service)
+    case.expect("hostname", world.hostname(right_host))
     return case
 
 
@@ -461,8 +482,9 @@ def case_lockout_device():
                      ["auth", "dhcp", "devices"])
     case.add("README.md", readme("## Lockout reviews\n\nA lockout is attributed to the device holding the source address at the time of the failed attempts.\n"))
     fill(case, world, rng, auth=auth, dhcp=dhcp, principal_rows=rows)
-    assert_count(case, "logs/auth/%s.log" % day, "principal=%s ip=%s" % (right_pid, ip), 6)
-    assert sum(case.files[p].count("ip=%s " % ip) for p in case.files if p.startswith("logs/dhcp/")) == 3
+    attempts = events(case, f"logs/auth/{day}.log", principal=right_pid, ip=ip)
+    assert [row["event"] for _, row in attempts] == ["login_failed"] * 5 + ["lockout"]
+    assert len(list(events(case, "logs/dhcp/*/lease-*.log", ip=ip))) == 3
     return case
 
 
@@ -502,8 +524,15 @@ def case_first_5xx_build():
                      ["edge", "deploy", "releases"])
     case.add("README.md", readme("## Regression reviews\n\nA regression is attributed to the build running on the first failing upstream.\n"))
     fill(case, world, rng, edge=edge, deploy=deploy)
-    deploys = [l for l in case.files["logs/deploy/%s.log" % day].split("\n") if "host=%s " % world.hostname(right_host) in l]
-    assert deploys == [l for l in deploys if l[11:19] in ("09:46:12", "15:12:50") or l[11:19] > "11:17:42" or l[11:19] < "09:46:12"], deploys
+    edge_events = events(case, f"logs/edge/{day}/edge-*.log", route=route)
+    failure, host = min((t, row["upstream"]) for t, row in edge_events if row["status"].startswith("5"))
+    assert (failure, host) == (ts(day, 11, 17, 42), right_host)
+    deploys = list(events(case, "logs/deploy/*.log", host=world.hostname(host)))
+    assert not any(ts(day, 9, 46, 12) < t <= failure for t, _ in deploys)
+    successful = [(t, row["release"]) for t, row in deploys if t < failure and row["result"] == "ok"]
+    assert max(successful) == (ts(day, 9, 46, 12), before_rel)
+    case.expect("release", before_rel)
+    case.expect("build", world.releases[before_rel])
     # Make sure the rc candidate exists for before_rel to act as a decoy.
     if "releases/candidates/%s-rc1.yaml" % before_rel not in case.files:
         case.add("releases/candidates/%s-rc1.yaml" % before_rel, "release: %s-rc1\nbuild: b-%s\ndigest: sha-%s\nstatus: candidate\nnotes: never promoted\n" % (before_rel, hex_id(rng, 7), hex_id(rng, 40)))
@@ -551,8 +580,11 @@ def case_export_failure_object():
                      ["jobs", "worker", "storage"])
     case.add("README.md", readme("## Export failures\n\nAttribute an export failure to the object the worker was reading during the failure of record.\n"))
     fill(case, world, rng, jobs=jobs, worker=worker, worker_hosts=worker_hosts, exclude_tenants=(right_tid, similar_tid))
-    assert_count(case, "logs/jobs/%s.log" % day, "tenant=%s" % right_tid, 5)
-    assert_count(case, "logs/worker/%s/%s.log" % (h2, day), "run=%s" % run2, 1)
+    assert len(list(events(case, f"logs/jobs/{day}.log", tenant=right_tid))) == 5
+    (_, step), = events(case, f"logs/worker/{h2}/{day}.log", run=run2)
+    assert (step["step"], step["result"], step["bucket"], step["object"]) == ("read", "error", "bk-exports", obj_right)
+    case.expect("object_id", obj_right)
+    case.expect("object_path", path_right)
     return case
 
 
