@@ -32,6 +32,29 @@ defmodule Lemieux.Extensions.Capture.StorageTest do
     assert {:error, :invalid_capture_checkpoint} = Storage.prune_inputs(root, scope, 30, 10)
   end
 
+  test "new captures never replace conflicting bytes, but forgetting renews the cutoff", %{
+    tmp_dir: root
+  } do
+    scope = Storage.scope(root)
+    dir = Storage.directory(root, scope)
+    name = "capture_" <> String.duplicate("c", 64) <> ".json"
+    value = %{"message" => "first"}
+
+    assert :ok = Storage.write(root, scope, name, value)
+    assert :ok = Storage.write(root, scope, name, value)
+
+    assert {:error, :capture_conflict} =
+             Storage.write(root, scope, name, %{"message" => "second"})
+
+    assert File.read!(Path.join(dir, name)) == JSON.encode!(value)
+    assert [] == Path.wildcard(Path.join(dir, "*.partial-*"))
+
+    Paths.file!(dir, "forgotten.json", "obsolete")
+    assert :ok = Storage.forget(root, scope)
+    assert {:ok, false} = Storage.current?(root, scope, ~U[2000-01-01 00:00:00Z])
+    assert Enum.sort(File.ls!(dir)) == [".gitignore", "forgotten.json"]
+  end
+
   test "a killed worker releases its capture lockfile via the claim guardian", %{tmp_dir: root} do
     scope = Storage.scope(root)
     lock_path = Path.join(root <> "-locks", Contract.digest(scope) <> ".lock")

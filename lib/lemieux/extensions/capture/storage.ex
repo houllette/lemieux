@@ -88,21 +88,7 @@ defmodule Lemieux.Extensions.Capture.Storage do
   defp replace_cutoff(path) do
     record = %{"version" => 1, "before" => DateTime.to_iso8601(DateTime.utc_now())}
     bytes = Contract.encode!(Map.put(record, "sha256", Contract.digest(record)))
-    temporary = path <> ".partial-" <> Integer.to_string(System.unique_integer([:positive]))
-
-    try do
-      with {:ok, file} <- File.open(temporary, [:write, :binary, :exclusive]) do
-        result =
-          with :ok <- File.chmod(temporary, 0o600),
-               :ok <- IO.binwrite(file, bytes),
-               do: :file.sync(file)
-
-        File.close(file)
-        with :ok <- result, do: File.rename(temporary, path)
-      end
-    after
-      File.rm(temporary)
-    end
+    stage(path, bytes, &File.rename(&1, path))
   end
 
   defp remove_captures(dir, names) do
@@ -305,23 +291,30 @@ defmodule Lemieux.Extensions.Capture.Storage do
     end
   end
 
-  defp publish(path, bytes) when byte_size(bytes) <= 2_097_152 do
+  defp publish(path, bytes) when byte_size(bytes) <= 2_097_152,
+    do: stage(path, bytes, &link(&1, path, bytes))
+
+  defp publish(_path, _bytes), do: {:error, :capture_record_limit}
+
+  defp stage(path, bytes, commit) do
     temporary = path <> ".partial-" <> Integer.to_string(System.unique_integer([:positive]))
 
     with {:ok, file} <- File.open(temporary, [:write, :binary, :exclusive]) do
-      result =
-        with :ok <- File.chmod(temporary, 0o600),
-             :ok <- IO.binwrite(file, bytes),
-             do: :file.sync(file)
-
-      File.close(file)
-      result = if result == :ok, do: link(temporary, path, bytes), else: result
-      File.rm(temporary)
-      result
+      try do
+        with :ok <- write_and_sync(file, temporary, bytes), do: commit.(temporary)
+      after
+        File.rm(temporary)
+      end
     end
   end
 
-  defp publish(_path, _bytes), do: {:error, :capture_record_limit}
+  defp write_and_sync(file, temporary, bytes) do
+    with :ok <- File.chmod(temporary, 0o600),
+         :ok <- IO.binwrite(file, bytes),
+         do: :file.sync(file)
+  after
+    File.close(file)
+  end
 
   defp link(temporary, path, bytes) do
     case File.ln(temporary, path) do
