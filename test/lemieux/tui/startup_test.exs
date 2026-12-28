@@ -18,6 +18,40 @@ defmodule Lemieux.TUI.StartupTest do
   @frame %Frame{width: 80, height: 24}
 
   describe "asynchronous startup" do
+    test "a catalog slower than the default call timeout still publishes the resume command" do
+      {:ok, tasks} = Task.Supervisor.start_link()
+      owner = self()
+
+      session =
+        fake_session(snapshot("02SLOWCATALOG"),
+          before_listing: fn ->
+            send(owner, :listing)
+
+            receive do
+              :listed -> :ok
+            after
+              :timer.minutes(1) -> exit(:catalog_not_released)
+            end
+          end
+        )
+
+      {:ok, app} =
+        TUI.start_link(
+          test_mode: {80, 24},
+          name: nil,
+          start_async: fn _ -> {:ok, session, []} end,
+          task_supervisor: tasks,
+          program_resume: fn record -> send(owner, {:resume, record}) end
+        )
+
+      assert_receive :listing
+      # Cross GenServer's five-second call deadline while the catalog is held.
+      Process.sleep(5_100)
+      send(session, :listed)
+      assert_receive {:resume, {"02SLOWCATALOG", _}}
+      assert :sys.get_state(app).user_state.catalog.models == ["test:model", "test:other"]
+    end
+
     test "draws before session preparation finishes and applies the resolved harness" do
       {:ok, tasks} = Task.Supervisor.start_link()
       owner = self()

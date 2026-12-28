@@ -543,6 +543,15 @@ defmodule Lemieux.Session do
   @spec available_models(session :: session()) :: [String.t()]
   def available_models(session), do: GenServer.call(session, :available_models)
 
+  @doc "Lists available models with a caller-supplied timeout, or filters by provider name."
+  @spec available_models(session :: session(), timeout :: timeout()) :: [String.t()]
+  @spec available_models(session :: session(), provider :: String.t()) :: [String.t()]
+  def available_models(session, timeout) when is_integer(timeout) or timeout == :infinity,
+    do: GenServer.call(session, :available_models, timeout)
+
+  def available_models(session, provider) when is_binary(provider),
+    do: GenServer.call(session, {:available_models, provider})
+
   @doc "Returns trusted host request hooks, without serializing their executable state."
   @spec request_hooks(session :: session()) :: [function()]
   def request_hooks(session), do: GenServer.call(session, :request_hooks)
@@ -566,11 +575,6 @@ defmodule Lemieux.Session do
           :ok | {:error, :busy | :invalid_hooks}
   def replace_request_hooks(session, module, hooks) when is_atom(module) and is_list(hooks),
     do: GenServer.call(session, {:replace_request_hooks, module, hooks})
-
-  @doc "Lists compatible models belonging to one provider."
-  @spec available_models(session :: session(), provider :: String.t()) :: [String.t()]
-  def available_models(session, provider) when is_binary(provider),
-    do: GenServer.call(session, {:available_models, provider})
 
   @doc "Returns optional provider presentation metadata for the model picker."
   @spec model_metadata(session :: session()) :: %{optional(String.t()) => map()}

@@ -95,7 +95,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
       with {:ok, session, ready_opts} <- start.(app) do
         send(app, {:startup_step, :screen, "Read session state", "busy"})
         snapshot = Session.snapshot(session, :infinity)
-        {:ok, session_details(session, snapshot), ready_opts}
+        # The first catalog can take over five seconds on Intel macOS.
+        # A timeout here strands the new session before resume is reported.
+        # Only the cancellable startup task gets the longer wait.
+        {:ok, session_details(session, snapshot, :timer.seconds(30)), ready_opts}
       end
     end
 
@@ -692,11 +695,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
-    defp session_details(session, snapshot) do
+    defp session_details(session, snapshot, catalog_timeout \\ 5_000) do
       provider = Map.get(snapshot, :provider) || ModelSpec.provider(snapshot.model)
       info = Session.info(session, :infinity)
 
-      Map.merge(Choices.catalog(session, provider), %{
+      Map.merge(Choices.catalog(session, provider, catalog_timeout), %{
         session: session,
         snapshot: snapshot,
         info: info,

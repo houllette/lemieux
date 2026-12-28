@@ -67,7 +67,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       # tool is enabled. Changing between two nonempty sets costs no lookup.
       if state.catalog.choice_model && enabled?(previous) != enabled?(statuses) do
         provider = ModelSpec.provider(state.conversation.model)
-        lists = model_lists(state.session, provider)
+        lists = model_lists(Session.available_models(state.session), provider)
         catalog = %{state.catalog | models_by_provider: lists.models_by_provider}
         %{state | catalog: CatalogState.merge(catalog, provider, lists.providers, lists.models)}
       else
@@ -94,13 +94,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # A single compatible list supplies both menus. The presentation metadata
     # also belongs to the catalog, not to each effort or selected model.
     @doc false
-    @spec catalog(session :: pid(), provider :: String.t() | nil) :: map()
-    def catalog(session, provider) do
-      Map.put(model_lists(session, provider), :model_metadata, Session.model_metadata(session))
+    @spec catalog(session :: pid(), provider :: String.t() | nil, timeout :: timeout()) :: map()
+    def catalog(session, provider, timeout \\ 5_000) do
+      models = Session.available_models(session, timeout)
+      Map.put(model_lists(models, provider), :model_metadata, Session.model_metadata(session))
     end
 
-    defp model_lists(session, provider) do
-      models = Session.available_models(session)
+    defp model_lists(models, provider) do
       grouped = Enum.group_by(models, &ModelSpec.provider/1)
 
       %{
