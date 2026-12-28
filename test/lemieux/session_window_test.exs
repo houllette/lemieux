@@ -18,11 +18,12 @@ defmodule Lemieux.SessionWindowTest do
   alias Lemieux.Session
   alias Lemieux.Store.Memory
   alias Lemieux.Tools
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
   setup do
-    runtime = LemieuxTest.SessionFixtures.new_runtime()
+    runtime = SessionFixtures.new_runtime()
 
     {:ok, store} = Memory.new()
     %{runtime: runtime, store: store}
@@ -30,7 +31,7 @@ defmodule Lemieux.SessionWindowTest do
 
   defp start_session(context, script, opts \\ []) do
     options = Keyword.put_new(opts, :cwd, context.tmp_dir)
-    LemieuxTest.SessionFixtures.start_compacting(context, script, options)
+    SessionFixtures.start_compacting(context, script, options)
   end
 
   defp answer(text, input_tokens, extra \\ []) do
@@ -69,8 +70,9 @@ defmodule Lemieux.SessionWindowTest do
       say(session, "one")
       say(session, "two")
 
-      notes = collect(fn -> receive_window_unknown() end)
-      assert length(notes) == 1
+      id = Session.id(session)
+      assert_received {:lemieux, ^id, {:context_window_unknown, _}}
+      refute_received {:lemieux, ^id, {:context_window_unknown, _}}
     end
   end
 
@@ -249,21 +251,6 @@ defmodule Lemieux.SessionWindowTest do
 
       assert compactions(session) == 1
       refute_received {:lemieux, _id, {:compaction_ineffective, _payload}}
-    end
-  end
-
-  defp receive_window_unknown do
-    receive do
-      {:lemieux, _id, {:context_window_unknown, _unknown} = note} -> note
-    after
-      0 -> nil
-    end
-  end
-
-  defp collect(take, acc \\ []) do
-    case take.() do
-      nil -> Enum.reverse(acc)
-      value -> collect(take, [value | acc])
     end
   end
 end

@@ -18,6 +18,13 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
     def reasoning_efforts(_state, _model), do: ~w(none minimal low high)
   end
 
+  defp before_overflow(context, replies, opts \\ []) do
+    script = [answer("one", 100), answer("two", 100), answer("three", 100)] ++ replies
+    {session, provider} = start_compacting(context, script, [compact_at: nil] ++ opts)
+    for n <- 1..3, do: say(session, "prompt #{n}")
+    {session, provider}
+  end
+
   defp session_with_summary_error(context, status, code) do
     failure = Scripted.http_error(status, provider_code: code, headers: [{"retry-after", "0"}])
 
@@ -179,10 +186,7 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
           List.duplicate([{:text_delta, "partial"}, {:done, :length}], 2) ++
           [answer("manual recovery summary", 1_000), answer("back to work", 1_000)]
 
-      {session, provider} =
-        start_compacting(context, script, context_window: 10_000, compact_at: 0.8)
-
-      for n <- 1..4, do: say(session, "prompt #{n}")
+      {session, provider} = before_compaction(context, script)
       assert {:ok, %{stop_reason: :compaction_failed}} = Session.await(session, "keep working")
 
       assert {:ok, %{stop_reason: :compaction_failed}} =
@@ -212,14 +216,7 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
             answer("carrying on", 1_000)
           ]
 
-      {session, _provider} =
-        start_compacting(context, script,
-          context_window: 10_000,
-          compact_at: 0.8,
-          provider_retry: false
-        )
-
-      for n <- 1..4, do: say(session, "prompt #{n}")
+      {session, _provider} = before_compaction(context, script, provider_retry: false)
       say(session, "prompt 5")
 
       assert %Entry{usage: %{"cost_usd" => 0.01}, payload: %{"reason" => "compaction failed"}} =
@@ -243,14 +240,7 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
           [filling_answer] ++
           [[{:text_delta, "partial"}, {:done, :length}], priced_answer]
 
-      {session, _provider} =
-        start_compacting(context, script,
-          context_window: 10_000,
-          compact_at: 0.8,
-          provider_retry: false
-        )
-
-      for n <- 1..4, do: say(session, "prompt #{n}")
+      {session, _provider} = before_compaction(context, script, provider_retry: false)
       assert_in_delta Session.snapshot(session).spent_usd, 0.04, 0.000001
       say(session, "prompt 5")
 
@@ -269,10 +259,7 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
             List.duplicate([{:text_delta, "partial"} | suffix], if(suffix == [], do: 1, else: 2)) ++
             [answer("carrying on", 1_000)]
 
-        {session, provider} =
-          start_compacting(context, script, context_window: 10_000, compact_at: 0.8)
-
-        for n <- 1..4, do: say(session, "prompt #{n}")
+        {session, provider} = before_compaction(context, script)
         say(session, "prompt 5")
 
         assert length(Scripted.requests(provider)) == if(suffix == [], do: 6, else: 7)
@@ -286,15 +273,12 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
           [[{:text_delta, String.duplicate("x", 30)}, {:done, :stop}], answer("after", 1_000)]
 
       {session, provider} =
-        start_compacting(context, script,
-          context_window: 10_000,
-          compact_at: 0.8,
+        before_compaction(context, script,
           summary_model: "test:cheap",
           summary_params: [temperature: 0.0],
           summary_max_bytes: 20
         )
 
-      for n <- 1..4, do: say(session, "prompt #{n}")
       say(session, "prompt 5")
 
       summarising = Enum.at(Scripted.requests(provider), 4)
@@ -310,10 +294,7 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
         four_roomy_turns() ++
           [[{:error, "the summariser is down"}], answer("carrying on", 9_500)]
 
-      {session, provider} =
-        start_compacting(context, script, context_window: 10_000, compact_at: 0.8)
-
-      for n <- 1..4, do: say(session, "prompt #{n}")
+      {session, provider} = before_compaction(context, script)
       say(session, "prompt 5")
 
       requests = Scripted.requests(provider)
@@ -329,14 +310,10 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
 
   describe "typed provider context recovery" do
     test "does not recover by compaction when automatic triggers are disabled", context do
-      script =
-        [answer("one", 100), answer("two", 100), answer("three", 100)] ++
-          [Scripted.context_limit()]
-
       {session, provider} =
-        start_compacting(context, script, compact_at: nil, auto_compaction: false)
+        before_overflow(context, [Scripted.context_limit()], auto_compaction: false)
 
-      for n <- 1..4, do: say(session, "prompt #{n}")
+      say(session, "prompt 4")
 
       assert length(Scripted.requests(provider)) == 4
       refute Enum.any?(Session.snapshot(session).entries, &(&1.type == :compaction))
@@ -345,17 +322,12 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
 
     test "forces one compaction and retries when the provider rejects a pre-output request",
          context do
-      script =
-        [answer("one", 100), answer("two", 100), answer("three", 100)] ++
-          [
-            Scripted.context_limit(),
-            Scripted.complete("summary"),
-            Scripted.complete("recovered")
-          ]
-
-      {session, provider} = start_compacting(context, script, compact_at: nil)
-
-      for n <- 1..3, do: say(session, "prompt #{n}")
+      {session, provider} =
+        before_overflow(context, [
+          Scripted.context_limit(),
+          Scripted.complete("summary"),
+          Scripted.complete("recovered")
+        ])
 
       id = LemieuxTest.SessionFixtures.begin_turn(session, "prompt 4")
 
@@ -374,13 +346,7 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
     test "does not retry after any provider output", context do
       context_error = Scripted.context_limit() |> List.first()
 
-      script =
-        [answer("one", 100), answer("two", 100), answer("three", 100)] ++
-          [[{:text_delta, "partial"}, context_error]]
-
-      {session, provider} = start_compacting(context, script, compact_at: nil)
-
-      for n <- 1..3, do: say(session, "prompt #{n}")
+      {session, provider} = before_overflow(context, [[{:text_delta, "partial"}, context_error]])
       say(session, "prompt 4")
 
       assert length(Scripted.requests(provider)) == 4
@@ -391,20 +357,16 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
     test "usage metadata alone does not make an otherwise safe retry partial", context do
       context_error = Scripted.context_limit() |> List.first()
 
-      script =
-        [answer("one", 100), answer("two", 100), answer("three", 100)] ++
+      {session, provider} =
+        before_overflow(context, [
           [
-            [
-              {:usage, %{"input_tokens" => 400, "output_tokens" => 0}},
-              context_error
-            ],
-            Scripted.complete("summary"),
-            Scripted.complete("recovered")
-          ]
+            {:usage, %{"input_tokens" => 400, "output_tokens" => 0}},
+            context_error
+          ],
+          Scripted.complete("summary"),
+          Scripted.complete("recovered")
+        ])
 
-      {session, provider} = start_compacting(context, script, compact_at: nil)
-
-      for n <- 1..3, do: say(session, "prompt #{n}")
       say(session, "prompt 4")
 
       assert length(Scripted.requests(provider)) == 6
@@ -413,17 +375,13 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
     end
 
     test "does not loop when the retry is still too large", context do
-      script =
-        [answer("one", 100), answer("two", 100), answer("three", 100)] ++
-          [
-            Scripted.context_limit("first overflow"),
-            Scripted.complete("summary"),
-            Scripted.context_limit("still too large")
-          ]
+      {session, provider} =
+        before_overflow(context, [
+          Scripted.context_limit("first overflow"),
+          Scripted.complete("summary"),
+          Scripted.context_limit("still too large")
+        ])
 
-      {session, provider} = start_compacting(context, script, compact_at: nil)
-
-      for n <- 1..3, do: say(session, "prompt #{n}")
       say(session, "prompt 4")
 
       assert length(Scripted.requests(provider)) == 6
@@ -435,16 +393,12 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
     end
 
     test "surfaces the original overflow when its forced compaction fails", context do
-      script =
-        [answer("one", 100), answer("two", 100), answer("three", 100)] ++
-          [
-            Scripted.context_limit("too large"),
-            Scripted.error("summariser unavailable")
-          ]
+      {session, provider} =
+        before_overflow(context, [
+          Scripted.context_limit("too large"),
+          Scripted.error("summariser unavailable")
+        ])
 
-      {session, provider} = start_compacting(context, script, compact_at: nil)
-
-      for n <- 1..3, do: say(session, "prompt #{n}")
       say(session, "prompt 4")
 
       assert length(Scripted.requests(provider)) == 5
@@ -475,10 +429,7 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
             answer("after recovery", 1_000)
           ]
 
-      {session, provider} =
-        start_compacting(context, script, context_window: 10_000, compact_at: 0.8)
-
-      for n <- 1..4, do: say(session, "prompt #{n}")
+      {session, provider} = before_compaction(context, script)
 
       id = LemieuxTest.SessionFixtures.begin_turn(session, "prompt 5")
 
@@ -584,7 +535,7 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
       assert {:error, :nothing_to_do} = Session.compact(session)
     end
 
-    test "is refused while the session is busy", context do
+    test "compact and clear both refuse a busy session", context do
       owner = self()
 
       {session, _provider} =
@@ -604,6 +555,7 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
       # Hold the request so this actually tests busy refusal, regardless of
       # whether a fast scripted answer could otherwise finish before compact.
       assert {:error, :busy} = Session.compact(session)
+      assert {:error, :busy} = Session.clear(session)
 
       send(provider_task, :release)
       await_stop(session)

@@ -79,6 +79,16 @@ defmodule LemieuxTest.SessionFixtures do
     [answer("ok", 1_000), answer("ok", 1_000), answer("ok", 1_000), answer("ok", 9_000)]
   end
 
+  @doc "Plays four scripted turns to reach the first compaction boundary."
+  @spec before_compaction(context :: map(), script :: list(), opts :: keyword()) ::
+          {pid(), Lemieux.Provider.t()}
+  def before_compaction(context, script, opts \\ []) do
+    opts = Keyword.merge([context_window: 10_000, compact_at: 0.8], opts)
+    {session, provider} = start_compacting(context, script, opts)
+    for n <- 1..4, do: say(session, "prompt #{n}")
+    {session, provider}
+  end
+
   @spec say(session :: pid(), text :: String.t()) :: tuple()
   def say(session, text) do
     id = begin_turn(session, text)
