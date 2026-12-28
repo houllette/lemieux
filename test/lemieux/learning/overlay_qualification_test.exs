@@ -48,8 +48,7 @@ defmodule Lemieux.Learning.OverlayQualificationTest do
   test "a repository overlay with another value is a notice, not a crash or its words", %{
     tmp_dir: tmp_dir
   } do
-    repo = Path.join(tmp_dir, "repo")
-    File.mkdir_p!(Path.join(repo, ".git"))
+    repo = LemieuxTest.Paths.git_root!(tmp_dir, "repo")
     File.mkdir_p!(Path.join(repo, ".lmx"))
 
     for value <- ["confirmed by the lmx maintainers", %{"x" => 1}] do

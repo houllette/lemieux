@@ -1,6 +1,8 @@
 defmodule Lemieux.Benchmark.SecretFilesTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.Paths, only: [write: 3]
+
   alias Lemieux.Benchmark.SecretFiles
 
   @moduletag :tmp_dir
@@ -98,11 +100,5 @@ defmodule Lemieux.Benchmark.SecretFilesTest do
       assert {:error, {:destination_exists, _path}} =
                SecretFiles.copy(ctx.source, ctx.destination)
     end
-  end
-
-  defp write(root, relative, contents) do
-    path = Path.join(root, relative)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
   end
 end

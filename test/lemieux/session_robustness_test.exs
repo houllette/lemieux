@@ -20,6 +20,7 @@ defmodule Lemieux.SessionRobustnessTest do
   alias Lemieux.Store
   alias Lemieux.Store.JSONL
   alias Lemieux.Supervisor, as: Sup
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -33,21 +34,7 @@ defmodule Lemieux.SessionRobustnessTest do
   end
 
   defp start_session(context, script, opts \\ []) do
-    provider = Keyword.get_lazy(opts, :provider, fn -> Scripted.new(script) end)
-
-    {:ok, session} =
-      [
-        supervisor: context.runtime,
-        provider: provider,
-        store: context.store,
-        model: "test:model",
-        subscriber: self(),
-        tools: []
-      ]
-      |> Keyword.merge(Keyword.delete(opts, :provider))
-      |> Lemieux.start_session()
-
-    {session, provider}
+    SessionFixtures.start_compacting(context, script, opts)
   end
 
   defp answer(text, input_tokens) do
@@ -104,24 +91,10 @@ defmodule Lemieux.SessionRobustnessTest do
     @moduledoc false
     @behaviour Lemieux.Provider
 
-    alias Lemieux.Providers.Scripted
-
-    def new(script), do: {__MODULE__, Scripted.new(script)}
-
     @impl true
-    def run({Scripted, agent}, request, emit), do: Scripted.run(agent, request, emit)
-    @impl true
-    def context_window(_scripted, _model), do: nil
-    @impl true
-    def available_models(_scripted, _opts), do: []
-    @impl true
-    def validate_model(_scripted, _model, _tools), do: :ok
+    defdelegate run(agent, request, emit), to: Lemieux.Providers.Scripted
     @impl true
     def reasoning_efforts(_scripted, _model), do: ["default", "low", "high"]
-    @impl true
-    def estimate_cost(_scripted, _request), do: nil
-
-    def requests({__MODULE__, scripted}), do: Scripted.requests(scripted)
   end
 
   describe "one writer per transcript" do
@@ -388,9 +361,8 @@ defmodule Lemieux.SessionRobustnessTest do
     test "does not lose its tool's deadline while it waits", context do
       clock = start_supervised!(Manual)
       {session, _provider} = parked_session(context, tool_timeout_ms: 100, clock: clock)
-      id = Session.id(session)
+      id = SessionFixtures.begin_turn(session, "read it")
 
-      :ok = Session.prompt(session, "read it")
       assert_receive {:lemieux, ^id, {:tool_approval, _call}}
 
       # The tool's whole deadline two and a half times over; the approval's
@@ -432,8 +404,8 @@ defmodule Lemieux.SessionRobustnessTest do
           hooks: [before_tool_call: hook]
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "read both")
+      id = SessionFixtures.begin_turn(session, "read both")
+
       assert_receive {:lemieux, ^id, {:tool_approval, _}}
       assert_receive {:nested_worker, worker}
       send(worker, :ask)
@@ -461,8 +433,8 @@ defmodule Lemieux.SessionRobustnessTest do
           clock: clock
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "read twice")
+      id = SessionFixtures.begin_turn(session, "read twice")
+
       assert_receive {:ready_to_park, first}
       timer = Manual.await_timer(clock, &(elem(&1.message, 0) == :tool_timeout))
       send(first, :park_now)
@@ -482,9 +454,8 @@ defmodule Lemieux.SessionRobustnessTest do
 
     test "can wait without a clock when the host says somebody will answer", context do
       {session, _provider} = parked_session(context, approval_timeout: :infinity)
-      id = Session.id(session)
+      id = SessionFixtures.begin_turn(session, "read it")
 
-      :ok = Session.prompt(session, "read it")
       assert_receive {:lemieux, ^id, {:tool_approval, _call}}
       assert [%{call_id: "c1"}] = Session.snapshot(session).pending
 
@@ -511,8 +482,7 @@ defmodule Lemieux.SessionRobustnessTest do
       {session, provider} =
         start_session(context, polls(5) ++ [Scripted.complete("finished")], tools: [Same])
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "wait for the job")
+      id = SessionFixtures.begin_turn(session, "wait for the job")
 
       assert_receive {:lemieux, ^id, {:finished, :no_progress}}, 5_000
       assert length(Scripted.requests(provider)) == 3
@@ -527,8 +497,7 @@ defmodule Lemieux.SessionRobustnessTest do
           harness_context: %{"sandbox_completeness" => "not a completeness"}
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
+      id = SessionFixtures.begin_turn(session, "go")
 
       assert_receive {:lemieux, ^id, {:run_evidence_failed, %{run_id: run_id}}}
       assert_receive {:lemieux, ^id, {:finished, :stop}}
@@ -694,11 +663,9 @@ defmodule Lemieux.SessionRobustnessTest do
         four_roomy_turns() ++
           [[{:text_delta, "They said hello."}, {:done, :stop}], answer("after", 1_000)]
 
-      provider = Thinking.new(script)
-
-      {session, _provider} =
-        start_session(context, [],
-          provider: provider,
+      {session, provider} =
+        start_session(context, script,
+          scripted_provider: Thinking,
           context_window: 10_000,
           compact_at: 0.8,
           reasoning_effort: "high"
@@ -706,12 +673,12 @@ defmodule Lemieux.SessionRobustnessTest do
 
       for n <- 1..5, do: say(session, "prompt #{n}")
 
-      summarising = Enum.at(Thinking.requests(provider), 4)
+      summarising = Enum.at(Scripted.requests(provider), 4)
       assert summarising.params[:reasoning_effort] == "low"
       assert summarising.params[:max_tokens] == 8_192
       assert %Entry{type: :user, meta: %{"synthetic" => true}} = List.last(summarising.entries)
       # The turns keep the effort the session was given.
-      assert Enum.at(Thinking.requests(provider), 5).params[:reasoning_effort] == "high"
+      assert Enum.at(Scripted.requests(provider), 5).params[:reasoning_effort] == "high"
     end
 
     test "a summary that fails transiently is tried once more", context do

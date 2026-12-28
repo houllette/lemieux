@@ -19,8 +19,7 @@ defmodule Lemieux.CLI.TUIOpeningTest do
   @moduletag :tmp_dir
 
   defp configured(dir, settings) do
-    path = Path.join(dir, "config.json")
-    File.write!(path, JSON.encode!(settings))
+    path = LemieuxTest.Paths.file!(dir, "config.json", JSON.encode!(settings))
     assert {:ok, options} = Options.parse(["--config", path])
     options
   end
@@ -90,8 +89,7 @@ defmodule Lemieux.CLI.TUIOpeningTest do
     assert opening(options)[:program_status_title] == true
     assert opened(options).terminal.program_status_title?
 
-    path = Path.join(dir, "config.json")
-    File.write!(path, ~s({"program_status_title":"session"}))
+    path = LemieuxTest.Paths.file!(dir, "config.json", ~s({"program_status_title":"session"}))
     assert {:error, reason} = Options.parse(["--config", path])
     assert reason =~ "program_status_title"
     assert {:ok, default} = Options.parse(["--config", "none"])

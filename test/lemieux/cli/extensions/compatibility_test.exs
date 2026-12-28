@@ -52,8 +52,7 @@ defmodule Lemieux.CLI.Extensions.CompatibilityTest do
   # the module through the path it prepends.
   defp ebin_extension(directory, manifest_attrs) do
     module = unique_module("Ebin")
-    ebin = Path.join(directory, "lib/ext/ebin")
-    File.mkdir_p!(ebin)
+    ebin = LemieuxTest.Paths.directory!(directory, "lib/ext/ebin")
 
     for {compiled, binary} <- Code.compile_string(source(module)) do
       File.write!(Path.join(ebin, "#{compiled}.beam"), binary)
@@ -323,8 +322,8 @@ defmodule Lemieux.CLI.Extensions.CompatibilityTest do
     end
 
     test "refuses a directory that already holds files", %{tmp_dir: tmp_dir} do
-      directory = Path.join(tmp_dir, "taken")
-      File.mkdir_p!(directory)
+      directory = LemieuxTest.Paths.directory!(tmp_dir, "taken")
+
       File.write!(Path.join(directory, "README.md"), "mine")
 
       assert {:error, message} = Scaffold.script(directory, "taken")

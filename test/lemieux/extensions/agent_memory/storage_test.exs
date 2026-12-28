@@ -226,9 +226,8 @@ defmodule Lemieux.Extensions.AgentMemory.StorageTest do
   end
 
   test "a symlink or corrupt document fails closed and never gets overwritten", %{tmp_dir: dir} do
-    path = Path.join(dir, "memory")
     linked = Path.join(dir, "symlink")
-    File.mkdir!(path)
+    path = LemieuxTest.Paths.new_directory!(dir, "memory")
     File.chmod!(path, 0o700)
     File.ln_s!(path, linked)
     assert {:error, _} = store({:project, linked}, user("secret"))

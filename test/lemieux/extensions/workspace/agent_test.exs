@@ -1,6 +1,8 @@
 defmodule Lemieux.Extensions.Workspace.AgentTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.Paths, only: [write: 3]
+
   alias Lemieux.Extensions.Delegation
   alias Lemieux.Extensions.Workspace.Agent
   alias Lemieux.Extensions.Workspace.Discovery
@@ -9,13 +11,6 @@ defmodule Lemieux.Extensions.Workspace.AgentTest do
   alias Lemieux.Tool
 
   @moduletag :tmp_dir
-
-  defp write(root, relative, contents) do
-    path = Path.join(root, relative)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
-    path
-  end
 
   defp agent_file(name, extra \\ "") do
     """
@@ -113,8 +108,7 @@ defmodule Lemieux.Extensions.Workspace.AgentTest do
   test "discovery finds personal and repository agents, the repository's winning", %{
     tmp_dir: tmp_dir
   } do
-    repo = Path.join(tmp_dir, "repo")
-    File.mkdir_p!(Path.join(repo, ".git"))
+    repo = LemieuxTest.Paths.git_root!(tmp_dir, "repo")
     personal = Path.join(tmp_dir, "claude-home")
 
     write(personal, "agents/reviewer.md", agent_file("reviewer") <> "\npersonal version")

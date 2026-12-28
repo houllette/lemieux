@@ -81,8 +81,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
   end
 
   test "unavailable persistence refuses before resolving a provider", ctx do
-    path = Path.join(ctx.config.root, "not-a-directory")
-    File.write!(path, "occupied")
+    path = LemieuxTest.Paths.file!(ctx.config.root, "not-a-directory", "occupied")
     config = %{ctx.config | root: path} |> Map.put(:provider, fn _ -> flunk("no storage") end)
 
     assert {:error, {:episode_inputs_unavailable, {:error, :enotdir}}} =
@@ -456,8 +455,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
   test "the grader refuses symlinked public checks even when their target has identical bytes",
        ctx do
     path = Path.join(ctx.fixture.task.cwd, "checks.py")
-    outside = Path.join(ctx.config.root, "external-checks.py")
-    File.write!(outside, File.read!(path))
+    outside = LemieuxTest.Paths.file!(ctx.config.root, "external-checks.py", File.read!(path))
     File.rm!(path)
     File.ln_s!(outside, path)
     grade = Fixtures.grade(ctx.fixture, ctx.fixture.task.cwd, ctx.config.environment)

@@ -69,8 +69,7 @@ defmodule Lemieux.Agent.DefinitionTest do
     File.mkdir!(schema)
     assert {:error, {^schema, :not_regular_file}} = Definition.load(ctx.dir)
 
-    path = Path.join(ctx.dir, "profile.json")
-    File.write!(path, "{}")
+    path = LemieuxTest.Paths.file!(ctx.dir, "profile.json", "{}")
     assert {:error, {^path, :invalid_session_profile}} = Definition.load(ctx.dir)
   end
 

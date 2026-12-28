@@ -8,9 +8,7 @@ defmodule Lemieux.Extensions.HooksTest do
   @moduletag :tmp_dir
 
   defp write(tmp_dir, document) do
-    path = Path.join(tmp_dir, "hooks.json")
-    File.write!(path, JSON.encode!(document))
-    path
+    LemieuxTest.Paths.file!(tmp_dir, "hooks.json", JSON.encode!(document))
   end
 
   test "appends the file's command hooks after the host's", %{tmp_dir: tmp_dir} do

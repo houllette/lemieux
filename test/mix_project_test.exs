@@ -33,16 +33,11 @@ defmodule Lemieux.MixProjectTest do
   } do
     File.cp!(".formatter.exs", Path.join(dir, ".formatter.exs"))
     consumer = Path.join(dir, "test/package_consumer")
-    source = Path.join(consumer, "lib/example.ex")
-    File.mkdir_p!(Path.dirname(source))
-    File.write!(source, "defmodule Consumer,do: :ok\n")
+    source = LemieuxTest.Paths.write(consumer, "lib/example.ex", "defmodule Consumer,do: :ok\n")
 
     generated =
       for path <- ["deps/fixture/.formatter.exs", "_build/test/lib/fixture/generated.ex"] do
-        file = Path.join(consumer, path)
-        File.mkdir_p!(Path.dirname(file))
-        File.write!(file, "[:untouched,   :generated]\n")
-        file
+        LemieuxTest.Paths.write(consumer, path, "[:untouched,   :generated]\n")
       end
 
     {output, status} = System.cmd("mix", ["format"], cd: dir, stderr_to_stdout: true)
@@ -271,8 +266,6 @@ defmodule Lemieux.MixProjectTest do
     do: ~s(  "#{name}": {:hex, :#{name}, "#{version}", "0000", [:mix], [], "hexpm", "1111"},)
 
   defp write_lock(dir, name, entries) do
-    path = Path.join(dir, name)
-    File.write!(path, Enum.join(["%{" | entries] ++ ["}"], "\n"))
-    path
+    LemieuxTest.Paths.file!(dir, name, Enum.join(["%{" | entries] ++ ["}"], "\n"))
   end
 end

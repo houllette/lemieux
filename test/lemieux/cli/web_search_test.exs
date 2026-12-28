@@ -12,6 +12,7 @@ defmodule Lemieux.CLI.WebSearchTest do
   alias Lemieux.Store.JSONL
   alias Lemieux.Tool
   alias Lemieux.Tool.Descriptor
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
@@ -133,18 +134,13 @@ defmodule Lemieux.CLI.WebSearchTest do
   end
 
   test "a model-provider credential cannot supply the selected search backend", %{tmp_dir: dir} do
-    path = Path.join(dir, "config.json")
-
-    File.write!(
-      path,
-      JSON.encode!(%{
+    path =
+      Paths.write_config(dir, %{
         "web_search" => "brave",
         "providers" => %{"brave" => %{"api_key" => "model-provider-key"}},
         "web_search_providers" => %{"other_search" => %{"api_key" => "other-search-key"}}
       })
-    )
 
-    File.chmod!(path, 0o600)
     assert {:ok, options} = Options.parse(["--config", path])
     # The file chose Brave with no Brave key: search stays off, and the
     # startup warning names the field, never what sits in the other sections.
@@ -162,9 +158,7 @@ defmodule Lemieux.CLI.WebSearchTest do
   # choice is a default; the flag and the variable are orders.
   test "Brave chosen in the file without a key is a warning and no search; by flag or variable it is an error",
        %{tmp_dir: dir} do
-    path = Path.join(dir, "config.json")
-    File.write!(path, JSON.encode!(%{"web_search" => "brave"}))
-    File.chmod!(path, 0o600)
+    path = Paths.write_config(dir, %{"web_search" => "brave"})
 
     assert {:ok, options} = Options.parse(["--config", path])
     assert options.web_search == nil
@@ -299,11 +293,8 @@ defmodule Lemieux.CLI.WebSearchTest do
   end
 
   defp write_config(dir, settings, key \\ "saved-brave-key") do
-    path = Path.join(dir, "config.json")
     settings = Map.put(settings, "web_search_providers", %{"brave" => %{"api_key" => key}})
-    File.write!(path, JSON.encode!(settings))
-    File.chmod!(path, 0o600)
-    path
+    Paths.write_config(dir, settings)
   end
 
   defp search_key(tools) do

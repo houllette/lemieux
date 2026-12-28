@@ -126,8 +126,8 @@ defmodule Lemieux.CLI.ModelsTest do
     # container was given was ignored and the run asked for another vendor's.
     test "a home directory lmx cannot write to still honours the keys that are set",
          %{tmp_dir: dir} do
-      locked = Path.join(dir, "locked")
-      File.mkdir_p!(locked)
+      locked = LemieuxTest.Paths.directory!(dir, "locked")
+
       File.chmod!(locked, 0o500)
       on_exit(fn -> File.chmod(locked, 0o700) end)
 

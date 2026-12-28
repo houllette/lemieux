@@ -10,15 +10,13 @@ defmodule LemieuxTest.SessionFixtures do
 
   @spec runtime(context :: map()) :: map()
   def runtime(%{tmp_dir: tmp_dir}) do
-    runtime = :"lemieux_session_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
+    %{runtime: new_runtime(), store: JSONL.new(tmp_dir)}
   end
 
   @spec start_session(context :: map(), script :: list(), opts :: keyword()) ::
           {pid(), Lemieux.Provider.t()}
   def start_session(context, script, opts \\ []) do
+    {model, opts} = Keyword.pop(opts, :model, "test:model")
     {estimated_cost_usd, opts} = Keyword.pop(opts, :estimated_cost_usd)
     provider = Scripted.new(script, estimated_cost_usd: estimated_cost_usd)
 
@@ -28,7 +26,7 @@ defmodule LemieuxTest.SessionFixtures do
           supervisor: context.runtime,
           provider: provider,
           store: context.store,
-          model: "test:model",
+          model: model,
           subscriber: self()
         ] ++ opts
       )
@@ -84,5 +82,44 @@ defmodule LemieuxTest.SessionFixtures do
   def say(session, text) do
     :ok = Session.prompt(session, text)
     assert_receive {:lemieux, _id, {:finished, _reason}}
+  end
+
+  @spec begin_turn(session :: pid(), text :: String.t()) :: String.t()
+  def begin_turn(session, text) do
+    id = Session.id(session)
+    assert :ok = Session.prompt(session, text)
+    id
+  end
+
+  @doc "Starts a unique runtime under the test supervisor and returns its name."
+  @spec new_runtime() :: atom()
+  def new_runtime do
+    runtime = :"lemieux_session_test_#{System.unique_integer([:positive])}"
+    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime
+  end
+
+  @spec parent_setup(context :: map()) :: map()
+  def parent_setup(context) do
+    prepared = runtime(context)
+    provider = Scripted.new([Scripted.complete("parent")], estimated_cost_usd: 0.01)
+    parent = parent(Map.merge(context, prepared), provider)
+    Map.put(prepared, :parent, parent)
+  end
+
+  @spec parent(context :: map(), provider :: Lemieux.Provider.t()) :: pid()
+  def parent(context, provider) do
+    {:ok, parent} =
+      Lemieux.start_session(
+        supervisor: context.runtime,
+        provider: provider,
+        store: context.store,
+        model: "test:parent",
+        tools: [],
+        cwd: context.tmp_dir,
+        subscriber: self()
+      )
+
+    parent
   end
 end

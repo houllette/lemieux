@@ -89,8 +89,7 @@ defmodule Lemieux.Extensions.Continuity.LocalFocusTest do
     {session, provider} =
       open(c, answers(4) ++ [Scripted.complete("Clear.")], extensions: [local()], resume: c.id)
 
-    say(session, "Which format for job 17?")
-    [withdrawn] = Scripted.requests(provider)
+    [withdrawn] = requests_after(session, provider, "Which format for job 17?")
     assert_unqualified(session, withdrawn)
     assert cut(session) == "Clear."
     for request <- Scripted.requests(provider), do: refute(input(request) =~ c.original)

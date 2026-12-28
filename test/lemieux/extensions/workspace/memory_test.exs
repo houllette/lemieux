@@ -28,8 +28,7 @@ defmodule Lemieux.Extensions.Workspace.MemoryTest do
     test "entries are appended on their own line, never rewriting what is there", %{
       tmp_dir: tmp_dir
     } do
-      path = Path.join(tmp_dir, "MEMORY.md")
-      File.write!(path, "My own notes, no trailing newline")
+      path = LemieuxTest.Paths.file!(tmp_dir, "MEMORY.md", "My own notes, no trailing newline")
 
       assert :ok = Memory.append(path, "  first\n  over two lines ", today: ~D[2026-09-28])
       assert :ok = Memory.append(path, "second", today: ~D[2026-09-29])

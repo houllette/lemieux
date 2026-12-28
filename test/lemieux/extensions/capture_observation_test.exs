@@ -54,8 +54,8 @@ defmodule Lemieux.Extensions.CaptureObservationTest do
   end
 
   setup %{tmp_dir: dir} do
-    cwd = Path.join(dir, "workspace")
-    File.mkdir_p!(cwd)
+    cwd = LemieuxTest.Paths.directory!(dir, "workspace")
+
     File.write!(Path.join(cwd, "value"), "broken")
     context = %{cwd: cwd, session_id: "session", environment: Lemieux.Environment.local()}
     %{cwd: cwd, root: Path.join(dir, "capture"), context: context}

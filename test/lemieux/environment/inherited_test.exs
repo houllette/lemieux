@@ -32,8 +32,8 @@ defmodule Lemieux.Environment.InheritedTest do
 
     # A program only the person's PATH has: what `erl` is to a person whose
     # VM put another first.
-    bin = Path.join(tmp_dir, "person-bin")
-    File.mkdir_p!(bin)
+    bin = LemieuxTest.Paths.directory!(tmp_dir, "person-bin")
+
     tool = Path.join(bin, "lmx-inherited-probe")
     File.write!(tool, "#!/bin/sh\necho \"the person's own tool\"\n")
     File.chmod!(tool, 0o755)

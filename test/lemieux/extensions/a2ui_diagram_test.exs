@@ -223,8 +223,8 @@ defmodule Lemieux.Extensions.A2UIDiagramTest do
         harness: A2UI.apply(Harness.new(tools: []), [])
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "Explain the request path")
+    id = LemieuxTest.SessionFixtures.begin_turn(session, "Explain the request path")
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     [first, second] = Scripted.requests(provider)
     assert Enum.any?(first.tools, &(Tool.name(&1) == "diagram_preview"))

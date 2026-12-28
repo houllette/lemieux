@@ -9,8 +9,7 @@ defmodule Lemieux.MCP.ManagedStdioTest do
   @moduletag :tmp_dir
 
   defp launch(script, dir, opts) do
-    path = Path.join(dir, "server.py")
-    File.write!(path, script)
+    path = LemieuxTest.Paths.file!(dir, "server.py", script)
     assert {:ok, process} = ManagedStdio.launch("python3", [path], %{}, dir, opts)
     on_exit(fn -> ManagedStdio.close(process) end)
     process
@@ -80,8 +79,7 @@ defmodule Lemieux.MCP.ManagedStdioTest do
 
     owner =
       spawn(fn ->
-        path = Path.join(dir, "owner.py")
-        File.write!(path, "import sys\nsys.stdin.read()\n")
+        path = LemieuxTest.Paths.file!(dir, "owner.py", "import sys\nsys.stdin.read()\n")
         {:ok, process} = ManagedStdio.launch("python3", [path], %{}, dir, observer: parent)
         send(parent, {:managed, process})
 

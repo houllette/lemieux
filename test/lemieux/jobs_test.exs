@@ -228,15 +228,7 @@ defmodule Lemieux.JobsTest do
       Store.append(context.store, "sold", [%{Entry.new(:user, %{"text" => "fixture"}) | v: 999}])
 
     File.write!(Path.join(context.dir, "jobs/budget-other.json"), "{}")
-    owner = self()
-
-    provider =
-      Scripted.new([
-        fn _ ->
-          send(owner, :dispatched)
-          Scripted.delayed(60_000, Scripted.complete("held"))
-        end
-      ])
+    provider = held(:dispatched)
 
     {:ok, manager} = host(context, provider)
     {:ok, job} = Jobs.submit(manager, intent(context), :owner)
@@ -731,18 +723,7 @@ defmodule Lemieux.JobsTest do
   end
 
   test "loss of a provider attempt retains admission and cannot silently retry", context do
-    owner = self()
-
-    provider =
-      Scripted.new(
-        [
-          fn _ ->
-            send(owner, :inference)
-            Scripted.delayed(60_000, Scripted.complete("held"))
-          end
-        ],
-        estimated_cost_usd: 0.3
-      )
+    provider = held(:inference, "held", estimated_cost_usd: 0.3)
 
     {:ok, manager} = host(context, provider)
 
@@ -766,15 +747,7 @@ defmodule Lemieux.JobsTest do
   end
 
   test "the absolute job deadline stops work and survives recovery", context do
-    owner = self()
-
-    provider =
-      Scripted.new([
-        fn _ ->
-          send(owner, :inference)
-          Scripted.delayed(60_000, Scripted.complete("held"))
-        end
-      ])
+    provider = held(:inference)
 
     {:ok, manager} = host(context, provider)
     {:ok, job} = Jobs.submit(manager, intent(context), :owner)
@@ -801,15 +774,7 @@ defmodule Lemieux.JobsTest do
   end
 
   test "intent is durable before dispatch; detach leaves the host owning execution", context do
-    owner = self()
-
-    provider =
-      Scripted.new([
-        fn _request ->
-          send(owner, :dispatched)
-          Scripted.delayed(60_000, Scripted.complete("done"))
-        end
-      ])
+    provider = held(:dispatched, "done")
 
     {:ok, manager} = host(context, provider)
     assert {:ok, job} = Jobs.submit(manager, intent(context), :owner)
@@ -924,18 +889,7 @@ defmodule Lemieux.JobsTest do
   end
 
   test "a replacement child provider inherits the job journal and remaining allowance", context do
-    owner = self()
-
-    root_provider =
-      Scripted.new(
-        [
-          fn _ ->
-            send(owner, :root_running)
-            Scripted.delayed(60_000, Scripted.complete("held"))
-          end
-        ],
-        estimated_cost_usd: 0.1
-      )
+    root_provider = held(:root_running, "held", estimated_cost_usd: 0.1)
 
     {:ok, manager} = host(context, root_provider)
 
@@ -1138,15 +1092,7 @@ defmodule Lemieux.JobsTest do
   end
 
   test "slow observers detach without acquiring ownership or cancelling the job", context do
-    owner = self()
-
-    provider =
-      Scripted.new([
-        fn _ ->
-          send(owner, :running)
-          Scripted.delayed(60_000, Scripted.complete("held"))
-        end
-      ])
+    provider = held(:running)
 
     {:ok, manager} = host(context, provider, max_subscribers: 1)
     {:ok, job} = Jobs.submit(manager, intent(context), :owner)
@@ -1193,19 +1139,7 @@ defmodule Lemieux.JobsTest do
   @tag capture_log: true
   test "a session or budget exiting before finished or stop_job does not crash the manager",
        context do
-    owner = self()
-
-    provider =
-      Scripted.new([
-        fn _request ->
-          send(owner, :first_running)
-          Scripted.delayed(60_000, Scripted.complete("held"))
-        end,
-        fn _request ->
-          send(owner, :second_running)
-          Scripted.delayed(60_000, Scripted.complete("held"))
-        end
-      ])
+    provider = held([:first_running, :second_running])
 
     {:ok, manager} = host(context, provider)
     {:ok, first} = Jobs.submit(manager, intent(context), :owner)
@@ -1239,5 +1173,19 @@ defmodule Lemieux.JobsTest do
     assert Process.alive?(manager)
     assert {:ok, %{"status" => "cancelled"}} = Jobs.get(manager, second_id, :owner)
     GenServer.stop(manager)
+  end
+
+  defp held(events, answer \\ "held", opts \\ []) do
+    owner = self()
+
+    script =
+      for event <- List.wrap(events) do
+        fn _ ->
+          send(owner, event)
+          Scripted.delayed(60_000, Scripted.complete(answer))
+        end
+      end
+
+    Scripted.new(script, opts)
   end
 end

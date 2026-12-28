@@ -14,8 +14,8 @@ defmodule Lemieux.ExtensionBuildTest do
     runtime: runtime
   } do
     source = source(root)
-    stale = Path.join(root, "stale/ebin")
-    File.mkdir_p!(stale)
+    stale = LemieuxTest.Paths.directory!(root, "stale/ebin")
+
     File.write!(Path.join(stale, "Elixir.FrozenExample.beam"), "stale compiled extension")
 
     assert {:error, :extension_module_in_runtime} =

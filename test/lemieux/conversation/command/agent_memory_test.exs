@@ -11,16 +11,15 @@ defmodule Lemieux.Conversation.Command.AgentMemoryTest do
   alias Lemieux.Extensions.AgentMemory
   alias Lemieux.Extensions.AgentMemory.Storage
   alias Lemieux.Providers.Scripted
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
   test "a person can list, inspect and withdraw the exact project revision without inference", %{
     tmp_dir: dir
   } do
-    cwd = Path.join(dir, "project")
-    File.mkdir_p!(Path.join(cwd, ".git"))
-    config = Path.join(dir, "config.json")
-    File.write!(config, ~s({"version":1,"agent_memory":"off"}))
+    cwd = Paths.git_root!(dir, "project")
+    config = Paths.file!(dir, "config.json", ~s({"version":1,"agent_memory":"off"}))
     command = fn args -> ["agent-memory" | args] ++ ["--config", config, "-C", cwd] end
     {:ok, settings} = Config.load(config)
     state = Options.state_dir(settings)
@@ -129,8 +128,7 @@ defmodule Lemieux.Conversation.Command.AgentMemoryTest do
   test "JSON operator commands create and conditionally correct an explicit decision", %{
     tmp_dir: dir
   } do
-    config = Path.join(dir, "private.json")
-    File.write!(config, ~s({"version":1}))
+    config = Paths.file!(dir, "private.json", ~s({"version":1}))
 
     run = fn args ->
       capture_io(fn ->

@@ -8,6 +8,7 @@ defmodule Lemieux.MCP.Auth.StoreMigrationTest do
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
   alias Lemieux.MCP.Auth.Store
+  alias LemieuxTest.Paths
 
   import Bitwise
 
@@ -19,9 +20,7 @@ defmodule Lemieux.MCP.Auth.StoreMigrationTest do
   defp posix?, do: match?({:unix, _}, :os.type())
 
   defp legacy(tmp_dir, records) do
-    path = Path.join([tmp_dir, "old", "credentials.json"])
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, JSON.encode!(records))
+    path = Paths.write(tmp_dir, "old/credentials.json", JSON.encode!(records))
     File.chmod!(path, 0o600)
     path
   end
@@ -75,8 +74,7 @@ defmodule Lemieux.MCP.Auth.StoreMigrationTest do
 
   test "a new path that will not parse is left for a person", %{tmp_dir: tmp_dir} do
     from = legacy(tmp_dir, %{Store.token_key(@issuer, @resource) => %{"access_token" => "old"}})
-    to = Path.join(tmp_dir, "mcp-credentials.json")
-    File.write!(to, "not json")
+    to = Paths.file!(tmp_dir, "mcp-credentials.json", "not json")
 
     assert Store.File.migrate(from, to) == :ok
 
@@ -118,8 +116,7 @@ defmodule Lemieux.MCP.Auth.StoreMigrationTest do
   end
 
   test "a file that will not parse is reported and left where it is", %{tmp_dir: tmp_dir} do
-    from = Path.join(tmp_dir, "credentials.json")
-    File.write!(from, "not json")
+    from = Paths.file!(tmp_dir, "credentials.json", "not json")
     to = Path.join(tmp_dir, "mcp-credentials.json")
 
     assert {:error, reason} = Store.File.migrate(from, to)

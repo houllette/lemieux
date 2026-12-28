@@ -13,17 +13,18 @@ defmodule Lemieux.Benchmark.CorpusPromoteTest do
   alias Lemieux.Feedback.CaseDraft
   alias Lemieux.Feedback.Store, as: FeedbackStore
   alias Lemieux.Feedback.Store.JSONL, as: FeedbackJSONL
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
   setup %{tmp_dir: tmp_dir} do
-    source = Path.join(tmp_dir, "source")
-    File.mkdir_p!(source)
+    source = Paths.directory!(tmp_dir, "source")
+
     File.write!(Path.join(source, "value.txt"), "broken\n")
     File.write!(Path.join(source, "check.sh"), "#!/bin/sh\ntest \"$(cat value.txt)\" = fixed\n")
 
-    manifest_dir = Path.join(tmp_dir, "corpus")
-    File.mkdir_p!(manifest_dir)
+    manifest_dir = Paths.directory!(tmp_dir, "corpus")
+
     manifest = Path.join(manifest_dir, "manifest.json")
 
     File.write!(
@@ -223,8 +224,7 @@ defmodule Lemieux.Benchmark.CorpusPromoteTest do
     reference = reference(ctx)
 
     for root <- [ctx.draft.task.cwd, reference] do
-      deps = Path.join(root, "deps")
-      File.mkdir!(deps)
+      deps = Paths.new_directory!(root, "deps")
       File.write!(Path.join(deps, "local.txt"), root)
     end
 

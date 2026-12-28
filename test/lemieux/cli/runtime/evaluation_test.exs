@@ -8,7 +8,6 @@ defmodule Lemieux.CLI.Runtime.EvaluationTest do
   alias Lemieux.CLI.Runtime
   alias Lemieux.CLI.Runtime.Evaluation
   alias Lemieux.Contract
-  alias Lemieux.Extension.Profile
   alias Lemieux.Extensions.Permissions
   alias Lemieux.Extensions.Workspace.Discovery
   alias Lemieux.Harness
@@ -156,8 +155,8 @@ defmodule Lemieux.CLI.Runtime.EvaluationTest do
     tmp_dir: dir
   } do
     {options, host} = setup_host(dir)
-    personal = Path.join(dir, "personal")
-    File.mkdir_p!(personal)
+    personal = LemieuxTest.Paths.directory!(dir, "personal")
+
     alias Lemieux.Learning.Overlay
 
     :ok =
@@ -303,8 +302,7 @@ defmodule Lemieux.CLI.Runtime.EvaluationTest do
     host = Keyword.merge(host, supervisor: supervisor(), environment: {RemoteEnvironment, self()})
 
     for {changes, index} <- Enum.with_index([%{}, %{"system_suffix" => "Candidate rule"}]) do
-      arm = Path.join(dir, "arm-#{index}")
-      File.mkdir_p!(Path.join(arm, ".git"))
+      arm = LemieuxTest.Paths.git_root!(dir, "arm-#{index}")
 
       provider =
         Scripted.new([
@@ -603,24 +601,7 @@ defmodule Lemieux.CLI.Runtime.EvaluationTest do
         "test:model"
       ])
 
-    profile =
-      Profile.quota(
-        %{
-          "execution" => "live",
-          "model" => "test:model",
-          "tools" => ["read", "write", "edit", "bash"],
-          "options" => %{
-            "system" => "portable",
-            "max_turns" => 4,
-            "max_tokens" => 100,
-            "temperature" => 0.0,
-            "max_cost_usd" => 1.0,
-            "reasoning_effort" => "default",
-            "tool_descriptions" => %{}
-          }
-        },
-        4
-      )
+    profile = LemieuxTest.DiscoveryConfig.quota("portable", 100, 4)
 
     host = [
       cwd: dir,

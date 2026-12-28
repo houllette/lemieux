@@ -107,8 +107,7 @@ defmodule Lemieux.BenchmarkTest do
 
   test "retries an attempt the caller calls apparatus failure and keeps the discarded try",
        context do
-    fixture = Path.join(context.tmp_dir, "fixture")
-    File.mkdir_p!(fixture)
+    fixture = LemieuxTest.Paths.directory!(context.tmp_dir, "fixture")
     {:ok, counter} = Agent.start_link(fn -> 0 end)
 
     task = %Task{

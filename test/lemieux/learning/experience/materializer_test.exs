@@ -105,9 +105,8 @@ defmodule Lemieux.Learning.Experience.MaterializerTest do
 
   test "rejects a symlinked destination ancestor", %{tmp_dir: tmp_dir} do
     {bundle, artifacts} = bundle_fixture()
-    real = Path.join(tmp_dir, "real")
     link = Path.join(tmp_dir, "link")
-    File.mkdir!(real)
+    real = LemieuxTest.Paths.new_directory!(tmp_dir, "real")
     File.ln_s!(real, link)
 
     assert {:error, {:symlink_component, ^link}} =

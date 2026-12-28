@@ -85,8 +85,8 @@ defmodule Lemieux.Session.JobBudgetTest do
         job_limits: [max_requests: 2, max_cost_usd: 1]
       )
 
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, "begin")
+    id = LemieuxTest.SessionFixtures.begin_turn(session, "begin")
+
     assert_receive {:tool_waiting, worker}
     monitor = Process.monitor(worker)
     assert :ok = Session.cancel(session)

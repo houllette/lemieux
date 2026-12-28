@@ -174,8 +174,7 @@ defmodule Lemieux.CLI.ProjectMemory.RankingTest do
 
   test "readers from another project cannot use either indexed or fallback search", c do
     seed(c, 1, 1)
-    other = Path.join(c.tmp_dir, "second")
-    File.mkdir!(other)
+    other = LemieuxTest.Paths.new_directory!(c.tmp_dir, "second")
     foreign = setup_search(%{tmp_dir: other})
     seed(foreign, 1, 1)
     assert {:ok, 2} = Index.reconcile(c.encoder)

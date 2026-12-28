@@ -14,9 +14,8 @@ defmodule Lemieux.CLI.CodexModelsWatcherTest do
   end
 
   setup %{tmp_dir: dir} do
-    runtime = :"codex_models_#{System.unique_integer([:positive])}"
     clock = start_supervised!({Manual, now: -1_000_000})
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     path = Path.join(dir, "auth.json")
     save(path, "account-a")
     parent = self()

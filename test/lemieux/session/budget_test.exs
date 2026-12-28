@@ -9,6 +9,7 @@ defmodule Lemieux.Session.BudgetTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -99,8 +100,8 @@ defmodule Lemieux.Session.BudgetTest do
     session =
       start(ctx, Scripted.new([Scripted.complete("Done.")]), max_requests: 5)
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "work")
+    id = SessionFixtures.begin_turn(session, "work")
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}
 
     assert %{requests: 1, max_requests: 5} = Session.budget(session)
@@ -113,8 +114,8 @@ defmodule Lemieux.Session.BudgetTest do
         max_requests: 40
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "work")
+    id = SessionFixtures.begin_turn(session, "work")
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}
 
     assert %Entry{payload: %{"context_limits" => limits}} =
@@ -158,8 +159,7 @@ defmodule Lemieux.Session.BudgetTest do
         )
 
       session = start(ctx, provider, tools: [tool], max_cost_usd: 1.0)
-      id = Session.id(session)
-      :ok = Session.prompt(session, "call paid tool")
+      id = SessionFixtures.begin_turn(session, "call paid tool")
 
       assert_receive {:lemieux, ^id, {:finished, {:budget, %{spent: nil, cap: 1.0}}}}
       assert Session.budget(session).spent_usd == nil
@@ -222,8 +222,8 @@ defmodule Lemieux.Session.BudgetTest do
         max_cost_usd: 1.0
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "begin")
+    id = SessionFixtures.begin_turn(session, "begin")
+
     assert_receive {:paid_waiting, worker}
     monitor = Process.monitor(worker)
     :ok = Session.cancel(session)

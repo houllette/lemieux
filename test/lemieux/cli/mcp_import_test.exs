@@ -37,9 +37,7 @@ defmodule Lemieux.CLI.MCPImportTest do
       })
     )
 
-    config = Path.join(dir, "config.json")
-    File.write!(config, JSON.encode!(%{"version" => 1}))
-    File.chmod!(config, 0o600)
+    config = LemieuxTest.Paths.write_config(dir, %{"version" => 1})
 
     %{home: home, project: project, config: config}
   end

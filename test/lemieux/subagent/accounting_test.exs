@@ -18,7 +18,6 @@ defmodule Lemieux.Subagent.AccountingTest do
   alias Lemieux.Clock.Manual
   alias Lemieux.Context
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
   alias Lemieux.Subagent
   alias Lemieux.Subagent.Definition
   alias Lemieux.Subagent.Request
@@ -27,12 +26,7 @@ defmodule Lemieux.Subagent.AccountingTest do
 
   @moduletag :tmp_dir
 
-  setup context do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    %{runtime: runtime, store: JSONL.new(context.tmp_dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   test "a fan-out that finishes puts its children's tokens on the parent", context do
     parent = start_parent(context)
@@ -112,18 +106,7 @@ defmodule Lemieux.Subagent.AccountingTest do
   end
 
   defp start_parent(context) do
-    {:ok, parent} =
-      Lemieux.start_session(
-        supervisor: context.runtime,
-        provider: Scripted.new([Scripted.complete("parent")]),
-        store: context.store,
-        model: "test:parent",
-        tools: [],
-        cwd: context.tmp_dir,
-        subscriber: self()
-      )
-
-    parent
+    LemieuxTest.SessionFixtures.parent(context, Scripted.new([Scripted.complete("parent")]))
   end
 
   defp request(id) do

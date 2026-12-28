@@ -126,8 +126,7 @@ defmodule Lemieux.Extensions.EnvironmentContextTest do
     git(dir, ["remote", "add", "origin", "ssh://git@GitLab:2222/acme/project.git.git"])
     linked = Path.join(dir, "linked")
     git(dir, ["worktree", "add", "--detach", "--no-checkout", linked])
-    nested = Path.join(linked, "nested")
-    File.mkdir_p!(nested)
+    nested = LemieuxTest.Paths.directory!(linked, "nested")
 
     snapshot = block(cwd: nested)
 

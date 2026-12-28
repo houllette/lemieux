@@ -97,8 +97,7 @@ defmodule Lemieux.CLI.Learning.DeliveryTest do
     }
 
     root = Path.join(dir, "journal")
-    path = Path.join(dir, "check")
-    File.write!(path, "frozen")
+    path = LemieuxTest.Paths.file!(dir, "check", "frozen")
     context = %{session_id: "session", cwd: dir, environment: Lemieux.Environment.local()}
 
     config = %{

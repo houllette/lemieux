@@ -43,8 +43,7 @@ defmodule Lemieux.MCP.ConnectTest do
   end
 
   setup do
-    runtime = :"lemieux_mcp_connect_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     %{runtime: runtime}
   end
 

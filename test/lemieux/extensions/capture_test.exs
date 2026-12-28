@@ -91,8 +91,7 @@ defmodule Lemieux.Extensions.CaptureTest do
           )
 
       if mode == :project do
-        File.mkdir_p!(Path.join(workspace, ".lmx"))
-        File.write!(Path.join(workspace, ".lmx/capture.json"), ~s({"enabled":false}))
+        LemieuxTest.Paths.write(workspace, ".lmx/capture.json", ~s({"enabled":false}))
       end
 
       script =

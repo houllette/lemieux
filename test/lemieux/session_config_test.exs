@@ -13,6 +13,7 @@ defmodule Lemieux.SessionConfigTest do
   alias Lemieux.Store
   alias Lemieux.Store.JSONL
   alias Lemieux.Tools
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -350,9 +351,8 @@ defmodule Lemieux.SessionConfigTest do
       ]
 
       {session, _scripted} = start(context, script: script)
-      id = Session.id(session)
+      id = SessionFixtures.begin_turn(session, "wait")
 
-      :ok = Session.prompt(session, "wait")
       assert_receive {:provider_started, provider_task}
 
       assert {:error, :busy} = Session.set_model(session, "test:other")
@@ -421,8 +421,8 @@ defmodule Lemieux.SessionConfigTest do
           ]
         )
 
-      id = Session.id(session)
-      assert :ok = Session.prompt(session, "read")
+      id = SessionFixtures.begin_turn(session, "read")
+
       assert_receive {:provider_started, provider_task, mode}
       assert mode in [nil, "off"]
       assert {:ok, "fast"} = Session.set_fast_mode(session, "on")
@@ -454,8 +454,8 @@ defmodule Lemieux.SessionConfigTest do
           ]
         )
 
-      id = Session.id(session)
-      assert :ok = Session.prompt(session, "hello")
+      id = SessionFixtures.begin_turn(session, "hello")
+
       assert_receive {:preparing_request, hook}
       assert {:ok, "fast"} = Session.set_fast_mode(session, "on")
       assert Scripted.requests(scripted) == []
@@ -499,8 +499,8 @@ defmodule Lemieux.SessionConfigTest do
       {session, scripted} =
         start(context, provider: provider, cwd: context.tmp_dir, tools: [Tools.Read])
 
-      id = Session.id(session)
-      assert :ok = Session.prompt(session, "read")
+      id = SessionFixtures.begin_turn(session, "read")
+
       assert_receive {:original_priority, task, nil}
       assert {:ok, "flex"} = Session.set_priority(session, "flex")
       send(task, :finish)

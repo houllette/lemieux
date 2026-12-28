@@ -13,6 +13,8 @@ defmodule Lemieux.CLI.RuntimeTest do
   alias Lemieux.Store.JSONL
   alias Lemieux.Tools
   alias LemieuxTest.HTTPFixture
+  alias LemieuxTest.Paths
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -33,8 +35,7 @@ defmodule Lemieux.CLI.RuntimeTest do
   end
 
   test "a prepared resume refuses to overwrite a newer transcript revision", %{tmp_dir: dir} do
-    supervisor = :"lemieux_stale_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+    supervisor = SessionFixtures.new_runtime()
     host = [supervisor: supervisor, store: JSONL.new(dir), provider: Scripted.new([]), cwd: dir]
     flags = ~w(--config none --no-delegate)
     {:ok, opts} = Options.parse(flags ++ ~w(--system initial))
@@ -67,8 +68,8 @@ defmodule Lemieux.CLI.RuntimeTest do
   test "explicit host constraints survive extension assembly", %{tmp_dir: tmp_dir} do
     {:ok, options} = Options.parse(["--no-delegate"])
     hooks = [before_tool_call: fn _call, _context -> {:deny, "host policy"} end]
-    supervisor = :"lemieux_constraints_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+
+    supervisor = SessionFixtures.new_runtime()
 
     provider =
       Scripted.new([
@@ -89,8 +90,8 @@ defmodule Lemieux.CLI.RuntimeTest do
     state = :sys.get_state(session)
     assert state.max_requests == 1
     assert state.hooks == hooks
-    id = Session.id(session)
-    :ok = Session.prompt(session, "go")
+    id = SessionFixtures.begin_turn(session, "go")
+
     assert_receive {:lemieux, ^id, {:finished, {:budget, %{kind: :requests}}}}
     assert length(Scripted.requests(provider)) == 1
     {:ok, entries} = Lemieux.Store.read(JSONL.new(tmp_dir), id)
@@ -103,8 +104,8 @@ defmodule Lemieux.CLI.RuntimeTest do
 
   test "explicit nil disables automatic compaction through the CLI", %{tmp_dir: tmp_dir} do
     {:ok, options} = Options.parse(["--no-delegate"])
-    supervisor = :"lemieux_nil_compaction_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+
+    supervisor = SessionFixtures.new_runtime()
 
     {:ok, session} =
       Runtime.start_session(options,
@@ -312,8 +313,8 @@ defmodule Lemieux.CLI.RuntimeTest do
 
   test "prompt composition starts from its original input on every resume", %{tmp_dir: tmp_dir} do
     {:ok, options} = Options.parse(["--no-delegate"])
-    supervisor = :"lemieux_prompt_assembly_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+
+    supervisor = SessionFixtures.new_runtime()
 
     opts = [
       supervisor: supervisor,
@@ -347,8 +348,8 @@ defmodule Lemieux.CLI.RuntimeTest do
 
   test "decorated and added tools survive repeated resume without stacking", %{tmp_dir: tmp_dir} do
     {:ok, options} = Options.parse(["--no-delegate"])
-    supervisor = :"lemieux_resume_assembly_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+
+    supervisor = SessionFixtures.new_runtime()
     provider = Scripted.new(List.duplicate(Scripted.complete("done"), 3))
 
     opts = [
@@ -390,8 +391,8 @@ defmodule Lemieux.CLI.RuntimeTest do
 
   test "removing a wrapper requires an explicit replacement catalog", %{tmp_dir: tmp_dir} do
     {:ok, options} = Options.parse(["--no-delegate"])
-    supervisor = :"lemieux_missing_wrapper_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+
+    supervisor = SessionFixtures.new_runtime()
     opts = [supervisor: supervisor, store: JSONL.new(tmp_dir), provider: Scripted.new([])]
     {:ok, session} = Runtime.start_session(options, Keyword.put(opts, :extensions, [Decorate]))
     id = Session.id(session)
@@ -410,8 +411,8 @@ defmodule Lemieux.CLI.RuntimeTest do
     tmp_dir: tmp_dir
   } do
     {:ok, options} = Options.parse(["--no-delegate"])
-    supervisor = :"lemieux_replace_assembly_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+
+    supervisor = SessionFixtures.new_runtime()
     opts = [supervisor: supervisor, store: JSONL.new(tmp_dir), provider: Scripted.new([])]
     {:ok, session} = Runtime.start_session(options, Keyword.put(opts, :extensions, [Equip]))
     id = Session.id(session)
@@ -581,11 +582,8 @@ defmodule Lemieux.CLI.RuntimeTest do
         Process.exit(server, :kill)
       end)
 
-      path = Path.join(tmp_dir, "config.json")
-
-      File.write!(
-        path,
-        JSON.encode!(%{
+      path =
+        Paths.write_config(tmp_dir, %{
           "version" => 1,
           "model" => model,
           "providers" => %{
@@ -596,13 +594,10 @@ defmodule Lemieux.CLI.RuntimeTest do
               )
           }
         })
-      )
-
-      File.chmod!(path, 0o600)
 
       assert {:ok, options} = Options.parse(["--config", path])
-      supervisor = :"lemieux_cli_window_runtime_test_#{System.unique_integer([:positive])}"
-      start_supervised!({Lemieux.Supervisor, name: supervisor})
+
+      supervisor = SessionFixtures.new_runtime()
 
       assert {:ok, session} =
                Runtime.start_session(options,
@@ -817,8 +812,7 @@ defmodule Lemieux.CLI.RuntimeTest do
 
   test "a TUI resume refreshes only the marked current workspace layer", %{tmp_dir: tmp_dir} do
     File.mkdir_p!(Path.join(tmp_dir, ".git"))
-    instructions = Path.join(tmp_dir, "AGENTS.md")
-    File.write!(instructions, "old workspace rule")
+    instructions = Paths.file!(tmp_dir, "AGENTS.md", "old workspace rule")
     store = JSONL.new(Path.join(tmp_dir, "sessions"))
     assert {:ok, options} = Options.parse(["--system", "stable base"])
     assert {:ok, old_workspace} = Discovery.discover(tmp_dir, personal?: false)
@@ -1124,15 +1118,13 @@ defmodule Lemieux.CLI.RuntimeTest do
         })
       )
 
-      config = Path.join(root, "config.json")
       mine = "http://127.0.0.1:9999/mcp"
 
-      File.write!(
-        config,
-        JSON.encode!(%{"version" => 1, "mcp_servers" => %{"search" => %{"url" => mine}}})
-      )
-
-      File.chmod!(config, 0o600)
+      config =
+        Paths.write_config(root, %{
+          "version" => 1,
+          "mcp_servers" => %{"search" => %{"url" => mine}}
+        })
 
       {:ok, parsed} = Options.parse(["--no-delegate", "--config", config])
       options = %{parsed | mcp_config: nil}
@@ -1175,8 +1167,7 @@ defmodule Lemieux.CLI.RuntimeTest do
 
     @tag :tmp_dir
     test "a repository without one is left with nothing to start", %{tmp_dir: tmp_dir} do
-      empty = Path.join(tmp_dir, "empty")
-      File.mkdir_p!(Path.join(empty, ".git"))
+      empty = Paths.git_root!(tmp_dir, "empty")
 
       assert Runtime.project_mcp(%Options{mcp_config: nil}, cwd: empty).mcp_config == nil
     end

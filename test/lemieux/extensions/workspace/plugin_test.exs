@@ -1,6 +1,8 @@
 defmodule Lemieux.Extensions.Workspace.PluginTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.Paths, only: [write: 3]
+
   alias Lemieux.Extensions.Workspace.Plugin
   alias Lemieux.Extensions.Workspace.Plugin.Marketplace
   alias Lemieux.Extensions.Workspace.Skill
@@ -521,13 +523,6 @@ defmodule Lemieux.Extensions.Workspace.PluginTest do
       "skills/#{name}/SKILL.md",
       "---\nname: #{name}\ndescription: Use #{name} when it applies.\n---\nbody"
     )
-  end
-
-  defp write(root, relative, contents) do
-    path = Path.join(root, relative)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
-    path
   end
 
   defp commit(repository) do

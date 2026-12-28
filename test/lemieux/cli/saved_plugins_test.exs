@@ -7,6 +7,8 @@ defmodule Lemieux.CLI.SavedPluginsTest do
   """
   use ExUnit.Case, async: true
 
+  import LemieuxTest.Paths, only: [write: 3]
+
   import ExUnit.CaptureIO
 
   alias Lemieux.CLI
@@ -25,13 +27,16 @@ defmodule Lemieux.CLI.SavedPluginsTest do
       "---\nname: review\ndescription: Review a change when asked.\n---\nLook closely."
     )
 
-    project = Path.join(tmp_dir, "project")
-    File.mkdir_p!(Path.join(project, ".git"))
+    project = LemieuxTest.Paths.git_root!(tmp_dir, "project")
     File.write!(Path.join(project, "AGENTS.md"), "Project rule.")
 
-    config = Path.join(tmp_dir, "lmx/config.json")
-    File.mkdir_p!(Path.dirname(config))
-    File.write!(config, JSON.encode!(%{"version" => 1, "plugin_dirs" => [plugin]}))
+    config =
+      write(
+        tmp_dir,
+        "lmx/config.json",
+        JSON.encode!(%{"version" => 1, "plugin_dirs" => [plugin]})
+      )
+
     File.chmod!(config, 0o600)
 
     personal = Path.join(tmp_dir, "personal")
@@ -48,13 +53,6 @@ defmodule Lemieux.CLI.SavedPluginsTest do
         agents_personal_dir: Path.join(personal, "agents")
       ]
     }
-  end
-
-  defp write(root, relative, contents) do
-    path = Path.join(root, relative)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
-    path
   end
 
   defp lmx(argv, ctx, provider) do

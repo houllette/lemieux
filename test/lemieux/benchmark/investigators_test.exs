@@ -19,8 +19,7 @@ defmodule Lemieux.Benchmark.InvestigatorsTest do
   @usage %{"input_tokens" => 30, "output_tokens" => 4, "cost_usd" => 0.001}
 
   setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     {:ok, manifest} = Manifest.read(Path.join(@corpus, "manifest.json"))
 
     options = [

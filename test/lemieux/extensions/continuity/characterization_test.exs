@@ -33,8 +33,7 @@ defmodule Lemieux.Extensions.Continuity.CharacterizationTest do
       {reader, provider} =
         open(c, answers(1), id: Lemieux.ID.generate(), extensions: [{SourceMemory, opts}])
 
-      say(reader, c.task)
-      [request] = Scripted.requests(provider)
+      [request] = requests_after(reader, provider, c.task)
       {:ok, receipt} = SourceMemory.receipt(reader)
       snapshot = Enum.find(Session.snapshot(reader).entries, &(&1.type == :request)).payload
       refute input(request) =~ c.corrected
@@ -70,8 +69,7 @@ defmodule Lemieux.Extensions.Continuity.CharacterizationTest do
 
     {resumed, provider} = open(c, answers(1), resume: c.id)
     assert {:ok, [^row]} = Memory.recall(grant(resumed), [c.key])
-    say(resumed, c.task)
-    [request] = Scripted.requests(provider)
+    [request] = requests_after(resumed, provider, c.task)
     assert request.system =~ c.summary
     refute Enum.any?(request.entries, &(&1.id == source.id))
     GenServer.stop(resumed)

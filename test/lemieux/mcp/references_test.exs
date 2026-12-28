@@ -101,8 +101,8 @@ defmodule Lemieux.MCP.ReferencesTest do
   end
 
   defp prompted_attachments(session, text) do
-    id = Session.id(session)
-    :ok = Session.prompt(session, text)
+    id = LemieuxTest.SessionFixtures.begin_turn(session, text)
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
 
     [user] = for %{type: :user} = entry <- Session.snapshot(session).entries, do: entry

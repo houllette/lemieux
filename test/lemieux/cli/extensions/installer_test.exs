@@ -86,8 +86,7 @@ defmodule Lemieux.CLI.Extensions.InstallerTest do
   end
 
   defp install(ctx, tar) do
-    archive = Path.join(Path.dirname(ctx.config), "local.tar")
-    File.write!(archive, tar)
+    archive = LemieuxTest.Paths.file!(Path.dirname(ctx.config), "local.tar", tar)
 
     capture_io(fn ->
       assert :ok = command(ctx, ["add", @name <> "@1.0.0", "--yes", "--archive", archive])
@@ -344,8 +343,7 @@ defmodule Lemieux.CLI.Extensions.InstallerTest do
   test "--archive stays offline even when another pin is missing", ctx do
     other = %{"hex" => "another", "version" => "1.0.0"}
     tar = archive(ctx.module)
-    local = Path.join(Path.dirname(ctx.config), "bundle.tar")
-    File.write!(local, tar)
+    local = LemieuxTest.Paths.file!(Path.dirname(ctx.config), "bundle.tar", tar)
     source = fn _ -> flunk("offline installation must not fall back to Hex") end
 
     assert {:error, message} =

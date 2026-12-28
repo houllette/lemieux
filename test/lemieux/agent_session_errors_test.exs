@@ -17,16 +17,14 @@ defmodule Lemieux.AgentSessionErrorsTest do
   end
 
   setup do
-    runtime = :"agent_errors_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     %{runtime: runtime}
   end
 
   test "successful repeating writes stop locally in both agent and native benchmark observations",
        ctx do
     for adapter <- [:agent, :native], kind <- [:stuck, :cycling] do
-      cwd = Path.join(ctx.tmp_dir, "#{adapter}-#{kind}")
-      File.mkdir!(cwd)
+      cwd = LemieuxTest.Paths.new_directory!(ctx.tmp_dir, "#{adapter}-#{kind}")
       File.write!(Path.join(cwd, "result"), if(kind == :cycling, do: "0", else: "same"))
 
       script =

@@ -14,8 +14,7 @@ defmodule Lemieux.Extensions.DelegationTest do
   test "apply uses the snapshot prepared by init even if the directory disappears", %{
     tmp_dir: tmp_dir
   } do
-    root = Path.join(tmp_dir, "workspace")
-    File.mkdir!(root)
+    root = LemieuxTest.Paths.new_directory!(tmp_dir, "workspace")
     assert {:ok, state} = Delegation.init(model: "test:model", priced?: false, cwd: root)
     assert state.snapshot["cwd"] == root
     File.rmdir!(root)

@@ -167,8 +167,7 @@ defmodule Lemieux.Hooks.ClaudeTest do
 
     test "malformed file, unsupported versions and invalid native commands have diagnostics",
          %{tmp_dir: dir} do
-      path = Path.join(dir, "hooks.json")
-      File.write!(path, "{!}")
+      path = LemieuxTest.Paths.file!(dir, "hooks.json", "{!}")
       assert {:error, message} = Config.load(path)
       assert message =~ "could not parse hook config #{path}"
       File.write!(path, "[]")

@@ -97,8 +97,7 @@ defmodule Lemieux.ExtensionCompareTest do
 
   test "compare plans without dispatch, repeats its selected search and records real request effort",
        %{tmp_dir: root} do
-    cwd = Path.join(root, "case")
-    File.mkdir!(cwd)
+    cwd = LemieuxTest.Paths.new_directory!(root, "case")
     suite = Path.join(root, "suite.json")
 
     File.write!(

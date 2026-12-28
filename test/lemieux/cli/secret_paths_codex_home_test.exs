@@ -27,14 +27,11 @@ defmodule Lemieux.CLI.SecretPathsCodexHomeTest do
     File.mkdir_p!(other)
     File.mkdir_p!(config_dir)
 
-    auth = Path.join(other, "auth.json")
-    File.write!(auth, "{}")
+    auth = LemieuxTest.Paths.file!(other, "auth.json", "{}")
     # Another file keeps `other` from being treated as an lmx-only directory.
     File.write!(Path.join(other, "unrelated.txt"), "keep")
 
-    config = Path.join(config_dir, "config.json")
-    File.write!(config, JSON.encode!(%{"version" => 1}))
-    File.chmod!(config, 0o600)
+    config = LemieuxTest.Paths.write_config(config_dir, %{"version" => 1})
 
     {:ok, options} =
       Options.parse([

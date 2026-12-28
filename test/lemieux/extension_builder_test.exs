@@ -40,8 +40,7 @@ defmodule Lemieux.ExtensionBuilderTest do
 
   test "TUI, headless and Agent use the same tuning and runtime provider", context do
     profile = Builder.profile("test:model")
-    path = Path.join(context.tmp_dir, "profile.json")
-    File.write!(path, JSON.encode!(profile))
+    path = LemieuxTest.Paths.file!(context.tmp_dir, "profile.json", JSON.encode!(profile))
     provider = Scripted.new([Scripted.complete("built")], estimated_cost_usd: 0.001)
     runtime = Keyword.put(context.runtime, :provider, provider)
     {:ok, cli} = Options.parse(["--extension-profile", path])
@@ -109,8 +108,7 @@ defmodule Lemieux.ExtensionBuilderTest do
 
   test "a headless profile can exclude the CLI scout", context do
     profile = Builder.profile("test:model", quota: true) |> Map.put("tools", [])
-    path = Path.join(context.tmp_dir, "reviewer.json")
-    File.write!(path, JSON.encode!(profile))
+    path = LemieuxTest.Paths.file!(context.tmp_dir, "reviewer.json", JSON.encode!(profile))
     provider = Scripted.new([Scripted.complete("reviewed")])
     runtime = Keyword.put(context.runtime, :provider, provider)
 

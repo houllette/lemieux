@@ -3,7 +3,6 @@ defmodule Lemieux.Learning.Discovery.CampaignTest do
 
   alias Lemieux.Benchmark.Manifest
   alias Lemieux.Evidence.ArtifactReference
-  alias Lemieux.Extension.Profile
   alias Lemieux.JobBudget
   alias Lemieux.Learning.Controller
   alias Lemieux.Learning.Discovery.Campaign
@@ -106,8 +105,8 @@ defmodule Lemieux.Learning.Discovery.CampaignTest do
   defp usage, do: %{"input_tokens" => 20, "output_tokens" => 5}
 
   setup %{tmp_dir: tmp_dir} do
-    fixture = Path.join(tmp_dir, "fixture")
-    File.mkdir_p!(fixture)
+    fixture = LemieuxTest.Paths.directory!(tmp_dir, "fixture")
+
     File.write!(Path.join(fixture, "README.md"), "fixture\n")
 
     manifest_path = Path.join(tmp_dir, "manifest.json")
@@ -167,13 +166,7 @@ defmodule Lemieux.Learning.Discovery.CampaignTest do
         development_case_ids: ["dev-1", "dev-2"],
         validation_case_ids: ["val-1"],
         search: %{"seed" => 3, "fidelity_tiers" => [2]},
-        budget: %{
-          "maximum_candidates" => 3,
-          "maximum_tokens" => 1_000_000,
-          "maximum_cost_usd" => 0.0,
-          "maximum_time_ms" => 600_000,
-          "unknown_cost" => "allow"
-        },
+        budget: LemieuxTest.DiscoveryConfig.budget(3, 1_000_000),
         provider: provider_factory(),
         output_dir: ctx.output,
         benchmark: [max_concurrency: 1]
@@ -429,23 +422,5 @@ defmodule Lemieux.Learning.Discovery.CampaignTest do
     evaluation
   end
 
-  defp seed_profile do
-    Profile.quota(
-      %{
-        "execution" => "live",
-        "model" => "test:model",
-        "tools" => ["read", "write", "edit", "bash"],
-        "options" => %{
-          "system" => "You are a careful coding agent.",
-          "max_turns" => 6,
-          "max_tokens" => 512,
-          "max_cost_usd" => 1.0,
-          "reasoning_effort" => "default",
-          "temperature" => 0.0,
-          "tool_descriptions" => %{}
-        }
-      },
-      6
-    )
-  end
+  defp seed_profile, do: LemieuxTest.CodingProfile.quota(6, 512)
 end

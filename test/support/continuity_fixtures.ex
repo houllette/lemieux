@@ -138,4 +138,16 @@ defmodule LemieuxTest.ContinuityFixtures do
 
     receipt
   end
+
+  @spec requests_after(session :: pid(), provider :: Lemieux.Provider.t(), text :: String.t()) ::
+          [Request.t()]
+  def requests_after(session, provider, text) do
+    say(session, text)
+    Scripted.requests(provider)
+  end
+
+  @spec last_request_after(session :: pid(), provider :: Lemieux.Provider.t(), text :: String.t()) ::
+          Request.t()
+  def last_request_after(session, provider, text),
+    do: List.last(requests_after(session, provider, text))
 end

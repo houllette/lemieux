@@ -13,11 +13,9 @@ defmodule Lemieux.CLI.RuntimeOverlayTest do
 
   test "a session started with a discovered overlay shows the learned tool text and records the asset",
        %{tmp_dir: tmp_dir} do
-    repo = Path.join(tmp_dir, "repo")
-    File.mkdir_p!(Path.join(repo, ".git"))
+    repo = LemieuxTest.Paths.git_root!(tmp_dir, "repo")
 
-    personal = Path.join(tmp_dir, "personal")
-    File.mkdir_p!(personal)
+    personal = LemieuxTest.Paths.directory!(tmp_dir, "personal")
 
     # The repository's overlay adds prompt text; tool descriptions are the
     # person's own overlay's to give.

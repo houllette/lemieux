@@ -13,8 +13,8 @@ defmodule Lemieux.Session.GuardTest do
   alias Lemieux.Session
   alias Lemieux.Session.Guard
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tool.Result, as: ToolResult
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -53,8 +53,8 @@ defmodule Lemieux.Session.GuardTest do
     {session, provider} =
       start_session(context, List.duplicate(calling(), 4), guard: Unbounded, max_turns: 1)
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "go")
+    id = SessionFixtures.begin_turn(session, "go")
+
     assert_receive {:lemieux, ^id, {:finished, :max_turns}}
     assert length(Scripted.requests(provider)) == 1
   end
@@ -107,32 +107,14 @@ defmodule Lemieux.Session.GuardTest do
     end
   end
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_guard_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   defp start_session(context, script, opts) do
-    provider = Scripted.new(script)
-
-    {:ok, session} =
-      Lemieux.start_session(
-        Keyword.merge(
-          [
-            supervisor: context.runtime,
-            provider: provider,
-            store: context.store,
-            model: "test:model",
-            subscriber: self(),
-            tools: [Stuck]
-          ],
-          opts
-        )
-      )
-
-    {session, provider}
+    SessionFixtures.start_session(
+      context,
+      script,
+      Keyword.put_new(opts, :tools, [Stuck])
+    )
   end
 
   defp calling,
@@ -143,8 +125,7 @@ defmodule Lemieux.Session.GuardTest do
     {session, provider} =
       start_session(context, List.duplicate(calling(), 20), guard: {Enough, 2}, max_turns: 20)
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "go")
+    id = SessionFixtures.begin_turn(session, "go")
 
     assert_receive {:lemieux, ^id, {:finished, :enough}}
     assert length(Scripted.requests(provider)) == 2
@@ -167,8 +148,7 @@ defmodule Lemieux.Session.GuardTest do
     {session, provider} =
       start_session(context, List.duplicate(calling(), 20), guard: Patient, max_turns: 5)
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "go")
+    id = SessionFixtures.begin_turn(session, "go")
 
     assert_receive {:lemieux, ^id, {:finished, :max_turns}}
     assert length(Scripted.requests(provider)) == 5
@@ -181,8 +161,8 @@ defmodule Lemieux.Session.GuardTest do
         max_turns: 20
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "go")
+    id = SessionFixtures.begin_turn(session, "go")
+
     assert_receive {:lemieux, ^id, {:finished, :no_progress}}
 
     assert_receive {:view, %{repeats: 1, turns_taken: 1} = first}
@@ -212,8 +192,8 @@ defmodule Lemieux.Session.GuardTest do
         max_turns: 5
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "go")
+    id = SessionFixtures.begin_turn(session, "go")
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     assert_receive {:view, %{recent_calls: [call]}}
 

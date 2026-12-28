@@ -66,8 +66,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
       assert_withheld(reader, provider, @text, "unqualified")
     end
 
-    say(reader, @query)
-    request = List.last(Scripted.requests(provider))
+    request = last_request_after(reader, provider, @query)
     assert [quote] = injected(request)
     assert quote =~ @text and quote =~ elem(source, 1).id
     assert request.tools == []
@@ -82,8 +81,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
     assert {:ok, _} = Episodes.put(c.history, %{id: "other"}, [decision("export profile indigo")])
     say(reader, @query)
     assert_withheld(reader, provider, @text, "unqualified")
-    say(reader, "export profile indigo")
-    assert [quote] = injected(List.last(Scripted.requests(provider)))
+    assert [quote] = injected(last_request_after(reader, provider, "export profile indigo"))
     assert quote =~ "indigo"
     GenServer.stop(reader)
   end
@@ -134,8 +132,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
     assert outcome["excerpt"] == "replay passed" and outcome["event"] == "outcome"
     assert outcome["source_workspace"] == "v2" and outcome["outcome"] == "test-7"
     refute block =~ "Wednesday" or block =~ @text
-    say(reader, "Which profile?")
-    assert [block] = injected(List.last(Scripted.requests(provider)))
+    assert [block] = injected(last_request_after(reader, provider, "Which profile?"))
     assert [%{"event" => "decision", "excerpt" => @text}] = quotes(block)
 
     for prompt <- ["Other job", "What is the live job status?"] do
@@ -156,8 +153,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
              })
 
     {reader, provider} = start(c, answers(1))
-    say(reader, "approve payments")
-    [request] = Scripted.requests(provider)
+    [request] = requests_after(reader, provider, "approve payments")
     assert [block] = injected(request)
     assert block =~ @text
     refute block =~ "approve payments"
@@ -239,8 +235,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
     say(reader, c.task)
     assert_withheld(reader, provider, @text, "capture_pending")
     assert {:ok, 1} = Capture.recover(capture, "writer")
-    say(reader, c.task)
-    assert [quote] = injected(List.last(Scripted.requests(provider)))
+    assert [quote] = injected(last_request_after(reader, provider, c.task))
     assert quote =~ @text and quote =~ next.id
     refute quote =~ c.original
     GenServer.stop(reader)
@@ -344,8 +339,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
     {reader, provider} = start(%{c | history: history}, [Scripted.complete(echo) | answers(1)])
     say(reader, @query)
     Agent.update(stage, fn _ -> :change end)
-    say(reader, @query)
-    [first, changed] = Scripted.requests(provider)
+    [first, changed] = requests_after(reader, provider, @query)
     assert input(first) =~ @text
     assert input(changed) =~ "indigo"
     refute input(changed) =~ echo
@@ -372,8 +366,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
     say(reader, @query)
     assert_withheld(reader, provider, @text, "stale")
     refute input(hd(Scripted.requests(provider))) =~ "indigo"
-    say(reader, @query)
-    assert [block] = injected(List.last(Scripted.requests(provider)))
+    assert [block] = injected(last_request_after(reader, provider, @query))
     assert block =~ "indigo"
     refute block =~ @text
     GenServer.stop(reader)
@@ -388,8 +381,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
     end
 
     {reader, provider} = start(c, [timeout | answers(2)], [], provider_retry: @retry)
-    say(reader, @query)
-    [first, retry] = Scripted.requests(provider)
+    [first, retry] = requests_after(reader, provider, @query)
     assert [quote] = injected(first)
     assert injected(retry) == [quote]
     assert %{"outcome" => "reused", "delivered" => true} = verified(reader)
@@ -411,8 +403,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
     end
 
     {reader, provider} = start(c, [timeout | answers(1)], [], provider_retry: @retry)
-    say(reader, @query)
-    assert [first, retry] = Scripted.requests(provider)
+    assert [first, retry] = requests_after(reader, provider, @query)
     assert [_] = injected(first)
     assert injected(retry) == []
     refute input(retry) =~ "indigo" or input(retry) =~ @text
@@ -466,8 +457,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
     ]
 
     {reader, provider} = start(c, script, policy, provider_retry: @retry)
-    say(reader, c.unrelated)
-    [first, wave, retried] = Scripted.requests(provider)
+    [first, wave, retried] = requests_after(reader, provider, c.unrelated)
     assert [quote] = injected(first)
     assert injected(wave) == [quote] and injected(retried) == [quote]
     assert verified(reader)["outcome"] == "reused"
@@ -617,8 +607,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
       Harness.append_hooks(Harness.new(tools: []), user_prompt: fn _, _ -> {:rewrite, @query} end)
 
     {reader, provider} = start(c, answers(1), [episodes: [mode: :both]], base: base)
-    say(reader, c.unrelated)
-    [request] = Scripted.requests(provider)
+    [request] = requests_after(reader, provider, c.unrelated)
     assert input(request) =~ @query
     assert request.tools == []
     assert injected(request) == []
@@ -664,8 +653,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeDeliveryTest do
 
     opts = [recall_keys: [c.key], required: true, episodes: [mode: :both]]
     {reader, provider} = start(c, answers(1), opts, base: base, resume: "reader")
-    say(reader, @query)
-    [request] = Scripted.requests(provider)
+    [request] = requests_after(reader, provider, @query)
     assert request.tools == []
     assert [block] = injected(request)
     assert block =~ c.original

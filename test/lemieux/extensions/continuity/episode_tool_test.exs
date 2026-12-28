@@ -61,8 +61,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeToolTest do
     ]
 
     {session, p} = start(%{c | history: history}, script, mode: :both, embedder: encoder)
-    say(session, "Find the packaging details")
-    [first, second, last] = Scripted.requests(p)
+    [first, second, last] = requests_after(session, p, "Find the packaging details")
     assert [] == injected(first)
     assert input(second) =~ c.pin["revision"]
     refute input(second) =~ "blue seal"
@@ -86,8 +85,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeToolTest do
     ]
 
     {reader, provider} = start(c, calls ++ answers(5))
-    say(reader, "Look it up")
-    [first, second, last] = Scripted.requests(provider)
+    [first, second, last] = requests_after(reader, provider, "Look it up")
     assert Enum.map(first.tools, &Tool.name/1) == ["episode_search", "episode_fetch"]
     assert [] = injected(first)
     assert {:ok, nil} = SourceMemory.receipt(reader, "continuity.recall")
@@ -196,13 +194,11 @@ defmodule Lemieux.Extensions.Continuity.EpisodeToolTest do
   test "both modes together do not duplicate an expanded source on a tool wave", c do
     script = [Scripted.tool_call("one", "episode_fetch", c.args) | answers(2)]
     {reader, provider} = start(c, script, mode: :both)
-    say(reader, @query)
-    assert [first, last] = Scripted.requests(provider)
+    assert [first, last] = requests_after(reader, provider, @query)
     assert [_] = injected(first)
     assert injected(last) == []
     assert length(:binary.matches(input(last), "blue seal")) == 1
-    say(reader, @query)
-    visible = List.last(Scripted.requests(provider))
+    visible = last_request_after(reader, provider, @query)
     assert injected(visible) == []
     assert length(:binary.matches(input(visible), "blue seal")) == 1
     assert {:ok, receipt} = SourceMemory.receipt(reader, "continuity.recall")

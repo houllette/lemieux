@@ -7,13 +7,11 @@ defmodule Lemieux.CLI.Learning.InstallationTest do
   test "process death after intent or external install restores exact prior pointer before serving",
        %{tmp_dir: dir} do
     for failpoint <- [:after_intent, :after_install, :after_commit] do
-      root = Path.join(dir, Atom.to_string(failpoint))
-      File.mkdir_p!(root)
-      pointer = Path.join(root, "pointer")
+      root = LemieuxTest.Paths.directory!(dir, Atom.to_string(failpoint))
       journal = Path.join(root, "intent.json")
       prior = %{"id" => "old", "sha256" => Contract.sha256("old")}
       target = %{"id" => "new", "sha256" => Contract.sha256("new")}
-      File.write!(pointer, JSON.encode!(prior))
+      pointer = LemieuxTest.Paths.file!(root, "pointer", JSON.encode!(prior))
       owner = self()
 
       install = fn reference ->

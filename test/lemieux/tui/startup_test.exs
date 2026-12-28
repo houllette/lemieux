@@ -267,8 +267,7 @@ defmodule Lemieux.TUI.StartupTest do
       File.mkdir_p!(tmp)
       on_exit(fn -> File.rm_rf(tmp) end)
 
-      runtime = :"lemieux_tui_live_#{System.unique_integer([:positive])}"
-      start_supervised!({Lemieux.Supervisor, name: runtime})
+      runtime = LemieuxTest.SessionFixtures.new_runtime()
 
       %{runtime: runtime, tmp: tmp}
     end

@@ -14,6 +14,7 @@ defmodule Lemieux.ExtensionConfirmationTest do
   alias Lemieux.Learning.Extension.Confirmation.Evidence
   alias Lemieux.Learning.Extension.Export
   alias Lemieux.Learning.Extension.Tree
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
   @consumer_timeout_ms :timer.minutes(1)
@@ -81,15 +82,13 @@ defmodule Lemieux.ExtensionConfirmationTest do
   end
 
   setup %{tmp_dir: root} do
-    evaluator = Path.join(root, "evaluator")
-    File.mkdir!(evaluator)
+    evaluator = Paths.new_directory!(root, "evaluator")
     File.write!(Path.join(evaluator, "grade"), "#!/bin/sh\n[ \"$1\" = yes ]\n")
     File.chmod!(Path.join(evaluator, "grade"), 0o755)
 
     tasks =
       Enum.map(~w(dev fresh-a fresh-b), fn id ->
-        cwd = Path.join(root, id)
-        File.mkdir!(cwd)
+        cwd = Paths.new_directory!(root, id)
         File.write!(Path.join(cwd, "input.txt"), id)
 
         %{
@@ -199,8 +198,7 @@ defmodule Lemieux.ExtensionConfirmationTest do
     refute Enum.any?(Map.keys(files), &String.contains?(&1, "evaluator"))
 
     # A real second Mix host compiles the exported extension as a path dependency.
-    host = Path.join(context.tmp_dir, "host")
-    File.mkdir!(host)
+    host = Paths.new_directory!(context.tmp_dir, "host")
 
     File.write!(Path.join(host, "mix.exs"), """
     defmodule ConfirmationHost.MixProject do
@@ -395,8 +393,7 @@ defmodule Lemieux.ExtensionConfirmationTest do
   defp typed_asset_source(root, destination, attrs, template) do
     # Frozen consumers execute original disk BEAMs. Create the source with the
     # same validator, including under coverage, without weakening its binding.
-    request = Path.join(root, "typed-asset-input.json")
-    File.write!(request, JSON.encode!(attrs))
+    request = Paths.file!(root, "typed-asset-input.json", JSON.encode!(attrs))
 
     script = """
     [request, destination, owner] = System.argv()

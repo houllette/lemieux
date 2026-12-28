@@ -14,13 +14,13 @@ defmodule Lemieux.CLI.DesktopTest do
 
   alias Lemieux.CLI
   alias Lemieux.CLI.Desktop
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
-    home = Path.join(dir, "home")
     data = Path.join(dir, "data")
-    File.mkdir_p!(home)
+    home = Paths.directory!(dir, "home")
     lmx = executable(Path.join([dir, "path-bin", "lmx"]))
 
     %{
@@ -136,8 +136,7 @@ defmodule Lemieux.CLI.DesktopTest do
       do: %{"lmx" => ctx.lmx, "omarchy-launch-tui" => "/usr/bin/omarchy-launch-tui"}
 
     test "runs lmx through omarchy-launch-tui with its own app id, in ~/Work", ctx do
-      work = Path.join(ctx.home, "Work")
-      File.mkdir_p!(work)
+      work = Paths.directory!(ctx.home, "Work")
 
       assert desktop(["install"], machine(ctx, path: omarchy(ctx))).status == :ok
       fields = keys(ctx.entry)
@@ -175,8 +174,7 @@ defmodule Lemieux.CLI.DesktopTest do
 
   describe "the starting directory" do
     test "--directory is quoted in Exec as the Desktop Entry spec says", ctx do
-      dir = Path.join(ctx.home, "My Work 100%")
-      File.mkdir_p!(dir)
+      dir = Paths.directory!(ctx.home, "My Work 100%")
 
       assert desktop(["install", "--directory", dir], machine(ctx)).status == :ok
       exec = keys(ctx.entry)["Exec"]
@@ -189,8 +187,7 @@ defmodule Lemieux.CLI.DesktopTest do
     end
 
     test "a relative --directory is taken from where lmx ran", ctx do
-      dir = Path.join(ctx.home, "project")
-      File.mkdir_p!(dir)
+      dir = Paths.directory!(ctx.home, "project")
       relative = Path.relative_to(dir, File.cwd!(), force: true)
 
       assert desktop(["install", "--directory", relative], machine(ctx)).status == :ok
@@ -208,8 +205,7 @@ defmodule Lemieux.CLI.DesktopTest do
     # `mix lmx` run from `dist/lmx` passes the repository root as `:cwd`,
     # the router's `-C`; a checkout must never be a launcher's workspace.
     test "-C, and the checkout root a source run passes, do not choose it", ctx do
-      checkout = Path.join(ctx.home, "lemieux")
-      File.mkdir_p!(checkout)
+      checkout = Paths.directory!(ctx.home, "lemieux")
 
       result = desktop(["install", "-C", checkout], machine(ctx, program: "mix lmx"))
 
@@ -276,8 +272,7 @@ defmodule Lemieux.CLI.DesktopTest do
 
     test "one lmx wrote is replaced without asking", ctx do
       assert desktop(["install"], machine(ctx)).status == :ok
-      other = Path.join(ctx.home, "elsewhere")
-      File.mkdir_p!(other)
+      other = Paths.directory!(ctx.home, "elsewhere")
 
       assert desktop(["install", "--directory", other], machine(ctx)).status == :ok
       assert keys(ctx.entry)["Exec"] == "#{ctx.lmx} -C #{other}"
@@ -300,9 +295,7 @@ defmodule Lemieux.CLI.DesktopTest do
 
   describe "uninstall" do
     test "removes the entry and the icon install wrote, and nothing else", ctx do
-      settings = Path.join([ctx.home, ".lmx", "config.json"])
-      File.mkdir_p!(Path.dirname(settings))
-      File.write!(settings, "{}")
+      settings = Paths.write(ctx.home, ".lmx/config.json", "{}")
       assert desktop(["install"], machine(ctx)).status == :ok
       neighbour = Path.join(Path.dirname(ctx.entry), "other.desktop")
       File.write!(neighbour, "[Desktop Entry]\n")
@@ -343,8 +336,7 @@ defmodule Lemieux.CLI.DesktopTest do
 
   describe "status" do
     test "shows the entry, what it runs and where, and whether Omarchy is here", ctx do
-      work = Path.join(ctx.home, "Work")
-      File.mkdir_p!(work)
+      work = Paths.directory!(ctx.home, "Work")
       path = %{"lmx" => ctx.lmx, "omarchy-launch-tui" => "/usr/bin/omarchy-launch-tui"}
       assert desktop(["install"], machine(ctx, path: path)).status == :ok
 

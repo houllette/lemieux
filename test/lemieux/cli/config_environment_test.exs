@@ -1,6 +1,8 @@
 defmodule Lemieux.CLI.ConfigEnvironmentTest do
   use ExUnit.Case, async: false
 
+  import LemieuxTest.Paths, only: [write_config: 2]
+
   alias Lemieux.Benchmark.Judging
   alias Lemieux.CLI.Errors
   alias Lemieux.CLI.Ollama
@@ -35,7 +37,7 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
 
   test "environment overrides file settings and flags override the environment", %{tmp_dir: dir} do
     path =
-      config(dir, %{
+      write_config(dir, %{
         "model" => "openai:gpt-4o-mini",
         "ixway" => %{
           "enabled" => true,
@@ -79,7 +81,7 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
 
   test "disabled Ixway is saved without becoming active and config none skips it", %{tmp_dir: dir} do
     path =
-      config(dir, %{
+      write_config(dir, %{
         "model" => "openai:gpt-4o-mini",
         "ixway" => %{
           "enabled" => false,
@@ -100,7 +102,7 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
     tmp_dir: dir
   } do
     path =
-      config(dir, %{
+      write_config(dir, %{
         "providers" => %{
           "codex_pooler" => %{"base_url" => "https://pool.example/v1", "api_key" => "file-key"}
         }
@@ -147,7 +149,7 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
       end)
 
       path =
-        config(dir, %{
+        write_config(dir, %{
           "model" => "openai:gpt-4o-mini",
           "base_url" => endpoint <> "/v1",
           "providers" => %{"openai" => %{"api_key" => "file-key"}}
@@ -186,7 +188,7 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
     end)
 
     path =
-      config(dir, %{
+      write_config(dir, %{
         "model" => "vllm:configured-model",
         "providers" => %{"vllm" => %{"api_key" => "vllm-fixture-key", "base_url" => url <> "/v1"}}
       })
@@ -200,7 +202,7 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
 
   test "an empty ambient key disables a saved credential", %{tmp_dir: dir} do
     System.put_env("OPENAI_API_KEY", "")
-    path = config(dir, %{"providers" => %{"openai" => %{"api_key" => "file-key"}}})
+    path = write_config(dir, %{"providers" => %{"openai" => %{"api_key" => "file-key"}}})
     assert {:ok, options} = Options.parse(["--config", path])
 
     provider = Runtime.provider(options)
@@ -213,7 +215,7 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
 
   test "the TUI includes saved Ixway and direct credentials in one session", %{tmp_dir: dir} do
     path =
-      config(dir, %{
+      write_config(dir, %{
         "providers" => %{"openai" => %{"api_key" => "direct-key"}},
         "ixway" => %{
           "enabled" => true,
@@ -250,7 +252,7 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
     System.put_env("ANTHROPIC_API_KEY", "independent-key")
 
     path =
-      config(dir, %{
+      write_config(dir, %{
         "providers" => %{"zai_coding_plan" => %{"api_key" => "coding-plan-key"}},
         "ixway" => %{
           "enabled" => true,
@@ -284,7 +286,7 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
     assert Provider.available_models(direct_provider, scope: :anthropic) != []
 
     explicit =
-      config(dir, %{
+      write_config(dir, %{
         "providers" => %{
           "zai_coding_plan" => %{"api_key" => "coding-plan-key"},
           "zai_coder" => %{"api_key" => "coder-key"}
@@ -299,7 +301,7 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
 
   test "an empty Ollama key prevents cloud discovery from using a saved key", %{tmp_dir: dir} do
     System.put_env("OLLAMA_API_KEY", "")
-    path = config(dir, %{"providers" => %{"ollama_cloud" => %{"api_key" => "file-key"}}})
+    path = write_config(dir, %{"providers" => %{"ollama_cloud" => %{"api_key" => "file-key"}}})
     assert {:ok, options} = Options.parse(["--config", path])
 
     assert Ollama.models(options,
@@ -308,12 +310,5 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
                {:error, :offline}
              end
            ) == []
-  end
-
-  defp config(dir, data) do
-    path = Path.join(dir, "config.json")
-    File.write!(path, JSON.encode!(data))
-    File.chmod!(path, 0o600)
-    path
   end
 end

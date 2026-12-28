@@ -44,8 +44,7 @@ defmodule Lemieux.MCP.ConnectExitTest do
   end
 
   setup do
-    runtime = :"connect_exit_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     %{runtime: runtime}
   end
 

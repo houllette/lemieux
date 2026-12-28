@@ -44,8 +44,7 @@ defmodule Lemieux.Checkpoint.GitTest do
   defp commit_then_rewrite(work, index_time) do
     git(work, ["config", "core.trustctime", "false"])
     git(work, ["config", "core.checkStat", "minimal"])
-    path = Path.join(work, "config.exs")
-    File.write!(path, "port: 4000\n")
+    path = LemieuxTest.Paths.file!(work, "config.exs", "port: 4000\n")
     File.touch!(path, @file_time)
     git(work, ["add", "-A"])
     git(work, ["commit", "-qm", "init"])

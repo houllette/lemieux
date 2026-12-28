@@ -10,6 +10,7 @@ defmodule Lemieux.CLI.Learning.SkillInvocationTest do
   alias Lemieux.Tool
   alias Lemieux.Tools.Read
   alias Lemieux.Tools.Write
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
   @task "Normalize archive paths safely"
@@ -54,8 +55,7 @@ defmodule Lemieux.CLI.Learning.SkillInvocationTest do
     assert {:ok, loaded} =
              AssetSearch.apply([item], base, context, dir, Lemieux.Environment.local())
 
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = SessionFixtures.new_runtime()
     %{harness: loaded, assets: [item], runtime: runtime}
   end
 
@@ -154,8 +154,8 @@ defmodule Lemieux.CLI.Learning.SkillInvocationTest do
         subscriber: self()
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, @task)
+    id = SessionFixtures.begin_turn(session, @task)
+
     assert_receive {:lemieux, ^id, {:finished, :max_turns}}
     assert length(Scripted.requests(provider)) == 1
   end
@@ -303,8 +303,8 @@ defmodule Lemieux.CLI.Learning.SkillInvocationTest do
         subscriber: self()
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, prompt)
+    id = SessionFixtures.begin_turn(session, prompt)
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     Scripted.requests(provider)
   end

@@ -11,8 +11,7 @@ defmodule Lemieux.Benchmark.Corpus.ReviewTest do
   setup %{tmp_dir: dir} do
     [source, reference] =
       for value <- ["broken", "fixed"] do
-        path = Path.join(dir, value)
-        File.mkdir!(path)
+        path = LemieuxTest.Paths.new_directory!(dir, value)
         File.write!(Path.join(path, "value"), value)
         path
       end

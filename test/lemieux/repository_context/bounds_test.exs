@@ -143,8 +143,8 @@ defmodule Lemieux.RepositoryContext.BoundsTest do
     tmp_dir: root
   } do
     File.write!(Path.join(root, "a.ex"), "hello")
-    other_root = Path.join(root, "other")
-    File.mkdir_p!(other_root)
+    other_root = LemieuxTest.Paths.directory!(root, "other")
+
     File.write!(Path.join(other_root, "a.ex"), "other")
 
     other =
@@ -241,8 +241,7 @@ defmodule Lemieux.RepositoryContext.BoundsTest do
   end
 
   test "noncanonical spellings cannot bypass a logical path predicate", %{tmp_dir: root} do
-    File.mkdir_p!(Path.join(root, "sub"))
-    File.write!(Path.join(root, "sub/private.ex"), "PRIVATE SOURCE")
+    LemieuxTest.Paths.write(root, "sub/private.ex", "PRIVATE SOURCE")
 
     scoped = %{
       id: "app",

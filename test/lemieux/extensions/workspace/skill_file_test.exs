@@ -183,8 +183,7 @@ defmodule Lemieux.Extensions.Workspace.SkillFileTest do
     write(plugin, "shared/checklist.md", "The shared checklist.")
     write(tmp_dir, "plugins/outside.md", "Not the plugin's.")
 
-    repo = Path.join(tmp_dir, "repo")
-    File.mkdir_p!(Path.join(repo, ".git"))
+    repo = LemieuxTest.Paths.git_root!(tmp_dir, "repo")
     {:ok, workspace} = Discovery.discover(repo, personal?: false, plugin_dirs: [plugin])
     [tool] = Discovery.host_tools(workspace)
     load = &run(tool, %{"name" => "kit:review", "file" => &1}, %{})
@@ -213,8 +212,7 @@ defmodule Lemieux.Extensions.Workspace.SkillFileTest do
 
   describe "a repository's skill" do
     setup %{tmp_dir: tmp_dir} do
-      repo = Path.join(tmp_dir, "repo")
-      File.mkdir_p!(Path.join(repo, ".git"))
+      repo = LemieuxTest.Paths.git_root!(tmp_dir, "repo")
       kit = Path.join(repo, ".claude/skills/kit")
       write(kit, "SKILL.md", "---\nname: kit\ndescription: Kit.\n---\nBody")
       write(kit, "guide.md", "Repository guide.")

@@ -10,8 +10,7 @@ defmodule Lemieux.Extensions.Capture.StorageTest do
     directory = Storage.directory(root, scope)
     File.mkdir_p!(directory)
     name = "capture_" <> String.duplicate("a", 64) <> ".json"
-    partial = Path.join(directory, name <> ".partial-1")
-    File.write!(partial, "{")
+    partial = LemieuxTest.Paths.file!(directory, name <> ".partial-1", "{")
     assert {:ok, []} = Storage.history(root, scope)
     assert File.read!(partial) == "{"
     File.write!(Path.join(directory, name), "{")
@@ -25,8 +24,7 @@ defmodule Lemieux.Extensions.Capture.StorageTest do
     directory = Storage.directory(root, scope)
     File.mkdir_p!(directory)
     name = "input_" <> String.duplicate("b", 64) <> ".json"
-    partial = Path.join(directory, name <> ".partial-2")
-    File.write!(partial, "{")
+    partial = LemieuxTest.Paths.file!(directory, name <> ".partial-2", "{")
     assert :ok = Storage.prune_inputs(root, scope, 30, 10)
     assert File.read!(partial) == "{"
     File.write!(Path.join(directory, name), "{")

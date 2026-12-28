@@ -5,7 +5,6 @@ defmodule Lemieux.SubagentTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
   alias Lemieux.Subagent
   alias Lemieux.Subagent.Context, as: SubagentContext
   alias Lemieux.Subagent.Definition
@@ -13,28 +12,16 @@ defmodule Lemieux.SubagentTest do
   alias Lemieux.Subagent.Request
   alias Lemieux.Subagent.Task
 
-  setup context do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    store = JSONL.new(context.tmp_dir)
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
+  setup context do
     parent_provider =
       Scripted.new([[{:text_delta, "parent-only history"}, {:done, :stop}]],
         estimated_cost_usd: 0.01
       )
 
-    {:ok, parent} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: parent_provider,
-        store: store,
-        model: "test:parent",
-        tools: [],
-        cwd: context.tmp_dir,
-        subscriber: self()
-      )
-
-    %{runtime: runtime, store: store, parent: parent, parent_provider: parent_provider}
+    parent = LemieuxTest.SessionFixtures.parent(context, parent_provider)
+    %{parent: parent, parent_provider: parent_provider}
   end
 
   @tag :tmp_dir

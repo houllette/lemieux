@@ -12,8 +12,7 @@ defmodule Lemieux.ClipboardPrivateFileTest do
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
-    temporary = Path.join(dir, "temporary")
-    File.mkdir_p!(temporary)
+    temporary = LemieuxTest.Paths.directory!(dir, "temporary")
 
     # A clipboard tool that, while it reads the selection, notes what the
     # temporary directory holds and how each entry may be read.

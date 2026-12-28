@@ -26,16 +26,11 @@ defmodule Lemieux.ReferenceSessionTest do
   alias Lemieux.ReferenceSessionTest.BlockingEnvironment
   alias Lemieux.Request
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_reference_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    %{runtime: runtime, store: JSONL.new(tmp_dir), cwd: tmp_dir}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
+  setup %{tmp_dir: dir}, do: %{cwd: dir}
 
   defp start_session(context, script, opts \\ []) do
     {session, _provider} = start_scripted(context, script, opts)
@@ -43,21 +38,7 @@ defmodule Lemieux.ReferenceSessionTest do
   end
 
   defp start_scripted(context, script, opts) do
-    provider = Scripted.new(script)
-
-    {:ok, session} =
-      Lemieux.start_session(
-        [
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          cwd: context.cwd,
-          subscriber: self()
-        ] ++ opts
-      )
-
-    {session, provider}
+    LemieuxTest.SessionFixtures.start_session(context, script, [cwd: context.cwd] ++ opts)
   end
 
   defp user_entry(session) do
@@ -254,8 +235,7 @@ defmodule Lemieux.ReferenceSessionTest do
     end
 
     test "re-attaches a file that moved on, as a new prompt", context do
-      path = Path.join(context.cwd, "a.ex")
-      File.write!(path, "the old contents")
+      path = LemieuxTest.Paths.file!(context.cwd, "a.ex", "the old contents")
       session = start_session(context, [[{:done, :stop}], [{:done, :stop}]])
 
       :ok = Session.prompt(session, "explain @a.ex")
@@ -282,8 +262,7 @@ defmodule Lemieux.ReferenceSessionTest do
     end
 
     test "reports a file that has since been deleted", context do
-      path = Path.join(context.cwd, "a.ex")
-      File.write!(path, "hello")
+      path = LemieuxTest.Paths.file!(context.cwd, "a.ex", "hello")
       session = start_session(context, [[{:done, :stop}], [{:done, :stop}]])
 
       :ok = Session.prompt(session, "explain @a.ex")

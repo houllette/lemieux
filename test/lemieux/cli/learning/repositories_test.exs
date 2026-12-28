@@ -85,8 +85,8 @@ defmodule Lemieux.CLI.Learning.RepositoriesTest do
   end
 
   setup %{tmp_dir: dir} do
-    private = Path.join(dir, "private")
-    File.mkdir_p!(private)
+    private = LemieuxTest.Paths.directory!(dir, "private")
+
     File.write!(Path.join(private, "test_private.py"), "private test bytes")
     {:ok, digest} = Leases.source_digest(private)
     File.write!(Path.join(dir, "test_public.py"), "immutable")

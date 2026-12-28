@@ -3,6 +3,7 @@ defmodule Lemieux.Extensions.SourceMemory.IndexTest do
 
   alias Lemieux.{Contract, Entry}
   alias Lemieux.Extensions.SourceMemory.Index
+  alias LemieuxTest.Paths
 
   @scope "person/project/agent"
   @key "billing/retry"
@@ -14,8 +15,7 @@ defmodule Lemieux.Extensions.SourceMemory.IndexTest do
   test "version 1 records without byte ranges replay with their original pins and withdrawals", %{
     tmp_dir: dir
   } do
-    path = Path.join(dir, "old-index")
-    File.mkdir!(path)
+    path = Paths.new_directory!(dir, "old-index")
     File.chmod!(path, 0o700)
     source = user("one")
     forgotten = user("two")
@@ -190,8 +190,7 @@ defmodule Lemieux.Extensions.SourceMemory.IndexTest do
     assert {:error, {{:locked, _holder}, _child}} =
              start_supervised({Index, path: path}, id: :other)
 
-    pending = Path.join(path, ".source-memory.pending")
-    File.write!(pending, "interrupted write")
+    pending = Paths.file!(path, ".source-memory.pending", "interrupted write")
     assert {:error, :eexist} = Index.put(index, @scope, "two", correction, attrs)
     assert {:ok, [%{"excerpt" => "blue"}]} = Index.lookup(index, @scope, [@key], nil)
     File.rm!(pending)
@@ -216,8 +215,7 @@ defmodule Lemieux.Extensions.SourceMemory.IndexTest do
     entry = user("private")
     :ok = Index.put(index, @scope, "s1", entry, claim("private"))
     :ok = Index.forget(index, @scope, entry.id)
-    pending = Path.join(path, ".source-memory.pending")
-    File.write!(pending, "abandoned")
+    pending = Paths.file!(path, ".source-memory.pending", "abandoned")
     Process.exit(index, :kill)
     assert_receive {:DOWN, ^ref, :process, ^index, :killed}
 
@@ -231,8 +229,7 @@ defmodule Lemieux.Extensions.SourceMemory.IndexTest do
   test "opening requires a private directory and leaves shared directory permissions intact", %{
     tmp_dir: dir
   } do
-    path = Path.join(dir, "shared")
-    File.mkdir!(path)
+    path = Paths.new_directory!(dir, "shared")
     File.chmod!(path, 0o755)
     assert {:error, {:private_directory_required, _child}} = start_supervised({Index, path: path})
     assert Bitwise.band(File.stat!(path).mode, 0o777) == 0o755

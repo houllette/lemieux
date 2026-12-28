@@ -2,7 +2,6 @@ defmodule Lemieux.Learning.Discovery.CampaignResumeTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.Benchmark.Workspace
-  alias Lemieux.Extension.Profile
   alias Lemieux.Learning.Discovery.Campaign
   alias Lemieux.Learning.Discovery.Plan
   alias Lemieux.Learning.Discovery.State
@@ -78,8 +77,8 @@ defmodule Lemieux.Learning.Discovery.CampaignResumeTest do
   defp turn(3, _request, _log), do: Scripted.complete("Proposed.")
 
   setup %{tmp_dir: tmp_dir} do
-    fixture = Path.join(tmp_dir, "fixture")
-    File.mkdir_p!(fixture)
+    fixture = LemieuxTest.Paths.directory!(tmp_dir, "fixture")
+
     File.write!(Path.join(fixture, "README.md"), "fixture\n")
     manifest = Path.join(tmp_dir, "manifest.json")
 
@@ -134,13 +133,7 @@ defmodule Lemieux.Learning.Discovery.CampaignResumeTest do
       development_case_ids: ["dev-1"],
       validation_case_ids: ["val-1"],
       search: %{"seed" => 5, "fidelity_tiers" => [1]},
-      budget: %{
-        "maximum_candidates" => 3,
-        "maximum_tokens" => 1_000_000,
-        "maximum_cost_usd" => 0.0,
-        "maximum_time_ms" => 600_000,
-        "unknown_cost" => "allow"
-      },
+      budget: LemieuxTest.DiscoveryConfig.budget(3, 1_000_000),
       provider: provider_factory(ctx.log),
       output_dir: ctx.output,
       benchmark: [max_concurrency: 1, workspace: workspace]
@@ -206,23 +199,5 @@ defmodule Lemieux.Learning.Discovery.CampaignResumeTest do
              Campaign.resume(Keyword.put(config, :output_dir, Path.join(ctx.output, "missing")))
   end
 
-  defp seed_profile do
-    Profile.quota(
-      %{
-        "execution" => "live",
-        "model" => "test:model",
-        "tools" => ["read", "write", "edit", "bash"],
-        "options" => %{
-          "system" => "You are a careful coding agent.",
-          "max_turns" => 6,
-          "max_tokens" => 512,
-          "max_cost_usd" => 1.0,
-          "reasoning_effort" => "default",
-          "temperature" => 0.0,
-          "tool_descriptions" => %{}
-        }
-      },
-      6
-    )
-  end
+  defp seed_profile, do: LemieuxTest.CodingProfile.quota(6, 512)
 end

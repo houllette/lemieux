@@ -34,9 +34,7 @@ defmodule Lemieux.Environment.SandboxCredentialsTest do
 
   setup %{tmp_dir: home} do
     for {relative, contents} <- @files do
-      path = Path.join(home, relative)
-      File.mkdir_p!(Path.dirname(path))
-      File.write!(path, contents)
+      LemieuxTest.Paths.write(home, relative, contents)
     end
 
     hidden =

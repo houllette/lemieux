@@ -18,7 +18,7 @@ defmodule Lemieux.Session.MessagesTest do
   alias Lemieux.Request
   alias Lemieux.Session
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -107,29 +107,10 @@ defmodule Lemieux.Session.MessagesTest do
            )
   end
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_messages_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   defp start_session(context, script, opts) do
-    provider = Scripted.new(script)
-
-    {:ok, session} =
-      Lemieux.start_session(
-        [
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          tools: [Echo]
-        ] ++ opts
-      )
-
-    {session, provider}
+    SessionFixtures.start_session(context, script, [tools: [Echo]] ++ opts)
   end
 
   defp calling do
@@ -147,8 +128,7 @@ defmodule Lemieux.Session.MessagesTest do
         hooks: [before_tool_call: fn _call, _context -> :pending end]
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "go")
+    id = SessionFixtures.begin_turn(session, "go")
 
     # The approval's timeout is armed on the manual clock; nobody answers, and
     # its twenty milliseconds pass when the test moves time, not before.
@@ -178,8 +158,8 @@ defmodule Lemieux.Session.MessagesTest do
     {session, _provider} =
       start_session(context, List.duplicate(calling(), 3), messages: Curt, max_turns: 2)
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "go")
+    id = SessionFixtures.begin_turn(session, "go")
+
     assert_receive {:lemieux, ^id, {:finished, :max_turns}}
 
     {:ok, entries} = Store.read(context.store, id)

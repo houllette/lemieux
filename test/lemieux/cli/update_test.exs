@@ -91,8 +91,7 @@ defmodule Lemieux.CLI.UpdateTest do
   # person from updating to the release that reads it (issues #3 and #5).
   test "the installed host's factory gets an empty extension selection, and the config file is never read",
        %{tmp_dir: dir} do
-    path = Path.join(dir, "config.json")
-    File.write!(path, "{not json")
+    path = LemieuxTest.Paths.file!(dir, "config.json", "{not json")
     previous = System.get_env("LMX_CONFIG")
     System.put_env("LMX_CONFIG", path)
 

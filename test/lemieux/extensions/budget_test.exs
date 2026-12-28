@@ -8,7 +8,7 @@ defmodule Lemieux.Extensions.BudgetTest do
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -66,31 +66,17 @@ defmodule Lemieux.Extensions.BudgetTest do
   end
 
   describe "in a session" do
-    setup %{tmp_dir: tmp_dir} do
-      runtime = :"budget_test_#{System.unique_integer([:positive])}"
-      start_supervised!({Lemieux.Supervisor, name: runtime})
-      %{runtime: runtime, store: JSONL.new(tmp_dir), cwd: tmp_dir}
-    end
+    setup {SessionFixtures, :runtime}
 
     defp start(ctx, script, session_opts, budget_opts \\ []) do
-      provider = Scripted.new(script)
       {:ok, harness} = Harness.assemble(Harness.new(), [{Budget, budget_opts}])
 
-      {:ok, session} =
-        Lemieux.start_session(
-          [
-            supervisor: ctx.runtime,
-            store: ctx.store,
-            provider: provider,
-            model: "test:budget",
-            cwd: ctx.cwd,
-            subscriber: self(),
-            tools: [Ping],
-            harness: harness
-          ] ++ session_opts
-        )
-
-      {session, provider}
+      SessionFixtures.start_session(
+        ctx,
+        script,
+        [model: "test:budget", cwd: ctx.tmp_dir, tools: [Ping], harness: harness] ++
+          session_opts
+      )
     end
 
     defp run(session) do

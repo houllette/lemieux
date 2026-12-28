@@ -24,6 +24,7 @@ defmodule Lemieux.Conversation.DispatchTest do
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
   alias Lemieux.Subagent.Delegate, as: SubagentTool
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
@@ -705,8 +706,7 @@ defmodule Lemieux.Conversation.DispatchTest do
     # Beside the session's own store, which writes into `tmp_dir`: its files
     # would otherwise be the repository's untracked ones.
     test "shows the working tree's changes and untracked files", context do
-      dir = Path.join(context.tmp_dir, "repo")
-      File.mkdir_p!(dir)
+      dir = Paths.directory!(context.tmp_dir, "repo")
       git!(dir, ["init", "-q"])
       git!(dir, ["config", "user.email", "test@example.com"])
       git!(dir, ["config", "user.name", "Test"])
@@ -738,8 +738,7 @@ defmodule Lemieux.Conversation.DispatchTest do
                "not a git repository · /diff shows a git working tree's changes"
              ]
 
-      fresh = Path.join(context.tmp_dir, "fresh")
-      File.mkdir_p!(fresh)
+      fresh = Paths.directory!(context.tmp_dir, "fresh")
       git!(fresh, ["init", "-q"])
 
       assert said(Dispatch.perform(acc(), host(session, cwd: fresh), :diff)) == [
@@ -764,8 +763,7 @@ defmodule Lemieux.Conversation.DispatchTest do
 
     test "never replaces an existing file", context do
       {session, _provider} = answered(context)
-      target = Path.join(context.tmp_dir, "notes.md")
-      File.write!(target, "mine")
+      target = Paths.file!(context.tmp_dir, "notes.md", "mine")
 
       acc = Dispatch.perform(acc(), host(session, cwd: context.tmp_dir), {:export, "notes.md"})
 
@@ -837,10 +835,8 @@ defmodule Lemieux.Conversation.DispatchTest do
       {session, _provider} = start(context, [])
       id = Session.id(session)
       store = Path.join(context.tmp_dir, "checkpoints")
-      work = Path.join(context.tmp_dir, "work")
-      File.mkdir_p!(work)
-      file = Path.join(work, "a.txt")
-      File.write!(file, "before\n")
+      work = Paths.directory!(context.tmp_dir, "work")
+      file = Paths.file!(work, "a.txt", "before\n")
 
       checkpoint = %{cwd: work, session_id: id}
       {:ok, _turn} = Checkpoint.begin_turn(store, id)

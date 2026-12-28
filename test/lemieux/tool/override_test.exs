@@ -361,8 +361,7 @@ defmodule Lemieux.Tool.OverrideTest do
 
   describe "in a session" do
     setup %{tmp_dir: tmp_dir} do
-      runtime = :"override_test_#{System.unique_integer([:positive])}"
-      start_supervised!({Lemieux.Supervisor, name: runtime})
+      runtime = LemieuxTest.SessionFixtures.new_runtime()
       File.write!(Path.join(tmp_dir, "notes.txt"), "hello from the file\n")
       %{runtime: runtime}
     end

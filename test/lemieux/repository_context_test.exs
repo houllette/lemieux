@@ -236,8 +236,7 @@ defmodule Lemieux.RepositoryContextTest do
   end
 
   test "a path prefix filters both semantic and literal results", %{context: ctx, root: root} do
-    File.mkdir_p!(Path.join(root, "sub"))
-    File.write!(Path.join(root, "sub/other.ex"), "hello from sub\n")
+    LemieuxTest.Paths.write(root, "sub/other.ex", "hello from sub\n")
     repo = %{id: "app", backend: nil, paths: ["a.ex", "sub/other.ex"]}
     configured = RepositoryContext.new(repositories: [repo])
 

@@ -1,12 +1,12 @@
 defmodule Lemieux.HooksTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.SessionFixtures, only: [start_session: 3]
   alias Lemieux.Entry
   alias Lemieux.Hooks.Config
   alias Lemieux.Providers.Scripted
   alias Lemieux.Request
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
 
@@ -26,27 +26,12 @@ defmodule Lemieux.HooksTest do
     def run(_args, _context), do: {:error, "touch needs a path"}
   end
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_hooks_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    %{runtime: runtime, store: JSONL.new(tmp_dir), tmp_dir: tmp_dir}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   defp run(context, hooks, arguments \\ %{"path" => "a.txt"}) do
-    call = %{id: "t1", name: "touch", arguments: arguments}
-    provider = Scripted.new([[{:tool_call, call}, {:done, :tool_calls}], [{:done, :stop}]])
+    script = [Scripted.tool_call("t1", "touch", arguments), [{:done, :stop}]]
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: context.runtime,
-        provider: provider,
-        store: context.store,
-        model: "test:model",
-        subscriber: self(),
-        tools: [Touch],
-        hooks: hooks
-      )
+    {session, provider} = start_session(context, script, tools: [Touch], hooks: hooks)
 
     :ok = Session.prompt(session, "go")
     assert_receive {:lemieux, _, {:finished, :stop}}, 10_000
@@ -347,17 +332,8 @@ defmodule Lemieux.HooksTest do
 
     test "userPromptSubmitted may rewrite the prompt before it is persisted", context do
       hooks = [user_prompt: fn _prompt, _hook_context -> {:rewrite, "rewritten"} end]
-      provider = Scripted.new([[{:done, :stop}]])
 
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          hooks: hooks
-        )
+      {session, provider} = start_session(context, [[{:done, :stop}]], hooks: hooks)
 
       assert :ok = Session.prompt(session, "original")
       assert_receive {:lemieux, _, {:finished, :stop}}
@@ -367,17 +343,8 @@ defmodule Lemieux.HooksTest do
 
     test "userPromptSubmitted may deny a prompt without writing it", context do
       hooks = [user_prompt: fn _prompt, _hook_context -> {:deny, "not now"} end]
-      provider = Scripted.new([])
 
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          hooks: hooks
-        )
+      {session, provider} = start_session(context, [], hooks: hooks)
 
       assert Session.prompt(session, "original") == {:error, {:hook_denied, "not now"}}
       assert [%Entry{type: :session}] = Session.snapshot(session).entries
@@ -397,15 +364,7 @@ defmodule Lemieux.HooksTest do
         end
       ]
 
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: Scripted.new([[{:done, :stop}]]),
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          hooks: hooks
-        )
+      {session, _provider} = start_session(context, [[{:done, :stop}]], hooks: hooks)
 
       prompt = Task.async(fn -> Session.prompt(session, "work") end)
       assert_receive {:prompt_hook, hook_task}
@@ -429,17 +388,8 @@ defmodule Lemieux.HooksTest do
         end
       ]
 
-      provider = Scripted.new([[{:done, :stop}], [{:done, :stop}]])
-
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          hooks: hooks
-        )
+      {session, provider} =
+        start_session(context, [[{:done, :stop}], [{:done, :stop}]], hooks: hooks)
 
       assert :ok = Session.prompt(session, "work")
       assert_receive {:lemieux, _, {:finished, :stop}}
@@ -464,20 +414,11 @@ defmodule Lemieux.HooksTest do
     test "errorOccurred observes provider errors", context do
       parent = self()
       hooks = [error: fn reason, _hook_context -> send(parent, {:hook_error, reason}) end]
-      provider = Scripted.new([[{:error, :closed}]])
 
       # A closed connection is transient, and the session would retry it; this
       # is about the hook seeing the error, not about the retry policy.
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          hooks: hooks,
-          provider_retry: false
-        )
+      {session, _provider} =
+        start_session(context, [[{:error, :closed}]], hooks: hooks, provider_retry: false)
 
       assert :ok = Session.prompt(session, "work")
       assert_receive {:lemieux, _, {:finished, :error}}

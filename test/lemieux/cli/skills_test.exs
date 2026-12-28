@@ -138,8 +138,7 @@ defmodule Lemieux.CLI.SkillsTest do
   end
 
   test "-C chooses the repository, as for lmx run", ctx do
-    elsewhere = Path.join(Path.dirname(ctx.repo), "other")
-    File.mkdir_p!(Path.join(elsewhere, ".git"))
+    elsewhere = LemieuxTest.Paths.git_root!(Path.dirname(ctx.repo), "other")
     skill(Path.join(elsewhere, ".agents/skills"), "other-review", "Review elsewhere.")
 
     %{status: :ok, stdout: out} =
@@ -201,9 +200,13 @@ defmodule Lemieux.CLI.SkillsTest do
   end
 
   defp config(home, settings) do
-    path = Path.join(home, ".lmx/config.json")
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, JSON.encode!(Map.put(settings, "version", 1)))
+    path =
+      LemieuxTest.Paths.write(
+        home,
+        ".lmx/config.json",
+        JSON.encode!(Map.put(settings, "version", 1))
+      )
+
     File.chmod!(path, 0o600)
     path
   end

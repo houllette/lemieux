@@ -142,8 +142,7 @@ defmodule Lemieux.AgentTest do
   end
 
   test "post-run snapshot failure retains the agent's paid observation", context do
-    cwd = Path.join(context.tmp_dir, "removed")
-    File.mkdir!(cwd)
+    cwd = LemieuxTest.Paths.new_directory!(context.tmp_dir, "removed")
     task = %Task{id: "removed", prompt: "work", cwd: cwd, grader: %Command{command: ["true"]}}
 
     assert {:error, {:snapshot_list, "", :enoent}, observation} =
@@ -249,10 +248,10 @@ defmodule Lemieux.AgentTest do
 
   test "the reusable session deadline is measured on the clock it is given", context do
     clock = Manual.new()
-    supervisor = :"agent_session_clock_#{System.unique_integer([:positive])}"
+
     # The assertion outlives the worker. Let the test own the runtime so the
     # worker's normal exit cannot race the registry query after Task.await/1.
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+    supervisor = LemieuxTest.SessionFixtures.new_runtime()
     silent = Scripted.new([fn _request -> receive do: (:never -> :ok) end])
 
     run =

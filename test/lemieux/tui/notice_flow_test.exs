@@ -69,8 +69,7 @@ defmodule Lemieux.TUI.NoticeFlowTest do
   test "a local-file link in a notice never falls through to the transcript's file opener", %{
     tmp_dir: dir
   } do
-    path = Path.join(dir, "note.md")
-    File.write!(path, "a fixture")
+    path = LemieuxTest.Paths.file!(dir, "note.md", "a fixture")
     test_pid = self()
 
     open = fn target ->

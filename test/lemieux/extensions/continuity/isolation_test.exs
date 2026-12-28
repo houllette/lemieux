@@ -41,8 +41,7 @@ defmodule Lemieux.Extensions.Continuity.IsolationTest do
     for id <- [c.id, c.other_id, "editor"], do: assert({:ok, _} = Capture.recover(capture, id))
     assert {:error, :not_found} = Index.lookup(index, c.scope, [c.key], nil)
     {left, provider} = open(c, answers(5), [resume: c.id] ++ opts)
-    say(left, c.task)
-    [missing] = Scripted.requests(provider)
+    [missing] = requests_after(left, provider, c.task)
 
     assert {:ok, %{"outcome" => "not_found", "added_bytes" => 0, "sources" => []}} =
              Memory.receipt(left, missing.context.request_id, "continuity.recall")
@@ -55,8 +54,7 @@ defmodule Lemieux.Extensions.Continuity.IsolationTest do
     end
 
     {right, provider} = open(c, answers(1), [resume: c.other_id] ++ opts)
-    say(right, c.task)
-    [request] = Scripted.requests(provider)
+    [request] = requests_after(right, provider, c.task)
     assert [quote] = injected(request)
     assert quote =~ c.original and quote =~ b.source.id
     refute quote =~ a.source.id or quote =~ change.id or quote =~ "quartz"

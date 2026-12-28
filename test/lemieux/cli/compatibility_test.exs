@@ -13,8 +13,7 @@ defmodule Lemieux.CLI.CompatibilityTest do
   } do
     File.mkdir_p!(Path.join(dir, ".git"))
     File.write!(Path.join(dir, "AGENTS.md"), "superseded")
-    override = Path.join(dir, "AGENTS.override.md")
-    File.write!(override, "loaded-instruction-canary")
+    override = LemieuxTest.Paths.file!(dir, "AGENTS.override.md", "loaded-instruction-canary")
     rules = Path.join([dir, ".claude", "rules"])
     File.mkdir_p!(rules)
     File.write!(Path.join(rules, "scoped.md"), "---\npaths: src/**\n---\nrule-content-canary")

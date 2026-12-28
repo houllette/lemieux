@@ -5,16 +5,10 @@ defmodule Lemieux.ApprovalTest do
   alias Lemieux.Request
   alias Lemieux.Session
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_approval_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   defmodule Echo do
     @moduledoc false
@@ -59,8 +53,7 @@ defmodule Lemieux.ApprovalTest do
         |> Keyword.merge(opts)
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "use the tool")
+    id = LemieuxTest.SessionFixtures.begin_turn(session, "use the tool")
 
     assert_receive {:lemieux, ^id, {:tool_approval, parked}}
 
@@ -246,8 +239,8 @@ defmodule Lemieux.ApprovalTest do
                  hooks: hooks
                )
 
-      id = Session.id(session)
-      assert :ok = Session.prompt(session, "use both tools")
+      id = LemieuxTest.SessionFixtures.begin_turn(session, "use both tools")
+
       assert_receive {:attention_state, :waiting}
       assert_receive {:attention_state, :waiting}
 

@@ -12,8 +12,7 @@ defmodule Lemieux.Extensions.SystemOne.InferenceTest do
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Instance#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     client = Test.client()
     on_exit(fn -> Test.close(client) end)
 
@@ -287,8 +286,8 @@ defmodule Lemieux.Extensions.SystemOne.InferenceTest do
     ]
 
     {:ok, session} = Lemieux.start_session(session_opts)
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, "A cancelled question")
+    id = LemieuxTest.SessionFixtures.begin_turn(session, "A cancelled question")
+
     assert_receive {:in_flight, owner}
     ref = Process.monitor(owner)
     assert :ok = Session.cancel(session)

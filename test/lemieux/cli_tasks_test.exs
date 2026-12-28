@@ -5,6 +5,7 @@ defmodule Lemieux.CLITasksTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
@@ -92,8 +93,8 @@ defmodule Lemieux.CLITasksTest do
         store: JSONL.new(Path.join(ctx.dir, "sessions"))
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "Run the build in the background.")
+    id = SessionFixtures.begin_turn(session, "Run the build in the background.")
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     assert length(Scripted.requests(provider)) == 3
     {:ok, %{rows: [row]}} = Tasks.snapshot(session)
@@ -183,8 +184,8 @@ defmodule Lemieux.CLITasksTest do
           store: JSONL.new(Path.join(ctx.dir, "collected-sessions"))
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "Start and collect the command.")
+      id = SessionFixtures.begin_turn(session, "Start and collect the command.")
+
       assert_receive {:ready_to_collect, blocked}
       [task] = Lemieux.Background.list(ctx.runtime, id)
       assert {:ok, %{status: :exited}} = Lemieux.Background.await(ctx.runtime, id, task.id, 5000)
@@ -301,8 +302,8 @@ defmodule Lemieux.CLITasksTest do
         store: JSONL.new(Path.join(ctx.dir, "disabled-sessions"))
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "Start.")
+    id = SessionFixtures.begin_turn(session, "Start.")
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     assert {:ok, %{monitoring?: false, rows: [row]}} = Tasks.snapshot(session)
     assert row.running?

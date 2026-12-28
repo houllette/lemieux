@@ -12,8 +12,7 @@ defmodule Lemieux.Extensions.SystemOne.DiscoveryTest do
   @routing_timeout 10_000
 
   setup do
-    runtime = Module.concat(__MODULE__, "D#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     {:ok, store} = Memory.new()
 
     {:ok, session} =

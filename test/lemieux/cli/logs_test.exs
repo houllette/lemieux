@@ -82,8 +82,7 @@ defmodule Lemieux.CLI.LogsTest do
     end
 
     test "a directory that cannot be made costs the file, not the command", %{tmp_dir: dir} do
-      blocker = Path.join(dir, "not-a-directory")
-      File.write!(blocker, "")
+      blocker = LemieuxTest.Paths.file!(dir, "not-a-directory", "")
 
       assert :ok = Logs.install(dir: blocker, stderr?: false)
       assert Logs.file() == nil
@@ -204,8 +203,7 @@ defmodule Lemieux.CLI.LogsTest do
     end
 
     test "a file in the way is an error, not a directory", %{tmp_dir: dir} do
-      blocker = Path.join(dir, "file")
-      File.write!(blocker, "")
+      blocker = LemieuxTest.Paths.file!(dir, "file", "")
 
       assert {:error, :enotdir} = Logs.mkdir_private(blocker)
       assert {:error, _reason} = Logs.mkdir_private(Path.join(blocker, "below"))

@@ -17,6 +17,7 @@ defmodule Lemieux.SessionRetryTest do
   alias Lemieux.Session
   alias Lemieux.Store
   alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -60,8 +61,7 @@ defmodule Lemieux.SessionRetryTest do
         if partial?, do: [{:text_delta, "partial"}, {:error, error}], else: [{:error, error}]
 
       {session, provider} = start_session(context, [failed, Scripted.complete("recovered")])
-      id = Session.id(session)
-      :ok = Session.prompt(session, "keep the original work")
+      id = SessionFixtures.begin_turn(session, "keep the original work")
 
       assert_receive {:lemieux, ^id,
                       {:provider_retry, %{attempt: 1, after_output: ^partial?, category: :server}}}
@@ -85,8 +85,8 @@ defmodule Lemieux.SessionRetryTest do
         {session, _} =
           start_session(context, [gateway_down(), Scripted.complete("ok")], job_limits: limits)
 
-        id = Session.id(session)
-        :ok = Session.prompt(session, "continue")
+        id = SessionFixtures.begin_turn(session, "continue")
+
         assert_receive {:lemieux, ^id, {:finished, reason}}
         assert reason == if(limits[:max_requests] == 1, do: :error, else: :stop)
         assert {:ok, entries} = Store.read(context.store, id)
@@ -124,8 +124,8 @@ defmodule Lemieux.SessionRetryTest do
           hooks: [prepare_next_turn: hook]
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "first")
+      id = SessionFixtures.begin_turn(session, "first")
+
       assert_receive :preparing_retry
       assert :ok = Session.cancel(session)
       assert_receive {:lemieux, ^id, {:finished, :cancelled}}
@@ -142,8 +142,8 @@ defmodule Lemieux.SessionRetryTest do
       {session, provider} =
         start_session(context, [gateway_down()], hooks: [prepare_next_turn: hook])
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "first")
+      id = SessionFixtures.begin_turn(session, "first")
+
       assert_receive {:lemieux, ^id, {:finished, :hook_failed}}
       assert %{request_id: nil, status: :idle} = Session.snapshot(session)
       assert length(Scripted.requests(provider)) == 1
@@ -159,8 +159,8 @@ defmodule Lemieux.SessionRetryTest do
             max_cost_usd: 1.0
           )
 
-        id = Session.id(session)
-        :ok = Session.prompt(session, "first")
+        id = SessionFixtures.begin_turn(session, "first")
+
         assert_receive {:lemieux, ^id, {:finished, _}}
         expected = usage && usage["cost_usd"]
         assert Session.snapshot(session).spent_usd == expected
@@ -202,8 +202,7 @@ defmodule Lemieux.SessionRetryTest do
             hooks: [error: fn error, _context -> send(owner, {:observed_error, error}) end]
           )
 
-        id = Session.id(session)
-        :ok = Session.prompt(session, "go")
+        id = SessionFixtures.begin_turn(session, "go")
 
         assert_receive {:lemieux, ^id, {:error, ^reason}}
         assert_receive {:observed_error, ^reason}
@@ -223,8 +222,8 @@ defmodule Lemieux.SessionRetryTest do
       {session, provider} =
         start_session(context, [gateway_down(), Scripted.complete("never sent")], max_turns: 1)
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
+      id = SessionFixtures.begin_turn(session, "go")
+
       assert_receive {:lemieux, ^id, {:finished, :error}}
       refute_receive {:lemieux, ^id, {:provider_retry, _}}
       assert length(Scripted.requests(provider)) == 1
@@ -237,8 +236,8 @@ defmodule Lemieux.SessionRetryTest do
           max_cost_usd: 1.0
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
+      id = SessionFixtures.begin_turn(session, "go")
+
       assert_receive {:lemieux, ^id, {:error, reason}}
       assert ProviderError.category(reason) == :server
       assert_receive {:lemieux, ^id, {:finished, :error}}
@@ -262,8 +261,8 @@ defmodule Lemieux.SessionRetryTest do
           hooks: [prepare_next_turn: hook]
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
+      id = SessionFixtures.begin_turn(session, "go")
+
       assert_receive {:preparing, %{retry: nil}}
 
       assert_receive {:preparing, %{retry: %{"attempt" => 1, "category" => "server"} = retry}}
@@ -285,8 +284,8 @@ defmodule Lemieux.SessionRetryTest do
           max_requests: 2
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
+      id = SessionFixtures.begin_turn(session, "go")
+
       assert_receive {:lemieux, ^id, {:provider_retry, %{attempt: 1}}}
       assert_receive {:lemieux, ^id, {:error, reason}}
       assert ProviderError.category(reason) == :server
@@ -315,8 +314,8 @@ defmodule Lemieux.SessionRetryTest do
           hooks: [prepare_next_turn: hook]
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
+      id = SessionFixtures.begin_turn(session, "go")
+
       assert_receive {:lemieux, ^id, {:provider_retry, _}}
       assert_receive {:lemieux, ^id, {:error, ^reason}}
       assert_receive {:lemieux, ^id, {:finished, :error}}
@@ -336,8 +335,8 @@ defmodule Lemieux.SessionRetryTest do
           max_requests: 1
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
+      id = SessionFixtures.begin_turn(session, "go")
+
       assert_receive {:lemieux, ^id, {:error, ^reason}}
       assert_receive {:lemieux, ^id, {:finished, :error}}
       refute_receive {:lemieux, ^id, {:provider_retry, _}}
@@ -366,8 +365,8 @@ defmodule Lemieux.SessionRetryTest do
           ]
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
+      id = SessionFixtures.begin_turn(session, "go")
+
       assert_receive {:classified, ^error}
 
       assert_receive {:lemieux, ^id,
@@ -384,8 +383,8 @@ defmodule Lemieux.SessionRetryTest do
       {session, provider} =
         start_session(context, [[metadata | gateway_down()], Scripted.complete("done")])
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
+      id = SessionFixtures.begin_turn(session, "go")
+
       assert_receive {:lemieux, ^id, {:response_metadata, response}}
       assert_receive {:lemieux, ^id, {:provider_retry, _}}
       assert_receive {:lemieux, ^id, {:finished, :stop}}
@@ -398,9 +397,7 @@ defmodule Lemieux.SessionRetryTest do
 
     test "is retried, and the retried request records why", context do
       {session, provider} = start_session(context, [gateway_down(), Scripted.complete("done")])
-      id = Session.id(session)
-
-      :ok = Session.prompt(session, "go")
+      id = SessionFixtures.begin_turn(session, "go")
 
       assert_receive {:lemieux, ^id, {:provider_retry, retry}}
       assert retry.attempt == 1
@@ -435,8 +432,7 @@ defmodule Lemieux.SessionRetryTest do
           Scripted.complete("done")
         ])
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
+      id = SessionFixtures.begin_turn(session, "go")
 
       assert_receive {:lemieux, ^id, {:provider_retry, %{category: :rate_limit, delay_ms: 0}}}
 
@@ -447,9 +443,7 @@ defmodule Lemieux.SessionRetryTest do
       {session, _provider} =
         start_session(context, [Scripted.stream_timeout(), Scripted.complete("done")])
 
-      id = Session.id(session)
-
-      :ok = Session.prompt(session, "go")
+      id = SessionFixtures.begin_turn(session, "go")
 
       assert_receive {:lemieux, ^id, {:provider_retry, %{category: :timeout}}}
       assert_receive {:lemieux, ^id, {:finished, :stop}}
@@ -461,9 +455,7 @@ defmodule Lemieux.SessionRetryTest do
           provider_retry: [base_delay_ms: 5, max_attempts: 2]
         )
 
-      id = Session.id(session)
-
-      :ok = Session.prompt(session, "go")
+      id = SessionFixtures.begin_turn(session, "go")
 
       # The backoff doubles: five milliseconds, then ten.
       assert_receive {:lemieux, ^id, {:provider_retry, %{attempt: 1, delay_ms: 5}}}
@@ -488,9 +480,8 @@ defmodule Lemieux.SessionRetryTest do
       ]
 
       {session, provider} = start_session(context, script)
-      id = Session.id(session)
+      id = SessionFixtures.begin_turn(session, "one")
 
-      :ok = Session.prompt(session, "one")
       assert_receive {:lemieux, ^id, {:finished, :stop}}
       :ok = Session.prompt(session, "two")
       assert_receive {:lemieux, ^id, {:provider_retry, %{attempt: 1}}}
@@ -512,8 +503,7 @@ defmodule Lemieux.SessionRetryTest do
           Scripted.complete("the whole answer")
         ])
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
+      id = SessionFixtures.begin_turn(session, "go")
 
       assert_receive {:lemieux, ^id,
                       {:provider_retry, %{attempt: 1, after_output: true, category: :server}}}
@@ -537,8 +527,7 @@ defmodule Lemieux.SessionRetryTest do
       {session, provider} =
         start_session(context, for(_n <- 1..8, do: cut.()), provider_retry: [base_delay_ms: 1])
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
+      id = SessionFixtures.begin_turn(session, "go")
 
       assert_receive {:lemieux, ^id, {:finished, :error}}, 5_000
       # The first request and six retries: output arriving no longer resets the count.
@@ -683,8 +672,7 @@ defmodule Lemieux.SessionRetryTest do
         provider_retry: [base_delay_ms: :timer.minutes(1)]
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "go")
+    id = SessionFixtures.begin_turn(session, "go")
 
     # The request that failed, so the refutation below is about the retry.
     assert_receive {:lemieux, ^id, {:entry, %{type: :request}}}
@@ -709,9 +697,8 @@ defmodule Lemieux.SessionRetryTest do
       ]
 
       {session, provider} = start_session(context, script, tools: [Lemieux.SessionRetryTest.Echo])
-      id = Session.id(session)
+      id = SessionFixtures.begin_turn(session, "go")
 
-      :ok = Session.prompt(session, "go")
       assert_receive {:lemieux, ^id, {:finished, :error}}
 
       assert :ok = Session.retry(session)
@@ -748,8 +735,8 @@ defmodule Lemieux.SessionRetryTest do
       {session, _provider} =
         start_session(context, [Scripted.delayed(:timer.minutes(1), Scripted.complete("late"))])
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
+      id = SessionFixtures.begin_turn(session, "go")
+
       assert {:error, :busy} = Session.retry(session)
 
       :ok = Session.cancel(session)
@@ -791,8 +778,7 @@ defmodule Lemieux.SessionRetryTest do
         clock: clock
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "go")
+    id = SessionFixtures.begin_turn(session, "go")
 
     assert_receive {:lemieux, ^id, {:provider_retry, %{attempt: 1, delay_ms: 5_000}}}
     Manual.advance(clock, 4_999, settle: session)

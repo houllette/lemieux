@@ -10,8 +10,8 @@ defmodule Lemieux.Extensions.ContinuationTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Session.Aside
-  alias Lemieux.Store.JSONL
   alias Lemieux.Transcript
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -55,30 +55,17 @@ defmodule Lemieux.Extensions.ContinuationTest do
   end
 
   describe "in a session" do
-    setup %{tmp_dir: tmp_dir} do
-      runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-      start_supervised!({Lemieux.Supervisor, name: runtime})
-      %{runtime: runtime, store: JSONL.new(tmp_dir), cwd: tmp_dir}
-    end
+    setup {SessionFixtures, :runtime}
 
     defp start(ctx, script, opts \\ []) do
-      provider = Scripted.new(script)
-
       {:ok, harness} =
         Harness.assemble(Harness.new(), [Planning, {Continuation, opts}])
 
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: ctx.runtime,
-          store: ctx.store,
-          provider: provider,
-          model: "test:continuation",
-          cwd: ctx.cwd,
-          subscriber: self(),
-          harness: harness
-        )
-
-      {session, provider}
+      SessionFixtures.start_session(ctx, script,
+        model: "test:continuation",
+        cwd: ctx.tmp_dir,
+        harness: harness
+      )
     end
 
     defp run(session, text) do
@@ -353,15 +340,14 @@ defmodule Lemieux.Extensions.ContinuationTest do
     end
 
     test "ahead of verify, the plan comes first and the check runs when it is done", ctx do
-      provider =
-        Scripted.new([
-          plan(~w(in_progress pending)),
-          Scripted.tool_call("w1", "write", %{"path" => "a.txt", "content" => "a\n"}),
-          Scripted.complete("Step 1 written."),
-          plan(~w(completed completed)),
-          Scripted.complete("Both steps are done."),
-          Scripted.complete("The failure was there before I started.")
-        ])
+      script = [
+        plan(~w(in_progress pending)),
+        Scripted.tool_call("w1", "write", %{"path" => "a.txt", "content" => "a\n"}),
+        Scripted.complete("Step 1 written."),
+        plan(~w(completed completed)),
+        Scripted.complete("Both steps are done."),
+        Scripted.complete("The failure was there before I started.")
+      ]
 
       {:ok, harness} =
         Harness.assemble(Harness.new(), [
@@ -370,14 +356,10 @@ defmodule Lemieux.Extensions.ContinuationTest do
           {Verify, command: "echo broken; exit 1"}
         ])
 
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: ctx.runtime,
-          store: ctx.store,
-          provider: provider,
+      {session, provider} =
+        SessionFixtures.start_session(ctx, script,
           model: "test:continuation",
-          cwd: ctx.cwd,
-          subscriber: self(),
+          cwd: ctx.tmp_dir,
           harness: harness
         )
 

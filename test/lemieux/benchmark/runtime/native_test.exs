@@ -28,8 +28,7 @@ defmodule Lemieux.Benchmark.Runtime.NativeTest do
         end
       ])
 
-    cwd = Path.join(context.tmp_dir, "workspace")
-    File.mkdir!(cwd)
+    cwd = LemieuxTest.Paths.new_directory!(context.tmp_dir, "workspace")
 
     task = %Task{
       id: "deadline",
@@ -38,8 +37,7 @@ defmodule Lemieux.Benchmark.Runtime.NativeTest do
       grader: %CommandGrader{command: ["sh", "-c", "touch should-not-grade; true"]}
     }
 
-    supervisor = :"benchmark_deadline_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+    supervisor = LemieuxTest.SessionFixtures.new_runtime()
 
     runtime =
       Runtime.new("native", Native,

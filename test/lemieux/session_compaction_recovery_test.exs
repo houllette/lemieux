@@ -378,8 +378,7 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
 
       for n <- 1..3, do: say(session, "prompt #{n}")
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "prompt 4")
+      id = LemieuxTest.SessionFixtures.begin_turn(session, "prompt 4")
 
       assert_receive {:lemieux, ^id,
                       {:context_recovery, %{action: :compact_and_retry, reason: reason}}}
@@ -504,8 +503,8 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
 
       for n <- 1..4, do: say(session, "prompt #{n}")
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "prompt 5")
+      id = LemieuxTest.SessionFixtures.begin_turn(session, "prompt 5")
+
       assert_receive {:summary_started, _worker}
 
       :ok = Session.cancel(session)
@@ -553,8 +552,8 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
         assert_receive {:telemetry, [:lemieux, :turn, :stop], _}
       end
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "prompt 4")
+      id = LemieuxTest.SessionFixtures.begin_turn(session, "prompt 4")
+
       assert_receive {:lemieux, ^id, {:finished, :stop}}
 
       assert_receive {:telemetry, [:lemieux, :turn, :start], %{session_id: ^id}}

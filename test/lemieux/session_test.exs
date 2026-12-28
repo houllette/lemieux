@@ -111,9 +111,7 @@ defmodule Lemieux.SessionTest do
       {session, _provider} =
         start_session(context, [[{:text_delta, "he"}, {:text_delta, "llo"}, {:done, :stop}]])
 
-      id = Session.id(session)
-
-      :ok = Session.prompt(session, "say hi")
+      id = LemieuxTest.SessionFixtures.begin_turn(session, "say hi")
 
       assert_receive {:lemieux, ^id,
                       {:entry, %Entry{type: :user, payload: %{"text" => "say hi"}}}}
@@ -287,8 +285,8 @@ defmodule Lemieux.SessionTest do
                  subscriber: [self(), watcher]
                )
 
-      id = Session.id(session)
-      assert :ok = Session.prompt(session, "hello")
+      id = LemieuxTest.SessionFixtures.begin_turn(session, "hello")
+
       assert_receive {:lemieux, ^id, {:finished, :stop}}
       assert_receive {:forwarded, {:lemieux, ^id, {:finished, :stop}}}
     end
@@ -324,8 +322,8 @@ defmodule Lemieux.SessionTest do
           cwd: context.tmp_dir
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "write a large file")
+      id = LemieuxTest.SessionFixtures.begin_turn(session, "write a large file")
+
       assert_receive {:lemieux, ^id, {:finished, :stop}}
 
       %{entries: entries} = Session.snapshot(session)
@@ -698,9 +696,7 @@ defmodule Lemieux.SessionTest do
   describe "failure" do
     test "a provider error is persisted and the session survives, idle", context do
       {session, _provider} = start_session(context, [[{:error, :boom}]])
-      id = Session.id(session)
-
-      :ok = Session.prompt(session, "hi")
+      id = LemieuxTest.SessionFixtures.begin_turn(session, "hi")
 
       assert_receive {:lemieux, ^id, {:error, :boom}}
       assert_receive {:lemieux, ^id, {:finished, :error}}
@@ -720,9 +716,7 @@ defmodule Lemieux.SessionTest do
       {session, _provider} =
         start_session(context, [fn _request -> raise "provider exploded" end])
 
-      id = Session.id(session)
-
-      :ok = Session.prompt(session, "hi")
+      id = LemieuxTest.SessionFixtures.begin_turn(session, "hi")
 
       assert_receive {:lemieux, ^id, {:error, _reason}}
       assert_receive {:lemieux, ^id, {:finished, :error}}

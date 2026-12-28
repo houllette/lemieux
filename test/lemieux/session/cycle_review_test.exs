@@ -149,8 +149,8 @@ defmodule Lemieux.Session.CycleReviewTest do
           [estimate: nil]
         ] do
       {session, provider} = start(ctx, alternating(6) ++ [review("progressing", "patch")], opts)
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
+      id = LemieuxTest.SessionFixtures.begin_turn(session, "go")
+
       assert_receive {:lemieux, ^id, {:finished, :no_progress}}
       assert length(Scripted.requests(provider)) == 6
 
@@ -180,8 +180,8 @@ defmodule Lemieux.Session.CycleReviewTest do
           Scripted.tool_call("side", "write", %{"path" => "forbidden", "content" => "bad"})
         ] do
       {session, provider} = start(ctx, alternating(6) ++ [reply])
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
+      id = LemieuxTest.SessionFixtures.begin_turn(session, "go")
+
       assert_receive {:lemieux, ^id, {:finished, :no_progress}}
       assert %{"decision" => "stop", "verdict" => verdict} = record(session)
       assert verdict in ["inconclusive", "unavailable"]

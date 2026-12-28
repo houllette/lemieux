@@ -4,7 +4,6 @@ defmodule Lemieux.Learning.ProposerTest do
   alias Lemieux.Contract
   alias Lemieux.Entry
   alias Lemieux.Evidence.ArtifactReference
-  alias Lemieux.Extension.Profile
   alias Lemieux.Learning.Discovery.Candidate
   alias Lemieux.Learning.Discovery.Digest
   alias Lemieux.Learning.Discovery.Evaluation
@@ -1204,25 +1203,7 @@ defmodule Lemieux.Learning.ProposerTest do
     candidate
   end
 
-  defp seed_profile do
-    Profile.quota(
-      %{
-        "execution" => "live",
-        "model" => "test:model",
-        "tools" => ["read", "write", "edit", "bash"],
-        "options" => %{
-          "system" => "You are a careful coding agent.",
-          "max_turns" => 8,
-          "max_tokens" => 1024,
-          "max_cost_usd" => 1.0,
-          "reasoning_effort" => "default",
-          "temperature" => 0.0,
-          "tool_descriptions" => %{}
-        }
-      },
-      8
-    )
-  end
+  defp seed_profile, do: LemieuxTest.CodingProfile.quota(8, 1024)
 
   defp plan(evolver_profile, seed_bytes) do
     scope = %{"id" => "tenant-a/project-a"}

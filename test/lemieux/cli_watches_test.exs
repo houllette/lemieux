@@ -9,6 +9,7 @@ defmodule Lemieux.CLIWatchesTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
   @moduletag :tmp_dir
 
   @target %{"repository" => "owner/repo", "run_id" => "123", "sha" => String.duplicate("a", 40)}
@@ -217,8 +218,7 @@ defmodule Lemieux.CLIWatchesTest do
 
   test "a normal CLI session automatically mounts and reconnects watches without a jobs daemon",
        %{tmp_dir: dir} do
-    runtime = :"cli_watch_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = SessionFixtures.new_runtime()
     {:ok, options} = Options.parse(["--config", "none", "--no-delegate", "--bare"])
     provider = Scripted.new([])
 
@@ -289,9 +289,7 @@ defmodule Lemieux.CLIWatchesTest do
   test "fresh CLI preparation recovers the original watch under current authority", %{
     tmp_dir: dir
   } do
-    runtime = :"cli_reopen_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    config = Path.join(dir, "config.json")
+    runtime = SessionFixtures.new_runtime()
 
     settings = %{
       "permissions" => %{"mode" => "off"},
@@ -299,7 +297,7 @@ defmodule Lemieux.CLIWatchesTest do
       "watches" => %{"follow_up" => true}
     }
 
-    File.write!(config, JSON.encode!(settings))
+    config = LemieuxTest.Paths.file!(dir, "config.json", JSON.encode!(settings))
     {:ok, options} = Options.parse(["--config", config, "--no-delegate", "--bare"])
     provider = Scripted.new([])
 
@@ -342,8 +340,7 @@ defmodule Lemieux.CLIWatchesTest do
 
   test "the ordinary CLI plan yields to a watch and infers only after its authorized completion",
        %{tmp_dir: dir} do
-    runtime = :"cli_wait_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = SessionFixtures.new_runtime()
     config = Path.join(dir, "config.json")
 
     File.write!(

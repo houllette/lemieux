@@ -63,8 +63,7 @@ defmodule Lemieux.MCP.TransportsTest do
   end
 
   setup do
-    runtime = :"lemieux_mcp_transports_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
 
     %{runtime: runtime}
   end

@@ -58,8 +58,7 @@ defmodule Lemieux.Tools.SearchEnvironmentTest do
   end
 
   setup %{tmp_dir: root} do
-    File.mkdir_p!(Path.join(root, "src"))
-    File.write!(Path.join(root, "src/example.ex"), "def example, do: :ok\n")
+    LemieuxTest.Paths.write(root, "src/example.ex", "def example, do: :ok\n")
     %{root: root}
   end
 

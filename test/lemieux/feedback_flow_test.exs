@@ -9,8 +9,7 @@ defmodule Lemieux.FeedbackFlowTest do
 
   test "turns formatter feedback into a failing case and approved reversible asset without a model call",
        context do
-    source = Path.join(context.tmp_dir, "source")
-    File.mkdir_p!(source)
+    source = LemieuxTest.Paths.directory!(context.tmp_dir, "source")
     File.write!(Path.join(source, "code.ex"), "defmodule Code,do: nil\n")
 
     {:ok, feedback} =

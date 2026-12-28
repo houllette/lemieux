@@ -184,8 +184,7 @@ defmodule Lemieux.CLI.TUISourceTest do
     end
 
     test "quotes a directory the shell would split", context do
-      project = Path.join(context.project, "it's here")
-      File.mkdir_p!(project)
+      project = LemieuxTest.Paths.directory!(context.project, "it's here")
       session(context.store, project)
 
       assert TUI.resume_hint(context.store, project, []) =~

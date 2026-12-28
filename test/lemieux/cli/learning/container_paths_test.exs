@@ -91,8 +91,7 @@ defmodule Lemieux.CLI.Learning.ContainerPathsTest do
       environment: {Container, %{workdir: "/workspace"}}
     }
 
-    file = Path.join(cwd, "value.txt")
-    File.write!(file, "original")
+    file = LemieuxTest.Paths.file!(cwd, "value.txt", "original")
     relative = %{"path" => "value.txt", "content" => "updated"}
     absolute = %{"path" => "/workspace/value.txt", "content" => "again"}
 
@@ -114,9 +113,8 @@ defmodule Lemieux.CLI.Learning.ContainerPathsTest do
   end
 
   test "checkpoints observe and undo edits made with absolute container paths", %{tmp_dir: dir} do
-    cwd = Path.join(dir, "work")
     store = Path.join(dir, "checkpoints")
-    File.mkdir!(cwd)
+    cwd = LemieuxTest.Paths.new_directory!(dir, "work")
 
     for workdir <- ["/workspace", "/app"] do
       state = %{workdir: workdir}

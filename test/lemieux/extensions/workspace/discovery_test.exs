@@ -1,6 +1,8 @@
 defmodule Lemieux.Extensions.Workspace.DiscoveryTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.Paths, only: [write: 3]
+
   alias Lemieux.Extensions.Workspace.Discovery
   alias Lemieux.Extensions.Workspace.SkillTool
 
@@ -10,8 +12,7 @@ defmodule Lemieux.Extensions.Workspace.DiscoveryTest do
     File.mkdir_p!(Path.join(tmp_dir, ".git"))
     write(tmp_dir, "AGENTS.md", "root instruction")
     write(tmp_dir, "apps/AGENTS.md", "near instruction")
-    cwd = Path.join(tmp_dir, "apps/service")
-    File.mkdir_p!(cwd)
+    cwd = LemieuxTest.Paths.directory!(tmp_dir, "apps/service")
 
     assert {:ok, workspace} = Discovery.discover(cwd, personal?: false)
     prompt = Discovery.system_prompt(workspace, "base prompt")
@@ -132,8 +133,7 @@ defmodule Lemieux.Extensions.Workspace.DiscoveryTest do
     write(tmp_dir, "CLAUDE.md", "Use the compatibility instructions.")
     write(tmp_dir, "AGENTS.md", "Use the portable instructions.")
     write(tmp_dir, "apps/CLAUDE.md", "This app uses Finch.")
-    cwd = Path.join(tmp_dir, "apps/service")
-    File.mkdir_p!(cwd)
+    cwd = LemieuxTest.Paths.directory!(tmp_dir, "apps/service")
 
     assert {:ok, workspace} = Discovery.discover(cwd, personal?: false)
     prompt = Discovery.system_prompt(workspace, "base")
@@ -382,11 +382,4 @@ defmodule Lemieux.Extensions.Workspace.DiscoveryTest do
   end
 
   defp position(string, match), do: string |> :binary.match(match) |> elem(0)
-
-  defp write(root, relative, contents) do
-    path = Path.join(root, relative)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
-    path
-  end
 end

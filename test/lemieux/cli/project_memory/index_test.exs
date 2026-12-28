@@ -19,8 +19,8 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
 
   test "a repair queued during a refresh uses the latest sources without a second writer", c do
     assert :ok = seed(c, 1, 0)
-    runtime = :"index_refresh_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     session = self()
     encoder = pausing_encoder(c.encoder, :document)
     indexer = start_supervised!({Indexer, {runtime, session, encoder}})
@@ -46,8 +46,8 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
 
   test "the indexer backs off for a missing model but treats a busy journal as contention", c do
     assert :ok = seed(c, 1, 0)
-    runtime = :"index_recovery_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     digest = Path.join(c.tmp_dir, "model.digest")
     encoder = %{c.encoder | digest: fn -> File.read(digest) end}
     indexer = start_supervised!({Indexer, {runtime, self(), encoder}})

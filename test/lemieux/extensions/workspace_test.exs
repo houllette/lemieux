@@ -9,20 +9,19 @@ defmodule Lemieux.Extensions.WorkspaceTest do
   alias Lemieux.Learning.Overlay
   alias Lemieux.Tool
   alias Lemieux.Tools
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
   setup %{tmp_dir: tmp_dir} do
-    repo = Path.join(tmp_dir, "repo")
-    File.mkdir_p!(Path.join(repo, ".git"))
+    repo = Paths.git_root!(tmp_dir, "repo")
     File.write!(Path.join(repo, "AGENTS.md"), "always run the focused test")
 
     skill = Path.join(repo, ".agents/skills/review/SKILL.md")
     File.mkdir_p!(Path.dirname(skill))
     File.write!(skill, "---\nname: review\ndescription: Review changes when asked.\n---\nBODY")
 
-    personal = Path.join(tmp_dir, "personal")
-    File.mkdir_p!(personal)
+    personal = Paths.directory!(tmp_dir, "personal")
 
     %{repo: repo, personal: personal}
   end
@@ -119,8 +118,7 @@ defmodule Lemieux.Extensions.WorkspaceTest do
     refute bare.system =~ Lemieux.Prompt.default()
     assert bare.system =~ "always run the focused test"
 
-    empty = Path.join(ctx.personal, "empty")
-    File.mkdir_p!(Path.join(empty, ".git"))
+    empty = Paths.git_root!(ctx.personal, "empty")
 
     assert {:ok, nothing} =
              Harness.assemble(Harness.new(system: nil), [

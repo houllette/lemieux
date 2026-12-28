@@ -1,11 +1,11 @@
 defmodule Lemieux.Learning.Discovery.CycleTest do
   use ExUnit.Case, async: true
 
-  alias Lemieux.Extension.Profile
   alias Lemieux.Learning.Discovery.Cycle
   alias Lemieux.Learning.Overlay
   alias Lemieux.Learning.Proposer
   alias Lemieux.Providers.Scripted
+  alias LemieuxTest.DiscoveryConfig
 
   @moduletag :tmp_dir
 
@@ -97,8 +97,7 @@ defmodule Lemieux.Learning.Discovery.CycleTest do
   defp usage, do: %{"input_tokens" => 10, "output_tokens" => 3}
 
   setup %{tmp_dir: tmp_dir} do
-    fixture = Path.join(tmp_dir, "fixture")
-    File.mkdir_p!(fixture)
+    LemieuxTest.Paths.directory!(tmp_dir, "fixture")
 
     tasks =
       [
@@ -148,13 +147,7 @@ defmodule Lemieux.Learning.Discovery.CycleTest do
       development_case_ids: ["dev-1", "dev-2"],
       validation_case_ids: ["val-1"],
       search: %{"seed" => 3, "fidelity_tiers" => [2]},
-      budget: %{
-        "maximum_candidates" => 2,
-        "maximum_tokens" => 1_000_000,
-        "maximum_cost_usd" => 0.0,
-        "maximum_time_ms" => 600_000,
-        "unknown_cost" => "allow"
-      },
+      budget: DiscoveryConfig.budget(2, 1_000_000),
       provider: provider_factory(log),
       output_dir: Path.join(tmp_dir, "cycles"),
       confirmation: [
@@ -174,7 +167,7 @@ defmodule Lemieux.Learning.Discovery.CycleTest do
     config =
       Keyword.put(ctx.config, :allowance, %{"maximum_tokens" => 1_000_000, "window_days" => 30})
 
-    path = LemieuxTest.DiscoveryConfig.write(ctx.tmp_dir, config)
+    path = DiscoveryConfig.write(ctx.tmp_dir, config)
     status = fn -> ExUnit.CaptureIO.capture_io(fn -> Task.run([path, "--status"]) end) end
     assert status.() =~ "Next cycle: admitted"
     assert Agent.get(ctx.log, & &1) == []
@@ -378,23 +371,5 @@ defmodule Lemieux.Learning.Discovery.CycleTest do
     assert seed == seed_profile()
   end
 
-  defp seed_profile do
-    Profile.quota(
-      %{
-        "execution" => "live",
-        "model" => "test:model",
-        "tools" => ["read", "write", "edit", "bash"],
-        "options" => %{
-          "system" => "Base.",
-          "max_turns" => 4,
-          "max_tokens" => 256,
-          "max_cost_usd" => 1.0,
-          "reasoning_effort" => "default",
-          "temperature" => 0.0,
-          "tool_descriptions" => %{}
-        }
-      },
-      4
-    )
-  end
+  defp seed_profile, do: DiscoveryConfig.quota("Base.", 256, 4)
 end

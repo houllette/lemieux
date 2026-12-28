@@ -92,9 +92,7 @@ defmodule CIScriptsTest do
 
   defp public_text(root, files) do
     for {name, bytes} <- files do
-      path = Path.join(root, name)
-      File.mkdir_p!(Path.dirname(path))
-      File.write!(path, bytes)
+      LemieuxTest.Paths.write(root, name, bytes)
     end
 
     File.mkdir_p!(Path.join(root, "scripts"))

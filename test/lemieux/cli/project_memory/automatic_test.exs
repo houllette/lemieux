@@ -16,12 +16,12 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.{Session, Tool, Transcript}
   alias LemieuxTest.ProjectSearchFixtures, as: Fixture
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
   setup %{tmp_dir: tmp} = context do
-    runtime = :"lmx_recall_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = SessionFixtures.new_runtime()
     offline_workspace(tmp, runtime, default_timeouts: context[:default_timeouts])
   end
 
@@ -464,8 +464,8 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     episode(c, "ink", "Use quartz for press exports.")
     assert {:ok, 1} = Index.reconcile(c.encoder)
     {s, p} = start(blocked(c), answers(1))
-    id = Session.id(s)
-    :ok = Session.prompt(s, "Which printing color?")
+    id = SessionFixtures.begin_turn(s, "Which printing color?")
+
     assert_receive {:waiting, worker}
     ref = Process.monitor(worker)
     :ok = Session.cancel(s)
@@ -514,8 +514,8 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     episode(c, "ink", "Use quartz for press exports.")
     assert {:ok, 1} = Index.reconcile(c.encoder)
     {s, p} = start(blocked(c), answers(1))
-    id = Session.id(s)
-    :ok = Session.prompt(s, "Which printing color?")
+    id = SessionFixtures.begin_turn(s, "Which printing color?")
+
     assert_receive {:waiting, worker}
     assert {:ok, _} = ProjectMemory.configure(c.dir, false)
     send(worker, :finish)
@@ -601,8 +601,8 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
     old = episode(c, "ink", "Use quartz for press exports.")
     assert {:ok, 1} = Index.reconcile(c.encoder)
     {s, p} = start(blocked(c), answers(2))
-    id = Session.id(s)
-    :ok = Session.prompt(s, "Which printing color?")
+    id = SessionFixtures.begin_turn(s, "Which printing color?")
+
     assert_receive {:waiting, worker}
 
     assert {:ok, _} =

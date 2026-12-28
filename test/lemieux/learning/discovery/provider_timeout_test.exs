@@ -3,7 +3,6 @@ defmodule Lemieux.Learning.Discovery.ProviderTimeoutTest do
 
   alias Lemieux.Benchmark.Manifest
   alias Lemieux.Evidence.ArtifactReference
-  alias Lemieux.Extension.Profile
   alias Lemieux.Learning.Discovery.Candidate
   alias Lemieux.Learning.Discovery.Digest
   alias Lemieux.Learning.Discovery.Evaluation
@@ -32,8 +31,7 @@ defmodule Lemieux.Learning.Discovery.ProviderTimeoutTest do
   defp calls(provider), do: provider |> Scripted.requests() |> length()
 
   setup %{tmp_dir: tmp_dir} do
-    fixture = Path.join(tmp_dir, "fixture")
-    File.mkdir_p!(fixture)
+    LemieuxTest.Paths.directory!(tmp_dir, "fixture")
 
     {:ok, manifest} =
       Manifest.from_map(
@@ -186,24 +184,7 @@ defmodule Lemieux.Learning.Discovery.ProviderTimeoutTest do
     assert cluster["case_ids"] == ["dev-1"]
   end
 
-  defp profile do
-    Profile.quota(
-      %{
-        "execution" => "live",
-        "model" => "test:model",
-        "tools" => ["read", "write", "edit", "bash"],
-        "options" => %{
-          "system" => "You are a careful coding agent.",
-          "max_turns" => 4,
-          "max_tokens" => 512,
-          "max_cost_usd" => 1.0,
-          "reasoning_effort" => "default",
-          "temperature" => 0.0
-        }
-      },
-      4
-    )
-  end
+  defp profile, do: LemieuxTest.CodingProfile.quota(4, 512, %{})
 
   defp plan do
     scope = %{"id" => "tenant-a/project-a"}

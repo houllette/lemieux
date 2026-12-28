@@ -10,29 +10,9 @@ defmodule Lemieux.ResumeTest do
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_resume_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
-  end
-
-  defp start_session(context, script, opts) do
-    provider = Scripted.new(script)
-
-    {:ok, session} =
-      Lemieux.start_session(
-        [
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self()
-        ] ++ opts
-      )
-
-    {session, provider}
-  end
+  import LemieuxTest.SessionFixtures, only: [start_session: 3]
 
   defp resume(context, id, script, opts \\ []) do
     provider = Scripted.new(script)
@@ -56,9 +36,8 @@ defmodule Lemieux.ResumeTest do
   # one process per id, which is the point.
   defp converse_and_stop(context, script, prompt, opts \\ []) do
     {session, _provider} = start_session(context, script, opts)
-    id = Session.id(session)
+    id = LemieuxTest.SessionFixtures.begin_turn(session, prompt)
 
-    :ok = Session.prompt(session, prompt)
     assert_receive {:lemieux, ^id, {:finished, _}}
 
     :ok =

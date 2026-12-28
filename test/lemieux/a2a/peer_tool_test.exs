@@ -118,8 +118,8 @@ defmodule Lemieux.A2A.PeerToolTest do
 
     File.chmod!(config, 0o600)
     {:ok, options} = Options.parse(["--config", config, "--no-delegate"])
-    runtime = :"a2a_cli_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
 
     provider =
       Scripted.new([
@@ -127,8 +127,7 @@ defmodule Lemieux.A2A.PeerToolTest do
         Scripted.complete("Reviewed peer evidence")
       ])
 
-    workspace = Path.join(dir, "workspace")
-    File.mkdir!(workspace)
+    workspace = LemieuxTest.Paths.new_directory!(dir, "workspace")
 
     {:ok, prepared} =
       Runtime.prepare(options,

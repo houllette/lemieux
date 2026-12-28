@@ -168,8 +168,7 @@ defmodule Lemieux.WriterRecoveryTest do
     {_module, state} = ctx.workspace
     key = kill_runtime(ctx.root, state.directory, "prepared")
     # Match the mode Worktree installs, independent of the caller's umask.
-    path = Path.join(ctx.root, "one.txt")
-    File.write!(path, "one\n")
+    path = LemieuxTest.Paths.file!(ctx.root, "one.txt", "one\n")
     File.chmod!(path, 0o644)
     assert File.read!(Path.join(ctx.root, "original.txt")) == "original\n"
     assert :ok = Worktree.recover(ctx.workspace, key)

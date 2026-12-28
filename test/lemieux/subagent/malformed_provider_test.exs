@@ -8,7 +8,6 @@ defmodule Lemieux.Subagent.MalformedProviderTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
   alias Lemieux.Subagent
   alias Lemieux.Subagent.Definition
   alias Lemieux.Subagent.Request
@@ -21,23 +20,7 @@ defmodule Lemieux.Subagent.MalformedProviderTest do
   # built from it. It must not reach the envelope the parent model reads.
   @secret "sk-live-not-a-provider"
 
-  setup context do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    {:ok, parent} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: Scripted.new([Scripted.complete("parent")], estimated_cost_usd: 0.01),
-        store: JSONL.new(context.tmp_dir),
-        model: "test:parent",
-        tools: [],
-        cwd: context.tmp_dir,
-        subscriber: self()
-      )
-
-    %{parent: parent}
-  end
+  setup {LemieuxTest.SessionFixtures, :parent_setup}
 
   defp request(id) do
     definition =

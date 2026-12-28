@@ -4,17 +4,12 @@ defmodule Lemieux.Tools.QuestionnaireTest do
   alias Lemieux.Conversation
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tools.AskUser
   alias Lemieux.Tools.AskUser.Questionnaire
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   defp question(id),
     do: %{

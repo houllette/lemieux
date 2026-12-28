@@ -118,7 +118,6 @@ defmodule Lemieux.CLI.ConfiguredProvidersTest do
   end
 
   defp config(dir, name, url, model_id \\ @upstream_model) do
-    path = Path.join(dir, "config.json")
     provider = %{"api_key" => "fixture-key", "model" => "#{name}:#{model_id}"}
 
     provider =
@@ -127,20 +126,14 @@ defmodule Lemieux.CLI.ConfiguredProvidersTest do
           Map.merge(provider, %{"base_url" => url <> "/v1", "discover_context_window" => false}),
         else: provider
 
-    File.write!(
-      path,
-      JSON.encode!(%{
-        "version" => 1,
-        "model" => @start_model,
-        "providers" => %{
-          "anthropic" => %{"api_key" => "other-fixture-key"},
-          name => provider
-        }
-      })
-    )
-
-    File.chmod!(path, 0o600)
-    path
+    LemieuxTest.Paths.write_config(dir, %{
+      "version" => 1,
+      "model" => @start_model,
+      "providers" => %{
+        "anthropic" => %{"api_key" => "other-fixture-key"},
+        name => provider
+      }
+    })
   end
 
   defp endpoint do

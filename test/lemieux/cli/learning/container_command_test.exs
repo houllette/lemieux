@@ -12,8 +12,8 @@ defmodule Lemieux.CLI.Learning.ContainerCommandTest do
   @image "sha256:" <> String.duplicate("1", 64)
 
   setup %{tmp_dir: dir} do
-    bin = Path.join(dir, "recorded client")
-    File.mkdir_p!(bin)
+    bin = LemieuxTest.Paths.directory!(dir, "recorded client")
+
     client = Path.join(bin, "docker")
 
     File.write!(client, """

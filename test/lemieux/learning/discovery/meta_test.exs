@@ -7,6 +7,7 @@ defmodule Lemieux.Learning.Discovery.MetaTest do
   alias Lemieux.Learning.Discovery.Plan
   alias Lemieux.Learning.Proposer
   alias Lemieux.Providers.Scripted
+  alias LemieuxTest.DiscoveryConfig
 
   @moduletag :tmp_dir
 
@@ -139,8 +140,8 @@ defmodule Lemieux.Learning.Discovery.MetaTest do
   defp usage, do: %{"input_tokens" => 20, "output_tokens" => 5}
 
   setup %{tmp_dir: tmp_dir} do
-    fixture = Path.join(tmp_dir, "fixture")
-    File.mkdir_p!(fixture)
+    fixture = LemieuxTest.Paths.directory!(tmp_dir, "fixture")
+
     File.write!(Path.join(fixture, "README.md"), "fixture\n")
     manifest = Path.join(tmp_dir, "manifest.json")
 
@@ -169,13 +170,7 @@ defmodule Lemieux.Learning.Discovery.MetaTest do
       development_case_ids: ["dev-1", "dev-2"],
       validation_case_ids: ["val-1"],
       search: %{"seed" => 3, "fidelity_tiers" => [2]},
-      budget: %{
-        "maximum_candidates" => 2,
-        "maximum_tokens" => 1_000_000,
-        "maximum_cost_usd" => 0.0,
-        "maximum_time_ms" => 600_000,
-        "unknown_cost" => "allow"
-      },
+      budget: DiscoveryConfig.budget(2, 1_000_000),
       benchmark: [max_concurrency: 1]
     ]
 
@@ -188,13 +183,7 @@ defmodule Lemieux.Learning.Discovery.MetaTest do
       inner: [inner_a: inner_template, inner_b: inner_template],
       validation_inner: [:inner_b],
       search: %{"seed" => 5, "fidelity_tiers" => [1]},
-      budget: %{
-        "maximum_candidates" => 2,
-        "maximum_tokens" => 10_000_000,
-        "maximum_cost_usd" => 0.0,
-        "maximum_time_ms" => 600_000,
-        "unknown_cost" => "allow"
-      }
+      budget: DiscoveryConfig.budget(2, 10_000_000)
     ]
 
     %{config: config, log: log}
@@ -255,7 +244,7 @@ defmodule Lemieux.Learning.Discovery.MetaTest do
 
   test "the meta commands label development evidence and expose an inconclusive pair", ctx do
     alias Mix.Tasks.Lemieux.Discovery, as: DiscoveryTask
-    path = LemieuxTest.DiscoveryConfig.write(ctx.tmp_dir, ctx.config)
+    path = DiscoveryConfig.write(ctx.tmp_dir, ctx.config)
     summary = ExUnit.CaptureIO.capture_io(fn -> DiscoveryTask.run([path, "--meta"]) end)
     assert summary =~ "2 candidates"
     assert summary =~ "no confirmation or activation"
@@ -481,23 +470,5 @@ defmodule Lemieux.Learning.Discovery.MetaTest do
     }
   end
 
-  defp coding_seed do
-    Profile.quota(
-      %{
-        "execution" => "live",
-        "model" => "test:model",
-        "tools" => ["read", "write", "edit", "bash"],
-        "options" => %{
-          "system" => "You are a careful coding agent.",
-          "max_turns" => 6,
-          "max_tokens" => 512,
-          "max_cost_usd" => 1.0,
-          "reasoning_effort" => "default",
-          "temperature" => 0.0,
-          "tool_descriptions" => %{}
-        }
-      },
-      6
-    )
-  end
+  defp coding_seed, do: LemieuxTest.CodingProfile.quota(6, 512)
 end

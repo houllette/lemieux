@@ -139,8 +139,7 @@ defmodule Lemieux.MCP.Auth.StoreTest do
     end
 
     test "reports a file it cannot parse rather than silently starting over", %{tmp_dir: tmp_dir} do
-      path = Path.join(tmp_dir, "credentials.json")
-      File.write!(path, "this is not json")
+      path = LemieuxTest.Paths.file!(tmp_dir, "credentials.json", "this is not json")
 
       assert {:error, reason} =
                Store.put_token(Store.File.new(path), "https://a.example.com", "https://a", %{})

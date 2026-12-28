@@ -6,18 +6,14 @@ defmodule Lemieux.Tools.DeferredQuestionTest do
   alias Lemieux.Conversation
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tools.AskUser
   alias Lemieux.Transcript
   alias Lemieux.TUI.QuestionFlow
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   defp entries(session), do: Session.snapshot(session).entries
 
@@ -33,22 +29,9 @@ defmodule Lemieux.Tools.DeferredQuestionTest do
   end
 
   defp start(context, script, opts \\ []) do
-    provider = Scripted.new(script)
+    {session, provider} =
+      SessionFixtures.start_session(context, script, Keyword.put_new(opts, :tools, [AskUser]))
 
-    opts =
-      Keyword.merge(
-        [
-          supervisor: context.runtime,
-          store: context.store,
-          model: "test:model",
-          tools: [AskUser],
-          subscriber: self(),
-          provider: provider
-        ],
-        opts
-      )
-
-    {:ok, session} = Lemieux.start_session(opts)
     :ok = Session.prompt(session, "Work independently")
     {session, provider, Session.id(session)}
   end

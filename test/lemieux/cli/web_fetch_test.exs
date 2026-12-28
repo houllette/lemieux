@@ -54,9 +54,9 @@ defmodule Lemieux.CLI.WebFetchTest do
     assert message =~ "LMX_WEB_FETCH must be 1 or 0"
     System.delete_env("LMX_WEB_FETCH")
 
-    path = Path.join(tmp_dir, "config.json")
-    File.write!(path, ~s({"version":1,"web_fetch":true}))
-    File.chmod!(path, 0o600)
+    path =
+      LemieuxTest.Paths.private_file!(tmp_dir, "config.json", ~s({"version":1,"web_fetch":true}))
+
     assert {:ok, %{web_fetch: true}} = Options.parse(["--config", path])
     assert {:ok, %{web_fetch: false}} = Options.parse(["--config", path, "--no-web-fetch"])
 

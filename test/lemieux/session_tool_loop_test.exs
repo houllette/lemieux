@@ -585,8 +585,8 @@ defmodule Lemieux.SessionToolLoopTest do
       {session, _provider} =
         start_session(context, [wave], tools: [Echo, gate], max_turns: 1)
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
+      id = LemieuxTest.SessionFixtures.begin_turn(session, "go")
+
       assert_receive {:resource_started, "gate", gate_pid}
 
       assert :ok = Session.follow_up(session, "do not leave queued")

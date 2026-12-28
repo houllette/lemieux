@@ -3,13 +3,13 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
 
   alias Lemieux.Benchmark.Manifest
   alias Lemieux.Evidence.ArtifactReference
-  alias Lemieux.Extension.Profile
   alias Lemieux.Learning.Discovery.Candidate
   alias Lemieux.Learning.Discovery.Evaluation
   alias Lemieux.Learning.Discovery.Evaluator
   alias Lemieux.Learning.Discovery.Plan
   alias Lemieux.Learning.Discovery.Policy
   alias Lemieux.Providers.Scripted
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
@@ -253,8 +253,8 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
   describe "run/3" do
     test "runs a profile candidate through the benchmark runner and returns evaluations",
          %{tmp_dir: tmp_dir} do
-      fixture = Path.join(tmp_dir, "fixture")
-      File.mkdir_p!(fixture)
+      fixture = Paths.directory!(tmp_dir, "fixture")
+
       File.write!(Path.join(fixture, "README.md"), "write result.txt\n")
 
       {:ok, manifest} =
@@ -325,8 +325,7 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
 
     test "a model portfolio merges per-model runs into one evaluation per case",
          %{tmp_dir: tmp_dir} do
-      fixture = Path.join(tmp_dir, "fixture")
-      File.mkdir_p!(fixture)
+      Paths.directory!(tmp_dir, "fixture")
 
       {:ok, manifest} =
         Manifest.from_map(
@@ -434,8 +433,7 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
 
     test "attempts per case repeat a case as often as asked, with one evaluation per attempt",
          %{tmp_dir: tmp_dir} do
-      fixture = Path.join(tmp_dir, "fixture")
-      File.mkdir_p!(fixture)
+      Paths.directory!(tmp_dir, "fixture")
 
       task = fn id ->
         %{
@@ -571,24 +569,7 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
     end
   end
 
-  defp profile do
-    Profile.quota(
-      %{
-        "execution" => "live",
-        "model" => "test:model",
-        "tools" => ["read", "write", "edit", "bash"],
-        "options" => %{
-          "system" => "You are a careful coding agent.",
-          "max_turns" => 6,
-          "max_tokens" => 512,
-          "max_cost_usd" => 1.0,
-          "reasoning_effort" => "default",
-          "temperature" => 0.0
-        }
-      },
-      6
-    )
-  end
+  defp profile, do: LemieuxTest.CodingProfile.quota(6, 512, %{})
 
   defp result(case_id, runtime, opts) do
     passed = Keyword.fetch!(opts, :passed)

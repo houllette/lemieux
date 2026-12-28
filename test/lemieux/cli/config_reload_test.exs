@@ -7,8 +7,7 @@ defmodule Lemieux.CLI.ConfigReloadTest do
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
-    runtime = :"config_reload_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     path = Path.join(dir, "config.json")
     settings = %{"version" => 1, "systemone_compaction" => %{"mode" => "off"}}
     save(path, settings)

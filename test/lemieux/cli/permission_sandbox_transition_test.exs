@@ -25,8 +25,8 @@ defmodule Lemieux.CLI.PermissionSandboxTransitionTest do
   defp restore_path(path), do: System.put_env("PATH", path)
 
   defp assert_implicit_transition(dir) do
-    protected = Path.join(dir, "protected")
-    File.mkdir_p!(protected)
+    protected = LemieuxTest.Paths.directory!(dir, "protected")
+
     File.write!(Path.join(protected, "fixture"), "fixture")
     {:ok, options} = Options.parse(["--config", "none", "--bare", "--no-delegate"])
 

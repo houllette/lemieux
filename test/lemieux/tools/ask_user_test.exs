@@ -4,18 +4,13 @@ defmodule Lemieux.Tools.AskUserTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Request
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tools
   alias Lemieux.Tools.AskUser
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_ask_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   defp ask_call(question, arguments),
     do: %{
@@ -30,27 +25,15 @@ defmodule Lemieux.Tools.AskUserTest do
         "options" => [%{"label" => "Postgres"}, %{"label" => "SQLite"}]
       })
 
-    provider =
-      Scripted.new([
-        [{:tool_call, ask_call(question, arguments)}, {:done, :tool_calls}],
-        [{:text_delta, "thanks"}, {:done, :stop}]
-      ])
+    script = [
+      [{:tool_call, ask_call(question, arguments)}, {:done, :tool_calls}],
+      [{:text_delta, "thanks"}, {:done, :stop}]
+    ]
 
-    {:ok, session} =
-      Lemieux.start_session(
-        [
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          tools: [AskUser]
-        ]
-        |> Keyword.merge(opts)
-      )
+    {session, provider} =
+      SessionFixtures.start_session(context, script, Keyword.put_new(opts, :tools, [AskUser]))
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "do the thing")
+    id = SessionFixtures.begin_turn(session, "do the thing")
 
     {session, provider, id}
   end
@@ -213,27 +196,18 @@ defmodule Lemieux.Tools.AskUserTest do
     end
 
     test "a question with no text is an error rather than an empty prompt", context do
-      provider =
-        Scripted.new([
-          [
-            {:tool_call, %{id: "q1", name: "ask_user", arguments: %{}}},
-            {:done, :tool_calls}
-          ],
-          [{:text_delta, "ok"}, {:done, :stop}]
-        ])
+      script = [
+        [
+          {:tool_call, %{id: "q1", name: "ask_user", arguments: %{}}},
+          {:done, :tool_calls}
+        ],
+        [{:text_delta, "ok"}, {:done, :stop}]
+      ]
 
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          tools: [AskUser]
-        )
+      {session, provider} = SessionFixtures.start_session(context, script, tools: [AskUser])
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
+      id = SessionFixtures.begin_turn(session, "go")
+
       assert_receive {:lemieux, ^id, {:finished, :stop}}
 
       assert [_first, %Request{entries: entries}] = Scripted.requests(provider)

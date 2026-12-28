@@ -8,11 +8,10 @@ defmodule Lemieux.Extensions.Workspace.DiscoveryOverlayTest do
   @moduletag :tmp_dir
 
   setup %{tmp_dir: tmp_dir} do
-    repo = Path.join(tmp_dir, "repo")
-    File.mkdir_p!(Path.join(repo, ".git"))
+    repo = LemieuxTest.Paths.git_root!(tmp_dir, "repo")
     File.mkdir_p!(Path.join(repo, ".lmx"))
-    personal = Path.join(tmp_dir, "personal")
-    File.mkdir_p!(personal)
+    personal = LemieuxTest.Paths.directory!(tmp_dir, "personal")
+
     %{repo: repo, personal: personal}
   end
 

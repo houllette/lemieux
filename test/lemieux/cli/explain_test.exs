@@ -4,16 +4,14 @@ defmodule Lemieux.CLI.ExplainTest do
   import ExUnit.CaptureIO
 
   alias Lemieux.CLI
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
   # A personal config with nothing chosen: the model is lmx's to pick, the
   # way it is on a newcomer's machine.
   defp config(dir) do
-    path = Path.join(dir, "config.json")
-    File.write!(path, ~s({"version":1}))
-    File.chmod!(path, 0o600)
-    path
+    Paths.private_file!(dir, "config.json", ~s({"version":1}))
   end
 
   defp explain(argv, opts) do
@@ -179,14 +177,8 @@ defmodule Lemieux.CLI.ExplainTest do
   test "the report names the compaction scorer's provider, or that the step is off", %{
     tmp_dir: dir
   } do
-    path = Path.join(dir, "config.json")
-
-    File.write!(
-      path,
-      JSON.encode!(%{"version" => 1, "systemone_compaction" => %{"mode" => "off"}})
-    )
-
-    File.chmod!(path, 0o600)
+    path =
+      Paths.write_config(dir, %{"version" => 1, "systemone_compaction" => %{"mode" => "off"}})
 
     result = explain(["explain", "--config", path, "--no-delegate"], cwd: dir)
     assert result.result == :ok
@@ -222,11 +214,8 @@ defmodule Lemieux.CLI.ExplainTest do
   test "empty key placeholders name the missing key rather than refusing the file", %{
     tmp_dir: dir
   } do
-    path = Path.join(dir, "config.json")
-
-    File.write!(
-      path,
-      JSON.encode!(%{
+    path =
+      Paths.write_config(dir, %{
         "version" => 1,
         "providers" => %{},
         "ixway" => %{
@@ -242,9 +231,6 @@ defmodule Lemieux.CLI.ExplainTest do
         "web_fetch" => true,
         "theme" => "dark"
       })
-    )
-
-    File.chmod!(path, 0o600)
 
     result = explain(["explain", "--config", path], cwd: dir)
 

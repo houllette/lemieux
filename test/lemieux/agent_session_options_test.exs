@@ -19,8 +19,7 @@ defmodule Lemieux.AgentSessionOptionsTest do
   setup %{tmp_dir: tmp_dir} do
     runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
     start_supervised!({Lemieux.Supervisor, name: runtime})
-    cwd = Path.join(tmp_dir, "work")
-    File.mkdir_p!(cwd)
+    cwd = LemieuxTest.Paths.directory!(tmp_dir, "work")
 
     %{
       runtime: runtime,

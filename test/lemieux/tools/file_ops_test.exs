@@ -33,10 +33,8 @@ defmodule Lemieux.Tools.FileOpsTest do
   test "deletes a symlink in a custom environment without resolving its target", %{
     tmp_dir: tmp_dir
   } do
-    root = Path.join(tmp_dir, "workspace")
-    outside = Path.join(tmp_dir, "outside.txt")
-    File.mkdir_p!(root)
-    File.write!(outside, "keep me")
+    root = LemieuxTest.Paths.directory!(tmp_dir, "workspace")
+    outside = LemieuxTest.Paths.file!(tmp_dir, "outside.txt", "keep me")
     File.ln_s!(outside, Path.join(root, "away"))
 
     env = {ContainerEnv, %{root: root, owner: self()}}

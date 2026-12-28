@@ -129,8 +129,7 @@ defmodule Lemieux.CLI.SourceUpdateTest do
   end
 
   test "refuses another repository root and an in-progress Git operation", ctx do
-    nested = Path.join(ctx.source, "nested")
-    File.mkdir_p!(nested)
+    nested = LemieuxTest.Paths.directory!(ctx.source, "nested")
     assert SourceUpdate.check(source_path: nested) == {:error, {:source_update, :not_checkout}}
     assert SourceUpdate.check(source_path: ctx.base) == {:error, {:source_update, :not_checkout}}
     File.write!(Path.join(ctx.source, ".git/MERGE_HEAD"), git!(ctx.source, ["rev-parse", "HEAD"]))
@@ -222,8 +221,7 @@ defmodule Lemieux.CLI.SourceUpdateTest do
   end
 
   test "a silent Git fetch is bounded and leaves HEAD unchanged", ctx do
-    script = Path.join(ctx.base, "slow-upload-pack")
-    File.write!(script, "#!/bin/sh\nexec sleep 60\n")
+    script = LemieuxTest.Paths.file!(ctx.base, "slow-upload-pack", "#!/bin/sh\nexec sleep 60\n")
     File.chmod!(script, 0o700)
     git!(ctx.source, ["config", "remote.origin.uploadpack", Shell.quoted(script)])
     head = git!(ctx.source, ["rev-parse", "HEAD"])

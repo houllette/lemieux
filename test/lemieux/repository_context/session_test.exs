@@ -51,8 +51,8 @@ defmodule Lemieux.RepositoryContext.SessionTest do
         subscriber: self()
       )
 
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, "Find hello")
+    id = LemieuxTest.SessionFixtures.begin_turn(session, "Find hello")
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     [first, second] = Scripted.requests(provider)
     assert Enum.any?(first.tools, &(Lemieux.Tool.name(&1) == "repository_context"))

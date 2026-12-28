@@ -14,32 +14,20 @@ defmodule Lemieux.Session.AsideTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Session.Aside
-  alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"aside_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   defp session(context, script, opts \\ []) do
-    provider = Scripted.new(script)
+    defaults = [
+      system: "Original task instructions",
+      tools: [Lemieux.Tools.Write],
+      cwd: context.tmp_dir
+    ]
 
-    {:ok, session} =
-      Lemieux.start_session(
-        [
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          system: "Original task instructions",
-          tools: [Lemieux.Tools.Write],
-          subscriber: self(),
-          cwd: context.tmp_dir
-        ] ++ opts
-      )
+    {session, provider} =
+      LemieuxTest.SessionFixtures.start_session(context, script, defaults ++ opts)
 
     {session, provider, Session.id(session)}
   end

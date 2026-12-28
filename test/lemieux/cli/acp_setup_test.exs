@@ -5,15 +5,14 @@ defmodule Lemieux.CLI.ACP.SetupTest do
 
   alias Lemieux.CLI.ACP
   alias Lemieux.CLI.ACP.Setup
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
   test "terminal setup saves a model and private key without starting a model request", %{
     tmp_dir: dir
   } do
-    path = Path.join(dir, "config.json")
-    File.write!(path, ~s({"version":1,"max_requests":4}))
-    File.chmod!(path, 0o600)
+    path = Paths.private_file!(dir, "config.json", ~s({"version":1,"max_requests":4}))
 
     output =
       capture_io(fn ->
@@ -38,8 +37,7 @@ defmodule Lemieux.CLI.ACP.SetupTest do
     test "terminal setup accepts a key without echoing it on a controlling terminal", %{
       tmp_dir: dir
     } do
-      path = Path.join(dir, "config.json")
-      File.write!(path, "{}")
+      path = Paths.file!(dir, "config.json", "{}")
       key = "offline-setup-fixture"
       model = "anthropic:claude-sonnet-5"
 
@@ -82,10 +80,8 @@ defmodule Lemieux.CLI.ACP.SetupTest do
   end
 
   test "cancelled setup preserves an existing configuration", %{tmp_dir: dir} do
-    path = Path.join(dir, "config.json")
     before = ~s({"version":1,"model":"anthropic:claude-sonnet-5"})
-    File.write!(path, before)
-    File.chmod!(path, 0o600)
+    path = Paths.private_file!(dir, "config.json", before)
 
     capture_io(:stderr, fn ->
       assert {:error, 1} = ACP.main(["setup", "--config", path], setup_input: fn _ -> :eof end)
@@ -97,8 +93,7 @@ defmodule Lemieux.CLI.ACP.SetupTest do
   test "editors can append the advertised setup arguments to a configured command", %{
     tmp_dir: dir
   } do
-    path = Path.join(dir, "custom config.json")
-    File.write!(path, "{}")
+    path = Paths.file!(dir, "custom config.json", "{}")
     argv = ["--config", path]
 
     for {version, key, terminal} <- [{1, "id", true}, {2, "methodId", %{}}, {2, "methodId", true}] do

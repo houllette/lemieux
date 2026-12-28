@@ -44,8 +44,8 @@ defmodule Lemieux.DiagnosticTest do
         subscriber: self()
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "work")
+    id = LemieuxTest.SessionFixtures.begin_turn(session, "work")
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     snapshot = Session.snapshot(session)
     result = Enum.find(snapshot.entries, &(&1.type == :tool_result))
@@ -106,8 +106,8 @@ defmodule Lemieux.DiagnosticTest do
         subscriber: self()
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "work")
+    id = LemieuxTest.SessionFixtures.begin_turn(session, "work")
+
     assert_receive :working
 
     {:ok, _spawn} =

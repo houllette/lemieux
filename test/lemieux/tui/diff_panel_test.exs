@@ -17,8 +17,7 @@ defmodule Lemieux.TUI.DiffPanelTest do
     git!(dir, ["init", "-q"])
     git!(dir, ["config", "user.email", "test@example.com"])
     git!(dir, ["config", "user.name", "Test"])
-    File.mkdir_p!(Path.join(dir, "lib"))
-    File.write!(Path.join(dir, "lib/a.ex"), "before\n")
+    LemieuxTest.Paths.write(dir, "lib/a.ex", "before\n")
     git!(dir, ["add", "."])
     git!(dir, ["commit", "-qm", "initial"])
     dir

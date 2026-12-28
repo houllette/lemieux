@@ -1,6 +1,8 @@
 defmodule Lemieux.Extensions.VerifyTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.Paths, only: [write: 3]
+
   alias Lemieux.Entry
   alias Lemieux.Extensions
   alias Lemieux.Extensions.Verify
@@ -12,13 +14,6 @@ defmodule Lemieux.Extensions.VerifyTest do
   alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
-
-  defp write(root, relative, contents) do
-    path = Path.join(root, relative)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
-    path
-  end
 
   describe "Discovery" do
     test "a project's own entry point wins over its language's convention", %{tmp_dir: dir} do
@@ -157,8 +152,8 @@ defmodule Lemieux.Extensions.VerifyTest do
     end
 
     defp run(session, text) do
-      id = Session.id(session)
-      :ok = Session.prompt(session, text)
+      id = LemieuxTest.SessionFixtures.begin_turn(session, text)
+
       assert_receive {:lemieux, ^id, {:finished, reason}}, 10_000
       reason
     end

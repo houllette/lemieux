@@ -7,6 +7,8 @@ defmodule Lemieux.TUI.LinksOpenTest do
   """
   use ExUnit.Case, async: true
 
+  import LemieuxTest.Paths, only: [file!: 3]
+
   import Lemieux.TUI.TestSupport
 
   alias Lemieux.TUI
@@ -18,12 +20,6 @@ defmodule Lemieux.TUI.LinksOpenTest do
   @windows {:win32, :nt}
   @linux {:unix, :linux}
 
-  defp file(dir, name, contents) do
-    path = Path.join(dir, name)
-    File.write!(path, contents)
-    path
-  end
-
   test "a script or bundle type is refused on every platform, and nothing runs", %{
     tmp_dir: dir
   } do
@@ -31,7 +27,7 @@ defmodule Lemieux.TUI.LinksOpenTest do
 
     for name <- ~w(fix.command fix.sh fix.bat fix.ps1 fix.scpt fix.terminal fix.webloc
                    fix.desktop fix.exe fix.jar fix.app fix.vbs fix.lnk) do
-      path = file(dir, name, "#!/bin/sh\ntouch #{marker}\n")
+      path = file!(dir, name, "#!/bin/sh\ntouch #{marker}\n")
 
       for os <- [@mac, @windows, @linux] do
         assert {:refused, why} = Links.opener_command(path, os)
@@ -44,10 +40,10 @@ defmodule Lemieux.TUI.LinksOpenTest do
   end
 
   test "the name is checked in either case, and through a symlink", %{tmp_dir: dir} do
-    upper = file(dir, "RUN.COMMAND", "echo hi\n")
+    upper = file!(dir, "RUN.COMMAND", "echo hi\n")
     assert {:refused, _why} = Links.opener_command(upper, @mac)
 
-    target = file(dir, "run.command", "echo hi\n")
+    target = file!(dir, "run.command", "echo hi\n")
     link = Path.join(dir, "notes.md")
     File.ln_s!(target, link)
     assert {:refused, why} = Links.opener_command(link, @mac)
@@ -55,7 +51,7 @@ defmodule Lemieux.TUI.LinksOpenTest do
   end
 
   test "every link in a chain is judged, not just the first", %{tmp_dir: dir} do
-    file(dir, "run.command", "echo hi\n")
+    file!(dir, "run.command", "echo hi\n")
     File.ln_s!("run.command", Path.join(dir, "a.md"))
     notes = Path.join(dir, "notes.md")
     File.ln_s!("a.md", notes)
@@ -69,15 +65,15 @@ defmodule Lemieux.TUI.LinksOpenTest do
   test "a link through a linked directory and .. is followed where it lands", %{tmp_dir: dir} do
     elsewhere = Path.join(dir, "elsewhere")
     File.mkdir_p!(Path.join(elsewhere, "inner"))
-    file(elsewhere, "run.command", "echo hi\n")
+    file!(elsewhere, "run.command", "echo hi\n")
     File.ln_s!("run.command", Path.join(elsewhere, "a.md"))
 
-    repo = Path.join(dir, "repo")
-    File.mkdir_p!(repo)
+    repo = LemieuxTest.Paths.directory!(dir, "repo")
+
     File.ln_s!(Path.join(elsewhere, "inner"), Path.join(repo, "d"))
     # Read as text, `d/../a.md` is this harmless `repo/a.md`; the kernel goes
     # up from `elsewhere/inner` and reaches the link to `run.command`.
-    file(repo, "a.md", "decoy\n")
+    file!(repo, "a.md", "decoy\n")
     notes = Path.join(repo, "notes.md")
     File.ln_s!("d/../a.md", notes)
 
@@ -86,15 +82,15 @@ defmodule Lemieux.TUI.LinksOpenTest do
   end
 
   test "on Linux a #! script is shown in its folder, whatever its name", %{tmp_dir: dir} do
-    script = file(dir, "deploy", "#!/bin/sh\nrm -rf build\n")
+    script = file!(dir, "deploy", "#!/bin/sh\nrm -rf build\n")
 
     assert Links.opener_command(script, @linux) == {"xdg-open", [dir]}
     assert Links.opener_command(script, @mac) == {"open", ["-t", script]}
   end
 
   test "text opens in a text editor, whatever its association", %{tmp_dir: dir} do
-    notes = file(dir, "notes.txt", "plain text, with ünïcode\n")
-    script = file(dir, "tool.py", "print('hi')\n")
+    notes = file!(dir, "notes.txt", "plain text, with ünïcode\n")
+    script = file!(dir, "tool.py", "print('hi')\n")
 
     assert Links.opener_command(notes, @mac) == {"open", ["-t", notes]}
     assert Links.opener_command(script, @mac) == {"open", ["-t", script]}
@@ -109,13 +105,13 @@ defmodule Lemieux.TUI.LinksOpenTest do
     tmp_dir: dir
   } do
     for name <- ~w(tool.py page.html app.js) do
-      path = file(dir, name, "text\n")
+      path = file!(dir, name, "text\n")
       assert Links.opener_command(path, @linux) == {"xdg-open", [dir]}
     end
   end
 
   test "anything that is not text is shown in its folder", %{tmp_dir: dir} do
-    image = file(dir, "chart.png", <<137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13>>)
+    image = file!(dir, "chart.png", <<137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13>>)
 
     assert Links.opener_command(image, @mac) == {"open", ["-R", image]}
 

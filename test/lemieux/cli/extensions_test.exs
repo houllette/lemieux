@@ -9,6 +9,7 @@ defmodule Lemieux.CLI.ExtensionsTest do
   alias Lemieux.Providers.ReqLLM, as: Adapter
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store.JSONL
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
@@ -190,9 +191,8 @@ defmodule Lemieux.CLI.ExtensionsTest do
     end
 
     test "a script extension is compiled and applied", %{tmp_dir: tmp_dir} do
-      directory = Path.join(tmp_dir, "scripted")
       module = unique_module("Script")
-      File.mkdir_p!(directory)
+      directory = Paths.directory!(tmp_dir, "scripted")
       File.write!(Path.join(directory, "extension.exs"), source(module))
       write_manifest(directory, %{"module" => inspect(module), "script" => "extension.exs"})
 
@@ -406,10 +406,9 @@ defmodule Lemieux.CLI.ExtensionsTest do
     test "listing identifies broken manifests without executing their code", %{tmp_dir: root} do
       a = Path.join(root, "a")
       b = Path.join(root, "b")
-      c = Path.join(root, "c")
       write_manifest(a, %{"module" => "A", "ebin" => ["ebin"], "versions" => nil})
       write_manifest(b, %{"module" => 42, "name" => nil})
-      File.mkdir_p!(c)
+      c = Paths.directory!(root, "c")
       File.write!(Path.join(c, "extension.json"), "[")
 
       assert [
@@ -468,8 +467,7 @@ defmodule Lemieux.CLI.ExtensionsTest do
       root = Path.join(tmp_dir, "extensions")
       module = ebin_extension(Path.join(root, "audit"))
 
-      config = Path.join(tmp_dir, "config.json")
-      File.write!(config, ~s({"version":1,"extensions":["audit"]}))
+      config = Paths.file!(tmp_dir, "config.json", ~s({"version":1,"extensions":["audit"]}))
 
       assert {:ok, prepared} = prepare(["--config", config], tmp_dir, extensions_dir: root)
 
@@ -482,8 +480,7 @@ defmodule Lemieux.CLI.ExtensionsTest do
       configured = ebin_extension(Path.join(root, "configured"), %{"name" => "configured"})
       typed = ebin_extension(Path.join(root, "typed"), %{"name" => "typed"})
 
-      config = Path.join(tmp_dir, "config.json")
-      File.write!(config, ~s({"version":1,"extensions":["configured"]}))
+      config = Paths.file!(tmp_dir, "config.json", ~s({"version":1,"extensions":["configured"]}))
 
       assert {:ok, prepared} =
                prepare(["--config", config, "--extension", "typed"], tmp_dir,
@@ -517,8 +514,7 @@ defmodule Lemieux.CLI.ExtensionsTest do
       root = Path.join(tmp_dir, "extensions")
       module = ebin_extension(Path.join(root, "audit"))
 
-      config = Path.join(tmp_dir, "config.json")
-      File.write!(config, ~s({"version":1,"extensions":["audit"]}))
+      config = Paths.file!(tmp_dir, "config.json", ~s({"version":1,"extensions":["audit"]}))
 
       assert {:ok, prepared} =
                prepare(
@@ -722,8 +718,8 @@ defmodule Lemieux.CLI.ExtensionsTest do
     test "a script that does not compile, in a sentence rather than a stack trace", %{
       tmp_dir: tmp_dir
     } do
-      directory = Path.join(tmp_dir, "broken")
-      File.mkdir_p!(directory)
+      directory = Paths.directory!(tmp_dir, "broken")
+
       File.write!(Path.join(directory, "extension.exs"), "defmodule Broken do\n  def apply(")
       write_manifest(directory, %{"module" => "Broken", "script" => "extension.exs"})
 
@@ -774,9 +770,8 @@ defmodule Lemieux.CLI.ExtensionsTest do
     end
 
     test "loads a script once per VM rather than redefining its module", %{tmp_dir: tmp_dir} do
-      directory = Path.join(tmp_dir, "scripted")
       module = unique_module("Once")
-      File.mkdir_p!(directory)
+      directory = Paths.directory!(tmp_dir, "scripted")
       File.write!(Path.join(directory, "extension.exs"), source(module))
       write_manifest(directory, %{"module" => inspect(module), "script" => "extension.exs"})
 
@@ -849,8 +844,7 @@ defmodule Lemieux.CLI.ExtensionsTest do
       assert {:ok, loaded} = Extensions.load(tmp_dir)
       assert elem(loaded.spec, 1) == [config: %{"api_key" => marker}]
 
-      supervisor = :"lemieux_private_extension_#{System.unique_integer([:positive])}"
-      start_supervised!({Lemieux.Supervisor, name: supervisor})
+      supervisor = LemieuxTest.SessionFixtures.new_runtime()
       provider = Scripted.new([Scripted.complete("done")])
       assert {:ok, session} = Runtime.start(prepared, supervisor: supervisor, provider: provider)
       id = Lemieux.Session.id(session)

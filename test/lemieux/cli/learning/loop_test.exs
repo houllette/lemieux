@@ -9,6 +9,7 @@ defmodule Lemieux.CLI.Learning.LoopTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
+  alias LemieuxTest.Paths
   @moduletag :tmp_dir
 
   defmodule Withhold do
@@ -25,8 +26,7 @@ defmodule Lemieux.CLI.Learning.LoopTest do
   end
 
   setup %{tmp_dir: dir} do
-    cwd = Path.join(dir, "workspace")
-    File.mkdir_p!(Path.join(cwd, ".git"))
+    cwd = Paths.git_root!(dir, "workspace")
     File.write!(Path.join(cwd, "value"), "broken")
     File.write!(Path.join(cwd, "Makefile"), "test:\n\t@test \"$$(cat value)\" = fixed\n")
 
@@ -44,8 +44,8 @@ defmodule Lemieux.CLI.Learning.LoopTest do
     # within the supported budget under concurrent tests on a busy machine.
     options = %{options | config: %Config{settings: %{"capture" => %{"timeout_ms" => 2_000}}}}
     options = put_in(options.host.state_dir, Path.join(dir, "personal"))
-    supervisor = :"learning_loop_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+
+    supervisor = LemieuxTest.SessionFixtures.new_runtime()
     host = [cwd: cwd, supervisor: supervisor, store: JSONL.new(Path.join(dir, "sessions"))]
     %{options: options, host: host, cwd: cwd}
   end
@@ -356,9 +356,14 @@ defmodule Lemieux.CLI.Learning.LoopTest do
     assert {:ok, before_forget} = Loop.inspect(home, ctx.cwd)
     assert before_forget["retained"] > 0
     root = before_forget["evidence_directory"]
-    audit = Path.join(root, "refinement/held/usage.json")
-    File.mkdir_p!(Path.dirname(audit))
-    File.write!(audit, ~s({"state":"unknown","allocated_slots":48}))
+
+    audit =
+      Paths.write(
+        root,
+        "refinement/held/usage.json",
+        ~s({"state":"unknown","allocated_slots":48})
+      )
+
     transcripts = Path.join(ctx.tmp_dir, "sessions")
     history = Map.new(Path.wildcard(Path.join(transcripts, "*.jsonl")), &{&1, File.read!(&1)})
     assert map_size(history) > 0
@@ -430,8 +435,7 @@ defmodule Lemieux.CLI.Learning.LoopTest do
     home = ctx.options.host.state_dir
     assert :ok = Loop.set_enabled(home, ctx.cwd, false)
     assert {:ok, info} = Loop.inspect(home, ctx.cwd)
-    evidence = Path.join(info["evidence_directory"], "evidence")
-    File.mkdir_p!(evidence)
+    evidence = Paths.directory!(info["evidence_directory"], "evidence")
     for n <- 1..1000, do: File.write!(Path.join(evidence, "quota-#{n}.json"), "")
 
     assert {:ok, full} = Loop.inspect(home, ctx.cwd)

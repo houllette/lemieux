@@ -16,7 +16,6 @@ defmodule Lemieux.Subagent.ProgressTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
   alias Lemieux.Subagent
   alias Lemieux.Subagent.Definition
   alias Lemieux.Subagent.Delegate
@@ -26,32 +25,10 @@ defmodule Lemieux.Subagent.ProgressTest do
 
   @moduletag :tmp_dir
 
-  setup context do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    store = JSONL.new(context.tmp_dir)
+  setup {LemieuxTest.SessionFixtures, :parent_setup}
 
-    parent_provider =
-      Scripted.new([[{:text_delta, "parent"}, {:done, :stop}]], estimated_cost_usd: 0.01)
-
-    {:ok, parent} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: parent_provider,
-        store: store,
-        model: "test:parent",
-        tools: [],
-        cwd: context.tmp_dir,
-        subscriber: self()
-      )
-
-    %{
-      runtime: runtime,
-      store: store,
-      parent: parent,
-      parent_id: Session.id(parent),
-      clock: Manual.new()
-    }
+  setup %{parent: parent} do
+    %{parent_id: Session.id(parent), clock: Manual.new()}
   end
 
   describe "a check that finds the child working" do

@@ -186,8 +186,8 @@ defmodule Lemieux.Benchmark.CLITest do
   end
 
   defp fixture_suite(root, opts \\ []) do
-    repo = Path.join(root, "repo")
-    File.mkdir_p!(repo)
+    repo = LemieuxTest.Paths.directory!(root, "repo")
+
     File.write!(Path.join(repo, "input.txt"), "broken\n")
 
     suite = Path.join(root, "suite.json")

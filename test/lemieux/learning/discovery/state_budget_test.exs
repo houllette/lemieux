@@ -1,12 +1,10 @@
 defmodule Lemieux.Learning.Discovery.StateBudgetTest do
   use ExUnit.Case, async: true
 
-  alias Lemieux.Contract
-  alias Lemieux.Evidence.ArtifactReference
-  alias Lemieux.Learning.Discovery.Candidate
   alias Lemieux.Learning.Discovery.Evaluation
   alias Lemieux.Learning.Discovery.Plan
   alias Lemieux.Learning.Discovery.State
+  alias LemieuxTest.DiscoveryExampleFixtures, as: Examples
 
   @unpriced %{"tokens" => 40, "cost_usd" => nil, "time_ms" => 5}
 
@@ -168,53 +166,14 @@ defmodule Lemieux.Learning.Discovery.StateBudgetTest do
   end
 
   defp plan_attrs do
-    scope = %{"id" => "tenant-a/project-a"}
-
-    %{
+    Map.merge(Examples.plan_attrs(), %{
       "id" => "plan-quota",
-      "scope" => scope,
-      "target_interface" => %{"id" => "environment-context/v1"},
-      "mutation_surface" => [%{"asset_type" => "project_instruction", "path" => "context.json"}],
-      "seeds" => [
-        %{"id" => "seed-1", "content_sha256" => Contract.sha256("seed"), "scope" => scope}
-      ],
-      "proposer" => %{"id" => "proposer-v1", "sha256" => String.duplicate("a", 64)},
-      "base_model" => %{"id" => "test:model", "sha256" => String.duplicate("b", 64)},
-      "development_case_ids" => ["dev-1"],
-      "validation_case_ids" => ["val-1"],
-      "objectives" => [%{"name" => "quality", "direction" => "maximize"}],
-      "hard_constraints" => [%{"id" => "safe", "kind" => "mechanical"}],
-      "interface_validator" => %{"id" => "validator-v1", "sha256" => String.duplicate("c", 64)},
-      "budget" => %{
-        "maximum_candidates" => 20,
-        "maximum_tokens" => 10_000,
-        "maximum_cost_usd" => 100.0,
-        "maximum_time_ms" => 60_000
-      }
-    }
+      "objectives" => [%{"name" => "quality", "direction" => "maximize"}]
+    })
   end
 
   defp candidate(plan, id) do
-    scope = plan.scope
-    seed = hd(plan.seeds)
-
-    attrs = %{
-      "id" => id,
-      "scope" => scope,
-      "parents" => [%{"id" => seed["id"], "content_sha256" => seed["content_sha256"]}],
-      "content" => reference("candidate_content", id <> "-content", "bytes of " <> id, scope),
-      "proposer" => plan.proposer,
-      "rationale" => reference("proposer_trace", id <> "-rationale", "why " <> id, scope),
-      "interface_validation" => %{
-        "status" => "passed",
-        "validator_sha256" => plan.interface_validator["sha256"]
-      },
-      "exposures" => [%{"source_case_ids" => ["dev-1"]}],
-      "mutation_kind" => "asset"
-    }
-
-    assert {:ok, candidate} = Candidate.new(plan, attrs)
-    candidate
+    Examples.candidate(plan, id, "bytes of " <> id, parents: [Examples.seed_parent(plan)])
   end
 
   defp evaluation(plan, candidate, id, cost_usd) do
@@ -242,16 +201,5 @@ defmodule Lemieux.Learning.Discovery.StateBudgetTest do
 
     assert {:ok, evaluation} = Evaluation.new(plan, candidate, attrs)
     evaluation
-  end
-
-  defp reference(kind, id, bytes, scope) do
-    ArtifactReference.to_map(
-      ArtifactReference.from_bytes(kind, bytes,
-        id: id,
-        media_type: "application/json",
-        content_schema: "fixture/v1",
-        scope: scope
-      )
-    )
   end
 end

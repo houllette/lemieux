@@ -1,6 +1,8 @@
 defmodule Lemieux.CLI.ConfigTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.Paths, only: [file!: 3, write_config: 2]
+
   alias Lemieux.CLI.CodexProvider
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Options
@@ -122,9 +124,7 @@ defmodule Lemieux.CLI.ConfigTest do
   # capture off and the schema rejected the whole file as an unknown field,
   # which is worse than the setting not existing.
   test "the mouse setting is a known boolean, and the flag still beats it", %{tmp_dir: dir} do
-    path = Path.join(dir, "config.json")
-
-    File.write!(path, ~s({"version":1,"mouse":false}))
+    path = file!(dir, "config.json", ~s({"version":1,"mouse":false}))
     assert {:ok, %{host: %{mouse: false}}} = Options.parse(["--config", path])
     assert {:ok, %{host: %{mouse: true}}} = Options.parse(["--config", path, "--mouse"])
   end
@@ -217,8 +217,12 @@ defmodule Lemieux.CLI.ConfigTest do
   end
 
   test "provider models are scoped and validated", %{tmp_dir: dir} do
-    path = Path.join(dir, "config.json")
-    File.write!(path, ~s({"providers":{"openai":{"model":"openai:gpt-6-sol"}}}))
+    path =
+      file!(
+        dir,
+        "config.json",
+        ~s({"providers":{"openai":{"model":"openai:gpt-6-sol"}}})
+      )
 
     assert {:ok, config} = Config.load(path)
     assert Config.preferred_models(config) == %{"openai" => "openai:gpt-6-sol"}
@@ -824,9 +828,7 @@ defmodule Lemieux.CLI.ConfigTest do
   end
 
   test "the theme setting names a palette the screen has, and nothing else", %{tmp_dir: dir} do
-    path = Path.join(dir, "config.json")
-
-    File.write!(path, ~s({"version":1,"theme":"light"}))
+    path = file!(dir, "config.json", ~s({"version":1,"theme":"light"}))
     assert {:ok, options} = Options.parse(["--config", path])
     assert Config.get(options.config, "theme") == "light"
 
@@ -902,10 +904,9 @@ defmodule Lemieux.CLI.ConfigTest do
   # configured leaves the field unset, which the screen reads as its own table.
   test "keys reaches the harness through the runtime, and every bad key or action is named",
        %{tmp_dir: dir} do
-    path = Path.join(dir, "config.json")
     store = JSONL.new(dir)
 
-    File.write!(path, ~s({"version":1}))
+    path = file!(dir, "config.json", ~s({"version":1}))
     assert {:ok, options} = Options.parse(["--config", path])
     assert {:ok, prepared} = Runtime.prepare(options, provider: Scripted.new([]), store: store)
     assert prepared.harness.keys == nil
@@ -942,9 +943,13 @@ defmodule Lemieux.CLI.ConfigTest do
   # root when the runtime loads them. A path or a module in the list is
   # refused here so the file cannot be edited into pointing at code.
   test "extensions is a list of names, never paths or modules", %{tmp_dir: dir} do
-    path = Path.join(dir, "config.json")
+    path =
+      file!(
+        dir,
+        "config.json",
+        ~s({"version":1,"extensions":["audit","review-2"]})
+      )
 
-    File.write!(path, ~s({"version":1,"extensions":["audit","review-2"]}))
     assert {:ok, options} = Options.parse(["--config", path])
     assert options.extensions == [name: "audit", name: "review-2"]
 
@@ -968,9 +973,13 @@ defmodule Lemieux.CLI.ConfigTest do
   # when it is wrong is a setting nobody can debug.
   test "the processing labels are a list of short strings, and reach the screen",
        %{tmp_dir: dir} do
-    path = Path.join(dir, "config.json")
+    path =
+      file!(
+        dir,
+        "config.json",
+        ~s({"version":1,"processing":["Forechecking","Deking"]})
+      )
 
-    File.write!(path, ~s({"version":1,"processing":["Forechecking","Deking"]}))
     assert {:ok, options} = Options.parse(["--config", path])
 
     assert {:ok, prepared} =
@@ -995,9 +1004,7 @@ defmodule Lemieux.CLI.ConfigTest do
   # config or the flag says otherwise, and `false` rather than `nil` so that
   # "said no" stays distinguishable from "said nothing".
   test "the project MCP setting is a known boolean, and the flag still beats it", %{tmp_dir: dir} do
-    path = Path.join(dir, "config.json")
-
-    File.write!(path, ~s({"version":1,"project_mcp":false}))
+    path = file!(dir, "config.json", ~s({"version":1,"project_mcp":false}))
     assert {:ok, %{mcp_config: false}} = Options.parse(["--config", path])
     assert {:ok, %{mcp_config: nil}} = Options.parse(["--config", path, "--project-mcp"])
 
@@ -1243,8 +1250,8 @@ defmodule Lemieux.CLI.ConfigTest do
 
   test "a default file that cannot be created falls back to defaults with a warning",
        %{tmp_dir: dir} do
-    locked = Path.join(dir, "locked")
-    File.mkdir_p!(locked)
+    locked = LemieuxTest.Paths.directory!(dir, "locked")
+
     File.chmod!(locked, 0o500)
     on_exit(fn -> File.chmod(locked, 0o700) end)
 
@@ -1444,12 +1451,5 @@ defmodule Lemieux.CLI.ConfigTest do
         ] do
       assert {:error, _reason} = Config.load(write_config(dir, settings)), inspect(settings)
     end
-  end
-
-  defp write_config(dir, content) do
-    path = Path.join(dir, "config.json")
-    File.write!(path, JSON.encode!(content))
-    File.chmod!(path, 0o600)
-    path
   end
 end

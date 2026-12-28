@@ -112,9 +112,7 @@ defmodule CheckLinksTest do
 
   defp repository(root, files) do
     for {name, bytes} <- files do
-      path = Path.join(root, name)
-      File.mkdir_p!(Path.dirname(path))
-      File.write!(path, bytes)
+      LemieuxTest.Paths.write(root, name, bytes)
     end
 
     {_, 0} = System.cmd("git", ["-c", "init.templateDir=", "init", "-q", root])

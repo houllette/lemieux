@@ -6,9 +6,8 @@ defmodule Lemieux.CLI.Learning.WorkspaceEvidenceTest do
   test "retains actual changed bytes and deletions rather than inferring shell effects", %{
     tmp_dir: root
   } do
-    source = Path.join(root, "source")
     workspace = Path.join(root, "workspace")
-    File.mkdir_p!(source)
+    source = LemieuxTest.Paths.directory!(root, "source")
     File.write!(Path.join(source, "old.txt"), "old")
     {:ok, _} = File.cp_r(source, workspace)
     File.rm!(Path.join(workspace, "old.txt"))

@@ -17,7 +17,9 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
   alias Lemieux.Extensions.EnvironmentContext
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Session
+  alias LemieuxTest.Paths
+  alias LemieuxTest.SessionFixtures
+
   alias Lemieux.Store.JSONL
   alias Lemieux.Tools
 
@@ -203,8 +205,8 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
        context do
     %{work: work, store: checkpoints, traps: traps, tmp_dir: tmp_dir} = context
     arm!(context)
-    runtime = :"lemieux_hostile_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+
+    runtime = SessionFixtures.new_runtime()
 
     {:ok, harness} =
       Harness.assemble(Harness.new(tools: [Tools.Bash]), [
@@ -228,8 +230,8 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
         cwd: work
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "change it")
+    id = SessionFixtures.begin_turn(session, "change it")
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}, 10_000
     assert read(work, "plain.md") == "plain by bash\n"
 
@@ -440,8 +442,7 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     assert state.block =~ "no uncommitted changes when the session started"
     refute state.block =~ "ambiguous"
 
-    runtime = :"lemieux_hostile_a2a_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = SessionFixtures.new_runtime()
 
     server =
       start_supervised!(
@@ -521,10 +522,8 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     work: work,
     traps: traps
   } do
-    excludes = Path.join(traps, "secret.ignore")
-    attrs = Path.join(traps, "secret.attributes")
-    File.write!(excludes, "*.md\n")
-    File.write!(attrs, "* filter=evil\n")
+    excludes = Paths.file!(traps, "secret.ignore", "*.md\n")
+    attrs = Paths.file!(traps, "secret.attributes", "* filter=evil\n")
 
     git(work, ["config", "core.excludesfile", excludes])
     git(work, ["config", "core.attributesfile", attrs])
@@ -542,8 +541,7 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     work: work,
     traps: traps
   } do
-    decoy = Path.join(traps, "decoy")
-    File.write!(decoy, "ref: refs/heads/main\n")
+    decoy = Paths.file!(traps, "decoy", "ref: refs/heads/main\n")
 
     index = Path.join(work, ".git/index")
     original_index = File.read!(index)

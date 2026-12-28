@@ -30,9 +30,8 @@ defmodule Lemieux.Benchmark.Corpus.CohortTest do
     :ok = Store.append(ctx.store, revised)
     decisions = [reject(one), reject(two)]
     registration = Path.join(ctx.tmp_dir, "start.json")
-    ledger = Path.join(ctx.tmp_dir, "decisions.json")
     File.write!(registration, JSON.encode!(%{"start" => DateTime.to_iso8601(@start)}))
-    File.write!(ledger, JSON.encode!(decisions))
+    ledger = LemieuxTest.Paths.file!(ctx.tmp_dir, "decisions.json", JSON.encode!(decisions))
 
     bytes =
       capture_io(fn ->
@@ -225,8 +224,7 @@ defmodule Lemieux.Benchmark.Corpus.CohortTest do
   end
 
   defp promote(ctx, item, value \\ nil) do
-    source = Path.join(ctx.tmp_dir, item.id)
-    File.mkdir!(source)
+    source = LemieuxTest.Paths.new_directory!(ctx.tmp_dir, item.id)
     File.write!(Path.join(source, "value"), value || item.id)
     ref = source <> "-fixed"
     File.mkdir!(ref)

@@ -417,8 +417,7 @@ defmodule Lemieux.MCP.AuthTest do
 
   describe "while nobody is at a browser yet" do
     setup context do
-      runtime = :"lemieux_mcp_auth_#{System.unique_integer([:positive])}"
-      start_supervised!({Lemieux.Supervisor, name: runtime})
+      runtime = LemieuxTest.SessionFixtures.new_runtime()
       Map.put(context, :runtime, runtime)
     end
 
@@ -685,9 +684,7 @@ defmodule Lemieux.MCP.AuthTest do
 
     test "terminal interactive add completes OAuth and retains saved global config", context do
       serve("oauth", context.port)
-      config = Path.join(context.tmp_dir, "config.json")
-      File.write!(config, ~s({"version":1}))
-      File.chmod!(config, 0o600)
+      config = LemieuxTest.Paths.private_file!(context.tmp_dir, "config.json", ~s({"version":1}))
 
       output =
         ExUnit.CaptureIO.capture_io(fn ->

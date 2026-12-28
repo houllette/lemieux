@@ -9,17 +9,16 @@ defmodule Lemieux.NativeWatchPolicyTest do
   alias Lemieux.Store.Memory
   alias Lemieux.Tool.Descriptor
   alias Lemieux.Tools.Bash
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
   test "a background command requiring approval cannot start before that approval", %{
     tmp_dir: dir
   } do
-    runtime = :"native_watch_approval_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = SessionFixtures.new_runtime()
 
-    config = Path.join(dir, "config.json")
-    File.write!(config, JSON.encode!(%{"verify" => false}))
+    config = LemieuxTest.Paths.file!(dir, "config.json", JSON.encode!(%{"verify" => false}))
 
     {:ok, options} =
       Options.parse(["--config", config, "--bare", "--no-delegate", "--no-sandbox"])
@@ -59,8 +58,8 @@ defmodule Lemieux.NativeWatchPolicyTest do
         tools: [tool]
       )
 
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, "Run the analysis.")
+    id = SessionFixtures.begin_turn(session, "Run the analysis.")
+
     assert_receive {:lemieux, ^id, {:tool_approval, %{id: "start"}}}
     assert Lemieux.Background.list(runtime, id) == []
     refute_receive {:command_started, _}, 20
@@ -116,8 +115,7 @@ defmodule Lemieux.NativeWatchPolicyTest do
   end
 
   test "automatic completion preserves the existing turn allowance", %{tmp_dir: dir} do
-    runtime = :"native_watch_budget_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = SessionFixtures.new_runtime()
     {:ok, options} = Options.parse(["--config", "none", "--bare", "--no-delegate"])
 
     provider =

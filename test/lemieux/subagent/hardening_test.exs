@@ -4,7 +4,6 @@ defmodule Lemieux.Subagent.HardeningTest do
   alias Lemieux.Clock.Manual
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
   alias Lemieux.Subagent
   alias Lemieux.Subagent.Admission
   alias Lemieux.Subagent.Definition
@@ -21,26 +20,7 @@ defmodule Lemieux.Subagent.HardeningTest do
 
   @moduletag :tmp_dir
 
-  setup context do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    store = JSONL.new(context.tmp_dir)
-
-    parent_provider = Scripted.new([Scripted.complete("parent")], estimated_cost_usd: 0.01)
-
-    {:ok, parent} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: parent_provider,
-        store: store,
-        model: "test:parent",
-        tools: [],
-        cwd: context.tmp_dir,
-        subscriber: self()
-      )
-
-    %{runtime: runtime, store: store, parent: parent}
-  end
+  setup {LemieuxTest.SessionFixtures, :parent_setup}
 
   describe "cancellation" do
     test "carries the caller's reason into the child's own envelope", context do

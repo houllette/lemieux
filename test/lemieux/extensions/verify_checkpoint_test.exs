@@ -11,7 +11,7 @@ defmodule Lemieux.Extensions.VerifyCheckpointTest do
   alias Lemieux.Extensions.Verify
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Session
+
   alias Lemieux.Store.JSONL
   alias Lemieux.Tools
 
@@ -76,8 +76,8 @@ defmodule Lemieux.Extensions.VerifyCheckpointTest do
         cwd: ctx.work
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "write the notes")
+    id = LemieuxTest.SessionFixtures.begin_turn(session, "write the notes")
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     assert {:ok, %{last: %{"status" => "passed"}}} = Verify.status(session)
     id

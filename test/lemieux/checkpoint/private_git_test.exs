@@ -110,8 +110,7 @@ defmodule Lemieux.Checkpoint.PrivateGitTest do
     put(ctx.work, "tracked.txt", "v0\n")
     commit_all(ctx.work)
     put(ctx.work, ".git/info/exclude", "local.log\n")
-    repo_local = Path.join(ctx.tmp_dir, "repo-local-ignore")
-    File.write!(repo_local, "*.swp\n")
+    repo_local = LemieuxTest.Paths.file!(ctx.tmp_dir, "repo-local-ignore", "*.swp\n")
     git(ctx.work, ["config", "core.excludesFile", repo_local])
 
     {:ok, report} =
@@ -156,8 +155,7 @@ defmodule Lemieux.Checkpoint.PrivateGitTest do
   # startup status of a `--depth 1` clone with a commit of its own read "not
   # a repository".
   test "a shallow clone's status, a commit ahead of its upstream", ctx do
-    upstream = Path.join(ctx.tmp_dir, "upstream")
-    File.mkdir_p!(upstream)
+    upstream = LemieuxTest.Paths.directory!(ctx.tmp_dir, "upstream")
     git(upstream, ["init", "-q"])
 
     for version <- 1..3 do

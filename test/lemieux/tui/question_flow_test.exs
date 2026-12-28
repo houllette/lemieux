@@ -10,7 +10,7 @@ defmodule Lemieux.TUI.QuestionFlowTest do
   alias ExRatatui.Widgets.Tabs
   alias Lemieux.Entry
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Session
+
   alias Lemieux.Store.JSONL
   alias Lemieux.Tools.AskUser
   alias Lemieux.TUI
@@ -821,8 +821,8 @@ defmodule Lemieux.TUI.QuestionFlowTest do
         tools: [AskUser]
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "Ask me")
+    id = LemieuxTest.SessionFixtures.begin_turn(session, "Ask me")
+
     assert_receive {:lemieux, ^id, {:question, payload}}
     assert payload.call_id == "ask-3"
     assert length(Scripted.requests(provider)) == 1

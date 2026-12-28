@@ -6,6 +6,7 @@ defmodule Lemieux.Environment.SandboxTest do
   alias Lemieux.Environment.Sandbox
   alias Lemieux.Environment.Sandbox.Bubblewrap
   alias Lemieux.Environment.Sandbox.Seatbelt
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
@@ -155,10 +156,8 @@ defmodule Lemieux.Environment.SandboxTest do
   describe "the bubblewrap command line" do
     test "binds the root read-only, the roots read-write, hides credentials and unshares the net",
          %{tmp_dir: tmp_dir} do
-      hidden_dir = Path.join(tmp_dir, ".ssh")
-      hidden_file = Path.join(tmp_dir, ".netrc")
-      File.mkdir_p!(hidden_dir)
-      File.write!(hidden_file, "")
+      hidden_dir = Paths.directory!(tmp_dir, ".ssh")
+      hidden_file = Paths.file!(tmp_dir, ".netrc", "")
 
       sandbox = sandbox(:bubblewrap, writable: ["/tmp"], hidden: [hidden_dir, hidden_file])
       arguments = Bubblewrap.arguments(sandbox, "/work", "make test")
@@ -213,10 +212,8 @@ defmodule Lemieux.Environment.SandboxTest do
     test "deep symlink chains and cycles fail closed instead of bypassing hidden paths", %{
       tmp_dir: tmp_dir
     } do
-      secret = Path.join(tmp_dir, "secret.txt")
-      secret_dir = Path.join(tmp_dir, "secret_dir")
-      File.write!(secret, "top-secret")
-      File.mkdir_p!(secret_dir)
+      secret = Paths.file!(tmp_dir, "secret.txt", "top-secret")
+      secret_dir = Paths.directory!(tmp_dir, "secret_dir")
 
       File.ln_s!("secret.txt", Path.join(tmp_dir, "link_1"))
       File.ln_s!("secret_dir", Path.join(tmp_dir, "dir_link_1"))
@@ -326,10 +323,8 @@ defmodule Lemieux.Environment.SandboxTest do
     unless @run_bubblewrap?, do: @describetag(skip: "requires Linux bubblewrap")
 
     setup %{tmp_dir: tmp_dir} do
-      work = Path.join(tmp_dir, "work")
-      File.mkdir_p!(work)
-      secret = Path.join(tmp_dir, "secret")
-      File.mkdir_p!(secret)
+      work = Paths.directory!(tmp_dir, "work")
+      secret = Paths.directory!(tmp_dir, "secret")
       File.write!(Path.join(secret, "key"), "s3cret")
 
       %{work: work, secret: secret, started: Sandbox.new(hidden: [secret])}

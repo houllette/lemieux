@@ -4,14 +4,14 @@ defmodule Lemieux.Extensions.MCPTest do
   alias Lemieux.Extensions.MCP
   alias Lemieux.Harness
   alias Lemieux.MCP.Trust
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
   @servers ~s|{"mcpServers": {"tidewave": {"type": "http", "url": "http://localhost:4000/mcp"}}}|
 
   test "appends the servers a named file declares", %{tmp_dir: tmp_dir} do
-    path = Path.join(tmp_dir, "servers.json")
-    File.write!(path, @servers)
+    path = Paths.file!(tmp_dir, "servers.json", @servers)
 
     assert {:ok, harness} = Harness.assemble(Harness.new(), [{MCP, files: [path]}])
 
@@ -35,8 +35,7 @@ defmodule Lemieux.Extensions.MCPTest do
   test "adds the repository's own .mcp.json for a project directory", %{tmp_dir: tmp_dir} do
     File.mkdir_p!(Path.join(tmp_dir, ".git"))
     File.write!(Path.join(tmp_dir, ".mcp.json"), @servers)
-    nested = Path.join(tmp_dir, "lib/deep")
-    File.mkdir_p!(nested)
+    nested = Paths.directory!(tmp_dir, "lib/deep")
 
     assert {:ok, harness} = Harness.assemble(Harness.new(), [{MCP, project: nested}])
 
@@ -75,10 +74,8 @@ defmodule Lemieux.Extensions.MCPTest do
   # cannot start: failing would make an unfamiliar checkout's broken
   # `.mcp.json` a reason lmx will not open at all.
   test "a file that cannot be read is a notice, and the session still starts", %{tmp_dir: tmp_dir} do
-    broken = Path.join(tmp_dir, "broken.json")
-    File.write!(broken, "{not json")
-    good = Path.join(tmp_dir, "good.json")
-    File.write!(good, @servers)
+    broken = Paths.file!(tmp_dir, "broken.json", "{not json")
+    good = Paths.file!(tmp_dir, "good.json", @servers)
 
     assert {:ok, harness} = Harness.assemble(Harness.new(), [{MCP, files: [broken, good]}])
 
@@ -238,8 +235,7 @@ defmodule Lemieux.Extensions.MCPTest do
   test "a plugin's server beside the person's own of the same name: both, under two names", %{
     tmp_dir: tmp_dir
   } do
-    plugin = Path.join(tmp_dir, "tools")
-    File.mkdir_p!(plugin)
+    plugin = Paths.directory!(tmp_dir, "tools")
 
     File.write!(
       Path.join(plugin, ".mcp.json"),

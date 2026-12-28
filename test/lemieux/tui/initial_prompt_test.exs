@@ -134,8 +134,7 @@ defmodule Lemieux.TUI.InitialPromptTest do
     @describetag :tmp_dir
 
     defp repository(dir) do
-      repo = Path.join(dir, "repo")
-      File.mkdir_p!(Path.join(repo, ".git"))
+      repo = LemieuxTest.Paths.git_root!(dir, "repo")
 
       File.write!(
         Path.join(repo, ".mcp.json"),
@@ -196,8 +195,7 @@ defmodule Lemieux.TUI.InitialPromptTest do
     end
 
     test "with nothing to ask about, it waits only for the check", %{tmp_dir: dir} do
-      empty = Path.join(dir, "empty")
-      File.mkdir_p!(Path.join(empty, ".git"))
+      empty = LemieuxTest.Paths.git_root!(dir, "empty")
       screen = starting_with_status([mcp_trust: %{store: dir, cwd: empty}], "hello")
 
       up(screen)

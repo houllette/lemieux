@@ -36,9 +36,8 @@ defmodule Lemieux.MCP.ClientFailuresTest do
     do: [rpc_error("server/discover", "method not found", %{}, -32_601), initialization(reply)]
 
   defp start(dir, script) do
-    path = Path.join(dir, "script.json")
     journal = Path.join(dir, "requests.jsonl")
-    File.write!(path, JSON.encode!(script))
+    path = LemieuxTest.Paths.file!(dir, "script.json", JSON.encode!(script))
 
     client =
       start_supervised!(

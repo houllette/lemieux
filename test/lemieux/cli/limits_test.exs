@@ -91,9 +91,7 @@ defmodule Lemieux.CLI.LimitsTest do
     assert {:ok, %{stop_reason: :stop}} = Lemieux.Testing.prompt(allowed, "use one request")
     GenServer.stop(allowed)
 
-    path = Path.join(dir, "config.json")
-    File.write!(path, ~s({"max_total_cost_usd":2}))
-    File.chmod!(path, 0o600)
+    path = LemieuxTest.Paths.private_file!(dir, "config.json", ~s({"max_total_cost_usd":2}))
     {:ok, configured} = Options.parse(["--config", path, "--no-delegate", "--resume", id])
     {:ok, prepared} = Runtime.prepare(configured, host)
     assert Map.new(prepared.harness.job_limits) == %{max_requests: 1, max_cost_usd: 2}

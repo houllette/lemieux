@@ -43,7 +43,6 @@ defmodule Lemieux.Subagent.LifecycleTest do
 
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
   alias Lemieux.Subagent
   alias Lemieux.Subagent.Admission
   alias Lemieux.Subagent.Definition
@@ -64,13 +63,7 @@ defmodule Lemieux.Subagent.LifecycleTest do
   # What the controller does while they run.
   @actions [:none, :cancel_group, :cancel_child, :steer, :duplicate_finish, :parent_cancel]
 
-  setup context do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    store = JSONL.new(context.tmp_dir)
-
-    %{runtime: runtime, store: store}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   # Two behaviours per group is enough to produce an ordering: one child that
   # settles and one that does something else, in both orders.

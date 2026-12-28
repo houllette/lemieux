@@ -17,6 +17,7 @@ defmodule Lemieux.EmbeddingTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Request
   alias Lemieux.Session
+  alias LemieuxTest.SessionFixtures
 
   # A host's own store: an Agent standing in for the database an embedder
   # would use, implementing the same three callbacks `Lemieux.Store.JSONL`
@@ -67,8 +68,7 @@ defmodule Lemieux.EmbeddingTest do
   end
 
   setup do
-    runtime = :"lemieux_embedding_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = SessionFixtures.new_runtime()
 
     %{runtime: runtime, store: MemoryStore.new()}
   end
@@ -122,9 +122,8 @@ defmodule Lemieux.EmbeddingTest do
 
     test "the store it supplied is the only one written to", context do
       {session, _provider} = start(context, [[{:done, :stop}]])
-      id = Session.id(session)
+      id = SessionFixtures.begin_turn(session, "hello")
 
-      :ok = Session.prompt(session, "hello")
       assert_receive {:lemieux, ^id, {:finished, _reason}}
 
       assert {:ok, [^id]} = Lemieux.Store.list_sessions(context.store)
@@ -164,8 +163,7 @@ defmodule Lemieux.EmbeddingTest do
           hooks: [before_tool_call: fn _call, _context -> :pending end]
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "ship it")
+      id = SessionFixtures.begin_turn(session, "ship it")
 
       assert_receive {:lemieux, ^id, {:tool_approval, parked}}
       assert parked.name == "deploy"
@@ -187,8 +185,8 @@ defmodule Lemieux.EmbeddingTest do
           ]
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "ship it")
+      id = SessionFixtures.begin_turn(session, "ship it")
+
       assert_receive {:lemieux, ^id, {:finished, _reason}}
 
       assert {:ok, entries} = Lemieux.Store.read(context.store, id)
@@ -201,9 +199,8 @@ defmodule Lemieux.EmbeddingTest do
   describe "what a host gets back" do
     test "a resumed session reads the host's store and continues", context do
       {session, _provider} = start(context, [[{:text_delta, "first"}, {:done, :stop}]])
-      id = Session.id(session)
+      id = SessionFixtures.begin_turn(session, "hello")
 
-      :ok = Session.prompt(session, "hello")
       assert_receive {:lemieux, ^id, {:finished, _reason}}
 
       :ok =
@@ -237,9 +234,8 @@ defmodule Lemieux.EmbeddingTest do
 
     test "a fork of the host's transcript is a new session in the same store", context do
       {session, _provider} = start(context, [[{:text_delta, "first"}, {:done, :stop}]])
-      id = Session.id(session)
+      id = SessionFixtures.begin_turn(session, "hello")
 
-      :ok = Session.prompt(session, "hello")
       assert_receive {:lemieux, ^id, {:finished, _reason}}
 
       assert {:ok, forked} = Lemieux.Transcript.fork(context.store, id)
@@ -259,8 +255,8 @@ defmodule Lemieux.EmbeddingTest do
           ]
         ])
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "hello")
+      id = SessionFixtures.begin_turn(session, "hello")
+
       assert_receive {:lemieux, ^id, {:finished, _reason}}
 
       snapshot = Session.snapshot(session)

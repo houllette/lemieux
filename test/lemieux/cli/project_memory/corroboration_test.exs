@@ -28,8 +28,7 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
   # Perfect cosine for every record, including the wrong ones. This
   # exercises the dispatch contract offline. It measures no model quality.
   setup %{tmp_dir: dir} do
-    runtime = :"lmx_corroboration_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     %{root: dir, runtime: runtime}
   end
 

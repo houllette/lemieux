@@ -1,6 +1,8 @@
 defmodule Lemieux.Extensions.Workspace.SkillTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.Paths, only: [write: 3]
+
   alias Lemieux.Extensions.Workspace.Skill
   alias Lemieux.Extensions.Workspace.SkillTool
 
@@ -246,13 +248,6 @@ defmodule Lemieux.Extensions.Workspace.SkillTest do
   end
 
   defp position(string, match), do: string |> :binary.match(match) |> elem(0)
-
-  defp write(root, relative, contents) do
-    path = Path.join(root, relative)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
-    path
-  end
 
   defp run(tool, arguments, context) do
     SkillTool.run(

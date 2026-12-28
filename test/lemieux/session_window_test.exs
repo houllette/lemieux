@@ -22,33 +22,15 @@ defmodule Lemieux.SessionWindowTest do
   @moduletag :tmp_dir
 
   setup do
-    runtime = :"lemieux_window_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
 
     {:ok, store} = Memory.new()
     %{runtime: runtime, store: store}
   end
 
   defp start_session(context, script, opts \\ []) do
-    provider = Scripted.new(script)
-
-    {:ok, session} =
-      Lemieux.start_session(
-        Keyword.merge(
-          [
-            supervisor: context.runtime,
-            provider: provider,
-            store: context.store,
-            model: "test:model",
-            subscriber: self(),
-            tools: [],
-            cwd: context.tmp_dir
-          ],
-          opts
-        )
-      )
-
-    {session, provider}
+    options = Keyword.put_new(opts, :cwd, context.tmp_dir)
+    LemieuxTest.SessionFixtures.start_compacting(context, script, options)
   end
 
   defp answer(text, input_tokens, extra \\ []) do

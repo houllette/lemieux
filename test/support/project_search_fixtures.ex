@@ -19,8 +19,7 @@ defmodule LemieuxTest.ProjectSearchFixtures do
 
   @spec setup_index(map()) :: map()
   def setup_index(%{tmp_dir: tmp}) do
-    path = Path.join(tmp, "personal.json")
-    File.write!(path, JSON.encode!(settings()))
+    path = LemieuxTest.Paths.file!(tmp, "personal.json", JSON.encode!(settings()))
     {:ok, config} = Config.load(path)
     dir = Path.join(tmp, "workspace")
     {:ok, _} = ProjectMemory.configure(dir, true)

@@ -473,8 +473,7 @@ defmodule Lemieux.CLI.ACPTest do
   end
 
   test "editor reads and writes carry real tool ids and preserve unsaved text", %{tmp_dir: dir} do
-    path = Path.join(dir, "file.txt")
-    File.write!(path, "disk")
+    path = LemieuxTest.Paths.file!(dir, "file.txt", "disk")
 
     {server, _provider, store} =
       connect(

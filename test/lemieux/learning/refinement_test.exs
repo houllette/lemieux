@@ -15,7 +15,6 @@ defmodule Lemieux.Learning.RefinementTest do
   alias Lemieux.CLI.Runtime.Evaluation, as: CLI
   alias Lemieux.Contract
   alias Lemieux.Evidence.ArtifactReference
-  alias Lemieux.Extension.Profile
   alias Lemieux.JobBudget
   alias Lemieux.Learning.Controller
   alias Lemieux.Learning.Discovery.Campaign
@@ -93,29 +92,11 @@ defmodule Lemieux.Learning.RefinementTest do
     end
   end
 
-  defp profile do
-    Profile.quota(
-      %{
-        "execution" => "live",
-        "model" => "test:model",
-        "tools" => ["read", "write", "edit", "bash"],
-        "options" => %{
-          "system" => "Portable base",
-          "max_turns" => 4,
-          "max_tokens" => 100,
-          "temperature" => 0.0,
-          "max_cost_usd" => 1.0,
-          "reasoning_effort" => "default",
-          "tool_descriptions" => %{}
-        }
-      },
-      5
-    )
-  end
+  defp profile, do: LemieuxTest.DiscoveryConfig.quota("Portable base", 100, 5)
 
   setup %{tmp_dir: dir} do
-    source = Path.join(dir, "source")
-    File.mkdir_p!(source)
+    source = LemieuxTest.Paths.directory!(dir, "source")
+
     File.write!(Path.join(source, "input.txt"), "original")
     runtime = :"refinement_test_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: runtime})

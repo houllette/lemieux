@@ -14,6 +14,7 @@ defmodule Lemieux.CLI.RunTextsTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store
   alias Lemieux.Store.JSONL
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
@@ -135,8 +136,7 @@ defmodule Lemieux.CLI.RunTextsTest do
     # credentials found" alone; the notice that explained why it was looking
     # for a key at all was never printed.
     setup %{tmp_dir: tmp_dir} do
-      config = Path.join(tmp_dir, "config.json")
-      File.write!(config, ~s({"version": 1}\n))
+      config = Paths.file!(tmp_dir, "config.json", ~s({"version": 1}\n))
       :ok = State.remember_model(tmp_dir, "ollama:llama3.2", chosen?: true)
       %{config: config}
     end
@@ -189,11 +189,10 @@ defmodule Lemieux.CLI.RunTextsTest do
     setup [:outside]
 
     setup %{tmp_dir: tmp_dir} do
-      config = Path.join(tmp_dir, "config.json")
-      File.write!(config, ~s({"version": 1}\n))
+      config = Paths.file!(tmp_dir, "config.json", ~s({"version": 1}\n))
 
-      repo = Path.join(tmp_dir, "repo")
-      File.mkdir_p!(repo)
+      repo = Paths.directory!(tmp_dir, "repo")
+
       {_output, 0} = System.cmd("git", ["init", "-q"], cd: repo, stderr_to_stdout: true)
 
       %{config: config, repo: repo}

@@ -14,8 +14,7 @@ defmodule Lemieux.CLI.ProjectMemory.RequestedFactTest do
   @moduletag :tmp_dir
 
   setup do
-    runtime = :"lmx_detail_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     {:ok, runtime: runtime}
   end
 

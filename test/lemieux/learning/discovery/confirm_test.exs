@@ -5,7 +5,6 @@ defmodule Lemieux.Learning.Discovery.ConfirmTest do
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime.Evaluation, as: CLI
   alias Lemieux.Experiment.Plan, as: ExperimentPlan
-  alias Lemieux.Extension.Profile
   alias Lemieux.JobBudget
   alias Lemieux.Learning.Controller
   alias Lemieux.Learning.Discovery.Campaign
@@ -13,6 +12,7 @@ defmodule Lemieux.Learning.Discovery.ConfirmTest do
   alias Lemieux.Learning.Proposer
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store.JSONL
+  alias LemieuxTest.DiscoveryConfig
   alias Mix.Tasks.Lemieux.Discovery, as: DiscoveryTask
 
   @moduletag :tmp_dir
@@ -94,8 +94,8 @@ defmodule Lemieux.Learning.Discovery.ConfirmTest do
   defp turn(3, _request, _log), do: Scripted.complete("Proposed.")
 
   setup %{tmp_dir: tmp_dir} do
-    fixture = Path.join(tmp_dir, "fixture")
-    File.mkdir_p!(fixture)
+    fixture = LemieuxTest.Paths.directory!(tmp_dir, "fixture")
+
     File.write!(Path.join(fixture, "README.md"), "fixture\n")
 
     tasks =
@@ -136,13 +136,7 @@ defmodule Lemieux.Learning.Discovery.ConfirmTest do
       development_case_ids: ["dev-1", "dev-2"],
       validation_case_ids: ["val-1"],
       search: %{"seed" => 3, "fidelity_tiers" => [2]},
-      budget: %{
-        "maximum_candidates" => 2,
-        "maximum_tokens" => 1_000_000,
-        "maximum_cost_usd" => 0.0,
-        "maximum_time_ms" => 600_000,
-        "unknown_cost" => "allow"
-      },
+      budget: DiscoveryConfig.budget(2, 1_000_000),
       provider: provider_factory(log),
       output_dir: Path.join(tmp_dir, "campaign"),
       benchmark: [max_concurrency: 1]
@@ -155,7 +149,7 @@ defmodule Lemieux.Learning.Discovery.ConfirmTest do
 
   test "the confirmation command reports both arms and leaves the candidate inactive", ctx do
     alias Mix.Tasks.Lemieux.Discovery.Confirm, as: ConfirmTask
-    path = LemieuxTest.DiscoveryConfig.write(ctx.tmp_dir, ctx.config)
+    path = DiscoveryConfig.write(ctx.tmp_dir, ctx.config)
 
     assert_raise Mix.Error, ~r/Confirmation could not complete/, fn ->
       ConfirmTask.run([path, "absent"])
@@ -185,7 +179,7 @@ defmodule Lemieux.Learning.Discovery.ConfirmTest do
   end
 
   test "resuming a completed campaign names the archive and does not call the provider", ctx do
-    path = LemieuxTest.DiscoveryConfig.write(ctx.tmp_dir, ctx.config)
+    path = DiscoveryConfig.write(ctx.tmp_dir, ctx.config)
     calls = Agent.get(ctx.log, &length/1)
 
     error =
@@ -369,25 +363,7 @@ defmodule Lemieux.Learning.Discovery.ConfirmTest do
     def run(_state, _request, _emit), do: {:error, :unreachable}
   end
 
-  defp seed_profile do
-    Profile.quota(
-      %{
-        "execution" => "live",
-        "model" => "test:model",
-        "tools" => ["read", "write", "edit", "bash"],
-        "options" => %{
-          "system" => "You are a careful coding agent.",
-          "max_turns" => 6,
-          "max_tokens" => 512,
-          "max_cost_usd" => 1.0,
-          "reasoning_effort" => "default",
-          "temperature" => 0.0,
-          "tool_descriptions" => %{}
-        }
-      },
-      6
-    )
-  end
+  defp seed_profile, do: LemieuxTest.CodingProfile.quota(6, 512)
 
   test "effective CLI discovery and confirmation retain the same host and explicit lane", ctx do
     {:ok, options} =

@@ -122,8 +122,7 @@ defmodule Lemieux.CLI.Learning.ContainerTest do
       ]
     }
 
-    path = Path.join(dir, "manifest.json")
-    File.write!(path, JSON.encode!(manifest))
+    path = LemieuxTest.Paths.file!(dir, "manifest.json", JSON.encode!(manifest))
     assert {[fixture], _metadata} = Repositories.materialize(path, Path.join(dir, "import"))
     assert fixture.task.prompt =~ "Repair the project."
     assert fixture.task.prompt =~ "byte-for-byte unchanged"

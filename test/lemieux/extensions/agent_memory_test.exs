@@ -15,8 +15,7 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
   @key "export.format"
 
   setup %{tmp_dir: dir} do
-    runtime = :"agent_mem_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
 
     %{
       dir: dir,

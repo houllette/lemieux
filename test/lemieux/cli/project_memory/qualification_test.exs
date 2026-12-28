@@ -10,8 +10,7 @@ defmodule Lemieux.CLI.ProjectMemory.QualificationTest do
   @tag :tmp_dir
   test "the offline controls verify identity and bytes independently of ranking and suggestions",
        %{tmp_dir: tmp} do
-    runtime = :"lmx_qualification_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
 
     project = %{
       name: "press",

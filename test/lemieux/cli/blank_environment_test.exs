@@ -51,9 +51,12 @@ defmodule Lemieux.CLI.BlankEnvironmentTest do
 
   describe "the LMX_MAX_* limits" do
     test "blank ones fall through to the config file", %{tmp_dir: dir} do
-      path = Path.join(dir, "config.json")
-      File.write!(path, ~s({"max_turns":9,"max_requests":12,"max_cost_usd":2}))
-      File.chmod!(path, 0o600)
+      path =
+        LemieuxTest.Paths.private_file!(
+          dir,
+          "config.json",
+          ~s({"max_turns":9,"max_requests":12,"max_cost_usd":2})
+        )
 
       for name <- ~w(LMX_MAX_TURNS LMX_MAX_REQUESTS LMX_MAX_COST_USD),
           do: System.put_env(name, "")

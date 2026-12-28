@@ -71,9 +71,10 @@ defmodule Lemieux.CLI.SystemSkillsTest do
 
   test ~s("skills": {"omarchy": false} turns the roots off), %{tmp_dir: tmp_dir} = ctx do
     install(ctx.packaged)
-    path = Path.join(tmp_dir, "config.json")
-    File.write!(path, ~s({"skills": {"omarchy": false}}))
-    File.chmod!(path, 0o600)
+
+    path =
+      LemieuxTest.Paths.private_file!(tmp_dir, "config.json", ~s({"skills": {"omarchy": false}}))
+
     {:ok, config} = Config.load(path)
 
     refute SystemSkills.omarchy?(config)

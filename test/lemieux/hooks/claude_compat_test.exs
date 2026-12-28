@@ -163,8 +163,7 @@ defmodule Lemieux.Hooks.ClaudeCompatTest do
       )
 
       data_root = Path.join(tmp_dir, "plugin-data")
-      project = Path.join(tmp_dir, "project")
-      File.mkdir_p!(project)
+      project = LemieuxTest.Paths.directory!(tmp_dir, "project")
 
       assert {:ok, loaded} = Plugin.read(plugin, data_root: data_root, id: "env-plugin@team")
       assert [{:stop, command}] = loaded.hooks
@@ -192,8 +191,7 @@ defmodule Lemieux.Hooks.ClaudeCompatTest do
         JSON.encode!(%{"hooks" => %{"Stop" => [%{"hooks" => [%{"command" => "true"}]}]}})
       )
 
-      repo = Path.join(tmp_dir, "repo")
-      File.mkdir_p!(Path.join(repo, ".git"))
+      repo = LemieuxTest.Paths.git_root!(tmp_dir, "repo")
       personal_dir = Path.join(tmp_dir, "personal")
 
       data_of = fn opts ->
@@ -278,8 +276,7 @@ defmodule Lemieux.Hooks.ClaudeCompatTest do
 
   describe "SessionStart context" do
     setup do
-      runtime = :"lemieux_claude_compat_test_#{System.unique_integer([:positive])}"
-      start_supervised!({Lemieux.Supervisor, name: runtime})
+      runtime = LemieuxTest.SessionFixtures.new_runtime()
       %{runtime: runtime}
     end
 

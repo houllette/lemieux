@@ -6,6 +6,8 @@ defmodule Lemieux.Extensions.Workspace.PluginRemoteTest do
   """
   use ExUnit.Case, async: true
 
+  import LemieuxTest.Paths, only: [write: 3]
+
   alias Lemieux.Extensions.Workspace.Discovery
   alias Lemieux.Extensions.Workspace.Plugin.Marketplace
   alias Lemieux.Extensions.Workspace.Plugin.Remote
@@ -279,8 +281,7 @@ defmodule Lemieux.Extensions.Workspace.PluginRemoteTest do
 
   describe "discovery" do
     test "names an unreachable marketplace and starts without it", %{tmp_dir: tmp_dir} do
-      repo = Path.join(tmp_dir, "repo")
-      File.mkdir_p!(Path.join(repo, ".git"))
+      repo = LemieuxTest.Paths.git_root!(tmp_dir, "repo")
       offline = fn _args -> {"fatal: unable to access the repository", 128} end
 
       assert {:ok, workspace} =
@@ -303,8 +304,7 @@ defmodule Lemieux.Extensions.Workspace.PluginRemoteTest do
     end
 
     test "names a plugin directory it could not read and keeps the others", %{tmp_dir: tmp_dir} do
-      repo = Path.join(tmp_dir, "repo")
-      File.mkdir_p!(Path.join(repo, ".git"))
+      repo = LemieuxTest.Paths.git_root!(tmp_dir, "repo")
       good = Path.join(tmp_dir, "good")
       skill(good, "review")
       missing = Path.join(tmp_dir, "missing")
@@ -479,13 +479,6 @@ defmodule Lemieux.Extensions.Workspace.PluginRemoteTest do
       "skills/#{name}/SKILL.md",
       "---\nname: #{name}\ndescription: Use #{name} when it applies.\n---\nbody"
     )
-  end
-
-  defp write(root, relative, contents) do
-    path = Path.join(root, relative)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
-    path
   end
 
   defp commit(repository, message) do

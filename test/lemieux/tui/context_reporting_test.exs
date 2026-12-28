@@ -26,8 +26,8 @@ defmodule Lemieux.TUI.ContextReportingTest do
         subscriber: self()
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "inspect")
+    id = LemieuxTest.SessionFixtures.begin_turn(session, "inspect")
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     refute Session.snapshot(session).context.measured?
     assert Session.snapshot(session).context.fraction == nil
@@ -66,8 +66,8 @@ defmodule Lemieux.TUI.ContextReportingTest do
     ]
 
     {:ok, session} = Lemieux.start_session(opts)
-    id = Session.id(session)
-    :ok = Session.prompt(session, "inspect")
+    id = LemieuxTest.SessionFixtures.begin_turn(session, "inspect")
+
     live = follow(tui(session: session, id: id), id)
     assert live.conversation.context.tokens == 101_000
     assert status_row(live) =~ "101.0k/1.0m tokens (10%)"

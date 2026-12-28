@@ -54,11 +54,8 @@ defmodule Lemieux.CLI.AgentDefinitionTest do
     opts: opts,
     provider: provider
   } do
-    config = Path.join(dir, "config.json")
-
-    File.write!(
-      config,
-      JSON.encode!(%{
+    config =
+      LemieuxTest.Paths.write_config(dir, %{
         "version" => 1,
         "extensions" => ["unused-extension"],
         "agent_memory" => "project",
@@ -67,9 +64,7 @@ defmodule Lemieux.CLI.AgentDefinitionTest do
         "delegate" => true,
         "max_requests" => 40
       })
-    )
 
-    File.chmod!(config, 0o600)
     File.write!(Path.join(dir, "AGENTS.md"), "Ambient guidance")
     opts = Keyword.put(opts, :hooks, prepare_next_turn: fn req, _ctx -> {:ok, req} end)
 
@@ -162,9 +157,13 @@ defmodule Lemieux.CLI.AgentDefinitionTest do
 
   test "a personal memory default cannot complete a partial grant or bypass a denied lookup",
        ctx do
-    config = Path.join(ctx.tmp_dir, "personal.json")
-    File.write!(config, JSON.encode!(%{"version" => 1, "agent_memory" => "project"}))
-    File.chmod!(config, 0o600)
+    config =
+      LemieuxTest.Paths.private_file!(
+        ctx.tmp_dir,
+        "personal.json",
+        JSON.encode!(%{"version" => 1, "agent_memory" => "project"})
+      )
+
     opts = Keyword.put(ctx.opts, :state_dir, ctx.tmp_dir)
     target = {:project, CLI.AgentMemory.directory(ctx.tmp_dir, ctx.tmp_dir)}
     assert {:ok, _} = Storage.set(target, "press", "quartz")

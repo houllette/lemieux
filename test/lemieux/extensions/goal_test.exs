@@ -4,15 +4,11 @@ defmodule Lemieux.Extensions.GoalTest do
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Subagent.Definition
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
-  setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(dir), cwd: dir}
-  end
+  setup {SessionFixtures, :runtime}
 
   defp start(ctx, opts, count \\ 3) do
     defaults = [
@@ -24,28 +20,24 @@ defmodule Lemieux.Extensions.GoalTest do
 
     options = Keyword.merge(defaults, opts)
     config = struct!(Goal, options)
-    provider = Scripted.new(List.duplicate(Scripted.complete("done"), count))
+    script = List.duplicate(Scripted.complete("done"), count)
     harness = Goal.apply(%Harness{tools: []}, options)
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        provider: provider,
-        store: ctx.store,
+    {session, provider} =
+      SessionFixtures.start_session(ctx, script,
         model: "test:goal",
-        cwd: ctx.cwd,
-        harness: harness,
-        subscriber: self()
+        cwd: ctx.tmp_dir,
+        harness: harness
       )
 
     {:ok, _} = Goal.create(session, 0, "Deliver the feature", ["tests"])
-    {session, provider, config, %{session: session, supervisor: ctx.runtime, cwd: ctx.cwd}}
+    {session, provider, config, %{session: session, supervisor: ctx.runtime, cwd: ctx.tmp_dir}}
   end
 
   test "completion binds revision, policy and stable checked snapshot", ctx do
     {session, _, _, _} = start(ctx, [])
-    id = Session.id(session)
-    :ok = Session.prompt(session, "go")
+    id = SessionFixtures.begin_turn(session, "go")
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}
 
     assert {:ok, %{value: %{"status" => "completed", "assessment" => evidence}}} =
@@ -61,8 +53,8 @@ defmodule Lemieux.Extensions.GoalTest do
     {session, provider, _, _} =
       start(ctx, checks: %{"tests" => fn _ -> {:fail, "test failure"} end}, max_continuations: 1)
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "go")
+    id = SessionFixtures.begin_turn(session, "go")
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     assert length(Scripted.requests(provider)) == 2
     assert {:ok, %{value: %{"status" => "unverified", "continuations" => 1}}} = Goal.read(session)

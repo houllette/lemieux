@@ -209,9 +209,7 @@ defmodule Lemieux.TUI.FirstRunTest do
   test "Codex selection remembers only its model and Skip leaves the current selection", %{
     tmp_dir: dir
   } do
-    path = Path.join(dir, "config.json")
-    File.write!(path, JSON.encode!(%{"version" => 1}))
-    File.chmod!(path, 0o600)
+    path = LemieuxTest.Paths.write_config(dir, %{"version" => 1})
 
     codex = %{
       id: "openai_codex",

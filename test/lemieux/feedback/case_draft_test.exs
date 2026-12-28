@@ -7,6 +7,7 @@ defmodule Lemieux.Feedback.CaseDraftTest do
   alias Lemieux.Contract
   alias Lemieux.Feedback
   alias Lemieux.Feedback.CaseDraft
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
@@ -14,8 +15,7 @@ defmodule Lemieux.Feedback.CaseDraftTest do
     tmp_dir: dir
   } do
     source = Path.join(dir, "source")
-    File.mkdir_p!(Path.join(source, "lib"))
-    File.write!(Path.join(source, "lib/value"), "broken")
+    Paths.write(source, "lib/value", "broken")
     File.write!(Path.join(source, "run"), "test \"$(cat lib/value)\" = fixed\n")
     File.chmod!(Path.join(source, "run"), 0o755)
     File.write!(Path.join(source, "outside"), String.duplicate("x", 1_048_577))
@@ -39,8 +39,7 @@ defmodule Lemieux.Feedback.CaseDraftTest do
     reference = Path.join(dir, "reference")
     File.cp_r!(draft.task.cwd, reference)
     File.write!(Path.join(reference, "lib/value"), "fixed")
-    manifest = Path.join(dir, "corpus.json")
-    File.write!(manifest, ~s({"version":1,"tasks":[]}))
+    manifest = Paths.file!(dir, "corpus.json", ~s({"version":1,"tasks":[]}))
     opts = [cluster_id: "local", allowed_changed_paths: ["lib/value"]]
 
     for status <- [124, 125, 126, 127, 137, 153] do
@@ -68,8 +67,7 @@ defmodule Lemieux.Feedback.CaseDraftTest do
   end
 
   test "a case id cannot escape the reviewed output directory", %{tmp_dir: dir} do
-    source = Path.join(dir, "source")
-    File.mkdir!(source)
+    source = Paths.new_directory!(dir, "source")
 
     for id <- ["../other", "dir/name", "..", "", "sub\\dir"] do
       assert {:error, :invalid_case_id} =
@@ -87,8 +85,7 @@ defmodule Lemieux.Feedback.CaseDraftTest do
     tmp_dir: dir
   } do
     source = Path.join(dir, "source")
-    File.mkdir_p!(Path.join(source, "src"))
-    File.write!(Path.join(source, "src/entry"), "content")
+    Paths.write(source, "src/entry", "content")
     File.write!(Path.join(source, "oversize"), String.duplicate("x", 65_537))
     for n <- 1..5, do: File.write!(Path.join(source, "file#{n}"), String.duplicate("a", 65_536))
     File.write!(Path.join(source, ".env"), "excluded")
@@ -122,8 +119,7 @@ defmodule Lemieux.Feedback.CaseDraftTest do
   end
 
   test "freezes a reviewable benchmark task whose grader reproduces the failure", context do
-    source = Path.join(context.tmp_dir, "source")
-    File.mkdir_p!(source)
+    source = Paths.directory!(context.tmp_dir, "source")
     File.write!(Path.join(source, "unformatted.ex"), "defmodule Bad,do: nil\n")
 
     feedback = mechanical_feedback()
@@ -179,8 +175,7 @@ defmodule Lemieux.Feedback.CaseDraftTest do
   end
 
   test "a workspace without secret-shaped files records an empty skip list", context do
-    source = Path.join(context.tmp_dir, "source")
-    File.mkdir_p!(source)
+    source = Paths.directory!(context.tmp_dir, "source")
     File.write!(Path.join(source, "unformatted.ex"), "defmodule Bad,do: nil\n")
 
     assert {:ok, draft} =
@@ -208,8 +203,7 @@ defmodule Lemieux.Feedback.CaseDraftTest do
   end
 
   test "refuses to place a recursive draft inside its source fixture", context do
-    source = Path.join(context.tmp_dir, "source")
-    File.mkdir_p!(source)
+    source = Paths.directory!(context.tmp_dir, "source")
 
     assert {:error, :draft_inside_source} =
              CaseDraft.create(

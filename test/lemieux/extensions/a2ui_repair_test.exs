@@ -42,8 +42,8 @@ defmodule Lemieux.Extensions.A2UIRepairTest do
   end
 
   defp run(session, prompt) do
-    id = Session.id(session)
-    :ok = Session.prompt(session, prompt)
+    id = LemieuxTest.SessionFixtures.begin_turn(session, prompt)
+
     assert_receive {:lemieux, ^id, {:finished, reason}}
     reason
   end
@@ -169,8 +169,8 @@ defmodule Lemieux.Extensions.A2UIRepairTest do
     partial = bad()
     held = [{:text_delta, partial}, {:delay, 60_000}, {:done, :stop}]
     {session, provider, _} = start(ctx, [held, Scripted.complete(fixed())])
-    id = Session.id(session)
-    :ok = Session.prompt(session, "Show charts")
+    id = LemieuxTest.SessionFixtures.begin_turn(session, "Show charts")
+
     assert_receive {:lemieux, ^id, {:text_delta, %{text: ^partial}}}
     :ok = Session.cancel(session)
     assert_receive {:lemieux, ^id, {:finished, :cancelled}}

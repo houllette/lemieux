@@ -37,8 +37,8 @@ defmodule Lemieux.CLI.SessionSummaryTest do
   end
 
   defp prompt(session, text) do
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, text)
+    id = LemieuxTest.SessionFixtures.begin_turn(session, text)
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}
   end
 

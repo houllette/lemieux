@@ -17,8 +17,7 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
   @guidance "\nInspect the implementation, repair the cause, and run the unchanged verification command."
 
   setup %{tmp_dir: dir} do
-    cwd = Path.join(dir, "workspace")
-    File.mkdir_p!(Path.join(cwd, ".git"))
+    cwd = LemieuxTest.Paths.git_root!(dir, "workspace")
     File.write!(Path.join(cwd, "value"), "broken")
     File.write!(Path.join(cwd, "Makefile"), "test:\n\t@test \"$$(cat value)\" = fixed\n")
 
@@ -129,8 +128,7 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
 
   defp verify_transfer(ctx, options, interactive) do
     home = options.host.state_dir
-    value = Path.join(ctx.cwd, "value")
-    File.write!(value, "broken")
+    value = LemieuxTest.Paths.file!(ctx.cwd, "value", "broken")
     related = "Repair the next failing make test"
     host = Keyword.put(ctx.host, :interactive?, interactive)
 
@@ -209,8 +207,7 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
         Keyword.merge(ctx.host, provider: provider, job_limits: [max_requests: 192])
       )
 
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, "Investigate the failing test")
+    id = LemieuxTest.SessionFixtures.begin_turn(session, "Investigate the failing test")
 
     assert_receive {:lemieux, ^id,
                     {:entry,

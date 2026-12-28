@@ -138,8 +138,7 @@ defmodule Lemieux.CLI.BugReportTest do
   end
 
   test "bounded Unicode drafts still export when the feedback ledger cannot be written", ctx do
-    blocked = Path.join(ctx.tmp_dir, "blocked")
-    File.write!(blocked, "file instead of directory")
+    blocked = LemieuxTest.Paths.file!(ctx.tmp_dir, "blocked", "file instead of directory")
 
     {:ok, report} =
       BugReport.prepare(snapshot(), String.duplicate("🦆", 20_000),

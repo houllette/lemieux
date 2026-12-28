@@ -19,6 +19,7 @@ defmodule Lemieux.MCP.SessionTest do
   alias Lemieux.Store
   alias Lemieux.Store.JSONL
   alias Lemieux.Tools
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -358,8 +359,7 @@ defmodule Lemieux.MCP.SessionTest do
           hooks: [before_tool_call: fn _call, _context -> :pending end]
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "use the tool")
+      id = SessionFixtures.begin_turn(session, "use the tool")
 
       assert_receive {:lemieux, ^id, {:tool_approval, parked}}
       assert parked.name == "fixture__echo"
@@ -389,8 +389,7 @@ defmodule Lemieux.MCP.SessionTest do
           mcp_servers: [server("fixture", "mrtr")]
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "use the tool")
+      id = SessionFixtures.begin_turn(session, "use the tool")
 
       assert_receive {:lemieux, ^id, {:question, question}}, 5_000
       assert question.question =~ "who is asking?"
@@ -421,8 +420,8 @@ defmodule Lemieux.MCP.SessionTest do
           approval_timeout: :infinity
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "use the tool")
+      id = SessionFixtures.begin_turn(session, "use the tool")
+
       assert_receive {:worker, pid}
       assert_receive {:lemieux, ^id, {:question, %{call_id: question}}}
       Process.exit(pid, :kill)
@@ -453,8 +452,7 @@ defmodule Lemieux.MCP.SessionTest do
           clock: clock
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "use the tool")
+      id = SessionFixtures.begin_turn(session, "use the tool")
 
       # Nobody answers the server's question; its forty milliseconds pass when
       # the test moves the clock, however slow the machine is.

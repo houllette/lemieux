@@ -70,8 +70,8 @@ defmodule Lemieux.Providers.ReqLLMResponseTest do
           max_requests: 1
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "extract")
+      id = LemieuxTest.SessionFixtures.begin_turn(session, "extract")
+
       assert_receive {:lemieux, ^id, {:response_metadata, metadata}}
       assert metadata.status == @status
       assert metadata.resolved_model == "served-model"
@@ -133,8 +133,8 @@ defmodule Lemieux.Providers.ReqLLMResponseTest do
              Session.set_standard_model(session, "openai:gpt-4o")
 
     assert Session.snapshot(session).params[:standard_access]
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, "hello")
+    id = LemieuxTest.SessionFixtures.begin_turn(session, "hello")
+
     assert_receive {:path, "/responses"}
 
     assert_receive {:wire, _headers,

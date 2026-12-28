@@ -76,8 +76,7 @@ defmodule Lemieux.Checkpoint.WindowTest do
     work: work,
     ctx: ctx
   } do
-    runtime = :"lemieux_window_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     tasks = Lemieux.Supervisor.task_supervisor(runtime)
 
     {:ok, 1} = Checkpoint.begin_turn(store, "s1")

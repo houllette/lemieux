@@ -104,8 +104,7 @@ defmodule Lemieux.Subagent.HandoffTest do
   end
 
   test "a citation is tied to the actual window and the host can verify separately", ctx do
-    file = Path.join(ctx.tmp_dir, "value.txt")
-    File.write!(file, "one\ntwo\nthree\nfour\n")
+    file = LemieuxTest.Paths.file!(ctx.tmp_dir, "value.txt", "one\ntwo\nthree\nfour\n")
     digest = FileState.fingerprint(File.read!(file))
     provider = Scripted.new([read_turn(), report("two", [citation("L2-L3")])])
 
@@ -170,8 +169,7 @@ defmodule Lemieux.Subagent.HandoffTest do
   end
 
   test "changing an uncommitted file after the read is visible before integration", ctx do
-    file = Path.join(ctx.tmp_dir, "value.txt")
-    File.write!(file, "one\nFIRST\n")
+    file = LemieuxTest.Paths.file!(ctx.tmp_dir, "value.txt", "one\nFIRST\n")
 
     provider =
       Scripted.new([

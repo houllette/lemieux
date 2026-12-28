@@ -35,8 +35,7 @@ defmodule Lemieux.CLI.ProjectMemory.RecallEvaluationTest do
   @tag timeout: :timer.minutes(3)
   test "development cases deliver current quotes and withhold unsupported and conflicting ones",
        %{tmp_dir: tmp} do
-    runtime = :"lmx_eval_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     # Keep at least the number of correct deliveries achieved by the
     # previous local word policy on each fixed development project.
     floors = %{"billing" => 9, "release" => 12}

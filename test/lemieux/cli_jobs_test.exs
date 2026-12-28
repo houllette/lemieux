@@ -10,8 +10,7 @@ defmodule Lemieux.CLIJobsTest do
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
-    runtime = :"cli_jobs_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     socket_dir = Path.join(System.tmp_dir!(), "lmx-jobs-#{System.unique_integer([:positive])}")
     on_exit(fn -> File.rm_rf!(socket_dir) end)
     %{runtime: runtime, dir: dir, socket_dir: socket_dir}

@@ -144,8 +144,8 @@ defmodule Lemieux.TUI.FeedbackRegressionsTest do
         subscriber: self()
       )
 
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, "start")
+    id = LemieuxTest.SessionFixtures.begin_turn(session, "start")
+
     initial = through_finish(Turn.start_processing(tui()), id)
     assert [{:summary, summary}] = Enum.filter(initial.lines, &match?({:summary, _}, &1))
     assert summary =~ "1 req"

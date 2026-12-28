@@ -41,9 +41,7 @@ defmodule Lemieux.Tools.GlobTest do
           "node_modules/pkg/index.js",
           "build/out.ex"
         ] do
-      path = Path.join(tmp_dir, name)
-      File.mkdir_p!(Path.dirname(path))
-      File.write!(path, "x\n")
+      LemieuxTest.Paths.write(tmp_dir, name, "x\n")
     end
 
     File.write!(Path.join(tmp_dir, ".gitignore"), "build/\nnode_modules/\n")

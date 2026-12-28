@@ -10,12 +10,13 @@ defmodule Lemieux.CLI.SecretPathsLogsTest do
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime.SecretPaths
   alias Lemieux.Environment.Sandbox
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
   setup %{tmp_dir: tmp_dir} do
-    work = Path.join(tmp_dir, "work")
-    File.mkdir_p!(work)
+    work = Paths.directory!(tmp_dir, "work")
+
     %{root: tmp_dir, work: work}
   end
 
@@ -35,17 +36,10 @@ defmodule Lemieux.CLI.SecretPathsLogsTest do
 
   defp config_file(dir, name \\ "config.json") do
     File.mkdir_p!(dir)
-    path = Path.join(dir, name)
-    File.write!(path, JSON.encode!(%{"version" => 1}))
-    File.chmod!(path, 0o600)
-    path
+    Paths.private_file!(dir, name, JSON.encode!(%{"version" => 1}))
   end
 
-  defp put(dir, name) do
-    path = Path.join(dir, name)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, "")
-  end
+  defp put(dir, name), do: Paths.write(dir, name, "")
 
   defp real(path), do: Sandbox.real(path)
 

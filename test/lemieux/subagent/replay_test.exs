@@ -46,8 +46,7 @@ defmodule Lemieux.Subagent.ReplayTest do
 
   @tag :tmp_dir
   test "file artifacts are rejected after their recorded content changes", context do
-    path = Path.join(context.tmp_dir, "evidence.txt")
-    File.write!(path, "first")
+    path = LemieuxTest.Paths.file!(context.tmp_dir, "evidence.txt", "first")
     digest = "first" |> then(&:crypto.hash(:sha256, &1)) |> Base.encode16(case: :lower)
     artifact = %{"kind" => "file", "ref" => path, "digest" => digest}
 

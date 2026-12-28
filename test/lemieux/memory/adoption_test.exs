@@ -38,8 +38,7 @@ defmodule Lemieux.Memory.AdoptionTest do
       open(c, script ++ answers(1), resume: c.id, extensions: [{Continuity, policy}])
 
     assert {:ok, [^decision]} = Memory.recall(grant(managed), [c.key])
-    say(managed, c.task)
-    assert [first] = Scripted.requests(provider)
+    assert [first] = requests_after(managed, provider, c.task)
 
     assert {:ok, %{"outcome" => "selected", "delivered" => true}} =
              Memory.receipt(managed, first.context.request_id, "continuity.recall")
@@ -49,8 +48,7 @@ defmodule Lemieux.Memory.AdoptionTest do
     refute input(first) =~ "indigo"
     assert cut(managed) == c.summary
     assert :ok = Memory.forget(grant(managed), c.key, source.id)
-    say(managed, c.task)
-    last = List.last(Scripted.requests(provider))
+    last = last_request_after(managed, provider, c.task)
 
     assert {:ok, %{"outcome" => "not_found", "added_bytes" => 0}} =
              Memory.receipt(managed, last.context.request_id, "continuity.recall")

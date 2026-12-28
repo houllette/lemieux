@@ -11,14 +11,13 @@ defmodule Lemieux.Extensions.Workspace.SkillSourcesTest do
   alias Lemieux.Extensions.Workspace.Discovery
   alias Lemieux.Extensions.Workspace.Skill
   alias Lemieux.Extensions.Workspace.SkillTool
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
   setup %{tmp_dir: tmp_dir} do
-    home = Path.join(tmp_dir, "home")
-    repo = Path.join(tmp_dir, "repo")
-    File.mkdir_p!(Path.join(repo, ".git"))
-    File.mkdir_p!(home)
+    repo = Paths.git_root!(tmp_dir, "repo")
+    home = Paths.directory!(tmp_dir, "home")
 
     %{
       home: home,
@@ -35,8 +34,7 @@ defmodule Lemieux.Extensions.Workspace.SkillSourcesTest do
   end
 
   test "every root in precedence order, a later root winning a name clash", ctx do
-    sub = Path.join(ctx.repo, "apps/web")
-    File.mkdir_p!(sub)
+    sub = Paths.directory!(ctx.repo, "apps/web")
     extra = Path.join(ctx.home, "extra")
 
     # `create-extension` is a bundled skill, so the bundled copy is the

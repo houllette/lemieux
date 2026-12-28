@@ -221,8 +221,7 @@ defmodule Lemieux.CLI.SystemOneInferenceTest do
   end
 
   defp load(dir, settings) do
-    path = Path.join(dir, "config.json")
-    File.write!(path, JSON.encode!(settings))
+    path = LemieuxTest.Paths.file!(dir, "config.json", JSON.encode!(settings))
     Config.load(path)
   end
 end

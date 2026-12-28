@@ -409,8 +409,8 @@ defmodule Lemieux.IxwayReceiptTest do
                subscriber: self()
              )
 
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, "hello")
+    id = LemieuxTest.SessionFixtures.begin_turn(session, "hello")
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
 
     assert_receive {:lemieux, ^id, {:route_observation, %{"data" => comparison} = observation}},
@@ -454,8 +454,8 @@ defmodule Lemieux.IxwayReceiptTest do
                subscriber: self()
              )
 
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, "hello")
+    id = LemieuxTest.SessionFixtures.begin_turn(session, "hello")
+
     assert_receive {:lemieux, ^id, {:finished, {:budget, _}}}
     refute_receive {:lemieux, ^id, {:route_observation, _}}, 100
   end

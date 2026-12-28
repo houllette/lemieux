@@ -36,8 +36,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodesTest do
 
     stop_supervised!(c.scope)
     {reader, provider} = managed(c, history(c, c.scope), answers(1), id: "fresh")
-    say(reader, c.task)
-    [request] = Scripted.requests(provider)
+    [request] = requests_after(reader, provider, c.task)
     assert request.tools == []
     assert {:ok, receipt} = SourceMemory.receipt(reader, "continuity.recall")
 
@@ -51,8 +50,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodesTest do
     GenServer.stop(reader)
 
     {other, provider} = managed(c, history(c, c.other), answers(1), id: "other-project")
-    say(other, c.task)
-    [request] = Scripted.requests(provider)
+    [request] = requests_after(other, provider, c.task)
     assert injected(request) == []
     refute input(request) =~ ~r/amber|quartz/i
     assert {:ok, miss} = SourceMemory.receipt(other, "continuity.recall")
@@ -113,15 +111,12 @@ defmodule Lemieux.Extensions.Continuity.EpisodesTest do
                {c.id, source, %{kind: :decision, excerpt: c.original}}
              ])
 
-    say(owner, c.task)
-    visible = List.last(Scripted.requests(provider))
+    visible = last_request_after(owner, provider, c.task)
     assert injected(visible) == [] and input(visible) =~ c.original
     assert :ok = Episodes.forget(grant, rev)
-    say(owner, c.task)
-    refute input(List.last(Scripted.requests(provider))) =~ c.original
+    refute input(last_request_after(owner, provider, c.task)) =~ c.original
     assert {:ok, _} = Session.clear(owner)
-    say(owner, c.task)
-    refute input(List.last(Scripted.requests(provider))) =~ c.original
+    refute input(last_request_after(owner, provider, c.task)) =~ c.original
     GenServer.stop(owner)
   end
 

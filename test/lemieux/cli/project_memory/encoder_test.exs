@@ -11,8 +11,7 @@ defmodule Lemieux.CLI.ProjectMemory.EncoderTest do
   @settings %{"provider" => "ollama", "model" => "nomic-embed-text:v1.5"}
 
   defp config(tmp, settings) do
-    path = Path.join(tmp, "personal.json")
-    File.write!(path, JSON.encode!(settings))
+    path = LemieuxTest.Paths.file!(tmp, "personal.json", JSON.encode!(settings))
     Config.load(path)
   end
 

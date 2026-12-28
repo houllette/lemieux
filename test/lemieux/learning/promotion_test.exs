@@ -38,7 +38,6 @@ defmodule Lemieux.Learning.PromotionTest do
   alias Lemieux.Asset.Proposal
   alias Lemieux.Asset.Registry
   alias Lemieux.Asset.Version
-  alias Lemieux.Extension.Profile
   alias Lemieux.Harness
   alias Lemieux.Learning.Experience.Lessons
   alias Lemieux.Learning.Experience.Lessons.File, as: LessonFiles
@@ -73,24 +72,7 @@ defmodule Lemieux.Learning.PromotionTest do
         "canary" => %{"percent" => 100, "salt" => "fixture-v1", "minimum_observations" => 2}
       })
 
-    baseline =
-      Profile.quota(
-        %{
-          "execution" => "live",
-          "model" => "test:model",
-          "tools" => ["read"],
-          "options" => %{
-            "system" => "portable",
-            "max_turns" => 4,
-            "max_tokens" => 100,
-            "temperature" => 0.0,
-            "max_cost_usd" => 1.0,
-            "reasoning_effort" => "default",
-            "tool_descriptions" => %{}
-          }
-        },
-        4
-      )
+    baseline = LemieuxTest.DiscoveryConfig.quota("portable", 100, 4, ["read"])
 
     selected = put_in(baseline, ["options", "system"], "portable GOOD")
 
@@ -250,8 +232,7 @@ defmodule Lemieux.Learning.PromotionTest do
     assert hd(harness.harness_context["resolved_assets"])["policy_sha256"] ==
              ctx.context.policy["sha256"]
 
-    runtime = :"promotion_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     owner = self()
 
     provider =

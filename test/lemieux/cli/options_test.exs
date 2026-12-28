@@ -403,9 +403,12 @@ defmodule Lemieux.CLI.OptionsTest do
       assert {:ok, %{host: %{state_dir: nil, model_source: :fallback}}} =
                Options.parse(["--config", "none"])
 
-      path = Path.join(dir, "config.json")
-      File.write!(path, ~s({"version":1,"model":"test:configured"}))
-      File.chmod!(path, 0o600)
+      path =
+        LemieuxTest.Paths.private_file!(
+          dir,
+          "config.json",
+          ~s({"version":1,"model":"test:configured"})
+        )
 
       assert {:ok, %{host: %{state_dir: ^dir, model_source: :config}}} =
                Options.parse(["--config", path])

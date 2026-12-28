@@ -118,17 +118,15 @@ defmodule Lemieux.Feedback.Store.JSONLTest do
   end
 
   test "listing errors cannot masquerade as an empty ledger", %{tmp_dir: dir} do
-    path = Path.join(dir, "feedback")
-    File.write!(path, "")
+    path = LemieuxTest.Paths.file!(dir, "feedback", "")
     assert {:error, :enotdir} = Store.list_feedback(JSONL.new(path))
   end
 
   test "a linked feedback file cannot import or rewrite a different ledger", %{tmp_dir: dir} do
     store = JSONL.new(dir)
     first = feedback()
-    foreign = Path.join(dir, "foreign.jsonl")
     original = Feedback.encode!(first) <> "\n"
-    File.write!(foreign, original)
+    foreign = LemieuxTest.Paths.file!(dir, "foreign.jsonl", original)
     File.ln_s!(foreign, Path.join(dir, first.id <> ".jsonl"))
     {:ok, second} = Feedback.revise(first, %{"note" => "triage"})
     assert {:error, _} = Store.read(store, first.id)

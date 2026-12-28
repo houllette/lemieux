@@ -9,15 +9,13 @@ defmodule Lemieux.CLI.AgentMemoryTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
-    work = Path.join(dir, "repo")
-    File.mkdir_p!(Path.join(work, ".git"))
-    config = Path.join(dir, "personal.json")
-    File.write!(config, JSON.encode!(%{"version" => 1}))
-    File.chmod!(config, 0o600)
+    work = Paths.git_root!(dir, "repo")
+    config = Paths.private_file!(dir, "personal.json", JSON.encode!(%{"version" => 1}))
     state = Path.join(dir, "state")
     supervisor = :"lmx_agent_memory_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: supervisor})
@@ -292,8 +290,7 @@ defmodule Lemieux.CLI.AgentMemoryTest do
   end
 
   test "project scope uses the canonical workspace and requires a local state directory", ctx do
-    sub = Path.join(ctx.work, "sub")
-    File.mkdir_p!(sub)
+    sub = Paths.directory!(ctx.work, "sub")
     assert AgentMemory.directory(ctx.state, sub) == AgentMemory.directory(ctx.state, ctx.work)
     refute AgentMemory.directory(ctx.state, sub) == AgentMemory.directory(ctx.state, ctx.tmp_dir)
     assert {:ok, options} = Options.parse(["--config", "none", "--agent-memory", "project"])

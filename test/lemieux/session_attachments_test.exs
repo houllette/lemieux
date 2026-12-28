@@ -8,7 +8,6 @@ defmodule Lemieux.SessionAttachmentsTest do
 
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tool.Attachment
 
   @moduletag :tmp_dir
@@ -46,33 +45,19 @@ defmodule Lemieux.SessionAttachmentsTest do
     end
   end
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_attachments_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   defp start_session(context, script, opts) do
-    provider = Scripted.new(script)
-
-    {:ok, session} =
-      [
-        supervisor: context.runtime,
-        provider: provider,
-        store: context.store,
-        model: "test:model",
-        subscriber: self(),
-        tools: [Camera]
-      ]
-      |> Keyword.merge(opts)
-      |> Lemieux.start_session()
-
-    {session, provider}
+    LemieuxTest.SessionFixtures.start_session(
+      context,
+      script,
+      Keyword.put_new(opts, :tools, [Camera])
+    )
   end
 
   defp run(session, text) do
-    id = Session.id(session)
-    :ok = Session.prompt(session, text)
+    id = LemieuxTest.SessionFixtures.begin_turn(session, text)
+
     assert_receive {:lemieux, ^id, {:finished, _reason}}, 5_000
   end
 

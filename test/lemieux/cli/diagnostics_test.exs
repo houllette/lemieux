@@ -9,20 +9,15 @@ defmodule Lemieux.CLI.DiagnosticsTest do
   test "explain reports presence and selected limits without credential or URL values", %{
     tmp_dir: dir
   } do
-    path = Path.join(dir, "config.json")
     secret = "private-diagnostic-canary"
 
-    File.write!(
-      path,
-      JSON.encode!(%{
+    path =
+      LemieuxTest.Paths.write_config(dir, %{
         "model" => "openai:gpt-4o-mini",
         "providers" => %{"openai" => %{"api_key" => secret}},
         "base_url" => "https://gateway.example/private-path",
         "max_requests" => 4
       })
-    )
-
-    File.chmod!(path, 0o600)
 
     output =
       capture_io(fn ->
@@ -70,9 +65,13 @@ defmodule Lemieux.CLI.DiagnosticsTest do
   # is (Lemieux.CLI.RuntimeTest): this suite pins LMX_PROJECT_MCP=0.
   test "explain says what lmx turned on", %{tmp_dir: dir} do
     File.mkdir_p!(Path.join(dir, ".git"))
-    config = Path.join(dir, "config.json")
-    File.write!(config, ~s({"version":1,"credential_allowlist":["GH_TOKEN"]}))
-    File.chmod!(config, 0o600)
+
+    config =
+      LemieuxTest.Paths.private_file!(
+        dir,
+        "config.json",
+        ~s({"version":1,"credential_allowlist":["GH_TOKEN"]})
+      )
 
     # An Ollama daemon that does not answer: explain asks the daemon as
     # `lmx run` does, and this machine's must not decide what the test sees.

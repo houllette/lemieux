@@ -118,8 +118,7 @@ defmodule Lemieux.Extensions.Continuity.RelationshipsTest do
     {reader, provider} =
       start(c, [Scripted.complete(c.corrected), Scripted.complete("ok")], callback)
 
-    say(reader, c.task)
-    [request] = Scripted.requests(provider)
+    [request] = requests_after(reader, provider, c.task)
     assert [quote] = injected(request)
     assert quote =~ c.corrected
 
@@ -129,8 +128,7 @@ defmodule Lemieux.Extensions.Continuity.RelationshipsTest do
     assert {:ok, %{"delivered" => true}} = Memory.receipt(reader, id, "continuity.recall")
     assert {:ok, nil} = SourceMemory.receipt(reader, "relations.memory")
     assert :ok = Episodes.forget(c.history, c.version)
-    say(reader, c.task)
-    refute input(List.last(Scripted.requests(provider))) =~ c.corrected
+    refute input(last_request_after(reader, provider, c.task)) =~ c.corrected
   end
 
   test "a generation change between selection and read or a short budget adds no evidence", c do
@@ -168,8 +166,7 @@ defmodule Lemieux.Extensions.Continuity.RelationshipsTest do
     ]
 
     {reader, p} = start(c, script, fn _, @query -> {:ok, [c.pair]} end, focus: nil, mode: :tool)
-    say(reader, "Find the change")
-    [first, second, last] = Scripted.requests(p)
+    [first, second, last] = requests_after(reader, p, "Find the change")
     refute input(first) =~ c.corrected
     refute input(second) =~ c.corrected
     assert input(second) =~ c.pair["revision"]
@@ -241,8 +238,7 @@ defmodule Lemieux.Extensions.Continuity.RelationshipsTest do
     end
 
     {session, p} = start(c, [expire, Scripted.complete("ok")], callback)
-    say(session, c.task)
-    [first, retry] = Scripted.requests(p)
+    [first, retry] = requests_after(session, p, c.task)
     assert [quote] = injected(first)
     assert quote =~ c.corrected
     assert injected(retry) == []

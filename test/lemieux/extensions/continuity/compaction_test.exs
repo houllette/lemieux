@@ -51,8 +51,7 @@ defmodule Lemieux.Extensions.Continuity.CompactionTest do
     row = record(c, session, source)
     assert cut(session) == c.summary
     assert Session.summarized_entry_ids(session, [source.id]) == [source.id]
-    say(session, c.task)
-    valid = List.last(Scripted.requests(provider))
+    valid = last_request_after(session, provider, c.task)
     assert valid.system =~ c.summary
     refute Enum.any?(valid.entries, &(&1.id == source.id))
 
@@ -118,18 +117,15 @@ defmodule Lemieux.Extensions.Continuity.CompactionTest do
     source = say(session, c.original)
     record(c, session, source)
     assert cut(session) == c.summary
-    say(session, c.task)
-    assert List.last(Scripted.requests(provider)).system =~ String.upcase(c.summary)
+    assert last_request_after(session, provider, c.task).system =~ String.upcase(c.summary)
 
     audited =
       Session.snapshot(session).entries |> Enum.filter(&(&1.type == :request)) |> List.last()
 
     assert audited.payload["summary_supplied"]
     assert :ok = withdraw(c, session, source)
-    say(session, c.unrelated)
-    refute input(List.last(Scripted.requests(provider))) =~ echo
-    say(session, "Continue")
-    assert input(List.last(Scripted.requests(provider))) =~ "Three seats"
+    refute input(last_request_after(session, provider, c.unrelated)) =~ echo
+    assert input(last_request_after(session, provider, "Continue")) =~ "Three seats"
     GenServer.stop(session)
   end
 
@@ -144,8 +140,7 @@ defmodule Lemieux.Extensions.Continuity.CompactionTest do
     record(c, session, source)
     assert :ok = withdraw(c, session, source)
     say(session, c.unrelated)
-    say(session, "How many?")
-    last = List.last(Scripted.requests(provider))
+    last = last_request_after(session, provider, "How many?")
     refute input(last) =~ c.original
     assert input(last) =~ "Seats are available"
     GenServer.stop(session)
@@ -185,8 +180,7 @@ defmodule Lemieux.Extensions.Continuity.CompactionTest do
                previous_entry_id: source.id
              })
 
-    say(session, c.task)
-    last = List.last(Scripted.requests(provider))
+    last = last_request_after(session, provider, c.task)
     refute last.system =~ "agreed profile"
     assert input(last) =~ c.corrected
     GenServer.stop(session)
@@ -209,12 +203,10 @@ defmodule Lemieux.Extensions.Continuity.CompactionTest do
     GenServer.stop(child)
 
     Agent.update(policy, fn _ -> {:ok, c.scope, "two", nil} end)
-    say(session, c.task)
-    refute input(List.last(Scripted.requests(provider))) =~ c.original
+    refute input(last_request_after(session, provider, c.task)) =~ c.original
     assert {:ok, _} = Session.clear(session)
     Agent.update(policy, fn _ -> {:ok, c.scope, "one", nil} end)
-    say(session, c.task)
-    refute input(List.last(Scripted.requests(provider))) =~ c.original
+    refute input(last_request_after(session, provider, c.task)) =~ c.original
     GenServer.stop(session)
   end
 
@@ -240,8 +232,7 @@ defmodule Lemieux.Extensions.Continuity.CompactionTest do
     assert cut(session) == c.summary
     assert :ok = withdraw(c, session, source)
     say(session, c.unrelated)
-    say(session, "Continue")
-    last = List.last(Scripted.requests(provider))
+    last = last_request_after(session, provider, "Continue")
     refute input(last) =~ c.original
     assert input(last) =~ "Three seats"
     GenServer.stop(session)
@@ -253,8 +244,7 @@ defmodule Lemieux.Extensions.Continuity.CompactionTest do
     say(session, c.original)
     assert {:ok, _} = Session.clear(session)
     say(session, c.unrelated)
-    say(session, "Continue")
-    last = List.last(Scripted.requests(provider))
+    last = last_request_after(session, provider, "Continue")
     refute input(last) =~ c.original
     assert input(last) =~ "fresh context"
     GenServer.stop(session)
@@ -296,15 +286,13 @@ defmodule Lemieux.Extensions.Continuity.CompactionTest do
     source = say(session, c.original)
     record(c, session, source)
     cut(session)
-    say(session, c.task)
-    assert List.last(Scripted.requests(provider)).system =~ c.original
+    assert last_request_after(session, provider, c.task).system =~ c.original
 
     name = Storage.namespace(c.id)
     {:ok, doc} = Session.document(session, name)
     expired = put_in(doc.value, ["slots", c.key, "active", "expires_at"], 1)
     assert {:ok, _} = Session.put_document(session, name, doc.revision, expired)
-    say(session, c.task)
-    refute input(List.last(Scripted.requests(provider))) =~ c.original
+    refute input(last_request_after(session, provider, c.task)) =~ c.original
     GenServer.stop(session)
   end
 
@@ -402,8 +390,7 @@ defmodule Lemieux.Extensions.Continuity.CompactionTest do
     assert {:ok, [_]} = Memory.recall(grant(session), [c.key])
     assert input(List.last(Scripted.requests(provider))) =~ "recorded"
     assert :ok = withdraw(c, session, source)
-    say(session, c.unrelated)
-    last = List.last(Scripted.requests(provider))
+    last = last_request_after(session, provider, c.unrelated)
     refute input(last) =~ c.original
     assert input(last) =~ c.unrelated
     assert Enum.any?(last.entries, &(&1.payload["call_id"] == "save"))
@@ -498,8 +485,7 @@ defmodule Lemieux.Extensions.Continuity.CompactionTest do
              &(&1.type == :error and &1.usage["input_tokens"] == 11)
            )
 
-    say(session, c.unrelated)
-    refute input(List.last(Scripted.requests(provider))) =~ c.original
+    refute input(last_request_after(session, provider, c.unrelated)) =~ c.original
     GenServer.stop(session)
   end
 

@@ -113,8 +113,7 @@ defmodule Lemieux.CLI.StructuredResultTest do
   end
 
   defp run(dir, schema, provider, flags \\ []) do
-    path = Path.join(dir, "schema.json")
-    File.write!(path, JSON.encode!(schema))
+    path = LemieuxTest.Paths.file!(dir, "schema.json", JSON.encode!(schema))
     store = JSONL.new(Path.join(dir, "sessions"))
     runtime = :"structured_#{System.unique_integer([:positive])}"
     start_supervised!(Supervisor.child_spec({Lemieux.Supervisor, name: runtime}, id: runtime))

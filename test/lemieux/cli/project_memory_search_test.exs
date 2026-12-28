@@ -3,7 +3,7 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
   # once landed inside the exact operator fallback warning under test.
   use ExUnit.Case, async: false
   import ExUnit.CaptureIO
-  import LemieuxTest.ContinuityFixtures, only: [say: 2, input: 1, injected: 1]
+  import LemieuxTest.ContinuityFixtures, only: [say: 2, input: 1, injected: 1, requests_after: 3]
   import LemieuxTest.ProjectMemoryFixtures
 
   alias Lemieux.CLI
@@ -184,8 +184,7 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
     {session, provider} = start(c, script, ~w(--permission-mode full_auto))
     assert_receive {:document, ["Use quartz."]}
     await_rows(c, session, 1)
-    say(session, "Check my past decisions.")
-    [request, result] = Scripted.requests(provider)
+    [request, result] = requests_after(session, provider, "Check my past decisions.")
     refute Enum.any?(request.tools, &(Tool.name(&1) == "episode_fetch"))
     refute_received {:query, _}
     assert input(result) =~ "[Historical evidence withheld]"
@@ -572,8 +571,7 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
     key = command(c, ["set", "labels.paper", @decision])
     {reader, provider} = start(c, [Scripted.complete("ok")])
     assert why(reader)["outcome"] == "not_requested"
-    say(reader, "Parcel labels paper?")
-    [request] = Scripted.requests(provider)
+    [request] = requests_after(reader, provider, "Parcel labels paper?")
 
     [body] =
       for %{payload: %{"source" => "source_memory"} = payload} <- request.entries, do: payload
