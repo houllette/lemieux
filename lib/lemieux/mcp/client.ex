@@ -223,11 +223,9 @@ defmodule Lemieux.MCP.Client do
 
   @impl GenServer
   def init(opts) do
-    # Stdio transports own a linked port, and its OS process may disappear with an
-    # `:epipe` exit signal — one broken MCP server rather than a reason for this
-    # client to die before it can answer the waiting session. Non-transport exits are
-    # still stopped on explicitly in `handle_info/2`, preserving the supervisor's
-    # authority.
+    # Trap the linked stdio port's :epipe so a broken server still leaves
+    # this client able to answer the session. other/2 ignores normal helper
+    # exits and stops on abnormal ones. OTP handles supervisor shutdown.
     Process.flag(:trap_exit, true)
 
     {module, config} = Keyword.fetch!(opts, :transport)
@@ -624,17 +622,12 @@ defmodule Lemieux.MCP.Client do
   # Withdraws a request nobody will read the answer to: the server is told, so
   # it can stop, and an independent call's process is stopped here.
   defp abandon(state, id, reason) do
-    case untrack(state, id) do
-      {nil, state} ->
-        state
+    {entry, state} = untrack(state, id)
+    with {pid, _ref} <- entry.task, do: Process.exit(pid, :kill)
 
-      {entry, state} ->
-        with {pid, _ref} <- entry.task, do: Process.exit(pid, :kill)
-
-        state
-        |> settle_stdio(id, entry, :cancelled)
-        |> cancel_on_wire(id, reason)
-    end
+    state
+    |> settle_stdio(id, entry, :cancelled)
+    |> cancel_on_wire(id, reason)
   end
 
   defp cancel_on_wire(state, id, reason) do
@@ -687,22 +680,20 @@ defmodule Lemieux.MCP.Client do
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
-    cond do
-      ref == state.owner_ref ->
+    case state.monitors[ref] do
+      _ when ref == state.owner_ref ->
         # The session this client belongs to has finished. Nothing is left to
         # answer for, and the server it is holding open should not outlive it.
         {:stop, :normal, state}
 
-      match?({:caller, _id}, state.monitors[ref]) ->
-        {:caller, id} = state.monitors[ref]
+      {:caller, id} ->
         {:noreply, abandon(state, id, "the caller went away")}
 
-      match?({:task, _id}, state.monitors[ref]) ->
-        {:task, id} = state.monitors[ref]
+      {:task, id} ->
         message = "the request to the MCP server #{state.server} failed: #{inspect(reason)}"
         {:noreply, complete(state, id, {:error, message})}
 
-      true ->
+      _ ->
         {:noreply, state}
     end
   end

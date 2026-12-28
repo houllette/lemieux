@@ -48,6 +48,8 @@ defmodule Lemieux.MCP.Auth.Flow do
   therefore the reason a token minted for one cannot be spent at another.
   """
 
+  alias Lemieux.MCP.Auth.Response
+
   @typedoc """
   What a started flow has to remember until the redirect comes back.
 
@@ -303,24 +305,6 @@ defmodule Lemieux.MCP.Auth.Flow do
         receive_timeout: :timer.seconds(15)
       )
 
-    case Req.request(request) do
-      {:ok, %{status: status, body: body}} when status in 200..299 and is_map(body) ->
-        {:ok, body}
-
-      {:ok, %{status: status, body: body}} ->
-        {:error, "HTTP #{status}: #{describe_body(body)}"}
-
-      {:error, reason} ->
-        {:error, describe(reason)}
-    end
+    Response.decode(Req.request(request))
   end
-
-  defp describe_body(%{"error" => error} = body),
-    do: Enum.join([error, Map.get(body, "error_description")], " — ")
-
-  defp describe_body(body) when is_map(body), do: inspect(body)
-  defp describe_body(body), do: to_string(body)
-
-  defp describe(%{__exception__: true} = reason), do: Exception.message(reason)
-  defp describe(reason), do: inspect(reason)
 end

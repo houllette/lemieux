@@ -51,10 +51,7 @@ defmodule Lemieux.MCP.Config do
   """
   @spec read(path :: Path.t(), opts :: keyword()) :: {:ok, [map()]} | {:error, String.t()}
   def read(path, opts \\ []) do
-    with {:ok, contents} <- read_file(path),
-         {:ok, json} <- decode(contents, path) do
-      {:ok, json |> servers() |> mark(Keyword.get(opts, :source))}
-    end
+    with {:ok, json} <- read_json(path), do: {:ok, parse(json, opts)}
   end
 
   @doc """
@@ -87,7 +84,7 @@ defmodule Lemieux.MCP.Config do
   """
   @spec claude_code(path :: Path.t(), opts :: keyword()) :: {:ok, [map()]} | {:error, String.t()}
   def claude_code(path, opts \\ []) do
-    with {:ok, json} <- claude_json(path) do
+    with {:ok, json} <- read_json(path) do
       user = json |> Map.get("mcpServers", %{}) |> object()
 
       local =
@@ -111,12 +108,12 @@ defmodule Lemieux.MCP.Config do
   @spec claude_code_local(path :: Path.t(), project :: Path.t()) ::
           {:ok, [map()]} | {:error, String.t()}
   def claude_code_local(path, project) when is_binary(project) do
-    with {:ok, json} <- claude_json(path) do
+    with {:ok, json} <- read_json(path) do
       {:ok, json |> local_servers(project) |> Enum.map(&server/1) |> mark("personal")}
     end
   end
 
-  defp claude_json(path) do
+  defp read_json(path) do
     with {:ok, contents} <- read_file(path), do: decode(contents, path)
   end
 
@@ -170,11 +167,6 @@ defmodule Lemieux.MCP.Config do
   end
 
   defp codex_server(table) do
-    base =
-      table
-      |> Map.take(["command", "args", "env", "cwd", "url"])
-      |> Map.reject(fn {_key, value} -> is_nil(value) end)
-
     headers =
       Map.merge(
         table |> Map.get("http_headers", %{}) |> object(),
@@ -193,10 +185,11 @@ defmodule Lemieux.MCP.Config do
           headers
       end
 
-    base
-    |> put_unless_empty("headers", headers)
-    |> put_budget("startup_timeout", startup_ms(table))
-    |> put_budget("tool_timeout", seconds_ms(Map.get(table, "tool_timeout_sec")))
+    table
+    |> Map.take(["command", "args", "env", "cwd", "url"])
+    |> put_present("headers", headers)
+    |> put_present("startup_timeout", startup_ms(table))
+    |> put_present("tool_timeout", seconds_ms(Map.get(table, "tool_timeout_sec")))
   end
 
   defp startup_ms(%{"startup_timeout_ms" => ms}) when is_integer(ms), do: ms
@@ -205,11 +198,8 @@ defmodule Lemieux.MCP.Config do
   defp seconds_ms(seconds) when is_number(seconds) and seconds > 0, do: round(seconds * 1000)
   defp seconds_ms(_seconds), do: nil
 
-  defp put_unless_empty(map, _key, value) when value == %{}, do: map
-  defp put_unless_empty(map, key, value), do: Map.put(map, key, value)
-
-  defp put_budget(map, _key, nil), do: map
-  defp put_budget(map, key, ms), do: Map.put(map, key, ms)
+  defp put_present(map, _key, value) when value in [nil, %{}], do: map
+  defp put_present(map, key, value), do: Map.put(map, key, value)
 
   @doc """
   Writes one named server while preserving other entries in an MCP JSON file.
@@ -237,8 +227,7 @@ defmodule Lemieux.MCP.Config do
   @doc "Deletes one named server from an existing MCP JSON file."
   @spec delete_server(path :: Path.t(), name :: String.t()) :: :ok | {:error, String.t()}
   def delete_server(path, name) when is_binary(name) do
-    with {:ok, contents} <- read_file(path),
-         {:ok, document} <- decode(contents, path),
+    with {:ok, document} <- read_json(path),
          {:ok, servers} <- server_object(document),
          true <- Map.has_key?(servers, name) do
       updated = Map.delete(servers, name)

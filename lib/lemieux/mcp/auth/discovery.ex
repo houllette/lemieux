@@ -259,14 +259,8 @@ defmodule Lemieux.MCP.Auth.Discovery do
       {:ok, %{status: status, body: body}} when status in 200..299 and is_map(body) ->
         {:ok, body}
 
-      {:ok, %{status: status}} ->
-        {:error, "HTTP #{status}"}
-
-      {:error, reason} ->
-        {:error, describe(reason)}
+      _ ->
+        :error
     end
   end
-
-  defp describe(%{__exception__: true} = reason), do: Exception.message(reason)
-  defp describe(reason), do: inspect(reason)
 end

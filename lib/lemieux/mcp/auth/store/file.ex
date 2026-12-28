@@ -98,8 +98,6 @@ defmodule Lemieux.MCP.Auth.Store.File do
     end
   end
 
-  # Records in it, or a file that will not parse, which is left for a person
-  # rather than written over. Absent and empty are not in use.
   defp in_use?(path) do
     case read(path) do
       {:ok, records} -> map_size(records) > 0

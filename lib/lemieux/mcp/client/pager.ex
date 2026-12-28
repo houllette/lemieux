@@ -90,7 +90,8 @@ defmodule Lemieux.MCP.Client.Pager do
     request.dispatch.(state, request.method, params, request.opts, fn
       {:ok, %{"result" => result}}, state when is_map(result) ->
         {:ok, items, next} = request.parse.(result)
-        updated = [page(items) | acc]
+        # Tools keep the whole result map. Prompts and resources contribute lists.
+        updated = [items | acc]
 
         if is_binary(next) do
           collect_next(state, request, next, updated, seen, page_num)
@@ -148,8 +149,4 @@ defmodule Lemieux.MCP.Client.Pager do
 
     {tools, %{state | transport: transport, notices: problems ++ renamed}}
   end
-
-  # A tools listing is collected as whole results, the others as their items.
-  defp page(items) when is_list(items), do: items
-  defp page(result) when is_map(result), do: [result]
 end

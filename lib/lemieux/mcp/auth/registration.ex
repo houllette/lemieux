@@ -41,7 +41,7 @@ defmodule Lemieux.MCP.Auth.Registration do
 
   require Logger
 
-  alias Lemieux.MCP.Auth.Store
+  alias Lemieux.MCP.Auth.{Response, Store}
 
   @doc """
   Resolves a client id for an authorization server, registering if it must.
@@ -65,8 +65,6 @@ defmodule Lemieux.MCP.Auth.Registration do
          :error <- cimd(metadata, opts),
          :error <- stored(issuer, opts) do
       register(metadata, issuer, opts)
-    else
-      {:ok, client} -> {:ok, client}
     end
   end
 
@@ -149,29 +147,8 @@ defmodule Lemieux.MCP.Auth.Registration do
   defp post(opts), do: Keyword.get(opts, :post, &post_json/2)
 
   defp post_json(url, body) do
-    case Req.post(url, json: body, retry: false, receive_timeout: :timer.seconds(15)) do
-      {:ok, %{status: status, body: body}} when status in 200..299 and is_map(body) ->
-        {:ok, body}
-
-      {:ok, %{status: status, body: body}} ->
-        {:error, "HTTP #{status}: #{describe_body(body)}"}
-
-      {:error, reason} ->
-        {:error, describe(reason)}
-    end
+    Response.decode(Req.post(url, json: body, retry: false, receive_timeout: :timer.seconds(15)))
   end
-
-  # An authorization server's rejection is JSON naming an `error`, and that
-  # name is the actionable part — `invalid_redirect_uri` says something
-  # different from `invalid_client_metadata`.
-  defp describe_body(%{"error" => error} = body),
-    do: Enum.join([error, Map.get(body, "error_description")], " — ")
-
-  defp describe_body(body) when is_map(body), do: inspect(body)
-  defp describe_body(body), do: to_string(body)
-
-  defp describe(%{__exception__: true} = reason), do: Exception.message(reason)
-  defp describe(reason), do: inspect(reason)
 
   defp nothing_available(issuer, opts) do
     cimd =

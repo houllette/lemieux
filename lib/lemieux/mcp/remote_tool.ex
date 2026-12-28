@@ -92,7 +92,10 @@ defmodule Lemieux.MCP.RemoteTool do
   hash of the original. Also what a host uses to name a server's prompts.
   """
   @spec qualify(server :: String.t(), name :: String.t()) :: String.t()
-  def qualify(server, name) when is_binary(server) and is_binary(name), do: offered(server, name)
+  def qualify(server, name) when is_binary(server) and is_binary(name) do
+    raw = server <> @separator <> name
+    if valid_name?(raw), do: raw, else: raw |> sanitize() |> with_hash(raw)
+  end
 
   @doc """
   The separator between a server's name and a tool's.
@@ -152,15 +155,6 @@ defmodule Lemieux.MCP.RemoteTool do
 
   defp raw(%__MODULE__{server: server, name: name}), do: server <> @separator <> name
 
-  # A valid name is returned unchanged; anything else is rewritten into the
-  # allowed alphabet and always given a hash of the original, so two different
-  # originals can never be offered under one rewritten name.
-  defp offered(server, name) do
-    raw = server <> @separator <> name
-
-    if valid_name?(raw), do: raw, else: raw |> sanitize() |> with_hash(raw)
-  end
-
   defp sanitize(raw) do
     raw
     |> String.replace(~r/[^A-Za-z0-9_-]/u, "_")
@@ -171,7 +165,6 @@ defmodule Lemieux.MCP.RemoteTool do
   defp leading(<<first, _rest::binary>> = name) when first in ?0..?9 or first == ?-,
     do: "_" <> name
 
-  defp leading(""), do: "_"
   defp leading(name), do: name
 
   # The hash is appended after an underscore, which also repairs a name that

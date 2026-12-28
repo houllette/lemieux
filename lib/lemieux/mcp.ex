@@ -236,9 +236,7 @@ defmodule Lemieux.MCP do
            ) do
       finish_client_start(client, name, supervisor, opts)
     else
-      {:error, reason} ->
-        unavailable(name, reason)
-        {:error, %{name: name, reason: describe(reason)}}
+      {:error, reason} -> failed(name, reason)
     end
   end
 
@@ -263,33 +261,24 @@ defmodule Lemieux.MCP do
   end
 
   defp finish_client_start(client, name, supervisor, opts) do
-    case Client.list_tools(client) do
-      {:ok, tools} ->
-        info = Client.info(client)
+    listing = Client.list_tools(client)
+    info = Client.info(client)
 
-        case Client.finish_startup(client) do
-          :ok ->
-            keep_client(client, name, supervisor, tools, info)
-
-          {:error, reason} ->
-            stop_client(client, supervisor)
-            failed(name, reason, info.needs_auth, Keyword.get(opts, :interactive_auth, true))
-        end
-
+    with {:ok, tools} <- listing,
+         :ok <- Client.finish_startup(client) do
+      keep_client(client, name, supervisor, tools, info)
+    else
       {:error, reason} ->
-        info = Client.info(client)
         stop_client(client, supervisor)
         failed(name, reason, info.needs_auth, Keyword.get(opts, :interactive_auth, true))
     end
   catch
-    # The supervised external client can disappear during either call, including
-    # between a successful listing and info. Never repeat an exit payload: a
-    # transport may include credentials or a callback response in it.
+    # The client can disappear during any startup call. Its exit payload
+    # can contain credentials or a callback response, so omit it.
     :exit, _reason ->
       stop_client(client, supervisor)
       reason = "the MCP client stopped during connection or tool discovery; reconnect to retry"
-      unavailable(name, reason)
-      {:error, %{name: name, reason: reason}}
+      failed(name, reason)
   end
 
   # A server with no tools is still worth its connection when it declared
@@ -301,8 +290,7 @@ defmodule Lemieux.MCP do
       {:ok, connected(client, name, [], info)}
     else
       stop_client(client, supervisor)
-      unavailable(name, "the server offered no tools")
-      {:error, %{name: name, reason: "the server offered no tools"}}
+      failed(name, "the server offered no tools")
     end
   end
 
@@ -323,14 +311,17 @@ defmodule Lemieux.MCP do
 
   defp offers_beyond_tools?(_capabilities), do: false
 
+  defp failed(name, reason, needs_auth \\ nil, interactive \\ true)
+
   defp failed(name, _reason, needs_auth, false) when is_map(needs_auth) do
     Logger.info("lemieux: the MCP server #{name} needs authorization before it can be used")
     {:error, %{name: name, reason: {:needs_auth, needs_auth}}}
   end
 
   defp failed(name, reason, _needs_auth, _interactive) do
-    unavailable(name, reason)
-    {:error, %{name: name, reason: describe(reason)}}
+    reason = describe(reason)
+    Logger.warning("lemieux: the MCP server #{name} is unavailable: #{reason}")
+    {:error, %{name: name, reason: reason}}
   end
 
   defp stop_client(client, supervisor),
@@ -349,10 +340,6 @@ defmodule Lemieux.MCP do
     {tools, notices} = RemoteTool.assign_names(tools)
     Enum.each(notices, &Logger.debug("lemieux: #{&1}"))
     tools
-  end
-
-  defp unavailable(name, reason) do
-    Logger.warning("lemieux: the MCP server #{name} is unavailable: #{describe(reason)}")
   end
 
   # A reason that is already a sentence is printed as one; an escaped, quoted
@@ -620,8 +607,6 @@ defmodule Lemieux.MCP do
   """
   @spec disconnect(clients :: [pid()], supervisor :: atom()) :: :ok
   def disconnect(clients, supervisor) do
-    Enum.each(clients, fn client ->
-      DynamicSupervisor.terminate_child(Sup.session_supervisor(supervisor), client)
-    end)
+    Enum.each(clients, &stop_client(&1, supervisor))
   end
 end

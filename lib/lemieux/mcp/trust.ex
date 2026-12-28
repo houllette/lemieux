@@ -66,13 +66,10 @@ defmodule Lemieux.MCP.Trust do
   @spec status(store :: Path.t(), workspace :: Path.t(), servers :: [map()]) :: status()
   def status(store, workspace, servers) when is_list(servers) do
     case entry(store, workspace) do
-      nil ->
-        :untrusted
-
       %{"digest" => digest, "decision" => decision} ->
         decided(digest == digest(servers), decision)
 
-      _unreadable ->
+      _missing_or_unreadable ->
         :untrusted
     end
   end
@@ -167,8 +164,7 @@ defmodule Lemieux.MCP.Trust do
 
   defp command(_server), do: nil
 
-  # Every `${NAME}` anywhere in the servers, and the variables a stdio server
-  # is told to set from them. Names only: a value is never shown or stored.
+  # Only placeholder names referenced in values belong in the trust record.
   defp env_names(servers) do
     servers
     |> Enum.flat_map(&references(stringify(&1)))
