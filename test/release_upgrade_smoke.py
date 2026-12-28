@@ -88,6 +88,16 @@ def artifact_info(archive):
         return json.load(bundle.extractfile(entries[0]))
 
 
+# The scripted turns below can still succeed on a detached session. Check
+# that the live screen sends prompts to that same session and retains its ID.
+ATTACHED_SCREEN = '''
+  pid = Process.whereis(:upgrade_smoke_tui)
+  state = :sys.get_state(pid).user_state
+  true = state.session == :persistent_term.get(:upgrade_session)
+  true = state.id == :persistent_term.get(:upgrade_session_id)
+'''
+
+
 def exercise(old, archive, info, prefix, fallback=False, expect_hot=True, failure=None, following=None, hold_old_code=False,
              marker=None, following_marker=None):
     old_version = artifact_info(old)["version"]
@@ -180,9 +190,7 @@ def exercise(old, archive, info, prefix, fallback=False, expect_hot=True, failur
         if rolled_back:
             expected = ":idle"
         for _ in range(150):
-            report = rpc(root, '''
-              pid = Process.whereis(:upgrade_smoke_tui)
-              state = :sys.get_state(pid).user_state
+            report = rpc(root, ATTACHED_SCREEN + '''
               IO.inspect({Lemieux.version(), state.status.update.phase,
                 pid == :persistent_term.get(:upgrade_pid), state.input == :persistent_term.get(:upgrade_input),
                 ExRatatui.textarea_get_value(state.input) == :persistent_term.get(:upgrade_draft),
@@ -241,9 +249,7 @@ def exercise(old, archive, info, prefix, fallback=False, expect_hot=True, failur
                   send(pid, :check_update)
                 ''', env)
                 for _ in range(150):
-                    consecutive = rpc(root, '''
-                      pid = Process.whereis(:upgrade_smoke_tui)
-                      state = :sys.get_state(pid).user_state
+                    consecutive = rpc(root, ATTACHED_SCREEN + '''
                       IO.inspect({Lemieux.version(), state.status.update.phase, state.status.update.installed,
                         pid == :persistent_term.get(:upgrade_pid),
                         state.input == :persistent_term.get(:upgrade_input),
@@ -266,16 +272,19 @@ def exercise(old, archive, info, prefix, fallback=False, expect_hot=True, failur
                     ''', env)
                     assert held == old_version, held
                 else:
-                    assert ":idle" in consecutive and json.dumps(next_info["version"]) in consecutive, consecutive
+                    assert ":idle" in consecutive, consecutive
                     if following_marker:
                         # As for the first update: the third build's own text
                         # proves the screen handled its notice with that code.
                         assert following_marker in consecutive, consecutive
-                session_result = rpc(root, '''
+                running_version = rpc(root, '''
                   {:ok, %{stop_reason: :stop}} = Lemieux.Testing.prompt(:persistent_term.get(:upgrade_session), "after consecutive upgrade", 15_000)
-                  IO.puts("same session still runs")
+                  IO.puts(Lemieux.version())
                 ''', env)
-                print("consecutive update: " + consecutive + " " + session_result, flush=True)
+                # The polling report can name an installed version awaiting restart.
+                # Read the running code's version independently after the turn.
+                assert running_version == (info if hold_old_code else next_info)["version"], running_version
+                print("consecutive update: " + consecutive + " same session still runs", flush=True)
             else:
                 downgrade = rpc(root, f'''
               {{:ok, _, _}} = :release_handler.install_release(to_charlist({json.dumps(old_version)}))
@@ -283,11 +292,11 @@ def exercise(old, archive, info, prefix, fallback=False, expect_hot=True, failur
               {{:ok, %{{stop_reason: :stop}}}} = Lemieux.Testing.prompt(session, "after downgrade", 15_000)
               true = Process.alive?(session)
               true = Lemieux.Session.id(session) == :persistent_term.get(:upgrade_session_id)
-              pid = Process.whereis(:upgrade_smoke_tui)
-              send(pid, {{:version_notice, "Downgrade qualification"}})
+              send(:upgrade_smoke_tui, {{:version_notice, "Downgrade qualification"}})
+              {ATTACHED_SCREEN}
               IO.inspect({{Lemieux.version(), pid == :persistent_term.get(:upgrade_pid),
-                :sys.get_state(pid).user_state.input == :persistent_term.get(:upgrade_input),
-                ExRatatui.textarea_get_value(:sys.get_state(pid).user_state.input) == :persistent_term.get(:upgrade_draft)}})
+                state.input == :persistent_term.get(:upgrade_input),
+                ExRatatui.textarea_get_value(state.input) == :persistent_term.get(:upgrade_draft)}})
             ''', env)
                 assert json.dumps(old_version) in downgrade and "true, true, true" in downgrade, downgrade
                 print("live downgrade: " + downgrade, flush=True)
@@ -342,11 +351,34 @@ def qualify_archives(old, new, scratch, expect_hot=False, marker=None):
             "windows_manual_restart": os.name == "nt"}
 
 
+def write_synthetic_plan(dist, previous, candidate, old_info, version, *, reason, closures, rollback):
+    modules = []
+    for app in ("lemieux", "lmx"):
+        before = previous / f"lib/{app}-{old_info['version']}/ebin"
+        after = candidate / f"lib/{app}-{version}/ebin"
+        changed = [":" + json.dumps(p.stem) for p in after.glob("*.beam")
+                   if p.read_bytes() != (before / p.name).read_bytes()]
+        modules.append(app + ": [" + ", ".join(changed) + "]")
+    targets = []
+    for platform in ("linux", "macos", "macos_silicon", "windows"):
+        decision = '%{mode: :restart, reason: "Fixture restart path."}'
+        if platform == old_info["target"]:
+            decision = ('%{mode: :hot, reason: ' + json.dumps(reason) +
+                        ', from_build: ' + json.dumps(old_info["build_id"]) +
+                        ', modules: %{' + ', '.join(modules) + '}, '
+                        'review: %{state: "Fixture state unchanged.", messages: "Messages unchanged.", '
+                        'closures: ' + json.dumps(closures) + ', rollback: ' + json.dumps(rollback) + '}}')
+        targets.append(json.dumps(platform) + ' => ' + decision)
+    declaration = ('%{schema_version: 1, version: ' + json.dumps(version) +
+                   ', from: ' + json.dumps(old_info["version"]) +
+                   ', reviewed: true, targets: %{' + ', '.join(targets) + '}}\n')
+    (dist / f"upgrades/{version}.exs").write_text(declaration)
+
+
 def synthetic():
     if os.name == "nt":
         raise SystemExit("hot upgrade smoke requires Unix")
     with workspace() as scratch:
-        scratch = Path(scratch)
         checkout = scratch / "checkout"
         files = subprocess.check_output(["git", "ls-files", "-co", "--exclude-standard", "-z"], cwd=ROOT).decode().split("\0")
         for name in files:
@@ -383,25 +415,10 @@ def synthetic():
         run(MIX + ["compile", "--force"], dist, env, scratch / "compile-b.log")
         run(MIX + ["release", "--overwrite"], dist, env, scratch / "build-b.log")
         b_root = dist / "_build/prod/rel/lmx"
-        plan = {}
-        for app in ("lemieux", "lmx"):
-            before = a_root / f"lib/{app}-0.1.0/ebin"
-            after = b_root / f"lib/{app}-0.1.1/ebin"
-            plan[app] = [p.stem for p in after.glob("*.beam") if p.read_bytes() != (before / p.name).read_bytes()]
-        old_info = artifact_info(a_tar)
-        modules = '%{' + ', '.join(app + ': [' + ', '.join(':' + json.dumps(module) for module in changed) + ']' for app, changed in plan.items()) + '}'
-        target = old_info["target"]
-        targets = []
-        for platform in ("linux", "macos", "macos_silicon", "windows"):
-            decision = '%{mode: :restart, reason: "Fixture restart path."}'
-            if platform == target:
-                decision = ('%{mode: :hot, reason: "Test-only version/notice changes; fixture state is unchanged.", '
-                            'from_build: ' + json.dumps(old_info["build_id"]) + ', modules: ' + modules + ', '
-                            'review: %{state: "Fixture state unchanged.", messages: "Messages unchanged.", '
-                            'closures: "Callback refresh and soft purge tested.", rollback: "Symmetric fixture loads tested."}}')
-            targets.append(json.dumps(platform) + ' => ' + decision)
-        declaration = '%{schema_version: 1, version: "0.1.1", from: "0.1.0", reviewed: true, targets: %{' + ', '.join(targets) + '}}\n'
-        (dist / "upgrades/0.1.1.exs").write_text(declaration)
+        write_synthetic_plan(dist, a_root, b_root, artifact_info(a_tar), "0.1.1",
+                             reason="Test-only version/notice changes; fixture state is unchanged.",
+                             closures="Callback refresh and soft purge tested.",
+                             rollback="Symmetric fixture loads tested.")
         env["LMX_UPGRADE_FROM"] = str(a_root)
         run(MIX + ["release", "--overwrite"], dist, env, scratch / "build-relup.log")
         info = json.loads((b_root / "releases/0.1.1/release.json").read_text())
@@ -431,22 +448,10 @@ def synthetic():
         patched(tui, '[upgrade-smoke]', '[upgrade-smoke-c]')
         env.pop("LMX_UPGRADE_FROM", None)
         run(MIX + ["release", "--overwrite"], dist, env, scratch / "build-c.log")
-        changed = {}
-        for app in ("lemieux", "lmx"):
-            before = previous / f"lib/{app}-0.1.1/ebin"
-            after = b_root / f"lib/{app}-0.1.2/ebin"
-            changed[app] = [p.stem for p in after.glob("*.beam") if p.read_bytes() != (before / p.name).read_bytes()]
-        modules = '%{' + ', '.join(app + ': [' + ', '.join(':' + json.dumps(module) for module in names) + ']' for app, names in changed.items()) + '}'
-        targets = []
-        for platform in ("linux", "macos", "macos_silicon", "windows"):
-            decision = '%{mode: :restart, reason: "Fixture restart path."}'
-            if platform == target:
-                decision = ('%{mode: :hot, reason: "Test-only second update; state unchanged.", '
-                            'from_build: ' + json.dumps(info["build_id"]) + ', modules: ' + modules + ', '
-                            'review: %{state: "Fixture state unchanged.", messages: "Messages unchanged.", '
-                            'closures: "Second soft purge and held closure fallback exercised.", rollback: "Symmetric fixture loads."}}')
-            targets.append(json.dumps(platform) + ' => ' + decision)
-        (dist / "upgrades/0.1.2.exs").write_text('%{schema_version: 1, version: "0.1.2", from: "0.1.1", reviewed: true, targets: %{' + ', '.join(targets) + '}}\n')
+        write_synthetic_plan(dist, previous, b_root, info, "0.1.2",
+                             reason="Test-only second update; state unchanged.",
+                             closures="Second soft purge and held closure fallback exercised.",
+                             rollback="Symmetric fixture loads.")
         env["LMX_UPGRADE_FROM"] = str(previous)
         run(MIX + ["release", "--overwrite"], dist, env, scratch / "build-c-relup.log")
         third = scratch / "third" / f"lmx_{target}.tar.gz"

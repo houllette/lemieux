@@ -452,8 +452,7 @@ def payload(root):
             if path.is_dir():
                 entries.append((relative, "directory"))
             elif path.is_file():
-                entries.append((relative, hashlib.sha256(path.read_bytes()).hexdigest(),
-                                canonical_mode(path.stat().st_mode)))
+                entries.append((relative, sha256(path), canonical_mode(path.stat().st_mode)))
             else:
                 raise ValueError("unsafe staged directory")
     return sorted(entries)
@@ -516,7 +515,7 @@ def install(archive, sums, prefix, replace=False):
         raise ValueError(f"expected {name}")
     if archive.stat().st_size > LIMIT:
         raise ValueError("oversized download")
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    digest = sha256(archive)
     if checksums(sums).get(name) != digest:
         raise ValueError("archive checksum does not match SHA256SUMS")
     prefix = prefix.expanduser().resolve()

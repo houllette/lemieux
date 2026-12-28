@@ -60,7 +60,8 @@ defmodule ReleaseSessionSmoke do
       4 = length(results)
       true = Enum.all?(results, &(&1.payload["error"] == false))
       true = Enum.any?(results, &String.contains?(&1.payload["output"], "packaged-shell-ok"))
-      true = Enum.any?(results, &String.contains?(&1.payload["output"], "after"))
+      [read] = Enum.filter(results, &(&1.payload["call_id"] == "read"))
+      true = String.contains?(read.payload["output"], "after")
       if phase == "resume" do
         [request] = Scripted.requests(provider)
         true = Enum.any?(request.entries, &(&1.type == :tool_result))
@@ -212,10 +213,8 @@ def check_dotenv_ignored(binary, scratch):
         env["HOME"] = str(home)
     command = ["explain", "--no-delegate"]
     if os.name == "nt":
-        # Erlang reports every writable file on Windows as mode 0666, and
-        # lmx refuses a config file others may write, its own default one
-        # included, so this leg names none. The .env's command and its other
-        # variables are still checked.
+        # Only Unix gets a temporary HOME. Avoid reading the Windows profile.
+        # This overrides LMX_CONFIG, so only the other variables are tested here.
         command += ["--config", "none"]
     before = lmx(binary, command, env, launch)
     (launch / ".env").write_text(

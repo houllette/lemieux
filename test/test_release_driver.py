@@ -7,7 +7,6 @@ command-list assertions cannot exercise.
 import contextlib
 import copy
 import gzip
-import hashlib
 import importlib.util
 import io
 import json
@@ -47,6 +46,7 @@ class World:
 
     def __init__(self, base):
         self.base, self.calls = base, []
+        self.interactive = []
         self.fixture, self.candidate = base / "fixture", base / "candidate"
         self.fixture.mkdir(); self.candidate.mkdir()
         self.tagged = self.pushed = self.signed = self.published = self.dispatched = False
@@ -58,7 +58,6 @@ class World:
         self.tag_jobs = {"Assemble complete candidate": "success", "Attest build provenance": "success",
                          "Draft release": "success", "Validate release candidate": "skipped"}
         self.latest_override = None
-        self.version_file = "0.12.0"
         self.source_files = {"VERSION": "0.12.0\n", "LICENSE": "license", "NOTICE": "notice",
                              ".github/release-notes.md": "macOS 15 or later",
                              "scripts/install.py": "installer", "scripts/install.sh": "installer shell",
@@ -134,7 +133,10 @@ class World:
         raise AssertionError("Unexpected endpoint: " + endpoint)
 
     def __call__(self, args, cwd, capture=False, interactive=False):
-        args = tuple(map(str, args)); self.calls.append(args)
+        args = tuple(map(str, args))
+        self.calls.append(args)
+        if interactive:
+            self.interactive.append(args)
         if args[:4] == ("git", "remote", "get-url", "origin"):
             return "git@github.com:houllette/lemieux.git"
         if args[:2] == ("git", "clone"):
@@ -280,7 +282,8 @@ class ReleaseDriverTest(unittest.TestCase):
         state = self.checkpoint()
         self.assertEqual(state["phase"], "complete")
         self.assertNotIn("scratch", state)
-        self.assertTrue(self.world.published and self.world.signed and self.world.hex["has_docs"])
+        self.assertEqual(state["hex_checksum"], self.world.package_hash)
+        self.assertEqual(state["release_url"], "https://github.com/houllette/lemieux/releases/tag/v0.12.0")
         writes = [args for args in self.world.calls if args[:2] == ("git", "push") or
                   (len(args) > 4 and args[4] in ("lmx.release.sign_draft", "hex.publish") and "--dry-run" not in args) or
                   args[:3] == ("gh", "release", "edit")]
@@ -290,6 +293,20 @@ class ReleaseDriverTest(unittest.TestCase):
         self.assertIn(("git", "config", "user.email", "123+maintainer@users.noreply.github.com"), self.world.calls)
         scratch = next(Path(c[-1]).parent for c in self.world.calls if c[:2] == ("git", "clone"))
         self.assertFalse(scratch.exists())
+
+    def test_promotion_rehearsal_pins_the_dispatched_run_and_attempt_on_the_tag(self):
+        workflow = self.world.fixture / ".github/workflows/release.yml"
+        workflow.parent.mkdir()
+        workflow.write_text("on:\n  workflow_dispatch:\n    inputs:\n      promotion_candidate:\n        type: boolean\n")
+        self.start()
+        actions = [call for call in self.world.calls
+                   if call[:3] in (("gh", "workflow", "run"), ("git", "tag", "-a")) or call[:2] == ("git", "push")]
+        self.assertEqual(actions, [
+            ("gh", "workflow", "run", "release.yml", "--repo", driver.REPO, "--ref", "main",
+             "-f", "promotion_candidate=true"),
+            ("git", "tag", "-a", "--no-sign", "v0.12.0", "-m", "Lemieux 0.12.0", "-m", "Release-Candidate: 3/1"),
+            ("git", "push", "origin", "refs/tags/v0.12.0"),
+        ])
 
     def test_green_tag_run_with_skipped_jobs_does_not_admit_a_stale_draft(self):
         self.world.tagged = self.world.pushed = True
@@ -331,10 +348,13 @@ class ReleaseDriverTest(unittest.TestCase):
         finally:
             release.log_file.close()
 
-    def accepted_write(self, boundary):
+    def stop_at(self, boundary, message):
         self.world.fail_after = boundary
-        with self.assertRaisesRegex(driver.ReleaseError, "lost"):
+        with self.assertRaisesRegex(driver.ReleaseError, message):
             self.start()
+
+    def accepted_write(self, boundary):
+        self.stop_at(boundary, "lost")
         retained = Path(self.checkpoint()["scratch"])
         self.assertTrue((retained / "source/.git").is_dir())
         self.assertFalse((retained / "source/erl_crash.dump").exists())
@@ -347,6 +367,7 @@ class ReleaseDriverTest(unittest.TestCase):
         self.assertEqual(sum(c[:2] == ("git", "clone") for c in self.world.calls), 1)
         self.assertEqual(sum(len(c) > 4 and c[4] == "deps.get" for c in self.world.calls), 2)
         self.assertEqual(sum(len(c) > 4 and c[4] == "lmx.release.sign_draft" for c in self.world.calls), 1)
+        self.assertEqual(sum(c[:3] == ("gh", "release", "edit") for c in self.world.calls), 1)
 
     def test_resume_after_accepted_tag_push_with_lost_response(self):
         self.accepted_write("push")
@@ -358,8 +379,7 @@ class ReleaseDriverTest(unittest.TestCase):
         self.accepted_write("github")
 
     def test_resume_pushes_unpublished_local_tag_without_recreating_it(self):
-        self.world.fail_after = "push-before"
-        with self.assertRaisesRegex(driver.ReleaseError, "not accepted"): self.start()
+        self.stop_at("push-before", "push not accepted")
         self.assertTrue(self.world.tagged)
         self.assertFalse(self.world.pushed)
         self.start()
@@ -368,8 +388,7 @@ class ReleaseDriverTest(unittest.TestCase):
         self.assertEqual(sum(c[:2] == ("git", "push") for c in self.world.calls), 2)
 
     def test_interrupted_bootstrap_retains_compiled_files_and_checkout(self):
-        self.world.fail_after = "bootstrap"
-        with self.assertRaisesRegex(driver.ReleaseError, "Interrupted"): self.start()
+        self.stop_at("bootstrap", "Interrupted")
         cache = Path(self.checkpoint()["scratch"])
         self.assertTrue((cache / "source/dist/lmx/_build/retained-compile").is_file())
         self.assertNotIn("bootstrap_ready", self.checkpoint())
@@ -378,8 +397,7 @@ class ReleaseDriverTest(unittest.TestCase):
         self.assertEqual(sum(c[:2] == ("git", "clone") for c in self.world.calls), 1)
 
     def test_fresh_rebuilds_local_cache_without_resetting_remote_progress(self):
-        self.world.fail_after = "hex"
-        with self.assertRaises(driver.ReleaseError): self.start()
+        self.stop_at("hex", "lost Hex response")
         cache = Path(self.checkpoint()["scratch"])
         self.start(fresh=True)
         self.assertFalse(cache.exists())
@@ -388,8 +406,7 @@ class ReleaseDriverTest(unittest.TestCase):
         self.assertEqual(sum(len(c) > 5 and c[4:6] == ("hex.publish", "--yes") for c in self.world.calls), 1)
 
     def test_modified_retained_checkout_is_refused_before_resume(self):
-        self.world.fail_after = "push"
-        with self.assertRaises(driver.ReleaseError): self.start()
+        self.stop_at("push", "lost push response")
         original = self.world.__class__.__call__
         def dirty(world, args, **kwargs):
             if tuple(args)[:2] == ("git", "status"): return " M VERSION"
@@ -400,8 +417,7 @@ class ReleaseDriverTest(unittest.TestCase):
         self.assertFalse(any(len(c)>4 and c[4]=="run" for c in self.world.calls[before:]))
 
     def test_retained_checkout_symlink_cannot_redirect_resume(self):
-        self.world.fail_after = "push"
-        with self.assertRaises(driver.ReleaseError): self.start()
+        self.stop_at("push", "lost push response")
         source = Path(self.checkpoint()["scratch"]) / "source"
         shutil.rmtree(source); source.symlink_to(self.world.fixture, target_is_directory=True)
         before = (self.world.fixture / "VERSION").read_bytes()
@@ -409,8 +425,7 @@ class ReleaseDriverTest(unittest.TestCase):
         self.assertEqual((self.world.fixture / "VERSION").read_bytes(), before)
 
     def test_resume_discards_partial_downloads_left_by_a_hard_kill(self):
-        self.world.fail_after = "push-before"
-        with self.assertRaises(driver.ReleaseError): self.start()
+        self.stop_at("push-before", "push not accepted")
         cache = Path(self.checkpoint()["scratch"])
         # SIGKILL bypasses the finally cleanup; model its partial predecessor.
         previous = cache / "previous"
@@ -436,28 +451,26 @@ class ReleaseDriverTest(unittest.TestCase):
         before = len(self.world.calls)
         self.start()
         later = self.world.calls[before:]
-        self.assertEqual(sum(c[:3] == ("gh", "release", "edit") for c in later), 1)
-        self.assertFalse(any(len(c) > 5 and c[4:6] == ("hex.publish", "--yes") for c in later))
+        self.assertEqual([c for c in later if c[:3] == ("gh", "release", "edit")], [
+            ("gh", "release", "edit", "v0.12.0", "--repo", driver.REPO,
+             "--draft=false", "--prerelease=false", "--latest")
+        ])
+        self.assertFalse(any(c[4:5] == ("hex.publish",) and "--dry-run" not in c for c in later))
         self.assertEqual(self.world.api("repos/houllette/lemieux/releases/latest")["tag_name"], "v0.12.0")
 
     def test_draft_replacement_after_hex_never_publishes_github(self):
-        self.world.fail_after = "replace"
-        with self.assertRaisesRegex(driver.ReleaseError, "Checksum mismatch"):
-            self.start()
+        self.stop_at("replace", "Checksum mismatch")
         self.assertIsNotNone(self.world.hex)
         self.assertFalse(self.world.published)
         self.assertEqual(self.checkpoint()["phase"], "stopped")
 
     def test_workflow_rerun_after_hex_never_publishes_stale_candidate(self):
-        self.world.fail_after = "attempt"
-        with self.assertRaisesRegex(driver.ReleaseError, "workflow changed"):
-            self.start()
+        self.stop_at("attempt", "workflow changed")
         self.assertIsNotNone(self.world.hex)
         self.assertFalse(self.world.published)
 
     def test_resume_uploads_only_docs_when_hex_package_already_exists(self):
-        self.world.fail_after = "hex"
-        with self.assertRaises(driver.ReleaseError): self.start()
+        self.stop_at("hex", "lost Hex response")
         self.world.hex["has_docs"] = False
         self.start()
         normal = [c for c in self.world.calls if len(c) > 5 and c[4:6] == ("hex.publish", "--yes")]
@@ -507,13 +520,19 @@ class ReleaseDriverTest(unittest.TestCase):
         run = self.world.run("release.yml", "push", "v0.12.0", 4)
         run["conclusion"] = "failure"
         release.runs = lambda *args: [copy.deepcopy(run)]
-        release.api = lambda *args, **kwargs: copy.deepcopy(run)
-        writes = []
+        writes, polls = [], []
+
+        def current_attempt(endpoint):
+            polls.append(endpoint)
+            if len(polls) == 2:
+                run["run_attempt"] = 2
+            return copy.deepcopy(run)
+
         def rerun(args, **kwargs):
             writes.append(tuple(args))
-            run["run_attempt"] += 1
             return ""
-        release.run = rerun
+
+        release.api, release.run = current_attempt, rerun
         try:
             with contextlib.redirect_stdout(io.StringIO()):
                 with self.assertRaisesRegex(driver.ReleaseError, "Workflow failed"):
@@ -523,20 +542,25 @@ class ReleaseDriverTest(unittest.TestCase):
                 with self.assertRaisesRegex(driver.ReleaseError, "Workflow failed"):
                     release.await_run("release.yml", "push", self.world.sha, "v0.12.0")
             self.assertEqual(writes, [("gh", "run", "rerun", "4", "--repo", driver.REPO, "--failed")])
-            self.assertEqual(run["run_attempt"], 2)
+            self.assertEqual(polls, [f"repos/{driver.REPO}/actions/runs/4"] * 2)
         finally:
             release.log_file.close()
 
     def test_checkpointed_source_can_resume_after_main_advances(self):
-        self.world.fail_after = "push"
-        with self.assertRaises(driver.ReleaseError): self.start()
+        self.stop_at("push-before", "push not accepted")
+        self.assertFalse(self.world.pushed)
         self.world.tagged = False
-        original = self.world.__class__.__call__
+        original = World.__call__
+
         def advanced(world, args, **kwargs):
-            if tuple(args) == ("git", "rev-parse", "origin/main^{commit}"): return "c" * 40
+            if tuple(args) == ("git", "rev-parse", "origin/main^{commit}"):
+                return "c" * 40
             return original(world, args, **kwargs)
+
+        before = len(self.world.calls)
         with patch.object(World, "__call__", advanced):
             self.start()
+        self.assertIn(("git", "rev-parse", self.world.sha + "^{commit}"), self.world.calls[before:])
         self.assertEqual(self.checkpoint()["source_sha"], self.world.sha)
 
     def test_key_symlink_into_checkout_is_refused(self):
@@ -605,17 +629,19 @@ class ReleaseDriverTest(unittest.TestCase):
                 runner([sys.executable, "-c", "input('Enter OTP code: ')"], self.base, interactive=True)
 
     def test_only_hex_uploads_enable_terminal_input(self):
-        original = World.__call__
-        inputs = []
-        def record(world, args, **kwargs):
-            if kwargs.pop("interactive", False): inputs.append(tuple(args))
-            return original(world, args, **kwargs)
-        with patch.object(World, "__call__", record):
-            self.world.fail_after = "hex"
-            with self.assertRaises(driver.ReleaseError): self.start()
-            self.world.hex["has_docs"] = False
-            self.start()
-        self.assertEqual([args[4:] for args in inputs], [("hex.publish", "--yes"), ("hex.publish", "docs", "--yes")])
+        self.stop_at("hex", "lost Hex response")
+        self.world.hex["has_docs"] = False
+        self.start()
+        self.assertEqual([args[4:] for args in self.world.interactive],
+                         [("hex.publish", "--yes"), ("hex.publish", "docs", "--yes")])
+
+    def test_first_run_with_matching_package_only_prompts_for_missing_docs(self):
+        release = self.release()
+        release.hex_get = lambda: self.world.hex or {"checksum": self.world.package_hash, "has_docs": False}
+        with contextlib.redirect_stdout(io.StringIO()):
+            release.start()
+        self.assertEqual([args[4:] for args in self.world.interactive], [("hex.publish", "docs", "--yes")])
+        self.assertFalse(any(c[4:6] == ("hex.publish", "--yes") for c in self.world.calls))
 
     def test_timeout_kills_grandchild_after_its_parent_exits(self):
         lines = []

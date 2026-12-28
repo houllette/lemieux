@@ -16,12 +16,17 @@ SPEC.loader.exec_module(registry)
 
 class AcpRegistryTest(unittest.TestCase):
     def test_versioned_archives_checksums_and_platform_launchers(self):
-        digest = "ab" * 32
-        sums = "\n".join(f"{digest}  {name}" for name, _ in registry.PLATFORMS.values())
+        expected = {
+            "darwin-aarch64": ("lmx_macos_silicon.tar.gz", "./bin/lmx", "ab" * 32),
+            "darwin-x86_64": ("lmx_macos.tar.gz", "./bin/lmx", "cd" * 32),
+            "linux-x86_64": ("lmx_linux.tar.gz", "./bin/lmx", "ef" * 32),
+            "windows-x86_64": ("lmx_windows.tar.gz", "./bin/lmx.cmd", "01" * 32),
+        }
+        sums = "\n".join(f"{digest}  {name}" for name, _, digest in expected.values())
         entry = registry.build_entry("1.2.3", sums, registry.PLATFORMS)
         binary = entry["distribution"]["binary"]
-        self.assertEqual(set(binary), set(registry.PLATFORMS))
-        for platform, (archive, command) in registry.PLATFORMS.items():
+        self.assertEqual(set(binary), set(expected))
+        for platform, (archive, command, digest) in expected.items():
             self.assertEqual(binary[platform], {
                 "archive": f"https://github.com/houllette/lemieux/releases/download/v1.2.3/{archive}",
                 "sha256": digest, "cmd": command, "args": ["acp"],

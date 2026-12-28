@@ -103,10 +103,6 @@ def test_packages(binary, scratch, extension, env):
     print("verified package installation, update, locked restore, tamper detection and recovery")
 
 
-def report_from(stdout):
-    return json.loads(stdout)
-
-
 def main():
     root = Path(__file__).resolve().parents[1]
     binary = Path(sys.argv[1]).resolve()
@@ -139,12 +135,12 @@ end
                    "--extension-dir", str(extension)]
         baseline_result = subprocess.run(command + ["--no-user-extensions"], env=env, cwd=scratch,
                                          capture_output=True, text=True, timeout=90, check=True)
-        baseline = report_from(baseline_result.stdout)
+        baseline = json.loads(baseline_result.stdout)
         baseline_bash = next(tool for tool in baseline["tools"] if tool["name"] == "bash")
         result = subprocess.run(command, env=env, cwd=scratch, capture_output=True, text=True, timeout=90)
         if result.returncode:
             raise RuntimeError(result.stderr)
-        report = report_from(result.stdout)
+        report = json.loads(result.stdout)
         assert report["settings"]["max_requests"] == 7, report
         bash = next(tool for tool in report["tools"] if tool["name"] == "bash")
         # The shipped recipe also decorates Bash (for example, tool guidance).
@@ -158,7 +154,7 @@ end
         assert len(loaded) == 1, "expected one loaded native smoke extension"
         result = subprocess.run(command + ["--no-user-extensions"], env=env, cwd=scratch,
                                 capture_output=True, text=True, timeout=90, check=True)
-        recovered = report_from(result.stdout)
+        recovered = json.loads(result.stdout)
         # Recovery disables user extensions while retaining the shipped recipe.
         expected = [extension for extension in report["extensions"]
                     if extension["module"] != "NativeExtensionSmoke"]
