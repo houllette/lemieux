@@ -310,8 +310,6 @@ defmodule Lemieux.Agent.Checkpoint do
 
   defp safe(fun) do
     fun.()
-  rescue
-    _error -> :in_doubt
   catch
     _kind, _reason -> :in_doubt
   end

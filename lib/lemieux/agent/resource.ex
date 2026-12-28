@@ -124,8 +124,6 @@ defmodule Lemieux.Agent.Resource do
 
   defp safe_start(start, owner, guardian) do
     if is_function(start, 2), do: start.(owner, guardian), else: start.(owner)
-  rescue
-    _failure -> {:error, :resource_start_failed}
   catch
     _kind, _failure -> {:error, :resource_start_failed}
   end

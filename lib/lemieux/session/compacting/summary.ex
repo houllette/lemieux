@@ -2,6 +2,7 @@ defmodule Lemieux.Session.Compacting.Summary do
   @moduledoc false
 
   alias Lemieux.Compaction
+  alias Lemieux.Entry
   alias Lemieux.Messages
   alias Lemieux.Provider
   alias Lemieux.Provider.Error, as: ProviderError
@@ -12,10 +13,7 @@ defmodule Lemieux.Session.Compacting.Summary do
   alias Lemieux.Tool
   alias Lemieux.Usage
 
-  # A summary's output budget. It was 4,096, which a reasoning model at high
-  # effort spent entirely on reasoning, so the summary stopped at its length
-  # limit and compaction turned itself off. The summarising request now asks
-  # for low effort as well; the cap only bounds an explicit host maximum.
+  # The cap applies only to max_tokens inherited from the session.
   @summary_max_tokens 8_192
   @summary_max_tokens_cap 16_384
   @summary_retry_tool_bytes 2_048
@@ -101,26 +99,21 @@ defmodule Lemieux.Session.Compacting.Summary do
     {outcome, drain_summary([])}
   end
 
-  # A summarising request can fail three ways and all three land here: the
-  # provider returned an error, it emitted one as its last event, or the task
-  # running it died. An empty answer counts too — a compaction entry with no
-  # summary in it would cut the conversation and replace it with nothing.
+  # Even a successful request can leave no usable text. Recording an empty
+  # summary would cut history without giving the model anything in its place.
   @doc "Validates a completed summarisation result and extracts its text and usage."
   @spec outcome(state :: State.t(), result :: tuple()) ::
           {:ok, String.t(), map()} | {:error, String.t()}
   def outcome(_state, {:crashed, reason}), do: {:error, describe(reason)}
 
-  def outcome(state, {outcome, events}) do
-    case {emitted_error(events), outcome} do
+  def outcome(state, {outcome, events} = result) do
+    case {failure(result), outcome} do
       {nil, :ok} ->
         with :ok <- complete_summary(events),
              {:ok, text} <- text_or_nothing(state, summary_text(events)),
              :ok <- summary_size(state, text) do
           {:ok, text, usage(events)}
         end
-
-      {nil, {:error, reason}} ->
-        {:error, describe(reason)}
 
       {reason, _outcome} ->
         {:error, describe(reason)}
@@ -302,11 +295,7 @@ defmodule Lemieux.Session.Compacting.Summary do
     end
   end
 
-  defp text_of(%{"content" => content}) when is_list(content) do
-    content
-    |> Enum.filter(&(Map.get(&1, "type") == "text"))
-    |> Enum.map_join(&Map.get(&1, "text", ""))
-  end
+  defp text_of(%{"content" => content}) when is_list(content), do: Entry.content_text(content)
 
   defp text_of(_payload), do: ""
 

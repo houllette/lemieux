@@ -794,17 +794,11 @@ defmodule Lemieux.CLI.Run do
     |> Enum.reverse()
     |> Enum.find_value("", fn
       %Entry{type: :assistant, payload: %{"content" => content}} when is_list(content) ->
-        content |> content_text() |> non_empty()
+        content |> Entry.content_text() |> non_empty()
 
       _entry ->
         nil
     end)
-  end
-
-  defp content_text(content) do
-    content
-    |> Enum.filter(&(Map.get(&1, "type") == "text"))
-    |> Enum.map_join(&Map.get(&1, "text", ""))
   end
 
   defp non_empty(""), do: nil
