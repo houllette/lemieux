@@ -20,13 +20,20 @@ defmodule LemieuxTest.SessionFixtures do
     {provider_module, opts} = Keyword.pop(opts, :scripted_provider, Scripted)
     {Scripted, state} = scripted = Scripted.new(script, estimated_cost_usd: estimate)
 
+    session = start_with_provider(context, {provider_module, state}, opts)
+    {session, scripted}
+  end
+
+  @spec start_with_provider(context :: map(), provider :: Lemieux.Provider.t(), opts :: keyword()) ::
+          pid()
+  def start_with_provider(context, provider, opts) do
     opts =
       context
-      |> session_options({provider_module, state}, opts)
+      |> session_options(provider, opts)
       |> Keyword.put_new(:model, "test:model")
 
     {:ok, session} = Lemieux.start_session(opts)
-    {session, scripted}
+    session
   end
 
   @doc "Asserts the session failed to start with an argument error and returns its message."
@@ -62,17 +69,11 @@ defmodule LemieuxTest.SessionFixtures do
   # request took.
   @spec answer(text :: String.t(), input_tokens :: non_neg_integer()) :: list()
   def answer(text, input_tokens) do
-    [
-      {:text_delta, text},
-      {:usage, %{"input_tokens" => input_tokens, "output_tokens" => 0}},
-      {:done, :stop}
-    ]
+    Scripted.complete(text, usage: %{"input_tokens" => input_tokens, "output_tokens" => 0})
   end
 
-  # Four turns that leave the window comfortable, and a fourth answer that
-  # fills it — so compaction is due for the fifth prompt exactly, and not
-  # before. The transcript is nine entries by then, which is the first point
-  # there is a turn boundary to cut at.
+  # The fourth answer fills the window, so the fifth prompt is the first
+  # with both enough pressure and a turn boundary to compact at.
   @spec four_roomy_turns() :: list()
   def four_roomy_turns do
     [answer("ok", 1_000), answer("ok", 1_000), answer("ok", 1_000), answer("ok", 9_000)]
@@ -80,8 +81,8 @@ defmodule LemieuxTest.SessionFixtures do
 
   @spec say(session :: pid(), text :: String.t()) :: tuple()
   def say(session, text) do
-    :ok = Session.prompt(session, text)
-    assert_receive {:lemieux, _id, {:finished, _reason}}
+    id = begin_turn(session, text)
+    assert_receive {:lemieux, ^id, {:finished, _reason}}
   end
 
   @spec begin_turn(session :: pid(), text :: String.t()) :: String.t()

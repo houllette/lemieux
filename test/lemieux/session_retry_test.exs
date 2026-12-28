@@ -16,35 +16,15 @@ defmodule Lemieux.SessionRetryTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
   alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_retry_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   defp start_session(context, script, opts \\ []) do
-    provider = Scripted.new(script, estimated_cost_usd: 0.0)
-
-    {:ok, session} =
-      [
-        supervisor: context.runtime,
-        provider: provider,
-        store: context.store,
-        model: "test:model",
-        subscriber: self(),
-        # Fast, so the tests measure the behaviour and not the backoff.
-        provider_retry: [base_delay_ms: 5]
-      ]
-      |> Keyword.merge(opts)
-      |> Lemieux.start_session()
-
-    {session, provider}
+    defaults = [estimated_cost_usd: 0.0, provider_retry: [base_delay_ms: 5]]
+    SessionFixtures.start_session(context, script, Keyword.merge(defaults, opts))
   end
 
   defp gateway_down, do: Scripted.http_error(503, reason: "gateway is restarting")
@@ -69,8 +49,11 @@ defmodule Lemieux.SessionRetryTest do
       assert_receive {:lemieux, ^id, {:finished, :stop}}
       assert [first, second] = Scripted.requests(provider)
 
-      assert Enum.filter(first.entries, &(&1.type == :user)) ==
-               Enum.filter(second.entries, &(&1.type == :user))
+      assert [%{payload: %{"text" => "keep the original work"}}] =
+               users =
+               Enum.filter(first.entries, &(&1.type == :user))
+
+      assert Enum.filter(second.entries, &(&1.type == :user)) == users
 
       refute Enum.any?(second.entries, &(&1.type == :assistant))
       assert Session.snapshot(session).status == :idle

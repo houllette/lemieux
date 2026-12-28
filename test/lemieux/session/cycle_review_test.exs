@@ -5,7 +5,6 @@ defmodule Lemieux.Session.CycleReviewTest do
   alias Lemieux.Providers.ReqLLM, as: Adapter
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tools.Read
   alias Lemieux.Tools.Write
   alias LemieuxTest.SessionFixtures
@@ -15,11 +14,9 @@ defmodule Lemieux.Session.CycleReviewTest do
   @usage %{"input_tokens" => 32, "output_tokens" => 8, "cost_usd" => 0.01}
 
   setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
     File.write!(Path.join(dir, "spec"), "Create three files")
     File.write!(Path.join(dir, "other"), "Some more facts")
-    %{runtime: runtime, clock: start_supervised!(Manual)}
+    Map.put(SessionFixtures.runtime(dir), :clock, start_supervised!(Manual))
   end
 
   test "repeated reads interleaved with successful writes earn a bounded continuation", ctx do
@@ -232,23 +229,15 @@ defmodule Lemieux.Session.CycleReviewTest do
 
   defp start(ctx, script, opts \\ []) do
     {estimate, opts} = Keyword.pop(opts, :estimate, 0.01)
-    provider = Scripted.new(script, estimated_cost_usd: estimate)
 
-    {:ok, session} =
-      Lemieux.start_session(
-        [
-          supervisor: ctx.runtime,
-          clock: ctx.clock,
-          provider: provider,
-          store: JSONL.new(ctx.tmp_dir),
-          model: "test:model",
-          cwd: ctx.tmp_dir,
-          tools: [Read, Write],
-          subscriber: self()
-        ] ++ opts
-      )
+    defaults = [
+      clock: ctx.clock,
+      estimated_cost_usd: estimate,
+      cwd: ctx.tmp_dir,
+      tools: [Read, Write]
+    ]
 
-    {session, provider}
+    SessionFixtures.start_session(ctx, script, defaults ++ opts)
   end
 
   defp productive do

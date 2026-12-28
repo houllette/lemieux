@@ -6,17 +6,12 @@ defmodule Lemieux.SteeringTest do
   alias Lemieux.Request
   alias Lemieux.Session
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
   alias Lemieux.Transcript
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_steering_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   # A tool that stops the loop in a known place and waits to be let go. Mid-turn
   # is otherwise a race: the scripted provider answers instantly, so a steer
@@ -84,23 +79,6 @@ defmodule Lemieux.SteeringTest do
     end
   end
 
-  defp start_session(context, script, opts) do
-    provider = Scripted.new(script)
-
-    {:ok, session} =
-      Lemieux.start_session(
-        [
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self()
-        ] ++ opts
-      )
-
-    {session, provider}
-  end
-
   defp gate_call(id \\ "g1") do
     encoded = self() |> :erlang.pid_to_list() |> to_string()
 
@@ -111,7 +89,7 @@ defmodule Lemieux.SteeringTest do
   # running, and the next request has not been built yet.
   defp start_gated(context, later_turns \\ [[{:text_delta, "ok"}, {:done, :stop}]]) do
     {session, provider} =
-      start_session(
+      SessionFixtures.start_session(
         context,
         [[{:tool_call, gate_call()}, {:done, :tool_calls}] | later_turns],
         tools: [Gate]
@@ -221,7 +199,7 @@ defmodule Lemieux.SteeringTest do
       test = self()
 
       {session, provider} =
-        start_session(
+        SessionFixtures.start_session(
           context,
           [
             fn _request ->
@@ -253,7 +231,7 @@ defmodule Lemieux.SteeringTest do
       test = self()
 
       {session, provider} =
-        start_session(
+        SessionFixtures.start_session(
           context,
           [
             fn _request ->
@@ -282,7 +260,7 @@ defmodule Lemieux.SteeringTest do
     # turn to join must not start one — a session that answered a steer on its
     # own would spend tokens nobody asked it to spend.
     test "steering an idle session starts nothing on its own", context do
-      {session, provider} = start_session(context, [[{:done, :stop}]], [])
+      {session, provider} = SessionFixtures.start_session(context, [[{:done, :stop}]], [])
 
       :ok = Session.steer(session, "nobody asked")
 
@@ -292,7 +270,7 @@ defmodule Lemieux.SteeringTest do
     end
 
     test "a steer queued while idle is carried by the next prompt", context do
-      {session, provider} = start_session(context, [[{:done, :stop}]], [])
+      {session, provider} = SessionFixtures.start_session(context, [[{:done, :stop}]], [])
 
       :ok = Session.steer(session, "and be terse")
       :ok = Session.prompt(session, "say hi")
@@ -308,7 +286,7 @@ defmodule Lemieux.SteeringTest do
       test = self()
 
       {session, provider} =
-        start_session(
+        SessionFixtures.start_session(
           context,
           [
             fn _request ->
@@ -361,7 +339,7 @@ defmodule Lemieux.SteeringTest do
     end
 
     test "starts immediately when the session is idle", context do
-      {session, provider} = start_session(context, [[{:done, :stop}]], [])
+      {session, provider} = SessionFixtures.start_session(context, [[{:done, :stop}]], [])
 
       :ok = Session.follow_up(session, "run now")
       assert_receive {:lemieux, _, {:finished, :stop}}
@@ -398,7 +376,7 @@ defmodule Lemieux.SteeringTest do
 
     test "cancel kills running tool tasks and the session survives, resumable", context do
       {session, _provider, tool} = start_gated(context)
-      LemieuxTest.SessionFixtures.cancel_and_await_down(session, tool)
+      SessionFixtures.cancel_and_await_down(session, tool)
       assert_receive {:lemieux, _, {:finished, :cancelled}}
 
       assert Session.snapshot(session).status == :idle
@@ -446,7 +424,7 @@ defmodule Lemieux.SteeringTest do
       owner = self()
 
       {session, _provider} =
-        start_session(
+        SessionFixtures.start_session(
           context,
           [
             fn _request ->
@@ -505,7 +483,7 @@ defmodule Lemieux.SteeringTest do
     end
 
     test "cancelling an idle session changes nothing", context do
-      {session, _provider} = start_session(context, [[{:done, :stop}]], [])
+      {session, _provider} = SessionFixtures.start_session(context, [[{:done, :stop}]], [])
 
       :ok = Session.cancel(session)
 

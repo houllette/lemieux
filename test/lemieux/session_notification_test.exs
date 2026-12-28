@@ -3,7 +3,6 @@ defmodule Lemieux.SessionNotificationTest do
 
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
@@ -28,11 +27,7 @@ defmodule Lemieux.SessionNotificationTest do
     end
   end
 
-  setup %{tmp_dir: dir} do
-    runtime = :"notification_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   test "notification delivery spends nothing and a follow-up is deduplicated across resume",
        ctx do

@@ -12,43 +12,24 @@ defmodule Lemieux.SessionRobustnessTest do
 
   use ExUnit.Case, async: true
 
+  import LemieuxTest.SessionFixtures,
+    only: [start_compacting: 2, start_compacting: 3, four_roomy_turns: 0, say: 2, answer: 2]
+
   alias Lemieux.Clock.Manual
   alias Lemieux.Entry
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Session.Aside
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
   alias Lemieux.Supervisor, as: Sup
   alias LemieuxTest.SessionFixtures
+  alias LemieuxTest.Sync
 
   @moduletag :tmp_dir
 
   @fixture Path.expand("../fixtures/mcp_server.py", __DIR__)
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_robust_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
-  end
-
-  defp start_session(context, script, opts \\ []) do
-    SessionFixtures.start_compacting(context, script, opts)
-  end
-
-  defp answer(text, input_tokens) do
-    [
-      {:text_delta, text},
-      {:usage, %{"input_tokens" => input_tokens, "output_tokens" => 0}},
-      {:done, :stop}
-    ]
-  end
-
-  defp say(session, text) do
-    :ok = Session.prompt(session, text)
-    assert_receive {:lemieux, _id, {:finished, _reason}}, 5_000
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   # Reports a job that never finishes, the way `bash` reports a background
   # task: the same words each time, with a status that says it is running.
@@ -102,7 +83,7 @@ defmodule Lemieux.SessionRobustnessTest do
       other = :"lemieux_robust_other_#{System.unique_integer([:positive])}"
       start_supervised!(Supervisor.child_spec({Lemieux.Supervisor, name: other}, id: other))
 
-      {session, _provider} = start_session(context, [Scripted.complete("hi")])
+      {session, _provider} = start_compacting(context, [Scripted.complete("hi")])
       id = Session.id(session)
 
       assert {:error, {:session_locked, holder}} =
@@ -134,7 +115,7 @@ defmodule Lemieux.SessionRobustnessTest do
       other = :"lemieux_robust_other_#{System.unique_integer([:positive])}"
       start_supervised!(Supervisor.child_spec({Lemieux.Supervisor, name: other}, id: other))
 
-      {session, _provider} = start_session(context, [])
+      {session, _provider} = start_compacting(context, [])
 
       assert {:ok, _second} =
                Lemieux.start_session(
@@ -150,7 +131,9 @@ defmodule Lemieux.SessionRobustnessTest do
 
   describe "info/1" do
     test "answers what a screen asks, without copying the transcript", context do
-      {session, _provider} = start_session(context, [Scripted.complete("hi")], max_requests: 20)
+      {session, _provider} =
+        start_compacting(context, [Scripted.complete("hi")], max_requests: 20)
+
       say(session, "hello")
 
       info = Session.info(session)
@@ -176,7 +159,7 @@ defmodule Lemieux.SessionRobustnessTest do
         ]
       ]
 
-      {session, _provider} = start_session(context, script, subscriber: nil)
+      {session, _provider} = start_compacting(context, script, subscriber: nil)
       owner = self()
 
       assert {:ok, result} =
@@ -197,7 +180,10 @@ defmodule Lemieux.SessionRobustnessTest do
 
     test "a result-only wait keeps the caller's normal subscription independent", context do
       fragments = List.duplicate("a", 256)
-      {session, _provider} = start_session(context, [Scripted.complete("", fragments: fragments)])
+
+      {session, _provider} =
+        start_compacting(context, [Scripted.complete("", fragments: fragments)])
+
       id = Session.id(session)
 
       assert {:ok, result} = Session.await(session, "stream")
@@ -213,7 +199,8 @@ defmodule Lemieux.SessionRobustnessTest do
 
     test "aborted callbacks clean up before the next prompt and callers keep their own events",
          context do
-      {session, _} = start_session(context, [Scripted.complete("one"), Scripted.complete("two")])
+      {session, _} =
+        start_compacting(context, [Scripted.complete("one"), Scripted.complete("two")])
 
       assert_raise RuntimeError, "observer stopped", fn ->
         Session.await(session, "first",
@@ -235,14 +222,16 @@ defmodule Lemieux.SessionRobustnessTest do
 
     test "a dead waiter is removed while its session is still working", context do
       {session, _} =
-        start_session(context, [Scripted.delayed(:timer.minutes(1), Scripted.complete("later"))])
+        start_compacting(context, [
+          Scripted.delayed(:timer.minutes(1), Scripted.complete("later"))
+        ])
 
       task = Task.async(fn -> Session.await(session, "start") end)
       assert_receive {:lemieux, _, {:entry, %Entry{type: :user}}}
       assert %{waiters: waiters} = :sys.get_state(session).subscribers
       assert map_size(waiters) == 1
       Task.shutdown(task, :brutal_kill)
-      LemieuxTest.Sync.state(session, &(map_size(&1.subscribers.waiters) == 0))
+      Sync.state(session, &(map_size(&1.subscribers.waiters) == 0))
       assert :ok = Session.cancel(session)
       assert_receive {:lemieux, _, {:finished, :cancelled}}
     end
@@ -251,7 +240,7 @@ defmodule Lemieux.SessionRobustnessTest do
     # session that dies mid-prompt must end the wait rather than hang it.
     test "await returns session_down when the session dies during the wait", context do
       script = [Scripted.delayed(5_000, Scripted.complete("too late"))]
-      {session, _provider} = start_session(context, script, subscriber: nil)
+      {session, _provider} = start_compacting(context, script, subscriber: nil)
 
       kill_once_prompted = fn
         {:entry, %Entry{type: :user}} -> Process.exit(session, :kill)
@@ -265,7 +254,7 @@ defmodule Lemieux.SessionRobustnessTest do
     test "an await concurrent with another prompt's cancellation cannot collect its result",
          context do
       {session, _} =
-        start_session(context, [
+        start_compacting(context, [
           Scripted.delayed(:timer.minutes(1), Scripted.complete("first")),
           Scripted.complete("second")
         ])
@@ -306,7 +295,7 @@ defmodule Lemieux.SessionRobustnessTest do
     end
 
     test "await on a session that is already gone says so", context do
-      {session, _provider} = start_session(context, [], subscriber: nil)
+      {session, _provider} = start_compacting(context, [], subscriber: nil)
       ref = Process.monitor(session)
       Process.exit(session, :kill)
       assert_receive {:DOWN, ^ref, :process, _pid, :killed}
@@ -324,7 +313,7 @@ defmodule Lemieux.SessionRobustnessTest do
                )
 
       assert result.text == "one-shot"
-      LemieuxTest.Sync.unregistered(Sup.registry(context.runtime), result.session_id)
+      Sync.unregistered(Sup.registry(context.runtime), result.session_id)
       assert Lemieux.session(context.runtime, result.session_id) == :error
 
       assert {:ok, entries} = Store.read(context.store, result.session_id)
@@ -339,7 +328,7 @@ defmodule Lemieux.SessionRobustnessTest do
     end
 
     defp parked_session(context, opts) do
-      start_session(
+      start_compacting(
         context,
         [Scripted.tool_call("c1", "read", %{"path" => "note.txt"}), Scripted.complete("done")],
         Keyword.merge(
@@ -398,7 +387,7 @@ defmodule Lemieux.SessionRobustnessTest do
         end
 
       {session, _} =
-        start_session(context, [Scripted.tool_calls(calls), Scripted.complete("ok")],
+        start_compacting(context, [Scripted.tool_calls(calls), Scripted.complete("ok")],
           tools: [Lemieux.Tools.Read],
           cwd: context.tmp_dir,
           hooks: [before_tool_call: hook]
@@ -426,7 +415,7 @@ defmodule Lemieux.SessionRobustnessTest do
       call = Scripted.tool_call("c1", "read", %{"path" => "note.txt"})
 
       {session, _} =
-        start_session(context, [call, call, Scripted.complete("ok")],
+        start_compacting(context, [call, call, Scripted.complete("ok")],
           tools: [Lemieux.Tools.Read],
           cwd: context.tmp_dir,
           hooks: [before_tool_call: hook],
@@ -470,7 +459,7 @@ defmodule Lemieux.SessionRobustnessTest do
 
     test "a result still in progress is waited on, not counted as a repeat", context do
       {session, provider} =
-        start_session(context, polls(5) ++ [Scripted.complete("finished")], tools: [Poll])
+        start_compacting(context, polls(5) ++ [Scripted.complete("finished")], tools: [Poll])
 
       say(session, "wait for the job")
 
@@ -480,7 +469,7 @@ defmodule Lemieux.SessionRobustnessTest do
 
     test "the same finished answer three times is still no progress", context do
       {session, provider} =
-        start_session(context, polls(5) ++ [Scripted.complete("finished")], tools: [Same])
+        start_compacting(context, polls(5) ++ [Scripted.complete("finished")], tools: [Same])
 
       id = SessionFixtures.begin_turn(session, "wait for the job")
 
@@ -492,7 +481,7 @@ defmodule Lemieux.SessionRobustnessTest do
     test "a run whose record cannot be built still finishes, and the session goes on",
          context do
       {session, _provider} =
-        start_session(context, [Scripted.complete("hi"), Scripted.complete("again")],
+        start_compacting(context, [Scripted.complete("hi"), Scripted.complete("again")],
           harness_context: %{"sandbox_completeness" => "not a completeness"}
         )
 
@@ -538,7 +527,7 @@ defmodule Lemieux.SessionRobustnessTest do
     end
 
     defp start_gated(context, script, opts \\ []) do
-      start_session(
+      start_compacting(
         context,
         script,
         Keyword.merge(
@@ -615,7 +604,7 @@ defmodule Lemieux.SessionRobustnessTest do
   describe "a window nobody knew" do
     test "is learned from a refusal that states it", context do
       {session, _provider} =
-        start_session(context, [Scripted.stated_context_limit(50_000)], provider_retry: false)
+        start_compacting(context, [Scripted.stated_context_limit(50_000)], provider_retry: false)
 
       say(session, "a prompt too large")
 
@@ -628,7 +617,7 @@ defmodule Lemieux.SessionRobustnessTest do
     # continue. An aside's own question is the last thing it sends.
     test "an aside over the transcript ends on its own question", context do
       {session, provider} =
-        start_session(context, [Scripted.complete("the answer"), Scripted.complete("reviewed")])
+        start_compacting(context, [Scripted.complete("the answer"), Scripted.complete("reviewed")])
 
       say(session, "do the work")
 
@@ -653,17 +642,13 @@ defmodule Lemieux.SessionRobustnessTest do
   end
 
   describe "summarising" do
-    defp four_roomy_turns do
-      [answer("ok", 1_000), answer("ok", 1_000), answer("ok", 1_000), answer("ok", 9_000)]
-    end
-
     test "asks for low effort, room to write, and ends on a request for the summary", context do
       script =
         four_roomy_turns() ++
           [[{:text_delta, "They said hello."}, {:done, :stop}], answer("after", 1_000)]
 
       {session, provider} =
-        start_session(context, script,
+        start_compacting(context, script,
           scripted_provider: Thinking,
           context_window: 10_000,
           compact_at: 0.8,
@@ -690,7 +675,7 @@ defmodule Lemieux.SessionRobustnessTest do
           ]
 
       {session, provider} =
-        start_session(context, script, context_window: 10_000, compact_at: 0.8)
+        start_compacting(context, script, context_window: 10_000, compact_at: 0.8)
 
       for n <- 1..5, do: say(session, "prompt #{n}")
 
@@ -714,7 +699,7 @@ defmodule Lemieux.SessionRobustnessTest do
           ]
 
       {session, provider} =
-        start_session(context, script, context_window: 10_000, compact_at: 0.8)
+        start_compacting(context, script, context_window: 10_000, compact_at: 0.8)
 
       id = Session.id(session)
       for n <- 1..6, do: say(session, "prompt #{n}")
