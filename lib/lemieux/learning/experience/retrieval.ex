@@ -57,7 +57,7 @@ defmodule Lemieux.Learning.Experience.Retrieval do
           {:ok, map()} | {:error, term()}
   def freeze(store, %{"id" => id} = scope, opts \\ []) when is_binary(id) and id != "" do
     with {:ok, limits} <- limits(opts),
-         true <- json?(scope) and byte_size(JSON.encode!(scope)) <= 4096,
+         true <- Lemieux.JSON.valid_value?(scope) and byte_size(JSON.encode!(scope)) <= 4096,
          {:ok, ids} <- Lessons.inventory(store),
          true <- valid_ids?(ids) and length(ids) <= limits[:max_entries] do
       {:ok, signed(%{"schema_version" => 1, "scope" => scope, "lesson_ids" => Enum.sort(ids)})}
@@ -105,7 +105,7 @@ defmodule Lemieux.Learning.Experience.Retrieval do
   defp select(store, library, query, binding, opts)
        when is_map(library) and is_map(query) and is_map(binding) do
     with {:ok, limits} <- limits(opts),
-         true <- json?(binding) and byte_size(JSON.encode!(binding)) <= 8192,
+         true <- Lemieux.JSON.valid_value?(binding) and byte_size(JSON.encode!(binding)) <= 8192,
          :ok <- library(library, limits),
          {:ok, terms} <- query_terms(query),
          {:ok, scan} <- scan(store, library, limits),
@@ -181,7 +181,7 @@ defmodule Lemieux.Learning.Experience.Retrieval do
         values[:max_artifact_bytes] <= 1_048_576
 
   defp library(map, limits) do
-    with true <- json?(map) and byte_size(JSON.encode!(map)) <= 1_048_576,
+    with true <- Lemieux.JSON.valid_value?(map) and byte_size(JSON.encode!(map)) <= 1_048_576,
          :ok <- Contract.verify_version(map, "schema_version", 1),
          :ok <- Contract.verify_digest(map, "sha256"),
          true <- Enum.sort(Map.keys(map)) == ~w(lesson_ids schema_version scope sha256),
@@ -429,13 +429,4 @@ defmodule Lemieux.Learning.Experience.Retrieval do
   end
 
   defp signed(map), do: Map.put(map, "sha256", Contract.digest(map))
-  defp json?(%_struct{}), do: false
-
-  defp json?(map) when is_map(map),
-    do:
-      Enum.all?(map, fn {key, value} -> is_binary(key) and String.valid?(key) and json?(value) end)
-
-  defp json?(list) when is_list(list), do: Enum.all?(list, &json?/1)
-  defp json?(value) when is_binary(value), do: String.valid?(value)
-  defp json?(value), do: is_number(value) or is_boolean(value) or is_nil(value)
 end

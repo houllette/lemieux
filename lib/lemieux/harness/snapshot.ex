@@ -121,7 +121,7 @@ defmodule Lemieux.Harness.Snapshot do
       "sandbox_profile" => Keyword.get(opts, :sandbox_profile, %{}),
       "runtime" => %{
         "lemieux_version" => Lemieux.version(),
-        "req_llm_version" => dependency_version(:req_llm)
+        "req_llm_version" => Lemieux.req_llm_version()
       },
       "correlations" => Keyword.get(opts, :correlations, %{}),
       "extensions" => Keyword.get(opts, :extensions, %{})
@@ -247,13 +247,6 @@ defmodule Lemieux.Harness.Snapshot do
       :default -> nil
       "default" -> nil
       value -> to_string(value)
-    end
-  end
-
-  defp dependency_version(app) do
-    case Application.spec(app, :vsn) do
-      nil -> "unknown"
-      version -> to_string(version)
     end
   end
 

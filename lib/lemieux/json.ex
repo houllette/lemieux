@@ -1,6 +1,6 @@
 defmodule Lemieux.JSON do
   @moduledoc """
-  JSON display encoding and prose for `JSON.decode/1` failures.
+  JSON value checks, display encoding and prose for `JSON.decode/1` failures.
 
   `JSON.decode/1` reports failure as a bare term — `{:invalid_byte, 12, 104}` —
   and the sentence for it exists only inside `JSON.decode!/1`, which raises it
@@ -14,6 +14,20 @@ defmodule Lemieux.JSON do
   Do not `alias` this module bare at a call site: `alias Lemieux.JSON` shadows
   the standard-library `JSON` the same file is decoding with.
   """
+
+  @doc "Accepts JSON values with UTF-8 strings and string keys, without coercing Elixir terms."
+  @spec valid_value?(value :: term()) :: boolean()
+  def valid_value?(%_struct{}), do: false
+
+  def valid_value?(map) when is_map(map),
+    do:
+      Enum.all?(map, fn {key, value} ->
+        is_binary(key) and String.valid?(key) and valid_value?(value)
+      end)
+
+  def valid_value?(list) when is_list(list), do: Enum.all?(list, &valid_value?/1)
+  def valid_value?(value) when is_binary(value), do: String.valid?(value)
+  def valid_value?(value), do: is_number(value) or is_boolean(value) or is_nil(value)
 
   @doc """
   Encodes a JSON value with collection members on separate lines.

@@ -55,6 +55,25 @@ defmodule Lemieux.Contract do
     end
   end
 
+  @doc false
+  @spec parse_created_at(value :: term()) :: {:ok, DateTime.t()} | {:error, :invalid_created_at}
+  def parse_created_at(value) when is_binary(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, time, 0} -> {:ok, time}
+      _invalid -> {:error, :invalid_created_at}
+    end
+  end
+
+  def parse_created_at(_value), do: {:error, :invalid_created_at}
+
+  @doc "Checks the schema before interpreting the manifest's SHA-256 field."
+  @spec verify_manifest(map :: map(), expected :: pos_integer()) :: :ok | {:error, term()}
+  def verify_manifest(map, expected) do
+    with :ok <- verify_version(map, "schema_version", expected) do
+      verify_digest(map, "sha256")
+    end
+  end
+
   @doc "Checks a schema version without guessing how an unknown object works."
   @spec verify_version(map :: map(), key :: String.t(), expected :: pos_integer()) ::
           :ok | {:error, term()}

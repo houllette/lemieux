@@ -96,7 +96,7 @@ defmodule Lemieux.Evidence.Run do
     with :ok <- required_strings(attrs),
          :ok <- outcome(attrs["outcome"]),
          :ok <- maps(attrs),
-         {:ok, created_at} <- parse_time(attrs["created_at"]),
+         {:ok, created_at} <- Contract.parse_created_at(attrs["created_at"]),
          {:ok, artifacts} <- artifact_references(attrs["artifacts"]),
          :ok <- transcript_reference(attrs["transcript"], artifacts),
          :ok <- completeness(attrs["completeness"]),
@@ -232,7 +232,6 @@ defmodule Lemieux.Evidence.Run do
   @spec decode(json :: String.t()) :: {:ok, t()} | {:error, term()}
   def decode(json) when is_binary(json) do
     with {:ok, map} <- Contract.decode(json),
-         :ok <- Contract.verify_version(map, "schema_version", @version),
          :ok <- verify(map) do
       new(map)
     end
@@ -242,11 +241,7 @@ defmodule Lemieux.Evidence.Run do
   @spec verify(run_or_map :: t() | map()) :: :ok | {:error, term()}
   def verify(%__MODULE__{} = run), do: run |> to_map() |> verify()
 
-  def verify(map) when is_map(map) do
-    with :ok <- Contract.verify_version(map, "schema_version", @version) do
-      Contract.verify_digest(map, "sha256")
-    end
-  end
+  def verify(map) when is_map(map), do: Contract.verify_manifest(map, @version)
 
   def verify(_other), do: {:error, :invalid_run_evidence}
 
@@ -318,15 +313,6 @@ defmodule Lemieux.Evidence.Run do
         {:error, {:invalid_field, field}}
     end
   end
-
-  defp parse_time(value) when is_binary(value) do
-    case DateTime.from_iso8601(value) do
-      {:ok, time, 0} -> {:ok, time}
-      _invalid -> {:error, :invalid_created_at}
-    end
-  end
-
-  defp parse_time(_value), do: {:error, :invalid_created_at}
 
   defp artifact_references(references) do
     case Lemieux.Result.traverse(references, &ArtifactReference.from_map/1) do

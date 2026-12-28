@@ -123,6 +123,20 @@ defmodule Lemieux.Learning.DiscoveryTest do
     assert {:ok, ^frontier} = frontier |> Frontier.encode!() |> then(&Frontier.decode(plan, &1))
   end
 
+  test "frontiers check the schema, then the source plan, then the digest" do
+    plan = plan()
+    assert {:ok, frontier} = Frontier.compute(plan, [], [])
+    wrong_plan = frontier |> Frontier.to_map() |> Map.put("plan_id", "other")
+
+    assert {:error, {:unsupported_version, 99}} =
+             Frontier.decode(plan, JSON.encode!(Map.put(wrong_plan, "schema_version", 99)))
+
+    assert {:error, :frontier_plan_mismatch} = Frontier.decode(plan, JSON.encode!(wrong_plan))
+
+    assert {:error, :missing_digest} =
+             Frontier.decode(plan, JSON.encode!(Map.delete(Frontier.to_map(frontier), "sha256")))
+  end
+
   test "encoded state resumes without accepting a repeated evaluation" do
     plan = plan()
     candidate = candidate(plan, "candidate", "candidate", parents: [seed_parent(plan)])

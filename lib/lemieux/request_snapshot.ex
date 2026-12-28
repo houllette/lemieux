@@ -48,7 +48,7 @@ defmodule Lemieux.RequestSnapshot do
       "params" => safe_params(request.params),
       "output_schema" => json(request.output_schema),
       "lemieux_version" => Lemieux.version(),
-      "req_llm_version" => dependency_version(:req_llm),
+      "req_llm_version" => Lemieux.req_llm_version(),
       "harness_snapshot_id" => Keyword.get(opts, :harness_snapshot_id),
       "harness_snapshot_sha256" => Keyword.get(opts, :harness_snapshot_sha256)
     }
@@ -312,13 +312,6 @@ defmodule Lemieux.RequestSnapshot do
   defp json(value) when is_tuple(value), do: value |> Tuple.to_list() |> Enum.map(&json/1)
 
   defp json(_value), do: "[not serializable]"
-
-  defp dependency_version(app) do
-    case Application.spec(app, :vsn) do
-      nil -> "unknown"
-      version -> to_string(version)
-    end
-  end
 
   defp digest(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
 end

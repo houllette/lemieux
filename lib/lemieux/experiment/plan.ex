@@ -150,7 +150,6 @@ defmodule Lemieux.Experiment.Plan do
   @spec decode(json :: String.t()) :: {:ok, t()} | {:error, term()}
   def decode(json) when is_binary(json) do
     with {:ok, map} <- Contract.decode(json),
-         :ok <- Contract.verify_version(map, "schema_version", @version),
          :ok <- verify(map) do
       new(Map.delete(map, "schema_version"))
     end
@@ -160,11 +159,7 @@ defmodule Lemieux.Experiment.Plan do
   @spec verify(plan_or_map :: t() | map()) :: :ok | {:error, term()}
   def verify(%__MODULE__{} = plan), do: plan |> to_map() |> verify()
 
-  def verify(map) when is_map(map) do
-    with :ok <- Contract.verify_version(map, "schema_version", @version) do
-      Contract.verify_digest(map, "sha256")
-    end
-  end
+  def verify(map) when is_map(map), do: Contract.verify_manifest(map, @version)
 
   def verify(_other), do: {:error, :invalid_plan}
 
@@ -296,12 +291,5 @@ defmodule Lemieux.Experiment.Plan do
 
   defp parse_time(nil), do: {:ok, DateTime.utc_now()}
 
-  defp parse_time(value) when is_binary(value) do
-    case DateTime.from_iso8601(value) do
-      {:ok, time, 0} -> {:ok, time}
-      _invalid -> {:error, :invalid_created_at}
-    end
-  end
-
-  defp parse_time(_value), do: {:error, :invalid_created_at}
+  defp parse_time(value), do: Contract.parse_created_at(value)
 end

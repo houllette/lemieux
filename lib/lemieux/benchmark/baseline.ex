@@ -29,7 +29,7 @@ defmodule Lemieux.Benchmark.Baseline do
          "task_ids" => task_ids(report),
          "tags" => get_in(report, ["run", "tags"]) || [],
          "metrics" => metrics,
-         "source_sha256" => digest(report)
+         "source_sha256" => Lemieux.Contract.digest(report)
        }}
     end
   end
@@ -100,11 +100,5 @@ defmodule Lemieux.Benchmark.Baseline do
     |> List.wrap()
     |> Enum.map(& &1["id"])
     |> Enum.sort()
-  end
-
-  defp digest(report) do
-    :sha256
-    |> :crypto.hash(JSON.encode!(report))
-    |> Base.encode16(case: :lower)
   end
 end

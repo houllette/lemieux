@@ -133,8 +133,7 @@ defmodule Lemieux.Benchmark.Corpus.Exposure do
   @spec decode(json :: String.t()) :: {:ok, t()} | {:error, term()}
   def decode(json) when is_binary(json) do
     with {:ok, map} <- Contract.decode(json),
-         :ok <- Contract.verify_version(map, "schema_version", @version),
-         :ok <- Contract.verify_digest(map, "sha256") do
+         :ok <- verify(map) do
       new(map)
     end
   end
@@ -143,11 +142,7 @@ defmodule Lemieux.Benchmark.Corpus.Exposure do
   @spec verify(exposure_or_map :: t() | map()) :: :ok | {:error, term()}
   def verify(%__MODULE__{} = exposure), do: exposure |> to_map() |> verify()
 
-  def verify(map) when is_map(map) do
-    with :ok <- Contract.verify_version(map, "schema_version", @version) do
-      Contract.verify_digest(map, "sha256")
-    end
-  end
+  def verify(map) when is_map(map), do: Contract.verify_manifest(map, @version)
 
   def verify(_other), do: {:error, :invalid_exposure}
 

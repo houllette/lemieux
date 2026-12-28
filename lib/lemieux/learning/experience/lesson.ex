@@ -271,19 +271,10 @@ defmodule Lemieux.Learning.Experience.Lesson do
   end
 
   defp bounded(map) do
-    if json?(map) and byte_size(JSON.encode!(map)) <= @max_bytes,
+    if Lemieux.JSON.valid_value?(map) and byte_size(JSON.encode!(map)) <= @max_bytes,
       do: :ok,
       else: {:error, :lesson_too_large}
   end
-
-  defp json?(%_struct{}), do: false
-
-  defp json?(map) when is_map(map),
-    do: Enum.all?(map, fn {k, v} -> is_binary(k) and String.valid?(k) and json?(v) end)
-
-  defp json?(list) when is_list(list), do: Enum.all?(list, &json?/1)
-  defp json?(value) when is_binary(value), do: String.valid?(value)
-  defp json?(value), do: is_number(value) or is_boolean(value) or is_nil(value)
 
   defp ids?(values),
     do: is_list(values) and Enum.all?(values, &nonempty?/1) and Enum.uniq(values) == values

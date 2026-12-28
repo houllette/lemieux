@@ -161,11 +161,7 @@ defmodule Lemieux.Learning.Discovery.Plan do
   @spec verify(plan_or_map :: t() | map()) :: :ok | {:error, term()}
   def verify(%__MODULE__{} = plan), do: plan |> to_map() |> verify()
 
-  def verify(map) when is_map(map) do
-    with :ok <- Contract.verify_version(map, "schema_version", @version) do
-      Contract.verify_digest(map, "sha256")
-    end
-  end
+  def verify(map) when is_map(map), do: Contract.verify_manifest(map, @version)
 
   def verify(_other), do: {:error, :invalid_discovery_plan}
 
@@ -277,13 +273,6 @@ defmodule Lemieux.Learning.Discovery.Plan do
 
   @doc false
   @spec created_at(attrs :: map()) :: {:ok, DateTime.t()} | {:error, :invalid_created_at}
-  def created_at(%{"created_at" => value}) when is_binary(value) do
-    case DateTime.from_iso8601(value) do
-      {:ok, time, 0} -> {:ok, time}
-      _invalid -> {:error, :invalid_created_at}
-    end
-  end
-
-  def created_at(%{"created_at" => _invalid}), do: {:error, :invalid_created_at}
+  def created_at(%{"created_at" => value}), do: Contract.parse_created_at(value)
   def created_at(_attrs), do: {:ok, DateTime.utc_now()}
 end

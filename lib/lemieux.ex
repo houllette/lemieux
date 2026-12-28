@@ -116,6 +116,10 @@ defmodule Lemieux do
   @spec version() :: String.t()
   def version, do: @version
 
+  @doc false
+  @spec req_llm_version() :: String.t()
+  def req_llm_version, do: to_string(Application.spec(:req_llm, :vsn) || "unknown")
+
   @doc """
   Starts a session under a mounted runtime.
 

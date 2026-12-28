@@ -205,11 +205,7 @@ defmodule Lemieux.Learning.Discovery.Evaluation do
   @spec verify(evaluation_or_map :: t() | map()) :: :ok | {:error, term()}
   def verify(%__MODULE__{} = evaluation), do: evaluation |> to_map() |> verify()
 
-  def verify(map) when is_map(map) do
-    with :ok <- Contract.verify_version(map, "schema_version", @version) do
-      Contract.verify_digest(map, "sha256")
-    end
-  end
+  def verify(map) when is_map(map), do: Contract.verify_manifest(map, @version)
 
   def verify(_other), do: {:error, :invalid_evaluation}
 

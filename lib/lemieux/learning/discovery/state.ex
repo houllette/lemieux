@@ -329,7 +329,7 @@ defmodule Lemieux.Learning.Discovery.State do
     with {:ok, map} <- Contract.decode(json),
          :ok <- Contract.verify_version(map, "schema_version", @version),
          true <- map["plan_id"] == plan.id and map["plan_sha256"] == plan.sha256,
-         :ok <- verify(map),
+         :ok <- Contract.verify_digest(map, "sha256"),
          {:ok, status} <- status(map["status"]) do
       {:ok,
        %__MODULE__{
@@ -355,11 +355,7 @@ defmodule Lemieux.Learning.Discovery.State do
   @spec verify(state_or_map :: t() | map()) :: :ok | {:error, term()}
   def verify(%__MODULE__{} = state), do: state |> to_map() |> verify()
 
-  def verify(map) when is_map(map) do
-    with :ok <- Contract.verify_version(map, "schema_version", @version) do
-      Contract.verify_digest(map, "sha256")
-    end
-  end
+  def verify(map) when is_map(map), do: Contract.verify_manifest(map, @version)
 
   def verify(_other), do: {:error, :invalid_discovery_state}
 
