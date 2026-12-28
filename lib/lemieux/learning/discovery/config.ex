@@ -4,6 +4,7 @@ defmodule Lemieux.Learning.Discovery.Config do
   alias Lemieux.Contract
   alias Lemieux.Learning.Proposer
 
+  @doc "Fetches an option, treating a supplied nil as missing."
   @spec required(config :: keyword(), key :: atom()) ::
           {:ok, term()} | {:error, {atom(), :required}}
   def required(config, key) do
@@ -13,6 +14,7 @@ defmodule Lemieux.Learning.Discovery.Config do
     end
   end
 
+  @doc "Resolves the critic override or derives a default from the evolver model and usage mode."
   @spec critic_profile(config :: keyword(), evolver :: map()) :: map() | nil
   def critic_profile(config, evolver) do
     case Keyword.get(config, :critic_profile, :default) do
@@ -29,10 +31,12 @@ defmodule Lemieux.Learning.Discovery.Config do
     end
   end
 
+  @doc "Reads a candidate profile and reports non-object or malformed JSON as a candidate error."
   @spec decode_profile(bytes :: binary()) :: {:ok, map()} | {:error, :candidate_content_not_json}
   def decode_profile(bytes), do: Contract.decode(bytes, :candidate_content_not_json)
 
   # Compute the digest at runtime to avoid recompiling when Contract changes.
+  @doc "Identifies the default local execution environment in a discovery plan."
   @spec trusted_local() :: map()
   def trusted_local,
     do: %{"id" => "trusted-local", "sha256" => Contract.sha256("trusted-local")}

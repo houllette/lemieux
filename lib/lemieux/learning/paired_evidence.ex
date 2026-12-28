@@ -4,6 +4,7 @@ defmodule Lemieux.Learning.PairedEvidence do
   alias Lemieux.Experiment.Decision
 
   # Comparing sorted lists also rejects duplicate attempts.
+  @doc "Checks that every task and attempt has exactly one control and one variant."
   @spec complete?(tasks :: [map()], rows :: [map()], repetitions :: pos_integer()) :: boolean()
   def complete?(tasks, rows, repetitions) do
     expected =
@@ -16,7 +17,7 @@ defmodule Lemieux.Learning.PairedEvidence do
     Enum.sort(expected) == Enum.sort(actual)
   end
 
-  # Repetitions and related cases contribute to one cluster mean, never to n.
+  @doc "Gives each cluster one pair of pass rates, combining related tasks and repetitions."
   @spec pairs(tasks :: [map()], rows :: [map()]) :: [map()]
   def pairs(tasks, rows) do
     tasks
@@ -35,6 +36,7 @@ defmodule Lemieux.Learning.PairedEvidence do
     if runs == [], do: 0.0, else: Enum.count(runs, & &1["passed"]) / length(runs)
   end
 
+  @doc "Lists critical task attempts where only the control passed."
   @spec critical_regressions(tasks :: [map()], rows :: [map()]) :: [map()]
   def critical_regressions(tasks, rows) do
     critical =
@@ -54,6 +56,7 @@ defmodule Lemieux.Learning.PairedEvidence do
     end)
   end
 
+  @doc "Reports inconclusive evidence for unmet resource limits while preserving a failing verdict."
   @spec verdict(decision :: Decision.t(), resources :: map()) :: String.t()
   def verdict(decision, resources) do
     if resources["passed"] or decision.verdict in [:fail, :safety_failure, :critical_regression],
