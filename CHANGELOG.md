@@ -9,6 +9,18 @@ API.
 
 ## Unreleased
 
+- Keep line breaks in questionnaire answers while showing a single-line
+  review preview. Clear pending Tasks confirmations on disconnect and
+  ignore late replies from that session.
+- Keep valid recent models when saved history contains blank entries.
+  `lmx explain` now reports Vertex's request-time OAuth consistently with
+  startup. `lmx log` keeps reading after a tool call with missing arguments.
+- Return `{:error, :invalid_created_at}` for a non-text timestamp in an
+  experimental discovery plan.
+- Consolidate session, provider and extension code, test fixtures and
+  release checks. Strengthen offline checks for cancellation, stored
+  evidence, accounting and task ordering.
+
 - Harden security and runtime boundaries across search, sandboxing, permissions,
   checkpoints, A2A, Eval, MCP, compaction, memory recall, TUI/ACP, and the
   standalone `lmx` updater:

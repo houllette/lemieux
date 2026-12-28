@@ -59,14 +59,16 @@ to reach a local embedding service. See `lmx help agent-memory`.
 | `lmx feedback`, `lmx corpus`, `lmx harness` | Experimental [harness-learning commands](#harness-learning-and-feedback-commands) |
 | `lmx --version` | Print the version |
 
-`lmx explain` prints a sanitized JSON report: the model and what chose it
-(`model_source`), the route, which credentials are present (never their
-values), tools, limits, the defaults that were applied and the log file. It
-makes no model request, though an extension's start-up code or a gateway
+`lmx explain` reports the model and what chose it (`model_source`), route,
+tools, limits, applied defaults and log file as JSON. It shows credential
+status without exposing values. For Vertex, `not_required` means startup
+needs no API key. OAuth happens at request time.
+
+The command makes no model request, though extension code or a gateway
 lookup can still run. `--explain-against FILE` compares with a saved report,
-and `--no-user-extensions` leaves your own extensions out. It exits 1 after
-the report when two tools share a name, because a session would refuse to
-start with them; see [Troubleshooting](troubleshooting.md).
+and `--no-user-extensions` leaves your own extensions out. If two tools share
+a name, the command prints the report and exits 1 because a session would
+refuse to start. See [Troubleshooting](troubleshooting.md).
 
 `lmx skills` lists the Agent Skills and legacy commands a session started
 in this directory finds: for each, where it came from (bundled, Omarchy, a
@@ -375,6 +377,9 @@ Shift-Page Up / Shift-Page Down (Shift-Fn-Up / Shift-Fn-Down on a laptop) or
 the mouse wheel to scroll the conversation. Terminal.app also sends
 Shift-Up / Shift-Down as plain arrows, which browse history there. Use the
 clickable Tasks badge or F6 to open Tasks when Shift-Up is not reported.
+
+If the session disconnects, Tasks clears pending confirmations and ignores
+late replies. Reconnect and check the current task status before retrying.
 
 In Tasks, each list row's descriptive summary and the Result/Output body use
 muted grey italics. Task names, states, elapsed times, headings and controls
@@ -1226,9 +1231,10 @@ lmx log SESSION --jsonl
 ```
 
 `lmx log` abbreviates large tool results and omits thinking blocks so you can
-follow the conversation; on a terminal its output is cleaned of escape
-sequences. Each `— MODEL, tools: … —` header names the tools offered in the
-next request. `--jsonl` prints every entry exactly, as JSON lines.
+follow the conversation. On a terminal it strips escape sequences. If a
+tool call lacks an argument map, the log shows the tool name and continues.
+Each `— MODEL, tools: … —` header names the tools offered in the next
+request. `--jsonl` prints every entry exactly, as JSON lines.
 
 ### Continue a session
 
