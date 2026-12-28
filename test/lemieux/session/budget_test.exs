@@ -151,37 +151,7 @@ defmodule Lemieux.Session.BudgetTest do
       id = SessionFixtures.begin_turn(session, "call paid tool")
 
       assert_receive {:lemieux, ^id, {:finished, {:budget, %{spent: nil, cap: 1.0}}}}
-      assert Session.budget(session).spent_usd == nil
-
-      result_entry =
-        session
-        |> Session.snapshot()
-        |> Map.fetch!(:entries)
-        |> Enum.find(&(&1.type == :tool_result))
-
-      assert result_entry.payload["cost"] == %{"usd" => nil}
-
-      GenServer.stop(session)
-
-      resumed_provider =
-        Scripted.new([Scripted.complete("must not run after resume")], estimated_cost_usd: 0.1)
-
-      {:ok, resumed} =
-        Lemieux.resume_session(
-          supervisor: ctx.runtime,
-          store: ctx.store,
-          provider: resumed_provider,
-          resume: id,
-          tools: [tool],
-          max_cost_usd: 1.0
-        )
-
-      assert Session.budget(resumed).spent_usd == nil
-
-      assert {:ok, %{stop_reason: {:budget, %{spent: nil, cap: 1.0}}}} =
-               Session.await(resumed, "next")
-
-      assert Scripted.requests(resumed_provider) == []
+      assert_unknown_spend(ctx, session, tool)
     end
   end
 
@@ -214,33 +184,26 @@ defmodule Lemieux.Session.BudgetTest do
     id = SessionFixtures.begin_turn(session, "begin")
 
     assert_receive {:paid_waiting, worker}
-    monitor = Process.monitor(worker)
-    :ok = Session.cancel(session)
-    assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}
+    SessionFixtures.cancel_and_await_down(session, worker)
     assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+    assert_unknown_spend(ctx, session, UnreportedPaid)
+  end
 
+  defp assert_unknown_spend(ctx, session, tool) do
     assert Session.budget(session).spent_usd == nil
+    assert [result] = Enum.filter(Session.snapshot(session).entries, &(&1.type == :tool_result))
+    assert result.payload["cost"] == %{"usd" => nil}
 
-    result_entry =
-      session
-      |> Session.snapshot()
-      |> Map.fetch!(:entries)
-      |> Enum.find(&(&1.type == :tool_result))
+    id = SessionFixtures.stop(ctx, session)
 
-    assert result_entry.payload["cost"] == %{"usd" => nil}
+    provider =
+      Scripted.new([Scripted.complete("must not run after resume")], estimated_cost_usd: 0.1)
 
-    GenServer.stop(session)
-
-    resumed_provider =
-      Scripted.new([Scripted.complete("must not run")], estimated_cost_usd: 0.1)
-
-    {:ok, resumed} =
-      Lemieux.resume_session(
-        supervisor: ctx.runtime,
-        store: ctx.store,
-        provider: resumed_provider,
-        resume: id,
-        tools: [UnreportedPaid],
+    {resumed, resumed_provider} =
+      SessionFixtures.resume(ctx, id,
+        provider: provider,
+        subscriber: nil,
+        tools: [tool],
         max_cost_usd: 1.0
       )
 

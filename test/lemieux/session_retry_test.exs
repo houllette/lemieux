@@ -29,6 +29,13 @@ defmodule Lemieux.SessionRetryTest do
 
   defp gateway_down, do: Scripted.http_error(503, reason: "gateway is restarting")
 
+  defp assert_no_retry(context, failure, opts \\ []) do
+    {session, provider} = start_session(context, [failure, Scripted.complete("never sent")], opts)
+    id = SessionFixtures.begin_turn(session, "go")
+    SessionFixtures.assert_finished(id, :error, provider, requests: 1)
+    refute_receive {:lemieux, ^id, {:provider_retry, _}}, 100
+  end
+
   test "network restoration retries the original work before and after partial output", context do
     for reason <- [:enetdown, :enetunreach, :ehostunreach], partial? <- [false, true] do
       error =
@@ -507,19 +514,9 @@ defmodule Lemieux.SessionRetryTest do
     end
 
     test "is not retried when the host kept the older rule", context do
-      {session, provider} =
-        start_session(
-          context,
-          [Scripted.interrupted("half an ans"), Scripted.complete("never sent")],
-          provider_retry: [base_delay_ms: 5, after_output: false]
-        )
-
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
-
-      refute_receive {:lemieux, ^id, {:provider_retry, _}}, 200
-      assert_receive {:lemieux, ^id, {:finished, :error}}
-      assert length(Scripted.requests(provider)) == 1
+      assert_no_retry(context, Scripted.interrupted("half an ans"),
+        provider_retry: [base_delay_ms: 5, after_output: false]
+      )
     end
   end
 
@@ -528,48 +525,16 @@ defmodule Lemieux.SessionRetryTest do
     # times before saying so would cost a person minutes and change nothing.
     test "a failure of the account rather than the provider", context do
       for {status, code} <- [{429, "insufficient_quota"}, {401, nil}, {403, nil}] do
-        {session, provider} =
-          start_session(context, [
-            Scripted.http_error(status, provider_code: code),
-            Scripted.complete("never sent")
-          ])
-
-        id = Session.id(session)
-        :ok = Session.prompt(session, "go")
-
-        refute_receive {:lemieux, ^id, {:provider_retry, _}}, 100
-        assert_receive {:lemieux, ^id, {:finished, :error}}
-        assert length(Scripted.requests(provider)) == 1
+        assert_no_retry(context, Scripted.http_error(status, provider_code: code))
       end
     end
 
     test "a failure the provider will repeat", context do
-      {session, provider} =
-        start_session(context, [
-          [{:error, {:missing_api_key, :anthropic, "SET_ME"}}],
-          Scripted.complete("never sent")
-        ])
-
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
-
-      refute_receive {:lemieux, ^id, {:provider_retry, _}}, 200
-      assert_receive {:lemieux, ^id, {:finished, :error}}
-      assert length(Scripted.requests(provider)) == 1
+      assert_no_retry(context, [{:error, {:missing_api_key, :anthropic, "SET_ME"}}])
     end
 
     test "anything, when the host turned retries off", context do
-      {session, provider} =
-        start_session(context, [gateway_down(), Scripted.complete("never sent")],
-          provider_retry: false
-        )
-
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
-
-      refute_receive {:lemieux, ^id, {:provider_retry, _}}, 200
-      assert_receive {:lemieux, ^id, {:finished, :error}}
-      assert length(Scripted.requests(provider)) == 1
+      assert_no_retry(context, gateway_down(), provider_retry: false)
     end
   end
 

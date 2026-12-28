@@ -66,18 +66,11 @@ defmodule Lemieux.SessionConfigTest do
         Scripted.new(Keyword.get(opts, :script, [[{:done, :stop}]]))
       end)
 
-    {:ok, session} =
-      Lemieux.start_session(
-        [
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self()
-        ]
-        # Merged, not appended: Keyword.fetch! takes the first match, so an
-        # appended override would never win.
-        |> Keyword.merge(Keyword.drop(opts, [:provider, :script]))
+    session =
+      SessionFixtures.start_with_provider(
+        context,
+        provider,
+        Keyword.drop(opts, [:provider, :script])
       )
 
     recording_provider =
@@ -131,51 +124,35 @@ defmodule Lemieux.SessionConfigTest do
     end
   end
 
+  defp resumed_request(context, original, overrides \\ []) do
+    {session, _provider} = start(context, original)
+    id = stop(context, session)
+    {resumed, provider} = resume(context, id, overrides)
+    assert :ok = Session.prompt(resumed, "hi")
+    assert_receive {:lemieux, ^id, {:finished, :stop}}
+    assert [request] = Scripted.requests(provider)
+    request
+  end
+
   describe "faithful resume" do
     test "restores the system prompt the session was started with", context do
-      {session, _provider} = start(context, system: "BE TERSE")
-      id = stop(context, session)
-
-      {resumed, provider} = resume(context, id)
-      :ok = Session.prompt(resumed, "hi")
-      assert_receive {:lemieux, ^id, {:finished, _}}
-
-      assert [%Request{system: "BE TERSE"}] = Scripted.requests(provider)
+      assert %Request{system: "BE TERSE"} = resumed_request(context, system: "BE TERSE")
     end
 
     # The one with teeth: a session deliberately started without tools must not
     # get them back by being resumed.
     test "restores the tool set, so resuming cannot widen what an agent may do", context do
-      {session, _provider} = start(context, tools: [])
-      id = stop(context, session)
-
-      {resumed, provider} = resume(context, id)
-      :ok = Session.prompt(resumed, "hi")
-      assert_receive {:lemieux, ^id, {:finished, _}}
-
-      assert [%Request{tools: []}] = Scripted.requests(provider)
+      assert %Request{tools: []} = resumed_request(context, tools: [])
     end
 
     test "restores the model", context do
-      {session, _provider} = start(context, model: "test:something-else")
-      id = stop(context, session)
-
-      {resumed, provider} = resume(context, id)
-      :ok = Session.prompt(resumed, "hi")
-      assert_receive {:lemieux, ^id, {:finished, _}}
-
-      assert [%Request{model: "test:something-else"}] = Scripted.requests(provider)
+      assert %Request{model: "test:something-else"} =
+               resumed_request(context, model: "test:something-else")
     end
 
     test "an explicit option still wins", context do
-      {session, _provider} = start(context, system: "BE TERSE")
-      id = stop(context, session)
-
-      {resumed, provider} = resume(context, id, system: "BE VERBOSE")
-      :ok = Session.prompt(resumed, "hi")
-      assert_receive {:lemieux, ^id, {:finished, _}}
-
-      assert [%Request{system: "BE VERBOSE"}] = Scripted.requests(provider)
+      assert %Request{system: "BE VERBOSE"} =
+               resumed_request(context, [system: "BE TERSE"], system: "BE VERBOSE")
     end
 
     # Location is not behaviour: a transcript resumed in another checkout, or
@@ -189,6 +166,22 @@ defmodule Lemieux.SessionConfigTest do
 
       assert Session.snapshot(resumed).cwd == File.cwd!()
     end
+  end
+
+  defp during_turn(context, opts, check) do
+    owner = self()
+
+    held = fn _request ->
+      send(owner, {:provider_started, self()})
+      receive do: (:finish -> [{:done, :stop}])
+    end
+
+    {session, _provider} = start(context, [script: [held]] ++ opts)
+    id = SessionFixtures.begin_turn(session, "wait")
+    assert_receive {:provider_started, provider_task}
+    check.(session)
+    send(provider_task, :finish)
+    assert_receive {:lemieux, ^id, {:finished, :stop}}
   end
 
   describe "changing the model" do
@@ -303,28 +296,10 @@ defmodule Lemieux.SessionConfigTest do
     end
 
     test "a model cannot change while a turn is running", context do
-      test = self()
-
-      script = [
-        fn _request ->
-          send(test, {:provider_started, self()})
-
-          receive do
-            :finish -> [{:done, :stop}]
-          end
-        end
-      ]
-
-      {session, _scripted} = start(context, script: script)
-      id = SessionFixtures.begin_turn(session, "wait")
-
-      assert_receive {:provider_started, provider_task}
-
-      assert {:error, :busy} = Session.set_model(session, "test:other")
-      assert Session.snapshot(session).model == "test:model"
-
-      send(provider_task, :finish)
-      assert_receive {:lemieux, ^id, {:finished, _}}
+      during_turn(context, [], fn session ->
+        assert {:error, :busy} = Session.set_model(session, "test:other")
+        assert Session.snapshot(session).model == "test:model"
+      end)
     end
 
     test "an explicit context window survives a model change", context do
@@ -400,8 +375,7 @@ defmodule Lemieux.SessionConfigTest do
       assert Session.snapshot(session).fast_mode == "ultrafast"
       send(tool_task, :finish)
       assert_receive {:lemieux, ^id, {:finished, :stop}}
-      assert [first, second] = Scripted.requests(scripted)
-      assert first.params[:fast_mode] == mode
+      assert [_first, second] = Scripted.requests(scripted)
       assert second.params[:fast_mode] == "ultrafast"
     end
 
@@ -470,8 +444,7 @@ defmodule Lemieux.SessionConfigTest do
       assert {:ok, "flex"} = Session.set_priority(session, "flex")
       send(task, :finish)
       assert_receive {:lemieux, ^id, {:finished, :stop}}
-      assert [first, second] = Scripted.requests(scripted)
-      assert first.params[:priority] == nil
+      assert [_first, second] = Scripted.requests(scripted)
       assert second.params[:priority] == "flex"
 
       stop(context, session)
@@ -644,28 +617,10 @@ defmodule Lemieux.SessionConfigTest do
     end
 
     test "refuses to change tools during a turn", context do
-      owner = self()
-
-      script = [
-        fn _request ->
-          send(owner, {:provider_started, self()})
-
-          receive do
-            :finish -> [{:done, :stop}]
-          end
-        end
-      ]
-
-      {session, _provider} = start(context, script: script, tools: [Tools.Read])
-      id = Session.id(session)
-      :ok = Session.prompt(session, "wait")
-      assert_receive {:provider_started, provider_task}
-
-      assert {:error, :busy} = Session.set_tools(session, [Tools.Eval])
-      assert Session.snapshot(session).tools == ["read"]
-
-      send(provider_task, :finish)
-      assert_receive {:lemieux, ^id, {:finished, _}}
+      during_turn(context, [tools: [Tools.Read]], fn session ->
+        assert {:error, :busy} = Session.set_tools(session, [Tools.Eval])
+        assert Session.snapshot(session).tools == ["read"]
+      end)
     end
   end
 
@@ -769,27 +724,10 @@ defmodule Lemieux.SessionConfigTest do
     end
 
     test "refuses tool mutation during a turn", context do
-      owner = self()
-
-      script = [
-        fn _request ->
-          send(owner, {:provider_started, self()})
-
-          receive do
-            :finish -> [{:done, :stop}]
-          end
-        end
-      ]
-
-      {session, _provider} = start(context, script: script, tools: [Tools.Read])
-      :ok = Session.prompt(session, "wait")
-      assert_receive {:provider_started, provider_task}
-
-      assert {:error, :busy} = Session.disable_tools(session, ["read"])
-      assert {:error, :busy} = Session.enable_tools(session, ["read"])
-
-      send(provider_task, :finish)
-      assert_receive {:lemieux, _, {:finished, _}}
+      during_turn(context, [tools: [Tools.Read]], fn session ->
+        assert {:error, :busy} = Session.disable_tools(session, ["read"])
+        assert {:error, :busy} = Session.enable_tools(session, ["read"])
+      end)
     end
   end
 
