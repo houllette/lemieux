@@ -563,6 +563,7 @@ defmodule Lemieux.TUI.TestSupport do
           owner: owner,
           snapshot: snapshot,
           models: Keyword.get(choices, :models, ["test:model", "test:other"]),
+          before_listing: Keyword.get(choices, :before_listing, fn -> :ok end),
           model_metadata: Keyword.get(choices, :model_metadata, %{}),
           efforts: Keyword.get(choices, :efforts, ["default", "high"]),
           fast_modes: Keyword.get(choices, :fast_modes, []),
@@ -689,6 +690,7 @@ defmodule Lemieux.TUI.TestSupport do
         fake_session_loop(%{state | steers: remaining})
 
       {:"$gen_call", from, :available_models} ->
+        state.before_listing.()
         GenServer.reply(from, state.models)
         fake_session_loop(state)
 
