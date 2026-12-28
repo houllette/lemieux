@@ -22,6 +22,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
   alias Lemieux.Session
   alias Lemieux.Tool
   alias LemieuxTest.ProjectMemoryFixtures.Narrow
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
   @decision "For parcel labels use letter paper."
@@ -217,8 +218,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     command(c, ["enable"])
     {first, _} = start(c, [Scripted.complete(@decision)])
     say(first, "Remember for this project: " <> @decision)
-    id = Session.id(first)
-    GenServer.stop(first)
+    id = SessionFixtures.stop_and_return_id(first)
     [entry] = command(c, ["list"])
     assert entry["session_id"] == id
     command(c, ["disable"])
@@ -357,8 +357,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     {old, _} = start(c, [Scripted.complete("ok")])
     refute "episode_search" in names(old)
     say(old, "Project decision: Before enrollment use narrow paper for parcel labels.")
-    id = Session.id(old)
-    GenServer.stop(old)
+    id = SessionFixtures.stop_and_return_id(old)
     refute File.exists?(c.dir)
     assert %{"enabled" => true} = command(c, ["enable"])
     assert [] = command(c, ["list"])
@@ -372,8 +371,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     say(first, "What might the parcel label show?")
     say(first, "Project decision: My password is example-test-only")
     source = say(first, "Project decision: " <> @decision)
-    writer = Session.id(first)
-    GenServer.stop(first)
+    writer = SessionFixtures.stop_and_return_id(first)
     assert [ref] = command(c, ["list"])
     assert ref["entry_id"] == source.id
     assert ref["session_id"] == writer

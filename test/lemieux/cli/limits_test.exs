@@ -67,8 +67,7 @@ defmodule Lemieux.CLI.LimitsTest do
     {:ok, initial} = Options.parse(initial_flags)
     {:ok, session} = Runtime.start_session(initial, host)
     assert explained == budget_limits(session)
-    id = Session.id(session)
-    GenServer.stop(session)
+    id = LemieuxTest.SessionFixtures.stop_and_return_id(session)
     resume = flags ++ ["--resume", id]
 
     {:ok, same} = Options.parse(resume)

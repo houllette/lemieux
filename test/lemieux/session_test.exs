@@ -82,20 +82,11 @@ defmodule Lemieux.SessionTest do
 
     assert length(Scripted.requests(provider)) == 1
 
-    DynamicSupervisor.terminate_child(
-      Lemieux.Supervisor.session_supervisor(context.runtime),
-      session
-    )
+    ^id = LemieuxTest.SessionFixtures.stop(context, session)
 
-    fresh = Scripted.new([Scripted.complete("must not dispatch")])
-
-    {:ok, restored} =
-      Lemieux.resume_session(
-        supervisor: context.runtime,
-        provider: fresh,
-        store: context.store,
-        resume: id,
-        subscriber: self(),
+    {restored, fresh} =
+      LemieuxTest.SessionFixtures.resume(context, id,
+        script: [Scripted.complete("must not dispatch")],
         max_requests: 1
       )
 

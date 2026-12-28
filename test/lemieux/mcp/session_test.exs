@@ -499,26 +499,9 @@ defmodule Lemieux.MCP.SessionTest do
 
     test "a resumed session reconnects to them", context do
       {session, _provider} = start(context, [[{:done, :stop}]])
-      id = Session.id(session)
+      id = SessionFixtures.stop(context, session)
 
-      :ok =
-        DynamicSupervisor.terminate_child(
-          Lemieux.Supervisor.session_supervisor(context.runtime),
-          session
-        )
-
-      LemieuxTest.Sync.unregistered(Lemieux.Supervisor.registry(context.runtime), id)
-
-      provider = Scripted.new([[{:done, :stop}]])
-
-      {:ok, resumed} =
-        Lemieux.resume_session(
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          subscriber: self(),
-          resume: id
-        )
+      {resumed, provider} = SessionFixtures.resume(context, id)
 
       :ok = Session.prompt(resumed, "again")
       assert_receive {:lemieux, ^id, {:finished, _}}

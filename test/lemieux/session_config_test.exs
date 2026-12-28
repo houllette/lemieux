@@ -1,5 +1,6 @@
 defmodule Lemieux.SessionConfigTest do
   use ExUnit.Case, async: true
+  import LemieuxTest.SessionFixtures, only: [resume: 2, resume: 3, stop: 2]
 
   alias Lemieux.Entry
   alias Lemieux.Extensions.A2UI.DiagramPreview
@@ -92,38 +93,6 @@ defmodule Lemieux.SessionConfigTest do
     {session, recording_provider}
   end
 
-  defp resume(context, id, opts) do
-    provider = Scripted.new(Keyword.get(opts, :script, [[{:done, :stop}]]))
-
-    {:ok, session} =
-      Lemieux.resume_session(
-        [
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          subscriber: self(),
-          resume: id
-        ]
-        |> Keyword.merge(Keyword.delete(opts, :script))
-      )
-
-    {session, provider}
-  end
-
-  defp stop(context, session) do
-    id = Session.id(session)
-
-    :ok =
-      DynamicSupervisor.terminate_child(
-        Lemieux.Supervisor.session_supervisor(context.runtime),
-        session
-      )
-
-    LemieuxTest.Sync.unregistered(Lemieux.Supervisor.registry(context.runtime), id)
-
-    id
-  end
-
   describe "the configuration entry" do
     test "a new session records what it was configured with, before anything is said",
          context do
@@ -148,7 +117,7 @@ defmodule Lemieux.SessionConfigTest do
       {session, _provider} = start(context, system: "be terse", tools: [Tools.Read])
       id = stop(context, session)
 
-      {resumed, _provider} = resume(context, id, [])
+      {resumed, _provider} = resume(context, id)
 
       assert [%Entry{type: :session}] = Session.snapshot(resumed).entries
     end
@@ -171,7 +140,7 @@ defmodule Lemieux.SessionConfigTest do
       {session, _provider} = start(context, system: "BE TERSE")
       id = stop(context, session)
 
-      {resumed, provider} = resume(context, id, [])
+      {resumed, provider} = resume(context, id)
       :ok = Session.prompt(resumed, "hi")
       assert_receive {:lemieux, ^id, {:finished, _}}
 
@@ -184,7 +153,7 @@ defmodule Lemieux.SessionConfigTest do
       {session, _provider} = start(context, tools: [])
       id = stop(context, session)
 
-      {resumed, provider} = resume(context, id, [])
+      {resumed, provider} = resume(context, id)
       :ok = Session.prompt(resumed, "hi")
       assert_receive {:lemieux, ^id, {:finished, _}}
 
@@ -195,7 +164,7 @@ defmodule Lemieux.SessionConfigTest do
       {session, _provider} = start(context, model: "test:something-else")
       id = stop(context, session)
 
-      {resumed, provider} = resume(context, id, [])
+      {resumed, provider} = resume(context, id)
       :ok = Session.prompt(resumed, "hi")
       assert_receive {:lemieux, ^id, {:finished, _}}
 
@@ -220,7 +189,7 @@ defmodule Lemieux.SessionConfigTest do
       {session, _provider} = start(context, cwd: "/some/old/path")
       id = stop(context, session)
 
-      {resumed, _provider} = resume(context, id, [])
+      {resumed, _provider} = resume(context, id)
 
       assert Session.snapshot(resumed).cwd == File.cwd!()
     end
@@ -313,7 +282,7 @@ defmodule Lemieux.SessionConfigTest do
       assert payload["model"] == "test:other"
 
       id = stop(context, session)
-      {resumed, provider} = resume(context, id, [])
+      {resumed, provider} = resume(context, id)
       :ok = Session.prompt(resumed, "continue")
       assert_receive {:lemieux, ^id, {:finished, _}}
 
@@ -480,7 +449,7 @@ defmodule Lemieux.SessionConfigTest do
       {session, _} = start(context, provider: model_provider([]))
       assert {:ok, "fast"} = Session.set_fast_mode(session, "on")
       id = stop(context, session)
-      {resumed, _} = resume(context, id, [])
+      {resumed, _} = resume(context, id)
       assert Session.fast_modes(resumed) == []
       assert Session.snapshot(resumed).fast_mode == "off"
     end
@@ -538,7 +507,7 @@ defmodule Lemieux.SessionConfigTest do
       assert params[:reasoning_effort] == "high"
 
       id = stop(context, session)
-      {resumed, resumed_provider} = resume(context, id, [])
+      {resumed, resumed_provider} = resume(context, id)
       :ok = Session.prompt(resumed, "continue")
       assert_receive {:lemieux, ^id, {:finished, _}}
       assert [%Request{params: resumed_params}] = Scripted.requests(resumed_provider)
@@ -788,7 +757,7 @@ defmodule Lemieux.SessionConfigTest do
       assert {:ok, ["write"]} = Session.disable_tools(session, ["write"])
 
       id = stop(context, session)
-      {resumed, provider} = resume(context, id, [])
+      {resumed, provider} = resume(context, id)
 
       assert [
                %{name: "read", enabled?: true},

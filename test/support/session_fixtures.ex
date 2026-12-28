@@ -122,4 +122,50 @@ defmodule LemieuxTest.SessionFixtures do
 
     parent
   end
+
+  @spec resume(context :: map(), id :: String.t(), opts :: keyword()) ::
+          {pid(), Lemieux.Provider.t()}
+  def resume(context, id, opts \\ []) do
+    {script, opts} = Keyword.pop(opts, :script, [[{:done, :stop}]])
+    provider = Keyword.get_lazy(opts, :provider, fn -> Scripted.new(script) end)
+
+    {:ok, session} =
+      Lemieux.resume_session(
+        [
+          supervisor: context.runtime,
+          provider: provider,
+          store: context.store,
+          subscriber: self(),
+          resume: id
+        ]
+        |> Keyword.merge(opts)
+      )
+
+    {session, provider}
+  end
+
+  @doc "Terminates a supervised session and waits for its id to be available for resume."
+  @spec stop(context :: map(), session :: pid()) :: String.t()
+  def stop(context, session) do
+    id = Session.id(session)
+
+    :ok =
+      DynamicSupervisor.terminate_child(
+        Lemieux.Supervisor.session_supervisor(context.runtime),
+        session
+      )
+
+    # Termination returns before the registry processes the exit. Resuming
+    # under the same id can collide until it sees that message.
+    LemieuxTest.Sync.unregistered(Lemieux.Supervisor.registry(context.runtime), id)
+
+    id
+  end
+
+  @spec stop_and_return_id(session :: pid()) :: String.t()
+  def stop_and_return_id(session) do
+    id = Session.id(session)
+    :ok = GenServer.stop(session)
+    id
+  end
 end

@@ -40,18 +40,7 @@ defmodule Lemieux.ResumeTest do
 
     assert_receive {:lemieux, ^id, {:finished, _}}
 
-    :ok =
-      DynamicSupervisor.terminate_child(
-        Lemieux.Supervisor.session_supervisor(context.runtime),
-        session
-      )
-
-    # The registry drops its entry when it sees the process die, which is one
-    # message later than terminate_child returning. Resuming under the same id
-    # would collide until it does.
-    LemieuxTest.Sync.unregistered(Lemieux.Supervisor.registry(context.runtime), id)
-
-    id
+    ^id = LemieuxTest.SessionFixtures.stop(context, session)
   end
 
   describe "resume_session/1" do

@@ -152,8 +152,7 @@ defmodule Lemieux.Extensions.Workspace.RulesTest do
 
     {session, opts} = session(dir, discover(dir), provider)
     assert {:ok, _result} = Lemieux.Testing.prompt(session, "load")
-    id = Session.id(session)
-    GenServer.stop(session)
+    id = LemieuxTest.SessionFixtures.stop_and_return_id(session)
     File.write!(path, "---\npaths: src/**\n---\nNEW-RULE-CANARY")
     call = Scripted.tool_call("write", "write", %{"path" => "src/new", "content" => "x"})
 

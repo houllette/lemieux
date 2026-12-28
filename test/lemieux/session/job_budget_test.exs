@@ -190,8 +190,7 @@ defmodule Lemieux.Session.JobBudgetTest do
 
     parent = start(ctx, provider, job_limits: [max_requests: 1, max_cost_usd: 1])
     assert {:ok, %{stop_reason: :stop}} = Lemieux.Testing.prompt(parent, "one")
-    id = Session.id(parent)
-    GenServer.stop(parent)
+    id = SessionFixtures.stop_and_return_id(parent)
 
     assert {:ok, resumed} =
              Lemieux.resume_session(

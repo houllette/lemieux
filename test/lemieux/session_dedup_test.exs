@@ -81,14 +81,8 @@ defmodule Lemieux.SessionDedupTest do
     id = Session.info(session).id
     :ok = GenServer.stop(session)
 
-    {:ok, resumed} =
-      Lemieux.resume_session(
-        supervisor: context.runtime,
-        provider: Scripted.new([Scripted.complete("again")]),
-        store: context.store,
-        resume: id,
-        subscriber: self()
-      )
+    {resumed, _provider} =
+      LemieuxTest.SessionFixtures.resume(context, id, script: [Scripted.complete("again")])
 
     {:ok, _result} = Session.await(resumed, "again", timeout: 10_000)
 

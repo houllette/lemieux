@@ -226,33 +226,22 @@ defmodule Lemieux.SessionEvidenceTest do
 
     assert first.system_prompt_sha256 == Contract.sha256(Lemieux.Prompt.default() <> "\nhost-v1")
 
-    :ok =
-      DynamicSupervisor.terminate_child(
-        Lemieux.Supervisor.session_supervisor(context.runtime),
-        session
-      )
-
-    LemieuxTest.Sync.unregistered(Lemieux.Supervisor.registry(context.runtime), id)
+    ^id = SessionFixtures.stop(context, session)
 
     next_hook = fn request, _hook_context ->
       {:ok, %{request | system: request.system <> "\nhost-v2"}}
     end
 
-    assert {:ok, resumed} =
-             Lemieux.resume_session(
-               supervisor: context.runtime,
-               provider: Scripted.new([[{:done, :stop}]]),
-               store: context.store,
-               subscriber: self(),
-               resume: id,
-               hooks: [prepare_next_turn: next_hook],
-               harness_context: %{"hooks" => %{"id" => "hooks-v2"}},
-               correlation_ids: %{
-                 "tenant_id" => "tenant-a",
-                 "project_id" => "project-a",
-                 "run_id" => "host-first-run"
-               }
-             )
+    {resumed, _provider} =
+      SessionFixtures.resume(context, id,
+        hooks: [prepare_next_turn: next_hook],
+        harness_context: %{"hooks" => %{"id" => "hooks-v2"}},
+        correlation_ids: %{
+          "tenant_id" => "tenant-a",
+          "project_id" => "project-a",
+          "run_id" => "host-first-run"
+        }
+      )
 
     assert :ok = Session.prompt(resumed, "two")
     assert_receive {:lemieux, ^id, {:harness_snapshot, %Snapshot{} = second}}

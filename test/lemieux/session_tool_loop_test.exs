@@ -157,18 +157,8 @@ defmodule Lemieux.SessionToolLoopTest do
           })
         ])
 
-      provider = Scripted.new([[{:done, :stop}]])
-
-      {:ok, resumed} =
-        Lemieux.resume_session(
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          resume: id,
-          subscriber: self(),
-          tools: [Remote],
-          model: "test:model"
-        )
+      {resumed, provider} =
+        LemieuxTest.SessionFixtures.resume(context, id, tools: [Remote], model: "test:model")
 
       :ok = Session.prompt(resumed, "again")
       assert_receive {:lemieux, ^id, {:finished, :stop}}

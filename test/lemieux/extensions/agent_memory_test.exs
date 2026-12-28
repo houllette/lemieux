@@ -8,6 +8,7 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
   alias Lemieux.Session
   alias Lemieux.Store
   alias Lemieux.Transcript
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
   @old "Prepare nightly exports with quartz."
@@ -15,7 +16,7 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
   @key "export.format"
 
   setup %{tmp_dir: dir} do
-    runtime = LemieuxTest.SessionFixtures.new_runtime()
+    runtime = SessionFixtures.new_runtime()
 
     %{
       dir: dir,
@@ -152,8 +153,7 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
       assert Session.summarized_entry_ids(session, [id]) == [id]
     end
 
-    session_id = Session.id(session)
-    GenServer.stop(session)
+    session_id = SessionFixtures.stop_and_return_id(session)
 
     {:ok, fork} = Transcript.fork(c.store, session_id)
 

@@ -7,6 +7,7 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
   import LemieuxTest.ContinuityFixtures, only: [answers: 1, say: 2]
 
   alias Lemieux.CLI.ProjectMemory
+  alias LemieuxTest.SessionFixtures
   alias Lemieux.CLI.ProjectMemory.{Corroboration, Encoder, Index, Status}
   alias Lemieux.{Contract, Embeddings, Session}
   alias Lemieux.Conversation.Command.AgentMemory, as: Command
@@ -28,7 +29,7 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
   # Perfect cosine for every record, including the wrong ones. This
   # exercises the dispatch contract offline. It measures no model quality.
   setup %{tmp_dir: dir} do
-    runtime = LemieuxTest.SessionFixtures.new_runtime()
+    runtime = SessionFixtures.new_runtime()
     %{root: dir, runtime: runtime}
   end
 
@@ -162,8 +163,7 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
     verified(s, first, revision)
     for _ <- 1..4, do: say(s, String.duplicate("Writing docs. ", 130))
     assert {:ok, _} = Session.compact(s)
-    id = Session.id(s)
-    GenServer.stop(s)
+    id = SessionFixtures.stop_and_return_id(s)
 
     updated = "Run bin/stamp to sign delivery receipts."
     attrs = %{id: "sign", supersedes: [revision]}

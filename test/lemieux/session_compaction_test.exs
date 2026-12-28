@@ -888,27 +888,11 @@ defmodule Lemieux.SessionCompactionTest do
     test "sends the summary and the tail, exactly as the live one did", context do
       {session, provider, _, _} = fill_window(context)
 
-      id = Session.id(session)
       live = List.last(Scripted.requests(provider))
 
-      :ok =
-        DynamicSupervisor.terminate_child(
-          Lemieux.Supervisor.session_supervisor(context.runtime),
-          session
-        )
+      id = stop(context, session)
 
-      LemieuxTest.Sync.unregistered(Lemieux.Supervisor.registry(context.runtime), id)
-
-      resumed_provider = Scripted.new([answer("resumed", 1_000)])
-
-      {:ok, resumed} =
-        Lemieux.resume_session(
-          supervisor: context.runtime,
-          provider: resumed_provider,
-          store: context.store,
-          subscriber: self(),
-          resume: id
-        )
+      {resumed, resumed_provider} = resume(context, id, script: [answer("resumed", 1_000)])
 
       :ok = Session.prompt(resumed, "prompt 6")
       assert_receive {:lemieux, ^id, {:finished, _reason}}

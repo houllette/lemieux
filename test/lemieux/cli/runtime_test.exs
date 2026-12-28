@@ -40,8 +40,7 @@ defmodule Lemieux.CLI.RuntimeTest do
     flags = ~w(--config none --no-delegate)
     {:ok, opts} = Options.parse(flags ++ ~w(--system initial))
     {:ok, first} = Runtime.start_session(opts, host)
-    id = Session.id(first)
-    GenServer.stop(first)
+    id = SessionFixtures.stop_and_return_id(first)
     resume = flags ++ ["--resume", id]
     {:ok, original} = Options.parse(resume)
     {:ok, stale} = Runtime.prepare(original, host)
@@ -361,8 +360,7 @@ defmodule Lemieux.CLI.RuntimeTest do
     ]
 
     {:ok, session} = Runtime.start_session(options, opts)
-    id = Session.id(session)
-    GenServer.stop(session)
+    id = SessionFixtures.stop_and_return_id(session)
 
     for _ <- 1..3 do
       assert {:ok, resumed} =
@@ -395,8 +393,7 @@ defmodule Lemieux.CLI.RuntimeTest do
     supervisor = SessionFixtures.new_runtime()
     opts = [supervisor: supervisor, store: JSONL.new(tmp_dir), provider: Scripted.new([])]
     {:ok, session} = Runtime.start_session(options, Keyword.put(opts, :extensions, [Decorate]))
-    id = Session.id(session)
-    GenServer.stop(session)
+    id = SessionFixtures.stop_and_return_id(session)
     resumed_options = Runtime.resume_options(options, id)
     assert {:error, message} = Runtime.prepare(resumed_options, opts)
     assert message =~ "Decorate"
@@ -415,8 +412,7 @@ defmodule Lemieux.CLI.RuntimeTest do
     supervisor = SessionFixtures.new_runtime()
     opts = [supervisor: supervisor, store: JSONL.new(tmp_dir), provider: Scripted.new([])]
     {:ok, session} = Runtime.start_session(options, Keyword.put(opts, :extensions, [Equip]))
-    id = Session.id(session)
-    GenServer.stop(session)
+    id = SessionFixtures.stop_and_return_id(session)
     {:ok, resumed} = Runtime.start_session(Runtime.resume_options(options, id), opts)
     assert Session.snapshot(resumed).tools == ~w(read grep glob write edit bash todo)
     GenServer.stop(resumed)

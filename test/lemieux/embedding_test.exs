@@ -203,24 +203,9 @@ defmodule Lemieux.EmbeddingTest do
 
       assert_receive {:lemieux, ^id, {:finished, _reason}}
 
-      :ok =
-        DynamicSupervisor.terminate_child(
-          Lemieux.Supervisor.session_supervisor(context.runtime),
-          session
-        )
+      ^id = SessionFixtures.stop(context, session)
 
-      LemieuxTest.Sync.unregistered(Lemieux.Supervisor.registry(context.runtime), id)
-
-      resumed_provider = Scripted.new([[{:done, :stop}]])
-
-      {:ok, resumed} =
-        Lemieux.resume_session(
-          supervisor: context.runtime,
-          provider: resumed_provider,
-          store: context.store,
-          subscriber: self(),
-          resume: id
-        )
+      {resumed, resumed_provider} = SessionFixtures.resume(context, id)
 
       :ok = Session.prompt(resumed, "again")
       assert_receive {:lemieux, ^id, {:finished, _reason}}
