@@ -151,22 +151,27 @@ defmodule Lemieux.Learning.ProposerTest do
       # Exercise actual offset pagination, including the tail of each payload.
       shown =
         1..length(lines)//12
-        |> Enum.map_join(fn offset ->
+        |> Enum.flat_map(fn offset ->
           assert {:ok, page} =
                    Read.run(%{"path" => path, "offset" => offset, "limit" => 12}, context)
 
           refute page =~ "cut at 2000"
-          page
-        end)
+          numbered = Regex.scan(~r/^(\d+)\t(.*)$/m, page, capture: :all_but_first)
 
-      view = JSON.decode!(encoded)
+          assert Enum.map(numbered, &String.to_integer(hd(&1))) ==
+                   Enum.to_list(offset..min(offset + 11, length(lines)))
+
+          Enum.map(numbered, &List.last/1)
+        end)
+        |> Enum.join("\n")
+
+      assert shown == encoded
+      view = JSON.decode!(shown)
       view = if path == "evidence/operator.json", do: view["evidence"]["original"], else: view
       assert [%{"payload" => %{"$text" => payload}}] = view["events"]
       expected = hd(projection["events"])["payload"]
       assert Enum.join(payload["chunks"]) == expected
       assert payload["sha256"] == Contract.sha256(expected)
-      assert Enum.all?(payload["chunks"], &(shown =~ JSON.encode!(&1)))
-      assert shown =~ payload["sha256"]
       assert view["coverage"] == projection["coverage"]
     end
 
@@ -251,10 +256,7 @@ defmodule Lemieux.Learning.ProposerTest do
       ])
 
     context =
-      Map.merge(ctx.context, %{
-        parent: {:candidate, seed.id},
-        operator: "clonal",
-        candidates: [seed],
+      clonal_context(ctx.context, seed, %{
         provider: provider,
         critic_profile: Proposer.critic_profile("test:model", quota: true)
       })
@@ -277,12 +279,10 @@ defmodule Lemieux.Learning.ProposerTest do
       )
 
     context =
-      Map.merge(ctx.context, %{
-        parent: {:candidate, seed.id},
-        operator: "clonal",
-        candidates: [seed],
+      clonal_context(ctx.context, seed, %{
         controller: controller,
         controller_event: %{"id" => "healthy", "kind" => "healthy"},
+        experience: fn _ -> flunk("healthy evidence cannot expose prior lessons") end,
         provider: fn -> flunk("healthy evidence cannot start a provider") end
       })
 
@@ -306,10 +306,7 @@ defmodule Lemieux.Learning.ProposerTest do
     provider = Scripted.new([], estimated_cost_usd: 0.1)
 
     context =
-      Map.merge(ctx.context, %{
-        parent: {:candidate, seed.id},
-        operator: "clonal",
-        candidates: [seed],
+      clonal_context(ctx.context, seed, %{
         controller: controller,
         controller_event: %{
           "id" => "failure",
@@ -388,10 +385,7 @@ defmodule Lemieux.Learning.ProposerTest do
     provider = {__MODULE__.Router, %{evolver: evolver, critic: critic}}
 
     context =
-      Map.merge(ctx.context, %{
-        parent: {:candidate, seed.id},
-        operator: "clonal",
-        candidates: [seed],
+      clonal_context(ctx.context, seed, %{
         evaluations: evaluations,
         artifacts:
           Map.put(ctx.context.artifacts, Contract.sha256(transcript_bytes()), transcript_bytes()),
@@ -441,55 +435,47 @@ defmodule Lemieux.Learning.ProposerTest do
              JSON.decode!(landscape)
 
     assert seed_id == seed.id
-    assert File.ls!(Path.join(workspace, "evidence/transcripts")) != []
+    transcripts = File.ls!(Path.join(workspace, "evidence/transcripts"))
+
+    assert Enum.sort(transcripts) ==
+             Enum.sort(Enum.map(Enum.take(evaluations, 2), &(&1.id <> ".json")))
+
     # Evidence was unsealed after the sessions so the directory can be cleaned up.
     assert {:ok, %File.Stat{mode: mode}} = File.stat(Path.join(workspace, "evidence"))
     assert Bitwise.band(mode, 0o200) != 0
   end
 
-  test "an edit outside the surface or a grader reference yields a failed-interface candidate",
-       ctx do
+  test "out-of-surface edits and grader references both fail interface validation", ctx do
     seed = seed_candidate(ctx)
-
     outside = put_in(ctx.seed_profile, ["model"], "test:other")
+    grader = put_in(ctx.seed_profile, ["options", "system"], "Always run check.sh first.")
 
-    manifest = %{
-      "rationale" => "swap model",
-      "changed_paths" => ["model"],
-      "predicted_fixes" => [],
-      "predicted_at_risk" => []
-    }
+    for {profile, path, rationale, reason} <- [
+          {outside, "model", "swap model", ["outside_surface", ["model"]]},
+          {grader, "options.system", "name the check", ["forbidden_reference", "check.sh"]}
+        ] do
+      manifest = %{
+        "rationale" => rationale,
+        "changed_paths" => [path],
+        "predicted_fixes" => [],
+        "predicted_at_risk" => []
+      }
 
-    evolver =
-      Scripted.new([
-        Scripted.tool_call("w1", "write", %{
-          "path" => "proposal/profile.json",
-          "content" => JSON.encode!(outside)
-        }),
-        Scripted.tool_call("w2", "write", %{
-          "path" => "proposal/manifest.json",
-          "content" => JSON.encode!(manifest)
-        }),
-        Scripted.complete("done")
-      ])
+      context =
+        clonal_context(ctx.context, seed, %{
+          evaluations: [failed(ctx.plan, seed, "dev-1")],
+          provider: proposal_provider(profile, manifest),
+          ordinal: 2
+        })
 
-    context =
-      Map.merge(ctx.context, %{
-        parent: {:candidate, seed.id},
-        operator: "clonal",
-        candidates: [seed],
-        evaluations: [failed(ctx.plan, seed, "dev-1")],
-        provider: evolver,
-        ordinal: 2
-      })
+      assert {:ok, %Candidate{} = candidate, _accounting} =
+               Proposer.propose(ctx.plan, ctx.state, context)
 
-    assert {:ok, %Candidate{} = candidate, _accounting} =
-             Proposer.propose(ctx.plan, ctx.state, context)
-
-    assert candidate.interface_validation["status"] == "failed"
-    assert candidate.interface_validation["detail"]["error"] == ["outside_surface", ["model"]]
-    assert candidate.extensions["critic"]["verdict"] == "not_applicable"
-    assert candidate.extensions["changed_paths"] == ["model"]
+      assert candidate.interface_validation["status"] == "failed"
+      assert candidate.interface_validation["detail"]["error"] == reason
+      assert candidate.extensions["critic"]["verdict"] == "not_applicable"
+      assert candidate.extensions["changed_paths"] == [path]
+    end
   end
 
   test "a session that writes nothing still yields a recorded, failed candidate", ctx do
@@ -530,7 +516,7 @@ defmodule Lemieux.Learning.ProposerTest do
     # The retry got a directory of its own, and the killed one is kept, as
     # evidence, but no longer read-only.
     assert File.dir?(Path.join(root, "proposal-003-r1"))
-    refute Enum.any?(killed.sealed, &read_only?/1)
+    assert_writable(killed, true)
     assert {:ok, _removed} = File.rm_rf(root)
   end
 
@@ -546,8 +532,8 @@ defmodule Lemieux.Learning.ProposerTest do
     assert {:ok, %Candidate{}, _accounting} =
              Proposer.propose(ctx.plan, ctx.state, retry(ctx, seed, root, 3))
 
-    refute Enum.any?(killed.sealed, &read_only?/1)
-    assert Enum.all?(running.sealed, &read_only?/1)
+    assert_writable(killed, true)
+    assert_writable(running, false)
   end
 
   # The root is the host's choice, and `[1]` in a wildcard pattern is a
@@ -562,8 +548,8 @@ defmodule Lemieux.Learning.ProposerTest do
     assert {:ok, %Candidate{}, _accounting} =
              Proposer.propose(ctx.plan, ctx.state, retry(ctx, seed, root, 3))
 
-    refute Enum.any?(killed.sealed, &read_only?/1)
-    assert Enum.all?(other_campaign.sealed, &read_only?/1)
+    assert_writable(killed, true)
+    assert_writable(other_campaign, false)
   end
 
   test "a critic veto is recorded on the candidate rather than discarded", ctx do
@@ -583,18 +569,7 @@ defmodule Lemieux.Learning.ProposerTest do
       "predicted_at_risk" => []
     }
 
-    evolver =
-      Scripted.new([
-        Scripted.tool_call("w1", "write", %{
-          "path" => "proposal/profile.json",
-          "content" => JSON.encode!(edited)
-        }),
-        Scripted.tool_call("w2", "write", %{
-          "path" => "proposal/manifest.json",
-          "content" => JSON.encode!(manifest)
-        }),
-        Scripted.complete("done")
-      ])
+    evolver = proposal_provider(edited, manifest)
 
     critic =
       Scripted.new([
@@ -606,10 +581,7 @@ defmodule Lemieux.Learning.ProposerTest do
     provider = {__MODULE__.Router, %{evolver: evolver, critic: critic}}
 
     context =
-      Map.merge(ctx.context, %{
-        parent: {:candidate, seed.id},
-        operator: "clonal",
-        candidates: [seed],
+      clonal_context(ctx.context, seed, %{
         evaluations: [failed(ctx.plan, seed, "dev-1")],
         provider: provider,
         critic_profile: Proposer.critic_profile("test:model", quota: true),
@@ -748,9 +720,7 @@ defmodule Lemieux.Learning.ProposerTest do
   end
 
   test "a known rejected edit cannot be repeated without genuinely new evidence", ctx do
-    experience = first_task(ctx)
-    assert :ok = Lessons.append(experience.store, experience.lesson)
-    assert {:ok, library} = Retrieval.freeze(experience.store, ctx.plan.scope)
+    {experience, library} = rejected_lesson(ctx)
     old = experience.evaluation
 
     for reconsiderations <- [
@@ -770,14 +740,7 @@ defmodule Lemieux.Learning.ProposerTest do
             }
           ]
         ] do
-      provider =
-        proposal_provider(
-          experience.profile,
-          Map.put(manifest(), "reconsiderations", reconsiderations)
-        )
-
-      context =
-        proposal_context(ctx, experience, provider, library) |> Map.put(:evaluations, [old])
+      context = reconsideration_context(ctx, experience, library, reconsiderations, old)
 
       assert {:ok, candidate, _} = Proposer.propose(ctx.plan, ctx.state, context)
       assert candidate.interface_validation["status"] == "failed"
@@ -793,9 +756,7 @@ defmodule Lemieux.Learning.ProposerTest do
 
   test "a rejected edit may be reconsidered with a recorded rationale and a fresh development observation",
        ctx do
-    experience = first_task(ctx)
-    assert :ok = Lessons.append(experience.store, experience.lesson)
-    assert {:ok, library} = Retrieval.freeze(experience.store, ctx.plan.scope)
+    {experience, library} = rejected_lesson(ctx)
     fresh = passed(ctx.plan, experience.seed, "dev-2")
 
     rationale = [
@@ -807,11 +768,7 @@ defmodule Lemieux.Learning.ProposerTest do
       }
     ]
 
-    provider =
-      proposal_provider(experience.profile, Map.put(manifest(), "reconsiderations", rationale))
-
-    context =
-      proposal_context(ctx, experience, provider, library) |> Map.put(:evaluations, [fresh])
+    context = reconsideration_context(ctx, experience, library, rationale, fresh)
 
     config = context.experience
 
@@ -824,13 +781,14 @@ defmodule Lemieux.Learning.ProposerTest do
     assert {:ok, candidate, _} = Proposer.propose(ctx.plan, ctx.state, context)
     assert candidate.interface_validation["status"] == "passed"
     assert candidate.extensions["reconsiderations"] == rationale
-    assert candidate.extensions["experience"]["selected"] != []
+
+    assert candidate.extensions["experience"]["selected"] == [
+             %{"id" => experience.lesson.id, "sha256" => experience.lesson.sha256}
+           ]
   end
 
   test "adding an unrelated allowed edit cannot hide a repeated rejected field", ctx do
-    experience = first_task(ctx)
-    assert :ok = Lessons.append(experience.store, experience.lesson)
-    assert {:ok, library} = Retrieval.freeze(experience.store, ctx.plan.scope)
+    {experience, library} = rejected_lesson(ctx)
 
     disguised =
       put_in(experience.profile, ["options", "tool_descriptions"], %{"read" => "Read source"})
@@ -847,9 +805,7 @@ defmodule Lemieux.Learning.ProposerTest do
   end
 
   test "provider failures and fabricated digests cannot justify retrying a rejected edit", ctx do
-    experience = first_task(ctx)
-    assert :ok = Lessons.append(experience.store, experience.lesson)
-    assert {:ok, library} = Retrieval.freeze(experience.store, ctx.plan.scope)
+    {experience, library} = rejected_lesson(ctx)
     fresh = passed(ctx.plan, experience.seed, "dev-2")
 
     {:ok, unavailable} =
@@ -877,15 +833,7 @@ defmodule Lemieux.Learning.ProposerTest do
         }
       ]
 
-      provider =
-        proposal_provider(
-          experience.profile,
-          Map.put(manifest(), "reconsiderations", reconsiderations)
-        )
-
-      context =
-        proposal_context(ctx, experience, provider, library)
-        |> Map.put(:evaluations, [observation])
+      context = reconsideration_context(ctx, experience, library, reconsiderations, observation)
 
       assert {:ok, candidate, _} = Proposer.propose(ctx.plan, ctx.state, context)
       assert candidate.interface_validation["status"] == "failed"
@@ -940,9 +888,7 @@ defmodule Lemieux.Learning.ProposerTest do
   end
 
   test "retrieval failure starts no proposer session or hidden reflection", ctx do
-    experience = first_task(ctx)
-    assert :ok = Lessons.append(experience.store, experience.lesson)
-    assert {:ok, library} = Retrieval.freeze(experience.store, ctx.plan.scope)
+    {experience, library} = rejected_lesson(ctx)
     provider = Scripted.new([])
 
     context =
@@ -954,6 +900,12 @@ defmodule Lemieux.Learning.ProposerTest do
 
     assert Scripted.requests(provider) == []
     refute File.exists?(Path.join(context.workspace_root, "proposal-002"))
+  end
+
+  defp clonal_context(base, seed, overrides) do
+    base
+    |> Map.merge(%{parent: {:candidate, seed.id}, operator: "clonal", candidates: [seed]})
+    |> Map.merge(overrides)
   end
 
   defp comparison_context(ctx) do
@@ -986,6 +938,13 @@ defmodule Lemieux.Learning.ProposerTest do
     result.evidence[experience.lesson.id <> ".json"]["assessment"]
   end
 
+  defp rejected_lesson(ctx) do
+    experience = first_task(ctx)
+    assert :ok = Lessons.append(experience.store, experience.lesson)
+    assert {:ok, library} = Retrieval.freeze(experience.store, ctx.plan.scope)
+    {experience, library}
+  end
+
   defp first_task(ctx, opts \\ []) do
     retained = start_supervised!({Agent, fn -> ctx.context.artifacts end})
 
@@ -1001,10 +960,7 @@ defmodule Lemieux.Learning.ProposerTest do
       put_in(ctx.seed_profile, ["options", "system"], "Skip parser verification after editing.")
 
     context =
-      Map.merge(context, %{
-        parent: {:candidate, seed.id},
-        operator: "clonal",
-        candidates: [seed],
+      clonal_context(context, seed, %{
         provider: proposal_provider(profile, manifest()),
         ordinal: 1
       })
@@ -1090,13 +1046,16 @@ defmodule Lemieux.Learning.ProposerTest do
     }
   end
 
+  defp reconsideration_context(ctx, experience, library, reconsiderations, observation) do
+    manifest = Map.put(manifest(), "reconsiderations", reconsiderations)
+    provider = proposal_provider(experience.profile, manifest)
+    proposal_context(ctx, experience, provider, library) |> Map.put(:evaluations, [observation])
+  end
+
   defp proposal_context(ctx, experience, provider, library) do
     owner = self()
 
-    Map.merge(ctx.context, %{
-      parent: {:candidate, experience.seed.id},
-      operator: "clonal",
-      candidates: [experience.seed],
+    clonal_context(ctx.context, experience.seed, %{
       provider: provider,
       ordinal: 2,
       experience: %{
@@ -1164,7 +1123,7 @@ defmodule Lemieux.Learning.ProposerTest do
 
     %Workspace{sealed: [_ | _] = trees} = sealed = Workspace.seal(attempt)
     on_exit(fn -> Workspace.unseal(%{sealed | sealed: Enum.filter(trees, &File.dir?/1)}) end)
-    assert Enum.all?(trees, &read_only?/1)
+    assert_writable(sealed, false)
     sealed
   end
 
@@ -1182,13 +1141,19 @@ defmodule Lemieux.Learning.ProposerTest do
     })
   end
 
-  # Whether anything in the tree lacks its owner's write permission: a
-  # directory that does stops `rm -rf` from emptying it.
-  defp read_only?(path) do
-    %File.Stat{type: type, mode: mode} = File.stat!(path)
+  defp assert_writable(%Workspace{root: root, sealed: trees}, expected) do
+    assert Enum.sort(trees) == [Path.join(root, "evidence"), Path.join(root, "parent")]
+    Enum.each(trees, &assert_writable(&1, expected))
+  end
 
-    Bitwise.band(mode, 0o200) == 0 or
-      (type == :directory and Enum.any?(File.ls!(path), &read_only?(Path.join(path, &1))))
+  defp assert_writable(path, expected) do
+    %File.Stat{type: type, mode: mode} = File.stat!(path)
+    writable? = Bitwise.band(mode, 0o200) != 0
+    assert writable? == expected, path
+
+    if type == :directory do
+      Enum.each(File.ls!(path), &assert_writable(Path.join(path, &1), expected))
+    end
   end
 
   defp seed_candidate(ctx) do

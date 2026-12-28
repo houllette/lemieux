@@ -8,6 +8,11 @@ defmodule Lemieux.Learning.ControllerTest do
   alias Lemieux.Request
   alias Lemieux.Session
 
+  @frozen_plan %{
+    "sha256" => String.duplicate("a", 64),
+    "budget" => %{"maximum_tokens" => 30, "maximum_time_ms" => 3000, "maximum_cost_usd" => 0.3}
+  }
+
   defmodule TerminalBeforeReturn do
     @behaviour Lemieux.Provider
     @impl true
@@ -51,11 +56,10 @@ defmodule Lemieux.Learning.ControllerTest do
     task =
       Task.async(fn ->
         Provider.run(provider, Request.new("test:model"), fn
-          ^terminal ->
+          {kind, _} = event when kind in [:done, :error] ->
             send(
               owner,
-              {:settled_terminal, Controller.snapshot(inner)["accounting"]["tokens"],
-               Controller.snapshot(outer)["accounting"]["tokens"]}
+              {:terminal, event, Controller.snapshot(inner), Controller.snapshot(outer)}
             )
 
           event ->
@@ -68,10 +72,17 @@ defmodule Lemieux.Learning.ControllerTest do
     try do
       assert_receive {:streamed, {:text_delta, "done"}}
       assert_receive {:streamed, {:usage, _}}
-      refute_receive {:settled_terminal, _, _}, 100
+      refute_receive {:terminal, _, _, _}, 100
       send(worker, :release)
       assert ^result = Task.await(task)
-      assert_receive {:settled_terminal, 5, 5}
+      assert_receive {:terminal, ^terminal, inner_snapshot, outer_snapshot}
+      refute_received {:terminal, _, _, _}
+
+      for snapshot <- [inner_snapshot, outer_snapshot] do
+        assert snapshot["accounting"]["tokens"] == 5
+        assert snapshot["job_budget"]["reserved_usd"] == 0
+        assert snapshot["job_budget"]["spent_usd"] == 0.001
+      end
     after
       send(worker, :release)
       Task.shutdown(task, :brutal_kill)
@@ -132,7 +143,13 @@ defmodule Lemieux.Learning.ControllerTest do
 
     assert Enum.count(results, &match?({_, {:ok, _}}, &1)) == 3
     assert JobBudget.snapshot(budget).requests == 4
-    assert JobBudget.snapshot(budget).reserved_usd <= 1.0
+
+    assert Enum.count(
+             results,
+             &match?({_, {:skip, %{"reason" => "token_allowance_exhausted"}}}, &1)
+           ) == 7
+
+    assert_in_delta JobBudget.snapshot(budget).reserved_usd, 0.4, 1.0e-12
     Enum.each(tasks, &send(&1.pid, :release))
     Enum.each(tasks, &Task.await/1)
     assert :ok = Controller.reconcile(controller, "parent", usage(65))
@@ -178,7 +195,7 @@ defmodule Lemieux.Learning.ControllerTest do
     assert_receive {:lease, {:ok, _}}
     LemieuxTest.Sync.kill_and_wait(pid)
     snapshot = Controller.snapshot(controller)
-    assert snapshot["accounting"]["tokens"] == nil
+    assert %{"accounting" => %{"tokens" => nil}} = snapshot
     assert JobBudget.snapshot(budget).requests == 1
     assert JobBudget.snapshot(budget).spent_usd == nil
 
@@ -200,13 +217,16 @@ defmodule Lemieux.Learning.ControllerTest do
              Controller.reserve(restored, "next", :confirmation, estimate())
 
     assert JobBudget.snapshot(budget).requests == 1
-    assert Controller.snapshot(restored)["accounting"]["tokens"] == nil
+    assert %{"accounting" => %{"tokens" => nil}} = Controller.snapshot(restored)
   end
 
   test "healthy, unsupported and repeated signals abstain without provider work" do
     controller = controller(budget())
 
-    for kind <- ["healthy", "correction"] do
+    for {kind, reason} <- [
+          {"healthy", "healthy_task"},
+          {"correction", "no_supported_improvement"}
+        ] do
       assert {:noop, receipt} =
                Controller.consider(controller, %{
                  "id" => kind,
@@ -214,7 +234,7 @@ defmodule Lemieux.Learning.ControllerTest do
                  "hypothesis_supported" => false
                })
 
-      assert receipt["reason"] in ["healthy_task", "no_supported_improvement"]
+      assert receipt["reason"] == reason
     end
 
     signal = %{
@@ -259,7 +279,7 @@ defmodule Lemieux.Learning.ControllerTest do
       else
         assert {:ok, _} = Controller.reserve(controller, "unknown", :critic, unknown)
         assert :ok = Controller.reconcile(controller, "unknown", %{usage() | cost_usd: nil})
-        assert Controller.snapshot(controller)["job_budget"]["spent_usd"] == nil
+        assert %{"job_budget" => %{"spent_usd" => nil}} = Controller.snapshot(controller)
         assert {:ok, _} = Controller.reserve(controller, "another", :critic, unknown)
         assert :ok = Controller.reconcile(controller, "another", %{usage() | cost_usd: nil})
       end
@@ -320,11 +340,6 @@ defmodule Lemieux.Learning.ControllerTest do
     budget = budget()
     controller = controller(budget)
 
-    plan = %{
-      "sha256" => String.duplicate("a", 64),
-      "budget" => %{"maximum_tokens" => 30, "maximum_time_ms" => 3000, "maximum_cost_usd" => 0.3}
-    }
-
     required = %{tokens: 30, time_ms: 3000, cost_usd: 0.3, requests: 3}
 
     inner =
@@ -340,7 +355,7 @@ defmodule Lemieux.Learning.ControllerTest do
       )
 
     assert {:ok, :completed, receipt} =
-             Controller.experiment(controller, "frozen", plan, required, fn child ->
+             Controller.experiment(controller, "frozen", @frozen_plan, required, fn child ->
                assert JobBudget.snapshot(budget).requests == 3
                assert JobBudget.snapshot(budget).reserved_usd == 0.3
                assert Controller.snapshot(child)["limits"]["max_tokens"] == 30
@@ -373,11 +388,6 @@ defmodule Lemieux.Learning.ControllerTest do
     assert {:ok, _} = Controller.reserve(controller, "parent", :task, estimate(80))
     assert :ok = Controller.reconcile(controller, "parent", usage(80))
 
-    plan = %{
-      "sha256" => String.duplicate("a", 64),
-      "budget" => %{"maximum_tokens" => 30, "maximum_time_ms" => 3000, "maximum_cost_usd" => 0.3}
-    }
-
     for {tokens, reason} <- [
           {20, "incomplete_experiment_allocation"},
           {30, "token_allowance_exhausted"}
@@ -386,7 +396,7 @@ defmodule Lemieux.Learning.ControllerTest do
                Controller.experiment(
                  controller,
                  "frozen-#{tokens}",
-                 plan,
+                 @frozen_plan,
                  %{requests: 3, tokens: tokens, time_ms: 3000, cost_usd: 0.3},
                  fn _ -> flunk("cannot shrink a frozen experiment") end
                )
@@ -402,23 +412,18 @@ defmodule Lemieux.Learning.ControllerTest do
     assert {:ok, _} = Controller.reserve(controller, "failed-provider", :task, estimate())
     assert :ok = Controller.reconcile(controller, "failed-provider", nil)
 
-    plan = %{
-      "sha256" => String.duplicate("a", 64),
-      "budget" => %{"maximum_tokens" => 30, "maximum_time_ms" => 3000, "maximum_cost_usd" => 0.3}
-    }
-
     assert {:skip, %{"decision" => "stop", "reason" => "usage_unknown"} = receipt} =
              Controller.experiment(
                controller,
                "frozen",
-               plan,
+               @frozen_plan,
                %{requests: 3, tokens: 30, time_ms: 3000, cost_usd: 0.3},
                fn _ -> flunk("unknown usage must not dispatch or resolve a child") end
              )
 
     snapshot = Controller.snapshot(controller)
     assert snapshot["records"][receipt["id"]] == receipt
-    assert snapshot["accounting"]["tokens"] == nil
+    assert %{"accounting" => %{"tokens" => nil}} = snapshot
     assert JobBudget.snapshot(budget).requests == 1
     assert JobBudget.snapshot(budget).active == 0
   end
@@ -594,7 +599,7 @@ defmodule Lemieux.Learning.ControllerTest do
     recorded = Controller.snapshot(joined)
     GenServer.stop(joined)
     restored = controller(budget, recorded: recorded, prior_usage: %{requests: 2, tokens: 16})
-    assert Controller.snapshot(restored)["accounting"]["tokens"] == nil
+    assert %{"accounting" => %{"tokens" => nil}} = Controller.snapshot(restored)
     assert {:skip, _} = Controller.reserve(restored, "do-not-replay", :probe, estimate())
     assert JobBudget.snapshot(budget).requests == 2
   end
@@ -667,11 +672,11 @@ defmodule Lemieux.Learning.ControllerTest do
     monitor = LemieuxTest.Sync.monitor(worker)
     Process.exit(caller, :kill)
     assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
-    assert Controller.snapshot(controller)["accounting"]["tokens"] == nil
+    assert %{"accounting" => %{"tokens" => nil}} = Controller.snapshot(controller)
     assert JobBudget.snapshot(budget).requests == 1
   end
 
-  test "a deadline or callback failure stops work without refunding its request" do
+  test "a callback failure stops work without refunding its request" do
     controller = controller(budget())
 
     assert {:ok, {:error, :controller_work_incomplete}, receipt} =
@@ -760,7 +765,7 @@ defmodule Lemieux.Learning.ControllerTest do
     assert Controller.snapshot(controller)["accounting"]["tokens"] == 10
   end
 
-  test "zero time allowance and expired checkpoints authorize no callback" do
+  test "zero time allowance authorizes no callback" do
     budget = budget()
 
     controller =
