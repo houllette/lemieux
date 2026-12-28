@@ -12,6 +12,8 @@ defmodule Lemieux.Benchmark.Progress do
 
   use GenServer
 
+  alias Lemieux.Options
+
   @default_interval_ms 20_000
 
   @type option ::
@@ -46,8 +48,8 @@ defmodule Lemieux.Benchmark.Progress do
 
   @impl GenServer
   def init(opts) do
-    interval = positive_option(opts, :interval_ms, @default_interval_ms)
-    total = optional_positive_option(opts, :total)
+    interval = Options.positive!(opts, :interval_ms, @default_interval_ms)
+    total = Options.optional_positive!(opts, :total)
     now = System.monotonic_time(:millisecond)
 
     state = %{
@@ -303,27 +305,4 @@ defmodule Lemieux.Benchmark.Progress do
 
   defp cancel_timer(nil), do: :ok
   defp cancel_timer(timer), do: Process.cancel_timer(timer)
-
-  defp positive_option(opts, key, default) do
-    case Keyword.get(opts, key, default) do
-      value when is_integer(value) and value > 0 ->
-        value
-
-      invalid ->
-        raise ArgumentError, ":#{key} must be a positive integer, got: #{inspect(invalid)}"
-    end
-  end
-
-  defp optional_positive_option(opts, key) do
-    case Keyword.get(opts, key) do
-      nil ->
-        nil
-
-      value when is_integer(value) and value > 0 ->
-        value
-
-      invalid ->
-        raise ArgumentError, ":#{key} must be a positive integer, got: #{inspect(invalid)}"
-    end
-  end
 end

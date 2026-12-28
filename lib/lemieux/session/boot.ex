@@ -9,6 +9,7 @@ defmodule Lemieux.Session.Boot do
   alias Lemieux.Input
   alias Lemieux.JobBudget
   alias Lemieux.MCP
+  alias Lemieux.Options
   alias Lemieux.Prompt
   alias Lemieux.Provider
   alias Lemieux.Session.Accounting
@@ -178,8 +179,8 @@ defmodule Lemieux.Session.Boot do
            disabled_tools: disabled_tools,
            tools: tools,
            tool_profile: tool_profile,
-           tool_timeout_ms: Setup.positive_option(opts, :tool_timeout_ms, :timer.hours(1)),
-           tool_output_bytes: Setup.positive_option(opts, :tool_output_bytes, 120_000),
+           tool_timeout_ms: Options.positive!(opts, :tool_timeout_ms, :timer.hours(1)),
+           tool_output_bytes: Options.positive!(opts, :tool_output_bytes, 120_000),
            provider_retry_policy: Recovery.retry_policy(Keyword.get(opts, :provider_retry, [])),
            tool_token_counter: Keyword.get(opts, :tool_token_counter),
            hooks: hooks,
@@ -211,8 +212,8 @@ defmodule Lemieux.Session.Boot do
            mcp_transports: Keyword.get(opts, :mcp_transports, %{}),
            max_turns: Keyword.get(opts, :max_turns, defaults.max_turns),
            max_cost_usd: Setup.max_cost_usd(opts),
-           max_requests: Setup.optional_positive_option(opts, :max_requests),
-           deadline_ms: Setup.optional_positive_option(opts, :deadline_ms),
+           max_requests: Options.optional_positive!(opts, :max_requests),
+           deadline_ms: Options.optional_positive!(opts, :deadline_ms),
            deadline_at: Setup.deadline_at(Keyword.get(opts, :clock), opts[:deadline_ms]),
            spent_usd: Accounting.measured_spend(entries),
            # Report an unknown window as nil. Only Window.planning/1 applies the fallback.

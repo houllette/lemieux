@@ -6,6 +6,7 @@ defmodule Lemieux.Session.Recovery do
   alias Lemieux.Clock
   alias Lemieux.Entry
   alias Lemieux.Input
+  alias Lemieux.Options
   alias Lemieux.Provider.Error, as: ProviderError
   alias Lemieux.Session.Accounting
   alias Lemieux.Session.Catalog
@@ -343,9 +344,9 @@ defmodule Lemieux.Session.Recovery do
 
   def retry_policy(opts) when is_list(opts) do
     %{
-      max_attempts: Setup.positive_option(opts, :max_attempts, 6),
-      base_delay_ms: Setup.positive_option(opts, :base_delay_ms, 2_000),
-      max_delay_ms: Setup.positive_option(opts, :max_delay_ms, :timer.minutes(1)),
+      max_attempts: Options.positive!(opts, :max_attempts, 6),
+      base_delay_ms: Options.positive!(opts, :base_delay_ms, 2_000),
+      max_delay_ms: Options.positive!(opts, :max_delay_ms, :timer.minutes(1)),
       after_output: Setup.boolean_option(opts, :after_output, true),
       classify: classifier_option(opts)
     }

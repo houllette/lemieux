@@ -126,12 +126,6 @@ defmodule Lemieux.Session.Setup do
   def deadline_at(clock, ms) when is_integer(ms) and ms > 0, do: Clock.now_ms(clock) + ms
   def deadline_at(_clock, _ms), do: nil
 
-  @doc "Reads an optional positive integer or raises for an invalid supplied value."
-  @spec optional_positive_option(opts :: keyword(), key :: atom()) :: pos_integer() | nil
-  def optional_positive_option(opts, key) do
-    if is_nil(opts[key]), do: nil, else: positive_option(opts, key, nil)
-  end
-
   @doc "Validates the optional nonnegative spending limit."
   @spec max_cost_usd(opts :: keyword()) :: number() | nil
   def max_cost_usd(opts) do
@@ -245,19 +239,6 @@ defmodule Lemieux.Session.Setup do
       invalid ->
         raise ArgumentError,
               ":approval_timeout must be a positive integer or :infinity, got: #{inspect(invalid)}"
-    end
-  end
-
-  @doc "Reads a positive integer setting with a supplied default."
-  @spec positive_option(opts :: keyword(), key :: atom(), default :: pos_integer() | nil) ::
-          pos_integer()
-  def positive_option(opts, key, default) do
-    case Keyword.get(opts, key, default) do
-      value when is_integer(value) and value > 0 ->
-        value
-
-      invalid ->
-        raise ArgumentError, ":#{key} must be a positive integer, got: #{inspect(invalid)}"
     end
   end
 

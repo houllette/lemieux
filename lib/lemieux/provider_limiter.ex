@@ -28,6 +28,7 @@ defmodule Lemieux.ProviderLimiter do
   use GenServer
 
   alias Lemieux.Clock
+  alias Lemieux.Options
 
   @behaviour Lemieux.Provider.Admission
 
@@ -94,9 +95,9 @@ defmodule Lemieux.ProviderLimiter do
   def init(opts) do
     {:ok,
      %{
-       max_concurrency: positive!(opts, :max_concurrency, 8),
+       max_concurrency: Options.positive!(opts, :max_concurrency, 8),
        token_limit: token_limit(opts),
-       interval_ms: positive!(opts, :interval_ms, @default_interval),
+       interval_ms: Options.positive!(opts, :interval_ms, @default_interval),
        clock: Keyword.get(opts, :clock),
        buckets: %{},
        monitors: %{}
@@ -443,13 +444,6 @@ defmodule Lemieux.ProviderLimiter do
       value ->
         raise ArgumentError,
               ":tokens_per_interval must be a positive integer or :infinity, got: #{inspect(value)}"
-    end
-  end
-
-  defp positive!(opts, key, default) do
-    case Keyword.get(opts, key, default) do
-      value when is_integer(value) and value > 0 -> value
-      value -> raise ArgumentError, ":#{key} must be a positive integer, got: #{inspect(value)}"
     end
   end
 

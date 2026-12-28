@@ -26,7 +26,7 @@ defmodule Lemieux.Subagent.Admission do
 
   use GenServer
 
-  alias Lemieux.Session.Setup
+  alias Lemieux.Options
   alias Lemieux.Subagent.Budget
   alias Lemieux.Subagent.Money
 
@@ -134,8 +134,8 @@ defmodule Lemieux.Subagent.Admission do
   def init(opts) do
     {:ok,
      %{
-       max_active_runtime: Setup.positive_option(opts, :max_active_runtime, 8),
-       max_active_root: Setup.positive_option(opts, :max_active_root, 3),
+       max_active_runtime: Options.positive!(opts, :max_active_runtime, 8),
+       max_active_root: Options.positive!(opts, :max_active_root, 3),
        active: %{},
        queued: %{},
        root_queues: %{},
