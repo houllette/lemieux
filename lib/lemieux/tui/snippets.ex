@@ -2,7 +2,8 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
   defmodule Lemieux.TUI.Snippets do
     @moduledoc "Source-to-cell metadata for snippet copying; frames never become source."
     alias ExRatatui.Style
-    alias ExRatatui.Text.{Line, Span}
+    alias ExRatatui.Text.Line
+    alias Lemieux.TUI.RichText.Wrap
     alias Lemieux.TUI.Width
 
     @doc false
@@ -43,26 +44,13 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
       rows
       |> Enum.with_index()
       |> Enum.map(fn {cells, index} ->
-        line = Line.new(coalesce_spans(cells))
+        line = styled_line(cells)
         Map.put(line, :copy, %{cells: cells, continuation?: index < length(rows) - 1})
       end)
     end
 
-    defp coalesce_spans([]), do: []
-
-    defp coalesce_spans(cells) do
-      cells
-      |> Enum.reduce([], fn %{display: display, style: style}, acc ->
-        case acc do
-          [{chunks_rev, ^style} | rest] -> [{[display | chunks_rev], style} | rest]
-          _other -> [{[display], style} | acc]
-        end
-      end)
-      |> Enum.reverse()
-      |> Enum.map(fn {chunks_rev, style} ->
-        chunks_rev |> Enum.reverse() |> IO.iodata_to_binary() |> Span.new(style: style)
-      end)
-    end
+    defp styled_line([]), do: Line.new([])
+    defp styled_line(cells), do: Wrap.line(Enum.map(cells, &{&1.display, &1.style}), %Style{})
 
     @doc "Returns the whole source block under a wrapped transcript point, including its frame."
     @spec at(

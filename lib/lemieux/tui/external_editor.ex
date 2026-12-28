@@ -182,12 +182,7 @@ defmodule Lemieux.TUI.ExternalEditor do
 
   # Looked up only when nobody said, so a test that says `tty: nil` never
   # opens an editor on the terminal running the suite.
-  defp terminal(opts) do
-    case Keyword.fetch(opts, :tty) do
-      {:ok, tty} -> tty
-      :error -> Tty.device()
-    end
-  end
+  defp terminal(opts), do: Keyword.get_lazy(opts, :tty, &Tty.device/0)
 
   defp hand_over(sh, tty, editor, path, mouse?) do
     mode = if mouse?, do: "mouse", else: "plain"

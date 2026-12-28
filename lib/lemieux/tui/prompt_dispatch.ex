@@ -140,10 +140,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
       [typed | _rest] = state.history.queued
       history = state.history |> History.advance() |> History.record(typed)
       state = %{state | history: history}
-      state |> Transcript.say(:you, typed) |> started()
+      state |> Transcript.say(:you, typed) |> Turn.started()
     end
 
-    defp settle(state, _dispatch, :ok), do: started(state)
+    defp settle(state, _dispatch, :ok), do: Turn.started(state)
 
     defp settle(state, dispatch, {:error, reason}) do
       conversation = %{
@@ -168,12 +168,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
         true ->
           Transcript.say(state, :lmx, "could not send prompt: #{describe(reason)}")
       end
-    end
-
-    defp started(state) do
-      state
-      |> put_in([Access.key!(:conversation), Access.key!(:busy?)], true)
-      |> Turn.start_processing()
     end
 
     defp describe({:hook_denied, reason}), do: Conversation.describe(reason)

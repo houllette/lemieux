@@ -19,7 +19,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias ExRatatui.Text.Line
     alias ExRatatui.Text.Span
     alias ExRatatui.Widgets.Block
-    alias ExRatatui.Widgets.Clear
     alias ExRatatui.Widgets.Paragraph
     alias Lemieux.TUI
     alias Lemieux.TUI.Composer
@@ -117,25 +116,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
           ],
           else: []
 
-      panel = %Paragraph{
-        text: [prompt | listed] ++ empty,
-        block: %Block{
-          title: " history (#{length(found)}) ",
-          titles: [
-            %Block.Title{
-              content: " Enter take · Ctrl-R older · Esc back ",
-              position: :bottom,
-              alignment: :right
-            }
-          ],
-          borders: [:all],
-          border_type: :rounded,
-          border_style: %Style{fg: Screen.accent(state)},
-          padding: {1, 1, 0, 0}
-        }
+      body = %Paragraph{
+        text: [prompt | listed] ++ empty
       }
 
-      [{%Clear{}, area}, {panel, area}]
+      title = " history (#{length(found)}) "
+
+      footer = %Block.Title{
+        content: " Enter take · Ctrl-R older · Esc back ",
+        position: :bottom,
+        alignment: :right
+      }
+
+      Modal.frame(area, body, title, footer, Screen.accent(state))
     end
 
     defp typed(state, character, modifiers) do

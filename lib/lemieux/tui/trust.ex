@@ -36,7 +36,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias ExRatatui.Text.Line
     alias ExRatatui.Text.Span
     alias ExRatatui.Widgets.Block
-    alias ExRatatui.Widgets.Clear
     alias ExRatatui.Widgets.Paragraph
     alias Lemieux.CLI.MCPCommands
     alias Lemieux.CLI.Sanitize
@@ -290,26 +289,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
       bottom = panes.input.y + panes.input.height
       area = %Rect{x: panes.input.x, y: bottom - height, width: panes.input.width, height: height}
 
-      panel = %Paragraph{
+      body = %Paragraph{
         text: lines,
-        wrap: true,
-        block: %Block{
-          title: " Start this repository's MCP servers? ",
-          titles: [
-            %Block.Title{
-              content: " ↑↓ choose · Enter confirm · Esc not now ",
-              position: :bottom,
-              alignment: :right
-            }
-          ],
-          borders: [:all],
-          border_type: :rounded,
-          border_style: %Style{fg: theme.voices.notice},
-          padding: {1, 1, 0, 0}
-        }
+        wrap: true
       }
 
-      [{%Clear{}, area}, {panel, area}]
+      title = " Start this repository's MCP servers? "
+
+      footer = %Block.Title{
+        content: " ↑↓ choose · Enter confirm · Esc not now ",
+        position: :bottom,
+        alignment: :right
+      }
+
+      Modal.frame(area, body, title, footer, theme.voices.notice)
     end
   end
 end

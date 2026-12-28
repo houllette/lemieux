@@ -13,7 +13,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.QuestionPanel
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.Selection
-    alias Lemieux.TUI.Width
+    alias Lemieux.TUI.Takeover
 
     @doc false
     @spec mouse(ExRatatui.Event.Mouse.t(), map()) :: tuple()
@@ -38,7 +38,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       flow = state.tools.question_flow
       panes = Screen.panes(state)
       views = QuestionPanel.selection_views(flow, panes)
-      view = Enum.find(Map.values(views), &(&1 && inside?(&1.area, event)))
+      view = Enum.find(Map.values(views), &(&1 && Takeover.inside?(event, &1.area)))
       selection = Map.get(flow, :selection)
 
       panel_event(event, state, flow, panes, views, view, selection)
@@ -143,27 +143,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp valid?(_selection, nil), do: false
     defp valid?(selection, view), do: selection.signature == view.signature
 
-    defp inside?(area, event),
-      do:
-        event.x >= area.x and event.x < area.x + area.width and
-          event.y >= area.y and event.y < area.y + area.height
-
     defp point(view, event) do
       row = min(max(event.y - view.area.y + view.scroll, 0), max(length(view.rows) - 1, 0))
       text = Enum.at(view.meta, row, %{text: ""}).text
-      column = grapheme_column(text, max(event.x - view.area.x, 0))
+      column = Selection.cell_index(text, max(event.x - view.area.x, 0))
       {max(length(view.rows) - row - 1, 0), column}
-    end
-
-    defp grapheme_column(text, cells) do
-      text
-      |> String.graphemes()
-      |> Enum.reduce_while({0, 0}, fn grapheme, {column, width} ->
-        if width + Width.of(grapheme) > cells,
-          do: {:halt, {column, width}},
-          else: {:cont, {column + 1, width + Width.of(grapheme)}}
-      end)
-      |> elem(0)
     end
 
     defp selected_text(range, view) do

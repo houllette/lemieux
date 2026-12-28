@@ -3,6 +3,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
   defmodule Lemieux.TUI.SubagentPresentation do
     @moduledoc "Projects live child events into stable transcript rows."
 
+    alias Lemieux.TUI.ToolText
     alias Lemieux.TUI.Transcript
     alias Lemieux.TUI.TranscriptPresentation
 
@@ -21,22 +22,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc "Updates the terminal's per-child activity rows from delegation events."
     @spec present(state :: map(), path :: [term()], event :: term()) :: map()
-    def present(state, [_root_id], {:child_queued, payload}) do
-      child_id = payload["child_id"]
-
-      update_child(state, child_id, &%{&1 | status: "queued"}, fn ->
-        %{
-          id: child_id,
-          name: TranscriptPresentation.child_name(child_id),
-          kind: payload["definition_id"],
-          goal: TranscriptPresentation.brief(payload["objective"]),
-          status: "queued",
-          tokens: nil,
-          activity: nil,
-          count: 1
-        }
-      end)
-    end
+    def present(state, [_root_id], {:child_queued, payload}),
+      do: child_status(state, Map.delete(payload, "usage"), "queued")
 
     def present(state, [_root_id], {:child_started, payload}),
       do: child_status(state, payload, "running")
@@ -72,28 +59,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # drawing every repeated read made a stuck scout consume the whole
     # viewport while conveying no new state, so a repeat becomes a count.
     def present(state, [_root_id, child_id], {:tool_call, call}) do
-      {signature, text} = subagent_call(call)
+      text = subagent_call(call)
 
       update_child(
         state,
         child_id,
         fn child ->
-          count = if child.activity == signature, do: child.count + 1, else: 1
+          count = if child.activity == text, do: child.count + 1, else: 1
 
-          %{child | activity: signature, count: count, text: text}
+          %{child | activity: text, count: count, text: text}
         end,
         fn ->
-          %{
-            id: child_id,
-            name: TranscriptPresentation.child_name(child_id),
-            kind: nil,
-            goal: nil,
-            status: "running",
-            tokens: nil,
-            activity: signature,
-            count: 1,
-            text: text
-          }
+          child_row_fields(%{"child_id" => child_id}, "running")
+          |> Map.merge(%{activity: text, text: text})
         end
       )
     end
@@ -188,28 +166,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp checked_at(_ms), do: "now"
 
     defp subagent_call(call) do
-      name = field(call, :name, "name", "tool")
-      arguments = field(call, :arguments, "arguments", %{})
-      text = activity_text(name, subagent_detail(name, arguments))
-      {text, text}
+      name = ToolText.field(call, :name, "tool")
+      arguments = ToolText.field(call, :arguments, %{})
+      activity_text(name, subagent_detail(name, arguments))
     end
 
-    defp subagent_detail("read", arguments), do: field(arguments, :path, "path", nil)
-    defp subagent_detail("bash", arguments), do: field(arguments, :command, "command", nil)
-    defp subagent_detail("edit", arguments), do: field(arguments, :path, "path", nil)
-    defp subagent_detail("write", arguments), do: field(arguments, :path, "path", nil)
+    defp subagent_detail(name, arguments) when name in ~w(read edit write),
+      do: ToolText.field(arguments, :path, nil)
+
+    defp subagent_detail("bash", arguments), do: ToolText.field(arguments, :command, nil)
     defp subagent_detail(_name, _arguments), do: nil
 
     defp activity_text(name, detail) when is_binary(detail) and detail != "",
       do: "#{name} #{detail}"
 
     defp activity_text(name, _detail), do: name
-
-    defp field(map, atom_key, string_key, default) do
-      case Map.fetch(map, atom_key) do
-        {:ok, value} -> value
-        :error -> Map.get(map, string_key, default)
-      end
-    end
   end
 end

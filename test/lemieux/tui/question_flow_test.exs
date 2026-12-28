@@ -726,6 +726,26 @@ defmodule Lemieux.TUI.QuestionFlowTest do
     refute screen(state) =~ "request → Postgres"
   end
 
+  test "review displays multiline questions and answers on one row each without changing the reply" do
+    question = %{
+      question_id: "reason",
+      question: "Why?\nGive details.",
+      type: "text",
+      options: []
+    }
+
+    payload = %{batch() | questions: [question]}
+    state = tui(session: fake_session(snapshot("01SESSION"))) |> info({:question, payload})
+    state = state |> type("First") |> press("enter", ["shift"]) |> type("Second")
+    assert typed(state) == "First\nSecond"
+    review = press(state, "enter")
+    assert review.tools.question_flow.review?
+    assert screen(review) =~ "Why? Give details."
+    assert screen(review) =~ "First Second"
+    _state = press(review, "enter")
+    assert_receive {:answered, "ask-2", %{"answers" => [%{"text" => "First\nSecond"}]}}
+  end
+
   test "review answers have indented colored rows and the answer box follows the choices" do
     state = tui(session: fake_session(snapshot("01SESSION"))) |> info({:question, batch()})
     state = state |> press("enter") |> press("enter")

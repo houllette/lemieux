@@ -1,12 +1,7 @@
-# The mouse and the transcript viewport: wheel scrolling (painted once per
-# frame), dragging to select and copy, clicking links and the model picker's
-# tabs, and the arithmetic that says which row is under the pointer.
 if Code.ensure_loaded?(ExRatatui.App) do
   defmodule Lemieux.TUI.Pointer do
     @moduledoc "Handles mouse input and the transcript viewport for a `Lemieux.TUI`."
 
-    alias ExRatatui.Layout.Rect
-    alias ExRatatui.Widgets.Tabs
     alias Lemieux.TUI
     alias Lemieux.TUI.Composer
     alias Lemieux.TUI.Editor
@@ -18,6 +13,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.Selection
     alias Lemieux.TUI.Snippets
+    alias Lemieux.TUI.Takeover
     alias Lemieux.TUI.TaskPanel
     alias Lemieux.TUI.Transcript
     alias Lemieux.TUI.Window
@@ -101,9 +97,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       {:noreply, extend_selection(state, event)}
     end
 
-    # Releasing copies. A terminal's own copy shortcut never reaches an application
-    # that has taken the mouse, so a selection waiting to be told to copy never would
-    # be. Silent on success, because the highlight is the receipt.
+    # Copy on release because mouse capture prevents the terminal's
+    # own copy shortcut from reaching the application.
     # No Super requirement: terminals can consume Cmd-click themselves and
     # standard mouse reports do not have a Super bit. Keep plain release and
     # drag semantics, and recheck visibility if a modal covered the press.
@@ -178,7 +173,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         :covered
       else
         autocomplete = Composer.autocomplete(state, panes)
-        tab = tab_at(state, event, autocomplete)
+        tab = Composer.tab_at(state, event, autocomplete)
 
         if is_nil(tab) and in_widgets?(autocomplete, event) do
           :covered
@@ -193,7 +188,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         input_at?(state, event, panes) ->
           nil
 
-        plan_title_at?(state, event, panes) ->
+        PlanPanel.title_at?(state, event, panes) ->
           :plan
 
         TaskPanel.badge_at?(state, event, panes) ->
@@ -243,14 +238,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       count = length(visible.rows)
       index = count - 1 - (depth - visible.bottom)
 
-      if index >= 0 do
-        case Enum.at(visible.rows, index) do
-          %{} = line -> Map.has_key?(line, :copy)
-          _other -> false
-        end
-      else
-        false
-      end
+      match?(%{copy: _}, Enum.at(visible.rows, index))
     end
 
     defp overlay_covered?(%{modal: modal}, _event, _panes) when not is_nil(modal), do: true
@@ -268,28 +256,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp overlay_covered?(_state, _event, _panes), do: false
 
-    defp tab_at(state, %ExRatatui.Event.Mouse{x: x, y: y} = event, autocomplete) do
-      has_tab? =
-        Enum.any?(autocomplete, fn
-          {%Tabs{}, %Rect{} = area} -> y == area.y and x >= area.x
-          _other -> false
-        end)
-
-      if has_tab?, do: Composer.tab_at(state, event), else: nil
-    end
-
     defp in_widgets?(widgets, event) do
-      Enum.any?(widgets, fn {_widget, area} ->
-        event.x >= area.x and event.x < area.x + area.width and
-          event.y >= area.y and event.y < area.y + area.height
-      end)
-    end
-
-    defp plan_title_at?(state, %{x: x, y: y}, panes) do
-      case Screen.plan_area(state, panes) do
-        %Rect{x: left, y: ^y, width: width} -> x >= left and x < left + width
-        _other -> false
-      end
+      Enum.any?(widgets, fn {_widget, area} -> Takeover.inside?(event, area) end)
     end
 
     # Clamped by `Window.rows/5`, because how far back the transcript goes depends

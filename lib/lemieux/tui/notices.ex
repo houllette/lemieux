@@ -57,13 +57,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       if item.text == "" or item in notices.items do
         state
       else
-        notices = %{
-          notices
-          | items: Enum.take(notices.items ++ [item], -@max_items),
-            id: notices.id || make_ref()
-        }
-
-        state |> publish(notices) |> restart_clock(notices)
+        show(state, notices.items ++ [item])
       end
     end
 
@@ -82,18 +76,18 @@ if Code.ensure_loaded?(ExRatatui.App) do
           state
 
         items == [] ->
-          cancel_timer(notices.timer)
-          state |> remove_box(notices.id) |> put_in([Access.key!(:terminal), :notices], new())
+          dismiss(state)
 
         true ->
-          updated = %{
-            notices
-            | items: Enum.take(items, -@max_items),
-              id: notices.id || make_ref()
-          }
-
-          state |> publish(updated) |> restart_clock(updated)
+          show(state, items)
       end
+    end
+
+    defp show(state, items) do
+      notices = state.terminal.notices
+      updated = %{notices | items: Enum.take(items, -@max_items), id: notices.id || make_ref()}
+
+      state |> publish(updated) |> restart_clock(updated)
     end
 
     @doc "Adds each text as `say/3` does."

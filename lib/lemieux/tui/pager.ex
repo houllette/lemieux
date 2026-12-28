@@ -16,9 +16,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     """
 
     alias ExRatatui.Layout.Rect
-    alias ExRatatui.Style
     alias ExRatatui.Widgets.Block
-    alias ExRatatui.Widgets.Clear
     alias ExRatatui.Widgets.Paragraph
     alias Lemieux.TUI
     alias Lemieux.TUI.Flash
@@ -118,24 +116,18 @@ if Code.ensure_loaded?(ExRatatui.App) do
       body = %Paragraph{
         text: text,
         wrap: true,
-        scroll: {state.modal.offset, 0},
-        block: %Block{
-          title: " #{name} · output #{position} ",
-          titles: [
-            %Block.Title{
-              content: " ↑↓ PgUp PgDn scroll · ←→ other outputs · q close ",
-              position: :bottom,
-              alignment: :center
-            }
-          ],
-          borders: [:all],
-          border_type: :rounded,
-          border_style: %Style{fg: Screen.accent(state)},
-          padding: {1, 1, 0, 0}
-        }
+        scroll: {state.modal.offset, 0}
       }
 
-      [{%Clear{}, area}, {body, area}]
+      title = " #{name} · output #{position} "
+
+      footer = %Block.Title{
+        content: " ↑↓ PgUp PgDn scroll · ←→ other outputs · q close ",
+        position: :bottom,
+        alignment: :center
+      }
+
+      Modal.frame(area, body, title, footer, Screen.accent(state))
     end
 
     defp current(state), do: Enum.at(state.session_view.outputs, state.modal.index)

@@ -3,6 +3,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @moduledoc "Presents the active connection's advertised service tiers."
 
     alias ExRatatui.Widgets.Paragraph
+    alias Lemieux.Provider.Priority
     alias Lemieux.TUI
     alias Lemieux.TUI.Effects
     alias Lemieux.TUI.Keys
@@ -11,15 +12,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec open(TUI.t()) :: TUI.t()
-    def open(state) do
-      active = state.conversation.priority || legacy(state.conversation.fast_mode)
+    def open(%{conversation: conversation} = state) do
+      active = conversation.priority || Priority.requested(fast_mode: conversation.fast_mode)
       choices = state.catalog.priority_tiers
       index = Enum.find_index(choices, &(elem(&1, 0) == active)) || 0
       %{state | modal: %{kind: :priority_picker, choices: choices, index: index}}
     end
-
-    defp legacy("off"), do: "standard"
-    defp legacy(tier), do: tier
 
     @doc false
     @spec key(ExRatatui.Event.Key.t(), TUI.t()) :: {:noreply, TUI.t()}
@@ -57,13 +55,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def render(state, panes) do
       area = Takeover.area(panes, length(state.modal.choices) + 3)
 
-      body = %{
-        area
-        | x: area.x + 1,
-          y: area.y + 1,
-          width: max(area.width - 2, 0),
-          height: max(area.height - 2, 0)
-      }
+      body = Takeover.inner(area)
 
       shown = max(body.height - 1, 1)
       offset = max(state.modal.index - shown + 1, 0)

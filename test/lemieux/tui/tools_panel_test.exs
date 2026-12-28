@@ -66,10 +66,13 @@ defmodule Lemieux.TUI.ToolsPanelTest do
     assert {:noreply, filtered} = ToolsPanel.paste(%{text: "read"}, state)
     assert filtered.modal.selected == "read"
     refreshing = press(filtered, "r", ["ctrl"])
-    assert refreshing.modal.loading?
+    assert is_reference(refreshing.modal.token)
+    assert screen(refreshing) =~ "Updating…"
     assert ToolsPanel.refresh(refreshing) == refreshing
     assert press(refreshing, "enter").modal == refreshing.modal
     ready = loaded(refreshing)
+    assert ready.modal.token == nil
+    refute screen(ready) =~ "Updating…"
     assert ready.modal.query == "read"
     assert ready.modal.selected == "read"
     assert press(ready, "c", ["ctrl"]).modal == nil

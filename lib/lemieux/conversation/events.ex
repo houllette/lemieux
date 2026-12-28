@@ -767,7 +767,9 @@ defmodule Lemieux.Conversation.Events do
 
   # One requested field of an elicitation: what it is called, what type the
   # answer is cast to, and what the server said it is for.
-  defp field_line(field) when is_map(field) do
+  @doc false
+  @spec field_line(field :: term()) :: String.t()
+  def field_line(field) when is_map(field) do
     name = value(field, :name) || "?"
     type = value(field, :type) || "string"
     line = "#{name} · #{type}"
@@ -781,7 +783,7 @@ defmodule Lemieux.Conversation.Events do
     end
   end
 
-  defp field_line(_field), do: "?"
+  def field_line(_field), do: "?"
 
   defp parked(conversation, %{call_id: call_id} = approval) do
     if Enum.any?(conversation.approvals, &(&1.call_id == call_id)) do

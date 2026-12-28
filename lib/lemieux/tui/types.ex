@@ -1,4 +1,3 @@
-# The shapes of `Lemieux.TUI`'s state groups, apart from its callbacks.
 if Code.ensure_loaded?(ExRatatui.App) do
   defmodule Lemieux.TUI.Types do
     @moduledoc """
@@ -12,7 +11,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     """
 
     alias Lemieux.CLI.SessionIndex
-    alias Lemieux.TUI.Blocks
+    alias Lemieux.TUI.Activity
     alias Lemieux.TUI.CatalogState
     alias Lemieux.TUI.Followup
     alias Lemieux.TUI.ModelChoices
@@ -27,20 +26,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     Stored newest-first. The model's answer is the conversation; everything
     else is `lmx` talking about it, and `:you` is what was typed.
     """
-    @type line ::
-            {:lmx | :you | :space | :summary | :notice | :interrupted | :verify | :hook,
-             String.t()}
-            | {:steer, :pending | :sent | :not_sent | :revoked, String.t()}
-            | {:compacting, reference(), String.t()}
-            | {:compact_space, reference()}
-            | {:compact_result, String.t()}
-            | {:assistant_start, String.t()}
-            | Blocks.row()
-            | {:subagent_child, RichText.child()}
-            | {:context_bar, [{RichText.context_key(), float()}]}
-            | {:context_key, [{RichText.context_key(), String.t()}]}
-            | ToolText.row()
-            | {:notice_box, reference(), [Lemieux.TUI.Notices.item()]}
+    @type line :: RichText.transcript_row() | {:verify, String.t()}
 
     @type processing_usage :: %{
             input: non_neg_integer(),
@@ -131,17 +117,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @typedoc "One thing the session is doing: its kind, what it is about, and since when."
     @type phase :: %{
-            kind:
-              :waiting
-              | :thinking
-              | :answering
-              | :composing
-              | :tool
-              | :approval
-              | :delegating
-              | :retrying
-              | :verification
-              | :connecting,
+            kind: Activity.phase_kind(),
             detail: term(),
             since: integer()
           }

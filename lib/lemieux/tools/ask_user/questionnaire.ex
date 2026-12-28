@@ -467,7 +467,9 @@ defmodule Lemieux.Tools.AskUser.Questionnaire do
   defp question_type(%{"multiple" => true}), do: "multi_select"
   defp question_type(_question), do: "single_choice"
 
-  defp valid_number?(number),
+  @doc false
+  @spec valid_number?(number :: String.t()) :: boolean()
+  def valid_number?(number),
     do:
       byte_size(number) <= 100 and
         Regex.match?(~r/\A[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\z/, String.trim(number))

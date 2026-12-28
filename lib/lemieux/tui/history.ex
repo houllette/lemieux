@@ -212,17 +212,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
         length(state.history.queued) < 9 ->
           number = state.history.revising || length(state.history.queued) + 1
-          queued = List.insert_at(state.history.queued, number - 1, draft)
           :ok = ExRatatui.textarea_set_value(state.input, "")
-
-          {:noreply,
-           state
-           |> put_in([Access.key!(:history), :queued], queued)
-           |> put_in([Access.key!(:history), :queued_selected], number)
-           |> put_in([Access.key!(:history), :revising], nil)
-           |> put_in([Access.key!(:history), :revising_original], nil)
-           |> answered(:revision)
-           |> Composer.edited()}
+          {:noreply, state |> insert_queued(number, draft) |> Composer.edited()}
 
         true ->
           {:noreply, Flash.show(state, "queue full (9) · revise or unstage a message")}
@@ -387,9 +378,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec restore_revising(TUI.t()) :: TUI.t()
     def restore_revising(%{history: %{revising: nil}} = state), do: state
 
-    def restore_revising(state) do
-      number = state.history.revising
-      queued = List.insert_at(state.history.queued, number - 1, state.history.revising_original)
+    def restore_revising(state),
+      do: insert_queued(state, state.history.revising, state.history.revising_original)
+
+    defp insert_queued(state, number, text) do
+      queued = List.insert_at(state.history.queued, number - 1, text)
 
       state
       |> put_in([Access.key!(:history), :queued], queued)

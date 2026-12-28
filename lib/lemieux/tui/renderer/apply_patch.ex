@@ -1,5 +1,3 @@
-# Guarded as `Lemieux.TUI.ToolText` is: rows are built through it, and it
-# only exists with the optional terminal dependency.
 if Code.ensure_loaded?(ExRatatui.CodeBlock) do
   defmodule Lemieux.TUI.Renderer.ApplyPatch do
     @moduledoc """
@@ -40,7 +38,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
 
     defp rows(id, %{type: :add, path: path, lines: lines}, theme) do
       [ToolText.heading(id, :write, "Added", "#{path} (+#{length(lines)})")] ++
-        ToolText.diff_rows(id, Diff.unified([], lines), language(path), theme)
+        ToolText.diff_rows(id, Diff.unified([], lines), ToolText.language_of(path), theme)
     end
 
     defp rows(id, %{type: :delete, path: path}, _theme),
@@ -58,7 +56,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
 
       [ToolText.heading(id, :edit, "Updated", "#{path}#{moved} (+#{added} -#{removed})")] ++
         Enum.flat_map(Enum.zip(chunks, diffs), fn {chunk, lines} ->
-          context(id, chunk) ++ ToolText.diff_rows(id, lines, language(path), theme)
+          context(id, chunk) ++ ToolText.diff_rows(id, lines, ToolText.language_of(path), theme)
         end)
     end
 
@@ -68,7 +66,5 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
       do: ToolText.detail(id, "@@ " <> Enum.join(contexts, " › "))
 
     defp patch(arguments), do: arguments["input"] || arguments["patch"] || ""
-
-    defp language(path), do: ToolText.language_of(path)
   end
 end

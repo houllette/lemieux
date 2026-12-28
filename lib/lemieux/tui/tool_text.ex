@@ -26,6 +26,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
 
     alias ExRatatui.CodeBlock
     alias ExRatatui.Text.Span
+    alias Lemieux.Conversation.Events, as: ConversationEvents
     alias Lemieux.Subagent.Error, as: SubagentError
     alias Lemieux.TUI.Diff
     alias Lemieux.TUI.Renderer
@@ -375,21 +376,8 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
 
     defp field_rows(_id, _fields), do: []
 
-    defp field_row(id, field) when is_map(field) do
-      name = value(field, :name) || "?"
-      type = value(field, :type) || "string"
-
-      line =
-        case value(field, :description) do
-          description when is_binary(description) and description != "" ->
-            "#{name} · #{type} — #{description}"
-
-          _none ->
-            "#{name} · #{type}"
-        end
-
-      [{:tool_detail, id, :ordinary, line}]
-    end
+    defp field_row(id, field) when is_map(field),
+      do: [{:tool_detail, id, :ordinary, ConversationEvents.field_line(field)}]
 
     defp field_row(_id, _field), do: []
 
@@ -422,25 +410,15 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     announcement and are replaced in place, so a call whose output streamed in
     before its `{:tool_call, …}` event still needs announcing.
 
-    This is the guard for "have I drawn this call yet", and it is not
-    `call_id/1` returning a match: `ask_user` announces itself *as* the
-    question, so a check that any row mentions the id would let a re-delivered
-    call event draw the question a second time.
+    For `ask_user`, the question itself counts as an announcement.
     """
     @spec announced?(rows :: [term()], call_id :: String.t()) :: boolean()
     def announced?(rows, call_id) when is_list(rows),
       do: Enum.any?(rows, &announcement?(&1, call_id))
 
-    defp announcement?({:tool_heading, id, _kind, _verb, _subject}, id), do: true
-    defp announcement?({:tool_heading, id, :run, _verb, _subject, _spans}, id), do: true
-    defp announcement?({:tool_detail, id, _kind, _text}, id), do: true
-    defp announcement?({:tool_task, id, _name, _summary, _status}, id), do: true
-    defp announcement?({:tool_question, id, _text}, id), do: true
-    defp announcement?({:tool_option, id, _index, _label, _description}, id), do: true
-    defp announcement?({:todo_item, id, _status, _title}, id), do: true
-    defp announcement?({:tool_code, id, _change, _spans}, id), do: true
-    defp announcement?({:tool_code, id, _change, _number, _spans}, id), do: true
-    defp announcement?(_row, _id), do: false
+    defp announcement?(row, id) do
+      not is_nil(id) and call_id(row) === id and not output?(row, id) and not answer?(row, id)
+    end
 
     @doc "Whether a row is rendered tool output."
     @spec output?(row :: term(), call_id :: String.t()) :: boolean()
@@ -667,7 +645,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
       {added, removed} = Diff.counts(lines)
 
       [heading(id, :edit, "Edited", "#{path} (+#{added} -#{removed})")] ++
-        diff_rows(id, lines, language(path), theme)
+        diff_rows(id, lines, language_of(path), theme)
     end
 
     @doc """
@@ -692,14 +670,14 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
       case output do
         "overwrote" <> _rest ->
           [heading(id, :write, "Overwrote", "#{path} (#{length(lines)} lines)")] ++
-            diff_rows(id, Diff.unified([], lines), language(path), theme)
+            diff_rows(id, Diff.unified([], lines), language_of(path), theme)
 
         _created_or_unchanged ->
           if String.contains?(output, "unchanged"),
             do: [heading(id, :write, "Unchanged", path)],
             else:
               [heading(id, :write, "Wrote", "#{path} (+#{length(lines)})")] ++
-                diff_rows(id, Diff.unified([], lines), language(path), theme)
+                diff_rows(id, Diff.unified([], lines), language_of(path), theme)
       end
     end
 
@@ -720,7 +698,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
       {added, removed} = Diff.counts(lines)
 
       [heading(id, :write, "Overwrote", "#{path} (+#{added} -#{removed})")] ++
-        diff_rows(id, lines, language(path), theme)
+        diff_rows(id, lines, language_of(path), theme)
     end
 
     @doc """
@@ -739,30 +717,21 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
             [row()]
     def diff_rows(id, lines, language, %Theme{} = theme) do
       {shown, hidden} = Enum.split(lines, @code_lines * 2)
-      spans = highlighted_lines(shown, language, theme)
 
       rows =
-        shown
-        |> Enum.zip(spans)
-        |> Enum.map(fn
-          {{:gap, count}, _spans} -> {:tool_detail, id, :ordinary, "⋮ #{count} unchanged lines"}
-          {{change, old, new, _text}, spans} -> {:tool_code, id, change, new || old, spans}
+        Enum.map(shown, fn
+          {:gap, count} ->
+            {:tool_detail, id, :ordinary, "⋮ #{count} unchanged lines"}
+
+          {change, old, new, text} ->
+            spans = text |> highlighted(language, theme) |> List.first([])
+            {:tool_code, id, change, new || old, spans}
         end)
 
       case length(hidden) do
         0 -> rows
         more -> rows ++ [{:tool_detail, id, :ordinary, "… +#{more} diff lines"}]
       end
-    end
-
-    # One highlight per side: a deleted line in the colours of the old text,
-    # an added or context line in the new text's, so a line a highlighter
-    # reads differently in context is still drawn as its side had it.
-    defp highlighted_lines(lines, language, theme) do
-      Enum.map(lines, fn
-        {:gap, _count} -> []
-        {_change, _old, _new, text} -> text |> highlighted(language, theme) |> List.first([])
-      end)
     end
 
     # Where the edit sits: the numbered lines `edit` returned include the new
@@ -828,13 +797,13 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     # content — and leaving it in is not cosmetic: `ExRatatui.Text.Span.new/2` raises
     # on a span containing a newline, inside the draw loop, so the first `write` or
     # `edit` of a session ended the terminal rather than drawing one row wrong.
-    defp unterminated(spans) do
+    @doc false
+    @spec unterminated(spans :: [Span.t()]) :: [Span.t()]
+    def unterminated(spans) do
       spans
       |> Enum.map(&%{&1 | content: String.replace(&1.content, "\n", "")})
       |> Enum.reject(&(&1.content == ""))
     end
-
-    defp language(path), do: language_of(path)
 
     @doc "The highlighter's language for a path, from its extension, or `nil`."
     @spec language_of(path :: String.t()) :: String.t() | nil
@@ -876,6 +845,17 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
 
     defp printable(value) when is_binary(value), do: value
     defp printable(value), do: inspect(value, limit: 20, printable_limit: 2_000)
+
+    # Event fields preserve explicit false and nil values. Only a missing
+    # atom key should fall back to the string key.
+    @doc false
+    @spec field(map :: map(), key :: atom(), default :: term()) :: term()
+    def field(map, key, default) do
+      case Map.fetch(map, key) do
+        {:ok, value} -> value
+        :error -> Map.get(map, Atom.to_string(key), default)
+      end
+    end
 
     defp value(map, key), do: Map.get(map, key) || Map.get(map, Atom.to_string(key))
   end

@@ -520,6 +520,15 @@ defmodule Lemieux.TUI.CompletionTest do
       %{cwd: cwd}
     end
 
+    test "/mcp add keeps its path argument without listing the directory", %{cwd: cwd} do
+      state = tui(cwd: cwd) |> type("/mcp add lib/mcp.json")
+
+      assert TUI.CompletionSources.typed_path(typed(state)) == {:argument, "lib/mcp.json"}
+      assert TUI.CompletionSources.directory("lib/mcp.json") == "lib"
+      assert suggestions(state) == nil
+      assert state.references.directory == nil
+    end
+
     test "a bare @ offers the working directory", %{cwd: cwd} do
       state = tui(cwd: cwd) |> type("@")
 

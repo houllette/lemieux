@@ -67,7 +67,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
         )
         |> Art.compact()
 
-      # Keep the newest milestone visible even when the terminal is very short.
       lines = Enum.take(lines, -area.height)
       [{%Paragraph{text: lines, wrap: false}, area}]
     end

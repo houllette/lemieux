@@ -220,16 +220,26 @@ defmodule Lemieux.TUI.Width do
   def fit([], _width, _grapheme_of), do: 0
 
   def fit(items, width, grapheme_of)
-      when is_list(items) and is_integer(width) and is_function(grapheme_of, 1),
-      do: items |> fitting(width, grapheme_of, 0) |> max(1)
+      when is_list(items) and is_integer(width) and is_function(grapheme_of, 1) do
+    {count, _room} = fitting(items, width, grapheme_of, 0)
+    max(count, 1)
+  end
 
-  defp fitting([], _room, _grapheme_of, count), do: count
+  defp fitting([], room, _grapheme_of, count), do: {count, room}
 
   defp fitting([item | rest], room, grapheme_of, count) do
     case room - grapheme(grapheme_of.(item)) do
       left when left >= 0 -> fitting(rest, left, grapheme_of, count + 1)
-      _over -> count
+      _over -> {count, room}
     end
+  end
+
+  @doc "Returns the whole graphemes that fit and the columns left, even if none fit."
+  @spec clip(text :: String.t(), width :: non_neg_integer()) :: {String.t(), non_neg_integer()}
+  def clip(text, width) do
+    chars = String.graphemes(text)
+    {count, room} = fitting(chars, width, &Function.identity/1, 0)
+    {chars |> Enum.take(count) |> Enum.join(), room}
   end
 
   @doc "Splits `text` after the graphemes that fit in `width` columns."

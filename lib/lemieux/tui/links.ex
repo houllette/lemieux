@@ -289,8 +289,7 @@ defmodule Lemieux.TUI.Links do
 
     paths =
       for [{start, length}] <- Regex.scan(@path, text, return: :index) do
-        candidate = binary_part(text, start, length) |> String.replace(~r/[.,;:!?]+$/, "")
-        {start, byte_size(candidate), candidate}
+        {start, length, binary_part(text, start, length)}
       end
 
     displayed ++ markdown ++ plain ++ paths

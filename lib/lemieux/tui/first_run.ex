@@ -51,7 +51,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias ExRatatui.Text.Line
     alias ExRatatui.Text.Span
     alias ExRatatui.Widgets.Block
-    alias ExRatatui.Widgets.Clear
     alias ExRatatui.Widgets.Paragraph
     alias Lemieux.Session
     alias Lemieux.TUI
@@ -148,8 +147,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         )
         |> History.answered(:first_run)
 
-    # A row needing nothing pasted — a model served on this machine, or a
-    # provider whose key the host found already set — saved nothing.
+    # With no pasted key, only the model switch needs a receipt.
     defp said(%{key?: false} = provider, _saved?, _path), do: switched(provider)
     defp said(%{credential: :present} = provider, _saved?, _path), do: switched(provider)
 
@@ -290,10 +288,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp own?(provider), do: Map.get(provider, :own?, false)
 
-    # A row with nothing pasted is a choice for this sitting only. Saving a
-    # local model as the one new sessions start with would outrank a key
-    # the person sets tomorrow, and the host finds a served model, or the
-    # provider whose key is set, again on the next start.
+    # Remember subscription choices that request it. Saving a local model
+    # by default would outrank a key the person sets tomorrow.
     defp unsaved(provider, session, config_path) do
       with {:ok, _model} <- set_model(session, provider.model) do
         saved? =
@@ -333,22 +329,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
       # Not wrapped by the widget: ratatui trims the leading spaces of
       # wrapped lines, which pulled every row but the selected one out of
       # its column. Prose is wrapped here instead, to the inner width.
-      panel = %Paragraph{
+      body = %Paragraph{
         text: lines,
-        wrap: false,
-        block: %Block{
-          title: " Choose a model provider ",
-          titles: [
-            %Block.Title{content: hint(state.modal.stage), position: :bottom, alignment: :right}
-          ],
-          borders: [:all],
-          border_type: :rounded,
-          border_style: %Style{fg: Screen.accent(state)},
-          padding: {1, 1, 0, 0}
-        }
+        wrap: false
       }
 
-      [{%Clear{}, area}, {panel, area}]
+      title = " Choose a model provider "
+
+      footer = %Block.Title{
+        content: hint(state.modal.stage),
+        position: :bottom,
+        alignment: :right
+      }
+
+      Modal.frame(area, body, title, footer, Screen.accent(state))
     end
 
     defp hint(:pick), do: " ↑↓ choose · Enter next · Esc skip "

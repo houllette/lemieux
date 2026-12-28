@@ -278,7 +278,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
             state
             | modal: %{
                 kind: :tasks,
-                session: state.session,
                 focus: :list,
                 view: :active,
                 content: :output,
@@ -329,11 +328,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp panel_key(
            %Key{code: code, modifiers: []},
-           %{modal: %{confirm: %{action: action, id: id}}} = state
-         ) do
-      state = put_in(state.modal.confirm, nil)
-      if code == "y", do: {:noreply, act(state, action, id)}, else: {:noreply, state}
-    end
+           %{modal: %{confirm: %{action: _, id: _}}} = state
+         ),
+         do: {:noreply, choose(state, if(code == "y", do: :confirm, else: :back))}
 
     defp panel_key(%Key{code: code, modifiers: []}, state) when code in ["esc", "q"],
       do: {:noreply, Modal.close(state)}
@@ -485,38 +482,30 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec add(state :: TUI.t(), source :: String.t(), values :: map(), follow_up? :: boolean()) ::
             TUI.t()
-    def add(%{modal: %{operation: operation}} = state, _source, _values, _follow_up?)
-        when not is_nil(operation),
-        do: state
-
     def add(state, source, values, follow_up?) do
-      case decision(state, :add) do
-        :allow -> operation(state, fn -> Tasks.add(state.session, source, values, follow_up?) end)
-        {:deny, reason} -> put_in(state.modal.notice, reason)
-      end
+      work = fn -> Tasks.add(state.session, source, values, follow_up?) end
+      submit(state, :add, work, "Updated.")
     end
 
     @doc false
     @spec steer(state :: TUI.t(), id :: String.t(), instruction :: String.t()) :: TUI.t()
-    def steer(%{modal: %{operation: operation}} = state, _id, _instruction)
-        when not is_nil(operation),
-        do: state
-
     def steer(state, id, instruction) do
-      case decision(state, :steer) do
-        :allow ->
-          operation(
-            state,
-            fn -> Tasks.steer(state.session, id, instruction) end,
-            "Steering queued for the next model request."
-          )
+      work = fn -> Tasks.steer(state.session, id, instruction) end
+      submit(state, :steer, work, "Steering queued for the next model request.")
+    end
 
-        {:deny, reason} ->
-          put_in(state.modal.notice, reason)
+    defp submit(%{modal: %{operation: operation}} = state, _action, _work, _notice)
+         when not is_nil(operation),
+         do: state
+
+    defp submit(state, action, work, notice) do
+      case decision(state, action) do
+        :allow -> operation(state, work, notice)
+        {:deny, reason} -> put_in(state.modal.notice, reason)
       end
     end
 
-    defp operation(state, work, notice \\ "Updated.") do
+    defp operation(state, work, notice) do
       token = make_ref()
 
       state =

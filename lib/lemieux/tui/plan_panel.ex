@@ -64,7 +64,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec restore(TUI.t(), [map()]) :: TUI.t()
     def restore(state, entries) do
       entries
-      |> Enum.filter(&match?(%{type: :extension_state}, &1))
       |> Enum.reduce(put_plan(state, [], 0), &observe(&2, &1))
       |> put_in([Access.key!(:session_view), :plan_collapsed?], false)
     end
@@ -81,9 +80,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def toggle(state), do: update_in(state.session_view.plan_collapsed?, &not/1)
 
     @doc false
-    @spec title_at?(state :: TUI.t(), event :: map()) :: boolean()
-    def title_at?(state, %{x: x, y: y}) do
-      case Screen.plan_area(state, Screen.panes(state)) do
+    @spec title_at?(state :: TUI.t(), event :: map(), panes :: map() | nil) :: boolean()
+    def title_at?(state, %{x: x, y: y}, panes \\ nil) do
+      case Screen.plan_area(state, panes || Screen.panes(state)) do
         %Rect{x: left, y: ^y, width: width} -> x >= left and x < left + width
         _ -> false
       end

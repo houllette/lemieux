@@ -1,5 +1,3 @@
-# Every path that changes which session a screen shows: mounting, the startup
-# task's reply, `/new`, `/resume`, clearing, and leaving.
 if Code.ensure_loaded?(ExRatatui.App) do
   defmodule Lemieux.TUI.Lifecycle do
     @moduledoc "Starts, hydrates, switches and stops the session a `Lemieux.TUI` shows."
@@ -62,12 +60,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               start_async_session(first, app)
             end)
 
-          state =
-            opts
-            |> Setup.new()
-            |> Setup.sized(opts)
-            |> equipped(opts)
-            |> start_startup()
+          state = opts |> initial_state() |> start_startup()
 
           {:ok,
            put_in(state.resume, %{
@@ -104,6 +97,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
+    defp initial_state(opts), do: opts |> Setup.new() |> Setup.sized(opts) |> equipped(opts)
+
     defp mount_started(opts) do
       # Started here rather than handed in, because this process has to be one
       # subscriber and does not exist until the runtime has started it. The
@@ -115,9 +110,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         :error ->
           {:ok,
            opts
-           |> Setup.new()
-           |> Setup.sized(opts)
-           |> equipped(opts)
+           |> initial_state()
            |> Setup.notices(opts[:notices])
            |> Composer.start_cursor_blink()}
       end
@@ -126,7 +119,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp mounted(opts, session) do
       snapshot = Session.snapshot(session, :infinity)
       details = session_details(session, snapshot)
-      built = opts |> Setup.new() |> Setup.sized(opts) |> equipped(opts)
+      built = initial_state(opts)
 
       built
       |> hydrate(details)
@@ -516,7 +509,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       %{new: start, list: list, sessions: sessions} = state.resume
 
       Task.start(fn ->
-        send(app, {:new_result, start_new(start, list, app, sessions)})
+        send(app, {:new_result, start_session(start, list, app, sessions)})
       end)
 
       put_in(state.resume.busy?, true)
@@ -544,7 +537,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       %{start: start, list: list, sessions: sessions} = state.resume
 
       Task.start(fn ->
-        send(app, {:resume_result, id, resumed(start, list, id, app, sessions)})
+        resume = fn subscriber -> start.(id, subscriber) end
+        send(app, {:resume_result, id, start_session(resume, list, app, sessions)})
       end)
 
       put_in(state.resume.busy?, true)
@@ -560,7 +554,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       previous = state.session
 
       if is_pid(previous) and previous != details.session do
-        stop_previous(state, previous)
+        # Stopping a session runs its session_end hooks off the render loop.
+        start_work(state, fn -> stop_session(previous) end)
       end
 
       switched =
@@ -633,25 +628,23 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp startup_placeholder?(_state), do: false
 
-    # The session the screen stopped showing. Off the render loop, because a
-    # session's stop runs its `session_end` hooks; under the screen's task
-    # supervisor, so the work is owned by something that outlives a frame
-    # and goes with the screen, and linked to the screen where a host gave
-    # it no supervisor. A session that is already gone — it died, or its
-    # runtime took it down first — has had the stop it was going to get, so
-    # that exit ends the task quietly: it used to crash an unlinked task,
-    # which logged an error on every test run that switched sessions.
-    defp stop_previous(%TUI{resume: %{task_supervisor: supervisor}}, session)
-         when not is_nil(supervisor) do
-      {:ok, _task} = Task.Supervisor.start_child(supervisor, fn -> stop_session(session) end)
+    # Tie work to the host's supervisor or, without one, to the screen.
+    # A bare Task.start left blocked calls alive after the screen exited.
+    @doc false
+    @spec start_work(state :: TUI.t(), work :: (-> term())) :: :ok
+    def start_work(%TUI{resume: %{task_supervisor: supervisor}}, work)
+        when not is_nil(supervisor) do
+      {:ok, _task} = Task.Supervisor.start_child(supervisor, work)
       :ok
     end
 
-    defp stop_previous(_state, session) do
-      {:ok, _task} = Task.start_link(fn -> stop_session(session) end)
+    def start_work(_state, work) do
+      {:ok, _task} = Task.start_link(work)
       :ok
     end
 
+    # A session can die before we stop it. Letting that exit escape used
+    # to log a task failure on every test run that switched sessions.
     defp stop_session(session) do
       GenServer.stop(session, :normal)
     catch
@@ -674,21 +667,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
       Transcript.say(state, :lmx, "could not start a new session: #{describe(reason)}")
     end
 
-    defp resumed(resume_session, list_sessions, id, subscriber, current_sessions) do
-      with {:ok, session} <- resume_session.(id, subscriber) do
-        details = session |> Session.snapshot(:infinity) |> then(&session_details(session, &1))
-        sessions = refreshed_sessions(list_sessions, current_sessions)
-        {:ok, details, sessions}
-      end
-    rescue
-      error -> {:error, Exception.message(error)}
-    catch
-      :exit, reason -> {:error, reason}
-    end
-
-    defp start_new(start, list_sessions, subscriber, current_sessions) do
+    defp start_session(start, list_sessions, subscriber, current_sessions) do
       with {:ok, session} <- start.(subscriber) do
-        details = session |> Session.snapshot(:infinity) |> then(&session_details(session, &1))
+        details = session_details(session, Session.snapshot(session, :infinity))
         sessions = refreshed_sessions(list_sessions, current_sessions)
         {:ok, details, sessions}
       end
@@ -709,7 +690,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp session_details(session, snapshot) do
       provider = Map.get(snapshot, :provider) || ModelSpec.provider(snapshot.model)
-      info = info(session)
+      info = Session.info(session, :infinity)
 
       Map.merge(Choices.catalog(session, provider), %{
         session: session,
@@ -719,7 +700,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         fast_modes: Map.get(info, :fast_modes, []),
         priority_tiers: Map.get(info, :priority_tiers, []),
         tool_statuses: tool_statuses(session, info),
-        mcp: mcp_statuses(session, info),
+        mcp: info.mcp,
         # Asked once, because a host profile is fixed for the life of a
         # session — `Lemieux.Tool.Profile` is explicit that it is authority
         # granted at start, not state that drifts.
@@ -732,14 +713,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # than any startup should. So while they are still connecting the local
     # tools stand in for the catalog, and `Lemieux.TUI.MCPStatus` asks again
     # once `{:ready, _}` arrives.
-    defp info(session), do: Session.info(session, :infinity)
-
     defp tool_statuses(_session, %{ready?: false, tools: names}),
       do: Enum.map(names, &%{name: &1, source: :local, enabled?: true})
 
     defp tool_statuses(session, _info), do: Session.tool_status(session)
-
-    defp mcp_statuses(_session, %{mcp: statuses}) when is_list(statuses), do: statuses
 
     # Fills a state from a session's details: transcript, catalog, turn, open questions.
     @doc false
@@ -806,7 +783,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       state =
         state
-        |> put_in([Access.key!(:session_view), :plan], nil)
         |> put_in([Access.key!(:session_view), :outputs], [])
         |> put_in([Access.key!(:session_view), :noticed], [])
         |> put_in([Access.key!(:session_view), :requests], (info && info.requests) || 0)

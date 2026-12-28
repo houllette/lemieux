@@ -49,8 +49,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       geometry = geometry(Screen.panes(state))
 
       cond do
-        inside?(event, geometry.send) -> {:noreply, submit(state)}
-        inside?(event, geometry.back) -> {:noreply, put_in(state.modal.form, nil)}
+        Takeover.inside?(event, geometry.send) -> {:noreply, submit(state)}
+        Takeover.inside?(event, geometry.back) -> {:noreply, put_in(state.modal.form, nil)}
         true -> {:noreply, state}
       end
     end
@@ -78,31 +78,16 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp geometry(panes) do
       area = Takeover.tray(panes, 8)
-      width = max(area.width - 2, 0)
-
-      label = %Rect{
-        x: area.x + min(area.width, 1),
-        y: area.y + min(area.height, 1),
-        width: width,
-        height: min(max(area.height - 2, 0), 1)
-      }
-
+      inner = Takeover.tray_inner(area)
+      width = inner.width
+      label = Takeover.rows(inner, 0, 1)
       input = %{label | y: label.y + label.height, height: max(area.height - label.height - 3, 0)}
 
-      footer = %{
-        label
-        | y: area.y + max(area.height - 2, 0),
-          height: min(max(area.height - 2, 0), 1)
-      }
+      footer = %{label | y: area.y + max(area.height - 2, 0)}
 
       send = %{footer | width: min(width, 18)}
       back = %{footer | x: footer.x + send.width, width: min(max(width - send.width, 0), 10)}
       %{area: area, label: label, input: input, send: send, back: back}
     end
-
-    defp inside?(event, rect),
-      do:
-        event.x >= rect.x and event.x < rect.x + rect.width and event.y >= rect.y and
-          event.y < rect.y + rect.height
   end
 end

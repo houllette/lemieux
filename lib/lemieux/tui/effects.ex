@@ -1,6 +1,3 @@
-# `Lemieux.Conversation` effects: the few a screen performs differently — what
-# it draws and the menus it keeps — and the shared rest, performed through
-# `Lemieux.Conversation.Dispatch` with this screen as the host.
 if Code.ensure_loaded?(ExRatatui.App) do
   defmodule Lemieux.TUI.Effects do
     @moduledoc "Performs `Lemieux.Conversation` effects for a `Lemieux.TUI`."
@@ -91,11 +88,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       apply_command_decision(state, effect, decision)
     end
 
-    defp prompt_effect(text, {:queued, typed, notes}),
-      do: {:prompt, text, prompt_options(text, typed), {:queued, notes}}
-
-    defp prompt_effect(text, {:direct, typed, notes}),
-      do: {:prompt, text, prompt_options(text, typed), {:direct, notes}}
+    defp prompt_effect(text, {source, typed, notes}) when source in [:queued, :direct],
+      do: {:prompt, text, prompt_options(text, typed), {source, notes}}
 
     defp prompt_effect(text, typed), do: {:prompt, text, prompt_options(text, typed), nil}
 
@@ -289,7 +283,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         # answer comes back through `handle_info/2`, which hands it to
         # `answer/2`.
         run: fn state, work ->
-          :ok = start_work(state, answering(app, state.session, work))
+          :ok = Lifecycle.start_work(state, answering(app, state.session, work))
 
           state
         end,
@@ -308,29 +302,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
         # run under the sandbox and credential policy its tools do.
         environment: state.references.environment,
         cwd: state.references.cwd,
-        # Read with `Map.get/2`: a screen built by a host that supplied
-        # neither has no key to read, and has neither feature.
         permissions: Map.get(state.tool_choices, :permissions),
         checkpoints: Map.get(state.tool_choices, :checkpoints),
         export_dir: export_dir(state.feedback_opts)
       )
-    end
-
-    # Work `:run` sends off. Under the screen's task supervisor (the runtime's,
-    # in `lmx`), so work still in flight belongs to something and stops with
-    # it; linked to the screen where a host gave it none, as `/new`'s stop of
-    # the previous session is (`Lemieux.TUI.Lifecycle`). It was a bare
-    # `Task.start`: owned by nothing, it outlived the screen and the runtime
-    # whenever its call never returned.
-    defp start_work(%TUI{resume: %{task_supervisor: supervisor}}, work)
-         when not is_nil(supervisor) do
-      {:ok, _task} = Task.Supervisor.start_child(supervisor, work)
-      :ok
-    end
-
-    defp start_work(_state, work) do
-      {:ok, _task} = Task.start_link(work)
-      :ok
     end
 
     # The answer goes to the screen. A session that died under the call —
@@ -409,7 +384,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
       |> put_in([Access.key!(:tools), :mcp_flow], MCPInteraction.initial_flow(statuses))
     end
 
-    defp react(state, {:mcp_started, _action}), do: state
     defp react(state, {:models_discovered, found}), do: Choices.discovered(state, found)
     defp react(state, _reaction), do: state
 
@@ -425,10 +399,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def fold(state, event) do
       {conversation, effects} = Conversation.event(state.conversation, event)
 
-      case run(%{state | conversation: conversation}, effects) do
-        {:noreply, state} -> state
-        {:stop, state} -> state
-      end
+      {_reply, state} = run(%{state | conversation: conversation}, effects)
+      state
     end
 
     @doc false

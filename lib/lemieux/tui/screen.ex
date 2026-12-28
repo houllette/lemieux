@@ -35,6 +35,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.RichText
     alias Lemieux.TUI.Selection
     alias Lemieux.TUI.Status
+    alias Lemieux.TUI.Takeover
     alias Lemieux.TUI.TaskPanel
     alias Lemieux.TUI.Theme
     alias Lemieux.TUI.Turn
@@ -221,13 +222,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       if state.resume.startup_status != :loading and overlay.frame >= overlay.frames - 1 do
         [{%Clear{}, area}]
       else
-        banner = startup_banner(state, overlay, area)
-
-        banner_bottom =
-          case banner do
-            [{_widget, rect}] -> rect.y + rect.height + 1
-            _empty -> 0
-          end
+        banner = [{_widget, rect}] = startup_banner(state, overlay, area)
+        banner_bottom = rect.y + rect.height + 1
 
         boot =
           if Map.get(overlay, :boot?, true) and state.resume.startup_status in [:loading, :ready] and
@@ -324,11 +320,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
       panes
     end
 
-    # The status band's height is a host module's answer, asked once here and
-    # handed to the layout: two calls in one frame are two chances to
-    # disagree, and panes that disagree by a row either overlap or leave a
-    # hole. `Lemieux.TUI.Layout.arrange/3` says what happens to a layout that
-    # breaks the rules; the problem, if any, is drawn on the transcript's rail.
     # A terminal that reports no size (an unsized pty, some containers and
     # editors) hands over a 0×0 frame. Every measurement below assumes at
     # least one cell, and such a frame used to fail every render with a
@@ -337,6 +328,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp drawable(%{width: width, height: height} = frame),
       do: %{frame | width: max(width, 1), height: max(height, 1)}
 
+    # Ask the host for status height once so all panes use the same measurement.
     defp arranged(state, frame) do
       needs = %{
         input: Layout.input_height(ExRatatui.textarea_get_value(state.input), frame.width),
@@ -352,25 +344,18 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
+    # The plan sits above the queued inputs. Each reserves its rows from
+    # the transcript before the question panel is positioned.
     defp reserved(panes, state) do
-      panes
-      |> reserve_queued_panel(state)
-      |> reserve_plan_panel(state)
-      |> then(&reserve_question_panel(state, &1))
+      panes = reserve_panel(panes, queued_area(state, panes))
+      panes = reserve_panel(panes, plan_area(state, panes))
+      reserve_question_panel(state, panes)
     end
 
-    # The plan sits above the queued inputs, if there are any, and above the
-    # input box otherwise, taking its rows from the transcript as they do.
-    defp reserve_plan_panel(panes, state) do
-      case plan_area(state, panes) do
-        nil ->
-          panes
+    defp reserve_panel(panes, nil), do: panes
 
-        area ->
-          height = min(panes.transcript.height, max(area.y - panes.transcript.y, 0))
-          %{panes | transcript: %{panes.transcript | height: height}}
-      end
-    end
+    defp reserve_panel(panes, area),
+      do: %{panes | transcript: clip_transcript(panes.transcript, area)}
 
     @doc false
     @spec plan_area(state :: TUI.t(), panes :: map()) :: Rect.t() | nil
@@ -394,17 +379,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
       case plan_area(state, panes) do
         nil -> []
         area -> PlanPanel.render(state, area)
-      end
-    end
-
-    defp reserve_queued_panel(panes, state) do
-      case queued_area(state, panes) do
-        nil ->
-          panes
-
-        area ->
-          height = min(panes.transcript.height, max(area.y - panes.transcript.y, 0))
-          %{panes | transcript: %{panes.transcript | height: height}}
       end
     end
 
@@ -755,7 +729,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     # `~` and the empty root stay as they are; a hidden directory keeps its
     # dot, so `.config` is `.c` rather than a bare `.`.
-    defp initial("~"), do: "~"
     defp initial("." <> rest) when rest != "", do: "." <> String.first(rest)
     defp initial(name), do: String.first(name) || ""
 
@@ -901,43 +874,27 @@ if Code.ensure_loaded?(ExRatatui.App) do
       style = %Style{fg: theme(state).text.plain, modifiers: [:bold]}
       text = Line.new([Span.new(placeholder(state), style: style)])
 
-      inner = %Rect{
-        x: area.x + 1,
-        y: area.y + 1,
-        width: area.width - 2,
-        height: area.height - 2
-      }
-
-      [{%Paragraph{text: [text], wrap: true}, inner}]
+      placeholder_widget(text, area)
     end
 
     defp empty_placeholder(state, area) do
-      case String.next_grapheme(placeholder(state)) do
-        {first, rest} ->
-          hint_style = %Style{fg: theme(state).text.plain, modifiers: [:dim]}
+      {first, rest} = String.next_grapheme(placeholder(state))
+      hint_style = %Style{fg: theme(state).text.plain, modifiers: [:dim]}
 
-          first_style =
-            if state.terminal.cursor_blink.visible?, do: cursor_style(state), else: hint_style
+      first_style =
+        if state.terminal.cursor_blink.visible?, do: cursor_style(state), else: hint_style
 
-          text =
-            Line.new([
-              Span.new(first, style: first_style),
-              Span.new(rest, style: hint_style)
-            ])
+      text =
+        Line.new([
+          Span.new(first, style: first_style),
+          Span.new(rest, style: hint_style)
+        ])
 
-          inner = %Rect{
-            x: area.x + 1,
-            y: area.y + 1,
-            width: area.width - 2,
-            height: area.height - 2
-          }
-
-          [{%Paragraph{text: [text], wrap: true}, inner}]
-
-        nil ->
-          []
-      end
+      placeholder_widget(text, area)
     end
+
+    defp placeholder_widget(text, area),
+      do: [{%Paragraph{text: [text], wrap: true}, Takeover.inner(area)}]
 
     # Reversed rather than painted when there is no accent to paint it in —
     # the mono theme — because black on the terminal's own background is a

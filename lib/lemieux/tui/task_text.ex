@@ -98,7 +98,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
       text
       |> String.split("\n")
       |> Enum.flat_map(fn line ->
-        RichText.literal(line, width, output_style(line, theme))
+        RichText.literal(line, width, output_style(line))
       end)
       |> secondary(theme)
     end
@@ -120,23 +120,9 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
       end
     end
 
-    defp output_style(text, theme) do
-      cond do
-        Regex.match?(
-          ~r/^\s*(?:\[[^\]]+\]\s*)?(?:error|fatal|fail\w*|validation_failed|traceback)\b/i,
-          text
-        ) ->
-          %Style{fg: theme.children.fail, modifiers: [:bold]}
-
-        Regex.match?(~r/^\s*(?:\[[^\]]+\]\s*)?warn\w*\b/i, text) ->
-          %Style{fg: theme.children.warn, modifiers: [:bold]}
-
-        Regex.match?(~r/^\s*(?:\[[^\]]+\]\s*)?(?:ok|pass\w*|success\w*)\b/i, text) ->
-          %Style{fg: theme.children.ok}
-
-        true ->
-          %Style{fg: theme.text.plain}
-      end
+    @warning_or_error ~r/^\s*(?:\[[^\]]+\]\s*)?(?:error|fatal|fail\w*|validation_failed|traceback|warn\w*)\b/i
+    defp output_style(text) do
+      if Regex.match?(@warning_or_error, text), do: %Style{modifiers: [:bold]}, else: %Style{}
     end
   end
 end

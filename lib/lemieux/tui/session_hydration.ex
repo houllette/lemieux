@@ -185,8 +185,8 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
             is_binary(call_id) and is_map(payload) do
           %{
             call_id: call_id,
-            name: field(payload, :name, "name", "tool"),
-            arguments: field(payload, :arguments, "arguments", %{})
+            name: ToolText.field(payload, :name, "tool"),
+            arguments: ToolText.field(payload, :arguments, %{})
           }
         end
 
@@ -225,13 +225,6 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
       if Enum.any?(lines, &(ToolText.call_id(&1) == id)),
         do: lines,
         else: Enum.reverse(ToolText.question_rows(question), lines)
-    end
-
-    defp field(map, atom_key, string_key, default) do
-      case Map.fetch(map, atom_key) do
-        {:ok, value} -> value
-        :error -> Map.get(map, string_key, default)
-      end
     end
   end
 end

@@ -29,7 +29,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
             session: state.session,
             loading?: true,
             files: [],
-            omitted: 0,
             tree: nil,
             selected: nil,
             preview: [],
@@ -87,7 +86,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
       put_in(state.modal, %{
         state.modal
         | files: files,
-          omitted: result.omitted,
           tree: tree,
           selected: selected,
           loading?: false,
@@ -132,44 +130,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
         do: {:noreply, put_in(state.modal.view, :tree)}
 
     def key(%Key{code: code, modifiers: []}, %{modal: %{view: :preview}} = state) do
+      width = max(state.terminal.width - 4, 1)
+      rows = length(RichText.lines(state.modal.preview, width, Screen.theme(state)))
+
       by =
         case code do
-          "up" ->
-            -1
-
-          "down" ->
-            1
-
-          "page_up" ->
-            -page(state)
-
-          "page_down" ->
-            page(state)
-
-          "home" ->
-            -state.modal.offset
-
-          "end" ->
-            length(
-              RichText.lines(
-                state.modal.preview,
-                max(state.terminal.width - 4, 1),
-                Screen.theme(state)
-              )
-            )
-
-          _other ->
-            0
+          "up" -> -1
+          "down" -> 1
+          "page_up" -> -page(state)
+          "page_down" -> page(state)
+          "home" -> -state.modal.offset
+          "end" -> rows
+          _other -> 0
         end
-
-      rows =
-        length(
-          RichText.lines(
-            state.modal.preview,
-            max(state.terminal.width - 4, 1),
-            Screen.theme(state)
-          )
-        )
 
       offset = (state.modal.offset + by) |> max(0) |> min(max(rows - page(state), 0))
       {:noreply, put_in(state.modal.offset, offset)}

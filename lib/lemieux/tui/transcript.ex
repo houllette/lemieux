@@ -30,13 +30,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec write(map(), String.t()) :: map()
     def write(state, text) do
-      case String.split(text, "\n") do
-        [only] ->
-          extend(state, only)
-
-        [first | rest] ->
-          Enum.reduce(rest, extend(state, first), &say(&2, :model, &1))
-      end
+      [first | rest] = String.split(text, "\n")
+      Enum.reduce(rest, extend(state, first), &say(&2, :model, &1))
     end
 
     @doc false
@@ -71,10 +66,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     def say(state, who, text) do
-      state = finish_line(state)
       lines = for line <- String.split(text, "\n"), do: {who, line}
-      lines = TranscriptSpacing.separate(lines, List.first(state.lines))
-      %{state | lines: Enum.reverse(lines, state.lines)} |> hold_change([], lines)
+      append_rows(state, lines)
     end
 
     defp push_model(state, line) do

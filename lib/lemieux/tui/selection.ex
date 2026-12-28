@@ -261,8 +261,6 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
     defp to_column(row, last, to) when row == last, do: to
     defp to_column(_row, _last, _to), do: :end
 
-    defp row_text(nil, _from, _to), do: nil
-
     defp row_text(%{copy: :decoration}, _from, _to), do: nil
 
     defp row_text(%{copy: %{cells: cells, continuation?: continuation?}}, from, to) do
@@ -334,7 +332,9 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
       end
     end
 
-    defp cell_index(text, target) do
+    @doc false
+    @spec cell_index(text :: String.t(), target :: non_neg_integer()) :: non_neg_integer()
+    def cell_index(text, target) do
       text
       |> String.graphemes()
       |> Enum.reduce_while({0, 0}, fn char, {index, column} ->

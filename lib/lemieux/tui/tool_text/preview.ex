@@ -63,21 +63,17 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
 
     defp append_current(%__MODULE__{} = preview, ""), do: preview
 
-    defp append_current(%__MODULE__{current_len: len} = preview, piece)
-         when len >= @max_line_chars do
-      next_len = len + String.length(piece)
-
-      %{
-        preview
-        | current_len: next_len,
-          max_line_length: max(preview.max_line_length, next_len)
-      }
-    end
-
     defp append_current(%__MODULE__{current: current, current_len: len} = preview, piece) do
       piece_len = String.length(piece)
       remaining = @max_line_chars - len
-      kept = if piece_len <= remaining, do: piece, else: String.slice(piece, 0, remaining)
+
+      kept =
+        cond do
+          remaining <= 0 -> ""
+          piece_len <= remaining -> piece
+          true -> String.slice(piece, 0, remaining)
+        end
+
       next_len = len + piece_len
 
       %{

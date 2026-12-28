@@ -18,6 +18,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     open is still read once it is gone.
     """
 
+    alias ExRatatui.Layout.Rect
+    alias ExRatatui.Style
+    alias ExRatatui.Widgets.{Block, Clear, Paragraph}
     alias Lemieux.TUI
     alias Lemieux.TUI.FirstRun
     alias Lemieux.TUI.HistorySearch
@@ -39,6 +42,27 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec render(TUI.t(), map()) :: [{term(), ExRatatui.Layout.Rect.t()}]
     def render(%TUI{modal: %{kind: kind}} = state, panes), do: module(kind).render(state, panes)
     def render(_state, _panes), do: []
+
+    @doc false
+    @spec frame(
+            area :: Rect.t(),
+            body :: Paragraph.t(),
+            title :: String.t(),
+            footer :: Block.Title.t(),
+            colour :: TUI.Theme.colour()
+          ) :: [{term(), Rect.t()}]
+    def frame(area, body, title, footer, colour) do
+      block = %Block{
+        title: title,
+        titles: [footer],
+        borders: [:all],
+        border_type: :rounded,
+        border_style: %Style{fg: colour},
+        padding: {1, 1, 0, 0}
+      }
+
+      [{%Clear{}, area}, {%{body | block: block}, area}]
+    end
 
     @doc false
     @spec close(TUI.t()) :: TUI.t()

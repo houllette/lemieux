@@ -130,9 +130,9 @@ defmodule Lemieux.TUI.Background do
   returns its raw reply, or `""` when there is no terminal to ask or it did
   not answer.
 
-  `deadline` is in milliseconds; it is only reached by a terminal that
-  answers neither query, and practically every one answers DA1. See the
-  moduledoc for why the terminal's modes are set by hand around it, and
+  Reading stops at the DA1 reply or after `deadline` milliseconds, even
+  if a colour reply arrived first. See the moduledoc for why the
+  terminal's modes are set by hand around it, and
   `Lemieux.TUI.Tty` for why `stty` is pointed at the device by name.
   """
   @spec query(deadline :: pos_integer()) :: binary()
@@ -173,14 +173,10 @@ defmodule Lemieux.TUI.Background do
   defp unix?({{:unix, _name}, _version}), do: true
   defp unix?(_os), do: false
 
-  # A terminal that does not say what it is, or says it is `dumb`, is not
-  # asked: one that cannot parse the question prints it as text.
   defp answers?(env), do: Map.get(env, "TERM", "") not in ["", "dumb"]
 
-  # The deadline is only reached by a terminal that answers nothing, but an
-  # answer that arrives after it is typed into the input box once the screen
-  # starts reading keys: over SSH the round trip is the network's, so it gets
-  # longer to arrive.
+  # A late reply can land in the input box once the screen starts
+  # reading keys. Allow a longer round trip over SSH.
   defp deadline(env) do
     if Map.has_key?(env, "SSH_CONNECTION") or Map.has_key?(env, "SSH_TTY"),
       do: 1_000,

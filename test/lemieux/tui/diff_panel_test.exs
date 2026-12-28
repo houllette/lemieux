@@ -85,6 +85,7 @@ defmodule Lemieux.TUI.DiffPanelTest do
     {state, token} = waiting(cwd: dir)
 
     state = DiffPanel.answer(state, {:diff_files, token, {:ok, %{files: files, omitted: 3}}})
+    assert state.modal.notice == "40 files · 3 omitted"
     assert {:noreply, fallback} = DiffPanel.key(key("down"), put_in(state.modal.tree, nil))
     assert fallback.modal.selected == Enum.at(fallback.modal.files, 1).tree_path
 
@@ -169,7 +170,6 @@ defmodule Lemieux.TUI.DiffPanelTest do
       loading?: true,
       tree: nil,
       selected: nil,
-      omitted: 0,
       view: :tree,
       preview: [],
       pending: nil,

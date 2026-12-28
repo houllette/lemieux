@@ -288,19 +288,8 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
     end
 
     defp clip_span(span, remaining) do
-      {chars, used} =
-        String.graphemes(span.content)
-        |> Enum.reduce_while({[], 0}, &clip_grapheme(&1, &2, remaining))
-
-      {%{span | content: chars |> Enum.reverse() |> Enum.join()}, remaining - used}
-    end
-
-    defp clip_grapheme(grapheme, {chars, used}, remaining) do
-      size = Width.grapheme(grapheme)
-
-      if used + size <= remaining,
-        do: {:cont, {[grapheme | chars], used + size}},
-        else: {:halt, {chars, used}}
+      {text, remaining} = Width.clip(span.content, remaining)
+      {%{span | content: text}, remaining}
     end
   end
 end

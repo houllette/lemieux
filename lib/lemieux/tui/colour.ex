@@ -94,6 +94,10 @@ defmodule Lemieux.TUI.Colour do
 
   @levels [0, 95, 135, 175, 215, 255]
 
+  @doc false
+  @spec ansi_names() :: [atom()]
+  def ansi_names, do: @names
+
   @doc """
   How many colours the terminal behind `env` draws. See the moduledoc.
   """
