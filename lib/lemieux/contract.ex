@@ -94,7 +94,7 @@ defmodule Lemieux.Contract do
     case Map.get(map, digest_key) do
       expected when is_binary(expected) and byte_size(expected) == 64 ->
         actual = digest(map, Enum.uniq([digest_key | excluded_keys]))
-        if secure_equal?(actual, expected), do: :ok, else: {:error, :digest_mismatch}
+        if :crypto.hash_equals(actual, expected), do: :ok, else: {:error, :digest_mismatch}
 
       _missing ->
         {:error, :missing_digest}
@@ -117,9 +117,4 @@ defmodule Lemieux.Contract do
   def json(value) when is_list(value), do: Enum.map(value, &json/1)
   def json(value) when is_tuple(value), do: value |> Tuple.to_list() |> Enum.map(&json/1)
   def json(_value), do: "[not serializable]"
-
-  defp secure_equal?(left, right) when byte_size(left) == byte_size(right),
-    do: :crypto.hash_equals(left, right)
-
-  defp secure_equal?(_left, _right), do: false
 end

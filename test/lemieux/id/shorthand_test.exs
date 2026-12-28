@@ -284,9 +284,7 @@ defmodule Lemieux.ID.ShorthandTest do
     path
     |> File.stream!()
     |> Stream.reject(&String.starts_with?(&1, "#"))
-    |> Enum.map(fn line ->
-      line |> String.trim_trailing() |> String.split("\t", parts: 2) |> hd()
-    end)
+    |> Enum.map(&String.trim_trailing/1)
   end
 
   defp roster_tables do

@@ -551,10 +551,8 @@ defmodule Lemieux.Checkpoint.Git do
   """
   @spec file_mode?(root :: Path.t(), opts :: keyword()) :: boolean()
   def file_mode?(root, _opts \\ []) do
-    case Repository.real(root, ["config", "--bool", "core.fileMode"]) do
-      {:ok, "false" <> _rest} -> false
-      _true_or_unset -> true
-    end
+    mode = Repository.real(root, ["config", "--bool", "core.fileMode"])
+    not match?({:ok, "false" <> _}, mode)
   end
 
   @doc """

@@ -851,14 +851,11 @@ defmodule Lemieux.CLI.Config.Validation do
   @doc "Checks for an absolute HTTP or HTTPS endpoint with a host."
   @spec valid_base_url?(url :: term()) :: boolean()
   def valid_base_url?(url) when is_binary(url) do
-    case URI.new(url) do
+    match?(
       {:ok, %URI{scheme: scheme, host: host}}
-      when scheme in ["http", "https"] and is_binary(host) and host != "" ->
-        true
-
-      _ ->
-        false
-    end
+      when scheme in ["http", "https"] and is_binary(host) and host != "",
+      URI.new(url)
+    )
   end
 
   def valid_base_url?(_url), do: false

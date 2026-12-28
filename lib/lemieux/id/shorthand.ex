@@ -261,13 +261,11 @@ defmodule Lemieux.ID.Shorthand do
   # loaded the library paid for it. A name is found by slicing the binary at
   # two offsets, and membership is one binary search for "\nname\n". Lookup is
   # the same index arithmetic as before, so every existing name is unchanged.
-  # A row is a slug alone; anything after a tab is ignored, which is how rows
-  # read when they still carried the published name and league id.
   roster = fn file ->
     names =
       for line <- File.stream!(file),
           not String.starts_with?(line, "#"),
-          do: line |> String.trim_trailing() |> String.split("\t", parts: 2) |> hd()
+          do: String.trim_trailing(line)
 
     blob = "\n" <> Enum.join(names, "\n") <> "\n"
 
