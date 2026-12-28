@@ -18,6 +18,13 @@ defmodule Lemieux.MCP.ClientFailuresTest do
   defp rpc_error(method, message, params \\ %{}, code \\ -32_603),
     do: %{method: method, params: params, reply: %{error: %{code: code, message: message}}}
 
+  defp unsupported_version(data) do
+    %{
+      method: "server/discover",
+      reply: %{error: %{code: -32_022, message: "unsupported version", data: data}}
+    }
+  end
+
   defp initialization(reply) do
     %{
       method: "initialize",
@@ -235,16 +242,7 @@ defmodule Lemieux.MCP.ClientFailuresTest do
   } do
     {client, _journal} =
       start(dir, [
-        %{
-          method: "server/discover",
-          reply: %{
-            error: %{
-              code: -32_022,
-              message: "unsupported version",
-              data: %{supported: ["2026-07-28"]}
-            }
-          }
-        },
+        unsupported_version(%{supported: ["2026-07-28"]}),
         page("tools/list", %{"tools" => []})
       ])
 
@@ -263,16 +261,7 @@ defmodule Lemieux.MCP.ClientFailuresTest do
     } do
       {client, _journal} =
         start(dir, [
-          %{
-            method: "server/discover",
-            reply: %{
-              error: %{
-                code: -32_022,
-                message: "unsupported version",
-                data: unquote(Macro.escape(data))
-              }
-            }
-          }
+          unsupported_version(unquote(Macro.escape(data)))
         ])
 
       info = Client.info(client)

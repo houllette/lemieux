@@ -18,8 +18,11 @@ defmodule Lemieux.MCP.AuthTest do
 
   import ExUnit.CaptureLog
 
+  import LemieuxTest.MCPFixture, only: [free_port: 0, serve: 2]
+
   alias Lemieux.MCP
   alias Lemieux.MCP.Auth
+  alias Lemieux.MCP.Auth.Flow
   alias Lemieux.MCP.Auth.Store
   alias Lemieux.MCP.Client
   alias Lemieux.MCP.Transport.HTTP
@@ -30,67 +33,11 @@ defmodule Lemieux.MCP.AuthTest do
   alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
-
-  @fixture Path.expand("../../fixtures/mcp_server.py", __DIR__)
-
   setup %{tmp_dir: tmp_dir} do
     %{
       port: free_port(),
       store: Store.File.new(Path.join(tmp_dir, "credentials.json"))
     }
-  end
-
-  # Scheduler-local unique integers can collide after they are folded into a
-  # small port range. The kernel is the authority on which loopback port is
-  # actually free.
-  defp free_port do
-    {:ok, socket} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
-    {:ok, {_address, port}} = :inet.sockname(socket)
-    :ok = :gen_tcp.close(socket)
-    port
-  end
-
-  defp serve(mode, port, attempts \\ 3) do
-    server =
-      Port.open({:spawn_executable, System.find_executable("python3")}, [
-        :binary,
-        :exit_status,
-        :hide,
-        line: 1024,
-        args: [@fixture, mode, "--http", to_string(port)]
-      ])
-
-    {:os_pid, os_pid} = Port.info(server, :os_pid)
-
-    on_exit(fn -> System.cmd("kill", ["-9", to_string(os_pid)], stderr_to_stdout: true) end)
-
-    case await_listening(port, server) do
-      :ok ->
-        :ok
-
-      # `free_port/0` names a port by binding one and letting go, so between
-      # that and the fixture binding it, anything on the machine can take it —
-      # most often another case here doing the same thing. The fixture then
-      # exits instead of listening, and no amount of waiting fixes a port
-      # nothing will ever answer on. The squatter is transient, so trying
-      # again is enough; waiting was not, at eight seconds.
-      {:error, :exited} when attempts > 1 ->
-        serve(mode, port, attempts - 1)
-
-      {:error, reason} ->
-        flunk("the fixture never listened on #{port}: #{inspect(reason)}")
-    end
-  end
-
-  # The fixture acknowledges its own successful bind, so a different server
-  # on the requested port cannot satisfy readiness. No probe connections.
-  defp await_listening(_port, server) do
-    receive do
-      {^server, {:data, {:eol, "ready"}}} -> :ok
-      {^server, {:exit_status, _status}} -> {:error, :exited}
-    after
-      5_000 -> {:error, :startup_timeout}
-    end
   end
 
   # Stands in for the browser: follows the authorization URL by hand and reads
@@ -130,19 +77,22 @@ defmodule Lemieux.MCP.AuthTest do
 
   defp start(context, mode, opts \\ []) do
     serve(mode, context.port)
+    client(context, "fixture", Keyword.get(opts, :auth, auth(context)))
+  end
 
+  defp client(context, name, auth) do
     start_supervised!(
       {Client,
-       server: "fixture",
-       transport:
-         {HTTP,
-          %{
-            url: "http://127.0.0.1:#{context.port}/mcp",
-            auth: Keyword.get(opts, :auth, auth(context))
-          }},
+       server: name,
+       transport: {HTTP, %{url: http_config(context)["url"], auth: auth}},
        timeout: :timer.seconds(10)},
-      id: {:oauth_client, context.port}
+      id: {:oauth_client, name, context.port}
     )
+  end
+
+  defp cold_start(context) do
+    redirect = fn _url, _uri -> flunk("authorized a second time") end
+    client(context, "second", auth(context, redirect: redirect))
   end
 
   defp http_config(context),
@@ -159,21 +109,16 @@ defmodule Lemieux.MCP.AuthTest do
       assert url =~ "/authorize?"
     end
 
-    test "and its tools can be called with the token that was obtained", context do
+    test "one authorization covers listing and both echo calls", context do
       client = start(context, "oauth")
 
       assert {:ok, _tools} = Client.list_tools(client)
 
       assert {:ok, %Result{model_text: "echo: hi"}} =
                Client.call_tool(client, "echo", %{"text" => "hi"})
-    end
 
-    test "is authorized once, not once per request", context do
-      client = start(context, "oauth")
-
-      assert {:ok, _tools} = Client.list_tools(client)
-      assert {:ok, _output} = Client.call_tool(client, "echo", %{"text" => "hi"})
-      assert {:ok, _output} = Client.call_tool(client, "echo", %{"text" => "again"})
+      assert {:ok, %Result{model_text: "echo: again"}} =
+               Client.call_tool(client, "echo", %{"text" => "again"})
 
       assert_received {:visited, _url}
       refute_received {:visited, _other}
@@ -184,6 +129,8 @@ defmodule Lemieux.MCP.AuthTest do
       client = start(context, "oauth_bare")
 
       assert {:ok, _tools} = Client.list_tools(client)
+      assert_received {:visited, url}
+      assert scope(url) == ["read"]
     end
 
     test "is reached with a Client ID Metadata Document when that is all it offers", context do
@@ -216,7 +163,8 @@ defmodule Lemieux.MCP.AuthTest do
   end
 
   describe "what is kept" do
-    test "the token is written to the store, keyed by issuer and resource", context do
+    test "the store keeps the registration and reuses the token for this issuer and resource",
+         context do
       client = start(context, "oauth")
       assert {:ok, _tools} = Client.list_tools(client)
 
@@ -226,51 +174,23 @@ defmodule Lemieux.MCP.AuthTest do
       assert token["access_token"] =~ "at-"
       assert token["refresh_token"] =~ "rt-"
       assert token["requested_scopes"] == ["read"]
-    end
-
-    test "the dynamic registration is kept, so a second client does not register again",
-         context do
-      client = start(context, "oauth")
-      assert {:ok, _tools} = Client.list_tools(client)
-
-      issuer = "http://127.0.0.1:#{context.port}"
-
       assert {:ok, %{"client_id" => client_id}} = Store.fetch_client(context.store, issuer)
       assert client_id =~ "client-"
-    end
-
-    test "a token already in the store is used without a browser", context do
-      client = start(context, "oauth")
-      assert {:ok, _tools} = Client.list_tools(client)
       assert_received {:visited, _url}
 
-      # A second client over the same store: same server, same credentials, and
-      # nothing for a person to do.
-      second =
-        start_supervised!(
-          {Client,
-           server: "second",
-           transport:
-             {HTTP,
-              %{
-                url: "http://127.0.0.1:#{context.port}/mcp",
-                auth: auth(context, redirect: fn _url, _uri -> flunk("authorized twice") end)
-              }},
-           timeout: :timer.seconds(10)},
-          id: {:oauth_second, context.port}
-        )
-
-      assert {:ok, _tools} = Client.list_tools(second)
+      assert {:ok, _tools} = Client.list_tools(cold_start(context))
+      assert {:ok, ^token} = Store.fetch_token(context.store, issuer, issuer <> "/mcp")
     end
   end
 
   describe "an expired token" do
     test "is refreshed mid-session, and the call succeeds", context do
-      client = start(context, "oauth_short")
+      client = start(context, "oauth")
       issuer = "http://127.0.0.1:#{context.port}"
 
       assert {:ok, _tools} = Client.list_tools(client)
       assert {:ok, first} = Store.fetch_token(context.store, issuer, issuer <> "/mcp")
+      refute Flow.expired?(first)
 
       # Keep the client's cached token, but make the server reject it. The
       # next call must recover from the 401 rather than proactively refresh.
@@ -286,6 +206,7 @@ defmodule Lemieux.MCP.AuthTest do
                Client.call_tool(client, "echo", %{"text" => "hi"})
 
       assert {:ok, second} = Store.fetch_token(context.store, issuer, issuer <> "/mcp")
+      assert second["access_token"] =~ "at-"
       refute second["access_token"] == first["access_token"]
 
       # One visit, at the start. Refreshing must not need a person.
@@ -298,23 +219,13 @@ defmodule Lemieux.MCP.AuthTest do
       assert {:ok, _tools} = Client.list_tools(client)
       assert_received {:visited, _url}
 
-      # A second client starting cold against a store whose token is already
-      # spent. It has a refresh token, so nobody should be sent to a browser.
-      second =
-        start_supervised!(
-          {Client,
-           server: "second",
-           transport:
-             {HTTP,
-              %{
-                url: "http://127.0.0.1:#{context.port}/mcp",
-                auth: auth(context, redirect: fn _url, _uri -> flunk("authorized again") end)
-              }},
-           timeout: :timer.seconds(10)},
-          id: {:oauth_second, context.port}
-        )
-
-      assert {:ok, _tools} = Client.list_tools(second)
+      issuer = "http://127.0.0.1:#{context.port}"
+      assert {:ok, first} = Store.fetch_token(context.store, issuer, issuer <> "/mcp")
+      assert Flow.expired?(first)
+      assert {:ok, _tools} = Client.list_tools(cold_start(context))
+      assert {:ok, refreshed} = Store.fetch_token(context.store, issuer, issuer <> "/mcp")
+      assert refreshed["access_token"] =~ "at-"
+      refute refreshed["access_token"] == first["access_token"]
     end
 
     test "whose refresh is refused is forgotten, so it is not retried forever", context do
@@ -333,19 +244,7 @@ defmodule Lemieux.MCP.AuthTest do
           | "refresh_token" => "rt-gone"
         })
 
-      third =
-        start_supervised!(
-          {Client,
-           server: "third",
-           transport:
-             {HTTP,
-              %{
-                url: "http://127.0.0.1:#{context.port}/mcp",
-                auth: auth(context, redirect: nil)
-              }},
-           timeout: :timer.seconds(10)},
-          id: {:oauth_third, context.port}
-        )
+      third = client(context, "third", auth(context, redirect: nil))
 
       assert {:error, reason} = Client.list_tools(third)
       assert reason =~ "cannot open a browser"
@@ -357,7 +256,7 @@ defmodule Lemieux.MCP.AuthTest do
   end
 
   describe "a scope the first authorization did not ask for" do
-    test "is a step up, and the second request asks for the union of both", context do
+    test "step-up requests both scopes and refreshing preserves them", context do
       client = start(context, "oauth")
 
       assert {:ok, _tools} = Client.list_tools(client)
@@ -372,19 +271,8 @@ defmodule Lemieux.MCP.AuthTest do
       # Not just "write": asking for only the challenged scope would give up
       # the read access the session already had.
       assert Enum.sort(scope(second)) == ["read", "write"]
-    end
 
-    test "refreshing a stepped-up token preserves accumulated requested_scopes", context do
-      client = start(context, "oauth")
       issuer = "http://127.0.0.1:#{context.port}"
-
-      assert {:ok, _tools} = Client.list_tools(client)
-      assert_received {:visited, _initial}
-
-      assert {:ok, %Result{model_text: "you may write"}} =
-               Client.call_tool(client, "privileged", %{})
-
-      assert_received {:visited, _step_up}
       assert {:ok, stepped} = Store.fetch_token(context.store, issuer, issuer <> "/mcp")
       assert Enum.sort(stepped["requested_scopes"]) == ["read", "write"]
 
@@ -401,6 +289,7 @@ defmodule Lemieux.MCP.AuthTest do
 
       refute_received {:visited, _reauthorized}
       assert {:ok, refreshed} = Store.fetch_token(context.store, issuer, issuer <> "/mcp")
+      assert refreshed["access_token"] =~ "at-"
       refute refreshed["access_token"] == stepped["access_token"]
       assert Enum.sort(refreshed["requested_scopes"]) == ["read", "write"]
     end
@@ -414,6 +303,43 @@ defmodule Lemieux.MCP.AuthTest do
       assert reason =~ "cannot open a browser"
       assert reason =~ "credentials.json"
     end
+  end
+
+  defp consent_session(context, redirect, opts \\ []) do
+    serve("oauth", context.port)
+
+    {:ok, session} =
+      Lemieux.start_session(
+        [
+          supervisor: context.runtime,
+          provider: Scripted.new([]),
+          model: "test:model",
+          tools: [],
+          store: JSONL.new(context.tmp_dir),
+          mcp_auth: auth(context, redirect: redirect)
+        ] ++ opts
+      )
+
+    session
+  end
+
+  defp waiting_redirect(tag) do
+    test = self()
+    visit = browser()
+
+    fn url, uri ->
+      send(test, {tag, self()})
+
+      receive do
+        :continue -> visit.(url, uri)
+      end
+    end
+  end
+
+  defp interactive_add(session, context) do
+    Task.async(fn ->
+      Session.add_mcp_servers(session, [http_config(context)], interactive_auth: true)
+    end)
   end
 
   describe "while nobody is at a browser yet" do
@@ -473,41 +399,20 @@ defmodule Lemieux.MCP.AuthTest do
     end
 
     test "explicit add signs in continuously while session reads stay responsive", context do
-      serve("oauth", context.port)
-      test = self()
-      visit = browser()
-
-      redirect = fn url, uri ->
-        send(test, {:signing_in, self()})
-
-        receive do
-          :continue -> visit.(url, uri)
-        end
-      end
-
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: Scripted.new([]),
-          model: "test:model",
-          tools: [],
-          store: JSONL.new(context.tmp_dir),
-          mcp_auth: auth(context, redirect: redirect),
+      session =
+        consent_session(context, waiting_redirect(:signing_in),
           mcp_connect_opts: [interactive_auth: false]
         )
 
       capture_log(fn ->
         task =
-          Task.async(fn ->
-            Session.add_mcp_servers(session, [http_config(context)], interactive_auth: true)
-          end)
+          interactive_add(session, context)
 
         assert_receive {:signing_in, client}
         assert Session.info(session).mcp |> Enum.any?(&(&1.status == :connecting))
         send(client, :continue)
         assert Task.await(task) == :ok
-        assert [%{tool_count: count, error: nil}] = Session.mcp_status(session)
-        assert count > 0
+        assert [%{tool_count: 3, error: nil}] = Session.mcp_status(session)
         assert :ok = Session.reconnect_mcp(session, "fixture")
         refute_receive {:signing_in, _}, 50
         assert Process.alive?(session)
@@ -515,60 +420,38 @@ defmodule Lemieux.MCP.AuthTest do
     end
 
     test "cancelled add leaves the session usable and retry reuses its descriptor", context do
-      serve("oauth", context.port)
+      test = self()
 
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: Scripted.new([]),
-          model: "test:model",
-          tools: [],
-          store: JSONL.new(context.tmp_dir),
-          mcp_auth: auth(context, redirect: fn _, _ -> {:error, "authorization cancelled"} end),
-          mcp_connect_opts: [interactive_auth: false]
-        )
+      redirect = fn _, _ ->
+        send(test, {:cancelled, self()})
+        {:error, "authorization cancelled"}
+      end
+
+      session = consent_session(context, redirect, mcp_connect_opts: [interactive_auth: false])
 
       capture_log(fn ->
         assert :ok =
                  Session.add_mcp_servers(session, [http_config(context)], interactive_auth: true)
 
+        assert_received {:cancelled, first}
         assert [%{name: "fixture", error: error}] = Session.mcp_status(session)
         assert error =~ "cancelled"
         assert Process.alive?(session)
         assert :ok = Session.reconnect_mcp(session, "fixture")
-        assert [%{name: "fixture"}] = Session.mcp_status(session)
+        assert_receive {:cancelled, retry}
+        refute retry == first
+        assert [%{name: "fixture", error: retried}] = Session.mcp_status(session)
+        assert retried =~ "cancelled"
       end)
     end
 
     test "a close notification arriving before discovery settles cannot become connected",
          context do
-      serve("oauth", context.port)
-      test = self()
-      visit = browser()
-
-      redirect = fn url, uri ->
-        send(test, {:consent_client, self()})
-
-        receive do
-          :continue -> visit.(url, uri)
-        end
-      end
-
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: Scripted.new([]),
-          model: "test:model",
-          tools: [],
-          store: JSONL.new(context.tmp_dir),
-          mcp_auth: auth(context, redirect: redirect)
-        )
+      session = consent_session(context, waiting_redirect(:consent_client))
 
       capture_log(fn ->
         task =
-          Task.async(fn ->
-            Session.add_mcp_servers(session, [http_config(context)], interactive_auth: true)
-          end)
+          interactive_add(session, context)
 
         assert_receive {:consent_client, client}
         send(session, {:mcp_connection_closed, %{server: "fixture", client: client}})
@@ -585,33 +468,12 @@ defmodule Lemieux.MCP.AuthTest do
     end
 
     test "cancelling a completed but unsettled connection closes its client", context do
-      serve("oauth", context.port)
       test = self()
-      visit = browser()
-
-      redirect = fn url, uri ->
-        send(test, {:pending_client, self()})
-
-        receive do
-          :continue -> visit.(url, uri)
-        end
-      end
-
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: Scripted.new([]),
-          model: "test:model",
-          tools: [],
-          store: JSONL.new(context.tmp_dir),
-          mcp_auth: auth(context, redirect: redirect)
-        )
+      session = consent_session(context, waiting_redirect(:pending_client))
 
       capture_log(fn ->
         adding =
-          Task.async(fn ->
-            Session.add_mcp_servers(session, [http_config(context)], interactive_auth: true)
-          end)
+          interactive_add(session, context)
 
         assert_receive {:pending_client, client}
         [{_ref, {_name, connector}}] = Map.to_list(:sys.get_state(session).mcp_pending)
@@ -646,7 +508,6 @@ defmodule Lemieux.MCP.AuthTest do
     end
 
     test "removing a server during consent closes the pending client", context do
-      serve("oauth", context.port)
       test = self()
 
       redirect = fn _url, _uri ->
@@ -657,21 +518,11 @@ defmodule Lemieux.MCP.AuthTest do
         end
       end
 
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: Scripted.new([]),
-          model: "test:model",
-          tools: [],
-          store: JSONL.new(context.tmp_dir),
-          mcp_auth: auth(context, redirect: redirect)
-        )
+      session = consent_session(context, redirect)
 
       capture_log(fn ->
         task =
-          Task.async(fn ->
-            Session.add_mcp_servers(session, [http_config(context)], interactive_auth: true)
-          end)
+          interactive_add(session, context)
 
         assert_receive {:waiting_for_consent, client}
         ref = Process.monitor(client)
@@ -717,26 +568,18 @@ defmodule Lemieux.MCP.AuthTest do
     end
 
     test "background session discovery remains needs-auth without opening a browser", context do
-      serve("oauth", context.port)
       test = self()
 
       capture_log(fn ->
-        {:ok, session} =
-          Lemieux.start_session(
-            supervisor: context.runtime,
-            provider: Scripted.new([]),
-            model: "test:model",
-            tools: [],
-            store: JSONL.new(context.tmp_dir),
+        redirect = fn _, _ ->
+          send(test, :unexpected_browser)
+          {:error, "no"}
+        end
+
+        session =
+          consent_session(context, redirect,
             mcp_servers: [http_config(context)],
-            mcp_connect_opts: [interactive_auth: false],
-            mcp_auth:
-              auth(context,
-                redirect: fn _, _ ->
-                  send(test, :unexpected_browser)
-                  {:error, "no"}
-                end
-              )
+            mcp_connect_opts: [interactive_auth: false]
           )
 
         assert [%{tool_count: 0}] = Session.mcp_status(session, :infinity)
@@ -833,7 +676,7 @@ defmodule Lemieux.MCP.AuthTest do
   end
 
   describe "a token" do
-    test "never reaches the model, in a request or a transcript or an error", context do
+    test "stays out of the model requests and stored transcript", context do
       %{runtime: runtime, store: store} = SessionFixtures.runtime(context.tmp_dir)
 
       serve("oauth", context.port)
@@ -865,8 +708,8 @@ defmodule Lemieux.MCP.AuthTest do
           ]
         )
 
-      :ok = Session.prompt(session, "use the tool")
-      assert_receive {:lemieux, _id, {:finished, :stop}}, 10_000
+      SessionFixtures.begin_turn(session, "use the tool")
+      SessionFixtures.await_stop(session)
 
       issuer = "http://127.0.0.1:#{context.port}"
       assert {:ok, token} = Store.fetch_token(context.store, issuer, issuer <> "/mcp")
@@ -878,8 +721,8 @@ defmodule Lemieux.MCP.AuthTest do
       assert {:ok, entries} = Lemieux.Store.read(store, Session.id(session))
       assert Enum.any?(entries, &(&1.type == :tool_result)), "the tool never ran"
 
-      refute inspect(entries) =~ secret
-      refute inspect(Scripted.requests(provider)) =~ secret
+      refute :erlang.term_to_binary(entries) =~ secret
+      refute :erlang.term_to_binary(Scripted.requests(provider)) =~ secret
     end
   end
 

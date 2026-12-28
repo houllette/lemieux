@@ -30,17 +30,31 @@ defmodule Lemieux.MCP.TransportsTest do
     def configure(_config, _opts), do: {:error, "a scripted MCP server needs answers_as"}
 
     @impl Lemieux.MCP.Transport
-    def connect(config), do: {:ok, Map.put(config, :seen, [])}
+    def connect(config), do: {:ok, config}
 
     @impl Lemieux.MCP.Transport
-    def call(state, %{"id" => id, "method" => method}, _timeout) do
-      {:ok, %{"jsonrpc" => "2.0", "id" => id, "result" => result(method, state)},
-       %{state | seen: [method | state.seen]}}
+    def call(state, %{"id" => id, "method" => method} = request, _timeout) do
+      result = result(method, state, request["params"])
+      {:ok, %{"jsonrpc" => "2.0", "id" => id, "result" => result}, state}
     end
 
-    defp result("server/discover", _state), do: %{"supportedVersions" => ["2026-07-28"]}
+    defp result("server/discover", _state, _params), do: %{"supportedVersions" => ["2026-07-28"]}
 
-    defp result("tools/list", state) do
+    defp result("tools/list", %{pages: pages}, params) do
+      page = String.to_integer(Map.get(params, "cursor", "1"))
+
+      tool = %{
+        "name" => "tool_#{page}",
+        "description" => "Page #{page}",
+        "inputSchema" => %{"type" => "object", "properties" => %{}}
+      }
+
+      if page < pages,
+        do: %{"tools" => [tool], "nextCursor" => Integer.to_string(page + 1)},
+        else: %{"tools" => [tool]}
+    end
+
+    defp result("tools/list", state, _params) do
       %{
         "tools" => [
           %{
@@ -142,71 +156,19 @@ defmodule Lemieux.MCP.TransportsTest do
   end
 
   describe "paginated listings" do
-    defmodule PagedTransport do
-      @moduledoc false
-      @behaviour Lemieux.MCP.Transport
-
-      @impl Lemieux.MCP.Transport
-      def configure(config, _opts), do: {:ok, %{pages: Map.fetch!(config, "pages")}}
-
-      @impl Lemieux.MCP.Transport
-      def connect(config), do: {:ok, config}
-
-      @impl Lemieux.MCP.Transport
-      def call(state, %{"id" => id, "method" => "server/discover"}, _timeout) do
-        response = %{
-          "jsonrpc" => "2.0",
-          "id" => id,
-          "result" => %{"supportedVersions" => ["2026-07-28"]}
-        }
-
-        {:ok, response, state}
-      end
-
-      def call(state, %{"id" => id, "method" => "tools/list", "params" => params}, _timeout) do
-        page =
-          case Map.get(params, "cursor") do
-            nil -> 1
-            cursor -> String.to_integer(cursor)
-          end
-
-        tool = %{
-          "name" => "tool_#{page}",
-          "description" => "Page #{page}",
-          "inputSchema" => %{"type" => "object", "properties" => %{}}
-        }
-
-        result =
-          if page < state.pages,
-            do: %{"tools" => [tool], "nextCursor" => Integer.to_string(page + 1)},
-            else: %{"tools" => [tool]}
-
-        {:ok, %{"jsonrpc" => "2.0", "id" => id, "result" => result}, state}
-      end
-
-      @impl Lemieux.MCP.Transport
-      def notify(state, _notification), do: {:ok, state}
-
-      @impl Lemieux.MCP.Transport
-      def prepare_tools(state, tools), do: {tools, state}
-
-      @impl Lemieux.MCP.Transport
-      def close(_state), do: :ok
-    end
-
     test "preserves multi-page order and stops at the 100-page pagination cap" do
       bounded =
         start_supervised!(
-          {Client, server: "bounded", transport: {PagedTransport, %{pages: 3}}},
+          {Client, server: "bounded", transport: {Scripted, %{pages: 100}}},
           id: :paged_bounded
         )
 
       assert {:ok, tools} = Client.list_tools(bounded)
-      assert Enum.map(tools, & &1.name) == ["tool_1", "tool_2", "tool_3"]
+      assert Enum.map(tools, & &1.name) == Enum.map(1..100, &"tool_#{&1}")
 
       unbounded =
         start_supervised!(
-          {Client, server: "unbounded", transport: {PagedTransport, %{pages: 105}}},
+          {Client, server: "unbounded", transport: {Scripted, %{pages: 101}}},
           id: :paged_unbounded
         )
 

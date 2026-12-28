@@ -31,6 +31,13 @@ defmodule Lemieux.MCP.Auth.RegistrationTest do
     )
   end
 
+  defp both_methods do
+    metadata(%{
+      "client_id_metadata_document_supported" => true,
+      "registration_endpoint" => "https://mcp.example.com/register"
+    })
+  end
+
   defp opts(context, extra) do
     Keyword.merge(
       [
@@ -51,11 +58,7 @@ defmodule Lemieux.MCP.Auth.RegistrationTest do
           client_id_metadata_url: "https://lemieux.example/client.json"
         )
 
-      metadata =
-        metadata(%{
-          "client_id_metadata_document_supported" => true,
-          "registration_endpoint" => "https://mcp.example.com/register"
-        })
+      metadata = both_methods()
 
       assert {:ok, client} = Registration.resolve(metadata, opts)
       assert client["client_id"] == "hand-registered"
@@ -64,11 +67,7 @@ defmodule Lemieux.MCP.Auth.RegistrationTest do
     test "CIMD is used when the server advertises it", context do
       opts = opts(context, client_id_metadata_url: "https://lemieux.example/client.json")
 
-      metadata =
-        metadata(%{
-          "client_id_metadata_document_supported" => true,
-          "registration_endpoint" => "https://mcp.example.com/register"
-        })
+      metadata = both_methods()
 
       assert {:ok, client} = Registration.resolve(metadata, opts)
       assert client["client_id"] == "https://lemieux.example/client.json"
@@ -104,11 +103,7 @@ defmodule Lemieux.MCP.Auth.RegistrationTest do
 
       opts = opts(context, client_id_metadata_url: nil, post: post)
 
-      metadata =
-        metadata(%{
-          "client_id_metadata_document_supported" => true,
-          "registration_endpoint" => "https://mcp.example.com/register"
-        })
+      metadata = both_methods()
 
       assert {:ok, %{"client_id" => "dcr-1"}} = Registration.resolve(metadata, opts)
     end

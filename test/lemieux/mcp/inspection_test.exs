@@ -1,11 +1,12 @@
 defmodule Lemieux.MCP.InspectionTest do
   use ExUnit.Case, async: true
   import ExUnit.CaptureLog
-  alias Lemieux.MCP.Client
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias LemieuxTest.CommandGate
+  alias LemieuxTest.MCPFixture
+  alias LemieuxTest.SessionFixtures
+
   @moduletag :tmp_dir
 
   defmodule Catalog do
@@ -53,28 +54,28 @@ defmodule Lemieux.MCP.InspectionTest do
     def close(_state), do: :ok
   end
 
-  test "inspection surfaces a live stdio request while the session remains responsive", %{
-    tmp_dir: dir
-  } do
-    runtime = :"mcp_pending_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+  setup {SessionFixtures, :runtime}
+
+  defp stdio_session(context, mode, subscriber) do
     fixture = Path.expand("../../fixtures/mcp_server.py", __DIR__)
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: Scripted.new([]),
-        model: "test:model",
+    {session, _provider} =
+      SessionFixtures.start_session(context, [],
         tools: [],
-        store: JSONL.new(dir),
-        mcp_servers: [%{"name" => "stdio", "command" => "python3", "args" => [fixture, "duplex"]}]
+        subscriber: subscriber,
+        mcp_servers: [%{"name" => "stdio", "command" => "python3", "args" => [fixture, mode]}]
       )
+
+    session
+  end
+
+  test "inspection surfaces a live stdio request while the session remains responsive", context do
+    session = stdio_session(context, "duplex", nil)
 
     assert [%{name: "stdio"}] = Session.mcp_status(session, :infinity)
     [%{client: client}] = Session.mcp_clients(session)
     gate = CommandGate.new()
-    {:ok, port} = :inet.port(gate.listener)
-    task = Task.async(fn -> Client.call_tool(client, "slow", %{"control_port" => port}) end)
+    task = Task.async(fn -> MCPFixture.held_call(client, gate) end)
     socket = CommandGate.ready(gate)
 
     assert {:ok, %{stdio: %{pending_count: 1, pending: [pending]}}} =
@@ -89,58 +90,45 @@ defmodule Lemieux.MCP.InspectionTest do
              Session.inspect_mcp(session, "stdio")
   end
 
-  test "transport closure is visible without discarding cached tool details", %{tmp_dir: dir} do
-    rt = :"mcp_closed_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: rt})
-    fixture = Path.expand("../../fixtures/mcp_server.py", __DIR__)
-
+  test "transport closure is visible without discarding cached tool details", context do
     capture_log(fn ->
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: rt,
-          provider: Scripted.new([]),
-          model: "test:model",
-          tools: [],
-          store: JSONL.new(dir),
-          subscriber: self(),
-          mcp_servers: [
-            %{"name" => "stdio", "command" => "python3", "args" => [fixture, "modern"]}
-          ]
-        )
+      session = stdio_session(context, "modern", self())
 
       Session.mcp_status(session, :infinity)
       [%{client: client}] = Session.mcp_clients(session)
+      assert {:ok, %{tools: available}} = Session.inspect_mcp(session, "stdio")
+
+      assert Enum.find(available, &(&1.name == "echo")).input_schema["properties"]["text"]["type"] ==
+               "string"
+
       transport = :sys.get_state(client).transport
       capture = transport.diagnostics
       Port.close(transport.port)
       assert_receive {:lemieux, _, {:mcp_server, %{name: "stdio", status: :failed}}}
 
-      assert {:ok, %{server: %{status: :failed, tool_count: 0}, tools: [tool | _]}} =
+      assert {:ok, %{server: %{status: :failed, tool_count: 0}, tools: cached}} =
                Session.inspect_mcp(session, "stdio")
 
-      refute tool.enabled?
-      assert tool.reason == "server is failed"
-      assert map_size(tool.input_schema) > 0
+      assert Map.new(cached, &{&1.name, &1.input_schema}) ==
+               Map.new(available, &{&1.name, &1.input_schema})
+
+      for tool <- cached do
+        assert tool.enabled? == false
+        assert tool.reason == "server is failed"
+      end
+
       assert [] = Session.catalog(session)
       refute Process.alive?(capture)
     end)
   end
 
-  test "inspection isolates servers, names tools exactly and includes disabled schemas", %{
-    tmp_dir: dir
-  } do
-    rt = :"mcp_inspect_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: rt})
-    provider = Scripted.new([])
-
+  test "inspection isolates servers, names tools exactly and includes disabled schemas",
+       context do
     capture_log(fn ->
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: rt,
-          provider: provider,
-          model: "test:model",
+      {session, provider} =
+        SessionFixtures.start_session(context, [],
           tools: [],
-          store: JSONL.new(dir),
+          subscriber: nil,
           mcp_servers:
             for(name <- ["one", "two", "empty"], do: %{"name" => name, "transport" => "catalog"}),
           mcp_transports: %{"catalog" => Catalog}
@@ -158,8 +146,11 @@ defmodule Lemieux.MCP.InspectionTest do
       assert tool.enabled?
       assert {:ok, [_]} = Session.disable_tools(session, [tool.model_name])
 
-      assert {:ok, %{tools: [%{enabled?: false, reason: "disabled for this session"}]}} =
+      assert {:ok, %{tools: [%{enabled?: false, reason: "disabled for this session"} = disabled]}} =
                Session.inspect_mcp(session, "one")
+
+      assert disabled.name == tool.name
+      assert disabled.input_schema == tool.input_schema
 
       assert {:ok, %{tools: [], server: %{status: :connected}}} =
                Session.inspect_mcp(session, "empty")

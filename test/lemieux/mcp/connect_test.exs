@@ -14,33 +14,9 @@ defmodule Lemieux.MCP.ConnectTest do
   alias Lemieux.MCP.RemoteTool
   alias Lemieux.MCP.Transport.Stdio
   alias Lemieux.Tool.Result
+  alias LemieuxTest.SerialMCP
 
   @fixture Path.expand("../../fixtures/mcp_server.py", __DIR__)
-
-  defmodule Serial do
-    @moduledoc false
-    @behaviour Lemieux.MCP.Transport
-
-    @impl true
-    def configure(_config, _opts), do: {:ok, %{}}
-    @impl true
-    def connect(config), do: {:ok, config}
-    @impl true
-    def call(state, %{"id" => id, "method" => "server/discover"}, _timeout),
-      do: {:ok, %{"id" => id, "result" => %{"supportedVersions" => ["2026-07-28"]}}, state}
-
-    def call(state, %{"id" => id, "method" => "tools/list"}, _timeout) do
-      tools = [%{"name" => "t", "inputSchema" => %{"type" => "object"}}]
-      {:ok, %{"id" => id, "result" => %{"tools" => tools}}, state}
-    end
-
-    @impl true
-    def notify(state, _message), do: {:ok, state}
-    @impl true
-    def prepare_tools(state, tools), do: {tools, state}
-    @impl true
-    def close(_state), do: :ok
-  end
 
   setup do
     runtime = LemieuxTest.SessionFixtures.new_runtime()
@@ -208,7 +184,7 @@ defmodule Lemieux.MCP.ConnectTest do
     assert {:ok, %{client: client}} =
              MCP.connect_server(%{"name" => "s", "transport" => "serial"},
                supervisor: rt,
-               transports: %{"serial" => Serial}
+               transports: %{"serial" => SerialMCP}
              )
 
     assert Client.info(client).mode == :serial

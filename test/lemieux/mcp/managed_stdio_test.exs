@@ -97,7 +97,7 @@ defmodule Lemieux.MCP.ManagedStdioTest do
   end
 
   test "startup failures are typed and do not export command or arguments", %{tmp_dir: dir} do
-    assert {:error, _} =
+    assert {:error, :managed_stdio_launch_failed} =
              ManagedStdio.launch("secret-nonexistent-server", ["secret-token"], %{}, dir,
                observer: self()
              )
@@ -108,12 +108,11 @@ defmodule Lemieux.MCP.ManagedStdioTest do
 
   test "native handshake uses managed pipes and framing without another protocol", %{tmp_dir: dir} do
     fixture = Path.expand("../../fixtures/mcp_server.py", __DIR__)
-    launcher = fn command, args, env, cwd -> ManagedStdio.launch(command, args, env, cwd) end
 
     assert {:ok, config} =
              Stdio.configure(%{"command" => "python3", "args" => [fixture, "modern"]},
                cwd: dir,
-               stdio_launcher: launcher
+               stdio_launcher: &ManagedStdio.launch/4
              )
 
     assert {:ok, state} = Stdio.connect(config)
@@ -131,12 +130,11 @@ defmodule Lemieux.MCP.ManagedStdioTest do
 
   test "a cancelled request leaves the managed multiplexed server usable", %{tmp_dir: dir} do
     fixture = Path.expand("../../fixtures/mcp_server.py", __DIR__)
-    launcher = fn command, args, env, cwd -> ManagedStdio.launch(command, args, env, cwd) end
 
     {:ok, config} =
       Stdio.configure(%{"command" => "python3", "args" => [fixture, "duplex"]},
         cwd: dir,
-        stdio_launcher: launcher
+        stdio_launcher: &ManagedStdio.launch/4
       )
 
     client =
