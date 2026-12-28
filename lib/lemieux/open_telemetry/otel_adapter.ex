@@ -14,26 +14,21 @@ defmodule Lemieux.OpenTelemetry.OTelAdapter do
 
   @impl true
   def available? do
-    Enum.all?(
-      [
-        {:opentelemetry, :get_tracer, 3},
-        {:otel_ctx, :new, 0},
-        {:otel_ctx, :get_current, 0},
-        {:otel_ctx, :attach, 1},
-        {:otel_ctx, :detach, 1},
-        {:otel_tracer, :current_span_ctx, 0},
-        {:otel_tracer, :set_current_span, 2},
-        {:otel_tracer, :start_span, 4},
-        {:otel_span, :is_valid, 1},
-        {:otel_span, :set_attributes, 2},
-        {:otel_span, :add_event, 3},
-        {:otel_span, :set_status, 2},
-        {:otel_span, :end_span, 1}
-      ],
-      fn {module, function, arity} ->
-        Code.ensure_loaded?(module) and function_exported?(module, function, arity)
-      end
-    )
+    exports_all?([
+      {:opentelemetry, :get_tracer, 3},
+      {:otel_ctx, :new, 0},
+      {:otel_ctx, :get_current, 0},
+      {:otel_ctx, :attach, 1},
+      {:otel_ctx, :detach, 1},
+      {:otel_tracer, :current_span_ctx, 0},
+      {:otel_tracer, :set_current_span, 2},
+      {:otel_tracer, :start_span, 4},
+      {:otel_span, :is_valid, 1},
+      {:otel_span, :set_attributes, 2},
+      {:otel_span, :add_event, 3},
+      {:otel_span, :set_status, 2},
+      {:otel_span, :end_span, 1}
+    ])
   end
 
   @impl true
@@ -115,15 +110,16 @@ defmodule Lemieux.OpenTelemetry.OTelAdapter do
   defp parent_context(nil), do: call(:otel_ctx, :new, [])
 
   defp propagation_available? do
-    Enum.all?(
-      [
-        {:opentelemetry, :get_text_map_injector, 0},
-        {:otel_propagator_text_map, :inject, 3}
-      ],
-      fn {module, function, arity} ->
-        Code.ensure_loaded?(module) and function_exported?(module, function, arity)
-      end
-    )
+    exports_all?([
+      {:opentelemetry, :get_text_map_injector, 0},
+      {:otel_propagator_text_map, :inject, 3}
+    ])
+  end
+
+  defp exports_all?(functions) do
+    Enum.all?(functions, fn {module, function, arity} ->
+      Code.ensure_loaded?(module) and function_exported?(module, function, arity)
+    end)
   end
 
   defp tracer do

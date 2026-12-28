@@ -137,13 +137,7 @@ defmodule Lemieux.OpenTelemetry do
   def bind_prompt_parent(_session_id, []), do: :ok
 
   def bind_prompt_parent(session_id, contexts) when is_binary(session_id) and is_list(contexts) do
-    ensure_span_table()
-
-    Enum.each(contexts, fn {handler_id, context} ->
-      put_record(handler_id, :parent, session_id, borrowed(context, session_id))
-    end)
-
-    :ok
+    bind_context(contexts, :parent, session_id)
   end
 
   @doc false
@@ -156,34 +150,32 @@ defmodule Lemieux.OpenTelemetry do
 
   def bind_document_parent(session_id, request_id, contexts)
       when is_binary(session_id) and is_binary(request_id) and is_list(contexts) do
-    ensure_span_table()
+    bind_context(contexts, :document, {session_id, request_id})
+  end
 
+  defp bind_context(contexts, scope, key) do
     Enum.each(contexts, fn {handler_id, context} ->
-      put_record(handler_id, :document, {session_id, request_id}, borrowed(context, session_id))
+      put_record(handler_id, scope, key, borrowed(context))
     end)
-
-    :ok
   end
 
   @doc false
   @spec drop_document(session_id :: String.t(), request_id :: String.t()) :: :ok
   def drop_document(session_id, request_id)
       when is_binary(session_id) and is_binary(request_id) do
-    if table_exists?(@span_table) do
-      Enum.each(configs(), fn {handler_id, _config} ->
-        :ets.delete(@span_table, record_key(handler_id, :document, {session_id, request_id}))
-      end)
-    end
-
-    :ok
+    drop_context(:document, {session_id, request_id})
   end
 
   @doc false
   @spec drop_prompt_parent(session_id :: String.t()) :: :ok
   def drop_prompt_parent(session_id) when is_binary(session_id) do
+    drop_context(:parent, session_id)
+  end
+
+  defp drop_context(scope, key) do
     if table_exists?(@span_table) do
       Enum.each(configs(), fn {handler_id, _config} ->
-        :ets.delete(@span_table, record_key(handler_id, :parent, session_id))
+        :ets.delete(@span_table, record_key(handler_id, scope, key))
       end)
     end
 
@@ -273,27 +265,30 @@ defmodule Lemieux.OpenTelemetry do
   end
 
   defp do_handle_event([:lemieux, :session, :cancel], _measurements, metadata, config) do
-    add_to_record(config, :prompt, metadata[:session_id], "lemieux.session.cancel", %{
+    record = lookup_record(config, :prompt, metadata[:session_id])
+
+    add_event(record, config, "lemieux.session.cancel", %{
       "lemieux.stop_reason" => string(metadata[:stop_reason])
     })
   end
 
-  defp do_handle_event([:lemieux, :turn, :start], _measurements, metadata, config) do
+  defp do_handle_event([:lemieux, scope, :start], _measurements, metadata, config)
+       when scope in [:turn, :compaction] do
     start_child_record(
       config,
-      :turn,
+      scope,
       {metadata[:session_id], metadata[:request_id]},
-      "lemieux turn",
-      turn_attributes(metadata),
-      prompt_reference(config, metadata[:session_id]),
-      metadata[:session_id]
+      "lemieux #{scope}",
+      operation_attributes(metadata, scope),
+      prompt_reference(config, metadata[:session_id])
     )
   end
 
-  defp do_handle_event([:lemieux, :turn, :stop], measurements, metadata, config) do
+  defp do_handle_event([:lemieux, scope, :stop], measurements, metadata, config)
+       when scope in [:turn, :compaction] do
     finish_record(
       config,
-      :turn,
+      scope,
       {metadata[:session_id], metadata[:request_id]},
       measurements,
       metadata
@@ -313,9 +308,8 @@ defmodule Lemieux.OpenTelemetry do
       :provider_wait,
       {metadata[:session_id], metadata[:request_id]},
       "lemieux provider wait",
-      provider_wait_attributes(metadata),
-      parent,
-      metadata[:session_id]
+      operation_attributes(metadata, :provider_wait),
+      parent
     )
   end
 
@@ -344,8 +338,7 @@ defmodule Lemieux.OpenTelemetry do
       {metadata[:session_id], metadata[:call_id]},
       "execute_tool #{tool}",
       tool_attributes(metadata, tool),
-      prompt_reference(config, metadata[:session_id]),
-      metadata[:session_id]
+      prompt_reference(config, metadata[:session_id])
     )
   end
 
@@ -354,28 +347,6 @@ defmodule Lemieux.OpenTelemetry do
       config,
       :tool,
       {metadata[:session_id], metadata[:call_id]},
-      measurements,
-      metadata
-    )
-  end
-
-  defp do_handle_event([:lemieux, :compaction, :start], _measurements, metadata, config) do
-    start_child_record(
-      config,
-      :compaction,
-      {metadata[:session_id], metadata[:request_id]},
-      "lemieux compaction",
-      compaction_attributes(metadata),
-      prompt_reference(config, metadata[:session_id]),
-      metadata[:session_id]
-    )
-  end
-
-  defp do_handle_event([:lemieux, :compaction, :stop], measurements, metadata, config) do
-    finish_record(
-      config,
-      :compaction,
-      {metadata[:session_id], metadata[:request_id]},
       measurements,
       metadata
     )
@@ -488,23 +459,20 @@ defmodule Lemieux.OpenTelemetry do
             config
           )
 
-        owned(reference, metadata[:session_id])
+        owned(reference)
 
       {parent, _require_parent?, false} ->
-        borrow_or_ignore(parent, metadata[:session_id])
+        if is_nil(parent), do: ignored(), else: borrowed(parent)
     end
   end
 
-  defp borrow_or_ignore(nil, _session_id), do: ignored()
-  defp borrow_or_ignore(parent, session_id), do: borrowed(parent, session_id)
-
-  defp start_child_record(config, scope, key, name, attributes, parent, session_id) do
+  defp start_child_record(config, scope, key, name, attributes, parent) do
     record =
       if parent_required_but_missing?(config, parent) do
         ignored()
       else
         reference = adapter(config).start_span(name, :internal, attributes, parent, config)
-        owned(reference, session_id)
+        owned(reference)
       end
 
     put_record(config, scope, key, record)
@@ -528,24 +496,14 @@ defmodule Lemieux.OpenTelemetry do
   end
 
   defp add_to_operation(config, metadata, name, attributes) do
-    case operation_record(config, metadata) do
-      %{ignored?: false, reference: reference} ->
-        adapter(config).add_event(reference, name, compact(attributes), config)
-
-      _missing_or_ignored ->
-        :ok
-    end
+    add_event(operation_record(config, metadata), config, name, attributes)
   end
 
-  defp add_to_record(config, scope, key, name, attributes) do
-    case lookup_record(config, scope, key) do
-      %{ignored?: false, reference: reference} ->
-        adapter(config).add_event(reference, name, compact(attributes), config)
-
-      _missing_or_ignored ->
-        :ok
-    end
+  defp add_event(%{ignored?: false, reference: reference}, config, name, attributes) do
+    adapter(config).add_event(reference, name, compact(attributes), config)
   end
+
+  defp add_event(_missing_or_ignored, _config, _name, _attributes), do: :ok
 
   defp operation_reference(config, metadata) do
     config |> operation_record(metadata) |> record_reference()
@@ -595,13 +553,14 @@ defmodule Lemieux.OpenTelemetry do
     |> compact()
   end
 
-  defp turn_attributes(metadata) do
+  defp operation_attributes(metadata, scope) do
     metadata
     |> common_attributes()
     |> Map.merge(%{
       "ixway.span.kind" => "custom",
-      "lemieux.operation.name" => "turn",
-      "lemieux.request.id" => metadata[:request_id]
+      "lemieux.operation.name" => Atom.to_string(scope),
+      "lemieux.request.id" => metadata[:request_id],
+      "lemieux.compaction.kind" => if(scope == :compaction, do: string(metadata[:kind]))
     })
     |> compact()
   end
@@ -616,29 +575,6 @@ defmodule Lemieux.OpenTelemetry do
       "ixway.span.kind" => "tool",
       "ixway.definition.name" => tool,
       "lemieux.operation.name" => "tool"
-    })
-    |> compact()
-  end
-
-  defp compaction_attributes(metadata) do
-    metadata
-    |> common_attributes()
-    |> Map.merge(%{
-      "ixway.span.kind" => "custom",
-      "lemieux.operation.name" => "compaction",
-      "lemieux.request.id" => metadata[:request_id],
-      "lemieux.compaction.kind" => string(metadata[:kind])
-    })
-    |> compact()
-  end
-
-  defp provider_wait_attributes(metadata) do
-    metadata
-    |> common_attributes()
-    |> Map.merge(%{
-      "ixway.span.kind" => "custom",
-      "lemieux.operation.name" => "provider_wait",
-      "lemieux.request.id" => metadata[:request_id]
     })
     |> compact()
   end
@@ -690,13 +626,13 @@ defmodule Lemieux.OpenTelemetry do
     Map.reject(attributes, fn {_key, value} -> is_nil(value) end)
   end
 
-  defp owned(reference, session_id),
-    do: %{reference: reference, owned?: true, ignored?: false, session_id: session_id}
+  defp owned(reference),
+    do: %{reference: reference, owned?: true, ignored?: false}
 
-  defp borrowed(reference, session_id),
-    do: %{reference: reference, owned?: false, ignored?: false, session_id: session_id}
+  defp borrowed(reference),
+    do: %{reference: reference, owned?: false, ignored?: false}
 
-  defp ignored, do: %{reference: nil, owned?: false, ignored?: true, session_id: nil}
+  defp ignored, do: %{reference: nil, owned?: false, ignored?: true}
 
   defp put_record(config, scope, key, record) when is_list(config) do
     put_record(Keyword.fetch!(config, :handler_id), scope, key, record)
@@ -721,10 +657,7 @@ defmodule Lemieux.OpenTelemetry do
     if table_exists?(@span_table) do
       record_key = record_key(handler_id, scope, key)
 
-      case :ets.lookup(@span_table, record_key) do
-        [{^record_key, record, _inserted_at}] -> record
-        [] -> nil
-      end
+      span_record(record_key, :ets.lookup(@span_table, record_key))
     end
   end
 
@@ -732,12 +665,12 @@ defmodule Lemieux.OpenTelemetry do
     if table_exists?(@span_table) do
       record_key = record_key(Keyword.fetch!(config, :handler_id), scope, key)
 
-      case :ets.take(@span_table, record_key) do
-        [{^record_key, record, _inserted_at}] -> record
-        [] -> nil
-      end
+      span_record(record_key, :ets.take(@span_table, record_key))
     end
   end
+
+  defp span_record(key, [{key, record, _inserted_at}]), do: record
+  defp span_record(_key, []), do: nil
 
   defp record_key(handler_id, scope, {session_id, sub_id}),
     do: {handler_id, session_id, scope, sub_id}
@@ -769,23 +702,21 @@ defmodule Lemieux.OpenTelemetry do
 
   defp put_propagated_headers(options, injector) do
     http_options = Keyword.get(options, :req_http_options, [])
-    existing_headers = http_option(http_options, :headers, []) |> header_list()
+    existing_headers = http_options |> http_headers() |> header_list()
     injected_headers = injector.([]) |> header_list()
     headers = merge_missing_headers(existing_headers, injected_headers)
-    Keyword.put(options, :req_http_options, put_http_option(http_options, :headers, headers))
+    Keyword.put(options, :req_http_options, put_headers(http_options, headers))
   end
 
-  defp http_option(options, key, default) when is_list(options),
-    do: Keyword.get(options, key, default)
+  defp http_headers(options) when is_list(options), do: Keyword.get(options, :headers)
+  defp http_headers(options) when is_map(options), do: Map.get(options, :headers)
+  defp http_headers(_options), do: nil
 
-  defp http_option(options, key, default) when is_map(options), do: Map.get(options, key, default)
-  defp http_option(_options, _key, default), do: default
+  defp put_headers(options, headers) when is_list(options),
+    do: Keyword.put(options, :headers, headers)
 
-  defp put_http_option(options, key, value) when is_list(options),
-    do: Keyword.put(options, key, value)
-
-  defp put_http_option(options, key, value) when is_map(options), do: Map.put(options, key, value)
-  defp put_http_option(_options, key, value), do: [{key, value}]
+  defp put_headers(options, headers) when is_map(options), do: Map.put(options, :headers, headers)
+  defp put_headers(_options, headers), do: [headers: headers]
 
   defp header_list(headers) when is_map(headers), do: Map.to_list(headers)
   defp header_list(headers) when is_list(headers), do: headers
@@ -832,10 +763,9 @@ defmodule Lemieux.OpenTelemetry do
     end)
   end
 
-  defp activate_record_context({handler_id, config}, session_id, :document, id) do
-    (lookup_record(handler_id, :document, {session_id, id}) ||
-       lookup_record(handler_id, :prompt, session_id) ||
-       lookup_record(handler_id, :parent, session_id))
+  defp activate_record_context({_handler_id, config}, session_id, :document, id) do
+    config
+    |> operation_record(%{kind: :document, session_id: session_id, request_id: id})
     |> activate_record(config)
   end
 
@@ -855,35 +785,29 @@ defmodule Lemieux.OpenTelemetry do
   defp activate_record(_missing_or_ignored, _config), do: []
 
   defp safe_current_context(config) do
-    adapter(config).current_context(config)
-  rescue
-    error ->
-      log_adapter_error(:current_context, error, __STACKTRACE__)
-      nil
+    try_adapter(:current_context, nil, fn -> adapter(config).current_context(config) end)
   end
 
   defp safe_activate_context(reference, config) do
-    {:ok, adapter(config).activate_context(reference, config)}
-  rescue
-    error ->
-      log_adapter_error(:activate_context, error, __STACKTRACE__)
-      :error
+    try_adapter(:activate_context, :error, fn ->
+      {:ok, adapter(config).activate_context(reference, config)}
+    end)
   end
 
   defp safe_detach_context(token, config) do
-    adapter(config).detach_context(token, config)
-  rescue
-    error ->
-      log_adapter_error(:detach_context, error, __STACKTRACE__)
-      :ok
+    try_adapter(:detach_context, :ok, fn -> adapter(config).detach_context(token, config) end)
   end
 
   defp safe_end_span(reference, config) do
-    adapter(config).end_span(reference, config)
+    try_adapter(:end_span, :ok, fn -> adapter(config).end_span(reference, config) end)
+  end
+
+  defp try_adapter(operation, fallback, fun) do
+    fun.()
   rescue
     error ->
-      log_adapter_error(:end_span, error, __STACKTRACE__)
-      :ok
+      log_adapter_error(operation, error, __STACKTRACE__)
+      fallback
   end
 
   defp log_adapter_error(operation, error, stacktrace) do
