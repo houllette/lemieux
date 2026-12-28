@@ -534,16 +534,8 @@ defmodule Lemieux.Ixway do
       |> Capacity.normalize()
       |> attach_disclosure(disclosure)
 
-    unless match?({:ok, _}, finished), do: drain_receipt(reference)
+    unless match?({:ok, _}, finished), do: Route.drain_receipt(reference)
     finished
-  end
-
-  defp drain_receipt(reference) do
-    receive do
-      {^reference, :receipt, _receipt} -> drain_receipt(reference)
-    after
-      0 -> :ok
-    end
   end
 
   @impl Lemieux.Provider.Route

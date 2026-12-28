@@ -801,8 +801,7 @@ defmodule Lemieux.Providers.ReqLLM do
   @spec decode_arguments(arguments :: term()) :: {:ok, map()} | {:error, term()}
   defdelegate decode_arguments(arguments), to: Streaming
 
-  # Provider errors stay typed. Formatting belongs at the subscriber or
-  # transcript presentation boundary; retaining the struct here is what lets
-  # the session honor retry-after and recognize a context-window overflow.
+  @doc "Formats a provider error for display."
+  @spec message(error :: term()) :: String.t()
   defdelegate message(error), to: ProviderError
 end

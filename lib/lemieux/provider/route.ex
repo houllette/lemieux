@@ -62,20 +62,19 @@ defmodule Lemieux.Provider.Route do
 
   ## The streaming hooks
 
-  Three optional callbacks bracket one streamed response. `c:observe_stream/3`
-  sees the `ReqLLM.StreamResponse` before it is consumed and may extend its
-  stream; the shipped route appends a tail that reads response headers after
-  the last chunk, which is the only moment `req_llm` exposes them.
-  `c:finish_stream/3` sees the consumed result and may attach what it
-  learned. `c:annotate_message/3` sees the JSON-shaped assistant message
-  about to be emitted and may add route-owned keys to it. `c:after_stream/3`
-  runs after the terminal provider event and may start a noncritical task;
-  it must return without waiting for that task. The reference is
-  one per request and the same in both stream hooks, so a route that must
-  carry data from the tail of the stream to the finish can key a
-  self-message on it. All four are identity when absent, and when there is
-  no route at all — the wrappers here accept `nil` so the adapter's direct
-  path reads the same as its routed one.
+  Four optional callbacks bracket one streamed response. `c:observe_stream/3`
+  may extend the `ReqLLM.StreamResponse` before consumption. The shipped
+  route appends a tail to read headers after the last chunk, the only
+  moment `req_llm` exposes them. `c:finish_stream/3` may attach what it
+  learned to the consumed result. `c:annotate_message/3` may add route-owned
+  keys to the JSON-shaped assistant message before emission. `c:after_stream/3`
+  runs after the terminal provider event and may start a noncritical task.
+  It must return without waiting for that task.
+
+  `c:observe_stream/3`, `c:finish_stream/3` and `c:after_stream/3` share a
+  request reference so a route can send itself a message from the stream's
+  tail and read it when the request finishes. The wrappers accept `nil`
+  so the adapter can use the same path for direct and routed requests.
   """
 
   alias Lemieux.ModelSpec
@@ -407,6 +406,18 @@ defmodule Lemieux.Provider.Route do
   end
 
   def after_stream(nil, %Request{}, reference) when is_reference(reference), do: :ok
+
+  # A failure after stream consumption can skip after_stream/3. Discard
+  # only receipts for this request so they cannot linger in the caller's mailbox.
+  @doc false
+  @spec drain_receipt(reference :: reference()) :: :ok
+  def drain_receipt(reference) do
+    receive do
+      {^reference, :receipt, _receipt} -> drain_receipt(reference)
+    after
+      0 -> :ok
+    end
+  end
 
   @doc "Lets `route` add its own keys to an assistant message; identity without one."
   @spec annotate_message(route :: t() | nil, message :: map(), response :: term()) :: map()

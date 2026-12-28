@@ -97,12 +97,8 @@ defmodule Lemieux.Providers.Scripted do
   def thinking(thinking, text, opts \\ [])
       when is_binary(thinking) and is_binary(text) and is_list(opts) do
     thinking_fragments = Keyword.get(opts, :thinking_fragments, [thinking])
-    text_fragments = Keyword.get(opts, :fragments, [text])
 
-    Enum.map(thinking_fragments, &{:thinking_delta, &1}) ++
-      Enum.map(text_fragments, &{:text_delta, &1}) ++
-      optional({:usage, Keyword.get(opts, :usage)}, Keyword.get(opts, :usage)) ++
-      [{:done, Keyword.get(opts, :finish_reason, :stop)}]
+    Enum.map(thinking_fragments, &{:thinking_delta, &1}) ++ complete(text, opts)
   end
 
   @doc "Builds one normalized tool call and its terminal event."
