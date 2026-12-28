@@ -112,12 +112,13 @@ defmodule Lmx.BootTest do
     {runtime, session} = busy_session(dir)
     test = self()
 
-    assert Lmx.Boot.stop(143, supervisor: runtime, grace: 0, stop: &send(test, {:stopped, &1})) ==
-             :ok
+    stop = fn status ->
+      send(test, {:stopped, status, Session.snapshot(session).status, transcript(dir)})
+    end
 
-    assert_received {:stopped, 143}
-    assert eventually(fn -> Session.snapshot(session).status == :idle end)
-    assert transcript(dir) =~ ~s("type":"cancelled")
+    assert Lmx.Boot.stop(143, supervisor: runtime, grace: 0, stop: stop) == :ok
+    assert_received {:stopped, 143, :idle, recorded}
+    assert recorded =~ ~s("type":"cancelled")
     # Nothing is in flight any more, so a second stop would not wait.
     assert Lmx.Boot.cancel_sessions(runtime) == 0
   end
@@ -230,33 +231,12 @@ defmodule Lmx.BootTest do
     pid_file = Path.join(dir, "vm.pid")
 
     script = """
-    alias Lemieux.Providers.Scripted
-    Logger.configure(level: :error)
-    {:ok, _apps} = Application.ensure_all_started(:lemieux)
-    {:ok, runtime} = Lemieux.Supervisor.start_link(name: Lemieux.Supervisor)
-    Process.unlink(runtime)
-
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: Lemieux.Supervisor,
-        provider: Scripted.new([Scripted.delayed(60_000, Scripted.complete("too late"))]),
-        store: Lemieux.Store.JSONL.new(#{inspect(dir)}),
-        model: "test:model",
-        tools: []
-      )
-
-    :ok = Lemieux.Session.prompt(session, "take your time")
-    :ok = Lmx.Boot.stop_on_sigterm()
+    #{busy_vm(dir)}
     File.write!(#{inspect(pid_file)}, System.pid())
     Process.sleep(:infinity)
     """
 
-    port = elixir(script)
-    vm = await_file(pid_file, port, "")
-    {_, 0} = System.cmd("kill", ["-TERM", vm])
-    {status, output} = await_exit(port, "")
-
-    assert status == 143, "the VM exited #{status}: #{output}"
+    assert_sigterm_exit(script, pid_file)
     assert transcript(dir) =~ ~s("type":"cancelled")
   end
 
@@ -286,12 +266,7 @@ defmodule Lmx.BootTest do
     receive do: (:screen_closed -> Lmx.Boot.finish(0))
     """
 
-    port = elixir(script)
-    vm = await_file(pid_file, port, "")
-    {_, 0} = System.cmd("kill", ["-TERM", vm])
-    {status, output} = await_exit(port, "")
-
-    assert status == 143, "the VM exited #{status}: #{output}"
+    assert_sigterm_exit(script, pid_file)
   end
 
   # The terminal UI's trap stops its screen with :shutdown, and the screen is
@@ -303,29 +278,8 @@ defmodule Lmx.BootTest do
   test "a trap that kills the command still leaves the VM exiting 143", %{tmp_dir: dir} do
     pid_file = Path.join(dir, "vm.pid")
 
-    script = """
-    Logger.configure(level: :error)
-    :ok = Lmx.Boot.hold_exit_for_signals()
-    :ok = Lmx.Boot.stop_on_sigterm()
-    screen = spawn_link(fn -> Process.sleep(:infinity) end)
-
-    {:ok, _id} =
-      System.trap_signal(:sigterm, fn ->
-        Process.exit(screen, :shutdown)
-        Process.sleep(500)
-        :ok
-      end)
-
-    File.write!(#{inspect(pid_file)}, System.pid())
-    Process.sleep(:infinity)
-    """
-
-    port = elixir(script)
-    vm = await_file(pid_file, port, "")
-    {_, 0} = System.cmd("kill", ["-TERM", vm])
-    {status, output} = await_exit(port, "")
-
-    assert status == 143, "the VM exited #{status}: #{output}"
+    script = linked_screen(pid_file)
+    assert_sigterm_exit(script, pid_file)
   end
 
   # A trap added or removed while a SIGTERM is being handled (the terminal
@@ -354,12 +308,7 @@ defmodule Lmx.BootTest do
     Process.sleep(:infinity)
     """
 
-    port = elixir(script)
-    vm = await_file(pid_file, port, "")
-    {_, 0} = System.cmd("kill", ["-TERM", vm])
-    {status, output} = await_exit(port, "", 15_000)
-
-    assert status == 143, "the VM exited #{status}: #{output}"
+    assert_sigterm_exit(script, pid_file, 15_000)
   end
 
   # The signal server and Elixir's configuration server hold the trap and the
@@ -384,41 +333,14 @@ defmodule Lmx.BootTest do
       Process.sleep(:infinity)
       """
 
-      port = elixir(script)
-      vm = await_file(pid_file, port, "")
-      {_, 0} = System.cmd("kill", ["-TERM", vm])
-      {status, output} = await_exit(port, "")
-
-      assert status == 143, "the VM exited #{status}: #{output}"
+      assert_sigterm_exit(script, pid_file)
     end
 
     test "a trap that kills the command still leaves the VM exiting 143", %{tmp_dir: dir} do
       pid_file = Path.join(dir, "vm.pid")
 
-      script = """
-      Logger.configure(level: :error)
-      :ok = Lmx.Boot.hold_exit_for_signals()
-      :ok = Lmx.Boot.stop_on_sigterm()
-      #{@hot_upgrade}
-      screen = spawn_link(fn -> Process.sleep(:infinity) end)
-
-      {:ok, _id} =
-        System.trap_signal(:sigterm, fn ->
-          Process.exit(screen, :shutdown)
-          Process.sleep(500)
-          :ok
-        end)
-
-      File.write!(#{inspect(pid_file)}, System.pid())
-      Process.sleep(:infinity)
-      """
-
-      port = elixir(script)
-      vm = await_file(pid_file, port, "")
-      {_, 0} = System.cmd("kill", ["-TERM", vm])
-      {status, output} = await_exit(port, "")
-
-      assert status == 143, "the VM exited #{status}: #{output}"
+      script = linked_screen(pid_file, @hot_upgrade)
+      assert_sigterm_exit(script, pid_file)
     end
   end
 
@@ -438,23 +360,7 @@ defmodule Lmx.BootTest do
     {launcher, _same} = spawn_pids("echo $$; echo $$; exec sleep 60")
 
     script = """
-    alias Lemieux.Providers.Scripted
-    Logger.configure(level: :error)
-    {:ok, _apps} = Application.ensure_all_started(:lemieux)
-    {:ok, runtime} = Lemieux.Supervisor.start_link(name: Lemieux.Supervisor)
-    Process.unlink(runtime)
-
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: Lemieux.Supervisor,
-        provider: Scripted.new([Scripted.delayed(60_000, Scripted.complete("too late"))]),
-        store: Lemieux.Store.JSONL.new(#{inspect(dir)}),
-        model: "test:model",
-        tools: []
-      )
-
-    :ok = Lemieux.Session.prompt(session, "take your time")
-    :ok = Lmx.Boot.stop_on_sigterm()
+    #{busy_vm(dir)}
 
     {:ok, _id} =
       System.trap_signal(:sigterm, fn ->
@@ -604,9 +510,8 @@ defmodule Lmx.BootTest do
     assert stderr =~ ~r/the screen is left\n.*lmx: the launcher is gone; stopping/s
   end
 
-  # Where the VM's parent cannot be read, the launcher's pid is polled.
   @tag :unix
-  test "the VM notices a launcher that exits, without reading its parent" do
+  test "the VM polls the launcher when it is not the VM's parent" do
     test = self()
     {launcher, _vm} = spawn_pids("echo $$; echo 1; exec sleep 2")
 
@@ -682,6 +587,57 @@ defmodule Lmx.BootTest do
 
     :ok = :gen_event.add_handler(server, Trap, on_signal)
     server
+  end
+
+  defp assert_sigterm_exit(script, pid_file, timeout \\ 30_000) do
+    port = elixir(script)
+    vm = await_file(pid_file, port, "")
+    {_, 0} = System.cmd("kill", ["-TERM", vm])
+    {status, output} = await_exit(port, "", timeout)
+
+    assert status == 143, "the VM exited #{status}: #{output}"
+  end
+
+  defp busy_vm(dir) do
+    """
+    alias Lemieux.Providers.Scripted
+    Logger.configure(level: :error)
+    {:ok, _apps} = Application.ensure_all_started(:lemieux)
+    {:ok, runtime} = Lemieux.Supervisor.start_link(name: Lemieux.Supervisor)
+    Process.unlink(runtime)
+
+    {:ok, session} =
+      Lemieux.start_session(
+        supervisor: Lemieux.Supervisor,
+        provider: Scripted.new([Scripted.delayed(60_000, Scripted.complete("too late"))]),
+        store: Lemieux.Store.JSONL.new(#{inspect(dir)}),
+        model: "test:model",
+        tools: []
+      )
+
+    :ok = Lemieux.Session.prompt(session, "take your time")
+    :ok = Lmx.Boot.stop_on_sigterm()
+    """
+  end
+
+  defp linked_screen(pid_file, upgrade \\ "") do
+    """
+    Logger.configure(level: :error)
+    :ok = Lmx.Boot.hold_exit_for_signals()
+    :ok = Lmx.Boot.stop_on_sigterm()
+    #{upgrade}
+    screen = spawn_link(fn -> Process.sleep(:infinity) end)
+
+    {:ok, _id} =
+      System.trap_signal(:sigterm, fn ->
+        Process.exit(screen, :shutdown)
+        Process.sleep(500)
+        :ok
+      end)
+
+    File.write!(#{inspect(pid_file)}, System.pid())
+    Process.sleep(:infinity)
+    """
   end
 
   # Runs `script` in a VM of its own, with this project's code.
@@ -776,20 +732,6 @@ defmodule Lmx.BootTest do
         # A VM that hung must not outlive the test.
         with {:os_pid, vm} <- Port.info(port, :os_pid), do: System.cmd("kill", ["-KILL", "#{vm}"])
         flunk("the VM did not exit after SIGTERM: #{output}")
-    end
-  end
-
-  defp eventually(check, attempts \\ 100) do
-    cond do
-      check.() ->
-        true
-
-      attempts == 0 ->
-        false
-
-      true ->
-        Process.sleep(20)
-        eventually(check, attempts - 1)
     end
   end
 

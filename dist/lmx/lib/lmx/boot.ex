@@ -86,8 +86,7 @@ defmodule Lmx.Boot do
   # that set the trap (`stop_on_sigterm/0`), which in the release is the
   # command `main/0` runs.
   @command {__MODULE__, :command}
-  # `:pending` from the moment the launcher is found gone until the notice
-  # is written, then `:reported`; see `watch_launcher/2`.
+  # The final trap or the watcher marks the pending notice reported before writing it.
   @launcher_notice {__MODULE__, :launcher_notice}
   @launcher_gone "lmx: the launcher is gone; stopping"
 
@@ -107,11 +106,7 @@ defmodule Lmx.Boot do
     :ok = stop_on_sigterm()
     :ok = watch_launcher(System.get_env("LMX_LAUNCHER_PID"))
 
-    status =
-      run(argv, &Lmx.CLI.run/1,
-        lease: &Lmx.Update.lease/0,
-        release_lease: &Lmx.Update.release_lease/1
-      )
+    status = run(argv, &Lmx.CLI.run/1, lease: &Lmx.Update.lease/0)
 
     finish(status)
   end
@@ -502,9 +497,9 @@ defmodule Lmx.Boot do
 
         receive do
           {^port, {:exit_status, _status}} ->
-            # The stop must not depend on the message (an orphaned VM's
-            # standard error may have gone with its launcher), and the
-            # message comes after it, outside the terminal UI's screen.
+            # The final trap reports after screen cleanup and before shutdown.
+            # Fall back to reporting here if it didn't. Losing the launcher's
+            # stderr must never prevent the stop.
             :persistent_term.put(@launcher_notice, :pending)
 
             try do

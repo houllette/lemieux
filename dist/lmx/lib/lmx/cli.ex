@@ -128,27 +128,12 @@ defmodule Lmx.CLI do
     do: restart_flags(rest)
 
   defp restart_flags([flag | rest]) do
-    cond do
-      Enum.any?(@restart_values, &String.starts_with?(flag, &1 <> "=")) ->
-        restart_flags(rest)
-
-      String.starts_with?(flag, "-") and not String.contains?(flag, "=") ->
-        keep_restart_value(flag, rest)
-
-      true ->
-        [flag | restart_flags(rest)]
-    end
+    if Enum.any?(@restart_values, &String.starts_with?(flag, &1 <> "=")),
+      do: restart_flags(rest),
+      else: [flag | restart_flags(rest)]
   end
 
   defp restart_flags([]), do: []
-
-  defp keep_restart_value(flag, [value | rest]) do
-    if String.starts_with?(value, "-"),
-      do: [flag | restart_flags([value | rest])],
-      else: [flag, value | restart_flags(rest)]
-  end
-
-  defp keep_restart_value(flag, []), do: [flag]
 
   defp restart_arguments(argv, nil), do: argv
 

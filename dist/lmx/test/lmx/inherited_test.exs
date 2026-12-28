@@ -91,6 +91,7 @@ defmodule Lmx.InheritedTest do
     vm = vm(@person, records(@person))
     child = child(vm, Lmx.CLI.inherited(vm))
 
+    assert vm["ELIXIR_ERL_OPTIONS"] == "+fnu"
     assert child == @person
   end
 
@@ -100,21 +101,15 @@ defmodule Lmx.InheritedTest do
     child = child(vm, Lmx.CLI.inherited(vm))
 
     assert child == person
-    refute Map.has_key?(child, "ERL_CRASH_DUMP")
-    refute Map.has_key?(child, "RELEASE_DISTRIBUTION")
   end
 
   # The launcher puts +fnu in front of ELIXIR_ERL_OPTIONS for every VM the
   # release script starts; a person's command must not inherit that.
-  test "ELIXIR_ERL_OPTIONS goes back to the person's value, or away" do
+  test "ELIXIR_ERL_OPTIONS goes back to the person's value" do
     person = Map.put(@person, "ELIXIR_ERL_OPTIONS", "+S 4")
     vm = vm(person, records(person))
     assert vm["ELIXIR_ERL_OPTIONS"] == "+fnu +S 4"
     assert child(vm, Lmx.CLI.inherited(vm))["ELIXIR_ERL_OPTIONS"] == "+S 4"
-
-    vm = vm(@person, records(@person))
-    assert vm["ELIXIR_ERL_OPTIONS"] == "+fnu"
-    refute Map.has_key?(child(vm, Lmx.CLI.inherited(vm)), "ELIXIR_ERL_OPTIONS")
   end
 
   # A VM whose launcher recorded nothing: a hot upgrade gave an older

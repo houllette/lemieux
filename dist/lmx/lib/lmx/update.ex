@@ -44,7 +44,6 @@ defmodule Lmx.Update do
   @redirect_statuses [301, 302, 303, 307, 308]
   @lease_wait_ms 15_000
   @lease_poll_ms 50
-  # The verified manifest rides along with the offer it produced; see stage/2.
   @proof "signed_manifest"
 
   @typedoc "Why a newer release was not offered for installation."
@@ -426,17 +425,11 @@ defmodule Lmx.Update do
     bytes = :atomics.new(1, signed: false)
     limit = min(Keyword.get(opts, :max_download, @max_download), @max_download)
 
-    into = fn
-      {:data, data}, {request, %{status: 200} = response} ->
-        check_download_budget!(bytes, byte_size(data), limit, started)
-        :ok = IO.binwrite(file, data)
-        {:cont, {request, response}}
-
-      {:data, data}, {request, response} ->
-        # Discard redirect and error bodies so non-200 bytes never enter the
-        # archive, while still counting them against the hop-wide byte cap.
-        check_download_budget!(bytes, byte_size(data), limit, started)
-        {:cont, {request, response}}
+    into = fn {:data, data}, {_, response} = state ->
+      # Redirect and error bodies count toward the shared cap but never enter the archive.
+      check_download_budget!(bytes, byte_size(data), limit, started)
+      if match?(%{status: 200}, response), do: :ok = IO.binwrite(file, data)
+      {:cont, state}
     end
 
     try do
@@ -521,7 +514,7 @@ defmodule Lmx.Update do
     with {:ok, current} <- URI.new(current_url),
          {:ok, parsed} <- URI.new(String.trim(location)),
          target = URI.merge(current, parsed),
-         true <- allowed_redirect_uri?(current, target) do
+         true <- allowed_redirect_uri?(target) do
       {:ok, URI.to_string(%{target | userinfo: nil})}
     else
       _ -> {:error, :insecure_redirect}
@@ -530,34 +523,9 @@ defmodule Lmx.Update do
 
   defp allowed_redirect(_current_url, _location), do: {:error, :insecure_redirect}
 
-  defp allowed_redirect_uri?(%URI{} = current, %URI{} = target) do
-    current_scheme = downcase_scheme(current.scheme)
-    target_scheme = downcase_scheme(target.scheme)
-    host = target.host
-
-    cond do
-      not (is_binary(host) and host != "") ->
-        false
-
-      target_scheme == "https" ->
-        true
-
-      current_scheme == "http" and target_scheme == "http" and
-        loopback_host?(current.host) and loopback_host?(host) ->
-        true
-
-      true ->
-        false
-    end
+  defp allowed_redirect_uri?(%URI{scheme: scheme, host: host}) do
+    is_binary(host) and host != "" and is_binary(scheme) and String.downcase(scheme) == "https"
   end
-
-  defp downcase_scheme(scheme) when is_binary(scheme), do: String.downcase(scheme)
-  defp downcase_scheme(_scheme), do: nil
-
-  defp loopback_host?(host) when is_binary(host),
-    do: String.downcase(host) in ["localhost", "127.0.0.1", "::1"]
-
-  defp loopback_host?(_host), do: false
 
   @doc "Activates an idle TUI's staged release, or selects it for the next launch."
   @spec activate(staged :: map(), tui :: pid(), opts :: keyword()) ::
@@ -575,7 +543,7 @@ defmodule Lmx.Update do
              Callbacks.safe?(tui, Map.get(info, "hot_modules", [])) do
           hot_install(directory, info, tui, opts)
         else
-          with :ok <- point_current(opts[:home], directory), do: {:ok, :restart}
+          select_for_restart(home, directory)
         end
       else
         true -> {:error, :quarantined_update}
@@ -650,7 +618,7 @@ defmodule Lmx.Update do
     else
       # Execution of old code can prevent soft purge on a second upgrade. Preflight and
       # copy errors must not strand a verified update in an unretryable state.
-      _error -> fallback_to_restart(opts[:home], directory)
+      _error -> select_for_restart(opts[:home], directory)
     end
   end
 
@@ -662,7 +630,7 @@ defmodule Lmx.Update do
         install_and_verify(ctx)
 
       {:error, _reason} ->
-        fallback_to_restart(ctx.home, ctx.directory)
+        select_for_restart(ctx.home, ctx.directory)
     end
   end
 
@@ -674,11 +642,9 @@ defmodule Lmx.Update do
       _error ->
         # A pre-commit refusal (for example {:old_processes, mod}) never
         # activated the new release, so drop the marker before falling back to
-        # restart rather than permanently quarantining a healthy build. Only a
-        # mid-install VM crash or a failed post-install health check leaves the
-        # quarantine marker intact.
+        # restart to avoid permanently quarantining a healthy build.
         File.rm(ctx.marker)
-        fallback_to_restart(ctx.home, ctx.directory)
+        select_for_restart(ctx.home, ctx.directory)
     end
   end
 
@@ -714,11 +680,8 @@ defmodule Lmx.Update do
     end
   end
 
-  defp fallback_to_restart(home, directory) do
-    case point_current(home, directory) do
-      :ok -> {:ok, :restart}
-      error -> error
-    end
+  defp select_for_restart(home, directory) do
+    with :ok <- point_current(home, directory), do: {:ok, :restart}
   end
 
   defp health_passed?(health, tui, version) do
@@ -771,8 +734,6 @@ defmodule Lmx.Update do
     before = ExRatatui.Runtime.snapshot(tui).render_count
     send(tui, {:version_notice, "Lemieux v#{version} loaded; checking the screen"})
     health_frame(tui, version, before, 50)
-  catch
-    :exit, _ -> false
   end
 
   defp health_frame(_tui, _version, _before, 0), do: false
@@ -819,39 +780,26 @@ defmodule Lmx.Update do
     end
   end
 
-  defp acquire_lease(home, path, deadline, poll_ms) when is_binary(path) and path != "" do
-    # Transfer the launch lease to the VM under the lock. SIGKILL of the
-    # launcher must not make its still-running child invisible to activation.
-    case locked_with_retry(
-           home,
-           fn ->
-             File.write!(path, System.pid())
-             :ok
-           end,
-           deadline,
-           poll_ms
-         ) do
-      :ok -> nil
+  defp acquire_lease(home, lease_file, deadline, poll_ms) do
+    case locked_with_retry(home, fn -> write_lease(home, lease_file) end, deadline, poll_ms) do
+      {:ok, path} -> path
       error -> raise "cannot register CLI launch: #{inspect(error)}"
     end
   end
 
-  defp acquire_lease(home, _none, deadline, poll_ms) do
-    case locked_with_retry(
-           home,
-           fn ->
-             directory = Path.join(home, "running")
-             File.mkdir_p!(directory)
-             path = Path.join(directory, System.pid() <> "-" <> random())
-             File.write!(path, System.pid(), [:exclusive])
-             {:ok, path}
-           end,
-           deadline,
-           poll_ms
-         ) do
-      {:ok, path} -> path
-      error -> raise "cannot register CLI launch: #{inspect(error)}"
-    end
+  # Transfer the launch lease to the VM under the lock. SIGKILL of the
+  # launcher must not make its still-running child invisible to activation.
+  defp write_lease(_home, path) when is_binary(path) and path != "" do
+    File.write!(path, System.pid())
+    {:ok, nil}
+  end
+
+  defp write_lease(home, _none) do
+    directory = Path.join(home, "running")
+    File.mkdir_p!(directory)
+    path = Path.join(directory, System.pid() <> "-" <> random())
+    File.write!(path, System.pid(), [:exclusive])
+    {:ok, path}
   end
 
   defp locked_with_retry(home, fun, deadline, poll_ms) do

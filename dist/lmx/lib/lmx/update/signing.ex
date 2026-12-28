@@ -274,9 +274,7 @@ defmodule Lmx.Update.Signing do
     end
   end
 
-  # A draft can be marked as a pre-release (release.yml has made them so).
-  # GitHub's releases/latest skips pre-releases, and install.sh and every
-  # installed lmx read only that, so one published as it is reaches nobody.
+  # release.yml marks drafts as pre-releases.
   defp prerelease_notice(true, tag),
     do: [
       "Note: #{tag} is marked as a pre-release. install.sh and installed lmx read GitHub's " <>
@@ -286,7 +284,7 @@ defmodule Lmx.Update.Signing do
 
   defp prerelease_notice(false, _tag), do: []
 
-  defp signing(runner, repo, tag, version, private_key, pinned, scratch) do
+  defp signing(runner, repo, tag, version, private_key, {:ok, key} = pinned, scratch) do
     download = Path.join(scratch, "draft")
     check = Path.join(scratch, "check")
     files = Enum.map(@signed, &Path.join(download, &1))
@@ -294,13 +292,12 @@ defmodule Lmx.Update.Signing do
     File.mkdir_p!(check)
 
     with :ok <- gh(runner, download_args(tag, repo, download, @signed ++ ["install.py"])),
-         :ok <- consistent(download, version, pinned),
+         :ok <- consistent(download, version, key),
          {:ok, signatures} <- sign_files(files, private_key, pinned),
          :ok <-
            gh(runner, ["release", "upload", tag | signatures] ++ ["--clobber", "--repo", repo]),
          names = @signed ++ Enum.map(@signed, &(&1 <> ".sig")),
          :ok <- gh(runner, download_args(tag, repo, check, names)),
-         {:ok, key} <- pinned_key(pinned),
          :ok <- verify_files(Enum.map(@signed, &Path.join(check, &1)), key) do
       {:ok,
        [
@@ -318,7 +315,6 @@ defmodule Lmx.Update.Signing do
       ["release", "download", tag, "--repo", repo, "--dir", directory] ++
         Enum.flat_map(names, &["--pattern", &1])
 
-  # Whether the release is a draft, and whether it is marked as a pre-release.
   defp draft(runner, repo, tag) do
     case runner.(["release", "view", tag, "--repo", repo, "--json", "isDraft,isPrerelease"]) do
       {output, 0} ->
@@ -344,7 +340,7 @@ defmodule Lmx.Update.Signing do
 
   # The signatures vouch for these bytes on every installed lmx, so check that
   # they describe the release being signed before signing anything.
-  defp consistent(directory, version, pinned) do
+  defp consistent(directory, version, key) do
     with {:ok, body} <- read(Path.join(directory, "update.json")),
          {:ok, sums} <- read(Path.join(directory, "SHA256SUMS")),
          {:ok, installer} <- read(Path.join(directory, "install.py")),
@@ -353,8 +349,7 @@ defmodule Lmx.Update.Signing do
          :ok <- archives(manifest, table),
          :ok <- listed(table, "update.json", body),
          :ok <- listed(table, "install.py", installer),
-         {:ok, installer_key} <- installer_key(installer),
-         {:ok, key} <- pinned_key(pinned) do
+         {:ok, installer_key} <- installer_key(installer) do
       if installer_key == Signature.encode_public_key(key),
         do: :ok,
         else:
@@ -458,9 +453,6 @@ defmodule Lmx.Update.Signing do
       {:error,
        "this private key does not belong to the pinned public key; " <>
          "builds would reject its signatures"}
-
-  defp pinned_key({:ok, key}), do: {:ok, key}
-  defp pinned_key(:unset), do: belongs(nil, :unset)
 
   defp replaceable(:unset, _path, _rotate?), do: :ok
   defp replaceable({:ok, _key}, _path, true), do: :ok

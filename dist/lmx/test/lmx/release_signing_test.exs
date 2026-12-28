@@ -8,6 +8,7 @@ defmodule Lmx.ReleaseSigningTest do
   import ExUnit.CaptureIO
 
   alias Lmx.Update.Signature
+  alias Lmx.UpdateFixture
   alias Lmx.Update.Signing
   alias Mix.Tasks.Lmx.Release
 
@@ -258,26 +259,6 @@ defmodule Lmx.ReleaseSigningTest do
 
   defp sha256(text), do: Base.encode16(:crypto.hash(:sha256, text), case: :lower)
 
-  # An entry Lmx.Update.select/2 accepts.
-  defp entry(version, target, sha256) do
-    digest = String.duplicate("d", 64)
-
-    %{
-      "version" => version,
-      "target" => target,
-      "sha256" => sha256,
-      "build_id" => digest,
-      "native_id" => digest,
-      "dependency_id" => digest,
-      "config_id" => digest,
-      "erts" => "17.0.2",
-      "elixir" => "1.20.2",
-      "dependencies" => %{},
-      "hot_modules" => [],
-      "upgrade_from" => []
-    }
-  end
-
   # A draft's assets as release CI uploads them. `:targets` and `:archives`
   # edit what update.json and SHA256SUMS say about the archives.
   defp draft(tmp, root, opts \\ []) do
@@ -287,7 +268,9 @@ defmodule Lmx.ReleaseSigningTest do
     archives = Map.new(~w(linux macos), &{&1, sha256("archive for " <> &1)})
 
     targets =
-      Map.new(archives, fn {target, digest} -> {target, entry(version, target, digest)} end)
+      Map.new(archives, fn {target, digest} ->
+        {target, UpdateFixture.entry(version, target, digest, String.duplicate("d", 64))}
+      end)
 
     targets = Keyword.get(opts, :targets, & &1).(targets)
     manifest = %{"schema_version" => 1, "version" => version, "targets" => targets}
@@ -330,8 +313,7 @@ defmodule Lmx.ReleaseSigningTest do
       |> then(&assert(&1 == :ok))
     end
 
-    # releases/latest skips pre-releases, so publishing one as it is would
-    # reach no installer and no installed lmx.
+    # Default installs and updates use releases/latest, which skips pre-releases.
     output =
       capture_io(fn ->
         Release.SignDraft.run(args, root: root, runner: gh(assets, isPrerelease: true))
@@ -357,8 +339,7 @@ defmodule Lmx.ReleaseSigningTest do
       assert gh_commands() == ["view"]
     end
 
-    # A draft built before the key was pinned ships an installer that refuses
-    # every network install; signing it would publish that.
+    # An installer built before the key was pinned refuses every network install.
     unpinned = layout(Path.join(tmp, "unpinned"))
     early = draft(Path.join(tmp, "unpinned"), unpinned)
 
@@ -420,33 +401,14 @@ defmodule Lmx.ReleaseSigningEnvTest do
   use ExUnit.Case, async: false
 
   alias Lmx.Update.Signature
+  alias Lmx.UpdateFixture
 
   test "tests and hosts can inject the verification key through application env" do
     {public, private} = :crypto.generate_key(:eddsa, :ed25519)
     # 10.2.0: above any real version, so the manifest is always newer than lmx.
-    target = Lmx.Release.target()
-
-    info = %{
-      "version" => "10.2.0",
-      "target" => target,
-      "erts" => "17.0.2",
-      "elixir" => "1.20.2",
-      "dependencies" => %{},
-      "hot_modules" => [],
-      "upgrade_from" => []
-    }
-
-    info =
-      Enum.reduce(~w(sha256 build_id native_id dependency_id config_id), info, fn key, info ->
-        Map.put(info, key, String.duplicate("c", 64))
-      end)
-
-    body =
-      JSON.encode!(%{
-        "schema_version" => 1,
-        "version" => "10.2.0",
-        "targets" => %{target => info}
-      })
+    digest = String.duplicate("c", 64)
+    info = UpdateFixture.entry("10.2.0", Lmx.Release.target(), digest, digest)
+    body = UpdateFixture.manifest(info)
 
     routes = %{
       "https://github.com/houllette/lemieux/releases/latest/download/update.json" => body,
