@@ -18,7 +18,7 @@ itself, with no vendor CLI behind it, and `lmx` is built on its public API.
 ## Contents
 
 - [What makes it different](#what-makes-it-different)
-- [New in 1.6](#new-in-16)
+- [New in 1.7](#new-in-17)
 - [Also included](#also-included)
 - [Install](#install)
 - [Quickstart](#quickstart)
@@ -58,33 +58,24 @@ from:
   becomes an error the model can read, not a dead session. An installed
   `lmx` is an OTP release, so a compatible, signed update can load into the
   terminal UI while it runs.
-- **The same loop runs in your application.** Add `{:lemieux, "~> 1.6"}`,
+- **The same loop runs in your application.** Add `{:lemieux, "~> 1.7"}`,
   mount `Lemieux.Supervisor`, and supply your own tools, store, approval
   policy and interface through the API `lmx` uses; `lmx` has no private path
   into the library. [First embedded agent](docs/first-embedded-agent.md) runs
   a complete session without an API key.
 
-## New in 1.6
+## New in 1.7
 
-- **Lower memory with concurrent sessions.** Idle sessions and memory stores
-  shrink their heaps after a minute (`hibernate_after: :infinity` opts out),
-  queued turns copy only when a worker slot opens, and large transcripts read
-  in chunks ([running many sessions](docs/embedding.md#running-many-sessions)).
-- **Searchable MCP prompt picker and terminal polish.** Open `/prompts` to
-  search MCP prompts and fill arguments before submitting
-  ([prompts and resources](docs/mcp.md#prompts-and-resources)). The
-  [terminal UI](docs/terminal-ui.md) shows the running shell command, keeps
-  scrollback steady, and keeps partial costs and cumulative tokens visible.
-- **Full auto sibling access and new model routes.**
-  [Full auto](docs/configuration.md#permissions) can read, search and edit
-  sibling projects under the starting directory's parent while an explicit
-  sandbox keeps its boundary (`auto` remains workspace-only). Select
-  [Baseten and configured OpenAI-compatible models](docs/configuration.md#baseten-and-openai-compatible-chat)
-  from the terminal pickers.
-- **A2A 1.0.1.** Adds HTTP+JSON and gRPC alongside JSON-RPC, signed agent
-  cards, tenant-aware discovery and push notifications ([A2A](docs/a2a.md)).
+- **Browser verification.** Ask the agent to check a public site or your app,
+  or run `lmx browser verify` without a model. Open [`/browser`](docs/browser.md)
+  to choose Blood or Chromium, limit origins and control downloads.
+- **Terminal sessions.** Review multiline questionnaire answers in one line
+  while preserving their line breaks. Disconnecting clears pending task
+  confirmations.
+- **Model selection.** Recent models survive blank history entries, and
+  `lmx explain` reports Vertex OAuth at request time consistently with startup.
 
-[Updating from 1.5.0](docs/releases.md#upgrading-from-150-to-160) requires
+[Updating from 1.6.0](docs/releases.md#upgrading-from-160-to-170) requires
 a restart on every platform. Save drafts, restart and resume with `lmx -c`.
 See the [changelog](CHANGELOG.md) for the full list of changes.
 
@@ -178,7 +169,7 @@ shows how to make `lmx` work from any directory.
 
 ```elixir
 def deps do
-  [{:lemieux, "~> 1.6"}]
+  [{:lemieux, "~> 1.7"}]
 end
 ```
 
@@ -343,7 +334,7 @@ endorsed by the NHL, the PWHL or the Hockey Hall of Fame.
 ## Documentation
 
 These guides follow `main`. For the guides and API reference that match
-Lemieux 1.6.0, see [HexDocs](https://hexdocs.pm/lemieux/1.6.0/).
+Lemieux 1.7.0, see [HexDocs](https://hexdocs.pm/lemieux/1.7.0/).
 
 | Start here | Then |
 | --- | --- |
@@ -360,7 +351,7 @@ guides and the API reference are on [HexDocs](https://hexdocs.pm/lemieux).
 
 ## Project status
 
-Lemieux is at 1.6.0, with supported 1.x contracts and one maintainer;
+Lemieux is at 1.7.0, with supported 1.x contracts and one maintainer;
 0.8 was its first public release.
 The contracts that [Support and compatibility](docs/support.md) lists as
 supported (sessions, tools, transcripts, resume and fork, extensions) have

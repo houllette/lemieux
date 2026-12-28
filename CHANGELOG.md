@@ -7,7 +7,7 @@ Before 1.0, a minor release may change public APIs; each such change is listed
 with migration notes. [Support](docs/support.md) says what counts as public
 API.
 
-## Unreleased
+## 1.7.0 — 2026-12-28
 
 - Equip standard `lmx` sessions with [public browsing and app verification](docs/browser.md).
   Blood installs on first authorized use. Chromium is optional. Open
@@ -31,6 +31,8 @@ API.
 - Consolidate session, provider and extension code, test fixtures and
   release checks. Strengthen offline checks for cancellation, stored
   evidence, accounting and task ordering.
+- Refresh the model catalog to LLMDB 2026.12.3 and update JSV, YAML Elixir
+  and Zoi. The standalone client includes MessagePack support through ReqLLM.
 
 - Harden security and runtime boundaries across search, sandboxing, permissions,
   checkpoints, A2A, Eval, MCP, compaction, memory recall, TUI/ACP, and the

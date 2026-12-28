@@ -3,7 +3,7 @@ defmodule Lemieux.MixProject do
 
   # Dependabot evaluates a temporary copy of mix.exs without copying VERSION.
   # Keep this literal in sync with VERSION; MixProjectTest enforces the pair.
-  @version "1.6.0"
+  @version "1.7.0"
 
   # Plumbline needs 1.20. Keep the 1.19 library, test and package lanes
   # installable without giving consumers a quality-tool dependency.
