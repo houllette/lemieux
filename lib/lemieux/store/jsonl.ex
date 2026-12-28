@@ -83,7 +83,6 @@ defmodule Lemieux.Store.JSONL do
   @extension ".jsonl"
   @lock_extension ".lock"
 
-  # Owner-only, as lmx keeps its config file and its tokens.
   @file_mode 0o600
   @directory_mode 0o700
 
@@ -180,7 +179,7 @@ defmodule Lemieux.Store.JSONL do
   def lock(state, session_id) do
     # The lock is usually the first file a session writes, so this is where
     # the directory is made — private, as `write/2` would make it.
-    with {:ok, path} <- lock_path(state, session_id),
+    with {:ok, path} <- path(state, session_id, @lock_extension),
          :ok <- private_directory(Path.dirname(path)) do
       claim(path, holder(), @lock_attempts)
     end
@@ -191,7 +190,7 @@ defmodule Lemieux.Store.JSONL do
   @doc false
   @spec claimed?(state :: map(), id :: String.t()) :: boolean()
   def claimed?(state, id) do
-    with {:ok, path} <- lock_path(state, id),
+    with {:ok, path} <- path(state, id, @lock_extension),
          {:ok, %{type: :regular, size: size}} when size <= 4096 <- File.lstat(path),
          {:ok, holder} <- read_holder(path) do
       live?(holder)
@@ -459,7 +458,6 @@ defmodule Lemieux.Store.JSONL do
       {:ok, holder}
     else
       {:ok, _not_a_map} -> {:error, :invalid_lock}
-      {:error, :enoent} -> {:error, :enoent}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -657,14 +655,6 @@ defmodule Lemieux.Store.JSONL do
     ErlangError -> true
   end
 
-  defp lock_path(%{dir: dir}, session_id) when is_binary(session_id) do
-    if Regex.match?(@valid_id, session_id) do
-      {:ok, Path.join(dir, session_id <> @lock_extension)}
-    else
-      {:error, {:invalid_session_id, session_id}}
-    end
-  end
-
   # JSON strings can be sub-binaries. Reading one large binary let a single
   # retained message pin every unrelated byte in the file. Decode a chunk
   # at a time, joining only a record that spans chunks. Take the size once
@@ -717,9 +707,9 @@ defmodule Lemieux.Store.JSONL do
   defp line([], last), do: last
   defp line(parts, last), do: parts |> Enum.reverse([last]) |> IO.iodata_to_binary()
 
-  defp path(%{dir: dir}, session_id) when is_binary(session_id) do
+  defp path(%{dir: dir}, session_id, extension \\ @extension) when is_binary(session_id) do
     if Regex.match?(@valid_id, session_id) do
-      {:ok, Path.join(dir, session_id <> @extension)}
+      {:ok, Path.join(dir, session_id <> extension)}
     else
       {:error, {:invalid_session_id, session_id}}
     end

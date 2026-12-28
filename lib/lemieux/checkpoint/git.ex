@@ -174,7 +174,7 @@ defmodule Lemieux.Checkpoint.Git do
   need a real repository on a real disk. A working directory that is not a
   git work tree here gets no snapshot (`:skipped`), nor does one inside a
   work tree that the repository ignores (`{:error, :ignored_working_directory}`:
-  nothing in it would ever reach a tree), and `Lemieux.Checkpoint` records
+  new ignored files would be missed), and `Lemieux.Checkpoint` records
   that the command ran unrecorded, so undo can say so.
 
   The functions that run git in a private directory take `:scratch` among
@@ -302,10 +302,8 @@ defmodule Lemieux.Checkpoint.Git do
     end
   end
 
-  # A working directory the repository ignores (a scratch directory inside a
-  # project) is inside a work tree, but nothing in it is ever added to a
-  # tree: every snapshot would be identical and every command's change
-  # invisible. Saying so is the only honest answer.
+  # In an ignored working directory, commands can change untracked files
+  # that the snapshot would miss. Report that gap before attempting undo.
   defp not_ignored(repository) do
     if Repository.ignored?(repository), do: {:error, :ignored_working_directory}, else: :ok
   end
@@ -321,7 +319,7 @@ defmodule Lemieux.Checkpoint.Git do
          {:ok, ignored} <- ignored(root, private),
          {:ok, tree} <- Repository.run(private, ["write-tree"]) do
       {head, refs} = refs(repository, private)
-      noticed = Enum.flat_map(filtered, &filtered_entry(root, &1))
+      noticed = Enum.flat_map(filtered, &unsaved_entry(root, &1, :filtered))
       {listed, more} = Enum.split(unsaved ++ ignored ++ noticed, @max_unsaved)
       {dirs, dirs_more} = Enum.split(dirs, @max_unsaved)
 
@@ -340,11 +338,9 @@ defmodule Lemieux.Checkpoint.Git do
     end
   end
 
-  # The tracked files `add --update` re-reads: every one, in the usual
-  # repository — the cheapest command — but never a submodule, and never a
-  # file a filter attribute names a driver for (see "Filtered files"), which
-  # `:(attr:!filter)`, git's own pathspec, leaves out — together with the
-  # driverless ones `filtered/2` lists, which `write_tree/3` adds by name.
+  # By default, add --update selects the entire index. Exclude submodules
+  # and paths with filter drivers. Git's attribute pathspec also excludes
+  # driverless paths, so write_tree/3 adds those by name.
   #
   # A submodule, because `add --update` asks a populated one whether its work
   # tree is dirty by running git inside it, and that git reads the
@@ -476,16 +472,6 @@ defmodule Lemieux.Checkpoint.Git do
   end
 
   defp paths(output), do: String.split(output, <<0>>, trim: true)
-
-  defp filtered_entry(root, path) do
-    case File.lstat(Path.join(root, path), time: :posix) do
-      {:ok, %File.Stat{type: type} = stat} when type in [:regular, :symlink] ->
-        [unsaved(path, stat, :filtered)]
-
-      _gone_or_other ->
-        []
-    end
-  end
 
   @doc """
   The paths that differ between two trees, relative to the repository root,
@@ -664,8 +650,6 @@ defmodule Lemieux.Checkpoint.Git do
   defp executable(mode) when Bitwise.band(mode, 0o100) != 0, do: "100755"
   defp executable(_mode), do: "100644"
 
-  defp hash(_private, []), do: {:ok, %{}}
-
   defp hash(private, paths) do
     paths
     |> Enum.chunk_every(@add_batch)
@@ -727,14 +711,7 @@ defmodule Lemieux.Checkpoint.Git do
   def restore(_root, _tree, [], _opts), do: {:ok, %{}}
 
   def restore(root, tree, paths, opts) do
-    with {:ok, repository} <- Repository.locate(root) do
-      private = [
-        scratch: Keyword.get(opts, :scratch),
-        settings: Repository.settings(repository, :work_tree)
-      ]
-
-      Repository.with_private(repository, private, &restore_in(repository, &1, tree, paths))
-    end
+    work_tree(root, opts, &restore_in(&1, &2, tree, paths), :skipped)
   end
 
   defp restore_in(repository, private, tree, paths) do
@@ -946,7 +923,7 @@ defmodule Lemieux.Checkpoint.Git do
 
   # A git that reads the work tree as well: with the settings that decide how
   # its files read.
-  defp work_tree(root, opts, fun) do
+  defp work_tree(root, opts, fun, missing \\ {:error, :not_a_repository}) do
     case Repository.locate(root) do
       {:ok, repository} ->
         private = [
@@ -957,16 +934,14 @@ defmodule Lemieux.Checkpoint.Git do
         Repository.with_private(repository, private, &fun.(repository, &1))
 
       :skipped ->
-        {:error, :not_a_repository}
+        missing
 
       error ->
         error
     end
   end
 
-  # Runs `git <command> -- <paths>` a batch of paths at a time, so a long list
-  # never exceeds the operating system's argument limit; stops at the first
-  # failure.
+  # Batching paths reduces the risk of exceeding the OS argument limit.
   defp in_batches(private, command, paths) do
     paths
     |> Enum.chunk_every(@add_batch)
@@ -1012,8 +987,6 @@ defmodule Lemieux.Checkpoint.Git do
 
   defp dir?(path), do: String.ends_with?(path, "/")
 
-  defp inside(_private, _listing, []), do: {:ok, []}
-
   defp inside(private, listing, dirs) do
     dirs
     |> Enum.chunk_every(@add_batch)
@@ -1055,17 +1028,17 @@ defmodule Lemieux.Checkpoint.Git do
       {:ok,
        output
        |> String.split(<<0>>, trim: true)
-       |> Enum.flat_map(&ignored_entry(root, &1))}
+       |> Enum.flat_map(&unsaved_entry(root, &1, :ignored))}
     end
   end
 
-  defp ignored_entry(root, path) do
+  defp unsaved_entry(root, path, reason) do
     case File.lstat(Path.join(root, path), time: :posix) do
-      {:ok, %File.Stat{type: :directory}} ->
+      {:ok, %File.Stat{type: :directory}} when reason == :ignored ->
         [%{path: path, size: 0, mtime: 0, inode: 0, why: :ignored}]
 
       {:ok, %File.Stat{type: type} = stat} when type in [:regular, :symlink] ->
-        [unsaved(path, stat, :ignored)]
+        [unsaved(path, stat, reason)]
 
       _other ->
         []

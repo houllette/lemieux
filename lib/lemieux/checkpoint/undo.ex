@@ -158,16 +158,12 @@ defmodule Lemieux.Checkpoint.Undo do
     end
   end
 
-  # Something came back, or nothing was left alone: the undo is taken back,
-  # and the turn can be undone again.
   defp redone(session, turn, record, report, left) when left == [] or report.restored != [],
     do: consume(session, turn, record, left)
 
   defp redone(session, turn, record, %{deleted: [_ | _]}, left),
     do: consume(session, turn, record, left)
 
-  # Nothing came back and something was left alone: the undo stays, so a
-  # forced redo still reaches it.
   defp redone(session, turn, _record, _report, left),
     do: put_left_alone(session, :redo, turn, left, nil)
 
@@ -274,8 +270,7 @@ defmodule Lemieux.Checkpoint.Undo do
     })
   end
 
-  # `git` is what every `Lemieux.Checkpoint.Git` call here is given: the
-  # session's own directory for git's private directories, in the store.
+  # Keep all private Git directories for undo under the session store.
   defp settings(session, opts) do
     %{
       session: session,
@@ -302,7 +297,9 @@ defmodule Lemieux.Checkpoint.Undo do
   # Whether anything other than the file tools ran in the turn — a command, or
   # a tool noted as unrecorded — which is what makes "it changed nothing
   # undo records" need the caveat about what undo does not record.
-  defp commands?(directory) do
+  @doc false
+  @spec commands?(directory :: Path.t()) :: boolean()
+  def commands?(directory) do
     Store.any_json?(Window.directory(directory)) or
       Store.any_json?(Path.join(directory, "unrecorded")) or
       File.regular?(Path.join(directory, "snapshot.json"))
@@ -535,9 +532,7 @@ defmodule Lemieux.Checkpoint.Undo do
   end
 
   defp outside(report, side, paths) do
-    paths
-    |> Enum.uniq()
-    |> Enum.reduce(report, fn path, report ->
+    Enum.reduce(paths, report, fn path, report ->
       # Relative within the repository, from the prefix git reported: the
       # session's `cwd` may name the same directory through a symbolic link
       # (`/tmp` on macOS) that git's root does not.
@@ -603,7 +598,6 @@ defmodule Lemieux.Checkpoint.Undo do
     %{
       first
       | post: last.post,
-        close: last.close,
         created_from: Enum.find_value(events, & &1.created_from),
         captured?: Enum.any?(events, & &1.captured?),
         why: Enum.find_value(events, & &1.why)
@@ -781,8 +775,7 @@ defmodule Lemieux.Checkpoint.Undo do
         {:ok, entries} ->
           {root, {entries, Git.file_mode?(root, git)}}
 
-        # Unreadable is "not what the agent left", which makes each a conflict
-        # rather than an overwrite.
+        # An unreadable entry cannot match a Git snapshot.
         {:error, _reason} ->
           {root, {Map.new(paths, &{&1, %{blob: :unreadable, mode: nil}}), true}}
       end
