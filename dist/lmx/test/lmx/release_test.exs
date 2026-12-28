@@ -73,6 +73,17 @@ defmodule Lmx.ReleaseTest do
       :io_lib.format(~c"~tp.~n", [rel])
     )
 
+    app = Path.join([tmp, "lib", "fixture-1.0.0", "ebin", "fixture.app"])
+    File.write!(app, ~S"{application, fixture, [{env, [{providers, #{a => 1, b => 2}}]}]}.")
+    first = Lmx.Release.identity(tmp, version)
+    File.write!(app, ~S"{application, fixture, [{env, [{providers, #{b => 2, a => 1}}]}]}.")
+    reordered = Lmx.Release.identity(tmp, version)
+    assert Lmx.Release.compatible?(first, reordered)
+    refute first["build_id"] == reordered["build_id"]
+
+    File.write!(app, ~S"{application, fixture, [{env, [{providers, #{b => 3, a => 1}}]}]}.")
+    refute Lmx.Release.compatible?(reordered, Lmx.Release.identity(tmp, version))
+
     beam = Path.join([tmp, "lib", "fixture-1.0.0", "ebin", "Fixture.beam"])
     File.write!(beam, "first dependency build")
     old = Lmx.Release.identity(tmp, version)
