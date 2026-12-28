@@ -10,9 +10,7 @@ defmodule Lemieux.Conversation.Events do
   alias Lemieux.Extensions.AgentMemory.Receipt
   alias Lemieux.Feedback.Dialogue
 
-  # The pending notes go ahead of what was typed, oldest first, and are
-  # spent: a second message does not carry the first one's `git status` again.
-  @doc "Consumes the pending notes once, ahead of the next prompt or steer."
+  @doc "Consumes pending notes once, oldest first, ahead of the next prompt or steer."
   @spec carrying_context(conversation :: Conversation.t(), line :: String.t()) ::
           {Conversation.t(), String.t()}
   def carrying_context(%Conversation{pending_context: []} = conversation, line),
@@ -38,8 +36,6 @@ defmodule Lemieux.Conversation.Events do
   def event(conversation, {:route_observation, %{"kind" => "ixway_api_equivalent"} = observation}) do
     {Accounting.note_estimate(conversation, observation), []}
   end
-
-  def event(conversation, {:route_observation, _observation}), do: {conversation, []}
 
   def event(conversation, {:usage, usage}),
     do: {Accounting.record(conversation, usage), []}
@@ -129,10 +125,6 @@ defmodule Lemieux.Conversation.Events do
     note_unmeasured(%{conversation | context: context})
   end
 
-  # Elixir mode is "the file tools are gone and `elixir` is here", not an exact
-  # list. It was an exact list, and then delegation arrived beside `elixir` and
-  # turning the mode *on* announced that it was off — a literal list cannot
-  # survive the catalog gaining anything.
   def event(conversation, {:tools_changed, _previous, tools}) when is_list(tools) do
     message =
       if Conversation.elixir_mode?(tools),
@@ -171,16 +163,11 @@ defmodule Lemieux.Conversation.Events do
     {conversation, [{:say, Enum.join(line, " · ")}]}
   end
 
-  # A host may still clear context through Session.clear/1. The session event
-  # is the one line that reports it. The count
-  # is what stopped being sent, not what was removed — nothing is ever removed.
+  # A clear stops sending entries but leaves them in the transcript.
   def event(conversation, {:cleared, %{entries: entries}}),
     do: {conversation, [{:say, "  · cleared #{entries} entries · still in the transcript"}]}
 
-  # A host clear operation's synchronous half, deliberately silent when it worked: the
-  # `{:cleared, …}` event above has already said so, and `/compact` printing both
-  # its event and its result is a wart rather than a pattern to copy. Only failures
-  # speak here, because no event is emitted for them.
+  # The :cleared event reports success. Only failures need a message here.
   def event(conversation, {:clear_result, {:ok, _cleared}}),
     do: Conversation.ready_unless_busy(conversation)
 
@@ -188,10 +175,7 @@ defmodule Lemieux.Conversation.Events do
     do: Conversation.ready_unless_busy(conversation, [{:say, "nothing to clear"}])
 
   def event(conversation, {:clear_result, {:error, reason}}),
-    do:
-      Conversation.ready_unless_busy(conversation, [
-        {:say, "could not clear: #{Messages.describe(reason)}"}
-      ])
+    do: command_error(conversation, "clear", reason)
 
   # A model change is somebody's choice — the person's `/model` or
   # `/provider`, a provider picked in a first-run panel — so a placeholder
@@ -244,10 +228,7 @@ defmodule Lemieux.Conversation.Events do
       {conversation,
        [{:say, "  · could not summarise the conversation: #{Messages.describe(reason)}"}]}
 
-  # The front end's half of `/reflect`, fed in before the model is asked: a
-  # reflection is a turn, so a line typed while it runs is a steer. The parse
-  # cannot mark the conversation busy itself, because a host policy may still
-  # refuse the command between the parse and the call.
+  # Command.Reflect.perform/3 sends this before starting the model request.
   def event(conversation, {:reflection_started, _mode}),
     do: {%{conversation | busy?: true}, []}
 
@@ -264,8 +245,6 @@ defmodule Lemieux.Conversation.Events do
       )
       when reason in ["max_turns", "no_progress"],
       do: {conversation, [{:say, loop_stop_message(limit) <> turn_limit_hint(limit)}]}
-
-  def event(conversation, {:reflection_result, :ok}), do: {conversation, []}
 
   def event(conversation, {:reflection_result, {:error, reason}}),
     do:
@@ -288,8 +267,6 @@ defmodule Lemieux.Conversation.Events do
          [{:say, "nothing to anchor feedback to yet — say something first"}, :ready]}
     end
   end
-
-  def event(conversation, {:feedback_anchors, _anchors}), do: {conversation, []}
 
   def event(conversation, {:bug_report_result, {:ok, report}}),
     do: bug_preview(conversation, report)
@@ -338,14 +315,9 @@ defmodule Lemieux.Conversation.Events do
     do: Conversation.ready_unless_busy(conversation, [{:say, "nothing worth summarising yet"}])
 
   def event(conversation, {:compaction_result, {:error, reason}}),
-    do:
-      Conversation.ready_unless_busy(conversation, [
-        {:say, "could not summarise: #{Messages.describe(reason)}"}
-      ])
+    do: command_error(conversation, "summarise", reason)
 
-  # The synchronous half of `/refresh`, handed back by the front end. Nothing
-  # to say when nothing moved: the answer to "are these still current?" being
-  # yes is the quiet case, and a turn does not start.
+  # An unchanged manual refresh needs a reply because no turn will start.
   def event(conversation, {:refresh_result, {:ok, 0}}),
     do: Conversation.ready_unless_busy(conversation, [{:say, "every attached file is current"}])
 
@@ -353,15 +325,9 @@ defmodule Lemieux.Conversation.Events do
     do: {conversation, [{:say, "re-attached #{count} changed #{Messages.plural(count, "file")}"}]}
 
   def event(conversation, {:refresh_result, {:error, reason}}),
-    do:
-      Conversation.ready_unless_busy(conversation, [
-        {:say, "could not refresh: #{Messages.describe(reason)}"}
-      ])
+    do: command_error(conversation, "refresh", reason)
 
-  # A provider failure, worded by what the person can do about it. `/retry`
-  # is offered only where sending the same request again could work: it
-  # cannot fix a key, refill an account or shrink a conversation, and a hint
-  # that says otherwise sends somebody round the same failure twice.
+  # Messages.error_line/2 decides whether to suggest a retry now or after a fix.
   def event(conversation, {:error, reason}),
     do: {conversation, [{:say, Messages.error_line(conversation, reason)}]}
 
@@ -423,8 +389,6 @@ defmodule Lemieux.Conversation.Events do
         {conversation,
          [{:say, "  · " <> ineffective_compaction(ineffective) <> " · /compact still works"}]}
 
-  # A person's own command, back from the session's environment: shown the
-  # way a terminal would have shown it, and held for their next message.
   def event(conversation, {:shell_result, _command, {:ok, result}}) do
     conversation
     |> Conversation.note_for_next(Shell.context(result))
@@ -450,11 +414,9 @@ defmodule Lemieux.Conversation.Events do
       ])
 
   def event(conversation, {:export_result, {:error, reason}}),
-    do:
-      Conversation.ready_unless_busy(conversation, [
-        {:say, "could not export: #{Messages.describe(reason)}"}
-      ])
+    do: command_error(conversation, "export", reason)
 
+  # Ignore stale replies so an older request cannot overwrite the latest one.
   def event(
         %{usage_request_id: id} = conversation,
         {:account_usage_result, id, {:ok, report, text}}
@@ -467,28 +429,13 @@ defmodule Lemieux.Conversation.Events do
       ),
       do: {%{conversation | usage_request_id: nil}, [{:say, message}]}
 
-  def event(conversation, {:account_usage_result, _stale_id, _result}), do: {conversation, []}
-
-  def event(conversation, {:extension_result, report}) when is_binary(report),
-    do: Conversation.ready_unless_busy(conversation, [{:say, report}])
-
-  def event(conversation, {:doctor_result, report}) when is_binary(report),
-    do: Conversation.ready_unless_busy(conversation, [{:say, report}])
-
-  # What undo put back is said to the person and noted for the model: the
-  # model's context still describes the edits, and a model not told they are
-  # gone reasons from files that no longer exist.
   def event(conversation, {:undo_result, {:ok, report}}),
     do: undone(conversation, [report])
 
   def event(conversation, {:rewind_result, {:ok, reports}}) when is_list(reports),
     do: undone(conversation, reports)
 
-  # "nothing to undo · only file changes the agent made in this session are
-  # kept" used to answer here even after a command deleted a file outside a
-  # git repository; it read as "the agent changed nothing". A turn that did
-  # something undo cannot reverse comes back as a report that says so, which
-  # leaves this for when no recorded turn is left.
+  # An exhausted history differs from a recorded turn with no reversible edits.
   def event(conversation, {kind, {:error, :nothing_to_undo}})
       when kind in [:undo_result, :rewind_result],
       do: Conversation.ready_unless_busy(conversation, [{:say, Command.Undo.nothing()}])
@@ -506,19 +453,13 @@ defmodule Lemieux.Conversation.Events do
     do: Conversation.ready_unless_busy(conversation, [{:say, Command.Redo.nothing()}])
 
   def event(conversation, {kind, {:error, reason}}) when kind in [:undo_result, :rewind_result],
-    do:
-      Conversation.ready_unless_busy(conversation, [
-        {:say, "could not undo: #{Messages.describe(reason)}"}
-      ])
+    do: command_error(conversation, "undo", reason)
 
   def event(conversation, {:mcp_prompts_result, {:ok, prompts}}) when is_list(prompts),
     do: Conversation.ready_unless_busy(conversation, [{:say, Command.Prompts.describe(prompts)}])
 
   def event(conversation, {:mcp_prompts_result, {:error, reason}}),
-    do:
-      Conversation.ready_unless_busy(conversation, [
-        {:say, "could not list MCP prompts: #{Messages.describe(reason)}"}
-      ])
+    do: command_error(conversation, "list MCP prompts", reason)
 
   def event(conversation, {:mcp_prompt_result, command, {:ok, text}}),
     do: send_prompt(conversation, text, "sending /#{command}")
@@ -529,13 +470,11 @@ defmodule Lemieux.Conversation.Events do
         {:say, "/#{command}: #{Messages.describe(reason)}"}
       ])
 
-  # A command's answer that is only a line — `/verify`, whose check had to
-  # read the session off the host's draw loop.
-  def event(conversation, {:said, text}) when is_binary(text),
-    do: Conversation.ready_unless_busy(conversation, [{:say, text}])
+  # A text reply from command work the host may have deferred.
+  def event(conversation, {kind, text})
+      when kind in [:extension_result, :doctor_result, :said] and is_binary(text),
+      do: Conversation.ready_unless_busy(conversation, [{:say, text}])
 
-  # Remembered for later sessions, which read the file at start, and told to
-  # this one now: "remember we use tabs" should not wait for a restart.
   def event(conversation, {:memory_saved, path, text}) do
     conversation
     |> Conversation.note_for_next("[The person asked you to remember this from now on: #{text}]")
@@ -544,10 +483,8 @@ defmodule Lemieux.Conversation.Events do
     ])
   end
 
-  # A prompt a command wrote rather than the person: `/init`. Busy is set
-  # here, when it is sent, rather than in the parse — a host policy may still
-  # refuse the command after the parse, and a conversation left busy by a
-  # refused command would treat every later line as a steer.
+  # Mark busy only when sending. A command refused after parsing would
+  # otherwise turn later input into steering for a turn that never started.
   def event(conversation, {:send_prompt, text, note}) when is_binary(text),
     do: send_prompt(conversation, text, note)
 
@@ -581,6 +518,11 @@ defmodule Lemieux.Conversation.Events do
 
   def event(conversation, _other), do: {conversation, []}
 
+  defp command_error(conversation, action, reason) do
+    message = "could not #{action}: #{Messages.describe(reason)}"
+    Conversation.ready_unless_busy(conversation, [{:say, message}])
+  end
+
   @doc "Formats the progress guard or turn limit with the recorded counts."
   @spec loop_stop_message(limit :: map()) :: String.t()
   def loop_stop_message(%{
@@ -609,8 +551,6 @@ defmodule Lemieux.Conversation.Events do
 
   defp compaction_window(_compacted), do: []
 
-  # What is still open and what has not been checked are the two numbers a
-  # person reads a structured compaction for.
   defp compaction_sections(%{sections: %{} = sections}) do
     [
       "open #{length(sections.open_work)}",
@@ -629,10 +569,8 @@ defmodule Lemieux.Conversation.Events do
     end
   end
 
-  # A reflection that asked for opportunities has a second half: the answer is a
-  # JSON list that belongs in the feedback ledger, and the turn ending is the
-  # only moment at which it exists. Mining is emitted before `:ready` so the
-  # prompt comes back after the records are written rather than mid-write.
+  # Start mining before :idle. Only the mining result emits :ready so the
+  # prompt returns after the feedback records have been written.
   defp finished(%Conversation{reflecting: :opportunities} = conversation, said, stop_reason) do
     {%{conversation | busy?: false, asking: nil, question: nil, approvals: [], reflecting: nil},
      said ++
@@ -656,13 +594,8 @@ defmodule Lemieux.Conversation.Events do
      }, said ++ cut_off(stop_reason) ++ announce(conversation.context) ++ [:ready, :idle]}
   end
 
-  # A turn the output cap ended stops mid-answer, and it used to stop without
-  # a word: a long file write, or a local model repeating itself up to the
-  # 16,384-token cap a direct Ollama request now carries, just ended, and
-  # looked finished. The cap is the model's or the provider's, which nothing
-  # typed here raises; what a person can do is ask for the rest.
-  # `Lemieux.Extensions.Continuation` asks for it on its own; this is what is
-  # left when the answer was cut off again with nothing done in between.
+  # A silent cutoff looked like a finished answer. When automatic continuation
+  # stops or is disabled, tell the person how to request the rest.
   defp cut_off(:length),
     do: [
       {:say,
@@ -765,8 +698,7 @@ defmodule Lemieux.Conversation.Events do
     text <> "\n  #{index}. #{label}#{detail}" <> suffix
   end
 
-  # One requested field of an elicitation: what it is called, what type the
-  # answer is cast to, and what the server said it is for.
+  # Render one field from Lemieux.MCP.Elicitation.fields/1.
   @doc false
   @spec field_line(field :: term()) :: String.t()
   def field_line(field) when is_map(field) do
@@ -920,10 +852,6 @@ defmodule Lemieux.Conversation.Events do
 
   defp thousands(count), do: to_string(count)
 
-  # The dialogue decides; this only turns its answer into effects. A completed
-  # capture clears the field before the write is asked for, so a front end
-  # that fails to write cannot leave a dialogue half-open waiting on lines
-  # nobody is going to type.
   defp bug_preview(conversation, report) do
     {%{conversation | bug_report: Map.put(report, :phase, :reviewed)},
      [
@@ -952,6 +880,8 @@ defmodule Lemieux.Conversation.Events do
       {%{conversation | feedback: dialogue},
        [{:say, message}, {:say, Dialogue.question(dialogue)}, :ready]}
 
+  # Close the dialogue before requesting the write so a failed submission
+  # cannot leave it waiting for more answers.
   def capture(conversation, {:done, submission}),
     do: {%{conversation | feedback: nil}, [{:feedback, submission}]}
 

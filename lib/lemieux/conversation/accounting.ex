@@ -14,41 +14,22 @@ defmodule Lemieux.Conversation.Accounting do
         _entry -> []
       end)
 
-    usages = direct ++ Context.delegated_usages(entries)
-
-    Enum.reduce(usages, conversation, fn usage, conversation ->
-      cost = Map.get(usage, "cost_usd") || Map.get(usage, :cost_usd)
-
-      %{
-        conversation
-        | measured_spent_usd: add_measured(conversation.measured_spent_usd, cost),
-          unmeasured_requests: unmeasured_requests(conversation.unmeasured_requests, cost)
-      }
-      |> note_usage(usage)
+    Enum.reduce(direct ++ Context.delegated_usages(entries), conversation, fn usage, acc ->
+      note_usage(acc, usage, request_cost(usage))
     end)
   end
 
   @doc "Adds a direct request to both the context position and the running bill."
   @spec record(conversation :: Conversation.t(), usage :: map()) :: Conversation.t()
   def record(conversation, usage) do
-    cost = Map.get(usage, "cost_usd") || Map.get(usage, :cost_usd)
-
-    spent =
-      case {conversation.spent_usd, cost} do
-        {total, cost} when is_number(total) and is_number(cost) -> total + cost
-        _unknown -> nil
-      end
-
-    context = Context.with_usage(conversation.context, usage)
+    cost = request_cost(usage)
 
     %{
       conversation
-      | context: context,
-        spent_usd: spent,
-        measured_spent_usd: add_measured(conversation.measured_spent_usd, cost),
-        unmeasured_requests: unmeasured_requests(conversation.unmeasured_requests, cost)
+      | context: Context.with_usage(conversation.context, usage),
+        spent_usd: add_cost(conversation.spent_usd, cost)
     }
-    |> note_usage(usage)
+    |> note_usage(usage, cost)
   end
 
   # Child usage belongs in the bill a person sees for the root run but not in the
@@ -59,48 +40,43 @@ defmodule Lemieux.Conversation.Accounting do
   @doc "Accounts for child usage separately from the parent window."
   @spec record_delegated(conversation :: Conversation.t(), usage :: map()) :: Conversation.t()
   def record_delegated(conversation, usage) do
-    cost = Map.get(usage, "cost_usd") || Map.get(usage, :cost_usd)
+    cost = request_cost(usage)
 
     %{
       conversation
       | context: Context.with_delegated_usage(conversation.context, usage),
         spent_usd: add_cost(conversation.spent_usd, cost),
-        measured_spent_usd: add_measured(conversation.measured_spent_usd, cost),
-        unmeasured_requests: unmeasured_requests(conversation.unmeasured_requests, cost),
         delegated_spent_usd: add_cost(conversation.delegated_spent_usd, cost),
         delegated_usage?: true
     }
-    |> note_usage(usage)
+    |> note_usage(usage, cost)
   end
 
   @doc "Formats the current window position and spend for one status line."
   @spec status(conversation :: Conversation.t() | Context.t()) :: String.t()
   def status(%Conversation{estimated_usd: {_amount, _scale}} = conversation),
-    do: [cost(conversation), status(conversation.context)] |> Enum.join(" · ")
+    do: cost_first(conversation)
 
   def status(%Conversation{estimate_unknown_reasons: [_ | _]} = conversation),
-    do: [cost(conversation), status(conversation.context)] |> Enum.join(" · ")
+    do: cost_first(conversation)
 
   def status(%Conversation{cost_bases: ["api_equivalent" | _]} = conversation),
-    do: [cost(conversation), status(conversation.context)] |> Enum.join(" · ")
+    do: cost_first(conversation)
 
-  def status(%Conversation{context: context} = conversation) do
-    [status(context), cost(conversation)]
-    |> Enum.reject(&is_nil/1)
-    |> Enum.join(" · ")
-  end
+  def status(%Conversation{context: context} = conversation),
+    do: "#{status(context)} · #{cost(conversation)}"
 
   def status(%Context{} = context),
     do: "#{position(context)} · session #{tokens(Context.cumulative(context))} tok"
 
-  # Labelled, because this used to be the status line's last segment — where a
-  # bare ratio read as the window because of the three labelled numbers in
-  # front of it. It is the first segment now, and `Lemieux.Context.describe/1`
-  # only says the word itself for the unmeasured case.
-  defp position(%Context{compacted?: true, window: nil}), do: "context ?"
-  defp position(%Context{compacted?: true, window: window}), do: "context ?/#{tokens(window)}"
-  defp position(%Context{measured?: false, window: nil}), do: "context ?"
-  defp position(%Context{measured?: false, window: window}), do: "context ?/#{tokens(window)}"
+  defp cost_first(conversation), do: "#{cost(conversation)} · #{status(conversation.context)}"
+
+  # The window can appear before or after cost. Label the ratio because
+  # Context.describe/1 only labels unmeasured usage.
+  defp position(%Context{} = context) when context.compacted? or not context.measured? do
+    if context.window, do: "context ?/#{tokens(context.window)}", else: "context ?"
+  end
+
   defp position(%Context{} = context), do: "context " <> Context.describe(context)
 
   @doc "Combines window details and cost for the context command."
@@ -167,20 +143,20 @@ defmodule Lemieux.Conversation.Accounting do
     context = Context.after_compaction(conversation.context, usage)
 
     if is_map(usage) do
-      cost = Map.get(usage, "cost_usd") || Map.get(usage, :cost_usd)
+      cost = request_cost(usage)
 
       %{
         conversation
         | context: context,
-          spent_usd: add_cost(conversation.spent_usd, cost),
-          measured_spent_usd: add_measured(conversation.measured_spent_usd, cost),
-          unmeasured_requests: unmeasured_requests(conversation.unmeasured_requests, cost)
+          spent_usd: add_cost(conversation.spent_usd, cost)
       }
-      |> note_usage(usage)
+      |> note_usage(usage, cost)
     else
       %{conversation | context: context}
     end
   end
+
+  defp request_cost(usage), do: Map.get(usage, "cost_usd") || Map.get(usage, :cost_usd)
 
   defp add_cost(total, cost) when is_number(total) and is_number(cost), do: total + cost
   defp add_cost(_total, _cost), do: nil
@@ -200,22 +176,19 @@ defmodule Lemieux.Conversation.Accounting do
     {previous_in + input, previous_out + output, previous_complete and complete}
   end
 
-  defp decimal_total(conversation, usage) do
-    # A floating-point subtotal like 0.1 + 0.2 can round up to $0.31.
-    # Keep decimal precision for presentation without touching the budget.
-    case usage["cost_usd"] || usage[:cost_usd] do
-      amount when is_number(amount) and amount >= 0 ->
-        Estimate.add(
-          conversation.context.live_usage.measured_decimal_usd || {0, 0},
-          Estimate.from_number(amount)
-        )
-
-      _ ->
-        conversation.context.live_usage.measured_decimal_usd
-    end
+  # A floating-point subtotal like 0.1 + 0.2 can round up to $0.31.
+  # Keep decimal precision for presentation without touching the budget.
+  defp decimal_total(conversation, cost) when is_number(cost) and cost >= 0 do
+    Estimate.add(
+      conversation.context.live_usage.measured_decimal_usd || {0, 0},
+      Estimate.from_number(cost)
+    )
   end
 
-  defp note_usage(conversation, usage) do
+  defp decimal_total(conversation, _cost),
+    do: conversation.context.live_usage.measured_decimal_usd
+
+  defp note_usage(conversation, usage, cost) do
     bases =
       case usage["cost_basis"] do
         "api_equivalent" -> ["api_equivalent"]
@@ -231,12 +204,14 @@ defmodule Lemieux.Conversation.Accounting do
 
     live = %{
       tokens: token_total(conversation, usage),
-      measured_decimal_usd: decimal_total(conversation, usage)
+      measured_decimal_usd: decimal_total(conversation, cost)
     }
 
     %{
       conversation
       | context: %{conversation.context | live_usage: live},
+        measured_spent_usd: add_measured(conversation.measured_spent_usd, cost),
+        unmeasured_requests: unmeasured_requests(conversation.unmeasured_requests, cost),
         cost_bases: Enum.sort(Enum.uniq(conversation.cost_bases ++ bases)),
         cost_references: Enum.uniq(conversation.cost_references ++ references)
     }

@@ -218,17 +218,8 @@ defmodule Lemieux.Conversation.Messages do
     ) || error_description(conversation, reason)
   end
 
-  # On a placeholder nobody chose (`unchosen/1`), what is missing is a key for
-  # any provider, so the line names none: the key examples are the first two
-  # rows of `lmx`'s provider table, as `lmx run`'s keyless refusal names them
-  # (`Lemieux.CLI.Models.missing_key_message/2`). A key is pasted into the
-  # first-run panel, which opens again at the next start, or set before it;
-  # `/provider` saves none, and switching to a vendor with no key set
-  # anywhere switches to the same refusal. Ollama needs no key, and
-  # `/provider ollama` switches to a model it serves. Not `/model
-  # ollama:NAME`: `/model` names a model within the current provider, so on
-  # the placeholder it asks for `anthropic:ollama:NAME`, which a keyless
-  # sitting refused with this same missing key.
+  # With an unchosen model, follow CLI.Models' first-run key advice.
+  # Use `/provider ollama` because `/model` stays within the current provider.
   defp missing_key(%Conversation{model_chosen?: false}, _reason) do
     examples =
       Models.recommended()

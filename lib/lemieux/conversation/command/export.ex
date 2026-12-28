@@ -18,6 +18,7 @@ defmodule Lemieux.Conversation.Command.Export do
 
   @behaviour Lemieux.Conversation.Command
 
+  alias Lemieux.Conversation.Command
   alias Lemieux.Conversation.Dispatch
   alias Lemieux.Conversation.Export
   alias Lemieux.ID.Shorthand
@@ -34,12 +35,7 @@ defmodule Lemieux.Conversation.Command.Export do
   end
 
   @impl Lemieux.Conversation.Command
-  def parse(path, _conversation) do
-    case String.trim(path) do
-      "" -> [{:export, nil}]
-      path -> [{:export, path}]
-    end
-  end
+  def parse(path, _conversation), do: Command.argued(path, {:export, nil}, :export)
 
   @impl Lemieux.Conversation.Command
   def perform(acc, %Dispatch{session: nil} = host, {:export, _path}),

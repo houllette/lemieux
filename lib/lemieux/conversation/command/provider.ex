@@ -124,11 +124,10 @@ defmodule Lemieux.Conversation.Command.Provider do
     preferred = for {:preferred, spec} <- found, is_binary(spec), do: spec
     specs = for spec <- found, is_binary(spec), do: spec
     discovered = Enum.uniq(preferred ++ specs ++ host.discovered)
-    host = %{host | discovered: discovered, discover: Map.delete(host.discover, provider)}
     acc = Dispatch.react(acc, host, {:models_discovered, found})
 
     if Enum.any?(discovered, &(ModelSpec.provider(&1) == provider)),
-      do: select_discovered(acc, host, provider),
+      do: select_discovered(acc, %{host | discovered: discovered}, provider),
       else: Dispatch.say(acc, host, "could not switch provider: " <> none_found(provider))
   end
 

@@ -4,6 +4,7 @@ defmodule Lemieux.Conversation.Command.Priority do
   @behaviour Lemieux.Conversation.Command
 
   alias Lemieux.Conversation
+  alias Lemieux.Conversation.Command
   alias Lemieux.Conversation.Dispatch
   alias Lemieux.Session
 
@@ -19,12 +20,8 @@ defmodule Lemieux.Conversation.Command.Priority do
   end
 
   @impl Lemieux.Conversation.Command
-  def parse(arguments, _conversation) do
-    case String.trim(arguments) do
-      "" -> [:priority_status]
-      tier -> [{:set_priority, tier}]
-    end
-  end
+  def parse(arguments, _conversation),
+    do: Command.argued(arguments, :priority_status, :set_priority)
 
   @impl Lemieux.Conversation.Command
   def perform(acc, host, :priority_status) do

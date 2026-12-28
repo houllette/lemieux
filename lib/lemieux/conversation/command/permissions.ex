@@ -32,7 +32,6 @@ defmodule Lemieux.Conversation.Command.Permissions do
       accepts_arguments?: true,
       action: :permissions_status,
       actions: [
-        :permissions_status,
         {:set_permission_mode, "MODE"},
         {:remember_permission, "RULE"},
         {:forget_permission, "RULE"}

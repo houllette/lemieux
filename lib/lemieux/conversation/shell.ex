@@ -90,9 +90,7 @@ defmodule Lemieux.Conversation.Shell do
     end
   end
 
-  # Head and tail kept as the bytes arrive, so a command that prints for two
-  # minutes never holds more than the budget in this process: `head` fills
-  # first, `tail` keeps the most recent bytes after it.
+  # Between events, retain a bounded head and tail of the output.
   defp collect(events, command, keep) do
     initial = %{
       command: command,
@@ -188,11 +186,8 @@ defmodule Lemieux.Conversation.Shell do
     if String.valid?(text), do: text, else: String.replace_invalid(text)
   end
 
-  # Cut on a character boundary, not a byte one: a multi-byte character split
-  # across the gap would render as replacement characters on both sides of it.
-  # A UTF-8 character is at most four bytes, so backing off past at most three
-  # continuation bytes finds the boundary; output that is not UTF-8 at all is
-  # cut where the budget says.
+  # Splitting a UTF-8 character would leave replacement characters on both
+  # sides of the gap. Back up by at most three continuation bytes to avoid it.
   defp byte_split(text, at) do
     at = boundary(text, at, 3)
     <<now::binary-size(^at), later::binary>> = text
@@ -232,7 +227,6 @@ defmodule Lemieux.Conversation.Shell do
   finished, in words.
   """
   @spec ending(result :: result()) :: String.t()
-  def ending(%{outcome: :exited, exit_status: 0}), do: "exit 0"
   def ending(%{outcome: :exited, exit_status: status}), do: "exit #{status}"
   def ending(%{outcome: :timeout}), do: "stopped at its deadline"
   def ending(%{outcome: :output_limit}), do: "stopped: it printed too much"
@@ -253,8 +247,6 @@ defmodule Lemieux.Conversation.Shell do
     |> Enum.join("\n")
   end
 
-  # What the model is given of the output: less than the person was shown,
-  # because it is paid for on every request of the conversation afterwards.
   @context_bytes 8_000
 
   @doc """

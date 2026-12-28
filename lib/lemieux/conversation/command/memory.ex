@@ -33,11 +33,12 @@ defmodule Lemieux.Conversation.Command.Memory do
 
   @impl Lemieux.Conversation.Command
   def parse(arguments, _conversation) do
-    case String.split(String.trim(arguments), ~r/\s+/, parts: 2) do
-      [""] -> [{:memory, :personal, ""}]
+    arguments = String.trim(arguments)
+
+    case String.split(arguments, ~r/\s+/, parts: 2) do
       [flag] when flag in ["--project", "project"] -> [{:memory, :project, ""}]
       [flag, text] when flag in ["--project", "project"] -> [{:memory, :project, text}]
-      _personal -> [{:memory, :personal, String.trim(arguments)}]
+      _personal -> [{:memory, :personal, arguments}]
     end
   end
 
