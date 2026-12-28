@@ -163,7 +163,8 @@ defmodule Lemieux.Benchmark.Runtime.NativeTest do
     assert observation["usage"]["input_tokens"] == 10
     assert observation["usage"]["cost_usd"] == 0.01
     assert observation["tool_metrics"]["requests"] == 1
-    assert observation["tool_metrics"]["catalog_bytes"] > 0
+    catalog_bytes = observation["tool_metrics"]["catalog_bytes"]
+    assert is_integer(catalog_bytes) and catalog_bytes > 0
     assert observation["tool_metrics"]["calls"] == 0
     assert observation["tool_metrics"]["profile_ids"] == ["legacy"]
 

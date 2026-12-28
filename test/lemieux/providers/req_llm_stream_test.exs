@@ -435,6 +435,7 @@ defmodule Lemieux.Providers.ReqLLMStreamTest do
       assert warm["cache_read_tokens"] == 9_000
       assert warm["cost_basis"] == "api_equivalent"
       assert is_number(warm["cost_usd"]), inspect(warm)
+      assert is_number(cold["cost_usd"]), inspect(cold)
       assert warm["cost_usd"] < cold["cost_usd"]
     end
 

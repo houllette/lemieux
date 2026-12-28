@@ -523,8 +523,8 @@ defmodule Lemieux.CLI.Learning.QualificationHostAssetTest do
     refute Enum.any?(search["composition"], &(&1 in individual))
     for _ <- 1..8, do: assert_received(:selective_probe)
     refute_received :selective_probe
-    assert row["asset_kind_evidence"]["skill"] != []
-    assert row["asset_kind_evidence"]["tool_description"] != []
+    assert [_ | _] = row["asset_kind_evidence"]["skill"]
+    assert [_ | _] = row["asset_kind_evidence"]["tool_description"]
   end
 
   defp selective_config(ctx, provider) do

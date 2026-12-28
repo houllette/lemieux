@@ -86,7 +86,7 @@ defmodule Lemieux.Extensions.SystemOne.EvidenceTest do
     assert output =~ "148\tseparate timeout in worker 7"
     assert output =~ "190\tExpected 5, actual 7"
     assert output =~ "offset"
-    assert row["compressed_lines"] > 100
+    assert is_integer(row["compressed_lines"]) and row["compressed_lines"] > 100
     assert row["omitted_lines"] == 0
     assert output =~ "followed by its line number"
     refute output =~ "omitted"
@@ -175,7 +175,7 @@ defmodule Lemieux.Extensions.SystemOne.EvidenceTest do
 
       {projected, [row]} = project(put_in(data.result.payload["output"], output))
       assert row["omitted_lines"] == 0
-      assert row["compressed_lines"] > 270
+      assert is_integer(row["compressed_lines"]) and row["compressed_lines"] > 270
       [header | parts] = String.split(List.last(projected.entries).payload["output"], "\n")
       assert header =~ "encoded exactly"
       assert Enum.map_join(parts, "\n", &expand/1) == output
@@ -276,7 +276,7 @@ defmodule Lemieux.Extensions.SystemOne.EvidenceTest do
 
     modified = put_in(data.result.payload["output"], output)
     {projected, [row]} = project(%{modified | opts: Keyword.put(data.opts, :mode, :adaptive)})
-    assert row["omitted_lines"] > 0
+    assert is_integer(row["omitted_lines"]) and row["omitted_lines"] > 0
     view = List.last(projected.entries).payload["output"]
     for {n, line} <- changes, do: assert(view =~ "#{n}\t#{line}")
   end

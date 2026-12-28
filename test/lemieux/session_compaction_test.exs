@@ -277,7 +277,7 @@ defmodule Lemieux.SessionCompactionTest do
       assert_receive {:lemieux, _id,
                       {:compaction_planned, %{trigger: :threshold, forecast: forecast}}}
 
-      assert forecast.input_tokens >= 16_000
+      assert is_integer(forecast.input_tokens) and forecast.input_tokens >= 16_000
     end
 
     defp price_counter(%{context: %{single_use: true}}), do: {:ok, 100_000}
@@ -407,9 +407,9 @@ defmodule Lemieux.SessionCompactionTest do
       assert_receive {:lemieux, _id,
                       {:compaction_planned, %{trigger: :price, forecast: forecast}}}
 
-      assert forecast.projected_savings_usd > 0
+      assert is_number(forecast.projected_savings_usd) and forecast.projected_savings_usd > 0
       assert forecast.summary_input_tokens == 100_000
-      assert forecast.after_input_tokens > 25_000
+      assert is_integer(forecast.after_input_tokens) and forecast.after_input_tokens > 25_000
       assert extra in List.last(Scripted.requests(provider)).entries
       assert forecast.reusable_input_tokens == 0
 
@@ -740,7 +740,7 @@ defmodule Lemieux.SessionCompactionTest do
 
       assert [%Entry{payload: payload}] = Enum.filter(entries, &(&1.type == :compaction))
       assert payload["summary"] == "a summary"
-      assert payload["entries"] > 0
+      assert is_integer(payload["entries"]) and payload["entries"] > 0
       assert payload["to"]
     end
 
@@ -804,7 +804,7 @@ defmodule Lemieux.SessionCompactionTest do
       assert_receive {:lemieux, _id, {:context, _measured}}
 
       assert {:ok, %{entries: cleared}} = Session.clear(session)
-      assert cleared > 0
+      assert is_integer(cleared) and cleared > 0
       assert_receive {:lemieux, _id, {:cleared, %{entries: ^cleared}}}
 
       # A cut makes the position unmeasured, and that is exactly what a status
@@ -1021,7 +1021,7 @@ defmodule Lemieux.SessionCompactionTest do
       assert [%Entry{payload: %{"summary" => "they said hello", "entries" => cut}}] =
                Enum.filter(Session.snapshot(session).entries, &(&1.type == :compaction))
 
-      assert cut > 0
+      assert is_integer(cut) and cut > 0
     end
 
     test "the session's own options still reach it", context do

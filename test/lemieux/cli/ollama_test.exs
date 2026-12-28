@@ -216,7 +216,7 @@ defmodule Lemieux.CLI.OllamaTest do
 
       assert_receive {:tags, "http://localhost:11434/api/tags", probe_timeout}
       assert_receive {:show, "http://localhost:11434/api/show", %{"model" => "gemma4:12b"}}
-      assert probe_timeout > 500
+      assert is_integer(probe_timeout) and probe_timeout > 500
     end
 
     test "a daemon too old to report capabilities still never gets an embedding model" do

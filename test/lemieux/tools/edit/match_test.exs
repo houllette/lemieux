@@ -63,7 +63,7 @@ defmodule Lemieux.Tools.Edit.MatchTest do
       contents = "one\ntwo\nfn handle(conn, params)\nthree\n"
 
       assert {3, 3, similarity} = Match.closest(contents, "fn handle(conn, _params)")
-      assert similarity > 0.9
+      assert similarity > 0.9 and similarity < 1.0
     end
 
     test "is nil when nothing is similar" do

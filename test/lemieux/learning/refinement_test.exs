@@ -572,7 +572,8 @@ defmodule Lemieux.Learning.RefinementTest do
     assert :ok = Refinement.verify(receipt)
     refute File.exists?(Path.join(ctx.source, "result.txt"))
     assert JobBudget.snapshot(ctx.budget).requests == 40
-    assert Controller.snapshot(ctx.controller)["accounting"]["tokens"] > 0
+    tokens = Controller.snapshot(ctx.controller)["accounting"]["tokens"]
+    assert is_integer(tokens) and tokens > 0
   end
 
   test "a verifier qualifies only task-local checks and a tie keeps the original", ctx do

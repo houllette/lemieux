@@ -35,7 +35,10 @@ defmodule Lemieux.Learning.QualificationTest do
     assert report["mechanics"] == "passed"
     assert report["benefit"] == "inconclusive"
     assert report["comparisons"]["updating"]["clusters"] == 1
-    assert report["arms"]["updating"]["tokens"] > report["arms"]["disabled"]["tokens"]
+    updating = report["arms"]["updating"]["tokens"]
+    disabled = report["arms"]["disabled"]["tokens"]
+    assert is_integer(updating) and is_integer(disabled)
+    assert updating > disabled
   end
 
   test "future source exposure and changed or exceeded allowances refuse qualification" do

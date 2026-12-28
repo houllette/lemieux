@@ -118,6 +118,7 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
       assert {:ok, %{value: %{"complete" => true, "slots" => slots}}} =
                Session.document(second, "lmx.learning.refinement")
 
+      assert is_integer(slots) and is_integer(info["learning_requests"])
       assert slots >= info["learning_requests"]
       GenServer.stop(second)
 
@@ -162,7 +163,7 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
     assert info["delivery"]["guidance_count"] == 1
     assert :ok = Loop.undo(home, ctx.cwd)
     assert {:ok, undone} = Loop.inspect(home, ctx.cwd)
-    assert undone["blocked"] != []
+    assert [_ | _] = undone["blocked"]
     File.write!(value, "broken")
     [withdrawn] = follow_up(options, host, related)
     refute withdrawn.system =~ String.trim(@guidance)

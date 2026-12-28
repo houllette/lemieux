@@ -66,7 +66,8 @@ defmodule Lemieux.ReflectionTest do
     report = Reflection.gather(entries, max_evidence_bytes: 6000)
     assert report["event_counts"]["user"] == 40
     assert report["coverage"]["omitted_events"] > 0
-    assert report["coverage"]["clipped_events"] > 0
+    clipped = report["coverage"]["clipped_events"]
+    assert is_integer(clipped) and clipped > 0
     assert report["coverage"]["included_events"] + report["coverage"]["omitted_events"] == 40
   end
 

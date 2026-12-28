@@ -78,10 +78,12 @@ defmodule Lemieux.Learning.Discovery.SurfaceTest do
       "options" => %{"system" => String.duplicate("x", 300), "tool_descriptions" => %{}}
     }
 
-    assert {:error, {:content_too_large, size, 200}} =
-             Surface.validate(plan, parent, huge, JSON.encode!(huge), "clonal")
+    bytes = JSON.encode!(huge)
 
-    assert size > 200
+    assert {:error, {:content_too_large, size, 200}} =
+             Surface.validate(plan, parent, huge, bytes, "clonal")
+
+    assert size == byte_size(bytes)
   end
 
   test "interface validation records the validator digest for both outcomes" do

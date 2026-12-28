@@ -1034,9 +1034,8 @@ defmodule Lemieux.Providers.ReqLLMTest do
       small_cost = Provider.estimate_cost(ReqLLMProvider.new(), small)
       large_cost = Provider.estimate_cost(ReqLLMProvider.new(), large)
 
-      assert is_number(small_cost)
-      assert small_cost > 0
-      assert large_cost > small_cost
+      assert is_number(small_cost) and small_cost > 0
+      assert is_number(large_cost) and large_cost > small_cost
     end
 
     test "reserves a realistic answer rather than the model's whole output limit" do
@@ -1257,8 +1256,8 @@ defmodule Lemieux.Providers.ReqLLMTest do
       assert text =~ ~r/blue/i
 
       assert {:usage, usage} = Enum.find(events, &match?({:usage, _}, &1))
-      assert usage["input_tokens"] > 0
-      assert usage["output_tokens"] > 0
+      assert is_integer(usage["input_tokens"]) and usage["input_tokens"] > 0
+      assert is_integer(usage["output_tokens"]) and usage["output_tokens"] > 0
 
       assert List.last(events) == {:done, :stop}
     end

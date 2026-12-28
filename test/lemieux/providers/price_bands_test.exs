@@ -105,6 +105,7 @@ defmodule Lemieux.Providers.PriceBandsTest do
       params: [max_tokens: 100]
     }
 
-    assert Provider.reservation(Direct.new(), request) >= 0.12
+    reserved = Provider.reservation(Direct.new(), request)
+    assert is_number(reserved) and reserved >= 0.12
   end
 end

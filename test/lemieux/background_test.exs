@@ -127,7 +127,7 @@ defmodule Lemieux.BackgroundTest do
     assert finished.exit_status == 0
     assert finished.output == "firstsecond"
     assert finished.finished_at
-    assert finished.duration_ms >= 0
+    assert is_integer(finished.duration_ms) and finished.duration_ms >= 0
   end
 
   test "await returns a current snapshot when its wait expires", context do
@@ -407,7 +407,7 @@ defmodule Lemieux.BackgroundTest do
     assert {:ok, finished} = Background.await(context.runtime, "session-1", task_id, 60_000)
     assert finished.status == :exited
     assert finished.exit_status == 0
-    assert finished.output_bytes > 9_000_000
+    assert is_integer(finished.output_bytes) and finished.output_bytes > 9_000_000
     assert finished.output =~ ~r/done\n?\z/
     assert byte_size(finished.output) < 1_100_000
   end

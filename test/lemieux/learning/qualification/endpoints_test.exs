@@ -38,7 +38,8 @@ defmodule Lemieux.Learning.Qualification.EndpointsTest do
     small = plan(8)
     assert {:ok, report} = Endpoints.report(small, rows(small))
     assert report["efficiency"] == "inconclusive"
-    assert report["comparisons"]["retry"]["quality_regression_upper_bound"] > 0.1
+    upper_bound = report["comparisons"]["retry"]["quality_regression_upper_bound"]
+    assert is_number(upper_bound) and upper_bound > 0.1
 
     plan = plan(60)
     [first | rest] = rows(plan)

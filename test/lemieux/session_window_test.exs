@@ -233,8 +233,8 @@ defmodule Lemieux.SessionWindowTest do
                           input_tokens: tokens
                         }}}
 
-      assert retry_in >= 10
-      assert tokens >= 8_000
+      assert is_integer(retry_in) and retry_in >= 10
+      assert is_integer(tokens) and tokens >= 8_000
     end
 
     test "a summary that did make room is not called ineffective", context do

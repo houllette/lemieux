@@ -27,7 +27,8 @@ defmodule Lemieux.Tool.ResultTest do
     limited = Result.limit(result, 200)
 
     assert limited.structured_content["truncated"] == true
-    assert limited.structured_content["bytes"] > 2_000
+    bytes = limited.structured_content["bytes"]
+    assert is_integer(bytes) and bytes > 2_000
     assert byte_size(limited.structured_content["sha256"]) == 64
     assert limited.model_text =~ "structured result exceeded"
   end

@@ -90,7 +90,8 @@ defmodule Lemieux.Extensions.SystemOne.InferenceTest do
       assert {:ok, %{value: %{"views" => [row]}}} =
                Session.document(session, "systemone_inference.view")
 
-      assert row["compressed_lines"] > 100 and row["omitted_lines"] == 0
+      assert is_integer(row["compressed_lines"]) and row["compressed_lines"] > 100 and
+               row["omitted_lines"] == 0
     end
 
     assert Test.requests(data.client) == []

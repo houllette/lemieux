@@ -67,7 +67,7 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
       trial = RecallEvaluation.trial(c, project, truth, ["command", @prompt, key])
       assert trial.delivery == :correct
       assert trial.support == "corroborated"
-      assert trial.bytes > 0
+      assert is_integer(trial.bytes) and trial.bytes > 0
       assert trial.proposal == :none
       assert_received {:query, [@prompt]}
       assert %{"state" => "ready", "semantic" => "corroborated"} = Status.report(c.encoder, true)

@@ -145,7 +145,7 @@ defmodule Lemieux.Conversation.Command.AgentMemoryTest do
 
     assert next != id
     assert %{"excerpt" => "Use amber.", "expires_at" => expires} = run.(["show", "format"])
-    assert expires > System.os_time(:second)
+    assert is_integer(expires) and expires > System.os_time(:second)
     assert [%{"key" => "format", "excerpt" => "Use amber."}] = run.(["search", "amber"])
     assert [] = run.(["search", "quartz"])
     assert %{"forgotten" => "format"} = run.(["forget", "format", next])

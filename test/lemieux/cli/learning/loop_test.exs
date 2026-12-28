@@ -87,13 +87,14 @@ defmodule Lemieux.CLI.Learning.LoopTest do
       assert request.system =~ "[2,0]"
       refute request.system =~ "evidence_file"
       assert {:ok, status} = Loop.inspect(ctx.options.host.state_dir, ctx.cwd)
-      assert status["retained"] >= 1
+      assert is_integer(status["retained"]) and status["retained"] >= 1
       assert status["last"]["action"] == "task_local_context"
       assert status["last"]["learning_requests"] == 0
       assert status["last"]["exposure_sha256"]
       assert status["delivery"]["outcome"] == "delivered"
       assert status["delivery"]["request_id"] == request.context.request_id
-      assert status["delivery"]["added_bytes"] > 0
+      added_bytes = status["delivery"]["added_bytes"]
+      assert is_integer(added_bytes) and added_bytes > 0
       assert status["delivery"]["guidance_count"] == 0
       refute JSON.encode!(status["delivery"]) =~ "make test"
       assert %{message: message} = inspect_command(ctx)
@@ -225,7 +226,7 @@ defmodule Lemieux.CLI.Learning.LoopTest do
     assert :ok = Loop.undo(ctx.options.host.state_dir, ctx.cwd)
     assert {:ok, info} = Loop.inspect(ctx.options.host.state_dir, ctx.cwd)
     assert info["last"]["restored_system_sha256"] == Lemieux.Contract.sha256(base)
-    assert info["blocked"] != []
+    assert [_ | _] = info["blocked"]
     evidence = File.ls!(Path.join(info["evidence_directory"], "evidence"))
 
     ordinary = Scripted.new([Scripted.complete("ordinary")])
@@ -354,7 +355,7 @@ defmodule Lemieux.CLI.Learning.LoopTest do
     train(ctx)
     home = ctx.options.host.state_dir
     assert {:ok, before_forget} = Loop.inspect(home, ctx.cwd)
-    assert before_forget["retained"] > 0
+    assert is_integer(before_forget["retained"]) and before_forget["retained"] > 0
     root = before_forget["evidence_directory"]
 
     audit =

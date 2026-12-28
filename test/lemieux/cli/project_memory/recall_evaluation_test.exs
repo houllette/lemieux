@@ -68,7 +68,7 @@ defmodule Lemieux.CLI.ProjectMemory.RecallEvaluationTest do
 
   defp assert_verified(%{delivery: :correct} = trial) do
     assert trial.question == :answerable
-    assert trial.bytes > 0
+    assert is_integer(trial.bytes) and trial.bytes > 0
     assert trial.proposal == :none
     assert %{"entry_id" => _, "revision" => _} = trial.receipt
   end

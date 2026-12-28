@@ -187,7 +187,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
 
     assert {:ok, row} = Host.episode(config, context(ctx.fixture, "retrieval"))
     assert row["passed"]
-    refute row["created_lesson_ids"] == []
+    assert [_ | _] = row["created_lesson_ids"]
 
     evidence =
       JSON.decode!(
@@ -226,7 +226,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
     assert [excerpt_path] = excerpts
     excerpt = excerpt_path |> File.read!() |> JSON.decode!()
     assert excerpt["case_id"] == "later"
-    assert excerpt["entry_count"] > 0
+    assert is_integer(excerpt["entry_count"]) and excerpt["entry_count"] > 0
 
     [operator_path] =
       Path.wildcard(Path.join(config.root, "1-later-updating/proposals/*/evidence/operator.json"))
@@ -294,7 +294,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
       |> JSON.decode!()
 
     refute Map.has_key?(input, "confirmation_grade")
-    assert input["original"]["transcript"] != []
+    assert [_ | _] = input["original"]["transcript"]
 
     later = %{
       ctx.fixture
@@ -476,7 +476,8 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
       )
 
     assert evidence["original"]["runtime_qualification"]["lane"] == "effective_lmx"
-    assert evidence["controller"]["accounting"]["tokens"] > 0
+    tokens = evidence["controller"]["accounting"]["tokens"]
+    assert is_integer(tokens) and tokens > 0
     # A separate task id shares only its authorized predecessor's lessons.
     second = %{ctx.fixture | id: "later", task: %{ctx.fixture.task | id: "later"}}
     config = put_in(config.fixtures["later"], second)
