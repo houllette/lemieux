@@ -82,9 +82,6 @@ defmodule Lemieux.Extensions.Workspace.SkillFileTest do
 
     assert {:error, linked} = load(ctx, "escape.md")
     assert linked =~ "outside the skill's directory"
-
-    for {:ok, text} <- [load(ctx, "../secret.md"), load(ctx, "escape.md")],
-        do: flunk("loaded #{text}")
   end
 
   test "refuses an absolute path, even to a file inside the skill", ctx do

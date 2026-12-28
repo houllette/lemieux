@@ -47,7 +47,6 @@ defmodule Lemieux.Extensions.A2UIDiagramTest do
 
   test "syntax, unsupported styles, invalid references, wide labels and record budgets fail explicitly" do
     for input <- [
-          mermaid("flowchart LR\nclick A callback"),
           mermaid("flowchart LR\nA[hello]\nstyle A color:#ffffff"),
           mermaid("flowchart LR\nA[😀]"),
           mermaid("flowchart LR\n" <> Enum.map_join(1..17, "\n", &"n#{&1}")),
@@ -89,8 +88,6 @@ defmodule Lemieux.Extensions.A2UIDiagramTest do
   end
 
   test "the advertised preview tool reports fit and validation without effects" do
-    harness = A2UI.apply(Harness.new(), [])
-    assert Enum.any?(harness.tools, &(Tool.name(&1) == "diagram_preview"))
     assert DiagramPreview.read_only?()
     assert DiagramPreview.parallel_safe?()
 

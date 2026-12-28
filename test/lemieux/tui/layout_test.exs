@@ -72,7 +72,6 @@ defmodule Lemieux.TUI.LayoutTest do
       assert panes.input == %Rect{x: 0, y: 0, width: 40, height: 2}
       assert panes.status.height == 0
       assert panes.transcript.height == 0
-      assert Layout.check(panes, %{width: 40, height: 2}) == :ok
     end
 
     test "passes its own check on every size" do

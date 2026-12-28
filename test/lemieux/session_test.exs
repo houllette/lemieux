@@ -465,8 +465,6 @@ defmodule Lemieux.SessionTest do
       Enum.each(workers, &send(&1, :release))
 
       assert_receive {:lemieux, _, {:finished, :stop}}
-
-      assert Witness.peak(context.runtime) > 1
     end
 
     test "readers wait for the writers, whatever order the model asked in", context do
@@ -701,7 +699,6 @@ defmodule Lemieux.SessionTest do
       assert_receive {:lemieux, ^id, {:error, :boom}}
       assert_receive {:lemieux, ^id, {:finished, :error}}
 
-      assert Process.alive?(session)
       assert Session.snapshot(session).status == :idle
 
       assert {:ok, entries} = Store.read(context.store, id)

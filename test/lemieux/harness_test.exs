@@ -79,10 +79,6 @@ defmodule Lemieux.HarnessTest do
       assert Harness.session_options(Harness.new()) == []
     end
 
-    test "unset fields are omitted, so the session's own defaults apply" do
-      assert Harness.session_options(Harness.new()) == []
-    end
-
     test "a set field is passed under the session option of the same name" do
       harness = Harness.new(max_turns: 3, tools: [Tools.Read], hooks: [], compact_at: 0.5)
 

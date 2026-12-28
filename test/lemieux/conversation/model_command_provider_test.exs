@@ -94,8 +94,6 @@ defmodule Lemieux.Conversation.ModelCommandProviderTest do
              "could not switch model: ollama:qwen3:8b belongs to ollama, and /model chooses " <>
                "within anthropic, which has no API key · /provider ollama switches to ollama, " <>
                "then /model qwen3:8b"
-
-    refute line =~ "no API key for anthropic"
   end
 
   # A model id of the current provider's that is refused keeps the reason.

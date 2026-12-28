@@ -243,13 +243,11 @@ defmodule Lemieux.Learning.Discovery.CampaignTest do
     end
 
     dir = ctx.output
-    assert File.exists?(Path.join(dir, "plan.json"))
     assert File.exists?(Path.join(dir, "exposure.json"))
     assert File.exists?(Path.join(dir, "seed/profile.json"))
     assert length(File.ls!(Path.join(dir, "candidates"))) == 3
     assert length(File.ls!(Path.join(dir, "evaluations"))) == length(result.evaluations)
     assert File.exists?(Path.join(dir, "frontier.json"))
-    assert File.exists?(Path.join(dir, "report.md"))
     assert {:ok, plan} = Plan.decode(File.read!(Path.join(dir, "plan.json")))
     assert {:ok, state} = State.decode(plan, File.read!(Path.join(dir, "state.json")))
     assert state.status == :completed

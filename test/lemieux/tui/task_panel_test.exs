@@ -780,14 +780,15 @@ defmodule Lemieux.TUI.TaskPanelTest do
         assert rect.y + rect.height <= height
       end
 
-      assert is_list(TUI.render(resized, %Frame{width: width, height: height}))
       cells = ExRatatui.CellSession.new(width, height)
 
-      assert :ok =
-               ExRatatui.CellSession.draw(
-                 cells,
-                 TUI.render(resized, %Frame{width: width, height: height})
-               )
+      widgets = TUI.render(resized, %Frame{width: width, height: height})
+      assert :ok = ExRatatui.CellSession.draw(cells, widgets)
+
+      if width == 100 and not form? do
+        snapshot = ExRatatui.CellSession.take_cells(cells)
+        assert Enum.map_join(snapshot.cells, & &1.symbol) =~ "Tasks · Active"
+      end
 
       assert :ok = ExRatatui.CellSession.close(cells)
     end
@@ -980,7 +981,6 @@ defmodule Lemieux.TUI.TaskPanelTest do
     assert opts[:render?] == false
     assert TaskPanel.cache(idle).timer == nil
 
-    # A task-starting event re-arms refresh when polling was paused.
     assert {:noreply, rearmed} =
              TUI.handle_info(
                {:lemieux, idle.id,

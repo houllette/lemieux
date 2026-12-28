@@ -7,7 +7,6 @@ defmodule Lemieux.IDTest do
     test "produces a 26-character Crockford base32 string" do
       id = ID.generate()
 
-      assert byte_size(id) == 26
       assert id =~ ~r/\A[0-9ABCDEFGHJKMNPQRSTVWXYZ]{26}\z/
     end
 

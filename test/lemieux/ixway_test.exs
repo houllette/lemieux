@@ -627,7 +627,6 @@ defmodule Lemieux.IxwayTest do
       request = cache_request(%{session_id: "root-session", agent_id: "child-session"})
       first = cache_body(request)["prompt_cache_key"]
       assert first =~ ~r/^lemieux-[0-9a-f]{32}$/
-      refute first =~ "child-session"
       assert cache_body(request)["prompt_cache_key"] == first
 
       other = cache_request(%{session_id: "root-session", agent_id: "other-child"})

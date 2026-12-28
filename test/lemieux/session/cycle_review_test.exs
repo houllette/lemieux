@@ -31,7 +31,6 @@ defmodule Lemieux.Session.CycleReviewTest do
     assert_receive {:lemieux, _, {:finished, :stop}}
 
     requests = Scripted.requests(provider)
-    assert length(requests) == 10
     [check, resumed] = Enum.drop(requests, 8)
     assert check.tools == []
     assert check.model == "test:model"

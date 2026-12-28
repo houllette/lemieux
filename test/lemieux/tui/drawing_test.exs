@@ -31,7 +31,6 @@ defmodule Lemieux.TUI.DrawingTest do
 
     pending = Enum.reduce(Enum.drop(chunks, -1), TUI.new(theme: "mono"), &write(&2, &1))
     assert text(Enum.reverse(pending.lines)) == "Before\n• Drawing Request path"
-    refute text(Enum.reverse(pending.lines)) =~ "flowchart"
     assert length(pending.lines) == 2
 
     done = pending |> write(List.last(chunks)) |> Turn.stop_processing()

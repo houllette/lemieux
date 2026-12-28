@@ -316,9 +316,6 @@ defmodule Lemieux.Subagent.LifecycleTest do
     # at all has that and nothing else.
     assert tools in [[], [to_string(Read)]], "#{label}: #{child.child_id} had #{inspect(tools)}"
 
-    refute Enum.any?(tools, &String.contains?(to_string(&1), "Delegate")),
-           "#{label}: a child was given delegate"
-
     refute Enum.any?(entries, &(&1.type == :subagent_spawn)),
            "#{label}: a child spawned its own children"
   end

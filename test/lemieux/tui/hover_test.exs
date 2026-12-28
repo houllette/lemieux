@@ -242,7 +242,6 @@ defmodule Lemieux.TUI.HoverTest do
     assert_receive {:pointer, :pointer}
     GenServer.stop(runtime)
     assert_receive {:pointer, :default}
-    refute Process.alive?(runtime)
   end
 
   test "headless native hover is recorded without needing a terminal writer" do
@@ -332,7 +331,6 @@ defmodule Lemieux.TUI.HoverTest do
     :ok = ExRatatui.Runtime.inject_event(runtime, key)
     assert_receive {:intent, {:mouse_pointer, :restore}}
     assert_receive {:DOWN, ^monitor, :process, ^runtime, :normal}
-    refute Process.alive?(runtime)
   end
 
   test "scrolled transcripts hover code blocks cleanly, skip non-code snippets, and ignore non-layout ticks" do

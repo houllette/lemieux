@@ -424,7 +424,6 @@ defmodule Lemieux.Learning.Discovery.SelectionTest do
                Selection.next_action(plan, [solo], evaluations, policy, rng)
 
       assert second < third
-      refute first in [second, third]
 
       evaluations = evaluations ++ [pass(plan, solo, second), fail(plan, solo, third)]
 

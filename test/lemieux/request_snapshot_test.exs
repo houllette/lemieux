@@ -238,7 +238,6 @@ defmodule Lemieux.RequestSnapshotTest do
     assert snapshot["catalog"]["model"] == "test:model"
     assert snapshot["catalog"]["tokenizer"] == nil
     assert snapshot["catalog"]["token_count"] == nil
-    assert byte_size(snapshot["catalog"]["sha256"]) == 64
 
     assert [catalog_tool] = snapshot["catalog"]["tools"]
     assert catalog_tool["enabled"] == true

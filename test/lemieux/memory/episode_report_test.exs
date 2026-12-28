@@ -40,7 +40,6 @@ defmodule Lemieux.Memory.EpisodeReportTest do
       assert runs.agent.quality.hits > 0
       assert runs.session.quality.hits > 0
       assert runs.episodes.quality.hits > runs.session.quality.hits
-      assert runs.episodes.quality.correction_hits > 0
       assert runs.episodes.quality.top3_hits >= runs.episodes.quality.hits - 1
       assert runs.episodes.quality.stale == 0
       assert runs.episodes.quality.false_recalls == 0

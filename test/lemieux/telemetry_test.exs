@@ -128,7 +128,6 @@ defmodule Lemieux.TelemetryTest do
            end)
 
     refute inspect(telemetry) =~ "read the file"
-    refute inspect(telemetry) =~ "hello.txt"
     refute inspect(telemetry) =~ "hello"
   end
 

@@ -436,13 +436,6 @@ defmodule Lemieux.Subagent.HardeningTest do
     )
   end
 
-  # Never answers and never stops early: only the grace deadline ends it.
-  defp provider(:unstoppable) do
-    Scripted.new([Scripted.delayed(60_000, Scripted.complete("never"))],
-      estimated_cost_usd: 0.01
-    )
-  end
-
   defp attach(pid, events) do
     handler = "test-#{System.unique_integer([:positive])}"
     :telemetry.attach_many(handler, events, &__MODULE__.forward/4, pid)

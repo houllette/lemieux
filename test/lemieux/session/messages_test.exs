@@ -22,8 +22,7 @@ defmodule Lemieux.Session.MessagesTest do
 
   @moduletag :tmp_dir
 
-  # A replacement that changes three sentences and delegates the rest, which
-  # is the shape the module documentation recommends.
+  # Unspecified callbacks fall back to the default messages.
   defmodule Curt do
     @moduledoc false
     @behaviour Lemieux.Messages
@@ -36,31 +35,6 @@ defmodule Lemieux.Session.MessagesTest do
 
     @impl true
     def turn_budget_spent(max_turns), do: "curt: #{max_turns} turns is all you get"
-
-    @impl true
-    defdelegate question_timed_out(timeout_ms), to: Messages
-    @impl true
-    defdelegate budget_stopped(payload), to: Messages
-    @impl true
-    defdelegate tool_budget_denied(payload), to: Messages
-    @impl true
-    defdelegate stuck(repeats), to: Messages
-    @impl true
-    defdelegate cycling(calls), to: Messages
-    @impl true
-    defdelegate aside_denied(call), to: Messages
-    @impl true
-    defdelegate lost_call(call), to: Messages
-    @impl true
-    defdelegate tool_crashed(call, reason), to: Messages
-    @impl true
-    defdelegate tool_timed_out(call, timeout_ms), to: Messages
-    @impl true
-    defdelegate tool_cancelled(call), to: Messages
-    @impl true
-    defdelegate attachments_refreshed(paths), to: Messages
-    @impl true
-    defdelegate summary_empty(), to: Messages
   end
 
   defmodule Echo do

@@ -26,12 +26,6 @@ defmodule Lemieux.ID.ShorthandTest do
     id
   end
 
-  test "the same id always has the same name" do
-    id = ID.generate()
-
-    assert Shorthand.of(id) == Shorthand.of(id)
-  end
-
   test "names are drawn only from bundled whole player names" do
     roster = roster_names(@nhl_file) ++ roster_names(@women_file)
     names = MapSet.new(roster)

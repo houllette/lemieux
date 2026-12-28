@@ -141,7 +141,6 @@ defmodule Lemieux.Evidence.RunTest do
     assert run.usage == %{"state" => "unknown", "value" => nil, "reason" => "not_reported"}
     assert run.cost == %{"state" => "unknown", "usd" => nil, "reason" => "not_reported"}
     assert run.completeness["sandbox"] == "unknown"
-    refute run.cost["usd"] == 0
   end
 
   test "timed-out runs preserve partial usage instead of appearing successful" do

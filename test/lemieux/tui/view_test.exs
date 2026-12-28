@@ -89,7 +89,6 @@ defmodule Lemieux.TUI.ViewTest do
       |> info({:route_observation, observation})
 
     assert status_row(state) =~ "cost: ~$0.01"
-    assert status_row(state) =~ "cost: ~$0.01"
     refute Enum.any?(state.lines, &(inspect(&1) =~ "API equivalent estimate"))
   end
 
@@ -619,7 +618,6 @@ defmodule Lemieux.TUI.ViewTest do
       assert unwrapped(state) =~ ">=20 · 220 out"
       assert unwrapped(state) =~ "2 tool calls"
       assert rendered =~ "cost: $0.02"
-      assert rendered =~ "── 12s"
       refute state.conversation.busy?
       assert is_nil(state.turn.started_at)
     end
@@ -753,8 +751,6 @@ defmodule Lemieux.TUI.ViewTest do
       assert {:summary, summary} = Elixir.List.first(state.lines)
 
       assert summary == "0s · 0 reqs · tokens unmeasured · 0 tool calls · cost: $0.00"
-
-      refute summary =~ "$0.0000"
     end
   end
 

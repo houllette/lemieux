@@ -206,7 +206,6 @@ defmodule Lemieux.Extensions.WorkspaceTest do
              ])
 
     assert harness.tools == [Tools.Bash]
-    refute Tool.description(hd(harness.tools)) =~ "Safe to run anything"
     assert harness.harness_context["resolved_assets"] in [nil, []]
     assert Enum.any?(harness.notices, &(&1 =~ "may not re-describe tools, so its descriptions"))
   end

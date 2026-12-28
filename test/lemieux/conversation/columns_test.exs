@@ -25,7 +25,6 @@ defmodule Lemieux.Conversation.ColumnsTest do
 
     assert short == "enter  send"
     assert long == keys <> "\n       cycle mode"
-    refute long =~ "ctrl-tcycle"
   end
 
   test "the cap is an option" do

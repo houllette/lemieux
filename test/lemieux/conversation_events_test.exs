@@ -325,7 +325,6 @@ defmodule Lemieux.ConversationEventsTest do
 
       {unknown, []} = Conversation.event(conversation(), {:usage, %{usage | "cost_usd" => nil}})
       assert Conversation.cost(unknown) == "API-equivalent estimate: unknown"
-      refute Conversation.cost(unknown) =~ "$0"
       {mixed, []} = Conversation.event(live, {:usage, %{"cost_usd" => 0.02}})
       assert Conversation.cost(mixed) == "cost + API-equivalent estimate: $0.0300"
     end
@@ -564,7 +563,6 @@ defmodule Lemieux.ConversationEventsTest do
       line = failure_line({:missing_api_key, "zai_coding_plan", hint})
 
       assert line == "no API key for zai_coding_plan · set ZAI_API_KEY, or switch with /provider"
-      refute line =~ "/retry"
     end
 
     test "a refused key says retrying will not help" do

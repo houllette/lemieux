@@ -47,7 +47,6 @@ defmodule Lemieux.Tools.AskUserTest do
 
     test "describes itself well enough to be called" do
       assert AskUser.name() == "ask_user"
-      assert is_binary(AskUser.description())
       assert AskUser.description() =~ "ids help interpret answers"
       assert AskUser.description() =~ "Never include Other"
 

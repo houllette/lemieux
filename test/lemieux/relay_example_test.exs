@@ -79,7 +79,6 @@ defmodule Lemieux.RelayExampleTest do
 
     assert {:error, message} = Routes.register(options, [loaded])
     assert message =~ "extension relay (LemieuxRelayExample) could not build its routes"
-    assert message =~ "RELAY_API_KEY"
     assert message =~ "RELAY_API_KEY=none"
 
     for {config, expected} <- [

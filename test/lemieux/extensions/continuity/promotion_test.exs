@@ -81,7 +81,6 @@ defmodule Lemieux.Extensions.Continuity.PromotionTest do
     for request <- requests do
       refute input(request) =~ c.original
       refute input(request) =~ echo
-      refute input(request) =~ c.summary
     end
 
     GenServer.stop(resumed)

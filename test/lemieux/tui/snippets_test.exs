@@ -11,7 +11,6 @@ defmodule Lemieux.TUI.SnippetsTest do
     view = %{rows: rows, bottom: 0}
     selection = Selection.start({length(rows) - 1, 0}) |> Selection.extend({0, 40})
     assert Selection.text(selection, view) == source
-    refute Selection.text(selection, view) =~ "╭─ text"
   end
 
   test "a release copies the full block and a drag copies only its selected source" do

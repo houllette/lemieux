@@ -269,7 +269,6 @@ defmodule Lemieux.TUI.SessionsTest do
       state = tui(session: session) |> info({:tool_call, call}) |> info({:question, question})
       rendered = screen(state)
 
-      assert rendered =~ "which database?"
       assert rendered =~ "Postgres — Use the existing service"
       assert rendered =~ "SQLite"
       assert rendered |> String.split("which database?") |> length() == 2
@@ -311,7 +310,6 @@ defmodule Lemieux.TUI.SessionsTest do
         |> info({:tool_call, call})
         |> screen()
 
-      assert rendered =~ "which database?"
       assert rendered =~ "• Asked user"
       assert rendered |> String.split("which database?") |> length() == 2
     end
@@ -605,9 +603,6 @@ defmodule Lemieux.TUI.SessionsTest do
       assert suggestions(type(state, "@no")).items == ["notes.md"]
     end
 
-    # `/mcp remove` and `/mcp reconnect` take a server name, so the names have
-    # to be in the catalog before somebody types one — not fetched while
-    # drawing, which happens on every keystroke.
     # A resumed delegation used to read differently in every way that
     # mattered: three children all labelled with the definition id they
     # shared instead of their own names, each one listed twice — once queued,

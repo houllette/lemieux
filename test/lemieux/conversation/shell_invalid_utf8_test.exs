@@ -29,7 +29,6 @@ defmodule Lemieux.Conversation.ShellInvalidUTF8Test do
        %{tmp_dir: dir} do
     result = latin1_result(dir)
 
-    assert String.valid?(result.output)
     assert result.output == "caf� cr�me\n"
     assert String.valid?(Shell.display(result))
     assert String.valid?(Shell.context(result))

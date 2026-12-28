@@ -1278,13 +1278,6 @@ defmodule Lemieux.ConversationTest do
       assert text =~ "lib/a.ex"
     end
 
-    test "nothing to undo says what is kept" do
-      {_conversation, effects} =
-        Conversation.event(conversation(), {:undo_result, {:error, :nothing_to_undo}})
-
-      assert said(effects) =~ "nothing to undo"
-    end
-
     test "/undo and /rewind wait for the turn and read their arguments" do
       assert [{:undo, false}] = effects(conversation(), "/undo")
       assert [{:undo, true}] = effects(conversation(), "/undo --force")

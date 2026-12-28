@@ -38,7 +38,6 @@ defmodule Lemieux.TUI.TerminalStartTest do
       assert message =~ "needs an interactive terminal"
       assert message =~ "Device not configured (os error 6)"
       assert message =~ "lmx run PROMPT"
-      assert Process.alive?(self())
     end
 
     test "leaves exits untrapped and no exit message behind" do

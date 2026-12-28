@@ -241,7 +241,6 @@ defmodule Lemieux.Reflection.HostEvidenceTest do
     {:ok, {HostEvidence, [imports: imports]}} = :beam_lib.chunks(path, [:imports])
     called = imports |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
 
-    assert Lemieux.Ixway not in called
     assert Req not in called
     assert Finch not in called
     assert Enum.all?(called, &(not (&1 |> to_string() |> String.contains?("Ixway"))))

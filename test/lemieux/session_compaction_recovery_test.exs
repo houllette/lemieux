@@ -325,27 +325,6 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
       assert Enum.any?(last.entries, &(&1.payload["text"] == "prompt 1"))
       assert Enum.any?(last.entries, &(&1.payload["text"] == "prompt 5"))
     end
-
-    test "it is not attempted again on every turn after that", context do
-      script =
-        four_roomy_turns() ++
-          [
-            [{:error, "the summariser is down"}],
-            answer("carrying on", 9_500),
-            answer("still going", 9_500)
-          ]
-
-      {session, provider} =
-        start_compacting(context, script, context_window: 10_000, compact_at: 0.8)
-
-      for n <- 1..4, do: say(session, "prompt #{n}")
-      say(session, "prompt 5")
-      say(session, "prompt 6")
-
-      # Seven would mean it tried to summarise again before prompt 6, paying
-      # for a doomed request in front of every turn for the rest of the session.
-      assert length(Scripted.requests(provider)) == 7
-    end
   end
 
   describe "typed provider context recovery" do

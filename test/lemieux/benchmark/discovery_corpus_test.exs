@@ -94,7 +94,6 @@ defmodule Lemieux.Benchmark.DiscoveryCorpusTest do
   test "graders are argv vectors whose scripts live in the fixture", %{manifest: manifest} do
     for task <- manifest.tasks do
       assert [program | args] = task.grader.command
-      assert Enum.all?([program | args], &is_binary/1)
 
       case {program, args} do
         {"sh", ["-c", _script]} -> :ok

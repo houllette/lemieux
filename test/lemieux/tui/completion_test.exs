@@ -535,7 +535,6 @@ defmodule Lemieux.TUI.CompletionTest do
     end
 
     test "hides dotfiles until a dot is typed", %{cwd: cwd} do
-      refute ".hidden" in suggestions(tui(cwd: cwd) |> type("@")).items
       assert suggestions(tui(cwd: cwd) |> type("@.")).items == [".hidden"]
     end
 

@@ -115,9 +115,6 @@ defmodule Lemieux.A2A.DistributionTest do
       assert [%{"text" => offered}] = task.artifacts
 
       assert offered == "read"
-      refute offered =~ "bash"
-      refute offered =~ "write"
-      refute offered =~ "edit"
     end
 
     test "even when the operator's own session has more", %{agent: agent, tmp_dir: tmp_dir} do
@@ -131,7 +128,6 @@ defmodule Lemieux.A2A.DistributionTest do
       assert [%{"text" => offered}] = task.artifacts
 
       assert offered == "read"
-      refute offered =~ "elixir"
     end
   end
 

@@ -81,8 +81,6 @@ defmodule Lemieux.CLI.Learning.ReflectionSharedTuplesTest do
   end
 
   test "altered, missing, cyclic and unused dictionaries refuse expansion", %{encoded: encoded} do
-    assert encoded["line_table"] != []
-
     invalid = [
       Map.put(encoded, "base_encoding", "unknown"),
       Map.put(encoded, "record", 42),

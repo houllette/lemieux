@@ -181,8 +181,6 @@ defmodule Lemieux.Session.AsideTest do
 
           receive do
             :release -> Scripted.complete("verdict")
-          after
-            5_000 -> Scripted.complete("verdict")
           end
         end,
         Scripted.complete("next")

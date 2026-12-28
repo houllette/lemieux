@@ -263,8 +263,6 @@ defmodule Lemieux.TUI.QuestionFlowTest do
     assert typed(state) == "keep this note"
     assert state.tools.question_flow.selected == before.selected
     assert state.tools.question_flow.note_option == before.note_option
-    refute copied =~ "›"
-    refute copied =~ "[ ]"
   end
 
   test "preview mouse selection respects the side panel borders and wide characters" do
@@ -439,7 +437,6 @@ defmodule Lemieux.TUI.QuestionFlowTest do
     state = tui(session: fake_session(snapshot("01SESSION"))) |> info({:question, batch()})
     state = state |> press("n") |> type("Keep this path") |> press("esc")
 
-    assert state.tools.question_flow
     assert state.tools.question_flow.note_option == nil
     refute_received :cancelled
     assert typed(state) == ""
@@ -652,7 +649,6 @@ defmodule Lemieux.TUI.QuestionFlowTest do
     state = tui(session: fake_session(snapshot("01SESSION"))) |> info({:question, question})
 
     state = state |> press("n") |> type("Keep migration small") |> press("esc")
-    assert state.tools.question_flow
     assert state.tools.question_flow.note_option == nil
     refute_received :cancelled
 

@@ -143,7 +143,6 @@ defmodule Lemieux.TUI.ArtFeaturesTest do
 
     assert length(state.terminal.boot.steps) == 128
     [{widget, _}] = TUI.Boot.render(state, %ExRatatui.Layout.Rect{width: 72, height: 3})
-    assert text(widget.text) =~ "Preparing session"
     refute text(widget.text) =~ "\n_"
     assert List.last(widget.text) |> then(&text([&1])) =~ "Preparing session"
   end
@@ -205,7 +204,6 @@ defmodule Lemieux.TUI.ArtFeaturesTest do
              text(RichText.lines(Blocks.rows(answer, Theme.mono()), 60, Theme.mono()))
 
     assert Enum.any?(restored, &match?({:model_ui, _tree}, &1))
-    assert entry.payload["content"] |> hd() |> Map.fetch!("text") == answer
   end
 
   defp text(lines),

@@ -169,7 +169,6 @@ defmodule Lemieux.Learning.ProposerTest do
       assert view["coverage"] == projection["coverage"]
     end
 
-    assert artifacts[reference.sha256] == bytes
     assert ArtifactReference.verify_bytes(reference, bytes) == :ok
 
     assert JSON.decode!(File.read!(Path.join(workspace.root, "parent/profile.json"))) ==

@@ -9,7 +9,6 @@ defmodule Lemieux.TerminalProgramStatusTest do
     for status <- [:idle, :working, :done, :error, :clear] do
       bytes = capture_io(fn -> assert :ok = Terminal.program_status(status, :local) end)
       assert bytes == "\e]7501;state=#{status}:app=lemieux\e\\"
-      assert byte_size(bytes) < 4096
     end
   end
 

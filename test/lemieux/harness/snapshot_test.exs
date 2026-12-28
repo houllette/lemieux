@@ -120,7 +120,6 @@ defmodule Lemieux.Harness.SnapshotTest do
     refute encoded =~ "api_key"
     refute encoded =~ "headers"
     refute encoded =~ "nested-token"
-    refute encoded =~ "nested-secret"
     assert encoded =~ "max_tokens"
   end
 

@@ -556,7 +556,6 @@ defmodule Lemieux.CLI.ExtensionsTest do
       assert {:error, message} =
                prepare(["--extension", "missing"], tmp_dir, extensions_dir: root)
 
-      assert message =~ "missing"
       assert message =~ Path.join(root, "missing")
       assert message =~ "mix lmx.extension.build"
     end

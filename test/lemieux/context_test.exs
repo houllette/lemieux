@@ -462,7 +462,6 @@ defmodule Lemieux.ContextTest do
       assert bands[:system] == 222
       assert bands[:tools] == 446
       assert bands[:conversation] == 232
-      assert bands[:system] + bands[:tools] + bands[:conversation] == 900
 
       # Measured directly, not apportioned.
       assert bands[:output] == 100

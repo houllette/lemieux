@@ -55,7 +55,6 @@ defmodule Lemieux.TUI.UnsteerSentTextTest do
 
     refute pending?(revoked)
     assert screen(revoked) =~ "steer revoked before the next model request"
-    assert revoked.tools.pending_steer == nil
 
     # Nothing is left with the session to deliver: a second revoke finds
     # nothing waiting rather than a steer already sent.

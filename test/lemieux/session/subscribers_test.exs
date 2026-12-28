@@ -79,8 +79,6 @@ defmodule Lemieux.Session.SubscribersTest do
     Enum.each(durable, &Subscribers.broadcast(subscribers, "session", &1))
 
     {:messages, messages} = Process.info(watcher, :messages)
-    refute {:lemieux, "session", {:text_delta, %{text: "late"}}} in messages
-    refute {:lemieux, "session", delta} in messages
     assert for({:lemieux, "session", event} <- messages, do: event) == durable
   end
 end

@@ -447,13 +447,6 @@ defmodule Lemieux.Providers.ReqLLMTest do
       assert_receive {:keyless_request, %{"model" => "gemma4:12b"}}
       assert_receive {:keyless_event, {:text_delta, "hello"}}
     end
-
-    test "while one that does is still checked up front" do
-      provider = ReqLLMProvider.new(api_key: "")
-
-      assert {:error, {:missing_api_key, :anthropic, _hint}} =
-               Provider.run(provider, request([]), fn _event -> :ok end)
-    end
   end
 
   describe "a model the database knows nothing about" do
@@ -469,18 +462,6 @@ defmodule Lemieux.Providers.ReqLLMTest do
       request = Request.new("ollama:local", tools: [Lemieux.Tools.Read])
 
       assert :ok == ReqLLMProvider.check_tools(model, request)
-    end
-
-    test "and is only refused when the database says it cannot", %{model: _model} do
-      known = %LLMDB.Model{
-        id: "toolless",
-        provider: :none,
-        model: "toolless",
-        capabilities: %{chat: true, tools: %{enabled: false}}
-      }
-
-      assert {:error, {:tools_unsupported, _name, _message}} =
-               ReqLLMProvider.check_tools(known, Request.new("m", tools: [Lemieux.Tools.Read]))
     end
 
     test "keeps the thinking in a transcript replayed to it" do

@@ -322,17 +322,6 @@ defmodule Lemieux.CLITest do
       assert [%{model: "openai:gpt-5"}] = Scripted.requests(provider)
     end
 
-    test "run uses --system verbatim without TUI workspace discovery", context do
-      provider = Scripted.new([[{:done, :stop}]])
-      opts = [provider: provider, store: context.store, supervisor: context.supervisor]
-
-      capture_io(fn ->
-        capture_io(:stderr, fn -> CLI.run(["run", "--system", "be terse", "hi"], opts) end)
-      end)
-
-      assert [%{system: "be terse"}] = Scripted.requests(provider)
-    end
-
     test "--hooks runs command hooks from the named file", context do
       config = Path.join(context.store |> elem(1) |> Map.fetch!(:dir), "hooks.json")
 

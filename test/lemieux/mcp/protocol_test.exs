@@ -40,7 +40,6 @@ defmodule Lemieux.MCP.ProtocolTest do
       request = Protocol.request(:legacy, "tools/list", %{}, id: 1)
 
       assert request["params"] == %{}
-      refute request["params"]["_meta"]
     end
 
     test "params are preserved alongside the metadata" do

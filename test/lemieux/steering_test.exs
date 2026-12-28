@@ -42,8 +42,6 @@ defmodule Lemieux.SteeringTest do
 
       receive do
         :release -> {:ok, "released"}
-      after
-        5_000 -> {:error, "the gate was never released"}
       end
     end
   end
@@ -231,8 +229,6 @@ defmodule Lemieux.SteeringTest do
 
               receive do
                 :release -> [{:text_delta, "first"}, {:done, :stop}]
-              after
-                5_000 -> [{:done, :stop}]
               end
             end,
             [{:text_delta, "and about those tabs"}, {:done, :stop}]
@@ -397,7 +393,6 @@ defmodule Lemieux.SteeringTest do
 
       assert_receive {:DOWN, ^down, :process, ^server, :shutdown}
       assert_receive {:lemieux, _, {:finished, :cancelled}}
-      assert Process.alive?(session)
       assert Session.snapshot(session).status == :idle
     end
 
@@ -410,7 +405,6 @@ defmodule Lemieux.SteeringTest do
       assert_receive {:DOWN, ^down, :process, ^tool, _reason}
       assert_receive {:lemieux, _, {:finished, :cancelled}}
 
-      assert Process.alive?(session)
       assert Session.snapshot(session).status == :idle
 
       assert {:ok, entries} = Store.read(context.store, Session.id(session))

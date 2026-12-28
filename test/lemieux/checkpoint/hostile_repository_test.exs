@@ -110,24 +110,10 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     File.touch!(Path.join(work, name), System.os_time(:second) + 5)
   end
 
-  # Git has run a `core.fsmonitor` that names a program since 2.16; an older
-  # one never would, and the control below would fail for that reason alone.
-  @fsmonitor_hook? (case System.cmd("git", ["--version"]) do
-                      {version, 0} ->
-                        [major, minor] =
-                          Regex.run(~r/(\d+)\.(\d+)/, version, capture: :all_but_first)
-
-                        {String.to_integer(major), String.to_integer(minor)} >= {2, 16}
-
-                      _no_git ->
-                        false
-                    end)
-
   # The control for every `ran(traps) == []` below: the same arming, under
   # plain git, does run all three programs. Without it a fixture mistake, or a
   # git that stopped honouring one of the settings, would leave every other
   # test here green while proving nothing.
-  unless @fsmonitor_hook?, do: @tag(skip: "this git does not run a core.fsmonitor program")
 
   test "the armed repository runs every trap under plain git", context do
     %{work: work, traps: traps} = context

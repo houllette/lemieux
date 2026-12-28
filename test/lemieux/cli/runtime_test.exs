@@ -988,7 +988,6 @@ defmodule Lemieux.CLI.RuntimeTest do
   # no gate to satisfy there and starves a reasoning model: `max_tokens`
   # becomes `max_completion_tokens`, reasoning spends it first, and the child
   # truncates before it answers.
-  @tag :tmp_dir
   test "an unpriced route bounds the child in requests and leaves its output alone", %{
     tmp_dir: tmp_dir
   } do
@@ -1051,14 +1050,12 @@ defmodule Lemieux.CLI.RuntimeTest do
     # The repository's file is no longer copied into `mcp_config`, where it
     # was indistinguishable from a file somebody named; the MCP extension
     # reads it itself, behind the trust gate.
-    @tag :tmp_dir
     test "nothing said leaves the repository's configuration to the trust gate", %{root: root} do
       options = %Options{mcp_config: nil}
 
       assert Runtime.project_mcp(options, cwd: root).mcp_config == nil
     end
 
-    @tag :tmp_dir
     test "a repository's servers wait for trust, and start once trusted", %{root: root} do
       {:ok, parsed} = Options.parse(["--no-delegate"])
       options = %{parsed | mcp_config: nil}
@@ -1083,7 +1080,6 @@ defmodule Lemieux.CLI.RuntimeTest do
       assert trusted.mcp_trust == nil
     end
 
-    @tag :tmp_dir
     test "--project-mcp trusts them for one run; with no state lmx says how", %{root: root} do
       {:ok, parsed} = Options.parse(["--no-delegate"])
       opts = [provider: Scripted.new([]), store: JSONL.new(root), cwd: root]
@@ -1105,7 +1101,6 @@ defmodule Lemieux.CLI.RuntimeTest do
     # terminal UI asks again itself, so it is handed the names to leave out:
     # asked over the repository's whole file, it would record a digest the
     # extension, gating only `docs`, never matches.
-    @tag :tmp_dir
     test "a server of the person's own replaces the repository's, in the session and the question",
          %{root: root} do
       File.write!(
@@ -1141,14 +1136,12 @@ defmodule Lemieux.CLI.RuntimeTest do
       assert %{servers: [%{"name" => "docs"}], except: ["search"]} = prepared.mcp_trust
     end
 
-    @tag :tmp_dir
     test "a named file is left alone, because naming one is the instruction", %{root: root} do
       options = %Options{mcp_config: "/tmp/elsewhere.json"}
 
       assert Runtime.project_mcp(options, cwd: root).mcp_config == "/tmp/elsewhere.json"
     end
 
-    @tag :tmp_dir
     test "an opt-out is left alone, so `false` never becomes a path", %{root: root} do
       options = %Options{mcp_config: false}
 
@@ -1158,14 +1151,12 @@ defmodule Lemieux.CLI.RuntimeTest do
     # A resumed session's servers belong to its transcript; applying the
     # repository's here would rewrite what it recorded, the same mistake as
     # re-modelling it.
-    @tag :tmp_dir
     test "a resume keeps the servers its transcript recorded", %{root: root} do
       options = %Options{mcp_config: nil, resume: "01ABC"}
 
       assert Runtime.project_mcp(options, cwd: root).mcp_config == nil
     end
 
-    @tag :tmp_dir
     test "a repository without one is left with nothing to start", %{tmp_dir: tmp_dir} do
       empty = Paths.git_root!(tmp_dir, "empty")
 

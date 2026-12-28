@@ -1158,7 +1158,6 @@ defmodule Lemieux.JobsTest do
     assert_receive {:DOWN, ^session_ref, :process, ^session, :killed}
     :sys.resume(manager)
 
-    assert Process.alive?(manager)
     assert {:ok, %{"status" => "completed"}} = Jobs.get(manager, first_id, :owner)
 
     {:ok, second} = Jobs.submit(manager, intent(context), :owner)
@@ -1170,7 +1169,6 @@ defmodule Lemieux.JobsTest do
     assert_receive {:DOWN, ^second_budget_ref, :process, ^second_budget, :killed}
 
     assert :ok = Jobs.cancel(manager, second_id, :owner)
-    assert Process.alive?(manager)
     assert {:ok, %{"status" => "cancelled"}} = Jobs.get(manager, second_id, :owner)
     GenServer.stop(manager)
   end

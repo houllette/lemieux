@@ -1041,7 +1041,6 @@ defmodule Lemieux.CLI.ACPTest do
     })
 
     assert_receive {:wire, %{"id" => 10, "error" => %{"code" => -32_603}}}
-    assert Process.alive?(server)
     refute Map.has_key?(:sys.get_state(server).sessions, id1)
     assert Map.has_key?(:sys.get_state(server).sessions, id2)
 

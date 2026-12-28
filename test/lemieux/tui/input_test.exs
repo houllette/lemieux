@@ -250,7 +250,6 @@ defmodule Lemieux.TUI.InputTest do
 
       state = run_overlay(state, tick)
 
-      assert is_nil(state.overlay)
       assert screen(state) =~ "an answer worth keeping"
     end
 

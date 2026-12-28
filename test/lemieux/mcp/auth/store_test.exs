@@ -98,7 +98,6 @@ defmodule Lemieux.MCP.Auth.StoreTest do
       :ok = Store.put_token(store, "https://auth.example.com", "https://mcp.example.com", %{})
 
       assert {:ok, %File.Stat{mode: mode}} = File.stat(path)
-      assert Bitwise.band(mode, 0o077) == 0
       assert Bitwise.band(mode, 0o777) == 0o600
     end
 

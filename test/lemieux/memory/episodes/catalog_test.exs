@@ -86,20 +86,17 @@ defmodule Lemieux.Memory.Episodes.CatalogTest do
     assert {:ok, catalog} = Catalog.change(catalog, {:put, r_other}, limit)
     assert_matches_rebuild(catalog, limit)
 
-    # Add summary hint incrementally.
     h1 = hint(r1["revision"], "falcon beacon")
     assert {:ok, catalog} = Catalog.change(catalog, {:summary, h1}, limit)
     assert_matches_rebuild(catalog, limit)
     assert search_ids(catalog, %{text: "falcon beacon"}) == ["alpha", "alpha"]
 
-    # Replace summary hint incrementally.
     h2 = hint(r1["revision"], "aurora compass", h1["revision"])
     assert {:ok, catalog} = Catalog.change(catalog, {:summary, h2}, limit)
     assert_matches_rebuild(catalog, limit)
     assert search_ids(catalog, %{text: "falcon beacon"}) == []
     assert search_ids(catalog, %{text: "aurora compass"}) == ["alpha", "alpha"]
 
-    # Clear summary hint incrementally.
     assert {:ok, catalog} =
              Catalog.change(catalog, {:clear_summary, r1["revision"], h2["revision"]}, limit)
 

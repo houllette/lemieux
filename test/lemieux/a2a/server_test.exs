@@ -533,10 +533,6 @@ defmodule Lemieux.A2A.ServerTest do
 
     assert Handler.dispatch(body, server: pid)["error"]["code"] == -32_600
 
-    assert Handler.dispatch(body, server: pid, principal: "alice", version: "0.3")["error"][
-             "code"
-           ] == -32_009
-
     for version <- [nil, "", "0.3", "1.1", "1.0.1.0"] do
       assert Handler.dispatch(body, server: pid, principal: "alice", version: version)["error"][
                "code"

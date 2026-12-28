@@ -412,15 +412,10 @@ defmodule Lemieux.CompactionTest do
       assert kept.id == context.second.id
     end
 
-    test "the lead is the same every time, so a resumed session sends what the live one did",
-         context do
-      assert Compaction.applied(context.entries) == Compaction.applied(context.entries)
-    end
-
-    test "a tail that already begins with the person's own message is left alone" do
-      entries = turns(3)
-
-      refute Enum.any?(Compaction.applied(entries), &(&1.meta == %{"synthetic" => true}))
+    test "replaying the serialized transcript produces the same synthetic lead", context do
+      replayed = Enum.map(context.entries, &Entry.decode!(Entry.encode!(&1)))
+      [live_lead | _] = Compaction.applied(context.entries)
+      assert [^live_lead | _] = Compaction.applied(replayed)
     end
   end
 
