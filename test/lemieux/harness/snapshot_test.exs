@@ -7,8 +7,8 @@ defmodule Lemieux.Harness.SnapshotTest do
   test "semantic identity excludes opaque correlations but complete integrity does not" do
     request = Request.new("test:model", system: "be useful", tools: [Lemieux.Tools.Read])
 
-    left = Snapshot.build(request, correlations: %{"run_id" => "left"})
-    right = Snapshot.build(request, correlations: %{"run_id" => "right"})
+    left = Snapshot.build(request, id: "same", correlations: %{"run_id" => "left"})
+    right = Snapshot.build(request, id: "same", correlations: %{"run_id" => "right"})
 
     assert left.semantic_sha256 == right.semantic_sha256
     refute left.manifest_sha256 == right.manifest_sha256
@@ -24,77 +24,48 @@ defmodule Lemieux.Harness.SnapshotTest do
         params: [temperature: 0.1]
       )
 
-    base =
-      Snapshot.build(request,
-        resolved_assets: [%{"id" => "prompt", "sha256" => String.duplicate("a", 64)}],
-        hooks: %{"id" => "hooks-v1"},
-        workflow: %{"id" => "workflow-v1"},
-        context_limits: %{"context_window" => 1_000},
-        sandbox_profile: %{"id" => "sandbox-v1"}
-      )
-
-    {:ok, runtime_variant} =
-      base
-      |> Snapshot.to_map()
-      |> Map.drop(~w(semantic_sha256 manifest_sha256))
-      |> put_in(["runtime", "lemieux_version"], "different-runtime")
-      |> Snapshot.new()
-
-    variants = [
-      Snapshot.build(%{request | system: "two"},
-        resolved_assets: base.resolved_assets,
-        hooks: base.hooks,
-        workflow: base.workflow,
-        context_limits: base.context_limits,
-        sandbox_profile: base.sandbox_profile
-      ),
-      Snapshot.build(%{request | model: "test:other"},
-        resolved_assets: base.resolved_assets,
-        hooks: base.hooks,
-        workflow: base.workflow,
-        context_limits: base.context_limits,
-        sandbox_profile: base.sandbox_profile
-      ),
-      Snapshot.build(%{request | params: [temperature: 0.2]},
-        resolved_assets: base.resolved_assets,
-        hooks: base.hooks,
-        workflow: base.workflow,
-        context_limits: base.context_limits,
-        sandbox_profile: base.sandbox_profile
-      ),
-      Snapshot.build(request,
-        resolved_assets: [%{"id" => "prompt", "sha256" => String.duplicate("b", 64)}],
-        hooks: base.hooks,
-        workflow: base.workflow,
-        context_limits: base.context_limits,
-        sandbox_profile: base.sandbox_profile
-      ),
-      Snapshot.build(request,
-        resolved_assets: base.resolved_assets,
-        hooks: %{"id" => "hooks-v2"},
-        workflow: base.workflow,
-        context_limits: base.context_limits,
-        sandbox_profile: base.sandbox_profile
-      ),
-      Snapshot.build(%{request | tools: [Lemieux.Tools.Write]},
-        resolved_assets: base.resolved_assets,
-        hooks: base.hooks,
-        workflow: base.workflow,
-        context_limits: base.context_limits,
-        sandbox_profile: base.sandbox_profile
-      ),
-      Snapshot.build(request,
-        resolved_assets: base.resolved_assets,
-        hooks: base.hooks,
-        workflow: base.workflow,
-        context_limits: base.context_limits,
-        tool_profile: %{"id" => "different-profile"},
-        sandbox_profile: base.sandbox_profile
-      ),
-      runtime_variant
+    opts = [
+      resolved_assets: [%{"id" => "prompt", "sha256" => String.duplicate("a", 64)}],
+      hooks: %{"id" => "hooks-v1"},
+      workflow: %{"id" => "workflow-v1"},
+      context_limits: %{"context_window" => 1_000},
+      sandbox_profile: %{"id" => "sandbox-v1"}
     ]
 
-    assert Enum.all?(variants, &(&1.semantic_sha256 != base.semantic_sha256))
+    base = Snapshot.build(request, opts)
+
+    # Effort normally also changes request_params. Vary it in isolation.
+    manifest = base |> Snapshot.to_map() |> Map.drop(~w(semantic_sha256 manifest_sha256))
+
+    {:ok, runtime} =
+      Snapshot.new(put_in(manifest, ["runtime", "lemieux_version"], "different-runtime"))
+
+    {:ok, effort} = Snapshot.new(Map.put(manifest, "effort", "high"))
+
+    for variant <- [
+          Snapshot.build(%{request | system: "two"}, opts),
+          Snapshot.build(%{request | model: "test:other"}, opts),
+          Snapshot.build(%{request | params: [temperature: 0.2]}, opts),
+          Snapshot.build(%{request | tools: [Lemieux.Tools.Write]}, opts),
+          runtime,
+          effort
+        ] do
+      refute variant.semantic_sha256 == base.semantic_sha256
+    end
+
+    for {key, value} <- [
+          resolved_assets: [%{"id" => "prompt", "sha256" => String.duplicate("b", 64)}],
+          hooks: %{"id" => "hooks-v2"},
+          workflow: %{"id" => "workflow-v2"},
+          context_limits: %{"context_window" => 2_000},
+          sandbox_profile: %{"id" => "sandbox-v2"},
+          tool_profile: %{"id" => "different-profile"},
+          environment_context: %{"cwd" => "/work"},
+          compaction: %{"keep" => 0.2}
+        ] do
+      variant = Snapshot.build(request, Keyword.put(opts, key, value))
+      refute variant.semantic_sha256 == base.semantic_sha256, "digest ignored #{key}"
+    end
   end
 
   test "credentials and unsafe transports never enter the snapshot" do

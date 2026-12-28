@@ -199,12 +199,7 @@ defmodule Lemieux.Extensions.SourceMemoryTest do
 
   @tag capture_log: true
   test "retry reuses only confirmed bytes while the source and grant are current", c do
-    retry_policy = [max_attempts: 1, base_delay_ms: 1, max_delay_ms: 1]
-
-    {same, [first, second]} =
-      run(c, @task, [Scripted.stream_timeout(), Scripted.complete("ok")],
-        provider_retry: retry_policy
-      )
+    {same, [first, second]} = run_retry(c)
 
     {receipt, snapshot} = audit(same)
     assert receipt["outcome"] == "reused"
@@ -217,10 +212,7 @@ defmodule Lemieux.Extensions.SourceMemoryTest do
     end
 
     {changed, [first, second]} =
-      run(c, @task, [Scripted.stream_timeout(), Scripted.complete("ok")],
-        provider_retry: retry_policy,
-        harness: mount(Keyword.put(c.opts, :authorize, authorization))
-      )
+      run_retry(c, harness: mount(Keyword.put(c.opts, :authorize, authorization)))
 
     assert excerpt(first) =~ @fact
     assert excerpt(second) == ""
@@ -231,12 +223,13 @@ defmodule Lemieux.Extensions.SourceMemoryTest do
       Scripted.stream_timeout()
     end
 
-    {forgotten, [first, second]} =
-      run(c, @task, [forget, Scripted.complete("ok")], provider_retry: retry_policy)
+    {forgotten, [first, second]} = run_retry(c, first: forget)
 
     assert excerpt(first) =~ @fact
     assert excerpt(second) == ""
-    assert {%{"sources" => [], "added_bytes" => 0}, _} = audit(forgotten)
+
+    assert {%{"outcome" => "not_found", "sources" => [], "added_bytes" => 0}, _} =
+             audit(forgotten)
   end
 
   @tag capture_log: true
@@ -255,11 +248,7 @@ defmodule Lemieux.Extensions.SourceMemoryTest do
 
     h = Harness.append_hooks(mount(c.opts), prepare_next_turn: drop)
 
-    {result, [first, second]} =
-      run(c, @task, [Scripted.stream_timeout(), Scripted.complete("ok")],
-        harness: h,
-        provider_retry: [max_attempts: 1, base_delay_ms: 1, max_delay_ms: 1]
-      )
+    {result, [first, second]} = run_retry(c, harness: h)
 
     assert excerpt(first) == "" and excerpt(second) == ""
     assert {%{"outcome" => "retry_withheld"}, _} = audit(result)
@@ -286,11 +275,7 @@ defmodule Lemieux.Extensions.SourceMemoryTest do
 
     h = Harness.append_hooks(mount(c.opts), prepare_next_turn: redact)
 
-    {result, [first, second]} =
-      run(c, @task, [Scripted.stream_timeout(), Scripted.complete("ok")],
-        harness: h,
-        provider_retry: [max_attempts: 1, base_delay_ms: 1, max_delay_ms: 1]
-      )
+    {result, [first, second]} = run_retry(c, harness: h)
 
     assert excerpt(first) == "[redacted]"
     assert excerpt(second) == ""
@@ -439,6 +424,12 @@ defmodule Lemieux.Extensions.SourceMemoryTest do
     refute Process.alive?(worker)
     assert excerpt(request) == ""
     assert {%{"outcome" => "timeout"}, _} = audit(result)
+  end
+
+  defp run_retry(c, opts \\ []) do
+    {first, opts} = Keyword.pop_lazy(opts, :first, &Scripted.stream_timeout/0)
+    policy = [max_attempts: 1, base_delay_ms: 1, max_delay_ms: 1]
+    run(c, @task, [first, Scripted.complete("ok")], Keyword.put(opts, :provider_retry, policy))
   end
 
   defp run(c, prompt, responses, opts \\ []) do

@@ -1,6 +1,8 @@
 defmodule LemieuxTest.SkillFixtures do
   @moduledoc false
 
+  alias Lemieux.Extensions.Workspace.SkillTool
+
   @spec skill(
           root :: Path.t(),
           name :: String.t(),
@@ -30,5 +32,15 @@ defmodule LemieuxTest.SkillFixtures do
   def link(target, path) do
     File.mkdir_p!(Path.dirname(path))
     File.ln_s!(target, path)
+  end
+
+  @spec run(tool :: SkillTool.t(), arguments :: map(), context :: map()) ::
+          {:ok, binary()} | {:error, term()}
+  def run(tool, arguments, context) do
+    SkillTool.run(
+      tool,
+      arguments,
+      Map.put_new(context, :environment, Lemieux.Environment.local())
+    )
   end
 end

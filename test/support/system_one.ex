@@ -13,6 +13,13 @@ defmodule LemieuxTest.SystemOne do
     def reasoning_efforts(_provider, _model), do: ["default", "low", "high"]
   end
 
+  @spec session(dir :: Path.t()) :: {atom(), pid()}
+  def session(dir) do
+    ctx = LemieuxTest.SessionFixtures.runtime(dir)
+    {session, _} = LemieuxTest.SessionFixtures.start_session(ctx, [], subscriber: nil)
+    {ctx.runtime, session}
+  end
+
   def client do
     # Loading the bundled model database can take longer than a test's
     # request deadline on a cold VM. Do it before starting the fake adapter.
@@ -45,9 +52,7 @@ defmodule LemieuxTest.SystemOne do
   end
 
   def stub(client, answers, opts \\ []), do: stub_sequence(client, [{:answers, answers, opts}])
-  def stub_response(client, body), do: stub_sequence(client, [{:http, 200, body}])
   def stub_http_error(client, status), do: stub_sequence(client, [{:http, status, %{}}])
-  def stub_transport_error(client, reason), do: stub_sequence(client, [{:error, reason}])
   def stub_callback(client, fun), do: stub_sequence(client, [fun])
 
   def stub_sequence(client, steps) do
@@ -86,6 +91,4 @@ defmodule LemieuxTest.SystemOne do
       body: JSON.encode!(body)
     )
   end
-
-  defp reply({:error, reason}), do: %Req.TransportError{reason: reason}
 end

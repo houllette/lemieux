@@ -10,6 +10,7 @@ defmodule Lemieux.Extensions.WorkspaceTest do
   alias Lemieux.Tool
   alias Lemieux.Tools
   alias LemieuxTest.Paths
+  alias LemieuxTest.WorkspaceFixtures
 
   @moduletag :tmp_dir
 
@@ -36,6 +37,10 @@ defmodule Lemieux.Extensions.WorkspaceTest do
       codex_personal_dir: Path.join(ctx.personal, "codex"),
       agents_personal_dir: Path.join(ctx.personal, "agents")
     ]
+  end
+
+  defp assemble(ctx, opts \\ []) do
+    Harness.assemble(Harness.new(opts), [{Workspace, [cwd: ctx.repo] ++ discovery_opts(ctx)}])
   end
 
   test "init discovers from a directory and takes a discovery as it is", ctx do
@@ -79,10 +84,7 @@ defmodule Lemieux.Extensions.WorkspaceTest do
 
   test "composes the workspace over the prompt, appends the skill loader and offers the skills",
        ctx do
-    assert {:ok, harness} =
-             Harness.assemble(Harness.new(system: "custom base"), [
-               {Workspace, [cwd: ctx.repo] ++ discovery_opts(ctx)}
-             ])
+    assert {:ok, harness} = assemble(ctx, system: "custom base")
 
     assert harness.system =~ "custom base"
     assert harness.system =~ "always run the focused test"
@@ -107,16 +109,12 @@ defmodule Lemieux.Extensions.WorkspaceTest do
 
   test "composes over the default prompt when none is set, and over nothing when the host said none",
        ctx do
-    assert {:ok, defaulted} =
-             Harness.assemble(Harness.new(), [{Workspace, [cwd: ctx.repo] ++ discovery_opts(ctx)}])
+    assert {:ok, defaulted} = assemble(ctx)
 
     assert defaulted.system =~ Lemieux.Prompt.default()
     assert defaulted.system =~ "always run the focused test"
 
-    assert {:ok, bare} =
-             Harness.assemble(Harness.new(system: nil), [
-               {Workspace, [cwd: ctx.repo] ++ discovery_opts(ctx)}
-             ])
+    assert {:ok, bare} = assemble(ctx, system: nil)
 
     refute bare.system =~ Lemieux.Prompt.default()
     assert bare.system =~ "always run the focused test"
@@ -132,17 +130,11 @@ defmodule Lemieux.Extensions.WorkspaceTest do
   end
 
   test "a resume composes over the recorded prompt by replacing the marked layer", ctx do
-    assert {:ok, first} =
-             Harness.assemble(Harness.new(system: "stable base"), [
-               {Workspace, [cwd: ctx.repo] ++ discovery_opts(ctx)}
-             ])
+    assert {:ok, first} = assemble(ctx, system: "stable base")
 
     File.write!(Path.join(ctx.repo, "AGENTS.md"), "new workspace rule")
 
-    assert {:ok, second} =
-             Harness.assemble(Harness.new(system: first.system), [
-               {Workspace, [cwd: ctx.repo] ++ discovery_opts(ctx)}
-             ])
+    assert {:ok, second} = assemble(ctx, system: first.system)
 
     assert second.system =~ "stable base"
     assert second.system =~ "new workspace rule"
@@ -152,25 +144,10 @@ defmodule Lemieux.Extensions.WorkspaceTest do
 
   test "the learned overlay describes the tools, is recorded as an asset and reported in the notices when broken",
        ctx do
-    :ok =
-      Overlay.export(
-        %Overlay{
-          tool_descriptions: %{"write" => "Write only inside the repository."},
-          qualification: "confirmed"
-        },
-        Path.join(ctx.personal, "harness.json")
-      )
+    :ok = WorkspaceFixtures.personal_overlay(ctx.personal)
+    :ok = WorkspaceFixtures.project_overlay(ctx.repo)
 
-    :ok =
-      Overlay.export(
-        %Overlay{system_suffix: "Learned: rerun the check.", qualification: "confirmed"},
-        Path.join([ctx.repo, ".lmx", "harness.json"])
-      )
-
-    assert {:ok, harness} =
-             Harness.assemble(Harness.new(tools: [Tools.Read, Tools.Write]), [
-               {Workspace, [cwd: ctx.repo] ++ discovery_opts(ctx)}
-             ])
+    assert {:ok, harness} = assemble(ctx, tools: [Tools.Read, Tools.Write])
 
     assert harness.system =~ "Learned: rerun the check."
     [read, write] = harness.tools
@@ -187,8 +164,7 @@ defmodule Lemieux.Extensions.WorkspaceTest do
 
     File.write!(Path.join([ctx.repo, ".lmx", "harness.json"]), "{not json")
 
-    assert {:ok, broken} =
-             Harness.assemble(Harness.new(), [{Workspace, [cwd: ctx.repo] ++ discovery_opts(ctx)}])
+    assert {:ok, broken} = assemble(ctx)
 
     assert Enum.any?(broken.notices, &String.contains?(&1, "harness overlay"))
   end
@@ -203,10 +179,7 @@ defmodule Lemieux.Extensions.WorkspaceTest do
         Path.join([ctx.repo, ".lmx", "harness.json"])
       )
 
-    assert {:ok, harness} =
-             Harness.assemble(Harness.new(tools: [Tools.Bash]), [
-               {Workspace, [cwd: ctx.repo] ++ discovery_opts(ctx)}
-             ])
+    assert {:ok, harness} = assemble(ctx, tools: [Tools.Bash])
 
     assert harness.tools == [Tools.Bash]
     assert harness.harness_context["resolved_assets"] in [nil, []]
@@ -220,8 +193,7 @@ defmodule Lemieux.Extensions.WorkspaceTest do
         Path.join(ctx.personal, "harness.json")
       )
 
-    assert {:ok, harness} =
-             Harness.assemble(Harness.new(), [{Workspace, [cwd: ctx.repo] ++ discovery_opts(ctx)}])
+    assert {:ok, harness} = assemble(ctx)
 
     assert Enum.map(harness.tools, &Tool.name/1) == ~w(read write edit bash)
     assert Tool.description(Enum.at(harness.tools, 1)) == "Write carefully."

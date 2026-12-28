@@ -7,7 +7,6 @@ defmodule Lemieux.Extensions.KnowledgeTest do
   alias Lemieux.Extensions.SourceMemory.Index
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store
 
   @moduletag :tmp_dir
 
@@ -29,9 +28,9 @@ defmodule Lemieux.Extensions.KnowledgeTest do
     end
   end
 
-  setup %{tmp_dir: dir} do
-    runtime = :"knowledge_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+  setup {LemieuxTest.SessionFixtures, :runtime}
+
+  setup do
     row = %{key: "chunk-7", document_id: "ops.md", locator: "lines 12-18", excerpt: "Use jitter."}
 
     opts = [
@@ -41,7 +40,7 @@ defmodule Lemieux.Extensions.KnowledgeTest do
       authorize: fn _ -> :allow end
     ]
 
-    %{runtime: runtime, store: Store.JSONL.new(dir), opts: opts, row: row}
+    %{opts: opts, row: row}
   end
 
   test "a prior grant cannot supply pins under a new scope or policy revision", c do
@@ -77,6 +76,7 @@ defmodule Lemieux.Extensions.KnowledgeTest do
     {:ok, state} = Knowledge.init(c.opts)
     [search, fetch] = Knowledge.tools(state)
     assert {:ok, data} = Knowledge.call(search, %{"query" => "retry"}, %{})
+    assert_received {:search, "retry", 3}
 
     assert [%{"key" => "chunk-7", "revision" => revision, "locator" => "lines 12-18"}] =
              data["matches"]
@@ -99,13 +99,26 @@ defmodule Lemieux.Extensions.KnowledgeTest do
     {result, [first, _, last]} = run(c, [], calls)
     refute inspect(first.entries) =~ "jitter"
 
-    assert Enum.any?(
-             last.entries,
-             &(&1.type == :tool_result and &1.payload["output"] =~ "jitter")
-           )
-
+    assert_received {:search, "retry", 3}
+    refute_received {:search, _, _}
     assert [a, b] = Enum.filter(result.entries, &(&1.type == :tool_result))
-    refute a.payload["error"] || b.payload["error"]
+    assert %{"call_id" => "one", "error" => false} = a.payload
+
+    assert %{
+             "call_id" => "two",
+             "error" => false,
+             "structured_content" => %{
+               "passage" => %{
+                 "key" => "chunk-7",
+                 "revision" => ^revision,
+                 "excerpt" => "Use jitter."
+               }
+             }
+           } = b.payload
+
+    assert [_, fetched] = Enum.filter(last.entries, &(&1.type == :tool_result))
+    assert fetched.payload["call_id"] == "two"
+    assert fetched.payload["output"] =~ "Use jitter."
     refute Index.eligible?(a)
     refute Index.eligible?(b)
   end
@@ -190,6 +203,7 @@ defmodule Lemieux.Extensions.KnowledgeTest do
 
   test "a source cannot widen the output schema or return an unbounded or ambiguous batch", c do
     for rows <- [
+          Enum.map(1..4, &%{c.row | key: "k#{&1}"}),
           [%{c.row | excerpt: <<255>>}],
           [c.row, c.row],
           [%{c.row | excerpt: String.duplicate("X", 4097)}],
@@ -200,6 +214,17 @@ defmodule Lemieux.Extensions.KnowledgeTest do
       [tool, _] = Knowledge.tools(state)
       assert {:error, :unavailable} = Knowledge.call(tool, %{"query" => "bad batch"}, %{})
     end
+
+    source = {Source, {self(), fn -> [Map.put(c.row, :private, "internal")] end}}
+    {:ok, config} = Knowledge.init(Keyword.put(c.opts, :source, source))
+    [search, fetch] = Knowledge.tools(config)
+    assert {:ok, %{"matches" => [row]}} = Knowledge.call(search, %{"query" => "retry"}, %{})
+    assert Enum.sort(Map.keys(row)) == ~w(document_id excerpt key locator revision truncated)
+
+    assert {:ok, %{"passage" => passage}} =
+             Knowledge.call(fetch, Map.take(row, ~w(key revision)), %{})
+
+    assert passage == Map.delete(row, "truncated")
 
     for key <- [:authorize, :source, :scope, :epoch] do
       assert {:error, _} = Knowledge.init(Keyword.delete(c.opts, key))

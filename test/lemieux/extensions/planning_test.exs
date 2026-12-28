@@ -118,8 +118,15 @@ defmodule Lemieux.Extensions.PlanningTest do
     assert Planning.progress(Planning.tasks(done.value)) == 100.0
     assert hd(Planning.tasks(done.value))["status"] == "completed"
 
+    # The aggregate completion starts without evidence. Seed a stored
+    # reference so reopening must actually clear it.
+    completed = put_in(done.value, ["tasks", Access.at(0), "evidence"], ["ci run 7"])
+
+    assert {:ok, recorded} =
+             Session.put_document(ctx.session, Planning.namespace(), done.revision, completed)
+
     assert {:ok, reopened} =
-             Planning.update(ctx.session, done.revision, %{
+             Planning.update(ctx.session, recorded.revision, %{
                "action" => "reopen",
                "id" => last["id"],
                "reason" => "More verification needed"
@@ -129,7 +136,7 @@ defmodule Lemieux.Extensions.PlanningTest do
     assert hd(reopened.value["tasks"])["evidence"] == []
 
     assert {:error, {:conflict, _}} =
-             Planning.update(ctx.session, done.revision, %{
+             Planning.update(ctx.session, recorded.revision, %{
                "action" => "delete",
                "id" => parent["id"]
              })
@@ -142,6 +149,10 @@ defmodule Lemieux.Extensions.PlanningTest do
 
     assert Planning.tasks(deleted.value) == []
     assert Planning.progress([]) == 0.0
+
+    assert Enum.map(deleted.value["tasks"], & &1["id"]) ==
+             Enum.map(doc.value["tasks"], & &1["id"])
+
     assert Enum.all?(deleted.value["tasks"], &(&1["status"] == "deleted"))
   end
 
@@ -209,9 +220,10 @@ defmodule Lemieux.Extensions.PlanningTest do
              Planning.read(resumed)
   end
 
-  test "dependencies reject cycles, early completion and deleting prerequisites" do
-    initial = %{"version" => 1, "tasks" => [], "next_id" => 1}
-    assert {:ok, plan} = Reducer.apply(initial, %{"action" => "create", "title" => "First"})
+  @empty %{"version" => 1, "tasks" => [], "next_id" => 1}
+
+  defp dependency_plan do
+    assert {:ok, plan} = Reducer.apply(@empty, %{"action" => "create", "title" => "First"})
 
     assert {:ok, plan} =
              Reducer.apply(plan, %{
@@ -219,6 +231,12 @@ defmodule Lemieux.Extensions.PlanningTest do
                "title" => "Second",
                "depends_on" => ["t1"]
              })
+
+    plan
+  end
+
+  test "dependencies reject cycles, early completion and deleting prerequisites" do
+    plan = dependency_plan()
 
     assert {:error, _} =
              Reducer.apply(plan, %{"action" => "update", "id" => "t1", "depends_on" => ["t2"]})
@@ -239,8 +257,6 @@ defmodule Lemieux.Extensions.PlanningTest do
 
     assert hd(plan["tasks"])["reopened_reason"] == "New evidence"
   end
-
-  @empty %{"version" => 1, "tasks" => [], "next_id" => 1}
 
   defp set(plan, tasks), do: Reducer.apply(plan, %{"action" => "set", "tasks" => tasks})
 
@@ -349,14 +365,7 @@ defmodule Lemieux.Extensions.PlanningTest do
     end
 
     test "recorded dependencies survive while they still hold and are released when reported past" do
-      assert {:ok, plan} = Reducer.apply(@empty, %{"action" => "create", "title" => "First"})
-
-      assert {:ok, plan} =
-               Reducer.apply(plan, %{
-                 "action" => "create",
-                 "title" => "Second",
-                 "depends_on" => ["t1"]
-               })
+      plan = dependency_plan()
 
       assert {:ok, kept} =
                set(plan, [
@@ -484,7 +493,7 @@ defmodule Lemieux.Extensions.PlanningTest do
     projection = List.last(request.entries).payload["text"]
     assert projection =~ "Plan revision 2"
     assert projection =~ "Exercise reconnect cleanup"
-    refute projection =~ "[pending] Implement"
+    assert projection =~ "t2 [in_progress] Fix the transport"
     assert {:ok, entries} = Lemieux.Store.read(ctx.store, id)
 
     assert {:ok, %{revision: 2, value: ^plan}} =

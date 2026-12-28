@@ -101,11 +101,9 @@ defmodule Lemieux.Extensions.SystemOne.InferenceTest do
              Inference.init(features: [:evidence, :log_runs], mode: :always, client: data.client)
   end
 
+  @read_answers Enum.map([@simple, @safe, @hard, @review, @ranks], &{:answers, &1})
   test "always uses two decisions on each side of the read and one bounded rank", data do
-    Test.stub_sequence(
-      data.client,
-      Enum.map([@simple, @safe, @hard, @review, @ranks], &{:answers, &1})
-    )
+    Test.stub_sequence(data.client, @read_answers)
 
     {session, [first, second]} = run(data, :always, read_steps())
 
@@ -143,14 +141,11 @@ defmodule Lemieux.Extensions.SystemOne.InferenceTest do
   end
 
   test "shadow keeps the send view and effort unchanged, recording the proposed view", data do
-    Test.stub_sequence(
-      data.client,
-      Enum.map([@simple, @safe, @hard, @review, @ranks], &{:answers, &1})
-    )
+    Test.stub_sequence(data.client, @read_answers)
 
     {session, [first, second]} = run(data, :shadow, read_steps())
-    refute first.params[:reasoning_effort]
-    refute second.params[:reasoning_effort]
+    refute Keyword.has_key?(first.params, :reasoning_effort)
+    refute Keyword.has_key?(second.params, :reasoning_effort)
 
     refute Enum.find(second.entries, &(&1.type == :tool_result)).payload["output"] =~
              "followed by its line number"
@@ -167,7 +162,7 @@ defmodule Lemieux.Extensions.SystemOne.InferenceTest do
 
     assert request.params[:reasoning_effort] == "high"
     {_, [unsupported]} = run(data, :adaptive, [Scripted.complete("done")], unsupported: true)
-    refute unsupported.params[:reasoning_effort]
+    refute Keyword.has_key?(unsupported.params, :reasoning_effort)
     assert Test.requests(data.client) == []
   end
 
@@ -216,15 +211,15 @@ defmodule Lemieux.Extensions.SystemOne.InferenceTest do
              &(&1.type == :tool_result and &1.payload["output"] =~ "encoded exactly")
            )
 
-    refute second.params[:reasoning_effort]
+    refute Keyword.has_key?(second.params, :reasoning_effort)
     assert length(Test.requests(data.client)) == 1
   end
 
   test "incomplete routing cannot change effort or suppress evidence", data do
     Test.stub_http_error(data.client, 503)
     {_, [first, second]} = run(data, :always, read_steps())
-    refute first.params[:reasoning_effort]
-    refute second.params[:reasoning_effort]
+    refute Keyword.has_key?(first.params, :reasoning_effort)
+    refute Keyword.has_key?(second.params, :reasoning_effort)
 
     refute Enum.find(second.entries, &(&1.type == :tool_result)).payload["output"] =~
              "followed by its line number"
@@ -314,7 +309,7 @@ defmodule Lemieux.Extensions.SystemOne.InferenceTest do
              Session.document(resumed, "systemone_inference")
 
     assert [request] = Scripted.requests(scripted)
-    refute request.params[:reasoning_effort]
+    refute Keyword.has_key?(request.params, :reasoning_effort)
     assert length(Test.requests(data.client)) == 1
   end
 end

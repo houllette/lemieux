@@ -16,13 +16,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeToolTest do
   setup c do
     server = start_supervised!({Episodes.Local, scope: c.scope})
 
-    {:ok, history} =
-      Episodes.new(
-        backend: {Episodes.Local, server},
-        scope: c.scope,
-        epoch: "v1",
-        authorize: fn _, _ -> :allow end
-      )
+    history = episode_grant(server, c.scope, "v1")
 
     long = String.duplicate("ordinary context ", 90) <> "export procedure ends with the blue seal"
     sources = [source("step one", 0), source(long, 1), source(@secret, 2)]
@@ -71,6 +65,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeToolTest do
     assert_received {:docs, ["step one", long]}
     assert long == c.long
     refute_received {:query, _}
+    refute_received {:docs, _}
   end
 
   test "read-only tools expand the exact long quote with no new user authority", c do
@@ -162,17 +157,19 @@ defmodule Lemieux.Extensions.Continuity.EpisodeToolTest do
         c.args
         | "revision" => String.duplicate("0", 64)
       }),
-      Scripted.tool_call("expand", "episode_fetch", Map.put(c.args, "radius", 7)),
-      Scripted.tool_call("tiny", "episode_fetch", c.args),
-      Scripted.complete("done")
+      Scripted.tool_call("expand", "episode_fetch", Map.put(c.args, "radius", 7))
     ]
 
-    {reader, provider} = start(c, calls, max_bytes: 512)
-    say(reader, "look")
-    assert length(results(reader)) == 5
-    for result <- results(reader), do: assert(result.payload["error"])
-    for request <- Scripted.requests(provider), do: refute(input(request) =~ "blue seal")
-    GenServer.stop(reader)
+    tiny = [Scripted.tool_call("tiny", "episode_fetch", c.args)]
+
+    for {id, attempts, budget} <- [{"invalid", calls, 8192}, {"small", tiny, 512}] do
+      {reader, provider} = start(c, attempts ++ answers(1), [max_bytes: budget], id: id)
+      say(reader, "look")
+      assert length(results(reader)) == length(attempts)
+      for result <- results(reader), do: assert(result.payload["error"])
+      for request <- Scripted.requests(provider), do: refute(input(request) =~ "blue seal")
+      GenServer.stop(reader)
+    end
   end
 
   test "tool policy and the final offered catalog both restrict explicit expansion", c do

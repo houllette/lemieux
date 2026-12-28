@@ -4,10 +4,10 @@ defmodule Lemieux.CLI.RuntimeOverlayTest do
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
   alias Lemieux.Extensions.Workspace.Discovery
-  alias Lemieux.Learning.Overlay
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
+  alias LemieuxTest.WorkspaceFixtures
 
   @moduletag :tmp_dir
 
@@ -19,20 +19,8 @@ defmodule Lemieux.CLI.RuntimeOverlayTest do
 
     # The repository's overlay adds prompt text; tool descriptions are the
     # person's own overlay's to give.
-    :ok =
-      Overlay.export(
-        %Overlay{system_suffix: "Learned: rerun the check.", qualification: "confirmed"},
-        Path.join([repo, ".lmx", "harness.json"])
-      )
-
-    :ok =
-      Overlay.export(
-        %Overlay{
-          tool_descriptions: %{"write" => "Write only inside the repository."},
-          qualification: "confirmed"
-        },
-        Path.join(personal, "harness.json")
-      )
+    :ok = WorkspaceFixtures.project_overlay(repo)
+    :ok = WorkspaceFixtures.personal_overlay(personal)
 
     {:ok, workspace} =
       Discovery.discover(repo,

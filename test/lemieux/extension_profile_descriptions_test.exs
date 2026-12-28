@@ -111,22 +111,16 @@ defmodule Lemieux.ExtensionProfileDescriptionsTest do
       Profile.session_options(described(@descriptions), Scripted.new([]), @registry)
 
     digest = &get_in(&1, [:harness_context, "extensions", "session_profile", "profile_sha256"])
+    assert digest.(plain) == Lemieux.Contract.digest(profile())
+    assert digest.(described) == Lemieux.Contract.digest(described(@descriptions))
     assert digest.(plain) != digest.(described)
   end
 
   defp profile do
     %{
-      "execution" => "live",
-      "model" => "test:model",
-      "tools" => ["read", "bash", "lookup", "extension_workflow"],
-      "options" => %{
-        "system" => "Summarize local reports.",
-        "max_turns" => 4,
-        "max_tokens" => 512,
-        "temperature" => 0.2,
-        "max_cost_usd" => 0.5,
-        "reasoning_effort" => "default"
-      }
+      LemieuxTest.CodingProfile.report()
+      | "model" => "test:model",
+        "tools" => ["read", "bash", "lookup", "extension_workflow"]
     }
   end
 

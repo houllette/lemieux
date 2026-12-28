@@ -5,8 +5,8 @@ defmodule Lemieux.Extensions.A2UIDiagramTest do
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tool
+  alias LemieuxTest.SessionFixtures
 
   defp mermaid(source), do: %{"component" => "MermaidDiagram", "source" => source}
 
@@ -45,12 +45,17 @@ defmodule Lemieux.Extensions.A2UIDiagramTest do
     assert Enum.any?(prepared.variants, &(&1.cols < 60))
   end
 
+  test "Mermaid input allows at most 8192 bytes" do
+    source = String.pad_trailing("flowchart LR\nA --> B", 8192)
+    assert Diagram.valid_input?(mermaid(source))
+    refute Diagram.valid_input?(mermaid(source <> " "))
+  end
+
   test "syntax, unsupported styles, invalid references, wide labels and record budgets fail explicitly" do
     for input <- [
           mermaid("flowchart LR\nA[hello]\nstyle A color:#ffffff"),
           mermaid("flowchart LR\nA[😀]"),
           mermaid("flowchart LR\n" <> Enum.map_join(1..17, "\n", &"n#{&1}")),
-          mermaid(String.duplicate("a", 8193)),
           %{
             "component" => "Flowchart",
             "nodes" => [%{"id" => "a"}],
@@ -101,7 +106,7 @@ defmodule Lemieux.Extensions.A2UIDiagramTest do
              )
 
     assert result.structured_content["valid"]
-    refute result.structured_content["fits"]
+    assert result.structured_content["fits"] == false
     assert result.model_text =~ "Request -> Worker: send"
     assert {:error, error} = DiagramPreview.run(%{"diagram" => mermaid("pie\nwrong")}, %{})
     assert error =~ "header"
@@ -115,6 +120,7 @@ defmodule Lemieux.Extensions.A2UIDiagramTest do
                %{}
              )
 
+    assert wide.structured_content["fits"] == true
     assert wide.structured_content["preview"] =~ "─"
     assert wide.model_text =~ wide.structured_content["preview"]
   end
@@ -195,11 +201,21 @@ defmodule Lemieux.Extensions.A2UIDiagramTest do
     assert {:error, _} = Diagram.prepare(mermaid("flowchart TB\n" <> String.duplicate("a", 65)))
   end
 
+  defp diagram_session(dir, provider, model, prompt) do
+    session =
+      SessionFixtures.start_with_provider(SessionFixtures.runtime(dir), provider,
+        model: model,
+        cwd: dir,
+        harness: A2UI.apply(Harness.new(tools: []), [])
+      )
+
+    assert :stop = SessionFixtures.prompt_and_wait(session, prompt)
+    session
+  end
+
   @tag :tmp_dir
   test "the agent loop can preview, read the result, then emit the unchanged visualization source",
        %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
     node = mermaid("flowchart LR\nA[Request] -->|send| B[Worker]")
     answer = "```mermaid\n" <> node["source"] <> "\n```"
 
@@ -209,20 +225,7 @@ defmodule Lemieux.Extensions.A2UIDiagramTest do
         Scripted.complete(answer)
       ])
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        store: JSONL.new(dir),
-        provider: provider,
-        model: "test:diagram",
-        cwd: dir,
-        subscriber: self(),
-        harness: A2UI.apply(Harness.new(tools: []), [])
-      )
-
-    id = LemieuxTest.SessionFixtures.begin_turn(session, "Explain the request path")
-
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
+    session = diagram_session(dir, provider, "test:diagram", "Explain the request path")
     [first, second] = Scripted.requests(provider)
     assert Enum.any?(first.tools, &(Tool.name(&1) == "diagram_preview"))
     result = Enum.find(second.entries, &(&1.type == :tool_result))
@@ -448,25 +451,10 @@ defmodule Lemieux.Extensions.A2UIDiagramTest do
   test "an agent can display the expanded families in its first answer without a preview turn", %{
     tmp_dir: dir
   } do
-    runtime = Module.concat(__MODULE__, "Direct#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
     answer = "```mermaid\nstateDiagram-v2\n[*] --> Ready\n```"
     provider = Scripted.new([Scripted.complete(answer)])
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        store: JSONL.new(dir),
-        provider: provider,
-        model: "test:direct",
-        cwd: dir,
-        subscriber: self(),
-        harness: A2UI.apply(Harness.new(tools: []), [])
-      )
-
-    id = Session.id(session)
-    :ok = Session.prompt(session, "Show the state")
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
+    session = diagram_session(dir, provider, "test:direct", "Show the state")
     assert length(Scripted.requests(provider)) == 1
 
     assert Enum.any?(

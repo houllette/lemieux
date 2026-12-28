@@ -1,5 +1,6 @@
 defmodule Lemieux.Extensions.ContinuationTest do
   use ExUnit.Case, async: true
+  import LemieuxTest.SessionFixtures, only: [prompt_and_wait: 2]
 
   alias Lemieux.Entry
   alias Lemieux.Extensions
@@ -68,13 +69,6 @@ defmodule Lemieux.Extensions.ContinuationTest do
       )
     end
 
-    defp run(session, text) do
-      id = Session.id(session)
-      :ok = Session.prompt(session, text)
-      assert_receive {:lemieux, ^id, {:finished, reason}}
-      reason
-    end
-
     defp sent_back(session) do
       %{entries: entries} = Session.snapshot(session)
 
@@ -104,7 +98,7 @@ defmodule Lemieux.Extensions.ContinuationTest do
           Scripted.complete("All three steps are done.")
         ])
 
-      assert run(session, "do the three steps") == :stop
+      assert prompt_and_wait(session, "do the three steps") == :stop
       assert length(Scripted.requests(provider)) == 4
 
       assert [message] = sent_back(session)
@@ -129,7 +123,7 @@ defmodule Lemieux.Extensions.ContinuationTest do
           Scripted.complete("I need the staging password before step 1 can go further.")
         ])
 
-      assert run(session, "do the steps") == :stop
+      assert prompt_and_wait(session, "do the steps") == :stop
       assert [_one] = sent_back(session)
       assert length(Scripted.requests(provider)) == 3
     end
@@ -147,7 +141,7 @@ defmodule Lemieux.Extensions.ContinuationTest do
           max_continuations: 1
         )
 
-      assert run(session, "do the steps") == :stop
+      assert prompt_and_wait(session, "do the steps") == :stop
       assert [_one] = sent_back(session)
       assert length(Scripted.requests(provider)) == 4
     end
@@ -158,7 +152,7 @@ defmodule Lemieux.Extensions.ContinuationTest do
       # Left open by an earlier task; the person has moved on to a question.
       {:ok, _plan} = Planning.set(session, [%{"title" => "migrate", "status" => "pending"}])
 
-      assert run(session, "what does load/1 do?") == :stop
+      assert prompt_and_wait(session, "what does load/1 do?") == :stop
       assert sent_back(session) == []
       assert length(Scripted.requests(provider)) == 1
     end
@@ -166,7 +160,7 @@ defmodule Lemieux.Extensions.ContinuationTest do
     test "a stop with no plan at all is an ordinary stop", ctx do
       {session, provider} = start(ctx, [Scripted.complete("Hello.")])
 
-      assert run(session, "hi") == :stop
+      assert prompt_and_wait(session, "hi") == :stop
       assert sent_back(session) == []
       assert length(Scripted.requests(provider)) == 1
     end
@@ -180,7 +174,7 @@ defmodule Lemieux.Extensions.ContinuationTest do
           Scripted.complete("Written.")
         ])
 
-      assert run(session, "write the module") == :stop
+      assert prompt_and_wait(session, "write the module") == :stop
       assert [message] = sent_back(session)
       assert message =~ Continuation.output_marker()
       assert message =~ "cut off"
@@ -194,7 +188,7 @@ defmodule Lemieux.Extensions.ContinuationTest do
           Scripted.complete("The same very long answer", finish_reason: :length)
         ])
 
-      assert run(session, "write the module") == :length
+      assert prompt_and_wait(session, "write the module") == :length
       assert [_one] = sent_back(session)
       assert length(Scripted.requests(provider)) == 2
     end
@@ -207,7 +201,7 @@ defmodule Lemieux.Extensions.ContinuationTest do
           Scripted.complete("The verdict runs past", finish_reason: :length)
         ])
 
-      assert run(session, "do it") == :stop
+      assert prompt_and_wait(session, "do it") == :stop
       id = Session.id(session)
 
       :ok =
@@ -226,7 +220,7 @@ defmodule Lemieux.Extensions.ContinuationTest do
           enabled: false
         )
 
-      assert run(session, "do the steps") == :stop
+      assert prompt_and_wait(session, "do the steps") == :stop
       assert sent_back(session) == []
       assert length(Scripted.requests(provider)) == 2
     end
@@ -254,7 +248,7 @@ defmodule Lemieux.Extensions.ContinuationTest do
           completion_check: true
         )
 
-      assert run(session, "add SetValRequest with a key and a value") == :stop
+      assert prompt_and_wait(session, "add SetValRequest with a key and a value") == :stop
       assert length(Scripted.requests(provider)) == 3
 
       assert [message] = sent_back(session)
@@ -278,7 +272,7 @@ defmodule Lemieux.Extensions.ContinuationTest do
           completion_check: true
         )
 
-      assert run(session, "add SetValRequest") == :stop
+      assert prompt_and_wait(session, "add SetValRequest") == :stop
       assert [_one] = sent_back(session)
       assert length(Scripted.requests(provider)) == 4
     end
@@ -287,7 +281,7 @@ defmodule Lemieux.Extensions.ContinuationTest do
       {session, provider} =
         start(ctx, [Scripted.complete("It parses the config.")], completion_check: true)
 
-      assert run(session, "what does load/1 do?") == :stop
+      assert prompt_and_wait(session, "what does load/1 do?") == :stop
       assert sent_back(session) == []
       assert length(Scripted.requests(provider)) == 1
     end
@@ -304,7 +298,7 @@ defmodule Lemieux.Extensions.ContinuationTest do
           completion_check: true
         )
 
-      assert run(session, "do the steps") == :stop
+      assert prompt_and_wait(session, "do the steps") == :stop
       assert [plan_message] = sent_back(session)
       assert plan_message =~ Continuation.marker()
       assert length(Scripted.requests(provider)) == 3
@@ -324,7 +318,7 @@ defmodule Lemieux.Extensions.ContinuationTest do
           completion_check: true
         )
 
-      assert run(session, "do the steps") == :stop
+      assert prompt_and_wait(session, "do the steps") == :stop
       assert [plan_message, check_message] = sent_back(session)
       assert plan_message =~ Continuation.marker()
       assert check_message =~ Continuation.check_marker()
@@ -334,7 +328,7 @@ defmodule Lemieux.Extensions.ContinuationTest do
     test "the completion check is off unless asked for", ctx do
       {session, provider} = start(ctx, [wrote("a.txt"), Scripted.complete("Done.")])
 
-      assert run(session, "write a.txt") == :stop
+      assert prompt_and_wait(session, "write a.txt") == :stop
       assert sent_back(session) == []
       assert length(Scripted.requests(provider)) == 2
     end
@@ -363,7 +357,7 @@ defmodule Lemieux.Extensions.ContinuationTest do
           harness: harness
         )
 
-      assert run(session, "do the steps") == :stop
+      assert prompt_and_wait(session, "do the steps") == :stop
 
       assert [plan_message, verify_message] = sent_back(session)
       assert plan_message =~ Continuation.marker()

@@ -779,7 +779,7 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
     id = Session.id(session)
     assert {:ok, [row]} = Memory.recall(reader, [@key])
     assert row["entry_id"] == source.id
-    assert row["expires_at"] > System.os_time(:second)
+    assert row["expires_at"] == DateTime.to_unix(source.at) + 60
     assert {:error, :not_found} = Memory.recall(other, [@key])
     attrs = %{key: "blocked", excerpt: @old}
     assert {:error, :unauthorized} = Memory.record(memory, {id, source}, attrs)

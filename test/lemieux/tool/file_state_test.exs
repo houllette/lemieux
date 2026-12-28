@@ -4,17 +4,7 @@ defmodule Lemieux.Tool.FileStateTest do
   alias Lemieux.Tool.FileState
 
   setup do
-    runtime = :"lemieux_file_state_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    %{
-      context: %{
-        cwd: "/work",
-        session: self(),
-        session_id: "01FILESTATE#{System.unique_integer([:positive])}",
-        supervisor: runtime
-      }
-    }
+    %{context: LemieuxTest.ToolFixtures.with_session(%{cwd: "/work"}, "01FILESTATE")}
   end
 
   test "records what the session has seen, by absolute path", %{context: context} do

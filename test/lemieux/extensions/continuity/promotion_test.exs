@@ -15,13 +15,7 @@ defmodule Lemieux.Extensions.Continuity.PromotionTest do
   setup c do
     local = start_supervised!({Local, scope: c.scope, path: Path.join(c.tmp_dir, "journal")})
 
-    {:ok, history} =
-      Episodes.new(
-        backend: {Local, local},
-        scope: c.scope,
-        epoch: "one",
-        authorize: fn _, _ -> :allow end
-      )
+    history = episode_grant(local, c.scope, "one")
 
     {:ok, raw} =
       Memory.new(scope: {:project, "press"}, directory: Path.join(c.tmp_dir, "decisions"))

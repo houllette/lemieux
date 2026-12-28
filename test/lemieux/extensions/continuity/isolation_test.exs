@@ -3,7 +3,7 @@ defmodule Lemieux.Extensions.Continuity.IsolationTest do
 
   import LemieuxTest.ContinuityFixtures
 
-  alias Lemieux.{Entry, Memory, Session, Store}
+  alias Lemieux.{Entry, Memory, Store}
   alias Lemieux.Extensions.Continuity
   alias Lemieux.Extensions.SourceMemory.{Capture, Index}
   alias Lemieux.Providers.Scripted
@@ -97,26 +97,13 @@ defmodule Lemieux.Extensions.Continuity.IsolationTest do
   end
 
   defp summarizing(c, id, opts) do
-    owner = self()
+    script =
+      answers(4) ++
+        [Scripted.complete(c.summary)] ++ answers(3) ++ [delayed_summary(id, c.summary)]
 
-    delayed = fn request ->
-      send(owner, {:ready, id, self(), input(request)})
-
-      receive do
-        :finish -> Scripted.complete(c.summary)
-      after
-        :timer.minutes(1) -> Scripted.error(:abandoned)
-      end
-    end
-
-    script = answers(4) ++ [Scripted.complete(c.summary)] ++ answers(3) ++ [delayed]
     {session, _} = open(c, script, [id: id] ++ opts)
     source = say(session, c.original)
     assert cut(session) == c.summary
-    for prompt <- ~w(one two three), do: say(session, prompt)
-    work = Task.async(fn -> Session.compact(session) end)
-    assert_receive {:ready, ^id, worker, prompt}
-    assert prompt =~ c.original
-    %{session: session, source: source, worker: worker, work: work}
+    Map.put(begin_second_cut(session, c.original), :source, source)
   end
 end

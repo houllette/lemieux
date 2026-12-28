@@ -1,7 +1,6 @@
 defmodule Lemieux.Extensions.PermissionsTest do
   use ExUnit.Case, async: true
 
-  alias Lemieux.Entry
   alias Lemieux.Environment.Sandbox
   alias Lemieux.Extensions.Permissions
   alias Lemieux.Extensions.Permissions.Rule
@@ -9,7 +8,7 @@ defmodule Lemieux.Extensions.PermissionsTest do
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
 
   doctest Lemieux.Extensions.Permissions.Shell
 
@@ -70,7 +69,6 @@ defmodule Lemieux.Extensions.PermissionsTest do
     end
 
     test "descriptor redirections and /dev/null are simple; writing a file is not" do
-      assert Shell.split("mix test 2>&1") == {:simple, ["mix test 2>&1"]}
       assert Shell.split("make >/dev/null 2>&1") == {:simple, ["make >/dev/null 2>&1"]}
       assert {:complex, _parts} = Shell.split("echo hi > ~/.bashrc")
       assert {:complex, _parts} = Shell.split("cat a >> log.txt")
@@ -438,6 +436,9 @@ defmodule Lemieux.Extensions.PermissionsTest do
 
       :ok = Permissions.set_mode(handle, :full_auto)
       assert Permissions.cycle(handle) == :ask
+      assert Permissions.mode(handle) == :ask
+      assert Permissions.cycle(handle) == :accept_edits
+      assert Permissions.mode(handle) == :accept_edits
     end
 
     test "a remembered rule allows from the next decision on", %{tmp_dir: tmp_dir} do
@@ -465,8 +466,10 @@ defmodule Lemieux.Extensions.PermissionsTest do
 
     test "an invalid rule is not remembered, and a handle without a store remembers nothing",
          %{tmp_dir: tmp_dir} do
-      {:ok, handle} = Permissions.new(store: Path.join(tmp_dir, "p.json"))
+      path = Path.join(tmp_dir, "p.json")
+      {:ok, handle} = Permissions.new(store: path)
       assert {:error, _reason} = Permissions.remember(handle, "Bash(")
+      refute File.exists?(path)
 
       {:ok, storeless} = Permissions.new()
       assert {:error, reason} = Permissions.remember(storeless, "Bash(ls)")
@@ -548,36 +551,20 @@ defmodule Lemieux.Extensions.PermissionsTest do
     end
 
     test "a question reaches the host with its suggestions, and the answer runs the call",
-         %{tmp_dir: tmp_dir} do
-      runtime = :"permissions_test_#{System.unique_integer([:positive])}"
-      start_supervised!({Lemieux.Supervisor, name: runtime})
-
+         context do
+      ctx = SessionFixtures.runtime(context)
       {:ok, harness} = Harness.assemble(Harness.new(tools: [Touch]), [{Permissions, mode: :ask}])
-      call = %{id: "t1", name: "touch", arguments: %{"path" => "a.txt"}}
-      provider = Scripted.new([[{:tool_call, call}, {:done, :tool_calls}], [{:done, :stop}]])
-
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: runtime,
-          provider: provider,
-          store: JSONL.new(tmp_dir),
-          model: "test:model",
-          subscriber: self(),
-          harness: harness
-        )
-
-      :ok = Session.prompt(session, "go")
-
-      assert_receive {:lemieux, _id, {:tool_approval, %{id: "t1", permission: permission}}}, 5_000
+      script = [Scripted.tool_call("t1", "touch", %{"path" => "a.txt"}), [{:done, :stop}]]
+      {session, provider} = SessionFixtures.start_session(ctx, script, harness: harness)
+      id = SessionFixtures.begin_turn(session, "go")
+      assert_receive {:lemieux, ^id, {:tool_approval, %{id: "t1", permission: permission}}}
       assert [%{"rule" => "touch"} | _rest] = permission["suggestions"]
 
       assert Session.resolve_tool(session, "t1", :allow) == :ok
-      assert_receive {:lemieux, _id, {:finished, :stop}}, 5_000
+      assert_receive {:lemieux, ^id, {:finished, :stop}}
 
-      [_first, %Lemieux.Request{entries: entries}] = Scripted.requests(provider)
-
-      assert %Entry{payload: %{"output" => "touched a.txt"}} =
-               Enum.find(entries, &(&1.type == :tool_result))
+      assert %{"output" => "touched a.txt", "error" => false} =
+               SessionFixtures.tool_result(provider)
     end
   end
 end

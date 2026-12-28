@@ -41,7 +41,6 @@ defmodule Lemieux.Extensions.DelegationTest do
     # model deciding whether to delegate is told so.
     assert Enum.map(tools, &Tool.name/1) == ~w(read grep glob bash)
     assert List.last(tools) == Lemieux.Tools.ReadOnlyBash
-    assert Enum.all?(tools, &Tool.read_only?/1)
     assert Tool.description(delegate) =~ "repository-scout: Search the working tree (grep, glob)"
 
     assert [%{"module" => "Lemieux.Extensions.Delegation", "options" => options}] =

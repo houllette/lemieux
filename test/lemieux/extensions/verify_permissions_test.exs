@@ -6,7 +6,7 @@ defmodule Lemieux.Extensions.VerifyPermissionsTest do
   # policy as a `bash` call would.
   use ExUnit.Case, async: true
 
-  alias Lemieux.Entry
+  import LemieuxTest.VerifyFixtures, only: [edit_then: 1, messages: 1, start_verify: 3]
   alias Lemieux.Extensions.Permissions
   alias Lemieux.Extensions.Verify
   alias Lemieux.Harness
@@ -23,42 +23,17 @@ defmodule Lemieux.Extensions.VerifyPermissionsTest do
   end
 
   defp start(ctx, extensions) do
-    provider =
-      Scripted.new([
-        Scripted.tool_call("w1", "write", %{"path" => "notes.txt", "content" => "hello\n"}),
-        Scripted.complete("Done.")
-      ])
-
     {:ok, harness} = Harness.assemble(Harness.new(), extensions)
-
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        store: ctx.store,
-        provider: provider,
-        model: "test:verify",
-        cwd: ctx.cwd,
-        subscriber: self(),
-        harness: harness
-      )
-
-    {session, provider}
+    start_verify(ctx, edit_then("Done."), harness)
   end
 
-  defp verify(ctx), do: {Verify, command: "touch #{ctx.marker}", cwd: ctx.cwd}
+  defp command(ctx), do: "touch #{LemieuxTest.Shell.quoted(ctx.marker)}"
+  defp verify(ctx), do: {Verify, command: command(ctx), cwd: ctx.cwd}
 
   defp finish(session) do
     id = Session.id(session)
     assert_receive {:lemieux, ^id, {:finished, reason}}, 10_000
     reason
-  end
-
-  defp verify_messages(session) do
-    %{entries: entries} = Session.snapshot(session)
-
-    for %Entry{type: :user, payload: %{"text" => text}} <- entries,
-        String.starts_with?(text, Verify.marker()),
-        do: text
   end
 
   test "with no permission policy the check runs, as it always has", ctx do
@@ -89,7 +64,7 @@ defmodule Lemieux.Extensions.VerifyPermissionsTest do
     assert reason =~ "Bash(touch:*)"
 
     # Nothing for the model to fix: the turn ends without another request.
-    assert verify_messages(session) == []
+    assert messages(session) == []
     assert length(Scripted.requests(provider)) == 2
   end
 
@@ -117,7 +92,7 @@ defmodule Lemieux.Extensions.VerifyPermissionsTest do
                      %{id: call_id, name: "bash", arguments: %{"command" => command}}}},
                    10_000
 
-    assert command == "touch #{ctx.marker}"
+    assert command == "touch #{LemieuxTest.Shell.quoted(ctx.marker)}"
     refute File.exists?(ctx.marker)
 
     assert Session.resolve_tool(session, call_id, :allow) == :ok

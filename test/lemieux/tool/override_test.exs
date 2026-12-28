@@ -366,9 +366,7 @@ defmodule Lemieux.Tool.OverrideTest do
       %{runtime: runtime}
     end
 
-    test "the model is shown the override and the wrapped tool does the work", context do
-      {:ok, override} = Override.new(Read, description: @description)
-
+    defp read_notes(context, override) do
       provider =
         Scripted.new([
           Scripted.tool_call("t1", "read", %{"path" => "notes.txt"}),
@@ -388,15 +386,20 @@ defmodule Lemieux.Tool.OverrideTest do
       assert {:ok, result} = Lemieux.Testing.prompt(session, "read the notes")
       assert result.stop_reason == :stop
 
-      request = Enum.find(result.entries, &(&1.type == :request))
-
-      assert [%{"name" => "read", "description" => @description}] =
-               request.payload["tools"]
-
       tool_result = Enum.find(result.entries, &(&1.type == :tool_result))
       assert tool_result.payload["name"] == "read"
       assert tool_result.payload["error"] == false
       assert tool_result.payload["output"] =~ "hello from the file"
+      {provider, result, tool_result}
+    end
+
+    test "the model is shown the override and the wrapped tool does the work", context do
+      {:ok, override} = Override.new(Read, description: @description)
+      {provider, result, _} = read_notes(context, override)
+      request = Enum.find(result.entries, &(&1.type == :request))
+
+      assert [%{"name" => "read", "description" => @description}] =
+               request.payload["tools"]
 
       assert [%Request{tools: [%Override{tool: Read}]} | _rest] = Scripted.requests(provider)
     end
@@ -410,27 +413,7 @@ defmodule Lemieux.Tool.OverrideTest do
           end
         )
 
-      provider =
-        Scripted.new([
-          Scripted.tool_call("t1", "read", %{"path" => "notes.txt"}),
-          Scripted.complete("done")
-        ])
-
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: provider,
-          store: JSONL.new(Path.join(context.tmp_dir, "sessions")),
-          model: "test:model",
-          cwd: context.tmp_dir,
-          tools: [override]
-        )
-
-      assert {:ok, result} = Lemieux.Testing.prompt(session, "read the notes")
-
-      tool_result = Enum.find(result.entries, &(&1.type == :tool_result))
-      assert tool_result.payload["error"] == false
-      assert tool_result.payload["output"] =~ "hello from the file"
+      {_, _, tool_result} = read_notes(context, override)
       assert tool_result.payload["output"] =~ "[audited notes.txt]"
 
       assert tool_result.payload["tool_identity"]["implementation_digest"] !=

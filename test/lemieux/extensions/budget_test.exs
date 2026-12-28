@@ -29,7 +29,6 @@ defmodule Lemieux.Extensions.BudgetTest do
     # of identical calls before the budget is used.
     @impl true
     def run(%{"n" => n}, _context), do: {:ok, "pong #{n}"}
-    def run(_args, _context), do: {:ok, "pong"}
 
     @impl true
     def read_only?, do: true
@@ -41,7 +40,7 @@ defmodule Lemieux.Extensions.BudgetTest do
   describe "init/1" do
     test "rejects options it would silently ignore, and thresholds that cannot be reached" do
       assert {:error, message} = Budget.init(threshold: [0.5])
-      assert message =~ "threshold"
+      assert message =~ "[:threshold]"
 
       for invalid <- [[], [1.0], [-0.1], [0.5, 0.5], ["half"], 0.5] do
         assert {:error, message} = Budget.init(thresholds: invalid), inspect(invalid)
@@ -79,12 +78,7 @@ defmodule Lemieux.Extensions.BudgetTest do
       )
     end
 
-    defp run(session) do
-      id = Session.id(session)
-      :ok = Session.prompt(session, "work")
-      assert_receive {:lemieux, ^id, {:finished, reason}}
-      reason
-    end
+    defp run(session), do: SessionFixtures.prompt_and_wait(session, "work")
 
     defp ping(id), do: Scripted.tool_call(id, "ping", %{"n" => System.unique_integer()})
 
@@ -184,7 +178,7 @@ defmodule Lemieux.Extensions.BudgetTest do
 
     test "turned off, it says nothing", ctx do
       {session, _provider} =
-        start(ctx, [ping("p1"), Scripted.complete("Done.")], [max_requests: 10], enabled: false)
+        start(ctx, [ping("p1"), Scripted.complete("Done.")], [max_requests: 2], enabled: false)
 
       assert run(session) == :stop
       assert notices(session) == []

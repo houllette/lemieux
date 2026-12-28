@@ -101,6 +101,7 @@ defmodule Lemieux.Tools.AskUserTest do
       assert question.ask_user
 
       assert [pending] = Session.snapshot(session).pending
+      assert pending.kind == :question
       assert pending.payload == question
     end
 
@@ -162,14 +163,6 @@ defmodule Lemieux.Tools.AskUserTest do
       assert_receive {:lemieux, ^id, {:finished, :stop}}
     end
 
-    test "a parked question is visible in a snapshot", context do
-      {session, _provider, id} = start_asking(context, "which database?")
-      assert_receive {:lemieux, ^id, {:question, _question}}
-
-      assert [pending] = Session.snapshot(session).pending
-      assert pending.kind == :question
-    end
-
     # Otherwise an unattended session hangs on a question nobody will ever see.
     test "an unanswered question times out, and the model is told to carry on",
          context do
@@ -177,7 +170,7 @@ defmodule Lemieux.Tools.AskUserTest do
 
       # The timeout is thirty milliseconds; the wait is for the loop to notice
       # it, write the denial and finish under a full suite's load.
-      assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
+      assert_receive {:lemieux, ^id, {:finished, :stop}}
 
       payload = SessionFixtures.tool_result(provider)
       assert payload["output"] =~ "nobody answered"
@@ -189,6 +182,9 @@ defmodule Lemieux.Tools.AskUserTest do
       assert_receive {:lemieux, ^id, {:question, _question}}
 
       assert {:error, :unknown_call} = Session.answer(session, "nope", "hello")
+      assert [%{call_id: "q1", kind: :question}] = Session.snapshot(session).pending
+      assert :ok = Session.answer(session, "q1", "postgres")
+      assert_receive {:lemieux, ^id, {:finished, :stop}}
     end
 
     test "a question with no text is an error rather than an empty prompt", context do

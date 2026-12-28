@@ -7,43 +7,14 @@ defmodule Lemieux.SessionToolLoopTest do
   alias Lemieux.Request
   alias Lemieux.Session
   alias Lemieux.Store
+  alias Lemieux.Test.SessionTools.Remote
   alias Lemieux.Tool.Descriptor
-  alias Lemieux.Tool.Receipt
   alias Lemieux.Tool.Result, as: ToolResult
 
   @moduletag :tmp_dir
   setup {LemieuxTest.SessionFixtures, :runtime}
 
   describe "tool receipts" do
-    defmodule Remote do
-      @moduledoc false
-      @behaviour Lemieux.Tool
-
-      @impl Lemieux.Tool
-      def name, do: "remote"
-      @impl Lemieux.Tool
-      def description, do: "Sends something that cannot be unsent."
-      @impl Lemieux.Tool
-      def schema, do: %{"type" => "object", "properties" => %{"do" => %{"type" => "string"}}}
-      @impl Lemieux.Tool
-      def metadata, do: %{"effects" => %{"class" => "external"}}
-
-      @impl Lemieux.Tool
-      def run(%{"do" => "crash"}, _context), do: raise("the wire dropped")
-
-      def run(%{"do" => "receipt then crash"}, context) do
-        :ok = Receipt.record(context, %{"id" => "msg_123"})
-        raise("lost after sending")
-      end
-
-      def run(%{"do" => "receipt"}, context) do
-        :ok = Receipt.record(context, %{"id" => "msg_123"})
-        {:ok, "sent"}
-      end
-
-      def run(%{"do" => "hang"}, _context), do: receive(do: (:stop -> :ok))
-    end
-
     defp remote(id, action), do: %{id: id, name: "remote", arguments: %{"do" => action}}
 
     defp start_remote(context, action, tail \\ [[{:done, :stop}]]) do

@@ -120,18 +120,7 @@ defmodule Lemieux.Extensions.CheckpointsTest do
     work: work,
     ctx: ctx
   } do
-    git =
-      &System.cmd(
-        "git",
-        ["-c", "user.name=t", "-c", "user.email=t@e", "-c", "commit.gpgsign=false" | &1],
-        cd: work
-      )
-
-    git.(["init", "-q"])
-    File.write!(Path.join(work, "tracked.txt"), "v0\n")
-    git.(["add", "-A"])
-    git.(["commit", "-qm", "init"])
-
+    init_repo(work, %{"tracked.txt" => "v0\n"})
     harness = assemble([Tools.Bash], dir: store, git: true)
     prompt(harness, ctx)
 
@@ -205,8 +194,7 @@ defmodule Lemieux.Extensions.CheckpointsTest do
     assert reason =~ "background"
   end
 
-  test "an MCP tool's call is noted as unrecorded", %{store: store, work: work, ctx: ctx} do
-    init_repo(work, %{"tracked.txt" => "v0\n"})
+  test "an MCP tool's call is noted as unrecorded", %{store: store, ctx: ctx} do
     harness = assemble([Tools.Read], dir: store, git: true)
     prompt(harness, ctx)
 

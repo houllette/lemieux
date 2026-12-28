@@ -105,14 +105,7 @@ defmodule Lemieux.Extensions.Workspace.DiscoveryOverlayTest do
   end
 
   test "a personal overlay still describes the tools", ctx do
-    :ok =
-      Overlay.export(
-        %Overlay{
-          tool_descriptions: %{"write" => "Write only inside the repository."},
-          qualification: "confirmed"
-        },
-        Path.join(ctx.personal, "harness.json")
-      )
+    :ok = LemieuxTest.WorkspaceFixtures.personal_overlay(ctx.personal)
 
     assert {:ok, workspace} = discover(ctx)
     assert workspace.diagnostics == []

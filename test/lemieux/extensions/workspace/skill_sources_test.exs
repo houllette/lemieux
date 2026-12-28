@@ -7,7 +7,7 @@ defmodule Lemieux.Extensions.Workspace.SkillSourcesTest do
   """
   use ExUnit.Case, async: true
 
-  import LemieuxTest.SkillFixtures, only: [link: 2, skill: 3]
+  import LemieuxTest.SkillFixtures, only: [link: 2, run: 3, skill: 3]
 
   alias Lemieux.Extensions.Workspace.Containment
   alias Lemieux.Extensions.Workspace.Discovery
@@ -119,7 +119,6 @@ defmodule Lemieux.Extensions.Workspace.SkillSourcesTest do
   describe "a linked skill's directory is where its files really are" do
     test "a linked skill directory", ctx do
       store = skill(ctx.system, "omarchy", "Customize the desktop.")
-      Paths.write(store, "hyprland.md", "Hyprland notes.")
       link(store, Path.join(ctx.home, ".claude/skills/omarchy"))
 
       assert {:ok, workspace} = Discovery.discover(ctx.repo, ctx.personal)
@@ -142,7 +141,6 @@ defmodule Lemieux.Extensions.Workspace.SkillSourcesTest do
       Paths.write(store, "reference.md", "The real reference.")
 
       linked_dir = Path.join(ctx.home, ".agents/skills/linked")
-      File.mkdir_p!(linked_dir)
       link(Path.join(store, "SKILL.md"), Path.join(linked_dir, "SKILL.md"))
       Paths.write(linked_dir, "reference.md", "A decoy beside the link.")
 
@@ -263,12 +261,4 @@ defmodule Lemieux.Extensions.Workspace.SkillSourcesTest do
   defp named(workspace, name), do: Enum.find(workspace.skills, &(&1.name == name))
 
   defp occurrences(text, pattern), do: length(:binary.matches(text, pattern))
-
-  defp run(tool, arguments, context) do
-    SkillTool.run(
-      tool,
-      arguments,
-      Map.put_new(context, :environment, Lemieux.Environment.local())
-    )
-  end
 end

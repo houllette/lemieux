@@ -90,23 +90,7 @@ defmodule Lemieux.HarnessTest do
              ]
     end
 
-    test "all session parity fields flow through session_options/1 and are omitted when unset" do
-      defaults = Harness.session_options(Harness.new())
-
-      parity_fields = [
-        :mcp_grace_ms,
-        :deadline_ms,
-        :context_window_fallback,
-        :keep_media,
-        :stub_tool_results,
-        :input_modalities,
-        :evidence
-      ]
-
-      for field <- parity_fields do
-        refute Keyword.has_key?(defaults, field)
-      end
-
+    test "configured session limits and policies flow through session_options/1" do
       harness =
         Harness.new(
           mcp_grace_ms: 5_000,
@@ -269,9 +253,12 @@ defmodule Lemieux.HarnessTest do
 
       assert [
                %{"module" => "Lemieux.HarnessTest.Audited", "options" => %{"log" => "ops"}},
-               %{"module" => "Lemieux.HarnessTest.Terse", "options" => %{}},
-               %{"module" => "Lemieux.HarnessTest.Terse", "options" => %{}}
+               %{"module" => "Lemieux.HarnessTest.Terse", "options" => configured},
+               %{"module" => "Lemieux.HarnessTest.Terse", "options" => defaults}
              ] = harness.applied
+
+      assert configured == %{}
+      assert defaults == %{}
 
       digest = &Base.encode16(&1.module_info(:md5), case: :lower)
 

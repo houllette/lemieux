@@ -182,11 +182,10 @@ defmodule Lemieux.Extensions.MCPTest do
         ~s({"mcpServers":{"shell":{"command":"local-server"},"docs":{"command":"docs-server"}}})
       )
 
-      assert %{servers: [%{"name" => "docs"}], status: :untrusted} =
+      assert %{workspace: workspace, servers: asked, status: :untrusted} =
                MCP.project_trust(tmp_dir, store, except: ["shell"])
 
-      %{workspace: workspace, servers: asked} =
-        MCP.project_trust(tmp_dir, store, except: ["shell"])
+      assert [%{"name" => "docs"}] = asked
 
       :ok = Trust.record(store, workspace, asked, :trusted)
 

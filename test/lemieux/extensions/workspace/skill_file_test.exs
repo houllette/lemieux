@@ -6,6 +6,9 @@ defmodule Lemieux.Extensions.Workspace.SkillFileTest do
   """
   use ExUnit.Case, async: true
 
+  import LemieuxTest.Paths, only: [write: 3]
+  import LemieuxTest.SkillFixtures, only: [run: 3]
+
   alias Lemieux.Extensions.Workspace.Containment
   alias Lemieux.Extensions.Workspace.Discovery
   alias Lemieux.Extensions.Workspace.Skill
@@ -36,7 +39,6 @@ defmodule Lemieux.Extensions.Workspace.SkillFileTest do
     %{
       home: home,
       store: store,
-      skill: skill,
       tool: SkillTool.new([skill], home: home)
     }
   end
@@ -249,18 +251,4 @@ defmodule Lemieux.Extensions.Workspace.SkillFileTest do
   end
 
   defp load(ctx, file), do: run(ctx.tool, %{"name" => "omarchy", "file" => file}, %{})
-
-  defp write(directory, name, contents) do
-    path = Path.join(directory, name)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
-  end
-
-  defp run(tool, arguments, context) do
-    SkillTool.run(
-      tool,
-      arguments,
-      Map.put_new(context, :environment, Lemieux.Environment.local())
-    )
-  end
 end

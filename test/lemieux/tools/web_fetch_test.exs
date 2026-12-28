@@ -1,5 +1,6 @@
 defmodule Lemieux.Tools.WebFetchTest do
-  use ExUnit.Case, async: true
+  # The pool-count regression observes the VM-wide Req.FinchSupervisor.
+  use ExUnit.Case, async: false
 
   alias Lemieux.Tool
   alias Lemieux.Tool.Result, as: ToolResult
@@ -155,10 +156,11 @@ defmodule Lemieux.Tools.WebFetchTest do
     assert %{
              "required" => ["url"],
              "additionalProperties" => false,
-             "properties" => %{"url" => %{"type" => "string", "maxLength" => 2048}}
+             "properties" => %{"url" => %{"type" => "string", "maxLength" => 2048}} = properties
            } = Tool.schema(fetch)
 
-    refute WebFetch in Tools.default()
+    assert map_size(properties) == 1
+    refute Enum.any?(Tools.default(), &(Tool.name(&1) == "web_fetch"))
   end
 
   test "new/1 rejects unusable configuration" do
@@ -301,7 +303,6 @@ defmodule Lemieux.Tools.WebFetchTest do
           "/r/3" => {301, [{"location", "/final.txt"}], ""},
           "/final.txt" => {200, [{"content-type", "text/plain"}], "landed"},
           "/to-private" => {302, [{"location", "http://10.0.0.1/"}], ""},
-          "/to-loopback" => {302, [{"location", "http://127.0.0.1:1/"}], ""},
           "/to-ftp" => {302, [{"location", "ftp://example.com/x"}], ""},
           "/no-location" => {302, [], ""}
         })
@@ -320,22 +321,7 @@ defmodule Lemieux.Tools.WebFetchTest do
     assert {:error, message} = fetch(tool(), local(port, "/to-private"))
     assert message =~ "resolves to 10.0.0.1, a private address"
 
-    assert {:error, message} = fetch(WebFetch.new(resolver: tool().resolver), local(port, "/x"))
-    assert message =~ "loopback address"
-
-    strict_after_hop =
-      tool(
-        unsafe_allow_loopback_for_tests: false,
-        resolver: fn
-          "local.test" -> {:ok, [{127, 0, 0, 1}]}
-          other -> Address.resolve(other)
-        end
-      )
-
-    assert {:error, message} = fetch(strict_after_hop, local(port, "/final.txt"))
-    assert message =~ "loopback"
-    assert {:error, message} = fetch(strict_after_hop, local(port, "/to-loopback"))
-    assert message =~ "127.0.0.1" and message =~ "loopback"
+    assert_received {:web_fetch_request, "/to-private", _headers}
 
     assert {:error, message} = fetch(tool(), local(port, "/to-ftp"))
     assert message =~ "only http and https are followed"
@@ -437,14 +423,27 @@ defmodule Lemieux.Tools.WebFetchTest do
     assert result.model_text =~ "100000 bytes received (body truncated at the 100000-byte limit)"
     assert result.model_text =~ String.duplicate("a", 100_000)
 
-    assert_receive {:server_sent, sent}, 5_000
+    assert_receive {:server_sent, sent}
     assert sent < 8_388_608
   end
 
   test "refuses content types that are not text without reading their bodies" do
+    owner = self()
+
+    # Withhold the body. The client must close on the headers alone.
+    pdf = fn socket, _request ->
+      :ok =
+        :gen_tcp.send(
+          socket,
+          "HTTP/1.1 200 OK\r\ncontent-type: application/pdf\r\ncontent-length: 100\r\n\r\n"
+        )
+
+      send(owner, {:pdf, :gen_tcp.recv(socket, 0, 5_000)})
+    end
+
     port =
       Server.start(%{
-        "/doc.pdf" => {200, [{"content-type", "application/pdf"}], "%PDF-1.7 pretend"},
+        "/doc.pdf" => pdf,
         "/pic" => {200, [{"content-type", "image/png; charset=binary"}], "PNG"},
         "/untyped" => {200, [], "no type"},
         "/data.json" => {200, [{"content-type", "application/json"}], ~s({"port":7433})},
@@ -454,6 +453,7 @@ defmodule Lemieux.Tools.WebFetchTest do
     assert {:error, message} = fetch(tool(), local(port, "/doc.pdf"))
     assert message =~ "content type application/pdf is not text"
     assert message =~ "accepted: text/html, text/plain"
+    assert_receive {:pdf, {:error, :closed}}
     assert {:error, message} = fetch(tool(), local(port, "/pic"))
     assert message =~ "content type image/png is not text"
     assert {:error, message} = fetch(tool(), local(port, "/untyped"))

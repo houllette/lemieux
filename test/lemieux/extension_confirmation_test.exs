@@ -123,27 +123,11 @@ defmodule Lemieux.ExtensionConfirmationTest do
     %{corpus: corpus, attrs: attrs, evaluator: evaluator}
   end
 
-  test "confirmed export binds the tested source and excludes all hidden material", context do
-    assert {:ok, confirmation} = prepare(context)
-    assert Bitwise.band(File.stat!(confirmation.root).mode, 0o777) == 0o700
+  defp export_review(candidate) do
+    assert {:ok, inventory} =
+             Tree.read(Path.join(candidate.root, "source/lemieux-extension-export.json"))
 
-    assert {:ok, %{"verdict" => "pass", "resources" => %{"cost_usd" => nil}}} =
-             Confirmation.run(confirmation)
-
-    assert {:ok, exposure} = Confirmation.exposure(confirmation)
-    assert exposure.source_case_ids == ~w(fresh-a fresh-b)
-    assert {:error, :eexist} = Confirmation.run(confirmation)
-    destination = Path.join(context.tmp_dir, "installed")
-
-    assert {:error, :executable_export_requires_bound_gate_and_human_review} =
-             Confirmation.export(confirmation, destination)
-
-    assert {:ok, source} =
-             Tree.read(
-               Path.join([context.candidate.root, "source", "lemieux-extension-export.json"])
-             )
-
-    digest = Contract.digest(source["files"])
+    digest = Contract.digest(inventory["files"])
 
     gate = %{
       "content_sha256" => digest,
@@ -159,6 +143,26 @@ defmodule Lemieux.ExtensionConfirmationTest do
       "content_sha256" => digest,
       "decision" => "approved_for_export"
     }
+
+    {gate, review}
+  end
+
+  test "confirmed export binds the tested source and excludes all hidden material", context do
+    assert {:ok, confirmation} = prepare(context)
+    assert Bitwise.band(File.stat!(confirmation.root).mode, 0o777) == 0o700
+
+    assert {:ok, %{"verdict" => "pass", "resources" => %{"cost_usd" => nil}}} =
+             Confirmation.run(confirmation)
+
+    assert {:ok, exposure} = Confirmation.exposure(confirmation)
+    assert exposure.source_case_ids == ~w(fresh-a fresh-b)
+    assert {:error, :eexist} = Confirmation.run(confirmation)
+    destination = Path.join(context.tmp_dir, "installed")
+
+    assert {:error, :executable_export_requires_bound_gate_and_human_review} =
+             Confirmation.export(confirmation, destination)
+
+    {gate, review} = export_review(context.candidate)
 
     assert {:error, _} =
              Confirmation.export(confirmation, destination,
@@ -181,18 +185,24 @@ defmodule Lemieux.ExtensionConfirmationTest do
     assert :ok = Export.verify(destination)
     assert :ok = Confirmation.verify_export(confirmation, destination, receipt)
 
-    assert {:ok, portable} =
-             Tree.read(Path.join(destination, "lemieux-extension-qualification.json"))
+    marker = Path.join(destination, "lemieux-extension-qualification.json")
+    assert {:ok, ^receipt} = Tree.read(marker)
 
-    assert portable == receipt
+    caller = Map.put(receipt, "sha256", Contract.sha256("different receipt"))
 
     assert {:error, :confirmation_receipt_mismatch} =
-             Confirmation.verify_export(
-               confirmation,
-               destination,
-               Map.put(receipt, "build_sha256", "old-build")
-             )
+             Confirmation.verify_export(confirmation, destination, caller)
 
+    # The portable marker and the caller agree, but the retained run tested another build.
+    other = receipt |> Map.delete("sha256") |> Map.put("build_sha256", context.control.sha256)
+    other = Map.put(other, "sha256", Contract.digest(other))
+    File.write!(marker, Contract.encode!(other))
+    assert :ok = Export.verify(destination)
+
+    assert {:error, :confirmation_receipt_mismatch} =
+             Confirmation.verify_export(confirmation, destination, other)
+
+    File.write!(marker, Contract.encode!(receipt))
     refute JSON.encode!(receipt) =~ "fresh-a"
     assert {:ok, files} = Tree.files(destination)
     refute Enum.any?(Map.keys(files), &String.contains?(&1, "evaluator"))
@@ -255,25 +265,7 @@ defmodule Lemieux.ExtensionConfirmationTest do
     assert {:ok, confirmation} = prepare(context)
     assert {:ok, %{"verdict" => "pass"}} = Confirmation.run(confirmation)
 
-    assert {:ok, inventory} =
-             Tree.read(Path.join(candidate.root, "source/lemieux-extension-export.json"))
-
-    digest = Contract.digest(inventory["files"])
-
-    gate = %{
-      "content_sha256" => digest,
-      "evidence" =>
-        Map.new(
-          CodeGate.required_evidence(),
-          &{&1, %{"passed" => true, "digest" => Contract.sha256("fixture-" <> &1)}}
-        )
-    }
-
-    review = %{
-      "actor" => "fixture-reviewer",
-      "content_sha256" => digest,
-      "decision" => "approved_for_export"
-    }
+    {gate, review} = export_review(candidate)
 
     package = Path.join(context.tmp_dir, "typed-export")
 
@@ -457,23 +449,34 @@ defmodule Lemieux.ExtensionConfirmationTest do
     assert passed["resources"]["direct_requests"] == 8
     assert passed["resources"]["cost_usd"] == nil
 
+    token_limit = Map.put(quota_policy, "maximum_total_tokens", 1_000)
+
+    assert {:ok,
+            %{
+              "verdict" => "inconclusive",
+              "resources" => %{"passed" => false, "candidate_total_tokens" => nil}
+            }} =
+             Evidence.evaluate(plan, token_limit, receipt["tasks"], known)
+
+    # Keep the total at eight, exceeding only the per-attempt cap.
     excessive =
-      update_in(known, ["results"], fn [first | rest] ->
-        [put_in(first, ["observation", "tool_metrics", "requests"], 3) | rest]
-      end)
+      known
+      |> put_in(["results", Access.at!(0), "observation", "tool_metrics", "requests"], 3)
+      |> put_in(["results", Access.at!(1), "observation", "tool_metrics", "requests"], 1)
 
     assert {:ok, failed} = Evidence.evaluate(plan, quota_policy, receipt["tasks"], excessive)
     assert failed["verdict"] == "inconclusive"
     assert failed["resources"]["passed"] == false
 
-    invalid =
-      put_in(receipt["plan"], ["budget"], %{
-        "usage_mode" => "quota",
-        "maximum_requests" => 0,
-        "maximum_cost_usd" => 10
-      })
+    quota = receipt["plan"]["budget"]
 
-    assert {:error, :invalid_budget} = Plan.new(invalid)
+    for invalid <- [
+          Map.put(quota, "maximum_requests", 0),
+          Map.put(quota, "maximum_cost_usd", 10),
+          Map.merge(quota, %{"maximum_requests" => 0, "maximum_cost_usd" => 10})
+        ] do
+      assert {:error, :invalid_budget} = Plan.new(Map.put(receipt["plan"], "budget", invalid))
+    end
 
     insufficient =
       attrs
@@ -571,7 +574,7 @@ defmodule Lemieux.ExtensionConfirmationTest do
              Confirmation.export(confirmation, Path.join(context.tmp_dir, "export"))
   end
 
-  test "unknown usage cannot satisfy a declared dollar or token requirement", context do
+  test "unknown usage cannot satisfy a declared dollar requirement", context do
     attrs = put_in(context.attrs, ["extension_policy", "unknown_cost"], "reject")
     assert {:ok, confirmation} = prepare(%{context | attrs: attrs})
     assert {:ok, %{"verdict" => "inconclusive"}} = Confirmation.run(confirmation)

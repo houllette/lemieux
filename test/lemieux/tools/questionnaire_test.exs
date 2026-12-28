@@ -65,8 +65,8 @@ defmodule Lemieux.Tools.QuestionnaireTest do
     assert {conversation, [_next_question]} =
              Conversation.input(conversation, "1,2 | include both")
 
-    assert {_, [{:answer, "batch", %{"answers" => [_first, _second]}}]} =
-             Conversation.input(conversation, "1,2 | include both")
+    assert {_, [{:answer, "batch", %{"answers" => ["1,2 | include both", "2 | only second"]}}]} =
+             Conversation.input(conversation, "2 | only second")
 
     assert :ok =
              Session.answer(session, "batch", %{
@@ -80,7 +80,7 @@ defmodule Lemieux.Tools.QuestionnaireTest do
     data = SessionFixtures.tool_result(provider)["structured_content"]
     assert data["status"] == "answered"
     [first, second] = data["answers"]
-    assert first["question_id"] == "one"
+    assert %{"question_id" => "one", "selected" => ["a", "b"], "notes" => "include both"} = first
     assert second["question_id"] == "two"
     assert Map.delete(first, "question_id") == Map.delete(second, "question_id")
   end

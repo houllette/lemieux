@@ -1,5 +1,6 @@
 defmodule Lemieux.Tools.ReadTest do
   use ExUnit.Case, async: true
+  import LemieuxTest.ToolFixtures, only: [write: 3]
 
   alias Lemieux.Tools.Read
 
@@ -9,23 +10,7 @@ defmodule Lemieux.Tools.ReadTest do
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
-    %{
-      ctx: %{
-        cwd: tmp_dir,
-        session_id: "s1",
-        call_id: "c1",
-        environment: Lemieux.Environment.local()
-      }
-    }
-  end
-
-  defp write(tmp_dir, name, contents) do
-    path = Path.join(tmp_dir, name)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
-    name
-  end
+  setup {LemieuxTest.ToolFixtures, :local}
 
   test "returns file contents with line numbers", %{tmp_dir: tmp_dir, ctx: ctx} do
     file = write(tmp_dir, "a.txt", "one\ntwo\nthree\n")
@@ -133,7 +118,7 @@ defmodule Lemieux.Tools.ReadTest do
     file = write(tmp_dir, "empty.txt", "")
 
     assert {:ok, output} = Read.run(%{"path" => file}, ctx)
-    assert output =~ "empty"
+    assert output =~ "is empty (0 bytes)"
   end
 
   test "output beyond the size cap stops at a line and says where to continue", %{
@@ -252,6 +237,7 @@ defmodule Lemieux.Tools.ReadTest do
 
     assert {:ok, output} = Read.run(%{"path" => file}, ctx)
     assert String.valid?(output)
+    assert String.ends_with?(output, "hi")
   end
 
   test "the tool describes itself well enough to be called" do

@@ -95,6 +95,13 @@ defmodule LemieuxTest.SessionFixtures do
     assert_receive {:lemieux, ^id, {:finished, _reason}}
   end
 
+  @doc "Prompts a subscribed session and returns its matching finish reason."
+  @spec prompt_and_wait(session :: pid(), text :: String.t()) :: atom() | tuple()
+  def prompt_and_wait(session, text) do
+    {:lemieux, _, {:finished, reason}} = say(session, text)
+    reason
+  end
+
   @spec begin_turn(session :: pid(), text :: String.t()) :: String.t()
   def begin_turn(session, text) do
     id = Session.id(session)

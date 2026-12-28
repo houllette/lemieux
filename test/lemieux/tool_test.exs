@@ -137,14 +137,21 @@ defmodule Lemieux.ToolTest do
     end
 
     test "the bundled configured tools declare the behaviour" do
-      for module <- [
-            Lemieux.Tools.Bash,
-            Lemieux.Tools.WebSearch,
-            Lemieux.Tools.WebFetch,
-            Lemieux.Tool.Override,
-            Lemieux.Extensions.Workspace.SkillTool,
-            Lemieux.Subagent.Delegate
-          ] do
+      tools =
+        for module <- Application.spec(:lemieux, :modules),
+            String.starts_with?(Atom.to_string(module), "Elixir.Lemieux."),
+            Code.ensure_loaded?(module),
+            function_exported?(module, :__struct__, 0),
+            function_exported?(module, :name, 1),
+            function_exported?(module, :description, 1),
+            function_exported?(module, :schema, 1),
+            function_exported?(module, :run, 3),
+            do: module
+
+      assert Lemieux.Tools.WebSearch in tools
+      assert Lemieux.Learning.Builder.Workflow in tools
+
+      for module <- tools do
         behaviours =
           module.__info__(:attributes) |> Keyword.get_values(:behaviour) |> List.flatten()
 
@@ -314,7 +321,10 @@ defmodule Lemieux.ToolTest do
                Tool.collect_result({:stream, stream}, &send(owner, {:chunk, &1}), 30_000)
 
       assert result.model_text == "hello — 🚀 world"
-      refute result.model_text =~ "\uFFFD"
+      {:messages, messages} = Process.info(self(), :messages)
+      chunks = for {:chunk, text} <- messages, do: text
+      assert Enum.all?(chunks, &String.valid?/1)
+      assert Enum.join(chunks) == result.model_text
 
       # A genuinely truncated trailing byte at EOF is flushed cleanly as U+FFFD.
       assert {:ok, truncated} =

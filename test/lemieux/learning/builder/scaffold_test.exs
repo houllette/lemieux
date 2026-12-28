@@ -5,19 +5,7 @@ defmodule Lemieux.Learning.Builder.ScaffoldTest do
 
   @moduletag :tmp_dir
 
-  @profile %{
-    "execution" => "live",
-    "model" => "test:placeholder",
-    "tools" => ["read"],
-    "options" => %{
-      "system" => "Summarize local reports.",
-      "max_turns" => 4,
-      "max_tokens" => 512,
-      "temperature" => 0.2,
-      "max_cost_usd" => 0.5,
-      "reasoning_effort" => "default"
-    }
-  }
+  @profile LemieuxTest.CodingProfile.report()
 
   setup %{tmp_dir: dir} do
     target = Path.join(dir, "report_helper")

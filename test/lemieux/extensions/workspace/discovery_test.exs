@@ -149,6 +149,15 @@ defmodule Lemieux.Extensions.Workspace.DiscoveryTest do
              position(prompt, "portable instructions")
   end
 
+  defp isolated(tmp_dir, workspace_root, personal_root) do
+    Discovery.discover(workspace_root,
+      personal_dir: personal_root,
+      claude_personal_dir: Path.join(tmp_dir, "no-claude"),
+      codex_personal_dir: Path.join(tmp_dir, "no-codex"),
+      agents_personal_dir: Path.join(tmp_dir, "no-agents")
+    )
+  end
+
   test "personal skills are usable outside the worktree through the allowlisted skill tool", %{
     tmp_dir: tmp_dir
   } do
@@ -162,13 +171,7 @@ defmodule Lemieux.Extensions.Workspace.DiscoveryTest do
       "---\nname: review\ndescription: Review a change.\n---\nReview $ARGUMENTS carefully."
     )
 
-    assert {:ok, workspace} =
-             Discovery.discover(workspace_root,
-               personal_dir: personal_root,
-               claude_personal_dir: Path.join(tmp_dir, "no-claude"),
-               codex_personal_dir: Path.join(tmp_dir, "no-codex"),
-               agents_personal_dir: Path.join(tmp_dir, "no-agents")
-             )
+    assert {:ok, workspace} = isolated(tmp_dir, workspace_root, personal_root)
 
     assert [tool] = Discovery.host_tools(workspace)
     assert %SkillTool{} = tool
@@ -258,13 +261,7 @@ defmodule Lemieux.Extensions.Workspace.DiscoveryTest do
       "---\ndescription: Release one target.\nargument-hint: TARGET\n---\nRelease $ARGUMENTS"
     )
 
-    assert {:ok, workspace} =
-             Discovery.discover(workspace_root,
-               personal_dir: personal_root,
-               claude_personal_dir: Path.join(tmp_dir, "no-claude"),
-               codex_personal_dir: Path.join(tmp_dir, "no-codex"),
-               agents_personal_dir: Path.join(tmp_dir, "no-agents")
-             )
+    assert {:ok, workspace} = isolated(tmp_dir, workspace_root, personal_root)
 
     assert Enum.map(Discovery.user_skills(workspace), & &1.name) == ["release", "team-check"]
     assert [_skill_tool] = Discovery.host_tools(workspace)
@@ -296,10 +293,6 @@ defmodule Lemieux.Extensions.Workspace.DiscoveryTest do
     refute diagnostics =~ tmp_dir
   end
 
-  # Claude settings files mostly hold permissions and MCP enablement, neither
-  # of which this harness has a concept of and neither of which is code.
-  # Warning on the file's existence told every such repository its hooks would
-  # not run when it had none.
   test "settings with no hooks in them are not a hooks warning", %{tmp_dir: tmp_dir} do
     File.mkdir_p!(Path.join(tmp_dir, ".git"))
     write(tmp_dir, ".claude/settings.json", @permissions)
@@ -320,34 +313,21 @@ defmodule Lemieux.Extensions.Workspace.DiscoveryTest do
     assert Enum.join(workspace.diagnostics, "\n") =~ "Claude hooks are not executed"
   end
 
-  test "a warning whose remedy was already taken is not reported", %{tmp_dir: tmp_dir} do
+  test "supplying hooks silences only the hooks warnings", %{tmp_dir: tmp_dir} do
     File.mkdir_p!(Path.join(tmp_dir, ".git"))
     write(tmp_dir, ".mcp.json", "{}")
     write(tmp_dir, ".claude/settings.json", @hooks)
     write(tmp_dir, ".claude/settings.local.json", @hooks)
     write(tmp_dir, ".claude/rules/elixir.md", "use patterns")
+    write(tmp_dir, ".claude/rules/malformed.md", "---\npaths: 123\n---\nbad scope")
 
-    assert {:ok, workspace} =
-             Discovery.discover(tmp_dir, personal?: false, supplied: [:mcp_config, :hooks])
-
-    diagnostics = Enum.join(workspace.diagnostics, "\n")
-
-    refute diagnostics =~ "Claude hooks are not executed"
-
-    # The ones with no flag to pass are still reported.
-    assert Discovery.system_prompt(workspace, "base") =~ "use patterns"
-  end
-
-  test "supplying hooks silences only the hooks warnings", %{tmp_dir: tmp_dir} do
-    File.mkdir_p!(Path.join(tmp_dir, ".git"))
-    write(tmp_dir, ".claude/rules/elixir.md", "use patterns")
-    write(tmp_dir, ".claude/settings.json", @hooks)
-
-    assert {:ok, workspace} = Discovery.discover(tmp_dir, personal?: false, supplied: [:hooks])
-    diagnostics = Enum.join(workspace.diagnostics, "\n")
-
-    assert Discovery.system_prompt(workspace, "base") =~ "use patterns"
-    refute diagnostics =~ "Claude hooks are not executed"
+    for supplied <- [[:hooks], [:mcp_config, :hooks]] do
+      assert {:ok, workspace} = Discovery.discover(tmp_dir, personal?: false, supplied: supplied)
+      assert Discovery.system_prompt(workspace, "base") =~ "use patterns"
+      assert [notice] = workspace.diagnostics
+      assert notice =~ "rule skipped"
+      refute notice =~ "Claude hooks are not executed"
+    end
   end
 
   describe "notices/2 and project_mcp_config/1" do

@@ -31,6 +31,15 @@ defmodule Lemieux.CompactionTest do
 
   defp turns(count), do: Enum.flat_map(1..count, fn _n -> turn() end)
 
+  defp rounds(count) do
+    Enum.flat_map(1..count, fn n ->
+      [
+        entry(:assistant, %{"tool_calls" => [%{"id" => "t#{n}", "name" => "read"}]}),
+        entry(:tool_result, %{"call_id" => "t#{n}", "output" => "contents #{n}"})
+      ]
+    end)
+  end
+
   # The module is the default implementation of the behaviour it declares, so
   # the two cannot drift: every callback answers exactly as the pure function
   # it fronts, whatever state it is handed.
@@ -98,15 +107,7 @@ defmodule Lemieux.CompactionTest do
     test "one prompt and a long tool loop under it is cut at an assistant message" do
       # The commonest long session has no second user entry anywhere. It used to
       # be uncuttable, so it filled the window and died.
-      rounds =
-        Enum.flat_map(1..20, fn n ->
-          [
-            entry(:assistant, %{"tool_calls" => [%{"id" => "t#{n}", "name" => "read"}]}),
-            entry(:tool_result, %{"call_id" => "t#{n}", "output" => "contents #{n}"})
-          ]
-        end)
-
-      entries = [entry(:user, %{"text" => "fix the suite"}) | rounds]
+      entries = [entry(:user, %{"text" => "fix the suite"}) | rounds(20)]
 
       assert {:ok, plan} = Compaction.plan(entries)
       assert %Entry{type: :assistant} = List.first(plan.tail)
@@ -137,7 +138,6 @@ defmodule Lemieux.CompactionTest do
       entries = turns(3) ++ [huge, call, result, answer]
 
       assert {:ok, plan} = Compaction.plan(entries, keep_recent_tokens: 100)
-      assert List.first(plan.tail) == call
       assert plan.tail == [call, result, answer]
       assert List.last(plan.elder) == huge
     end
@@ -170,13 +170,7 @@ defmodule Lemieux.CompactionTest do
     end
 
     test "strips synthetic continuation entries so a second compaction keeps real boundaries" do
-      rounds =
-        Enum.flat_map(1..8, fn n ->
-          [
-            entry(:assistant, %{"tool_calls" => [%{"id" => "t#{n}", "name" => "read"}]}),
-            entry(:tool_result, %{"call_id" => "t#{n}", "output" => "contents #{n}"})
-          ]
-        end)
+      rounds = rounds(8)
 
       user = entry(:user, %{"text" => "fix the suite"})
       first_cut = Enum.at(rounds, 3)
@@ -234,17 +228,11 @@ defmodule Lemieux.CompactionTest do
           "entries" => 8
         })
 
-      %{entries: elder ++ [compaction] ++ tail, elder: elder, tail: tail}
+      %{entries: elder ++ [compaction] ++ tail, tail: tail}
     end
 
     test "sends the tail and not what was summarised", context do
-      sent = Compaction.applied(context.entries)
-
-      assert sent == context.tail
-
-      for cut <- context.elder do
-        refute Enum.any?(sent, &(&1.id == cut.id))
-      end
+      assert Compaction.applied(context.entries) == context.tail
     end
 
     test "the summary is available to put in front of the request", context do
@@ -286,8 +274,9 @@ defmodule Lemieux.CompactionTest do
 
   describe "what the summariser is asked" do
     test "the instructions say what a summary is for, and mention the tail is kept" do
-      assert Compaction.instructions() =~ "summar"
-      assert String.length(Compaction.instructions()) > 200
+      prompt = Compaction.instructions()
+      assert prompt =~ "summar"
+      assert prompt =~ "most recent part of the conversation is still being sent verbatim"
     end
 
     test "a second compaction is told what the first one already summarised" do
@@ -349,9 +338,10 @@ defmodule Lemieux.CompactionTest do
     end
 
     test "leaves the prompt itself alone, so the conversation still reads as it was typed" do
-      entry = attached("a.ex")
+      entry = %{attached("a.ex") | seq: 3, parent_id: "previous"}
 
       assert [shed] = Compaction.applied([entry], keep_attachments: 0)
+      assert [%{"kind" => "elided"}] = attachments(shed)
 
       # Identity is preserved because this is a projection of the transcript,
       # not a new transcript: everything downstream still matches these
@@ -468,7 +458,6 @@ defmodule Lemieux.CompactionTest do
       assert Enum.map(sent, & &1.id) == Enum.map(entries, & &1.id)
       assert Enum.map(stubbed(sent), & &1.payload["call_id"]) == Enum.map(1..20, &"t#{&1}")
       assert Enum.take(sent, -80) == Enum.take(entries, -80)
-      assert stubbed(entries) == []
     end
 
     test "stubs the oldest large results, a batch at a time" do
@@ -557,7 +546,7 @@ defmodule Lemieux.CompactionTest do
           &(&1.type == :tool_result and not Map.has_key?(&1.payload, "attachments"))
         )
 
-      assert length(shed) == 4
+      assert Enum.map(shed, & &1.payload["call_id"]) == ~w(s1 s2 s3 s4)
       assert Enum.all?(shed, &(&1.payload["output"] =~ "no longer attached"))
       assert hd(shed).payload["output"] =~ "[image: shot 1]"
     end

@@ -1,35 +1,25 @@
 defmodule Lemieux.Tools.BashTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.ToolFixtures, only: [with_session: 1]
+
   alias Lemieux.Clock.Manual
   alias Lemieux.Tool
   alias Lemieux.Tools.Bash
+  alias LemieuxTest.CommandGate
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
-    %{
-      ctx: %{
-        cwd: tmp_dir,
-        session_id: "s1",
-        call_id: "c1",
-        environment: Lemieux.Environment.local()
-      }
-    }
-  end
+  setup {LemieuxTest.ToolFixtures, :local}
 
   defp run(args, ctx), do: args |> Bash.run(ctx) |> Tool.collect()
 
-  test "captures stdout", %{ctx: ctx} do
-    assert {:ok, output} = run(%{"command" => "echo hello"}, ctx)
-    assert output =~ "hello"
+  test "captures stdout without an exit status on success", %{ctx: ctx} do
+    assert {:ok, "hello\n"} = run(%{"command" => "echo hello"}, ctx)
   end
 
   test "captures stderr alongside stdout, in order", %{ctx: ctx} do
-    assert {:ok, output} = run(%{"command" => "echo out; echo err 1>&2"}, ctx)
-
-    assert output =~ "out"
-    assert output =~ "err"
+    assert {:ok, "out\nerr\n"} = run(%{"command" => "echo out; echo err 1>&2"}, ctx)
   end
 
   test "a non-zero exit is a result, not an error", %{ctx: ctx} do
@@ -62,12 +52,6 @@ defmodule Lemieux.Tools.BashTest do
       assert result.structured_content == expected
       assert result.model_text =~ "before"
     end
-  end
-
-  test "a successful command does not shout about its exit status", %{ctx: ctx} do
-    assert {:ok, output} = run(%{"command" => "echo fine"}, ctx)
-
-    refute output =~ "exit status"
   end
 
   test "runs in the session's working directory", %{tmp_dir: tmp_dir, ctx: ctx} do
@@ -111,7 +95,7 @@ defmodule Lemieux.Tools.BashTest do
     assert {:ok, output} = run(%{"command" => "seq 1 200000"}, ctx)
 
     assert output =~ "cut from the middle by lemieux"
-    assert output =~ "1\n"
+    assert String.starts_with?(output, "1\n2\n")
     assert output =~ "200000"
   end
 
@@ -165,36 +149,33 @@ defmodule Lemieux.Tools.BashTest do
   end
 
   test "starts a command in the background and polls it", %{ctx: ctx} do
-    ctx = background_context(ctx)
-
-    assert {:ok, started} =
-             run(
-               %{
-                 "command" => "printf first; sleep 0.2; printf second",
-                 "background" => true
-               },
-               ctx
-             )
-
+    ctx = with_session(ctx)
+    gate = CommandGate.new("first", "second")
+    assert {:ok, started} = run(%{"command" => gate.command, "background" => true}, ctx)
     assert [task_id] = Regex.run(~r/[0-9A-HJKMNP-TV-Z]{26}/, started)
+    socket = CommandGate.ready(gate)
 
     assert {:ok, polled} = run(%{"task_id" => task_id}, ctx)
     assert polled =~ "Status: ran for"
 
-    assert {:ok, finished} = run(%{"task_id" => task_id, "wait_ms" => 2_000}, ctx)
+    assert :ok = CommandGate.release(socket)
+    assert {:ok, finished} = run(%{"task_id" => task_id, "wait_ms" => 5_000}, ctx)
     assert finished =~ "Status: exited (0)"
     assert finished =~ "firstsecond"
   end
 
   test "awaiting a background command can yield while it remains running", %{ctx: ctx} do
-    ctx = background_context(ctx)
+    ctx = with_session(ctx)
 
-    assert {:ok, started} =
-             run(%{"command" => "sleep 1", "background" => true}, ctx)
+    gate = CommandGate.new()
+    assert {:ok, started} = run(%{"command" => gate.command, "background" => true}, ctx)
+    socket = CommandGate.ready(gate)
 
     assert [task_id] = Regex.run(~r/[0-9A-HJKMNP-TV-Z]{26}/, started)
     assert {:ok, output} = run(%{"task_id" => task_id, "wait_ms" => 20}, ctx)
     assert output =~ "still running after waiting 20ms"
+    assert {:ok, _} = run(%{"task_id" => task_id, "cancel" => true}, ctx)
+    assert :ok = CommandGate.closed(socket)
   end
 
   test "background elapsed time is compact while structured milliseconds stay exact", %{ctx: ctx} do
@@ -282,7 +263,7 @@ defmodule Lemieux.Tools.BashTest do
     end
 
     test "can run an injected runner in the background", %{ctx: ctx} do
-      ctx = background_context(ctx)
+      ctx = with_session(ctx)
       bash = Bash.new(runner: fn _command, _opts -> {:ok, "remote output", 4} end)
 
       assert {:ok, started} =
@@ -299,9 +280,19 @@ defmodule Lemieux.Tools.BashTest do
   end
 
   test "streams output before the command exits", %{ctx: ctx} do
-    assert {:stream, stream} = Bash.run(%{"command" => "echo first; sleep 1; echo second"}, ctx)
+    gate = CommandGate.new("first", "second")
+    owner = self()
 
-    assert stream |> Enum.take(1) |> IO.iodata_to_binary() =~ "first"
+    collector =
+      Task.async(fn ->
+        assert {:stream, _} = stream = Bash.run(%{"command" => gate.command}, ctx)
+        Tool.collect_result(stream, &send(owner, {:chunk, &1}), 1_000)
+      end)
+
+    socket = CommandGate.ready(gate)
+    assert_receive {:chunk, "first"}
+    assert :ok = CommandGate.release(socket)
+    assert {:ok, %{model_text: "firstsecond"}} = Task.await(collector)
   end
 
   describe "nobody is at this terminal" do
@@ -313,7 +304,7 @@ defmodule Lemieux.Tools.BashTest do
     end
 
     test "background commands get the same environment", %{ctx: ctx} do
-      ctx = background_context(ctx)
+      ctx = with_session(ctx)
 
       assert {:ok, started} =
                run(
@@ -369,7 +360,7 @@ defmodule Lemieux.Tools.BashTest do
   end
 
   test "a background command can be cancelled by the model", %{ctx: ctx} do
-    ctx = background_context(ctx)
+    ctx = with_session(ctx)
 
     assert {:ok, started} = run(%{"command" => "sleep 30", "background" => true}, ctx)
     [task_id] = Regex.run(~r/[0-9A-HJKMNP-TV-Z]{26}/, started)
@@ -448,7 +439,7 @@ defmodule Lemieux.Tools.BashTest do
     test "a wait that would outlast the call ends as still running, not as an error", %{
       ctx: ctx
     } do
-      ctx = ctx |> Map.put(:environment, Lemieux.Environment.local()) |> background_context()
+      ctx = ctx |> Map.put(:environment, Lemieux.Environment.local()) |> with_session()
       assert {:ok, started} = run(%{"command" => "sleep 30", "background" => true}, ctx)
       [task_id] = Regex.run(~r/[0-9A-HJKMNP-TV-Z]{26}/, started)
 
@@ -464,7 +455,7 @@ defmodule Lemieux.Tools.BashTest do
   end
 
   defp timed_background(ctx) do
-    ctx = background_context(ctx)
+    ctx = with_session(ctx)
     clock = start_supervised!({Manual, []}, id: make_ref())
 
     {:ok, task_id} =
@@ -480,11 +471,5 @@ defmodule Lemieux.Tools.BashTest do
       )
 
     {ctx, clock, task_id}
-  end
-
-  defp background_context(ctx) do
-    runtime = :"lemieux_bash_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime}, id: runtime)
-    Map.merge(ctx, %{session: self(), supervisor: runtime})
   end
 end

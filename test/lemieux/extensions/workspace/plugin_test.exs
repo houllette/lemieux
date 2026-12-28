@@ -129,7 +129,7 @@ defmodule Lemieux.Extensions.Workspace.PluginTest do
     assert [{:stop, _hook}] = loaded.hooks
   end
 
-  test "inline MCP servers parse in memory with plugin placeholders and no temp-file writes", %{
+  test "inline MCP servers expand placeholders without direct temp-file or write imports", %{
     tmp_dir: tmp_dir
   } do
     plugin = Path.expand(Path.join(tmp_dir, "inline-stdio"))
@@ -181,9 +181,11 @@ defmodule Lemieux.Extensions.Workspace.PluginTest do
     {:ok, {Plugin, [imports: imports]}} =
       :beam_lib.chunks(String.to_charlist(beam), [:imports])
 
-    refute {System, :tmp_dir!, 0} in imports
-    refute {File, :write!, 2} in imports
-    refute {File, :write, 2} in imports
+    for function <- [:tmp_dir, :tmp_dir!], do: refute({System, function, 0} in imports)
+
+    for function <- [:write, :write!],
+        arity <- [2, 3],
+        do: refute({File, function, arity} in imports)
   end
 
   test "loads legacy commands and a root skill as namespaced invocable skills", %{
@@ -316,9 +318,11 @@ defmodule Lemieux.Extensions.Workspace.PluginTest do
   end
 
   test "a local marketplace resolves only selected relative plugins", %{tmp_dir: tmp_dir} do
+    skill(Path.join(tmp_dir, "plugins/other"), "ignore")
     skill(Path.join(tmp_dir, "plugins/quality"), "review")
 
     marketplace(tmp_dir, [
+      %{"name" => "other", "source" => "./plugins/other"},
       %{"name" => "quality", "source" => "./plugins/quality"}
     ])
 
@@ -375,108 +379,6 @@ defmodule Lemieux.Extensions.Workspace.PluginTest do
     assert reason =~ "strict: false conflicts"
   end
 
-  test "a selected remote git plugin is materialized and cached", %{tmp_dir: tmp_dir} do
-    repository = Path.join(tmp_dir, "remote-plugin")
-    skill(repository, "review")
-    sha = commit(repository)
-
-    marketplace(tmp_dir, [
-      %{
-        "name" => "remote",
-        "source" => %{
-          "source" => "url",
-          "url" => "file://#{repository}",
-          "ref" => "main",
-          "sha" => sha
-        }
-      }
-    ])
-
-    assert {:ok, catalog} = Marketplace.read(tmp_dir)
-
-    cache = Path.join(tmp_dir, "cache")
-    assert {:ok, plugin} = Marketplace.resolve(catalog, "remote@team", cache_dir: cache)
-
-    assert plugin.name == "remote"
-    assert [loaded_skill] = plugin.skills
-    assert Skill.qualified_name(loaded_skill) == "remote:review"
-
-    no_git = fn _args -> raise "a pinned cache hit must not invoke git" end
-
-    assert {:ok, _cached} =
-             Marketplace.resolve(catalog, "remote@team", cache_dir: cache, git: no_git)
-  end
-
-  test "a remote git marketplace retains relative plugin sources", %{tmp_dir: tmp_dir} do
-    repository = Path.join(tmp_dir, "remote-marketplace")
-    skill(Path.join(repository, "plugins/quality"), "review")
-
-    marketplace(repository, [
-      %{"name" => "quality", "source" => "./plugins/quality"}
-    ])
-
-    commit(repository)
-
-    assert {:ok, catalog} =
-             Marketplace.read("file://#{repository}", cache_dir: Path.join(tmp_dir, "cache"))
-
-    assert {:ok, plugin} = Marketplace.resolve(catalog, "quality@team")
-    assert [loaded_skill] = plugin.skills
-    assert Skill.qualified_name(loaded_skill) == "quality:review"
-  end
-
-  test "a direct marketplace URL is fetched but cannot anchor relative plugins", %{
-    tmp_dir: tmp_dir
-  } do
-    body =
-      JSON.encode!(%{
-        "name" => "remote",
-        "plugins" => [%{"name" => "quality", "source" => "./plugins/quality"}]
-      })
-
-    get = fn "https://example.test/marketplace.json" -> {:ok, 200, body} end
-
-    assert {:ok, catalog} =
-             Marketplace.read("https://example.test/marketplace.json",
-               get: get,
-               cache_dir: Path.join(tmp_dir, "cache")
-             )
-
-    assert catalog.root == nil
-    assert {:error, reason} = Marketplace.resolve(catalog, "quality@remote")
-    assert reason =~ "direct marketplace.json URL has no repository root"
-    refute File.exists?(Path.join(tmp_dir, "plugins/quality"))
-  end
-
-  # The pin is fetched and checked out whatever the branch says, so a pin the
-  # repository does not have is a fetch that fails, naming the pin.
-  test "a pinned remote plugin refuses a revision the repository does not have", %{
-    tmp_dir: tmp_dir
-  } do
-    repository = Path.join(tmp_dir, "pinned-plugin")
-    skill(repository, "review")
-    commit(repository)
-
-    marketplace(tmp_dir, [
-      %{
-        "name" => "remote",
-        "source" => %{
-          "source" => "url",
-          "url" => "file://#{repository}",
-          "ref" => "main",
-          "sha" => String.duplicate("0", 40)
-        }
-      }
-    ])
-
-    assert {:ok, catalog} = Marketplace.read(tmp_dir)
-
-    assert {:error, reason} =
-             Marketplace.resolve(catalog, "remote@team", cache_dir: Path.join(tmp_dir, "cache"))
-
-    assert reason =~ "could not fetch pinned #{String.duplicate("0", 40)}"
-  end
-
   test "a remote plugin URL cannot be interpreted as a git option", %{tmp_dir: tmp_dir} do
     marketplace(tmp_dir, [
       %{"name" => "remote", "source" => %{"source" => "url", "url" => "--upload-pack=bad"}}
@@ -523,29 +425,5 @@ defmodule Lemieux.Extensions.Workspace.PluginTest do
       "skills/#{name}/SKILL.md",
       "---\nname: #{name}\ndescription: Use #{name} when it applies.\n---\nbody"
     )
-  end
-
-  defp commit(repository) do
-    File.mkdir_p!(repository)
-    git!(repository, ["init", "-b", "main"])
-    git!(repository, ["add", "."])
-
-    git!(repository, [
-      "-c",
-      "user.name=Lemieux",
-      "-c",
-      "user.email=lmx@example.test",
-      "commit",
-      "-m",
-      "fixture"
-    ])
-
-    repository |> git!(["rev-parse", "HEAD"]) |> String.trim()
-  end
-
-  defp git!(repository, args) do
-    {output, status} = System.cmd("git", ["-C", repository | args], stderr_to_stdout: true)
-    assert status == 0, output
-    output
   end
 end

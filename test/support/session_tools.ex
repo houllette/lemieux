@@ -19,6 +19,36 @@ defmodule Lemieux.Test.SessionTools do
     def run(%{"say" => say}, _context), do: {:ok, "echo: #{say}"}
   end
 
+  defmodule Remote do
+    @moduledoc false
+    @behaviour Lemieux.Tool
+    alias Lemieux.Tool.Receipt
+
+    @impl Lemieux.Tool
+    def name, do: "remote"
+    @impl Lemieux.Tool
+    def description, do: "Sends something that cannot be unsent."
+    @impl Lemieux.Tool
+    def schema, do: %{"type" => "object", "properties" => %{"do" => %{"type" => "string"}}}
+    @impl Lemieux.Tool
+    def metadata, do: %{"effects" => %{"class" => "external"}}
+
+    @impl Lemieux.Tool
+    def run(%{"do" => "crash"}, _context), do: raise("the wire dropped")
+
+    def run(%{"do" => "receipt then crash"}, context) do
+      :ok = Receipt.record(context, %{"id" => "msg_123"})
+      raise("lost after sending")
+    end
+
+    def run(%{"do" => "receipt"}, context) do
+      :ok = Receipt.record(context, %{"id" => "msg_123"})
+      {:ok, "sent"}
+    end
+
+    def run(%{"do" => "hang"}, _context), do: receive(do: (:stop -> :ok))
+  end
+
   defmodule Stuck do
     @moduledoc false
 

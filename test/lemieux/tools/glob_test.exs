@@ -1,35 +1,12 @@
 defmodule Lemieux.Tools.GlobTest do
   use ExUnit.Case, async: true
 
-  alias Lemieux.Environment.Local
+  import LemieuxTest.ToolFixtures, only: [backends: 1, context: 2]
   alias Lemieux.Tool.Result
   alias Lemieux.Tools.Glob
   alias Lemieux.Tools.Search.Files
 
   @moduletag :tmp_dir
-
-  defmodule Without do
-    @moduledoc false
-    @behaviour Lemieux.Environment
-
-    def read_file(_programs, cwd, path), do: Local.read_file(nil, cwd, path)
-    def list_dir(_programs, cwd, path), do: Local.list_dir(nil, cwd, path)
-    def write_file(_programs, cwd, path, contents), do: Local.write_file(nil, cwd, path, contents)
-
-    def run(programs, command, opts) do
-      program =
-        command
-        |> String.split(" && ", parts: 2)
-        |> List.last()
-        |> String.trim_leading("'")
-        |> String.split(["'", " "], parts: 2)
-        |> hd()
-
-      if program in programs,
-        do: {:ok, [{:data, "sh: #{program}: command not found\n"}, {:exit_status, 127}]},
-        else: Local.run(nil, command, opts)
-    end
-  end
 
   setup %{tmp_dir: tmp_dir} do
     for name <- [
@@ -48,20 +25,11 @@ defmodule Lemieux.Tools.GlobTest do
     %{ctx: context(tmp_dir, Lemieux.Environment.local())}
   end
 
-  defp context(tmp_dir, environment),
-    do: %{cwd: tmp_dir, session_id: "s1", call_id: "c1", environment: environment}
-
   defp glob(args, ctx) do
     case Glob.run(args, ctx) do
       {:ok, %Result{} = result} -> {:ok, result.model_text}
       {:error, message} -> {:error, message}
     end
-  end
-
-  defp backends(tmp_dir) do
-    {_, 0} = System.cmd("git", ["init", "-q"], cd: tmp_dir)
-    rg = if System.find_executable("rg"), do: [Lemieux.Environment.local()], else: []
-    rg ++ [{Without, ["rg"]}, {Without, ["rg", "git"]}]
   end
 
   test "a pattern without a slash finds names at any depth, sorted", %{ctx: ctx} do
@@ -74,11 +42,14 @@ defmodule Lemieux.Tools.GlobTest do
     File.write!(Path.join(root, "lib/a/child.ex"), "x\n")
     File.write!(Path.join(root, "lib/a0.ex"), "x\n")
 
-    for environment <- backends(root) do
-      assert {:ok, "lib/a.ex\nlib/a/child.ex\nlib/a0.ex\nlib/sub/b.ex\n\n[4 files]"} =
-               glob(%{"pattern" => "**/*.ex", "path" => "lib"}, context(root, environment))
+    for {name, environment} <- backends(root) do
+      assert {:ok, %Result{} = result} =
+               Glob.run(%{"pattern" => "**/*.ex", "path" => "lib"}, context(root, environment))
 
-      assert {:ok, %{files: ["a.ex"], complete?: false}} =
+      assert result.model_text == "lib/a.ex\nlib/a/child.ex\nlib/a0.ex\nlib/sub/b.ex\n\n[4 files]"
+      assert result.metadata["backend"] == Atom.to_string(name)
+
+      assert {:ok, %{files: ["a.ex"], complete?: false, backend: ^name}} =
                Files.list(environment, root, "lib", max_files: 1)
     end
   end
@@ -97,9 +68,10 @@ defmodule Lemieux.Tools.GlobTest do
     tmp_dir: tmp_dir
   } do
     answers =
-      for environment <- backends(tmp_dir) do
-        {:ok, text} = glob(%{"pattern" => "*"}, context(tmp_dir, environment))
-        text
+      for {name, environment} <- backends(tmp_dir) do
+        assert {:ok, result} = Glob.run(%{"pattern" => "*"}, context(tmp_dir, environment))
+        assert result.metadata["backend"] == Atom.to_string(name)
+        result.model_text
       end
 
     assert [first | _rest] = answers

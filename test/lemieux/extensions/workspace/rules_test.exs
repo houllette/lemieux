@@ -28,12 +28,7 @@ defmodule Lemieux.Extensions.Workspace.RulesTest do
     def run(%{"path" => path}, _context), do: {:ok, "ran #{path}"}
   end
 
-  defp rule(dir, name, text) do
-    path = Path.join([dir, ".claude", "rules", name])
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, text)
-    path
-  end
+  defp rule(dir, name, text), do: Paths.write(dir, ".claude/rules/#{name}", text)
 
   defp discover(dir) do
     File.mkdir_p!(Path.join(dir, ".git"))
@@ -42,18 +37,22 @@ defmodule Lemieux.Extensions.Workspace.RulesTest do
   end
 
   defp session(dir, workspace, provider) do
-    runtime = :"scoped_rules_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
     harness = Workspace.apply(Harness.new(tools: [Write]), workspace)
+    launch(dir, harness, provider)
+  end
 
-    opts = [
-      supervisor: runtime,
-      provider: provider,
-      store: JSONL.new(Path.join(dir, "sessions")),
-      model: "test:model",
-      cwd: dir,
-      harness: harness
-    ]
+  defp launch(dir, harness, provider, extra \\ []) do
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
+
+    opts =
+      [
+        supervisor: runtime,
+        provider: provider,
+        store: JSONL.new(Path.join(dir, "sessions")),
+        model: "test:model",
+        cwd: dir,
+        harness: harness
+      ] ++ extra
 
     assert {:ok, session} = Lemieux.start_session(opts)
     {session, opts}
@@ -151,32 +150,40 @@ defmodule Lemieux.Extensions.Workspace.RulesTest do
         Scripted.complete("loaded")
       ])
 
-    {session, opts} = session(dir, discover(dir), provider)
-    assert {:ok, _result} = Lemieux.Testing.prompt(session, "load")
-    id = LemieuxTest.SessionFixtures.stop_and_return_id(session)
+    workspace = discover(dir)
+    [%{digest: original}] = workspace.rule_files
+    {session, opts} = session(dir, workspace, provider)
+    assert {:ok, %{stop_reason: :stop}} = Lemieux.Testing.prompt(session, "load")
+    assert active_rules(session) == [original]
+    id = LemieuxTest.SessionFixtures.stop(%{runtime: opts[:supervisor]}, session)
     File.write!(path, "---\npaths: src/**\n---\nNEW-RULE-CANARY")
     call = Scripted.tool_call("write", "write", %{"path" => "src/new", "content" => "x"})
 
-    provider =
-      Scripted.new([
-        call,
-        fn request ->
-          assert request.system =~ "NEW-RULE-CANARY"
-          refute request.system =~ "OLD-RULE-CANARY"
-          Scripted.complete("updated")
-        end
-      ])
-
-    harness = Workspace.apply(Harness.new(tools: [Write]), discover(dir))
+    provider = Scripted.new([call, Scripted.complete("updated")])
+    workspace = discover(dir)
+    [%{digest: updated}] = workspace.rule_files
+    refute updated == original
+    harness = Workspace.apply(Harness.new(tools: [Write]), workspace)
 
     assert {:ok, resumed} =
              Lemieux.resume_session(
                Keyword.merge(opts, resume: id, harness: harness, provider: provider)
              )
 
-    assert {:ok, _result} = Lemieux.Testing.prompt(resumed, "continue")
+    assert active_rules(resumed) == [original]
+    assert {:ok, %{stop_reason: :stop}} = Lemieux.Testing.prompt(resumed, "continue")
+    assert active_rules(resumed) == [original, updated]
     refute File.exists?(Path.join(dir, "src/new"))
-    assert length(Scripted.requests(provider)) == 2
+    assert [_, request] = Scripted.requests(provider)
+    assert request.system =~ "NEW-RULE-CANARY"
+    refute request.system =~ "OLD-RULE-CANARY"
+  end
+
+  defp active_rules(session) do
+    assert {:ok, %{value: %{"active" => active}}} =
+             Session.document(session, "lemieux.workspace_rules")
+
+    active
   end
 
   test "subdirectory globstar rules do not match files in sibling directories", %{tmp_dir: dir} do
@@ -209,8 +216,6 @@ defmodule Lemieux.Extensions.Workspace.RulesTest do
   } do
     rule(dir, "api.md", "---\npaths:\n  - src/**/*.ts\n---\nNATIVE-ONLY-CANARY")
     workspace = discover(dir)
-    runtime = :"scoped_rules_ext_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
     harness = Workspace.apply(Harness.new(tools: [ExternalTool]), workspace)
 
     provider =
@@ -219,15 +224,7 @@ defmodule Lemieux.Extensions.Workspace.RulesTest do
         Scripted.complete("done")
       ])
 
-    assert {:ok, session} =
-             Lemieux.start_session(
-               supervisor: runtime,
-               provider: provider,
-               store: JSONL.new(Path.join(dir, "sessions")),
-               model: "test:model",
-               cwd: dir,
-               harness: harness
-             )
+    {session, _} = launch(dir, harness, provider)
 
     assert {:ok, result} = Lemieux.Testing.prompt(session, "work")
 
@@ -249,21 +246,10 @@ defmodule Lemieux.Extensions.Workspace.RulesTest do
   } do
     rule(dir, "api.md", "---\npaths:\n  - src/**/*.ts\n---\nSCOPED-CANARY")
     workspace = discover(dir)
-    runtime = :"scoped_rules_sys_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
     harness = Rules.attach(Harness.new(tools: [Write]), workspace.rule_files)
     provider = Scripted.new([Scripted.complete("done")])
 
-    assert {:ok, session} =
-             Lemieux.start_session(
-               supervisor: runtime,
-               provider: provider,
-               store: JSONL.new(Path.join(dir, "sessions")),
-               model: "test:model",
-               system: "BASE-SYSTEM",
-               cwd: dir,
-               harness: harness
-             )
+    {session, _} = launch(dir, harness, provider, system: "BASE-SYSTEM")
 
     assert {:ok, _result} = Lemieux.Testing.prompt(session, "hello")
     assert [request] = Scripted.requests(provider)

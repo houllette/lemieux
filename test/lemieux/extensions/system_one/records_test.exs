@@ -134,14 +134,14 @@ defmodule Lemieux.Extensions.SystemOne.RecordsTest do
 
   test "incomplete, ungrounded and ambiguous records cannot escape as direct answers", data do
     {session, _} = start(data, [])
-    sources = [{"units", "1 162 units"}]
+    sources = [{"units", "1 162 units, 42 remaining"}]
     verify = fn _, _ -> true end
 
     for bad <- [
           {"units", 162, [2, 5]},
           {"units", 162, [-1, 5]},
-          {"other", 1, [0, 1]},
-          {"units", "1", [0, 1]}
+          {"other", 42, [13, 15]},
+          {"units", "42", [13, 15]}
         ] do
       assert :skip =
                Records.resolve(session, sources, @quantity,
@@ -150,7 +150,14 @@ defmodule Lemieux.Extensions.SystemOne.RecordsTest do
                )
     end
 
-    opts = [model: "local", extract: fn _, _ -> flunk("ineligible request") end]
+    owner = self()
+
+    extract = fn text, _ ->
+      send(owner, {:extracted, text})
+      answer(nil, nil)
+    end
+
+    opts = [model: "local", extract: extract]
     assert :skip = Records.resolve(session, sources, @quantity, extractor: opts)
 
     assert :skip =
@@ -165,11 +172,10 @@ defmodule Lemieux.Extensions.SystemOne.RecordsTest do
                extractor: opts
              )
 
-    assert :skip =
-             Records.resolve(session, sources, @quantity,
-               verify: verify,
-               extractor: [model: "local", extract: fn _, _ -> answer(nil, nil) end]
-             )
+    refute_received {:extracted, _}
+    assert {:ok, %{revision: 0}} = Session.document(session, "systemone_inference.extraction")
+    assert :skip = Records.resolve(session, sources, @quantity, verify: verify, extractor: opts)
+    assert_received {:extracted, "1 162 units, 42 remaining"}
   end
 
   test "a span cannot cross source boundaries, and a retry cannot buy it again", data do
@@ -221,7 +227,7 @@ defmodule Lemieux.Extensions.SystemOne.RecordsTest do
         end
 
         extract = fn text, _ ->
-          send(owner, :called)
+          send(owner, {:called, status})
 
           case status do
             :missing ->
@@ -253,13 +259,26 @@ defmodule Lemieux.Extensions.SystemOne.RecordsTest do
       assert Enum.find(original, &(&1.payload["call_id"] == "p")).payload["output"] =~
                "pending information"
 
-      if status == :denied, do: refute_received(:called), else: assert_received(:called)
+      if status == :denied do
+        assert {:ok, %{revision: 0}} = Session.document(session, "systemone_inference.extraction")
+      else
+        assert_received {:called, ^status}
+      end
 
       if status == :correct do
-        outputs = Map.new(sent, &{&1.payload["call_id"], &1.payload["output"]})
-        assert outputs["a"] =~ ~s("quantity")
-        assert outputs["a"] =~ "48"
-        refute outputs["p"] =~ "pending information"
+        outputs =
+          Map.new(sent, fn entry ->
+            [_header, json] = String.split(entry.payload["output"], "\n", parts: 2)
+            {entry.payload["call_id"], JSON.decode!(json)}
+          end)
+
+        update = Enum.find(original, &(&1.payload["call_id"] == "a"))
+
+        assert outputs["a"] == %{
+                 "quantity" => %{"value" => 48, "span" => span(update.payload["output"], "48")}
+               }
+
+        assert outputs["p"] == %{}
         assert Enum.map(sent, & &1.id) == Enum.map(original, & &1.id)
       else
         assert sent == original

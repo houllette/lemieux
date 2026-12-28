@@ -3,6 +3,23 @@ defmodule LemieuxTest.CodingProfile do
 
   alias Lemieux.Extension.Profile
 
+  @spec report() :: map()
+  def report do
+    %{
+      "execution" => "live",
+      "model" => "test:placeholder",
+      "tools" => ["read"],
+      "options" => %{
+        "system" => "Summarize local reports.",
+        "max_turns" => 4,
+        "max_tokens" => 512,
+        "temperature" => 0.2,
+        "max_cost_usd" => 0.5,
+        "reasoning_effort" => "default"
+      }
+    }
+  end
+
   @spec quota(turns :: pos_integer(), tokens :: pos_integer(), extra :: map()) :: map()
   def quota(turns, tokens, extra \\ %{"tool_descriptions" => %{}}) do
     options = %{

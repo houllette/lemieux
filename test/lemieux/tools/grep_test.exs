@@ -1,37 +1,11 @@
 defmodule Lemieux.Tools.GrepTest do
   use ExUnit.Case, async: true
 
-  alias Lemieux.Environment.Local
+  import LemieuxTest.ToolFixtures, only: [backends: 1, context: 2, write: 3]
   alias Lemieux.Tool.Result
   alias Lemieux.Tools.Grep
 
   @moduletag :tmp_dir
-
-  # The local machine with some programs taken away, so each fallback backend
-  # can be exercised on any machine: the shell's "command not found" is status
-  # 127, which is exactly what the search tools read as "not available here".
-  defmodule Without do
-    @moduledoc false
-    @behaviour Lemieux.Environment
-
-    def read_file(_programs, cwd, path), do: Local.read_file(nil, cwd, path)
-    def list_dir(_programs, cwd, path), do: Local.list_dir(nil, cwd, path)
-    def write_file(_programs, cwd, path, contents), do: Local.write_file(nil, cwd, path, contents)
-
-    def run(programs, command, opts) do
-      program =
-        command
-        |> String.split(" && ", parts: 2)
-        |> List.last()
-        |> String.trim_leading("'")
-        |> String.split(["'", " "], parts: 2)
-        |> hd()
-
-      if program in programs,
-        do: {:ok, [{:data, "sh: #{program}: command not found\n"}, {:exit_status, 127}]},
-        else: Local.run(nil, command, opts)
-    end
-  end
 
   setup %{tmp_dir: tmp_dir} do
     write(tmp_dir, "lib/a.ex", """
@@ -50,35 +24,11 @@ defmodule Lemieux.Tools.GrepTest do
     %{ctx: context(tmp_dir, Lemieux.Environment.local())}
   end
 
-  defp context(tmp_dir, environment),
-    do: %{cwd: tmp_dir, session_id: "s1", call_id: "c1", environment: environment}
-
-  defp write(tmp_dir, name, contents) do
-    path = Path.join(tmp_dir, name)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
-  end
-
   defp grep(args, ctx) do
     case Grep.run(args, ctx) do
       {:ok, %Result{} = result} -> {:ok, result.model_text, result.metadata}
       {:error, message} -> {:error, message}
     end
-  end
-
-  defp git_init(tmp_dir), do: {_, 0} = System.cmd("git", ["init", "-q"], cd: tmp_dir)
-
-  # Every backend a search can end up on, so the tests below hold whichever one
-  # a machine offers. `rg` is only listed where it is installed.
-  defp backends(tmp_dir) do
-    rg = if System.find_executable("rg"), do: [rg: Lemieux.Environment.local()], else: []
-    git_init(tmp_dir)
-
-    rg ++
-      [
-        git: {Without, ["rg"]},
-        walk: {Without, ["rg", "git"]}
-      ]
   end
 
   test "an explicit file overrides the glob and numeric options are bounded", %{ctx: ctx} do
@@ -180,8 +130,16 @@ defmodule Lemieux.Tools.GrepTest do
 
     for query <- queries do
       answers =
-        for {_name, environment} <- environments do
-          {:ok, text, _metadata} = grep(query, context(tmp_dir, environment))
+        for {name, environment} <- environments do
+          assert {:ok, text, metadata} = grep(query, context(tmp_dir, environment))
+          assert metadata["backend"] == Atom.to_string(name)
+
+          if name == :rg do
+            assert_received {:rg_command, command}
+            assert command =~ "'rg' '--json'"
+            refute_received {:rg_command, _}
+          end
+
           text
         end
 
@@ -286,7 +244,12 @@ defmodule Lemieux.Tools.GrepTest do
   test "an invalid regular expression is reported, whichever backend ran", %{tmp_dir: tmp_dir} do
     for {name, environment} <- backends(tmp_dir) do
       assert {:error, message} = grep(%{"pattern" => "foo("}, context(tmp_dir, environment))
-      assert message =~ "grep:", "#{name}: #{message}"
+
+      if name == :rg do
+        assert message =~ ~r/grep: .*parse error/s
+      else
+        assert message =~ ~r/grep: invalid pattern at position \d+/
+      end
     end
   end
 
@@ -295,6 +258,7 @@ defmodule Lemieux.Tools.GrepTest do
 
     for {name, environment} <- backends(tmp_dir) do
       {:ok, text, metadata} = grep(%{"pattern" => "foo"}, context(tmp_dir, environment))
+      assert metadata["matches"] == 4
       refute text =~ "blob.bin", "#{name} searched a binary file"
       assert metadata["truncated"] == false
     end

@@ -9,6 +9,7 @@ defmodule Lemieux.Tool.ReceiptTest do
 
   use ExUnit.Case, async: true
 
+  alias Lemieux.Test.SessionTools.Remote
   alias Lemieux.Tool.Descriptor
   alias Lemieux.Tool.Receipt
 
@@ -23,21 +24,6 @@ defmodule Lemieux.Tool.ReceiptTest do
     def schema, do: %{"type" => "object"}
     @impl Lemieux.Tool
     def run(_arguments, _context), do: {:ok, "done"}
-  end
-
-  defmodule Remote do
-    @moduledoc false
-    @behaviour Lemieux.Tool
-    @impl Lemieux.Tool
-    def name, do: "remote"
-    @impl Lemieux.Tool
-    def description, do: "Sends something that cannot be unsent."
-    @impl Lemieux.Tool
-    def schema, do: %{"type" => "object"}
-    @impl Lemieux.Tool
-    def metadata, do: %{"effects" => %{"class" => "external"}}
-    @impl Lemieux.Tool
-    def run(_arguments, _context), do: {:ok, "sent"}
   end
 
   @call %{id: "t1", name: "remote", arguments: %{"to" => "ops"}}

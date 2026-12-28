@@ -8,6 +8,8 @@ defmodule Lemieux.Learning.Builder.Workflow do
   this tool does not spend model budget or expose confirmation data.
   """
 
+  @behaviour Lemieux.Tool.Configured
+
   alias Lemieux.Extension.Profile
   alias Lemieux.Learning.Builder.Scaffold
   alias Lemieux.Learning.Extension.ModelSearch
@@ -22,17 +24,17 @@ defmodule Lemieux.Learning.Builder.Workflow do
   @spec new(provider :: Lemieux.Provider.t()) :: t()
   def new(provider), do: %__MODULE__{provider: provider}
 
-  @doc false
+  @impl true
   @spec name(tool :: t()) :: String.t()
   def name(_tool), do: "extension_workflow"
 
-  @doc false
+  @impl true
   @spec description(tool :: t()) :: String.t()
   def description(_tool),
     do:
       "Get the extension workflow guide, list models/efforts, validate or save a user selection, or scaffold an extension. No generation or benchmark calls."
 
-  @doc false
+  @impl true
   @spec schema(tool :: t()) :: map()
   def schema(_tool) do
     %{
@@ -75,11 +77,11 @@ defmodule Lemieux.Learning.Builder.Workflow do
     }
   end
 
-  @doc false
+  @impl true
   @spec parallel_safe?(tool :: t()) :: boolean()
   def parallel_safe?(_tool), do: false
 
-  @doc false
+  @impl true
   @spec metadata(tool :: t()) :: map()
   def metadata(_tool) do
     %{
@@ -88,7 +90,7 @@ defmodule Lemieux.Learning.Builder.Workflow do
     }
   end
 
-  @doc false
+  @impl true
   @spec run(tool :: t(), args :: map(), context :: Lemieux.Tool.context()) ::
           {:ok, String.t()} | {:error, term()}
   def run(_tool, %{"action" => "guide"}, _context), do: {:ok, guide()}

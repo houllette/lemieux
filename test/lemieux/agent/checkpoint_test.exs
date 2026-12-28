@@ -94,11 +94,17 @@ defmodule Lemieux.Agent.CheckpointTest do
     assert {:error, {:requires_recovery, "external"}} =
              Checkpoint.step(ctx.handle, "external", inputs(), fn -> raise "interrupted" end)
 
-    never = fn -> flunk("uncertain side effect repeated") end
+    owner = self()
+
+    never = fn ->
+      send(owner, :repeated)
+      {:ok, %{"receipt" => "duplicate"}}
+    end
 
     assert {:error, {:requires_recovery, "external"}} =
              Checkpoint.step(ctx.handle, "external", inputs(), never)
 
+    refute_received :repeated
     assert {:ok, doc} = Checkpoint.status(ctx.handle, "external")
 
     assert {:ok, _} =
@@ -112,6 +118,8 @@ defmodule Lemieux.Agent.CheckpointTest do
 
     assert {:ok, %{"receipt" => "external:2"}} =
              Checkpoint.step(ctx.handle, "external", inputs(), never, validate: fn _ -> :ok end)
+
+    refute_received :repeated
   end
 
   test "parallel steps keep failures and retried work remains accounted", ctx do
@@ -203,6 +211,7 @@ defmodule Lemieux.Agent.CheckpointTest do
 
   test "composes an ordinary bounded session with its transcript pointer", ctx do
     provider = Scripted.new([Scripted.complete("stage answer")])
+    store = JSONL.new(Path.join(ctx.dir, "stages"))
 
     result =
       Checkpoint.step(ctx.handle, "model", inputs(), fn ->
@@ -210,13 +219,15 @@ defmodule Lemieux.Agent.CheckpointTest do
           provider: provider,
           model: "test:stage",
           supervisor: ctx.runtime,
-          store: JSONL.new(Path.join(ctx.dir, "stages")),
+          store: store,
           session_options: [tools: [], max_requests: 1]
         )
       end)
 
     assert {:ok, %{"answer" => "stage answer", "session_id" => id} = observation} = result
-    assert is_binary(id)
+    assert {:ok, entries} = Lemieux.Store.read(store, id)
+    assert [%{payload: %{"content" => content}}] = Enum.filter(entries, &(&1.type == :assistant))
+    assert Lemieux.Entry.content_text(content) == "stage answer"
     refute Map.has_key?(observation, "transcript")
     assert {:error, :stage_request_limit_required} = Composition.session(%{}, [])
   end
