@@ -14,7 +14,6 @@ defmodule Lemieux.Session.MessagesTest do
   alias Lemieux.Clock.Manual
   alias Lemieux.Entry
   alias Lemieux.Messages
-  alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store
   alias LemieuxTest.SessionFixtures
@@ -162,28 +161,14 @@ defmodule Lemieux.Session.MessagesTest do
   test "something that is not a module is refused at start", context do
     Process.flag(:trap_exit, true)
 
-    assert {:error, {%ArgumentError{message: message}, _stack}} =
-             Lemieux.start_session(
-               supervisor: context.runtime,
-               provider: Scripted.new([]),
-               store: context.store,
-               model: "test:model",
-               messages: "curt"
-             )
+    message = SessionFixtures.start_error(context, messages: "curt")
 
     assert message =~ ":messages"
   end
 
   test "an unrelated or missing module is refused before its first message", context do
     for module <- [String, MissingMessages] do
-      assert {:error, {%ArgumentError{message: message}, _stack}} =
-               Lemieux.start_session(
-                 supervisor: context.runtime,
-                 provider: Scripted.new([]),
-                 store: context.store,
-                 model: "test:model",
-                 messages: module
-               )
+      message = SessionFixtures.start_error(context, messages: module)
 
       assert message =~ "at least one"
     end

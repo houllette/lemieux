@@ -9,7 +9,6 @@ defmodule Lemieux.Session.GuardTest do
 
   alias Lemieux.Entry
   alias Lemieux.Messages
-  alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Session.Guard
   alias Lemieux.Store
@@ -220,14 +219,7 @@ defmodule Lemieux.Session.GuardTest do
   test "something that is neither a module nor a pair is refused at start", context do
     Process.flag(:trap_exit, true)
 
-    assert {:error, {%ArgumentError{message: message}, _stack}} =
-             Lemieux.start_session(
-               supervisor: context.runtime,
-               provider: Scripted.new([]),
-               store: context.store,
-               model: "test:model",
-               guard: "strict"
-             )
+    message = SessionFixtures.start_error(context, guard: "strict")
 
     assert message =~ ":guard"
   end

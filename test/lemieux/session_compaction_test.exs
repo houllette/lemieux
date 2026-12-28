@@ -1070,14 +1070,7 @@ defmodule Lemieux.SessionCompactionTest do
     test "something that is neither a module nor a pair is refused at start", context do
       Process.flag(:trap_exit, true)
 
-      assert {:error, {%ArgumentError{message: message}, _stack}} =
-               Lemieux.start_session(
-                 supervisor: context.runtime,
-                 provider: Scripted.new([]),
-                 store: context.store,
-                 model: "test:model",
-                 compaction: "terse"
-               )
+      message = start_error(context, compaction: "terse")
 
       assert message =~ ":compaction"
     end

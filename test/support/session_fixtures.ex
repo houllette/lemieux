@@ -29,6 +29,22 @@ defmodule LemieuxTest.SessionFixtures do
     {session, scripted}
   end
 
+  @doc "Asserts the session failed to start with an argument error and returns its message."
+  @spec start_error(context :: map(), opts :: keyword()) :: String.t()
+  def start_error(context, opts) do
+    defaults = [
+      supervisor: context.runtime,
+      provider: Scripted.new([]),
+      store: context.store,
+      model: "test:model"
+    ]
+
+    assert {:error, {%ArgumentError{message: message}, _stack}} =
+             Lemieux.start_session(Keyword.merge(defaults, opts))
+
+    message
+  end
+
   @spec start_compacting(context :: map(), script :: list(), opts :: keyword()) ::
           {pid(), Lemieux.Provider.t()}
   def start_compacting(context, script, opts \\ []) do
