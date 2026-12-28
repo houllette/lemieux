@@ -12,7 +12,6 @@ defmodule Lemieux.SessionConfigTest do
   alias Lemieux.Request
   alias Lemieux.Session
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tools
   alias LemieuxTest.SessionFixtures
 
@@ -59,16 +58,13 @@ defmodule Lemieux.SessionConfigTest do
     def reasoning_efforts(_scripted, _model), do: []
   end
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_config_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    %{runtime: runtime, store: JSONL.new(tmp_dir), tmp_dir: tmp_dir}
-  end
+  setup {SessionFixtures, :runtime}
 
   defp start(context, opts) do
-    scripted = Scripted.new(Keyword.get(opts, :script, [[{:done, :stop}]]))
-    provider = Keyword.get(opts, :provider, scripted)
+    provider =
+      Keyword.get_lazy(opts, :provider, fn ->
+        Scripted.new(Keyword.get(opts, :script, [[{:done, :stop}]]))
+      end)
 
     {:ok, session} =
       Lemieux.start_session(

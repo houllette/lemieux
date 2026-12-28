@@ -9,8 +9,8 @@ defmodule Lemieux.TUI.SkillLoadingTest do
   alias Lemieux.Extensions.Workspace.Containment
   alias Lemieux.Extensions.Workspace.Skill
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
   alias Lemieux.TUI
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -55,19 +55,13 @@ defmodule Lemieux.TUI.SkillLoadingTest do
     end
 
     {:ok, skill} = Skill.read(Path.join(host, "SKILL.md"))
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    context = SessionFixtures.runtime(Path.join(root, "sessions"))
     environment = {Remote, :selected}
-    provider = Scripted.new([Scripted.complete("done")])
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: provider,
-        store: JSONL.new(Path.join(root, "sessions")),
+    {session, provider} =
+      SessionFixtures.start_session(context, [Scripted.complete("done")],
         model: "test:skill",
-        environment: environment,
-        subscriber: self()
+        environment: environment
       )
 
     supervisor = start_supervised!({Task.Supervisor, []})

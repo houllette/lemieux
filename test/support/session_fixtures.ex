@@ -16,46 +16,30 @@ defmodule LemieuxTest.SessionFixtures do
   @spec start_session(context :: map(), script :: list(), opts :: keyword()) ::
           {pid(), Lemieux.Provider.t()}
   def start_session(context, script, opts \\ []) do
-    {model, opts} = Keyword.pop(opts, :model, "test:model")
-    {estimated_cost_usd, opts} = Keyword.pop(opts, :estimated_cost_usd)
-    provider = Scripted.new(script, estimated_cost_usd: estimated_cost_usd)
+    {estimate, opts} = Keyword.pop(opts, :estimated_cost_usd)
+    {provider_module, opts} = Keyword.pop(opts, :scripted_provider, Scripted)
+    {Scripted, state} = scripted = Scripted.new(script, estimated_cost_usd: estimate)
 
-    {:ok, session} =
-      Lemieux.start_session(
-        [
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: model,
-          subscriber: self()
-        ] ++ opts
-      )
+    opts =
+      context
+      |> session_options({provider_module, state}, opts)
+      |> Keyword.put_new(:model, "test:model")
 
-    {session, provider}
+    {:ok, session} = Lemieux.start_session(opts)
+    {session, scripted}
   end
 
   @spec start_compacting(context :: map(), script :: list(), opts :: keyword()) ::
           {pid(), Lemieux.Provider.t()}
   def start_compacting(context, script, opts \\ []) do
-    {Scripted, script_state} = provider = Scripted.new(script)
-    {provider_module, opts} = Keyword.pop(opts, :scripted_provider, Scripted)
+    start_session(context, script, Keyword.put_new(opts, :tools, []))
+  end
 
-    {:ok, session} =
-      Lemieux.start_session(
-        Keyword.merge(
-          [
-            supervisor: context.runtime,
-            provider: {provider_module, script_state},
-            store: context.store,
-            model: "test:model",
-            subscriber: self(),
-            tools: []
-          ],
-          opts
-        )
-      )
-
-    {session, provider}
+  defp session_options(context, provider, opts) do
+    Keyword.merge(
+      [supervisor: context.runtime, provider: provider, store: context.store, subscriber: self()],
+      opts
+    )
   end
 
   # A turn that answers with some text and reports how much of the window the
@@ -127,19 +111,9 @@ defmodule LemieuxTest.SessionFixtures do
           {pid(), Lemieux.Provider.t()}
   def resume(context, id, opts \\ []) do
     {script, opts} = Keyword.pop(opts, :script, [[{:done, :stop}]])
-    provider = Keyword.get_lazy(opts, :provider, fn -> Scripted.new(script) end)
-
-    {:ok, session} =
-      Lemieux.resume_session(
-        [
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          subscriber: self(),
-          resume: id
-        ]
-        |> Keyword.merge(opts)
-      )
+    {provider, opts} = Keyword.pop_lazy(opts, :provider, fn -> Scripted.new(script) end)
+    options = session_options(context, provider, Keyword.put(opts, :resume, id))
+    {:ok, session} = Lemieux.resume_session(options)
 
     {session, provider}
   end

@@ -6,43 +6,31 @@ defmodule Lemieux.Extensions.A2UIRepairTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Session.Aside
-  alias Lemieux.Store.JSONL
   alias Lemieux.Transcript
+  alias LemieuxTest.SessionFixtures
   alias Lemieux.TUI.{Blocks, Clipboard, RichText, Theme}
 
   @moduletag :tmp_dir
-  setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(dir), cwd: dir}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   defp bad, do: File.read!("test/fixtures/a2ui/invalid_chart_sampler.md")
   defp fixed, do: String.replace(bad(), ~s|"sampleRate":"1m"|, ~s|"sampleRate":0.0167|)
 
   defp start(ctx, script, extension_opts \\ [], session_opts \\ []) do
-    {estimate, session_opts} = Keyword.pop(session_opts, :estimated_cost_usd)
     {extra_stop, session_opts} = Keyword.pop(session_opts, :extra_stop)
-    provider = Scripted.new(script, estimated_cost_usd: estimate)
     {:ok, harness} = Harness.assemble(Harness.new(tools: []), [{A2UI, extension_opts}])
     harness = if extra_stop, do: Harness.append_hooks(harness, stop: extra_stop), else: harness
 
-    opts = [
-      supervisor: ctx.runtime,
-      store: ctx.store,
-      cwd: ctx.cwd,
-      provider: provider,
-      model: "test:a2ui",
-      subscriber: self(),
-      harness: harness
-    ]
+    defaults = [cwd: ctx.tmp_dir, model: "test:a2ui", harness: harness]
 
-    {:ok, session} = Lemieux.start_session(Keyword.merge(opts, session_opts))
+    {session, provider} =
+      SessionFixtures.start_session(ctx, script, Keyword.merge(defaults, session_opts))
+
     {session, provider, harness}
   end
 
   defp run(session, prompt) do
-    id = LemieuxTest.SessionFixtures.begin_turn(session, prompt)
+    id = SessionFixtures.begin_turn(session, prompt)
 
     assert_receive {:lemieux, ^id, {:finished, reason}}
     reason
@@ -169,7 +157,7 @@ defmodule Lemieux.Extensions.A2UIRepairTest do
     partial = bad()
     held = [{:text_delta, partial}, {:delay, 60_000}, {:done, :stop}]
     {session, provider, _} = start(ctx, [held, Scripted.complete(fixed())])
-    id = LemieuxTest.SessionFixtures.begin_turn(session, "Show charts")
+    id = SessionFixtures.begin_turn(session, "Show charts")
 
     assert_receive {:lemieux, ^id, {:text_delta, %{text: ^partial}}}
     :ok = Session.cancel(session)
@@ -206,7 +194,7 @@ defmodule Lemieux.Extensions.A2UIRepairTest do
         supervisor: ctx.runtime,
         store: ctx.store,
         provider: resumed_provider,
-        cwd: ctx.cwd,
+        cwd: ctx.tmp_dir,
         harness: harness
       )
 

@@ -6,10 +6,10 @@ defmodule Lemieux.HarnessTest do
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tool
   alias Lemieux.Tool.Override
   alias Lemieux.Tools
+  alias LemieuxTest.SessionFixtures
 
   # An extension with every callback: it wraps `bash` with an audit and says
   # which log it was given.
@@ -329,39 +329,19 @@ defmodule Lemieux.HarnessTest do
   describe "Lemieux.start_session/1 with a harness" do
     @describetag :tmp_dir
 
-    setup %{tmp_dir: tmp_dir} do
-      runtime = :"lemieux_harness_#{System.unique_integer([:positive])}"
-      start_supervised!({Lemieux.Supervisor, name: runtime})
-      %{runtime: runtime, store: JSONL.new(tmp_dir)}
-    end
+    setup {SessionFixtures, :runtime}
 
     test "the harness shapes the session and the snapshot records which extensions did",
          context do
-      owner = self()
-
-      provider =
-        Scripted.new([
-          fn request ->
-            send(owner, {:request, request})
-            Scripted.complete("ok")
-          end
-        ])
-
       assert {:ok, harness} =
                Harness.assemble(Harness.new(), [{Audited, log: "ops"}, {Terse, turns: 4}])
 
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          harness: harness
-        )
+      {session, provider} =
+        SessionFixtures.start_session(context, [Scripted.complete("ok")], harness: harness)
 
-      :ok = Session.prompt(session, "hello")
-      assert_receive {:request, request}, 5_000
+      id = SessionFixtures.begin_turn(session, "hello")
+      assert_receive {:lemieux, ^id, {:finished, :stop}}
+      assert [request] = Scripted.requests(provider)
       assert Enum.map(request.tools, &Tool.name/1) == ~w(read write edit bash)
       assert %Override{digest: "audit-ops"} = Enum.find(request.tools, &(Tool.name(&1) == "bash"))
       assert :sys.get_state(session).max_turns == 4
@@ -376,9 +356,6 @@ defmodule Lemieux.HarnessTest do
                %{"module" => "Lemieux.HarnessTest.Terse"}
              ] =
                snapshot["extensions"]["applied"]
-
-      id = Session.id(session)
-      assert_receive {:lemieux, ^id, {:finished, :stop}}
     end
 
     test "an explicit option wins over the harness, and harness contexts merge", context do
@@ -387,12 +364,9 @@ defmodule Lemieux.HarnessTest do
                  {Terse, turns: 4}
                ])
 
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: Scripted.new([]),
-          store: context.store,
-          model: "test:model",
+      {session, _provider} =
+        SessionFixtures.start_session(context, [],
+          subscriber: nil,
           harness: harness,
           max_turns: 9,
           harness_context: %{"a" => %{"c" => 2}}
@@ -407,17 +381,13 @@ defmodule Lemieux.HarnessTest do
     end
 
     test "resuming with a harness composes over the transcript when the host seeds it", context do
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: Scripted.new([]),
-          store: context.store,
-          model: "test:model",
+      {session, _provider} =
+        SessionFixtures.start_session(context, [],
+          subscriber: nil,
           tools: [Tools.Read, Tools.Bash]
         )
 
-      id = Session.id(session)
-      :ok = GenServer.stop(session)
+      id = SessionFixtures.stop(context, session)
 
       {:ok, entries} = Lemieux.Store.read(context.store, id)
 
@@ -427,14 +397,8 @@ defmodule Lemieux.HarnessTest do
       seeded = Harness.new(tools: Enum.map(recorded["tools"], &String.to_existing_atom/1))
       assert {:ok, harness} = Harness.assemble(seeded, [{Audited, log: "ops"}])
 
-      {:ok, resumed} =
-        Lemieux.resume_session(
-          supervisor: context.runtime,
-          provider: Scripted.new([]),
-          store: context.store,
-          resume: id,
-          harness: harness
-        )
+      {resumed, _provider} =
+        SessionFixtures.resume(context, id, script: [], subscriber: nil, harness: harness)
 
       assert Session.snapshot(resumed).tools == ["read", "bash"]
 

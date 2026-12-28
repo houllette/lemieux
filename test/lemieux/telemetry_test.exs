@@ -3,16 +3,15 @@ defmodule Lemieux.TelemetryTest do
 
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Telemetry
   alias Lemieux.Testing
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+  setup {SessionFixtures, :runtime}
 
+  setup do
     handler = {__MODULE__, System.unique_integer([:positive])}
 
     :ok =
@@ -25,7 +24,7 @@ defmodule Lemieux.TelemetryTest do
 
     on_exit(fn -> :telemetry.detach(handler) end)
 
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
+    :ok
   end
 
   def handle_event(event, measurements, metadata, owner) do
@@ -38,11 +37,10 @@ defmodule Lemieux.TelemetryTest do
       String.duplicate("private observation repeated many times\n", 280)
     )
 
-    provider =
-      Scripted.new([
-        Scripted.tool_call("read-1", "read", %{"path" => "private.txt"}),
-        Scripted.complete("done")
-      ])
+    script = [
+      Scripted.tool_call("read-1", "read", %{"path" => "private.txt"}),
+      Scripted.complete("done")
+    ]
 
     {:ok, harness} =
       Lemieux.Harness.assemble(
@@ -50,12 +48,9 @@ defmodule Lemieux.TelemetryTest do
         [Lemieux.Extensions.SystemOne.Inference]
       )
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: context.runtime,
-        provider: provider,
-        model: "test:model",
-        store: context.store,
+    {session, _provider} =
+      SessionFixtures.start_session(context, script,
+        subscriber: nil,
         cwd: context.tmp_dir,
         harness: harness
       )
@@ -64,8 +59,8 @@ defmodule Lemieux.TelemetryTest do
     assert {:ok, _} = Session.await(session, "Explain the private source.")
 
     events =
-      for {[:lemieux, :inference, :decision], measurements, %{session_id: ^id} = meta} <-
-            drain_telemetry([]),
+      for {[:lemieux, :inference, :decision], measurements, meta} <-
+            drain_telemetry(id),
           do: {measurements, meta}
 
     assert Enum.any?(events, &match?({_, %{outcome: :no_eligible_read}}, &1))
@@ -81,69 +76,69 @@ defmodule Lemieux.TelemetryTest do
   test "emits correlated redacted spans across a tool-using prompt", context do
     File.write!(Path.join(context.tmp_dir, "hello.txt"), "hello")
 
-    provider =
-      Scripted.new([
-        Scripted.tool_call("call-1", "read", %{"path" => "hello.txt"}),
-        Scripted.complete("done", fragments: ["do", "ne"])
-      ])
+    script = [
+      Scripted.tool_call("call-1", "read", %{"path" => "hello.txt"}),
+      Scripted.complete("done", fragments: ["do", "ne"])
+    ]
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: context.runtime,
-        provider: provider,
-        store: context.store,
-        model: "test:model",
+    {session, _provider} =
+      SessionFixtures.start_session(context, script,
+        subscriber: nil,
         cwd: context.tmp_dir,
         tools: [Lemieux.Tools.Read]
       )
 
     assert {:ok, %{stop_reason: :stop}} = Testing.prompt(session, "read the file")
-    telemetry = drain_telemetry([])
+    telemetry = drain_telemetry(Session.id(session))
     names = Enum.map(telemetry, &elem(&1, 0))
+    assert [:lemieux, :session, :prompt, :start] in names
+    assert [:lemieux, :session, :prompt, :stop] in names
+
+    turns = for {[:lemieux, :turn, :start], _, meta} <- telemetry, do: meta.request_id
+    assert [first, second] = turns
+    assert is_binary(first) and is_binary(second) and first != second
 
     for event <- [
-          [:lemieux, :session, :prompt, :start],
-          [:lemieux, :session, :prompt, :stop],
-          [:lemieux, :turn, :start],
           [:lemieux, :turn, :stop],
           [:lemieux, :provider, :request, :start],
           [:lemieux, :provider, :request, :stop],
-          [:lemieux, :provider, :first_delta],
           [:lemieux, :provider_limiter, :wait, :start],
-          [:lemieux, :provider_limiter, :wait, :stop],
-          [:lemieux, :tool, :call, :start],
-          [:lemieux, :tool, :call, :stop]
+          [:lemieux, :provider_limiter, :wait, :stop]
         ] do
-      assert event in names
+      assert for({^event, _, meta} <- telemetry, do: meta.request_id) == turns
     end
 
-    # Read from the module rather than restated: telemetry handlers are global,
-    # so this drains events from every test running beside it, and a list kept
-    # here drifted the first time the module gained a key.
+    deltas =
+      for {[:lemieux, :provider, :first_delta], measurements, meta} <- telemetry do
+        assert is_integer(measurements.duration) and measurements.duration >= 0
+        assert is_binary(meta.entry_id)
+        meta.request_id
+      end
+
+    assert deltas == turns
+
+    calls = for {[:lemieux, :tool, :call, phase], _, meta} <- telemetry, do: {phase, meta.call_id}
+    assert calls == [start: "call-1", stop: "call-1"]
+
+    allowed = MapSet.new(Telemetry.metadata_keys())
+
     assert Enum.all?(telemetry, fn {_event, _measurements, metadata} ->
-             MapSet.subset?(
-               MapSet.new(Map.keys(metadata)),
-               MapSet.new(Telemetry.metadata_keys())
-             )
+             MapSet.subset?(MapSet.new(Map.keys(metadata)), allowed)
            end)
 
-    refute inspect(telemetry) =~ "read the file"
-    refute inspect(telemetry) =~ "hello"
+    inspected = inspect(telemetry, limit: :infinity, printable_limit: :infinity)
+    refute inspected =~ "read the file"
+    refute inspected =~ "hello"
   end
 
   test "compaction and cancellation have harness-owned events", context do
-    provider =
-      Scripted.new(
-        List.duplicate(Scripted.complete("ok"), 4) ++
-          [Scripted.complete("summary"), Scripted.delayed(5_000, Scripted.complete("late"))]
-      )
+    script =
+      List.duplicate(Scripted.complete("ok"), 4) ++
+        [Scripted.complete("summary"), Scripted.delayed(60_000, Scripted.complete("late"))]
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: context.runtime,
-        provider: provider,
-        store: context.store,
-        model: "test:model",
+    {session, _provider} =
+      SessionFixtures.start_session(context, script,
+        subscriber: nil,
         tools: []
       )
 
@@ -152,14 +147,16 @@ defmodule Lemieux.TelemetryTest do
     end
 
     assert {:ok, _result} = Session.compact(session)
-    before_cancel = drain_telemetry([])
+    id = Session.id(session)
+    before_cancel = drain_telemetry(id)
     assert :ok = Session.prompt(session, "cancel this")
 
-    assert_receive {:telemetry, [:lemieux, :provider, :request, :start], _, %{kind: :turn}}
+    assert_receive {:telemetry, [:lemieux, :provider, :request, :start], _,
+                    %{session_id: ^id, kind: :turn}}
 
     assert :ok = Session.cancel(session)
 
-    telemetry = before_cancel ++ drain_telemetry([])
+    telemetry = before_cancel ++ drain_telemetry(id)
     names = Enum.map(telemetry, &elem(&1, 0))
 
     assert [:lemieux, :compaction, :start] in names
@@ -193,10 +190,12 @@ defmodule Lemieux.TelemetryTest do
     assert metadata == %{session_id: id}
   end
 
-  defp drain_telemetry(events) do
+  # The handler sees every concurrent session. Only this test's spans can
+  # satisfy its assertions, including the wait before cancellation.
+  defp drain_telemetry(id, events \\ []) do
     receive do
-      {:telemetry, event, measurements, metadata} ->
-        drain_telemetry([{event, measurements, metadata} | events])
+      {:telemetry, event, measurements, %{session_id: ^id} = metadata} ->
+        drain_telemetry(id, [{event, measurements, metadata} | events])
     after
       0 -> Enum.reverse(events)
     end

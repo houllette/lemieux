@@ -298,34 +298,17 @@ defmodule Lemieux.HooksTest do
         end
       ]
 
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: Scripted.new([]),
-          store: context.store,
-          model: "test:model",
+      {session, _provider} =
+        start_session(context, [],
+          subscriber: nil,
           hooks: hooks
         )
 
       id = Session.id(session)
       assert_receive {:started, %{source: :startup}, %{session_id: ^id}}
 
-      :ok =
-        DynamicSupervisor.terminate_child(
-          Lemieux.Supervisor.session_supervisor(context.runtime),
-          session
-        )
-
-      LemieuxTest.Sync.unregistered(Lemieux.Supervisor.registry(context.runtime), id)
-
-      {:ok, _resumed} =
-        Lemieux.resume_session(
-          supervisor: context.runtime,
-          provider: Scripted.new([]),
-          store: context.store,
-          resume: id,
-          hooks: hooks
-        )
+      ^id = LemieuxTest.SessionFixtures.stop(context, session)
+      LemieuxTest.SessionFixtures.resume(context, id, script: [], subscriber: nil, hooks: hooks)
 
       assert_receive {:started, %{source: :resume}, %{session_id: ^id}}
     end
@@ -429,12 +412,9 @@ defmodule Lemieux.HooksTest do
       parent = self()
       hooks = [session_end: fn reason, _hook_context -> send(parent, {:ended, reason}) end]
 
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: Scripted.new([]),
-          store: context.store,
-          model: "test:model",
+      {session, _provider} =
+        start_session(context, [],
+          subscriber: nil,
           hooks: hooks
         )
 

@@ -6,34 +6,22 @@ defmodule Lemieux.Extensions.PlanningTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Session.Document
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tool.Descriptor
   alias Lemieux.Tool.Result
 
   @moduletag :tmp_dir
-  setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    provider = Scripted.new([Scripted.complete("done")])
+  setup {LemieuxTest.SessionFixtures, :runtime}
+
+  setup context do
     harness = Planning.apply(%Lemieux.Harness{}, [])
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        store: JSONL.new(dir),
-        provider: provider,
+    {session, provider} =
+      LemieuxTest.SessionFixtures.start_session(context, [Scripted.complete("done")],
         model: "test:plan",
-        subscriber: self(),
         harness: harness
       )
 
-    %{
-      session: session,
-      runtime: runtime,
-      store: JSONL.new(dir),
-      provider: provider,
-      harness: harness
-    }
+    %{session: session, provider: provider, harness: harness}
   end
 
   test "optional subtasks retain identity, progress and durable hierarchy", ctx do

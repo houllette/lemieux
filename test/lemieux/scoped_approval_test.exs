@@ -4,7 +4,7 @@ defmodule Lemieux.ScopedApprovalTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
   @moduletag :tmp_dir
 
   defmodule Attestor do
@@ -51,40 +51,29 @@ defmodule Lemieux.ScopedApprovalTest do
   end
 
   setup %{tmp_dir: root} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(root), token: make_ref()}
+    Map.put(SessionFixtures.runtime(root), :token, make_ref())
   end
 
   defp start(ctx, opts \\ []) do
     {pending_id, opts} = Keyword.pop(opts, :pending_call_id, "t")
 
-    provider =
-      Scripted.new([
-        Scripted.tool_call("t", "echo", %{"say" => "SECRET ARGUMENT"}),
-        Scripted.complete("done")
-      ])
+    script = [
+      Scripted.tool_call("t", "echo", %{"say" => "SECRET ARGUMENT"}),
+      Scripted.complete("done")
+    ]
 
-    {:ok, session} =
-      Lemieux.start_session(
-        Keyword.merge(
-          [
-            supervisor: ctx.runtime,
-            provider: provider,
-            store: ctx.store,
-            model: "test:approval",
-            subscriber: self(),
-            tools: [Echo],
-            ingress: {Attestor, {self(), ctx.token}},
-            approval_mode: :scoped,
-            hooks: [before_tool_call: fn _, _ -> :pending end]
-          ],
-          opts
-        )
-      )
+    defaults = [
+      model: "test:approval",
+      tools: [Echo],
+      ingress: {Attestor, {self(), ctx.token}},
+      approval_mode: :scoped,
+      hooks: [before_tool_call: fn _, _ -> :pending end]
+    ]
 
-    assert :ok = Session.prompt(session, "run")
-    id = Session.id(session)
+    {session, provider} =
+      SessionFixtures.start_session(ctx, script, Keyword.merge(defaults, opts))
+
+    id = SessionFixtures.begin_turn(session, "run")
     assert_receive {:lemieux, ^id, {:tool_approval, %{id: ^pending_id}}}
     assert {:ok, request} = Session.approval_request(session, pending_id)
     {session, provider, request}

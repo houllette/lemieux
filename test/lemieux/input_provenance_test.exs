@@ -6,7 +6,7 @@ defmodule Lemieux.InputProvenanceTest do
   alias Lemieux.Session
   alias Lemieux.Session.Aside
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -27,27 +27,11 @@ defmodule Lemieux.InputProvenanceTest do
   end
 
   setup %{tmp_dir: root} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(root), token: make_ref()}
+    Map.put(SessionFixtures.runtime(root), :token, make_ref())
   end
 
   defp start(ctx, responses, opts) do
-    provider = Scripted.new(responses)
-
-    {:ok, session} =
-      Lemieux.start_session(
-        [
-          supervisor: ctx.runtime,
-          provider: provider,
-          store: ctx.store,
-          model: "test:input",
-          subscriber: self(),
-          tools: [Echo]
-        ] ++ opts
-      )
-
-    {session, provider}
+    SessionFixtures.start_session(ctx, responses, [model: "test:input", tools: [Echo]] ++ opts)
   end
 
   defp finish(session) do

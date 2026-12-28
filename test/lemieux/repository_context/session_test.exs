@@ -5,7 +5,7 @@ defmodule Lemieux.RepositoryContext.SessionTest do
   alias Lemieux.RepositoryContext.Elixir, as: Indexer
   alias Lemieux.RepositoryContext.Index
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
   @moduletag :tmp_dir
 
   test "an ordinary session invokes the configured tool and retains source evidence", %{
@@ -16,8 +16,7 @@ defmodule Lemieux.RepositoryContext.SessionTest do
       "defmodule Example do\n  def hello(), do: :ok\nend\n"
     )
 
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    context = SessionFixtures.runtime(Path.join(root, "sessions"))
     {:ok, index, _metrics} = Indexer.build(Lemieux.Environment.local(), root, ["example.ex"])
 
     {:ok, harness} =
@@ -26,32 +25,22 @@ defmodule Lemieux.RepositoryContext.SessionTest do
          repositories: [%{id: "app", backend: {Index, index}, paths: ["example.ex"]}]}
       ])
 
-    provider =
-      Scripted.new([
-        [
-          {:tool_call,
-           %{
-             id: "context",
-             name: "repository_context",
-             arguments: %{"operation" => "definitions", "query" => "hello"}
-           }},
-          {:done, :tool_calls}
-        ],
-        Scripted.complete("done")
-      ])
+    script = [
+      Scripted.tool_call("context", "repository_context", %{
+        "operation" => "definitions",
+        "query" => "hello"
+      }),
+      Scripted.complete("done")
+    ]
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        store: JSONL.new(Path.join(root, "sessions")),
-        provider: provider,
+    {session, provider} =
+      SessionFixtures.start_session(context, script,
         model: "test:repository-context",
         harness: harness,
-        cwd: root,
-        subscriber: self()
+        cwd: root
       )
 
-    id = LemieuxTest.SessionFixtures.begin_turn(session, "Find hello")
+    id = SessionFixtures.begin_turn(session, "Find hello")
 
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     [first, second] = Scripted.requests(provider)
@@ -66,7 +55,7 @@ defmodule Lemieux.RepositoryContext.SessionTest do
 
     assert :ok =
              DynamicSupervisor.terminate_child(
-               Lemieux.Supervisor.session_supervisor(runtime),
+               Lemieux.Supervisor.session_supervisor(context.runtime),
                session
              )
   end
