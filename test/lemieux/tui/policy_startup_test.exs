@@ -60,12 +60,8 @@ defmodule Lemieux.TUI.PolicyStartupTest do
              ]
 
       assert screen(state) =~ "/undo covers file-tool edits only here"
-    end
 
-    # The box is a temporary UI row; /doctor still explains the scope later.
-    test "it is in the temporary notice box", context do
-      state = started(checkpoints: context.checkpoints, cwd: context.outside)
-
+      # The box is temporary. /doctor still explains the scope later.
       assert [{:notice_box, _id, items}] = state.lines
       assert Enum.any?(items, &(&1.text == @undo_notice))
     end
@@ -116,17 +112,8 @@ defmodule Lemieux.TUI.PolicyStartupTest do
   describe "a start on a model nobody chose" do
     @missing {:missing_api_key, "anthropic", ":api_key option or ANTHROPIC_API_KEY env var"}
 
-    defp row(id, credential),
-      do: %{
-        id: id,
-        label: id,
-        env: String.upcase(id) <> "_API_KEY",
-        model: id <> ":m",
-        credential: credential
-      }
-
     defp keyless,
-      do: %{providers: [row("anthropic", :missing), row("openai", :missing)], config_path: nil}
+      do: %{providers: [provider_row("anthropic"), provider_row("openai")], config_path: nil}
 
     test "the first prompt's missing key names no vendor, and says how to get going" do
       state = started(first_run: keyless()) |> skip_panel() |> info({:error, @missing})
@@ -164,7 +151,11 @@ defmodule Lemieux.TUI.PolicyStartupTest do
     # at. "No provider key was found" would be false there, and /provider to
     # the provider whose key is set is the way out the line already offers.
     test "beside a provider whose key is set, the line stays the vendor's" do
-      setup = %{keyless() | providers: [row("anthropic", :missing), row("openai", :present)]}
+      setup = %{
+        keyless()
+        | providers: [provider_row("anthropic"), provider_row("openai", credential: :present)]
+      }
+
       state = started(first_run: setup) |> skip_panel() |> info({:error, @missing})
 
       assert unwrapped(state) =~ "no API key for anthropic"
@@ -184,7 +175,7 @@ defmodule Lemieux.TUI.PolicyStartupTest do
     @xai {:missing_api_key, "xai", "XAI_API_KEY env var"}
 
     defp mounted(snapshot) do
-      setup = %{keyless() | providers: [row("anthropic", :missing), row("xai", :missing)]}
+      setup = %{keyless() | providers: [provider_row("anthropic"), provider_row("xai")]}
       session = fake_session(snapshot)
 
       assert {:ok, state} =

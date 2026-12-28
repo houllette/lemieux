@@ -39,20 +39,21 @@ defmodule Lemieux.TUI.UpdatesTest do
     assert periodic.status.update.task == checking.status.update.task
     refute_receive {:checking, _}, 20
     send(task, :finish)
-    ref = periodic.status.update.task.ref
-    assert_receive {^ref, result}
-    {:noreply, ready} = TUI.handle_info({ref, result}, periodic)
+    ready = await_result(periodic)
     assert {next_token, next_timer} = ready.status.update.timer
     refute next_token == token
     {:noreply, polling} = TUI.handle_info({:update_check, next_token}, ready)
+    refute Process.read_timer(next_timer)
     assert_receive {:checking, next_task}
     send(next_task, :finish)
     ref = polling.status.update.task.ref
     assert_receive {^ref, result}
     state = Updates.result(polling, result)
+    assert {_, active_timer} = state.status.update.timer
+    assert Process.read_timer(active_timer) in 1..3_600_000
     restarted = Updates.start(state)
     assert_receive :check_update
-    refute Process.read_timer(next_timer)
+    refute Process.read_timer(active_timer)
     assert {:noreply, ^restarted} = TUI.handle_info({:update_check, token}, restarted)
     Updates.stop(restarted)
   end
@@ -89,11 +90,12 @@ defmodule Lemieux.TUI.UpdatesTest do
     assert Updates.request(disabled).status.update.phase == :check
   end
 
-  defp check_result(state) do
-    checking = Updates.check(state)
+  defp check_result(state), do: state |> Updates.check() |> await_result()
+
+  defp await_result(checking) do
     ref = checking.status.update.task.ref
     assert_receive {^ref, result}
-    {:noreply, checked} = TUI.handle_info({ref, result}, checking)
+    assert {:noreply, checked} = TUI.handle_info({ref, result}, checking)
     checked
   end
 
@@ -115,12 +117,7 @@ defmodule Lemieux.TUI.UpdatesTest do
     state = TUI.new(test_mode: {80, 24}, id: "update", model: "test:model", updates: host)
     state = put_in(state.conversation.busy?, true)
     {:noreply, state} = TUI.handle_info(:check_update, state)
-    ref = state.status.update.task.ref
-    assert_receive {^ref, result}
-    {:noreply, state} = TUI.handle_info({ref, result}, state)
-    ref = state.status.update.task.ref
-    assert_receive {^ref, result}
-    {:noreply, state} = TUI.handle_info({ref, result}, state)
+    state = state |> await_result() |> await_result()
     assert state.status.update.phase == :staged
     refute_receive {:activated, _, _}
     state = put_in(state.conversation.busy?, false)
@@ -135,9 +132,7 @@ defmodule Lemieux.TUI.UpdatesTest do
 
     assert_receive {:activated, %{version: "0.2.0"}, app}
     assert app == self()
-    ref = state.status.update.task.ref
-    assert_receive {^ref, result}
-    {:noreply, state} = TUI.handle_info({ref, result}, state)
+    state = await_result(state)
     assert state.status.update.phase == :restart
     assert %{kind: :info, text: notice} = newest_notice(state)
     assert notice =~ "restart lmx"
@@ -166,10 +161,7 @@ defmodule Lemieux.TUI.UpdatesTest do
     state = Updates.result(state, result)
     assert state.status.update.phase == :available
     assert state.status.update.task == nil
-    state = Updates.request(state)
-    ref = state.status.update.task.ref
-    assert_receive {^ref, result}
-    {:noreply, state} = TUI.handle_info({ref, result}, state)
+    state = state |> Updates.request() |> await_result()
     assert state.status.update.phase == :idle
     assert %{kind: :error, text: notice} = newest_notice(state)
     assert notice =~ "could not be completed"
@@ -183,7 +175,7 @@ defmodule Lemieux.TUI.UpdatesTest do
     state = put_in(state.status.update.pending, %{info: %{"version" => "0.2.0"}})
     state = Updates.result(state, {:ok, :restart})
     assert {_, timer} = state.status.update.timer
-    assert Process.read_timer(timer) > 0
+    assert Process.read_timer(timer) in 1..3_600_000
     restarted = Updates.start(Notices.dismiss(state))
     assert_receive :check_update
     assert Enum.any?(Notices.items(restarted), &(&1.text =~ "restart"))
@@ -247,9 +239,7 @@ defmodule Lemieux.TUI.UpdatesTest do
 
     requested = Updates.request(second)
     assert requested.status.update.phase == :check
-    ref = requested.status.update.task.ref
-    assert_receive {^ref, result}
-    {:noreply, answered} = TUI.handle_info({ref, result}, requested)
+    answered = await_result(requested)
     assert [%{kind: :warning, text: "v0.2.0 was not installed" <> _}] = Notices.items(answered)
     refute_received :staged
     refute_received :applied
@@ -347,13 +337,15 @@ defmodule Lemieux.TUI.UpdatesTest do
         })
         |> Updates.request()
 
-      ref = staging.status.update.task.ref
-      assert_receive {^ref, result}
-      {:noreply, failed} = TUI.handle_info({ref, result}, staging)
+      failed = await_result(staging)
       assert %{kind: :error, text: text} = newest_notice(failed)
       assert String.starts_with?(text, expected)
       assert failed.status.update.phase == :idle
     end
+  end
+
+  defp restart_screen(id, host) do
+    TUI.new(test_mode: {80, 24}, id: id, session: self(), model: "test:model", updates: host)
   end
 
   test "a pristine screen automatically restarts an installed update, but interaction opts out" do
@@ -367,14 +359,7 @@ defmodule Lemieux.TUI.UpdatesTest do
       end
     }
 
-    fresh =
-      TUI.new(
-        test_mode: {80, 24},
-        id: "fresh",
-        session: self(),
-        model: "test:model",
-        updates: host
-      )
+    fresh = restart_screen("fresh", host)
 
     fresh = put_in(fresh.status.update.phase, :apply)
     fresh = put_in(fresh.status.update.pending, %{info: %{"version" => "0.2.0"}})
@@ -397,14 +382,7 @@ defmodule Lemieux.TUI.UpdatesTest do
   test "automatic restart excludes opted-out, resumed, busy and modal screens" do
     host = %{auto?: true, restart: fn _ -> flunk("unsafe automatic restart") end}
 
-    fresh =
-      TUI.new(
-        test_mode: {80, 24},
-        id: "fresh",
-        session: self(),
-        model: "test:model",
-        updates: host
-      )
+    fresh = restart_screen("fresh", host)
 
     fresh = put_in(fresh.status.update.phase, :apply)
 
@@ -451,14 +429,7 @@ defmodule Lemieux.TUI.UpdatesTest do
   test "a failed restart preparation leaves the session open for retry" do
     host = %{restart: fn _ -> {:error, :eacces} end}
 
-    state =
-      TUI.new(
-        test_mode: {80, 24},
-        id: "retry",
-        session: self(),
-        model: "test:model",
-        updates: host
-      )
+    state = restart_screen("retry", host)
 
     state = put_in(state.status.update.phase, :restart)
     failed = Updates.request(state)
@@ -472,14 +443,7 @@ defmodule Lemieux.TUI.UpdatesTest do
   test "restart refuses to lose a draft or interrupt queued work" do
     host = %{restart: fn _ -> flunk("unsafe restart") end}
 
-    state =
-      TUI.new(
-        test_mode: {80, 24},
-        id: "draft",
-        session: self(),
-        model: "test:model",
-        updates: host
-      )
+    state = restart_screen("draft", host)
 
     state = put_in(state.status.update.phase, :restart)
     :ok = ExRatatui.textarea_set_value(state.input, "unsent")

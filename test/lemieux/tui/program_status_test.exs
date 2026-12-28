@@ -5,9 +5,9 @@ defmodule Lemieux.TUI.ProgramStatusTest do
   import Lemieux.TUI.TestSupport
 
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
   alias Lemieux.TUI
   alias Lemieux.TUI.Screen
+  alias LemieuxTest.SessionFixtures
 
   defp reporting(opts \\ []) do
     owner = self()
@@ -199,24 +199,12 @@ defmodule Lemieux.TUI.ProgramStatusTest do
   end
 
   @tag :tmp_dir
-  test "attaching to a parked session reports its pending approval immediately", %{tmp_dir: tmp} do
+  test "attaching to a parked session reports its pending approval immediately", ctx do
     owner = self()
-    runtime = :"osc7501_restore_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    script = [Scripted.tool_call("echo-1", "echo", %{"say" => "hello"})]
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider:
-          Scripted.new([
-            [
-              {:tool_call, %{id: "echo-1", name: "echo", arguments: %{"say" => "hello"}}},
-              {:done, :tool_calls}
-            ]
-          ]),
-        store: JSONL.new(tmp),
-        model: "test:model",
-        subscriber: self(),
+    {session, _provider} =
+      SessionFixtures.start_session(SessionFixtures.runtime(ctx), script,
         tools: [Lemieux.TUITest.Echo],
         hooks: [before_tool_call: fn _, _ -> :pending end]
       )
@@ -240,19 +228,13 @@ defmodule Lemieux.TUI.ProgramStatusTest do
   end
 
   @tag :tmp_dir
-  test "the real runtime reports a scripted turn and clears when closed", %{tmp_dir: tmp} do
+  test "the real runtime reports a scripted turn and clears when closed", ctx do
     owner = self()
-    runtime = :"osc7501_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = SessionFixtures.runtime(ctx)
 
     start = fn ->
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: Scripted.new([[{:text_delta, "done"}, {:done, :stop}]]),
-        store: JSONL.new(tmp),
-        model: "test:model",
-        subscriber: self()
-      )
+      {session, _provider} = SessionFixtures.start_session(runtime, [Scripted.complete("done")])
+      {:ok, session}
     end
 
     {:ok, app} =

@@ -1,55 +1,30 @@
 defmodule Lemieux.CLITasksTest do
   use ExUnit.Case, async: true
-  alias Lemieux.CLI.{Options, Runtime, Tasks}
+  alias Lemieux.CLI.Tasks
   alias Lemieux.Extensions.Watches
+  alias Lemieux.ID.Shorthand
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
   alias LemieuxTest.SessionFixtures
   alias LemieuxTest.Sync
+  alias LemieuxTest.TaskFixtures
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: dir} do
-    runtime = :"native_tasks_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    # Exercise native task control independently of sandbox availability.
-    # These fixed commands need explicit approval on hosts without bubblewrap.
-    {:ok, options} =
-      Options.parse([
-        "--config",
-        "none",
-        "--bare",
-        "--no-delegate",
-        "--permission-mode",
-        "full_auto",
-        "--no-sandbox"
-      ])
+  setup {TaskFixtures, :prepare}
 
-    provider =
-      Scripted.new([
-        Scripted.tool_call("start", "bash", %{
-          "command" => "printf READY; sleep 60",
-          "background" => true
-        }),
-        Scripted.complete("Working in the background.")
-      ])
+  setup %{dir: dir} do
+    %{store: JSONL.new(Path.join(dir, "sessions"))}
+  end
 
-    {:ok, session} =
-      Runtime.start_session(options,
-        supervisor: runtime,
-        provider: provider,
-        cwd: dir,
-        store: JSONL.new(Path.join(dir, "sessions"))
-      )
+  setup :start_command
 
-    %{
-      runtime: runtime,
-      session: session,
-      id: Session.id(session),
-      provider: provider,
-      dir: dir,
-      options: options
-    }
+  defp start_command(%{custom_session: true}), do: :ok
+
+  defp start_command(ctx) do
+    provider = TaskFixtures.command_provider("Working in the background.")
+    session = TaskFixtures.start_session(ctx, provider)
+    %{session: session, id: Session.id(session), provider: provider}
   end
 
   test "invalid deadlines and disconnected sessions cannot register or steer tasks", ctx do
@@ -68,6 +43,7 @@ defmodule Lemieux.CLITasksTest do
     assert {:error, :session_disconnected} = Tasks.add(task.pid, "github", %{}, false)
   end
 
+  @tag :custom_session
   test "an unfinished plan yields after automatic tracking and continuation runs once by default",
        ctx do
     provider =
@@ -84,14 +60,10 @@ defmodule Lemieux.CLITasksTest do
         Scripted.complete("Build finished.")
       ])
 
-    {:ok, session} =
-      Runtime.start_session(ctx.options,
-        supervisor: ctx.runtime,
-        provider: provider,
-        cwd: ctx.dir,
+    session =
+      TaskFixtures.start_session(ctx, provider,
         state_dir: nil,
-        watch_options: [poll_ms: 60_000, tick_ms: 60_000],
-        store: JSONL.new(Path.join(ctx.dir, "sessions"))
+        watch_options: [poll_ms: 60_000, tick_ms: 60_000]
       )
 
     id = SessionFixtures.begin_turn(session, "Run the build in the background.")
@@ -106,7 +78,8 @@ defmodule Lemieux.CLITasksTest do
   end
 
   test "chatty command previews keep the latest output on a UTF-8 boundary", ctx do
-    output = "OLD_HEAD" <> String.duplicate("測試", 10_000) <> "LATEST_TAIL"
+    # The 32 KB tail starts partway through a three-byte character.
+    output = "OLD_HEAD" <> String.duplicate("測試", 10_000) <> "LATEST_TAIL!"
 
     {:ok, task_id} =
       Lemieux.Background.start(
@@ -124,7 +97,7 @@ defmodule Lemieux.CLITasksTest do
 
     assert {:ok, %{detail: detail, rows: [row]}} = Tasks.snapshot(ctx.session, "task:" <> task_id)
     assert row.status == "success"
-    assert detail.logs =~ "LATEST_TAIL"
+    assert String.ends_with?(detail.logs, "LATEST_TAIL!")
     refute detail.logs =~ "OLD_HEAD"
     assert String.valid?(detail.logs)
     assert byte_size(detail.logs) < 32_100
@@ -132,7 +105,7 @@ defmodule Lemieux.CLITasksTest do
   end
 
   for inspection <- [:register, :show, :list, :bash] do
-    @tag inspection: inspection
+    @tag inspection: inspection, custom_session: true
     test "collected #{inspection} results do not produce a second completion answer", ctx do
       owner = self()
 
@@ -174,11 +147,8 @@ defmodule Lemieux.CLITasksTest do
           Scripted.complete("The collected command completed successfully.")
         ])
 
-      {:ok, session} =
-        Runtime.start_session(ctx.options,
-          supervisor: ctx.runtime,
-          provider: provider,
-          cwd: ctx.dir,
+      session =
+        TaskFixtures.start_session(ctx, provider,
           state_dir: Path.join(ctx.dir, "personal"),
           store: JSONL.new(Path.join(ctx.dir, "collected-sessions"))
         )
@@ -191,19 +161,22 @@ defmodule Lemieux.CLITasksTest do
       {:ok, manager} = Lemieux.CLI.Watches.resolve(%{supervisor: ctx.runtime, session_id: id})
 
       Sync.state(manager, fn state ->
-        Enum.all?(state.records, fn {_id, record} -> record.value["status"] == "completed" end)
+        match?([%{value: %{"status" => "completed"}}], Map.values(state.records))
       end)
 
       [watch] = Watches.list(manager)
+      watch_id = watch["id"]
       send(blocked, {:collect, watch, task})
       assert_receive {:lemieux, ^id, {:finished, :stop}}
 
       Sync.state(manager, fn state ->
-        Enum.all?(state.records, fn {_id, record} -> record.value["delivery"] == "delivered" end)
+        match?(%{^watch_id => %{value: %{"delivery" => "delivered"}}}, state.records)
       end)
 
       assert length(Scripted.requests(provider)) == 3
-      assert Enum.all?(Watches.list(manager), &(&1["continuation"] == "already_delivered"))
+
+      assert {:ok, %{"delivery" => "delivered", "continuation" => "already_delivered"}} =
+               Watches.get(manager, watch_id)
 
       refute Enum.any?(Session.snapshot(session).entries, fn entry ->
                entry.type == :extension_state and
@@ -225,7 +198,7 @@ defmodule Lemieux.CLITasksTest do
     assert {:error, :not_an_agent} = Tasks.steer(ctx.session, row.id, "more")
     assert row.follow_up?
     assert row.label == "printf READY; sleep 60"
-    assert is_binary(row.name)
+    assert row.name == Shorthand.of(row.task_id)
     {:ok, manager} = Lemieux.CLI.Watches.resolve(%{supervisor: ctx.runtime, session_id: ctx.id})
 
     assert {:ok, canonical} =
@@ -278,26 +251,15 @@ defmodule Lemieux.CLITasksTest do
     assert :ok = Tasks.action(ctx.session, row.id, :cancel)
   end
 
+  @tag :custom_session
   test "disabling monitoring retains native process inspection and cancellation", ctx do
     config = Path.join(ctx.dir, "disabled-watches.json")
     File.write!(config, JSON.encode!(%{"watches" => false}))
 
-    {:ok, options} =
-      Options.parse([
-        "--config",
-        config,
-        "--bare",
-        "--no-delegate",
-        "--permission-mode",
-        "full_auto",
-        "--no-sandbox"
-      ])
+    provider = TaskFixtures.command_provider("Working in the background.")
 
-    {:ok, session} =
-      Runtime.start_session(options,
-        supervisor: ctx.runtime,
-        provider: ctx.provider,
-        cwd: ctx.dir,
+    session =
+      TaskFixtures.start_session(%{ctx | options: TaskFixtures.options(config)}, provider,
         store: JSONL.new(Path.join(ctx.dir, "disabled-sessions"))
       )
 
@@ -312,7 +274,7 @@ defmodule Lemieux.CLITasksTest do
     assert :ok = Tasks.action(session, row.id, :clear)
     assert {:error, :monitoring_unavailable} = Tasks.action(session, row.id, :watch)
     assert {:error, :monitoring_unavailable} = Tasks.add(session, "github", %{}, false)
-    assert length(Scripted.requests(ctx.provider)) == 2
+    assert length(Scripted.requests(provider)) == 2
   end
 
   test "volatile managers end with their session and do not appear as sessions", ctx do

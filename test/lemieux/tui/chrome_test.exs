@@ -11,16 +11,19 @@ defmodule Lemieux.TUI.ChromeTest do
   import Lemieux.TUI.TestSupport,
     only: [fake_session: 1, snapshot: 1, snapshot: 2, type: 2, suggestions: 1]
 
+  defp long_model(clock) do
+    TUI.new(
+      id: "01SESSION",
+      model: "test:" <> String.duplicate("long-model-", 12),
+      test_mode: {80, 24},
+      clock: fn -> :atomics.get(clock, 1) end
+    )
+  end
+
   test "overflow gets a quarter-second clock independent of cursor blinking and stops when it fits" do
     clock = :atomics.new(1, [])
 
-    state =
-      TUI.new(
-        id: "01SESSION",
-        model: "test:" <> String.duplicate("long-model-", 12),
-        test_mode: {80, 24},
-        clock: fn -> :atomics.get(clock, 1) end
-      )
+    state = long_model(clock)
 
     assert {:noreply, state} = TUI.handle_event(%Resize{width: 80, height: 24}, state)
     assert %{timer: timer, token: token} = Map.get(state.terminal, :chrome_timer)
@@ -49,7 +52,7 @@ defmodule Lemieux.TUI.ChromeTest do
     assert Responsive.scroll("中🙂abc", 3, 2) == "🙂a"
     assert Responsive.scroll("中🙂abc", 3, 3) == " ab"
 
-    for width <- 0..8, frame <- 0..30 do
+    for width <- 0..8, frame <- 0..40 do
       text = Responsive.scroll("中🙂long source", width, frame)
       assert Width.of(text) <= width
       assert String.valid?(text)
@@ -101,13 +104,7 @@ defmodule Lemieux.TUI.ChromeTest do
     clock = :atomics.new(1, [])
     :atomics.put(clock, 1, 1_000)
 
-    state =
-      TUI.new(
-        id: "01SESSION",
-        model: "test:" <> String.duplicate("long-model-", 12),
-        test_mode: {80, 24},
-        clock: fn -> :atomics.get(clock, 1) end
-      )
+    state = long_model(clock)
 
     initial = header(state)
     :atomics.put(clock, 1, 7_000)
@@ -138,7 +135,7 @@ defmodule Lemieux.TUI.ChromeTest do
     for width <- [8, 35, 80], frame <- [0, 2_000] do
       title = header(%{state | clock: fn -> frame end}, width)
       assert %ExRatatui.Text.Line{} = title
-      assert Enum.any?(title.spans, &(&1.content =~ "FAST" and &1.style.fg == :red)) or width < 6
+      assert Enum.any?(title.spans, &(&1.content =~ "FAST" and &1.style.fg == :red))
       assert Width.of(Enum.map_join(title.spans, & &1.content)) <= max(width - 2, 0)
     end
 
@@ -158,12 +155,16 @@ defmodule Lemieux.TUI.ChromeTest do
     screen = CellSession.new(40, 24)
     on_exit(fn -> CellSession.close(screen) end)
 
-    for frame <- 0..(cycle - 1) do
-      timed = %{state | clock: fn -> frame * 250 end}
-      :ok = CellSession.draw(screen, TUI.render(timed, %Frame{width: 40, height: 24}))
-      cells = CellSession.take_cells(screen).cells
-      assert %{col: 33} = Enum.find(cells, &(&1.row == 0 and &1.symbol == "F"))
-    end
+    headers =
+      for frame <- 0..(cycle - 1) do
+        timed = %{state | clock: fn -> frame * 250 end}
+        :ok = CellSession.draw(screen, TUI.render(timed, %Frame{width: 40, height: 24}))
+        cells = CellSession.take_cells(screen).cells
+        assert %{col: 33} = Enum.find(cells, &(&1.row == 0 and &1.symbol == "F"))
+        for cell <- cells, cell.row == 0 and cell.col < 33, into: "", do: cell.symbol
+      end
+
+    assert length(Enum.uniq(headers)) > 1
   end
 
   test "fast badge joins fitting metadata with one space and disappears cleanly" do

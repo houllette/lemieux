@@ -7,7 +7,6 @@ defmodule Lemieux.TUI.CompletionTest do
   alias ExRatatui.Event.Mouse
   alias ExRatatui.Frame
   alias ExRatatui.Widgets.Block.Title, as: BlockTitle
-  alias ExRatatui.Widgets.List
   alias ExRatatui.Widgets.Tabs
   alias Lemieux.CLI.SessionIndex
   alias Lemieux.Conversation.Command.Builtin
@@ -63,9 +62,7 @@ defmodule Lemieux.TUI.CompletionTest do
       assert names == Enum.sort(names)
       assert "/audit" in names
       assert "/zamboni" in names
-
-      assert Enum.find_index(names, &(&1 == "/audit")) <
-               Enum.find_index(names, &(&1 == "/cancel"))
+      assert "/cancel" in names
     end
 
     # A machine with skill packs installed for another agent showed dozens of
@@ -200,23 +197,18 @@ defmodule Lemieux.TUI.CompletionTest do
     # The regression this is here for: seven visible rows against seventeen
     # commands put `/elixir` below a fold with nothing on screen admitting
     # there was one, and it read as the command having been removed.
-    test "every command is reachable and the menu says when it scrolls" do
+    test "Elixir appears above the fold and the menu signals more commands below" do
       state = tui(commands: Builtin.elixir()) |> type("/")
-      items = suggestions(state).items
+      menu = suggestions(state)
+      items = menu.items
       rect = suggestion_rect(state)
 
       elixir = Enum.find_index(items, &String.starts_with?(&1, "/elixir"))
       assert elixir, "/elixir is missing from the completion list"
       assert elixir < rect.height - 2, "/elixir is below the visible fold"
 
-      titles =
-        Enum.map_join(state |> TUI.render(@frame), " ", fn
-          {%List{block: block}, _rect} -> block.title
-          _other -> ""
-        end)
-
-      assert Regex.match?(~r/completions 1\/\d+/, titles)
-      assert [%BlockTitle{content: content, position: :bottom}] = suggestions(state).block.titles
+      assert menu.block.title =~ ~r/completions 1\/\d+/
+      assert [%BlockTitle{content: content, position: :bottom}] = menu.block.titles
       assert content =~ "more options below"
     end
 
@@ -271,11 +263,11 @@ defmodule Lemieux.TUI.CompletionTest do
     test "a command the session's profile can never run is not offered" do
       state = tui(elixir_decision: {:deny, :default_off_shared}, commands: Builtin.elixir())
 
-      refute Enum.any?(suggestions(state |> type("/")).items, &String.starts_with?(&1, "/elixir"))
-
-      # And nothing else claims it either: `/el` matched only `/elixir`, so
-      # with it gone the menu has nothing to show rather than a stale row.
-      assert suggestions(state |> type("/el")) == nil
+      state = type(state, "/")
+      refute Enum.any?(suggestions(state).items, &String.starts_with?(&1, "/elixir"))
+      narrowed = type(state, "el")
+      assert typed(narrowed) == "/el"
+      assert suggestions(narrowed) == nil
     end
 
     test "it is still offered when the profile allows the tool" do
@@ -320,10 +312,12 @@ defmodule Lemieux.TUI.CompletionTest do
           :allow
       end
 
-      help = tui(command_policy: policy) |> type("/help") |> press("enter")
-      refute screen(help) =~ "/mcp"
+      help = command(tui(command_policy: policy), "/help")
+      lines = for {:lmx, text} <- help.lines, do: text
+      assert Enum.any?(lines, &(&1 =~ "/model"))
+      refute Enum.any?(lines, &(&1 =~ "/mcp"))
 
-      denied = help |> type("/mcp add mcp.json") |> press("enter")
+      denied = help |> command("/mcp add mcp.json")
 
       refute_received {:command_policy, {:mcp_add, _path}}
       assert screen(denied) =~ "MCP is disabled by this host"
@@ -337,15 +331,22 @@ defmodule Lemieux.TUI.CompletionTest do
         _action -> :allow
       end
 
+      # Eval.attach/2 asks the session for its delegation context before
+      # contacting a node. Inspect only this stand-in's incoming messages.
+      trace = :trace.session_create(__MODULE__, self(), [])
+      on_exit(fn -> :trace.session_destroy(trace) end)
+      1 = :trace.process(trace, session, true, [:receive])
+
       denied =
         tui(session: session, command_policy: policy, commands: Builtin.elixir())
-        |> type("/attach myapp")
-        |> press("enter")
+        |> command("/attach myapp")
 
       assert screen(denied) =~ "attach is disabled by this host"
-      refute_receive {:attach, "myapp"}
+      ref = :trace.delivered(trace, session)
+      assert_receive {:trace_delivered, ^session, ^ref}
+      refute_received {:trace, ^session, :receive, {:"$gen_call", _, :delegation_context}}
 
-      _elixir = denied |> type("/elixir") |> press("enter")
+      _elixir = denied |> command("/elixir")
       assert_receive {:set_tools, ["elixir", "ask_user"]}
     end
 
@@ -365,9 +366,11 @@ defmodule Lemieux.TUI.CompletionTest do
     test "up and down move the selection and tab completes without submitting" do
       state = tui() |> type("/co")
       assert suggestions(state).selected == 0
-      assert state |> press("down") |> suggestions() |> Map.fetch!(:selected) == 1
+      moved = press(state, "down")
+      assert suggestions(moved).selected == 1
+      assert suggestions(press(moved, "up")).selected == 0
 
-      completed = state |> press("down") |> press("tab")
+      completed = press(moved, "tab")
       assert typed(completed) == "/compact"
       assert caret(completed) == {0, 8}
       assert suggestions(completed) == nil
@@ -409,7 +412,7 @@ defmodule Lemieux.TUI.CompletionTest do
     end
 
     test "resume completions use recent-session labels and exclude the current session" do
-      current = %SessionIndex{id: "01SESSION", model: "test:model", preview: "current"}
+      current = %SessionIndex{id: "01SESSION", model: "test:model", preview: "fix current"}
       older = %SessionIndex{id: "02OLDER", model: "openai:gpt-5", preview: "fix tests"}
       state = tui(sessions: [current, older]) |> type("/resume fix")
 
@@ -421,7 +424,7 @@ defmodule Lemieux.TUI.CompletionTest do
     end
 
     test "Enter runs a highlighted leaf command and opens commands that take arguments" do
-      leaf = tui() |> type("/hel") |> press("enter")
+      leaf = tui() |> command("/hel")
 
       assert typed(leaf) == ""
       assert hd(leaf.history.entries) == "/help"
@@ -466,10 +469,12 @@ defmodule Lemieux.TUI.CompletionTest do
       session = fake_session(snapshot("01SESSION"), refresh: {:ok, 0})
       state = tui(session: session, cwd: File.cwd!(), clock: fn -> 0 end)
 
-      type(state, "@mix.e")
-
+      state = type(state, "@")
       assert_receive {:refreshed, ^session}
-      refute_received {:refreshed, ^session}
+      assert_receive {:refresh_result, :automatic, {:ok, 0}}
+      typed = type(%{state | clock: fn -> 1 end}, "mix.e")
+      assert typed.references.refreshed_at == 0
+      refute_receive {:refreshed, ^session}, 50
     end
 
     test "the debounce lets it happen again later" do
@@ -479,10 +484,11 @@ defmodule Lemieux.TUI.CompletionTest do
 
       state = type(state, "@")
       assert_receive {:refreshed, ^session}
-
+      assert_receive {:refresh_result, :automatic, {:ok, 0}}
       Process.put(:now, :timer.seconds(10))
       type(state, "x")
       assert_receive {:refreshed, ^session}
+      assert_receive {:refresh_result, :automatic, {:ok, 0}}
     end
 
     # Nobody asked for it, so "every attached file is current" would be a line
@@ -500,9 +506,9 @@ defmodule Lemieux.TUI.CompletionTest do
       session = fake_session(snapshot("01SESSION"))
       busy = %{Lemieux.Conversation.new() | busy?: true}
 
-      type(tui(session: session, cwd: File.cwd!(), conversation: busy), "@")
-
-      refute_received {:refreshed, ^session}
+      state = type(tui(session: session, cwd: File.cwd!(), conversation: busy), "@")
+      assert state.references.refreshed_at == nil
+      refute_receive {:refreshed, ^session}, 50
     end
   end
 

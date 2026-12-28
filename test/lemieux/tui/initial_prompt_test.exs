@@ -64,10 +64,8 @@ defmodule Lemieux.TUI.InitialPromptTest do
   # The first of the two the session reported, which is the one it was
   # asked for first: both come from the one stand-in process, in order.
   defp first_of(a, b) do
-    receive do
-      {^a, _value} = message -> message
-      {^b, _value} = message -> message
-    end
+    assert_receive {kind, value} when kind in [a, b]
+    {kind, value}
   end
 
   test "is staged while the session starts, and sent, echoed, once it is up" do
@@ -83,9 +81,7 @@ defmodule Lemieux.TUI.InitialPromptTest do
     assert state.history.queued == []
     assert ready.id == "02FIRSTPROMPT"
     assert ready.references.home == "/host/home"
-    # The Go Habs Go banner is still playing out over the ready screen
-    # (`Lemieux.TUI.Lifecycle.start_habs/1`); the echo is underneath it.
-    assert screen(%{state | overlay: nil}) =~ "fix the failing test"
+    assert screen(state) =~ "fix the failing test"
     assert "fix the failing test" in state.history.entries
   end
 

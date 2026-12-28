@@ -1,6 +1,6 @@
 defmodule Lemieux.TUI.DrawingTest do
   use ExUnit.Case, async: true
-  alias Lemieux.Extensions.A2UI, as: Catalog
+  import Lemieux.TUI.TestSupport, only: [a2ui_source: 2]
   alias Lemieux.Extensions.A2UI.{DiagramPreview, Document}
   alias Lemieux.TUI
   alias Lemieux.TUI.{Blocks, Clipboard, Effects, RichText, Selection, Theme, Transcript, Turn}
@@ -133,15 +133,16 @@ defmodule Lemieux.TUI.DrawingTest do
     displayed = text(Enum.reverse(live.lines))
     assert displayed == text(Blocks.rows(answer, Theme.mono()))
 
-    for label <- ["Request", "Do work", "Database", "Example app", "Idle", "places"],
-        do: assert(displayed =~ label)
-
-    refute displayed =~ "Drawing unavailable"
-    refute displayed =~ "updateComponents"
     copy = Clipboard.presentation(answer, 100, Theme.mono())
     assert copy =~ "─"
-    assert copy =~ "Database"
-    refute copy =~ "updateComponents"
+
+    for output <- [displayed, copy] do
+      for label <- ["Request", "Worker", "Do work", "Database", "Example app", "Idle", "places"],
+          do: assert(output =~ label)
+
+      refute output =~ "Drawing unavailable"
+      refute output =~ "updateComponents"
+    end
   end
 
   defp gallery(nodes) do
@@ -152,16 +153,6 @@ defmodule Lemieux.TUI.DrawingTest do
       "children" => Enum.map(nodes, & &1["id"])
     }
 
-    [
-      %{
-        "version" => "v0.9.1",
-        "createSurface" => %{"surfaceId" => "gallery", "catalogId" => Catalog.catalog_id()}
-      },
-      %{
-        "version" => "v0.9.1",
-        "updateComponents" => %{"surfaceId" => "gallery", "components" => [root | nodes]}
-      }
-    ]
-    |> Enum.map_join("\n", &JSON.encode!/1)
+    a2ui_source("gallery", [root | nodes])
   end
 end

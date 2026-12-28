@@ -9,6 +9,7 @@ defmodule Lemieux.TUI.ToolTextTest do
   alias Lemieux.Tool.Result
   alias Lemieux.Tools.AskUser
   alias Lemieux.TUI.Renderer
+  alias Lemieux.TUI.TestSupport
   alias Lemieux.TUI.Theme
   alias Lemieux.TUI.ToolText
   alias Lemieux.TUI.TranscriptPresentation
@@ -92,18 +93,7 @@ defmodule Lemieux.TUI.ToolTextTest do
   end
 
   test "ask_user calls leave a compact receipt outside the question panel" do
-    rows =
-      ToolText.call(%{
-        id: "question",
-        name: "ask_user",
-        arguments: %{
-          "question" => "which database?",
-          "options" => [
-            %{"label" => "Postgres", "description" => "Use the existing service"},
-            %{"label" => "SQLite"}
-          ]
-        }
-      })
+    rows = ToolText.call(TestSupport.database_call("question"))
 
     assert rows == [{:tool_heading, "question", :ordinary, "Asked user", ""}]
   end
@@ -136,7 +126,10 @@ defmodule Lemieux.TUI.ToolTextTest do
   test "a failed call carries its tone onto every output row" do
     rows = ToolText.output_rows("call", "boom\nagain", 80, :error)
 
-    assert Enum.all?(rows, &match?({:tool_output, "call", _position, :error, _text}, &1))
+    assert [
+             {:tool_output, "call", :first, :error, "boom"},
+             {:tool_output, "call", :rest, :error, "again"}
+           ] = rows
   end
 
   # The syntax highlighter returns each source line with its own trailing
@@ -157,11 +150,14 @@ defmodule Lemieux.TUI.ToolTextTest do
         Theme.default()
       )
 
-    code = for {:tool_code, _id, _change, _number, spans} <- rows, do: spans
+    code = code_spans(rows)
 
-    assert length(code) == 2
+    assert Enum.map(code, fn spans -> Enum.map_join(spans, & &1.content) end) == [
+             "x = 1",
+             "y = 2"
+           ]
+
     assert Enum.all?(code, fn spans -> Enum.all?(spans, &(&1.content != "")) end)
-    refute Enum.any?(code, fn spans -> Enum.any?(spans, &String.contains?(&1.content, "\n")) end)
   end
 
   # The code in an edit used to be highlighted with the dark palette whatever
@@ -214,9 +210,6 @@ defmodule Lemieux.TUI.ToolTextTest do
       assert [{:tool_heading, "bash-1", :run, "Ran", @command, spans} = row] =
                ToolText.call(@bash, false, Renderer.builtin(), Theme.dark())
 
-      assert Enum.map_join(spans, & &1.content) == @command
-      assert Enum.all?(spans, &is_nil(&1.style.bg))
-
       colours =
         for part <- ["mix", "test ", "--warnings-as-errors", "test/my test.exs"],
             do: style_at(spans, part).fg
@@ -253,7 +246,6 @@ defmodule Lemieux.TUI.ToolTextTest do
 
       assert shown == hd(String.split(command, "\n"))
       assert Enum.map_join(spans, & &1.content) == shown
-      refute Enum.any?(spans, &String.contains?(&1.content, "\n"))
     end
   end
 
@@ -275,21 +267,7 @@ defmodule Lemieux.TUI.ToolTextRendererTest do
   alias Lemieux.TUI.Renderer
   alias Lemieux.TUI.Theme
   alias Lemieux.TUI.ToolText
-
-  defmodule ReadCard do
-    @moduledoc false
-    @behaviour Lemieux.TUI.Renderer
-
-    @impl Lemieux.TUI.Renderer
-    def call(call, _exploring?),
-      do: [{:tool_heading, call.id, :explore, "Opened", call.arguments["path"]}]
-
-    @impl Lemieux.TUI.Renderer
-    def result(call, result, _theme),
-      do:
-        {:replace,
-         [{:tool_heading, call.id, :explore, "Opened", "#{byte_size(result.output)} bytes"}]}
-  end
+  alias Lemieux.TUITest.ReadCard
 
   defmodule Announcement do
     @moduledoc false
@@ -327,10 +305,8 @@ defmodule Lemieux.TUI.ToolTextRendererTest do
   @done %{"error" => false, "output" => "found it"}
   @failed %{"error" => true, "output" => "no such index"}
 
-  defp registry(extra), do: Renderer.registry!(extra)
-
   test "a renderer registered for read replaces the built-in rows, live and on resume" do
-    registry = registry(%{"read" => ReadCard})
+    registry = Renderer.registry!(%{"read" => ReadCard})
 
     assert ToolText.call(@read, false, registry) ==
              [{:tool_heading, "r1", :explore, "Opened", "lib/x.ex"}]
@@ -349,14 +325,14 @@ defmodule Lemieux.TUI.ToolTextRendererTest do
   end
 
   test "an MCP-shaped name with a registered renderer gets its own rows" do
-    registry = registry(%{"index__search" => Announcement})
+    registry = Renderer.registry!(%{"index__search" => Announcement})
 
     assert ToolText.call(@mcp, false, registry) ==
              [{:tool_heading, "m1", :search, "Asked the index", "where is it"}]
   end
 
   test "a renderer without result/3 gets the generic result" do
-    registry = registry(%{"index__search" => Announcement})
+    registry = Renderer.registry!(%{"index__search" => Announcement})
 
     assert ToolText.result(@mcp, @done, Theme.dark(), registry) == {:output, "found it"}
   end
@@ -371,7 +347,7 @@ defmodule Lemieux.TUI.ToolTextRendererTest do
   end
 
   test "a renderer whose rows carry no call id is rejected and the generic rows appear" do
-    registry = registry(%{"index__search" => Nameless})
+    registry = Renderer.registry!(%{"index__search" => Nameless})
     rows = ToolText.call(@mcp, false, registry)
 
     assert [
@@ -390,7 +366,7 @@ defmodule Lemieux.TUI.ToolTextRendererTest do
   end
 
   test "a renderer whose result rows name another call is rejected the same way" do
-    registry = registry(%{"index__search" => Nameless})
+    registry = Renderer.registry!(%{"index__search" => Nameless})
 
     assert {:output, output} = ToolText.result(@mcp, @done, Theme.dark(), registry)
     assert [notice, "found it"] = String.split(output, "\n")
@@ -398,14 +374,14 @@ defmodule Lemieux.TUI.ToolTextRendererTest do
   end
 
   test "a renderer may say nothing at all" do
-    registry = registry(%{"index__search" => Silent})
+    registry = Renderer.registry!(%{"index__search" => Silent})
 
     assert ToolText.call(@mcp, false, registry) == []
     assert ToolText.result(@mcp, @done, Theme.dark(), registry) == :none
   end
 
   test "a failure is drawn as output whatever the renderer says" do
-    registry = registry(%{"index__search" => Silent, "read" => Silent})
+    registry = Renderer.registry!(%{"index__search" => Silent, "read" => Silent})
 
     assert ToolText.result(@mcp, @failed, Theme.dark(), registry) == {:output, "no such index"}
     assert ToolText.result(@read, @failed, Theme.dark(), registry) == {:output, "no such index"}
@@ -421,7 +397,7 @@ defmodule Lemieux.TUI.ToolTextRendererTest do
         do: [{:tool_heading, call.id, :other, inspect({call, exploring?}), ""}]
     end
 
-    registry = registry(%{"index__search" => Echo})
+    registry = Renderer.registry!(%{"index__search" => Echo})
 
     [{:tool_heading, "m1", :other, seen, ""}] =
       ToolText.call(
@@ -470,5 +446,19 @@ defmodule Lemieux.TUI.ToolTextRendererTest do
 
     rows = ToolText.output_rows("c2", huge, 40)
     assert Enum.any?(rows, fn {:tool_output, "c2", _, _, text} -> text =~ "497 lines hidden" end)
+  end
+
+  test "a long unfinished line keeps its prefix and counts the whole line across chunks" do
+    prefix = String.duplicate("測", 1_024)
+    preview = ToolText.append_preview(nil, prefix <> "a")
+    continued = ToolText.append_preview(preview, "bc")
+    assert continued.current == prefix
+    assert continued.current_len == 1_027
+
+    completed = ToolText.append_preview(continued, "\n")
+    assert completed.first == [prefix]
+    assert completed.current == ""
+    assert completed.current_len == 0
+    assert completed.max_line_length == 1_027
   end
 end

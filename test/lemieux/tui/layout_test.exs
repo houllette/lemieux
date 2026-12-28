@@ -1,38 +1,3 @@
-# Two layouts a host might write: one that turns the screen upside down, and
-# one that gets the geometry wrong.
-defmodule Lemieux.TUI.LayoutTest.InputOnTop do
-  @moduledoc false
-  @behaviour Lemieux.TUI.Layout
-
-  alias ExRatatui.Layout.Rect
-
-  @impl Lemieux.TUI.Layout
-  def panes(%{width: width, height: height}, %{input: input, status: status}) do
-    %{
-      input: %Rect{x: 0, y: 0, width: width, height: input},
-      status: %Rect{x: 0, y: input, width: width, height: status},
-      transcript: %Rect{x: 0, y: input + status, width: width, height: height - input - status}
-    }
-  end
-end
-
-defmodule Lemieux.TUI.LayoutTest.Overlapping do
-  @moduledoc false
-  @behaviour Lemieux.TUI.Layout
-
-  alias ExRatatui.Layout.Rect
-
-  # The transcript is given the whole frame, so it sits under the other two.
-  @impl Lemieux.TUI.Layout
-  def panes(%{width: width, height: height}, %{input: input, status: status}) do
-    %{
-      transcript: %Rect{x: 0, y: 0, width: width, height: height},
-      status: %Rect{x: 0, y: height - input - status, width: width, height: status},
-      input: %Rect{x: 0, y: height - input, width: width, height: input}
-    }
-  end
-end
-
 defmodule Lemieux.TUI.LayoutTest do
   @moduledoc """
   The pane arithmetic on its own: what the shipped arrangement is, what a
@@ -43,8 +8,8 @@ defmodule Lemieux.TUI.LayoutTest do
 
   alias ExRatatui.Layout.Rect
   alias Lemieux.TUI.Layout
-  alias Lemieux.TUI.LayoutTest.InputOnTop
-  alias Lemieux.TUI.LayoutTest.Overlapping
+  alias Lemieux.TUITest.Overlapping
+  alias Lemieux.TUITest.UpsideDown
 
   @frame %{width: 80, height: 24}
   @needs %{input: 3, status: 1}
@@ -97,7 +62,7 @@ defmodule Lemieux.TUI.LayoutTest do
     end
 
     test "a host's arrangement that keeps the rules is drawn as it is" do
-      assert {:ok, panes} = Layout.arrange(InputOnTop, @frame, @needs)
+      assert {:ok, panes} = Layout.arrange(UpsideDown, @frame, @needs)
 
       assert panes.input.y == 0
       assert panes.status.y == 3
@@ -123,7 +88,7 @@ defmodule Lemieux.TUI.LayoutTest do
       assert reason =~ "input"
       assert reason =~ "outside"
 
-      wide = %{shipped() | status: %Rect{x: 1, y: 20, width: 80, height: 1}}
+      wide = %{shipped() | status: %Rect{x: 1, y: 23, width: 80, height: 1}}
       assert {:error, _reason} = Layout.check(wide, @frame)
 
       negative = %{shipped() | transcript: %Rect{x: -1, y: 0, width: 80, height: 20}}

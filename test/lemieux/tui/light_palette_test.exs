@@ -19,35 +19,12 @@ defmodule Lemieux.TUI.LightPaletteTest do
   @frame %Frame{width: 80, height: 24}
   @white {255, 255, 255}
 
-  defp batch do
-    %{
-      call_id: "ask-2",
-      ask_user: true,
-      questionnaire: true,
-      question: "Which database?",
-      options: [],
-      questions: [
-        %{
-          question_id: "database",
-          question: "Which database?",
-          options: [%{id: "pg", label: "Postgres"}, %{id: "sqlite", label: "SQLite"}],
-          multiple: false
-        },
-        %{
-          question_id: "region",
-          question: "Which region?",
-          options: [%{id: "east", label: "East"}, %{id: "west", label: "West"}],
-          multiple: false
-        }
-      ]
-    }
-  end
-
   defp asked(fields),
     do: [session: fake_session(snapshot("01SESSION"))] |> Keyword.merge(fields) |> tui()
 
   # Both questions answered with their first option, and the review showing.
-  defp review(state), do: state |> info({:question, batch()}) |> press("enter") |> press("enter")
+  defp review(state),
+    do: state |> info({:question, questionnaire()}) |> press("enter") |> press("enter")
 
   defp span(state, content) do
     state
@@ -86,7 +63,7 @@ defmodule Lemieux.TUI.LightPaletteTest do
     test "draws a note under its option the same way" do
       note =
         asked(theme: "light")
-        |> info({:question, batch()})
+        |> info({:question, questionnaire()})
         |> press("n")
         |> type("Keep the existing service")
         |> press("enter")

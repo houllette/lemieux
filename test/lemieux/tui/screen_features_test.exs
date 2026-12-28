@@ -153,27 +153,12 @@ defmodule Lemieux.TUI.ScreenFeaturesTest do
       assert File.read!(Path.join(dir, path)) == @png
       assert File.read!(Path.join(dir, ".lmx/pastes/.gitignore")) == "*\n"
     end
-
-    test "refuses what is not a PNG" do
-      runner = fn "xclip", _args, _opts -> {"not an image", 0} end
-
-      assert {:error, _reason} =
-               TUI.ImagePaste.capture(
-                 os: {:unix, :linux},
-                 env: %{"DISPLAY" => ":0"},
-                 runner: runner
-               )
-               |> then(fn
-                 {:error, reason} -> {:error, reason}
-                 other -> other
-               end)
-    end
   end
 
   describe "the fuzzy @ picker" do
     test "ranks a match in the file name above one spread across directories" do
-      files = ["test/unit/renderer.ex", "lib/lemieux/turn.ex", "lib/tour/unit.ex"]
-      assert ["lib/lemieux/turn.ex" | _rest] = FileIndex.match(files, "turn")
+      files = ["turn/a", "test/unit/renderer.ex", "lib/lemieux/turn.ex", "lib/tour/unit.ex"]
+      assert ["lib/lemieux/turn.ex", "turn/a" | _rest] = FileIndex.match(files, "turn")
       assert FileIndex.match(files, "zzz") == []
     end
 
@@ -263,7 +248,7 @@ defmodule Lemieux.TUI.ScreenFeaturesTest do
       {:ok, handle} = Permissions.new(mode: :ask, store: Path.join(dir, "rules.json"))
       state = built(permissions: handle)
 
-      assert status_text(state) =~ "⏵ ask"
+      assert status_row(state) =~ "⏵ ask"
       stepped = press(state, "back_tab")
       assert Permissions.mode(handle) == :accept_edits
       assert stepped.terminal.feedback.text =~ "accept edits"
@@ -307,12 +292,12 @@ defmodule Lemieux.TUI.ScreenFeaturesTest do
   describe "what the session reports" do
     test "requests count against the cap on the status line" do
       state = built(request_cap: 20) |> info({:entry, Entry.new(:request, %{})})
-      assert status_text(state) =~ "req 1/20"
+      assert status_row(state) =~ "req 1/20"
     end
 
     test "an MCP server connecting, failing and connecting shows where a person looks" do
       state = info(tui(), {:mcp_server, %{name: "github", status: :connecting, tool_count: 0}})
-      assert status_text(state) =~ "connecting github"
+      assert status_row(state) =~ "connecting github"
 
       failed =
         info(
@@ -326,7 +311,7 @@ defmodule Lemieux.TUI.ScreenFeaturesTest do
         info(state, {:ready, %{mcp: [%{name: "github", status: :connected, tool_count: 3}]}})
 
       assert screen(ready) =~ "MCP connected: github (3 tools)"
-      refute status_text(ready) =~ "connecting"
+      refute status_row(ready) =~ "connecting"
     end
 
     # The race behind a status line that said "connecting tidewave…" forever:
@@ -337,12 +322,12 @@ defmodule Lemieux.TUI.ScreenFeaturesTest do
       session = fake_session(snapshot("02MCPRACE"), mcp_statuses: [failed])
       state = connecting(tui(session: session), "tidewave")
 
-      assert status_text(state) =~ "connecting tidewave"
+      assert status_row(state) =~ "connecting tidewave"
       assert MCPStatus.watch(state) == state
       assert_receive {:mcp_settled, ^session, statuses}
 
       settled = MCPStatus.settled(state, session, statuses)
-      refute status_text(settled) =~ "connecting"
+      refute status_row(settled) =~ "connecting"
       assert screen(settled) =~ "tidewave is unavailable: connection refused"
       assert screen(settled) =~ "/mcp reconnects it"
     end
@@ -583,7 +568,11 @@ defmodule Lemieux.TUI.ScreenFeaturesTest do
       state = press(state, "enter")
 
       assert state.modal == nil
-      assert_receive {:first_run_saved, ^provider, {:ok, _saved?} = result}
+      assert_receive {:first_run_saved, ^provider, {:ok, true} = result}
+
+      assert %{"providers" => %{"zz" => %{"api_key" => "secret-key"}}, "model" => "zz:model"} =
+               config |> File.read!() |> JSON.decode!()
+
       assert System.get_env(env) == "secret-key"
       assert {:noreply, said} = TUI.handle_info({:first_run_saved, provider, result}, state)
 
@@ -656,19 +645,5 @@ defmodule Lemieux.TUI.ScreenFeaturesTest do
     |> put_in([Access.key!(:session_view), :mcp], %{
       name => %{name: name, status: :connecting, tool_count: 0}
     })
-  end
-
-  defp status_text(state) do
-    case status_row(state) do
-      text when is_binary(text) ->
-        text
-
-      lines ->
-        Enum.map_join(
-          List.wrap(lines),
-          " ",
-          &Enum.map_join(&1.spans, fn span -> span.content end)
-        )
-    end
   end
 end

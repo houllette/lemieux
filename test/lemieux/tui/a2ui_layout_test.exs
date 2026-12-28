@@ -1,25 +1,14 @@
 defmodule Lemieux.TUI.A2UILayoutTest do
   use ExUnit.Case, async: true
 
-  alias ExRatatui.CellSession
+  import Lemieux.TUI.TestSupport, only: [a2ui_source: 2, widget_cells: 2]
+
+  alias ExRatatui.Frame
   alias ExRatatui.Layout.Rect
   alias ExRatatui.Widgets.Paragraph
-  alias Lemieux.Extensions.A2UI, as: Catalog
   alias Lemieux.TUI.{A2UI, Blocks, RichText, Theme, TranscriptPresentation, Width}
 
-  defp source(nodes) do
-    [
-      %{
-        "version" => "v0.9.1",
-        "createSurface" => %{"surfaceId" => "layout", "catalogId" => Catalog.catalog_id()}
-      },
-      %{
-        "version" => "v0.9.1",
-        "updateComponents" => %{"surfaceId" => "layout", "components" => nodes}
-      }
-    ]
-    |> Enum.map_join("\n", &JSON.encode!/1)
-  end
+  defp source(nodes), do: a2ui_source("layout", nodes)
 
   defp node(id, type, options), do: Map.merge(%{"id" => id, "component" => type}, options)
 
@@ -127,16 +116,16 @@ defmodule Lemieux.TUI.A2UILayoutTest do
     for width <- [1, 12, 40, 80] do
       lines = render(nodes, width)
       assert Enum.all?(text(lines), &(Width.of(&1) <= width))
-      session = CellSession.new(width, max(length(lines), 1))
+      assert lines != []
+      frame = %Frame{width: width, height: length(lines)}
+      area = %Rect{x: 0, y: 0, width: width, height: frame.height}
+      cells = widget_cells([{%Paragraph{text: lines}, area}], frame)
 
-      assert :ok =
-               CellSession.draw(session, [
-                 {%Paragraph{text: lines},
-                  %Rect{x: 0, y: 0, width: width, height: max(length(lines), 1)}}
-               ])
-
-      assert CellSession.take_cells(session).width == width
-      assert :ok = CellSession.close(session)
+      if width >= 12 do
+        visible = Enum.map_join(cells, & &1.symbol)
+        assert visible =~ "測"
+        assert visible =~ "checks"
+      end
     end
   end
 
@@ -243,8 +232,23 @@ defmodule Lemieux.TUI.A2UILayoutTest do
       live = Blocks.rows(answer, theme)
       restored = TranscriptPresentation.lines([entry], %{theme: theme, renderers: %{}})
 
+      assert [{:model_ui, _}] = restored
+
       for width <- [12, 40, 80] do
-        assert RichText.lines(live, width, theme) == RichText.lines(restored, width, theme)
+        lines = RichText.lines(restored, width, theme)
+        assert RichText.lines(live, width, theme) == lines
+
+        assert Enum.any?(
+                 hd(lines).spans,
+                 &(&1.content == "Checks" and :bold in &1.style.modifiers)
+               )
+
+        rows = text(lines)
+        assert Enum.any?(rows, &(&1 =~ "unit"))
+        assert Enum.any?(rows, &(&1 =~ "docs"))
+
+        if width in [12, 80],
+          do: assert(Enum.any?(rows, &(&1 =~ "unit" and &1 =~ "docs")) == (width == 80))
       end
     end
   end

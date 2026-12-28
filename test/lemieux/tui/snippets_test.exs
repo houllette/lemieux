@@ -14,15 +14,8 @@ defmodule Lemieux.TUI.SnippetsTest do
   end
 
   test "a release copies the full block and a drag copies only its selected source" do
-    owner = self()
-
     state =
-      tui(
-        clipboard: fn text ->
-          send(owner, {:copied, text})
-          :ok
-        end
-      )
+      tui(clipboard: copying())
       |> sized()
       |> Transcript.say(:model, "before\n```text\n  hello\nworld\n```\nafter")
       |> Transcript.finish_line()
@@ -36,15 +29,8 @@ defmodule Lemieux.TUI.SnippetsTest do
   end
 
   test "an unfinished block copies only the source currently available" do
-    owner = self()
-
     state =
-      tui(
-        clipboard: fn text ->
-          send(owner, {:copied, text})
-          :ok
-        end
-      )
+      tui(clipboard: copying())
       |> sized()
       |> Transcript.say(:model, "```markdown\n# partial")
 
@@ -81,7 +67,6 @@ defmodule Lemieux.TUI.SnippetsTest do
     spans = [Span.new("hello", style: rgb_a), Span.new("world", style: rgb_b)]
 
     [line] = Snippets.render("helloworld", spans, 20, {:rgb, 1, 2, 3})
-    assert length(line.spans) == 2
     assert Enum.map(line.spans, & &1.content) == ["hello", "world"]
     assert length(line.copy.cells) == 10
 

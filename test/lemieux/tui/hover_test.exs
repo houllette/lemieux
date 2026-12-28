@@ -2,6 +2,7 @@ defmodule Lemieux.TUI.HoverTest do
   use ExUnit.Case, async: true
   import Lemieux.TUI.TestSupport
   alias ExRatatui.Event.Mouse
+  alias ExRatatui.Frame
   alias Lemieux.TUI
   alias Lemieux.TUI.Hover
   alias Lemieux.TUI.Pointer
@@ -17,9 +18,13 @@ defmodule Lemieux.TUI.HoverTest do
     TUI.handle_event(%Mouse{kind: "moved", x: x, y: y, modifiers: modifiers}, state)
   end
 
+  defp link_screen(transport) do
+    state = TUI.new(hover_pointer: true, test_mode: {80, 24}, transport: transport)
+    sized(%{state | lines: [{:model, "Visit [Google](https://google.com)"}]})
+  end
+
   test "an explicitly capable local host uses the native runtime option" do
-    state = TUI.new(hover_pointer: true, test_mode: {80, 24})
-    state = sized(%{state | lines: [{:model, "Visit [Google](https://google.com)"}]})
+    state = link_screen(:local)
     assert state.terminal.hover.enabled?
 
     assert {:noreply, over, opts} = move(state, 10, 1)
@@ -33,7 +38,7 @@ defmodule Lemieux.TUI.HoverTest do
   end
 
   test "enter, bursts, modifiers and leave only change pointer intents" do
-    state = enabled()
+    state = type(enabled(), "draft")
 
     assert {:noreply, over, render?: false, intents: [{:mouse_pointer, :pointer}]} =
              move(state, 10, 1)
@@ -41,7 +46,7 @@ defmodule Lemieux.TUI.HoverTest do
     assert over.lines == state.lines
     assert over.scroll == state.scroll
     assert over.selection == nil
-    assert typed(over) == typed(state)
+    assert typed(over) == "draft"
     assert {:noreply, same, render?: false} = move(over, 11, 1, ["ctrl"])
 
     assert {:noreply, left, render?: false, intents: [{:mouse_pointer, :restore}]} =
@@ -95,8 +100,10 @@ defmodule Lemieux.TUI.HoverTest do
 
     assert latest.scroll == 0
 
-    assert {:noreply, _resized, _opts} =
+    assert {:noreply, resized, intents: [{:mouse_pointer, :restore}]} =
              TUI.handle_event(%ExRatatui.Event.Resize{width: 40, height: 16}, over)
+
+    assert resized.terminal.hover.shape == :restore
   end
 
   test "drag selection restores a hand and never opens a target" do
@@ -115,9 +122,10 @@ defmodule Lemieux.TUI.HoverTest do
 
   test "unknown and remote transports keep motion inert even with opt-in" do
     for transport <- [:ssh, :session, :distributed, :distributed_server, :unknown] do
-      state = TUI.new(test_mode: {80, 24}, transport: transport, hover_pointer: true)
+      state = link_screen(transport)
       refute state.terminal.hover.enabled?
-      assert {:noreply, _same, render?: false} = move(state, 10, 1)
+      assert {:noreply, same, render?: false} = move(state, 10, 1)
+      assert same.terminal.hover == state.terminal.hover
     end
   end
 
@@ -252,13 +260,17 @@ defmodule Lemieux.TUI.HoverTest do
     GenServer.stop(runtime)
   end
 
-  defp native_runtime(opts) do
+  defp link_session do
     entry =
       Lemieux.Entry.new(:assistant, %{
         "content" => [%{"type" => "text", "text" => "Visit [Google](https://google.com)"}]
       })
 
-    session = fake_session(snapshot("01SESSION", [entry]))
+    fake_session(snapshot("01SESSION", [entry]))
+  end
+
+  defp native_runtime(opts) do
+    session = link_session()
 
     {:ok, runtime} =
       TUI.start_link(
@@ -290,12 +302,7 @@ defmodule Lemieux.TUI.HoverTest do
   test "the cell transport delivers deduplicated pointer and stopping intents through injected events" do
     owner = self()
 
-    entry =
-      Lemieux.Entry.new(:assistant, %{
-        "content" => [%{"type" => "text", "text" => "Visit [Google](https://google.com)"}]
-      })
-
-    session = fake_session(snapshot("01SESSION", [entry]))
+    session = link_session()
     canvas = ExRatatui.CellSession.new(80, 24)
 
     {:ok, runtime} =
@@ -314,12 +321,7 @@ defmodule Lemieux.TUI.HoverTest do
     state = :sys.get_state(runtime).user_state
     assert state.terminal.hover.enabled?
 
-    {x, y} =
-      Enum.find(for(y <- 0..23, x <- 0..79, do: {x, y}), fn {x, y} ->
-        match?({:link, _, _}, Pointer.target_at(state, %Mouse{x: x, y: y}))
-      end)
-
-    event = %Mouse{kind: "moved", x: x, y: y}
+    event = target_event(state, :link)
     :ok = ExRatatui.Runtime.inject_event(runtime, event)
     assert :sys.get_state(runtime).user_state.terminal.hover.shape == :pointer
     assert_receive {:intent, {:mouse_pointer, :pointer}}
@@ -344,43 +346,42 @@ defmodule Lemieux.TUI.HoverTest do
       |> press("page_up")
 
     assert state.scroll > 0
-    pane = Screen.transcript_pane(state)
-
-    snippet_cell =
-      Enum.find(for(y <- (pane.y + 1)..(pane.y + pane.height - 2), do: {pane.x + 2, y}), fn {x, y} ->
-        match?({:snippet, _, _}, Pointer.target_at(state, %Mouse{x: x, y: y}))
-      end)
-
-    non_code_cell =
-      Enum.find(for(y <- (pane.y + 1)..(pane.y + pane.height - 2), do: {pane.x + 2, y}), fn {x, y} ->
-        is_nil(Pointer.target_at(state, %Mouse{x: x, y: y}))
-      end)
-
-    assert {sx, sy} = snippet_cell
-    assert {nx, ny} = non_code_cell
+    [{transcript, pane} | _] = TUI.render(state, %Frame{width: 80, height: 24})
+    rows = Enum.map(transcript.text, fn row -> Enum.map_join(row.spans, & &1.content) end)
+    sx = pane.x + 2
+    sy = pane.y + 1 + Enum.find_index(rows, &(&1 =~ "IO.puts"))
+    nx = pane.x + 2
+    ny = pane.y + 1 + Enum.find_index(rows, &(&1 =~ "plain line"))
+    assert {:snippet, _, _} = Pointer.target_at(state, %Mouse{x: sx, y: sy})
+    assert Pointer.target_at(state, %Mouse{x: nx, y: ny}) == nil
 
     assert {:noreply, over, opts} = move(state, sx, sy)
     assert opts[:pointer] == :pointer
     assert over.terminal.hover.shape == :pointer
 
-    # Non-layout info messages preserve hover state without calling target_at/2.
+    # Store a plain location under a hand cursor. Rechecking the hit on
+    # any of these ticks would reset it, as a layout event should.
+    tick = make_ref()
+    stale = put_in(over.terminal.hover.event, %Mouse{kind: "moved", x: nx, y: ny})
+    stale = put_in(stale.terminal.cursor_blink.tick, tick)
+
     for msg <- [
-          {:cursor_blink, make_ref()},
+          {:cursor_blink, tick},
           {:chrome_tick, make_ref()},
           {:activity_tick, make_ref()},
           :repaint_done
         ] do
-      result =
-        case TUI.handle_info(msg, over) do
-          {:noreply, s} -> {:noreply, s, []}
-          {:noreply, s, o} -> {:noreply, s, o}
+      ticked =
+        case TUI.handle_info(msg, stale) do
+          {:noreply, s} -> s
+          {:noreply, s, _opts} -> s
         end
 
-      assert {:noreply, ticked, _opts} = result
-
-      assert ticked.terminal.hover.shape == :pointer
+      assert ticked.terminal.hover == stale.terminal.hover
     end
 
+    assert {:noreply, reset, pointer: :default} = Hover.transition({:noreply, stale})
+    assert reset.terminal.hover.shape == :restore
     assert {:noreply, plain, opts} = move(over, nx, ny)
     assert opts[:pointer] == :default
     assert plain.terminal.hover.shape == :restore

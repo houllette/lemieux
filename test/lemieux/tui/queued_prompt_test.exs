@@ -5,17 +5,12 @@ defmodule Lemieux.TUI.QueuedPromptTest do
 
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.TUI
   alias LemieuxTest.Sync
 
   @moduletag :tmp_dir
 
-  setup do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   test "a late notification wins during preparation and the queued prompts reach the provider in order",
        ctx do
@@ -76,11 +71,7 @@ defmodule Lemieux.TUI.QueuedPromptTest do
     assert state(app).history.queued == ["second"]
     send(final, :release)
 
-    :ok =
-      Sync.state(
-        app,
-        &(&1.user_state.history.queued == [] and not &1.user_state.conversation.busy?)
-      )
+    await_drained(app)
 
     finished = state(app)
     assert typed(finished) == "d"
@@ -110,16 +101,7 @@ defmodule Lemieux.TUI.QueuedPromptTest do
        ctx do
     owner = self()
 
-    prepare = fn _ ->
-      send(owner, {:preparing, self()})
-
-      receive do
-        :fail -> {:error, "reload refused"}
-        :release -> :ok
-      after
-        :timer.minutes(1) -> exit(:fixture_was_not_released)
-      end
-    end
+    prepare = fn _ -> hold(owner, :preparing) end
 
     provider = Scripted.new([Scripted.complete("answered")])
 
@@ -136,11 +118,7 @@ defmodule Lemieux.TUI.QueuedPromptTest do
     assert_receive {:preparing, retry}
     send(retry, :release)
 
-    :ok =
-      Sync.state(
-        app,
-        &(&1.user_state.history.queued == [] and not &1.user_state.conversation.busy?)
-      )
+    await_drained(app)
 
     assert state(app).history.entries == ["  draft  "]
     assert [request] = Scripted.requests(provider)
@@ -184,25 +162,24 @@ defmodule Lemieux.TUI.QueuedPromptTest do
     assert latest_input(request) == "test output\n\nfirst"
   end
 
-  defp through_finish(state) do
-    id = state.id
-    assert_receive {:lemieux, ^id, event}
-    state = info(state, event)
-    if match?({:finished, _}, event), do: state, else: through_finish(state)
-  end
-
   test "preparation failures release the queue and do not dispatch the next item", ctx do
+    owner = self()
     provider = Scripted.new([])
 
     {app, _session} =
       screen_with_session(ctx, provider,
-        before_prompt: fn _ -> raise "reload failed" end,
+        before_prompt: fn _ -> hold(owner, :preparing) end,
         prompt: "try again"
       )
 
+    assert_receive {:preparing, task}
+    input(app, "later", "tab")
+    send(task, :raise)
     :ok = Sync.state(app, fn %{user_state: state} -> screen(state) =~ "could not send" end)
-    assert state(app).history.queued == ["try again"]
+    assert state(app).history.queued == ["try again", "later"]
+    refute_receive {:preparing, _}, 50
     refute state(app).conversation.busy?
+    inject(app, "1", ["alt"])
     inject(app, "e", ["alt"])
     assert typed(state(app)) == "try again"
     assert Scripted.requests(provider) == []
@@ -236,7 +213,7 @@ defmodule Lemieux.TUI.QueuedPromptTest do
         supervisor: ctx.runtime,
         provider: provider,
         model: "test:model",
-        store: JSONL.new(ctx.tmp_dir),
+        store: ctx.store,
         resume: id,
         subscriber: subscriber
       )
@@ -263,11 +240,7 @@ defmodule Lemieux.TUI.QueuedPromptTest do
     assert_receive {:preparing, retry}
     send(retry, :release)
 
-    :ok =
-      Sync.state(
-        app,
-        &(&1.user_state.history.queued == [] and not &1.user_state.conversation.busy?)
-      )
+    await_drained(app)
 
     assert [request] = Scripted.requests(provider)
     assert latest_input(request) == "recover me"
@@ -291,7 +264,15 @@ defmodule Lemieux.TUI.QueuedPromptTest do
   end
 
   test "non-queued prompt failure preserves consumed pending_context notes", ctx do
-    hooks = [user_prompt: fn _text, _context -> {:deny, "blocked by hook"} end]
+    owner = self()
+
+    hooks = [
+      user_prompt: fn text, _context ->
+        send(owner, {:attempted, text})
+        {:deny, "blocked by hook"}
+      end
+    ]
+
     provider = Scripted.new([])
     session = session(ctx, provider, hooks)
     note = "Output from `!ls`: README.md"
@@ -301,7 +282,9 @@ defmodule Lemieux.TUI.QueuedPromptTest do
       |> sized()
       |> put_in([Access.key!(:conversation), Access.key!(:pending_context)], [note])
 
-    failed = state |> type("explain the files") |> press("enter")
+    failed = command(state, "explain the files")
+    assert_receive {:attempted, text}
+    assert text == note <> "\n\nexplain the files"
     assert failed.conversation.pending_context == [note]
     assert screen(failed) =~ "blocked by hook"
     assert Scripted.requests(provider) == []
@@ -330,11 +313,19 @@ defmodule Lemieux.TUI.QueuedPromptTest do
         supervisor: ctx.runtime,
         provider: provider,
         model: "test:model",
-        store: JSONL.new(ctx.tmp_dir),
+        store: ctx.store,
         hooks: hooks
       )
 
     session
+  end
+
+  defp await_drained(app) do
+    :ok =
+      Sync.state(
+        app,
+        &(&1.user_state.history.queued == [] and not &1.user_state.conversation.busy?)
+      )
   end
 
   defp state(app), do: :sys.get_state(app).user_state
@@ -358,6 +349,8 @@ defmodule Lemieux.TUI.QueuedPromptTest do
     send(owner, {phase, self()})
 
     receive do
+      :fail when phase == :preparing -> {:error, "reload refused"}
+      :raise when phase == :preparing -> raise "reload failed"
       :release -> :ok
     after
       :timer.minutes(1) -> exit(:fixture_was_not_released)

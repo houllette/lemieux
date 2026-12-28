@@ -12,12 +12,42 @@ defmodule Lemieux.TUI.TestSupport do
   alias ExRatatui.Widgets.Paragraph
   alias ExRatatui.Widgets.Textarea
   alias Lemieux.Context
+  alias Lemieux.Entry
+  alias Lemieux.Extensions.A2UI
   alias Lemieux.Provider.Priority
   alias Lemieux.TUI
   alias Lemieux.TUI.Theme
 
   @spec command(state :: TUI.t(), line :: String.t()) :: TUI.t()
   def command(state, line), do: state |> type(line) |> press("enter")
+
+  @spec first_run_panel(first_run :: map(), session :: pid() | nil) :: TUI.t()
+  def first_run_panel(first_run, session \\ nil) do
+    [
+      id: "01FIRSTRUN",
+      model: "test:model",
+      test_mode: {80, 24},
+      first_run: first_run,
+      session: session
+    ]
+    |> TUI.new()
+    |> sized()
+    |> TUI.FirstRun.open()
+  end
+
+  @spec provider_row(id :: String.t(), fields :: keyword()) :: map()
+  def provider_row(id, fields \\ []),
+    do:
+      Map.merge(
+        %{
+          id: id,
+          label: id,
+          env: String.upcase(id) <> "_API_KEY",
+          model: id <> ":m",
+          credential: :missing
+        },
+        Map.new(fields)
+      )
 
   @spec sepia() :: map()
   def sepia do
@@ -47,6 +77,149 @@ defmodule Lemieux.TUI.TestSupport do
   end
 
   @frame %Frame{width: 80, height: 24}
+
+  @spec a2ui_source(id :: String.t(), nodes :: [map()]) :: String.t()
+  def a2ui_source(id, nodes) do
+    [
+      %{
+        "version" => "v0.9.1",
+        "createSurface" => %{
+          "surfaceId" => id,
+          "catalogId" => A2UI.catalog_id()
+        }
+      },
+      %{
+        "version" => "v0.9.1",
+        "updateComponents" => %{"surfaceId" => id, "components" => nodes}
+      }
+    ]
+    |> Enum.map_join("\n", &JSON.encode!/1)
+  end
+
+  @spec questionnaire() :: map()
+  def questionnaire do
+    %{
+      call_id: "ask-2",
+      ask_user: true,
+      questionnaire: true,
+      question: "Which database?",
+      options: [],
+      questions: [
+        %{
+          question_id: "database",
+          question: "Which database?",
+          options: [%{id: "pg", label: "Postgres"}, %{id: "sqlite", label: "SQLite"}],
+          multiple: false
+        },
+        %{
+          question_id: "region",
+          question: "Which region?",
+          options: [%{id: "east", label: "East"}, %{id: "west", label: "West"}],
+          multiple: false
+        }
+      ]
+    }
+  end
+
+  @spec database_call(id :: String.t()) :: map()
+  def database_call(id) do
+    %{
+      id: id,
+      name: "ask_user",
+      arguments: %{
+        "question" => "which database?",
+        "options" => [
+          %{"label" => "Postgres", "description" => "Use the existing service"},
+          %{"label" => "SQLite"}
+        ]
+      }
+    }
+  end
+
+  @spec read_assistant(content :: [map()]) :: Entry.t()
+  def read_assistant(content) do
+    Entry.new(:assistant, %{
+      "content" => content,
+      "tool_calls" => [
+        %{"id" => "read-1", "name" => "read", "arguments" => %{"path" => "lib/x.ex"}}
+      ]
+    })
+  end
+
+  @spec read_result(output :: String.t()) :: Entry.t()
+  def read_result(output \\ "12345678") do
+    successful_result(%{id: "read-1", name: "read", arguments: %{"path" => "lib/x.ex"}}, output)
+  end
+
+  @spec successful_result(call :: map(), output :: String.t()) :: Entry.t()
+  def successful_result(call, output) do
+    Entry.new(:tool_result, %{
+      "call_id" => call.id,
+      "name" => call.name,
+      "arguments" => call.arguments,
+      "output" => output,
+      "error" => false
+    })
+  end
+
+  @spec mount_pending(id :: String.t(), pending :: [map()]) :: TUI.t()
+  def mount_pending(id, pending) do
+    session = fake_session(%{snapshot(id) | status: :busy, pending: pending})
+
+    assert {:ok, state} =
+             TUI.mount(test_mode: {80, 24}, start: fn -> {:ok, session} end, size: {80, 24})
+
+    state
+  end
+
+  @spec working() :: TUI.t()
+  def working do
+    state = tui(session: fake_session(snapshot("01SESSION"))) |> sized()
+    put_in(state.conversation.busy?, true)
+  end
+
+  # A follow-up can start immediately. Stop at one finish, even if the
+  # screen still shows the conversation as busy.
+  @spec through_finish(state :: TUI.t()) :: TUI.t()
+  def through_finish(%{id: id} = state) do
+    assert_receive {:lemieux, ^id, event}
+    state = info(state, event)
+    if match?({:finished, _}, event), do: state, else: through_finish(state)
+  end
+
+  @spec titling() :: (String.t() -> :ok)
+  def titling, do: recording(:titled)
+
+  @spec copying() :: (String.t() -> :ok)
+  def copying, do: recording(:copied)
+
+  defp recording(tag) do
+    owner = self()
+
+    fn text ->
+      send(owner, {tag, text})
+      :ok
+    end
+  end
+
+  @spec widget_cells(widgets :: list(), frame :: Frame.t()) :: [CellSession.Cell.t()]
+  def widget_cells(widgets, frame \\ @frame) do
+    session = CellSession.new(frame.width, frame.height)
+
+    try do
+      :ok = CellSession.draw(session, widgets)
+      CellSession.take_cells(session).cells
+    after
+      :ok = CellSession.close(session)
+    end
+  end
+
+  @spec painted_cells(state :: TUI.t(), frame :: Frame.t()) :: [CellSession.Cell.t()]
+  def painted_cells(state, frame \\ @frame),
+    do: widget_cells(TUI.render(state, frame), frame)
+
+  @spec screen_at(state :: TUI.t(), frame :: Frame.t()) :: String.t()
+  def screen_at(state, frame), do: Enum.map_join(painted_cells(state, frame), & &1.symbol)
 
   @spec app_label() :: String.t()
   def app_label, do: "lemieux (v#{Lemieux.version()})"
@@ -140,8 +313,7 @@ defmodule Lemieux.TUI.TestSupport do
   @spec typed(state :: TUI.t()) :: String.t()
   def typed(state), do: ExRatatui.textarea_get_value(state.input)
 
-  # The row between the transcript and the input box, on its own: the only
-  # widget in the frame that is a paragraph without a block around it.
+  # The status precedes the empty composer hint, the other unframed paragraph.
   @spec status_row(state :: TUI.t()) :: term()
   def status_row(state) do
     state
@@ -179,12 +351,8 @@ defmodule Lemieux.TUI.TestSupport do
     widgets = TUI.render(state, @frame)
     {%Textarea{}, rect} = Enum.at(widgets, 2)
     {row, col} = caret(state)
-    session = CellSession.new(@frame.width, @frame.height)
-    :ok = CellSession.draw(session, widgets)
-    snapshot = CellSession.take_cells(session)
-    :ok = CellSession.close(session)
 
-    Enum.find(snapshot.cells, &(&1.row == rect.y + row + 1 and &1.col == rect.x + col + 1))
+    Enum.find(widget_cells(widgets), &(&1.row == rect.y + row + 1 and &1.col == rect.x + col + 1))
   end
 
   @spec type(state :: TUI.t(), text :: String.t()) :: TUI.t()
@@ -194,18 +362,13 @@ defmodule Lemieux.TUI.TestSupport do
   # Folds the session's own events back into the screen until the turn ends,
   # which is what the running app does with them. Without it the conversation
   # stays busy and every command is refused.
-  @spec settle(state :: TUI.t(), deadline :: non_neg_integer()) :: TUI.t()
-  def settle(state, deadline \\ 2_000)
-  def settle(%{conversation: %{busy?: false}} = state, _deadline), do: state
+  @spec settle(state :: TUI.t()) :: TUI.t()
+  def settle(%{conversation: %{busy?: false}} = state), do: state
 
-  def settle(state, deadline) do
-    receive do
-      {:lemieux, _id, _event} = event ->
-        {:noreply, next} = TUI.handle_info(event, state)
-        settle(next, deadline)
-    after
-      deadline -> flunk("the turn never finished")
-    end
+  def settle(state) do
+    assert_receive {:lemieux, _id, _event} = event
+    assert {:noreply, next} = TUI.handle_info(event, state)
+    settle(next)
   end
 
   @spec tui(fields :: keyword()) :: TUI.t()
@@ -276,19 +439,8 @@ defmodule Lemieux.TUI.TestSupport do
     # `%{entries: …, index: …, draft: …}`, so the helper builds the unit.
     state_fields =
       Keyword.replace_lazy(state_fields, :history, fn
-        entries when is_list(entries) ->
-          %{
-            entries: entries,
-            index: nil,
-            draft: nil,
-            queued: [],
-            queued_selected: 1,
-            revising: nil,
-            revising_original: nil
-          }
-
-        history ->
-          history
+        entries when is_list(entries) -> %{TUI.History.loaded(nil) | entries: entries}
+        history -> history
       end)
 
     state =
@@ -336,12 +488,7 @@ defmodule Lemieux.TUI.TestSupport do
 
   @spec painted_row(state :: TUI.t(), row :: integer()) :: String.t()
   def painted_row(state, row) do
-    session = CellSession.new(@frame.width, @frame.height)
-    :ok = CellSession.draw(session, TUI.render(state, @frame))
-    cells = CellSession.take_cells(session).cells
-    :ok = CellSession.close(session)
-
-    cells
+    painted_cells(state)
     |> Enum.filter(&(&1.row == row))
     |> Enum.sort_by(& &1.col)
     |> Enum.map_join(& &1.symbol)
@@ -372,7 +519,6 @@ defmodule Lemieux.TUI.TestSupport do
         fake_session_loop(%{
           owner: owner,
           snapshot: snapshot,
-          providers: Keyword.get(choices, :providers, ["test", "openai"]),
           models: Keyword.get(choices, :models, ["test:model", "test:other"]),
           model_metadata: Keyword.get(choices, :model_metadata, %{}),
           efforts: Keyword.get(choices, :efforts, ["default", "high"]),
@@ -388,8 +534,7 @@ defmodule Lemieux.TUI.TestSupport do
           refresh: Keyword.get(choices, :refresh, {:ok, 0}),
           compact_result: Keyword.get(choices, :compact_result, {:error, :nothing_to_do}),
           steers: [],
-          unavailable_providers: Keyword.get(choices, :unavailable_providers, []),
-          elixir_decision: Keyword.get(choices, :elixir_decision, :allow)
+          unavailable_providers: Keyword.get(choices, :unavailable_providers, [])
         })
       end)
 
@@ -500,20 +645,12 @@ defmodule Lemieux.TUI.TestSupport do
         GenServer.reply(from, result)
         fake_session_loop(%{state | steers: remaining})
 
-      {:"$gen_call", from, :available_providers} ->
-        GenServer.reply(from, state.providers)
-        fake_session_loop(state)
-
       {:"$gen_call", from, :available_models} ->
         GenServer.reply(from, state.models)
         fake_session_loop(state)
 
       {:"$gen_call", from, :model_metadata} ->
         GenServer.reply(from, state.model_metadata)
-        fake_session_loop(state)
-
-      {:"$gen_call", from, {:available_models, _provider}} ->
-        GenServer.reply(from, state.models)
         fake_session_loop(state)
 
       {:"$gen_call", from, :model_options} ->
@@ -523,10 +660,6 @@ defmodule Lemieux.TUI.TestSupport do
           priority_tiers: state.priorities
         })
 
-        fake_session_loop(state)
-
-      {:"$gen_call", from, :fast_modes} ->
-        GenServer.reply(from, state.fast_modes)
         fake_session_loop(state)
 
       {:"$gen_call", from, :priority_tiers} ->
@@ -553,12 +686,8 @@ defmodule Lemieux.TUI.TestSupport do
         GenServer.reply(from, {:ok, mode})
         fake_session_loop(%{state | snapshot: Map.put(state.snapshot, :fast_mode, mode)})
 
-      {:"$gen_call", from, :reasoning_efforts} ->
-        GenServer.reply(from, state.efforts)
-        fake_session_loop(state)
-
       {:"$gen_call", from, {:tool_decision, _tool}} ->
-        GenServer.reply(from, state.elixir_decision)
+        GenServer.reply(from, :allow)
         fake_session_loop(state)
 
       # What `/elixir` reads before swapping the catalog, so that toggling the
@@ -669,19 +798,9 @@ defmodule Lemieux.TUI.TestSupport do
         GenServer.reply(from, :ok)
         fake_session_loop(state)
 
-      {:"$gen_call", from, :clear} ->
-        send(state.owner, :cleared)
-        GenServer.reply(from, {:ok, %{entries: 2}})
-        fake_session_loop(state)
-
       {:"$gen_call", from, :compact} ->
         send(state.owner, :compacting)
         GenServer.reply(from, state.compact_result)
-        fake_session_loop(state)
-
-      {:"$gen_call", from, {:attach, target}} ->
-        send(state.owner, {:attach, target})
-        GenServer.reply(from, {:error, "unexpected attach"})
         fake_session_loop(state)
     end
   end

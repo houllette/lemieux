@@ -12,7 +12,6 @@ defmodule Lemieux.TUI.SessionsTest do
   alias Lemieux.Entry
   alias Lemieux.ID.Shorthand
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
   alias Lemieux.TUI
   alias Lemieux.TUI.Screen
   alias Lemieux.TUI.Theme
@@ -54,16 +53,7 @@ defmodule Lemieux.TUI.SessionsTest do
         tui()
         |> info({:text_delta, "checking"})
         |> info({:tool_call, call})
-        |> info(
-          {:entry,
-           Entry.new(:tool_result, %{
-             "call_id" => "bash-1",
-             "name" => "bash",
-             "arguments" => call.arguments,
-             "output" => "ok",
-             "error" => false
-           })}
-        )
+        |> info({:entry, successful_result(call, "ok")})
         |> info({:text_delta, "done"})
 
       assert Enum.count(state.lines, &(&1 == {:space, ""})) == 2
@@ -74,14 +64,7 @@ defmodule Lemieux.TUI.SessionsTest do
     test "live and restored command headings use the selected theme and announce only once" do
       call = %{id: "bash-1", name: "bash", arguments: %{"command" => ~s(mix test --only "a  b")}}
 
-      result =
-        Entry.new(:tool_result, %{
-          "call_id" => call.id,
-          "name" => call.name,
-          "arguments" => call.arguments,
-          "output" => "ok",
-          "error" => false
-        })
+      result = successful_result(call, "ok")
 
       recorded_call = %{"id" => call.id, "name" => call.name, "arguments" => call.arguments}
       assistant = Entry.new(:assistant, %{"content" => [], "tool_calls" => [recorded_call]})
@@ -126,14 +109,7 @@ defmodule Lemieux.TUI.SessionsTest do
     end
 
     test "a completed read stays compact because the model already received its contents" do
-      entry =
-        Entry.new(:tool_result, %{
-          "call_id" => "read-1",
-          "name" => "read",
-          "arguments" => %{"path" => "lib/x.ex"},
-          "output" => "defmodule X do\n  # more",
-          "error" => false
-        })
+      entry = read_result("defmodule X do\n  # more")
 
       state = info(tui(), {:entry, entry})
 
@@ -245,17 +221,7 @@ defmodule Lemieux.TUI.SessionsTest do
     test "ask_user questions render in the panel and a choice waits for review" do
       session = fake_session(snapshot("01SESSION"))
 
-      call = %{
-        id: "question-1",
-        name: "ask_user",
-        arguments: %{
-          "question" => "which database?",
-          "options" => [
-            %{"label" => "Postgres", "description" => "Use the existing service"},
-            %{"label" => "SQLite"}
-          ]
-        }
-      }
+      call = database_call("question-1")
 
       question = %{
         call_id: "question-1",
@@ -283,6 +249,15 @@ defmodule Lemieux.TUI.SessionsTest do
       assert answered.tools.question_flow == nil
     end
 
+    defp database_question do
+      %{
+        call_id: "question-1",
+        ask_user: true,
+        question: "which database?",
+        options: [%{label: "Postgres"}, %{label: "SQLite"}]
+      }
+    end
+
     # A host that attaches mid-turn is told about the pending call and then
     # sees it live, and a tool result can arrive for a call whose announcement
     # was never delivered. Neither may draw the question twice — that stacked
@@ -297,16 +272,9 @@ defmodule Lemieux.TUI.SessionsTest do
         }
       }
 
-      question = %{
-        call_id: "question-1",
-        ask_user: true,
-        question: "which database?",
-        options: [%{label: "Postgres"}, %{label: "SQLite"}]
-      }
-
       rendered =
         tui(session: fake_session(snapshot("01SESSION")))
-        |> info({:question, question})
+        |> info({:question, database_question()})
         |> info({:tool_call, call})
         |> info({:tool_call, call})
         |> screen()
@@ -316,13 +284,6 @@ defmodule Lemieux.TUI.SessionsTest do
     end
 
     test "an unannounced ask_user result answers the question it never drew twice" do
-      question = %{
-        call_id: "question-1",
-        ask_user: true,
-        question: "which database?",
-        options: [%{label: "Postgres"}, %{label: "SQLite"}]
-      }
-
       entry = %Entry{
         id: "e1",
         type: :tool_result,
@@ -337,7 +298,7 @@ defmodule Lemieux.TUI.SessionsTest do
 
       rendered =
         tui(session: fake_session(snapshot("01SESSION")))
-        |> info({:question, question})
+        |> info({:question, database_question()})
         |> info({:entry, entry})
         |> screen()
 
@@ -529,15 +490,6 @@ defmodule Lemieux.TUI.SessionsTest do
       assert_receive {:DOWN, ^ref, :process, ^app, :normal}
     end
 
-    defp titling do
-      owner = self()
-
-      fn text ->
-        send(owner, {:titled, text})
-        :ok
-      end
-    end
-
     # Handed in rather than defaulted, for the same reason the size is: an
     # escape sequence is an effect on a stream this module does not own, and a
     # host that did not ask has no business having its terminal retitled.
@@ -545,7 +497,7 @@ defmodule Lemieux.TUI.SessionsTest do
       state = tui() |> command("/name the refactor")
 
       assert screen(state) =~ "the refactor"
-      refute_received {:titled, _text}
+      assert state.terminal.title == (&TUI.Callbacks.title/1)
     end
 
     # The directory as well as the name: two tabs of `lmx` in two projects
@@ -664,7 +616,7 @@ defmodule Lemieux.TUI.SessionsTest do
 
       assert {:ok, state} = TUI.mount(test_mode: {80, 24}, start: fn -> {:ok, session} end)
       assert state.catalog.mcp == ["tidewave"]
-      assert state |> type("/mcp") |> press("enter") |> screen() =~ "tidewave"
+      assert state |> command("/mcp") |> screen() =~ "tidewave"
     end
 
     test "terminal resume follows the displayed session, survives signals, and clears on quit" do
@@ -702,19 +654,8 @@ defmodule Lemieux.TUI.SessionsTest do
     test "mount hydrates messages and compact exploration groups" do
       entries = [
         Entry.new(:user, %{"text" => "please inspect it"}),
-        Entry.new(:assistant, %{
-          "content" => [%{"type" => "text", "text" => "looking now"}],
-          "tool_calls" => [
-            %{"id" => "read-1", "name" => "read", "arguments" => %{"path" => "lib/x.ex"}}
-          ]
-        }),
-        Entry.new(:tool_result, %{
-          "call_id" => "read-1",
-          "name" => "read",
-          "arguments" => %{"path" => "lib/x.ex"},
-          "output" => "defmodule X do\nend",
-          "error" => false
-        })
+        read_assistant([%{"type" => "text", "text" => "looking now"}]),
+        read_result("defmodule X do\nend")
       ]
 
       session = fake_session(snapshot("02HYDRATED", entries))
@@ -730,19 +671,8 @@ defmodule Lemieux.TUI.SessionsTest do
 
     test "mount restores the space between tool groups and model responses" do
       entries = [
-        Entry.new(:assistant, %{
-          "content" => [],
-          "tool_calls" => [
-            %{"id" => "read-1", "name" => "read", "arguments" => %{"path" => "lib/x.ex"}}
-          ]
-        }),
-        Entry.new(:tool_result, %{
-          "call_id" => "read-1",
-          "name" => "read",
-          "arguments" => %{"path" => "lib/x.ex"},
-          "output" => "contents",
-          "error" => false
-        }),
+        read_assistant([]),
+        read_result("contents"),
         Entry.new(:assistant, %{
           "content" => [%{"type" => "text", "text" => "all done"}],
           "tool_calls" => []
@@ -787,15 +717,7 @@ defmodule Lemieux.TUI.SessionsTest do
         }
       ]
 
-      waiting =
-        snapshot("02WAITING")
-        |> Map.put(:status, :busy)
-        |> Map.put(:pending, pending)
-
-      session = fake_session(waiting)
-
-      assert {:ok, state} =
-               TUI.mount(test_mode: {80, 24}, start: fn -> {:ok, session} end, size: {80, 24})
+      state = mount_pending("02WAITING", pending)
 
       assert state.conversation.asking == "question-1"
       assert screen(state) =~ "? which database?"
@@ -803,13 +725,37 @@ defmodule Lemieux.TUI.SessionsTest do
     end
 
     test "mount recognizes both legacy and question-capable Elixir profiles" do
-      for tools <- [["elixir"], ["elixir", "ask_user"]] do
+      for {tools, expected} <- [
+            {["elixir"], true},
+            {["elixir", "ask_user"], true},
+            {["elixir", "read"], false}
+          ] do
         resumed = snapshot("02ELIXIR") |> Map.put(:tools, tools)
         session = fake_session(resumed)
 
         assert {:ok, state} = TUI.mount(test_mode: {80, 24}, start: fn -> {:ok, session} end)
-        assert state.elixir_mode?
+        assert state.elixir_mode? == expected
       end
+    end
+
+    defp with_update_check(state) do
+      update =
+        Updates.new(%{
+          tasks: start_supervised!(Task.Supervisor),
+          auto?: false,
+          check?: true,
+          check: fn -> :current end
+        })
+
+      put_in(state.status.update, update)
+    end
+
+    defp assert_update_scheduled(state) do
+      assert_receive :check_update
+      assert {_token, timer} = state.status.update.timer
+      ms = Process.read_timer(timer)
+      assert is_integer(ms) and ms > 0
+      Updates.stop(state)
     end
 
     @tag :capture_log
@@ -839,18 +785,9 @@ defmodule Lemieux.TUI.SessionsTest do
           list_sessions: fn -> {:ok, [%SessionIndex{id: "02FRESH", preview: ""}]} end,
           title: titling()
         )
-        |> put_in(
-          [Access.key!(:status), :update],
-          Updates.new(%{
-            tasks: start_supervised!(Task.Supervisor),
-            auto?: false,
-            check?: true,
-            check: fn -> :current end
-          })
-        )
+        |> with_update_check()
         |> command("/name old label")
-        |> type("/new")
-        |> press("enter")
+        |> command("/new")
 
       assert state.resume.busy?
       assert_receive {:new_started, task, subscriber}
@@ -868,10 +805,7 @@ defmodule Lemieux.TUI.SessionsTest do
       assert fresh.references.directory == nil
       assert fresh.references.entries == []
       assert fresh.resume.busy? == false
-      assert_receive :check_update
-      assert {_token, timer} = fresh.status.update.timer
-      assert Process.read_timer(timer) > 0
-      Updates.stop(fresh)
+      assert_update_scheduled(fresh)
 
       refute Enum.any?(fresh.lines, fn {_who, line} ->
                line =~ "started #{Shorthand.of("02FRESH")}"
@@ -891,15 +825,16 @@ defmodule Lemieux.TUI.SessionsTest do
         tui(
           session: old_session,
           lines: [{:model, "keep me"}],
+          conversation: %{tui().conversation | spent_usd: 1.25},
           new_session: fn _subscriber -> {:error, :unavailable} end
         )
-        |> type("/new")
-        |> press("enter")
+        |> command("/new")
 
       assert_receive {:new_result, result}
       assert {:noreply, failed} = TUI.handle_info({:new_result, result}, state)
       assert failed.session == old_session
       assert failed.id == "01SESSION"
+      assert failed.conversation.spent_usd == 1.25
       assert screen(failed) =~ "keep me"
       assert screen(failed) =~ "could not start a new session"
     end
@@ -926,19 +861,14 @@ defmodule Lemieux.TUI.SessionsTest do
           list_sessions: fn -> {:ok, refreshed} end,
           title: titling()
         )
-        |> put_in(
-          [Access.key!(:status), :update],
-          Updates.new(%{
-            tasks: start_supervised!(Task.Supervisor),
-            auto?: false,
-            check?: true,
-            check: fn -> :current end
-          })
-        )
+        |> with_update_check()
+        |> info({:tool_call, %{id: "old", name: "bash", arguments: %{"command" => "pwd"}}})
+        |> info({:tool_delta, %{call_id: "old", name: "bash", text: "/old"}})
         |> command("/name the old one")
-        |> type("/resume 02OLDER")
-        |> press("enter")
+        |> command("/resume 02OLDER")
 
+      assert Map.has_key?(state.tools.calls, "old")
+      assert Map.has_key?(state.tools.outputs, "old")
       assert state.resume.busy?
       assert_receive {:resume_started, task, "02OLDER", subscriber}
       assert subscriber == self()
@@ -949,10 +879,7 @@ defmodule Lemieux.TUI.SessionsTest do
 
       assert resumed.session == resumed_session
       assert resumed.id == "02OLDER"
-      assert_receive :check_update
-      assert {_token, timer} = resumed.status.update.timer
-      assert Process.read_timer(timer) > 0
-      Updates.stop(resumed)
+      assert_update_scheduled(resumed)
 
       # A `/name` labelled the session that was open, and that session is
       # gone: a caption that outlived it would name the wrong conversation in
@@ -1006,8 +933,7 @@ defmodule Lemieux.TUI.SessionsTest do
             {:error, :unexpected}
           end
         )
-        |> type("/resume 02OLDER")
-        |> press("enter")
+        |> command("/resume 02OLDER")
 
       refute state.resume.busy?
       refute_received {:resume_started, _id}
@@ -1024,8 +950,7 @@ defmodule Lemieux.TUI.SessionsTest do
           sessions: [%SessionIndex{id: "02MISSING", preview: "missing"}],
           resume_session: fn _id, _subscriber -> {:error, :not_found} end
         )
-        |> type("/resume 02MISSING")
-        |> press("enter")
+        |> command("/resume 02MISSING")
 
       assert_receive {:resume_result, "02MISSING", result}
       assert {:noreply, failed} = TUI.handle_info({:resume_result, "02MISSING", result}, state)
@@ -1038,38 +963,21 @@ defmodule Lemieux.TUI.SessionsTest do
   end
 
   describe "a tool call waiting for approval" do
-    setup do
-      tmp =
-        System.tmp_dir!() |> Path.join("lmx-tui-approval-#{System.unique_integer([:positive])}")
-
-      File.mkdir_p!(tmp)
-      on_exit(fn -> File.rm_rf(tmp) end)
-
-      runtime = :"lemieux_tui_approval_#{System.unique_integer([:positive])}"
-      start_supervised!({Lemieux.Supervisor, name: runtime})
-
-      %{runtime: runtime, tmp: tmp}
-    end
+    @describetag :tmp_dir
+    setup {SessionFixtures, :runtime}
 
     # A session whose one tool call a hook parks, and a screen on it.
     defp pending(context, opts \\ []) do
-      provider =
-        Scripted.new([
-          [
-            {:tool_call, %{id: "t1", name: "echo", arguments: %{"say" => "hello"}}},
-            {:done, :tool_calls}
-          ],
-          [{:text_delta, "done"}, {:done, :stop}]
-        ])
+      script = [
+        Scripted.tool_call("t1", "echo", %{"say" => "hello"}),
+        Scripted.complete("done")
+      ]
 
-      {:ok, session} =
-        Lemieux.start_session(
+      {session, provider} =
+        SessionFixtures.start_session(
+          context,
+          script,
           [
-            supervisor: context.runtime,
-            provider: provider,
-            store: JSONL.new(context.tmp),
-            model: "test:model",
-            subscriber: self(),
             tools: [Echo],
             hooks: [before_tool_call: fn _call, _context -> :pending end]
           ] ++ Keyword.drop(opts, [:renderers])
@@ -1079,25 +987,16 @@ defmodule Lemieux.TUI.SessionsTest do
         tui(
           [session: session, id: Lemieux.Session.id(session)] ++ Keyword.take(opts, [:renderers])
         )
-        |> type("use the tool")
-        |> press("enter")
+        |> command("use the tool")
 
-      {fold_until(state, &(&1.conversation.approvals != [])), provider}
+      {await_approval(state), provider}
     end
 
-    # Folds the session's events into the screen until `pred` holds of it.
-    defp fold_until(state, pred, deadline \\ 5_000) do
-      if pred.(state) do
-        state
-      else
-        receive do
-          {:lemieux, id, _event} = event when id == state.id ->
-            {:noreply, next} = TUI.handle_info(event, state)
-            fold_until(next, pred, deadline)
-        after
-          deadline -> flunk("the screen never reached the state it was waiting for")
-        end
-      end
+    defp await_approval(%{conversation: %{approvals: [_ | _]}} = state), do: state
+
+    defp await_approval(%{id: id} = state) do
+      assert_receive {:lemieux, ^id, event}
+      state |> info(event) |> await_approval()
     end
 
     test "is drawn as a card under the announcement, and y runs it", context do
@@ -1180,15 +1079,7 @@ defmodule Lemieux.TUI.SessionsTest do
         }
       ]
 
-      waiting =
-        snapshot("02PARKED")
-        |> Map.put(:status, :busy)
-        |> Map.put(:pending, pending)
-
-      session = fake_session(waiting)
-
-      assert {:ok, state} =
-               TUI.mount(test_mode: {80, 24}, start: fn -> {:ok, session} end, size: {80, 24})
+      state = mount_pending("02PARKED", pending)
 
       assert [%{call_id: "t1", name: "bash"}] = state.conversation.approvals
       assert screen(state) =~ "• Approve bash rm -rf tmp?"

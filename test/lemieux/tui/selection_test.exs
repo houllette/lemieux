@@ -151,9 +151,7 @@ defmodule Lemieux.TUI.SelectionTest do
       # Covers "ash mi" — starting inside the bold span and ending inside the
       # plain one, so both have to be split.
       selection = Selection.start(at(1, 5)) |> Selection.extend(at(1, 10))
-      assert [_first, row, _last] = Selection.highlight(selection, view(), @highlight)
-
-      assert plain(row) == plain(Enum.at(lines(), 1))
+      assert [_first, %Line{} = row, _last] = Selection.highlight(selection, view(), @highlight)
       assert Enum.map(row.spans, & &1.content) == ["  ✗ ", "b", "ash ", "mi", "x test"]
 
       selected = Enum.filter(row.spans, &(&1.style.bg == :blue))
@@ -195,8 +193,7 @@ defmodule Lemieux.TUI.SelectionTest do
     test "emits no empty spans, because an empty cell is still work to draw" do
       selection = Selection.start(at(0, 0)) |> Selection.extend(at(0, 21))
       [row | _rest] = Selection.highlight(selection, view(), @highlight)
-
-      refute Enum.any?(row.spans, &(&1.content == ""))
+      assert [%Span{content: "lib/lemieux/session.ex", style: %{bg: :blue}}] = row.spans
     end
 
     test "an empty window is drawn rather than crashed on" do

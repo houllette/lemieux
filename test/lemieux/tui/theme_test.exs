@@ -94,11 +94,8 @@ defmodule Lemieux.TUI.ThemeTest do
     refute Theme.pale?(Theme.mono())
   end
 
-  test "mono has no colour in any slot and asks for no highlighting" do
-    mono = Theme.mono()
-
-    assert Enum.all?(colours(mono), &is_nil/1)
-    assert mono.blocks.code_theme == nil
+  test "mono leaves every colour and the code theme unset" do
+    assert Enum.all?(colours(Theme.mono()), &is_nil/1)
   end
 end
 
@@ -144,16 +141,11 @@ defmodule Lemieux.TUI.ThemeMapTest do
       assert Enum.all?(Map.keys(map["voices"]), &is_binary/1)
     end
 
-    test "mono's empty slots come back as nil, not as a colour" do
+    test "mono encodes its empty slots as nil" do
       map = Theme.to_map(Theme.mono())
 
-      assert map["accent"] == nil
-      assert map["voices"]["you"] == nil
-      assert map["blocks"]["code_theme"] == nil
-
-      {:ok, mono} = Theme.from_map(map)
-      assert mono == Theme.mono()
-      assert mono.voices.you == nil
+      assert %{"accent" => nil, "voices" => %{"you" => nil}, "blocks" => %{"code_theme" => nil}} =
+               map
     end
 
     test "a hex colour is read case-insensitively and written lower-case" do

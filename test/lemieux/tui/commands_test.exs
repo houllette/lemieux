@@ -4,7 +4,6 @@ defmodule Lemieux.TUI.CommandsTest do
 
   import Lemieux.TUI.TestSupport
 
-  alias ExRatatui.CellSession
   alias ExRatatui.Event.Mouse
   alias ExRatatui.Frame
   alias ExRatatui.Style
@@ -36,8 +35,14 @@ defmodule Lemieux.TUI.CommandsTest do
     end
 
     test "a bare /name says what the session is called and how to change it" do
-      said(command(tui(), "/name") |> press("enter"), "name: #{Shorthand.of("01SESSION")}")
-      said(command(tui(), "/name") |> press("enter"), "/name TEXT")
+      state = command(tui(), "/name") |> press("enter")
+      said(state, "name: #{Shorthand.of("01SESSION")}")
+      said(state, "/name TEXT")
+      named = state |> command("/name Review") |> command("/name") |> press("enter")
+      assert [{:lmx, status} | _] = named.lines
+      assert status =~ "name: Review"
+      assert status =~ Shorthand.of("01SESSION")
+      assert status =~ "/name default"
     end
 
     # The caption changes; the handle does not, and the screen has to say so
@@ -61,10 +66,14 @@ defmodule Lemieux.TUI.CommandsTest do
     # bare form is the one a host dispatches,
     # where no menu is open to take from.
     test "a bare /color says what is on screen and what else it can draw" do
-      state = %{type(tui(), "/color") | command_menu?: false} |> press("enter")
-
-      said(state, "accent: cyan")
-      said(state, "#{length(TUI.accents())} available")
+      for {initial, accent} <- [{tui(), "cyan"}, {command(tui(), "/color green"), "green"}] do
+        state = %{type(initial, "/color") | command_menu?: false} |> press("enter")
+        assert [{:lmx, status} | _] = state.lines
+        assert status =~ "accent: #{accent}"
+        assert status =~ "#{length(TUI.accents())} available"
+        assert status =~ "/color COLOUR"
+        assert status =~ "#rrggbb"
+      end
     end
 
     test "a colour recolours the rails, the cursor and the completion highlight" do
@@ -135,10 +144,14 @@ defmodule Lemieux.TUI.CommandsTest do
       assert (tui() |> type("/color gray") |> suggestions()).items == ["gray", "dark_gray"]
 
       assert rails(command(tui(), "/color gray")) == :gray
-      assert rails(command(tui(), "/color magenta")) == :magenta
 
       # A prefix still beats a name that merely contains the query.
-      assert (tui() |> type("/color light_m") |> suggestions()).items == ["light_magenta"]
+      assert suggestions(type(tui(), "/color gr")).items == [
+               "gray",
+               "green",
+               "dark_gray",
+               "light_green"
+             ]
     end
 
     # Elixir mode paints the rails magenta on its own. An explicit choice is
@@ -220,7 +233,7 @@ defmodule Lemieux.TUI.CommandsTest do
     end
 
     test "unsupported models hide the command and deny explicit invocation" do
-      state = tui()
+      state = tui(session: fake_session(snapshot("01SESSION")))
       refute Enum.any?(command(state, "/help").lines, &(inspect(&1) =~ "/fast"))
       assert suggestions(type(tui(), "/fast")) == nil
       assert screen(command(state, "/fast on")) =~ "not supported"
@@ -253,20 +266,17 @@ defmodule Lemieux.TUI.CommandsTest do
       session = fake_session(snapshot("01SESSION"))
 
       tui(session: session, providers: ["openai"])
-      |> type("/provider openai")
-      |> press("enter")
+      |> command("/provider openai")
 
       assert_receive {:set_provider, "openai"}
 
       tui(session: session, models: ["test:other"])
-      |> type("/model other")
-      |> press("enter")
+      |> command("/model other")
 
       assert_receive {:set_model, "test:other"}
 
       tui(session: session, efforts: ["high"])
-      |> type("/effort high")
-      |> press("enter")
+      |> command("/effort high")
 
       assert_receive {:set_reasoning_effort, "high"}
     end
@@ -274,14 +284,12 @@ defmodule Lemieux.TUI.CommandsTest do
     test "selecting a provider immediately opens its model completions" do
       session =
         fake_session(snapshot("01SESSION"),
-          providers: ["test", "anthropic"],
           models: ["anthropic:claude-opus-5", "anthropic:claude-sonnet-5"]
         )
 
       state =
         tui(session: session, providers: ["test", "anthropic"])
-        |> type("/provider anthropic")
-        |> press("enter")
+        |> command("/provider anthropic")
 
       assert_receive {:set_provider, "anthropic"}
       assert typed(state) == "/model "
@@ -306,10 +314,25 @@ defmodule Lemieux.TUI.CommandsTest do
 
       selected =
         tui(models: ["openai:gpt-4"], model_now: ~U[2026-09-24 00:00:00Z])
-        |> type("/model gpt-4")
+        |> type("/model gpt-")
         |> press("tab")
 
       assert typed(selected) == "/model gpt-4"
+    end
+
+    defp ixway_picker(metadata, model) do
+      session =
+        snapshot("01SESSION")
+        |> Map.merge(%{model: model, provider: "ixway"})
+        |> fake_session(model_metadata: metadata, efforts: [])
+
+      tui(
+        session: session,
+        models: Map.keys(metadata),
+        model_metadata: metadata,
+        conversation: Lemieux.Conversation.new(model: model)
+      )
+      |> type("/model ")
     end
 
     test "Ixway model tabs display Ixway by default and preserve the chosen route" do
@@ -346,23 +369,12 @@ defmodule Lemieux.TUI.CommandsTest do
 
       searched =
         tui(models: Map.keys(metadata), model_metadata: metadata)
-        |> type("/model openai_codex:gpt-5.6-luna")
+        |> type("/model openai_codex:gpt-5.6")
 
       assert searched |> press("tab") |> typed() == "/model openai_codex:gpt-5.6-luna"
 
-      session =
-        snapshot("01SESSION")
-        |> Map.merge(%{model: "ixway:gpt-5.6-luna", provider: "ixway"})
-        |> fake_session(model_metadata: metadata, efforts: [])
-
       selected =
-        tui(
-          session: session,
-          models: Map.keys(metadata),
-          model_metadata: metadata,
-          conversation: Lemieux.Conversation.new(model: "ixway:gpt-5.6-luna")
-        )
-        |> type("/model ")
+        ixway_picker(metadata, "ixway:gpt-5.6-luna")
         |> press("back_tab")
         |> press("back_tab")
         |> press("enter")
@@ -379,20 +391,7 @@ defmodule Lemieux.TUI.CommandsTest do
         "ixway:openai:gpt-6-luna" => %{kind: "concrete", route: "openai"}
       }
 
-      session =
-        snapshot("01SESSION")
-        |> Map.merge(%{model: "ixway:other", provider: "ixway"})
-        |> fake_session(model_metadata: metadata, efforts: [])
-
-      selected =
-        tui(
-          session: session,
-          models: Map.keys(metadata),
-          model_metadata: metadata,
-          conversation: Lemieux.Conversation.new(model: "ixway:other")
-        )
-        |> type("/model ")
-        |> press("enter")
+      selected = ixway_picker(metadata, "ixway:other") |> press("enter")
 
       assert_receive {:set_model, "ixway:gpt-6-luna"}
       assert typed(selected) == ""
@@ -446,16 +445,17 @@ defmodule Lemieux.TUI.CommandsTest do
         |> type("/model ")
 
       widgets = TUI.render(state, @frame)
-      {%List{}, rect} = Enum.find(widgets, fn {widget, _area} -> match?(%List{}, widget) end)
 
-      session = CellSession.new(@frame.width, @frame.height)
-      :ok = CellSession.draw(session, widgets)
-      cells = CellSession.take_cells(session).cells
-      :ok = CellSession.close(session)
+      {%List{selected: 0}, rect} =
+        Enum.find(widgets, fn {widget, _area} -> match?(%List{}, widget) end)
 
-      assert Enum.any?(cells, fn cell ->
-               cell.row == rect.y + 1 and cell.symbol == "d" and cell.fg == :red
-             end)
+      badge =
+        for cell <- widget_cells(widgets),
+            cell.row == rect.y + 1 and cell.fg == :red,
+            into: "",
+            do: cell.symbol
+
+      assert badge =~ "deprecated"
     end
 
     test "the unfiltered model menu leaves a non-selectable gap after personal choices" do
@@ -476,10 +476,7 @@ defmodule Lemieux.TUI.CommandsTest do
       rect = suggestion_rect(state)
       assert rect.height == 6
 
-      cell_session = CellSession.new(@frame.width, @frame.height)
-      :ok = CellSession.draw(cell_session, TUI.render(state, @frame))
-      cells = CellSession.take_cells(cell_session).cells
-      :ok = CellSession.close(cell_session)
+      cells = painted_cells(state)
 
       assert cells
              |> Enum.filter(
@@ -494,7 +491,6 @@ defmodule Lemieux.TUI.CommandsTest do
     test "provider switch uses a configured preference instead of the catalog's first model" do
       session =
         fake_session(snapshot("01SESSION"),
-          providers: ["test", "openai"],
           models: ["openai:gpt-4", "openai:gpt-6-sol"]
         )
 
@@ -503,8 +499,7 @@ defmodule Lemieux.TUI.CommandsTest do
         providers: ["test", "openai"],
         preferred_models: %{"openai" => "openai:gpt-6-sol"}
       )
-      |> type("/provider openai")
-      |> press("enter")
+      |> command("/provider openai")
 
       assert_receive {:set_model, "openai:gpt-6-sol"}
       refute_receive {:set_provider, "openai"}
@@ -513,7 +508,6 @@ defmodule Lemieux.TUI.CommandsTest do
     test "provider switch applies that provider's configured effort" do
       session =
         fake_session(snapshot("01SESSION"),
-          providers: ["test", "openai"],
           models: ["openai:gpt-6-sol"]
         )
 
@@ -523,8 +517,7 @@ defmodule Lemieux.TUI.CommandsTest do
         preferred_models: %{"openai" => "openai:gpt-6-sol"},
         preferred_efforts: %{"openai" => "high"}
       )
-      |> type("/provider openai")
-      |> press("enter")
+      |> command("/provider openai")
 
       assert_receive {:set_model, "openai:gpt-6-sol"}
       assert_receive {:set_reasoning_effort, "high"}
@@ -533,15 +526,13 @@ defmodule Lemieux.TUI.CommandsTest do
     test "provider switch reuses a model from a recent session" do
       session =
         fake_session(snapshot("01SESSION"),
-          providers: ["test", "openai"],
           models: ["openai:gpt-4", "openai:gpt-6-sol"]
         )
 
       recent = %SessionIndex{id: "02RECENT", model: "openai:gpt-6-sol"}
 
       tui(session: session, sessions: [recent], providers: ["test", "openai"])
-      |> type("/provider openai")
-      |> press("enter")
+      |> command("/provider openai")
 
       assert_receive {:set_model, "openai:gpt-6-sol"}
       refute_receive {:set_provider, "openai"}
@@ -555,8 +546,7 @@ defmodule Lemieux.TUI.CommandsTest do
 
       state =
         tui(session: session, models: ["test:model", "test:other"])
-        |> type("/model other")
-        |> press("enter")
+        |> command("/model other")
 
       assert_receive {:set_model, "test:other"}
       assert typed(state) == "/effort "
@@ -570,8 +560,7 @@ defmodule Lemieux.TUI.CommandsTest do
 
       state =
         tui(session: session, models: ["test:model", "test:other"])
-        |> type("/model other")
-        |> press("enter")
+        |> command("/model other")
 
       assert_receive {:set_model, "test:other"}
       assert typed(state) == ""
@@ -582,15 +571,13 @@ defmodule Lemieux.TUI.CommandsTest do
     test "a provider switch runs through the model to the effort" do
       session =
         fake_session(snapshot("01SESSION"),
-          providers: ["test", "anthropic"],
           models: ["anthropic:claude-opus-5"],
           efforts: ["default", "high"]
         )
 
       chosen =
         tui(session: session, providers: ["test", "anthropic"])
-        |> type("/provider anthropic")
-        |> press("enter")
+        |> command("/provider anthropic")
 
       assert_receive {:set_provider, "anthropic"}
       assert typed(chosen) == "/model "
@@ -609,17 +596,9 @@ defmodule Lemieux.TUI.CommandsTest do
     test "discovered Ollama tags become provider and model completions" do
       session = fake_session(snapshot("01SESSION"), unavailable_providers: ["ollama"])
 
-      state =
-        tui(session: session, providers: ["test"], models: ["test:model"])
-        |> then(fn state ->
-          assert {:noreply, state} =
-                   TUI.handle_info(
-                     {:models_discovered, ["ollama:qwen3.8:27b-mxfp8", "ollama:devstral:latest"]},
-                     state
-                   )
-
-          state
-        end)
+      state = tui(session: session, providers: ["test"], models: ["test:model"])
+      models = ["ollama:qwen3.8:27b-mxfp8", "ollama:devstral:latest"]
+      assert {:noreply, state} = TUI.handle_info({:models_discovered, models}, state)
 
       provider = type(state, "/provider olla")
       assert provider |> suggestions() |> Map.fetch!(:items) == ["ollama"]
@@ -644,8 +623,7 @@ defmodule Lemieux.TUI.CommandsTest do
           standard_tools: [Lemieux.Tools.Read],
           commands: Builtin.elixir()
         )
-        |> type("/elixir")
-        |> press("enter")
+        |> command("/elixir")
 
       assert_receive {:set_tools, ["elixir", "ask_user"]}
       assert state.elixir_mode?
@@ -653,7 +631,7 @@ defmodule Lemieux.TUI.CommandsTest do
       {%Paragraph{block: block}, _rect} = Elixir.List.first(TUI.render(state, @frame))
       assert block.border_style.fg == :magenta
 
-      state = state |> type("/elixir") |> press("enter")
+      state = state |> command("/elixir")
       assert_receive {:set_tools, ["read"]}
       refute state.elixir_mode?
     end
@@ -666,21 +644,18 @@ defmodule Lemieux.TUI.CommandsTest do
 
       session = fake_session(snapshot("01SESSION"), tool_statuses: statuses)
 
-      listed =
-        tui(session: session, tool_statuses: statuses)
-        |> type("/tools")
-        |> press("enter")
-
-      assert listed.modal.kind == :tools
-      assert_receive {:tools_panel_result, _, _, _} = reply
+      listed = tui(session: session) |> command("/tools")
+      assert %{kind: :tools, token: token} = listed.modal
+      assert is_reference(token)
+      assert_receive {:tools_panel_result, ^session, ^token, {:ok, ^statuses}} = reply
       assert {:noreply, listed} = TUI.handle_info(reply, listed)
+      assert listed.modal.token == nil
       assert screen(listed) =~ "read"
       assert screen(listed) =~ "MCP github"
       refute Enum.any?(listed.lines, &match?({:you, "/tools"}, &1))
 
       tui(session: session, tool_statuses: statuses)
-      |> type("/tools disable read github__search")
-      |> press("enter")
+      |> command("/tools disable read github__search")
 
       assert_receive {:set_tool_access, ["read", "github__search"], false}
       assert_receive {:tools_panel_result, _, _, {:ok, _}}
@@ -692,8 +667,7 @@ defmodule Lemieux.TUI.CommandsTest do
 
       selected =
         tui(session: session, tool_statuses: statuses)
-        |> type("/tools enable read")
-        |> press("enter")
+        |> command("/tools enable read")
 
       assert_receive {:set_tool_access, ["read"], true}
       assert_receive {:tools_panel_result, _, _, {:ok, _}}
@@ -706,22 +680,13 @@ defmodule Lemieux.TUI.CommandsTest do
   describe "themes and renderers a host passes" do
     defp read_call, do: %{id: "read-1", name: "read", arguments: %{"path" => "lib/x.ex"}}
 
-    defp read_result do
-      Entry.new(:tool_result, %{
-        "call_id" => "read-1",
-        "name" => "read",
-        "arguments" => %{"path" => "lib/x.ex"},
-        "output" => "12345678",
-        "error" => false
-      })
-    end
-
     # A fresh state for each, as every command test here uses: the input box
     # is a reference into the editor widget, so typing into one state's box
     # is typing into every copy of it.
     test "/theme finds a registered theme, and Tab offers it" do
-      offered = tui(themes: %{"sepia" => sepia()}) |> type("/theme se") |> suggestions()
-      assert offered.items == ["sepia"]
+      offered = tui(themes: %{"sepia" => sepia()}) |> type("/theme se")
+      assert suggestions(offered).items == ["sepia"]
+      assert typed(press(offered, "tab")) == "/theme sepia"
 
       switched = command(tui(themes: %{"sepia" => sepia()}), "/theme sepia")
 
@@ -741,10 +706,6 @@ defmodule Lemieux.TUI.CommandsTest do
 
     test "a sitting can start in a registered theme" do
       assert tui(themes: %{"sepia" => sepia()}, theme: "sepia").appearance.theme.name == "sepia"
-    end
-
-    test "a name nothing registered is still refused, naming what would do" do
-      said(command(tui(), "/theme sepia"), "sepia is not a theme I know · dark, light, mono")
     end
 
     test "a theme that cannot be read raises at start, naming the slot" do
@@ -768,12 +729,7 @@ defmodule Lemieux.TUI.CommandsTest do
 
     test "a registered renderer draws a resumed transcript the same way" do
       entries = [
-        Entry.new(:assistant, %{
-          "content" => [%{"type" => "text", "text" => "looking now"}],
-          "tool_calls" => [
-            %{"id" => "read-1", "name" => "read", "arguments" => %{"path" => "lib/x.ex"}}
-          ]
-        }),
+        read_assistant([%{"type" => "text", "text" => "looking now"}]),
         read_result()
       ]
 
@@ -797,10 +753,6 @@ defmodule Lemieux.TUI.CommandsTest do
     end
   end
 
-  # Everything above calls the callbacks directly, which is the point — they
-  # are pure. This drives the actual `ex_ratatui` runtime instead, headless,
-  # because `mount/1` and the wiring between a session's broadcasts and
-  # `handle_info/2` are the parts that no amount of calling `render/2` proves.
   describe "/context" do
     # `/context` printed the status line again with the numbers stacked
     # vertically, which told a person nothing the footer had not. A window is
@@ -842,8 +794,9 @@ defmodule Lemieux.TUI.CommandsTest do
       assert rendered =~ "tools & MCP"
       assert rendered =~ "conversation"
       assert rendered =~ "free"
-      assert rendered =~ "█"
-      assert rendered =~ "░"
+      # Each used band rounds down separately. The remaining cells go to free space.
+      bar = String.duplicate("█", 5) <> String.duplicate("░", 73)
+      assert bar in String.split(rendered, "\n")
 
       # The per-request split the status line gave up, with its halves named.
       assert rendered =~ "8.0k cache read"
@@ -876,20 +829,16 @@ defmodule Lemieux.TUI.CommandsTest do
     # draws and polls input, so calling it there is a frozen UI — no repaint,
     # no keystrokes, no way to cancel, nothing on screen saying why.
     #
-    # The stand-in session does not reply while the test looks, which is the
-    # whole point: if the call were inline this would sit here until the
-    # two-minute timeout, and the test would fail on its own timeout rather
-    # than on an assertion. It answers once the test is over, so the task
-    # that asked ends quietly. It used to be killed instead, and the task's
-    # crash on it was logged after the test, where no capture reached.
+    # An inline call would block past Task.await/1. Let the worker finish
+    # before teardown so a late session exit cannot crash it after the test.
     test "does not block the loop that draws" do
       test = self()
 
       silent =
         spawn(fn ->
           receive do
-            {:"$gen_call", from, :compact} ->
-              send(test, :asked)
+            {:"$gen_call", {worker, _} = from, :compact} ->
+              send(test, {:asked, worker})
               receive do: (:stop -> GenServer.reply(from, {:error, :stopped}))
 
             :stop ->
@@ -904,9 +853,10 @@ defmodule Lemieux.TUI.CommandsTest do
       task = Task.async(fn -> TUI.handle_event(key("enter"), state) end)
 
       assert {:noreply, _state} = Task.await(task)
-      # It was asked for all the same, from somewhere else: `:asked` comes
-      # only from `Session.compact/2`'s call, not any call to the session.
-      assert_receive :asked
+      assert_receive {:asked, worker}
+      ref = Process.monitor(worker)
+      send(silent, :stop)
+      assert_receive {:DOWN, ^ref, :process, ^worker, :normal}
     end
 
     test "the compaction event reports the result once" do
@@ -961,8 +911,7 @@ defmodule Lemieux.TUI.CommandsTest do
       state = command(tui(), "/theme sepia")
 
       assert rails(state) == :cyan
-      said(state, "sepia is not a theme I know")
-      said(state, "dark, light, mono")
+      said(state, "sepia is not a theme I know · dark, light, mono")
     end
 
     test "the menu offers every palette, and each one it offers is accepted" do
@@ -980,10 +929,9 @@ defmodule Lemieux.TUI.CommandsTest do
 
     test "the palette colours the rows it draws" do
       dark = tui() |> info({:text_delta, "`code`"})
-      light = %{dark | appearance: %{dark.appearance | theme: Theme.light()}}
 
       [dark_line] = RichText.lines(dark.lines, 40, Theme.dark())
-      [light_line] = RichText.lines(light.lines, 40, Theme.light())
+      [light_line] = RichText.lines(dark.lines, 40, Theme.light())
 
       assert hd(dark_line.spans).style.fg == Theme.dark().blocks.code
       assert hd(light_line.spans).style.fg == Theme.light().blocks.code

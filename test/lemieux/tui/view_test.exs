@@ -35,11 +35,15 @@ defmodule Lemieux.TUI.ViewTest do
       session = fake_session(snapshot("01SESSION"))
 
       state =
-        tui(session: session, processing: ["Deking"], status_line: HostStatus)
+        tui(session: session, processing: ["Deking"], status_line: HostStatus, clock: fn -> 0 end)
 
       assert {:noreply, started} = TUI.handle_info({:retry_result, :ok}, state)
 
-      assert screen(sized(started)) =~ "host line · Deking · 80 wide"
+      thinking =
+        info(%{started | clock: fn -> 2_000 end}, {:thinking_delta, %{id: "a1", text: "hmm"}})
+
+      rendered = screen(sized(%{thinking | clock: fn -> 8_000 end}))
+      assert rendered =~ "host line · Deking · 80 wide · 8s · thinking (6s)"
     end
 
     # The row is handed over; the rest of the screen is not.
@@ -246,16 +250,9 @@ defmodule Lemieux.TUI.ViewTest do
     end
 
     test "mouse selection still picks the clicked row" do
-      owner = self()
-
-      clipboard = fn text ->
-        send(owner, {:copied, text})
-        :ok
-      end
-
       state =
         sized(
-          tui(layout: UpsideDown, clipboard: clipboard, lines: [{:lmx, "lib/lemieux/session.ex"}])
+          tui(layout: UpsideDown, clipboard: copying(), lines: [{:lmx, "lib/lemieux/session.ex"}])
         )
 
       # The pane's first content row is screen row 5: three rows of input, one
@@ -325,7 +322,8 @@ defmodule Lemieux.TUI.ViewTest do
 
       finished =
         tui(conversation: busy, started_at: 0, clock: fn -> 1_000 end, followups: HostFollowup)
-        |> info({:tool_call, %{id: "read-1", name: "read", arguments: %{"path" => "a.ex"}}})
+        |> info({:tool_call, %{id: "read-1", name: "read", arguments: %{"path" => "lib/x.ex"}}})
+        |> info({:entry, put_in(read_result("missing").payload["error"], true)})
         |> info({:finished, :stop})
 
       assert hint(finished) == "ask, or say what to change"
@@ -379,24 +377,19 @@ defmodule Lemieux.TUI.ViewTest do
       busy = %{Lemieux.Conversation.new() | busy?: true}
       state = tui(conversation: busy, started_at: 0, frame: 2, clock: fn -> 12_000 end)
 
-      fed = fn state, event ->
-        {:noreply, state} = TUI.handle_info({:lemieux, "01SESSION", event}, state)
-        state
-      end
-
       waiting =
-        fed.(
+        info(
           state,
           {:entry, %Lemieux.Entry{id: "r1", type: :request, payload: %{}, at: DateTime.utc_now()}}
         )
 
       assert unwrapped(%{waiting | clock: fn -> 18_000 end}) =~ "waiting for the model (6s)"
 
-      thinking = fed.(waiting, {:thinking_delta, %{id: "a1", text: "hmm"}})
+      thinking = info(waiting, {:thinking_delta, %{id: "a1", text: "hmm"}})
       assert unwrapped(%{thinking | clock: fn -> 52_000 end}) =~ "thinking (40s)"
 
       composing =
-        fed.(
+        info(
           thinking,
           {:tool_call_delta,
            %{
@@ -410,7 +403,7 @@ defmodule Lemieux.TUI.ViewTest do
       assert unwrapped(composing) =~ "composing write tmp/analysis.md (18.2 KB)"
 
       running =
-        fed.(
+        info(
           composing,
           {:tool_call, %{id: "c1", name: "bash", arguments: %{"command" => "mix test"}}}
         )
@@ -418,7 +411,7 @@ defmodule Lemieux.TUI.ViewTest do
       assert unwrapped(%{running | clock: fn -> 132_000 end}) =~ "running bash (2m)"
 
       retrying =
-        fed.(
+        info(
           running,
           {:provider_retry,
            %{attempt: 2, max: 2, delay_ms: 8_000, category: :server, reason: "x"}}
@@ -428,15 +421,15 @@ defmodule Lemieux.TUI.ViewTest do
                "provider error, retrying in 6s (2/2) · /cancel stops retries"
 
       delegating =
-        fed.(state, {:subagent, ["01SESSION"], {:child_started, %{"child_id" => "01C1"}}})
+        info(state, {:subagent, ["01SESSION"], {:child_started, %{"child_id" => "01C1"}}})
 
       delegating =
-        fed.(delegating, {:subagent, ["01SESSION"], {:child_started, %{"child_id" => "01C2"}}})
+        info(delegating, {:subagent, ["01SESSION"], {:child_started, %{"child_id" => "01C2"}}})
 
       assert unwrapped(delegating) =~ "2 read-only investigations running"
 
       closed =
-        fed.(
+        info(
           delegating,
           {:subagent, ["01SESSION"],
            {:group_finished,
@@ -447,7 +440,7 @@ defmodule Lemieux.TUI.ViewTest do
         )
 
       waiting_again =
-        fed.(
+        info(
           closed,
           {:entry, %Lemieux.Entry{id: "r2", type: :request, payload: %{}, at: DateTime.utc_now()}}
         )
@@ -456,7 +449,7 @@ defmodule Lemieux.TUI.ViewTest do
                "reading 2 read-only investigations (20.0 KB) · waiting for the model"
 
       # The first delta ends the reading note.
-      answering = fed.(waiting_again, {:text_delta, %{id: "a2", text: "So"}})
+      answering = info(waiting_again, {:text_delta, %{id: "a2", text: "So"}})
       assert unwrapped(answering) =~ "answering"
       refute unwrapped(answering) =~ "reading 2"
     end
@@ -710,9 +703,9 @@ defmodule Lemieux.TUI.ViewTest do
         |> info({:finished, :stop})
         |> type("no")
 
-      # Tab over typed text is a tab, not an offer being taken.
-      assert typed(press(typing, "tab")) =~ "no"
-      refute typed(press(typing, "tab")) == "run the tests"
+      assert hint(typing) == nil
+      assert {:noreply, edited} = TUI.Composer.edit(key("tab"), type(tui(), "no"))
+      assert typed(press(typing, "tab")) == typed(edited)
     end
 
     test "a failed call turns the hint towards the failure" do

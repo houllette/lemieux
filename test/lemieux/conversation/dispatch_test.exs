@@ -12,6 +12,8 @@ defmodule Lemieux.Conversation.DispatchTest do
 
   use ExUnit.Case, async: true
 
+  import LemieuxTest.SessionFixtures, only: [start_session: 2, start_session: 3]
+
   alias Lemieux.Checkpoint
   alias Lemieux.Conversation
   alias Lemieux.Conversation.Command.Builtin
@@ -19,47 +21,16 @@ defmodule Lemieux.Conversation.DispatchTest do
   alias Lemieux.Conversation.Dispatch
   alias Lemieux.Environment.Local
   alias Lemieux.Eval.Attach
+  alias Lemieux.Eval.Sandbox
   alias Lemieux.Extensions.Delegation
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Subagent.Delegate, as: SubagentTool
+  alias Lemieux.TUITest.{Echo, Wave}
   alias LemieuxTest.Paths
   alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
-
-  defmodule Echo do
-    @moduledoc false
-    @behaviour Lemieux.Tool
-
-    @impl Lemieux.Tool
-    def name, do: "echo"
-    @impl Lemieux.Tool
-    def description, do: "Echoes what it is given."
-    @impl Lemieux.Tool
-    def schema, do: %{"type" => "object", "properties" => %{}}
-    @impl Lemieux.Tool
-    def run(%{"say" => say}, _context), do: {:ok, "echo: #{say}"}
-    @impl Lemieux.Tool
-    def parallel_safe?, do: true
-  end
-
-  # A host's own command, performed through the dispatcher like a built-in.
-  defmodule Wave do
-    @moduledoc false
-    @behaviour Lemieux.Conversation.Command
-
-    @impl Lemieux.Conversation.Command
-    def spec,
-      do: %{name: "wave", description: "wave", accepts_arguments?: true, action: {:wave, nil}}
-
-    @impl Lemieux.Conversation.Command
-    def parse(whom, _conversation), do: [{:wave, String.trim(whom)}]
-
-    @impl Lemieux.Conversation.Command
-    def perform(acc, host, {:wave, whom}), do: Dispatch.say(acc, host, "waved at #{whom}")
-  end
 
   defmodule Ledger do
     @moduledoc false
@@ -74,36 +45,11 @@ defmodule Lemieux.Conversation.DispatchTest do
     def harvest(%{id: id}, _opts), do: {:ok, ["opportunity-for-#{id}"]}
   end
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_dispatch_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
-  end
-
-  defp start(context, script, opts \\ []) do
-    provider = Scripted.new(script)
-
-    {:ok, session} =
-      Lemieux.start_session(
-        Keyword.merge(
-          [
-            supervisor: context.runtime,
-            provider: provider,
-            store: context.store,
-            model: "test:model",
-            subscriber: self()
-          ],
-          opts
-        )
-      )
-
-    {session, provider}
-  end
+  setup {SessionFixtures, :runtime}
 
   # One answered turn, so there is a transcript to copy, clear and anchor to.
   defp answered(context) do
-    {session, provider} = start(context, [Scripted.complete("hi back")])
+    {session, provider} = start_session(context, [Scripted.complete("hi back")])
     :ok = Session.prompt(session, "hello")
     SessionFixtures.await_stop(session)
 
@@ -178,9 +124,28 @@ defmodule Lemieux.Conversation.DispatchTest do
     end
   end
 
+  defp held_turn(context, following \\ []) do
+    owner = self()
+
+    hold = fn _request ->
+      send(owner, {:turn, self()})
+
+      receive do
+        :release -> [{:done, :stop}]
+      after
+        60_000 -> raise "turn was not released"
+      end
+    end
+
+    {session, _provider} = start_session(context, [hold | following])
+    :ok = Session.prompt(session, "take your time")
+    assert_receive {:turn, turn}
+    {session, turn}
+  end
+
   describe "text" do
     test "say and write go to the host's own callbacks", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       acc =
         acc()
@@ -192,7 +157,7 @@ defmodule Lemieux.Conversation.DispatchTest do
 
     test "what a terminal does with :ready, :idle and a question is the host's business",
          context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
       before = acc()
 
       for effect <- [:ready, :idle, {:asked, %{call_id: "q", question: "?"}}] do
@@ -203,75 +168,45 @@ defmodule Lemieux.Conversation.DispatchTest do
 
   describe "the turn" do
     test "a prompt reaches the session and the host hears that a turn started", context do
-      {session, provider} = start(context, [Scripted.complete("hi back")])
+      {session, provider} = start_session(context, [Scripted.complete("hi back")])
 
       acc = Dispatch.perform(acc(), host(session), {:prompt, "hello"})
 
       assert calls(acc) == [{:react, :turn_started}]
       SessionFixtures.await_stop(session)
       assert [request] = Scripted.requests(provider)
-      assert Enum.any?(request.entries, &(&1.type == :user))
+
+      assert for(entry <- request.entries, entry.type == :user, do: entry.payload["text"]) == [
+               "hello"
+             ]
     end
 
     test "a steer reaches the running turn and the host hears that it landed", context do
-      gate = self()
-
-      script = [
-        fn _request ->
-          send(gate, {:turn, self()})
-
-          receive do
-            :release -> [{:done, :stop}]
-          after
-            5_000 -> [{:done, :stop}]
-          end
-        end,
-        [{:done, :stop}]
-      ]
-
-      {session, _provider} = start(context, script)
-      :ok = Session.prompt(session, "take your time")
-      assert_receive {:turn, turn}, 5_000
+      {session, turn} = held_turn(context, [[{:done, :stop}]])
 
       acc = Dispatch.perform(acc(), host(session), {:steer, "faster"})
 
       assert calls(acc) == [{:react, :steered}]
+      assert Session.info(session).queued_steers == ["faster"]
       send(turn, :release)
 
       # To the end of the turn: one that outlived the test lost its scripted
       # provider mid-request, and logged the crash where nothing captured it.
-      id = Session.id(session)
-      assert_receive {:lemieux, ^id, {:finished, _reason}}
+      SessionFixtures.await_stop(session)
     end
 
     test "cancel stops the turn without a word of its own", context do
-      gate = self()
-
-      script = [
-        fn _request ->
-          send(gate, {:turn, self()})
-
-          receive do
-            :never -> [{:done, :stop}]
-          after
-            5_000 -> [{:done, :stop}]
-          end
-        end
-      ]
-
-      {session, _provider} = start(context, script)
-      :ok = Session.prompt(session, "take your time")
-      assert_receive {:turn, _turn}, 5_000
+      {session, _turn} = held_turn(context)
 
       acc = Dispatch.perform(acc(), host(session), :cancel)
 
       assert calls(acc) == []
       id = Session.id(session)
-      assert_receive {:lemieux, ^id, {:finished, :cancelled}}, 5_000
+      assert_receive {:lemieux, ^id, {:finished, :cancelled}}
     end
 
     test "an accepted retry is a turn starting; a refused one is only a line", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       refused = Dispatch.perform(acc(), host(session), :retry)
 
@@ -287,7 +222,7 @@ defmodule Lemieux.Conversation.DispatchTest do
 
   describe "work that may block" do
     test "compaction is run and its answer folded back through the conversation", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       acc = Dispatch.perform(acc(), host(session), :compact)
 
@@ -296,7 +231,7 @@ defmodule Lemieux.Conversation.DispatchTest do
     end
 
     test "a host that defers the work gets the same answer later", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       started = Dispatch.perform(acc(), deferring(session), :compact)
       assert said(started) == []
@@ -309,7 +244,7 @@ defmodule Lemieux.Conversation.DispatchTest do
     end
 
     test "refresh answers through the same path", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       acc = Dispatch.perform(acc(), host(session), :refresh)
 
@@ -317,7 +252,7 @@ defmodule Lemieux.Conversation.DispatchTest do
     end
 
     test "reflecting marks the conversation busy before the model is asked", context do
-      {session, _provider} = start(context, [Scripted.complete("Consider a test.")])
+      {session, _provider} = start_session(context, [Scripted.complete("Consider a test.")])
 
       acc = Dispatch.perform(acc(), deferring(session), {:reflect, :assessment})
 
@@ -334,30 +269,14 @@ defmodule Lemieux.Conversation.DispatchTest do
 
   describe "model, provider and effort" do
     test "a model switch is reported to the host, and a refused one to the person", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       switched = Dispatch.perform(acc(), host(session), {:set_model, "test:other"})
       assert calls(switched) == [{:react, {:model_set, "test:other"}}]
     end
 
     test "a switch the session refuses is said, not reacted to", context do
-      gate = self()
-
-      script = [
-        fn _request ->
-          send(gate, {:turn, self()})
-
-          receive do
-            :release -> [{:done, :stop}]
-          after
-            5_000 -> [{:done, :stop}]
-          end
-        end
-      ]
-
-      {session, _provider} = start(context, script)
-      :ok = Session.prompt(session, "take your time")
-      assert_receive {:turn, turn}, 5_000
+      {session, turn} = held_turn(context)
 
       refused = Dispatch.perform(acc(), host(session), {:set_model, "test:other"})
 
@@ -369,17 +288,24 @@ defmodule Lemieux.Conversation.DispatchTest do
       SessionFixtures.await_stop(session)
     end
 
-    test "a provider is normalised before the session sees it", context do
-      {session, _provider} = start(context, [])
+    test "a provider is normalised for session and discovered models", context do
+      {session, _provider} = start_session(context, [])
+      known = Dispatch.perform(acc(), host(session), {:set_provider, " TEST "})
+      assert [{:react, {:provider_set, "test:" <> _model}}] = calls(known)
 
-      acc = Dispatch.perform(acc(), host(session), {:set_provider, " TEST "})
+      acc =
+        Dispatch.perform(
+          acc(),
+          host(session, discovered: ["ghost:local"]),
+          {:set_provider, " GHOST "}
+        )
 
-      assert [{:react, {:provider_set, "test:" <> _model}}] = calls(acc)
+      assert calls(acc) == [{:react, {:provider_set, "ghost:local"}}]
     end
 
     test "a provider the session cannot reach falls back to what the host discovered",
          context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       unknown = Dispatch.perform(acc(), host(session), {:set_provider, "ghost"})
 
@@ -398,7 +324,7 @@ defmodule Lemieux.Conversation.DispatchTest do
     end
 
     test "an unsupported reasoning effort is explained", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       acc = Dispatch.perform(acc(), host(session), {:set_reasoning_effort, "extreme"})
 
@@ -409,7 +335,7 @@ defmodule Lemieux.Conversation.DispatchTest do
 
   describe "tools and MCP" do
     test "the tool listing goes to the host's catalog and to the conversation", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       acc = Dispatch.perform(acc(), host(session), :tools_status)
 
@@ -425,7 +351,7 @@ defmodule Lemieux.Conversation.DispatchTest do
     end
 
     test "changing tool access tells the host its catalog is stale", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       changed = Dispatch.perform(acc(), host(session), {:disable_tools, ["read"]})
       assert calls(changed) == [{:react, :tools_changed}]
@@ -436,7 +362,7 @@ defmodule Lemieux.Conversation.DispatchTest do
     end
 
     test "the MCP listing goes to the host's catalog and to the conversation", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       acc = Dispatch.perform(acc(), host(session), :mcp_status)
 
@@ -445,7 +371,7 @@ defmodule Lemieux.Conversation.DispatchTest do
     end
 
     test "an MCP change is announced to the host, run, and its failure reported", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
       missing = Path.join(context.tmp_dir, "no-such-servers.json")
 
       acc = Dispatch.perform(acc(), host(session), {:mcp_add, missing})
@@ -458,7 +384,7 @@ defmodule Lemieux.Conversation.DispatchTest do
 
     test "a successful MCP change is followed by a fresh listing for the host and the person",
          context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
       statuses = [%{name: "github", transport: :stdio, tool_count: 3}]
 
       acc = Dispatch.answer(acc(), host(session), {:mcp_result, "add", :ok, statuses})
@@ -481,11 +407,12 @@ defmodule Lemieux.Conversation.DispatchTest do
       acc = Dispatch.perform(acc(), deferring(session), :feedback)
 
       assert {:feedback_anchors, anchors} = deferred(acc)
-      refute anchors == []
+      assert [_ | _] = anchors
+      assert anchors == Enum.map(Session.snapshot(session).entries, & &1.id)
     end
 
     test "a submission is written under this session's id", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
       id = Session.id(session)
 
       acc = Dispatch.perform(acc(), deferring(session), {:feedback, %{raw_text: "slower"}})
@@ -495,11 +422,11 @@ defmodule Lemieux.Conversation.DispatchTest do
     end
 
     test "mining reads the snapshot now and harvests later", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
       id = Session.id(session)
 
       acc = Dispatch.perform(acc(), deferring(session), :mine_opportunities)
-
+      GenServer.stop(session)
       assert deferred(acc) == {:opportunities_result, {:ok, ["opportunity-for-#{id}"]}}
     end
   end
@@ -515,7 +442,7 @@ defmodule Lemieux.Conversation.DispatchTest do
     end
 
     test "nothing to copy, and no clipboard to copy to, are both said", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       assert said(Dispatch.perform(acc(), host(session), :copy)) == ["no agent response to copy"]
       assert said(Dispatch.perform(acc(), host(nil), :copy)) == ["no agent response to copy"]
@@ -535,7 +462,7 @@ defmodule Lemieux.Conversation.DispatchTest do
 
   describe "attaching" do
     test "with no target it offers rather than picks", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       acc = Dispatch.perform(acc(), host(session, commands: Builtin.elixir()), {:attach, nil})
 
@@ -545,7 +472,19 @@ defmodule Lemieux.Conversation.DispatchTest do
     # Reached through the session's own evaluation node, which the session
     # itself knows nothing about: only the runtime it is mounted in.
     test "detaching goes back to the session's own node", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
+
+      # Point the sandbox at this VM so the test starts attached without
+      # booting a peer or connecting to an external node.
+      id = Session.id(session)
+
+      name =
+        {:via, Registry, {Lemieux.Supervisor.registry(context.runtime), {:elixir_sandbox, id}}}
+
+      sandbox = start_supervised!({Sandbox, name: name, session_id: id, boot: false})
+      target = node()
+      assert {:ok, ^target} = GenServer.call(sandbox, {:attached, target})
+      assert Lemieux.Eval.attached(session) == target
 
       acc = Dispatch.perform(acc(), host(session, commands: Builtin.elixir()), :detach)
 
@@ -556,7 +495,7 @@ defmodule Lemieux.Conversation.DispatchTest do
     # `/attach` belongs to the Elixir tooling: a host that did not offer it
     # does not perform it.
     test "are not performed by a host whose registry does not offer them", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       assert calls(Dispatch.perform(acc(), host(session), {:attach, nil})) == []
     end
@@ -565,22 +504,19 @@ defmodule Lemieux.Conversation.DispatchTest do
   describe "a tool call waiting for approval" do
     defp parked(context) do
       script = [
-        [
-          {:tool_call, %{id: "t1", name: "echo", arguments: %{"say" => "hello"}}},
-          {:done, :tool_calls}
-        ],
-        [{:text_delta, "done"}, {:done, :stop}]
+        Scripted.tool_call("t1", "echo", %{"say" => "hello"}),
+        Scripted.complete("done")
       ]
 
       {session, provider} =
-        start(context, script,
+        start_session(context, script,
           tools: [Echo],
           hooks: [before_tool_call: fn _call, _context -> :pending end]
         )
 
       :ok = Session.prompt(session, "use the tool")
       id = Session.id(session)
-      assert_receive {:lemieux, ^id, {:tool_approval, _call}}, 5_000
+      assert_receive {:lemieux, ^id, {:tool_approval, _call}}
 
       {session, provider, id}
     end
@@ -590,7 +526,7 @@ defmodule Lemieux.Conversation.DispatchTest do
 
       acc = Dispatch.perform(acc(), host(session), {:approve, "t1"})
 
-      assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
+      assert_receive {:lemieux, ^id, {:finished, :stop}}
 
       assert %{"output" => "echo: hello", "error" => false} =
                SessionFixtures.tool_result(provider)
@@ -604,7 +540,7 @@ defmodule Lemieux.Conversation.DispatchTest do
 
       Dispatch.perform(acc(), host(session), {:deny, "t1", "not on my watch"})
 
-      assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
+      assert_receive {:lemieux, ^id, {:finished, :stop}}
       assert %{"output" => output, "error" => true} = SessionFixtures.tool_result(provider)
       assert output =~ "not on my watch"
     end
@@ -614,25 +550,28 @@ defmodule Lemieux.Conversation.DispatchTest do
 
       Dispatch.perform(acc(), host(session), {:deny, "t1", nil})
 
-      assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
+      assert_receive {:lemieux, ^id, {:finished, :stop}}
       assert %{"output" => output, "error" => true} = SessionFixtures.tool_result(provider)
       assert output =~ Deny.default_reason()
     end
 
     test "a call nobody is holding is said, not believed approved", context do
-      {session, _provider, _id} = parked(context)
+      {session, _provider, id} = parked(context)
 
       acc = Dispatch.perform(acc(), host(session), {:approve, "nope"})
 
       assert said(acc) == [
                "nope is not waiting any more · it was answered elsewhere, or timed out"
              ]
+
+      assert [%{call_id: "t1", kind: :approval}] = Session.snapshot(session).pending
+      SessionFixtures.cancel_turn(session, id)
     end
   end
 
   describe "a host's own command" do
     test "is performed through the dispatcher when the host passes its registry", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
       conversation = Conversation.new(model: "test:model", commands: [Wave])
       acc = %{acc() | conversation: conversation}
 
@@ -643,7 +582,7 @@ defmodule Lemieux.Conversation.DispatchTest do
     end
 
     test "is left alone by a dispatcher that was not given it", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       assert calls(Dispatch.perform(acc(), host(session), {:wave, "alice"})) == []
     end
@@ -658,7 +597,7 @@ defmodule Lemieux.Conversation.DispatchTest do
   describe "a person's own command" do
     test "runs in the session's working directory and is held for the next message",
          context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       acc = Dispatch.perform(acc(), host(session, cwd: context.tmp_dir), {:shell, "pwd"})
 
@@ -673,7 +612,7 @@ defmodule Lemieux.Conversation.DispatchTest do
     # The side door this closes: a session that withholds credentials from its
     # tools must withhold them from the person's `!` too.
     test "runs under the session environment's credential policy", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
       name = "LMX_DISPATCH_TEST_TOKEN_#{System.unique_integer([:positive])}"
       System.put_env(name, "secret-value")
       on_exit(fn -> System.delete_env(name) end)
@@ -688,7 +627,7 @@ defmodule Lemieux.Conversation.DispatchTest do
         )
 
       [shown | _rest] = said(acc)
-      assert shown =~ "withheld"
+      assert String.ends_with?(shown, "\nwithheld\n(exit 0)")
       refute shown =~ "secret-value"
     end
   end
@@ -711,7 +650,7 @@ defmodule Lemieux.Conversation.DispatchTest do
       File.write!(Path.join(dir, "a.txt"), "two\n")
       File.write!(Path.join(dir, "new.txt"), "fresh\n")
 
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
       acc = Dispatch.perform(acc(), host(session, cwd: dir), :diff)
 
       [text] = said(acc)
@@ -724,7 +663,7 @@ defmodule Lemieux.Conversation.DispatchTest do
     # Outside the checkout this suite runs in: `tmp_dir` is inside it, and git
     # answers for the nearest repository above a directory.
     test "in a repository with no commit yet, and outside one", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
       plain = Path.join(System.tmp_dir!(), "lmx-diff-#{System.unique_integer([:positive])}")
       File.mkdir_p!(plain)
       on_exit(fn -> File.rm_rf(plain) end)
@@ -770,7 +709,7 @@ defmodule Lemieux.Conversation.DispatchTest do
 
   describe "/doctor" do
     test "reports the session, permissions, checkpoints and the machine", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       [report] = said(Dispatch.perform(acc(), host(session), :doctor))
 
@@ -786,14 +725,14 @@ defmodule Lemieux.Conversation.DispatchTest do
     alias Lemieux.Extensions.Permissions
 
     test "without a policy, says how to turn one on", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       [line] = said(Dispatch.perform(acc(), host(session), :permissions_status))
       assert line =~ "permissions are off"
     end
 
     test "switches the handle's mode and remembers rules", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
       store = Path.join(context.tmp_dir, "permissions.json")
       {:ok, handle} = Permissions.new(mode: :ask, store: store)
       host = host(session, permissions: handle)
@@ -820,14 +759,14 @@ defmodule Lemieux.Conversation.DispatchTest do
 
   describe "/undo" do
     test "without checkpoints, says there is nothing to put back", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       [line] = said(Dispatch.perform(acc(), host(session), {:undo, false}))
       assert line =~ "no checkpoints are recorded"
     end
 
     test "puts back what the agent changed and tells the model", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
       id = Session.id(session)
       store = Path.join(context.tmp_dir, "checkpoints")
       work = Paths.directory!(context.tmp_dir, "work")
@@ -861,7 +800,7 @@ defmodule Lemieux.Conversation.DispatchTest do
           {Lemieux.Extensions.Verify, command: "true"}
         ])
 
-      {session, _provider} = start(context, [], harness: harness)
+      {session, _provider} = start_session(context, [], harness: harness)
 
       assert ["verify off · the agent's edits are not checked automatically"] =
                said(Dispatch.perform(acc(), host(session), {:set_verify, false}))
@@ -874,7 +813,7 @@ defmodule Lemieux.Conversation.DispatchTest do
     end
 
     test "a session without the verify extension says so", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       [line] = said(Dispatch.perform(acc(), host(session), {:set_verify, true}))
       assert line =~ "verify is not part of this session"
@@ -895,7 +834,7 @@ defmodule Lemieux.Conversation.DispatchTest do
     end
 
     test "/delegate switches the delegate tool", context do
-      {session, _provider} = start(context, [], tools: [Echo, Delegate])
+      {session, _provider} = start_session(context, [], tools: [Echo, Delegate])
 
       off = Dispatch.perform(acc(), host(session), {:set_delegate, false})
       assert "subagents off" in said(off)
@@ -918,7 +857,7 @@ defmodule Lemieux.Conversation.DispatchTest do
           snapshot: %{"version" => 1}
         )
 
-      {session, _provider} = start(context, [], tools: [Echo, tool])
+      {session, _provider} = start_session(context, [], tools: [Echo, tool])
 
       for enabled? <- [false, true] do
         result = Dispatch.perform(acc(), host(session), {:set_delegate, enabled?})
@@ -930,7 +869,7 @@ defmodule Lemieux.Conversation.DispatchTest do
     end
 
     test "a session with no delegate tool says so rather than enabling nothing", context do
-      {session, _provider} = start(context, [], tools: [Echo])
+      {session, _provider} = start_session(context, [], tools: [Echo])
 
       [line] = said(Dispatch.perform(acc(), host(session), {:set_delegate, true}))
       assert line =~ "no subagents tool"
@@ -939,7 +878,7 @@ defmodule Lemieux.Conversation.DispatchTest do
 
   describe "/init and /memory" do
     test "/init sends the AGENTS.md brief as a turn", context do
-      {session, _provider} = start(context, [Scripted.complete("I wrote it")])
+      {session, provider} = start_session(context, [Scripted.complete("I wrote it")])
 
       acc = Dispatch.perform(acc(), host(session, cwd: context.tmp_dir), :init)
 
@@ -948,10 +887,17 @@ defmodule Lemieux.Conversation.DispatchTest do
       assert acc.conversation.busy?
 
       SessionFixtures.await_stop(session)
+      assert [request] = Scripted.requests(provider)
+
+      assert [brief] =
+               for(entry <- request.entries, entry.type == :user, do: entry.payload["text"])
+
+      assert brief =~ "Write it to AGENTS.md at the repository root"
+      assert brief =~ "Do not commit it"
     end
 
     test "/memory appends to the personal file and tells this session now", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
       personal = Path.join(context.tmp_dir, "home")
 
       acc =
@@ -971,24 +917,21 @@ defmodule Lemieux.Conversation.DispatchTest do
 
   describe "MCP" do
     test "the listing is fetched as work, not on the host's own process", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       acc = Dispatch.perform(acc(), deferring(session), :mcp_status)
       assert {:mcp_listing, []} = deferred(acc)
-
-      listed = Dispatch.perform(acc(), host(session), :mcp_status)
-      assert {:react, {:mcp_statuses, []}} in calls(listed)
     end
 
     test "a session with no servers has no prompts", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       assert ["no connected MCP server offers prompts"] =
                said(Dispatch.perform(acc(), host(session), :mcp_prompts))
     end
 
     test "a prompt no server offers says so", context do
-      {session, _provider} = start(context, [])
+      {session, _provider} = start_session(context, [])
 
       [line] = said(Dispatch.perform(acc(), host(session), {:mcp_prompt, "mcp__x__y", ""}))
       assert line =~ "no connected MCP server offers this prompt"

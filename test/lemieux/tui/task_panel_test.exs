@@ -3,7 +3,7 @@ defmodule Lemieux.TUI.TaskPanelTest do
   import Lemieux.TUI.TestSupport
   alias ExRatatui.Event.{Mouse, Resize}
   alias ExRatatui.Frame
-  alias Lemieux.CLI.{Options, Runtime, Tasks}
+  alias Lemieux.CLI.Tasks
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store.Memory
@@ -13,6 +13,7 @@ defmodule Lemieux.TUI.TaskPanelTest do
   alias Lemieux.TUI.Theme
   alias Lemieux.TUI.Transcript
   alias LemieuxTest.ScriptedEnvironment
+  alias LemieuxTest.TaskFixtures
   @moduletag :tmp_dir
 
   defmodule Source do
@@ -34,23 +35,11 @@ defmodule Lemieux.TUI.TaskPanelTest do
     end
   end
 
-  setup %{tmp_dir: dir} do
-    runtime = :"task_panel_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+  setup {TaskFixtures, :prepare}
 
-    {:ok, options} =
-      Options.parse([
-        "--config",
-        "none",
-        "--bare",
-        "--no-delegate",
-        "--permission-mode",
-        "full_auto",
-        "--no-sandbox"
-      ])
-
+  setup do
     {:ok, store} = Memory.new()
-    %{dir: dir, runtime: runtime, options: options, store: store}
+    %{store: store}
   end
 
   setup :start_command
@@ -72,23 +61,10 @@ defmodule Lemieux.TUI.TaskPanelTest do
           Process.sleep(:infinity)
       end)
 
-    provider =
-      Scripted.new([
-        Scripted.tool_call("start", "bash", %{
-          "command" => "printf READY; sleep 60",
-          "background" => true
-        }),
-        Scripted.complete("Started.")
-      ])
+    provider = TaskFixtures.command_provider("Started.")
 
-    {:ok, session} =
-      Runtime.start_session(ctx.options,
-        supervisor: ctx.runtime,
-        provider: provider,
-        cwd: ctx.dir,
-        environment: {ScriptedEnvironment, events},
-        store: ctx.store
-      )
+    session =
+      TaskFixtures.start_session(ctx, provider, environment: {ScriptedEnvironment, events})
 
     :ok = Session.prompt(session, "Start the fixture.")
     id = LemieuxTest.SessionFixtures.await_stop(session)
@@ -125,14 +101,10 @@ defmodule Lemieux.TUI.TaskPanelTest do
   test "native form registration observes an external run without a model turn", ctx do
     provider = Scripted.new([Scripted.complete("The deployment completed.")])
 
-    {:ok, session} =
-      Runtime.start_session(ctx.options,
-        supervisor: ctx.runtime,
-        provider: provider,
-        cwd: ctx.dir,
+    session =
+      TaskFixtures.start_session(ctx, provider,
         state_dir: nil,
-        watch_sources: %{"deployment" => {Source, self()}},
-        store: ctx.store
+        watch_sources: %{"deployment" => {Source, self()}}
       )
 
     id = Session.id(session)
@@ -153,6 +125,8 @@ defmodule Lemieux.TUI.TaskPanelTest do
 
     assert [%{source: "deployment", label: "deployment · deployment-42"}] =
              TaskPanel.cache(state).rows
+
+    assert Scripted.requests(provider) == []
 
     send(observer, :complete)
 
@@ -305,7 +279,8 @@ defmodule Lemieux.TUI.TaskPanelTest do
     event = %Mouse{kind: "down", button: "left", x: area.x + area.width - 4, y: area.y}
     assert {:noreply, state} = TUI.handle_event(event, state)
     assert state.modal.kind == :tasks
-    loaded(state)
+    opened = loaded(state)
+    assert typed(opened) == "keep this draft"
     assert length(Scripted.requests(ctx.provider)) == 2
   end
 
@@ -313,13 +288,7 @@ defmodule Lemieux.TUI.TaskPanelTest do
   test "empty Active and History frames stay identical throughout periodic refreshes", ctx do
     provider = Scripted.new([])
 
-    {:ok, session} =
-      Runtime.start_session(ctx.options,
-        supervisor: ctx.runtime,
-        provider: provider,
-        cwd: ctx.dir,
-        store: ctx.store
-      )
+    session = TaskFixtures.start_session(ctx, provider)
 
     state = tui(session: session, id: Session.id(session)) |> press("f6")
     assert screen(state) =~ "Loading tasks"
@@ -348,13 +317,16 @@ defmodule Lemieux.TUI.TaskPanelTest do
   test "a rebound Tasks shortcut toggles the tray and releases Shift+Up to transcript scrolling",
        ctx do
     keys = %{"shift-up" => "scroll_up", "f7" => "tasks"}
-    state = tui(session: ctx.session, id: Session.id(ctx.session), keys: keys)
+    state = tui(session: ctx.session, id: Session.id(ctx.session), keys: keys, lines: said(60))
     state = state |> type("keep custom draft") |> press("f7") |> loaded()
     assert state.modal.kind == :tasks
     state = press(state, "f7")
     assert state.modal == nil
     assert typed(state) == "keep custom draft"
     refute Enum.map_join(TaskPanel.title(state, 80), & &1.content) =~ "Shift+Up"
+    scrolled = press(state, "up", ["shift"])
+    assert scrolled.modal == nil
+    assert scrolled.scroll > state.scroll
     {:ok, %{rows: [fixture]}} = Tasks.snapshot(ctx.session)
     assert :ok = Tasks.action(ctx.session, fixture.id, :cancel)
   end
@@ -522,10 +494,7 @@ defmodule Lemieux.TUI.TaskPanelTest do
       widgets = TUI.render(next, %Frame{width: 80, height: 24})
       :ok = ExRatatui.CellSession.draw(cells, widgets)
       actual = ExRatatui.CellSession.take_cells(cells).cells
-      fresh = ExRatatui.CellSession.new(80, 24)
-      :ok = ExRatatui.CellSession.draw(fresh, widgets)
-      assert actual == ExRatatui.CellSession.take_cells(fresh).cells
-      :ok = ExRatatui.CellSession.close(fresh)
+      assert actual == widget_cells(widgets)
     end
 
     assert :ok = Tasks.action(ctx.session, detail.id, :cancel)
@@ -593,7 +562,6 @@ defmodule Lemieux.TUI.TaskPanelTest do
     state = put_in(state.session_view.tasks.detail.logs, "READY\nWARNING: slow")
     row = hd(TaskPanel.cache(state).rows)
     second = %{row | id: "second-task", name: "second-task", description: "Second description"}
-    state = put_in(state.session_view.tasks.rows, [row, second])
 
     for theme <- [Theme.dark(), Theme.light(), Theme.mono()],
         view <- [:active, :history] do
@@ -673,14 +641,6 @@ defmodule Lemieux.TUI.TaskPanelTest do
     assert screen(returned) =~ command.command
     state = loaded(returned)
     assert :ok = Tasks.action(ctx.session, TaskPanel.cache(state).detail.id, :cancel)
-  end
-
-  defp painted_cells(state) do
-    cells = ExRatatui.CellSession.new(80, 24)
-    :ok = ExRatatui.CellSession.draw(cells, TUI.render(state, %Frame{width: 80, height: 24}))
-    snapshot = ExRatatui.CellSession.take_cells(cells).cells
-    :ok = ExRatatui.CellSession.close(cells)
-    snapshot
   end
 
   test "the task tray grows above the composer and leaves the transcript visible", ctx do
@@ -774,23 +734,20 @@ defmodule Lemieux.TUI.TaskPanelTest do
       assert {:noreply, resized} =
                TUI.handle_event(%Resize{width: width, height: height}, resized)
 
+      assert not is_nil(resized.modal.form) == form?
+
       for {_widget, rect} <- TaskPanel.render(resized, TUI.Screen.panes(resized)) do
         assert rect.x >= 0 and rect.y >= 0
         assert rect.x + rect.width <= width
         assert rect.y + rect.height <= height
       end
 
-      cells = ExRatatui.CellSession.new(width, height)
+      cells = painted_cells(resized, %Frame{width: width, height: height})
 
-      widgets = TUI.render(resized, %Frame{width: width, height: height})
-      assert :ok = ExRatatui.CellSession.draw(cells, widgets)
-
-      if width == 100 and not form? do
-        snapshot = ExRatatui.CellSession.take_cells(cells)
-        assert Enum.map_join(snapshot.cells, & &1.symbol) =~ "Tasks · Active"
+      if width == 100 do
+        title = if form?, do: "Add external watch", else: "Tasks · Active"
+        assert Enum.map_join(cells, & &1.symbol) =~ title
       end
-
-      assert :ok = ExRatatui.CellSession.close(cells)
     end
   end
 

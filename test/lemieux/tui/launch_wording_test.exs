@@ -10,19 +10,6 @@ defmodule Lemieux.TUI.LaunchWordingTest do
   alias Lemieux.TUI.Updates
 
   describe "skipping the provider panel" do
-    defp row(id, fields \\ []),
-      do:
-        Map.merge(
-          %{
-            id: id,
-            label: id,
-            env: String.upcase(id) <> "_API_KEY",
-            model: id <> ":m",
-            credential: :missing
-          },
-          Map.new(fields)
-        )
-
     defp skipped(providers) do
       [id: "01SKIP", model: "test:model", test_mode: {80, 24}]
       |> Keyword.put(:first_run, %{providers: providers, config_path: nil})
@@ -36,7 +23,7 @@ defmodule Lemieux.TUI.LaunchWordingTest do
     # "/provider and /model choose one later": neither does. `/provider`
     # saves no key, and in a keyless start no provider has one to switch to.
     test "with no key anywhere, it says how a key is added, and offers no switch" do
-      text = skipped([row("anthropic"), row("openai")])
+      text = skipped([provider_row("anthropic"), provider_row("openai")])
 
       assert text =~
                "no key saved · set one in your environment, or paste it here at the next start"
@@ -46,10 +33,10 @@ defmodule Lemieux.TUI.LaunchWordingTest do
     end
 
     test "a row that needs no key is named with the /provider that switches to it" do
-      local = row("ollama", key?: false, env: nil, credential: :not_required)
-      keyed = row("openai", credential: :present)
+      local = provider_row("ollama", key?: false, env: nil, credential: :not_required)
+      keyed = provider_row("openai", credential: :present)
 
-      text = skipped([row("anthropic"), keyed, local])
+      text = skipped([provider_row("anthropic"), keyed, local])
 
       assert text =~ "/provider openai or /provider ollama works now"
     end

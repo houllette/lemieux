@@ -70,12 +70,6 @@ defmodule Lemieux.TUI.TerminalCompatTest do
   end
 
   describe "taking back a steer" do
-    defp working do
-      session = fake_session(snapshot("01SESSION"))
-      state = tui(session: session) |> sized()
-      %{state | conversation: %{state.conversation | busy?: true}}
-    end
-
     defp steered(state, text) do
       state = state |> type(text) |> press("enter")
       assert_receive {:steered, ^text}
@@ -280,18 +274,17 @@ defmodule Lemieux.TUI.TerminalCompatTest do
       |> info({:text_delta, "```elixir\ndef greet(name), do: \"Hello, \" <> name\n```\n"})
     end
 
-    defp colours(widgets) do
-      widgets |> styles() |> Enum.flat_map(&[&1.fg, &1.bg])
-    end
+    # Rendering can coalesce adjacent spans. Compare colours at the same painted cells.
+    defp colours(state), do: state |> painted_cells(@frame) |> Enum.flat_map(&[&1.fg, &1.bg])
 
     test "every RGB colour is drawn as its nearest palette colour" do
-      truecolor = highlighted([]) |> TUI.render(@frame) |> colours()
+      state = highlighted([])
+      truecolor = colours(state)
       assert Enum.any?(truecolor, &match?({:rgb, _r, _g, _b}, &1))
 
-      state = highlighted([])
-      ansi256 = put_in(state.terminal, Map.put(state.terminal, :colours, :ansi256))
-      drawn = ansi256 |> TUI.render(@frame) |> colours()
-
+      ansi256 = put_in(state.terminal[:colours], :ansi256)
+      drawn = colours(ansi256)
+      assert drawn == Enum.map(truecolor, &TUI.Colour.downsample/1)
       refute Enum.any?(drawn, &match?({:rgb, _r, _g, _b}, &1))
       assert Enum.any?(drawn, &match?({:indexed, index} when index >= 16, &1))
     end
@@ -459,15 +452,6 @@ defmodule Lemieux.TUI.TerminalCompatTest do
       # The log is every process's, and other tests run beside this one: the
       # crash it used to log is the one naming this session.
       refute log =~ "GenServer.stop(#{inspect(gone)}"
-    end
-  end
-
-  defp titling do
-    owner = self()
-
-    fn text ->
-      send(owner, {:titled, text})
-      :ok
     end
   end
 

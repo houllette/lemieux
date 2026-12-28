@@ -7,30 +7,23 @@ defmodule Lemieux.TUI.PromptPickerTest do
   alias Lemieux.Conversation.Command.Prompts
   alias Lemieux.Providers.Scripted
   alias Lemieux.{Session, TUI}
-  alias Lemieux.Store.JSONL
   alias Lemieux.TUI.{Modal, Screen, Width}
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
   @fixture Path.expand("../../fixtures/mcp_server.py", __DIR__)
 
-  setup %{tmp_dir: dir} = context do
-    runtime = :"prompts_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    provider = Scripted.new([Scripted.complete("Reviewed")])
-
+  setup context do
     servers =
       for name <- Map.get(context, :servers, []) do
         flags = if name == "down", do: ["--fail-prompts"], else: []
         %{"name" => name, "command" => "python3", "args" => [@fixture, "duplex" | flags]}
       end
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: provider,
-        model: "test:model",
-        store: JSONL.new(dir),
-        subscriber: self(),
+    {session, provider} =
+      SessionFixtures.start_session(
+        SessionFixtures.runtime(context),
+        [Scripted.complete("Reviewed")],
         tools: [],
         mcp_servers: servers
       )
@@ -91,8 +84,12 @@ defmodule Lemieux.TUI.PromptPickerTest do
     refute screen(state) =~ "\e"
     refute screen(state) =~ "Check 140"
 
-    moved = state |> press("page_down") |> press("down") |> press("up")
-    assert moved.modal.index > 1
+    paged = press(state, "page_down")
+    assert paged.modal.index > 1
+    next = press(paged, "down")
+    assert next.modal.index == paged.modal.index + 1
+    moved = press(next, "up")
+    assert moved.modal.index == paged.modal.index
     assert screen(moved) =~ "› /mcp__docs__item#{101 + moved.modal.index}"
     assert press(moved, "page_up").modal.index == 0
     last = press(moved, "end")
@@ -141,7 +138,7 @@ defmodule Lemieux.TUI.PromptPickerTest do
       lines = Enum.map(text, fn row -> Enum.map_join(row.spans, & &1.content) end)
       assert length(lines) <= body.height
       assert Enum.all?(lines, &(Width.of(&1) <= body.width))
-      if body.height > 0 and body.width >= 22, do: assert(Enum.join(lines) =~ "item23")
+      if width >= 25, do: assert(Enum.join(lines) =~ "item23")
     end
   end
 
