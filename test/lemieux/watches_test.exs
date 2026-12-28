@@ -7,6 +7,7 @@ defmodule Lemieux.WatchesTest do
   alias Lemieux.Jobs.Journal.Files
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -29,7 +30,7 @@ defmodule Lemieux.WatchesTest do
 
   setup %{tmp_dir: dir} do
     %{runtime: runtime, store: store} =
-      LemieuxTest.SessionFixtures.runtime(Path.join(dir, "sessions"))
+      SessionFixtures.runtime(Path.join(dir, "sessions"))
 
     provider = Scripted.new([Scripted.complete("follow-up")])
 
@@ -285,8 +286,7 @@ defmodule Lemieux.WatchesTest do
     assert {:ok, %{"delivery" => "pending"}} = Watches.get(server, watch["id"])
     send(model, :finish)
     assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 2
+    SessionFixtures.assert_finished(id, :stop, provider, requests: 2)
   end
 
   test "recovery observes the same target; recorded completion survives reconnect", ctx do
@@ -426,8 +426,7 @@ defmodule Lemieux.WatchesTest do
     assert_receive :model_started
     {:ok, watch} = register(server, follow_up: true)
     assert_receive {:observing, observer, _target}
-    :ok = Session.cancel(session)
-    assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+    SessionFixtures.cancel_turn(session, id)
 
     assert {:ok, %{"status" => "watching", "follow_up" => false}} =
              Watches.get(server, watch["id"])

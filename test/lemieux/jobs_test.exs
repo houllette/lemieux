@@ -132,8 +132,7 @@ defmodule Lemieux.JobsTest do
     root = Process.monitor(session)
     monitor = Process.monitor(manager)
     Process.unlink(manager)
-    Process.exit(manager, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^manager, :killed}
+    LemieuxTest.Sync.kill_and_wait(manager, monitor)
     assert_receive {:DOWN, ^root, :process, ^session, _reason}
   end
 
@@ -1163,9 +1162,7 @@ defmodule Lemieux.JobsTest do
     assert_receive :second_running
     second_id = second["id"]
     %{budget: second_budget} = :sys.get_state(manager).active[second_id]
-    second_budget_ref = Process.monitor(second_budget)
-    Process.exit(second_budget, :kill)
-    assert_receive {:DOWN, ^second_budget_ref, :process, ^second_budget, :killed}
+    LemieuxTest.Sync.kill_and_wait(second_budget)
 
     assert :ok = Jobs.cancel(manager, second_id, :owner)
     assert {:ok, %{"status" => "cancelled"}} = Jobs.get(manager, second_id, :owner)

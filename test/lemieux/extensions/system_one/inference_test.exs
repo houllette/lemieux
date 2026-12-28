@@ -6,13 +6,14 @@ defmodule Lemieux.Extensions.SystemOne.InferenceTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store.{JSONL, Memory}
   alias Lemieux.Tools.Read
+  alias LemieuxTest.SessionFixtures
   alias LemieuxTest.SystemOne, as: Test
   alias LemieuxTest.SystemOne.Efforts
 
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
-    runtime = LemieuxTest.SessionFixtures.new_runtime()
+    runtime = SessionFixtures.new_runtime()
     client = Test.client()
     on_exit(fn -> Test.close(client) end)
 
@@ -287,12 +288,10 @@ defmodule Lemieux.Extensions.SystemOne.InferenceTest do
     ]
 
     {:ok, session} = Lemieux.start_session(session_opts)
-    id = LemieuxTest.SessionFixtures.begin_turn(session, "A cancelled question")
+    id = SessionFixtures.begin_turn(session, "A cancelled question")
 
     assert_receive {:in_flight, owner}
-    ref = Process.monitor(owner)
-    assert :ok = Session.cancel(session)
-    assert_receive {:DOWN, ^ref, :process, ^owner, _}
+    SessionFixtures.cancel_and_await_down(session, owner)
 
     assert {:ok, %{value: %{"pending" => digest}}} =
              Session.document(session, "systemone_inference")

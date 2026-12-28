@@ -383,10 +383,8 @@ defmodule Lemieux.CLIWatchesTest do
     id = Session.id(session)
     :ok = Session.prompt(session, "Watch the existing run and inspect its completion.")
     assert_receive {:observing, observer, _target}
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 3
+    SessionFixtures.assert_finished(id, :stop, provider, requests: 3)
     send(observer, {:answer, {:done, %{"outcome" => "failure"}}})
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 4
+    SessionFixtures.assert_finished(id, :stop, provider, requests: 4)
   end
 end

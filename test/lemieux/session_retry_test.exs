@@ -127,8 +127,7 @@ defmodule Lemieux.SessionRetryTest do
       id = SessionFixtures.begin_turn(session, "first")
 
       assert_receive :preparing_retry
-      assert :ok = Session.cancel(session)
-      assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+      SessionFixtures.cancel_turn(session, id)
       assert %{request_id: nil, status: :idle} = Session.snapshot(session)
       :ok = Session.prompt(session, "second")
       assert_receive {:lemieux, ^id, {:finished, {:budget, _}}}
@@ -274,8 +273,7 @@ defmodule Lemieux.SessionRetryTest do
       assert retry["after_request_id"] == first.payload["id"]
       :ok = Session.prompt(session, "again")
       assert_receive {:preparing, %{retry: nil}}
-      assert_receive {:lemieux, ^id, {:finished, :stop}}
-      assert length(Scripted.requests(provider)) == 3
+      SessionFixtures.assert_finished(id, :stop, provider, requests: 3)
     end
 
     test "a retry consumes the remaining request allowance", context do
@@ -318,8 +316,7 @@ defmodule Lemieux.SessionRetryTest do
 
       assert_receive {:lemieux, ^id, {:provider_retry, _}}
       assert_receive {:lemieux, ^id, {:error, ^reason}}
-      assert_receive {:lemieux, ^id, {:finished, :error}}
-      assert length(Scripted.requests(provider)) == 1
+      SessionFixtures.assert_finished(id, :error, provider, requests: 1)
       assert Session.snapshot(session).status == :idle
       {:ok, entries} = Store.read(context.store, id)
       assert [error] = Enum.filter(entries, &(&1.type == :error))
@@ -372,8 +369,7 @@ defmodule Lemieux.SessionRetryTest do
       assert_receive {:lemieux, ^id,
                       {:provider_retry, %{attempt: 1, category: :server, after_output: false}}}
 
-      assert_receive {:lemieux, ^id, {:finished, :stop}}
-      assert length(Scripted.requests(provider)) == 2
+      SessionFixtures.assert_finished(id, :stop, provider, requests: 2)
       assert Session.snapshot(session).status == :idle
     end
 
@@ -387,8 +383,7 @@ defmodule Lemieux.SessionRetryTest do
 
       assert_receive {:lemieux, ^id, {:response_metadata, response}}
       assert_receive {:lemieux, ^id, {:provider_retry, _}}
-      assert_receive {:lemieux, ^id, {:finished, :stop}}
-      assert length(Scripted.requests(provider)) == 2
+      SessionFixtures.assert_finished(id, :stop, provider, requests: 2)
       {:ok, entries} = Store.read(context.store, id)
       [first, _second] = Enum.filter(entries, &(&1.type == :request))
       assert response.request_id == first.payload["id"]
@@ -408,8 +403,7 @@ defmodule Lemieux.SessionRetryTest do
       assert retry.delay_ms == 5
       assert ProviderError.message(retry.reason) == "gateway is restarting"
 
-      assert_receive {:lemieux, ^id, {:finished, :stop}}
-      assert length(Scripted.requests(provider)) == 2
+      SessionFixtures.assert_finished(id, :stop, provider, requests: 2)
 
       {:ok, entries} = Store.read(context.store, id)
       # No error entry: the turn survived. The second request says what
@@ -461,9 +455,7 @@ defmodule Lemieux.SessionRetryTest do
       assert_receive {:lemieux, ^id, {:provider_retry, %{attempt: 1, delay_ms: 5}}}
       assert_receive {:lemieux, ^id, {:provider_retry, %{attempt: 2, delay_ms: 10}}}
       assert_receive {:lemieux, ^id, {:error, _reason}}
-      assert_receive {:lemieux, ^id, {:finished, :error}}
-
-      assert length(Scripted.requests(provider)) == 3
+      SessionFixtures.assert_finished(id, :error, provider, requests: 3)
       assert Session.snapshot(session).status == :idle
 
       {:ok, entries} = Store.read(context.store, id)
@@ -485,9 +477,7 @@ defmodule Lemieux.SessionRetryTest do
       assert_receive {:lemieux, ^id, {:finished, :stop}}
       :ok = Session.prompt(session, "two")
       assert_receive {:lemieux, ^id, {:provider_retry, %{attempt: 1}}}
-      assert_receive {:lemieux, ^id, {:finished, :stop}}
-
-      assert length(Scripted.requests(provider)) == 4
+      SessionFixtures.assert_finished(id, :stop, provider, requests: 4)
     end
   end
 
@@ -529,9 +519,8 @@ defmodule Lemieux.SessionRetryTest do
 
       id = SessionFixtures.begin_turn(session, "go")
 
-      assert_receive {:lemieux, ^id, {:finished, :error}}, 5_000
       # The first request and six retries: output arriving no longer resets the count.
-      assert length(Scripted.requests(provider)) == 7
+      SessionFixtures.assert_finished(id, :error, provider, requests: 7)
     end
 
     test "is not retried when the host kept the older rule", context do
@@ -679,8 +668,7 @@ defmodule Lemieux.SessionRetryTest do
     assert_receive {:lemieux, ^id, {:provider_retry, _}}
     assert Session.snapshot(session).status == :busy
 
-    :ok = Session.cancel(session)
-    assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+    SessionFixtures.cancel_turn(session, id)
     refute_receive {:lemieux, ^id, {:entry, %{type: :request}}}, 200
     assert length(Scripted.requests(provider)) == 1
     assert Session.snapshot(session).status == :idle
@@ -739,8 +727,7 @@ defmodule Lemieux.SessionRetryTest do
 
       assert {:error, :busy} = Session.retry(session)
 
-      :ok = Session.cancel(session)
-      assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+      SessionFixtures.cancel_turn(session, id)
       assert {:error, :nothing_to_retry} = Session.retry(session)
     end
   end

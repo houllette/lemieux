@@ -65,8 +65,7 @@ defmodule Lemieux.NativeWatchPolicyTest do
     refute_receive {:command_started, _}, 20
     assert :ok = Session.resolve_tool(session, "start", :allow)
     assert_receive {:command_started, worker}
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 2
+    SessionFixtures.assert_finished(id, :stop, provider, requests: 2)
     assert {:ok, %{rows: [%{running?: true, watching?: true}]}} = Tasks.snapshot(session)
     send(worker, :finish)
     assert_receive {:lemieux, ^id, {:finished, :stop}}
@@ -146,8 +145,7 @@ defmodule Lemieux.NativeWatchPolicyTest do
     assert_receive {:observing, reader}
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     send(reader, :finish)
-    assert_receive {:lemieux, ^id, {:finished, :max_turns}}
-    assert length(Scripted.requests(provider)) == 2
+    SessionFixtures.assert_finished(id, :max_turns, provider, requests: 2)
 
     stop_session(session, store)
   end
@@ -198,12 +196,10 @@ defmodule Lemieux.NativeWatchPolicyTest do
     id = Session.id(session)
     assert :ok = Session.prompt(session, "Watch this build and continue when it completes.")
     assert_receive {:observing, reader}
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 2
+    SessionFixtures.assert_finished(id, :stop, provider, requests: 2)
     assert {:ok, %{rows: [%{follow_up?: true}]}} = Tasks.snapshot(session)
     send(reader, :finish)
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 4
+    SessionFixtures.assert_finished(id, :stop, provider, requests: 4)
     refute File.exists?(Path.join(dir, "forbidden"))
 
     assert Enum.any?(Session.snapshot(session).entries, fn entry ->

@@ -1,6 +1,7 @@
 defmodule Lemieux.Agent.ResourceTest do
   use ExUnit.Case, async: true
   alias Lemieux.Agent.Resource
+  alias LemieuxTest.Sync
 
   test "an acquisition worker stops when its caller is cancelled" do
     test = self()
@@ -22,7 +23,7 @@ defmodule Lemieux.Agent.ResourceTest do
       end)
 
     assert_receive {:acquiring, worker}
-    monitor = LemieuxTest.Sync.monitor(worker)
+    monitor = Sync.monitor(worker)
     on_exit(fn -> Process.exit(worker, :kill) end)
     Process.exit(caller, :kill)
     assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}
@@ -71,10 +72,9 @@ defmodule Lemieux.Agent.ResourceTest do
 
     on_exit(fn -> Process.exit(caller, :kill) end)
     assert_receive {:guardian, guardian}
-    monitor = LemieuxTest.Sync.monitor(guardian)
+    monitor = Sync.monitor(guardian)
     assert :counters.get(releases, 1) == 0
-    Process.exit(caller, :kill)
-    assert_receive {:DOWN, ^caller_ref, :process, ^caller, :killed}
+    Sync.kill_and_wait(caller, caller_ref)
     assert_receive {:DOWN, ^monitor, :process, ^guardian, reason}
     assert reason == :normal
     assert :counters.get(releases, 1) == 1

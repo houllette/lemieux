@@ -5,6 +5,7 @@ defmodule Lemieux.ApprovalTest do
   alias Lemieux.Request
   alias Lemieux.Session
   alias Lemieux.Store
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -53,7 +54,7 @@ defmodule Lemieux.ApprovalTest do
         |> Keyword.merge(opts)
       )
 
-    id = LemieuxTest.SessionFixtures.begin_turn(session, "use the tool")
+    id = SessionFixtures.begin_turn(session, "use the tool")
 
     assert_receive {:lemieux, ^id, {:tool_approval, parked}}
 
@@ -239,7 +240,7 @@ defmodule Lemieux.ApprovalTest do
                  hooks: hooks
                )
 
-      id = LemieuxTest.SessionFixtures.begin_turn(session, "use both tools")
+      id = SessionFixtures.begin_turn(session, "use both tools")
 
       assert_receive {:attention_state, :waiting}
       assert_receive {:attention_state, :waiting}
@@ -297,8 +298,7 @@ defmodule Lemieux.ApprovalTest do
       {session, _provider, _parked} = start_pending(context)
       id = Session.id(session)
 
-      :ok = Session.cancel(session)
-      assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+      SessionFixtures.cancel_turn(session, id)
 
       assert Session.snapshot(session).status == :idle
       assert Session.snapshot(session).pending == []

@@ -216,8 +216,7 @@ defmodule Lemieux.Extensions.SourceMemory.IndexTest do
     :ok = Index.put(index, @scope, "s1", entry, claim("private"))
     :ok = Index.forget(index, @scope, entry.id)
     pending = Paths.file!(path, ".source-memory.pending", "abandoned")
-    Process.exit(index, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^index, :killed}
+    LemieuxTest.Sync.kill_and_wait(index, ref)
 
     replacement = start_supervised!({Index, path: path})
     refute File.exists?(pending)

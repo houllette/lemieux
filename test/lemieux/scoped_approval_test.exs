@@ -80,8 +80,7 @@ defmodule Lemieux.ScopedApprovalTest do
   end
 
   defp finish(session, provider) do
-    id = Session.id(session)
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
+    SessionFixtures.await_stop(session)
     [_first, last] = Scripted.requests(provider)
     Enum.find(Enum.reverse(last.entries), &(&1.type == :tool_result)).payload
   end

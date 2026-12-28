@@ -56,9 +56,7 @@ defmodule Lemieux.CLI.Learning.InstallationTest do
         end)
 
       assert_receive {:held, ^worker}
-      monitor = Process.monitor(worker)
-      Process.exit(worker, :kill)
-      assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
+      LemieuxTest.Sync.kill_and_wait(worker)
 
       assert {:error, :installation_requires_recovery} =
                Installation.run(

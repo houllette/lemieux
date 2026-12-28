@@ -55,8 +55,7 @@ defmodule Lemieux.Session.GuardTest do
 
     id = SessionFixtures.begin_turn(session, "go")
 
-    assert_receive {:lemieux, ^id, {:finished, :max_turns}}
-    assert length(Scripted.requests(provider)) == 1
+    SessionFixtures.assert_finished(id, :max_turns, provider, requests: 1)
   end
 
   # Reports every view it is shown to the test, and defers to the default.
@@ -127,8 +126,7 @@ defmodule Lemieux.Session.GuardTest do
 
     id = SessionFixtures.begin_turn(session, "go")
 
-    assert_receive {:lemieux, ^id, {:finished, :enough}}
-    assert length(Scripted.requests(provider)) == 2
+    SessionFixtures.assert_finished(id, :enough, provider, requests: 2)
 
     {:ok, entries} = Store.read(context.store, id)
 
@@ -150,8 +148,7 @@ defmodule Lemieux.Session.GuardTest do
 
     id = SessionFixtures.begin_turn(session, "go")
 
-    assert_receive {:lemieux, ^id, {:finished, :max_turns}}
-    assert length(Scripted.requests(provider)) == 5
+    SessionFixtures.assert_finished(id, :max_turns, provider, requests: 5)
   end
 
   test "the view is the record the shipped rule reads", context do

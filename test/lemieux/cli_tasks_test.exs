@@ -6,6 +6,7 @@ defmodule Lemieux.CLITasksTest do
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
   alias LemieuxTest.SessionFixtures
+  alias LemieuxTest.Sync
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
@@ -95,14 +96,12 @@ defmodule Lemieux.CLITasksTest do
 
     id = SessionFixtures.begin_turn(session, "Run the build in the background.")
 
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 3
+    SessionFixtures.assert_finished(id, :stop, provider, requests: 3)
     {:ok, %{rows: [row]}} = Tasks.snapshot(session)
     assert row.watching?
     assert row.follow_up?
     File.write!(Path.join(ctx.dir, "finish"), "done")
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 4
+    SessionFixtures.assert_finished(id, :stop, provider, requests: 4)
     assert {:error, :already_delivered} = Tasks.action(session, row.id, :follow_up)
   end
 
@@ -191,7 +190,7 @@ defmodule Lemieux.CLITasksTest do
       assert {:ok, %{status: :exited}} = Lemieux.Background.await(ctx.runtime, id, task.id, 5000)
       {:ok, manager} = Lemieux.CLI.Watches.resolve(%{supervisor: ctx.runtime, session_id: id})
 
-      LemieuxTest.Sync.state(manager, fn state ->
+      Sync.state(manager, fn state ->
         Enum.all?(state.records, fn {_id, record} -> record.value["status"] == "completed" end)
       end)
 
@@ -199,7 +198,7 @@ defmodule Lemieux.CLITasksTest do
       send(blocked, {:collect, watch, task})
       assert_receive {:lemieux, ^id, {:finished, :stop}}
 
-      LemieuxTest.Sync.state(manager, fn state ->
+      Sync.state(manager, fn state ->
         Enum.all?(state.records, fn {_id, record} -> record.value["delivery"] == "delivered" end)
       end)
 
@@ -319,7 +318,7 @@ defmodule Lemieux.CLITasksTest do
   test "volatile managers end with their session and do not appear as sessions", ctx do
     {:ok, manager} = Lemieux.CLI.Watches.resolve(%{supervisor: ctx.runtime, session_id: ctx.id})
     assert Lemieux.sessions(ctx.runtime) == [{ctx.id, ctx.session}]
-    ref = LemieuxTest.Sync.monitor(manager)
+    ref = Sync.monitor(manager)
     GenServer.stop(ctx.session)
     assert_receive {:DOWN, ^ref, :process, ^manager, :normal}
 

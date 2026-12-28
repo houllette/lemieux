@@ -174,15 +174,12 @@ defmodule Lemieux.TUI.VerificationTest do
     assert {:ok, %{enabled: false}} = Verify.status(session)
     assert length(Scripted.requests(provider)) == 2
     assert :ok = Session.prompt(session, "continue")
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 3
+    LemieuxTest.SessionFixtures.assert_finished(id, :stop, provider, requests: 3)
   end
 
   test "turn cancellation stops verification and records its specific lifecycle", ctx do
     {session, _provider, _row, pump, _state} = held(ctx)
-    monitor = Process.monitor(pump)
-    assert :ok = Session.cancel(session)
-    assert_receive {:DOWN, ^monitor, :process, ^pump, _}
+    LemieuxTest.SessionFixtures.cancel_and_await_down(session, pump)
     id = Session.id(session)
 
     assert_receive {:lemieux, ^id,

@@ -472,7 +472,6 @@ defmodule Lemieux.BackgroundCompletionTest do
 
     :ok = :sys.resume(completion)
 
-    assert_receive {:lemieux, ^session_id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 1
+    LemieuxTest.SessionFixtures.assert_finished(session_id, :stop, provider, requests: 1)
   end
 end

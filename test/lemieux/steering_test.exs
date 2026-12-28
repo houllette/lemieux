@@ -398,11 +398,7 @@ defmodule Lemieux.SteeringTest do
 
     test "cancel kills running tool tasks and the session survives, resumable", context do
       {session, _provider, tool} = start_gated(context)
-      down = Process.monitor(tool)
-
-      :ok = Session.cancel(session)
-
-      assert_receive {:DOWN, ^down, :process, ^tool, _reason}
+      LemieuxTest.SessionFixtures.cancel_and_await_down(session, tool)
       assert_receive {:lemieux, _, {:finished, :cancelled}}
 
       assert Session.snapshot(session).status == :idle

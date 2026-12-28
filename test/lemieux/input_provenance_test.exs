@@ -34,11 +34,6 @@ defmodule Lemieux.InputProvenanceTest do
     SessionFixtures.start_session(ctx, responses, [model: "test:input", tools: [Echo]] ++ opts)
   end
 
-  defp finish(session) do
-    id = Session.id(session)
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-  end
-
   test "legacy input is unknown and role or content cannot attest it", ctx do
     owner = self()
 
@@ -58,7 +53,7 @@ defmodule Lemieux.InputProvenanceTest do
     refute input.attested?
     assert is_binary(input.input_id)
     assert is_binary(input.run_id)
-    finish(session)
+    LemieuxTest.SessionFixtures.await_stop(session)
   end
 
   test "only the configured host attestor can supply provenance", ctx do
@@ -84,7 +79,7 @@ defmodule Lemieux.InputProvenanceTest do
     assert input.source == :direct_interactive
     assert input.attested?
     assert input.actor == "operator"
-    finish(session)
+    LemieuxTest.SessionFixtures.await_stop(session)
   end
 
   test "await verifies the caller even for literal prompts and rejects invalid input before dispatch",
@@ -158,7 +153,7 @@ defmodule Lemieux.InputProvenanceTest do
     assert_receive {:tool_input, input, {:ok, "SECRET ORIGINAL"}}
     assert input.transformed?
     assert input.input_id == second.input_id
-    finish(session)
+    LemieuxTest.SessionFixtures.await_stop(session)
     assert {:error, :unavailable} = Input.original(capability)
     {:ok, entries} = Store.read(ctx.store, Session.id(session))
     refute JSON.encode!(Enum.map(entries, & &1.payload)) =~ "SECRET ORIGINAL"
@@ -204,12 +199,12 @@ defmodule Lemieux.InputProvenanceTest do
     assert :ok = Session.follow_up(session, "queued", attestation: ctx.token)
     assert :ok = Session.steer(session, "steered")
     send(worker, :release)
-    finish(session)
+    LemieuxTest.SessionFixtures.await_stop(session)
     assert_receive {:prompt_input, "queued", queued}
     assert queued.source == :queued_follow_up
     assert queued.input_id != first.input_id
     assert_receive {:request_input, %{source: :queued_steer}}
-    finish(session)
+    LemieuxTest.SessionFixtures.await_stop(session)
   end
 
   test "original capture is opt in, bounded, and expires even during a held run", ctx do
@@ -241,12 +236,12 @@ defmodule Lemieux.InputProvenanceTest do
     assert {:error, :unavailable} = Input.original(capability)
     send(hook, :release)
     assert :ok = Task.await(prompt, :infinity)
-    finish(session)
+    LemieuxTest.SessionFixtures.await_stop(session)
     prompt = Task.async(fn -> Session.prompt(session, "too many bytes") end)
     assert_receive {:capture, hook, nil}
     send(hook, :release)
     assert :ok = Task.await(prompt, :infinity)
-    finish(session)
+    LemieuxTest.SessionFixtures.await_stop(session)
   end
 
   test "asides and extension feedback are distinct from direct input", ctx do
@@ -265,7 +260,7 @@ defmodule Lemieux.InputProvenanceTest do
     aside = Aside.new(kind: :review, text: "review", system: "Review.")
     assert :ok = Session.aside(session, aside)
     assert_receive {:source, %{source: :aside, attested?: false}}
-    finish(session)
+    LemieuxTest.SessionFixtures.await_stop(session)
 
     counter = start_supervised!({Agent, fn -> 0 end})
 
@@ -288,7 +283,7 @@ defmodule Lemieux.InputProvenanceTest do
     assert :ok = Session.prompt(session, "direct", attestation: ctx.token)
     assert_receive {:source, %{source: :direct_interactive, attested?: true}}
     assert_receive {:source, %{source: :extension_injected, attested?: false}}
-    finish(session)
+    LemieuxTest.SessionFixtures.await_stop(session)
   end
 
   test "resume starts with history provenance and cannot recover an original-input capability",
@@ -309,7 +304,7 @@ defmodule Lemieux.InputProvenanceTest do
 
     assert :ok = Session.prompt(session, "direct", attestation: ctx.token)
     assert_receive {:cap, old_capability}
-    finish(session)
+    LemieuxTest.SessionFixtures.await_stop(session)
     id = Session.id(session)
     assert :ok = GenServer.stop(session)
 
@@ -332,6 +327,6 @@ defmodule Lemieux.InputProvenanceTest do
     assert :ok = Session.continue(resumed)
     assert_receive {:resumed, %{source: :resumed_history, attested?: false}, nil}
     assert {:error, :unavailable} = Input.original(old_capability)
-    finish(resumed)
+    LemieuxTest.SessionFixtures.await_stop(resumed)
   end
 end

@@ -58,8 +58,7 @@ defmodule Lemieux.Extensions.MCPDiscoveryTest do
       )
 
     :ok = Session.prompt(session, "go")
-    id = Session.id(session)
-    assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
+    LemieuxTest.SessionFixtures.await_stop(session)
     [first, _, _, selected, final] = Scripted.requests(provider)
     assert Enum.map(first.tools, &Tool.name/1) == ["mcp_discover"]
     assert Enum.map(selected.tools, &Tool.name/1) == ["mcp_discover", "fixture__echo"]
@@ -278,8 +277,7 @@ defmodule Lemieux.Extensions.MCPDiscoveryTest do
 
       session = session_with(harness, provider, dir, runtime())
       :ok = Session.prompt(session, "go")
-      id = Session.id(session)
-      assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
+      LemieuxTest.SessionFixtures.await_stop(session)
 
       [first, final] = Scripted.requests(provider)
       names = Enum.map(first.tools, &Tool.name/1)

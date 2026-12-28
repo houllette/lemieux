@@ -301,8 +301,7 @@ defmodule Lemieux.Memory.PromotionTest do
     {pid, monitor} = spawn_monitor(fn -> Promotion.approve(c.memory, p) end)
     assert_receive {:stored, ^pid}
     assert {:error, _} = Memory.recall(c.memory, [@key])
-    Process.exit(pid, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
+    LemieuxTest.Sync.kill_and_wait(pid, monitor)
     assert {:ok, restored} = Promotion.open(c.raw, c.opts)
     assert {:error, :reconciliation_required} = Memory.recall(restored, [@key])
     assert {:ok, []} = Memory.list(restored)

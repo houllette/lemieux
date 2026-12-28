@@ -55,8 +55,7 @@ defmodule Lemieux.Extensions.GoalTest do
 
     id = SessionFixtures.begin_turn(session, "go")
 
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 2
+    SessionFixtures.assert_finished(id, :stop, provider, requests: 2)
     assert {:ok, %{value: %{"status" => "unverified", "continuations" => 1}}} = Goal.read(session)
   end
 

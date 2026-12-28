@@ -51,8 +51,7 @@ defmodule Lemieux.SessionNotificationTest do
     assert :ok =
              Session.deliver_notification(session, %{event | "id" => "ci-124"}, follow_up: true)
 
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 1
+    SessionFixtures.assert_finished(id, :stop, provider, requests: 1)
 
     DynamicSupervisor.terminate_child(Lemieux.Supervisor.session_supervisor(ctx.runtime), session)
     {:ok, restored} = Lemieux.resume_session([resume: id] ++ opts)
@@ -157,8 +156,7 @@ defmodule Lemieux.SessionNotificationTest do
                follow_up: true
              )
 
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 3
+    SessionFixtures.assert_finished(id, :stop, provider, requests: 3)
   end
 
   test "failed inspection does not acknowledge a queued result", ctx do

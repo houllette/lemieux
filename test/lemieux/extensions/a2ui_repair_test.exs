@@ -160,8 +160,7 @@ defmodule Lemieux.Extensions.A2UIRepairTest do
     id = SessionFixtures.begin_turn(session, "Show charts")
 
     assert_receive {:lemieux, ^id, {:text_delta, %{text: ^partial}}}
-    :ok = Session.cancel(session)
-    assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+    SessionFixtures.cancel_turn(session, id)
     assert length(Scripted.requests(provider)) == 1
     assert feedback(session) == []
   end

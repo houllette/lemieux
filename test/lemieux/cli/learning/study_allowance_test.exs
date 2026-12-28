@@ -157,8 +157,7 @@ defmodule Lemieux.CLI.Learning.StudyAllowanceTest do
     on_exit(fn -> Process.exit(worker, :kill) end)
     assert_receive {:dispatch, dispatch}
     dispatch_monitor = LemieuxTest.Sync.monitor(dispatch)
-    Process.exit(worker, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
+    LemieuxTest.Sync.kill_and_wait(worker, monitor)
     assert_receive {:DOWN, ^dispatch_monitor, :process, ^dispatch, :killed}
     assert StudyAllowance.snapshot(first)["accounting"]["tokens"] == nil
     assert :ok = StudyAllowance.close(first)

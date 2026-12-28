@@ -75,6 +75,34 @@ defmodule LemieuxTest.SessionFixtures do
     id
   end
 
+  @spec await_stop(session :: pid()) :: String.t()
+  def await_stop(session) do
+    id = Session.id(session)
+    assert_receive {:lemieux, ^id, {:finished, :stop}}
+    id
+  end
+
+  @spec assert_finished(id :: String.t(), reason :: atom(), provider :: Lemieux.Provider.t(),
+          requests: non_neg_integer()
+        ) :: true
+  def assert_finished(id, reason, provider, requests: expected) do
+    assert_receive {:lemieux, ^id, {:finished, ^reason}}
+    assert length(Scripted.requests(provider)) == expected
+  end
+
+  @spec cancel_turn(session :: pid(), id :: String.t()) :: tuple()
+  def cancel_turn(session, id) do
+    assert :ok = Session.cancel(session)
+    assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+  end
+
+  @spec cancel_and_await_down(session :: pid(), worker :: pid()) :: tuple()
+  def cancel_and_await_down(session, worker) do
+    monitor = Process.monitor(worker)
+    assert :ok = Session.cancel(session)
+    assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}
+  end
+
   @doc "Starts a unique runtime under the test supervisor and returns its name."
   @spec new_runtime() :: atom()
   def new_runtime do

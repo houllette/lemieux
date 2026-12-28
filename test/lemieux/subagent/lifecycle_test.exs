@@ -142,9 +142,7 @@ defmodule Lemieux.Subagent.LifecycleTest do
     waiter = Elixir.Task.async(fn -> Subagent.await(group_ref) end)
     Sync.state(group, &(&1.result != nil or &1.waiters != []))
     group_monitor = Process.monitor(group)
-    monitor = Process.monitor(parent)
-    Process.exit(parent, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^parent, :killed}
+    Sync.kill_and_wait(parent)
     assert {:ok, result} = Elixir.Task.await(waiter, :infinity)
     assert_receive {:DOWN, ^group_monitor, :process, ^group, _}
     assert_one_terminal_result(result, children, "parent died")

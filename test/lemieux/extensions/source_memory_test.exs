@@ -420,9 +420,7 @@ defmodule Lemieux.Extensions.SourceMemoryTest do
     {:ok, session} = Lemieux.start_session(session_opts(c, provider, h))
     :ok = Session.prompt(session, @task)
     assert_receive {:grant_worker, worker}
-    monitor = Process.monitor(worker)
-    assert :ok = Session.cancel(session)
-    assert_receive {:DOWN, ^monitor, :process, ^worker, _}
+    LemieuxTest.SessionFixtures.cancel_and_await_down(session, worker)
     assert Scripted.requests(provider) == []
     GenServer.stop(session)
   end

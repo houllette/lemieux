@@ -484,8 +484,7 @@ defmodule Lemieux.SessionRobustnessTest do
 
       id = SessionFixtures.begin_turn(session, "wait for the job")
 
-      assert_receive {:lemieux, ^id, {:finished, :no_progress}}, 5_000
-      assert length(Scripted.requests(provider)) == 3
+      SessionFixtures.assert_finished(id, :no_progress, provider, requests: 3)
     end
   end
 

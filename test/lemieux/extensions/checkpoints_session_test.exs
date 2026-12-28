@@ -45,8 +45,7 @@ defmodule Lemieux.Extensions.CheckpointsSessionTest do
     assert_receive {:lemieux, ^id, {:tool_call, %{id: ^call}}}
     assert_receive {:lemieux, ^id, {:tool_delta, %{call_id: ^call, text: "x"}}}
     assert read(context, "tracked.txt") == {:ok, expected}
-    :ok = Session.cancel(session)
-    assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+    SessionFixtures.cancel_turn(session, id)
   end
 
   # The verifier's terminal repro: a turn that wrote a wanted file, then a turn

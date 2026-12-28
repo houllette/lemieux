@@ -86,9 +86,7 @@ defmodule Lemieux.Session.JobBudgetTest do
     id = SessionFixtures.begin_turn(session, "begin")
 
     assert_receive {:tool_waiting, worker}
-    monitor = Process.monitor(worker)
-    assert :ok = Session.cancel(session)
-    assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}
+    SessionFixtures.cancel_and_await_down(session, worker)
     assert_receive {:lemieux, ^id, {:finished, :cancelled}}
     {session, provider, id}
   end

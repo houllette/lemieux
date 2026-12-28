@@ -15,6 +15,7 @@ defmodule Lemieux.WritersTest do
   alias Lemieux.Writers.Plan
   alias Lemieux.Writers.Worktree
   alias LemieuxTest.Paths
+  alias LemieuxTest.Sync
 
   @moduletag :tmp_dir
 
@@ -841,7 +842,7 @@ defmodule Lemieux.WritersTest do
     Process.exit(group.pid, :kill)
     assert_receive {:DOWN, ^monitor, :process, ^provider_worker, _}
     assert_receive {:DOWN, ^custody_monitor, :process, ^custody, _}
-    LemieuxTest.Sync.state(ctx.parent, &(&1.subagent_groups == %{}))
+    Sync.state(ctx.parent, &(&1.subagent_groups == %{}))
     assert Session.info(ctx.parent).status == :idle
     refute File.exists?(cwd)
   end
@@ -1082,7 +1083,7 @@ defmodule Lemieux.WritersTest do
     assert Session.info(ctx.parent).status == :busy
     send(owner, :stop)
     assert_receive {:DOWN, ^monitor, :process, ^owner, :normal}
-    LemieuxTest.Sync.state(ctx.parent, &(&1.subagent_groups == %{}))
+    Sync.state(ctx.parent, &(&1.subagent_groups == %{}))
     assert Session.info(ctx.parent).status == :idle
     assert :ok = Session.unregister_work_owner(ctx.parent, "work")
   end
@@ -1279,7 +1280,7 @@ defmodule Lemieux.WritersTest do
     {:ok, group} = Writers.start(ctx.parent, [plan], options(factory, ctx))
     assert_receive :factory_waiting
     waiter = Task.async(fn -> Writers.await(group) end)
-    LemieuxTest.Sync.state(group.pid, &(map_size(&1.waiters) == 1))
+    Sync.state(group.pid, &(map_size(&1.waiters) == 1))
 
     budget = Session.delegation_context(ctx.parent).job_budget
     _ = :sys.get_state(budget)
@@ -1290,15 +1291,11 @@ defmodule Lemieux.WritersTest do
     send(group.pid, {:parent_cancel, :test})
 
     wait_for_call(budget)
-    budget_ref = Process.monitor(budget)
-    Process.exit(budget, :kill)
-    assert_receive {:DOWN, ^budget_ref, :process, ^budget, :killed}
+    Sync.kill_and_wait(budget)
 
     parent = ctx.parent
     wait_for_call(parent)
-    parent_ref = Process.monitor(parent)
-    Process.exit(parent, :kill)
-    assert_receive {:DOWN, ^parent_ref, :process, ^parent, :killed}
+    Sync.kill_and_wait(parent)
 
     assert {:ok, %{status: :cancelled, budget: nil}} = Task.await(waiter)
     assert Process.alive?(group.pid)

@@ -61,8 +61,7 @@ defmodule Lemieux.Tools.DeferredQuestionTest do
     assert :ok = Session.answer(session, question_id, %{"answers" => [%{"text" => "Widget"}]})
     assert {:error, :unknown_call} = Session.answer(session, question_id, "duplicate")
     send(task, :finish)
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 3
+    SessionFixtures.assert_finished(id, :stop, provider, requests: 3)
 
     answers =
       Enum.filter(

@@ -90,8 +90,7 @@ defmodule Lemieux.TUI.TaskPanelTest do
       )
 
     :ok = Session.prompt(session, "Start the fixture.")
-    id = Session.id(session)
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
+    id = LemieuxTest.SessionFixtures.await_stop(session)
     assert_receive {:output_accepted, worker}
     assert {:ok, %{rows: [%{running?: true, watching?: true}]}} = Tasks.snapshot(session)
     state = tui(session: session, id: id, cwd: ctx.dir) |> type("keep this draft")

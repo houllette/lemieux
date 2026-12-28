@@ -156,8 +156,7 @@ defmodule Lemieux.CLI.Learning.SkillInvocationTest do
 
     id = SessionFixtures.begin_turn(session, @task)
 
-    assert_receive {:lemieux, ^id, {:finished, :max_turns}}
-    assert length(Scripted.requests(provider)) == 1
+    SessionFixtures.assert_finished(id, :max_turns, provider, requests: 1)
   end
 
   test "a host denial remains a denial and releases the ordinary catalog without retrying", ctx do

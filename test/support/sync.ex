@@ -2,6 +2,15 @@ defmodule LemieuxTest.Sync do
   @moduledoc false
   import ExUnit.Assertions
 
+  @spec kill_and_wait(pid :: pid()) :: tuple()
+  def kill_and_wait(pid), do: kill_and_wait(pid, Process.monitor(pid))
+
+  @spec kill_and_wait(pid :: pid(), monitor :: reference()) :: tuple()
+  def kill_and_wait(pid, monitor) do
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
+  end
+
   @doc "Monitors a held process before another process is allowed to stop it."
   @spec monitor(pid :: pid()) :: reference()
   def monitor(pid) do

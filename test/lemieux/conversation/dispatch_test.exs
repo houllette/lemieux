@@ -25,6 +25,7 @@ defmodule Lemieux.Conversation.DispatchTest do
   alias Lemieux.Store.JSONL
   alias Lemieux.Subagent.Delegate, as: SubagentTool
   alias LemieuxTest.Paths
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -104,8 +105,7 @@ defmodule Lemieux.Conversation.DispatchTest do
   defp answered(context) do
     {session, provider} = start(context, [Scripted.complete("hi back")])
     :ok = Session.prompt(session, "hello")
-    id = Session.id(session)
-    assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
+    SessionFixtures.await_stop(session)
 
     {session, provider}
   end
@@ -208,8 +208,7 @@ defmodule Lemieux.Conversation.DispatchTest do
       acc = Dispatch.perform(acc(), host(session), {:prompt, "hello"})
 
       assert calls(acc) == [{:react, :turn_started}]
-      id = Session.id(session)
-      assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
+      SessionFixtures.await_stop(session)
       assert [request] = Scripted.requests(provider)
       assert Enum.any?(request.entries, &(&1.type == :user))
     end
@@ -367,8 +366,7 @@ defmodule Lemieux.Conversation.DispatchTest do
       refute Enum.any?(calls(refused), &match?({:react, _}, &1))
       send(turn, :release)
 
-      id = Session.id(session)
-      assert_receive {:lemieux, ^id, {:finished, :stop}}
+      SessionFixtures.await_stop(session)
     end
 
     test "a provider is normalised before the session sees it", context do
@@ -952,8 +950,7 @@ defmodule Lemieux.Conversation.DispatchTest do
       assert {:react, :turn_started} in calls(acc)
       assert acc.conversation.busy?
 
-      id = Session.id(session)
-      assert_receive {:lemieux, ^id, {:finished, :stop}}
+      SessionFixtures.await_stop(session)
     end
 
     test "/memory appends to the personal file and tells this session now", context do

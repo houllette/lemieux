@@ -364,9 +364,7 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
 
       assert %ReqLLM.Error.API.Request{provider_code: "context_length_exceeded"} = reason
       assert_receive {:lemieux, ^id, {:compacted, _payload}}
-      assert_receive {:lemieux, ^id, {:finished, :stop}}
-
-      assert length(Scripted.requests(provider)) == 6
+      assert_finished(id, :stop, provider, requests: 6)
       refute Enum.any?(Session.snapshot(session).entries, &(&1.type == :error))
 
       retry_request = List.last(Scripted.requests(provider))
@@ -486,8 +484,7 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
 
       assert_receive {:summary_started, _worker}
 
-      :ok = Session.cancel(session)
-      assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+      cancel_turn(session, id)
       refute :sys.get_state(session).compaction.preflight_attempted?
 
       say(session, "prompt 6")
@@ -609,8 +606,7 @@ defmodule Lemieux.SessionCompactionRecoveryTest do
       assert {:error, :busy} = Session.compact(session)
 
       send(provider_task, :release)
-      id = Session.id(session)
-      assert_receive {:lemieux, ^id, {:finished, :stop}}
+      await_stop(session)
     end
   end
 end

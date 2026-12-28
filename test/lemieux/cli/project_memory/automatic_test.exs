@@ -468,8 +468,7 @@ defmodule Lemieux.CLI.ProjectMemory.AutomaticTest do
 
     assert_receive {:waiting, worker}
     ref = Process.monitor(worker)
-    :ok = Session.cancel(s)
-    assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+    SessionFixtures.cancel_turn(s, id)
     assert_receive {:DOWN, ^ref, :process, ^worker, _}
     assert [] == Scripted.requests(p)
     assert {:ok, nil} = SourceMemory.receipt(s, "continuity.recall")

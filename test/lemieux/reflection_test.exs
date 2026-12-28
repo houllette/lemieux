@@ -203,8 +203,7 @@ defmodule Lemieux.ReflectionTest do
     assert :ok = Reflection.reflect(session)
     assert_receive :reflection_started
     assert {:error, :busy} = Reflection.reflect(session)
-    assert :ok = Session.cancel(session)
-    assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+    LemieuxTest.SessionFixtures.cancel_turn(session, id)
     assert :ok = Session.prompt(session, "continue")
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     assert List.last(Scripted.requests(provider)).system == "Original task instructions"

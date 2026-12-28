@@ -310,7 +310,6 @@ defmodule Lemieux.ContributionTest do
     assert {:error, :invalid_status} = Session.extension_command(session, "sample", "approve", "")
     assert [%{call_id: "pending", kind: :approval}] = Session.snapshot(session).pending
     assert length(Scripted.requests(provider)) == 1
-    :ok = Session.cancel(session)
-    assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+    LemieuxTest.SessionFixtures.cancel_turn(session, id)
   end
 end

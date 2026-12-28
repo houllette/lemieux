@@ -220,9 +220,7 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
                      }}}
 
     assert_receive {:probe_running, request}
-    monitor = Process.monitor(request)
-    assert :ok = Session.cancel(session)
-    assert_receive {:DOWN, ^monitor, :process, ^request, _reason}
+    SessionFixtures.cancel_and_await_down(session, request)
     assert_receive {:lemieux, ^id, {:finished, :cancelled}}
 
     assert {:ok, %{value: %{"complete" => false}}} =

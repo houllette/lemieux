@@ -12,6 +12,7 @@ defmodule Lemieux.DiagnosticTest do
   alias Lemieux.TUI.RichText
   alias Lemieux.TUI.Theme
   alias Lemieux.TUI.TranscriptPresentation
+  alias LemieuxTest.SessionFixtures
 
   defmodule Broken do
     @behaviour Lemieux.Tool
@@ -44,7 +45,7 @@ defmodule Lemieux.DiagnosticTest do
         subscriber: self()
       )
 
-    id = LemieuxTest.SessionFixtures.begin_turn(session, "work")
+    id = SessionFixtures.begin_turn(session, "work")
 
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     snapshot = Session.snapshot(session)
@@ -106,7 +107,7 @@ defmodule Lemieux.DiagnosticTest do
         subscriber: self()
       )
 
-    id = LemieuxTest.SessionFixtures.begin_turn(session, "work")
+    id = SessionFixtures.begin_turn(session, "work")
 
     assert_receive :working
 
@@ -123,8 +124,7 @@ defmodule Lemieux.DiagnosticTest do
             {:publish_subagent_event, {:subagent, [id, "child"], {:entry, entry}}}
           )
 
-    :ok = Session.cancel(session)
-    assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+    SessionFixtures.cancel_turn(session, id)
 
     summaries =
       Enum.filter(
@@ -142,8 +142,7 @@ defmodule Lemieux.DiagnosticTest do
       {:publish_subagent_event, {:subagent, [id, "child"], {:entry, entry}}}
     )
 
-    :ok = Session.cancel(session)
-    assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+    SessionFixtures.cancel_turn(session, id)
 
     assert Enum.count(
              Session.snapshot(session).entries,

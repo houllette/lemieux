@@ -8,6 +8,7 @@ defmodule Lemieux.Session.CycleReviewTest do
   alias Lemieux.Store.JSONL
   alias Lemieux.Tools.Read
   alias Lemieux.Tools.Write
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
   @namespace "lemieux.progress_guard"
@@ -110,9 +111,7 @@ defmodule Lemieux.Session.CycleReviewTest do
     {session, provider} = start(ctx, alternating(6) ++ [held(self()), answer("fresh")])
     :ok = Session.prompt(session, "go")
     assert_receive {:reviewing, pid}
-    monitor = Process.monitor(pid)
-    :ok = Session.cancel(session)
-    assert_receive {:DOWN, ^monitor, :process, ^pid, _}
+    SessionFixtures.cancel_and_await_down(session, pid)
     assert_receive {:lemieux, _, {:finished, :cancelled}}
     assert %{"decision" => "cancelled"} = record(session)
     :ok = Session.prompt(session, "next prompt")
@@ -148,10 +147,9 @@ defmodule Lemieux.Session.CycleReviewTest do
           [estimate: nil]
         ] do
       {session, provider} = start(ctx, alternating(6) ++ [review("progressing", "patch")], opts)
-      id = LemieuxTest.SessionFixtures.begin_turn(session, "go")
+      id = SessionFixtures.begin_turn(session, "go")
 
-      assert_receive {:lemieux, ^id, {:finished, :no_progress}}
-      assert length(Scripted.requests(provider)) == 6
+      SessionFixtures.assert_finished(id, :no_progress, provider, requests: 6)
 
       assert %{"trigger" => "cycling", "decision" => "stop", "verdict" => "unavailable"} =
                record(session)
@@ -179,7 +177,7 @@ defmodule Lemieux.Session.CycleReviewTest do
           Scripted.tool_call("side", "write", %{"path" => "forbidden", "content" => "bad"})
         ] do
       {session, provider} = start(ctx, alternating(6) ++ [reply])
-      id = LemieuxTest.SessionFixtures.begin_turn(session, "go")
+      id = SessionFixtures.begin_turn(session, "go")
 
       assert_receive {:lemieux, ^id, {:finished, :no_progress}}
       assert %{"decision" => "stop", "verdict" => verdict} = record(session)

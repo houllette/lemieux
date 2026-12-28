@@ -462,8 +462,7 @@ defmodule Lemieux.CLI.RuntimeTest do
              )
 
     :ok = Session.prompt(session, "hello")
-    id = Session.id(session)
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
+    SessionFixtures.await_stop(session)
 
     snapshot =
       Enum.find_value(Session.snapshot(session).entries, fn entry ->
@@ -760,8 +759,7 @@ defmodule Lemieux.CLI.RuntimeTest do
              )
 
     :ok = Session.prompt(session, "hello")
-    id = Session.id(session)
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
+    SessionFixtures.await_stop(session)
 
     assert [%{system: system}] = Scripted.requests(provider)
     assert system =~ "custom base"
@@ -784,8 +782,7 @@ defmodule Lemieux.CLI.RuntimeTest do
              )
 
     :ok = Session.prompt(bare, "hello")
-    bare_id = Session.id(bare)
-    assert_receive {:lemieux, ^bare_id, {:finished, :stop}}
+    SessionFixtures.await_stop(bare)
     assert [%{system: "custom base"}] = Scripted.requests(bare_provider)
     Supervisor.stop(bare_supervisor)
   end
@@ -971,8 +968,7 @@ defmodule Lemieux.CLI.RuntimeTest do
              )
 
     :ok = Session.prompt(session, "Investigate first")
-    id = Session.id(session)
-    assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
+    SessionFixtures.await_stop(session)
 
     assert [request] = Scripted.requests(child)
     assert request.params[:max_tokens] == 8_192

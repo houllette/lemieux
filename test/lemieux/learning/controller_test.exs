@@ -176,9 +176,7 @@ defmodule Lemieux.Learning.ControllerTest do
       end)
 
     assert_receive {:lease, {:ok, _}}
-    ref = Process.monitor(pid)
-    Process.exit(pid, :kill)
-    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+    LemieuxTest.Sync.kill_and_wait(pid)
     snapshot = Controller.snapshot(controller)
     assert snapshot["accounting"]["tokens"] == nil
     assert JobBudget.snapshot(budget).requests == 1

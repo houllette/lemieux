@@ -135,8 +135,7 @@ defmodule Lemieux.Subagent.OwnershipTest do
       monitor = Process.monitor(group)
       send(worker, :resume)
       assert_receive {:recorded, ^parent, @phase}
-      Process.exit(group, :kill)
-      assert_receive {:DOWN, ^monitor, :process, ^group, :killed}
+      Sync.kill_and_wait(group, monitor)
       send(parent, :ack)
       assert {:ok, %{status: :ok, results: [%{answer: "done"}]}} = Subagent.await(ref)
       assert_receive {:lemieux, ^parent_id, {:subagent, _, {:child_finished, _}}}
@@ -189,8 +188,7 @@ defmodule Lemieux.Subagent.OwnershipTest do
     :ok = :sys.suspend(group)
 
     try do
-      Process.exit(session, :kill)
-      assert_receive {:DOWN, ^down, :process, ^session, :killed}
+      Sync.kill_and_wait(session, down)
     after
       :ok = GenServer.stop(group, :shutdown)
     end
