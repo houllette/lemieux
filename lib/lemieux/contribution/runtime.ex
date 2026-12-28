@@ -13,6 +13,22 @@ defmodule Lemieux.Contribution.Runtime do
   def start(owner, sources, context),
     do: GenServer.start(__MODULE__, {owner, Contribution.registry!(sources), context})
 
+  @doc "Refreshes a passive status source without restarting other observers."
+  @spec replace_status(runtime :: pid() | nil, source :: Contribution.t(), context :: map()) ::
+          {:ok, pid()} | {:error, atom()}
+  def replace_status(runtime, source, context) do
+    cond do
+      not passive?(source) -> {:error, :status_conflict}
+      is_nil(runtime) -> start(self(), [source], context)
+      true -> GenServer.call(runtime, {:replace_status, source})
+    end
+  catch
+    :exit, _ -> {:error, :status_unavailable}
+  end
+
+  defp passive?(source),
+    do: source.commands == %{} and not function_exported?(source.module, :open, 2)
+
   @doc "Closes the contribution runtime if one was started."
   @spec close(runtime :: pid() | nil) :: :ok
   def close(nil), do: :ok
@@ -85,19 +101,7 @@ defmodule Lemieux.Contribution.Runtime do
     Process.flag(:trap_exit, true)
     owner_ref = Process.monitor(owner)
 
-    entries =
-      Map.new(
-        sources,
-        &{&1.namespace,
-         %{
-           source: &1,
-           state: &1.state,
-           observer: nil,
-           guardian: nil,
-           phase: :unavailable,
-           waiting: []
-         }}
-      )
+    entries = Map.new(sources, &{&1.namespace, entry(&1, :unavailable)})
 
     {:ok,
      %{
@@ -110,11 +114,42 @@ defmodule Lemieux.Contribution.Runtime do
      }, {:continue, {:open, context}}}
   end
 
+  defp entry(source, phase),
+    do: %{
+      source: source,
+      state: source.state,
+      observer: nil,
+      guardian: nil,
+      phase: phase,
+      waiting: []
+    }
+
   @impl true
   def handle_continue({:open, context}, state), do: {:noreply, open_all(state, context)}
 
   @impl true
   def handle_call(:names, _from, state), do: {:reply, state.names, state}
+
+  def handle_call({:replace_status, source}, {owner, _}, %{owner: owner} = state) do
+    name = source.namespace
+    current = state.entries[name]
+
+    cond do
+      current && (current.source.module != source.module or not passive?(current.source)) ->
+        {:reply, {:error, :status_conflict}, state}
+
+      is_nil(current) and length(state.names) >= 16 ->
+        {:reply, {:error, :status_limit}, state}
+
+      true ->
+        names = if current, do: state.names, else: state.names ++ [name]
+        entries = Map.put(state.entries, name, entry(source, :ready))
+        {:reply, {:ok, self()}, %{state | entries: entries, names: names}}
+    end
+  end
+
+  def handle_call({:replace_status, _source}, _from, state),
+    do: {:reply, {:error, :status_conflict}, state}
 
   def handle_call({:run, namespace, operation, context}, from, state) do
     cond do

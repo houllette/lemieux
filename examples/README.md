@@ -74,6 +74,7 @@ adds automatic lookup to a package-aware lmx after an explicit grant.
 
 | Example | What it shows | Offline check | Live use needs |
 | --- | --- | --- | --- |
+| [Built-in browser checks](../docs/browser.md) | Verify a running app without inference | `mix lmx browser doctor` | Blood or Chromium |
 | [`extensions/computer_use`](extensions/computer_use/README.md) | Experimental headless **browser** use (not desktop control) | `mix check` | Chrome and ChromeDriver, a System One provider (a local model such as Ollama's, or `JEV_API_KEY` for TypeSafe, billed), and a text model key |
 
 System One compaction (formerly Jev compaction), which used to live here, is

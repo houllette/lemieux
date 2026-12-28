@@ -142,6 +142,7 @@ behind the examples.
   failures, caching and accounting.
 - [Ixway](ixway.md): optional inference gateway routing.
 - [MCP](mcp.md): remote tools, prompts, resources, trust and authentication.
+- [Browser tools](browser.md) browse the public web, check a running app and save evidence.
 - [Web search and page fetch](web-tools.md): research tools and their network
   and accounting boundaries.
 - [Agent-to-agent communication](a2a.md) covers configured peers and

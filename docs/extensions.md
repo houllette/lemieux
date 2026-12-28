@@ -264,6 +264,7 @@ session would apply.
 | `Lemieux.Extension.Profile` | The tuning in `--extension-profile FILE` | | flag | flag |
 | `Lemieux.Extensions.Interactive` | `ask_user`, because somebody is attached | `interactive` | no | yes |
 | `Lemieux.CLI.SessionSummary` | Saves a short `/resume` gist after two exchanges, with the first prompt as the offline fallback | `session_summary` | no | yes |
+| `Lemieux.Extensions.Browser` | [Public browsing and app checks](browser.md), snapshots and rendering | `browser` | standard sessions | standard sessions |
 | `Lemieux.Extensions.Web` | `web_search`, guarded `web_fetch` and `research_check` with a configured Brave key; explicit web settings override | `web` | key or flag | key or flag |
 | `Lemieux.Extensions.Elixir` | The `--elixir` profile: `elixir` alone, plus `ask_user` if it was there | `elixir` | flag | flag |
 | `Lemieux.Extensions.Search` | `grep` and `glob` | `search` | new sessions | new sessions |

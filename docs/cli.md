@@ -47,6 +47,7 @@ to reach a local embedding service. See `lmx help agent-memory`.
 | `lmx fork SESSION [CUT]` | Copy a conversation so you can branch from it |
 | `lmx request SESSION ID` | Print the stored request snapshot for one model call |
 | `lmx explain` | Print, as JSON, what a new session would start with, without calling a model |
+| `lmx browser status\|install blood\|doctor\|verify FILE` | [Verify an application](browser.md) without model calls |
 | `lmx mcp add\|list\|trust\|untrust\|import` | Manage MCP servers ([plugins, extensions and MCP](#plugins-extensions-and-mcp-servers)) |
 | `lmx plugin install\|list\|remove` | Save or forget Claude Code-compatible plugins |
 | `lmx extension catalog`, `list`, `info NAME`, `doctor`, `inventory` | Inspect bundled features, installed builds and compatibility without running extension code |
@@ -492,6 +493,7 @@ links to the docs, issues and questions at the end.
 | `/verify [on \| off]` | Show or switch the check that runs after a turn that edited files |
 | `/subagents [on \| off]` | Offer or withhold the [repository scout](#delegated-repository-investigation) for this session |
 | `/tools` | Open the tools tray: filter local and MCP tools, inspect their descriptions, and toggle them while idle |
+| `/browser` | [Configure browsing](browser.md#configure-the-browser-in-the-terminal), including the engine, origin list, input, rendering and limits |
 | `/mcp` | Open the MCP server panel; `/mcp list`, `add PATH`, `remove NAME` and `reconnect [NAME]` are the text forms |
 | `/prompts` | Browse [MCP prompts](mcp.md#prompts-and-resources) and insert `/mcp__SERVER__PROMPT` for editing |
 | `/name [TEXT]` | Show or change the session's label on screen, until you quit |
@@ -576,6 +578,11 @@ makes model requests. Disable automatic gists with
 scrub, path confinement and any sandbox apply as they do to the agent's own
 `bash`. Its output is bounded, shown, and carried once into your next
 message, marked as something you ran.
+
+**`/browser`** opens the [browser settings](browser.md#configure-the-browser-in-the-terminal)
+in a standard session, even with the browser disabled. Press Enter on
+**Browser** to toggle it. Use **a** to apply to the current session or
+**s** to apply and save as the default. Saving requires a config file.
 
 **`/tools`** opens a tray above the composer, keeping the transcript visible.
 Type to filter by tool or MCP server name, use Up/Down to select, and press
@@ -932,6 +939,12 @@ flags are in `lmx help mcp` and the builder flags in `lmx help learning`.
 | `--extension-dir PATH` | Load the extension in `PATH`; repeatable. The only way a directory inside a checkout is loaded |
 | `--no-user-extensions` | Leave out configured and command-line extensions of your own |
 | `--context-window N` | How many tokens the model's window holds, for planning compaction; needed only for a model nothing knows about. For Ollama, the server's own window (`OLLAMA_CONTEXT_LENGTH`) decides what the model sees, and a smaller served window wins |
+| `--browser blood\|chromium\|none` | Use [Blood](browser.md) by default, choose Chromium or disable browsing |
+| `--browser-install` / `--no-browser-install` | Automatically install the pinned Blood release on first authorized use (default on) |
+| `--browser-origin URL` | Restrict the public web default to an exact allowlist. Repeat for each HTTP(S) or matching WS(S) origin |
+| `--browser-input` / `--no-browser-input` | Offer click, fill, select and scroll to the agent. Defaults on without an allowlist. Approval rules still apply |
+| `--browser-render` / `--no-browser-render` | Allow separately authorized rendering of a public `web_fetch` shell. Defaults on without an allowlist |
+| `--browser-executable PATH` | Use a trusted absolute path for the selected engine |
 | `--web-search brave\|none` | Choose the web-search backend, or turn search off. With neither flag, setting nor variable, search is on whenever a Brave key is set |
 | `--web-fetch` / `--no-web-fetch` | Turn page reading on or off; on by default whenever web search is on. Loopback, private and link-local addresses are refused |
 | `--sessions-dir PATH` | Where transcripts are written |
@@ -1318,6 +1331,7 @@ recovery work, but the result may not be a conversation a provider accepts.
 | `lmx plugin list` / `remove NAME\|PATH` | Lists or forgets saved plugins; cloned files stay |
 | `lmx extension new NAME [--dir D]` | Writes a one-file script extension under `~/.lmx/extensions/NAME` |
 | `lmx extension list` | Says, for each installed extension, whether this `lmx` would load it |
+| `lmx browser status\|install blood\|doctor\|verify FILE` | [Verify an application](browser.md) without model calls |
 | `lmx mcp add --local\|--global [NAME]` | Add an HTTP or stdio server with explicit scope; [MCP setup](mcp.md#add-a-server-to-lmx) covers descriptors, secrets and interactive OAuth |
 | `lmx mcp list` | Your servers, and whether the repository's `.mcp.json` is trusted |
 | `lmx mcp trust [--yes]` / `untrust` | Shows what the repository's servers would run; records trust only with `--yes` |

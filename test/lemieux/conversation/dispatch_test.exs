@@ -23,6 +23,7 @@ defmodule Lemieux.Conversation.DispatchTest do
   alias Lemieux.Eval.Attach
   alias Lemieux.Eval.Sandbox
   alias Lemieux.Extensions.Delegation
+  alias Lemieux.Extensions.Verify
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Subagent.Delegate, as: SubagentTool
@@ -797,7 +798,7 @@ defmodule Lemieux.Conversation.DispatchTest do
     test "a session the verify extension shaped switches it and says how it stands", context do
       {:ok, harness} =
         Lemieux.Harness.assemble(Lemieux.Harness.new(), [
-          {Lemieux.Extensions.Verify, command: "true"}
+          {Verify, command: "true"}
         ])
 
       {session, _provider} = start_session(context, [], harness: harness)
@@ -810,6 +811,38 @@ defmodule Lemieux.Conversation.DispatchTest do
 
       [report] = said(Dispatch.perform(acc(), host(session), :doctor))
       assert report =~ "extensions   Verify"
+    end
+
+    test "browser build and evidence stay visible after a turn with no edits", context do
+      {:ok, harness} =
+        Lemieux.Harness.assemble(Lemieux.Harness.new(), [
+          {Verify, command: "true"}
+        ])
+
+      {session, _} = start_session(context, [], harness: harness)
+      namespace = Verify.namespace()
+      {:ok, doc} = Session.document(session, namespace)
+
+      last = %{
+        "command" => "browser shipping",
+        "status" => "passed",
+        "browser" => %{
+          "build" => "Blood/1",
+          "artifacts" => [%{"locator" => "/private/trace.json"}]
+        }
+      }
+
+      {:ok, updated} = Session.put_document(session, namespace, doc.revision, %{"last" => last})
+      [line] = said(Dispatch.perform(acc(), host(session), :verify_status))
+      assert line =~ "browser shipping passed"
+      assert line =~ "Blood/1"
+      assert line =~ "/private/trace.json"
+      skipped = %{"last" => %{"status" => "skipped", "reason" => "no edits"}}
+      assert {:ok, _} = Session.put_document(session, namespace, updated.revision, skipped)
+      [summary] = said(Dispatch.perform(acc(), host(session), :verify_status))
+      assert summary =~ "no edits"
+      assert summary =~ "Last browser check"
+      assert summary =~ "/private/trace.json"
     end
 
     test "a session without the verify extension says so", context do

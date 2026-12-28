@@ -35,7 +35,7 @@ Every key `~/.lmx/config.json` accepts, and what applies when it is absent.
 | Key | Default | What it does |
 | --- | --- | --- |
 | `max_turns` | `400` | Model turns per prompt |
-| `max_requests` | none | Provider requests per session, retries and compaction included |
+| `max_requests` | none, or 64 with an explicit browser origin list | Provider requests per session, retries and compaction included |
 | `max_cost_usd` | none | A dollar ceiling; an unknown cost stops the session rather than counting as zero |
 | `max_total_requests` | none | Shared request limit for the entire job, including delegated work |
 | `max_total_cost_usd` | none | Shared dollar ceiling for the job, including delegated work and priced tools |
@@ -74,11 +74,12 @@ preflight](compaction.md) for the options and an Ixway timing-signal example.
 | `capture` | on with personal state | Provider-free failure/recovery drafts; `false`, or bounded options ([Ordinary-session capture](harness-learning.md#ordinary-session-capture)) |
 | `learning` | `true` | Set to `false` to turn off [harness learning](harness-learning.md) while keeping capture available |
 | `watches` | `true` | Set to `false` to disable [watches](watches.md), or configure `follow_up` and `sources` |
-| `verify` | on | The project's check after a turn that edited files: `false`, or `{"command", "max_continuations", "timeout_ms"}` ([Checks after edits](#checks-after-edits)) |
+| `verify` | on | The project's check after a turn that edited files: `false`, or a command or named browser plan with continuation and time limits ([Checks after edits](#checks-after-edits)) |
 | `continuation` | on | Send the model back to its unfinished plan, or past an answer cut off at the output limit: `false`, or `{"max_continuations", "max_output_continuations", "completion_check"}` ([Continuing unfinished work](#continuing-unfinished-work)) |
 | `delegate` | `true` | `false` withholds the repository scout |
 | `web_search` | on when a Brave key is set | `"brave"`, or `"none"` to turn search off ([Web search](#web-search)) |
 | `web_search_providers` | none | Search keys by provider: `{"brave": {"api_key": "…"}}` |
+| `browser` | Blood, public web | [Browser tools](browser.md#restrict-origins-and-capabilities), optional exact `origins`, `auto_install`, input, rendering and limits. Use [`/browser`](browser.md#configure-the-browser-in-the-terminal) to edit these in the terminal |
 | `web_fetch` | on when web search is on | `false` turns page reading off |
 | `input_modalities` | the model catalog's | `["text", "image", "pdf"]`, for a local vision model the catalog does not know |
 
@@ -621,7 +622,12 @@ object accepts `max_continuations` (default 2 per prompt) and `timeout_ms`
 (default 300000). Use `"verify": false` to disable checks or `/verify off` to
 pause them for this session.
 
-Checks use the same hooks and permissions as `Bash(<command>)`. An allow
+To run a [named browser plan](browser.md#verify-after-edits), choose
+`verify.browser` instead of `verify.command`. List `browser.origins` for
+local apps or to restrict public access. The plan uses ordinary browser
+tool permissions.
+
+Shell checks use the same hooks and permissions as `Bash(<command>)`. An allow
 rule such as `"Bash(make test)"` can approve a check. If approval is needed
 and nobody can answer, `lmx run` declines it. `/verify` reports the outcome.
 See [Verify after changes](workflows.md#verify-after-changes) for discovery,
@@ -661,9 +667,10 @@ has the details.
 
 ### Permissions
 
-Default: `auto`. Workspace file edits run automatically; commands run
-automatically only in an OS sandbox. MCP, web and eval capabilities still ask.
-Without a sandbox, commands ask too. To ask before file edits as well:
+The default `auto` mode allows workspace file edits and public browser
+navigation, scrolling and observation. Commands run automatically only in
+an OS sandbox. Browser clicks, form input, local apps, MCP, web search,
+HTTP fetch and eval still ask. Use `ask` to review page loads and edits.
 
 ```sh
 lmx --permission-mode ask
@@ -685,7 +692,7 @@ or, for every session:
 | --- | --- |
 | `ask` | Reading, the todo list, `ask_user`, and whatever an allow rule names |
 | `accept_edits` | The above, plus file edits in the working directory |
-| `auto` | The above, plus commands, when commands run in [the sandbox](#the-sandbox); otherwise like `accept_edits` |
+| `auto` | The above, plus public browsing in the built-in browser and commands running in [the sandbox](#the-sandbox) |
 | `full_auto` | Everything except what a deny rule names |
 | `read_only` | Reading only; anything that changes things is refused unless a rule names it |
 

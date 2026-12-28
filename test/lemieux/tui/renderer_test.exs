@@ -35,6 +35,54 @@ defmodule Lemieux.TUI.RendererTest do
     end
   end
 
+  describe "browser tools" do
+    test "approvals name the observed input and distinguish sharing from private evidence" do
+      renderer = Renderer.module(Renderer.builtin(), "browser_act")
+
+      args = %{
+        "operation" => "fill",
+        "label" => "Destination",
+        "text" => "São Paulo",
+        "ref" => "123"
+      }
+
+      call = %{@call | name: "browser_act", arguments: args}
+      rows = renderer.approval(call)
+      assert Renderer.check_rows(rows, "c1") == :ok
+      assert inspect(rows) =~ "Destination"
+      assert inspect(rows) =~ "São Paulo"
+
+      assert inspect(renderer.approval(%{call | name: "browser_screenshot", arguments: %{}})) =~
+               "model"
+
+      assert inspect(
+               renderer.approval(%{
+                 call
+                 | name: "browser_verify",
+                   arguments: %{"text" => "Saved"}
+               })
+             ) =~ "Saved"
+    end
+
+    test "result includes the observed state and private evidence location" do
+      renderer = Renderer.module(Renderer.builtin(), "browser_verify")
+      call = %{@call | name: "browser_verify", arguments: %{"text" => "Saved"}}
+
+      payload = %{
+        "structured_content" => %{"status" => "passed", "build" => "Blood/1"},
+        "artifacts" => [%{"kind" => "browser_trace", "locator" => "/tmp/trace.json"}]
+      }
+
+      assert {:replace, rows} =
+               renderer.result(call, %{payload: payload, output: "data"}, Theme.dark())
+
+      assert Renderer.check_rows(rows, "c1") == :ok
+      assert inspect(rows) =~ "Blood/1"
+      assert inspect(rows) =~ "passed"
+      assert inspect(rows) =~ "/tmp/trace.json"
+    end
+  end
+
   describe "the registry" do
     test "the built-ins cover every tool the screen has a verb for" do
       assert Renderer.builtin() |> Map.keys() |> Enum.sort() ==
@@ -42,6 +90,13 @@ defmodule Lemieux.TUI.RendererTest do
                  "apply_patch",
                  "ask_user",
                  "bash",
+                 "browser_act",
+                 "browser_close",
+                 "browser_open",
+                 "browser_screenshot",
+                 "browser_snapshot",
+                 "browser_verify",
+                 "browser_wait",
                  "delegate",
                  "edit",
                  "elixir",
@@ -49,6 +104,7 @@ defmodule Lemieux.TUI.RendererTest do
                  "subagents",
                  "todo",
                  "watch",
+                 "web_fetch_render",
                  "web_search",
                  "write"
                ]

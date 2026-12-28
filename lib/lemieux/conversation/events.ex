@@ -125,13 +125,17 @@ defmodule Lemieux.Conversation.Events do
     note_unmeasured(%{conversation | context: context})
   end
 
-  def event(conversation, {:tools_changed, _previous, tools}) when is_list(tools) do
-    message =
-      if Conversation.elixir_mode?(tools),
-        do: elixir_mode_message(tools),
-        else: "Elixir mode off · tools: #{Enum.join(tools, ", ")}"
+  def event(conversation, {:tools_changed, previous, tools}) when is_list(tools) do
+    cond do
+      Conversation.elixir_mode?(tools) ->
+        {conversation, [{:say, elixir_mode_message(tools)}]}
 
-    {conversation, [{:say, message}]}
+      Conversation.elixir_mode?(previous) ->
+        {conversation, [{:say, "Elixir mode off · tools: #{Enum.join(tools, ", ")}"}]}
+
+      true ->
+        {conversation, []}
+    end
   end
 
   def event(conversation, {:tool_access_changed, action, names, _local_tools}) do

@@ -92,6 +92,7 @@ defmodule Lemieux.CLI.Options do
   """
 
   alias Lemieux.CLI.AgentMemory
+  alias Lemieux.CLI.Browser.Settings, as: BrowserSettings
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Extensions
   alias Lemieux.CLI.Limits
@@ -241,43 +242,52 @@ defmodule Lemieux.CLI.Options do
   @common [config: :string, sessions_dir: :string]
 
   # What starting an agent takes, in `lmx`, `lmx run` and `lmx explain`.
-  @agent [
-    prompt_caching: :string,
-    max_turns: :string,
-    max_requests: :string,
-    max_cost_usd: :string,
-    max_total_requests: :string,
-    max_total_cost_usd: :string,
-    build_ext: :boolean,
-    quota: :boolean,
-    extension_profile: :string,
-    router: :string,
-    model: :string,
-    base_url: :string,
-    ixway: :string,
-    system: :string,
-    resume: :string,
-    mcp_config: :string,
-    project_mcp: :boolean,
-    hooks: :string,
-    skill_dir: [:string, :keep],
-    plugin_dir: [:string, :keep],
-    marketplace: [:string, :keep],
-    plugin: [:string, :keep],
-    credentials: :string,
-    context_window: :integer,
-    web_search: :string,
-    web_fetch: :boolean,
-    oauth_callback_port: :integer,
-    oauth_client_id: [:string, :keep],
-    elixir: :boolean,
-    delegate: :boolean,
-    extension: [:string, :keep],
-    user_extensions: :boolean,
-    extension_dir: [:string, :keep],
-    permission_mode: :string,
-    sandbox: :boolean
+  @browser [
+    browser: :string,
+    browser_origin: [:string, :keep],
+    browser_input: :boolean,
+    browser_install: :boolean,
+    browser_executable: :string,
+    browser_render: :boolean
   ]
+  @agent @browser ++
+           [
+             prompt_caching: :string,
+             max_turns: :string,
+             max_requests: :string,
+             max_cost_usd: :string,
+             max_total_requests: :string,
+             max_total_cost_usd: :string,
+             build_ext: :boolean,
+             quota: :boolean,
+             extension_profile: :string,
+             router: :string,
+             model: :string,
+             base_url: :string,
+             ixway: :string,
+             system: :string,
+             resume: :string,
+             mcp_config: :string,
+             project_mcp: :boolean,
+             hooks: :string,
+             skill_dir: [:string, :keep],
+             plugin_dir: [:string, :keep],
+             marketplace: [:string, :keep],
+             plugin: [:string, :keep],
+             credentials: :string,
+             context_window: :integer,
+             web_search: :string,
+             web_fetch: :boolean,
+             oauth_callback_port: :integer,
+             oauth_client_id: [:string, :keep],
+             elixir: :boolean,
+             delegate: :boolean,
+             extension: [:string, :keep],
+             user_extensions: :boolean,
+             extension_dir: [:string, :keep],
+             permission_mode: :string,
+             sandbox: :boolean
+           ]
 
   @memory [
     agent_memory: :string,
@@ -315,6 +325,9 @@ defmodule Lemieux.CLI.Options do
     jobs: @run_switches,
     acp: @common ++ @agent,
     status: @common ++ @agent,
+    browser:
+      @common ++
+        @browser ++ [permission_mode: :string, sandbox: :boolean, hooks: :string, json: :boolean],
     explain: @common ++ @agent ++ @memory ++ [agent: [:string, :keep], explain_against: :string],
     log: @common ++ [jsonl: :boolean],
     request: @common,
@@ -338,6 +351,7 @@ defmodule Lemieux.CLI.Options do
     with {parsed, rest, []} <- OptionParser.parse(argv, strict: switches, aliases: @aliases),
          :ok <- check_caching(parsed[:prompt_caching]),
          {:ok, config} <- Config.from_cli(parsed, @default_model),
+         :ok <- BrowserSettings.validate(parsed, config),
          {:ok, limits} <- Limits.parse(parsed, config),
          {:ok, clients} <- oauth_clients(parsed),
          {:ok, inference} <- Config.inference(config, parsed, @default_model),

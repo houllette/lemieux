@@ -254,6 +254,7 @@ defmodule Lemieux.Conversation do
           | {:copy, :source}
           | :habs
           | :tools_status
+          | :browser_settings
           | {:enable_tools, [String.t()]}
           | {:disable_tools, [String.t()]}
           | :mcp_status

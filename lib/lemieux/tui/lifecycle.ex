@@ -2,6 +2,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
   defmodule Lemieux.TUI.Lifecycle do
     @moduledoc "Starts, hydrates, switches and stops the session a `Lemieux.TUI` shows."
 
+    alias Lemieux.CLI.Browser.Controls, as: BrowserControls
     alias Lemieux.Conversation
     alias Lemieux.ID.Shorthand
     alias Lemieux.ModelSpec
@@ -21,6 +22,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.History
     alias Lemieux.TUI.Keys
     alias Lemieux.TUI.MCPStatus
+    alias Lemieux.TUI.Modal
     alias Lemieux.TUI.Pager
     alias Lemieux.TUI.PlanPanel
     alias Lemieux.TUI.Policy
@@ -390,6 +392,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     """
     @spec session_down(TUI.t(), term()) :: TUI.t()
     def session_down(state, reason) do
+      state = if match?(%{kind: :browser}, state.modal), do: Modal.close(state), else: state
+
       state
       |> PromptDispatch.cancel()
       |> put_in([Access.key!(:resume), :monitor], nil)
@@ -700,6 +704,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
         fast_modes: Map.get(info, :fast_modes, []),
         priority_tiers: Map.get(info, :priority_tiers, []),
         tool_statuses: tool_statuses(session, info),
+        browser:
+          if("browser_open" in info.tools, do: BrowserControls.current(Session.tools(session))),
         mcp: info.mcp,
         # Asked once, because a host profile is fixed for the life of a
         # session — `Lemieux.Tool.Profile` is explicit that it is authority
@@ -722,6 +728,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec hydrate(TUI.t(), map()) :: TUI.t()
     def hydrate(state, details) do
+      # A short-lived receipt for the previous session can contradict the
+      # next session's settings when /new or /resume follows a change.
+      state =
+        if state.session != details.session, do: put_in(state.terminal.feedback, nil), else: state
+
       state =
         state
         |> SessionHydration.hydrate(details, %{
@@ -735,6 +746,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           history_limit: History.limit()
         })
         |> Choices.install_tool_statuses(details.tool_statuses)
+        |> browser_settings(details)
         |> put_in([Access.key!(:tool_choices), :elixir], details.elixir)
         |> session_view(details)
         |> MCPStatus.watch()
@@ -754,6 +766,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       state = restore_verification_phase(state, details.snapshot.entries)
       state |> restore_approval_cards(state.conversation.approvals) |> report_resume()
+    end
+
+    defp browser_settings(%{tool_choices: %{browser: nil}} = state, _details), do: state
+
+    defp browser_settings(state, details) do
+      choices = state.tool_choices
+      defaults = choices.browser.defaults
+      browser = %{choices.browser | active: defaults.settings}
+      # An Elixir-only catalog says nothing about the standard mode it
+      # replaced. A restricted resume, on the other hand, can lack a grant.
+      config = if state.elixir_mode?, do: defaults.config, else: details[:browser]
+      standard = BrowserControls.standard(choices.standard, config)
+      state = %{state | tool_choices: %{choices | browser: browser, standard: standard}}
+      put_in(state.session_view.request_cap, details.info.max_requests)
     end
 
     defp restore_verification_phase(%{conversation: %{busy?: true}} = state, entries) do

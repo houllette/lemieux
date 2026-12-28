@@ -17,6 +17,7 @@ defmodule Lemieux.CLI.ConfigReload do
   extension documents keep all compaction and budget history.
   """
   use GenServer
+  alias Lemieux.CLI.Browser.Settings, as: BrowserSettings
   alias Lemieux.CLI.{Config, SystemOneCompaction, SystemOneInference}
   alias Lemieux.{Harness, Session}
   @live ~w(systemone_compaction systemone_providers)
@@ -55,14 +56,20 @@ defmodule Lemieux.CLI.ConfigReload do
 
   @doc "Rechecks a save immediately before a new prompt is dispatched."
   @spec before_prompt(session :: pid()) :: :ok
-  def before_prompt(session) do
+  def before_prompt(session), do: notify(session, :poll)
+
+  @doc "Acknowledges just the browser fields saved and applied by this screen."
+  @spec browser_saved(session :: pid(), choice :: map()) :: :ok
+  def browser_saved(session, choice), do: notify(session, {:browser_saved, choice})
+
+  defp notify(session, message) do
     info = Session.info(session)
 
     case Registry.lookup(
            Lemieux.Supervisor.background_registry(info.supervisor),
            {:config_reload, info.id}
          ) do
-      [{watcher, _}] -> poll(watcher)
+      [{watcher, _}] -> GenServer.call(watcher, message)
       [] -> :ok
     end
   end
@@ -83,15 +90,12 @@ defmodule Lemieux.CLI.ConfigReload do
         (SystemOneInference.mode(options.config) in ["off", "deterministic"] or
            is_nil(SystemOneInference.settings(options.config)["provider"]))
 
-    base = Session.request_hooks(session) |> Enum.reject(&systemone_hook?/1)
-
     state = %{
       session: session,
       app: app,
       options: options,
       startup: options.config,
       active: options.config,
-      base: base,
       live: if(live?, do: @live, else: []),
       notice: nil
     }
@@ -110,6 +114,19 @@ defmodule Lemieux.CLI.ConfigReload do
 
   @impl true
   def handle_call(:poll, _from, state), do: {:reply, :ok, refresh(state)}
+
+  def handle_call({:browser_saved, choice}, _from, state) do
+    startup = state.startup
+
+    settings =
+      BrowserSettings.put_preferences(
+        startup.settings,
+        choice.enabled,
+        choice.settings
+      )
+
+    {:reply, :ok, refresh(%{state | startup: %{startup | settings: settings}})}
+  end
 
   defp refresh(state) do
     case Config.load(Config.path(state.startup)) do
@@ -169,7 +186,7 @@ defmodule Lemieux.CLI.ConfigReload do
   defp apply_live(state, config, _changed) do
     with {:ok, spec} <- SystemOneCompaction.spec(config, state.options.ixway),
          {:ok, hooks} <- hooks(spec),
-         :ok <- Session.set_request_hooks(state.session, state.base ++ hooks) do
+         :ok <- Session.replace_request_hooks(state.session, LemieuxSystemOneCompaction, hooks) do
       {:ok, %{state | active: config}}
     end
   end
@@ -189,9 +206,6 @@ defmodule Lemieux.CLI.ConfigReload do
       |> Enum.uniq()
       |> Enum.filter(&(Map.get(previous, &1) != Map.get(current, &1)))
       |> Enum.sort()
-
-  defp systemone_hook?(hook),
-    do: :erlang.fun_info(hook, :module) == {:module, LemieuxSystemOneCompaction}
 
   defp notice(state, kind, texts) do
     value = {kind, texts}

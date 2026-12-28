@@ -95,7 +95,19 @@ defmodule Lemieux.Conversation.Command.Verify do
 
     " · last: #{command} #{last["status"] || "ran"}" <>
       duration(last["duration_ms"]) <>
-      if(is_binary(last["reason"]), do: " · " <> last["reason"], else: "")
+      if(is_binary(last["reason"]), do: " · " <> last["reason"], else: "") <>
+      browser_evidence(last["browser"])
+  end
+
+  defp browser_evidence(%{"build" => build, "artifacts" => refs}) when is_list(refs) do
+    paths = for %{"locator" => path} <- refs, is_binary(path), do: path
+    " · " <> Enum.join([build | paths], "\n")
+  end
+
+  defp browser_evidence(_), do: ""
+
+  defp previous_unavailable_browser(%{"browser" => _} = last) do
+    "\nLast browser check" <> last_check(last)
   end
 
   # A text-only turn records its own skipped receipt. Keep the reason the
@@ -121,6 +133,7 @@ defmodule Lemieux.Conversation.Command.Verify do
 
     case last do
       %{"status" => "unavailable", "reason" => reason} -> " · last unavailable: " <> reason
+      %{"browser" => _} -> previous_unavailable_browser(last)
       _other -> ""
     end
   end

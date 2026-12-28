@@ -1,6 +1,7 @@
 defmodule Lemieux.CLI.Config.Validation do
   @moduledoc false
 
+  alias Lemieux.CLI.Browser.Settings, as: BrowserSettings
   alias Lemieux.CLI.Extensions
   alias Lemieux.CLI.ProjectMemory.Encoder
   alias Lemieux.CLI.SystemOneInference
@@ -19,7 +20,7 @@ defmodule Lemieux.CLI.Config.Validation do
                        read_only plan)
   @sandbox_fields ~w(enabled backend network localhost writable hidden)
   @capture_fields ~w(enabled max_input_bytes max_file_bytes max_files timeout_ms retention_days max_records verification_commands)
-  @verify_fields ~w(enabled command max_continuations timeout_ms)
+  @verify_fields ~w(enabled command browser max_continuations timeout_ms)
   @skills_fields ~w(omarchy disabled)
   @continuation_fields ~w(enabled max_continuations max_output_continuations completion_check)
   # What a model can be shown besides text, as the model catalog names it.
@@ -37,7 +38,7 @@ defmodule Lemieux.CLI.Config.Validation do
                                 input_per_million output_per_million)
   @systemone_typesafe_fields ~w(api_key model input_per_million output_per_million)
   @systemone_ixway_fields ~w(base_url model input_per_million output_per_million)
-  @shipped_extensions ~w(mcp interactive web elixir workspace delegation a2a systemone_compaction systemone_inference
+  @shipped_extensions ~w(mcp interactive web browser elixir workspace delegation a2a systemone_compaction systemone_inference
                          environment_context planning continuation verify budget search
                          apply_patch checkpoints mcp_discovery capture watches learning agent_memory project_memory)
 
@@ -82,6 +83,7 @@ defmodule Lemieux.CLI.Config.Validation do
          :ok <- validate_section(settings, "permissions", @permission_fields),
          :ok <- validate_section(settings, "sandbox", @sandbox_fields),
          :ok <- validate_section(settings, "verify", @verify_fields),
+         :ok <- BrowserSettings.validate_check(settings),
          :ok <- validate_section(settings, "capture", @capture_fields),
          :ok <- validate_section(settings, "watches", ~w(follow_up sources)),
          :ok <- validate_skills(Map.get(settings, "skills", %{})),
@@ -164,6 +166,11 @@ defmodule Lemieux.CLI.Config.Validation do
 
   defp valid_section_entry?("sandbox", {key, paths}) when key in ~w(writable hidden),
     do: is_list(paths) and Enum.all?(paths, &(is_binary(&1) and &1 != ""))
+
+  defp valid_section_entry?("verify", {"browser", %{"name" => name, "plan" => plan} = check}),
+    do: map_size(check) == 2 and is_binary(name) and is_map(plan)
+
+  defp valid_section_entry?("verify", {"browser", _}), do: false
 
   defp valid_section_entry?("verify", {"command", value}),
     do: is_binary(value) and String.trim(value) != ""
@@ -361,6 +368,7 @@ defmodule Lemieux.CLI.Config.Validation do
     do: value != "auto" and valid_backend_name?(value)
 
   defp valid_field?("base_url", value), do: valid_base_url?(value)
+  defp valid_field?("browser", value), do: BrowserSettings.valid?(value)
   defp valid_field?("web_search", value), do: value in ["brave", "none"]
   defp valid_field?("memory_search", value), do: Encoder.valid?(value)
   defp valid_field?("agent_memory", value), do: value in ~w(off session project)

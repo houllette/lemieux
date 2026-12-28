@@ -363,6 +363,14 @@ tray shows the selected tool's effective description, including host overrides.
 Esc closes it without adding command echoes or switch receipts to the chat.
 Tool availability changes only while idle and never broadens host permissions.
 
+`/browser` opens [browser settings](browser.md#configure-the-browser-in-the-terminal)
+in the standard coding session. Select a row with Up/Down or Tab, then
+press Enter or click to change it. Choose Blood or Chromium, enter an
+optional list of exact origins, toggle input and rendering, or expand
+**Limits**. Press `a` to apply to this session or `s` to apply and save as
+the default in your config file. Esc cancels an edit or closes the panel.
+Changes close the current browser tab and keep your `/tools` switches.
+
 `/mcp` opens a compact panel showing configured servers, their transport,
 tool counts and state: connecting, connected, needs sign-in, or failed with
 its error. Up and Down select a server, `r` reconnects it (which opens the

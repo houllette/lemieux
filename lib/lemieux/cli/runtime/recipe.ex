@@ -2,6 +2,7 @@ defmodule Lemieux.CLI.Runtime.Recipe do
   @moduledoc false
 
   alias Lemieux.CLI.AgentMemory
+  alias Lemieux.CLI.Browser.Settings, as: BrowserSettings
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
@@ -11,6 +12,7 @@ defmodule Lemieux.CLI.Runtime.Recipe do
   alias Lemieux.CLI.Watches
   alias Lemieux.Conversation.Command.Builtin
   alias Lemieux.Extensions.ApplyPatch
+  alias Lemieux.Extensions.Browser.Actions, as: BrowserActions
   alias Lemieux.Extensions.Capture
   alias Lemieux.Extensions.Checkpoints
   alias Lemieux.Extensions.Hooks, as: HooksExtension
@@ -254,6 +256,7 @@ defmodule Lemieux.CLI.Runtime.Recipe do
   # (absent with --config none unless LMX_HOME is set).
   defp recipe(options, opts, context, web, elixir, profile?) do
     personal? = not profile? and not is_nil(options.host.state_dir)
+    browser = BrowserSettings.spec(options, profile? or elixir_profile?(elixir), opts, context)
 
     Lemieux.Extensions.coding(context.model, context.provider,
       hooks: hooks(options, opts, context),
@@ -265,6 +268,7 @@ defmodule Lemieux.CLI.Runtime.Recipe do
       profile: Keyword.get(opts, :profile),
       interactive: interactive?(options, context),
       web: web,
+      browser: browser,
       elixir: elixir,
       workspace: workspace(opts),
       environment_context: environment_context(personal?, context.environment),
@@ -273,7 +277,7 @@ defmodule Lemieux.CLI.Runtime.Recipe do
       continuation: if(not profile?, do: continuation(options)),
       # Says nothing without a limit, and `lmx run --max-requests` is one.
       budget: not profile?,
-      verify: if(personal?, do: verify(options, checkpoints_dir(options))),
+      verify: if(personal?, do: verify(options, checkpoints_dir(options), browser)),
       a2a: a2a(options),
       delegate: delegate?(options, context),
       cwd: context.cwd,
@@ -299,6 +303,11 @@ defmodule Lemieux.CLI.Runtime.Recipe do
     do: not profile? and context.new? and not elixir_profile?(elixir)
 
   defp with_lmx_equipment(recipe, options, context, catalog?, memory) do
+    # Recorded module tools include todo. Append the configured browser
+    # after them both on first assembly and on resume so ACP clients see
+    # the same tool order after closing and reloading a session.
+    {browser, recipe} = Keyword.pop(recipe, :browser)
+
     recipe
     |> insert_after([:hooks], config_hooks: config_hooks(options, context))
     |> insert_after([:config_hooks, :hooks], permissions: permissions_spec(options, context))
@@ -306,6 +315,7 @@ defmodule Lemieux.CLI.Runtime.Recipe do
       search: if(catalog?, do: Search),
       apply_patch: if(catalog?, do: {ApplyPatch, model: context.model}),
       planning: if(catalog?, do: Lemieux.Extensions.Planning),
+      browser: browser,
       # Composition begins here so a resume reconstructs memory from the
       # current grant and the workspace may still narrow its catalog.
       agent_memory: memory
@@ -336,12 +346,31 @@ defmodule Lemieux.CLI.Runtime.Recipe do
   # `/undo` takes back what it changed along with the turn's edits
   # (`Lemieux.Extensions.Verify`, "Inside the undo net"); withholding
   # `checkpoints` withholds that too.
-  defp verify(options, checkpoints) do
+  @doc "Resolves verification options for startup or an interactive browser change."
+  @spec verify(options :: Options.t(), checkpoints :: Path.t() | nil, browser :: tuple() | nil) ::
+          keyword() | nil
+  def verify(options, checkpoints, browser) do
     case Config.get(options.config, "verify", true) do
-      false -> nil
-      %{"enabled" => false} -> nil
-      %{} = settings -> settings |> verify_options() |> with_checkpoints(checkpoints)
-      _true -> with_checkpoints([], checkpoints)
+      false ->
+        nil
+
+      %{"enabled" => false} ->
+        nil
+
+      %{"browser" => _} when is_nil(browser) ->
+        nil
+
+      %{"browser" => %{"name" => name, "plan" => plan}} = settings ->
+        settings
+        |> verify_options()
+        |> Keyword.put(:browser, {name, plan, elem(browser, 1)})
+        |> with_checkpoints(checkpoints)
+
+      %{} = settings ->
+        settings |> verify_options() |> with_checkpoints(checkpoints)
+
+      _true ->
+        with_checkpoints([], checkpoints)
     end
   end
 
@@ -488,6 +517,41 @@ defmodule Lemieux.CLI.Runtime.Recipe do
   defp checkpoints_dir(%Options{host: %{state_dir: dir}}, disabled) do
     unless MapSet.member?(disabled, "checkpoints"), do: Path.join(dir, "checkpoints")
   end
+
+  @doc false
+  @spec browser_policy(options :: Options.t(), opts :: keyword(), context :: map()) ::
+          {:ok, Harness.t()} | {:error, term()}
+  def browser_policy(options, opts, context) do
+    base =
+      Harness.new(
+        hooks: Keyword.get(opts, :hooks, []),
+        environment: context.environment,
+        tools: []
+      )
+
+    specs = [
+      hooks(options, opts, context),
+      config_hooks(options, context),
+      direct_browser_permissions(permissions_spec(options, context), options, context)
+    ]
+
+    Harness.assemble(base, Enum.reject(specs, &is_nil/1))
+  end
+
+  # The person explicitly invoking a local check grants just its browser
+  # tools, in the default auto mode only. Ask and deny rules still win.
+  # An agent session never gets this allowance.
+  defp direct_browser_permissions({Permissions, spec} = original, options, context) do
+    direct = options.argv == ["doctor"] or Keyword.has_key?(options.given, :browser_origin)
+
+    if direct and Permissions.mode(context.permissions) == :auto do
+      {Permissions, Keyword.update!(spec, :allow, &(BrowserActions.names() ++ &1))}
+    else
+      original
+    end
+  end
+
+  defp direct_browser_permissions(nil, _, _), do: nil
 
   defp permissions_spec(_options, %{permissions: nil}), do: nil
 

@@ -65,7 +65,7 @@ defmodule Lemieux.CLI.Runtime.SecretPaths do
   # longer one of lmx's own (`@own_names`): `logs/` missing here once kept a
   # dedicated config directory from ever being hidden whole after its first
   # run, with `logs/lmx.log` in reach (found in review, 2026-10).
-  @lmx_only_entries ~w(history.jsonl trusted-mcp.json permissions agent-memory)
+  @lmx_only_entries ~w(history.jsonl trusted-mcp.json permissions agent-memory browser-evidence browsers)
   # After one task, an otherwise dedicated profile also holds private
   # captures and lessons. Omitting them here both exposed those directories
   # and changed the environment used to scope recall on the next launch.

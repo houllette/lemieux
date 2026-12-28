@@ -5,6 +5,7 @@ defmodule Lemieux.CLI.WebSearchTest do
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
   alias Lemieux.Extension.Profile
+  alias Lemieux.Extensions.Browser.Actions, as: BrowserActions
   alias Lemieux.Extensions.Elixir, as: ElixirProfile
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
@@ -50,7 +51,8 @@ defmodule Lemieux.CLI.WebSearchTest do
     assert {:ok, tools} = Runtime.standard_tools(options, [])
 
     assert Enum.map(tools, &Tool.name/1) ==
-             ~w(read grep glob write edit bash web_search web_fetch research_check todo)
+             ~w(read grep glob write edit bash web_search web_fetch research_check todo) ++
+               BrowserActions.names()
 
     assert search_key(tools) == "saved-brave-key"
 
@@ -99,7 +101,8 @@ defmodule Lemieux.CLI.WebSearchTest do
     assert {:ok, tools} = Runtime.standard_tools(options, [])
 
     assert Enum.map(tools, &Tool.name/1) ==
-             ~w(read grep glob write edit bash web_search web_fetch research_check todo)
+             ~w(read grep glob write edit bash web_search web_fetch research_check todo) ++
+               BrowserActions.names()
 
     assert search_key(tools) == "saved-brave-key"
     refute inspect(options) =~ "saved-brave-key"
@@ -180,7 +183,8 @@ defmodule Lemieux.CLI.WebSearchTest do
     assert {:ok, standard} = Runtime.standard_tools(options, interactive?: true)
 
     assert Enum.map(standard, &Tool.name/1) ==
-             ~w(read grep glob write edit bash ask_user web_search web_fetch research_check todo)
+             ~w(read grep glob write edit bash ask_user web_search web_fetch research_check todo) ++
+               BrowserActions.names()
 
     focused = ElixirProfile.apply(Harness.new(tools: standard), [])
     assert Enum.map(focused.tools, &Tool.name/1) == ~w(elixir ask_user)

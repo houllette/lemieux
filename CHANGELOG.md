@@ -9,6 +9,14 @@ API.
 
 ## Unreleased
 
+- Equip standard `lmx` sessions with [public browsing and app verification](docs/browser.md).
+  Blood installs on first authorized use. Chromium is optional. Open
+  `/browser` in the terminal to enable or disable browsing, switch engines,
+  set an origin list and adjust limits for this session or future sessions. Use
+  `--browser-origin` to restrict sites, `--no-browser-install` to prevent
+  downloads or `--browser none` to disable browsing. Run bounded checks
+  without a model and save screenshots and traces. Existing sessions
+  require no migration.
 - Keep line breaks in questionnaire answers while showing a single-line
   review preview. Clear pending Tasks confirmations on disconnect and
   ignore late replies from that session.

@@ -25,6 +25,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
       policy = state.tool_choices.command_policy
 
       host = fn
+        :browser_settings when state.elixir_mode? ->
+          {:deny, "Switch out of Elixir mode with /elixir to configure the browser."}
+
+        :browser_settings ->
+          with :allow <- Conversation.command_decision(policy, :tools_status),
+               do: Conversation.command_decision(policy, :browser_settings)
+
         {:set_fast_mode, _mode} when state.catalog.fast_modes == [] ->
           {:deny, "fast mode is not supported by this model and provider"}
 

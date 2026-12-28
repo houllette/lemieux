@@ -1,6 +1,8 @@
 # Web search and page fetch
 
-Two tools let an agent use the web. `web_search` returns bounded result
+The [built-in browser](browser.md) can open public pages and follow links in
+a standard `lmx` session without a search key. Two additional tools support
+web research. `web_search` returns bounded result
 metadata and snippets from a search service. `web_fetch` retrieves the
 readable text of one public page. Both are
 [configured tools](tool-contracts.md#module-tools-configured-tools-and-wrappers),
@@ -456,30 +458,38 @@ message that names the reason and the URL.
 
 ### Optional browser-assisted fetching
 
-The [computer-use extension](https://github.com/houllette/lemieux/blob/main/examples/extensions/computer_use/README.md),
-an experimental example, wraps this HTTP tool with optional Wallaby rendering
-in a headless Chrome. It registers the improved `web_fetch` alongside
-`computer_use` and uses it during discovery. Existing configured HTTP limits
-are preserved; a custom host fetch tool is not replaced. This follows the
-HTTP-first quality/fallback separation in
-[pi-web-access](https://github.com/nicobailon/pi-web-access), with rendering
-implemented locally in the separate extension.
+When `web_fetch` is enabled in a standard `lmx` session, the
+[browser](browser.md) can render a public JavaScript shell by default.
+Use `--no-browser-render` to keep fetch HTTP only. For a restricted app,
+specify the permitted origin and opt into rendering.
 
-Only a successful, untruncated HTML response with a rendering hint can trigger
-`web_fetch_render`, which crosses the effective host hooks as a separate call.
-HTTP errors, access denials, unsupported content types and exhausted caps never
-escalate. `browser_fetch: false` disables rendering. A denial, timeout or failed
-render returns the labelled static extraction plus its rendering outcome.
+```sh
+lmx --web-fetch --browser-origin https://docs.example.org --browser-render
+```
 
-Rendering uses a fresh owned browser, waits for readable stable content under
-a deadline, includes text below the viewport, caps the DOM projection, and
-closes the session. It makes no model calls and performs no clicks or typing.
-Results record `source: "browser"`, retain `http_fetch` provenance, and report
-`rendered_bytes` separately from the original HTTP `bytes`. The rendered page's
-HTTP status and browser network byte total are unknown; they are not invented.
-Browser subresource/redirect traffic requires host egress isolation and does not
-inherit the core HTTP fetcher's DNS pinning. `lmx`'s own `--web-fetch` path
-remains HTTP-only.
+The normal HTTP fetch runs first. Only a successful, untruncated response
+with a rendering hint on a permitted final origin can trigger
+`web_fetch_render`. It crosses the effective host hooks as a separate call.
+Errors, denials, unsupported content and exhausted HTTP caps never escalate.
+Permission for a public browser does not authorize the initial HTTP fetch.
+
+Rendering uses a fresh profile. In public mode it can load resources from
+other public sites. With an allowlist the render is limited to the final
+HTTP origin. A public session shares one rendering step budget across
+sites. Rendering waits for two
+matching, readable document projections under a deadline and includes text
+below the viewport. It does no typing, clicking or model work. A denial,
+timeout or failed render preserves the labelled static extraction. A successful
+render records `source: "browser"` and retains `http_fetch` provenance and the
+original HTTP `bytes`. `rendered_bytes` counts projected HTML. The rendered
+page's status and browser network byte total are unknown. Browser requests
+are subject to the engine's traffic controls and host egress policy. They do
+not inherit the HTTP fetcher's network byte cap. `research_check` can use
+the returned passage in the same session.
+
+The [computer-use example](https://github.com/houllette/lemieux/blob/main/examples/extensions/computer_use/README.md)
+also has an experimental Wallaby renderer controlled by `browser_fetch`.
+That option belongs to the example.
 
 ### Configuration
 

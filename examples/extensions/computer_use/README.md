@@ -1,5 +1,8 @@
 # Experimental computer use
 
+For supported checks without inference use [browser verification](../../../docs/browser.md).
+It defaults to Blood, supports Chromium and shares the DOM reader with this example.
+
 - **What it shows:** experimental headless **browser** use (not desktop
   control): a bounded crawl, then actions on the live page chosen by a
   System One model — TypeSafe's hosted Jev, or any provider serving
@@ -326,6 +329,6 @@ speedup over a general-purpose browser agent or generalization to unknown sites.
 
 Retain new comparison journals in an ignored `tmp/` directory or a host-owned
 artifact store. Historical qualification reports are not kept in the repository. The
-grouped-choice, observed-control design and portions of `priv/browser.js` are
+grouped-choice, observed-control design and portions of `../../../priv/browser/browser.js` are
 adapted from [jev-ultrafast](https://github.com/browser-use/jev-ultrafast) at
 1231850a; the attribution and its MIT license are in [NOTICE](NOTICE).

@@ -99,8 +99,10 @@ stopped.
 
 `lmx` starts in `auto`: workspace edits run automatically, and commands do
 so only in a working OS sandbox. Without one, commands ask for approval.
-MCP, web and Elixir-evaluation tools ask either way. Choose a stricter mode
-at startup with:
+The [browser](browser.md) can navigate public pages, scroll and capture
+evidence automatically. Browser clicks, form input, local apps, search,
+HTTP fetch, MCP and Elixir evaluation still ask. To review page loads as
+well, start in `ask` mode.
 
 ```sh
 lmx --permission-mode ask            # ask before edits and commands

@@ -44,6 +44,18 @@ defmodule RepositoryRulesTest do
     assert Enum.any?(job["steps"], &String.contains?(&1["run"] || "", "PLUMBLINE_BASE_LOCK"))
   end
 
+  test "native browser tests gate the build on both local engines" do
+    jobs = workflow("ci")["jobs"]
+    assert "browser" in jobs["test"]["needs"]
+    job = jobs["browser"]
+    refute job["if"]
+    script = Enum.map_join(job["steps"], "\n", &(&1["run"] || ""))
+    assert script =~ "mix lmx browser install blood"
+    assert script =~ "for engine in blood chromium"
+    assert script =~ "--include browser test/lemieux/extensions/browser/native_test.exs"
+    refute script =~ "--no-sandbox"
+  end
+
   test "the required coverage and Dialyzer checks consume one Plumbline measurement" do
     jobs = workflow("ci")["jobs"]
 
@@ -61,6 +73,7 @@ defmodule RepositoryRulesTest do
           do: {id, task}
 
     assert Enum.sort(runs) == [
+             {"browser", "test"},
              {"distributed", "test.distributed"},
              {"learning-replay", "test"},
              {"plumbline", "quality"},
