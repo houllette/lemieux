@@ -268,26 +268,26 @@ defmodule Lemieux.Jobs do
         do: Map.put(intent, "timeout_ms", intent["timeout_ms"] || :timer.hours(1)),
         else: intent
 
-    with :ok <- valid_intent(intent),
+    with :ok <- Intent.validate(intent),
          :ok <- state.authorize.(:submit, %{"intent" => intent}, authority),
-         true <- map_size(state.queued) + map_size(state.active) < state.max_pending do
+         :ok <- queue_room(state) do
       id = Lemieux.ID.generate()
+      session_id = Lemieux.ID.generate()
 
       job = %{
         "version" => 1,
         "id" => id,
-        "session_id" => Lemieux.ID.generate(),
+        "session_id" => session_id,
         "intent" => intent,
         "status" => "queued",
         "epoch" => nil,
         "attempt" => 0,
         "created_at" => now(),
         "deadline_at" => nil,
-        "sessions" => [],
+        "sessions" => [session_id],
         "result" => nil
       }
 
-      job = Map.put(job, "sessions", [job["session_id"]])
       {:ok, _record} = Journal.write(state.journal, "job-" <> id, 0, job)
       send(self(), :dispatch)
       {:reply, {:ok, job}, put_in(state.queued[id], %{job: job, authority: authority})}
@@ -607,7 +607,7 @@ defmodule Lemieux.Jobs do
         task =
           Task.Supervisor.async_nolink(Sup.task_supervisor(state.runtime), fn -> factory.(job) end)
 
-        watch_preparation(state.runtime, task.pid, self())
+        watch_host(state.runtime, task.pid, :preparation)
 
         active = %{
           preparation: task,
@@ -615,7 +615,6 @@ defmodule Lemieux.Jobs do
           epoch: job["epoch"],
           authority: authority,
           session: nil,
-          session_id: job["session_id"],
           budget: nil
         }
 
@@ -653,15 +652,11 @@ defmodule Lemieux.Jobs do
           job_limits: nil,
           recovery_stop: stop_reason,
           entries: entries,
+          expected_revision: revision,
           recover_tools: job["recover"] == true
         )
 
-      result =
-        opts
-        |> Keyword.put(:expected_revision, revision)
-        |> Lemieux.start_session()
-
-      case result do
+      case Lemieux.start_session(opts) do
         {:ok, session} ->
           active = %{
             session: session,
@@ -678,7 +673,7 @@ defmodule Lemieux.Jobs do
             |> put_in([:active, job["id"]], active)
             |> put_in([:sessions, job["session_id"]], job["id"])
 
-          watch_host(state.runtime, session, self())
+          watch_host(state.runtime, session, :session)
           send(self(), {:start_prompt, job["id"], job["recover"] == true})
           broadcast(state, job["id"], {:status, job})
 
@@ -854,8 +849,6 @@ defmodule Lemieux.Jobs do
       "effects_prefix" => "effect-" <> job["id"] <> "-"
     }
   end
-
-  defp subscribe_session(state, _id, nil), do: state
 
   defp subscribe_session(state, id, session_id) do
     if state.sessions[session_id] do
@@ -1049,13 +1042,15 @@ defmodule Lemieux.Jobs do
     end
   end
 
-  defp watch_preparation(runtime, task, host) do
+  defp watch_host(runtime, pid, kind) do
+    host = self()
+
     Task.Supervisor.start_child(Sup.task_supervisor(runtime), fn ->
       owner = Process.monitor(host)
-      child = Process.monitor(task)
+      child = Process.monitor(pid)
 
       receive do
-        {:DOWN, ^owner, :process, _pid, _reason} -> Process.exit(task, :kill)
+        {:DOWN, ^owner, :process, _pid, _reason} -> stop_orphan(kind, pid, runtime)
         {:DOWN, ^child, :process, _pid, _reason} -> :ok
       end
 
@@ -1064,27 +1059,14 @@ defmodule Lemieux.Jobs do
     end)
   end
 
-  defp watch_host(runtime, session, host) do
-    Task.Supervisor.start_child(Sup.task_supervisor(runtime), fn ->
-      owner = Process.monitor(host)
-      child = Process.monitor(session)
+  defp stop_orphan(:preparation, task, _runtime), do: Process.exit(task, :kill)
 
-      receive do
-        {:DOWN, ^owner, :process, _pid, _reason} ->
-          if Process.alive?(session) do
-            DynamicSupervisor.terminate_child(Sup.session_supervisor(runtime), session)
-          end
-
-        {:DOWN, ^child, :process, _pid, _reason} ->
-          :ok
-      end
-
-      Process.demonitor(owner, [:flush])
-      Process.demonitor(child, [:flush])
-    end)
+  defp stop_orphan(:session, session, runtime) do
+    if Process.alive?(session) do
+      DynamicSupervisor.terminate_child(Sup.session_supervisor(runtime), session)
+    end
   end
 
-  defp valid_intent(intent), do: Intent.validate(intent)
   defp nonempty?(value), do: is_binary(value) and String.trim(value) != ""
   defp due?(job), do: due_at?(job["intent"]["run_at"])
   defp expired?(job), do: not is_nil(job["deadline_at"]) and due_at?(job["deadline_at"])

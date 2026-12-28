@@ -269,9 +269,6 @@ defmodule Lemieux.Writers do
       ),
       do: handle_call({:cancel, token, state.opts[:authority]}, from, state)
 
-  def handle_call({:cancel_current, _token, _parent}, _from, state),
-    do: {:reply, {:error, :unauthorized}, state}
-
   def handle_call({:close, token, authority}, _from, %{token: token} = state) do
     case authorized(state, :close, authority) do
       :ok ->
@@ -369,21 +366,7 @@ defmodule Lemieux.Writers do
   def handle_info({ref, outcome}, %{integration: {%Task{ref: ref}, from}} = state) do
     Process.demonitor(ref, [:flush])
     status = if match?({:ok, _}, outcome), do: :integrated, else: :ready
-    Clock.cancel(state.clock, state.timer)
-    unregister(state)
-    proof = integration_proof(outcome, state.accepted_digests)
-
-    state =
-      record(%{
-        state
-        | integration: nil,
-          integration_guards: [],
-          status: status,
-          integration_result: proof
-      })
-
-    GenServer.reply(from, outcome)
-    {:noreply, state}
+    settle_integration(state, from, status, outcome)
   end
 
   def handle_info({:integration_guard, pid}, %{integration: {_task, _from}} = state)
@@ -451,21 +434,7 @@ defmodule Lemieux.Writers do
         {:DOWN, ref, :process, _pid, reason},
         %{integration: {%Task{ref: ref}, from}} = state
       ) do
-    outcome = {:error, {:integration_interrupted, reason}}
-    Clock.cancel(state.clock, state.timer)
-    unregister(state)
-
-    state =
-      record(%{
-        state
-        | integration: nil,
-          integration_guards: [],
-          status: :failed,
-          integration_result: integration_proof(outcome, state.accepted_digests)
-      })
-
-    GenServer.reply(from, outcome)
-    {:noreply, state}
+    settle_integration(state, from, :failed, {:error, {:integration_interrupted, reason}})
   end
 
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{waiters: waiters} = state)
@@ -481,6 +450,24 @@ defmodule Lemieux.Writers do
     if state.integration, do: cancel_integration(state)
     drain_custody(state.custody)
     unregister(state)
+  end
+
+  defp settle_integration(state, from, status, outcome) do
+    Clock.cancel(state.clock, state.timer)
+    unregister(state)
+    proof = integration_proof(outcome, state.accepted_digests)
+
+    state =
+      record(%{
+        state
+        | integration: nil,
+          integration_guards: [],
+          status: status,
+          integration_result: proof
+      })
+
+    GenServer.reply(from, outcome)
+    {:noreply, state}
   end
 
   defp run_writer(coordinator, state, plan) do

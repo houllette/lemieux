@@ -98,7 +98,11 @@ defmodule Lemieux.Writers.Worktree do
 
   @impl true
   def prepare(state, group_id, plan) do
-    id = group_id <> "-" <> plan.id <> "-" <> Lemieux.ID.generate()
+    allocate(state, group_id, plan.id, plan.paths)
+  end
+
+  defp allocate(state, group_id, writer_id, paths) do
+    id = group_id <> "-" <> writer_id <> "-" <> Lemieux.ID.generate()
     path = Path.join([state.directory, "worktrees", id])
     key = "lease-" <> id
 
@@ -117,7 +121,7 @@ defmodule Lemieux.Writers.Worktree do
         "id" => id,
         "path" => path,
         "directory" => state.directory,
-        "paths" => plan.paths,
+        "paths" => paths,
         "base_tree" => state.base_tree,
         "base_revision" => state.base_revision
       }
@@ -133,15 +137,15 @@ defmodule Lemieux.Writers.Worktree do
              {:ok, _} <- Journal.update(state.journal, key, &Map.put(&1, "status", "allocated")),
              do: {:ok, workspace}
 
-      case outcome do
-        {:ok, _} ->
-          outcome
-
-        error ->
-          release(state, workspace)
-          error
-      end
+      finish_allocation(state, workspace, outcome)
     end
+  end
+
+  defp finish_allocation(_state, _workspace, {:ok, _} = outcome), do: outcome
+
+  defp finish_allocation(state, workspace, error) do
+    release(state, workspace)
+    error
   end
 
   defp checkout(path, revision) do
@@ -282,23 +286,7 @@ defmodule Lemieux.Writers.Worktree do
     with true <- path == expected,
          {:ok, bytes} <- File.read(path),
          {:ok, manifest} when is_map(manifest) <- JSON.decode(bytes) do
-      fields =
-        Map.keys(
-          Map.from_struct(%Artifact{
-            writer_id: "",
-            base_revision: "",
-            base_tree: "",
-            tree: "",
-            paths: [],
-            transcript_id: "",
-            patch_path: "",
-            patch_sha256: "",
-            report_path: "",
-            report_sha256: "",
-            verification: %{}
-          })
-        )
-
+      fields = Artifact |> struct() |> Map.from_struct() |> Map.keys()
       artifact = struct!(Artifact, Map.new(fields, &{&1, manifest[Atom.to_string(&1)]}))
       Artifact.verify(artifact)
     else
@@ -315,7 +303,8 @@ defmodule Lemieux.Writers.Worktree do
          {:ok, changes} <- Git.changed(state.root, state.base_tree, snapshot.tree),
          paths = Enum.map(changes, &elem(&1, 1)) |> Enum.sort(),
          :ok <- owned_changes(plan, paths),
-         :ok <- regular_entries(state.root, [state.base_tree, snapshot.tree], paths),
+         {:ok, _base} <- regular_tree(state.root, state.base_tree, paths),
+         {:ok, _changed} <- regular_tree(state.root, snapshot.tree, paths),
          {:ok, patch} <-
            object(state.root, [
              "diff",
@@ -367,7 +356,7 @@ defmodule Lemieux.Writers.Worktree do
   end
 
   defp publish_artifact(state, workspace, artifact, tree, transcript_id) do
-    with {:ok, artifact} <- save_manifest(artifact),
+    with :ok <- save(Artifact.manifest_path(artifact), JSON.encode!(Artifact.manifest(artifact))),
          {:ok, _} <-
            Journal.update(
              state.journal,
@@ -378,11 +367,6 @@ defmodule Lemieux.Writers.Worktree do
                "transcript_id" => transcript_id
              })
            ),
-         do: {:ok, artifact}
-  end
-
-  defp save_manifest(artifact) do
-    with :ok <- save(Artifact.manifest_path(artifact), JSON.encode!(Artifact.manifest(artifact))),
          do: {:ok, artifact}
   end
 
@@ -418,7 +402,7 @@ defmodule Lemieux.Writers.Worktree do
              {:ok, original} <- complete_snapshot(state.root, paths),
              :ok <- unchanged(state.root, state.base_tree, paths),
              {:ok, candidate} <- integration_candidate(state, original, artifacts) do
-          guardian = lease_guard(self(), state, candidate)
+          guardian = guardian(fn -> release(state, candidate) end)
 
           try do
             with {:ok, staged_checks} <- checked(checks, candidate.cwd),
@@ -512,15 +496,7 @@ defmodule Lemieux.Writers.Worktree do
   end
 
   defp integration_candidate(state, original, artifacts) do
-    plan =
-      Plan.new(
-        id: "integration",
-        task: "Verify accepted patches",
-        paths: ["candidate/"],
-        tools: ["read"]
-      )
-
-    with {:ok, workspace} <- prepare(state, "review", plan) do
+    with {:ok, workspace} <- allocate(state, "review", "integration", ["candidate/"]) do
       outcome =
         with {:ok, changes} <- Git.changed(state.root, state.base_tree, original.tree),
              :ok <- restore_tree(workspace.cwd, original.tree, Enum.map(changes, &elem(&1, 1))),
@@ -528,14 +504,7 @@ defmodule Lemieux.Writers.Worktree do
           {:ok, workspace}
         end
 
-      case outcome do
-        {:ok, _} ->
-          outcome
-
-        error ->
-          release(state, workspace)
-          error
-      end
+      finish_allocation(state, workspace, outcome)
     end
   end
 
@@ -560,7 +529,7 @@ defmodule Lemieux.Writers.Worktree do
          value =
            Map.merge(value, %{"before_images" => before_images, "after_images" => after_images}),
          {:ok, _} <- Journal.write(state.journal, key, 0, value) do
-      guardian = guardian(self(), state, key)
+      guardian = guardian(fn -> recover({__MODULE__, state}, key) end)
 
       # Host checks are a transaction boundary: an exception or exit after
       # application must roll back just like an error return. The old `after`
@@ -612,7 +581,9 @@ defmodule Lemieux.Writers.Worktree do
     end
   end
 
-  defp guardian(owner, state, key) do
+  defp guardian(on_down) do
+    owner = self()
+
     pid =
       spawn(fn ->
         ref = Process.monitor(owner)
@@ -623,26 +594,7 @@ defmodule Lemieux.Writers.Worktree do
             send(owner, {:guardian_stopped, self()})
 
           {:DOWN, ^ref, :process, ^owner, _reason} ->
-            recover({__MODULE__, state}, key)
-        end
-      end)
-
-    notify_guard(pid)
-    pid
-  end
-
-  defp lease_guard(owner, state, workspace) do
-    pid =
-      spawn(fn ->
-        ref = Process.monitor(owner)
-
-        receive do
-          {:finished, ^owner} ->
-            Process.demonitor(ref, [:flush])
-            send(owner, {:guardian_stopped, self()})
-
-          {:DOWN, ^ref, :process, ^owner, _reason} ->
-            release(state, workspace)
+            on_down.()
         end
       end)
 
@@ -833,13 +785,11 @@ defmodule Lemieux.Writers.Worktree do
     end
   end
 
-  defp regular_entries(root, trees, paths) do
-    reduce_ok(trees, &regular_tree(root, &1, paths))
-  end
-
   defp regular_tree(root, tree, paths) do
     with {:ok, entries} <- Git.entries(root, tree, paths) do
-      if Enum.all?(entries, &regular_entry?/1), do: :ok, else: {:error, :unsupported_file_type}
+      if Enum.all?(entries, &regular_entry?/1),
+        do: {:ok, entries},
+        else: {:error, :unsupported_file_type}
     end
   end
 
@@ -847,8 +797,7 @@ defmodule Lemieux.Writers.Worktree do
   defp regular_entry?({_path, entry}), do: entry.mode in ["100644", "100755"]
 
   defp restore_tree(root, tree, paths) do
-    with :ok <- regular_entries(root, [tree], paths),
-         {:ok, entries} <- Git.entries(root, tree, paths) do
+    with {:ok, entries} <- regular_tree(root, tree, paths) do
       reduce_ok(paths, fn path -> write_entry(root, path, entries[path]) end)
     end
   end
