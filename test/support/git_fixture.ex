@@ -14,9 +14,7 @@ defmodule LemieuxTest.GitFixture do
     git(dir, ["init", "--quiet", "--template="])
 
     for {name, contents} <- files do
-      file = Path.join(dir, name)
-      File.mkdir_p!(Path.dirname(file))
-      File.write!(file, contents)
+      LemieuxTest.Paths.write(dir, name, contents)
     end
 
     git(dir, ["add", "--all"])

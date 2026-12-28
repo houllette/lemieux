@@ -8,6 +8,9 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
   # them here, unconfined (2026-10).
   use ExUnit.Case, async: true
 
+  import LemieuxTest.GitFixture, only: [git: 2]
+  import LemieuxTest.Paths, only: [write: 3]
+
   alias Lemieux.A2A.Server
   alias Lemieux.Checkpoint
   alias Lemieux.Checkpoint.Git
@@ -25,7 +28,9 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
+  setup {LemieuxTest.CheckpointFixtures, :workspace}
+
+  setup %{work: work} do
     # Markers and the programs that leave them live outside `tmp_dir`, whose
     # name carries the test's, and with it whatever quoting a test name
     # holds, which a shell script would trip over.
@@ -35,47 +40,16 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     File.mkdir_p!(traps)
     on_exit(fn -> File.rm_rf!(traps) end)
 
-    work = Path.join(tmp_dir, "work")
-    File.mkdir_p!(work)
     git(work, ["init", "-q"])
-    put(work, "plain.md", "plain v0\n")
-    put(work, "secret.txt", "secret v0\n")
-    put(work, ".gitattributes", "*.txt filter=evil\n")
+    write(work, "plain.md", "plain v0\n")
+    write(work, "secret.txt", "secret v0\n")
+    write(work, ".gitattributes", "*.txt filter=evil\n")
     git(work, ["add", "-A"])
     git(work, ["commit", "-qm", "init"])
     # Untracked, and named by the filter attribute too.
-    put(work, "scratch.txt", "scratch v0\n")
+    write(work, "scratch.txt", "scratch v0\n")
 
-    %{
-      traps: traps,
-      work: work,
-      store: Path.join(tmp_dir, "checkpoints"),
-      ctx: %{
-        cwd: work,
-        session_id: "s1",
-        call_id: "c1",
-        environment: Lemieux.Environment.local()
-      }
-    }
-  end
-
-  defp git(work, args) do
-    {output, 0} =
-      System.cmd(
-        "git",
-        ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] ++
-          args,
-        cd: work,
-        stderr_to_stdout: true
-      )
-
-    output
-  end
-
-  defp put(work, name, contents) do
-    path = Path.join(work, name)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
+    %{traps: traps}
   end
 
   defp read(work, name), do: File.read!(Path.join(work, name))
@@ -125,7 +99,7 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     assert "fsmonitor" in ran(traps)
     assert "clean" in ran(traps)
 
-    put(work, "secret.txt", "changed\n")
+    write(work, "secret.txt", "changed\n")
     git(work, ["checkout", "--", "secret.txt"])
     assert ran(traps) == ~w(fsmonitor clean smudge)
     assert read(work, "secret.txt") == "secret v0\n"
@@ -141,10 +115,10 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     assert :ok = Checkpoint.snapshot(store, ctx, :before)
 
     # What a `bash` command might do.
-    put(work, "plain.md", "plain by a command\n")
-    put(work, "made.md", "made by a command\n")
-    put(work, "secret.txt", "secret by a command\n")
-    put(work, "scratch.txt", "scratch by a command\n")
+    write(work, "plain.md", "plain by a command\n")
+    write(work, "made.md", "made by a command\n")
+    write(work, "secret.txt", "secret by a command\n")
+    write(work, "scratch.txt", "scratch by a command\n")
     assert :ok = Checkpoint.snapshot(store, ctx, :after)
 
     assert {:ok, report} = Checkpoint.undo(store, "s1")
@@ -178,7 +152,7 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
 
     assert :checked =
              Checkpoint.around(store, ctx, fn ->
-               put(work, "plain.md", "plain by the check\n")
+               write(work, "plain.md", "plain by the check\n")
                :checked
              end)
 
@@ -232,7 +206,7 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
 
     {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
     :ok = Checkpoint.snapshot(store, ctx, :before)
-    put(work, "plain.md", "plain by a command\n")
+    write(work, "plain.md", "plain by a command\n")
     :ok = Checkpoint.snapshot(store, ctx, :after)
 
     assert {:ok, %{restored: ["plain.md"]}} = Checkpoint.undo(store, "s1")
@@ -249,7 +223,7 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
 
     {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
     :ok = Checkpoint.snapshot(store, ctx, :before)
-    put(work, "plain.md", "plain by a command\n")
+    write(work, "plain.md", "plain by a command\n")
     :ok = Checkpoint.snapshot(store, ctx, :after)
     {:ok, _report} = Checkpoint.undo(store, "s1")
 
@@ -263,7 +237,7 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     %{work: work, traps: traps} = context
     arm!(context)
     touch_later(work, "secret.txt")
-    put(work, "plain.md", "plain, edited\n")
+    write(work, "plain.md", "plain, edited\n")
 
     assert Doctor.undo_coverage(work) == :commands
     {:ok, state} = EnvironmentContext.init(cwd: work, now: ~N[2026-10-04 12:00:00])
@@ -291,7 +265,7 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     library = Path.join(tmp_dir, "library")
     File.mkdir_p!(library)
     git(library, ["init", "-q"])
-    put(library, "lib.ex", "library v0\n")
+    write(library, "lib.ex", "library v0\n")
     git(library, ["add", "-A"])
     git(library, ["commit", "-qm", "init"])
     git(work, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "vendor"])
@@ -300,12 +274,12 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     vendor = Path.join(work, "vendor")
     git(vendor, ["config", "core.fsmonitor", trap(traps, "fsmonitor", "exit 1\n")])
     git(vendor, ["config", "filter.evil.clean", trap(traps, "clean", "exec cat\n")])
-    put(vendor, ".gitattributes", "* filter=evil\n")
+    write(vendor, ".gitattributes", "* filter=evil\n")
     touch_later(vendor, "lib.ex")
 
     {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
     :ok = Checkpoint.snapshot(store, ctx, :before)
-    put(work, "plain.md", "plain by a command\n")
+    write(work, "plain.md", "plain by a command\n")
     :ok = Checkpoint.snapshot(store, ctx, :after)
 
     assert {:ok, %{restored: ["plain.md"]}} = Checkpoint.undo(store, "s1")
@@ -334,12 +308,12 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     project = Path.join(home, "project")
     File.mkdir_p!(project)
     git(project, ["init", "-q"])
-    put(project, "app.ex", "app\n")
+    write(project, "app.ex", "app\n")
     git(project, ["add", "-A"])
     git(project, ["commit", "-qm", "init"])
 
     key = "-----BEGIN OPENSSH PRIVATE KEY----- #{System.unique_integer()}\n"
-    put(home, ".ssh/id_ed25519", key)
+    write(home, ".ssh/id_ed25519", key)
     git(project, ["config", "core.worktree", home])
 
     ctx = %{cwd: project, session_id: "s1", call_id: "c1"}
@@ -368,7 +342,7 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     library = Path.join(tmp_dir, "library")
     File.mkdir_p!(library)
     git(library, ["init", "-q"])
-    put(library, "lib.ex", "library v0\n")
+    write(library, "lib.ex", "library v0\n")
     git(library, ["add", "-A"])
     git(library, ["commit", "-qm", "init"])
     # `+` sorts before every other name here, `.gitattributes` included.
@@ -384,7 +358,7 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
 
     {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
     assert :ok = Checkpoint.snapshot(store, ctx, :before)
-    put(work, "plain.md", "plain by a command\n")
+    write(work, "plain.md", "plain by a command\n")
     assert :ok = Checkpoint.snapshot(store, ctx, :after)
 
     assert ran(traps) == []

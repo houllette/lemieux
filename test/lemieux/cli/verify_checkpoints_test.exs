@@ -9,41 +9,20 @@ defmodule Lemieux.CLI.VerifyCheckpointsTest do
   alias Lemieux.CLI.Runtime
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
 
   @check "printf 'rewritten by the check\\n' > tracked.txt"
 
+  setup_all do
+    LemieuxTest.GitFixture.seed(%{"tracked.txt" => "v0\n"})
+  end
+
+  setup {LemieuxTest.CheckpointFixtures, :repository}
+
   setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_cli_verify_checkpoints_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    work = Path.join(tmp_dir, "work")
-    File.mkdir_p!(work)
-    File.write!(Path.join(work, "tracked.txt"), "v0\n")
-
-    for args <- [["init", "-q"], ["add", "-A"], ["commit", "-qm", "init"]] do
-      {_output, 0} =
-        System.cmd(
-          "git",
-          ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] ++
-            args,
-          cd: work,
-          stderr_to_stdout: true
-        )
-    end
-
-    # The config file's directory is the state directory, checkpoints included.
-    state = Path.join(tmp_dir, "state")
-    File.mkdir_p!(state)
-
-    %{
-      runtime: runtime,
-      work: work,
-      state: state,
-      store: JSONL.new(Path.join(tmp_dir, "sessions"))
-    }
+    # CLI undo reads checkpoints relative to the personal configuration.
+    %{state: LemieuxTest.Paths.directory!(tmp_dir, "state")}
   end
 
   defp turn(ctx, config) do

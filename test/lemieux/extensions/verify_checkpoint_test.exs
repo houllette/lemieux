@@ -11,8 +11,6 @@ defmodule Lemieux.Extensions.VerifyCheckpointTest do
   alias Lemieux.Extensions.Verify
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
-
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tools
 
   @moduletag :tmp_dir
@@ -21,35 +19,11 @@ defmodule Lemieux.Extensions.VerifyCheckpointTest do
   # fixture generator run by the check would, and passes.
   @check "printf 'rewritten by the check\\n' > tracked.txt && printf 'generated\\n' > generated.txt"
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_verify_checkpoint_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    work = Path.join(tmp_dir, "work")
-    File.mkdir_p!(work)
-    File.write!(Path.join(work, "tracked.txt"), "v0\n")
-    git(work, ["init", "-q"])
-    git(work, ["add", "-A"])
-    git(work, ["commit", "-qm", "init"])
-
-    %{
-      runtime: runtime,
-      work: work,
-      store: JSONL.new(Path.join(tmp_dir, "sessions")),
-      checkpoints: Path.join(tmp_dir, "checkpoints")
-    }
+  setup_all do
+    LemieuxTest.GitFixture.seed(%{"tracked.txt" => "v0\n"})
   end
 
-  defp git(work, args) do
-    {_output, 0} =
-      System.cmd(
-        "git",
-        ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] ++
-          args,
-        cd: work,
-        stderr_to_stdout: true
-      )
-  end
+  setup {LemieuxTest.CheckpointFixtures, :repository}
 
   # One turn: the model writes notes.txt, stops, and the check runs and passes.
   defp turn(ctx, verify_opts) do

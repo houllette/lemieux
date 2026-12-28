@@ -10,7 +10,6 @@ defmodule Lemieux.Extensions.CheckpointsSessionTest do
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tools
   alias LemieuxTest.SessionFixtures
 
@@ -20,19 +19,7 @@ defmodule Lemieux.Extensions.CheckpointsSessionTest do
     LemieuxTest.GitFixture.seed(%{"tracked.txt" => "v0\n", "notes.txt" => "notes\n"})
   end
 
-  setup %{tmp_dir: tmp_dir} = ctx do
-    runtime = :"lemieux_checkpoints_session_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    work = LemieuxTest.GitFixture.checkout(ctx, "work")
-
-    %{
-      runtime: runtime,
-      store: JSONL.new(Path.join(tmp_dir, "sessions")),
-      checkpoints: Path.join(tmp_dir, "checkpoints"),
-      work: work
-    }
-  end
+  setup {LemieuxTest.CheckpointFixtures, :repository}
 
   defp start(context, script) do
     {:ok, harness} =
