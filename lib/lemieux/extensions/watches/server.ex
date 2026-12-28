@@ -181,7 +181,7 @@ defmodule Lemieux.Extensions.Watches.Server do
 
   @impl true
   def handle_info(:deliver_results, state),
-    do: {:noreply, flush_deliveries(%{state | delivery_timer: nil})}
+    do: {:noreply, deliver(%{state | delivery_timer: nil}, :flush)}
 
   def handle_info(:tick, state) do
     Clock.send_after(state.clock, self(), :tick, state.tick_ms)
@@ -594,17 +594,18 @@ defmodule Lemieux.Extensions.Watches.Server do
     %{state | tasks: tasks}
   end
 
-  defp deliver(%{session: nil} = state), do: state
+  defp deliver(state, mode \\ :schedule)
+  defp deliver(%{session: nil} = state, _mode), do: state
 
-  defp deliver(state) do
+  defp deliver(state, mode) do
     {background, other} = Enum.split_with(pending_results(state), &batch_candidate?(state, &1))
+    state = Enum.reduce(other, state, &deliver_one/2)
 
-    state =
-      Enum.reduce(other, state, fn watch, state -> deliver_one(state, watch["id"], watch) end)
-
-    if background == [] or state.delivery_timer,
-      do: state,
-      else: %{state | delivery_timer: Process.send_after(self(), :deliver_results, 100)}
+    cond do
+      mode == :flush -> background |> Enum.chunk_every(8) |> Enum.reduce(state, &deliver_batch/2)
+      background == [] or state.delivery_timer -> state
+      true -> %{state | delivery_timer: Process.send_after(self(), :deliver_results, 100)}
+    end
   end
 
   defp batch_candidate?(state, watch),
@@ -622,42 +623,22 @@ defmodule Lemieux.Extensions.Watches.Server do
   # One receipt contains every component identity before inference begins.
   # Recovery may see only a subset of journal updates; those identities still
   # deduplicate against the same atomic transcript receipt.
-  defp flush_deliveries(%{session: nil} = state), do: state
-
-  defp flush_deliveries(state) do
-    {background, other} = Enum.split_with(pending_results(state), &batch_candidate?(state, &1))
-
-    state =
-      Enum.reduce(other, state, fn watch, state -> deliver_one(state, watch["id"], watch) end)
-
-    background |> Enum.chunk_every(8) |> Enum.reduce(state, &deliver_batch/2)
-  end
-
-  defp deliver_batch([watch], state), do: deliver_one(state, watch["id"], watch)
+  defp deliver_batch([watch], state), do: deliver_one(watch, state)
 
   defp deliver_batch(watches, state) do
     case notify(state.session, Record.batch(watches), true) do
       result when result in [:ok, :duplicate] ->
-        Enum.reduce(watches, state, fn watch, state ->
-          save(
-            state,
-            watch["id"],
-            Map.merge(watch, %{
-              "delivery" => "delivered",
-              "continuation" => continuation(result, true)
-            })
-          )
-        end)
+        Enum.reduce(watches, state, &delivered(&1, &2, result, true))
 
       {:error, :partial_duplicate} ->
-        Enum.reduce(watches, state, fn watch, state -> deliver_one(state, watch["id"], watch) end)
+        Enum.reduce(watches, state, &deliver_one/2)
 
       _retry ->
         state
     end
   end
 
-  defp deliver_one(state, id, watch) do
+  defp deliver_one(watch, state) do
     authorized? =
       watch["follow_up"] and watch["status"] == "completed" and state.authorize.(watch) == true
 
@@ -665,18 +646,22 @@ defmodule Lemieux.Extensions.Watches.Server do
 
     case notify(state.session, event, authorized?) do
       result when result in [:ok, :duplicate] ->
-        save(
-          state,
-          id,
-          Map.merge(watch, %{
-            "delivery" => "delivered",
-            "continuation" => continuation(result, authorized?)
-          })
-        )
+        delivered(watch, state, result, authorized?)
 
       _retry ->
         state
     end
+  end
+
+  defp delivered(watch, state, result, authorized?) do
+    save(
+      state,
+      watch["id"],
+      Map.merge(watch, %{
+        "delivery" => "delivered",
+        "continuation" => continuation(result, authorized?)
+      })
+    )
   end
 
   defp continuation(:duplicate, _authorized?), do: "already_delivered"

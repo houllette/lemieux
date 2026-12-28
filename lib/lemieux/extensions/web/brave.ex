@@ -5,10 +5,9 @@ defmodule Lemieux.Extensions.Web.Brave do
   The adapter is intentionally outside the model-facing tool. It owns Brave's
   endpoint, token header, site-operator translation and response shape; a
   library embedder remains free to provide any backend implementing
-  `Lemieux.WebSearch.Backend`. `lmx` reaches it only after `--web-search
-  brave`, `LMX_WEB_SEARCH=brave` or the personal config's `"web_search"`
-  selected the capability, which is consent to disclose model-generated
-  queries and spend search quota; a provider key alone never enables network access.
+  `Lemieux.WebSearch.Backend`. With a Brave Search key, `lmx` enables Brave
+  by default. Searches disclose model-generated queries and spend search
+  quota. Set `--web-search none` or `LMX_WEB_SEARCH=none` to disable them.
 
   `:request` is an executable injection seam for offline tests and hosts with a
   customized Req stack. It receives ordinary `Req.get/1` options. Neither it
@@ -79,8 +78,6 @@ defmodule Lemieux.Extensions.Web.Brave do
          {:ok, results} <- response(response) do
       {:ok, results, usage(backend)}
     end
-  rescue
-    _error -> {:error, "could not reach Brave Search"}
   catch
     _kind, _reason -> {:error, "could not reach Brave Search"}
   end
@@ -127,7 +124,6 @@ defmodule Lemieux.Extensions.Web.Brave do
 
     case backend.request.(opts) do
       {:ok, %Req.Response{} = response} -> {:ok, response}
-      {:error, _reason} -> {:error, "could not reach Brave Search"}
       _invalid -> {:error, "could not reach Brave Search"}
     end
   end

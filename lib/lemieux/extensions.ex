@@ -129,8 +129,6 @@ defmodule Lemieux.Extensions do
     |> Enum.reject(fn {_name, spec} -> is_nil(spec) end)
   end
 
-  # `true` takes the recipe's own settings; a keyword list is the host's,
-  # over them.
   defp opt_in(selected, _module, _defaults) when selected in [nil, false], do: nil
   defp opt_in(true, module, []), do: module
   defp opt_in(true, module, defaults), do: {module, defaults}

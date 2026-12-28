@@ -154,8 +154,6 @@ defmodule Lemieux.Extensions.Budget do
 
   def after_tool_call(_config, _call, _result, _context), do: :ok
 
-  # The share of the budget used: of the time or the requests, whichever is
-  # further along, or nil when the host set neither.
   defp used(budget) do
     [time_used(budget), requests_used(budget)]
     |> Enum.reject(&is_nil/1)

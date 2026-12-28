@@ -45,7 +45,7 @@ defmodule Lemieux.Extensions.Continuity.Projection do
     with {:ok, {:ok, grant, recall_grant, captured, floor}} <-
            authorized(policy, context, project, claims),
          {:ok, refs} <- Dependencies.collect(recent, context.session_id, captured) do
-      refs = EpisodeHistory.prune(refs, recent, floor)
+      refs = EpisodeHistory.prune(refs, entries, floor)
       refs = EpisodeHistory.protect_origins(refs, current)
 
       refs = withhold(refs, policy)
@@ -118,9 +118,8 @@ defmodule Lemieux.Extensions.Continuity.Projection do
   # quoting the batch would otherwise be withheld even while it was live.
   # Carry bounded IDs into the validity worker, never the transcript or an
   # excerpt. An older reference outside the bound cannot verify a result.
-  defp project_claims(%{tool: %{mode: :project} = tool, keys: keys}, recent) do
+  defp project_claims(%{tool: %{mode: :project} = tool, keys: explicit}, recent) do
     memory = Tool.durable(tool)
-    explicit = keys
 
     claims =
       recent

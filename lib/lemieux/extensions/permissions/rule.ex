@@ -190,19 +190,12 @@ defmodule Lemieux.Extensions.Permissions.Rule do
     end)
   end
 
-  # For a command, every piece `Shell.pieces/1` finds and the whole line;
-  # for everything else, the same parts an allow rule sees.
   defp deny_parts(%{name: "bash", arguments: %{"command" => command}}, _context)
        when is_binary(command) do
     Enum.map([Shell.normalize(command) | Shell.pieces(command)], &{:command, &1})
   end
 
-  defp deny_parts(call, context) do
-    case parts(call, context, :deny) do
-      {:complex, command} -> [{:command, command}]
-      other -> other
-    end
-  end
+  defp deny_parts(call, context), do: parts(call, context, :deny)
 
   # Check the spelling a rule names and the actual destination. Resolve
   # the original argument before expansion can erase a symlink followed
@@ -317,14 +310,13 @@ defmodule Lemieux.Extensions.Permissions.Rule do
          {:command, part},
          _context
        ),
-       do: Shell.normalize(part) == text
+       do: part == text
 
   defp part_matches?(
          %__MODULE__{specifier: {:command, :prefix, prefix}},
          {:command, part},
          _context
        ) do
-    part = Shell.normalize(part)
     part == prefix or String.starts_with?(part, prefix <> " ")
   end
 
@@ -333,7 +325,7 @@ defmodule Lemieux.Extensions.Permissions.Rule do
          {:command, part},
          _context
        ),
-       do: Regex.match?(regex, Shell.normalize(part))
+       do: Regex.match?(regex, part)
 
   defp part_matches?(%__MODULE__{specifier: {:path, pattern}}, {:path, path}, context),
     do: Regex.match?(path_regex(pattern, Map.get(context, :cwd, File.cwd!())), path)

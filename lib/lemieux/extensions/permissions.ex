@@ -375,10 +375,6 @@ defmodule Lemieux.Extensions.Permissions do
       allow: if(reading, do: [], else: state.allow ++ remembered_rules(state.handle))
     }
 
-    # The precedence, in three stages that each decide or pass: refusals
-    # (deny rules and the mode's own), then questions a rule or the tool
-    # insists on, then everything that allows. What none of them decides is
-    # asked about.
     Enum.find_value([&refusal/4, &insisted/4, &allowance/4], fn stage ->
       stage.(state, call, context, facts)
     end) || ask(state, call, context, reason(call, facts.descriptor), facts.mode)

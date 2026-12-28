@@ -199,27 +199,22 @@ defmodule Lemieux.Extensions.AgentMemory.Storage do
 
   def prune({:backend, _, _} = target) do
     Backend.run(target, fn doc ->
-      cutoff = max(doc["floor"], System.os_time(:microsecond))
-
-      kept =
-        for {key, slot} <- doc["slots"], row = compact(slot, cutoff), into: %{}, do: {key, row}
-
+      {kept, cutoff} = compact_slots(doc["slots"], doc["floor"])
       {:ok, %{doc | "slots" => kept, "floor" => cutoff}, :ok}
     end)
   end
 
   def prune({:session, session}) do
     with {:ok, namespace, rev, slots, floor} <- document(session) do
-      cutoff = max(floor, System.os_time(:microsecond))
-
-      kept =
-        for {key, slot} <- slots,
-            after_slot = compact(slot, cutoff),
-            into: %{},
-            do: {key, after_slot}
-
+      {kept, cutoff} = compact_slots(slots, floor)
       save(session, namespace, rev, kept, cutoff)
     end
+  end
+
+  defp compact_slots(slots, floor) do
+    cutoff = max(floor, System.os_time(:microsecond))
+    kept = for {key, slot} <- slots, row = compact(slot, cutoff), into: %{}, do: {key, row}
+    {kept, cutoff}
   end
 
   defp compact(slot, cutoff) do
@@ -288,12 +283,11 @@ defmodule Lemieux.Extensions.AgentMemory.Storage do
   defp id?(id), do: is_binary(id) and byte_size(id) in 1..256 and String.valid?(id)
 
   defp row(target, origin, %Entry{} = entry, key, excerpt) do
-    with true <- id?(origin) and id?(entry.id) and Index.eligible?(entry),
+    with true <- id?(origin) and id?(entry.id) and valid_excerpt?(excerpt, entry),
          source_us = DateTime.to_unix(entry.at, :microsecond),
          true <- source_us <= System.os_time(:microsecond),
          {:ok, scope} <- scope(target, origin),
-         {text, type_fields} <- fields(target, entry, origin),
-         true <- valid_excerpt?(text, excerpt) and Index.valid_excerpt?(excerpt, entry) do
+         %{} = type_fields <- fields(target, entry, origin) do
       {:ok,
        Map.merge(type_fields, %{
          "key" => key,
@@ -310,12 +304,10 @@ defmodule Lemieux.Extensions.AgentMemory.Storage do
     end
   end
 
-  defp valid_excerpt?(text, excerpt) when is_binary(excerpt) and byte_size(excerpt) in 1..512,
-    do:
-      is_binary(text) and String.valid?(excerpt) and String.trim(excerpt) != "" and
-        String.contains?(text, excerpt)
+  defp valid_excerpt?(excerpt, entry) when is_binary(excerpt) and byte_size(excerpt) in 1..512,
+    do: Index.valid_excerpt?(excerpt, entry) and String.trim(excerpt) != ""
 
-  defp valid_excerpt?(_text, _excerpt), do: false
+  defp valid_excerpt?(_excerpt, _entry), do: false
 
   defp scope({:session, session}, id) do
     if Session.id(session) == id, do: {:ok, id}, else: :error
@@ -325,8 +317,7 @@ defmodule Lemieux.Extensions.AgentMemory.Storage do
   defp scope({:backend, _, scope}, _id), do: {:ok, scope}
   defp scope(_target, _id), do: :error
 
-  defp fields(_target, %Entry{type: :user, payload: payload}, _id),
-    do: {payload["text"], %{"kind" => "decision"}}
+  defp fields(_target, %Entry{type: :user}, _id), do: %{"kind" => "decision"}
 
   defp fields({:session, _}, %Entry{type: :tool_result, payload: %{"name" => "read"} = p}, id) do
     location = Map.take(p["arguments"] || %{}, ~w(path offset limit))
@@ -337,7 +328,7 @@ defmodule Lemieux.Extensions.AgentMemory.Storage do
       "workspace_revision" => "session:" <> id
     }
 
-    {p["output"], Map.merge(observation, location)}
+    Map.merge(observation, location)
   end
 
   defp fields(_target, _entry, _id), do: :error

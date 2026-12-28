@@ -62,12 +62,11 @@ defmodule Lemieux.Extensions.Knowledge do
         opts[:timeout_ms] in 1..10_000
 
   @impl true
-  def describe(config),
-    do:
-      Map.new([:retrieval, :max_results, :max_bytes, :timeout_ms], fn key ->
-        value = Map.fetch!(config, key)
-        {Atom.to_string(key), if(is_atom(value), do: Atom.to_string(value), else: value)}
-      end)
+  def describe(config) do
+    ~w(retrieval max_results max_bytes timeout_ms)a
+    |> Map.new(&{&1, Map.fetch!(config, &1)})
+    |> Contract.json()
+  end
 
   @impl true
   def apply(harness, config) do

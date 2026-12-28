@@ -161,27 +161,25 @@ defmodule Lemieux.Extensions.SystemOne.Client do
   # no key at all — a scorer on a machine the person controls often has none.
   defp usable(%{type: :typesafe, api_key: key} = provider) do
     if present?(key),
-      do:
-        usable(Map.put(provider, :model, Map.get(provider, :model) || @default_model), :typesafe),
+      do: normalize(Map.put(provider, :model, Map.get(provider, :model) || @default_model)),
       else: :unavailable
   end
 
   # A gateway authenticates its callers: Ixway without its key is unusable,
   # not a keyless endpoint.
   defp usable(%{type: :endpoint, name: "ixway"} = provider),
-    do: if(present?(provider[:api_key]), do: usable(provider, :endpoint), else: :unavailable)
+    do: if(present?(provider[:api_key]), do: normalize(provider), else: :unavailable)
 
-  defp usable(%{type: :endpoint} = provider), do: usable(provider, :endpoint)
+  defp usable(%{type: :endpoint} = provider), do: normalize(provider)
   defp usable(_provider), do: :unavailable
 
-  defp usable(%{base_url: url} = provider, type) do
+  defp normalize(%{base_url: url} = provider) do
     model = Map.get(provider, :model)
 
     if present?(model) and valid_base_url?(url),
       do:
         {:ok,
          Map.merge(provider, %{
-           type: type,
            model: String.trim(model),
            api_key: trimmed_key(provider)
          })},

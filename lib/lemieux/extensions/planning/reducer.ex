@@ -43,7 +43,9 @@ defmodule Lemieux.Extensions.Planning.Reducer do
   def apply(plan, %{"action" => "set", "tasks" => items}) when is_list(items) do
     live = Enum.reject(plan["tasks"], &(&1["status"] == "deleted"))
 
-    with {:ok, tasks, next_id} <- set_tasks(items, live, plan["next_id"]) do
+    # A plain map tracks at most 64 identities. MapSet's inlined OTP sets
+    # caused an opaque type mismatch across the recursive call in Dialyzer.
+    with {:ok, tasks, next_id, _used} <- set_level(items, live, plan["next_id"], %{}, nil, 0) do
       validate(%{plan | "tasks" => settle_dependencies(tasks), "next_id" => next_id})
     end
   end
@@ -60,17 +62,6 @@ defmodule Lemieux.Extensions.Planning.Reducer do
 
   @set_statuses ~w(pending in_progress completed)
 
-  # At most 64 identities. A plain map keeps their membership transparent
-  # through reducer callbacks; MapSet's inlined OTP sets produced an opaque
-  # type mismatch across the recursive child boundary under Dialyzer.
-  defp set_tasks(items, live, next_id) do
-    set_level(items, live, next_id, %{}, nil, 0)
-    |> case do
-      {:ok, tasks, next, _used} -> {:ok, tasks, next}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
   @spec set_level(
           items :: term(),
           live :: [map()],
@@ -80,6 +71,8 @@ defmodule Lemieux.Extensions.Planning.Reducer do
           depth :: non_neg_integer()
         ) ::
           {:ok, [map()], pos_integer(), map()} | {:error, atom()}
+  defp set_level([], _live, next, used, _parent, _depth), do: {:ok, [], next, used}
+
   defp set_level(items, live, next, used, parent, depth)
        when is_list(items) and length(items) <= 64 and depth <= 1 do
     by_id = Map.new(live, &{&1["id"], &1})
@@ -92,8 +85,9 @@ defmodule Lemieux.Extensions.Planning.Reducer do
 
         with {:ok, task, next} <- set_task(item, by_id, by_title, next, used),
              used = Map.put(used, task["id"], true),
+             subtasks = Map.get(item, "subtasks", []),
              {:ok, children, next, used} <-
-               set_children(Map.get(item, "subtasks", []), live, next, used, task["id"], depth) do
+               set_level(subtasks, live, next, used, task["id"], depth + 1) do
           next_tasks = tasks ++ [Map.put(task, "parent_id", parent_id)] ++ children
 
           continue_level(next_tasks, next, used)
@@ -112,20 +106,6 @@ defmodule Lemieux.Extensions.Planning.Reducer do
     do: {:cont, {:ok, tasks, next, used}}
 
   defp continue_level(_tasks, _next, _used), do: {:halt, {:error, :plan_too_large}}
-
-  @spec set_children(
-          items :: term(),
-          live :: [map()],
-          next :: pos_integer(),
-          used :: map(),
-          parent :: String.t(),
-          depth :: non_neg_integer()
-        ) ::
-          {:ok, [map()], pos_integer(), map()} | {:error, atom()}
-  defp set_children([], _live, next, used, _parent, _depth), do: {:ok, [], next, used}
-
-  defp set_children(items, live, next, used, parent, depth),
-    do: set_level(items, live, next, used, parent, depth + 1)
 
   defp set_task(%{"title" => title, "status" => status} = item, by_id, by_title, next, used)
        when status in @set_statuses do

@@ -60,8 +60,7 @@ defmodule Lemieux.Extensions.Delegation do
   # child meets first and the diagnostic names turns rather than a budget.
   @delegate_child_max_requests 480
   @delegate_tree_max_cost_usd 9.00
-  # A spend bound, not a loop bound — the soft deadline's checks stop a
-  # runaway long before this does.
+  # Cap aggregate spend even when progress checks are disabled.
   @delegate_tree_max_requests 2_880
 
   # What a scout, and every workspace agent, may hold: each certifies itself
@@ -249,8 +248,6 @@ defmodule Lemieux.Extensions.Delegation do
   defp route_provider(options, id, default),
     do: Map.get(Keyword.get(options, :providers, %{}), id, default)
 
-  # Claude's names for the read-only tools a definition may keep, beside
-  # Lemieux's own. Anything else a file asks for is reported, never granted.
   defp agent_definitions(%{agents: agents}, state) when is_list(agents) and agents != [] do
     Enum.map_reduce(agents, [], fn agent, notices ->
       {granted, refused} = agent_tools(agent.tools)

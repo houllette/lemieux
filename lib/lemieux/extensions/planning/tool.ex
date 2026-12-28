@@ -97,8 +97,7 @@ defmodule Lemieux.Extensions.Planning.Tool do
     }
   end
 
-  # Session state only: nothing outside the transcript changes, so no host
-  # approval policy has anything to ask about.
+  # A session-only write needs no approval by default.
   @impl true
   def metadata,
     do: %{

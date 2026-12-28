@@ -48,7 +48,6 @@ defmodule Lemieux.Extensions.Permissions.Shell do
   def normalize(command) when is_binary(command),
     do: command |> String.split() |> Enum.join(" ")
 
-  # Words that run the command after them rather than being the command.
   @wrappers ~w(sudo env nohup time command exec nice doas)
 
   @doc """

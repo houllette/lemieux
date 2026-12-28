@@ -302,7 +302,7 @@ defmodule Lemieux.Extensions.Verify do
       since = run |> since_last_check() |> Enum.filter(&(&1.seq > through))
       effects = effects(config, session, since)
       evidence = evidence(entries, since, effects, config.editing_tools)
-      verify(config, document, context, cwd, run, since, effects, evidence)
+      verify(config, context, cwd, run, since, effects, evidence)
     else
       _skip -> :allow
     end
@@ -310,12 +310,12 @@ defmodule Lemieux.Extensions.Verify do
 
   def stop(_config, _reason, _context), do: :allow
 
-  defp verify(config, document, context, cwd, run, since, effects, evidence) do
+  defp verify(config, context, cwd, run, since, effects, evidence) do
     used = continuations(run)
     session = context.session
 
     cond do
-      not edited?(since, config.editing_tools, effects) ->
+      evidence["changes"] == [] ->
         # A repair continuation that makes no further change keeps the failed
         # result that caused it. A new prompt gets its own explicit outcome.
         if used == 0 do
@@ -330,7 +330,7 @@ defmodule Lemieux.Extensions.Verify do
               )
           }
 
-          record(session, document, Map.merge(skip, evidence), no_discovery())
+          record(session, Map.merge(skip, evidence), no_discovery())
         end
 
         :allow
@@ -338,7 +338,6 @@ defmodule Lemieux.Extensions.Verify do
       used >= config.max_continuations ->
         record(
           session,
-          document,
           Map.merge(
             %{"status" => "skipped", "reason" => "verification continuation allowance exhausted"},
             evidence
@@ -349,11 +348,11 @@ defmodule Lemieux.Extensions.Verify do
         :allow
 
       true ->
-        discover_and_check(config, document, context, cwd, since, effects, evidence, used)
+        discover_and_check(config, context, cwd, since, effects, evidence, used)
     end
   end
 
-  defp discover_and_check(config, document, context, cwd, since, effects, evidence, used) do
+  defp discover_and_check(config, context, cwd, since, effects, evidence, used) do
     session = context.session
 
     case discover(config, cwd, context) do
@@ -361,7 +360,6 @@ defmodule Lemieux.Extensions.Verify do
         if model_checked?(since, discovery.command, config.editing_tools, effects) do
           record(
             session,
-            document,
             Map.merge(
               %{
                 "status" => "passed",
@@ -376,7 +374,7 @@ defmodule Lemieux.Extensions.Verify do
 
           :allow
         else
-          execute_check(config, document, context, cwd, discovery, evidence, used)
+          execute_check(config, context, cwd, discovery, evidence, used)
         end
 
       :none ->
@@ -384,7 +382,6 @@ defmodule Lemieux.Extensions.Verify do
 
         record(
           session,
-          document,
           Map.merge(
             %{
               "status" => "unavailable",
@@ -399,7 +396,7 @@ defmodule Lemieux.Extensions.Verify do
     end
   end
 
-  defp execute_check(config, document, context, cwd, discovery, evidence, used) do
+  defp execute_check(config, context, cwd, discovery, evidence, used) do
     case permitted(discovery.command, cwd, context) do
       {:ok, command} ->
         result =
@@ -410,7 +407,7 @@ defmodule Lemieux.Extensions.Verify do
               check(config, command, cwd, Map.put(context, :verification_progress, progress))
             end,
             fn result ->
-              record(context.session, document, Map.merge(result, evidence), discovery)
+              record(context.session, Map.merge(result, evidence), discovery)
             end
           )
 
@@ -418,7 +415,7 @@ defmodule Lemieux.Extensions.Verify do
 
       {:deny, reason} ->
         denied = %{"status" => "denied", "command" => discovery.command, "reason" => reason}
-        record(context.session, document, Map.merge(denied, evidence), discovery)
+        record(context.session, Map.merge(denied, evidence), discovery)
         :allow
     end
   end
@@ -564,8 +561,6 @@ defmodule Lemieux.Extensions.Verify do
     |> Enum.reverse()
   end
 
-  defp edited?(entries, tools, effects), do: Enum.any?(entries, &edit?(&1, tools, effects))
-
   defp edit?(%Entry{type: :tool_result, payload: payload}, tools, effects) do
     case effects[payload["call_id"]] do
       %{"status" => "changed"} ->
@@ -610,7 +605,7 @@ defmodule Lemieux.Extensions.Verify do
 
   defp passing_run_of?(_entry, _command), do: false
 
-  defp record(session, _document, result, discovery) do
+  defp record(session, result, discovery) do
     last =
       result
       |> Map.take(
@@ -649,8 +644,7 @@ defmodule Lemieux.Extensions.Verify do
 
   defp decide(_config, %{"status" => "passed"}, _discovery, _check), do: :allow
 
-  # The command could not run at all — not installed, a broken pipe. The
-  # project was never exercised, so there is no regression to repair.
+  # Setup and transport failures give no reliable regression to repair.
   defp decide(_config, %{"status" => status}, _discovery, _check)
        when status in ["failed_to_run", "blocked"],
        do: :allow
