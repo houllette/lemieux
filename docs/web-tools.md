@@ -329,18 +329,9 @@ fetches go through the current host's hooks. A classifier's `STOP` or
 confidence is a model judgement, not proof that the question has been
 answered.
 
-The example's live benches make paid model, search and (for some) System
-One requests. Each takes its model from `RESEARCH_MODEL` as `provider:model`.
-The default, `ixway:gpt-6-luna`, goes through Ixway, configured by the
-`ixway` object in `~/.lmx/config.json` or by `IXWAY_API_KEY` and
-`LMX_IXWAY_URL`; any other model goes straight to its provider with that
-provider's key, for example `RESEARCH_MODEL=openai:gpt-5-mini` with
-`OPENAI_API_KEY`. `RESEARCH_EFFORT` sets the reasoning effort (`max` on
-Ixway, the provider's default otherwise). The Brave key comes from
-`BRAVE_SEARCH_API_KEY`, or from `~/.lmx/config.json` when the variable is
-unset. A guided arm uses `RESEARCH_SYSTEMONE_PROVIDER`, then the shared
-`systemone_provider`, then the built-in selection. The example's README has the
-options and commands.
+The example's [live comparisons](https://github.com/houllette/lemieux/blob/main/examples/extensions/research/README.md#live-comparisons)
+make paid model, search and sometimes System One requests. Their setup
+reads the default personal config even when `LMX_CONFIG=none`.
 
 ## Configured page fetch
 

@@ -74,18 +74,25 @@ update their dependency locks and start a fresh supervised runtime; see
 [embedding](embedding.md#1-add-the-dependency) and
 [support](support.md#upgrading-lemieux-and-extensions).
 
+## Restarting after an update
+
+Save unsent drafts. On installer-managed macOS and Linux builds, stage the
+signed update with `lmx update` or `/update`. An explicit restart from the
+managed TUI resumes the current session. On [Windows](#windows-experimental)
+or with a manually unpacked archive, install a fresh archive and restart.
+Resume with `lmx -c` or `lmx --resume SESSION`. Consumed request and spending
+totals stay with the resumed session.
+
+All five upgrades from 1.1.0 through 1.2.1 support personal config version 1,
+extension API 1 and the documented 1.x contracts. Each requires a restart.
+
 ## Upgrading from 1.1.0 to 1.1.1
 
-This patch requires restarting `lmx` on every platform. Context and cost
+This patch requires a [restart](#restarting-after-an-update) on every platform. Context and cost
 reporting, retained conversation/TUI state and hover handling changed; no hot
 update or live downgrade is declared.
 
-Save unsent drafts, stage the signed update with `lmx update` or `/update`,
-then restart and resume with `lmx -c` or `lmx --resume SESSION`. The explicit
-installer-managed TUI restart preserves its exact session. Personal config
-version 1, extension API 1 and the supported 1.x contracts remain compatible;
-no config or transcript migration is required. Consumed request and spending
-accounting stays attached to the resumed session.
+No config or transcript migration is required.
 
 Subscription cost labels now identify API-equivalent comparisons, and absent
 cache/context measurements stay unknown. Native local-pointer support remains
@@ -94,16 +101,10 @@ restoration and disconnect cleanup.
 
 ## Upgrading from 1.1.1 to 1.1.2
 
-This patch requires restarting `lmx` on every platform. The sandbox's
+This patch requires a [restart](#restarting-after-an-update) on every platform. The sandbox's
 activation state, retained TUI callbacks and new snippet, cost and responsive
 display modules have no supported live migration. No hot update or live
 downgrade is declared.
-
-Save unsent drafts, stage the signed update with `lmx update` or `/update`,
-then restart and resume with `lmx -c` or `lmx --resume SESSION`. The explicit
-installer-managed TUI restart preserves its exact session. Personal config
-version 1, extension API 1 and the supported 1.x contracts remain compatible.
-Consumed request and spending accounting stays attached to the resumed session.
 
 After the restart, `/permissions full-auto` disables the CLI's implicit
 sandbox for subsequent operations; changing back restores it. An explicit
@@ -119,17 +120,12 @@ and compact cost labels. Accounting and budget precision are unchanged.
 
 ## Upgrading from 1.1.2 to 1.1.3
 
-This patch requires restarting `lmx` on every platform. The independent chrome
+This patch requires a [restart](#restarting-after-an-update) on every platform. The independent chrome
 clock, paged status stats, Todo inspector, terminal status reporting and retained
 conversation/TUI callbacks have no supported live migration. No hot update or
 live downgrade is declared.
 
-Save unsent drafts, stage the signed update with `lmx update` or `/update`,
-then restart and resume with `lmx -c` or `lmx --resume SESSION`. The explicit
-installer-managed TUI restart preserves its exact session. Personal config
-version 1, extension API 1, existing plans and supported 1.x contracts remain
-compatible. Consumed request and spending accounting stays attached to the
-resumed session.
+Existing plans stay compatible.
 
 F5 or a click on the Todo List title opens its scrollable inspector; Alt-M
 minimizes the pinned preview. F6 opens Tasks, Shift-Down or Esc closes it, and
@@ -148,17 +144,12 @@ or ultrafast service appears in red in the header. See
 
 ## Upgrading from 1.1.3 to 1.2.0
 
-This minor release requires restarting `lmx` on every platform. New ACP and
+This release requires a [restart](#restarting-after-an-update) on every platform. New ACP and
 verification modules, retained server/TUI state, local callbacks and the
 ExRatatui native update have no supported live migration. No hot update or
 live downgrade is declared.
 
-Save unsent drafts, stage the signed update with `lmx update` or `/update`,
-then restart and resume with `lmx -c` or `lmx --resume SESSION`. The explicit
-installer-managed TUI restart preserves its exact session. Personal config
-version 1, extension API 1, existing transcripts and supported 1.x contracts
-remain compatible; no config or transcript migration is required. Consumed
-request and spending accounting stays attached to the resumed session.
+Existing transcripts need no migration.
 
 Use `lmx acp setup` before connecting an editor; see [ACP](acp.md) for Zed
 configuration, selectors, unsaved-buffer access and permission boundaries.
@@ -179,15 +170,11 @@ work with one Enter while work is active.
 
 ## Upgrading from 1.2.0 to 1.2.1
 
-Restart `lmx` after the update on every platform. Turn recovery and queued
+[Restart `lmx`](#restarting-after-an-update) on every platform. Turn recovery and queued
 steering change session and TUI state, and the release updates runtime
 dependencies. This version applies on the next launch.
 
-Save unsent drafts, stage the signed update with `lmx update` or `/update`,
-then restart and resume with `lmx -c` or `lmx --resume SESSION`. The explicit
-installer-managed TUI restart preserves its exact session. Existing transcripts,
-personal config version 1, and extension API 1 remain compatible. Consumed
-request and spending accounting stays attached to the resumed session.
+Existing transcripts stay compatible.
 
 ## Upgrading from 1.3.0 to 1.4.0
 

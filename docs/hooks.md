@@ -221,11 +221,11 @@ portable `hookSpecificOutput.updatedInput` and
 `new_string`, `timeout`, `run_in_background`) reaches the tool under its own
 names.
 
-A `postToolUse` hook cannot undo a call that already ran, so a block there is
-feedback instead: exit `2` (its stderr), `"decision": "block"` with a
-`reason`, and `hookSpecificOutput.additionalContext` are appended to the tool
-result the model reads next, under a `[hook]` marker. An Elixir
-`after_tool_call` callback does the same by returning `{:feedback, text}`.
+A `postToolUse` hook cannot undo a completed call. Its exit `2` reason,
+a `"decision": "block"` reason or `hookSpecificOutput.additionalContext`
+appears under a `[hook]` marker in the tool result the model reads next.
+An Elixir `after_tool_call` callback can return `{:feedback, text}` for
+the same effect.
 
 Exit `2` blocks without any JSON. The denial reason is the `reason` of any
 JSON object on stdout, then stderr, then stdout, then a generic message
@@ -237,8 +237,8 @@ and timeouts allow the action, with a warning
 must therefore exit `2` or return a structured deny rather than relying on
 an ordinary failure status.
 
-Only stdout is parsed as JSON, and only on exit `0`. Stderr is available for
-logs and blocking reasons without corrupting the protocol.
+Keep logs on stderr. On exit `0` the hook protocol reads JSON from stdout.
+On exit `2` it looks there only for a denial reason.
 
 ### Where warnings go
 
@@ -454,7 +454,7 @@ and one that reads `tool_response.filePath` reads nothing.
 | `"continue": false` stops the agent | Refuses the call on `PreToolUse` and the prompt on `UserPromptSubmit`, and the agent carries on; ignored on other events |
 | The `if`, `async`, `asyncRewake`, `once` and `shell` fields (PowerShell included) | Ignored. A hook scoped with `"if": "Bash(git *)"` runs on every `Bash` call, and every command runs in bash |
 | Comma-separated matchers such as `Edit, Write` | Do not match. Separate alternatives with a vertical bar, as in the [command hook file](#command-hook-file) example |
-| JSON output on any exit status | Read only on exit `0`. Exit `2` blocks, and only a `reason` is read from its output; any other status allows the action, with a logged warning |
+| JSON output on any exit status | Exit `0` reads the response. Exit `2` blocks and reads only `reason`. Other statuses allow the action with a warning. |
 | `transcript_path`, `permission_mode` and `last_assistant_message` in the input | Not sent |
 | The 600-second default timeout | 60 seconds; set `"timeout"` for longer |
 | `SubagentStart`, `SubagentStop`, `PreCompact`, `PermissionRequest` and other events | Skipped, with a warning ([Where warnings go](#where-warnings-go)) |
@@ -465,23 +465,12 @@ and one that reads `tool_response.filePath` reads nothing.
 
 ## Permission modes
 
-`Lemieux.Extensions.Permissions` is the shipped approval policy. It is off
-unless a host applies it, and asks before the agent changes things the way
-Claude Code and Codex do.
-
-**`lmx` starts with it off:** every tool call runs without asking (full
-auto), and the terminal UI says so when it starts. `--permission-mode MODE`, or
-`"permissions": {"mode": MODE}` in `~/.lmx/config.json`, turns it on;
-`--permission-mode ask` is the usual choice. In the terminal UI, Shift-Tab
-then steps through the modes. Its modes:
-
-| Mode | What runs without asking |
-| --- | --- |
-| `ask` | Reading, the todo list, `ask_user`, and whatever an allow rule names |
-| `accept_edits` | The above, plus file edits in the session directory |
-| `auto` | The above, plus commands, when the session runs in a sandbox environment (`Lemieux.Environment.Sandbox`, `lmx --sandbox`); otherwise like `accept_edits` |
-| `full_auto` | Everything except what a deny rule names |
-| `read_only` | Reading only; anything that changes things is refused unless a rule names it |
+Library hosts opt in to `Lemieux.Extensions.Permissions`.
+**`lmx` defaults to `auto`.** It allows workspace edits and asks before running commands
+outside a sandbox. Use `--permission-mode ask` to require approval for edits,
+or set `"permissions": {"mode": "ask"}` in `~/.lmx/config.json`. Shift-Tab
+cycles through the modes in the terminal UI. See [permissions](configuration.md#permissions)
+for the full list and the rules for each mode.
 
 Claude Code's mode names are accepted too: `default` means `ask`,
 `acceptEdits` means `accept_edits`, `bypassPermissions` means `full_auto`

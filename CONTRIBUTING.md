@@ -673,6 +673,5 @@ third-party material you copy comes from and under which license.
 
 Lemieux has one maintainer, [@houllette](https://github.com/houllette), who
 reviews pull requests and decides scope, design and releases. Reviews are
-best-effort. Before 1.0, a good change that widens the core may be declined:
-extensions exist so that you can ship an opinion without changing Lemieux
-itself.
+best effort. If a change would widen the core, consider shipping it as an
+extension.

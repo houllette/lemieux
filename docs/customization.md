@@ -116,11 +116,7 @@ call, wrap a tool, change a message or depend on a supervised service.
 
 ## Experimental: measuring and tuning
 
-**Experimental.** These tools may change in any 0.x release. Once an
-implementation works, [agent development and tuning](agent-extensions.md)
-compares and confirms variants of it, and [evaluation gates](evaluations.md)
-describe qualification. Every module behind them (under `Lemieux.Agent`,
-`Lemieux.Benchmark`, `Lemieux.Learning`, `Lemieux.Feedback`,
-`Lemieux.Reflection`, `Lemieux.Evidence`, `Lemieux.Experiment` and
-`Lemieux.Asset`) opens its documentation with **Experimental.**, and the
-`mix lemieux.*` tasks are marked the same way.
+These [experimental interfaces](support.md#what-is-supported) can change
+in a minor release. [Agent development and tuning](agent-extensions.md)
+compares and confirms variants. [Evaluation gates](evaluations.md) describe
+qualification.
