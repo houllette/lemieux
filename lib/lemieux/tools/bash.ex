@@ -587,7 +587,7 @@ defmodule Lemieux.Tools.Bash do
           end
 
         {:failed, reason}, {seen?, _pending} ->
-          message = "[the command's output stream failed: #{describe(reason)}]"
+          message = "[the command's output stream failed: #{Environment.command_error(reason)}]"
           {[{:error, message}], {seen?, ""}}
 
         {:exit_status, 0}, {seen?, _pending} ->
@@ -637,13 +637,10 @@ defmodule Lemieux.Tools.Bash do
   defp note(true, text), do: "\n\n" <> text
   defp note(false, text), do: text
 
-  defp describe(reason) when is_binary(reason), do: reason
-  defp describe(reason), do: inspect(reason)
-
   # An environment that could not start the shell at all says why in a
   # sentence (no bash on PATH, say); show the sentence rather than its tuple.
   defp describe_start({:command_start_failed, reason}) when is_binary(reason), do: reason
-  defp describe_start(reason), do: describe(reason)
+  defp describe_start(reason), do: Environment.command_error(reason)
 
   defp render(output, note) do
     output = output |> Tool.sanitize() |> Tool.truncate(@max_bytes)

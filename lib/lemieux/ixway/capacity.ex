@@ -81,12 +81,7 @@ defmodule Lemieux.Ixway.Capacity do
     end
   end
 
-  defp reset_time(at) when is_binary(at) do
-    case DateTime.from_iso8601(at) do
-      {:ok, datetime, _offset} -> datetime
-      _invalid -> nil
-    end
-  end
+  defp reset_time(at) when is_binary(at), do: Lemieux.Timestamp.parse(at)
 
   defp reset_time(_unknown), do: nil
 end

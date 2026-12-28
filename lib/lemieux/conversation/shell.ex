@@ -82,8 +82,11 @@ defmodule Lemieux.Conversation.Shell do
            env: Bash.non_interactive_env(),
            max_output_bytes: @output_limit
          ) do
-      {:ok, events} -> {:ok, collect(events, command, keep)}
-      {:error, reason} -> {:error, "could not run #{command}: #{describe(reason)}"}
+      {:ok, events} ->
+        {:ok, collect(events, command, keep)}
+
+      {:error, reason} ->
+        {:error, "could not run #{command}: #{Environment.command_error(reason)}"}
     end
   end
 
@@ -233,7 +236,9 @@ defmodule Lemieux.Conversation.Shell do
   def ending(%{outcome: :exited, exit_status: status}), do: "exit #{status}"
   def ending(%{outcome: :timeout}), do: "stopped at its deadline"
   def ending(%{outcome: :output_limit}), do: "stopped: it printed too much"
-  def ending(%{outcome: {:failed, reason}}), do: "failed to run: #{describe(reason)}"
+
+  def ending(%{outcome: {:failed, reason}}),
+    do: "failed to run: #{Environment.command_error(reason)}"
 
   @doc """
   The result as a person reads it: the command, what it printed, and how it
@@ -287,7 +292,4 @@ defmodule Lemieux.Conversation.Shell do
     head <>
       "\n… #{byte_size(text) - byte_size(head) - byte_size(tail)} bytes not shown …\n" <> tail
   end
-
-  defp describe(reason) when is_binary(reason), do: reason
-  defp describe(reason), do: inspect(reason)
 end

@@ -405,12 +405,7 @@ defmodule Lemieux.Reflection.HostEvidence do
   defp number(value) when is_number(value), do: value
   defp number(_value), do: nil
 
-  defp time(value) when is_binary(value) do
-    case DateTime.from_iso8601(value) do
-      {:ok, time, _offset} -> time
-      _invalid -> nil
-    end
-  end
+  defp time(value) when is_binary(value), do: Lemieux.Timestamp.parse(value)
 
   defp time(%DateTime{} = value), do: value
   defp time(_value), do: nil

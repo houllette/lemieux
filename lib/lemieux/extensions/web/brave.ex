@@ -177,12 +177,7 @@ defmodule Lemieux.Extensions.Web.Brave do
 
   defp parse_result(_result, _snippet), do: :error
 
-  defp published_at(value) when is_binary(value) do
-    case DateTime.from_iso8601(value) do
-      {:ok, datetime, _offset} -> datetime
-      {:error, _reason} -> nil
-    end
-  end
+  defp published_at(value) when is_binary(value), do: Lemieux.Timestamp.parse(value)
 
   defp published_at(_value), do: nil
 

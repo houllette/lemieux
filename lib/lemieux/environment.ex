@@ -85,6 +85,11 @@ defmodule Lemieux.Environment do
           type: :file | :directory | :symlink | :other
         }
 
+  @doc false
+  @spec command_error(reason :: term()) :: String.t()
+  def command_error(reason) when is_binary(reason), do: reason
+  def command_error(reason), do: inspect(reason)
+
   @doc "Formats a file failure with an actionable hint for protected sandbox paths."
   @spec file_error(reason :: term(), environment :: t(), cwd :: Path.t(), path :: Path.t()) ::
           String.t()

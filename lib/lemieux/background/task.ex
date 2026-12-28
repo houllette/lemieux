@@ -281,7 +281,9 @@ defmodule Lemieux.Background.Task do
 
   def handle_call({:command_event, {:failed, reason}}, _from, state) do
     state =
-      finish(state, :failed, error: "the command's output stream failed: #{describe(reason)}")
+      finish(state, :failed,
+        error: "the command's output stream failed: #{Environment.command_error(reason)}"
+      )
 
     {:reply, :stop, state}
   end
@@ -331,7 +333,7 @@ defmodule Lemieux.Background.Task do
           finish(state, :failed, error: "command stream ended without an exit status")
 
         {:running, {:error, reason}} ->
-          finish(state, :failed, error: describe(reason))
+          finish(state, :failed, error: Environment.command_error(reason))
 
         {_terminal, _result} ->
           state
@@ -576,9 +578,6 @@ defmodule Lemieux.Background.Task do
         raise ArgumentError, "#{inspect(key)} must be a positive integer, got: #{inspect(value)}"
     end
   end
-
-  defp describe(reason) when is_binary(reason), do: reason
-  defp describe(reason), do: inspect(reason)
 
   defp sanitize(text) do
     if String.valid?(text), do: text, else: String.replace_invalid(text)

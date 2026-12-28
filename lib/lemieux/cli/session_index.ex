@@ -377,8 +377,8 @@ defmodule Lemieux.CLI.SessionIndex do
     %__MODULE__{
       id: entry["id"],
       shorthand: Shorthand.of(entry["id"]),
-      at: datetime(entry["at"]),
-      updated_at: datetime(entry["updated_at"]),
+      at: Lemieux.Timestamp.parse(entry["at"]),
+      updated_at: Lemieux.Timestamp.parse(entry["updated_at"]),
       model: entry["model"],
       cwd: entry["cwd"],
       preview: entry["preview"]
@@ -425,15 +425,6 @@ defmodule Lemieux.CLI.SessionIndex do
 
   defp iso(%DateTime{} = at), do: DateTime.to_iso8601(at)
   defp iso(nil), do: nil
-
-  defp datetime(nil), do: nil
-
-  defp datetime(text) when is_binary(text) do
-    case DateTime.from_iso8601(text) do
-      {:ok, at, _offset} -> at
-      _invalid -> nil
-    end
-  end
 
   defp date(%DateTime{} = at), do: Calendar.strftime(at, "%Y-%m-%d %H:%M")
   defp date(nil), do: nil
