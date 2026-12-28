@@ -49,7 +49,7 @@ defmodule Lemieux.Benchmark.JudgingTest do
     assert {:ok, judged} =
              Judging.run(report(), llm: llm, cache: Path.join(context.tmp_dir, "cache.json"))
 
-    refute judged["gate"]["passed"]
+    assert judged["gate"]["passed"] == false
 
     assert Enum.any?(judged["gate"]["failures"], fn failure ->
              failure["metric"] == "output_quality" and not failure["hard"]

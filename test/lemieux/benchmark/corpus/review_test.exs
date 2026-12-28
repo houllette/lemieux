@@ -55,6 +55,7 @@ defmodule Lemieux.Benchmark.Corpus.ReviewTest do
           Map.put(receipt, "changed_paths", ["value", "value"]),
           put_in(receipt, ["controls", "untouched", "exit_status"], 1.0),
           put_in(receipt, ["controls", "reference", "duration_ms"], -1),
+          put_in(receipt, ["controls", "regression", "exit_status"], 0),
           put_in(receipt, ["controls", "regression", "output_bytes"], nil),
           put_in(receipt, ["controls", "regression", "output_sha256"], "not a digest")
         ] do

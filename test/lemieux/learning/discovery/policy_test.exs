@@ -63,12 +63,17 @@ defmodule Lemieux.Learning.Discovery.PolicyTest do
     assert Policy.success?(passing, policy)
   end
 
-  test "attempts default to one and always cases inherit that default" do
+  test "attempts default to one and always cases inherit the configured count" do
     policy = Policy.read(plan(%{}))
 
     assert policy["attempts"] == 1
-    assert policy["always_attempts"] == nil
+    assert %{"always_attempts" => nil} = policy
     assert Policy.attempts(policy, "dev-1") == 1
+
+    search = %{"always_case_ids" => ["dev-2"], "attempts" => 2}
+    inherited = Policy.read(plan(%{"extensions" => %{"search" => search}}))
+    assert %{"always_attempts" => nil, "always_case_ids" => ["dev-2"]} = inherited
+    assert Policy.attempts(inherited, "dev-2") == 2
   end
 
   test "always cases run their own attempt count and every other case the plan's" do
@@ -95,7 +100,7 @@ defmodule Lemieux.Learning.Discovery.PolicyTest do
       policy = Policy.read(plan, %{"attempts" => invalid, "always_attempts" => invalid})
 
       assert policy["attempts"] == 1
-      assert policy["always_attempts"] == nil
+      assert %{"always_attempts" => nil} = policy
       assert Policy.attempts(policy, "dev-2") == 1
       assert Policy.attempts(policy, "dev-1") == 1
     end
