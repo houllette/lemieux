@@ -84,8 +84,6 @@ defmodule Lemieux.Tools.Search.GlobPattern do
     place(pattern, directory?, anchored?)
   end
 
-  defp directory("/"), do: {"/", false}
-
   defp directory(pattern) do
     if String.ends_with?(pattern, "/"),
       do: {String.trim_trailing(pattern, "/"), true},
@@ -118,7 +116,7 @@ defmodule Lemieux.Tools.Search.GlobPattern do
   defp body(["\\", char | rest], acc), do: body(rest, [Regex.escape(char) | acc])
 
   defp body(["[" | rest] = chars, acc) do
-    case class(rest, []) do
+    case class(rest) do
       {:ok, class, rest} -> body(rest, [class | acc])
       :error -> body(tl(chars), ["\\[" | acc])
     end
@@ -140,13 +138,9 @@ defmodule Lemieux.Tools.Search.GlobPattern do
   defp body([], acc), do: acc |> Enum.reverse() |> IO.iodata_to_binary()
 
   # A bracket expression never matches `/`, as in git. An unterminated `[` is
-  # a literal bracket rather than an error: `[` in a file name is legal and a
-  # model searching for `a[1].txt` should find it.
-  defp class(["!" | rest], []), do: negated_class(rest)
-  defp class(["^" | rest], []), do: negated_class(rest)
-  defp class(chars, []), do: class_body(chars, [], false)
-
-  defp negated_class(chars), do: class_body(chars, [], true)
+  # literal so a search for a file named `a[` still works.
+  defp class([prefix | rest]) when prefix in ["!", "^"], do: class_body(rest, [], true)
+  defp class(chars), do: class_body(chars, [], false)
 
   defp class_body(["]" | rest], acc, negated?) when acc != [] do
     members = acc |> Enum.reverse() |> IO.iodata_to_binary()
@@ -162,7 +156,6 @@ defmodule Lemieux.Tools.Search.GlobPattern do
 
   defp class_body([], _acc, _negated?), do: :error
 
-  defp class_escape("-"), do: "-"
   defp class_escape(char) when char in ["\\", "]", "[", "^"], do: "\\" <> char
   defp class_escape(char), do: char
 

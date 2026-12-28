@@ -241,7 +241,6 @@ defmodule Lemieux.Tools.Grep do
 
   ## searching
 
-  # rg when it can run here, the native scan otherwise.
   defp results(search) do
     if Files.ripgrep_absent?(search.environment) do
       native(search)
@@ -306,7 +305,7 @@ defmodule Lemieux.Tools.Grep do
       |> fold_events()
       |> Enum.map(fn file -> {String.replace_prefix(file.path, "./", ""), file} end)
       |> Enum.filter(fn {path, _file} -> kept?(search.glob, path) end)
-      |> Enum.map(fn {path, file} -> %{file | path: display_path(search.scope, path)} end)
+      |> Enum.map(fn {path, file} -> %{file | path: Scope.display(search.scope, path)} end)
 
     case {status, files, messages} do
       {2, [], [_ | _]} ->
@@ -373,9 +372,6 @@ defmodule Lemieux.Tools.Grep do
 
   defp line_kind("match"), do: :match
   defp line_kind("context"), do: :context
-
-  defp display_path(%{kind: :file, relative: relative}, _path), do: relative
-  defp display_path(scope, path), do: Scope.display(scope, path)
 
   defp event_path(%{"path" => %{"text" => text}}), do: text
   defp event_path(%{"path" => %{"bytes" => bytes}}), do: decode_bytes(bytes)

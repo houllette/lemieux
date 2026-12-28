@@ -69,20 +69,22 @@ defmodule Lemieux.Tools.AskUser.Questionnaire do
   def run(questions, context) do
     questions = normalize_ids(questions)
 
-    if valid_questions?(questions) do
-      response =
-        Session.park(
-          context.session,
-          context.call_id,
-          :question,
-          presentation(questions, context.call_id),
-          timeout_reply: {:ok, %{"status" => "timed_out"}},
-          deferred: Map.get(context, :deferred_question?, false)
-        )
+    case validation_error(questions) do
+      nil ->
+        response =
+          Session.park(
+            context.session,
+            context.call_id,
+            :question,
+            presentation(questions, context.call_id),
+            timeout_reply: {:ok, %{"status" => "timed_out"}},
+            deferred: Map.get(context, :deferred_question?, false)
+          )
 
-      finish(response, questions)
-    else
-      {:error, validation_error(questions)}
+        finish(response, questions)
+
+      message ->
+        {:error, message}
     end
   end
 
@@ -120,23 +122,16 @@ defmodule Lemieux.Tools.AskUser.Questionnaire do
       |> Enum.map(&Map.get(&1, "id"))
       |> MapSet.new()
 
-    {assigned, _used} =
-      items
-      |> Enum.with_index(1)
-      |> Enum.map_reduce(used, fn
-        {item, index}, occupied when is_map(item) ->
-          if Map.has_key?(item, "id") do
-            {item, occupied}
-          else
-            id = unused_id("#{prefix}_#{index}", occupied)
-            {Map.put(item, "id", id), MapSet.put(occupied, id)}
-          end
+    # Each index has its own prefix, so only authored IDs can collide.
+    items
+    |> Enum.with_index(1)
+    |> Enum.map(fn
+      {item, index} when is_map(item) and not is_map_key(item, "id") ->
+        Map.put(item, "id", unused_id("#{prefix}_#{index}", used))
 
-        {item, _index}, occupied ->
-          {item, occupied}
-      end)
-
-    assigned
+      {item, _index} ->
+        item
+    end)
   end
 
   defp unused_id(base, used, suffix \\ 1) do
@@ -151,9 +146,12 @@ defmodule Lemieux.Tools.AskUser.Questionnaire do
     do: "ask_user.questions needs one to four questions"
 
   defp validation_error(questions) do
-    Enum.find_value(Enum.with_index(questions, 1), fn {question, index} ->
-      if valid_question?(question), do: nil, else: question_error(question, index)
-    end) || "ask_user.questions ids must be unique"
+    indexed = Enum.with_index(questions, 1)
+
+    with nil <-
+           Enum.find_value(indexed, fn {question, index} -> question_error(question, index) end) do
+      unless unique?(questions, "id"), do: "ask_user.questions ids must be unique"
+    end
   end
 
   defp question_error(question, index) when not is_map(question),
@@ -191,10 +189,17 @@ defmodule Lemieux.Tools.AskUser.Questionnaire do
       not match?({:ok, _}, Diagram.normalize(question["diagram"])) ->
         "#{prefix}.diagram must be a small valid diagram"
 
-      true ->
+      not valid_multiple?(Map.get(question, "multiple", false), type) ->
         "#{prefix} has invalid fields"
+
+      true ->
+        nil
     end
   end
+
+  defp valid_multiple?(false, _type), do: true
+  defp valid_multiple?(true, "multi_select"), do: true
+  defp valid_multiple?(_value, _type), do: false
 
   defp presentation(questions, call_id) do
     [first | _] = presented = Enum.map(questions, &present_question/1)
@@ -273,7 +278,6 @@ defmodule Lemieux.Tools.AskUser.Questionnaire do
 
     valid =
       question_type(question) in ~w(single_choice multi_select) and
-        (question_type(question) == "multi_select" or ids != []) and
         Enum.all?(ids, &(&1 in allowed)) and
         length(ids) == length(Enum.uniq(ids)) and
         (question_type(question) == "multi_select" or length(ids) == 1)
@@ -419,25 +423,6 @@ defmodule Lemieux.Tools.AskUser.Questionnaire do
     do: %{"status" => "invalid", "reason" => "option notes require single choice"}
 
   defp no_option_notes(result, _answer), do: result
-
-  defp valid_questions?(questions) when is_list(questions) and length(questions) in 1..4,
-    do: Enum.all?(questions, &valid_question?/1) and unique?(questions, "id")
-
-  defp valid_questions?(_questions), do: false
-
-  defp valid_question?(%{"id" => id, "question" => text} = question) do
-    options = Map.get(question, "options", [])
-    type = question_type(question)
-
-    short_text?(id, 64) and short_text?(text, 2000) and
-      type in ~w(single_choice multi_select ranking text number) and
-      is_boolean(Map.get(question, "multiple", false)) and
-      (question["multiple"] != true or type == "multi_select") and
-      if(type in ~w(text number), do: options == [], else: valid_options?(options)) and
-      match?({:ok, _}, Diagram.normalize(question["diagram"]))
-  end
-
-  defp valid_question?(_question), do: false
 
   defp valid_options?(options) when is_list(options) and length(options) in 2..6,
     do:

@@ -208,9 +208,6 @@ defmodule Lemieux.Tools.ApplyPatch do
       {_original, :untracked} ->
         :ok
 
-      {:absent, _seen} ->
-        :ok
-
       {{:file, _contents}, :unseen} ->
         {:error,
          "#{path} has not been read in this session; read it before deleting it, so that " <>
@@ -226,9 +223,6 @@ defmodule Lemieux.Tools.ApplyPatch do
     end
   end
 
-  # The rule `edit` applies: a hunk only changes lines its context matched in
-  # the file as it is now, so an update proceeds, and says when the file is no
-  # longer what the session last saw.
   defp note_stale(plan, path) do
     with {:file, original} <- Map.fetch!(plan.original, path),
          {:ok, fingerprint} <- FileState.seen(plan.context, path),
@@ -251,9 +245,7 @@ defmodule Lemieux.Tools.ApplyPatch do
 
   defp put(plan, path, state), do: %{plan | files: Map.put(plan.files, path, state)}
 
-  # Reads a path the patch has not touched yet. `refuse` is the state that makes
-  # the operation impossible: adding over an existing file, or changing one
-  # that is not there.
+  # Check `refuse` against the latest state, including prior operations in this patch.
   defp current(plan, path, refuse) do
     with {:ok, plan, state} <- lookup(plan, path) do
       case {state, refuse} do
@@ -277,7 +269,6 @@ defmodule Lemieux.Tools.ApplyPatch do
       case Environment.read_file(plan.environment, plan.cwd, path) do
         {:ok, contents} -> {:ok, {:file, contents}}
         {:error, :enoent} -> {:ok, :absent}
-        {:error, :outside_worktree} -> {:error, "#{path}: is outside the working directory"}
         {:error, :eisdir} -> {:error, "#{path}: is a directory"}
         {:error, reason} -> {:error, "#{path}: #{format(reason)}"}
       end

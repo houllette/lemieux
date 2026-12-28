@@ -113,8 +113,7 @@ defmodule Lemieux.Tools.ApplyPatch.Applier do
     end)
   end
 
-  # A hunk of only additions goes where its `@@` header put it, or at the end
-  # of the file when it has none.
+  # Additions follow the last matched context or append when there is no anchor.
   defp body(lines, %{old: [], new: new, contexts: []}, _from),
     do: {:ok, tuple_size(lines), 0, new}
 

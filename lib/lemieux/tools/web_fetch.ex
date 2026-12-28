@@ -44,9 +44,8 @@ defmodule Lemieux.Tools.WebFetch do
   (`Accept-Encoding: identity`) and, if a server sends gzip anyway, inflated
   through `:zlib.safeInflate/2` under its own cap, so a small body cannot
   expand into a large one. Connect and receive timeouts bound how long a
-  slow server can hold the tool. Only text-shaped content types are read;
-  a PDF or an image is refused with a tool error rather than decoded into
-  garbage, and its body is not downloaded.
+  slow server can hold the tool. Only text content is retained. Refusing
+  other types stops further reads and discards any bytes already received.
 
   ## Bounded parsing, no parser dependency
 
@@ -237,7 +236,7 @@ defmodule Lemieux.Tools.WebFetch do
   @spec run(t(), Tool.args(), Tool.context()) :: {:ok, ToolResult.t()} | {:error, String.t()}
   def run(%__MODULE__{} = tool, %{"url" => url}, _context) when is_binary(url) do
     with {:ok, uri} <- parse_url(url),
-         {:ok, page} <- fetch(tool, uri, []) do
+         {:ok, page} <- fetch(tool, uri, [], 0) do
       {:ok, result(tool, page)}
     end
   end
@@ -245,7 +244,7 @@ defmodule Lemieux.Tools.WebFetch do
   def run(%__MODULE__{}, _args, _context), do: {:error, "web_fetch needs a url string"}
 
   defp parse_url(url) do
-    url = url |> sanitize() |> String.trim()
+    url = url |> Tool.sanitize_web() |> String.trim()
 
     with true <- String.length(url) <= @max_url_chars,
          {:ok, %URI{} = uri} <- parse(url),
@@ -278,8 +277,6 @@ defmodule Lemieux.Tools.WebFetch do
 
   # `trail` is every URL already visited on this fetch, most recent first;
   # the original request is therefore its last element.
-  defp fetch(tool, uri, trail), do: fetch(tool, uri, trail, 0)
-
   defp fetch(_tool, uri, trail, _used) when length(trail) > @max_redirects do
     {:error, "web_fetch stopped after #{@max_redirects} redirects at #{URI.to_string(uri)}"}
   end
@@ -308,8 +305,7 @@ defmodule Lemieux.Tools.WebFetch do
   defp validate_addresses(tool, host, addresses) do
     case Address.check(addresses, allow_loopback: tool.unsafe_allow_loopback_for_tests) do
       :ok ->
-        # Prefer IPv4 when a host offers both; IPv6 literal targets are
-        # reached through Finch's inet6 transport option.
+        # Prefer IPv4 when the host offers both address families.
         {:ok, Enum.find(addresses, List.first(addresses), &(tuple_size(&1) == 4))}
 
       {:error, {address, class}} ->
@@ -388,7 +384,7 @@ defmodule Lemieux.Tools.WebFetch do
 
   defp handle_recv_ok(conn, ref, deadline, cap, acc, responses) do
     case consume_responses(responses, ref, cap, acc) do
-      {:done, acc} -> {:ok, build_response(acc)}
+      {:done, acc} -> {:ok, acc}
       {:error, error} -> {:error, error}
       {:cont, acc} -> receive_loop(conn, ref, deadline, cap, acc)
     end
@@ -396,7 +392,7 @@ defmodule Lemieux.Tools.WebFetch do
 
   defp handle_recv_error(ref, cap, acc, responses, error) do
     case consume_responses(responses, ref, cap, acc) do
-      {:done, acc} -> {:ok, build_response(acc)}
+      {:done, acc} -> {:ok, acc}
       {:error, response_error} -> {:error, response_error}
       {:cont, _acc} -> {:error, error}
     end
@@ -422,7 +418,7 @@ defmodule Lemieux.Tools.WebFetch do
       acc.headers_done? or acc.status in 100..199 ->
         {:cont, acc}
 
-      body_wanted?(build_response(acc)) ->
+      body_wanted?(acc) ->
         {:cont, %{acc | headers_done?: true}}
 
       true ->
@@ -430,13 +426,12 @@ defmodule Lemieux.Tools.WebFetch do
     end
   end
 
-  # Halts as soon as the body crosses `cap` (or is unwanted), so nothing past
-  # the cap is read off the socket and `after` closes the connection immediately.
+  # Mint can deliver headers and body together, including bytes beyond the cap.
   defp consume_response({:data, ref, chunk}, ref, cap, acc) do
     body = acc.body
 
     cond do
-      not body_wanted?(build_response(acc)) ->
+      not body_wanted?(acc) ->
         {:done, acc}
 
       body.bytes + byte_size(chunk) > cap ->
@@ -459,10 +454,6 @@ defmodule Lemieux.Tools.WebFetch do
       key = String.downcase(name, :ascii)
       Map.update(acc, key, [value], &(&1 ++ [value]))
     end)
-  end
-
-  defp build_response(acc) do
-    %Req.Response{status: acc.status || 0, headers: acc.headers, private: %{web_fetch: acc.body}}
   end
 
   defp empty_body, do: %{chunks: [], bytes: 0, truncated?: false}
@@ -490,8 +481,6 @@ defmodule Lemieux.Tools.WebFetch do
   defp format_error(uri, reason),
     do: {:error, "web_fetch failed for #{uri.host}: #{inspect(reason)}"}
 
-  defp body_state(response), do: Map.get(response.private, :web_fetch, empty_body())
-
   defp body_wanted?(response) do
     {type, _charset} = content_type(response)
     response.status in 200..299 and type in @accepted_types
@@ -500,7 +489,7 @@ defmodule Lemieux.Tools.WebFetch do
   defp follow(tool, uri, response, trail, used) do
     current = URI.to_string(uri)
 
-    case Req.Response.get_header(response, "location") do
+    case Map.get(response.headers, "location", []) do
       [location | _rest] ->
         redirect(tool, uri, location, trail, used)
 
@@ -528,13 +517,13 @@ defmodule Lemieux.Tools.WebFetch do
   defp finish(tool, uri, response, trail, used) do
     final = URI.to_string(uri)
     {type, charset} = content_type(response)
-    state = body_state(response)
+    state = response.body
 
     with :ok <- check_type(type, final),
          raw = state.chunks |> Enum.reverse() |> IO.iodata_to_binary(),
          {:ok, decoded, inflate_truncated?} <-
            decompress(tool, raw, content_encoding(response), final) do
-      text = decoded |> to_unicode(charset) |> sanitize()
+      text = decoded |> to_unicode(charset) |> Tool.sanitize_web()
       extracted = extract(type, text, final)
       {body, text_truncated?} = cap_text(extracted.text, tool.max_text_chars)
 
@@ -589,7 +578,7 @@ defmodule Lemieux.Tools.WebFetch do
   end
 
   defp content_type(response) do
-    case Req.Response.get_header(response, "content-type") do
+    case Map.get(response.headers, "content-type", []) do
       [value | _rest] ->
         [type | params] =
           value |> String.downcase() |> String.split(";") |> Enum.map(&String.trim/1)
@@ -606,7 +595,7 @@ defmodule Lemieux.Tools.WebFetch do
   defp charset_param(_param), do: nil
 
   defp content_encoding(response) do
-    case Req.Response.get_header(response, "content-encoding") do
+    case Map.get(response.headers, "content-encoding", []) do
       [value | _rest] -> value |> String.downcase() |> String.trim()
       [] -> nil
     end
@@ -753,12 +742,6 @@ defmodule Lemieux.Tools.WebFetch do
   defp links(%{links: links}), do: "\nLinks:\n" <> Enum.map_join(links, "\n", &("- " <> &1))
 
   defp safe_message(exception) do
-    exception |> Exception.message() |> sanitize() |> String.slice(0, 300)
-  end
-
-  defp sanitize(value) do
-    value
-    |> String.replace_invalid()
-    |> String.replace(~r/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/u, "")
+    exception |> Exception.message() |> Tool.sanitize_web() |> String.slice(0, 300)
   end
 end

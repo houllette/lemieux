@@ -132,9 +132,7 @@ defmodule Lemieux.Tools.ApplyPatch.Parser do
   defp trim_blank_edges(lines) do
     lines
     |> Enum.drop_while(&blank?/1)
-    |> Enum.reverse()
-    |> Enum.drop_while(&blank?/1)
-    |> Enum.reverse()
+    |> trim_trailing_blank()
   end
 
   defp blank?(line), do: String.trim(line) == ""

@@ -110,11 +110,10 @@ defmodule Lemieux.Tools.Edit.Match do
     lines
     |> candidates(wanted, size)
     |> Enum.map(fn start -> {start, similarity(window(lines, start, size), wanted)} end)
-    |> Enum.max_by(fn {_start, score} -> score end, fn -> nil end)
+    |> Enum.max_by(fn {_start, score} -> score end)
     |> best(size, total)
   end
 
-  defp best(nil, _size, _total), do: nil
   defp best({_start, score}, _size, _total) when score < 0.6, do: nil
 
   defp best({start, score}, size, total),
@@ -122,7 +121,7 @@ defmodule Lemieux.Tools.Edit.Match do
 
   defp window(lines, start, size) do
     last = min(start + size, tuple_size(lines)) - 1
-    if last < start, do: [], else: Enum.map(start..last, &elem(lines, &1))
+    Enum.map(start..last, &elem(lines, &1))
   end
 
   # Every window when that is cheap; otherwise only those starting at the
@@ -143,8 +142,6 @@ defmodule Lemieux.Tools.Edit.Match do
       |> Enum.map(fn {index, _score} -> index end)
     end
   end
-
-  defp similarity([], _wanted), do: 0.0
 
   defp similarity(window, wanted) do
     window
@@ -212,8 +209,6 @@ defmodule Lemieux.Tools.Edit.Match do
       end
     end)
   end
-
-  defp windows(_file_lines, [], _strategy), do: []
 
   defp windows(file_lines, wanted, strategy) do
     size = length(wanted)

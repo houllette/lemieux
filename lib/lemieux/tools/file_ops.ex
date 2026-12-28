@@ -2,13 +2,10 @@ defmodule Lemieux.Tools.FileOps do
   @moduledoc """
   Deleting a file through a session's environment.
 
-  `Lemieux.Environment` has read, write and list callbacks and no delete,
-  and two things need one: `apply_patch`'s `*** Delete File` and `*** Move
-  to`, and `Lemieux.Checkpoint` removing a file the agent created when a turn
-  is undone. Both must delete *where the environment's files are*, which for
-  a container or a sandbox is not this VM's filesystem.
+  Both `apply_patch` and `Lemieux.Checkpoint` need to delete files, for
+  example when undoing a turn that created a file in a container.
 
-  So an environment that implements the optional
+  An environment that implements the optional
   `c:Lemieux.Environment.delete_file/3` is asked directly (`Lemieux.Environment.Local`
   does), and any other gets `rm -f -- <relative_path>` through its own command
   runner inside `cwd`, after lexical confinement that leaves symlinks
@@ -30,14 +27,13 @@ defmodule Lemieux.Tools.FileOps do
         with {:ok, relative} <- confined(environment, cwd, path),
              do: remove(environment, cwd, relative)
 
-      result ->
-        normalize(result)
+      :ok ->
+        :ok
+
+      {:error, _reason} = error ->
+        error
     end
   end
-
-  # `Lemieux.Environment.delete_file/3` answers `:ok` or an error.
-  defp normalize(:ok), do: :ok
-  defp normalize({:error, _reason} = error), do: error
 
   # Lexical confinement without resolving the terminal symlink on the host:
   # `rm -f -- <relative>` runs inside the environment's `cwd`, unlinking a

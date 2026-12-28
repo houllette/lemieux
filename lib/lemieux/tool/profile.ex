@@ -36,7 +36,7 @@ defmodule Lemieux.Tool.Profile do
   def new(%__MODULE__{} = profile), do: profile
 
   def new(profile) when is_map(profile) or is_list(profile) do
-    profile = normalize(profile)
+    profile = Tool.normalize_options(profile)
     shared? = Map.get(profile, "shared", false)
 
     %__MODULE__{
@@ -71,7 +71,7 @@ defmodule Lemieux.Tool.Profile do
 
     cond do
       not allowlisted?(profile, name, canonical) -> {:deny, :not_allowlisted}
-      shared_default?(profile, descriptor, name, canonical) -> {:deny, :default_off_shared}
+      shared_default?(profile, descriptor) -> {:deny, :default_off_shared}
       missing_human?(profile, descriptor) -> {:deny, :no_human_channel}
       true -> :allow
     end
@@ -82,9 +82,9 @@ defmodule Lemieux.Tool.Profile do
   defp allowlisted?(%__MODULE__{allow: allow}, name, canonical),
     do: MapSet.member?(allow, name) or MapSet.member?(allow, canonical)
 
-  defp shared_default?(profile, descriptor, name, canonical) do
+  defp shared_default?(profile, descriptor) do
     profile.shared? and descriptor.policy["default_off_shared"] == true and
-      not explicitly_allowed?(profile, name, canonical)
+      profile.allow == :all
   end
 
   defp missing_human?(profile, descriptor),
@@ -111,13 +111,7 @@ defmodule Lemieux.Tool.Profile do
     }
   end
 
-  defp explicitly_allowed?(%__MODULE__{allow: :all}, _name, _canonical), do: false
-
-  defp explicitly_allowed?(%__MODULE__{allow: allow}, name, canonical),
-    do: MapSet.member?(allow, name) or MapSet.member?(allow, canonical)
-
   defp allow("all"), do: :all
-  defp allow(:all), do: :all
   defp allow(names) when is_list(names), do: MapSet.new(names, &to_string/1)
 
   defp allow(invalid),
@@ -128,7 +122,7 @@ defmodule Lemieux.Tool.Profile do
       )
 
   defp validate!(%__MODULE__{} = profile) do
-    valid_actor? = is_nil(profile.enabled_by) or json_safe?(profile.enabled_by)
+    valid_actor? = Tool.json_shape?(profile.enabled_by)
 
     if is_binary(profile.id) and profile.id != "" and is_boolean(profile.shared?) and
          is_boolean(profile.human_channel?) and valid_actor? do
@@ -140,30 +134,4 @@ defmodule Lemieux.Tool.Profile do
 
   defp encoded_allow(:all), do: "all"
   defp encoded_allow(allow), do: allow |> MapSet.to_list() |> Enum.sort()
-
-  defp normalize(value) when is_list(value) do
-    if Keyword.keyword?(value),
-      do: value |> Map.new() |> normalize(),
-      else: Enum.map(value, &normalize/1)
-  end
-
-  defp normalize(value) when is_map(value) do
-    Map.new(value, fn {key, nested} -> {to_string(key), normalize(nested)} end)
-  end
-
-  defp normalize(value) when is_boolean(value) or is_nil(value), do: value
-  defp normalize(value) when is_atom(value), do: Atom.to_string(value)
-  defp normalize(value), do: value
-
-  defp json_safe?(value)
-       when is_binary(value) or is_number(value) or is_boolean(value) or is_nil(value),
-       do: true
-
-  defp json_safe?(value) when is_list(value), do: Enum.all?(value, &json_safe?/1)
-
-  defp json_safe?(value) when is_map(value) do
-    Enum.all?(value, fn {key, nested} -> is_binary(key) and json_safe?(nested) end)
-  end
-
-  defp json_safe?(_value), do: false
 end

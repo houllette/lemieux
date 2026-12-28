@@ -259,21 +259,9 @@ defmodule Lemieux.Tools do
       output_bytes: byte_size(result.model_text)
     }
 
-    keys = %{
-      "structured_content" => :structured_content,
-      "content" => :content,
-      "artifacts" => :artifacts,
-      "cost" => :cost,
-      "metadata" => :metadata
-    }
+    fields = Map.merge(base, Result.evidence(result))
 
-    fields =
-      Enum.reduce(Result.to_map(result), base, fn {key, value}, result ->
-        Map.put(result, Map.fetch!(keys, key), value)
-      end)
-
-    # Outside `to_map/1` on purpose: attachments are what the model is shown,
-    # not audit evidence, and are bounded by their own limits.
+    # Attachments have a separate budget. See Tool.Result.
     case result.attachments do
       [] -> fields
       attachments -> Map.put(fields, :attachments, attachments)
