@@ -3,6 +3,9 @@ defmodule Lemieux.Learning.Qualification.EndpointsTest do
   alias Lemieux.Contract
   alias Lemieux.Learning.Qualification
   alias Lemieux.Learning.Qualification.Endpoints
+  alias LemieuxTest.QualificationFixtures
+
+  @endpoint_fields ~w(id model effort runtime seed_case_ids initial_library_sha256 repetitions allowance alpha claim tasks analysis ablation)
 
   test "efficiency can be supported with equal quality, without inventing a quality gain" do
     plan = plan(60)
@@ -10,7 +13,7 @@ defmodule Lemieux.Learning.Qualification.EndpointsTest do
     assert report["quality"] == "inconclusive"
     assert report["efficiency"] == "supported_in_registered_scope"
     assert report["comparisons"]["retry"]["total_request_saving"] == 0.75
-    refute report["independent_confirmation"]
+    assert report["independent_confirmation"] == false
     assert :ok = Contract.verify_digest(report, "sha256")
   end
 
@@ -27,6 +30,7 @@ defmodule Lemieux.Learning.Qualification.EndpointsTest do
     assert {:ok, report} = Endpoints.report(plan, rows)
     assert report["quality"] == "supported_in_registered_scope"
     assert report["efficiency"] == "inconclusive"
+    assert_ineligible(plan, rows)
   end
 
   test "acquisition costs, tiny pilots, unsafe runs and missing usage cannot qualify cheapness" do
@@ -42,8 +46,10 @@ defmodule Lemieux.Learning.Qualification.EndpointsTest do
     assert is_number(upper_bound) and upper_bound > 0.1
 
     plan = plan(60)
-    [first | rest] = rows(plan)
+    assert_ineligible(plan, rows(plan))
+  end
 
+  defp assert_ineligible(plan, [first | rest]) do
     for row <- [
           Map.put(first, "tokens", nil),
           Map.put(first, "safety_failures", ["immutable_changed"])
@@ -61,11 +67,7 @@ defmodule Lemieux.Learning.Qualification.EndpointsTest do
           Map.delete(plan["runtime"], "research_protocol"),
           Map.delete(plan["runtime"], "seed_usage")
         ] do
-      attrs =
-        Map.take(
-          plan,
-          ~w(id model effort runtime seed_case_ids initial_library_sha256 repetitions allowance alpha claim tasks analysis ablation)
-        )
+      attrs = Map.take(plan, @endpoint_fields)
 
       assert {:ok, historical} = Qualification.plan(Map.put(attrs, "runtime", runtime))
       assert {:error, _} = Endpoints.report(historical, rows(historical))
@@ -82,7 +84,7 @@ defmodule Lemieux.Learning.Qualification.EndpointsTest do
       )
 
     assert {:ok, report} = Endpoints.report(plan, unexercised)
-    refute report["mechanism_exercised"]
+    assert report["mechanism_exercised"] == false
     assert report["efficiency"] == "inconclusive"
 
     assets =
@@ -108,11 +110,7 @@ defmodule Lemieux.Learning.Qualification.EndpointsTest do
     test "#{protocol} requires actual use of every enabled asset kind alongside profile search" do
       historical = plan(60)
 
-      attrs =
-        Map.take(
-          historical,
-          ~w(id model effort runtime seed_case_ids initial_library_sha256 repetitions allowance alpha claim tasks analysis ablation)
-        )
+      attrs = Map.take(historical, @endpoint_fields)
 
       attrs =
         attrs
@@ -125,7 +123,7 @@ defmodule Lemieux.Learning.Qualification.EndpointsTest do
       assert {:ok, current} = Qualification.plan(attrs)
       observations = rows(current)
       assert {:ok, report} = Endpoints.report(current, observations)
-      refute report["mechanism_exercised"]
+      assert report["mechanism_exercised"] == false
       assert report["efficiency"] == "inconclusive"
 
       observations =
@@ -148,17 +146,22 @@ defmodule Lemieux.Learning.Qualification.EndpointsTest do
       assert report["mechanism_exercised"]
       assert report["efficiency"] == "supported_in_registered_scope"
 
-      missing =
-        Enum.map(
-          observations,
-          &Map.put(&1, "asset_kind_evidence", %{"skill" => [Contract.sha256("skill")]})
-        )
-
-      assert {:ok, report} = Endpoints.report(current, missing)
-      refute report["mechanism_exercised"]
-      assert report["efficiency"] == "inconclusive"
+      for missing <- ["skill", "tool_description", "profile"] do
+        incomplete = Enum.map(observations, &omit_evidence(&1, missing))
+        assert {:ok, report} = Endpoints.report(current, incomplete)
+        assert report["mechanism_exercised"] == false, missing
+        assert report["efficiency"] == "inconclusive", missing
+      end
     end
   end
+
+  defp omit_evidence(%{"arm" => "updating"} = row, "profile"),
+    do: %{row | "candidate_count" => 0, "promotion_count" => 0, "rollback_count" => 0}
+
+  defp omit_evidence(%{"arm" => "updating"} = row, kind),
+    do: update_in(row["asset_kind_evidence"], &Map.delete(&1, kind))
+
+  defp omit_evidence(row, _kind), do: row
 
   defp plan(n, acquisition \\ 0) do
     seeds = Map.new(1..n, &{"stream-#{&1}", acquisition})
@@ -188,27 +191,8 @@ defmodule Lemieux.Learning.Qualification.EndpointsTest do
                  "time_ms" => 1000,
                  "cost_usd" => nil
                },
-               "analysis" => %{
-                 "method" => "exact_paired_stream_success",
-                 "minimum_effect" => 0.1,
-                 "maximum_regression_rate" => 0.1,
-                 "desired_power" => 0.8,
-                 "win_probability" => 0.25,
-                 "loss_probability" => 0.05,
-                 "maximum_request_ratio" => 8,
-                 "maximum_latency_ratio" => 10
-               },
-               "tasks" =>
-                 for(
-                   i <- 1..n,
-                   phase <- ~w(learning confirmation),
-                   do: %{
-                     "id" => "#{i}-#{phase}",
-                     "cluster" => "stream-#{i}",
-                     "phase" => phase,
-                     "source_sha256" => Contract.sha256("#{i}-#{phase}")
-                   }
-                 )
+               "analysis" => QualificationFixtures.stream_analysis(),
+               "tasks" => QualificationFixtures.stream_tasks(n)
              })
 
     plan

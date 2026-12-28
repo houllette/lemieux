@@ -4,11 +4,14 @@ defmodule Lemieux.Learning.QualificationTest do
   alias Lemieux.Contract
   alias Lemieux.Learning.Qualification, as: Q
 
+  @stream_fields ~w(id model effort runtime seed_case_ids initial_library_sha256 repetitions allowance alpha claim tasks analysis)
+
   test "all arms share outer allowances and only the updating library sees prior tasks" do
     owner = self()
+    plan = plan()
 
     assert {:ok, report} =
-             Q.run(plan(), fn ctx ->
+             Q.run(plan, fn ctx ->
                send(owner, {:episode, ctx})
                {:ok, row(ctx)}
              end)
@@ -21,15 +24,18 @@ defmodule Lemieux.Learning.QualificationTest do
               ctx
             )
 
-    assert length(Enum.uniq_by(contexts, & &1["allowance"])) == 1
+    assert Enum.uniq(Enum.map(contexts, & &1["allowance"])) == [plan["allowance"]]
 
     for ctx <- contexts do
-      if ctx["arm"] == "updating" and ctx["task"]["id"] == "task-3" do
-        assert ctx["available_case_ids"] == ["warmup", "task-1", "task-2"]
-        assert ctx["prior_lesson_ids"] == ["task-1-lesson", "task-2-lesson"]
-      else
-        if ctx["arm"] != "updating", do: assert(ctx["prior_lesson_ids"] == [])
-      end
+      previous =
+        if ctx["arm"] == "updating" do
+          Enum.take_while(~w(task-1 task-2 task-3), &(&1 != ctx["task"]["id"]))
+        else
+          []
+        end
+
+      assert ctx["available_case_ids"] == ["warmup" | previous]
+      assert ctx["prior_lesson_ids"] == Enum.map(previous, &(&1 <> "-lesson"))
     end
 
     assert report["mechanics"] == "passed"
@@ -54,12 +60,6 @@ defmodule Lemieux.Learning.QualificationTest do
   end
 
   test "refinement must beat equal-budget retries before a benefit claim" do
-    attrs =
-      plan()
-      |> Map.take(
-        ~w(id model effort runtime seed_case_ids initial_library_sha256 repetitions allowance alpha claim tasks)
-      )
-
     tasks =
       for n <- 1..40,
           do: %{
@@ -68,7 +68,7 @@ defmodule Lemieux.Learning.QualificationTest do
             "source_sha256" => Contract.sha256("#{n}")
           }
 
-    attrs = Map.put(attrs, "tasks", tasks)
+    attrs = Map.put(base_attrs(), "tasks", tasks)
     assert {:ok, frozen} = Q.plan(attrs)
 
     assert {:ok, report} =
@@ -76,7 +76,8 @@ defmodule Lemieux.Learning.QualificationTest do
                {:ok, Map.put(row(ctx), "passed", ctx["arm"] != "disabled")}
              end)
 
-    assert hd(report["comparisons"]["updating"]["interval"]) > 0
+    assert [lower, 1.0] = report["comparisons"]["updating"]["interval"]
+    assert_in_delta lower, 1 - :math.sqrt(2 * :math.log(280) / 40), 1.0e-12
     assert report["comparisons_to_retry"]["updating"]["effect"] == 0
     assert report["benefit"] == "inconclusive"
 
@@ -173,17 +174,13 @@ defmodule Lemieux.Learning.QualificationTest do
 
     assert report["comparisons"]["updating"]["clusters"] == 2
     assert report["comparisons"]["updating"]["p_value"] == 1.0
-    refute report["analysis"]["adequately_powered"]
+    assert report["analysis"]["adequately_powered"] == false
   end
 
   test "version 4 withholds all prior experience from the matched improver without changing historical plans" do
     assert {:ok, original} = stream_plan(2)
 
-    attrs =
-      Map.take(
-        original,
-        ~w(id model effort runtime seed_case_ids initial_library_sha256 repetitions allowance alpha claim tasks analysis)
-      )
+    attrs = Map.take(original, @stream_fields)
 
     assert {:ok, plan} = Q.plan(Map.put(attrs, "ablation", "withheld_proposer_experience/v1"))
     assert plan["schema_version"] == 4
@@ -255,7 +252,7 @@ defmodule Lemieux.Learning.QualificationTest do
     assert report["comparisons"]["updating"]["regressions"] == 1
     assert_in_delta report["comparisons"]["updating"]["effect"], 9 / 80, 1.0e-12
     assert report["benefit"] == "supported_in_this_scope"
-    refute report["updating_vs_frozen"]["confirmatory"]
+    assert report["updating_vs_frozen"]["confirmatory"] == false
     assert report["comparisons_to_retry"]["updating"]["confirmatory"]
 
     without_mechanism =
@@ -271,22 +268,14 @@ defmodule Lemieux.Learning.QualificationTest do
   test "independent confirmation refuses an underpowered plan before any dispatch" do
     {:ok, development} = stream_plan(8)
 
-    attrs =
-      Map.take(
-        development,
-        ~w(id model effort runtime seed_case_ids initial_library_sha256 repetitions allowance alpha claim tasks analysis)
-      )
+    attrs = Map.take(development, @stream_fields)
 
     assert {:error, :invalid_qualification_plan} =
              Q.plan(Map.put(attrs, "claim", "independent_confirmation"))
 
     {:ok, powered} = stream_plan(80)
 
-    attrs =
-      Map.take(
-        powered,
-        ~w(id model effort runtime seed_case_ids initial_library_sha256 repetitions allowance alpha claim tasks analysis)
-      )
+    attrs = Map.take(powered, @stream_fields)
 
     assert {:ok, confirmation} = Q.plan(Map.put(attrs, "claim", "independent_confirmation"))
     assert :ok = Q.verify(confirmation)
