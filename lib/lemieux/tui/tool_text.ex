@@ -27,6 +27,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     alias ExRatatui.CodeBlock
     alias ExRatatui.Text.Span
     alias Lemieux.Conversation.Events, as: ConversationEvents
+    alias Lemieux.Conversation.Messages
     alias Lemieux.Subagent.Error, as: SubagentError
     alias Lemieux.TUI.Diff
     alias Lemieux.TUI.Renderer
@@ -817,7 +818,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     worth reading.
     """
     @spec summarise(arguments :: term()) :: String.t()
-    def summarise(arguments), do: Lemieux.Conversation.Messages.tool_argument(arguments, 180)
+    def summarise(arguments), do: Messages.tool_argument(arguments, 180)
 
     @doc """
     One argument as text: the string itself, anything else inspected briefly,

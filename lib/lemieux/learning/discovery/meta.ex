@@ -570,12 +570,14 @@ defmodule Lemieux.Learning.Discovery.Meta do
   defp validation_templates(config, %Plan{validation_case_ids: names}) do
     inner = Keyword.get(config, :inner, [])
 
-    Lemieux.Result.traverse(names, fn name ->
-      case Enum.find(inner, fn {key, _template} -> Atom.to_string(key) == name end) do
-        {_key, template} -> {:ok, {name, template}}
-        nil -> {:error, {:inner_template_missing, name}}
-      end
-    end)
+    Lemieux.Result.traverse(names, &template_for(inner, &1))
+  end
+
+  defp template_for(inner, name) do
+    case Enum.find(inner, fn {key, _template} -> Atom.to_string(key) == name end) do
+      {_key, template} -> {:ok, {name, template}}
+      nil -> {:error, {:inner_template_missing, name}}
+    end
   end
 
   defp run_confirmation(lane, templates) do
