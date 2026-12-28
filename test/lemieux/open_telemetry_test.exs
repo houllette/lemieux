@@ -10,6 +10,7 @@ defmodule Lemieux.OpenTelemetryTest do
   alias Lemieux.Subagent.Task, as: SubagentTask
   alias Lemieux.Telemetry
   alias Lemieux.Testing
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -109,7 +110,7 @@ defmodule Lemieux.OpenTelemetryTest do
   end
 
   setup %{tmp_dir: tmp_dir} do
-    context = LemieuxTest.SessionFixtures.runtime(tmp_dir)
+    context = SessionFixtures.runtime(tmp_dir)
 
     handler = {__MODULE__, System.unique_integer([:positive])}
     on_exit(fn -> OpenTelemetry.detach(handler) end)
@@ -282,14 +283,8 @@ defmodule Lemieux.OpenTelemetryTest do
     :ok = attach(context, agent_spans: :subagents, require_parent: true)
     Process.put({FakeAdapter, context.handler}, :host_agent)
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: context.runtime,
-        provider: Scripted.new([Scripted.complete("done")]),
-        store: context.store,
-        model: "test:model",
-        tools: []
-      )
+    {session, _provider} =
+      SessionFixtures.start_compacting(context, [Scripted.complete("done")], subscriber: nil)
 
     assert {:ok, %{stop_reason: :stop}} = Testing.prompt(session, "secret prompt")
 
@@ -309,14 +304,8 @@ defmodule Lemieux.OpenTelemetryTest do
     :ok = attach(context, agent_spans: :subagents, require_parent: true)
     Process.put({FakeAdapter, context.handler}, :delegate_tool)
 
-    {:ok, parent} =
-      Lemieux.start_session(
-        supervisor: context.runtime,
-        provider: Scripted.new([]),
-        store: context.store,
-        model: "test:parent",
-        tools: []
-      )
+    {parent, _provider} =
+      SessionFixtures.start_compacting(context, [], subscriber: nil, model: "test:parent")
 
     definition =
       Definition.new(
@@ -376,11 +365,9 @@ defmodule Lemieux.OpenTelemetryTest do
       outcome: :ok
     })
 
-    refute_receive {:otel, _operation, _rest1, _rest2, _rest3, _rest4, _rest5}
-    refute_receive {:otel, _operation, _rest1, _rest2, _rest3, _rest4}
-    refute_receive {:otel, _operation, _rest1, _rest2, _rest3}
-    refute_receive {:otel, _operation, _rest1, _rest2}
-    refute_receive {:otel, _operation, _rest1}
+    refute_receive message when is_tuple(message) and elem(message, 0) == :otel,
+                   100,
+                   "unexpected trace without a parent"
   end
 
   test "provider trace propagation merges W3C headers without overriding host policy" do
@@ -494,9 +481,7 @@ defmodule Lemieux.OpenTelemetryTest do
 
   test "session cleanup, expiry and detach never end borrowed context", context do
     :ok = attach(context)
-    meta = %{session_id: "a", root_session_id: "a", request_id: "r"}
-    Telemetry.start([:session, :prompt], meta)
-    Telemetry.start([:turn], meta)
+    meta = start_turn("a", "r")
     assert_receive {:otel, :start, prompt, _, _, _, nil}
     assert_receive {:otel, :start, turn, _, _, _, ^prompt}
     :ok = OpenTelemetry.bind_prompt_parent("b", [{context.handler, :host}])
@@ -522,9 +507,7 @@ defmodule Lemieux.OpenTelemetryTest do
       ExUnit.CaptureLog.capture_log(fn ->
         :ok = attach(context, fail: [:current_context, :activate_context, :end_span])
         assert OpenTelemetry.capture_contexts() == []
-        meta = %{session_id: "broken", root_session_id: "broken", request_id: "r"}
-        Telemetry.start([:session, :prompt], meta)
-        Telemetry.start([:turn], meta)
+        start_turn("broken", "r")
         assert :called == OpenTelemetry.with_context("broken", :turn, "r", fn -> :called end)
         assert 2 == OpenTelemetry.prune_stale_spans(context.handler, 0)
         assert 0 == OpenTelemetry.prune_stale_spans(context.handler, 0)
@@ -539,9 +522,7 @@ defmodule Lemieux.OpenTelemetryTest do
     log =
       ExUnit.CaptureLog.capture_log(fn ->
         :ok = attach(context, fail: [:detach_context])
-        meta = %{session_id: "broken", root_session_id: "broken", request_id: "r"}
-        Telemetry.start([:session, :prompt], meta)
-        Telemetry.start([:turn], meta)
+        start_turn("broken", "r")
 
         assert_raise RuntimeError, "host failure", fn ->
           OpenTelemetry.with_context("broken", :turn, "r", fn -> raise "host failure" end)
@@ -573,14 +554,8 @@ defmodule Lemieux.OpenTelemetryTest do
     Process.put({FakeAdapter, context.handler}, :host_agent)
     assert {context.handler, :host_agent} in OpenTelemetry.capture_contexts()
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: context.runtime,
-        provider: Scripted.new([Scripted.complete("done")]),
-        store: context.store,
-        model: "test:model",
-        tools: []
-      )
+    {session, _provider} =
+      SessionFixtures.start_compacting(context, [Scripted.complete("done")], subscriber: nil)
 
     assert {:ok, %{stop_reason: :stop}} = Testing.prompt(session, "after task exit")
     assert_receive {:otel, :start, turn, "lemieux turn", :internal, _attrs, :host_agent}
@@ -593,13 +568,8 @@ defmodule Lemieux.OpenTelemetryTest do
   test "drop_session closes only the named session's spans without affecting other sessions",
        context do
     :ok = attach(context)
-    meta_a = %{session_id: "sess-a", root_session_id: "sess-a", request_id: "req-a"}
-    meta_b = %{session_id: "sess-b", root_session_id: "sess-b", request_id: "req-b"}
-
-    Telemetry.start([:session, :prompt], meta_a)
-    Telemetry.start([:turn], meta_a)
-    Telemetry.start([:session, :prompt], meta_b)
-    Telemetry.start([:turn], meta_b)
+    start_turn("sess-a", "req-a")
+    start_turn("sess-b", "req-b")
 
     assert_receive {:otel, :start, prompt_a, "invoke_agent lemieux", _, _, nil}
     assert_receive {:otel, :start, turn_a, "lemieux turn", _, _, ^prompt_a}
@@ -621,13 +591,9 @@ defmodule Lemieux.OpenTelemetryTest do
     :ok = attach(context, agent_spans: :subagents, require_parent: true)
     Process.put({FakeAdapter, context.handler}, :host_doc)
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: context.runtime,
-        provider: Scripted.new([Scripted.complete("label text")]),
-        store: context.store,
-        model: "test:model",
-        tools: []
+    {session, _provider} =
+      SessionFixtures.start_compacting(context, [Scripted.complete("label text")],
+        subscriber: nil
       )
 
     assert {:ok, %{value: %{"text" => "label text"}}} =
@@ -670,6 +636,13 @@ defmodule Lemieux.OpenTelemetryTest do
     })
 
     assert_receive {:otel, :event, :host_prompt, "lemieux.provider.request", _attrs}
+  end
+
+  defp start_turn(session_id, request_id) do
+    meta = %{session_id: session_id, root_session_id: session_id, request_id: request_id}
+    Telemetry.start([:session, :prompt], meta)
+    Telemetry.start([:turn], meta)
+    meta
   end
 
   defp attach(context, options \\ []) do

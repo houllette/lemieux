@@ -6,7 +6,6 @@ defmodule Lemieux.DiagnosticTest do
   alias Lemieux.Entry
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.TUI.Events
   alias Lemieux.TUI.Renderer
   alias Lemieux.TUI.RichText
@@ -25,25 +24,14 @@ defmodule Lemieux.DiagnosticTest do
   @tag :tmp_dir
   @tag :capture_log
   test "recovered internal faults are durable, counted once, and reset on a new turn", ctx do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    script = [
+      Scripted.tool_call("bad", "broken", %{}),
+      Scripted.complete("Recovered"),
+      Scripted.complete("Clean")
+    ]
 
-    provider =
-      Scripted.new([
-        [{:tool_call, %{id: "bad", name: "broken", arguments: %{}}}, {:done, :tool_calls}],
-        Scripted.complete("Recovered"),
-        Scripted.complete("Clean")
-      ])
-
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: provider,
-        store: JSONL.new(ctx.tmp_dir),
-        model: "test:model",
-        tools: [Broken],
-        subscriber: self()
-      )
+    {session, _provider} =
+      SessionFixtures.start_session(SessionFixtures.runtime(ctx), script, tools: [Broken])
 
     id = SessionFixtures.begin_turn(session, "work")
 
@@ -83,8 +71,6 @@ defmodule Lemieux.DiagnosticTest do
 
   @tag :tmp_dir
   test "a child's duplicated fault is counted once, including on cancellation", ctx do
-    runtime = Module.concat(__MODULE__, "ChildRuntime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
     parent = self()
 
     work = fn _request ->
@@ -95,34 +81,21 @@ defmodule Lemieux.DiagnosticTest do
       end
     end
 
-    provider = Scripted.new([work, work])
-
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: provider,
-        store: JSONL.new(ctx.tmp_dir),
-        model: "test:model",
-        tools: [],
-        subscriber: self()
-      )
+    {session, _provider} =
+      SessionFixtures.start_compacting(SessionFixtures.runtime(ctx), [work, work])
 
     id = SessionFixtures.begin_turn(session, "work")
 
     assert_receive :working
 
     {:ok, _spawn} =
-      GenServer.call(session, {:append_subagent_entry, :subagent_spawn, %{"child_id" => "child"}})
+      Session.append_subagent_entry(session, :subagent_spawn, %{"child_id" => "child"})
 
     diagnostic = Diagnostic.new("tool", "Child fault", %{})
     entry = Entry.new(:error, %{"diagnostic" => diagnostic, "reason" => "Child fault"})
 
-    for _ <- 1..2,
-        do:
-          GenServer.cast(
-            session,
-            {:publish_subagent_event, {:subagent, [id, "child"], {:entry, entry}}}
-          )
+    event = {:subagent, [id, "child"], {:entry, entry}}
+    for _ <- 1..2, do: Session.publish_subagent_event(session, event)
 
     SessionFixtures.cancel_turn(session, id)
 
@@ -137,10 +110,7 @@ defmodule Lemieux.DiagnosticTest do
     :ok = Session.prompt(session, "A different turn")
     assert_receive :working
 
-    GenServer.cast(
-      session,
-      {:publish_subagent_event, {:subagent, [id, "child"], {:entry, entry}}}
-    )
+    Session.publish_subagent_event(session, event)
 
     SessionFixtures.cancel_turn(session, id)
 
