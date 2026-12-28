@@ -44,7 +44,7 @@ defmodule Lemieux.Learning.Refinement.Evidence do
          true <- get_in(harness, ["workflow", "evaluation", "sha256"]) == qualification["sha256"],
          true <- not verifier? or is_boolean(assessment["verified_success"]),
          {:ok, assessment} <-
-           terminal_assessment(observation, evidence, assessment, terminal_rule) do
+           terminal(observation, evidence, assessment, terminal_rule) do
       {:ok,
        %{
          "score" => assessment["score"],
@@ -80,17 +80,16 @@ defmodule Lemieux.Learning.Refinement.Evidence do
           assessment :: map(),
           terminal_rule :: :completed_task | :artifact_outcome
         ) :: {:ok, map()} | {:error, term()}
-  def terminal(observation, evidence, assessment, terminal_rule \\ :completed_task),
-    do: terminal_assessment(observation, evidence, assessment, terminal_rule)
+  def terminal(observation, evidence, assessment, terminal_rule \\ :completed_task)
 
-  defp terminal_assessment(
-         %{"status" => "completed", "provider_error" => nil},
-         _evidence,
-         assessment,
-         rule
-       )
-       when rule in [:completed_task, :artifact_outcome],
-       do: {:ok, assessment}
+  def terminal(
+        %{"status" => "completed", "provider_error" => nil},
+        _evidence,
+        assessment,
+        rule
+      )
+      when rule in [:completed_task, :artifact_outcome],
+      do: {:ok, assessment}
 
   # The profile's turn limit is an observed failure, just as in Discovery's
   # evaluator. Treating it as missing evidence prevented any proposal on hard
@@ -101,21 +100,21 @@ defmodule Lemieux.Learning.Refinement.Evidence do
   # stop after a correct patch must not erase that grade only for probes; stop
   # status remains recorded separately. Provider/cancellation/unknown stops
   # never receive this exception.
-  defp terminal_assessment(
-         %{
-           "status" => "failed",
-           "finish_reason" => ":max_turns",
-           "provider_error" => notice
-         },
-         %{
-           "outcome" => "stopped",
-           "stop_reason" => "max_turns",
-           "usage" => %{"state" => "complete"},
-           "completeness" => %{"usage" => "complete", "artifacts" => "complete"}
-         },
-         assessment,
-         rule
-       ) do
+  def terminal(
+        %{
+          "status" => "failed",
+          "finish_reason" => ":max_turns",
+          "provider_error" => notice
+        },
+        %{
+          "outcome" => "stopped",
+          "stop_reason" => "max_turns",
+          "usage" => %{"state" => "complete"},
+          "completeness" => %{"usage" => "complete", "artifacts" => "complete"}
+        },
+        assessment,
+        rule
+      ) do
     case {turn_limit_notice?(notice), rule} do
       {true, :artifact_outcome} ->
         {:ok, assessment}
@@ -133,7 +132,7 @@ defmodule Lemieux.Learning.Refinement.Evidence do
     end
   end
 
-  defp terminal_assessment(_observation, _evidence, _assessment, _rule),
+  def terminal(_observation, _evidence, _assessment, _rule),
     do: {:error, :incomplete_probe_evidence}
 
   # New Agent.Session observations separate harness_error from provider_error.

@@ -46,6 +46,15 @@ defmodule Lemieux.Contract do
     end
   end
 
+  @doc false
+  @spec decode(binary :: String.t(), invalid :: atom()) :: {:ok, map()} | {:error, atom()}
+  def decode(binary, invalid) do
+    case decode(binary) do
+      {:ok, _map} = result -> result
+      {:error, _reason} -> {:error, invalid}
+    end
+  end
+
   @doc "Checks a schema version without guessing how an unknown object works."
   @spec verify_version(map :: map(), key :: String.t(), expected :: pos_integer()) ::
           :ok | {:error, term()}

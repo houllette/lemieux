@@ -76,26 +76,26 @@ defmodule Lemieux.Learning.Experience.Bundle do
          :ok <- derived_sources(attrs["derived"]),
          :ok <- allowed_exposure(attrs),
          :ok <- artifact_descriptors(attrs["artifacts"], attrs["scope"]) do
-      base = %{
-        "schema_version" => @version,
-        "id" => attrs["id"],
-        "scope" => attrs["scope"],
-        "plan" => attrs["plan"],
-        "seeds" => attrs["seeds"],
-        "candidates" => attrs["candidates"],
-        "evaluations" => attrs["evaluations"],
-        "raw" => attrs["raw"],
-        "derived" => attrs["derived"],
-        "exposures" => attrs["exposures"],
-        "artifacts" => attrs["artifacts"],
-        "frontier" => Map.get(attrs, "frontier", %{}),
-        "extensions" => Map.get(attrs, "extensions", %{})
+      bundle = %__MODULE__{
+        sha256: "",
+        id: attrs["id"],
+        scope: attrs["scope"],
+        plan: attrs["plan"],
+        seeds: attrs["seeds"],
+        candidates: attrs["candidates"],
+        evaluations: attrs["evaluations"],
+        raw: attrs["raw"],
+        derived: attrs["derived"],
+        exposures: attrs["exposures"],
+        artifacts: attrs["artifacts"],
+        frontier: Map.get(attrs, "frontier", %{}),
+        extensions: Map.get(attrs, "extensions", %{})
       }
 
-      sha256 = Contract.digest(base)
+      sha256 = Contract.digest(to_map(bundle), ["sha256"])
 
       if Map.get(attrs, "sha256", sha256) == sha256 do
-        {:ok, from_verified_map(Map.put(base, "sha256", sha256))}
+        {:ok, %{bundle | sha256: sha256}}
       else
         {:error, :digest_mismatch}
       end
@@ -133,7 +133,6 @@ defmodule Lemieux.Learning.Experience.Bundle do
   @spec decode(json :: String.t()) :: {:ok, t()} | {:error, term()}
   def decode(json) when is_binary(json) do
     with {:ok, map} <- Contract.decode(json),
-         :ok <- Contract.verify_version(map, "schema_version", @version),
          :ok <- verify(map) do
       new(map)
     end
@@ -199,19 +198,18 @@ defmodule Lemieux.Learning.Experience.Bundle do
 
   defp find_forbidden(value) when is_map(value) do
     Enum.find_value(value, fn {key, item} ->
-      key_label = forbidden_label(key)
-      key_label || find_forbidden(item)
+      find_forbidden(key) || find_forbidden(item)
     end)
   end
 
   defp find_forbidden(value) when is_list(value), do: Enum.find_value(value, &find_forbidden/1)
-  defp find_forbidden(value) when is_binary(value), do: forbidden_label(value)
-  defp find_forbidden(_value), do: nil
 
-  defp forbidden_label(value) do
+  defp find_forbidden(value) when is_binary(value) do
     normalized = String.downcase(value)
     Enum.find(@forbidden_labels, &String.contains?(normalized, &1))
   end
+
+  defp find_forbidden(_value), do: nil
 
   defp artifact_descriptors(artifacts, scope) do
     Enum.reduce_while(artifacts, :ok, fn artifact, :ok ->
@@ -224,23 +222,5 @@ defmodule Lemieux.Learning.Experience.Bundle do
         _invalid -> {:halt, {:error, {:invalid_bundle_artifact, artifact["id"]}}}
       end
     end)
-  end
-
-  defp from_verified_map(map) do
-    %__MODULE__{
-      id: map["id"],
-      sha256: map["sha256"],
-      scope: map["scope"],
-      plan: map["plan"],
-      seeds: map["seeds"],
-      candidates: map["candidates"],
-      evaluations: map["evaluations"],
-      raw: map["raw"],
-      derived: map["derived"],
-      exposures: map["exposures"],
-      artifacts: map["artifacts"],
-      frontier: map["frontier"],
-      extensions: map["extensions"]
-    }
   end
 end

@@ -53,16 +53,11 @@ defmodule Lemieux.Learning.Experience.Lessons.File do
 
   @impl true
   def read(state, id) do
-    with {:ok, path} <- path(state, id, ".json"),
-         :ok <- not_pruned(state, id),
-         {:ok, bytes} <- read_bytes(path, @limit),
-         {:ok, lesson} <- Lesson.decode(bytes),
-         true <- lesson.id == id,
-         :ok <- scoped(state, lesson.scope) do
-      {:ok, lesson}
-    else
-      false -> {:error, :lesson_identity_mismatch}
+    case fetch(state, id, @limit) do
+      {:ok, {:retained, lesson}, _size} -> {:ok, lesson}
+      {:ok, {:pruned, _metadata}, _size} -> {:error, :pruned}
       {:error, :enoent} -> {:error, :not_found}
+      {:error, :source_bytes_limit} -> {:error, :lesson_too_large}
       error -> error
     end
   end

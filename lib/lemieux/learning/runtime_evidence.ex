@@ -76,14 +76,10 @@ defmodule Lemieux.Learning.RuntimeEvidence do
       Enum.find(evidence["artifacts"], &(&1["id"] == evidence["transcript"]["artifact_id"]))
 
     with true <- Enum.map(selected, & &1["id"]) == ids,
-         {:ok, reference} <- ArtifactReference.from_map(artifact),
-         {:ok, decoded} <- decode(selected) do
+         {:ok, reference} <- ArtifactReference.from_map(artifact) do
+      decoded = Enum.map(selected, &Entry.decode!(JSON.encode!(&1)))
       ArtifactReference.verify_bytes(reference, Enum.map_join(decoded, "\n", &Entry.encode!/1))
     end
-  end
-
-  defp decode(entries) do
-    {:ok, Enum.map(entries, &Entry.decode!(JSON.encode!(&1)))}
   end
 
   defp terminal_snapshot(entries, evidence, qualification) do

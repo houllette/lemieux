@@ -110,14 +110,14 @@ defmodule Lemieux.Learning.Controller.Provider do
     output = usage["output_tokens"] || usage[:output_tokens]
 
     tokens =
-      if is_integer(input) and input >= 0 and is_integer(output) and output >= 0,
-        do:
-          Enum.sum(
-            Enum.map(
-              ~w(input_tokens output_tokens cache_read_tokens cache_write_tokens),
-              &Usage.sum([usage])[&1]
-            )
-          )
+      if is_integer(input) and input >= 0 and is_integer(output) and output >= 0 do
+        totals = Usage.sum([usage])
+
+        Enum.sum_by(
+          ~w(input_tokens output_tokens cache_read_tokens cache_write_tokens),
+          &totals[&1]
+        )
+      end
 
     %{tokens: tokens, cost_usd: Usage.cost_usd(usage)}
   end

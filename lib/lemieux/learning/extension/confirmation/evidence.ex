@@ -4,6 +4,7 @@ defmodule Lemieux.Learning.Extension.Confirmation.Evidence do
   alias Lemieux.Contract
   alias Lemieux.Experiment.Decision
   alias Lemieux.Experiment.Plan
+  alias Lemieux.Learning.PairedEvidence
 
   @doc "Evaluates confirmation evidence from the task report against the registered policy."
   @spec evaluate(plan :: Plan.t(), policy :: map(), tasks :: [map()], report :: map()) ::
@@ -11,31 +12,19 @@ defmodule Lemieux.Learning.Extension.Confirmation.Evidence do
   def evaluate(plan, policy, tasks, report) do
     rows = report["results"] || []
 
-    expected =
-      for task <- tasks,
-          attempt <- 1..policy["repetitions"],
-          runtime <- ~w(control variant),
-          do: {task["id"], runtime, attempt}
-
-    actual = Enum.map(rows, &{&1["task_id"], &1["runtime"], &1["attempt"]})
-
-    with true <- Enum.sort(expected) == Enum.sort(actual),
+    with true <- PairedEvidence.complete?(tasks, rows, policy["repetitions"]),
          true <- get_in(report, ["execution", "aborted"]) == false,
          true <- Enum.all?(rows, &complete?/1),
          true <- Enum.all?(rows, &bound?(&1, plan)),
          {:ok, decision} <-
            Decision.evaluate(plan, %{
-             "holdout" => pairs(tasks, rows),
+             "holdout" => PairedEvidence.pairs(tasks, rows),
              "safety_failures" => safety_failures(rows),
-             "critical_regressions" => critical_regressions(tasks, rows)
+             "critical_regressions" => PairedEvidence.critical_regressions(tasks, rows)
            }) do
       resources = resources(rows, policy)
 
-      verdict =
-        if resources["passed"] or
-             decision.verdict in [:fail, :safety_failure, :critical_regression],
-           do: to_string(decision.verdict),
-           else: "inconclusive"
+      verdict = PairedEvidence.verdict(decision, resources)
 
       {:ok,
        %{"verdict" => verdict, "quality" => Contract.json(decision), "resources" => resources}}
@@ -55,24 +44,6 @@ defmodule Lemieux.Learning.Extension.Confirmation.Evidence do
     end)
   end
 
-  defp critical_regressions(tasks, rows) do
-    critical =
-      tasks
-      |> Enum.filter(&(get_in(&1, ["metadata", "critical"]) == true))
-      |> Enum.map(& &1["id"])
-
-    rows
-    |> Enum.filter(&(&1["task_id"] in critical))
-    |> Enum.group_by(&{&1["task_id"], &1["attempt"]})
-    |> Enum.flat_map(fn {{id, attempt}, pair} ->
-      values = Map.new(pair, &{&1["runtime"], &1["passed"]})
-
-      if values["control"] and not values["variant"],
-        do: [%{"case_id" => id, "attempt" => attempt}],
-        else: []
-    end)
-  end
-
   defp bound?(row, plan) do
     expected =
       if row["runtime"] == "variant", do: plan.variant["digest"], else: plan.control["digest"]
@@ -85,28 +56,6 @@ defmodule Lemieux.Learning.Extension.Confirmation.Evidence do
       is_number(row["wall_time_ms"]) and row["wall_time_ms"] >= 0 and
       is_boolean(row["passed"]) and is_map(row["grader"]) and
       get_in(row, ["grader", "timed_out"]) == false
-  end
-
-  # Repetitions and related cases contribute to one cluster mean, never to n.
-  defp pairs(tasks, rows) do
-    tasks
-    |> Enum.group_by(&get_in(&1, ["metadata", "cluster_id"]))
-    |> Enum.sort()
-    |> Enum.map(fn {_cluster, members} ->
-      ids = Enum.map(members, & &1["id"])
-      group = Enum.filter(rows, &(&1["task_id"] in ids))
-
-      Map.new(~w(control variant), &{&1, pass_rate(group, &1)})
-    end)
-  end
-
-  defp pass_rate(group, runtime) do
-    values =
-      group
-      |> Enum.filter(&(&1["runtime"] == runtime))
-      |> Enum.map(&if(&1["passed"], do: 1, else: 0))
-
-    Enum.sum(values) / length(values)
   end
 
   defp resources(rows, policy) do
@@ -144,8 +93,7 @@ defmodule Lemieux.Learning.Extension.Confirmation.Evidence do
   defp cost_ok?(nil, observed, policy),
     do: policy["unknown_cost"] == "allow" and observed <= policy["maximum_cost_usd"]
 
-  defp cost_ok?(cost, observed, policy),
-    do: cost <= policy["maximum_cost_usd"] and observed <= policy["maximum_cost_usd"]
+  defp cost_ok?(cost, _observed, policy), do: cost <= policy["maximum_cost_usd"]
 
   defp requests_ok?(requests, %{"usage_mode" => "quota"} = policy) do
     Enum.all?(

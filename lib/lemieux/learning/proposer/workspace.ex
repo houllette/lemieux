@@ -49,7 +49,7 @@ defmodule Lemieux.Learning.Proposer.Workspace do
           | {:error, term()}
   def proposal(%__MODULE__{proposal: proposal}) do
     with {:ok, manifest_bytes} <- read(Path.join(proposal, "manifest.json"), :no_manifest_written),
-         {:ok, manifest} <- decode(manifest_bytes, :invalid_manifest_json) do
+         {:ok, manifest} <- Contract.decode(manifest_bytes, :invalid_manifest_json) do
       read_outcome(proposal, manifest)
     else
       {:error, :no_manifest_written} -> missing_manifest(proposal)
@@ -70,8 +70,8 @@ defmodule Lemieux.Learning.Proposer.Workspace do
 
   defp read_outcome(proposal, manifest) do
     with {:ok, bytes} <- read(Path.join(proposal, "profile.json"), :no_profile_written),
-         {:ok, profile} <- decode(bytes, :invalid_profile_json) do
-      {:ok, %{profile: profile, manifest: manifest, bytes: canonical(profile)}}
+         {:ok, profile} <- Contract.decode(bytes, :invalid_profile_json) do
+      {:ok, %{profile: profile, manifest: manifest, bytes: Contract.encode!(profile)}}
     end
   end
 
@@ -284,15 +284,6 @@ defmodule Lemieux.Learning.Proposer.Workspace do
       {:error, reason} -> {:error, {:proposal_unreadable, reason}}
     end
   end
-
-  defp decode(bytes, invalid) do
-    case JSON.decode(bytes) do
-      {:ok, map} when is_map(map) -> {:ok, map}
-      _other -> {:error, invalid}
-    end
-  end
-
-  defp canonical(map), do: Contract.encode!(map)
 
   defp safe_name(id), do: String.replace(id, ~r/[^A-Za-z0-9._-]/, "_")
 

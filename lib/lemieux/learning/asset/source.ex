@@ -118,10 +118,7 @@ defmodule Lemieux.Learning.Asset.Source do
   defp package_version(document, context) do
     content = document["content"]
 
-    with true <- Enum.sort(Map.keys(document)) == Enum.sort(@fields),
-         true <- document["schema_version"] == 1 and document["runtime"] == runtime(),
-         :ok <- Contract.verify_digest(document, "sha256"),
-         {:ok, current} <- Asset.new(Map.take(content, @asset_fields), context),
+    with {:ok, current} <- rebuild(document, context),
          true <- Map.delete(current.content, "validator") == Map.delete(content, "validator"),
          true <-
            Map.delete(current.content["validator"], "code_sha256") ==
@@ -136,10 +133,7 @@ defmodule Lemieux.Learning.Asset.Source do
              project_id: current.project_id,
              content: content
            }),
-         true <- stored.digest == document["asset_sha256"],
-         id when is_binary(id) and byte_size(id) in 1..256 <- document["asset_id"],
-         timestamp when is_binary(timestamp) <- document["created_at"],
-         {:ok, _created_at, 0} <- DateTime.from_iso8601(timestamp) do
+         true <- stored.digest == document["asset_sha256"] do
       # Integrity verification does not activate this version. Coverage and a
       # fresh consumer may load different BEAM variants of the same validator;
       # activation still checks the exact stored validator through read/2.
@@ -212,6 +206,16 @@ defmodule Lemieux.Learning.Asset.Source do
   end
 
   defp version(document, context) do
+    with {:ok, version} <- rebuild(document, context),
+         true <-
+           version.content == document["content"] and version.digest == document["asset_sha256"] do
+      {:ok, version}
+    else
+      _invalid -> {:error, :invalid_asset_source}
+    end
+  end
+
+  defp rebuild(document, context) do
     with true <- Enum.sort(Map.keys(document)) == Enum.sort(@fields),
          true <- document["schema_version"] == 1 and document["runtime"] == runtime(),
          :ok <- Contract.verify_digest(document, "sha256"),
@@ -219,11 +223,8 @@ defmodule Lemieux.Learning.Asset.Source do
          timestamp when is_binary(timestamp) <- document["created_at"],
          {:ok, created_at, 0} <- DateTime.from_iso8601(timestamp),
          content when is_map(content) <- document["content"],
-         {:ok, version} <- Asset.new(Map.take(content, @asset_fields), context),
-         true <- version.content == content and version.digest == document["asset_sha256"] do
+         {:ok, version} <- Asset.new(Map.take(content, @asset_fields), context) do
       {:ok, %{version | id: id, created_at: created_at}}
-    else
-      _invalid -> {:error, :invalid_asset_source}
     end
   end
 

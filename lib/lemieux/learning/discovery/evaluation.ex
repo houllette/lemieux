@@ -107,35 +107,35 @@ defmodule Lemieux.Learning.Discovery.Evaluation do
          {:ok, artifacts} <- artifacts(attrs["artifacts"], plan.scope),
          true <- is_boolean(attrs["within_budget"]),
          true <- is_boolean(attrs["terminal"]),
-         {:ok, created_at} <- parse_time(Map.get(attrs, "created_at", now())) do
-      base = %{
-        "schema_version" => @version,
-        "id" => attrs["id"],
-        "created_at" => DateTime.to_iso8601(created_at),
-        "plan_id" => plan.id,
-        "plan_sha256" => plan.sha256,
-        "candidate_id" => candidate.id,
-        "candidate_content_sha256" => Candidate.content_sha256(candidate),
-        "scope" => plan.scope,
-        "case_id" => attrs["case_id"],
-        "split" => attrs["split"],
-        "objectives" => attrs["objectives"],
-        "safety" => attrs["safety"],
-        "completeness" => attrs["completeness"],
-        "usage" => attrs["usage"],
-        "cost" => attrs["cost"],
-        "latency" => attrs["latency"],
-        "artifacts" => Enum.map(artifacts, &ArtifactReference.to_map/1),
-        "within_budget" => attrs["within_budget"],
-        "terminal" => attrs["terminal"],
-        "observations" => attrs["observations"],
-        "extensions" => Map.get(attrs, "extensions", %{})
+         {:ok, created_at} <- Plan.created_at(attrs) do
+      evaluation = %__MODULE__{
+        sha256: "",
+        id: attrs["id"],
+        created_at: created_at,
+        plan_id: plan.id,
+        plan_sha256: plan.sha256,
+        candidate_id: candidate.id,
+        candidate_content_sha256: Candidate.content_sha256(candidate),
+        scope: plan.scope,
+        case_id: attrs["case_id"],
+        split: attrs["split"],
+        objectives: attrs["objectives"],
+        safety: attrs["safety"],
+        completeness: attrs["completeness"],
+        usage: attrs["usage"],
+        cost: attrs["cost"],
+        latency: attrs["latency"],
+        artifacts: artifacts,
+        within_budget: attrs["within_budget"],
+        terminal: attrs["terminal"],
+        observations: attrs["observations"],
+        extensions: Map.get(attrs, "extensions", %{})
       }
 
-      sha256 = Contract.digest(base)
+      sha256 = Contract.digest(to_map(evaluation), ["sha256"])
 
       if Map.get(attrs, "sha256", sha256) == sha256 do
-        {:ok, from_verified_map(Map.put(base, "sha256", sha256), artifacts, created_at)}
+        {:ok, %{evaluation | sha256: sha256}}
       else
         {:error, :digest_mismatch}
       end
@@ -193,9 +193,8 @@ defmodule Lemieux.Learning.Discovery.Evaluation do
     with {:ok, map} <- Contract.decode(json),
          :ok <- Contract.verify_version(map, "schema_version", @version),
          true <- identities_match?(map, plan, candidate),
-         :ok <- verify(map),
-         {:ok, evaluation} <- new(plan, candidate, map) do
-      {:ok, evaluation}
+         :ok <- Contract.verify_digest(map, "sha256") do
+      new(plan, candidate, map)
     else
       false -> {:error, :evaluation_identity_mismatch}
       {:error, reason} -> {:error, reason}
@@ -264,63 +263,22 @@ defmodule Lemieux.Learning.Discovery.Evaluation do
   end
 
   defp artifacts(value, scope) when is_list(value) do
-    Enum.reduce_while(value, {:ok, []}, fn map, {:ok, built} ->
+    Lemieux.Result.traverse(value, fn map ->
       case ArtifactReference.from_map(map) do
         {:ok, %ArtifactReference{scope: ^scope} = reference} ->
-          {:cont, {:ok, [reference | built]}}
+          {:ok, reference}
 
         {:ok, _reference} ->
-          {:halt, {:error, :evaluation_artifact_scope_mismatch}}
+          {:error, :evaluation_artifact_scope_mismatch}
 
         {:error, reason} ->
-          {:halt, {:error, {:invalid_evaluation_artifact, reason}}}
+          {:error, {:invalid_evaluation_artifact, reason}}
       end
     end)
-    |> case do
-      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
-      error -> error
-    end
   end
 
   defp artifacts(_value, _scope), do: {:error, :invalid_evaluation_artifacts}
 
   defp nonempty(value, _field) when is_binary(value) and value != "", do: :ok
   defp nonempty(_value, field), do: {:error, {:invalid_evaluation_field, field}}
-
-  defp parse_time(value) when is_binary(value) do
-    case DateTime.from_iso8601(value) do
-      {:ok, time, 0} -> {:ok, time}
-      _invalid -> {:error, :invalid_created_at}
-    end
-  end
-
-  defp parse_time(_value), do: {:error, :invalid_created_at}
-
-  defp now, do: DateTime.to_iso8601(DateTime.utc_now())
-
-  defp from_verified_map(map, artifacts, created_at) do
-    %__MODULE__{
-      id: map["id"],
-      sha256: map["sha256"],
-      created_at: created_at,
-      plan_id: map["plan_id"],
-      plan_sha256: map["plan_sha256"],
-      candidate_id: map["candidate_id"],
-      candidate_content_sha256: map["candidate_content_sha256"],
-      scope: map["scope"],
-      case_id: map["case_id"],
-      split: map["split"],
-      objectives: map["objectives"],
-      safety: map["safety"],
-      completeness: map["completeness"],
-      usage: map["usage"],
-      cost: map["cost"],
-      latency: map["latency"],
-      artifacts: artifacts,
-      within_budget: map["within_budget"],
-      terminal: map["terminal"],
-      observations: map["observations"],
-      extensions: map["extensions"]
-    }
-  end
 end

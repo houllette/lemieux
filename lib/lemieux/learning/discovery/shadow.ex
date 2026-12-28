@@ -211,21 +211,12 @@ defmodule Lemieux.Learning.Discovery.Shadow do
     do: finish(plan, state, acc, context)
 
   defp step({:expand, parent}, plan, state, acc, proposer, evaluator, context) do
-    if length(acc.candidates) >= plan.budget["maximum_candidates"] do
-      finish(plan, state, acc, context)
-    else
-      expand(parent, plan, state, acc, proposer, evaluator, context)
-    end
+    expand(parent, plan, state, acc, proposer, evaluator, context)
   end
 
   defp step({:evaluate, candidate_id, case_ids}, plan, state, acc, proposer, evaluator, context) do
-    case Enum.find(acc.candidates, &(&1.id == candidate_id)) do
-      nil ->
-        fail(state, "selection_unknown_candidate")
-
-      candidate ->
-        evaluate_candidate(candidate, case_ids, plan, state, acc, proposer, evaluator, context)
-    end
+    %Candidate{} = candidate = Enum.find(acc.candidates, &(&1.id == candidate_id))
+    evaluate_candidate(candidate, case_ids, plan, state, acc, proposer, evaluator, context)
   end
 
   defp expand(parent, plan, state, acc, proposer, evaluator, context) do
@@ -471,15 +462,11 @@ defmodule Lemieux.Learning.Discovery.Shadow do
   # Legacy linear loop
 
   defp loop(plan, state, candidates, evaluations, proposer, evaluator, context) do
-    cond do
-      state.status == :budget_exhausted ->
-        finish_linear(plan, state, candidates, evaluations, context)
-
-      length(candidates) >= plan.budget["maximum_candidates"] ->
-        finish_linear(plan, state, candidates, evaluations, context)
-
-      true ->
-        propose(plan, state, candidates, evaluations, proposer, evaluator, context)
+    if state.status == :budget_exhausted or
+         length(candidates) >= plan.budget["maximum_candidates"] do
+      finish_linear(plan, state, candidates, evaluations, context)
+    else
+      propose(plan, state, candidates, evaluations, proposer, evaluator, context)
     end
   end
 

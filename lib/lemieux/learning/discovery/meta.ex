@@ -39,6 +39,7 @@ defmodule Lemieux.Learning.Discovery.Meta do
   alias Lemieux.Learning.Controller
   alias Lemieux.Learning.Discovery.Campaign
   alias Lemieux.Learning.Discovery.Candidate
+  alias Lemieux.Learning.Discovery.Config
   alias Lemieux.Learning.Discovery.Confirm
   alias Lemieux.Learning.Discovery.Evaluation
   alias Lemieux.Learning.Discovery.Plan
@@ -61,10 +62,6 @@ defmodule Lemieux.Learning.Discovery.Meta do
   # validation template is a sample of one; below these a difference is the
   # inner search's own noise, not the proposer edit.
   @minimum_effect %{"frontier_yield" => 0.1, "brier" => 0.05}
-  # A function, not an attribute: computing the digest at compile time would
-  # make this module recompile whenever the contract module changes.
-  defp trusted_local,
-    do: %{"id" => "trusted-local", "sha256" => Contract.sha256("trusted-local")}
 
   @typedoc """
   A trusted meta-campaign configuration. Required: `:id`, `:output_dir`,
@@ -84,11 +81,11 @@ defmodule Lemieux.Learning.Discovery.Meta do
   @doc "Freezes the outer plan whose seed is the inner proposer profile."
   @spec plan(config :: config()) :: {:ok, Plan.t(), binary()} | {:error, term()}
   def plan(config) when is_list(config) do
-    with {:ok, id} <- fetch(config, :id),
-         {:ok, seed} <- fetch(config, :seed_evolver_profile),
+    with {:ok, id} <- Config.required(config, :id),
+         {:ok, seed} <- Config.required(config, :seed_evolver_profile),
          :ok <- Profile.validate(seed),
-         {:ok, inner} <- fetch(config, :inner),
-         {:ok, budget} <- fetch(config, :budget),
+         {:ok, inner} <- Config.required(config, :inner),
+         {:ok, budget} <- Config.required(config, :budget),
          {:ok, dev, val} <- splits(inner, Keyword.get(config, :validation_inner, [])) do
       outer = Keyword.get(config, :evolver_profile, seed)
       seed_bytes = Contract.encode!(seed)
@@ -143,8 +140,8 @@ defmodule Lemieux.Learning.Discovery.Meta do
   @spec run(config :: config()) ::
           {:ok, Shadow.result()} | {:error, term()} | {:error, term(), State.t()}
   def run(config) when is_list(config) do
-    with {:ok, output_dir} <- fetch(config, :output_dir),
-         {:ok, provider} <- fetch(config, :provider),
+    with {:ok, output_dir} <- Config.required(config, :output_dir),
+         {:ok, provider} <- Config.required(config, :provider),
          :ok <- live_allowed(config, provider),
          {:ok, plan, seed_bytes} <- plan(config),
          :ok <- Campaign.preamble(output_dir, plan, seed_bytes) do
@@ -179,11 +176,11 @@ defmodule Lemieux.Learning.Discovery.Meta do
   @spec resume(config :: config()) ::
           {:ok, Shadow.result()} | {:error, term()} | {:error, term(), State.t()}
   def resume(config) when is_list(config) do
-    with {:ok, output_dir} <- fetch(config, :output_dir),
-         {:ok, provider} <- fetch(config, :provider),
+    with {:ok, output_dir} <- Config.required(config, :output_dir),
+         {:ok, provider} <- Config.required(config, :provider),
          :ok <- live_allowed(config, provider),
-         {:ok, seed} <- fetch(config, :seed_evolver_profile),
-         {:ok, inner} <- fetch(config, :inner),
+         {:ok, seed} <- Config.required(config, :seed_evolver_profile),
+         {:ok, inner} <- Config.required(config, :inner),
          {:ok, plan} <- Campaign.read_plan(output_dir),
          outer = Keyword.get(config, :evolver_profile, seed),
          :ok <- same_meta_campaign(plan, outer, inner),
@@ -203,7 +200,7 @@ defmodule Lemieux.Learning.Discovery.Meta do
       workspace_root: Path.join(output_dir, "proposals"),
       provider: Keyword.get(config, :proposer_provider, provider),
       evolver_profile: outer,
-      critic_profile: critic_profile(config, outer),
+      critic_profile: Config.critic_profile(config, outer),
       sessions_dir: Keyword.get(config, :sessions_dir, Path.join(output_dir, "sessions")),
       timeout_ms: Keyword.get(config, :timeout_ms, :timer.minutes(10)),
       experience: Keyword.get(config, :experience)
@@ -220,7 +217,7 @@ defmodule Lemieux.Learning.Discovery.Meta do
     shadow_opts =
       [
         mode: :shadow,
-        sandbox: trusted_local(),
+        sandbox: Config.trusted_local(),
         exposed_corpus: %{
           "id" => "inner-campaigns",
           "sha256" => Contract.sha256(inspect(Keyword.keys(Keyword.fetch!(config, :inner))))
@@ -266,7 +263,7 @@ defmodule Lemieux.Learning.Discovery.Meta do
     digest = Candidate.content_sha256(candidate)
 
     with {:ok, bytes} <- artifact(context.artifacts, digest),
-         {:ok, evolver} <- decode(bytes) do
+         {:ok, evolver} <- Config.decode_profile(bytes) do
       inner = Keyword.fetch!(config, :inner)
       initial = {:ok, %{evaluations: [], artifacts: %{}, incomplete: []}}
 
@@ -305,9 +302,7 @@ defmodule Lemieux.Learning.Discovery.Meta do
     end
   end
 
-  # One inner campaign configuration for either lane: the template plus what
-  # the meta level decides — identity, archive location, the proposer profile
-  # under test, the provider, and whether live calls are allowed.
+  # Search and confirmation share the same template overrides.
   defp inner_config(template, id, dir, evolver, sessions_dir, config: config, provider: provider) do
     Keyword.merge(template,
       id: id,
@@ -478,13 +473,13 @@ defmodule Lemieux.Learning.Discovery.Meta do
           {:ok, map()} | {:error, term()}
   def confirm(config, candidate_id, opts \\ [])
       when is_list(config) and is_binary(candidate_id) and is_list(opts) do
-    with {:ok, output_dir} <- fetch(config, :output_dir),
-         {:ok, provider} <- fetch(config, :provider),
+    with {:ok, output_dir} <- Config.required(config, :output_dir),
+         {:ok, provider} <- Config.required(config, :provider),
          :ok <- live_allowed(config, provider),
          {:ok, arms} <- Confirm.arms(output_dir, candidate_id),
          :ok <- distinct_arms(arms),
-         {:ok, variant} <- decode(arms.variant_bytes),
-         {:ok, control} <- decode(arms.control_bytes),
+         {:ok, variant} <- Config.decode_profile(arms.variant_bytes),
+         {:ok, control} <- Config.decode_profile(arms.control_bytes),
          {:ok, templates} <- validation_templates(config, arms.plan),
          {:ok, dir} <- Confirm.claim_directory(output_dir, candidate_id, opts) do
       lane = %{
@@ -781,32 +776,10 @@ defmodule Lemieux.Learning.Discovery.Meta do
 
   defp splits(_inner, _validation), do: {:error, :invalid_inner_campaigns}
 
-  defp critic_profile(config, evolver) do
-    case Keyword.get(config, :critic_profile, :default) do
-      false ->
-        nil
-
-      %{} = profile ->
-        profile
-
-      :default ->
-        Proposer.critic_profile(evolver["model"],
-          quota: evolver["options"]["usage_mode"] == "quota"
-        )
-    end
-  end
-
   defp artifact(artifacts, digest) do
     case Map.fetch(artifacts, digest) do
       {:ok, bytes} -> {:ok, bytes}
       :error -> {:error, {:candidate_content_missing, digest}}
-    end
-  end
-
-  defp decode(bytes) do
-    case JSON.decode(bytes) do
-      {:ok, map} when is_map(map) -> {:ok, map}
-      _invalid -> {:error, :candidate_content_not_json}
     end
   end
 
@@ -822,11 +795,4 @@ defmodule Lemieux.Learning.Discovery.Meta do
   defp resolve(provider), do: provider
 
   defp safe(id), do: String.replace(id, ~r/[^A-Za-z0-9._-]/, "_")
-
-  defp fetch(config, key) do
-    case Keyword.fetch(config, key) do
-      {:ok, value} when not is_nil(value) -> {:ok, value}
-      _missing -> {:error, {key, :required}}
-    end
-  end
 end

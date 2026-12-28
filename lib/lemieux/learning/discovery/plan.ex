@@ -88,30 +88,30 @@ defmodule Lemieux.Learning.Discovery.Plan do
          :ok <- constraints(attrs["hard_constraints"]),
          :ok <- immutable_config(attrs["interface_validator"], "interface_validator"),
          :ok <- budget(attrs["budget"]),
-         {:ok, created_at} <- parse_time(Map.get(attrs, "created_at", now())) do
-      base = %{
-        "schema_version" => @version,
-        "id" => attrs["id"],
-        "created_at" => DateTime.to_iso8601(created_at),
-        "scope" => attrs["scope"],
-        "target_interface" => attrs["target_interface"],
-        "mutation_surface" => attrs["mutation_surface"],
-        "seeds" => attrs["seeds"],
-        "proposer" => attrs["proposer"],
-        "base_model" => attrs["base_model"],
-        "development_case_ids" => normalize_ids(attrs["development_case_ids"]),
-        "validation_case_ids" => normalize_ids(attrs["validation_case_ids"]),
-        "objectives" => attrs["objectives"],
-        "hard_constraints" => attrs["hard_constraints"],
-        "interface_validator" => attrs["interface_validator"],
-        "budget" => attrs["budget"],
-        "extensions" => Map.get(attrs, "extensions", %{})
+         {:ok, created_at} <- created_at(attrs) do
+      plan = %__MODULE__{
+        sha256: "",
+        id: attrs["id"],
+        created_at: created_at,
+        scope: attrs["scope"],
+        target_interface: attrs["target_interface"],
+        mutation_surface: attrs["mutation_surface"],
+        seeds: attrs["seeds"],
+        proposer: attrs["proposer"],
+        base_model: attrs["base_model"],
+        development_case_ids: normalize_ids(attrs["development_case_ids"]),
+        validation_case_ids: normalize_ids(attrs["validation_case_ids"]),
+        objectives: attrs["objectives"],
+        hard_constraints: attrs["hard_constraints"],
+        interface_validator: attrs["interface_validator"],
+        budget: attrs["budget"],
+        extensions: Map.get(attrs, "extensions", %{})
       }
 
-      sha256 = Contract.digest(base)
+      sha256 = Contract.digest(to_map(plan), ["sha256"])
 
       if Map.get(attrs, "sha256", sha256) == sha256 do
-        {:ok, from_verified_map(Map.put(base, "sha256", sha256), created_at)}
+        {:ok, %{plan | sha256: sha256}}
       else
         {:error, :digest_mismatch}
       end
@@ -152,7 +152,6 @@ defmodule Lemieux.Learning.Discovery.Plan do
   @spec decode(json :: String.t()) :: {:ok, t()} | {:error, term()}
   def decode(json) when is_binary(json) do
     with {:ok, map} <- Contract.decode(json),
-         :ok <- Contract.verify_version(map, "schema_version", @version),
          :ok <- verify(map) do
       new(map)
     end
@@ -276,33 +275,15 @@ defmodule Lemieux.Learning.Discovery.Plan do
   defp positive_integer?(value), do: is_integer(value) and value > 0
   defp nonnegative_number?(value), do: is_number(value) and value >= 0
 
-  defp parse_time(value) when is_binary(value) do
+  @doc false
+  @spec created_at(attrs :: map()) :: {:ok, DateTime.t()} | {:error, :invalid_created_at}
+  def created_at(%{"created_at" => value}) when is_binary(value) do
     case DateTime.from_iso8601(value) do
       {:ok, time, 0} -> {:ok, time}
       _invalid -> {:error, :invalid_created_at}
     end
   end
 
-  defp now, do: DateTime.to_iso8601(DateTime.utc_now())
-
-  defp from_verified_map(map, created_at) do
-    %__MODULE__{
-      id: map["id"],
-      sha256: map["sha256"],
-      created_at: created_at,
-      scope: map["scope"],
-      target_interface: map["target_interface"],
-      mutation_surface: map["mutation_surface"],
-      seeds: map["seeds"],
-      proposer: map["proposer"],
-      base_model: map["base_model"],
-      development_case_ids: map["development_case_ids"],
-      validation_case_ids: map["validation_case_ids"],
-      objectives: map["objectives"],
-      hard_constraints: map["hard_constraints"],
-      interface_validator: map["interface_validator"],
-      budget: map["budget"],
-      extensions: map["extensions"]
-    }
-  end
+  def created_at(%{"created_at" => _invalid}), do: {:error, :invalid_created_at}
+  def created_at(_attrs), do: {:ok, DateTime.utc_now()}
 end

@@ -357,12 +357,8 @@ defmodule Lemieux.Learning.Controller do
 
   defp restore(state, recorded) do
     with :ok <- Checkpoint.verify(recorded, state.job_id, state.max_records),
-         true <- recorded["schema_version"] in [1, 2],
-         true <- recorded["schema_version"] == 1 or state.cost_mode == :quota,
-         true <- recorded["job_id"] == state.job_id,
-         records when is_map(records) <- recorded["records"],
-         true <- map_size(records) <= state.max_records + 1 do
-      records = Map.new(records, fn {id, record} -> {id, interrupted(record)} end)
+         true <- recorded["schema_version"] == 1 or state.cost_mode == :quota do
+      records = Map.new(recorded["records"], fn {id, record} -> {id, interrupted(record)} end)
 
       {:ok,
        %{

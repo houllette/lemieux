@@ -276,8 +276,8 @@ defmodule Lemieux.Learning.Experience.Retrieval do
   defp rank(records, scope, binding, terms, now) do
     superseded = Enum.flat_map(records, fn {_id, record} -> supersedes(record) end)
 
-    Enum.reduce_while(Enum.sort(records), {:ok, [], []}, fn {id, record},
-                                                            {:ok, ranked, decisions} ->
+    # The scan prepends records in inventory order. Prepending decisions restores that order.
+    Enum.reduce_while(records, {:ok, [], []}, fn {id, record}, {:ok, ranked, decisions} ->
       case qualify(record, scope, binding, terms, now, id in superseded) do
         {:ok, lesson, score, matches} ->
           row = %{lesson: lesson, score: score, matches: length(matches)}
@@ -309,8 +309,7 @@ defmodule Lemieux.Learning.Experience.Retrieval do
          now,
          superseded
        ) do
-    with :ok <- Lesson.verify(lesson),
-         false <- superseded,
+    with false <- superseded,
          :ok <- Lesson.applicable(lesson, binding, now) do
       cues = words(Enum.join(lesson.applicability, " "))
       matches = Enum.filter(terms, &(&1 in cues))
@@ -330,9 +329,6 @@ defmodule Lemieux.Learning.Experience.Retrieval do
 
       {:error, reason} when reason in [:expired, :not_yet_created] ->
         {:exclude, Atom.to_string(reason)}
-
-      error ->
-        error
     end
   end
 
@@ -394,8 +390,6 @@ defmodule Lemieux.Learning.Experience.Retrieval do
   defp rank_decision(row, _chosen), do: row
 
   defp receipt(library, query, binding, limits, scan, chosen, decisions, files) do
-    decisions = Enum.sort_by(decisions, & &1["id"])
-
     %{
       "schema_version" => 1,
       "library_sha256" => library["sha256"],
@@ -420,17 +414,8 @@ defmodule Lemieux.Learning.Experience.Retrieval do
   defp expose(%{lessons: []}, _binding, _consumer, _commit), do: {:ok, nil}
 
   defp expose(selection, binding, consumer, commit) do
-    attrs =
-      consumer
-      |> Map.take(~w(id consumer_role consumer_id lineage_id model experiment_id at))
-      |> Map.merge(%{
-        "context_digest" =>
-          Contract.digest(%{"binding" => binding, "retrieval" => selection.receipt["sha256"]}),
-        "direct_case_ids" => [],
-        "derived_artifact_ids" => Enum.map(selection.lessons, & &1.id),
-        "source_case_ids" =>
-          selection.lessons |> Enum.flat_map(& &1.source_case_ids) |> Enum.uniq() |> Enum.sort()
-      })
+    context = %{"binding" => binding, "retrieval" => selection.receipt["sha256"]}
+    attrs = Lessons.exposure_attrs(selection.lessons, context, consumer)
 
     with true <- is_binary(consumer["id"]) and is_binary(consumer["at"]),
          {:ok, exposure} <- Exposure.new(attrs),

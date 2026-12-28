@@ -39,6 +39,17 @@ defmodule Lemieux.Learning.DiscoveryTest do
              plan_attrs() |> Map.put("holdout_case_ids", ["secret"]) |> Plan.new()
   end
 
+  test "plans reject invalid creation times and preserve UTC precision" do
+    for invalid <- [nil, 42, "invalid", "2026-09-01T00:00:00+01:00"] do
+      assert {:error, :invalid_created_at} =
+               Plan.new(Map.put(plan_attrs(), "created_at", invalid))
+    end
+
+    timestamp = "2026-09-01T00:00:00.012Z"
+    assert {:ok, plan} = Plan.new(Map.put(plan_attrs(), "created_at", timestamp))
+    assert Plan.to_map(plan)["created_at"] == timestamp
+  end
+
   test "candidate lineage resolves immutable parent content and rejects cycles and mismatches" do
     plan = plan()
     first = candidate(plan, "first", "first bytes", parents: [seed_parent(plan)])

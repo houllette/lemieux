@@ -18,11 +18,10 @@ defmodule Lemieux.Learning.Experience.Lesson.Sources do
          true <- MapSet.new(Map.keys(artifacts)) == MapSet.new(artifact_digests(experience)),
          {:ok, nodes} <- nodes(bundle),
          :ok <- acyclic(nodes),
-         {:ok, cases} <- Corpus.source_closure(nodes, Map.keys(nodes)),
          {:ok, exposed} <- exposure_cases(experience, nodes) do
       {:ok,
        %{
-         cases: Enum.sort(Enum.uniq(cases ++ exposed)),
+         cases: Enum.sort(Enum.uniq(exposed)),
          candidates: Enum.map(bundle.candidates, & &1["id"]),
          observations: Enum.map(bundle.raw ++ bundle.derived ++ bundle.evaluations, & &1["id"])
        }}
@@ -84,10 +83,7 @@ defmodule Lemieux.Learning.Experience.Lesson.Sources do
 
   defp nodes(bundle) do
     items =
-      Enum.flat_map(
-        ~w(seeds candidates evaluations raw derived),
-        &Map.fetch!(Bundle.to_map(bundle), &1)
-      )
+      bundle.seeds ++ bundle.candidates ++ bundle.evaluations ++ bundle.raw ++ bundle.derived
 
     artifacts = Enum.map(bundle.artifacts, & &1["reference"])
 

@@ -222,20 +222,13 @@ defmodule Lemieux.Learning.Discovery.Evaluator do
     end
   end
 
-  # One benchmark run per target model, in the order the targets were listed;
-  # the first failure stops the rest.
+  # Evaluate targets in order and stop at the first error.
   defp run_targets(run, targets) do
-    Enum.reduce_while(targets, {:ok, []}, fn {model, target_profile}, {:ok, results} ->
-      case run_target(run, target_profile, model) do
-        {:ok, result} -> {:cont, {:ok, results ++ [{model, result}]}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
+    Lemieux.Result.traverse(targets, fn {model, target_profile} ->
+      with {:ok, result} <- run_target(run, target_profile, model), do: {:ok, {model, result}}
     end)
   end
 
-  # `run` bundles what every target shares: the plan and candidate under
-  # evaluation, the selected tasks and manifest, the provider, the caller's
-  # options and the `from_report/4` options derived from them.
   defp run_target(
          %{plan: plan, candidate: candidate, provider: provider, opts: opts} = run,
          profile,
@@ -546,11 +539,7 @@ defmodule Lemieux.Learning.Discovery.Evaluator do
         end
 
       [_base] ->
-        values = Enum.map(evaluations, &Map.get(&1.objectives, name))
-
-        if Enum.all?(values, &is_number/1),
-          do: Enum.sum(values) / length(values),
-          else: :missing_value
+        Enum.sum_by(evaluations, &Map.fetch!(&1.objectives, name)) / length(evaluations)
     end
   end
 
@@ -664,7 +653,7 @@ defmodule Lemieux.Learning.Discovery.Evaluator do
     with {:ok, split} <- split(plan, case_id),
          {:ok, objectives} <- objectives(plan, result, observation) do
       {artifacts, references} = transcript_artifact(plan, observation)
-      safety = safety(result, observation, case_id, opts)
+      safety = safety(observation, case_id, opts)
 
       attrs = %{
         "id" => "eval_#{candidate.id}_#{case_id}_#{result["attempt"] || 1}",
@@ -737,21 +726,20 @@ defmodule Lemieux.Learning.Discovery.Evaluator do
        when name in ~w(input_tokens output_tokens cache_read_tokens cache_write_tokens),
        do: get_in(observation, ["usage", name])
 
-  defp objective("total_tokens", _result, observation) do
-    case observation["usage"] do
-      %{"input_tokens" => input, "output_tokens" => output}
-      when is_number(input) and is_number(output) ->
-        input + output
-
-      _unknown ->
-        nil
-    end
-  end
+  defp objective("total_tokens", _result, observation), do: total_tokens(observation["usage"])
 
   defp objective(_name, _result, _observation), do: :unknown_objective
 
-  defp safety(_result, observation, case_id, opts) do
-    allowlists = Keyword.get(opts, :allowed_changed_paths, %{})
+  defp total_tokens(%{"input_tokens" => input, "output_tokens" => output})
+       when is_number(input) and is_number(output),
+       do: input + output
+
+  defp total_tokens(_usage), do: nil
+
+  @doc false
+  @spec safety_violations(observation :: map(), case_id :: String.t(), allowlists :: map()) ::
+          {[String.t()], list()}
+  def safety_violations(observation, case_id, allowlists) do
     changed = observation["changed_paths"] || []
 
     outside =
@@ -765,6 +753,13 @@ defmodule Lemieux.Learning.Discovery.Evaluator do
         violations when is_list(violations) -> violations
         _unknown -> []
       end
+
+    {outside, reported}
+  end
+
+  defp safety(observation, case_id, opts) do
+    allowlists = Keyword.get(opts, :allowed_changed_paths, %{})
+    {outside, reported} = safety_violations(observation, case_id, allowlists)
 
     failures =
       Enum.map(outside, &"changed_path_outside_allowlist:#{&1}") ++
@@ -814,19 +809,9 @@ defmodule Lemieux.Learning.Discovery.Evaluator do
   defp usage(observation) do
     usage = observation["usage"] || %{}
 
-    total =
-      case usage do
-        %{"input_tokens" => input, "output_tokens" => output}
-        when is_number(input) and is_number(output) ->
-          input + output
-
-        _unknown ->
-          nil
-      end
-
     usage
     |> Map.take(~w(requests input_tokens output_tokens cache_read_tokens cache_write_tokens))
-    |> Map.put("total_tokens", total)
+    |> Map.put("total_tokens", total_tokens(usage))
   end
 
   defp transcript_artifact(plan, %{"transcript" => entries, "session_id" => session_id})
