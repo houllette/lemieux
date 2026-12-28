@@ -116,16 +116,7 @@ if Code.ensure_loaded?(Ascii.Diagram) do
     end
 
     defp convert(value) when is_list(value) do
-      Enum.reduce_while(value, {:ok, []}, fn item, {:ok, acc} ->
-        case convert(item) do
-          {:ok, converted} -> {:cont, {:ok, [converted | acc]}}
-          error -> {:halt, error}
-        end
-      end)
-      |> then(fn
-        {:ok, values} -> {:ok, Enum.reverse(values)}
-        error -> error
-      end)
+      Lemieux.Result.traverse(value, &convert/1)
     end
 
     defp convert(value), do: {:ok, value}

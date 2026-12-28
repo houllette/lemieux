@@ -67,16 +67,7 @@ defmodule Lemieux.Extensions.Permissions.Rule do
   @doc "Parses a list of rule strings, failing on the first invalid one."
   @spec parse_all(sources :: [String.t()]) :: {:ok, [t()]} | {:error, String.t()}
   def parse_all(sources) when is_list(sources) do
-    Enum.reduce_while(sources, {:ok, []}, fn source, {:ok, rules} ->
-      case parse(source) do
-        {:ok, rule} -> {:cont, {:ok, [rule | rules]}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
-    |> case do
-      {:ok, rules} -> {:ok, Enum.reverse(rules)}
-      error -> error
-    end
+    Lemieux.Result.traverse(sources, &parse/1)
   end
 
   def parse_all(other), do: {:error, "permission rules must be a list, got: #{inspect(other)}"}

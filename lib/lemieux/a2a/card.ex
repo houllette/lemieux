@@ -168,17 +168,7 @@ defmodule Lemieux.A2A.Card do
   def from_json(_json), do: {:error, "the peer sent something that is not an agent card"}
 
   defp interfaces(interfaces) when is_list(interfaces) do
-    interfaces
-    |> Enum.reduce_while({:ok, []}, fn interface, {:ok, parsed} ->
-      case interface(interface) do
-        {:ok, value} -> {:cont, {:ok, [value | parsed]}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
-    |> case do
-      {:ok, parsed} -> {:ok, Enum.reverse(parsed)}
-      {:error, reason} -> {:error, reason}
-    end
+    Lemieux.Result.traverse(interfaces, &interface/1)
   end
 
   defp interfaces(_interfaces),

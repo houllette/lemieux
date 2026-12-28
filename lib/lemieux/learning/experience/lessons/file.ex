@@ -70,7 +70,7 @@ defmodule Lemieux.Learning.Experience.Lessons.File do
   @impl true
   def history(state) do
     with {:ok, ids} <- inventory(state) do
-      Enum.reduce_while(ids, {:ok, []}, &collect_summary(state, &1, &2))
+      Lemieux.Result.traverse(ids, &summary(state, &1))
     end
   end
 
@@ -123,13 +123,6 @@ defmodule Lemieux.Learning.Experience.Lessons.File do
     do: {:error, :source_bytes_limit}
 
   defp fetch_tombstone(error, _state, _id, _max_bytes), do: error
-
-  defp collect_summary(state, id, {:ok, summaries}) do
-    case summary(state, id) do
-      {:ok, summary} -> {:cont, {:ok, summaries ++ [summary]}}
-      error -> {:halt, error}
-    end
-  end
 
   @impl true
   def prune(state, id, reason, %DateTime{} = at) do

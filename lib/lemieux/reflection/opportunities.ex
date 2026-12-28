@@ -201,12 +201,7 @@ defmodule Lemieux.Reflection.Opportunities do
   end
 
   defp append_opportunities(opportunities, provenance, store, model, opts) do
-    Enum.reduce_while(opportunities, {:ok, []}, fn opportunity, {:ok, ids} ->
-      case record_one(opportunity, provenance, store, model, opts) do
-        {:ok, id} -> {:cont, {:ok, ids ++ [id]}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
+    Lemieux.Result.traverse(opportunities, &record_one(&1, provenance, store, model, opts))
   end
 
   defp source_entries(opts) do

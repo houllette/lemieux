@@ -213,17 +213,12 @@ if Code.ensure_loaded?(Tribunal.Assertions) do
     defp verdict(judge, {:error, reason}), do: {:error, {:judge_error, judge, reason}}
 
     defp judge_names(names) when is_list(names) do
-      names
-      |> Enum.reduce_while({:ok, []}, fn name, {:ok, judges} ->
+      Lemieux.Result.traverse(names, fn name ->
         case Map.fetch(@judge_names, name) do
-          {:ok, judge} -> {:cont, {:ok, [judge | judges]}}
-          :error -> {:halt, {:error, {:unknown_judge, name}}}
+          {:ok, value} -> {:ok, value}
+          :error -> {:error, {:unknown_judge, name}}
         end
       end)
-      |> case do
-        {:ok, judges} -> {:ok, Enum.reverse(judges)}
-        error -> error
-      end
     end
 
     defp judge_names(_names), do: {:error, :invalid_judges}

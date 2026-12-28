@@ -498,14 +498,9 @@ defmodule Lemieux.CLI.Learning.AssetSearch do
   defp matched_trigger?(_attrs, _opts), do: true
 
   defp candidates(reviewed, opts) do
-    Enum.reduce_while(reviewed, {:ok, []}, fn item, {:ok, results} ->
-      case probes([item], opts) do
-        {:ok, evaluations} ->
-          {:cont, {:ok, results ++ [candidate_result(item, evaluations, opts)]}}
-
-        error ->
-          {:halt, error}
-      end
+    Lemieux.Result.traverse(reviewed, fn item ->
+      with {:ok, evaluations} <- probes([item], opts),
+           do: {:ok, candidate_result(item, evaluations, opts)}
     end)
   end
 

@@ -679,12 +679,7 @@ defmodule Lemieux.CLI.Learning.Loop do
   end
 
   defp source_lessons(store, ids) do
-    Enum.reduce_while(ids, {:ok, []}, fn id, {:ok, sources} ->
-      case Lessons.read(store, id) do
-        {:ok, lesson} -> {:cont, {:ok, sources ++ [lesson]}}
-        error -> {:halt, error}
-      end
-    end)
+    Lemieux.Result.traverse(ids, &Lessons.read(store, &1))
   end
 
   # The live catalog includes host transformations and MCP tools, before

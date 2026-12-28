@@ -432,17 +432,7 @@ defmodule Lemieux.MCP do
   end
 
   def expand(value, opts) when is_list(value) do
-    value
-    |> Enum.reduce_while({:ok, []}, fn item, {:ok, acc} ->
-      case expand(item, opts) do
-        {:ok, expanded} -> {:cont, {:ok, [expanded | acc]}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
-    |> case do
-      {:ok, expanded} -> {:ok, Enum.reverse(expanded)}
-      {:error, reason} -> {:error, reason}
-    end
+    Lemieux.Result.traverse(value, &expand(&1, opts))
   end
 
   def expand(value, opts) when is_map(value) do

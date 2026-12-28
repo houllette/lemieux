@@ -54,17 +54,8 @@ defmodule Lemieux.Benchmark.Manifest do
   def from_map(_map, _base_dir), do: {:error, :invalid_manifest}
 
   defp build_tasks(tasks, base_dir) do
-    tasks
-    |> Enum.reduce_while({:ok, []}, fn task, {:ok, built} ->
-      case Task.from_map(task, base_dir) do
-        {:ok, task} -> {:cont, {:ok, [task | built]}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
-    |> case do
-      {:ok, built} -> unique_ids(Enum.reverse(built))
-      error -> error
-    end
+    with {:ok, built} <- Lemieux.Result.traverse(tasks, &Task.from_map(&1, base_dir)),
+         do: unique_ids(built)
   end
 
   defp unique_ids(tasks) do

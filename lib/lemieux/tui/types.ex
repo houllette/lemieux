@@ -297,6 +297,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
             mcp_ready?: boolean(),
             mcp_announced?: boolean(),
             plan: [map()] | nil,
+            plan_revision: non_neg_integer(),
             plan_collapsed?: boolean(),
             plan_progress: {:model_art, term(), String.t()} | nil,
             requests: non_neg_integer(),

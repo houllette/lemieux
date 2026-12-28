@@ -19,6 +19,8 @@ defmodule Lemieux.Session.State.Compaction do
   # `retry_at` is the request count before which the threshold is not tried.
   # `verify_room?` is set by an automatic compaction and settled by the
   # request built after it, which says whether the summary made any room.
+  # Only one compaction can retry an overflow per prompt. A tail that still
+  # exceeds the window must not start an unbounded series of paid requests.
   defstruct strategy: nil,
             auto_compaction?: true,
             compact_at: nil,
@@ -280,10 +282,12 @@ defmodule Lemieux.Session.State do
     first_delta_emitted?: false,
     task: nil,
     pending_dispatch: nil,
+    # A blocking lifecycle hook runs in a task so the session can still answer calls.
     hook_task: nil,
     stop_hook_active: false,
     turns_taken: 0,
     wave: %Wave{},
+    # Pending approvals by call id, each with its caller, kind, payload and timer.
     parked: %{},
     deferred_question: nil,
     deferred_answers: [],

@@ -152,17 +152,12 @@ defmodule Lemieux.Extensions.Web.Brave do
   defp parse_body(_body), do: {:error, "Brave Search returned a malformed response"}
 
   defp parse_results(results) do
-    results
-    |> Enum.reduce_while({:ok, []}, fn result, {:ok, parsed} ->
+    Lemieux.Result.traverse(results, fn result ->
       case parse_result(result) do
-        {:ok, result} -> {:cont, {:ok, [result | parsed]}}
-        :error -> {:halt, {:error, "Brave Search returned a malformed response"}}
+        {:ok, value} -> {:ok, value}
+        :error -> {:error, "Brave Search returned a malformed response"}
       end
     end)
-    |> case do
-      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
-      error -> error
-    end
   end
 
   # Brave can omit descriptions or return null. Rejecting that valid row

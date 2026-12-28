@@ -38,24 +38,21 @@ if Code.ensure_loaded?(ExRatatui.App) do
       themes = Theme.registry!(Keyword.get(opts, :themes) || %{})
       renderers = Renderer.registry!(Keyword.get(opts, :renderers) || %{})
 
+      defaults = %TUI{}
+
       %TUI{
         session: Keyword.get(opts, :session),
         id: Keyword.get(opts, :id),
         references: %{
-          cwd: Keyword.get(opts, :cwd),
-          home: Keyword.get_lazy(opts, :home, &System.user_home/0),
-          mcp_config: Keyword.get(opts, :mcp_config),
-          environment: Keyword.get(opts, :environment),
-          directory: nil,
-          entries: [],
-          refreshed_at: nil,
-          index: nil,
-          fuzzy: nil,
-          # The person's own settings file, where `/mcp add` saves a server
-          # they keep for themselves. See `Lemieux.TUI.MCPInteraction`.
-          config_path: Keyword.get(opts, :config_path),
-          before_prompt: Keyword.get(opts, :before_prompt),
-          skill_load: nil
+          defaults.references
+          | cwd: Keyword.get(opts, :cwd),
+            home: Keyword.get_lazy(opts, :home, &System.user_home/0),
+            mcp_config: Keyword.get(opts, :mcp_config),
+            environment: Keyword.get(opts, :environment),
+            # The person's own settings file, where `/mcp add` saves a server
+            # they keep for themselves. See `Lemieux.TUI.MCPInteraction`.
+            config_path: Keyword.get(opts, :config_path),
+            before_prompt: Keyword.get(opts, :before_prompt)
         },
         conversation:
           Conversation.new(
@@ -124,34 +121,26 @@ if Code.ensure_loaded?(ExRatatui.App) do
             effect(opts, :paste_image, headless?, fn -> Callbacks.paste_image(transport) end),
           repaint: 0
         },
-        catalog: %{
-          account_usage: Keyword.get(opts, :account_usage),
-          providers: Keyword.get(opts, :providers, []),
-          models: Keyword.get(opts, :models, []),
-          models_by_provider: %{},
-          choice_model: nil,
-          discovery_ref: nil,
-          model_choices: [],
-          model_tabs: [],
-          model_tab_rows: 0,
-          model_metadata: Keyword.get(opts, :model_metadata, %{}),
-          preferred_models: Keyword.get(opts, :preferred_models, %{}),
-          preferred_efforts: Keyword.get(opts, :preferred_efforts, %{}),
-          model_now: Keyword.get(opts, :model_now),
-          recent_models:
-            opts
-            |> Keyword.get(:sessions, [])
-            |> Enum.map(& &1.model)
-            |> Enum.filter(&is_binary/1),
-          # Through `CatalogState.discover/3` below, as a late discovery
-          # is, rather than as given.
-          discovered: [],
-          discover: Keyword.get(opts, :discover, %{}),
-          efforts: Keyword.get(opts, :efforts, []),
-          fast_modes: Keyword.get(opts, :fast_modes, []),
-          priority_tiers: Priority.choices(Keyword.get(opts, :priority_tiers, [])),
-          mcp: Keyword.get(opts, :mcp_servers, [])
-        },
+        catalog:
+          Map.merge(defaults.catalog, %{
+            account_usage: Keyword.get(opts, :account_usage),
+            providers: Keyword.get(opts, :providers, []),
+            models: Keyword.get(opts, :models, []),
+            model_metadata: Keyword.get(opts, :model_metadata, %{}),
+            preferred_models: Keyword.get(opts, :preferred_models, %{}),
+            preferred_efforts: Keyword.get(opts, :preferred_efforts, %{}),
+            model_now: Keyword.get(opts, :model_now),
+            recent_models:
+              opts
+              |> Keyword.get(:sessions, [])
+              |> Enum.map(& &1.model)
+              |> Enum.filter(&is_binary/1),
+            discover: Keyword.get(opts, :discover, %{}),
+            efforts: Keyword.get(opts, :efforts, []),
+            fast_modes: Keyword.get(opts, :fast_modes, []),
+            priority_tiers: Priority.choices(Keyword.get(opts, :priority_tiers, [])),
+            mcp: Keyword.get(opts, :mcp_servers, [])
+          }),
         skills: Keyword.get(opts, :skills, []),
         status: %{
           line: Keyword.get(opts, :status_line),
@@ -175,18 +164,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
           checkpoints: Keyword.get(opts, :checkpoints)
         },
         resume: %{
-          sessions: Keyword.get(opts, :sessions, []),
-          list: Keyword.get(opts, :list_sessions),
-          list_all: Keyword.get(opts, :list_resume_sessions),
-          start: Keyword.get(opts, :resume_session),
-          new: Keyword.get(opts, :new_session),
-          busy?: false,
-          initial_task: nil,
-          startup_status: :idle,
-          start_async: Keyword.get(opts, :start_async),
-          task_supervisor: Keyword.get(opts, :task_supervisor),
-          monitor: nil,
-          down: nil
+          defaults.resume
+          | sessions: Keyword.get(opts, :sessions, []),
+            list: Keyword.get(opts, :list_sessions),
+            list_all: Keyword.get(opts, :list_resume_sessions),
+            start: Keyword.get(opts, :resume_session),
+            new: Keyword.get(opts, :new_session),
+            start_async: Keyword.get(opts, :start_async),
+            task_supervisor: Keyword.get(opts, :task_supervisor)
         },
         # nils are dropped rather than carried: a `feedback_store: nil` would
         # override the ledger the sessions directory names with nothing.
@@ -203,28 +188,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
           |> History.loaded()
           |> History.staged(Keyword.get(opts, :prompt)),
         session_view: %{
-          assistants: %{active: nil, ids: %{}},
-          requested_access_program: nil,
-          confirmed_access_program: nil,
-          access_request_id: nil,
-          standard_access?: false,
-          mcp: %{},
-          mcp_ready?: true,
-          mcp_announced?: false,
-          plan: nil,
-          plan_collapsed?: false,
-          plan_progress: nil,
-          requests: 0,
-          throughput: {0, 0},
-          request_cap: Keyword.get(opts, :request_cap),
-          sandbox: Keyword.get(opts, :sandbox),
-          mcp_trust: Keyword.get(opts, :mcp_trust),
-          first_run: Keyword.get(opts, :first_run),
-          banner?: Keyword.has_key?(opts, :permissions) or Keyword.has_key?(opts, :sandbox),
-          outputs: [],
-          noticed: []
+          defaults.session_view
+          | request_cap: Keyword.get(opts, :request_cap),
+            sandbox: Keyword.get(opts, :sandbox),
+            mcp_trust: Keyword.get(opts, :mcp_trust),
+            first_run: Keyword.get(opts, :first_run),
+            banner?: Keyword.has_key?(opts, :permissions) or Keyword.has_key?(opts, :sandbox)
         }
       }
+      # Initial and late discoveries go through the same catalog update.
       |> discovered_models(Keyword.get(opts, :discovered_models) || [])
     end
 
@@ -322,16 +294,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec no_tools(systemone :: map() | nil) :: TUI.in_flight()
     def no_tools(systemone),
-      do: %{
-        calls: %{},
-        outputs: %{},
-        approvals: %{},
-        permissions: %{},
-        question_flow: nil,
-        mcp_flow: nil,
-        pending_steer: nil,
-        systemone: systemone
-      }
+      do: %{%TUI{}.tools | systemone: systemone}
 
     @doc false
     @spec systemone_reset(systemone :: map() | nil) :: map() | nil

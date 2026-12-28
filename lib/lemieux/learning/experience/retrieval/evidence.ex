@@ -189,7 +189,10 @@ defmodule Lemieux.Learning.Experience.Retrieval.Evidence do
   defp assessment(lesson) do
     with {:ok, plan} <- lesson.experience["plan"] |> JSON.encode!() |> Plan.decode(),
          {:ok, candidates} <-
-           decode_all(lesson.experience["candidates"], &Candidate.decode(plan, JSON.encode!(&1))),
+           Lemieux.Result.traverse(
+             lesson.experience["candidates"],
+             &Candidate.decode(plan, JSON.encode!(&1))
+           ),
          {:ok, evaluations} <-
            decode_evaluations(plan, candidates, lesson.experience["evaluations"]) do
       policy = Policy.read(plan)
@@ -245,19 +248,10 @@ defmodule Lemieux.Learning.Experience.Retrieval.Evidence do
   defp decode_evaluations(plan, candidates, evaluations) do
     index = Map.new(candidates, &{&1.id, &1})
 
-    decode_all(evaluations, fn map ->
+    Lemieux.Result.traverse(evaluations, fn map ->
       case Map.fetch(index, map["candidate_id"]) do
         {:ok, candidate} -> Evaluation.decode(plan, candidate, JSON.encode!(map))
         :error -> {:error, :missing_candidate}
-      end
-    end)
-  end
-
-  defp decode_all(maps, decode) do
-    Enum.reduce_while(maps, {:ok, []}, fn map, {:ok, decoded} ->
-      case decode.(map) do
-        {:ok, value} -> {:cont, {:ok, decoded ++ [value]}}
-        error -> {:halt, error}
       end
     end)
   end

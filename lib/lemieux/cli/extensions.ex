@@ -834,12 +834,7 @@ defmodule Lemieux.CLI.Extensions do
   end
 
   defp inside_all(directory, paths, kind) do
-    Enum.reduce_while(paths, {:ok, []}, fn path, {:ok, found} ->
-      case inside(directory, path, kind) do
-        {:ok, absolute} -> {:cont, {:ok, found ++ [absolute]}}
-        {:error, message} -> {:halt, {:error, message}}
-      end
-    end)
+    Lemieux.Result.traverse(paths, &inside(directory, &1, kind))
   end
 
   # A manifest path is a canonical relative path — no `.`, no `..`, not

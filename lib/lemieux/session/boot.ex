@@ -217,16 +217,12 @@ defmodule Lemieux.Session.Boot do
            mcp_auth: Keyword.get(opts, :mcp_auth),
            mcp_stdio_launcher: Keyword.get(opts, :mcp_stdio_launcher),
            mcp_transports: Keyword.get(opts, :mcp_transports, %{}),
-           mcp_connections: %{},
-           mcp_errors: %{},
-           mcp_disabled: MapSet.new(),
            max_turns: Keyword.get(opts, :max_turns, defaults.max_turns),
            max_cost_usd: Setup.max_cost_usd(opts),
            max_requests: Setup.optional_positive_option(opts, :max_requests),
            deadline_ms: Setup.optional_positive_option(opts, :deadline_ms),
            deadline_at: Setup.deadline_at(Keyword.get(opts, :clock), opts[:deadline_ms]),
            spent_usd: Accounting.measured_spend(entries),
-           request_cost_pending?: false,
            # The model's own window, or nil when nobody knows it: a status line
            # reports this, and `effective_window/1` puts the fallback beside it.
            context_window:
@@ -259,29 +255,17 @@ defmodule Lemieux.Session.Boot do
              price_tiers: Keyword.get(opts, :compaction_price_tiers, %{}),
              price_expected_output_tokens:
                Keyword.get(opts, :compaction_expected_output_tokens, 0),
-             price_minimum_savings_usd: Keyword.get(opts, :compaction_minimum_savings_usd, 0.0),
-             # The task summarising, while it is running. A session is busy for the
-             # length of it: it is one more request in front of the turn somebody is
-             # waiting for, not a background job.
-             compacting: nil,
-             # A typed context overflow before any provider progress may force one
-             # compaction and retry. This is per prompt so a still-oversized tail
-             # cannot create an unbounded series of paid requests.
-             context_recovery_attempted?: false,
-             context_recovery_reason: nil
+             price_minimum_savings_usd: Keyword.get(opts, :compaction_minimum_savings_usd, 0.0)
            },
            evidence: %State.Evidence{
              level: Audit.evidence_level_option(opts),
              harness_context: opts |> Keyword.get(:harness_context, %{}) |> Contract.json(),
              correlation_ids: opts |> Keyword.get(:correlation_ids, %{}) |> Contract.json(),
              evidence_artifacts: evidence_artifacts,
-             current_harness_snapshot: nil,
-             current_run: nil,
              # A resumed process must not reuse a caller-supplied first-run id.
              # Terminal evidence is the durable count because it is written once
              # per accepted prompt before `:finished`.
-             run_sequence: Enum.count(entries, &(&1.type == :run_evidence)),
-             last_run_evidence: nil
+             run_sequence: Enum.count(entries, &(&1.type == :run_evidence))
            },
            subscribers: subscribers,
            # Newest first. Appending to a list's head is constant time and taking
@@ -294,42 +278,8 @@ defmodule Lemieux.Session.Boot do
              if(Keyword.get(opts, :transcript_dedup, true), do: Dedup.writer(entries)),
            next_seq: length(entries),
            recorded_config: recorded,
-           turn: nil,
-           turn_ref: nil,
-           current_request_id: nil,
-           provider_progress?: false,
-           prompt_started_at: nil,
-           turn_started_at: nil,
-           first_delta_emitted?: false,
-           task: nil,
-           # A blocking lifecycle hook runs in its own task. The session remains
-           # responsive while a prompt policy or stop verifier is thinking, just
-           # as it does while a tool approval is parked.
-           hook_task: nil,
-           stop_hook_active: false,
-           turns_taken: 0,
-           wave: %State.Wave{
-             tool_tasks: %{},
-             tool_results: %{},
-             tool_order: [],
-             # The rest of the current wave, waiting its turn: writers one at a time
-             # in execution batches. See
-             # `run_tools/2`.
-             tool_batches: [],
-             # The last wave's fingerprint and how many times running it has come
-             # back the same. See `note_wave/2`.
-             last_wave: nil,
-             repeats: 0
-           },
-           # call_id => %{from:, kind:, payload:, timer:}, for calls waiting on
-           # somebody to answer.
-           parked: %{},
            approval_timeout: Setup.approval_timeout_option(opts),
-           approval: Approval.options(opts),
-           # Newest first, like the transcript, and for the same reason.
-           reversed_steers: [],
-           reversed_follow_ups: [],
-           subagent_groups: %{}
+           approval: Approval.options(opts)
          },
          {:ok, runtime} <-
            ContributionRuntime.start(

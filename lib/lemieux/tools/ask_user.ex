@@ -268,17 +268,12 @@ defmodule Lemieux.Tools.AskUser do
   end
 
   defp options(options) when is_list(options) and length(options) in 2..@max_options do
-    options
-    |> Enum.reduce_while({:ok, []}, fn option, {:ok, acc} ->
+    Lemieux.Result.traverse(options, fn option ->
       case option(option) do
-        {:ok, option} -> {:cont, {:ok, [option | acc]}}
-        :error -> {:halt, {:error, options_error()}}
+        {:ok, value} -> {:ok, value}
+        :error -> {:error, options_error()}
       end
     end)
-    |> case do
-      {:ok, normalized} -> {:ok, Enum.reverse(normalized)}
-      {:error, _reason} = error -> error
-    end
   end
 
   defp options(_options), do: {:error, options_error()}

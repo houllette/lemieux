@@ -329,15 +329,9 @@ defmodule Lemieux.Evidence.Run do
   defp parse_time(_value), do: {:error, :invalid_created_at}
 
   defp artifact_references(references) do
-    Enum.reduce_while(references, {:ok, []}, fn reference, {:ok, built} ->
-      case ArtifactReference.from_map(reference) do
-        {:ok, value} -> {:cont, {:ok, [value | built]}}
-        {:error, reason} -> {:halt, {:error, {:invalid_artifact_reference, reason}}}
-      end
-    end)
-    |> case do
-      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
-      error -> error
+    case Lemieux.Result.traverse(references, &ArtifactReference.from_map/1) do
+      {:error, reason} -> {:error, {:invalid_artifact_reference, reason}}
+      other -> other
     end
   end
 

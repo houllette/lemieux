@@ -266,15 +266,9 @@ defmodule Lemieux.Session.Setup do
   @doc "Checks all evidence artifact references and preserves their original order."
   @spec validate_evidence_artifacts(artifacts :: term()) :: {:ok, list()} | {:error, term()}
   def validate_evidence_artifacts(artifacts) when is_list(artifacts) do
-    Enum.reduce_while(artifacts, {:ok, []}, fn artifact, {:ok, validated} ->
-      case evidence_artifact(artifact) do
-        {:ok, reference} -> {:cont, {:ok, [reference | validated]}}
-        {:error, reason} -> {:halt, {:error, {:invalid_evidence_artifact, reason}}}
-      end
-    end)
-    |> case do
-      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
-      {:error, reason} -> {:error, reason}
+    case Lemieux.Result.traverse(artifacts, &evidence_artifact/1) do
+      {:error, reason} -> {:error, {:invalid_evidence_artifact, reason}}
+      other -> other
     end
   end
 

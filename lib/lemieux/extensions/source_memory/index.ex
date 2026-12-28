@@ -250,14 +250,11 @@ defmodule Lemieux.Extensions.SourceMemory.Index do
     now = System.system_time(:second)
 
     result =
-      Enum.reduce_while(keys, {:ok, []}, fn key, {:ok, acc} ->
-        case select(state, scope, key, revision, now) do
-          {:ok, row} -> {:cont, {:ok, [public(row) | acc]}}
-          error -> {:halt, error}
-        end
+      Lemieux.Result.traverse(keys, fn key ->
+        with {:ok, row} <- select(state, scope, key, revision, now), do: {:ok, public(row)}
       end)
 
-    {:reply, with({:ok, rows} <- result, do: {:ok, Enum.reverse(rows)}), state}
+    {:reply, result, state}
   end
 
   def handle_call({:list, scope}, _from, state) do

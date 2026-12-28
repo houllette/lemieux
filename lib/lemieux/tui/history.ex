@@ -43,17 +43,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     """
     @spec loaded(file :: Path.t() | nil) :: TUI.history()
     def loaded(file) do
-      %{
-        entries: [],
-        index: nil,
-        draft: nil,
-        queued: [],
-        queued_selected: 1,
-        revising: nil,
-        revising_original: nil,
-        file: file,
-        global: read_global(file)
-      }
+      %{%TUI{}.history | file: file, global: read_global(file)}
     end
 
     @doc """

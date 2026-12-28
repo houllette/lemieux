@@ -103,11 +103,8 @@ defmodule Lemieux.Learning.Extension.ModelSearch do
   end
 
   defp collect(candidates, provider, catalog, tools) do
-    Enum.reduce_while(candidates, {:ok, []}, fn {model, effort}, {:ok, acc} ->
-      case candidate(provider, model, effort, catalog, tools) do
-        {:ok, candidate} -> {:cont, {:ok, acc ++ [candidate]}}
-        error -> {:halt, error}
-      end
+    Lemieux.Result.traverse(candidates, fn {model, effort} ->
+      candidate(provider, model, effort, catalog, tools)
     end)
   end
 

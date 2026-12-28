@@ -698,6 +698,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
                 mcp_announced?: false,
                 plan: nil,
                 plan_revision: 0,
+                plan_collapsed?: false,
                 plan_progress: nil,
                 requests: 0,
                 throughput: {0, 0},

@@ -223,17 +223,7 @@ defmodule Lemieux.Extensions.AgentMemory.Storage.Project do
   end
 
   defp read_slots(dir, files) do
-    files
-    |> Enum.reduce_while({:ok, []}, fn file, {:ok, acc} ->
-      case read_slot(dir, file) do
-        {:ok, slot} -> {:cont, {:ok, [slot | acc]}}
-        error -> {:halt, error}
-      end
-    end)
-    |> then(fn
-      {:ok, slots} -> {:ok, Enum.reverse(slots)}
-      error -> error
-    end)
+    Lemieux.Result.traverse(files, &read_slot(dir, &1))
   end
 
   defp read_slot(dir, file) do

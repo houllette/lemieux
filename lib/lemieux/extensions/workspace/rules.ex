@@ -126,12 +126,7 @@ defmodule Lemieux.Extensions.Workspace.Rules do
   end
 
   defp compile_all(values) do
-    Enum.reduce_while(values, {:ok, []}, fn value, {:ok, compiled} ->
-      case compile(value) do
-        {:ok, pattern} -> {:cont, {:ok, compiled ++ [pattern]}}
-        error -> {:halt, error}
-      end
-    end)
+    Lemieux.Result.traverse(values, &compile/1)
   end
 
   defp compile(value) when is_binary(value) and byte_size(value) in 1..1024 do
