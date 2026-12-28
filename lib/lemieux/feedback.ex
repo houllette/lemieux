@@ -20,7 +20,10 @@ defmodule Lemieux.Feedback do
   @version 1
   @types ~w(bug missed_requirement product_requirement style_preference taste unknown)a
   @scopes ~w(task project tenant global)a
-  @verifiability ~w(mechanical environmental human_review subjective_judge unknown)a
+  @verifiability Map.new(
+                   ~w(mechanical environmental human_review subjective_judge unknown)a,
+                   &{Atom.to_string(&1), &1}
+                 )
   @durabilities ~w(one_off standing_rule)a
   @statuses ~w(captured triaged needs_clarification non_experimental case_draft closed)a
   @anchor_fields ~w(run_id entry_id tool_call_id artifact)
@@ -79,19 +82,9 @@ defmodule Lemieux.Feedback do
 
   def new(raw_text, provenance, opts)
       when is_binary(raw_text) and is_map(provenance) and is_list(opts) do
-    type = Keyword.get(opts, :type, :unknown)
-    scope = Keyword.get(opts, :scope, :project)
-    durability = Keyword.get(opts, :durability, :one_off)
-    status = Keyword.get(opts, :status, :captured)
-    verifiability = Keyword.get(opts, :verifiability, %{"class" => "unknown"})
-
     with :ok <- nonempty(raw_text, :raw_text),
          :ok <- validate_provenance(provenance),
-         :ok <- enum(type, @types, :type),
-         :ok <- enum(scope, @scopes, :scope),
-         :ok <- enum(durability, @durabilities, :durability),
-         :ok <- enum(status, @statuses, :status),
-         :ok <- validate_verifiability(verifiability),
+         {:ok, routing} <- routing(opts, struct(__MODULE__)),
          {:ok, actor} <- actor(Keyword.get(opts, :actor)),
          {:ok, audit} <- audit(Keyword.get(opts, :audit)) do
       {:ok,
@@ -102,14 +95,10 @@ defmodule Lemieux.Feedback do
          actor: actor,
          raw_text: raw_text,
          provenance: provenance,
-         type: type,
-         scope: scope,
-         verifiability: verifiability,
-         durability: durability,
-         status: status,
          interpretations: Keyword.get(opts, :interpretations, []),
          audit: audit
-       }}
+       }
+       |> Map.merge(routing)}
     end
   end
 
@@ -121,38 +110,43 @@ defmodule Lemieux.Feedback do
   def revise(%__MODULE__{} = feedback, interpretation, opts \\ [])
       when is_map(interpretation) and is_list(opts) do
     questions = Map.get(interpretation, "questions_asked", 0)
-    type = Keyword.get(opts, :type, feedback.type)
-    scope = Keyword.get(opts, :scope, feedback.scope)
-    durability = Keyword.get(opts, :durability, feedback.durability)
-    status = Keyword.get(opts, :status, feedback.status)
-    verifiability = Keyword.get(opts, :verifiability, feedback.verifiability)
 
     with :ok <- question_count(questions),
-         :ok <- enum(type, @types, :type),
-         :ok <- enum(scope, @scopes, :scope),
-         :ok <- enum(durability, @durabilities, :durability),
-         :ok <- enum(status, @statuses, :status),
-         :ok <- validate_verifiability(verifiability) do
+         {:ok, routing} <- routing(opts, feedback) do
       revision = Map.put(interpretation, "revision", feedback.revision + 1)
 
       {:ok,
        %{
          feedback
          | revision: feedback.revision + 1,
-           type: type,
-           scope: scope,
-           durability: durability,
-           status: status,
-           verifiability: verifiability,
            interpretations: feedback.interpretations ++ [revision]
-       }}
+       }
+       |> Map.merge(routing)}
+    end
+  end
+
+  defp routing(opts, defaults) do
+    fields = %{
+      type: Keyword.get(opts, :type, defaults.type),
+      scope: Keyword.get(opts, :scope, defaults.scope),
+      durability: Keyword.get(opts, :durability, defaults.durability),
+      status: Keyword.get(opts, :status, defaults.status),
+      verifiability: Keyword.get(opts, :verifiability, defaults.verifiability)
+    }
+
+    with :ok <- enum(fields.type, @types, :type),
+         :ok <- enum(fields.scope, @scopes, :scope),
+         :ok <- enum(fields.durability, @durabilities, :durability),
+         :ok <- enum(fields.status, @statuses, :status),
+         :ok <- validate_verifiability(fields.verifiability) do
+      {:ok, fields}
     end
   end
 
   @doc "Returns the classified verifiability value."
   @spec verifiability_class(feedback :: t()) :: verifiability_class()
   def verifiability_class(%__MODULE__{verifiability: %{"class" => class}}) do
-    String.to_existing_atom(class)
+    Map.fetch!(@verifiability, class)
   end
 
   @doc "Encodes one feedback revision as versioned JSON."
@@ -229,10 +223,9 @@ defmodule Lemieux.Feedback do
   defp anchor?(value), do: nonempty_value?(value)
 
   defp validate_verifiability(%{"class" => class}) when is_binary(class) do
-    case Map.fetch(Map.new(@verifiability, &{Atom.to_string(&1), &1}), class) do
-      {:ok, _class} -> :ok
-      :error -> {:error, {:invalid_verifiability, class}}
-    end
+    if Map.has_key?(@verifiability, class),
+      do: :ok,
+      else: {:error, {:invalid_verifiability, class}}
   end
 
   defp validate_verifiability(_value), do: {:error, :invalid_verifiability}

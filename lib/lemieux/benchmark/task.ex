@@ -24,6 +24,24 @@ defmodule Lemieux.Benchmark.Task do
   defstruct [:id, :prompt, :cwd, :grader, timeout_ms: :timer.minutes(10), metadata: %{}]
 
   @doc false
+  @spec to_map(task :: t()) :: map()
+  def to_map(task) do
+    %{
+      "id" => task.id,
+      "prompt" => task.prompt,
+      "cwd" => task.cwd,
+      "timeout_ms" => task.timeout_ms,
+      "metadata" => task.metadata,
+      "grader" => %{
+        "command" => task.grader.command,
+        "env" => task.grader.env,
+        "timeout_ms" => task.grader.timeout_ms,
+        "max_output_bytes" => task.grader.max_output_bytes
+      }
+    }
+  end
+
+  @doc false
   @spec from_map(map(), Path.t()) :: {:ok, t()} | {:error, String.t()}
   def from_map(map, base_dir) when is_map(map) and is_binary(base_dir) do
     with {:ok, id} <- nonempty(map, "id"),

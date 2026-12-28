@@ -19,21 +19,7 @@ defmodule Lemieux.Learning.Extension.Workbench.Project do
 
   @doc "Converts a benchmark task to its workbench representation."
   @spec task(task :: Lemieux.Benchmark.Task.t()) :: map()
-  def task(task) do
-    %{
-      "id" => task.id,
-      "prompt" => task.prompt,
-      "cwd" => task.cwd,
-      "timeout_ms" => task.timeout_ms,
-      "metadata" => task.metadata,
-      "grader" => %{
-        "command" => task.grader.command,
-        "env" => task.grader.env,
-        "timeout_ms" => task.grader.timeout_ms,
-        "max_output_bytes" => task.grader.max_output_bytes
-      }
-    }
-  end
+  defdelegate task(task), to: Lemieux.Benchmark.Task, as: :to_map
 
   @doc "Validates a project against the available registry and project directory."
   @spec validate(project :: map(), registry :: map(), base_dir :: Path.t()) ::
