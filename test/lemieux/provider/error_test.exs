@@ -532,6 +532,13 @@ defmodule Lemieux.Provider.ErrorTest do
 
       assert Error.context_limit?(Error.recognize_overflow(zai, "zai_coding_plan"))
       refute Error.context_limit?(Error.recognize_overflow(zai, "openai"))
+
+      for other <- [
+            %{status: 400, response_body: %{"error" => %{"type" => "1261"}}},
+            %{status: 400, cause: %Lemieux.Provider.Interrupted{code: "1261"}}
+          ] do
+        assert ^other = Error.recognize_overflow(other, "zai")
+      end
     end
 
     test "a coded overflow needs no recognition, and a recognised one is not wrapped twice" do

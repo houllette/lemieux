@@ -110,11 +110,10 @@ defmodule Lemieux.ProviderLimiter do
   end
 
   def handle_call({:checkout, key, root_id, tokens}, from, state) do
-    {bucket, state} = bucket(state, key)
+    bucket = bucket(state, key)
 
-    owner = elem(from, 0)
-    monitor = Process.monitor(owner)
-    request = %{from: from, owner: owner, root_id: root_id, tokens: tokens, monitor: monitor}
+    monitor = Process.monitor(elem(from, 0))
+    request = %{from: from, root_id: root_id, tokens: tokens, monitor: monitor}
 
     # There is exactly one map entry per nonempty root queue. Walking
     # every queue for its length on each admission made a burst of N
@@ -168,7 +167,7 @@ defmodule Lemieux.ProviderLimiter do
   def handle_cast({:penalize, _key, 0}, state), do: {:noreply, state}
 
   def handle_cast({:penalize, key, retry_after_ms}, state) do
-    {bucket, state} = bucket(state, key)
+    bucket = bucket(state, key)
     current = now(state)
     blocked_until = current + retry_after_ms
 
@@ -189,16 +188,15 @@ defmodule Lemieux.ProviderLimiter do
   end
 
   def handle_info({:DOWN, monitor, :process, _pid, _reason}, state) do
-    case Map.pop(state.monitors, monitor) do
-      {nil, monitors} ->
-        {:noreply, %{state | monitors: monitors}}
+    case Map.get(state.monitors, monitor) do
+      nil ->
+        {:noreply, state}
 
-      {{:active, key, lease_id}, monitors} ->
-        state = %{state | monitors: monitors}
+      {:active, key, lease_id} ->
         {:noreply, state |> release(key, lease_id, false) |> dispatch(key)}
 
-      {{:queued, key, root_id}, monitors} ->
-        state = %{state | monitors: monitors}
+      {:queued, key, root_id} ->
+        state = %{state | monitors: Map.delete(state.monitors, monitor)}
         {:noreply, state |> remove_queued(key, root_id, monitor) |> dispatch(key)}
     end
   end
@@ -232,27 +230,21 @@ defmodule Lemieux.ProviderLimiter do
   end
 
   defp finalize_idle_bucket(state, key, bucket) do
-    cond do
-      evictable?(state, bucket) ->
-        delete_bucket(state, key)
+    full? = full_tokens?(state, bucket)
 
-      idle_and_refilling?(state, bucket) ->
+    cond do
+      map_size(bucket.active) > 0 or now(state) < bucket.blocked_until ->
+        put_bucket(state, key, bucket)
+
+      not full? ->
         put_bucket(state, key, arm_wake(state, bucket, key, state.token_limit))
+
+      is_nil(bucket.wake_at) ->
+        delete_bucket(state, key)
 
       true ->
         put_bucket(state, key, bucket)
     end
-  end
-
-  defp evictable?(state, bucket) do
-    map_size(bucket.active) == 0 and map_size(bucket.queues) == 0 and
-      now(state) >= bucket.blocked_until and full_tokens?(state, bucket) and
-      is_nil(bucket.wake_at)
-  end
-
-  defp idle_and_refilling?(state, bucket) do
-    map_size(bucket.active) == 0 and map_size(bucket.queues) == 0 and
-      now(state) >= bucket.blocked_until and not full_tokens?(state, bucket)
   end
 
   defp full_tokens?(%{token_limit: :infinity}, _bucket), do: true
@@ -263,7 +255,6 @@ defmodule Lemieux.ProviderLimiter do
       id: make_ref(),
       key: key,
       server: self(),
-      owner: request.owner,
       monitor: request.monitor,
       estimated_tokens: request.tokens,
       actual_tokens: nil
@@ -310,26 +301,21 @@ defmodule Lemieux.ProviderLimiter do
   # The monitor indexes the affected root and is the request identity.
   # A cancelled caller need not rebuild any other root's request queue.
   defp remove_queued(state, key, root, monitor) do
-    case fetch_bucket(state, key) do
-      {:ok, bucket} ->
-        queue = :queue.delete_with(&(&1.monitor == monitor), Map.fetch!(bucket.queues, root))
+    {:ok, bucket} = fetch_bucket(state, key)
+    queue = :queue.delete_with(&(&1.monitor == monitor), Map.fetch!(bucket.queues, root))
 
-        bucket =
-          if :queue.is_empty(queue) do
-            %{
-              bucket
-              | queues: Map.delete(bucket.queues, root),
-                roots: :queue.delete(root, bucket.roots)
-            }
-          else
-            %{bucket | queues: Map.put(bucket.queues, root, queue)}
-          end
+    bucket =
+      if :queue.is_empty(queue) do
+        %{
+          bucket
+          | queues: Map.delete(bucket.queues, root),
+            roots: :queue.delete(root, bucket.roots)
+        }
+      else
+        %{bucket | queues: Map.put(bucket.queues, root, queue)}
+      end
 
-        put_bucket(state, key, bucket)
-
-      :error ->
-        state
-    end
+    put_bucket(state, key, bucket)
   end
 
   defp fetch_bucket(state, key) do
@@ -342,10 +328,10 @@ defmodule Lemieux.ProviderLimiter do
   defp bucket(state, key) do
     case fetch_bucket(state, key) do
       {:ok, bucket} ->
-        {bucket, state}
+        bucket
 
       :error ->
-        bucket = %{
+        %{
           active: %{},
           queues: %{},
           roots: :queue.new(),
@@ -354,22 +340,16 @@ defmodule Lemieux.ProviderLimiter do
           blocked_until: now(state),
           wake_at: nil
         }
-
-        {bucket, put_bucket(state, key, bucket)}
     end
   end
 
   defp put_bucket(state, key, bucket), do: put_in(state.buckets[key], bucket)
   defp delete_bucket(state, key), do: %{state | buckets: Map.delete(state.buckets, key)}
 
-  # A request short only of tokens has nothing else coming to wake it. No
-  # lease is active to release, no penalty timer is pending, and the bucket
-  # refills by arithmetic on its next access rather than by a message — so on
-  # a quiet key the request waited until some unrelated checkout or release
-  # happened to touch it, which could be never. The bucket arms one timer for
-  # the instant enough tokens will have accrued. A request that is waiting on
-  # concurrency is woken by the next release, and one waiting on a penalty by
-  # the penalty's own timer, so neither arms another.
+  # Refills happen on access. A quiet key once waited indefinitely because
+  # no release or checkout came to trigger the calculation. Schedule a wake
+  # for the required balance when only tokens are missing. Concurrency waits
+  # already have a release to wake them, and penalties have their own timers.
   defp wake_for_tokens(state, bucket, key, tokens) do
     short_of_tokens? =
       map_size(bucket.active) < state.max_concurrency and now(state) >= bucket.blocked_until and

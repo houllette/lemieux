@@ -175,7 +175,13 @@ defmodule Lemieux.Provider.Error do
   defp condense_html(text) do
     if html?(text) do
       title = title(text)
-      body = text |> without(~r/<(style|script)\b.*?<\/\1>/si) |> tagless() |> String.trim()
+
+      body =
+        text
+        |> String.replace(~r/<(style|script)\b.*?<\/\1>/si, " ")
+        |> tagless()
+        |> String.trim()
+
       excerpt = body |> String.replace(title || "", "", global: false) |> String.trim()
 
       "the provider answered with an HTML page" <>
@@ -204,11 +210,9 @@ defmodule Lemieux.Provider.Error do
     end
   end
 
-  defp without(text, pattern), do: Regex.replace(pattern, text, " ")
-
   defp tagless(text) do
     text
-    |> then(&Regex.replace(~r/<[^>]+>/, &1, " "))
+    |> String.replace(~r/<[^>]+>/, " ")
     |> String.replace(~r/&(nbsp|#160);/, " ")
     |> String.replace("&lt;", "<")
     |> String.replace("&gt;", ">")
@@ -270,8 +274,6 @@ defmodule Lemieux.Provider.Error do
     end
   end
 
-  # What the codes did not name, read from how the request failed: its status,
-  # or what happened to the connection.
   # An Anthropic overload can arrive as a typed event inside a 200 stream.
   # There is no HTTP 529 in that case. Preserve the provider's original error.
   defp failure_category(%ReqLLM.Error.API.Request{
@@ -473,8 +475,6 @@ defmodule Lemieux.Provider.Error do
   an overflow already recognisable by its code — returns `reason` unchanged.
   """
   @spec recognize_overflow(reason :: term(), wire_provider :: String.t() | nil) :: term()
-  def recognize_overflow({:context_limit, _reason} = recognized, _wire_provider), do: recognized
-
   def recognize_overflow(reason, wire_provider) when is_binary(wire_provider) do
     if not context_limit?(reason) and provider_overflow?(reason, wire_provider),
       do: {:context_limit, reason},
@@ -525,41 +525,44 @@ defmodule Lemieux.Provider.Error do
   # of an interrupted stream's error event. A body's `type` counts as well as
   # its `code`: OpenAI names an exhausted quota in both, and some imitators
   # only in the type.
-  defp typed_codes({:context_limit, reason}), do: typed_codes(reason)
+  defp typed_codes(reason), do: reason |> codes(:typed) |> Enum.map(&normalize_code/1)
 
-  defp typed_codes(%Interrupted{code: code}),
-    do: code |> code_string() |> Enum.map(&normalize_code/1)
+  # Z.AI's numeric overflow marker must come from a code field, never a
+  # response type or an interrupted stream's event.
+  defp codes({:context_limit, reason}, mode), do: codes(reason, mode)
+  defp codes(%Interrupted{code: code}, :typed), do: code_string(code)
 
-  defp typed_codes(%{} = reason) do
+  defp codes(%{} = reason, mode) do
     own =
-      [Map.get(reason, :provider_code) | codes_and_types(Map.get(reason, :response_body))]
+      [Map.get(reason, :provider_code) | body_codes(Map.get(reason, :response_body), mode)]
       |> Enum.flat_map(&code_string/1)
-      |> Enum.map(&normalize_code/1)
 
     case Map.get(reason, :cause) do
       nil -> own
-      cause -> own ++ typed_codes(cause)
+      cause -> own ++ codes(cause, mode)
     end
   end
 
-  defp typed_codes(_reason), do: []
+  defp codes(_reason, _mode), do: []
 
-  defp codes_and_types(body) when is_binary(body) do
+  defp body_codes(body, mode) when is_binary(body) do
     case JSON.decode(body) do
-      {:ok, decoded} -> codes_and_types(decoded)
+      {:ok, decoded} -> body_codes(decoded, mode)
       {:error, _reason} -> []
     end
   end
 
-  defp codes_and_types(%{} = body) do
-    [
-      Map.get(body, "code") || Map.get(body, :code),
-      Map.get(body, "type") || Map.get(body, :type)
-      | codes_and_types(nested_error(body))
-    ]
+  defp body_codes(%{} = body, mode) do
+    code = Map.get(body, "code") || Map.get(body, :code)
+    nested = body_codes(nested_error(body), mode)
+
+    case mode do
+      :typed -> [code, Map.get(body, "type") || Map.get(body, :type) | nested]
+      :code_only -> [code | nested]
+    end
   end
 
-  defp codes_and_types(_body), do: []
+  defp body_codes(_body, _mode), do: []
 
   @doc """
   Whether the failure is safe for a transport-level retry before output.
@@ -682,8 +685,6 @@ defmodule Lemieux.Provider.Error do
 
   defp dropped?(_reason), do: false
 
-  # Gated by status first: a sentence only counts in the refusal the provider
-  # actually sends it with.
   defp provider_overflow?(reason, provider) do
     http_status(reason) in [400, 413] and
       (overflow_code?(provider, reason) or
@@ -691,7 +692,7 @@ defmodule Lemieux.Provider.Error do
   end
 
   defp overflow_code?(provider, reason) when provider in @zai_providers,
-    do: "1261" in codes(reason)
+    do: "1261" in codes(reason, :code_only)
 
   defp overflow_code?(_provider, _reason), do: false
 
@@ -794,36 +795,6 @@ defmodule Lemieux.Provider.Error do
 
   defp nested_error(body), do: Map.get(body, "error") || Map.get(body, :error)
 
-  # Codes as strings, integers included: Z.AI's is numeric, where the codes
-  # `provider_code/1` reads are names.
-  defp codes({:context_limit, reason}), do: codes(reason)
-
-  defp codes(%{} = reason) do
-    own =
-      [Map.get(reason, :provider_code) | body_codes(Map.get(reason, :response_body))]
-      |> Enum.flat_map(&code_string/1)
-
-    case Map.get(reason, :cause) do
-      nil -> own
-      cause -> own ++ codes(cause)
-    end
-  end
-
-  defp codes(_reason), do: []
-
-  defp body_codes(body) when is_binary(body) do
-    case JSON.decode(body) do
-      {:ok, decoded} -> body_codes(decoded)
-      {:error, _reason} -> []
-    end
-  end
-
-  defp body_codes(%{} = body) do
-    [Map.get(body, "code") || Map.get(body, :code) | body_codes(nested_error(body))]
-  end
-
-  defp body_codes(_body), do: []
-
   defp code_string(code) when is_binary(code), do: [String.trim(code)]
   defp code_string(code) when is_integer(code), do: [Integer.to_string(code)]
 
@@ -867,12 +838,7 @@ defmodule Lemieux.Provider.Error do
 
   defp body_code(_body), do: nil
 
-  defp retry_after_header(headers) when is_map(headers) do
-    headers
-    |> Enum.find_value(fn {name, value} -> retry_after_value(name, value) end)
-  end
-
-  defp retry_after_header(headers) when is_list(headers) do
+  defp retry_after_header(headers) when is_list(headers) or is_map(headers) do
     Enum.find_value(headers, fn
       {name, value} -> retry_after_value(name, value)
       _other -> nil

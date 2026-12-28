@@ -16,9 +16,8 @@ defmodule Lemieux.Prompt do
 
   ## Why there is one at all
 
-  A library that shipped no prompt would make every host write the paragraph
-  about `edit` requiring a unique string, and get it subtly wrong. The tools
-  are lemieux's, so their instructions are lemieux's too.
+  Lemieux knows how its tools work. Shipping the current-catalog rule here
+  saves each host from explaining why a tool can disappear between requests.
 
   ## The lines that earned a place
 

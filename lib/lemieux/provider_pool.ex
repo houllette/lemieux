@@ -30,8 +30,7 @@ defmodule Lemieux.ProviderPool do
       so a second mounted runtime cannot restart the dependency underneath the
       first one's in-flight requests. A second mount that needs more says so in
       the result rather than acting;
-    * `provider_pool: :off` skips it entirely, for a host that would rather
-      own the decision and accept the default;
+    * `ensure(mode: :off)` skips resizing entirely.
     * a restart keeps the start type `:req_llm` had, so a release's
       `:permanent` dependency stays permanent.
 
@@ -115,10 +114,7 @@ defmodule Lemieux.ProviderPool do
     end
   end
 
-  # Each pool is sized to hold the whole concurrency rather than its share of
-  # it. Finch picks a pool per checkout without balancing, so a per-pool share
-  # leaves the unlucky request queued behind a busy connection — which is the
-  # failure this exists to prevent, at a per-pool depth instead of a global one.
+  # Each Finch pool must be able to serve all streams independently.
   defp resize(streams) do
     count = Application.get_env(:req_llm, :stream_pool_count, @default_pool_count)
     count = if is_integer(count) and count > 0, do: count, else: @default_pool_count

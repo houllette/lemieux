@@ -70,6 +70,5 @@ defmodule Lemieux.ModelSpec do
 
   @doc "Whether `spec` asks for a route's advertised default rather than naming a model."
   @spec default_selection?(spec :: String.t() | nil) :: boolean()
-  def default_selection?(spec) when is_binary(spec), do: model_id(spec) == @default_id
-  def default_selection?(nil), do: false
+  def default_selection?(spec), do: model_id(spec) == @default_id
 end
