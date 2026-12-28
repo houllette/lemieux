@@ -204,20 +204,11 @@ defmodule Lemieux.Hooks.Config do
   defp build({:ok, hooks, dialect}, credentials) do
     settings = %{dialect: dialect, credentials: credentials}
 
-    hooks
-    |> Enum.sort_by(&elem(&1, 0))
-    |> Enum.reduce_while({:ok, [], []}, fn {name, groups}, {:ok, acc, warnings} ->
-      case event(name, groups, settings) do
-        {:ok, handlers, new_warnings} ->
-          {:cont, {:ok, Enum.reverse(handlers, acc), warnings ++ new_warnings}}
+    events = Enum.sort_by(hooks, &elem(&1, 0))
 
-        {:error, reason} ->
-          {:halt, {:error, reason}}
-      end
-    end)
-    |> case do
-      {:ok, handlers, warnings} -> {:ok, %{hooks: Enum.reverse(handlers), warnings: warnings}}
-      {:error, reason} -> {:error, reason}
+    with {:ok, handlers, warnings} <-
+           collect(events, fn {name, groups} -> event(name, groups, settings) end) do
+      {:ok, %{hooks: handlers, warnings: warnings}}
     end
   end
 
@@ -236,35 +227,18 @@ defmodule Lemieux.Hooks.Config do
     end
   end
 
-  defp groups(groups, settings) when is_list(groups) do
-    groups
-    |> Enum.reduce_while({:ok, [], []}, fn group, {:ok, acc, warnings} ->
-      case group(group, settings) do
+  defp groups(groups, settings) when is_list(groups), do: collect(groups, &group(&1, settings))
+  defp groups(_groups, _settings), do: {:error, "each hook event must contain a list"}
+
+  defp collect(items, build) do
+    items
+    |> Enum.reduce_while({:ok, [], []}, fn item, {:ok, acc, warnings} ->
+      case build.(item) do
         {:ok, commands, new_warnings} ->
-          {:cont, {:ok, Enum.reverse(commands, acc), warnings ++ new_warnings}}
+          {:cont, {:ok, Enum.reverse(commands, acc), Enum.reverse(new_warnings, warnings)}}
 
         {:error, reason} ->
           {:halt, {:error, reason}}
-      end
-    end)
-    |> case do
-      {:ok, commands, warnings} -> {:ok, Enum.reverse(commands), warnings}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp groups(_groups, _settings), do: {:error, "each hook event must contain a list"}
-
-  defp group(%{"hooks" => hooks} = group, settings) when is_list(hooks) do
-    matcher = Map.get(group, "matcher")
-
-    hooks
-    |> Enum.reduce_while({:ok, [], []}, fn hook, {:ok, acc, warnings} ->
-      case command(hook, matcher, settings) do
-        {:ok, command} -> {:cont, {:ok, [command | acc], warnings}}
-        {:ok, command, warning} -> {:cont, {:ok, [command | acc], [warning | warnings]}}
-        {:skip, warning} -> {:cont, {:ok, acc, [warning | warnings]}}
-        {:error, reason} -> {:halt, {:error, reason}}
       end
     end)
     |> case do
@@ -273,16 +247,27 @@ defmodule Lemieux.Hooks.Config do
     end
   end
 
+  defp group(%{"hooks" => hooks} = group, settings) when is_list(hooks) do
+    matcher = Map.get(group, "matcher")
+
+    collect(hooks, fn hook ->
+      case command(hook, matcher, settings) do
+        {:ok, command} -> {:ok, [command], []}
+        {:ok, command, warning} -> {:ok, [command], [warning]}
+        {:skip, warning} -> {:ok, [], [warning]}
+        {:error, _} = error -> error
+      end
+    end)
+  end
+
   defp group(%{} = hook, settings) do
-    case command(hook, Map.get(hook, "matcher"), settings) do
-      {:ok, command} -> {:ok, [command], []}
-      {:ok, command, warning} -> {:ok, [command], [warning]}
-      {:skip, warning} -> {:ok, [], [warning]}
-      {:error, reason} -> {:error, reason}
-    end
+    group(%{"hooks" => [hook], "matcher" => Map.get(hook, "matcher")}, settings)
   end
 
   defp group(_group, _settings), do: {:error, "each hook must be an object"}
+
+  defp command(%{"type" => type}, _matcher, %{dialect: :claude}) when type != "command",
+    do: {:skip, "a #{inspect(type)} hook has no Lemieux equivalent and was skipped"}
 
   defp command(%{"command" => command} = hook, matcher, settings)
        when is_binary(command) and command != "" do
@@ -292,9 +277,10 @@ defmodule Lemieux.Hooks.Config do
     name = Map.get(hook, "name")
     args = Map.get(hook, "args")
 
-    with :ok <- validate_type(type, settings.dialect),
+    with :ok <- validate_type(type),
          {:ok, timeout} <- timeout(hook, settings.dialect),
          :ok <- validate_env(env),
+         :ok <- validate_optional_string(matcher, "matcher"),
          :ok <- validate_matcher(matcher),
          :ok <- validate_optional_string(cwd, "cwd"),
          :ok <- validate_optional_string(name, "name"),
@@ -314,18 +300,11 @@ defmodule Lemieux.Hooks.Config do
     end
   end
 
-  defp command(%{"type" => type}, _matcher, %{dialect: :claude}) when type != "command",
-    do: {:skip, "a #{inspect(type)} hook has no Lemieux equivalent and was skipped"}
-
   defp command(_hook, _matcher, _settings),
     do: {:error, "a command hook needs a non-empty command"}
 
-  defp validate_type("command", _dialect), do: :ok
-
-  defp validate_type(type, :claude),
-    do: {:skip, "a #{inspect(type)} hook has no Lemieux equivalent and was skipped"}
-
-  defp validate_type(type, _dialect), do: {:error, "unsupported hook type #{inspect(type)}"}
+  defp validate_type("command"), do: :ok
+  defp validate_type(type), do: {:error, "unsupported hook type #{inspect(type)}"}
 
   # Milliseconds in a Lemieux file, seconds in a Claude Code one — each as its
   # own documentation says. Reading Claude's `"timeout": 30` as milliseconds
@@ -355,18 +334,14 @@ defmodule Lemieux.Hooks.Config do
     if valid_env?(env), do: :ok, else: {:error, "hook env must map strings to strings"}
   end
 
-  defp validate_matcher(matcher) when not is_nil(matcher) and not is_binary(matcher),
-    do: {:error, "hook matcher must be a string"}
-
   defp validate_matcher(matcher) do
     if Command.valid_matcher?(matcher),
       do: :ok,
       else: {:error, "hook matcher is not a valid regular expression"}
   end
 
-  defp validate_optional_string(value, name) do
-    if optional_string?(value), do: :ok, else: {:error, "hook #{name} must be a string"}
-  end
+  defp validate_optional_string(value, _name) when is_nil(value) or is_binary(value), do: :ok
+  defp validate_optional_string(_value, name), do: {:error, "hook #{name} must be a string"}
 
   defp validate_args(nil), do: :ok
 
@@ -389,7 +364,4 @@ defmodule Lemieux.Hooks.Config do
   end
 
   defp with_exec_warning(command), do: {:ok, command}
-
-  defp optional_string?(nil), do: true
-  defp optional_string?(value), do: is_binary(value)
 end

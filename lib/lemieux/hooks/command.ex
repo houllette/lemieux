@@ -32,10 +32,9 @@ defmodule Lemieux.Hooks.Command do
   close its stdin early, and a hook that reads its input to the end — `jq`,
   `json.load(sys.stdin)` — would otherwise wait for an end that never comes.
 
-  On Windows the shell is Git for Windows' bash; WSL's `bash.exe` in the
-  system directory is never used, because it runs the hook inside a Linux
-  distribution that sees neither this environment nor these paths. Without
-  Git Bash a hook is a warning that names what to install.
+  On Windows hooks prefer Git Bash, then another Bash on `PATH`. WSL's
+  launcher would use a Linux distribution with different paths and environment,
+  so it is skipped. If no usable Bash is found the hook returns a warning.
 
   ## Dialect
 
@@ -141,8 +140,6 @@ defmodule Lemieux.Hooks.Command do
     dialect: :lemieux
   ]
 
-  # Ordinary name characters. A matcher made only of these is a list of exact,
-  # `|`-separated names; anything else is a regular expression.
   @simple_matcher ~r/^[A-Za-z0-9_.|:-]+$/
 
   @doc """
@@ -305,8 +302,6 @@ defmodule Lemieux.Hooks.Command do
 
       {:ok, Port.open({:spawn_executable, shell}, options)}
     end
-  rescue
-    error -> {:error, Exception.message(error)}
   end
 
   defp arguments(%__MODULE__{args: nil} = command, input_path, error_path, _environment) do
@@ -400,8 +395,10 @@ defmodule Lemieux.Hooks.Command do
   defp cwd(%__MODULE__{cwd: nil}, context), do: Map.fetch!(context, :cwd)
   defp cwd(%__MODULE__{cwd: cwd}, context), do: Path.expand(cwd, Map.fetch!(context, :cwd))
 
+  # Use the same resolver as the bash tool. A hard-coded /bin/sh failed
+  # on Windows and blamed the hook for a missing shell.
   defp shell do
-    case find_bash() do
+    case Local.find_bash() do
       {:ok, shell} -> {:ok, shell}
       :error -> {:error, no_shell(:os.type())}
     end
@@ -413,13 +410,6 @@ defmodule Lemieux.Hooks.Command do
         "(https://git-scm.com/download/win), and WSL's bash is not used"
 
   defp no_shell(_unix), do: "there is no bash or sh on this machine's PATH"
-
-  # The same shell the `bash` tool uses, so a hook and a tool call never
-  # disagree about which bash a machine has: Git for Windows' bash on Windows
-  # (never WSL's launcher), elsewhere `bash`, then `sh`. Never a hard-coded
-  # `/bin/sh`: on Windows that path does not exist, and the spawn failure it
-  # produced pointed at the hook instead of the install.
-  defp find_bash, do: Local.find_bash()
 
   defp collect(port, command, error_path, guardian) do
     deadline = System.monotonic_time(:millisecond) + command.timeout

@@ -33,11 +33,9 @@ defmodule Lemieux.Hooks do
     * `{:deny, reason}` — do not run it. **The reason becomes the tool result
       the model reads.**
     * `{:rewrite, args}` — run it with these arguments instead.
-    * `:pending` — somebody else decides. The call stops where it is, the
-      session emits `{:tool_approval, call}`, and it stays stopped until
-      `Lemieux.Session.resolve_tool/3` answers with one of the three above.
-      A host that never answers is why there is a timeout, which denies the
-      call rather than leaving a session that looks busy forever.
+    * `:pending` — the tool task waits for an external decision. Hosts answer
+      legacy requests with `Lemieux.Session.resolve_tool/3` and scoped ones
+      with `Lemieux.Session.resolve_approval/4`. A timeout denies the call.
     * `{:pending, details}` — the same, with `details` (a map with atom keys)
       merged into the call the waiting party is shown. The shipped
       permission policy puts what it would remember under `:permission`, so
@@ -250,10 +248,7 @@ defmodule Lemieux.Hooks do
     end
   end
 
-  # `:pending` is answered by somebody else, later. The call waits here — in its own
-  # task — until `Lemieux.Session.resolve_tool/3` supplies one of the three
-  # ordinary decisions, or the session's timeout denies it. From this function's
-  # point of view a pending hook is just a slow one.
+  # Wait in the tool task so the session can still receive the decision.
   defp decide(:pending, call, context), do: park(call, %{}, context)
 
   defp decide({:pending, details}, call, context) when is_map(details),
@@ -378,12 +373,10 @@ defmodule Lemieux.Hooks do
 
   defp after_tool(%Command{} = command, call, result, context) do
     if Command.matches_any?(command, tool_names(call.name, context)) do
-      payload = tool_input(command, :after_tool_call, call, context)
-
       payload =
-        payload
-        |> Map.put("tool_result", tool_result(result))
-        |> put_claude(command, "tool_response", tool_result(result))
+        command
+        |> tool_input(:after_tool_call, call, context)
+        |> put_tool_result(command, tool_result(result))
 
       command |> Command.run(payload, context) |> post_tool_feedback(command)
     else
@@ -837,8 +830,6 @@ defmodule Lemieux.Hooks do
       hook ->
         safely_observe(hook, payload, context, event)
     end)
-
-    :ok
   end
 
   defp safely_observe(hook, payload, context, event) do
@@ -868,10 +859,7 @@ defmodule Lemieux.Hooks do
 
   defp tool_decision({:block, reason}, _command, _context), do: {:deny, reason}
 
-  defp tool_decision({:warning, warning}, _command, _context) do
-    Logger.warning("lemieux: #{warning}")
-    :allow
-  end
+  defp tool_decision({:warning, warning}, _command, _context), do: warn_and_allow(warning)
 
   defp tool_decision({:ok, output}, command, context) do
     rewritten = updated_input(output, context)
@@ -957,10 +945,7 @@ defmodule Lemieux.Hooks do
 
   defp prompt_decision({:block, reason}, _prompt), do: {:deny, reason}
 
-  defp prompt_decision({:warning, warning}, _prompt) do
-    Logger.warning("lemieux: #{warning}")
-    :allow
-  end
+  defp prompt_decision({:warning, warning}, _prompt), do: warn_and_allow(warning)
 
   defp prompt_decision({:ok, output}, prompt) do
     case permission(output) do
@@ -986,10 +971,7 @@ defmodule Lemieux.Hooks do
 
   defp stop_decision({:block, reason}), do: {:deny, reason}
 
-  defp stop_decision({:warning, warning}) do
-    Logger.warning("lemieux: #{warning}")
-    :allow
-  end
+  defp stop_decision({:warning, warning}), do: warn_and_allow(warning)
 
   # `continue: false` on a stop hook means "stop now", which is what stopping
   # already is; only an explicit block keeps the agent working.
@@ -1001,6 +983,11 @@ defmodule Lemieux.Hooks do
     do: {:deny, denial_reason(Map.get(output, "permissionDecisionReason"))}
 
   defp stop_decision({:ok, _output}), do: :allow
+
+  defp warn_and_allow(warning) do
+    Logger.warning("lemieux: #{warning}")
+    :allow
+  end
 
   defp observe_command({:warning, warning}, _command),
     do: Logger.warning("lemieux: #{warning}")
@@ -1041,8 +1028,10 @@ defmodule Lemieux.Hooks do
     })
   end
 
-  defp put_claude(input, %Command{dialect: :claude}, key, value), do: Map.put(input, key, value)
-  defp put_claude(input, _command, _key, _value), do: input
+  defp put_tool_result(input, %Command{dialect: :claude}, result),
+    do: Map.merge(input, %{"tool_result" => result, "tool_response" => result})
+
+  defp put_tool_result(input, _command, result), do: Map.put(input, "tool_result", result)
 
   defp tool_result({:ok, output}), do: %{"output" => to_string(output), "error" => false}
   defp tool_result({:error, output}), do: %{"output" => to_string(output), "error" => true}
@@ -1071,9 +1060,8 @@ defmodule Lemieux.Hooks do
   defp event_name(:session_end), do: "sessionEnd"
 
   defp stringify(map), do: Map.new(map, fn {key, value} -> {Atom.to_string(key), json(value)} end)
-  defp json(value) when is_atom(value), do: Atom.to_string(value)
-  defp json(value) when is_binary(value) or is_number(value) or is_boolean(value), do: value
-  defp json(value), do: inspect(value)
+  defp json(value) when is_number(value), do: value
+  defp json(value), do: describe(value)
 
   defp describe(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp describe(reason) when is_binary(reason), do: reason

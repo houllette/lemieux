@@ -16,9 +16,8 @@ defmodule Lemieux.Hooks.Claude do
   back out of an `updatedInput` it returns (`from_claude_input/2`).
   """
 
-  # Each Lemieux tool and the Claude Code tool names that act like it. A tool
-  # that edits files answers to every Claude editing name, because a Claude
-  # hook matching `Edit|MultiEdit|Write` means "whatever changes a file".
+  # Hook matchers such as `Edit|Write` see these aliases. Only apply_patch
+  # answers to all three editing names.
   @tool_aliases %{
     "bash" => ["Bash"],
     "read" => ["Read"],
@@ -34,26 +33,13 @@ defmodule Lemieux.Hooks.Claude do
     "todo" => ["TodoWrite"]
   }
 
-  # The Claude name a Claude-dialect script is shown. Tools with no exact
-  # counterpart keep their own name rather than borrowing one whose input
-  # fields they do not have: a formatter keyed on `Edit` reads
-  # `tool_input.file_path`, which `apply_patch` does not carry.
-  @primary %{
-    "bash" => "Bash",
-    "read" => "Read",
-    "write" => "Write",
-    "edit" => "Edit",
-    "grep" => "Grep",
-    "glob" => "Glob",
-    "web_fetch" => "WebFetch",
-    "web_search" => "WebSearch",
-    "delegate" => "Task",
-    "subagents" => "Task",
-    "todo" => "TodoWrite"
-  }
+  # Scripts see the first alias, except for apply_patch. It lacks the
+  # file_path input that a formatter keyed on Edit would expect.
+  @primary Map.new(Map.delete(@tool_aliases, "apply_patch"), fn {name, [primary | _]} ->
+             {name, primary}
+           end)
 
-  # Claude rule and matcher names, and the Lemieux tools each covers. Claude's
-  # `Edit` and `Read` rules deliberately cover every tool of that kind.
+  # Permission rules deliberately expand editing and reading more broadly.
   @claude_tools %{
     "bash" => ["bash"],
     "edit" => ["edit", "write", "apply_patch"],
