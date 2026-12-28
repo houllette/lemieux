@@ -341,7 +341,7 @@ defmodule Lemieux.Learning.Extension.Confirmation do
   defp copy_cases(directory, tasks) do
     tasks
     |> Enum.with_index()
-    |> Enum.reduce_while({:ok, []}, fn {task, index}, {:ok, acc} ->
+    |> Lemieux.Result.traverse(fn {task, index} ->
       cwd = "cases/" <> to_string(index)
       [executable | args] = task.grader.command
       evaluator = Path.join(directory, "evaluator")
@@ -354,15 +354,11 @@ defmodule Lemieux.Learning.Extension.Confirmation do
           |> Map.put("cwd", cwd)
           |> put_in(["grader", "command"], ["evaluator/" <> executable | args])
 
-        {:cont, {:ok, [definition | acc]}}
+        {:ok, definition}
       else
-        _error -> {:halt, {:error, {:invalid_confirmation_case, task.id}}}
+        _error -> {:error, {:invalid_confirmation_case, task.id}}
       end
     end)
-    |> case do
-      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
-      error -> error
-    end
   end
 
   defp independent(corpus) do

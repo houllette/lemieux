@@ -432,11 +432,12 @@ defmodule Lemieux.Extensions.Workspace.Plugin do
   defp component_paths(root, sources, key) do
     sources
     |> Enum.uniq()
-    |> Enum.reduce_while({:ok, []}, &add_component_path(&1, &2, root, key))
-    |> case do
-      {:ok, paths} -> {:ok, Enum.reverse(paths)}
-      error -> error
-    end
+    |> Lemieux.Result.traverse(fn source ->
+      case Path.safe_relative(source, root) do
+        {:ok, relative} -> {:ok, Path.join(root, relative)}
+        :error -> {:error, "plugin #{key} path escapes plugin root: #{source}"}
+      end
+    end)
   end
 
   defp component_sources(manifest, marketplace_entry, key, default, behavior) do
@@ -476,13 +477,6 @@ defmodule Lemieux.Extensions.Workspace.Plugin do
     do: {:error, "plugin marketplace strict must be true or false"}
 
   defp strict_components(_manifest, _marketplace_entry), do: :ok
-
-  defp add_component_path(source, {:ok, paths}, root, key) do
-    case Path.safe_relative(source, root) do
-      {:ok, relative} -> {:cont, {:ok, [Path.join(root, relative) | paths]}}
-      :error -> {:halt, {:error, "plugin #{key} path escapes plugin root: #{source}"}}
-    end
-  end
 
   defp optional_declared_paths(manifest, key) do
     case Map.fetch(manifest, key) do

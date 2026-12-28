@@ -376,7 +376,9 @@ defmodule Lemieux.Environment.Local do
   # `Path.safe_relative/2`, which sees the relative path this produces; all
   # this decides is whether an absolute path *names* somewhere under `cwd`.
   # One that does not is left absolute, and `safe_relative/2` refuses it.
-  defp relative_inside(path, cwd) do
+  @doc false
+  @spec relative_inside(path :: String.t(), cwd :: Path.t()) :: String.t()
+  def relative_inside(path, cwd) do
     if Path.type(path) == :absolute do
       expanded = Path.expand(path)
       root = Path.expand(cwd)

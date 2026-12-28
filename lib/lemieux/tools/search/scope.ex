@@ -84,20 +84,7 @@ defmodule Lemieux.Tools.Search.Scope do
   otherwise, for the confinement check to accept or refuse.
   """
   @spec relativize(cwd :: Path.t(), given :: String.t()) :: String.t()
-  def relativize(cwd, given) do
-    if Path.type(given) == :absolute do
-      expanded = Path.expand(given)
-      root = Path.expand(cwd)
-
-      cond do
-        expanded == root -> "."
-        String.starts_with?(expanded, root <> "/") -> Path.relative_to(expanded, root)
-        true -> given
-      end
-    else
-      given
-    end
-  end
+  def relativize(cwd, given), do: Local.relative_inside(given, cwd)
 
   defp kind(environment, cwd, relative, given) do
     case Environment.list_dir(environment, cwd, listable(relative)) do

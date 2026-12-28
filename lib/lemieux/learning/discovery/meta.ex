@@ -570,24 +570,12 @@ defmodule Lemieux.Learning.Discovery.Meta do
   defp validation_templates(config, %Plan{validation_case_ids: names}) do
     inner = Keyword.get(config, :inner, [])
 
-    names
-    |> Enum.reduce_while({:ok, []}, fn name, {:ok, acc} ->
-      case template_for(inner, name) do
-        {:ok, template} -> {:cont, {:ok, [{name, template} | acc]}}
-        error -> {:halt, error}
+    Lemieux.Result.traverse(names, fn name ->
+      case Enum.find(inner, fn {key, _template} -> Atom.to_string(key) == name end) do
+        {_key, template} -> {:ok, {name, template}}
+        nil -> {:error, {:inner_template_missing, name}}
       end
     end)
-    |> case do
-      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
-      error -> error
-    end
-  end
-
-  defp template_for(inner, name) do
-    case Enum.find(inner, fn {key, _template} -> Atom.to_string(key) == name end) do
-      {_key, template} -> {:ok, template}
-      nil -> {:error, {:inner_template_missing, name}}
-    end
   end
 
   defp run_confirmation(lane, templates) do
@@ -625,19 +613,12 @@ defmodule Lemieux.Learning.Discovery.Meta do
   end
 
   defp confirm_pairs(lane, templates) do
-    templates
-    |> Enum.reduce_while({:ok, []}, fn {name, template}, {:ok, acc} ->
+    Lemieux.Result.traverse(templates, fn {name, template} ->
       with {:ok, control} <- arm(lane, name, template, "control"),
            {:ok, variant} <- arm(lane, name, template, "variant") do
-        {:cont, {:ok, [pair(lane.arms.plan, name, control, variant) | acc]}}
-      else
-        {:error, reason} -> {:halt, {:error, reason}}
+        {:ok, pair(lane.arms.plan, name, control, variant)}
       end
     end)
-    |> case do
-      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
-      error -> error
-    end
   end
 
   # An inner campaign that fails is not an arm with a low score; it is an
