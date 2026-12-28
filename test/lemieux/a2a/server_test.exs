@@ -4,16 +4,22 @@ defmodule Lemieux.A2A.ServerTest do
   alias Lemieux.A2A.Task, as: A2ATask
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store.JSONL
+  alias LemieuxTest.{SessionFixtures, Sync}
+
   @moduletag :tmp_dir
   setup %{tmp_dir: dir} do
-    runtime = LemieuxTest.SessionFixtures.new_runtime()
+    runtime = SessionFixtures.new_runtime()
     %{runtime: runtime, dir: dir}
   end
 
   defp server(context, script, extra \\ []) do
     provider = Scripted.new(script)
+    opts = Keyword.merge(server_options(context, provider), extra)
+    {start_supervised!({Server, opts}), provider}
+  end
 
-    opts = [
+  defp server_options(context, provider) do
+    [
       server_name: nil,
       supervisor: context.runtime,
       provider: provider,
@@ -21,9 +27,6 @@ defmodule Lemieux.A2A.ServerTest do
       cwd: context.dir,
       store: JSONL.new(Path.join(context.dir, "private"))
     ]
-
-    pid = start_supervised!({Server, Keyword.merge(opts, extra)})
-    {pid, provider}
   end
 
   defp ask(pid, message, opts \\ []), do: Server.ask(message, Keyword.put(opts, :server, pid))
@@ -36,21 +39,34 @@ defmodule Lemieux.A2A.ServerTest do
         Keyword.put(opts, :server, pid)
       )
 
-  defp question do
-    [
-      {:tool_call,
-       %{
-         id: "q1",
-         name: "ask_user",
-         arguments: %{
-           "questions" => [
-             %{"id" => "env", "question" => "Environment?", "type" => "text"},
-             %{"id" => "release", "question" => "Release?", "type" => "text"}
-           ]
-         }
-       }},
-      {:done, :tool_calls}
-    ]
+  defp question(id \\ "q1") do
+    Scripted.tool_call(id, "ask_user", %{
+      "questions" => [
+        %{"id" => "env", "question" => "Environment?", "type" => "text"},
+        %{"id" => "release", "question" => "Release?", "type" => "text"}
+      ]
+    })
+  end
+
+  defp answer(task, environment, release) do
+    Message.new(%{
+      "taskId" => task.id,
+      "parts" => [%{"data" => %{"answers" => [%{"text" => environment}, %{"text" => release}]}}]
+    })
+  end
+
+  defp held_answer(text) do
+    owner = self()
+
+    fn _ ->
+      send(owner, {:answer_ready, self()})
+
+      receive do
+        :answer -> Scripted.complete(text)
+      after
+        :timer.minutes(1) -> raise "the test did not release the provider"
+      end
+    end
   end
 
   defp waiting(context),
@@ -78,7 +94,7 @@ defmodule Lemieux.A2A.ServerTest do
     # The server stops the task's session before it answers, but the registry
     # drops the name only once it has seen the exit; on a slow runner the
     # lookup came first and found the pid (CI, Elixir floor, 2026-10-06).
-    :ok = LemieuxTest.Sync.unregistered(Lemieux.Supervisor.registry(context.runtime), task.id)
+    :ok = Sync.unregistered(Lemieux.Supervisor.registry(context.runtime), task.id)
     assert :error = Lemieux.session(context.runtime, task.id)
   end
 
@@ -136,13 +152,7 @@ defmodule Lemieux.A2A.ServerTest do
     assert {:ok, still_waiting} = Server.get_task(task.id, server: pid)
     assert still_waiting.state == :input_required
 
-    assert {:ok, done} =
-             ask(pid, %{
-               "taskId" => task.id,
-               "parts" => [
-                 %{"data" => %{"answers" => [%{"text" => "production"}, %{"text" => "v2"}]}}
-               ]
-             })
+    assert {:ok, done} = ask(pid, answer(task, "production", "v2"))
 
     assert done.state == :completed
     assert done.message == nil
@@ -162,8 +172,10 @@ defmodule Lemieux.A2A.ServerTest do
                )
     end
 
-    assert {:error, _} =
-             ask(pid, %{"taskId" => task.id, "parts" => [%{"text" => "steal"}]}, principal: "bob")
+    reply = answer(task, "production", "v2")
+    assert {:error, "TaskNotFound" <> _} = ask(pid, reply, principal: "bob")
+    assert {:ok, %{state: :completed, id: id}} = ask(pid, reply, principal: "alice")
+    assert id == task.id
 
     assert {:ok, %{"tasks" => []}} = Server.list_tasks(%{}, server: pid, principal: "bob")
     assert {:ok, %{"tasks" => [json]}} = Server.list_tasks(%{}, server: pid, principal: "alice")
@@ -172,7 +184,7 @@ defmodule Lemieux.A2A.ServerTest do
 
   test "execution deadlines finish tasks after the caller detaches", context do
     {pid, _} =
-      server(context, [[{:delay, 200}, {:text_delta, "late"}, {:done, :stop}]],
+      server(context, [Scripted.delayed(:timer.minutes(1), Scripted.complete("late"))],
         task_timeout_ms: 30
       )
 
@@ -185,7 +197,7 @@ defmodule Lemieux.A2A.ServerTest do
   end
 
   test "unexpected session death becomes failure", context do
-    {pid, _} = server(context, [[{:delay, 500}, {:done, :stop}]])
+    {pid, _} = server(context, [[{:delay, :timer.minutes(1)}]])
     assert {:ok, task} = immediate(pid, "hello", stream: self())
     session = :sys.get_state(pid).tasks[task.id].session
     Process.exit(session, :kill)
@@ -203,49 +215,63 @@ defmodule Lemieux.A2A.ServerTest do
     frames = Handler.responses(first, opts) |> Enum.to_list()
     assert List.last(frames)["statusUpdate"]["status"]["state"] == "TASK_STATE_COMPLETED"
     chunks = for %{"artifactUpdate" => chunk} <- frames, do: chunk
-    assert [%{"append" => false, "lastChunk" => false} | rest] = chunks
-    assert Enum.all?(rest, & &1["append"])
-    assert Enum.count(chunks, & &1["lastChunk"]) == 1
-    assert List.last(chunks)["lastChunk"]
+
+    assert Enum.map(chunks, fn chunk ->
+             [%{"text" => text}] = chunk["artifact"]["parts"]
+             {text, chunk["append"], chunk["lastChunk"]}
+           end) == [{"one", false, false}, {"two", true, false}, {"", true, true}]
+
     assert [id] = Enum.uniq(Enum.map(chunks, & &1["artifact"]["artifactId"]))
     assert id == first["task"]["id"] <> ":0"
-    assert Enum.map_join(chunks, "", &hd(&1["artifact"]["parts"])["text"]) == "onetwo"
   end
 
   test "multiple subscribers receive updates and disconnect cleanly", context do
-    {pid, _} = server(context, [[{:delay, 100}, {:text_delta, "hello"}, {:done, :stop}]])
+    {pid, _} = server(context, [held_answer("hello")])
     assert {:ok, task} = immediate(pid, "hello", stream: self())
+    assert_receive {:answer_ready, worker}
     parent = self()
+    id = task.id
 
     watcher =
-      spawn(fn ->
+      Task.async(fn ->
         receive do
-          event -> send(parent, {:watcher, event})
+          event -> event
         end
       end)
 
-    assert {:ok, _} = Server.subscribe(task.id, watcher, server: pid)
-    assert_receive {:watcher, {:a2a, _, {:status, _}}}
+    assert {:ok, _} = Server.subscribe(id, watcher.pid, server: pid)
+    assert {:a2a, ^id, {:status, %A2ATask{state: :working}}} = Task.await(watcher)
     assert {:ok, _} = Server.subscribe(task.id, self(), server: pid)
-    assert_receive {:a2a, _, {:delta, "hello"}}
-    assert_receive {:a2a, _, {:status, %A2ATask{state: :completed}}}
+
+    # Completion clears every watcher, so observe the disconnect before releasing the turn.
+    :ok = Sync.state(pid, fn state -> Map.values(state.tasks[id].watchers) == [parent] end)
+    send(worker, :answer)
+    assert_receive {:a2a, ^id, {:delta, "hello"}}
+    assert_receive {:a2a, ^id, {:status, %A2ATask{state: :completed}}}
     assert :sys.get_state(pid).tasks[task.id].watchers == %{}
   end
 
   test "admission, output and request allowances are enforced", context do
     {pid, _} =
-      server(context, [[{:delay, 50}, {:text_delta, "too much output"}, {:done, :stop}]],
+      server(context, [held_answer("too much output")],
         max_concurrency: 1,
         max_total_requests: 8,
         max_output_bytes: 5
       )
 
     assert {:ok, task} = immediate(pid, "hello", stream: self())
-    assert {:error, "UnsupportedOperation", _} = immediate(pid, "second")
-    assert_receive {:a2a, _, {:status, %A2ATask{state: :failed}}}
-    assert {:error, "UnsupportedOperation", error} = immediate(pid, "third")
-    assert error =~ "allowance"
-    assert {:ok, %A2ATask{state: :failed}} = Server.get_task(task.id, server: pid)
+    id = task.id
+    assert_receive {:answer_ready, worker}
+    assert {:error, "UnsupportedOperation", "agent is at capacity"} = immediate(pid, "second")
+    send(worker, :answer)
+
+    assert_receive {:a2a, ^id,
+                    {:status, %A2ATask{state: :failed, message: "Task output limit exceeded"}}}
+
+    assert {:error, "UnsupportedOperation", "server request allowance exhausted"} =
+             immediate(pid, "third")
+
+    assert {:ok, %A2ATask{state: :failed}} = Server.get_task(id, server: pid)
   end
 
   test "a mounted server advertises only its own tenant and a compatible version", c do
@@ -328,22 +354,15 @@ defmodule Lemieux.A2A.ServerTest do
   test "an accepted answer cannot answer a later questionnaire or replay after recovery", c do
     dir = Path.join(c.dir, "journal")
 
-    second =
-      List.update_at(question(), 0, fn {:tool_call, call} -> {:tool_call, %{call | id: "q2"}} end)
-
     {pid, provider} =
-      server(c, [question(), second, Scripted.complete("ok")],
+      server(c, [question(), question("q2"), Scripted.complete("ok")],
         tools: [Lemieux.Tools.AskUser],
         task_directory: dir
       )
 
     assert {:ok, task} = ask(pid, "ask twice")
 
-    answer =
-      Message.new(%{
-        "taskId" => task.id,
-        "parts" => [%{"data" => %{"answers" => [%{"text" => "prod"}, %{"text" => "v1"}]}}]
-      })
+    answer = answer(task, "prod", "v1")
 
     assert {:ok, %{state: :input_required} = pending} = ask(pid, answer)
     assert {:ok, ^pending} = ask(pid, answer)
@@ -359,7 +378,7 @@ defmodule Lemieux.A2A.ServerTest do
     directory = Path.join(context.dir, "journal")
 
     {pid, provider} =
-      server(context, [[{:delay, 500}, {:done, :stop}]],
+      server(context, [[{:delay, :timer.minutes(1)}]],
         task_directory: directory,
         max_total_requests: 8
       )
@@ -369,7 +388,7 @@ defmodule Lemieux.A2A.ServerTest do
     GenServer.stop(pid)
     stop_supervised(Server)
 
-    {recovered, _} =
+    {recovered, unused} =
       server(context, [Scripted.complete("must not replay")],
         task_directory: directory,
         max_total_requests: 8
@@ -382,6 +401,7 @@ defmodule Lemieux.A2A.ServerTest do
     assert {:error, _} = Server.get_task(task.id, server: recovered, principal: "bob")
     assert {:error, "UnsupportedOperation", _} = immediate(recovered, "new task")
     assert length(Scripted.requests(provider)) <= 1
+    assert Scripted.requests(unused) == []
     assert Bitwise.band(File.stat!(Path.join(directory, "tasks.json")).mode, 0o777) == 0o600
   end
 
@@ -482,14 +502,19 @@ defmodule Lemieux.A2A.ServerTest do
     retention = :timer.minutes(1)
 
     {pid, _} =
-      server(context, [Scripted.complete("one"), Scripted.complete("two")],
+      server(context, [question(), Scripted.complete("one"), Scripted.complete("two")],
+        tools: [Lemieux.Tools.AskUser],
         max_tasks: 1,
         retention_ms: retention
       )
 
     message = Message.new("one")
+    assert {:ok, %{state: :input_required} = waiting} = ask(pid, message)
+
+    # A live task survives its original expiry and receives a full interval on completion.
+    :sys.replace_state(pid, fn state -> put_in(state.tasks[waiting.id].expires, 0) end)
     started = System.system_time(:millisecond)
-    assert {:ok, first} = ask(pid, message)
+    assert {:ok, %{state: :completed} = first} = ask(pid, answer(waiting, "prod", "v1"))
     finished = System.system_time(:millisecond)
     assert {:ok, ^first} = ask(pid, message)
     assert {:error, "UnsupportedOperation" <> _} = ask(pid, "other")
@@ -632,10 +657,9 @@ defmodule Lemieux.A2A.ServerTest do
     dir = Path.join(context.dir, "replies")
 
     callback = fn message, info ->
-      assert info.principal == "alice"
       assert info.metadata == %{"hint" => "test"}
       assert info.extensions == ["urn:example"]
-      {:message, Message.agent(Message.text(message))}
+      {:message, Message.agent("#{info.principal}: #{Message.text(message)}")}
     end
 
     extra = [
@@ -661,14 +685,19 @@ defmodule Lemieux.A2A.ServerTest do
     assert [^first] = Enum.to_list(Handler.responses(first, opts))
     assert is_binary(direct["contextId"])
     refute Map.has_key?(direct, "taskId")
-    assert Message.text(direct) == "short"
+    assert Message.text(direct) == "alice: short"
     assert {:ok, ^first} = Handler.request(:send_message, params, opts)
+    bob = Keyword.put(opts, :principal, "bob")
+    assert {:ok, %{"message" => other} = second} = Handler.request(:send_message, params, bob)
+    assert Message.text(other) == "bob: short"
     assert {:ok, %{"tasks" => []}} = Server.list_tasks(%{}, opts)
     assert :sys.get_state(pid).admitted == 0
     assert Scripted.requests(provider) == []
     stop_supervised!(Server)
-    {pid, _} = server(context, [], task_directory: dir)
+    {pid, unused} = server(context, [], task_directory: dir)
     assert {:ok, ^first} = Handler.request(:send_message, params, Keyword.put(opts, :server, pid))
+    assert {:ok, ^second} = Handler.request(:send_message, params, Keyword.put(bob, :server, pid))
+    assert Scripted.requests(unused) == []
 
     assert {:error, "InvalidParams" <> _} =
              ask(pid, %{message | "parts" => [%{"text" => "changed"}]}, principal: "alice")
@@ -914,7 +943,7 @@ defmodule Lemieux.A2A.ServerTest do
 
     [last] = next["tasks"]
     assert Enum.sort([first["id"], last["id"]]) == Enum.sort([one.id, two.id])
-    assert last["artifacts"] != []
+    assert [%{"parts" => [%{"text" => "one"}]}] = last["artifacts"]
     assert next["nextPageToken"] == ""
     assert {:error, error} = Server.subscribe(two.id, self(), server: pid)
     assert error =~ "UnsupportedOperation"
@@ -924,7 +953,7 @@ defmodule Lemieux.A2A.ServerTest do
   end
 
   test "host streaming prepares a snapshot and removes subscriptions on disconnect", context do
-    {pid, _} = server(context, [[{:delay, 100}, {:text_delta, "answer"}, {:done, :stop}]])
+    {pid, _} = server(context, [Scripted.delayed(:timer.minutes(1), Scripted.complete("answer"))])
 
     body =
       JSONRPC.request(:send_streaming_message, %{"message" => Message.new("hello")}, "stream")
@@ -971,14 +1000,7 @@ defmodule Lemieux.A2A.ServerTest do
   # caller is its own handle_call: mounted without a model, it used to die on
   # every remote ask. A configuration mistake stops the child at mount instead.
   test "a server whose task sessions could not start refuses to mount", context do
-    base = [
-      server_name: nil,
-      supervisor: context.runtime,
-      provider: Scripted.new([]),
-      model: "test:model",
-      cwd: context.dir,
-      store: JSONL.new(Path.join(context.dir, "private"))
-    ]
+    base = server_options(context, Scripted.new([]))
 
     for {key, value} <- [model: nil, provider: nil, provider: Scripted, store: JSONL] do
       opts = Keyword.put(base, key, value)
@@ -1053,6 +1075,10 @@ defmodule Lemieux.A2A.ServerTest do
     assert {:ok, %{state: :auth_required}} =
              Server.ask(%{task_id: id, parts: [%{text: "ping"}]}, opts)
 
+    # The synchronous follow-up already sent the status. The stream must close
+    # there, before it can read a later delta or reach the idle timeout.
+    send(self(), {:a2a, id, {:delta, "after interruption"}})
+
     sub_frames =
       Handler.responses(subscribed, Keyword.put(opts, :stream_timeout, 500)) |> Enum.to_list()
 
@@ -1060,5 +1086,8 @@ defmodule Lemieux.A2A.ServerTest do
              ^subscribed,
              %{"statusUpdate" => %{"status" => %{"state" => "TASK_STATE_AUTH_REQUIRED"}}}
            ] = sub_frames
+
+    assert_received {:a2a, ^id, {:delta, "after interruption"}}
+    assert :sys.get_state(pid).tasks[id].watchers == %{}
   end
 end

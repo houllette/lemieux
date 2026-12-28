@@ -149,51 +149,11 @@ defmodule Lemieux.A2A.JSONRPCTest do
   end
 
   describe "the shapes that go on the wire" do
-    test "a task round-trips through JSON" do
-      task = %A2ATask{
-        id: "t1",
-        context_id: "c1",
-        state: :input_required,
-        message: "which environment?",
-        artifacts: [%{"text" => "so far"}]
-      }
-
-      assert {:ok, back} = task |> A2ATask.to_json() |> A2ATask.from_json()
-      assert back.state == task.state
-      assert back.message == task.message
-      assert A2ATask.text(back) == A2ATask.text(task)
-    end
-
     test "a state this build does not know is refused rather than defaulted" do
       json = %{"id" => "t1", "status" => %{"state" => "TASK_STATE_NAPPING"}}
 
       assert {:error, message} = A2ATask.from_json(json)
       assert message =~ "invalid task"
-    end
-
-    test "a card round-trips, with its interfaces as objects" do
-      card = %Card{
-        skills: [Skill.text()],
-        id: "agent-1",
-        name: "the backend",
-        description: "answers questions",
-        interfaces: [{:jsonrpc, "https://example.com/a2a"}]
-      }
-
-      json = Card.to_json(card)
-
-      assert [
-               %{
-                 "protocolBinding" => "JSONRPC",
-                 "protocolVersion" => "1.0",
-                 "url" => "https://example.com/a2a"
-               }
-             ] =
-               json["supportedInterfaces"]
-
-      assert {:ok, back} = Card.from_json(json)
-      assert %{back | id: card.id} == card
-      assert Card.reachable(back, :jsonrpc) == {:ok, "https://example.com/a2a"}
     end
 
     test "an unknown binding does not create atoms or hide compatible interfaces" do
@@ -233,7 +193,13 @@ defmodule Lemieux.A2A.JSONRPCTest do
         interfaces: [{:jsonrpc, "https://example.com/a2a"}]
       }
 
-      wire = card |> Card.to_json() |> JSON.encode!() |> JSON.decode!()
+      json = Card.to_json(%{card | id: "agent-1"})
+      refute Map.has_key?(json, "id")
+      assert {:ok, ^card} = Card.from_json(json)
+      assert Card.reachable(card, :jsonrpc) == {:ok, "https://example.com/a2a"}
+
+      wire = json |> JSON.encode!() |> JSON.decode!()
+      assert json["supportedInterfaces"] == wire["supportedInterfaces"]
 
       assert wire["name"] == "backend"
       assert wire["capabilities"] == %{"streaming" => true, "pushNotifications" => false}
@@ -258,6 +224,12 @@ defmodule Lemieux.A2A.JSONRPCTest do
         state: :input_required,
         message: "which environment?"
       }
+
+      with_artifact = %{task | artifacts: [%{"text" => "so far"}]}
+      assert {:ok, direct} = with_artifact |> A2ATask.to_json() |> A2ATask.from_json()
+      assert direct.state == task.state
+      assert direct.message == task.message
+      assert A2ATask.text(direct) == "so far"
 
       wire = task |> A2ATask.to_json() |> JSON.encode!() |> JSON.decode!()
 
