@@ -101,10 +101,12 @@ above. It must end with `verify`. Steps run in order and stop on failure.
 | `verify` | One or more of `text`, `control`, `url` | Check a fresh observation immediately and save evidence, including on a mismatch. |
 
 Text is a case-sensitive substring of visible viewport text with whitespace
-collapsed. Use a single space between words. The local drivers check which
-element is under the center of each text range and control. This excludes
-content behind a blocking dialog but can miss visible fragments of a long
-line. It cannot prove pixel accuracy. URL and control label matches are exact.
+collapsed. Use a single space between words. The local drivers check the
+center of each control and each rendered fragment of a text node. A wrapped
+line can be read across a gap. If a fragment's center is covered or outside
+the viewport, the entire text node is omitted. Scroll and take a new snapshot
+if necessary. These checks cannot prove pixel accuracy. URL and control
+label matches are exact.
 Each plan input uses a new observation and requires one matching operation
 and label. Truncated control lists, duplicate labels, stale references,
 changed form state, disabled or covered controls stop the action. Inspect a fresh

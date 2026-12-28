@@ -57,6 +57,18 @@ defmodule Lemieux.Extensions.Browser.NativeTest do
           send(pid, :changed)
           html("OK")
 
+        _, "/wrapped", _, _ ->
+          html("""
+          <!doctype html>
+          <style>
+            section { position:relative; font:16px/40px monospace; width:25ch }
+            code { font:inherit }
+            aside { position:absolute; top:44px; left:0; right:0; height:32px; background:white }
+          </style>
+          <section><code>lmx --browser-origin https://elixir-lang.org</code></section>
+          <section>Next departure time boarding cancelled<aside>Notice</aside></section>
+          """)
+
         _, "/dialog", _, _ ->
           html("""
           <!doctype html>
@@ -277,6 +289,17 @@ defmodule Lemieux.Extensions.Browser.NativeTest do
     assert File.exists?(png["locator"])
     assert File.exists?(trace["locator"])
     assert length(Scripted.requests(provider)) == 2
+  end
+
+  test "a wrapped command can be read across line gaps but a covered line cannot pass", c do
+    page = ok(c, "open", %{"url" => c.origin <> "/wrapped"})
+    command = "lmx --browser-origin https://elixir-lang.org"
+    assert page.structured_content["text"] =~ command
+    assert ok(c, "verify", %{"text" => command}).structured_content["status"] == "passed"
+    refute page.structured_content["text"] =~ "boarding cancelled"
+    blocked = call(c, "verify", %{"text" => "boarding cancelled"})
+    assert blocked.error?
+    assert blocked.structured_content["failures"] == ["text did not match"]
   end
 
   test "a blocking dialog cannot turn covered text or controls into a pass", c do

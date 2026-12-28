@@ -16,6 +16,19 @@ const visible = e => e.isConnected && !e.closest('[aria-hidden="true"],[inert]')
 // whose center receives input. For a text node, check its own parent: a
 // covering child of the same <main> must not make the text underneath pass.
 const hit = r => document.elementFromPoint(r.x + r.width/2, r.y + r.height/2);
+// A wrapped inline's bounding center can be empty space between lines.
+// Check each rendered fragment before returning the whole text node. A
+// visible first line cannot vouch for words obscured on the second.
+const readable = (boxes, parent) => {
+  let found = false;
+  for (let i = 0; i < boxes.length; i++) {
+    const box = boxes[i];
+    if (!box.width || !box.height) continue;
+    if (hit(box) !== parent) return false;
+    found = true;
+  }
+  return found;
+};
 const name = (e, seen = new Set()) => {
   if (!e || seen.has(e)) return '';
   seen.add(e);
@@ -112,13 +125,19 @@ if (scrollY + innerHeight < document.documentElement.scrollHeight - 2)
   actions.push({id:'down', operation:'SCROLL_DOWN', label:'Scroll down', scroll_y:scrollY});
 if (scrollY > 0) actions.push({id:'up', operation:'SCROLL_UP', label:'Scroll up', scroll_y:scrollY});
 const words=[], walker=document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), range=document.createRange();
-let node, length=0, textNodes=0;
-while ((node=walker.nextNode()) && length < 6000 && ++textNodes < 10000) {
+let node, length=0, inspected=0;
+while ((node=walker.nextNode()) && length < 6000 && ++inspected < 10000) {
   const value=node.textContent.trim(), e=node.parentElement;
   if (!value || !e || e.closest('script,style,noscript,template') || !visible(e)) continue;
   range.selectNodeContents(node); const r=range.getBoundingClientRect();
   if (r.bottom<=0 || r.top>=innerHeight || r.right<=0 || r.left>=innerWidth) continue;
-  if (command === 'snapshot' && (!r.width || !r.height || hit(r) !== e)) continue;
+  if (command === 'snapshot') {
+    const boxes = range.getClientRects();
+    // Count extra fragments against the same scan budget as text nodes.
+    inspected += Math.max(0, boxes.length - 1);
+    if (inspected >= 10000) break;
+    if (!readable(boxes, e)) continue;
+  }
   words.push(value); length+=value.length;
 }
 if (command === 'snapshot') {
@@ -146,7 +165,7 @@ if (command === 'snapshot') {
   }
   cache.snapshot = current;
   return {url:location.href, title:document.title.slice(0,300), text:words.join('\n').slice(0,6000),
-          truncated:omitted > 0 || length >= 6000 || textNodes >= 10000,
+          truncated:omitted > 0 || length >= 6000 || inspected >= 10000,
           actions_truncated:omitted > 0, actions:controls};
 }
 return {url:location.href, title:document.title, document:performance.timeOrigin,
